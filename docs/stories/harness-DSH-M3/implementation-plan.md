@@ -84,7 +84,8 @@ storyId: "harness:DSH-M3"
 
 ### Test Scenarios
 - [ ] Scenario: Live records match the obligations -- Given the committed `docs/stories/harness-DSH-M3/evidence/` after this stage, When `harness-gate records --story harness:DSH-M3` runs, Then it reports no missing owed row and no shape problem, and every record reads `Closure status: open` [proof: golden; deps: committed live records are the input; the obligations compiled into the gate are the oracle]
-- [ ] Scenario: Closure declaration consistent -- Given the committed `closure.md`, When `harness-gate milestone --story harness:DSH-M3` runs, Then it accepts `M3 reached: no` and lists DH-S-22 and the three guarded scenarios as unmet; a fixture copy declaring `M3 reached: yes` under `testdata/closure/m3/premature_yes/` is refused [proof: golden; deps: committed live record plus committed fixture tree; `expected.golden` is the oracle]
+- [ ] Scenario: Declaration shape valid while M3 is unattained -- Given the committed `closure.md` reading `M3 reached: no`, When `harness-gate records --story harness:DSH-M3` runs, Then it exits 0 with no declaration problem (the `no` line is valid shape, `DeclarationProblems` via `CheckRecords`); and when `harness-gate milestone --story harness:DSH-M3` runs, Then it exits 1 printing `harness-gate milestone: harness:DSH-M3 M3: REFUSED` followed by DH-S-22 and the three guarded scenarios as unmet blockers (runMilestone returns 1 for an unmet milestone; exit 0 only when reached) [proof: golden; deps: committed live record and index; both outputs compared with committed `testdata/closure/m3/unattained_{records,milestone}.golden`; state-relative]
+- [ ] Scenario: Premature yes declaration refused -- Given the fixture tree `testdata/closure/m3/premature_yes/` whose `closure.md` reads `M3 reached: yes` while DH-S-22 is open, When `harness-gate records --story harness:DSH-M3 --root <tree>` runs, Then it exits 1 with exactly one declaration problem naming the `M3 reached: yes` line, and `harness-gate milestone --story harness:DSH-M3 --root <tree>` exits 1 (REFUSED) [proof: golden; deps: committed fixture tree; `expected.golden` is the oracle]
 - [ ] Scenario: No live record before entry -- Given the fixture tree `testdata/entry/m3/m2_open/` with an added `docs/stories/harness-DSH-M3/evidence/DH-S-19.md`, When `harness-gate records --story harness:DSH-M3 --root <tree>` runs, Then it fails naming the record and the unmet M3 entry (records may not precede entry) [proof: golden; deps: committed fixture tree and golden]
 
 ## Stage 1.5: Chromium Driver and Preflight
@@ -299,7 +300,7 @@ storyId: "harness:DSH-M3"
 
 ### Test Scenarios
 - [ ] Scenario: Web host and command line share machine state -- Given a Linux scratch home under WSL and the signed-in Claude Code route, When host A adds workspace `w1`, B starts a real-model session in it, and A archives with `stop=1` and then unarchives, Then B's turn ends `cancelled`, both A's `GET /workspaces` and B's registry listing show `w1` with the session unarchived, and the home after cleanup is empty (DH-E-STORAGE-1; TC-07b) [proof: service:linux-scratch-home; deps: provided WSL lane home with its preflight, plus service:model-route-claude-code through the M2 signed-in preflight; a replay run never counts]
-- [ ] Scenario: Guarded batch refuses to start before entry -- Given the committed fixture tree `testdata/entry/m3/m2_open/`, When `harness-gate guarded --story harness:DSH-M3 --stage DH-S-19 --root <tree>` runs, Then it exits non-zero before starting any process, writes no result row, and its output equals `tools/harness-gate/testdata/guarded/m3_refused.golden` [proof: golden; deps: committed fixture tree is the input, committed golden is the oracle]
+- [ ] Scenario: Guarded batch refuses to start before entry -- Given the committed fixture tree `testdata/entry/m3/m2_open/` copied by the test into a temp directory that is then `git init`-ed and committed in full (so `CleanCommit` accepts it and usage validation passes), When `harness-gate guarded --story harness:DSH-M3 --lane wsl --stage DH-S-19 --evidence <tmp>/run.txt --root <tree>` runs (the evidence path is outside the tree), Then it exits non-zero at the entry check before starting any process, `<tmp>/run.txt` contains no `row:` line, and its output with the commit sha masked as `<sha>` equals `tools/harness-gate/testdata/guarded/m3_refused.golden`; the same run without `--lane` exits 2 with the usage error instead, proving the refusal above is the entry gate [proof: golden; deps: committed fixture tree is the input, committed golden is the oracle; ephemeral temp git repo]
 
 ## Stage 2.12: DH-S-19 Manual Checks and Stage Record
 
@@ -473,7 +474,7 @@ storyId: "harness:DSH-M3"
 
 ### Implementation Steps
 - [ ] impl.md 20.12 / DH-D-UIKIT-4 (C72): new `ui/frame`, `ui/menu`, `ui/keyhelp` with dialogs (focus trapped, `Esc` closes, focus returns), menus and tabs (arrow keys, `Home`/`End`), tooltips and pick lists, each working from the keyboard and degrading to links and forms without script.
-- [ ] impl.md 20.13 / DH-D-UIKIT-5 (C72): new `ui/dock` with the region layout and `Intent.Apply` (collapse, resize, swap) keeping a readable centre at every width; phones best effort (U-K2-10, confirmed by `m3-unconfirmed-defaults`).
+- [ ] impl.md 20.13 / DH-D-UIKIT-5 (C72): new `ui/dock` with the region layout and `Intent.Apply` (collapse, resize, swap) under the ui-kit.md layout rule: nav 264-420 px (default 280, 56 px rail when collapsed), aside opening at 45% of the frame (at least 300 px, at most 70%) and closing before `#main` would fall under 400 px; below 768 px nav becomes a modal drawer and an open aside replaces `#main` instead of squeezing it; phones best effort (U-K2-10, confirmed by `m3-unconfirmed-defaults`).
 - [ ] Tests DH-T-UIKIT-18, -19, -21 (TC-09a).
 
 ### Dependencies
@@ -481,7 +482,8 @@ storyId: "harness:DSH-M3"
 - phase-dh-s-20-ui-shell-and-design-system/stage-keyboard-commands-and-keymap
 
 ### Test Scenarios
-- [ ] Scenario: Dock intents keep a readable centre -- Given widths 360, 768, 1280 and 1920 px and a dock with nav and aside open, When `Intent.Apply` is evaluated, Then `#main` is at least the readable minimum at every width and the aside collapses first below 1024 px (TC-09a) [proof: in-process; deps: none]
+- [ ] Scenario: Dock intents keep a readable centre -- Given frame widths 1024, 1280 and 1920 px with nav at its 280 px default and the aside requested open, When `Intent.Apply` is evaluated, Then the aside is open at 1280 (576 px, `#main` 424 px) and 1920 (864 px, `#main` 776 px) and closed at 1024 (where 45% would leave `#main` 283 px), and `#main` is at least 400 px in every resulting layout (TC-09a) [proof: in-process; deps: none]
+- [ ] Scenario: Narrow viewport swaps instead of squeezing -- Given frame widths 360 and 767 px with nav and aside requested open, When `Intent.Apply` is evaluated, Then nav is a modal drawer (not a column), the aside occupies the full frame width with `#main` hidden behind it, and closing the aside restores `#main` at the full frame width (TC-09a) [proof: in-process; deps: none]
 - [ ] Scenario: Dialog markup degrades without script -- Given the confirm dialog partial, When it is rendered, Then it equals `ui/frame/testdata/dialog.golden`: a `<dialog>` with a labelled heading and a plain form fallback (TC-08g) [proof: golden; deps: committed `dialog.golden`]
 
 ## Stage 3.12: Icons and Product Mark
@@ -541,7 +543,7 @@ storyId: "harness:DSH-M3"
 
 ### Implementation Steps
 - [ ] impl.md 21.1 / DH-D-UICONV-2 (C76 `ui.render`; M3-C-1 -- lands before any other S21 step that shows model or tool text): new `src/harness/internal/ui/render` turning Markdown into `ui.SafeHTML` through `goldmark` (raw HTML off, passthrough for math) and a `bluemonday` allow-list policy, then `ui.FromSanitizer`, which adds `hx-disable`; add both modules to `src/harness/go.mod` with `go mod tidy` and record their licences in the third-party notice.
-- [ ] The policy strips `id`, `style`, `hx-*`, `data-*`, `on*`, `script`, `form`, `iframe` and every URL scheme other than `http`, `https` and `mailto` (architecture.md C76); links get `rel="noopener noreferrer nofollow"`; images are not fetched (alt text shown); code blocks are escaped text with a language class only.
+- [ ] The policy strips `id`, `style`, `hx-*`, `data-*`, `on*`, `script`, `form`, `iframe` and every URL scheme other than `http`, `https` and `mailto` (architecture.md C76); input is bounded by `render.Config` (`MaxBytes` 1 MiB, `MaxCodeBytes` 256 KiB, ui-conversation.md render.Config) with the catalogue "truncated" notice appended; links get `rel="noopener noreferrer nofollow"`; images are not fetched (alt text shown); code blocks are escaped text with a language class only.
 - [ ] Commit the TC-11g corpus under `ui/render/testdata/corpus` (script tags, `javascript:` URLs, event-handler attributes, `hx-*` attributes, SVG and MathML payloads, nested and unterminated fences, oversized input) with one golden output per case.
 - [ ] Archtest rule (architecture.md sec. 3.4): only `ui/render` imports `goldmark` or `bluemonday`, and `ui.FromSanitizer` is called only from `ui/render`.
 - [ ] Author DH-E-UICONV-2 under `src/harness/internal/testkit/scenarios` (`//go:build scenario`) for its S48 run; its fixtures are this corpus; it is listed, not run (tech-spec sec. 4.5).
@@ -550,9 +552,9 @@ storyId: "harness:DSH-M3"
 - phase-dh-s-20-ui-shell-and-design-system/stage-ui-root-contract-and-page-shell
 
 ### Test Scenarios
-- [ ] Scenario: Hostile corpus renders inert -- Given every case in the committed TC-11g corpus, When `render.Markdown` renders it, Then the output equals its golden, carries `hx-disable` on its root, and contains no `<script`, no `on*=`, `hx-*`, `id` or `style` attribute, no `javascript:` or `data:` URL and no `<svg`/`<math`/`<form`/`<iframe` element (TC-11g) [proof: golden; deps: committed `ui/render/testdata/corpus/*.golden`]
+- [ ] Scenario: Hostile corpus renders inert -- Given every case in the committed TC-11g corpus, When `render.Markdown` renders it, Then the output equals its golden, its root element is the single trusted wrapper `ui.FromSanitizer` adds carrying `hx-disable` (the only permitted `hx-*` attribute, exempt because the host writes it), and below that root it contains no `hx-*` attribute of any kind (every attacker-supplied `hx-*` in the corpus is stripped), no `<script`, no `on*=`, `id` or `style` attribute, no `javascript:` or `data:` URL and no `<svg`/`<math`/`<form`/`<iframe` element (TC-11g) [proof: golden; deps: committed `ui/render/testdata/corpus/*.golden`]
 - [ ] Scenario: Only the sanitizer mints SafeHTML from model text -- Given the tree, When the archtest rule runs, Then `goldmark`/`bluemonday` imports and `ui.FromSanitizer` calls appear only in `internal/ui/render`; a seeded fixture importing `goldmark` in `ui/transcript` fails (TC-10s) [proof: service:go-toolchain; deps: ephemeral package loader]
-- [ ] Scenario: Oversized input is bounded -- Given a 4 MiB Markdown body, When it is rendered, Then rendering stops at the documented byte limit, appends the "truncated" catalogue notice and returns within the time budget (TC-11g) [proof: in-process; deps: none]
+- [ ] Scenario: Oversized input is bounded -- Given a 4 MiB Markdown body with the default `render.Config` (`MaxBytes` = 1,048,576) whose unique marker word starts at byte offset 1,048,577, When it is rendered, Then the marker is absent from the output, a marker placed at offset 1,000,000 is present, and the "truncated" catalogue notice appears exactly once at the end; no timing is asserted (TC-11g) [proof: in-process; deps: none]
 
 ## Stage 4.2: Plain Message Composer
 
@@ -619,7 +621,7 @@ storyId: "harness:DSH-M3"
 
 ### Test Scenarios
 - [ ] Scenario: Stale flush dropped -- Given a `live` tail at `FrameSeq` 7, When flushes for `Seq` 6 and 7 arrive, Then neither changes the tail; `Seq` 8 replaces it; after the attempt settles the position is reset (TC-12g) [proof: in-process; deps: none -- in-memory renderer]
-- [ ] Scenario: Settle without flicker -- Given a replay model emitting 200 frames in 1 s and a tab following the session over loopback, When the reply settles, Then the tab receives at most the budgeted number of `live` events and one `session` event that carries the settled message together with the emptied tail, equal to `ui/transcript/testdata/settle.golden` (TC-12g) [proof: service:loopback-http; deps: ephemeral `httptest` server, replay model from `testkit/model`, in-memory store]
+- [ ] Scenario: Settle without flicker -- Given a replay model emitting 200 frames in 1 s and a tab following the session over loopback, When the reply settles, Then the tab receives at most 11 `live` events (one connect baseline plus at most one per `transcript.Config.LiveMinInterval` = 100 ms over the 1 s reply, ui-conversation.md) and one `session` event that carries the settled message together with the emptied tail, equal to `ui/transcript/testdata/settle.golden` (TC-12g) [proof: service:loopback-http; deps: ephemeral `httptest` server, replay model from `testkit/model`, in-memory store]
 - [ ] Scenario: Reconnect rebuilds the tail -- Given a tab that disconnects mid reply, When it reconnects with `Last-Event-ID` `<sid>:<seq>`, Then it first receives the tail baseline of the running attempt and no event carries a `FrameSeq` cursor (TC-04s) [proof: service:loopback-http; deps: ephemeral server, replay model]
 
 ## Stage 4.6: Tool Cards with Honest States
@@ -705,7 +707,7 @@ storyId: "harness:DSH-M3"
 ## Stage 4.11: Embedded Asset Audit
 
 ### Implementation Steps
-- [ ] impl.md 21.10 / DH-D-WEBAPP-2 (C84 tests in `src/harness/internal/ui/product`): over the embedded tree, every file a page loads is in the manifest with a matching hash, every embedded file is referenced, the manifest is complete with source, version and licence, no source map is embedded, no asset names an external URL, and the total is under the byte budget (DH-T-WEBAPP-3).
+- [ ] impl.md 21.10 / DH-D-WEBAPP-2 (C84 tests in `src/harness/internal/ui/product`): over the embedded tree, every file a page loads is in the manifest with a matching hash, every embedded file is referenced, the manifest is complete with source, version and licence, no source map is embedded, no asset names an external URL, and the total is at most `product.MaxEmbeddedBytes` = 2 MiB (2,097,152 bytes), counted as the sum of the uncompressed sizes of every regular file in the embedded `internal/ui/assets` tree, manifest and licence files included (DH-T-WEBAPP-3; app-web.md DH-ADR-WEBAPP-7 sets this as a source constant from the first measurement, which may lower it, never raise it without a recorded reason).
 
 ### Dependencies
 - phase-dh-s-20-ui-shell-and-design-system/stage-icons-and-product-mark
@@ -713,7 +715,7 @@ storyId: "harness:DSH-M3"
 - phase-dh-s-20-ui-shell-and-design-system/stage-islands-and-import-map
 
 ### Test Scenarios
-- [ ] Scenario: Manifest complete and under budget -- Given the embedded tree, When the audit runs, Then every file has one manifest row with matching hash and licence, every file is referenced by a page or the manifest, no body contains `http://` or `https://`, and the total is under the budget (TC-14a) [proof: in-process; deps: none -- `embed.FS`]
+- [ ] Scenario: Manifest complete and under budget -- Given the embedded tree, When the audit runs, Then every file has one manifest row with matching hash and licence, every file is referenced by a page or the manifest, no body contains `http://` or `https://`, and the summed uncompressed size of every embedded regular file (manifest and licences included) is at most 2,097,152 bytes; a test-only `fstest.MapFS` copy padded to 2,097,153 bytes fails the same check (TC-14a) [proof: in-process; deps: none -- `embed.FS`]
 - [ ] Scenario: Stray asset fails -- Given a fixture `embed.FS` with an unreferenced `extra.js`, When the audit runs, Then it fails naming `extra.js` (TC-14a) [proof: in-process; deps: none -- fixture `embed.FS`]
 
 ## Stage 4.12: Assembled Web Product
@@ -770,7 +772,7 @@ storyId: "harness:DSH-M3"
 ### Test Scenarios
 - [ ] Scenario: Only the creator answers; with nobody the answer is no -- Given an SDK-created session whose tool always asks, a `dsh web` host in Chromium on the same scratch home and a real model route, When the four legs run, Then (1) the browser answer is refused and the SDK `allow` runs the tool with the decided record naming `sdk`, (2) the outcome is `cancelled`, (3) with no terminal the outcome is `unavailable` and the tool body never ran, (4) in a terminal `deny` gives `rejected` with channel `cli` and the tool body never ran; the record row reads `evidence: real-model, result: passed` (DH-E-HUMAN-2; TC-17b) [proof: service:model-route-claude-code; deps: provided signed-in route through the M2 preflight, plus service:chromium via `DSH_BROWSER` and service:dsh-process; a replay run never counts]
 - [ ] Scenario: Shared-profile edits reach the peer and not the other profile -- Given `dsh web` processes A and B on the shared profile and `dsh headless` process C on another profile, all built with the scenario tag on one home, When A changes probe1, A and B edit different fields of probe2 at once, a syntax error is saved into the shared layer and then fixed, and A is killed holding the layer lock before B edits, Then B reports probe1's change within 2 s and C reports none, both probe2 fields are in the file, A and B report the same file:line:col rejection without restarting, both apply the fix, and B's edit succeeds within the lock bound (DH-E-BOOT-2; TC-18b) [proof: service:dsh-process; deps: ephemeral scenario build via `testkit/dshbin` and `testkit/launcher` on a scratch home]
-- [ ] Scenario: Guarded batch refuses before entry -- Given the fixture tree `testdata/entry/m3/m2_open/`, When `harness-gate guarded --story harness:DSH-M3 --stage DH-S-21 --root <tree>` runs, Then it exits non-zero before starting any process and its output equals `testdata/guarded/m3_refused.golden` [proof: golden; deps: committed fixture tree and golden]
+- [ ] Scenario: Guarded batch refuses before entry -- Given the fixture tree `testdata/entry/m3/m2_open/` copied into a temp directory that is `git init`-ed and committed in full, When `harness-gate guarded --story harness:DSH-M3 --lane wsl --stage DH-S-21 --evidence <tmp>/run.txt --root <tree>` runs (evidence outside the tree), Then it exits non-zero at the entry check before starting any process, `<tmp>/run.txt` contains no `row:` line, and its sha-masked output equals `testdata/guarded/m3_refused.golden` [proof: golden; deps: committed fixture tree and golden; ephemeral temp git repo]
 
 ## Stage 4.15: DH-S-21 Stage Record and M3 Open List
 
@@ -799,7 +801,11 @@ storyId: "harness:DSH-M3"
 
 ### Implementation Steps
 - [ ] C86: retarget the operator-step scenarios in `src/harness/internal/testkit/scenarios` (`host_signin_scenario_test.go`, `host_network_scenario_test.go`, `boot_first_page_scenario_test.go`, `human_question_scenario_test.go`, `bundle_egress_scenario_test.go`; `//go:build scenario`) from recorded operator steps to the `internal/testkit/browser` driver of Stage 1.5 and the `internal/testkit/web` harness of Stage 4.13, keeping each scenario's evidence row id.
-- [ ] Add the godog suites at `test/e2e/harness-DSH-M3/` (architecture.md sec. 3.1), mirroring e2e-scenarios.md, one feature per 22.x row id; their step bindings only call into `internal/testkit/scenarios`, each starting with `browser.Require`, and each run writes its row (with `evidence:` and `variant` = browser) into `evidence/DH-S-22.md`.
+- [ ] Scenario bridge (5 files): `src/harness/test/e2e/harness-DSH-M3/bridge_test.go` (`package e2e`, `//go:build e2e`, the M2 suites' pattern of driving the real toolchain through `os/exec`) with `runScenario(t, id, test string)`. Bindings never import `internal/testkit/scenarios` (its scenarios live in `_test.go` files). Execution contract: from `src/harness` it runs `go test -tags scenario -count=1 -json -run '^<test>$' ./internal/testkit/scenarios`, passing `DSH_BROWSER` and the model-route variables through; the step passes only when the process exits 0 and the `test2json` stream has exactly one `pass` for `<test>` and no `fail` or `skip` (a skip, e.g. preflight absent, fails the step and the row records `not run`); its `evidence:` lines and full output are written to `docs/stories/harness-DSH-M3/evidence/runs/DH-S-22-<id>-<sha7>.txt`, and it prints one `row:` line that the operator inserts into `evidence/DH-S-22.md` (the livedoc is never overwritten). Self-tested against `testdata/bridgeprobe` (pass, fail and skip tests under the `scenario` tag).
+- [ ] Features and bindings for 22.1-22.3 (10 files): one `.feature` plus one `_test.go` binding per scenario id -- DH-E-WEBAPP-5, DH-E-HOST-1, DH-E-HOST-2, DH-E-API-2, DH-E-BOOT-1 -- each step calling `runScenario` and the first step running the preflight (`browser.Require`).
+- [ ] Features and bindings for 22.4-22.6 (12 files): DH-E-API-1, DH-E-GOUISTACK-1, DH-E-GOUISTACK-2, DH-E-UICORE-1, DH-E-UICORE-2, DH-E-UICORE-3, same shape.
+- [ ] Features and bindings for 22.7-22.9 (10 files): DH-E-UIKIT-1, DH-E-UIKIT-2, DH-E-UICONV-1, DH-E-UICHAT-5, DH-E-HUMAN-1, same shape.
+- [ ] Features and bindings for 22.10-22.12 (8 files): DH-E-HUMAN-6, DH-E-HUMAN-7, DH-E-BUNDLE-3, DH-E-UIKIT-5, same shape; DH-E-UIKIT-5's binding records `manual` legs only (TC-25m).
 - [ ] Every 22.x run starts with `harness-gate entry --story harness:DSH-M3 --stage DH-S-22` (Stage 1.3), which requires DH-S-21 built with the 21.13 rows passed and DH-S-17 closed; the suite runner refuses to start when it exits non-zero.
 
 ### Dependencies
@@ -807,7 +813,8 @@ storyId: "harness:DSH-M3"
 - phase-m3-entry-and-evidence-scaffolding/stage-chromium-driver-and-preflight
 
 ### Test Scenarios
-- [ ] Scenario: Every 22.x row has one feature -- Given the 22.x rows in `acceptance-index.yaml`, When the catalogue test lists `test/e2e/harness-DSH-M3/*.feature`, Then each row id maps to exactly one feature and each feature's first step is the preflight (C86) [proof: golden; deps: committed index and feature files]
+- [ ] Scenario: Every 22.x row has one feature -- Given the 20 scenario ids of the 22.x rows in `acceptance-index.yaml`, When the catalogue test lists `src/harness/test/e2e/harness-DSH-M3/*.feature`, Then each scenario id maps to exactly one feature with one binding file and each feature's first step is the preflight (C86) [proof: golden; deps: committed index and feature files]
+- [ ] Scenario: Bridge fails closed on skip and failure -- Given `testdata/bridgeprobe` with `TestPass`, `TestFail` and `TestSkip` under the `scenario` tag, When `runScenario` runs each, Then only `TestPass` passes, `TestFail` and `TestSkip` fail the step, each run writes its raw output file under a temp `evidence/runs/` and prints exactly one `row:` line, and no Markdown file is modified [proof: service:go-toolchain; deps: ephemeral -- the real `go` toolchain the gate already requires, temp output dir]
 - [ ] Scenario: Suite refuses before S22 entry -- Given the fixture tree `tools/harness-gate/testdata/entry/m3/m2_closed_s21_open/`, When the suite runner is started with `--root <tree>`, Then it exits non-zero before launching any browser, with the entry output of `m2_closed_s21_open.golden` [proof: golden; deps: committed fixture tree and golden]
 
 ## Stage 5.2: Keyless Lane on a Clean Runner
@@ -820,7 +827,7 @@ storyId: "harness:DSH-M3"
 
 ### Test Scenarios
 - [ ] Scenario: Clean runners pass keyless -- Given a fresh hosted runner per OS with Chrome exported as `DSH_BROWSER` and no secrets, When the lane runs, Then both jobs pass with zero tripwires, each control build fails the lane, and the row reads `passed` with `evidence: replay` and two run links (TC-19s) [proof: service:chromium; deps: provided, hosted-runner Chrome via `DSH_BROWSER`; preflight fails the job when absent]
-- [ ] Scenario: Row needs both OS runs -- Given the fixture tree `testdata/closure/m3/multi_browser/` whose DH-E-WEBAPP-5 row has only the `linux` leg, When `harness-gate ready --story harness:DSH-M3 --stage DH-S-22 --root <tree>` runs, Then it names the owed `windows` leg row as missing [proof: golden; deps: committed fixture tree and `expected.golden`]
+- [ ] Scenario: Row needs both OS runs -- Given the fixture tree `testdata/closure/m3/multi_browser/` whose DH-E-WEBAPP-5 obligation has only its `Linux` variant row (leg `required`), When `harness-gate ready --story harness:DSH-M3 --stage DH-S-22 --root <tree>` runs, Then it names the owed `Windows` variant row as missing [proof: golden; deps: committed fixture tree and `expected.golden`]
 
 ## Stage 5.3: Sign-In Host Reuse and Admission
 
@@ -839,15 +846,18 @@ storyId: "harness:DSH-M3"
 ## Stage 5.4: Launch That Cannot Serve Fails Loudly
 
 ### Implementation Steps
-- [ ] impl.md 22.3 / DH-E-BOOT-1 (TC-23s): with the port taken, the home unwritable and the store locked, `dsh` exits non-zero with a catalogue message and prints no URL; the browser never opens.
+- [ ] impl.md 22.3 / DH-E-BOOT-1 (TC-23s; boot.md DH-E-BOOT-1): binary built from a recorded commit, empty temp home, profile `web`, a second program holding the profile's HTTP port, an overlay giving one optional tool entry an invalid value. (1) Launch with the overlay while the port is held: exit 78 within the start-up bound, stderr names the HTTP entry as required with the bind error and the optional entry with file/line/column and the diagnostic file path, stdout empty, no child process left. (2) Release the port, launch again: readiness with one warning naming the optional entry. (3) Chromium opens the first page with the launch token. (4) Termination signal: exit 0, port free.
+- [ ] Acceptance legs at the acceptance venue (architecture.md TC-23s, line 840): the run executes once on `windows-host` (Windows 11, variant `Windows 11`) and once on `linux-scratch-home` (variant `Linux`), each with Chromium via `DSH_BROWSER` after `browser.Require`; each leg records its own row (leg `required`, `evidence: none`, the recorded commit); a leg whose service is absent records `not run` with the reason, and DH-E-BOOT-1 is passed only when both legs pass.
+- [ ] Add the obligation for both variants to the DH-S-22 closure table (Stage 1.2 shape) and the fixture `testdata/closure/m3/boot1_one_leg/` with only the `Linux` row.
 
 ### Dependencies
 - phase-dh-s-22-acceptance-of-the-web-ui-in-real-browsers/stage-browser-driven-acceptance-scenario-files
 - phase-dh-s-22-acceptance-of-the-web-ui-in-real-browsers/stage-keyless-lane-on-a-clean-runner
 
 ### Test Scenarios
-- [ ] Scenario: Each failure is loud -- Given each of the three failure setups on a temp home, When `dsh` is launched, Then it exits non-zero within 5 s, stderr carries the matching catalogue message, stdout has no URL and no browser process is started (TC-23s) [proof: service:dsh-process; deps: ephemeral built binary via `testkit/dshbin` on `testkit/temphome`]
-- [ ] Scenario: Failure messages pinned -- Given the three failures in en and zh, When their messages are rendered, Then each equals its golden (TC-23s) [proof: golden; deps: committed goldens]
+- [ ] Scenario: Windows 11 leg -- Given the provided `windows-host` (Windows 11) with Chromium passing preflight, an empty temp home, the port held and the invalid overlay, When steps 1-4 run, Then step 1 exits 78 with both entries named on stderr and empty stdout, step 2 reaches readiness with exactly one warning, step 3 shows the first page in Chromium, and step 4 exits 0 with the port free; the `Windows 11` row reads `passed` (TC-23s) [proof: service:windows-host; deps: provided -- operator's Windows 11 machine plus service:chromium via `DSH_BROWSER`; preflight first, row `not run` when absent]
+- [ ] Scenario: Linux leg -- Given the provided `linux-scratch-home` with Chromium passing preflight and the same setup, When steps 1-4 run, Then the same four outcomes hold and the `Linux` row reads `passed` (TC-23s) [proof: service:linux-scratch-home; deps: provided -- Linux host with a scratch home plus service:chromium via `DSH_BROWSER`; preflight first, row `not run` when absent]
+- [ ] Scenario: BOOT-1 needs both legs -- Given the fixture tree `testdata/closure/m3/boot1_one_leg/`, When `harness-gate ready --story harness:DSH-M3 --stage DH-S-22 --root <tree>` runs, Then it names the owed `Windows 11` row of DH-E-BOOT-1 as missing [proof: golden; deps: committed fixture tree and `expected.golden`]
 
 ## Stage 5.5: Event Stream Across Cut Park and Restart
 
@@ -866,7 +876,8 @@ storyId: "harness:DSH-M3"
 ## Stage 5.6: Feature Lifecycle Reconnect and Keyboard in Chromium
 
 ### Implementation Steps
-- [ ] impl.md 22.5 / DH-E-UICORE-1, DH-E-UICORE-2: in Chromium, unloading and reloading a feature group removes and restores its nav item and island without a page reload; a reconnect keeps scroll position and pane sizes.
+- [ ] impl.md 22.5 / DH-E-UICORE-1: in Chromium, unloading and reloading a feature group removes and restores its nav item and island without a page reload.
+- [ ] impl.md 22.6 / DH-E-UICORE-2 (tech-spec sec. 4.2 row 22.6): a page reconnects through offline, hidden-tab, sign-out/sign-in and stream-fault interruptions without losing input or layout -- scroll position, pane sizes and the collapsed panel survive (ui-core.md DH-E-UICORE-2).
 - [ ] impl.md 22.6 / DH-E-UICORE-3: every action reachable by keyboard alone; a rebound shortcut works after reload.
 
 ### Dependencies
@@ -876,6 +887,7 @@ storyId: "harness:DSH-M3"
 
 ### Test Scenarios
 - [ ] Scenario: Feature leaves and returns live -- Given a test feature contributing a nav item and an island, When it is unloaded and reloaded, Then the DOM loses and regains both within 2 s and no navigation occurs (UICORE-1) [proof: service:chromium; deps: provided, lane Chrome via `DSH_BROWSER`]
+- [ ] Scenario: Reconnect keeps scroll and pane sizes -- Given a 1600 px wide Chromium window on a long replay session with `#main` scrolled to `scrollTop` 1200, the aside resized to 420 px and nav collapsed to its 56 px rail, When the driver sets the browser offline for 5 s then online, and separately signs out from a second profile, signs in again and reloads, Then after each the stream state returns to connected, `#main.scrollTop` is within 1 px of 1200, the aside's width is 420 px within 1 px, nav is still the rail, and the second profile shows nav collapsed (UICORE-2) [proof: service:chromium; deps: provided, lane Chrome via `DSH_BROWSER`; values read through the driver]
 - [ ] Scenario: Keyboard only round trip -- Given the driver sending keys only, When it creates a session, sends a message, approves once and rebinds send, Then all succeed and after reload the new binding sends (UICORE-3) [proof: service:chromium; deps: provided, as above]
 
 ## Stage 5.7: Widgets and Appearance in Chromium
@@ -911,7 +923,8 @@ storyId: "harness:DSH-M3"
 
 ### Implementation Steps
 - [ ] impl.md 22.9 / DH-E-HUMAN-1 (TC-24s, flow F4): with the `claude-code` model route, approve once, allow for this session, deny, and check the grant strip; then restart the host and resume the session: the strip is empty and the next matching call asks again (INV-8; grants are never restored).
-- [ ] impl.md 22.10 / DH-E-HUMAN-6 (flow F4b): a timed question passes its deadline, the host is killed and restarted, and the late answer through `question.reply` becomes exactly one user message; a second answer shows the settled answer (`question/reply-queued`). DH-E-HUMAN-7: the same approval answered from two tabs settles once and both tabs show it.
+- [ ] impl.md 22.10 / DH-E-HUMAN-6 (flow F4b): a timed question passes its deadline, the host is killed and restarted, and the late answer through `question.reply` becomes exactly one user message; a second answer shows the settled answer (`question/reply-queued`).
+- [ ] impl.md 22.10 / DH-E-HUMAN-7 (interaction-credentials.md DH-E-HUMAN-7): with the real model, a workspace with sibling directory `S`, preset `workspace-write` and two tabs: (1) a write in `S` with "allow for this session" chosen in tab B happens and logs `grant/created` naming the owner and the `ui` channel; (2) a second write in `S` is `allowed-by-grant` with no prompt while a write outside `S` prompts; (3) the grants panel lists one grant, revoke leaves none and logs `grant/ended` with `revoked`; (4) a third write in `S` prompts; (5) stop, start, resume: the next write in `S` prompts again (grants are never restored).
 - [ ] Replay evidence never satisfies these rows (M3-C-6): the record names the real route and model id.
 
 ### Dependencies
@@ -922,6 +935,7 @@ storyId: "harness:DSH-M3"
 ### Test Scenarios
 - [ ] Scenario: Real model approvals -- Given the `model-route-claude-code` route on the operator machine, When the driver approves once, then allows for session, then denies, Then the tool runs, runs again without prompt, and is refused; after restart and resume the next call prompts again; the row records the model id and `evidence: real-model` (TC-24s) [proof: service:model-route-claude-code; deps: provided, operator's signed-in Claude Code route; run records `not run` when absent]
 - [ ] Scenario: Late answer after restart -- Given the real-model route and Chromium, When the operator answers a timed-out question after the host restart, Then the transcript shows exactly one user message for it and a second answer leaves the card settled (DH-E-HUMAN-6; TC-24s) [proof: service:model-route-claude-code; deps: provided signed-in route plus service:chromium via `DSH_BROWSER`; `not run` when absent]
+- [ ] Scenario: Directory grant lifecycle -- Given the real-model route, Chromium with two tabs, preset `workspace-write` and sibling directory `S`, When the five HUMAN-7 steps run, Then the write in step 1 lands and the log has one `grant/created` (owner, channel `ui`); step 2's write in `S` logs `allowed-by-grant` with no prompt rendered in either tab while the outside write renders a prompt; the grants panel lists exactly one grant then zero, with one `grant/ended` reason `revoked`; steps 4 and 5 each render a prompt (DH-E-HUMAN-7; TC-24s) [proof: service:model-route-claude-code; deps: provided signed-in route plus service:chromium via `DSH_BROWSER`; `not run` when absent]
 - [ ] Scenario: Replay evidence refused -- Given the fixture tree `testdata/closure/m3/real_model_replay/` whose DH-E-HUMAN-1 row reads `evidence: replay`, When `harness-gate ready --story harness:DSH-M3 --stage DH-S-22 --root <tree>` runs, Then it reports "replay evidence cannot close a real-model row" (M3-C-6) [proof: golden; deps: committed fixture tree and `expected.golden`]
 
 ## Stage 5.10: Profile Egress Limited to Model Requests
@@ -972,5 +986,5 @@ storyId: "harness:DSH-M3"
 - phase-dh-s-22-acceptance-of-the-web-ui-in-real-browsers/stage-firefox-and-safari-checklist
 
 ### Test Scenarios
-- [ ] Scenario: Closure line follows the record -- Given the committed record with 22.12 open, When `harness-gate ready --story harness:DSH-M3 --stage DH-S-22` runs, Then it exits non-zero naming the 22.12 rows and DH-E-UICONV-1, so the status line stays `Closure status: open` and `harness-gate close --story harness:DSH-M3 --stage DH-S-22` refuses `not-yet-closed`, and `harness-gate milestone --story harness:DSH-M3` accepts the declaration `M3 reached: no` [proof: golden; deps: committed live record and index; state-relative]
+- [ ] Scenario: Closure line follows the record -- Given the committed record with 22.12 open, When `harness-gate ready --story harness:DSH-M3 --stage DH-S-22` runs, Then it exits non-zero naming the 22.12 rows and DH-E-UICONV-1, so the status line stays `Closure status: open` and `harness-gate close --story harness:DSH-M3 --stage DH-S-22` refuses `not-yet-closed`, `harness-gate records --story harness:DSH-M3` exits 0 (the `M3 reached: no` declaration is valid shape), and `harness-gate milestone --story harness:DSH-M3` exits 1 printing `M3: REFUSED` with 22.12 and DH-E-UICONV-1 among its blockers -- milestone attainment is not claimed [proof: golden; deps: committed live record and index; state-relative]
 - [ ] Scenario: Index not ahead of evidence -- Given `acceptance-index.yaml`, When the index check compares `built-through` with the records, Then no step past the last passed one is marked built [proof: golden; deps: committed index and records]
