@@ -89,9 +89,12 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 		evidence[e.ID] = e.Evidence
 	}
 	seen := map[string]bool{}
-	// replayed marks a real-model scenario with a replay row: recorded, never counted
-	// (M3-C-6, M3-DEC-5).
-	replayed := map[string]bool{}
+	// replayed holds the rows of a real-model scenario whose evidence reads replay:
+	// recorded, never counted (M3-C-6, M3-DEC-5). Each is judged against the rows that
+	// ran for the same variant, venue and leg (ranRow), so a real-model run of another
+	// variant never closes it.
+	var replayed []ScenarioRow
+	ranRow := map[ScenarioRow]bool{}
 	// ran marks a scenario with a counted row that ran and is not a blocker: passed, or a
 	// recorded leg that failed. An "out of scope (<decision>)" row is not a blocker, but
 	// it did not run, so it never covers a scenario or the table on its own.
@@ -133,8 +136,11 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 		}
 		result := r.Get("result")
 		rowEvidence := strings.ToLower(r.Get("evidence"))
+		key := ScenarioRow{id, r.Get("variant"), venue, leg}
 		if evidence[id] == acceptance.EvidenceRealModel && rowEvidence == string(acceptance.EvidenceReplay) {
-			replayed[id] = true
+			if !slices.Contains(replayed, key) {
+				replayed = append(replayed, key)
+			}
 			continue
 		}
 		if rowEvidence == "manual" && passedResult(result) {
@@ -154,15 +160,21 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			}
 			if ok {
 				ran[id] = true
+				ranRow[key] = true
 			}
+		}
+	}
+	for _, k := range replayed {
+		if !ranRow[k] {
+			add("%s: replay evidence cannot close a real-model row (M3-C-6); %s has no real-model row that ran", k.Scenario, rowKeyName(k))
+			flagged[k.Scenario] = true
+			rowBlocked = true
 		}
 	}
 	for _, e := range entry.Scenarios {
 		switch {
 		case !seen[e.ID]:
 			add("%s: listed under %s in %s but has no row in the record; a missing row counts as not run (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
-		case !ran[e.ID] && replayed[e.ID]:
-			add("%s: replay evidence cannot close a real-model row (M3-C-6)", e.ID)
 		case !ran[e.ID] && !flagged[e.ID]:
 			add("%s: listed under %s in %s but no in-scope row ran; out of scope covers a variant, not the scenario (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
 		}
@@ -209,6 +221,11 @@ func evidenceBlockers(name string, r Row) []string {
 		out = append(out, fmt.Sprintf("%s: ran but records no artifacts", name))
 	}
 	return out
+}
+
+// rowKeyName names an owed row in messages: "[variant] (venue v, leg l)".
+func rowKeyName(k ScenarioRow) string {
+	return fmt.Sprintf("[%s] (venue %s, leg %s)", k.Variant, k.Venue, k.Leg)
 }
 
 // rowName is "DH-E-X-n [variant]" for messages; the variant tells two rows of one

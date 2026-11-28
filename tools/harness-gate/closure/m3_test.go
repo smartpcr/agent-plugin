@@ -118,6 +118,11 @@ func TestM3ReplayNeverPassesRealModel(t *testing.T) {
 	if got := naming(s.Ready(x, "DH-S-22", m3Record(t, "open", replay, real), false), "DH-E-HUMAN-1"); len(got) != 0 {
 		t.Errorf("replay and real-model rows: DH-E-HUMAN-1 blockers %q, want none", got)
 	}
+	// A real-model row of another variant does not close the replayed one.
+	firefox := m3Row("DH-E-HUMAN-1", "firefox", "acceptance", "real-model", "passed")
+	if got := naming(s.Ready(x, "DH-S-22", m3Record(t, "open", replay, firefox), false), "DH-E-HUMAN-1"); len(got) != 1 || !containsAll(got[0], "replay evidence cannot close a real-model row (M3-C-6)", "[chromium]") {
+		t.Errorf("replayed chromium, real-model firefox: DH-E-HUMAN-1 blockers %q, want the M3-C-6 blocker naming [chromium]", got)
+	}
 	// Replay evidence counts for a replay entry.
 	uiconv := m3Row("DH-E-UICONV-1", "chromium", "acceptance", "replay", "passed")
 	if got := naming(s.Ready(x, "DH-S-22", m3Record(t, "open", real, uiconv), false), "DH-E-UICONV-1 [chromium]"); len(got) != 0 {
@@ -182,7 +187,7 @@ func TestM3MilestoneGuardedBy(t *testing.T) {
 		{"STORAGE-1 on the wrong lane", m3Row("DH-E-STORAGE-1", "Windows", "guarded", "real-model", "passed"), human2,
 			[]string{"M3 refused", "guarded scenarios of DH-S-19", "DH-E-STORAGE-1 [Linux (WSL)]", "has no row"}},
 		{"HUMAN-2 on replay", storage1, m3Row("DH-E-HUMAN-2", "Linux (WSL)", "guarded", "replay", "passed"),
-			[]string{"M3 refused", "guarded scenarios of DH-S-21", "DH-E-HUMAN-2: replay evidence cannot close a real-model row"}},
+			[]string{"M3 refused", "guarded scenarios of DH-S-21", "DH-E-HUMAN-2: replay evidence cannot close a real-model row", "[Linux (WSL)] (venue guarded, leg required)"}},
 	} {
 		through, p := s.Check(x, records(tc.storage1, tc.human2))
 		if through != "" || len(p) != 1 || !containsAll(p[0], tc.want...) {
@@ -190,6 +195,14 @@ func TestM3MilestoneGuardedBy(t *testing.T) {
 		}
 	}
 	recs := records(storage1, human2)
+	// A real-model run on another lane does not close the replayed Linux (WSL) row.
+	recs["DH-S-19"] = m3Record(t, "open",
+		m3Row("DH-E-STORAGE-1", "Linux (WSL)", "guarded", "replay", "passed"),
+		m3Row("DH-E-STORAGE-1", "Windows", "guarded", "real-model", "passed"))
+	if through, p := s.Check(x, recs); through != "" || len(p) != 1 || !containsAll(p[0], "guarded scenarios of DH-S-19", "DH-E-STORAGE-1: replay evidence cannot close a real-model row", "[Linux (WSL)]") {
+		t.Errorf("replayed Linux (WSL) row, real-model Windows row: built-through %q, problems %q; want the M3-C-6 refusal", through, p)
+	}
+	recs = records(storage1, human2)
 	recs["DH-S-22"] = m3Record(t, "open", s22...)
 	if _, p := s.Check(x, recs); len(p) != 1 || !containsAll(p[0], "M3 refused", "DH-S-22 is not closed", NotYetClosed) {
 		t.Errorf("DH-S-22 open: problems %q, want one naming DH-S-22", p)
