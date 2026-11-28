@@ -197,77 +197,26 @@ func TestParseIndexM2Golden(t *testing.T) {
 	}
 }
 
-// m3Scenarios are the 23 scenarios harness:DSH-M3 executes (tech-spec sec. 4.2) and
-// the 4 it authors to run later (sec. 4.5), with the stage that runs each and its
-// evidence kind (plan Stage 1.1 step 4).
-var m3Scenarios = map[string]struct {
-	stage    string
-	evidence Evidence
-}{
-	"DH-E-STORAGE-1":   {"DH-S-19", EvidenceRealModel},
-	"DH-E-HUMAN-2":     {"DH-S-21", EvidenceRealModel},
-	"DH-E-BOOT-2":      {"DH-S-21", EvidenceNoModel},
-	"DH-E-WEBAPP-5":    {"DH-S-22", EvidenceReplay},
-	"DH-E-HOST-1":      {"DH-S-22", EvidenceNoModel},
-	"DH-E-HOST-2":      {"DH-S-22", EvidenceNoModel},
-	"DH-E-API-2":       {"DH-S-22", EvidenceNoModel},
-	"DH-E-BOOT-1":      {"DH-S-22", EvidenceNoModel},
-	"DH-E-API-1":       {"DH-S-22", EvidenceReplay},
-	"DH-E-GOUISTACK-1": {"DH-S-22", EvidenceReplay},
-	"DH-E-GOUISTACK-2": {"DH-S-22", EvidenceReplay},
-	"DH-E-UICORE-1":    {"DH-S-22", EvidenceReplay},
-	"DH-E-UICORE-2":    {"DH-S-22", EvidenceReplay},
-	"DH-E-UICORE-3":    {"DH-S-22", EvidenceReplay},
-	"DH-E-UIKIT-1":     {"DH-S-22", EvidenceReplay},
-	"DH-E-UIKIT-2":     {"DH-S-22", EvidenceReplay},
-	"DH-E-UICONV-1":    {"DH-S-22", EvidenceReplay},
-	"DH-E-UICHAT-5":    {"DH-S-22", EvidenceReplay},
-	"DH-E-HUMAN-1":     {"DH-S-22", EvidenceRealModel},
-	"DH-E-HUMAN-6":     {"DH-S-22", EvidenceRealModel},
-	"DH-E-HUMAN-7":     {"DH-S-22", EvidenceRealModel},
-	"DH-E-BUNDLE-3":    {"DH-S-22", EvidenceRealModel},
-	"DH-E-UIKIT-5":     {"DH-S-22", EvidenceNoModel},
-	"DH-E-UICONV-2":    {"DH-S-48", EvidenceReplay},
-	"DH-E-API-5":       {"DH-S-48", EvidenceNoModel},
-	"DH-E-UICONV-4":    {"DH-S-39", EvidenceReplay},
-	"DH-E-UICONV-5":    {"DH-S-32", EvidenceReplay},
-}
-
-// TestLiveIndexListsEveryM3Scenario: the committed index lists each scenario of
-// tech-spec sec. 4.2 and 4.5 exactly once, under its stage and with its evidence
-// kind, and built-through is still DH-S-11 (plan Stage 1.1).
-func TestLiveIndexListsEveryM3Scenario(t *testing.T) {
-	root := filepath.Join("..", "..", "..")
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(IndexPath))); err != nil {
-		t.Skipf("not run inside the repository: %v", err)
-	}
-	x, err := ReadIndex(root)
+// TestLiveIndexLoadsUnchanged: the committed index loads through ReadIndex with the
+// parser that knows the evidence key, and lists exactly what it listed before the
+// change (testdata/index_m2.golden), built-through DH-S-11. A missing or unreadable
+// index fails the test. The index is extended with the M3 entries only after this
+// parser change merges (plan Stage 1.1 step 4), which replaces this check with the
+// M3 listing.
+func TestLiveIndexLoadsUnchanged(t *testing.T) {
+	x, err := ReadIndex(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if x.BuiltThrough != "DH-S-11" {
 		t.Errorf("built-through = %s, want DH-S-11", x.BuiltThrough)
 	}
-	if len(m3Scenarios) != 27 {
-		t.Fatalf("m3Scenarios has %d entries, want 23 + 4", len(m3Scenarios))
+	want, err := os.ReadFile(filepath.Join("testdata", "index_m2.golden"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	count := map[string]int{}
-	for _, s := range x.Stages {
-		for _, e := range s.Scenarios {
-			count[e.ID]++
-			want, ok := m3Scenarios[e.ID]
-			if !ok {
-				continue
-			}
-			if s.ID != want.stage || e.Evidence != want.evidence {
-				t.Errorf("%s is under %s with evidence %q, want %s with %q", e.ID, s.ID, e.Evidence, want.stage, want.evidence)
-			}
-		}
-	}
-	for id := range m3Scenarios {
-		if count[id] != 1 {
-			t.Errorf("%s is indexed %d times, want once", id, count[id])
-		}
+	if got := listIndex(x); got != strings.ReplaceAll(string(want), "\r\n", "\n") {
+		t.Errorf("%s lists\n%s\nwant (testdata/index_m2.golden)\n%s", IndexPath, got, want)
 	}
 }
 
