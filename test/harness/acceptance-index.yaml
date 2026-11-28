@@ -26,6 +26,7 @@
 #       - id: DH-E-<AREA>-<n>
 #         authored: DH-S-<n>
 #         credential: none            # none | claude-session | copilot-session
+#         evidence: replay            # optional: replay | real-model | no-model
 #         requires: [DH-S-<n>, ...]   # optional: stages that must be built first
 #
 # credential (required, M1-G-TOOL-16) is the signed-in session the scenario needs.
@@ -39,6 +40,15 @@
 # requires names the stages whose behaviour a scenario authored ahead of them
 # exercises; "harness-gate preflight" refuses to run it until built-through has
 # reached every one, and none may come after the executing stage.
+#
+# evidence (harness:DSH-M3 tech-spec sec. 4.2, "three kinds of evidence, never
+# interchangeable") is the kind of run that passes the scenario: replay (a replay
+# recording, the Given names the replay provider or no model), real-model (only a
+# signed-in run; a replay run of it never counts, M3-C-6, M3-DEC-5) or no-model.
+# real-model needs a credential other than none; replay and no-model need
+# credential none. Every M3 entry states it, with a comment naming its TC row
+# (architecture.md Test & Environment Contract) and venue; M1 and M2 entries leave
+# it unstated.
 
 built-through: DH-S-11
 
@@ -259,47 +269,151 @@ stages:
   DH-S-19:
     # Two processes share the workspace registry; an archive with stop ends the
     # other process's turn (impl.md DH-S-19); authored by Stage 8.2 (impl.md
-    # steps 8.4, 8.5).
+    # steps 8.4, 8.5). TC-07b, venue guarded (step 19.7, Linux (WSL) scratch
+    # home): web host A and command-line B run real model turns on the signed-in
+    # Claude Code route (harness:DSH-M3 tech-spec sec. 4.2).
     - id: DH-E-STORAGE-1
       authored: DH-S-8
-      credential: none
+      credential: claude-session
+      evidence: real-model
   DH-S-21:
     # Two processes on one home and one profile; guarded (impl.md step 21.13).
+    # TC-18b, venue guarded (step 21.13, Linux (WSL)): no model, scenario build.
     - id: DH-E-BOOT-2
       authored: DH-S-6
       credential: none
+      evidence: no-model
+    # Only the session's creator answers its question; with nobody the answer is
+    # no (impl.md step 21.13); authored by harness:DSH-M3 Stage 4.14:
+    # human_creator_scenario_test.go. TC-17b, venue guarded (step 21.13, Chromium
+    # on a Linux (WSL) scratch home), real model.
+    - id: DH-E-HUMAN-2
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+      requires: [DH-S-11, DH-S-16, DH-S-21]
   # Venue: later (DH-S-22, after harness:DSH-M2). M2 authors DH-E-HOST-1,
-  # DH-E-HOST-2 and DH-E-BUNDLE-3 for it (tech-spec sec. 4.5).
+  # DH-E-HOST-2 and DH-E-BUNDLE-3 for it (tech-spec sec. 4.5). harness:DSH-M3 runs
+  # the 20 real-browser scenarios here (venue acceptance, its tech-spec sec. 4.2);
+  # those it authors are written by Stage 5.1.
   DH-S-22:
+    # The keyless browser lane on clean hosted ubuntu-latest and windows-latest
+    # runners (impl.md step 22.1). TC-19s, venue acceptance, replay.
+    - id: DH-E-WEBAPP-5
+      authored: DH-S-22
+      credential: none
+      evidence: replay
     # A launch that cannot serve fails loudly; one that can serves the UI's first
-    # page (impl.md step 22.3); authored in DH-S-6.
+    # page (impl.md step 22.3); authored in DH-S-6. TC-23s, venue acceptance
+    # (Chromium on Windows 11 and Linux), no model.
     - id: DH-E-BOOT-1
       authored: DH-S-6
       credential: none
+      evidence: no-model
     # A question that timed out survives a kill and restart and is answered once
-    # through the inbox (impl.md step 10.9); authored by Stage 10.4.
+    # through the inbox (impl.md step 10.9); authored by Stage 10.4. TC-24s, venue
+    # acceptance (step 22.10, Chromium, E1), real model.
     - id: DH-E-HUMAN-6
       authored: DH-S-10
       credential: claude-session
+      evidence: real-model
       requires: [DH-S-11, DH-S-16, DH-S-21]
     # Sign-in in two browsers, reuse, a closed window, and requests from other
-    # origins refused (impl.md step 22.2); authored in DH-S-15 (Stage 5.9).
+    # origins refused (impl.md step 22.2); authored in DH-S-15 (Stage 5.9). TC-21s,
+    # venue acceptance (Chromium on Windows and Linux), no model.
     - id: DH-E-HOST-1
       authored: DH-S-15
       credential: none
+      evidence: no-model
       requires: [DH-S-16, DH-S-21]
     # The network listener: TLS, a path prefix, a proxy and certificate renewal
-    # (impl.md step 22.2); authored in DH-S-15 (Stage 5.9).
+    # (impl.md step 22.2); authored in DH-S-15 (Stage 5.9). TC-22s, venue
+    # acceptance (E5: a second machine and a trusted TLS proxy), no model.
     - id: DH-E-HOST-2
       authored: DH-S-15
       credential: none
+      evidence: no-model
       requires: [DH-S-16, DH-S-21]
+    # Remote admission from a second machine (impl.md step 22.2). TC-22s, venue
+    # acceptance (E5), no model.
+    - id: DH-E-API-2
+      authored: DH-S-22
+      credential: none
+      evidence: no-model
+    # The event stream across a network cut, a park of the fifth tab and a restart
+    # (impl.md step 22.4). TC-20s, venue acceptance (Chromium), replay.
+    - id: DH-E-API-1
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    - id: DH-E-GOUISTACK-1
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    - id: DH-E-GOUISTACK-2
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    # The page shell with script on and off (impl.md step 22.5), then feature
+    # lifecycle, reconnect and keyboard (step 22.6). TC-20s, venue acceptance
+    # (Chromium), replay.
+    - id: DH-E-UICORE-1
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    - id: DH-E-UICORE-2
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    - id: DH-E-UICORE-3
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    # Widgets and appearance in the gallery (impl.md step 22.7). TC-20s, venue
+    # acceptance (Chromium), replay acceptance (tech-spec sec. 4.2).
+    - id: DH-E-UIKIT-1
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    - id: DH-E-UIKIT-2
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    # The widget checklist in current Firefox and Safari (impl.md step 22.12).
+    # TC-25m, venue acceptance, recorded manual; no model.
+    - id: DH-E-UIKIT-5
+      authored: DH-S-22
+      credential: none
+      evidence: no-model
+    # The transcript and live streaming of a replayed reply (impl.md step 22.8).
+    # TC-20s, venue acceptance (Chromium; UICONV-1 stays open until Firefox and
+    # Safari, M3-DEC-4), replay.
+    - id: DH-E-UICONV-1
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    - id: DH-E-UICHAT-5
+      authored: DH-S-22
+      credential: none
+      evidence: replay
+    # Inline approval (impl.md step 22.9) and directory grants (step 22.10) on the
+    # signed-in route. TC-24s, venue acceptance (Chromium, E1), real model.
+    - id: DH-E-HUMAN-1
+      authored: DH-S-22
+      credential: claude-session
+      evidence: real-model
+    - id: DH-E-HUMAN-7
+      authored: DH-S-22
+      credential: claude-session
+      evidence: real-model
     # The web, headless and sdk profiles send nothing but model requests through a
     # recording proxy (bundle-preset.md DH-E-BUNDLE-3); authored in DH-S-16
-    # (Stage 6.11): bundle_egress_scenario_test.go.
+    # (Stage 6.11): bundle_egress_scenario_test.go. TC-24s, venue acceptance
+    # (step 22.11, Chromium, E1, egress capture), real model.
     - id: DH-E-BUNDLE-3
       authored: DH-S-16
       credential: claude-session
+      evidence: real-model
       requires: [DH-S-16, DH-S-21]
   DH-S-23:
     # An image survives a crash mid-upload, a restart, a fork whose parent is
@@ -325,6 +439,17 @@ stages:
       authored: DH-S-16
       credential: claude-session
       requires: [DH-S-13, DH-S-16, DH-S-27]
+  # Venue: later (DH-S-32). harness:DSH-M3 authors DH-E-UICONV-5 for it (its
+  # tech-spec sec. 4.5): written, compiled and listed, not run.
+  DH-S-32:
+    # Tool cards tell the truth for a real command, a real edit and a hung tool
+    # (ui-conversation.md DH-E-UICONV-5, impl.md step 32.6); authored in DH-S-21
+    # (harness:DSH-M3 Stage 4.6). Venue acceptance at DH-S-32 (a real browser, the
+    # OS sandbox), on a replayed turn: replay.
+    - id: DH-E-UICONV-5
+      authored: DH-S-21
+      credential: none
+      evidence: replay
   DH-S-35:
     # A non-holder follows a session and hands its holder requests (impl.md step
     # 35.7); authored by Stage 7.3 (impl.md step 7.5), which builds the follow.
@@ -410,6 +535,15 @@ stages:
       authored: DH-S-16
       credential: claude-session
       requires: [DH-S-16]
+    # Two browsers see one approval; the first answer wins; a session grant is
+    # offered, listed and revoked, on three systems (ui-conversation.md
+    # DH-E-UICONV-4, impl.md step 39.11); authored in DH-S-21 (harness:DSH-M3
+    # Stage 4.6, tech-spec sec. 4.5), not run in M3. Venue acceptance at DH-S-39
+    # (real sandbox backends), on a replayed turn: replay.
+    - id: DH-E-UICONV-4
+      authored: DH-S-21
+      credential: none
+      evidence: replay
   # Venue: later (DH-S-48, after harness:DSH-M2: the browser preset choice, the
   # settings page and the release archive). M2 authors DH-E-BUNDLE-1, DH-E-BUNDLE-2,
   # DH-E-BUNDLE-4 and DH-E-API-5 for it (tech-spec sec. 4.5).
@@ -436,8 +570,20 @@ stages:
       requires: [DH-S-16, DH-S-48]
     # Disabling the jobs route component removes its routes from a running host
     # (api.md DH-E-API-5); authored in DH-S-16 (Stage 6.11):
-    # api_feature_routes_scenario_test.go.
+    # api_feature_routes_scenario_test.go; completed with API-5 in DH-S-19
+    # (harness:DSH-M3 Stage 2.8, tech-spec sec. 4.5), not run in M3. Venue
+    # acceptance at DH-S-48 (impl.md step 48.12, a real browser), no model.
     - id: DH-E-API-5
       authored: DH-S-16
       credential: none
+      evidence: no-model
       requires: [DH-S-21, DH-S-26, DH-S-48]
+    # Hostile model and tool output is inert in a real browser (ui-conversation.md
+    # DH-E-UICONV-2, impl.md step 48.4); authored in DH-S-21 (harness:DSH-M3 Stage
+    # 4.1, its fixtures the sanitizer corpus of 21.1; tech-spec sec. 4.5), not run
+    # in M3. Venue acceptance at DH-S-48 (every supported browser), on a replayed
+    # session: replay.
+    - id: DH-E-UICONV-2
+      authored: DH-S-21
+      credential: none
+      evidence: replay

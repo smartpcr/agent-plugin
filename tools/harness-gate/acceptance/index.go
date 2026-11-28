@@ -19,13 +19,22 @@
 //	    - id: DH-E-TOOLCHAIN-2
 //	      authored: DH-S-1
 //	      credential: none
+//	  DH-S-19:
+//	    - id: DH-E-STORAGE-1
+//	      authored: DH-S-8
+//	      credential: claude-session
+//	      evidence: real-model
 //	  DH-S-22: []
 //
 // built-through is the last stage built at the commit: every indexed scenario
 // authored at or before it must have its scenario test. Every entry states the
 // signed-in session it needs (credential: none, claude-session or copilot-session;
 // M1-G-TOOL-16), which the preflight checks with the client's own sign-in status
-// command before any scenario starts (signin.go). The file is read by a strict
+// command before any scenario starts (signin.go). An entry may state the kind of
+// evidence that passes it (evidence: replay, real-model or no-model; harness:DSH-M3
+// tech-spec sec. 4.2): real-model needs a credential other than none, replay and
+// no-model need credential none (M3-C-6), and an entry without the line is
+// unstated, as every M1 and M2 entry is. The file is read by a strict
 // line parser that accepts exactly this shape (comments and blank lines aside), so
 // the gate needs no YAML dependency.
 package acceptance
@@ -51,13 +60,65 @@ var (
 )
 
 // Entry is one indexed scenario: its ID, the stage that authors its test, the
-// signed-in session it needs, and the stages that must be built before it runs
-// (none for most entries).
+// signed-in session it needs, the kind of evidence that passes it (unstated for
+// the entries indexed before harness:DSH-M3), and the stages that must be built
+// before it runs (none for most entries).
 type Entry struct {
 	ID         string
 	Authored   string
 	Credential Credential
+	Evidence   Evidence
 	Requires   []string
+}
+
+// Evidence is the kind of evidence that passes an indexed scenario (harness:DSH-M3
+// tech-spec sec. 4.2, "three kinds of evidence, never interchangeable").
+type Evidence string
+
+const (
+	// EvidenceUnstated is an entry without an evidence line (every M1 and M2 entry).
+	EvidenceUnstated Evidence = ""
+	// EvidenceReplay is passed on a replay recording: the scenario's Given names
+	// the replay provider or no model.
+	EvidenceReplay Evidence = "replay"
+	// EvidenceRealModel is passed only by a signed-in run; a replay run of it never
+	// counts (M3-C-6, M3-DEC-5).
+	EvidenceRealModel Evidence = "real-model"
+	// EvidenceNoModel needs neither a model nor a recording.
+	EvidenceNoModel Evidence = "no-model"
+)
+
+// Evidences are the accepted values of an index entry's evidence field.
+var Evidences = []Evidence{EvidenceReplay, EvidenceRealModel, EvidenceNoModel}
+
+// ParseEvidence returns the evidence kind value names.
+func ParseEvidence(value string) (Evidence, error) {
+	e := Evidence(value)
+	if !slices.Contains(Evidences, e) {
+		names := make([]string, len(Evidences))
+		for i, k := range Evidences {
+			names[i] = string(k)
+		}
+		return "", fmt.Errorf("evidence %q is not one of %s", value, strings.Join(names, ", "))
+	}
+	return e, nil
+}
+
+// checkEvidence holds an entry's evidence kind to its credential: a real-model
+// scenario needs a signed-in session, a replay or no-model one needs none
+// (M3-C-6, M3-DEC-5).
+func checkEvidence(e *Entry) error {
+	switch e.Evidence {
+	case EvidenceRealModel:
+		if e.Credential == CredentialNone {
+			return fmt.Errorf("%s: evidence real-model needs a signed-in credential, not none (M3-C-6)", e.ID)
+		}
+	case EvidenceReplay, EvidenceNoModel:
+		if e.Credential != CredentialNone {
+			return fmt.Errorf("%s: evidence %s needs credential none, not %s (M3-C-6)", e.ID, e.Evidence, e.Credential)
+		}
+	}
+	return nil
 }
 
 // Stage is one executing stage of the index and the scenarios it runs.
@@ -144,6 +205,7 @@ func ParseIndex(r io.Reader) (*Index, error) {
 		inStages bool
 		stage    *Stage
 		entry    *Entry
+		evLine   int
 		seen     = map[string]bool{}
 		lineNo   int
 	)
@@ -153,6 +215,11 @@ func ParseIndex(r io.Reader) (*Index, error) {
 		}
 		if entry != nil && entry.Credential == "" {
 			return fmt.Errorf("line %d: %s has no credential (%s)", lineNo, entry.ID, credentialList())
+		}
+		if entry != nil {
+			if err := checkEvidence(entry); err != nil {
+				return fmt.Errorf("line %d: %w", evLine, err)
+			}
 		}
 		entry = nil
 		return nil
@@ -232,6 +299,15 @@ func ParseIndex(r io.Reader) (*Index, error) {
 				return nil, fmt.Errorf("line %d: %s: %w", lineNo, entry.ID, err)
 			}
 			entry.Credential = c
+		case indent == 6 && entry != nil && key == "evidence" && hasColon:
+			if entry.Evidence != EvidenceUnstated {
+				return nil, fmt.Errorf("line %d: %s has two evidence kinds", lineNo, entry.ID)
+			}
+			e, err := ParseEvidence(value)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %s: %w", lineNo, entry.ID, err)
+			}
+			entry.Evidence, evLine = e, lineNo
 		case indent == 6 && entry != nil && key == "requires" && hasColon:
 			if entry.Requires != nil {
 				return nil, fmt.Errorf("line %d: %s has two requires lists", lineNo, entry.ID)
