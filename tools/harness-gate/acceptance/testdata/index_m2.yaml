@@ -1,0 +1,443 @@
+# Acceptance index of the authored real-environment scenarios (DH-E-*).
+#
+# Keyed by the stage that EXECUTES a scenario (impl.md sec. 7.5 governs the
+# placement); each entry lists the authored scenario IDs with the stage that
+# authors their test. Read by tools/harness-gate:
+#
+#   - the scenario-index gate (keyless, every commit): every *_scenario_test.go
+#     ID (//dsh:scenario directive) is listed here exactly once, and every ID
+#     authored at or before built-through has its scenario test;
+#   - "harness-gate require --stage DH-S-n" derives DSH_REQUIRE_SCENARIOS for the
+#     acceptance run of that stage (.github/workflows/harness-scenarios.yml);
+#   - "harness-gate preflight" fails that run when this index and the scenario
+#     tests disagree, a required ID has no test, or the client a required entry's
+#     credential names is not signed in on the host that runs it;
+#   - "harness-gate scenarios --stage DH-S-n --evidence FILE" runs a stage's
+#     scenarios on the development host, where the user is signed in (M1-D-TOOL-6
+#     (a)), as one evidence record: that preflight, then the scenario tests.
+#
+# A stage adds its scenarios here in the same change that authors them, and
+# raises built-through when it closes. Shape (strict; no other YAML is read):
+#
+#   built-through: DH-S-<n>
+#   stages:
+#     DH-S-<n>: []            # no scenario authored for this stage yet
+#     DH-S-<n>:
+#       - id: DH-E-<AREA>-<n>
+#         authored: DH-S-<n>
+#         credential: none            # none | claude-session | copilot-session
+#         requires: [DH-S-<n>, ...]   # optional: stages that must be built first
+#
+# credential (required, M1-G-TOOL-16) is the signed-in session the scenario needs.
+# Under OWNER-2 there is no API key: claude-session is the user's own signed-in
+# Claude Code, checked with "claude auth status --json"; copilot-session the
+# GitHub Copilot CLI, which has no status command at 1.0.115, so such an entry
+# fails the preflight (it fails closed). A scenario with one subtest per client
+# route names claude-session, its must-pass leg; the copilot-cli leg is recorded
+# either way (M1-D-LOOP-6 A) and is not preflighted.
+#
+# requires names the stages whose behaviour a scenario authored ahead of them
+# exercises; "harness-gate preflight" refuses to run it until built-through has
+# reached every one, and none may come after the executing stage.
+
+built-through: DH-S-11
+
+stages:
+  # Venue: guarded (harness:DSH-M2 step 16.8, implementation-plan Stage 6.12): run
+  # on scratch homes inside the build stage DH-S-16, which does not close until they
+  # pass (impl.md sec. 7.4).
+  DH-S-16:
+    # The store's two-process and crash-recovery scenarios, run on scratch homes
+    # (impl.md step 16.8); authored by Stage 7.2 (impl.md steps 7.2, 7.3).
+    - id: DH-E-STORE-1
+      authored: DH-S-7
+      credential: none
+    - id: DH-E-STORE-2
+      authored: DH-S-7
+      credential: none
+    # Deletion and its interrupted finish; guarded, deletion removes data (impl.md
+    # step 16.8); authored by Stage 7.3 (impl.md step 7.6). Until 16.8 passes the
+    # SQLite store is used on scratch homes only.
+    - id: DH-E-STORE-6
+      authored: DH-S-7
+      credential: none
+    # Two dsh processes and an outside editor on one file (filesystem.md
+    # DH-E-FS-3); authored by DH-S-12 (implementation-plan Stage 2.8) against the
+    # SDK boundary, its edits played by the keyless replay provider since DH-S-16
+    # (operator decision fs-scripted-model-vs-replay; Stage 6.12). It needs the
+    # headless launcher (DH-S-16).
+    - id: DH-E-FS-3
+      authored: DH-S-12
+      credential: none
+      requires: [DH-S-16]
+  # Venue: acceptance (harness:DSH-M2 Phase 7, E1: Linux with the signed-in Claude
+  # Code route required and the Copilot CLI route recorded). DH-E-SDK-1 is authored
+  # in DH-S-16 (implementation-plan Stage 6.11) and run here in Stage 7.5.
+  DH-S-17:
+    # The Go client over stdio against the built binary: allow, reject, a question,
+    # a duplicate answer, cancel, a killed host and a resume (sdk.md DH-E-SDK-1);
+    # authored in DH-S-16 (Stage 6.11): sdk_stdio_scenario_test.go.
+    - id: DH-E-SDK-1
+      authored: DH-S-16
+      credential: claude-session
+      requires: [DH-S-16]
+    # Its subjects (the model runtime, the replay helpers) exist from Phase 11;
+    # the file is written by the DH-S-11 authoring step (impl.md DH-S-1 Scenarios),
+    # in Stage 11.4: toolchain_record_replay_scenario_test.go.
+    - id: DH-E-TOOLCHAIN-1
+      authored: DH-S-11
+      credential: claude-session
+    # A running harness following an edit to its profile patch (impl.md step 17.7);
+    # authored with the validated reload of DH-S-6 (step 6.13).
+    - id: DH-E-LOADER-1
+      authored: DH-S-6
+      credential: none
+    # The model runtime on the user's signed-in Claude Code and Copilot CLI
+    # client routes (OWNER-2; re-authored from the DeepSeek API by gap-closure
+    # step 16.5.8, M1-D-CLOSE-4 A): a turn with reasoning and a tool call, a
+    # signed-out client that is never retried nor routed elsewhere, and a real
+    # model titling a session (impl.md DH-S-9 "Scenarios: authored here, run in
+    # DH-S-17"). One subtest per route: claude-code must pass, copilot-cli is
+    # recorded either way (M1-D-LOOP-6 A). Written against the SDK boundary of the
+    # built dsh; they need the agent loop (DH-S-11) and titles and the headless
+    # launcher (DH-S-16).
+    - id: DH-E-LLM-1
+      authored: DH-S-9
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-LLM-3
+      authored: DH-S-9
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-VIEW-1
+      authored: DH-S-9
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    # The guarded pipeline with a real model: two reads and a write the policy asks
+    # about and the answerer rejects (impl.md DH-S-10, "runs DH-S-17,
+    # 17.5"). Written against the SDK boundary; it needs the agent loop (DH-S-11)
+    # and the headless launcher (DH-S-16).
+    - id: DH-E-TOOLS-1
+      authored: DH-S-10
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    # The session's two real-environment scenarios (impl.md DH-S-5, "authored in
+    # DH-S-11", once a real model can be called) and the agent loop's four
+    # (impl.md DH-S-11), written by Stage 11.4 against the SDK boundary and
+    # retargeted onto the user's signed-in Claude Code and Copilot CLI client
+    # routes by gap-closure step 17.4.4 (OWNER-2, M1-D-CLOSE-4 A), together with
+    # DH-E-TOOLCHAIN-1 above: no API key, one subtest per route, claude-code must
+    # pass and copilot-cli is recorded either way (M1-D-LOOP-6 A); the request
+    # checks moved to the client invocation (M1-D-PIPE-4 A). They need the agent
+    # loop (DH-S-11) and the headless launcher (DH-S-16); the two that run a real
+    # shell command across a stop or a kill also need the shell tool (DH-S-13).
+    - id: DH-E-SESSION-1
+      authored: DH-S-11
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-SESSION-2
+      authored: DH-S-11
+      credential: claude-session
+      requires: [DH-S-11, DH-S-13, DH-S-16]
+    - id: DH-E-AGENT-1
+      authored: DH-S-11
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-AGENT-2
+      authored: DH-S-11
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-AGENT-3
+      authored: DH-S-11
+      credential: claude-session
+      requires: [DH-S-11, DH-S-13, DH-S-16]
+    - id: DH-E-AGENT-4
+      authored: DH-S-11
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    # The policy text proved last in DH-S-17 (R-03, sandbox-ssh.md
+    # DH-E-SANDBOX-7): 12 tasks x 3 runs x 3 platform texts on the signed-in
+    # Claude Code route; authored by DH-S-12 (implementation-plan Stage 2.8). It
+    # needs the agent loop (DH-S-11) and the headless launcher (DH-S-16).
+    - id: DH-E-SANDBOX-7
+      authored: DH-S-12
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+  # Venue: acceptance (harness:DSH-M2 Phase 8, E2 operating-system variants; macOS
+  # rows out of scope by decision platforms-windows-wsl).
+  DH-S-18:
+    - id: DH-E-TOOLCHAIN-2
+      authored: DH-S-1
+      credential: none
+    # The watcher, search and durable-replace scenarios of the leaf packages built in
+    # DH-S-4 (impl.md steps 18.7, 18.8, 18.11).
+    - id: DH-E-CHOKIDAR-1
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-CHOKIDAR-2
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-NODEFS-1
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-RIPGREP-1
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-RIPGREP-2
+      authored: DH-S-4
+      credential: none
+    # Linux: a whole process tree is killed (impl.md step 18.3), and a host that
+    # dies leaves a readable report on each OS (step 18.2); authored with the
+    # test kit that closes circle C-1 (DH-S-6, step 6.17).
+    - id: DH-E-EXEC-1
+      authored: DH-S-6
+      credential: none
+    - id: DH-E-HOST-4
+      authored: DH-S-6
+      credential: none
+    # Owed by DH-S-6 under rule 4 (impl.md sec. 7.5 places them in DH-S-18) and
+    # authored late by gap-closure Stage 13.6 (M1-G-CLOSE-7): the host's delegated
+    # scope over a real SSH login (impl.md step 18.3), and stored data another
+    # local user cannot read (step 18.10).
+    - id: DH-E-EXEC-10
+      authored: DH-S-6
+      credential: none
+    - id: DH-E-STORAGE-6
+      authored: DH-S-6
+      credential: none
+    # The fence, a long real-model session and the working directory on real
+    # filesystems (filesystem.md DH-E-FS-1, DH-E-FS-2; session-views.md
+    # DH-E-VIEW-5); authored by DH-S-12 (implementation-plan Stage 2.8) against
+    # the SDK boundary. FS-1 drives the pipeline from a scripted model endpoint
+    # (operator decision fs-scripted-model-vs-replay); FS-2 and VIEW-5 run on the
+    # signed-in Claude Code route and need the agent loop (DH-S-11); VIEW-5 also
+    # reads the sandbox status command (DH-S-13). All need the headless launcher
+    # (DH-S-16).
+    - id: DH-E-FS-1
+      authored: DH-S-12
+      credential: none
+      requires: [DH-S-16]
+    - id: DH-E-FS-2
+      authored: DH-S-12
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-VIEW-5
+      authored: DH-S-12
+      credential: claude-session
+      requires: [DH-S-11, DH-S-13, DH-S-16]
+    # The Linux confinement backends on real machines over SSH (sandbox-ssh.md
+    # DH-E-SANDBOX-1; node-addon-system.md DH-E-NATIVESYSTEM-1 to -4) and an
+    # instruction file changed by a real editor and git (context-compaction-skill.md
+    # DH-E-CONTEXT-2); authored by DH-S-13 (implementation-plan Stage 3.9) against
+    # the SDK boundary, each command one bash call of the scripted model endpoint.
+    # They need the sandbox seam, its status command and the instruction files
+    # (DH-S-13) and the headless launcher (DH-S-16).
+    - id: DH-E-SANDBOX-1
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-1
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-2
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-3
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-4
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-CONTEXT-2
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+  DH-S-19:
+    # Two processes share the workspace registry; an archive with stop ends the
+    # other process's turn (impl.md DH-S-19); authored by Stage 8.2 (impl.md
+    # steps 8.4, 8.5).
+    - id: DH-E-STORAGE-1
+      authored: DH-S-8
+      credential: none
+  DH-S-21:
+    # Two processes on one home and one profile; guarded (impl.md step 21.13).
+    - id: DH-E-BOOT-2
+      authored: DH-S-6
+      credential: none
+  # Venue: later (DH-S-22, after harness:DSH-M2). M2 authors DH-E-HOST-1,
+  # DH-E-HOST-2 and DH-E-BUNDLE-3 for it (tech-spec sec. 4.5).
+  DH-S-22:
+    # A launch that cannot serve fails loudly; one that can serves the UI's first
+    # page (impl.md step 22.3); authored in DH-S-6.
+    - id: DH-E-BOOT-1
+      authored: DH-S-6
+      credential: none
+    # A question that timed out survives a kill and restart and is answered once
+    # through the inbox (impl.md step 10.9); authored by Stage 10.4.
+    - id: DH-E-HUMAN-6
+      authored: DH-S-10
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16, DH-S-21]
+    # Sign-in in two browsers, reuse, a closed window, and requests from other
+    # origins refused (impl.md step 22.2); authored in DH-S-15 (Stage 5.9).
+    - id: DH-E-HOST-1
+      authored: DH-S-15
+      credential: none
+      requires: [DH-S-16, DH-S-21]
+    # The network listener: TLS, a path prefix, a proxy and certificate renewal
+    # (impl.md step 22.2); authored in DH-S-15 (Stage 5.9).
+    - id: DH-E-HOST-2
+      authored: DH-S-15
+      credential: none
+      requires: [DH-S-16, DH-S-21]
+    # The web, headless and sdk profiles send nothing but model requests through a
+    # recording proxy (bundle-preset.md DH-E-BUNDLE-3); authored in DH-S-16
+    # (Stage 6.11): bundle_egress_scenario_test.go.
+    - id: DH-E-BUNDLE-3
+      authored: DH-S-16
+      credential: claude-session
+      requires: [DH-S-16, DH-S-21]
+  DH-S-23:
+    # An image survives a crash mid-upload, a restart, a fork whose parent is
+    # deleted and collection (impl.md DH-S-23); authored by Stage 8.2.
+    - id: DH-E-STORAGE-2
+      authored: DH-S-8
+      credential: none
+  # Venue: later (DH-S-27, after harness:DSH-M2; step 27.8 needs the web UI and the
+  # macOS and Windows backends). M2 authors DH-E-CLI-1 and DH-E-CLI-2 for it in
+  # DH-S-16; they are guarded by their specification ("a stop can lose work").
+  DH-S-27:
+    # One launch command across a second launch, Ctrl-C, termination and a crash
+    # (app-cli.md DH-E-CLI-1); authored in DH-S-16 (Stage 6.11):
+    # cli_launch_scenario_test.go.
+    - id: DH-E-CLI-1
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-16, DH-S-21, DH-S-27]
+    # A headless run on the signed-in route: approval on a terminal, a piped
+    # refusal, --json, Ctrl-C and a resume (app-cli.md DH-E-CLI-2); authored in
+    # DH-S-16 (Stage 6.11): cli_headless_scenario_test.go.
+    - id: DH-E-CLI-2
+      authored: DH-S-16
+      credential: claude-session
+      requires: [DH-S-13, DH-S-16, DH-S-27]
+  DH-S-35:
+    # A non-holder follows a session and hands its holder requests (impl.md step
+    # 35.7); authored by Stage 7.3 (impl.md step 7.5), which builds the follow.
+    - id: DH-E-STORE-5
+      authored: DH-S-7
+      credential: none
+  # Venue: later (DH-S-39, after harness:DSH-M2). M2 authors DH-E-SANDBOX-2,
+  # DH-E-EXEC-7, DH-E-EXEC-8, DH-E-HOST-7, DH-E-HOST-8, DH-E-HOST-9, DH-E-SDK-2 and
+  # DH-E-UTIL-2 for it (tech-spec sec. 4.5).
+  DH-S-39:
+    # All traffic through a TLS-intercepting proxy: the model, a fetched page and an
+    # MCP server over HTTP (impl.md step 39.15); authored in DH-S-6.
+    - id: DH-E-UTIL-1
+      authored: DH-S-6
+      credential: none
+    # A five-megabyte command output bounded and recoverable under a real sandbox,
+    # once per OS (storage.md DH-E-STORAGE-3); authored by Stage 8.3 (impl.md
+    # DH-S-8 step "Author DH-E-STORAGE-3").
+    - id: DH-E-STORAGE-3
+      authored: DH-S-8
+      credential: none
+    # A command that ignores termination stopped at its deadline, leaving no
+    # process, once per OS (tools.md DH-E-TOOLS-3); authored by Stage 10.3
+    # (impl.md DH-S-10 step "Author DH-E-TOOLS-3"). It needs the shell tool
+    # (DH-S-13) and the headless launcher (DH-S-16).
+    - id: DH-E-TOOLS-3
+      authored: DH-S-10
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    # With no Linux backend a confined command does not run and only
+    # danger-full-access runs it, reported unconfined (sandbox-ssh.md
+    # DH-E-SANDBOX-2); authored by Stage 3.9 (impl.md DH-S-13).
+    - id: DH-E-SANDBOX-2
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    # Command strings reach pwsh 7, Windows PowerShell 5.1 and Git's bash as
+    # written; npm.cmd starts only with opt-in and plain arguments; bash never
+    # falls back to WSL (execution.md DH-E-EXEC-7); authored by Stage 3.9. It
+    # starts npm through the process package itself, so it has no requires.
+    - id: DH-E-EXEC-7
+      authored: DH-S-13
+      credential: none
+    # A confined command is confined, and with the backend broken neither a
+    # foreground nor a background call runs (execution.md DH-E-EXEC-8); authored
+    # by Stage 3.9. It needs the shell tool (DH-S-13), the headless launcher
+    # (DH-S-16) and, for the run_in_background call, the job registry
+    # (DH-D-JOBS-1, DH-S-26).
+    - id: DH-E-EXEC-8
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16, DH-S-26]
+    # A command run for the model cannot make itself the host's owner, on three
+    # Linux machines (host-telemetry.md DH-E-HOST-7, impl.md step 39.4); authored
+    # in DH-S-15 (Stage 5.9). It needs the shell tool (DH-S-13), the headless
+    # launcher (DH-S-16) and the web host on one home (DH-S-21).
+    - id: DH-E-HOST-7
+      authored: DH-S-15
+      credential: none
+      requires: [DH-S-13, DH-S-16, DH-S-21]
+    # The same attempt under Seatbelt (DH-E-HOST-8) and under the restricted token
+    # (DH-E-HOST-9), impl.md step 39.4; authored in DH-S-15 (Stage 5.9). They also
+    # need the macOS and Windows backends (DH-S-27).
+    - id: DH-E-HOST-8
+      authored: DH-S-15
+      credential: none
+      requires: [DH-S-13, DH-S-16, DH-S-21, DH-S-27]
+    - id: DH-E-HOST-9
+      authored: DH-S-15
+      credential: none
+      requires: [DH-S-13, DH-S-16, DH-S-21, DH-S-27]
+    # A lost SDK client (killed, closed, stalled) leaves no host and the session
+    # resumes (sdk.md DH-E-SDK-2); authored in DH-S-16 (Stage 6.11):
+    # sdk_client_loss_scenario_test.go.
+    - id: DH-E-SDK-2
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-16]
+    # A required scenario cannot pass by skipping, and its report names the build
+    # (testing.md DH-E-UTIL-2); authored in DH-S-16 (Stage 6.11):
+    # scenario_required_scenario_test.go.
+    - id: DH-E-UTIL-2
+      authored: DH-S-16
+      credential: claude-session
+      requires: [DH-S-16]
+  # Venue: later (DH-S-48, after harness:DSH-M2: the browser preset choice, the
+  # settings page and the release archive). M2 authors DH-E-BUNDLE-1, DH-E-BUNDLE-2,
+  # DH-E-BUNDLE-4 and DH-E-API-5 for it (tech-spec sec. 4.5).
+  DH-S-48:
+    # A one-shot job on its own sign-in, resumed under its recorded preset, and two
+    # presets in one host with an edit mid-turn (bundle-preset.md DH-E-BUNDLE-1,
+    # DH-E-BUNDLE-2); authored in DH-S-16 (Stage 6.11):
+    # bundle_preset_scenario_test.go. No API key exists (tech-spec sec. 4.3): both
+    # run on the signed-in Claude Code route.
+    - id: DH-E-BUNDLE-1
+      authored: DH-S-16
+      credential: claude-session
+      requires: [DH-S-16, DH-S-21, DH-S-48]
+    - id: DH-E-BUNDLE-2
+      authored: DH-S-16
+      credential: claude-session
+      requires: [DH-S-16, DH-S-21, DH-S-48]
+    # The release binary agrees with its own layers on every platform
+    # (bundle-preset.md DH-E-BUNDLE-4); authored in DH-S-16 (Stage 6.11):
+    # bundle_release_scenario_test.go.
+    - id: DH-E-BUNDLE-4
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-16, DH-S-48]
+    # Disabling the jobs route component removes its routes from a running host
+    # (api.md DH-E-API-5); authored in DH-S-16 (Stage 6.11):
+    # api_feature_routes_scenario_test.go.
+    - id: DH-E-API-5
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-21, DH-S-26, DH-S-48]

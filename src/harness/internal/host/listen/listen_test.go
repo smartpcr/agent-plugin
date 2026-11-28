@@ -77,7 +77,7 @@ type peer struct{ id string }
 func (p peer) ID() string                  { return p.id }
 func (p peer) Context() context.Context    { return context.Background() }
 func (p peer) FormToken() string           { return "form-" + p.id }
-func (p peer) Principal() access.Principal { return access.Owner() }
+func (p peer) Principal() access.Principal { return access.OwnerPrincipal() }
 
 func admit(t *testing.T, r *cordis.Context, yes bool) {
 	t.Helper()
