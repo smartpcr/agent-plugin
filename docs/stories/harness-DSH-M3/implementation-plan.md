@@ -166,16 +166,16 @@ storyId: "harness:DSH-M3"
 ## Stage 2.4: Agent StreamFrame Notice
 
 ### Implementation Steps
-- [x] Pulled-forward part of DH-D-AGENT-1 (C65; architecture.md R-03, Q `m3-streamframe-gap`): add `agent.StreamFrame{Session, Turn, Attempt, Kind(Start/Chunk/End), Seq, Text, Reasoning}` beside the notices in `src/harness/internal/agent/events.go`; the driver emits `Start`, one `Chunk` per provider delta and `End` per attempt, with `Seq` strictly increasing within an attempt.
-- [x] Never journal it: the notice goes to observers only; with no observer it is dropped without queueing; a retry starts a new `Attempt` with `Seq` reset to 0.
-- [x] Tests over the in-memory replay model of `internal/testkit/model`, plus one store-backed test that the journal holds no frame record.
+- [ ] Pulled-forward part of DH-D-AGENT-1 (C65; architecture.md R-03, Q `m3-streamframe-gap`): add `agent.StreamFrame{Session, Turn, Attempt, Kind(Start/Chunk/End), Seq, Text, Reasoning}` beside the notices in `src/harness/internal/agent/events.go`; the driver emits `Start`, one `Chunk` per provider delta and `End` per attempt, with `Seq` strictly increasing within an attempt.
+- [ ] Never journal it: the notice goes to observers only; with no observer it is dropped without queueing; a retry starts a new `Attempt` with `Seq` reset to 0.
+- [ ] Tests over the in-memory replay model of `internal/testkit/model`, plus one store-backed test that the journal holds no frame record.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
-- [x] Scenario: Frames arrive in order per attempt -- Given a replay recording with one retried attempt of three deltas each, When an observer collects `agent.StreamFrame` notices, Then it sees `Start, Chunk x3, End` for attempt 1 and for attempt 2, with `Seq` 0..4 in each, and the settled message text equals attempt 2's chunks joined [proof: in-process; deps: none -- in-memory replay model and fake clock]
-- [x] Scenario: Frames are never journaled -- Given a session run on a store in `t.TempDir()` with an observer attached, When the turn settles and the log is read back, Then no stream-frame record exists and the assistant message is present once [proof: service:sqlite-embedded; deps: ephemeral store via `testkit/temphome`]
+- [ ] Scenario: Frames arrive in order per attempt -- Given a replay recording with one retried attempt of three deltas each, When an observer collects `agent.StreamFrame` notices, Then it sees `Start, Chunk x3, End` for attempt 1 and for attempt 2, with `Seq` 0..4 in each, and the settled message text equals attempt 2's chunks joined [proof: in-process; deps: none -- in-memory replay model and fake clock]
+- [ ] Scenario: Frames are never journaled -- Given a session run on a store in `t.TempDir()` with an observer attached, When the turn settles and the log is read back, Then no stream-frame record exists and the assistant message is present once [proof: service:sqlite-embedded; deps: ephemeral store via `testkit/temphome`]
 
 ## Stage 2.5: Stream Hub Tabs and Interests
 

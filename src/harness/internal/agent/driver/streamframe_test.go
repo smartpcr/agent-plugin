@@ -132,6 +132,52 @@ func TestStreamFramesArriveInOrderPerAttempt(t *testing.T) {
 	checkClosed(t, r.sess)
 }
 
+// C65: a reasoning delta is its own Chunk carrying Reasoning (Text empty), in
+// stream order with the text deltas around it.
+func TestStreamFramesCarryReasoningApart(t *testing.T) {
+	root, svc := setup(t)
+	must(svc.Register(root, tool("echo")))
+	frames := observeFrames(t, root)
+	r := newRig(t, rigOptions{root: root, svc: svc, options: scriptedModels(t,
+		fakemodel.Chunks(
+			vocab.BlockStart{Index: 0, Kind: vocab.KindReasoning},
+			vocab.ReasoningDelta{Index: 0, Text: "think "},
+			vocab.ReasoningDelta{Index: 0, Text: "hard"},
+			vocab.BlockEnd{Index: 0, Block: vocab.Block{Kind: vocab.KindReasoning, Reasoning: &vocab.Reasoning{Text: "think hard"}}},
+			vocab.BlockStart{Index: 1, Kind: vocab.KindText},
+			vocab.TextDelta{Index: 1, Text: "answer"},
+			vocab.BlockEnd{Index: 1, Block: vocab.TextBlock("answer")},
+			vocab.UsageChunk{Usage: vocab.Usage{Input: 1, Output: 1}},
+			vocab.Finish{Reason: vocab.FinishStop},
+		),
+	)})
+	r.send(agent.ListNextTurn, "go")
+	r.idle()
+
+	type frame struct {
+		kind            agent.FrameKind
+		seq             int
+		text, reasoning string
+	}
+	want := []frame{
+		{agent.FrameStart, 0, "", ""},
+		{agent.FrameChunk, 1, "", "think "},
+		{agent.FrameChunk, 2, "", "hard"},
+		{agent.FrameChunk, 3, "answer", ""},
+		{agent.FrameEnd, 4, "", ""},
+	}
+	got := frames.all()
+	if len(got) != len(want) {
+		t.Fatalf("%d frames, want %d: %+v", len(got), len(want), got)
+	}
+	for i, f := range got {
+		if g := (frame{f.Kind, f.Seq, f.Text, f.Reasoning}); g != want[i] || f.Attempt != 1 {
+			t.Fatalf("frame %d is %+v, want %+v of attempt 1", i, f, want[i])
+		}
+	}
+	checkClosed(t, r.sess)
+}
+
 // C65, scenario "Frames are never journaled": on the SQLite store of a temp
 // home with an observer attached, the settled turn's log holds no stream-frame
 // record and the assistant message once.
