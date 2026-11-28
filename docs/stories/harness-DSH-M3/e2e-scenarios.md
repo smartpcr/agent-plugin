@@ -52,11 +52,11 @@ amendments already decided and is marked `[binding]`:
 | Phase here | implementation-plan.md | impl.md | Venue | Setup type |
 |---|---|---|---|---|
 | 1 M3 Entry and Evidence Scaffolding | Phase 1 (Stages 1.1-1.5) | M3-DEC-1, sec. 7.3 | gate | inline |
-| 2 DH-S-19 Routes, Access, Event Stream and Conversation API | Phase 2 (Stages 2.1-2.10) | steps 19.1-19.6 | gate | inline |
+| 2 DH-S-19 Routes, Access, Event Stream and Conversation API | Phase 2 (Stages 2.1-2.10) | steps 19.1-19.6 | gate | compose (self-provisioned, no docker) |
 | 3 DH-S-19 Guarded Shared Machine State and Manual Walks | Phase 2 (Stages 2.11, 2.12) | step 19.7, S19 manual checks | guarded, acceptance (TC-26m) | lab-bare-metal |
-| 4 DH-S-20 UI Shell and Design System | Phase 3 (Stages 3.1-3.13) | steps 20.1-20.15 | gate | inline |
-| 5 DH-S-21 Chat, Transcript, Approvals and the Assembled Web Product | Phase 4 (Stages 4.1-4.12, the gate rows of 4.13) | steps 21.1-21.11 | gate | inline |
-| 6 Keyless Browser Lane | Phase 3 Stage 3.3 (Chromium row), Phase 4 Stage 4.13 | step 21.12 | browser-lane | inline |
+| 4 DH-S-20 UI Shell and Design System | Phase 3 (Stages 3.1-3.13) | steps 20.1-20.15 | gate | compose (self-provisioned, no docker) |
+| 5 DH-S-21 Chat, Transcript, Approvals and the Assembled Web Product | Phase 4 (Stages 4.1-4.12, the gate rows of 4.13) | steps 21.1-21.11 | gate | compose (self-provisioned, no docker) |
+| 6 Keyless Browser Lane | Phase 3 Stage 3.3 (Chromium row), Phase 4 Stage 4.13 | step 21.12 | browser-lane (hosted runners as the provided `service:chromium`) | lab-bare-metal |
 | 7 Lane-Machine Runs for DH-S-20 and DH-S-21 | Phase 3 Stage 3.14, Phase 4 Stages 4.14, 4.15 | step 21.13, S20 and S21 manual checks | guarded, acceptance (TC-26m) | lab-bare-metal |
 | 8 DH-S-22 Acceptance in Chromium without a Real Model | Phase 5 Stages 5.1-5.8 | steps 22.1-22.8 | acceptance | lab-bare-metal |
 | 9 DH-S-22 Acceptance with the Signed-In Model | Phase 5 Stages 5.9, 5.10 | steps 22.9-22.11 | acceptance | lab-bare-metal |
@@ -154,11 +154,24 @@ pattern (a missing input fails the scenario naming the variable; it never skips)
 
 ### Gate provisioning in one table
 
-Every `inline` phase runs its required gate scenarios with **no docker, no browser, no
-pre-installed service, no network beyond loopback and no credential**. No phase is
-`compose`: the only persisted store is embedded `modernc.org/sqlite` (already in
-`src/harness/go.mod`) on a file under a `t.TempDir()` home, and architecture.md rule 6
-forbids docker. So no `tests/e2e/<phase>/docker-compose.yml` exists for this story.
+Setup types follow architecture.md: "Only `in-process` and `golden` rows may be
+`inline`. A `service:*` row, ephemeral or provided, is never `inline`."
+- **`inline`** (Phases 1, 11): every required proof is `in-process` or `golden` over
+  committed fixtures; no service at all.
+- **`compose`** (Phases 2, 4, 5): the phase has `service:*` proofs over **ephemeral**
+  services (persisted SQLite records, live loopback listeners, temp trees, child
+  processes). They are self-provisioned in-test with **no docker, no browser, no
+  pre-installed service, no network beyond loopback and no credential**; each helper
+  fails (never skips) when it cannot provision. No connection env-var is defined, so the
+  in-process path is the gate path; the env-var-set path is the hosted CI `harness`
+  job running the same tests. Because architecture.md test-plan rule 6 forbids docker,
+  the `tests/e2e/<phase-slug>/docker-compose.yml` files are named in each Setup and
+  deliberately not created.
+- **`lab-bare-metal`** (Phases 3, 6, 7, 8, 9, 10): the phase needs a **provided**
+  service (table below), which cannot be self-provisioned; its preflight fails the run.
+  Phase 6 is the hosted keyless browser lane: its provided service is the hosted
+  image's Chrome (`service:chromium`), it reads no secret, and lab re-runs use only a
+  runner-registration secret.
 
 | Ephemeral service (architecture.md) | Self-provisioned by | Phases |
 |---|---|---|
@@ -168,8 +181,8 @@ forbids docker. So no `tests/e2e/<phase>/docker-compose.yml` exists for this sto
 | `service:dsh-process` | built or stub binary via `testkit/dshbin`, `testkit/launcher`; reaped by `testkit/procwait` | 5, 6 |
 | `service:go-toolchain` | the lane's Go 1.27.4 (`go list -deps`, archtest package loading) | 1, 2, 4, 5 |
 
-The `lab-bare-metal` phases (3, 7, 8, 9, 10) depend on provided services
-(`service:chromium` on lane machines, `service:model-route-claude-code`,
+The `lab-bare-metal` phases (3, 6, 7, 8, 9, 10) depend on provided services
+(`service:chromium` on hosted lane runners and lane machines, `service:model-route-claude-code`,
 `service:linux-scratch-home`, `service:windows-host`, `service:second-machine`,
 `service:trusted-tls-proxy`, `service:firefox-geckodriver`). Each has a preflight that
 **fails** the run when absent; the row then reads `not run (<service> preflight failed)`
@@ -399,7 +412,13 @@ directory browser and C64 workspace and interaction routes (architecture.md sec.
 TC-04a/s, TC-05s, TC-06a/s, TC-10s. DH-E-API-5 is authored here and runs at DH-S-48.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: none is created. The compose shape here is "service-backed, self-provisioned":
+  the services are `service:sqlite-embedded`, `service:loopback-http`, `service:tempfs`
+  and `service:go-toolchain` (architecture.md "Ephemeral services" table), and
+  architecture.md test-plan rule 6 forbids docker, so `tests/e2e/dh-s-19-routes-access-stream/docker-compose.yml`
+  is deliberately not written. The env-var-set path is the CI `harness` job below,
+  which runs the same tests on the hosted runners; it never starts containers.
 - **Local**: `go -C src/harness test -race -shuffle=on ./internal/host/... ./internal/session/... ./internal/storage/... ./internal/human/... ./internal/archtest/...`
   (or the whole module with `go -C src/harness test -race ./...`); then
   `tools/harness-gate/lanes/win.ps1` on Windows and `tools/harness-gate/lanes/wsl.sh`
@@ -410,14 +429,18 @@ TC-04a/s, TC-05s, TC-06a/s, TC-10s. DH-E-API-5 is authored here and runs at DH-S
 - **Secrets**: none. No model key, no token in any fixture; launch tokens are minted
   per test by the host under test.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: there is no connection env-var. `service:sqlite-embedded` is a
-  `modernc.org/sqlite` file under a `testkit/temphome` home in `t.TempDir()`;
+- **Gate provisioning**: no connection env-var is defined for this phase, so the
+  unset path is the only path and it is fully in-process: `service:sqlite-embedded` is a
+  `modernc.org/sqlite` file under a `testkit/temphome` home in `t.TempDir()` (closed and
+  reopened in-test where a scenario proves persistence or restart);
   `service:loopback-http` is `httptest.NewServer` or the host's own listener on port 0
   of the IPv4 loopback interface; `service:tempfs` is a `t.TempDir()` tree with planted directories and
   symlinks (on Windows a junction where symlink creation is refused, and the test
   records which); timing uses `testkit/clock`; model output comes from the replay
-  layer's `embed.FS` recordings (`internal/testkit/model`). Nothing is skipped when a
-  variable is unset.
+  layer's `embed.FS` recordings (`internal/testkit/model`). Each helper fails the test
+  (never skips) when it cannot provision its service. `in-process` and `golden` rows in
+  this phase (TC-01a, TC-02a/g, TC-03a, TC-04a, TC-06a) need none of these services and
+  run in the same job.
 
 ### Scenarios
 
@@ -521,13 +544,24 @@ TC-04a/s, TC-05s, TC-06a/s, TC-10s. DH-E-API-5 is authored here and runs at DH-S
   When the resume-or-reset decision runs
   Then the stream sends one "reset" event and then the live tail, never a gap
   ```
-- **Scenario:** A fifth stream parks the oldest tab
+- **Scenario:** A fifth stream parks the longest-open stream, not the least recently focused
   ```gherkin
   @TC-04a @proof:in-process @venue:gate @edge
-  Given StreamsPerPeer is 4 and four tabs hold streams for one peer
-  When a fifth tab connects
-  Then the least recently shown tab is sent "parked" and its slot is given to the fifth
-  And when the parked tab is shown again it resumes from its cursor after TabGrace
+  Given StreamsPerPeer is 4 on plain HTTP and one peer holds an attention stream plus four session streams S1..S4 opened in that order on the fake clock
+  And S1, the oldest, belongs to the tab that was focused most recently, while S4, the newest, belongs to a tab that is not focused
+  When a fifth session stream S5 connects
+  Then S1, the longest-open session stream, receives the SSE event named "park" (architecture.md sec. 5.4) and is closed
+  And S2, S3, S4 and S5 stay open, and the attention stream stays open and is never parked
+  And the hub reports S1's stream.Tab with Parked true (the UI's parked state, which is distinct from the wire event name "park")
+  ```
+- **Scenario:** A parked tab resumes with no gap when shown
+  ```gherkin
+  @TC-04a @proof:in-process @venue:gate
+  Given S1 was parked at cursor s1:7 and the session has since appended seq 8..10
+  When S1's tab reconnects within TabGrace with "after=7" and its tab id
+  Then it receives s1:8..s1:10 once each, in order, and no "reset"
+  When instead the fake clock passes TabGrace (2m) plus 1s after its last stream closed
+  Then the tab is dropped and its next stream receives "reset" as its first event
   ```
 - **Scenario:** Reconnect burst answers 429 with Retry-After
   ```gherkin
@@ -536,23 +570,38 @@ TC-04a/s, TC-05s, TC-06a/s, TC-10s. DH-E-API-5 is authored here and runs at DH-S
   When one peer reconnects more times than the burst allows inside the window
   Then the extra request answers 429 with a "Retry-After" header
   ```
-- **Scenario:** Resume after host restart; unrenderable event becomes a placeholder
+- **Scenario:** Resume after a host restart goes reset-first, then new tab, then lossless journal
   ```gherkin
-  @TC-04s @proof:service:loopback-http @proof:service:sqlite-embedded @venue:gate @edge
-  Given a stream at cursor N and the host stopped and restarted on the same temp home
-  When the client reconnects with "Last-Event-ID: N"
-  Then it receives N+1 onward with no duplicate
-  Given a renderer that fails on one event
-  Then that event is sent as a placeholder row and the stream stays open
+  @TC-04s @DH-T-API-21 @proof:service:sqlite-embedded @proof:service:loopback-http @venue:gate @edge
+  Given an in-test host on an ephemeral loopback port over a store file in t.TempDir() with session s1 at seq 14
+  And a client on tab T1 whose cursor is s1:12
+  When the in-test host is stopped and a new host starts on the same home and store file
+  And the client reconnects the old tab with GET /events?tab=T1
+  Then the first event on that stream is "reset", because tabs are memory only and T1 is unknown to the new host
+  And no session event is delivered on the T1 stream before that "reset"
+  When the client's live regions re-request themselves on a new tab T2, registering their interests server side through rq.Tab().Watch
+  And the client opens GET /sessions/s1/live?after=12&tab=T2
+  Then it receives s1:13 and s1:14 exactly once each, in order, read from the store through store.Follow
+  And a request for GET /sessions/s1/live?after=12&tab=T1 also answers "reset" first, so obsolete tab state is never accepted
+  When the same client asks with after=0 against a session of 2500 events
+  Then it receives "reset" first, because the gap exceeds ReplayLimit 2000
+  ```
+- **Scenario:** An unrenderable event becomes a placeholder and never stalls the cursor
+  ```gherkin
+  @TC-04a @DH-T-API-17 @proof:in-process @venue:gate @edge
+  Given a renderer that errors for seq 2
+  When seq 1..3 are delivered
+  Then seq 2 is written as the fallback placeholder with id "s1:2", seq 3 follows, and the stream stays open
   ```
 
 #### Feature: Conversation commands are idempotent (TC-05s; flow F1; DH-T-API-5, -7, -25, -26)
 
 - **Scenario:** One receipt for a double submit
   ```gherkin
-  @TC-05s @proof:service:sqlite-embedded @venue:gate @edge
+  @TC-05s @proof:service:sqlite-embedded @proof:service:loopback-http @venue:gate @edge
   Given a temp home store and a replayed model
-  When two concurrent POST /sessions/{sid}/messages carry the same request id
+  And a host on an ephemeral loopback port with a signed-in cookie and a form token
+  When two concurrent POST /sessions/{sid}/prompt requests (route session.prompt, architecture.md sec. 5.3) carry the same request id
   Then exactly one user message is stored and both answers carry the same receipt
   And the same request id after the turn was claimed, and after the store is reopened, returns that receipt again
   ```
@@ -762,11 +811,16 @@ Implementation-plan Phase 3, Stages 3.1-3.13; impl.md steps 20.1-20.14. C66 `ui.
 script with seven connection states, island loader and import map), C69 contribution
 points, C70 `ui.prefs`, C71 `ui.keys`, C72 kit widgets, C73 `ui.theme`, C74
 `ui.brand`, C75 `ui.gallery` (architecture.md components table). Gate rows: TC-08a,
-TC-08g, TC-09a, TC-02g (islands), TC-10s, TC-14g. The Chromium row of Stage 3.3
+TC-08g, TC-09a, TC-13s (preference persistence, plan Stage 3.7), TC-02g (islands), TC-10s, TC-14g. The Chromium row of Stage 3.3
 ("stalled" state) belongs to the browser lane, Phase 6.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: none is created. The service-backed proof in this phase is the
+  preference store (`service:sqlite-embedded`, TC-13s); it is self-provisioned in-test
+  and architecture.md test-plan rule 6 forbids docker, so
+  `tests/e2e/dh-s-20-ui-shell/docker-compose.yml` is deliberately not written. The
+  env-var-set path is the CI `harness` job below; it starts no containers.
 - **Local**: `go -C src/harness test -race -shuffle=on ./internal/ui/... ./internal/host/web/...`;
   regenerate goldens only deliberately with `go -C src/harness test ./internal/ui/... -update`
   and review the diff; then `tools/harness-gate/lanes/win.ps1` and `lanes/wsl.sh`.
@@ -774,12 +828,15 @@ TC-08g, TC-09a, TC-02g (islands), TC-10s, TC-14g. The Chromium row of Stage 3.3
   `.github/workflows/ci.yml`.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: no connection env-var. Pages are rendered in-process into a
-  buffer (`ui.Render`) and compared with the committed `testdata/*.golden` of each
-  `internal/ui/*` package; preference tests use `modernc.org/sqlite` under a
-  `testkit/temphome` home; the stream-script state machine is tested through its Go
-  model with `testkit/clock`. No browser and no JavaScript runtime (no Node, M3-C-15)
-  is used on the gate; script behaviour in a real engine is proven in Phases 6 and 8.
+- **Gate provisioning**: no connection env-var is defined, so the unset path is the
+  only path. The preference store is `modernc.org/sqlite` on a file under a
+  `testkit/temphome` home in `t.TempDir()`, closed and reopened inside the TC-13s test;
+  the helper fails the test (never skips) when it cannot open the file. Pages are
+  rendered in-process into a buffer (`ui.Render`) and compared with the committed
+  `testdata/*.golden` of each `internal/ui/*` package; the stream-script state machine
+  is tested through its Go model with `testkit/clock`. No browser and no JavaScript
+  runtime (no Node, M3-C-15) is used on the gate; script behaviour in a real engine is
+  proven in Phases 6 and 8.
 
 ### Scenarios
 
@@ -836,7 +893,7 @@ TC-08g, TC-09a, TC-02g (islands), TC-10s, TC-14g. The Chromium row of Stage 3.3
   And htmx 2.0.11 is vendored with eval disabled ("htmx.config.allowEval" false)
   ```
 
-#### Feature: Contributions, preferences and keys (Stages 3.5-3.8, TC-09a)
+#### Feature: Contributions, preferences and keys (Stages 3.5-3.8, TC-09a, TC-13s)
 
 - **Scenario:** A contribution appears and is cleaned up by its epoch
   ```gherkin
@@ -845,13 +902,22 @@ TC-08g, TC-09a, TC-02g (islands), TC-10s, TC-14g. The Chromium row of Stage 3.3
   When the component is unloaded
   Then the next render has no button and the region instance's effects are cleaned once
   ```
-- **Scenario:** Preferences are typed and stored per principal
+- **Scenario:** Preferences survive a store close and reopen (persistence proof)
   ```gherkin
-  @TC-09a @proof:service:sqlite-embedded @venue:gate
-  Given a temp home store and two principals
-  When the first sets Appearance "dark"
-  Then the first principal's next render reads "dark" and the second's reads "system"
-  And a stored value of the wrong type is ignored and reported
+  @TC-13s @proof:service:sqlite-embedded @venue:gate @edge
+  Given a store file in t.TempDir() opened through testkit/temphome and two principals P1 and P2
+  When P1 sets pane.nav.width to 280 and Appearance to "dark"
+  And the store is closed, its in-memory caches are discarded, and a new store is opened on the same file
+  Then P1 reads pane.nav.width 280 and Appearance "dark" from the reopened store
+  And P2 reads the defaults (Appearance "system"), so preferences are stored per principal
+  And a stored string written directly into the int pref pane.nav.width reads the default and is reported
+  ```
+- **Scenario:** Typed preference handles reject wrong types
+  ```gherkin
+  @TC-09a @proof:in-process @venue:gate @edge
+  Given a Pref[bool] named nav.collapsed over an in-memory store
+  When it is decoded from the form value "yes"
+  Then it returns a validation error and the stored value is unchanged
   ```
 - **Scenario:** Keymap conflicts are refused
   ```gherkin
@@ -899,20 +965,29 @@ TC-13a, TC-13s, TC-14a, TC-14s, TC-15s. Authoring checks for DH-E-UICONV-2 (S48)
 DH-E-UICONV-4 (S39), DH-E-UICONV-5 (S32).
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: none is created. Drafts, session grants, late answers and the
+  assembled host persist to `service:sqlite-embedded` and are served on
+  `service:loopback-http` by a `service:dsh-process` child; all are self-provisioned
+  in-test and architecture.md test-plan rule 6 forbids docker, so
+  `tests/e2e/dh-s-21-chat-web-product/docker-compose.yml` is deliberately not written.
+  The env-var-set path is the CI `harness` job below; it starts no containers.
 - **Local**: `go -C src/harness test -race -shuffle=on ./internal/ui/... ./internal/human/... ./internal/host/... ./internal/boot/... ./cmd/dsh/...`;
   then `tools/harness-gate/lanes/win.ps1` and `lanes/wsl.sh`.
 - **CI runner**: GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
   `.github/workflows/ci.yml`.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: no connection env-var. `service:sqlite-embedded` and
+- **Gate provisioning**: no connection env-var is defined, so the unset path is the
+  only path. `service:sqlite-embedded` and
   `service:loopback-http` as in Phase 2; `service:tempfs` for the directory chooser;
   `service:dsh-process` is the binary built by `testkit/dshbin` into `t.TempDir()` and
   started by `internal/testkit/web` (`web.Start(t, opts)`: `dsh web --port 0 --no-open`
-  on a temp `DSH_HOME` with the replay layer), reaped by `testkit/procwait`. TC-15s
+  on a temp `DSH_HOME` with the replay layer), reaped by `testkit/procwait`. Each helper
+  fails the test (never skips) when it cannot provision. TC-15s
   drives the WEBAPP-6 harness itself with a stub `dsh` and a stub browser built from
-  test sources, so no real Chromium is needed on the gate.
+  test sources, so no real Chromium is needed on the gate; the real-Chromium TC-16s
+  proof is Phase 6.
 
 ### Scenarios
 
@@ -1068,28 +1143,50 @@ for closing DH-S-21 but **never a gate row** (M3-C-15): the gate hosts have no b
 Everything runs against the real built `dsh web` with the replay layer and no key.
 
 ### Setup
-- **Type**: inline
+- **Type**: lab-bare-metal
+- **Why this type**: the required proof TC-16s is `service:chromium`, a **provided**
+  service (architecture.md "Provided services": hosted `ubuntu-latest` and
+  `windows-latest` with Chrome preinstalled for `browser-lane`; a pinned Chrome for
+  Testing in `DSH_BROWSER` on lane machines). A provided service is never `inline` and
+  cannot be self-provisioned in-test, so its venue is a provisioned machine whose
+  preflight fails the run. The lane stays its own venue (`@venue:browser-lane`): it is
+  a required check for closing DH-S-21, never a gate row (M3-C-15). Only the golden
+  workflow check below (`@venue:gate`) and TC-15s (Phase 5) run in the gate.
+- **Run contract** (resolves the iteration-1 open question; no new build tag): the
+  TC-16s tests are in `src/harness/internal/testkit/web/lane_test.go` under the
+  repository's existing `//go:build scenario` tag, so the gate's untagged
+  `go test ./...` compiles only TC-15s and never needs a browser. The lane runs
+  `go -C src/harness test -tags scenario -count=1 -json -run '^TestLane' ./internal/testkit/web/...`
+  and passes only when the process exits 0 and every `TestLane*` reports `pass` (a
+  `skip` or `fail` turns the job red).
 - **Local**: install Chrome for Testing at the pinned major, set `DSH_BROWSER` to its
-  binary, then
-  `go -C src/harness test -tags browserlane -count=1 ./internal/testkit/web/...` (the
-  `browserlane` build tag keeps these tests out of the gate's `go test ./...`; the tag
-  name is proposed here and is to be confirmed against plan Stage 4.13).
-  On Windows the same command runs in PowerShell with `$env:DSH_BROWSER`.
-- **CI runner**: GitHub-hosted `ubuntu-latest` and `windows-latest`, workflow
-  `.github/workflows/harness-browser-lane.yml` (jobs `lane-linux`, `lane-windows`), on
-  pull requests touching `src/harness/**`. The hosted images' preinstalled Chrome is
-  exported as `DSH_BROWSER` by a workflow step; no self-hosted runner, no ADO pool.
-- **Secrets**: none. The workflow declares `permissions: contents: read` and no
-  environment; no model key, token or certificate is read.
+  binary, then run the run-contract command from the repository root. On Windows the
+  same command runs in PowerShell with `$env:DSH_BROWSER`.
+- **CI runner**: primary venue is GitHub-hosted `ubuntu-latest` and `windows-latest`,
+  workflow `.github/workflows/harness-browser-lane.yml` (jobs `lane-linux`,
+  `lane-windows`) on pull requests touching `src/harness/**`; a workflow step exports
+  the image's preinstalled Chrome as `DSH_BROWSER`. Operator re-runs on the lane
+  machines use ADO pool `forge-lab-hw` or GitHub self-hosted labels
+  `[self-hosted, linux, wsl, dsh-lane-wsl, dsh-chrome-cft]` and
+  `[self-hosted, windows, dsh-lane-win, dsh-chrome-cft]`, with the pinned Chrome for
+  Testing path in `DSH_BROWSER`.
+- **Secrets**: the lane's tests read **no** secret, model key, token or certificate,
+  and the hosted workflow declares `permissions: contents: read`, no `environment:` and
+  no `secrets.*` reference (pinned by the golden scenario below). Lab re-runs need only
+  runner registration: Azure Key Vault `kv-forge-dsh-lab`, entry `dsh-lab-runner-token`,
+  surfaced through ADO variable group `dsh-m3-lab`; GitHub environment
+  `dsh-m3-browser-lane` with secret `DSH_LAB_RUNNER_TOKEN`, used by the runner host
+  only and never passed to a test step.
 - **Pre-test bootstrap**: `go -C src/harness build -o $DSH_BIN ./cmd/dsh`; export
-  `DSH_BROWSER` from the image's Chrome path; `DSH_TEST_RECONNECT_SCALE=0.05`.
-- **Gate provisioning**: `dsh` is self-provisioned by the test (`testkit/dshbin` when
-  `DSH_BIN` is unset; `web.Start` gives a temp `DSH_HOME`, port 0 and the replay layer);
-  the browser profile is a fresh temp directory. The browser itself is the hosted
-  image's Chrome, treated as part of the runner image like the Go toolchain; when it is
-  absent `browser.Require` fails with `browser/unavailable` (never skip), and the
-  in-gate counterpart that needs no browser is TC-15s in Phase 5 (stub binary, stub
-  browser). See the open question `browser-lane-chrome-provisioning`.
+  `DSH_BROWSER` from the image's Chrome path (or the pinned Chrome for Testing path on
+  a lane machine); `DSH_TEST_RECONNECT_SCALE=0.05`.
+- **Gate provisioning**: not applicable to TC-16s (provided service). The parts the
+  test does provision itself: `dsh` (`testkit/dshbin` when `DSH_BIN` is unset;
+  `web.Start` gives a temp `DSH_HOME`, port 0 and the replay layer) and a fresh browser
+  profile in a temp directory. When the browser is absent or too old,
+  `browser.Require` calls `Fatal` with `browser/unavailable` or `browser/too-old`
+  (never `Skip`), the job is red and the DH-S-21 record reads
+  `not run (service:chromium preflight failed)`.
 
 ### Scenarios
 
@@ -1470,7 +1567,9 @@ its Godog feature under `src/harness/test/e2e/harness-DSH-M3/`; the run output l
 - **Scenario:** A page reconnects through every kind of interruption without losing input or layout
   ```gherkin
   @DH-E-UICORE-2 @TC-20s @proof:service:chromium @venue:acceptance @evidence:replay @browser:chromium @edge
-  Given dsh web with the replay provider; Chromium signed in as the owner on a long session scrolled to its middle with one panel collapsed; a second profile of the same owner
+  Given dsh web with the replay provider; a 1600 px wide Chromium window signed in as the owner on a long replay session; a second profile of the same owner
+  And through the driver, #main is scrolled to scrollTop 1200, the aside pane is resized by dragging its splitter to 420 px wide, and nav is collapsed to its 56 px rail
+  And the driver reads back #main.scrollTop, the aside's getBoundingClientRect().width and the nav width before any interruption, as the baseline
   When (1) offline, a form is submitted; online, it is submitted again
   And (2) the tab is hidden longer than the grace period and shown
   And (3) the second profile signs the browser out
@@ -1479,9 +1578,14 @@ its Godog feature under `src/harness/test/e2e/harness-DSH-M3/`; the run output l
   And (6) a test build whose renderer fails on one marked event receives that event
   And (7) a faultserver proxy ends every stream at once; after the give-up "try again" is chosen; the fault is removed and "try again" is chosen again
   Then (1) the first submit fails visibly with the text kept, the state goes from offline to connected without a reload, and the second submit takes effect once
-  And (2) the tab resumes with no gap
+  And (1) after the browser has been offline for 5 s and is online again, with the stream state back to connected: #main.scrollTop is within 1 px of 1200, the aside width is 420 px within 1 px, and nav is still the 56 px rail
+  And (2) the tab resumes with no gap, and the same three layout values hold within the same bounds
   And (3) the page shows "signed out" and how to start dsh, and sends nothing further
-  And (4) scroll position and the collapsed panel are as they were, and (5) the second profile shows the same collapsed panel
+  And (4) after sign-in and reload, with the stream state connected: #main.scrollTop is within 1 px of 1200, the aside width is 420 px within 1 px (the resized pane size is restored from the stored pane preference, not the default), and nav is still the 56 px rail
+  And (5) the second profile shows nav collapsed to the rail and the aside at 420 px within 1 px
+  And any reading outside these bounds fails the scenario naming the value read, the expected value and the interruption step
+  And (6) a placeholder row replaces the event, later events follow and the stream stays open
+  And (7) the stream retries with growing delays ReconnectGiveUp times, then shows "not live, reload" and stops; the first "try again" repeats once; the second resumes from the cursor with no gap
   And (6) a placeholder row replaces the event, later events follow and the stream stays open
   And (7) the stream retries with growing delays ReconnectGiveUp times, then shows "not live, reload" and stops; the first "try again" repeats once; the second resumes from the cursor with no gap
   # Cleanup: remove the proxy, stop the host, delete the home and both profiles
