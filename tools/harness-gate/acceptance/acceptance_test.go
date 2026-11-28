@@ -197,13 +197,25 @@ func TestParseIndexM2Golden(t *testing.T) {
 	}
 }
 
-// TestLiveIndexLoadsUnchanged: the committed index loads through ReadIndex with the
-// parser that knows the evidence key, and lists exactly what it listed before the
-// change (testdata/index_m2.golden), built-through DH-S-11. A missing or unreadable
-// index fails the test. The index is extended with the M3 entries only after this
-// parser change merges (plan Stage 1.1 step 4), which replaces this check with the
-// M3 listing.
-func TestLiveIndexLoadsUnchanged(t *testing.T) {
+// m3Scenarios are the harness:DSH-M3 index entries and the stage that executes
+// each: the 23 of tech-spec sec. 4.2 and the 4 of sec. 4.5.
+var m3Scenarios = map[string]string{
+	"DH-E-STORAGE-1": "DH-S-19",
+	"DH-E-HUMAN-2":   "DH-S-21", "DH-E-BOOT-2": "DH-S-21",
+	"DH-E-WEBAPP-5": "DH-S-22", "DH-E-HOST-1": "DH-S-22", "DH-E-HOST-2": "DH-S-22", "DH-E-API-2": "DH-S-22",
+	"DH-E-BOOT-1": "DH-S-22", "DH-E-API-1": "DH-S-22", "DH-E-GOUISTACK-1": "DH-S-22", "DH-E-GOUISTACK-2": "DH-S-22",
+	"DH-E-UICORE-1": "DH-S-22", "DH-E-UICORE-2": "DH-S-22", "DH-E-UICORE-3": "DH-S-22",
+	"DH-E-UIKIT-1": "DH-S-22", "DH-E-UIKIT-2": "DH-S-22", "DH-E-UICONV-1": "DH-S-22", "DH-E-UICHAT-5": "DH-S-22",
+	"DH-E-HUMAN-1": "DH-S-22", "DH-E-HUMAN-6": "DH-S-22", "DH-E-HUMAN-7": "DH-S-22", "DH-E-BUNDLE-3": "DH-S-22",
+	"DH-E-UIKIT-5":  "DH-S-22",
+	"DH-E-UICONV-2": "DH-S-48", "DH-E-UICONV-4": "DH-S-39", "DH-E-UICONV-5": "DH-S-32", "DH-E-API-5": "DH-S-48",
+}
+
+// TestLiveIndexListsM3: the committed index lists every harness:DSH-M3 scenario
+// exactly once under its executing stage with its evidence stated, keeps every
+// other entry of testdata/index_m2.golden unchanged, and still reads built-through
+// DH-S-11 (plan Stage 1.1 step 4). A missing or unreadable index fails the test.
+func TestLiveIndexListsM3(t *testing.T) {
 	x, err := ReadIndex(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -211,12 +223,42 @@ func TestLiveIndexLoadsUnchanged(t *testing.T) {
 	if x.BuiltThrough != "DH-S-11" {
 		t.Errorf("built-through = %s, want DH-S-11", x.BuiltThrough)
 	}
+	if len(m3Scenarios) != 27 {
+		t.Fatalf("m3Scenarios has %d entries; want 23 + 4", len(m3Scenarios))
+	}
+	seen := map[string]int{}
+	for _, s := range x.Stages {
+		for _, e := range s.Scenarios {
+			want, ok := m3Scenarios[e.ID]
+			if !ok {
+				continue
+			}
+			seen[e.ID]++
+			if s.ID != want {
+				t.Errorf("%s is under %s; want %s", e.ID, s.ID, want)
+			}
+			if e.Evidence == EvidenceUnstated {
+				t.Errorf("%s states no evidence", e.ID)
+			}
+		}
+	}
+	for id := range m3Scenarios {
+		if seen[id] != 1 {
+			t.Errorf("%s is listed %d times; want once", id, seen[id])
+		}
+	}
 	want, err := os.ReadFile(filepath.Join("testdata", "index_m2.golden"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := listIndex(x); got != strings.ReplaceAll(string(want), "\r\n", "\n") {
-		t.Errorf("%s lists\n%s\nwant (testdata/index_m2.golden)\n%s", IndexPath, got, want)
+	got := strings.Split(listIndex(x), "\n")
+	for _, line := range strings.Split(strings.ReplaceAll(string(want), "\r\n", "\n"), "\n") {
+		if f := strings.Fields(line); len(f) > 1 && m3Scenarios[f[1]] != "" {
+			continue
+		}
+		if !slices.Contains(got, line) {
+			t.Errorf("%s no longer lists %q (testdata/index_m2.golden)", IndexPath, line)
+		}
 	}
 }
 
