@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/guarded"
 )
 
@@ -146,10 +147,29 @@ func TestGuardedUsage(t *testing.T) {
 		{"guarded", "--lane", "macos", "--evidence", "x.txt"},
 		{"guarded", "--lane", "wsl"},
 		{"guarded", "--lane", "wsl", "--stage", "S16", "--evidence", "x.txt"},
+		{"guarded", "--lane", "wsl", "--story", "harness:DSH-M9", "--evidence", "x.txt"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != 2 || stderr.Len() == 0 {
 			t.Errorf("%q: exit %d, stderr %q; want 2 with a reason", args, code, stderr.String())
+		}
+	}
+}
+
+// TestGuardedEntryGateReadsStory: the first gate checks the entry condition of the
+// run's --story, needing only Config.Root; the default story refuses an empty tree
+// naming its prior story, and a story with no entry condition is refused.
+func TestGuardedEntryGateReadsStory(t *testing.T) {
+	tree := t.TempDir()
+	for _, tc := range []struct{ story, want, out string }{
+		{closure.DefaultStory, "harness:DSH-M2: harness:DSH-M1 is not closed", "entry: blocker: "},
+		{"harness:DSH-M3", "story harness:DSH-M3 has no entry condition", ""},
+	} {
+		gate := (&guardedRun{story: tc.story}).gates(&Config{Root: tree})[0]
+		var w bytes.Buffer
+		err := gate.Run(context.Background(), &w)
+		if gate.Name != "entry" || err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(w.String(), tc.out) {
+			t.Errorf("%s: gate %q: %v\n%s\nwant an entry refusal naming %q", tc.story, gate.Name, err, w.String(), tc.want)
 		}
 	}
 }

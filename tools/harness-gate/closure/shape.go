@@ -94,7 +94,78 @@ var Stories = map[string]Story{
 			Guarded:      []string{"DH-E-STORE-1", "DH-E-STORE-2", "DH-E-STORE-6", "DH-E-FS-3"},
 		},
 	},
+	"harness:DSH-M3": {
+		ID:           "harness:DSH-M3",
+		Stages:       []string{"DH-S-19", "DH-S-20", "DH-S-21", "DH-S-22"},
+		BuildStages:  []string{"DH-S-19", "DH-S-20", "DH-S-21"},
+		Deliverables: m3Deliverables, P0: 28, P1: 5,
+		DoneCandidates: []string{
+			// Done when built (local tests only).
+			"DH-D-API-6", "DH-D-UIKIT-9", "DH-D-UIKIT-10",
+			// Done when S22 steps 22.1..22.11 pass.
+			"DH-D-API-2", "DH-D-API-3", "DH-D-UICORE-1", "DH-D-UICORE-2", "DH-D-UIKIT-1", "DH-D-UICHAT-6", "DH-D-WEBAPP-6",
+			// Done only when step 22.12 also passes.
+			"DH-D-UIKIT-2", "DH-D-UIKIT-4", "DH-D-API-4", "DH-D-UICORE-3", "DH-D-UICORE-5", "DH-D-UICORE-4", "DH-D-UICORE-6",
+		},
+		HeldOpen:    []string{"H-5", "H-6", "H-8", "H-9", "H-22"},
+		BuiltIn:     m3BuiltIn,
+		Finishing:   m3Finishing,
+		Obligations: m3Obligations,
+		// tech-spec M3-DOD-7: DH-S-22 closed, and the guarded scenarios of 19.7 and
+		// 21.13 passed in the DH-S-19 and DH-S-21 records.
+		Milestone: Milestone{
+			Name:   "M3",
+			Closed: []string{"DH-S-22"},
+			GuardedBy: map[string][]string{
+				"DH-S-19": {"DH-E-STORAGE-1"},
+				"DH-S-21": {"DH-E-HUMAN-2", "DH-E-BOOT-2"},
+			},
+		},
+	},
 }
+
+// m3BuiltIn is the stage that builds each harness:DSH-M3 deliverable: the
+// "Deliverables built" column of tech-spec sec. 3.2.
+var m3BuiltIn = func() map[string]string {
+	out := map[string]string{}
+	for stage, ids := range map[string][]string{
+		"DH-S-19": {"API-2", "API-3", "API-4", "API-5", "HOST-8", "API-6"},
+		"DH-S-20": {"UICORE-7", "UICORE-1", "UICORE-3", "UICORE-4", "HOST-10", "UICORE-2", "UICORE-5", "UICORE-6",
+			"UIKIT-1", "UIKIT-2", "UIKIT-3", "UIKIT-4", "UIKIT-5", "UIKIT-9", "UIKIT-10"},
+		"DH-S-21": {"UICONV-2", "UICHAT-1", "UICHAT-6", "UICONV-1", "UICONV-3", "UICONV-4", "UICONV-6",
+			"UISIDE-1", "UISIDE-8", "WEBAPP-2", "WEBAPP-1", "WEBAPP-6"},
+	} {
+		for _, id := range ids {
+			out["DH-D-"+id] = stage
+		}
+	}
+	return out
+}()
+
+// m3Finishing is the stage whose closure proves each harness:DSH-M3 done-candidate
+// (tech-spec sec. 3.2, the three "done" classes): its building stage for the three
+// proved by local tests only, DH-S-22 for the rest. The seven that also need step
+// 22.12 finish at DH-S-22 too: its record owes their Firefox and Safari rows.
+var m3Finishing = map[string]string{
+	"DH-D-API-6": "DH-S-19", "DH-D-UIKIT-9": "DH-S-20", "DH-D-UIKIT-10": "DH-S-20",
+	"DH-D-API-2": "DH-S-22", "DH-D-API-3": "DH-S-22", "DH-D-UICORE-1": "DH-S-22", "DH-D-UICORE-2": "DH-S-22",
+	"DH-D-UIKIT-1": "DH-S-22", "DH-D-UICHAT-6": "DH-S-22", "DH-D-WEBAPP-6": "DH-S-22",
+	"DH-D-UIKIT-2": "DH-S-22", "DH-D-UIKIT-4": "DH-S-22", "DH-D-API-4": "DH-S-22", "DH-D-UICORE-3": "DH-S-22",
+	"DH-D-UICORE-5": "DH-S-22", "DH-D-UICORE-4": "DH-S-22", "DH-D-UICORE-6": "DH-S-22",
+}
+
+// m3Deliverables are the 33 deliverables of harness:DSH-M3 tech-spec sec. 3.2, with
+// their priority: the five pulled forward are P1.
+var m3Deliverables = func() map[string]string {
+	out := map[string]string{}
+	for id := range m3BuiltIn {
+		out[id] = "P0"
+	}
+	for _, id := range []string{"API-6", "HOST-10", "UICORE-5", "UICORE-6", "UIKIT-3"} {
+		out["DH-D-"+id] = "P1"
+	}
+	return out
+}()
 
 // m2BuiltIn is the stage that builds each deliverable: the "Delivers" column of
 // tech-spec sec. 3.2.

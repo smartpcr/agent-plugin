@@ -79,7 +79,7 @@
 //	                       (M2-DEC-1, risk M2-R-04): the prior story's records all
 //	                       read closed, its closure record lists every deliverable
 //	                       and built-through has reached its last stage (entry.go)
-//	guarded --lane wsl|windows [--stage DH-S-16] --evidence file
+//	guarded --lane wsl|windows [--stage DH-S-16] [--story s] --evidence file
 //	                       the lane scripts' guarded mode (Stage 6.12, impl.md
 //	                       16.8): entry, require --stage, the lane's selection
 //	                       and inputs, dsh built once, then go test -tags

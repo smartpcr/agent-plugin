@@ -30,7 +30,11 @@ var (
 // Always: every scenario the index lists under stage has a row, every row names a
 // scenario ID and a known leg, and every counted row has passed. "skipped",
 // "blocked", "not run", "failed" and an empty result are not passed (impl.md sec.
-// 7.3; M2-C-2, M2-DEC-3). "out of scope (<decision>)" is not a blocker when the
+// 7.3; M2-C-2, M2-DEC-3), nor is "manual", nor a row whose evidence column reads
+// manual (M3-C-7). A row whose evidence column reads replay never counts for a
+// scenario the index lists with evidence real-model; with no other row that ran, it
+// is the blocker "replay evidence cannot close a real-model row" (M3-C-6).
+// "out of scope (<decision>)" is not a blocker when the
 // decision is one of ScopeDecisions and applies to the row's variant; "out of scope"
 // without a decision, or with an unknown or inapplicable one, is. A recorded leg
 // (M2-DEC-4) counts when it ran, passed or failed.
@@ -79,10 +83,15 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 		}
 	}
 	listed := map[string]bool{}
+	evidence := map[string]acceptance.Evidence{}
 	for _, e := range entry.Scenarios {
 		listed[e.ID] = true
+		evidence[e.ID] = e.Evidence
 	}
 	seen := map[string]bool{}
+	// replayed marks a real-model scenario with a replay row: recorded, never counted
+	// (M3-C-6, M3-DEC-5).
+	replayed := map[string]bool{}
 	// ran marks a scenario with a counted row that ran and is not a blocker: passed, or a
 	// recorded leg that failed. An "out of scope (<decision>)" row is not a blocker, but
 	// it did not run, so it never covers a scenario or the table on its own.
@@ -123,6 +132,16 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			continue
 		}
 		result := r.Get("result")
+		rowEvidence := strings.ToLower(r.Get("evidence"))
+		if evidence[id] == acceptance.EvidenceRealModel && rowEvidence == string(acceptance.EvidenceReplay) {
+			replayed[id] = true
+			continue
+		}
+		if rowEvidence == "manual" && passedResult(result) {
+			add("%s: evidence manual reads %q; a manual run is recorded, never passed, and leaves its step open (M3-C-7)", name, result)
+			flag(id)
+			continue
+		}
 		why, ok := judge(result, r, leg == "recorded")
 		if !ok {
 			add("%s: %s", name, why)
@@ -142,6 +161,8 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 		switch {
 		case !seen[e.ID]:
 			add("%s: listed under %s in %s but has no row in the record; a missing row counts as not run (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
+		case !ran[e.ID] && replayed[e.ID]:
+			add("%s: replay evidence cannot close a real-model row (M3-C-6)", e.ID)
 		case !ran[e.ID] && !flagged[e.ID]:
 			add("%s: listed under %s in %s but no in-scope row ran; out of scope covers a variant, not the scenario (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
 		}
@@ -160,7 +181,13 @@ var Venues = []string{"guarded", "acceptance", "later"}
 // rows need their evidence; "out of scope (<decision>)" and the open results do not.
 func executed(result string) bool {
 	lower := strings.ToLower(strings.TrimSpace(result))
-	return lower == "passed" || strings.HasPrefix(lower, "passed (") || strings.HasPrefix(lower, "failed")
+	return passedResult(result) || strings.HasPrefix(lower, "failed")
+}
+
+// passedResult reports whether a result reads passed.
+func passedResult(result string) bool {
+	lower := strings.ToLower(strings.TrimSpace(result))
+	return lower == "passed" || strings.HasPrefix(lower, "passed (")
 }
 
 // evidenceBlockers are the evidence a row that ran must carry: the environment, the
@@ -275,8 +302,10 @@ func judge(result string, r Row, recorded bool) (string, bool) {
 		return fmt.Sprintf("result %q: blocked is not passed (impl.md sec. 7.3)", result), false
 	case lower == "open":
 		return "result \"open\": open never counts as passed (M2-C-2)", false
+	case lower == "manual" || strings.HasPrefix(lower, "manual (") || strings.HasPrefix(lower, "manual:"):
+		return fmt.Sprintf("result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", result), false
 	}
-	return fmt.Sprintf("unknown result %q; want passed, failed, not run (<reason>), skipped, blocked or out of scope (<decision>)", result), false
+	return fmt.Sprintf("unknown result %q; want passed, failed, not run (<reason>), skipped, blocked, manual or out of scope (<decision>)", result), false
 }
 
 // builtBlockers are the --built conditions: steps, manual checks, owner defaults.

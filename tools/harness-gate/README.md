@@ -999,8 +999,10 @@ above) the script runs `harness-gate guarded --lane wsl|windows --stage DH-S-16
 `docs/stories/harness-DSH-M2/evidence/runs/guarded-<wsl|win>-<sha7>-<stamp>.txt`.
 Its gates, in order, stop at the first failure:
 
-1. `entry`: [Story entry](#story-entry-harness-gate-entry); while harness:DSH-M1
-   is not closed nothing runs (M2-DEC-1).
+1. `entry`: [Story entry](#story-entry-harness-gate-entry) of `--story`
+   (default harness:DSH-M2); while harness:DSH-M1 is not closed nothing runs
+   (M2-DEC-1). `--story harness:DSH-M3` checks the M3 entry instead, and is
+   refused while that story has no entry condition.
 2. `require`: the stage's IDs (`harness-gate require --stage DH-S-16`), checked
    against the index; an ID may require the stage itself (DH-E-FS-3 requires
    DH-S-16) but no later one. The Windows lane drops DH-E-STORE-2 and records

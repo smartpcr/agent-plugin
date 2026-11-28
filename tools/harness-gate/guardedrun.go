@@ -24,13 +24,14 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/guarded"
 )
 
-// "harness-gate guarded --lane wsl|windows --stage DH-S-16 --evidence FILE" is the
+// "harness-gate guarded --lane wsl|windows --stage DH-S-16 [--story s] --evidence FILE" is the
 // guarded mode of the lane scripts (harness:DSH-M2 step 16.8, implementation-plan
 // Stage 6.12; M2-C-1, M2-EN-6): one evidence record (Config.RunEvidence) of the
 // clean checkout whose gates stop at the first failure:
 //
-//   - entry: harness-gate entry, the mandatory first step (M2-DEC-1, risk
-//     M2-R-04): no scenario runs before the prior story is closed;
+//   - entry: harness-gate entry --story (default closure.DefaultStory), the
+//     mandatory first step (M2-DEC-1, risk M2-R-04): no scenario runs before the
+//     prior story is closed;
 //   - require: harness-gate require --stage, the lane's selection (guarded.Select:
 //     the Windows lane records DH-E-STORE-2 out of scope by impl.md 16.8), the
 //     index checked against the scenario tests and every requirement built but
@@ -52,13 +53,19 @@ const guardedTimeout = "90m"
 // dirty tree included), 1 when a gate fails and 0 when every planned scenario
 // passed.
 func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	var laneFlag, stage, evidence string
+	var laneFlag, stage, evidence, story string
 	root, ok := subcommandFlags("guarded", args, stderr, func(f *flag.FlagSet) {
 		f.StringVar(&laneFlag, "lane", "", "the lane running it: wsl or windows")
 		f.StringVar(&stage, "stage", "DH-S-16", "the build stage whose guarded scenarios run")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write (required)")
+		f.StringVar(&story, "story", closure.DefaultStory, "the story whose entry condition is checked first")
 	})
 	if !ok {
+		return 2
+	}
+	story = strings.TrimSpace(story)
+	if _, known := closure.Stories[story]; !known {
+		fmt.Fprintf(stderr, "harness-gate guarded: unknown story %q\n", story)
 		return 2
 	}
 	lane, err := guarded.ParseLane(laneFlag)
@@ -100,7 +107,7 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 2
 	}
 	record := append([]string{"guarded"}, args...)
-	run := &guardedRun{lane: lane, stage: stage, commit: commit, scratch: scratch, probe: signInProbe}
+	run := &guardedRun{story: story, lane: lane, stage: stage, commit: commit, scratch: scratch, probe: signInProbe}
 	code := cfg.RunEvidence(ctx, evidence, commit, record, run.gates, stdout, stderr)
 	// A failed run keeps the scratch tree (TMPDIR, the homes a failing scenario
 	// left and the built dsh) for inspection; only a passing run removes it.
@@ -116,6 +123,7 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 
 // guardedRun is the state one guarded run's gates share.
 type guardedRun struct {
+	story   string // the story whose entry condition the entry gate checks
 	lane    guarded.Lane
 	stage   string
 	commit  string
@@ -131,7 +139,7 @@ type guardedRun struct {
 func (g *guardedRun) gates(c *Config) []Gate {
 	return []Gate{
 		{Name: "entry", Title: "harness-gate entry: the prior story is closed (M2-DEC-1)", Run: func(ctx context.Context, w io.Writer) error {
-			return guardedEntry(c.Root, w)
+			return guardedEntry(c.Root, g.story, w)
 		}},
 		{Name: "require", Title: "harness-gate require --stage " + g.stage + ", the lane's selection and the index", Run: func(ctx context.Context, w io.Writer) error {
 			return g.require(c, w)
@@ -148,11 +156,13 @@ func (g *guardedRun) gates(c *Config) []Gate {
 	}
 }
 
-// guardedEntry is runEntry's check of the default story, as a gate.
-func guardedEntry(root string, w io.Writer) error {
-	e, ok := closure.Entries[closure.DefaultStory]
+// guardedEntry is runEntry's check of story, as a gate. It needs only root, so it is
+// the first gate and runs before any toolchain is used; a story with no entry
+// condition is refused, never skipped.
+func guardedEntry(root, story string, w io.Writer) error {
+	e, ok := closure.Entries[story]
 	if !ok {
-		return fmt.Errorf("story %s has no entry condition", closure.DefaultStory)
+		return fmt.Errorf("story %s has no entry condition", story)
 	}
 	in, err := closure.ReadEntryInputs(root, e)
 	if err != nil {
