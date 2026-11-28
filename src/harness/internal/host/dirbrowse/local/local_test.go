@@ -238,6 +238,32 @@ func TestHugeOffsetIsAnEmptyPage(t *testing.T) {
 			}
 		}
 	}
+
+	// A configured maximum of math.MaxInt lets the limit saturate the window's
+	// end from a small offset; the directory and the roots level still list.
+	big, err := local.New(local.Options{Config: dirbrowse.Config{MaxEntries: math.MaxInt, Roots: []string{root}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, filepath.Join(root, "b"))
+	for _, tc := range []struct {
+		path string
+		off  int
+		want []string
+	}{
+		{root, 0, []string{"a", "b"}},
+		{root, 1, []string{"b"}},
+		{"", 0, []string{resolved(t, root)}},
+	} {
+		l, err := big.List(bg, tc.path, dirbrowse.Window{Offset: tc.off, Limit: math.MaxInt})
+		var names []string
+		for _, e := range l.Entries {
+			names = append(names, e.Name)
+		}
+		if err != nil || l.More || l.Window.Limit != math.MaxInt || !slices.Equal(names, tc.want) {
+			t.Errorf("List(%q, offset %d) = %v more=%v window %+v %v, want %v", tc.path, tc.off, names, l.More, l.Window, err, tc.want)
+		}
+	}
 }
 
 // A failing workspace registry fails List, Create and the roots level instead of

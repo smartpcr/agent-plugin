@@ -114,3 +114,28 @@ func TestWindowNearMaxIntIsPastTheEnd(t *testing.T) {
 		t.Errorf("end = %d", e)
 	}
 }
+
+// A window whose end saturates from a small offset and a math.MaxInt limit (which
+// MaxEntries = math.MaxInt permits) still lists what the directory holds.
+//
+//dsh:test DH-T-HOST-25
+func TestSaturatedEndListsTheDirectory(t *testing.T) {
+	fsys := fstest.MapFS{"a/B/x": &fstest.MapFile{}, "a/c/x": &fstest.MapFile{}, "a/a/x": &fstest.MapFile{}, "a/f.txt": &fstest.MapFile{}}
+	for _, tc := range []struct {
+		off  int
+		want []string
+	}{{0, []string{"a", "B", "c"}}, {1, []string{"B", "c"}}, {3, nil}} {
+		w := dirbrowse.Window{Offset: tc.off, Limit: math.MaxInt}.Bounded(math.MaxInt)
+		if w.Limit != math.MaxInt || w.End() != math.MaxInt {
+			t.Fatalf("window %+v end %d", w, w.End())
+		}
+		got, more, err := dirbrowse.Scan(context.Background(), fsys, "a", w)
+		var names []string
+		for _, e := range got {
+			names = append(names, e.Name)
+		}
+		if err != nil || more || !slices.Equal(names, tc.want) {
+			t.Errorf("offset %d: %v more=%v %v, want %v", tc.off, names, more, err, tc.want)
+		}
+	}
+}

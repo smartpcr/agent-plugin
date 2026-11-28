@@ -18,7 +18,8 @@ import (
 const chunk = 256
 
 // Scan reads window w of the directories of dir in fsys, sorted by case-folded name
-// (ties by the name itself). It keeps at most w.End()+1 entries while it
+// (ties by the name itself). It keeps at most w.End()+1 entries (saturating at
+// math.MaxInt) while it
 // reads, so memory follows the window and not the directory, and more reports a
 // directory beyond the window. Links and other non-plain entries count when they
 // resolve to a directory inside fsys; broken, cyclic and escaping ones are skipped.
@@ -42,13 +43,14 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 	if !ok {
 		return nil, false, herr.Newf(ReasonNotFound, "%s is not a directory", dir)
 	}
+	// keep is one past the window, to see whether more follows; it saturates at
+	// math.MaxInt instead of wrapping. A saturated end says nothing about the
+	// page, which the slicing below decides from what was actually read.
 	end := w.End()
-	if end == math.MaxInt {
-		// No directory holds math.MaxInt entries, so the window starts past the
-		// end; answering at once also keeps keep below from overflowing.
-		return []Entry{}, false, nil
+	keep := end
+	if keep < math.MaxInt {
+		keep++
 	}
-	keep := end + 1
 	h := &largest{}
 	for {
 		if err := ctx.Err(); err != nil {
