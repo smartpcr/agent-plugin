@@ -122,21 +122,21 @@ manual checklist.
 | Session grant | "Allow for this session" for one directory, app or origin; listed and revocable; never outlives the live session | DH-D-UICONV-6; DH-E-HUMAN-7 |
 | Keyless browser lane | CI drives the real built `dsh web` in a real Chromium against a replay recording, with no model key | DH-D-WEBAPP-6; DH-E-WEBAPP-5 |
 | Engine-sensitive | A scenario a UI area marks to run also in current Firefox and Safari (DH-ADR-39) | Step 22.12; sec. 4.4 |
-| Replay vs real model | Replay: a recorded session played back without a key (local evidence). Real model: the user's signed-in Claude Code or Copilot route (decision `models-signed-in-claude-copilot`) | M3-C-6 |
+| Replay vs real model | Replay: a recorded session played back without a key; acceptance evidence where the scenario's "Given" names the replay provider. Real model: the user's signed-in Claude Code or Copilot route (decision `models-signed-in-claude-copilot`) | M3-C-6 |
 | Built / done | Built: code merged, local tests pass, manual check recorded. Done: built, held-open items closed, every proving scenario passed. Never merged | impl.md sec. 1.3 |
 
 ### 1.5 Starting point in the repository (verified on this branch)
 
 | Fact | Value today | Consequence |
 |---|---|---|
-| M1 closure | **Not closed.** Every M1 evidence record reads `Closure status: open`; `harness-gate entry` exits 1 for that reason (`docs/stories/harness-DSH-M2/evidence/DH-S-17.md`, blockers table) | No guarded or acceptance run of this story before M1 closes (M3-DEC-1) |
-| M2 closure | **Not reached.** [M2 closure record](../harness-DSH-M2/evidence/closure.md) reads "M2 reached: no"; DH-S-12..DH-S-18 records all read `Closure status: open`; 28 M2 deliverables read `not built` there, among them HOST-1, HOST-2, API-1 (S15) and BUNDLE-3 (S16) | S19's entry ("S15, S16 built") is not met on the record; S22's entry ("S17 closed") is not met. Risk M3-R-01 |
+| M1 closure | **Not closed.** Every M1 evidence record reads `Closure status: open`; `harness-gate entry` exits 1 for that reason (`docs/stories/harness-DSH-M2/evidence/DH-S-17.md`, blockers table) | No M3 step starts before M1 and M2 close (M3-DEC-1) |
+| M2 closure | **Not reached.** [M2 closure record](../harness-DSH-M2/evidence/closure.md) reads "M2 reached: no"; DH-S-12..DH-S-18 records all read `Closure status: open`; 28 M2 deliverables read `not built` there, among them HOST-1, HOST-2, API-1 (S15) and BUNDLE-3 (S16) | S19's entry ("S15, S16 built") and the story's entry (M2 closed) are not met, so no M3 step may start yet; S22's entry ("S17 closed") is not met. Risk M3-R-01 |
 | [acceptance-index.yaml](../../../test/harness/acceptance-index.yaml) | `built-through: DH-S-11`; entries under `DH-S-19`, `DH-S-21`, `DH-S-22` already exist for STORAGE-1, BOOT-2, BOOT-1, HUMAN-6, HOST-1, HOST-2, BUNDLE-3 | The remaining DH-S-21/-22 entries are work products (sec. 3.4); `built-through` rises only as entry records close |
 | Host plane | `src/harness/internal/host/` has `access`, `assets`, `auth`, `diag`, `launch`, `listen`, `sharing`, `stream`, `web`; `internal/ui/` has only `shell` | All of architecture.md sec. 3.1's `(new)` packages are absent; `(ext)` packages carry the interim M2 contracts |
 | `web` profile | `boot/profile/bundles/web.yml` mounts nine entries: `host.listen`, `storage.db`, `host.auth`, `host.assets`, `host.web`, `host.launch` (profile `web`), `host.access`, `host.stream`, `ui.shell`; its header comment lists the entries later deliverables add (`dirbrowse.local`, the route components, the page components of areas C1 to C7 ...) | Each M3 component adds its entry in the same change; `composed.golden` changes in those steps only (QG) |
 | Modules | `src/harness/go.mod` states `go 1.27.4` and `modernc.org/sqlite v1.62.0`; it has no browser driver, no Markdown and no sanitizer module | Three additions (sec. 7.2 M3-C-11); `go-floor-1-27-4` holds |
 | Scenario code | `internal/testkit/scenarios/` holds `host_signin`, `host_network`, `boot_first_page`, `boot_two_process`, `human_question`, `bundle_egress` scenario files that drive "the browser" through operator-step commands | Retargeted at a real driver (architecture.md C85, C86), not rewritten |
-| Gate lanes | `tools/harness-gate/lanes/win.ps1`, `lanes/wsl.sh`; no browser preflight | Chromium preflight is a work product (Q `m3-chromium-provisioning`) |
+| Gate lanes | `tools/harness-gate/lanes/win.ps1`, `lanes/wsl.sh`; no browser on the gate host | They stay browser-free; Chromium lives only in the `browser-lane` jobs and the guarded batch (M3-C-15; Q `m3-chromium-provisioning`) |
 | `agent.StreamFrame` | Absent from `internal/agent` | Pulled-forward part of AGENT-1 (architecture.md C65, R-03) |
 
 ---
@@ -168,22 +168,34 @@ deliverables can reach *done* here (sec. 3.2 table) or stay *built*.
 
 ### 3.1 Entry decision
 
-**M3-DEC-1 (default until the operator answers `m3-entry-records`).** Rule 1 of
-impl.md sec. 1.4 lets a build stage start when the stages it depends on are *built*.
-On the record, S15 and S16 are not built (sec. 1.5). The default is:
+**M3-DEC-1 (entry is a start condition, not only a closure condition).** impl.md
+sec. 1.4 rule 1: "A build stage may start when every stage it depends on is *built*
+(its exit evidence is recorded)." Each stage's entry line names those stages, and
+architecture.md sec. 0 sets the story's entry prerequisite as **M2 closed** (DH-S-17,
+DH-S-18 records `closed`; the 16.8 guarded batch passed). This story adopts both,
+with no exception:
 
-1. S19, S20 and S21 **code** may be written and merged now, against the M2 contracts
-   that exist in the tree (`host/*`, `session/query`, `human`, `agent`), because
-   impl.md's entry rule constrains closure evidence, and the code they depend on is
-   present.
-2. **No S19, S20 or S21 stage record may read `built`** until the DH-S-15 and DH-S-16
-   records read `built` (`harness-gate ready --stage DH-S-1x --built` passes).
-3. **No guarded scenario (19.7, 21.13) runs** before M1 is closed (M2-DEC-1 carried:
-   `harness-gate entry` refuses). **No S22 scenario runs** before the DH-S-17 record
-   reads `closed` (DH-S-22 "Entry").
-4. A change M3 needs in an M2 contract (the `web.Route` migration, `OwnerPrincipal()`)
-   migrates every M2 caller in the same commit (architecture.md R-02), so M2's own
-   records are not invalidated.
+| Stage | May **start** (first step merged) only when | Source |
+|---|---|---|
+| Story as a whole | M2 closed: DH-S-17 and DH-S-18 records read `closed`, the 16.8 guarded batch passed (which itself needs M1 closed) | architecture.md sec. 0 "Entry prerequisite" |
+| DH-S-19 | DH-S-15, DH-S-16, DH-S-11, DH-S-8, DH-S-9 records read `built` | impl.md DH-S-19 "Entry" |
+| DH-S-20 | DH-S-19, DH-S-14, DH-S-6 records read `built` | impl.md DH-S-20 "Entry" |
+| DH-S-21 | DH-S-19, DH-S-20, DH-S-16, DH-S-10 records read `built` | impl.md DH-S-21 "Entry" |
+| DH-S-22 | DH-S-21 built with 21.13 passed; DH-S-17 `closed` | impl.md DH-S-22 "Entry" |
+
+Consequences, stated once and used everywhere in this file:
+
+1. On this branch none of these conditions holds (sec. 1.5: M2 reached "no"; S15 and
+   S16 not built; S17, S18 open). **No M3 step starts until they hold.** Writing M3
+   code ahead of entry is not authorized by this document; only the operator can
+   grant such an exception, through `m3-entry-records` (sec. 10).
+2. "Built" is checked by `harness-gate ready --stage DH-S-n --built`, not by the
+   presence of code in the tree.
+3. The guarded scenarios (19.7, 21.13) additionally pass `harness-gate entry`
+   (impl.md sec. 7.4).
+4. When work starts, a change M3 needs in an M2 contract (the `web.Route` migration,
+   `OwnerPrincipal()`) migrates every M2 caller in the same commit (architecture.md
+   R-02), so M2's records are not invalidated.
 
 ### 3.2 Stages and size
 
@@ -193,7 +205,7 @@ On the record, S15 and S16 are not built (sec. 1.5). The default is:
 | [DH-S-20](../../harness/impl.md#dh-s-20) | build | 15 (20.1..20.15) | 15: UICORE-7, -1, -3, -4, HOST-10, UICORE-2, -5, -6, UIKIT-1, -2, -3, -4, -5, -9, -10 | HOST-10, UICORE-5, UICORE-6, UIKIT-3 | HOST-10 (H-9), UIKIT-3 (H-22) | none | UICORE-1, -2, -3; UIKIT-1, -2, -5; GOUISTACK-1, -2 |
 | [DH-S-21](../../harness/impl.md#dh-s-21) | build | 13 (21.1..21.13) | 12: UICONV-2, UICHAT-1, UICHAT-6, UICONV-1, -3, -4, -6, UISIDE-1, UISIDE-8, WEBAPP-2, WEBAPP-1, WEBAPP-6 | none | UICONV-1 (H-8) | DH-E-HUMAN-2, DH-E-BOOT-2 (21.13) | UICONV-1, UICHAT-5, HUMAN-1, -6, -7, WEBAPP-5 and the browser forms of HOST-1, HOST-2, BOOT-1, BUNDLE-3 |
 | [DH-S-22](../../harness/impl.md#dh-s-22) | acceptance | 12 (22.1..22.12) | none | -- | -- | -- | runs 20 |
-| **Total** | | **47** | **33** (28 P0, 5 P1) | 5 | 5 deliverables, 5 items (H-5, H-6, H-8, H-9, H-22) | 3 | 20 |
+| **Total** | | **47** | **33** (28 P0, 5 P1) | 5 | 4 deliverables (API-5, HOST-10, UIKIT-3, UICONV-1) via 5 items (H-5, H-6, H-8, H-9, H-22) | 3 | 20 |
 
 **Which of the 33 can be *done* at M3** (computed from the ledger's `proof` and
 `proves` fields and the stage of each scenario in impl.md sec. 7.5):
@@ -213,8 +225,8 @@ HOST-1 (via DH-E-HOST-1, -2 at 22.2). The M3 closure record (sec. 3.4 item 8) ca
 one row for each.
 
 **Size.** 47 steps, 33 deliverables, 3 guarded and 20 acceptance scenarios executed,
-4 more authored for later stages, 3 new third-party modules, a new test driver and two
-lane preflights, in 13 story points. M2, the previous milestone, is not yet closed.
+4 more authored for later stages, 3 new third-party modules, a new test driver and a
+`browser-lane` CI venue, in 13 story points. M2, the previous milestone, is not yet closed.
 See M3-R-09 and `m3-story-split`.
 
 ### 3.3 Order and parallelism
@@ -225,11 +237,11 @@ impl.md's stage numbering is the order (sec. 3.1). Inside the story:
    (19.1, 19.2) before any handler; the event stream (19.3); the conversation routes
    (19.4); then the directory chooser and project routes (19.5, 19.6); guarded 19.7
    last, because the HTTP routes are the first way it can add a workspace and archive.
-2. **S20 may start when S19's contracts (19.1..19.3) are merged**, not when S19 closes:
-   its entry needs S19 built for closure, but its language and shell steps (20.1,
-   20.2) use only the request and response contract. Its sequence is fixed: language
-   and shell; connection state; inventory and contribution points; preferences and
-   keyboard; partials and stylesheet; widgets and layout; the gallery last.
+2. **S20 starts only when the DH-S-19 record reads `built`** (with DH-S-14 and DH-S-6;
+   sec. 3.1). There is no early start on merged S19 contracts. Its sequence is fixed:
+   language and shell; connection state; inventory and contribution points;
+   preferences and keyboard; partials and stylesheet; widgets and layout; the gallery
+   last.
 3. **S21 after S19 and S20 are built**, safe rendering (21.1) before anything that
    draws model or tool text; then composer, reading view, transcript, streaming, tool
    cards, approvals; then session list and directory chooser; then embedded assets
@@ -248,14 +260,17 @@ impl.md's stage numbering is the order (sec. 3.1). Inside the story:
    `DH-T-WEBAPP-*`), at 85% statement coverage per touched package.
 3. Golden files: every kit partial (gallery), the CSP text, the sanitizer corpus,
    page-vs-stream equivalence, `composed.golden`.
-4. The keyless browser lane (`internal/testkit/web`, `internal/testkit/browser`) and a
-   required CI job that runs it on hosted Linux and Windows runners.
+4. The keyless browser lane (`internal/testkit/web`, `internal/testkit/browser`) and
+   its `browser-lane` venue: separate required hosted CI jobs on `ubuntu-latest` and
+   `windows-latest` that provide Chromium (TC-16s). They are not gate rows; the
+   ordinary gate (`win.ps1`, `wsl.sh`) never needs a browser (M3-C-15).
 5. Scenario files for the 20 S22 scenarios and the 3 guarded ones under
    `internal/testkit/scenarios` (`//go:build scenario`), driven by the real browser
    driver; the existing operator-step forms kept only for the Firefox and Safari
    checklist.
-6. `acceptance-index.yaml` entries for every S22 scenario; a Chromium preflight in
-   `tools/harness-gate` lanes.
+6. `acceptance-index.yaml` entries for every S22 scenario; a Chromium preflight that
+   fails (never skips) inside the `browser-lane` jobs and the guarded 21.13 batch
+   only, never in the gate lanes.
 7. Evidence records `docs/stories/harness-DSH-M3/evidence/DH-S-19.md` .. `DH-S-22.md`
    in the M2 record form (impl.md sec. 7.3), with manual checks, cleanup evidence of
    19.7 and 21.13, and per browser the name, version, console and policy-violation log
@@ -285,33 +300,39 @@ impl.md's stage numbering is the order (sec. 3.1). Inside the story:
 
 ### 4.1 Venues
 
-| Venue | What runs there | Gate |
+| Venue (architecture.md Test & Environment Contract) | What runs there | Gate |
 |---|---|---|
-| Local (developer and CI, every commit) | Unit, golden, archtest, coverage; the keyless browser lane once 21.12 lands | `go test ./...`, `harness-gate verify` on both lanes |
-| Guarded (step 19.7, 21.13) | Two-process scenarios on scratch homes, Linux (WSL lane) | `harness-gate entry` (needs M1 closed), impl.md sec. 7.4 |
-| Acceptance (S22) | 20 scenarios in a real browser against the real built binary | DH-S-17 closed; S21 built with 21.13 passed |
+| `gate` (every lane, every commit: `win.ps1`, `wsl.sh`, hosted CI) | Unit, golden, archtest, coverage; `in-process`, `golden` and ephemeral `service:*` rows only. **No browser**: Chromium is never a gate dependency | `go test ./...`, `harness-gate verify` on both lanes |
+| `browser-lane` (separate hosted CI jobs on `ubuntu-latest` and `windows-latest` that provide Chromium) | The keyless browser lane once 21.12 lands (TC-16s); a Chromium preflight in these jobs fails the run, never skips | Required check for closing S21; not a gate row |
+| `guarded` (step 19.7, 21.13) | Two-process scenarios on scratch homes, Linux (WSL lane) | `harness-gate entry` (needs M1 closed), impl.md sec. 7.4 |
+| `acceptance` (S22, plus the manual checks of S19 and S20, TC-26m) | 20 scenarios in a real browser against the real built binary | DH-S-17 closed; S21 built with 21.13 passed |
 
 ### 4.2 Scenarios executed in this story (23)
 
-| Step | Scenario(s) | Browser / environment | Proves (this story's rows) |
-|---|---|---|---|
-| 19.7 (guarded) | DH-E-STORAGE-1 | none; scratch home, Linux | STORAGE-1, STORAGE-7 |
-| 21.13 (guarded) | DH-E-HUMAN-2, DH-E-BOOT-2 | Chromium; scratch home, Linux | HUMAN-1; BOOT-7 |
-| 22.1 | DH-E-WEBAPP-5 | headless Chromium, replay, hosted Linux and Windows | WEBAPP-6 |
-| 22.2 | DH-E-HOST-1, DH-E-HOST-2, DH-E-API-2 | Chromium, E1; HOST-2 also E5 | HOST-1, HOST-2 (partial), API-2, API-3 |
-| 22.3 | DH-E-BOOT-1 | Chromium, Windows and Linux | BOOT-1 |
-| 22.4 | DH-E-API-1, DH-E-GOUISTACK-1, DH-E-GOUISTACK-2 | Chromium, E1 | API-4; stack rows |
-| 22.5 | DH-E-UICORE-1 | Chromium | UICORE-1, UICORE-2 |
-| 22.6 | DH-E-UICORE-2, DH-E-UICORE-3 | Chromium | UICORE-3, -5; UICORE-4, -6 |
-| 22.7 | DH-E-UIKIT-1, DH-E-UIKIT-2 | Chromium | UIKIT-1, UIKIT-4 (partial), UIKIT-2 (partial) |
-| 22.8 | DH-E-UICONV-1, DH-E-UICHAT-5 | Chromium, E1 (real model) | UICONV-1 (held open), UICHAT-6 |
-| 22.9 | DH-E-HUMAN-1 | Chromium, E1 | HUMAN rows |
-| 22.10 | DH-E-HUMAN-6, DH-E-HUMAN-7 | Chromium, E1 | HUMAN-5; UICONV-6 (partial) |
-| 22.11 | DH-E-BUNDLE-3 | Chromium, E1, egress capture | BUNDLE-3 (partial) |
-| 22.12 | DH-E-UIKIT-5 and the engine-sensitive repeats of 22.4 and 22.6 | current Firefox and Safari | UIKIT-2, UIKIT-4; API-4, UICORE-3..6 (sec. 3.2) |
+| Step | Scenario(s) | Browser / environment | Evidence kind (TC row) | Proves (this story's rows) |
+|---|---|---|---|---|
+| 19.7 (guarded) | DH-E-STORAGE-1 | none; Linux scratch home | **real model** (TC-07b) | STORAGE-1, STORAGE-7 |
+| 21.13 (guarded) | DH-E-HUMAN-2; DH-E-BOOT-2 | Chromium; scratch home, Linux | HUMAN-2: **real model** (TC-17b); BOOT-2: no model, scenario build (TC-18b) | HUMAN-1; BOOT-7 |
+| 22.1 | DH-E-WEBAPP-5 | headless Chromium, fresh hosted `ubuntu-latest` runner | **replay acceptance**, no key (TC-19s) | WEBAPP-6 |
+| 22.2 | DH-E-HOST-1; DH-E-HOST-2, DH-E-API-2 | HOST-1: Chromium on Windows and Linux desktops; HOST-2, API-2: E5 (second machine, trusted TLS proxy) | no model (TC-21s; TC-22s) | HOST-1, HOST-2 (partial), API-2, API-3 |
+| 22.3 | DH-E-BOOT-1 | Chromium, Windows 11 and Linux | no model (TC-23s) | BOOT-1 |
+| 22.4 | DH-E-API-1, DH-E-GOUISTACK-1, DH-E-GOUISTACK-2 | Chromium | **replay acceptance** (TC-20s) | API-4; stack rows |
+| 22.5 | DH-E-UICORE-1 | Chromium | **replay acceptance** (TC-20s) | UICORE-1, UICORE-2 |
+| 22.6 | DH-E-UICORE-2, DH-E-UICORE-3 | Chromium | **replay acceptance** (TC-20s) | UICORE-3, -5; UICORE-4, -6 |
+| 22.7 | DH-E-UIKIT-1, DH-E-UIKIT-2 | Chromium | **replay acceptance** (TC-20s) | UIKIT-1, UIKIT-4 (partial), UIKIT-2 (partial) |
+| 22.8 | DH-E-UICONV-1, DH-E-UICHAT-5 | Chromium | **replay acceptance** (TC-20s) | UICONV-1 (held open), UICHAT-6 |
+| 22.9 | DH-E-HUMAN-1 | Chromium, E1 | **real model** (TC-24s) | HUMAN rows |
+| 22.10 | DH-E-HUMAN-6, DH-E-HUMAN-7 | Chromium, E1 | **real model** (TC-24s) | HUMAN-5; UICONV-6 (partial) |
+| 22.11 | DH-E-BUNDLE-3 | Chromium, E1, egress capture | **real model** (TC-24s) | BUNDLE-3 (partial) |
+| 22.12 | DH-E-UIKIT-5 and the engine-sensitive repeats of 22.4 and 22.6 | current Firefox and Safari | `manual`, leaves 22.12 open (TC-25m) | UIKIT-2, UIKIT-4; API-4, UICORE-3..6 (sec. 3.2) |
 
-The "Proves" column is a summary of the ledger; the authoritative scenario-to-row
-table is architecture.md's Test & Environment Contract.
+Three kinds of evidence, never interchangeable: **replay acceptance** rows (TC-19s,
+TC-20s) pass on a replay recording because the scenario's "Given" names the replay
+provider or no model; **real-model** rows (TC-07b, TC-17b, TC-24s) pass only on a
+signed-in E1 run, and a replay run of the same scenario is recorded as a separate row
+that never counts; **no-model** rows need neither. The "Proves" column summarises the
+ledger; the authoritative scenario-to-row table is architecture.md's Test &
+Environment Contract.
 
 ### 4.3 Environments
 
@@ -319,7 +340,7 @@ table is architecture.md's Test & Environment Contract.
 |---|---|---|
 | E1 | "a real model" | The user's signed-in Claude Code or Copilot CLI route; **no API key** (decision `models-signed-in-claude-copilot`; M3-I-4) |
 | E5 | a second machine and a TLS proxy | Needed by DH-E-HOST-2's remote-admission and SSE-through-proxy parts (M3-R-04) |
-| Replay | recorded sessions | Keyless lane (22.1) and local evidence only (M3-C-6) |
+| Replay | recorded sessions, no key | Acceptance evidence for the replay rows (22.1, TC-19s; 22.4..22.8, TC-20s) and the keyless browser lane (TC-16s); never for a real-model row (M3-C-6) |
 | Browsers | DH-ADR-39 | Chromium family through chromedp (automated); Firefox and Safari as a manual checklist that leaves 22.12 open |
 | OS lanes | decision `platforms-windows-wsl` | Windows native and Linux under WSL; macOS out (`macos-return-stage`) |
 
@@ -415,7 +436,7 @@ absent (DH-S-21 "a missing part is visible").
 | M3-C-3 | **One CSP writer**, no `unsafe-inline`, no nonce; island module hashes enter the CSP and the import map from the same source | CSP golden; F-5 confirmation (M3-C-10) |
 | M3-C-4 | **Every page works without script** as one complete document; htmx and islands only enhance | Page-vs-stream equivalence goldens; DH-E-UICORE-1 |
 | M3-C-5 | **chromedp is a test-only dependency.** No production package imports a browser driver | archtest; `go list -deps ./cmd/dsh` |
-| M3-C-6 | **Replay never passes a real-model row.** Keyless runs are local evidence only | Evidence review; acceptance-index rows tagged with env |
+| M3-C-6 | **Replay never passes a real-model row.** Replay recordings are valid acceptance evidence for the replay rows (TC-16s, TC-19s, TC-20s); a real-model row (TC-07b, TC-17b, TC-24s) passes only on a signed-in E1 run, and a replay run of it is a separate row that never counts | Evidence review; acceptance-index rows tagged with env |
 | M3-C-7 | **No closure claim on a manual run.** A Firefox or Safari checklist leaves its step open; S22 and M3 are not claimed while 22.12 is open | `harness-gate ready --stage DH-S-22 --closed` |
 | M3-C-8 | **Guarded scenarios only on scratch homes, Linux, after M1 closes**, with cleanup evidence | `harness-gate entry`; evidence record |
 | M3-C-9 | **Nothing enabled for users**; held-open parts visibly disabled | Composition test; DH-S-21 manual check |
@@ -424,6 +445,7 @@ absent (DH-S-21 "a missing part is visible").
 | M3-C-12 | **en and zh** for every user-visible string; light and dark; keyboard operable | Language catalogue test; DH-E-UIKIT-1, -2 |
 | M3-C-13 | **M2 contracts migrate atomically.** The `web.Route` and `access.Owner()` change moves every M2 caller in one commit, with M2's tests green | M2 test packages in the same CI run |
 | M3-C-14 | **The browser is the only client** of page, fragment and stream routes; no other process scrapes them (DH-E-GOUISTACK-9) | Route kind table; archtest |
+| M3-C-15 | **Chromium is never a gate dependency.** Gate rows are `in-process`, `golden` or ephemeral `service:*` only; every Chromium row runs in the `browser-lane`, `guarded` or `acceptance` venue | Venue column of architecture.md's Test & Environment Contract; gate lanes run with no browser installed |
 
 ### 7.3 Error and refusal codes
 
@@ -441,14 +463,14 @@ that list without the architecture adding it first.
 
 | ID | Risk | Likelihood | Impact | Trigger | Mitigation | Response |
 |---|---|---|---|---|---|---|
-| M3-R-01 | Entry records (S15, S16 built; S17 closed; M1 closed) stay unmet, so nothing in M3 can close | High | High | `harness-gate ready` fails for DH-S-15/16/17 | M3-DEC-1: build code now, hold records; track the M2 blockers in the M3 closure record | Ask the operator (`m3-entry-records`) |
+| M3-R-01 | Entry records (S15, S16 built; S17 closed; M1 closed) stay unmet, so nothing in M3 can close | High | High | `harness-gate ready` fails for DH-S-15/16/17 | M3-DEC-1: no M3 step starts before entry holds; track the M2 blockers in the M3 closure record | The story waits; only the operator can grant an exception (`m3-entry-records`) |
 | M3-R-02 | Step 22.12 cannot close: no macOS machine for Safari, no automated Firefox driver | High | High | Any attempt to close DH-S-22 | M3-DEC-2; run the Firefox checklist and record it as manual | Operator decides (`m3-step-22-12-closure`) |
 | M3-R-03 | DH-E-UICONV-1 needs three engines, so step 22.8 cannot fully pass | High | Medium | 22.8 evidence | M3-DEC-4 | `m3-uiconv1-engines` |
 | M3-R-04 | E5 (second machine and TLS proxy) is not available for DH-E-HOST-2 | Medium | Medium | 22.2 schedule | Run the single-machine parts; record E5 parts `not run` | Leave 22.2's E5 rows open |
-| M3-R-05 | Chromium is not provisioned on the WSL lane or the hosted runner | Medium | High | Keyless lane fails on a missing binary | Lane preflight that fails with a named error; pinned Chromium version in CI | Architecture Q `m3-chromium-provisioning` |
+| M3-R-05 | Chromium is not provisioned on the hosted `browser-lane` runners or for the guarded 21.13 batch | Medium | High | Browser-lane job or 21.13 preflight fails on a missing binary | Preflight in those jobs that fails with a named error; pinned Chromium version; never moved into the gate (M3-C-15) | Architecture Q `m3-chromium-provisioning` |
 | M3-R-06 | `agent.StreamFrame` does not exist; the live tail has no source | High | Medium | Step 21.4 | Pull forward the observe-only frame part of AGENT-1 (architecture.md C65, R-03) | Architecture Q `m3-streamframe-gap` |
 | M3-R-07 | The route-contract migration breaks M2 host groups | Medium | High | M2 tests red after 19.1 | M3-C-13 | Revert the step's commit series |
-| M3-R-08 | Real-model runs are nondeterministic and cost quota | Medium | Medium | E1 scenarios flake | Assert on structure, not text; one retry recorded as such; replay for local evidence only | Rerun with the run noted in evidence |
+| M3-R-08 | Real-model runs are nondeterministic and cost quota | Medium | Medium | E1 scenarios flake | Assert on structure, not text; one retry recorded as such; replay runs of real-model rows are separate rows that never count | Rerun with the run noted in evidence |
 | M3-R-09 | Size: 47 steps, 33 deliverables, 23 scenarios in 13 points | High | Medium | Iteration velocity | Strict stage order; S22 may move to its own story | `m3-story-split` |
 | M3-R-10 | Cross-site scripting through model or tool output | Medium | High | Sanitizer bypass found | M3-C-1; corpus golden; CSP without inline script | Block the stage; fix before any further UI step |
 | M3-R-11 | Forgery of state-changing requests (approvals, grants, archive) | Low | High | DH-E-API-2 failure | M3-C-2; origin and token check in one place | Same |
@@ -461,8 +483,9 @@ that list without the architecture adding it first.
 - **A-1.** The M2 host plane code in `src/harness/internal/host/*` behaves as its M2
   tests say even though the M2 records are open; M3 builds on it as code.
 - **A-2.** The signed-in Claude Code or Copilot CLI route works on both lanes for E1.
-- **A-3.** A Chromium-family browser can be installed on the hosted Linux and Windows
-  runners and under WSL without a display server (headless).
+- **A-3.** A Chromium-family browser can run headless on the hosted `ubuntu-latest`
+  and `windows-latest` browser-lane runners and on the Linux machine of the guarded
+  21.13 batch; the gate host is not assumed to have one.
 - **A-4.** goldmark and bluemonday satisfy the sanitizer allow-list of ui-conversation.md
   with no fork.
 - **A-5.** The area specifications are complete for S19..S21; where they are silent
@@ -472,7 +495,7 @@ that list without the architecture adding it first.
 
 | ID | Question | Default until answered |
 |---|---|---|
-| `m3-entry-records` | Build S19..S21 now while S15/S16/S17 and M1 records are open? | Yes, code only; no records, guarded or acceptance runs (M3-DEC-1) |
+| `m3-entry-records` | Does the operator grant an exception to impl.md rule 1 while the M1/M2 records are open? | No exception: no M3 step starts until entry holds (M3-DEC-1) |
 | `m3-step-22-12-closure` | How is step 22.12 handled with no Safari machine and no Firefox driver? | Keep it open; M3 not reached (M3-DEC-2) |
 | `m3-uiconv1-engines` | Does step 22.8 need Firefox and Safari for DH-E-UICONV-1? | Yes; 22.8's UICONV-1 row stays open (M3-DEC-4) |
 | `m3-engine-sensitive-set` | Which scenarios of 22.4 and 22.6 repeat in 22.12? | All five (M3-DEC-3) |
