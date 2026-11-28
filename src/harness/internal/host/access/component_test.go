@@ -25,7 +25,7 @@ func TestAccessAllowsOnlyTheOwnerWithoutAPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, global := context.Background(), access.Resource{Kind: "global"}
-	if d := svc.Decide(ctx, access.Owner(), "session.read", []access.Resource{global}); !d.Allowed {
+	if d := svc.Decide(ctx, access.OwnerPrincipal(), "session.read", []access.Resource{global}); !d.Allowed {
 		t.Errorf("owner denied: %+v", d)
 	}
 	for _, p := range []access.Principal{{Kind: "viewer", ID: "v1"}, {}} {
