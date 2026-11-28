@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -85,7 +86,10 @@ func problem(t *testing.T, rec *httptest.ResponseRecorder) web.Problem {
 	return p
 }
 
-func jsonReq(req *http.Request) *http.Request { req.Header.Set("Accept", "application/json"); return req }
+func jsonReq(req *http.Request) *http.Request {
+	req.Header.Set("Accept", "application/json")
+	return req
+}
 
 // A route with a zero Access, and an Action on GET, are refused with an error
 // naming the route, and the table is unchanged (TC-01a).
@@ -132,9 +136,13 @@ func TestForgeryRefusedBeforeAccessAndHandler(t *testing.T) {
 	noOrigin := post("/act", url.Values{web.TokenField: {"form-p1"}})
 	noOrigin.Header.Del("Origin")
 	for name, req := range map[string]*http.Request{
-		"no token":          post("/act", nil),
-		"other peer token":  post("/act", url.Values{web.TokenField: {"form-p2"}}),
-		"cross origin":      func() *http.Request { q := post("/act", url.Values{web.TokenField: {"form-p1"}}); q.Header.Set("Origin", "http://evil.example"); return q }(),
+		"no token":         post("/act", nil),
+		"other peer token": post("/act", url.Values{web.TokenField: {"form-p2"}}),
+		"cross origin": func() *http.Request {
+			q := post("/act", url.Values{web.TokenField: {"form-p1"}})
+			q.Header.Set("Origin", "http://evil.example")
+			return q
+		}(),
 		"cross site":        crossSite,
 		"no origin at all":  noOrigin,
 		"empty token field": post("/act", url.Values{web.TokenField: {""}}),
@@ -419,5 +427,129 @@ func TestHeaderSetGolden(t *testing.T) {
 	}
 	if got := serve(routes, httptest.NewRequest(http.MethodGet, "/download", nil)).Header().Get(web.HeaderCSP); !strings.HasPrefix(got, "sandbox") {
 		t.Errorf("download CSP %q", got)
+	}
+}
+
+// Every Action method reads its form body: DELETE and PUT accept a body token,
+// refuse unknown fields with 422, and refuse an oversize body with 413.
+func TestActionBodyOnEveryMethod(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	var got atomic.Pointer[renameForm]
+	var decls []web.Route
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		d := route("test."+strings.ToLower(m), m, "/"+strings.ToLower(m), web.Action)
+		d.Form = &renameForm{}
+		d.Handle = func(rq *web.Request) web.Response { got.Store(rq.Form().(*renameForm)); return web.NoContent() }
+		decls = append(decls, d)
+	}
+	register(t, r, routes, decls...)
+	send := func(m string, v url.Values) *httptest.ResponseRecorder {
+		req := post("/"+strings.ToLower(m), v)
+		req.Method = m
+		return serve(routes, jsonReq(req))
+	}
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		got.Store(nil)
+		rec := send(m, url.Values{web.TokenField: {"form-p1"}, "title": {m}})
+		if f := got.Load(); rec.Code != http.StatusNoContent || f == nil || f.Title != m {
+			t.Errorf("%s: %d %+v %s", m, rec.Code, f, rec.Body)
+		}
+		rec = send(m, url.Values{web.TokenField: {"form-p1"}, "title": {m}, "admin": {"1"}})
+		if rec.Code != http.StatusUnprocessableEntity || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("%s unknown field: %d", m, rec.Code)
+		}
+		rec = send(m, url.Values{web.TokenField: {"form-p1"}, "title": {strings.Repeat("a", 2048)}})
+		if rec.Code != http.StatusRequestEntityTooLarge || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("%s oversize: %d", m, rec.Code)
+		}
+		// A header token does not let a streamed oversize body skip the limit.
+		req := httptest.NewRequest(m, "/"+strings.ToLower(m), io.MultiReader(strings.NewReader("title="), strings.NewReader(strings.Repeat("a", 2048))))
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", testOrigin)
+		req.Header.Set(web.HeaderToken, "form-p1")
+		if rec := serve(routes, jsonReq(req)); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s streamed oversize with header token: %d", m, rec.Code)
+		}
+	}
+}
+
+// An Upload past MaxFormBytes is a 413 Problem with a request id, whether its
+// length is declared or streamed, even when the handler stops reading early.
+func TestUploadOversize(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	up := route("test.upload", http.MethodPost, "/upload", web.Upload)
+	up.Handle = func(rq *web.Request) web.Response {
+		part, err := rq.Multipart().NextPart()
+		if err != nil {
+			return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+		}
+		io.CopyN(io.Discard, part, 10)
+		return web.NoContent()
+	}
+	register(t, r, routes, up)
+	build := func(streamed bool) *http.Request {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, "form-p1")
+		fw, _ := mw.CreateFormFile("file", "big.bin")
+		fw.Write(bytes.Repeat([]byte("x"), 4096))
+		mw.Close()
+		var body io.Reader = &b
+		if streamed {
+			body = io.MultiReader(&b)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/upload", body)
+		if streamed {
+			req.ContentLength = -1
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Origin", testOrigin)
+		return jsonReq(req)
+	}
+	for _, streamed := range []bool{false, true} {
+		rec := serve(routes, build(streamed))
+		if rec.Code != http.StatusRequestEntityTooLarge || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("streamed=%v: %d %s", streamed, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A Problem whose code does not belong to its status, or a 503 without a retry
+// hint, is replaced by 500 web/internal.
+func TestProblemCodeMatchesStatus(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	answer := func(name string, p *web.Problem) web.Route {
+		d := route("test."+name, http.MethodGet, "/"+name, web.Page)
+		d.Handle = func(*web.Request) web.Response { return p }
+		return d
+	}
+	register(t, r, routes,
+		answer("mismatch", &web.Problem{Status: http.StatusNotFound, Code: web.CodeForgery}),
+		answer("noretry", &web.Problem{Status: http.StatusServiceUnavailable}),
+		answer("retry", &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 2}),
+		answer("held", &web.Problem{Status: http.StatusConflict, Code: web.CodeWriterHeld}))
+	for path, want := range map[string]int{"/mismatch": 500, "/noretry": 500, "/retry": 503, "/held": 409} {
+		rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, path, nil)))
+		p := problem(t, rec)
+		if rec.Code != want || (want == 500 && p.Code != web.CodeInternal) {
+			t.Errorf("%s: %d %+v, want %d", path, rec.Code, p, want)
+		}
+	}
+}
+
+// Refuse renders a foreign origin as a 403 web/forgery Problem with a request id
+// and the security headers; other refusals keep the listener's plain reason.
+func TestRefuseRepresentation(t *testing.T) {
+	routes, _, _ := table(t, web.Config{})
+	rec := httptest.NewRecorder()
+	routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodPost, "/x", nil)), http.StatusForbidden, listen.ReasonOrigin)
+	if p := problem(t, rec); rec.Code != 403 || p.Code != web.CodeForgery || rec.Header().Get("Content-Security-Policy") == "" {
+		t.Errorf("origin: %d %+v %v", rec.Code, p, rec.Header())
+	}
+	rec = httptest.NewRecorder()
+	routes.Refuse(rec, httptest.NewRequest(http.MethodGet, "/x", nil), http.StatusUnauthorized, listen.ReasonUnauthorized)
+	if rec.Code != 401 || strings.TrimSpace(rec.Body.String()) != string(listen.ReasonUnauthorized) || rec.Header().Get(web.HeaderRequestID) == "" {
+		t.Errorf("unauthorized: %d %q %v", rec.Code, rec.Body, rec.Header())
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -139,7 +140,8 @@ type Route struct {
 	Method string
 	// Pattern is a net/http path pattern without method or host
 	// ("/sessions/{sid}/prompt"). It matches itself only: no trailing slash,
-	// except "/", which is the root alone. Every wildcard is named by Access.
+	// except "/", which is the root alone, and a Download's subtree ("/assets/"),
+	// which matches every path below it. Every wildcard is named by Access.
 	Pattern string
 	// Access is the rule; required: the zero Rule fails registration (rule 4).
 	Access access.Rule
@@ -217,7 +219,7 @@ func (r Route) check() (reason herr.Reason, issues []string) {
 		issues = append(issues, fmt.Sprintf("pattern %q is not a path starting with /", r.Pattern))
 		return reason, issues
 	}
-	if r.Pattern != "/" && strings.HasSuffix(r.Pattern, "/") {
+	if r.Pattern != "/" && strings.HasSuffix(r.Pattern, "/") && r.Kind != Download {
 		issues = append(issues, fmt.Sprintf("pattern %q ends with /", r.Pattern))
 	}
 	wild := wildcards(r.Pattern)
@@ -577,19 +579,82 @@ func (r *Routes) Policy() string { return r.table.Load().policy }
 // ServeHTTP dispatches req over the current table, loaded once: the match, the
 // handler and the page policy come from one generation. The security headers are
 // set before dispatch, so a 404 or 405 carries them too.
+//
+// A path that is not clean (a dot segment, a doubled slash) is 404 rather than
+// ServeMux's redirect, so no route, a Download subtree included, is reached by a
+// path naming something else.
 func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.table.Load()
 	setSecurityHeaders(w.Header(), t.policy)
+	if !cleanPath(req.URL.Path) {
+		id := newRequestID()
+		w.Header().Set(HeaderRequestID, id)
+		writeProblem(w, req, &Problem{Status: http.StatusNotFound, RequestID: id})
+		return
+	}
 	t.mux.ServeHTTP(w, req)
+}
+
+// cleanPath reports whether p is its own path.Clean, its trailing slash kept.
+func cleanPath(p string) bool {
+	c := path.Clean(p)
+	if strings.HasSuffix(p, "/") && c != "/" {
+		c += "/"
+	}
+	return c == p
 }
 
 // Streams reports whether req matches a Stream route of the current table: the
 // listener mount's Stream function.
 func (r *Routes) Streams(req *http.Request) bool {
+	e := r.match(req)
+	return e != nil && e.route.Kind == Stream
+}
+
+// match is the entry of the current table req matches, or nil.
+func (r *Routes) match(req *http.Request) *entry {
 	t := r.table.Load()
 	_, pattern := t.mux.Handler(req)
-	e, ok := t.byKey[pattern]
-	return ok && e.route.Kind == Stream
+	return t.byKey[pattern]
+}
+
+// Classify is the listener mount's admission class of req: the class of a matched
+// Public route's rule (A18), Required for every other request, matched or not.
+func (r *Routes) Classify(req *http.Request) listen.Class {
+	e := r.match(req)
+	if e == nil || e.route.Access.Kind() != access.RulePublic {
+		return listen.Required
+	}
+	if e.route.Access.Class() == access.ClassCallback {
+		return listen.Callback
+	}
+	return listen.Anonymous
+}
+
+// Uncompressed reports whether req matches a Download route, whose bytes carry
+// their own caching and range semantics and are never compressed on the fly
+// (DH-T-HOST-7).
+func (r *Routes) Uncompressed(req *http.Request) bool {
+	e := r.match(req)
+	return e != nil && e.route.Kind == Download
+}
+
+// Headers writes the security headers of the current table on an answer the
+// listener writes itself: the launch exchange.
+func (r *Routes) Headers(h http.Header) { setSecurityHeaders(h, r.table.Load().policy) }
+
+// Refuse renders a refusal the listener decides, with the security headers and a
+// request id: a foreign origin is a 403 web/forgery Problem; any other reason is
+// answered as the listener's plain reason text, as in M2.
+func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, reason herr.Reason) {
+	setSecurityHeaders(w.Header(), r.table.Load().policy)
+	id := newRequestID()
+	w.Header().Set(HeaderRequestID, id)
+	if reason == listen.ReasonOrigin {
+		writeProblem(w, req, &Problem{Status: status, Code: CodeForgery, Detail: string(reason), RequestID: id})
+		return
+	}
+	http.Error(w, string(reason), status)
 }
 
 // ServeHTTP runs the route's pipeline with a context that also ends when the

@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -92,6 +93,7 @@ func newHost(t *testing.T) *host {
 		t.Fatal(err)
 	}
 	use(t, r, listen.Component, listen.Config{Port: new(uint16(0))})
+	use(t, r, web.Component, web.Config{})
 	use(t, r, auth.Component, auth.Config{})
 	apply(t, r, "mount api", func(ctx *cordis.Context) (err error) {
 		if h.l, err = listen.Key.Get(ctx); err != nil {
@@ -139,6 +141,15 @@ func send(t *testing.T, c *http.Client, method, url string, cookies []*http.Cook
 	}
 	resp.Body.Close()
 	return resp
+}
+
+// token is the form token of the peer cookie admits as, read from the /api mount.
+func (h *host) token(t *testing.T, c *http.Client, cookie *http.Cookie) string {
+	t.Helper()
+	if resp := send(t, c, "GET", h.l.Origin()+"/api", []*http.Cookie{cookie}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api for a form token: %d", resp.StatusCode)
+	}
+	return h.last().FormToken()
 }
 
 func (h *host) signIn(t *testing.T, c *http.Client) *http.Cookie {
@@ -314,14 +325,25 @@ func TestSignOutAndRevokeAll(t *testing.T) {
 	if send(t, c, "GET", api, []*http.Cookie{guest, b}); !h.last().Principal().IsOwner() {
 		t.Error("a browser holding both cookies was not admitted as the owner")
 	}
-	if resp := send(t, c, "POST", h.l.Origin()+auth.RevokeAllPath, []*http.Cookie{guest}, origin...); resp.StatusCode != http.StatusForbidden {
+	guestToken := h.token(t, c, guest)
+	if resp := send(t, c, "POST", h.l.Origin()+auth.RevokeAllPath, []*http.Cookie{guest}, append(origin, web.HeaderToken, guestToken)...); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("revoke-all by a guest: %d, want 403", resp.StatusCode)
 	}
 
-	if resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{a}); resp.StatusCode != http.StatusForbidden {
+	withToken := func(token string) []string { return append(append([]string(nil), origin...), web.HeaderToken, token) }
+	if resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{a}, web.HeaderToken, pa.FormToken()); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("sign-out without a same-origin proof: %d, want 403", resp.StatusCode)
 	}
-	if resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{a}, origin...); resp.StatusCode != http.StatusNoContent {
+	if resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{a}, origin...); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("sign-out without a form token: %d, want 403", resp.StatusCode)
+	}
+	if resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{a}, withToken(pb.FormToken())...); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("sign-out with another browser's form token: %d, want 403", resp.StatusCode)
+	}
+	if pa.Context().Err() != nil {
+		t.Fatal("a refused sign-out ended the peer")
+	}
+	if resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{a}, withToken(pa.FormToken())...); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("sign-out: %d, want 204", resp.StatusCode)
 	}
 	select {
@@ -339,7 +361,7 @@ func TestSignOutAndRevokeAll(t *testing.T) {
 		t.Errorf("the other browser after sign-out: %d, want 200", resp.StatusCode)
 	}
 
-	if resp := send(t, c, "POST", h.l.Origin()+auth.RevokeAllPath, []*http.Cookie{b}, "Sec-Fetch-Site", "same-origin"); resp.StatusCode != http.StatusNoContent {
+	if resp := send(t, c, "POST", h.l.Origin()+auth.RevokeAllPath, []*http.Cookie{b}, "Sec-Fetch-Site", "same-origin", web.HeaderToken, pb.FormToken()); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("revoke-all: %d, want 204", resp.StatusCode)
 	}
 	if pb.Context().Err() == nil {
@@ -436,7 +458,7 @@ func TestIssuedPrincipalSignOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{guest}, "Origin", h.l.Origin())
+	resp := send(t, c, "POST", h.l.Origin()+auth.SignOutPath, []*http.Cookie{guest}, "Origin", h.l.Origin(), web.HeaderToken, h.token(t, c, guest))
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("guest sign-out: %d, want 204", resp.StatusCode)
 	}
@@ -568,7 +590,7 @@ func TestUnreadableSessionRow(t *testing.T) {
 	if err := h.svc.RevokeAll(bg); !herr.Has(err, kv.ReasonRecordVersion) {
 		t.Errorf("RevokeAll over an unreadable row = %v, want %s", err, kv.ReasonRecordVersion)
 	}
-	if resp := send(t, c, "POST", h.l.Origin()+auth.RevokeAllPath, []*http.Cookie{live}, "Origin", h.l.Origin()); resp.StatusCode != http.StatusInternalServerError {
+	if resp := send(t, c, "POST", h.l.Origin()+auth.RevokeAllPath, []*http.Cookie{live}, "Origin", h.l.Origin(), web.HeaderToken, h.token(t, c, live)); resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("POST revoke-all over an unreadable row: %d, want 500", resp.StatusCode)
 	}
 	if resp := send(t, c, "GET", api, []*http.Cookie{live}); resp.StatusCode != http.StatusOK {

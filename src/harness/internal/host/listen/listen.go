@@ -87,6 +87,42 @@ type Mount struct {
 	// Uncompressed keeps the mount's responses out of Config.Compression: embedded
 	// assets, which carry their own caching and range semantics.
 	Uncompressed bool
+	// UncompressedFor keeps one request's response out of Config.Compression; a
+	// panic counts as uncompressed.
+	UncompressedFor func(r *http.Request) bool
+	// Headers writes the security headers on an answer listen writes itself for a
+	// path under the mount: the launch exchange. listen writes none of its own
+	// (architecture.md §3.4 rule 3), so a successful exchange under a mount without
+	// Headers is refused 503.
+	Headers func(h http.Header)
+	// Refuse renders a refusal listen decides for a request under the mount; nil
+	// answers the reason as plain text.
+	Refuse func(w http.ResponseWriter, r *http.Request, status int, reason herr.Reason)
+}
+
+// ReasonDenied is a request its mount classified Deny.
+const ReasonDenied herr.Reason = "auth/denied"
+
+// ReasonStarting is a stream refused until the host is ready.
+const ReasonStarting herr.Reason = "listen/starting"
+
+// ReasonInternal is a fault of the authenticator or the exchange.
+const ReasonInternal herr.Reason = "listen/internal"
+
+// uncompressed runs m.UncompressedFor; a panic counts as uncompressed.
+func uncompressed(m *Mount, r *http.Request) (u bool) {
+	if m.Uncompressed {
+		return true
+	}
+	if m.UncompressedFor == nil {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			u = true
+		}
+	}()
+	return m.UncompressedFor(r)
 }
 
 // Credentials is what listen/authenticate and listen/exchange read from a request

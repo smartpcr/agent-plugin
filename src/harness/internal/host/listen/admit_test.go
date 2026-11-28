@@ -11,6 +11,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -215,6 +216,11 @@ func peerRuleHost(t *testing.T, trees listen.Trees) (l listen.Listener, mounted,
 	if err := mount(t, r, l, "api", listen.Mount{Prefix: "/api", Serve: h}); err != nil {
 		t.Fatal(err)
 	}
+	// The exchange answers only under a mount that writes its security headers.
+	root := listen.Mount{Prefix: "/", Serve: http.NotFoundHandler(), Headers: func(h http.Header) { h.Set("Referrer-Policy", "no-referrer") }}
+	if err := mount(t, r, l, "root", root); err != nil {
+		t.Fatal(err)
+	}
 	return l, &h.calls, authed, exchanged
 }
 
@@ -321,5 +327,61 @@ func TestPeerRuleWithTheProcessRegistry(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" && l.PeerRule() != listen.Exact {
 		t.Errorf("PeerRule on Windows = %s, want %s: a job object is exact and loopback TCP peers are named", l.PeerRule(), listen.Exact)
+	}
+}
+
+// The launch exchange never answers without the security headers: with no mount
+// whose Headers writes them it is 503 and sets no cookie; under a mount with
+// Headers and Refuse, the mount writes the headers on the 303 and renders a
+// foreign-origin refusal itself.
+//
+//dsh:test DH-T-HOST-10
+func TestExchangeNeedsTheHeaderWriter(t *testing.T) {
+	r := cordisRoot(t)
+	l, err := start(t, r, listen.Config{Port: anyPort()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := load(t, r, "exchange", func(ctx *cordis.Context) error {
+		_, err := listen.Exchange.On(ctx, func(*cordis.Context, *listen.Credentials) ([]*http.Cookie, bool, error) {
+			return []*http.Cookie{{Name: "c", Value: "v"}}, true, nil
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	get := func(header ...string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", l.Origin()+"/?token=x", nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if resp := get(); resp.StatusCode != http.StatusServiceUnavailable || len(resp.Cookies()) != 0 {
+		t.Errorf("exchange with no header writer: %d %v, want 503 and no cookie", resp.StatusCode, resp.Cookies())
+	}
+	var refused atomic.Value
+	root := listen.Mount{Prefix: "/", Serve: http.NotFoundHandler(),
+		Headers: func(h http.Header) { h.Set("X-Written", "yes") },
+		Refuse: func(w http.ResponseWriter, _ *http.Request, status int, reason herr.Reason) {
+			refused.Store(reason)
+			w.WriteHeader(status)
+		}}
+	if err := mount(t, r, l, "root", root); err != nil {
+		t.Fatal(err)
+	}
+	if resp := get(); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("X-Written") != "yes" || len(resp.Cookies()) != 1 {
+		t.Errorf("exchange under the header writer: %d %v", resp.StatusCode, resp.Header)
+	}
+	if resp := get("Origin", "http://evil.example"); resp.StatusCode != http.StatusForbidden || refused.Load() != listen.ReasonOrigin {
+		t.Errorf("foreign origin: %d, Refuse saw %v", resp.StatusCode, refused.Load())
 	}
 }

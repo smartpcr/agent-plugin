@@ -21,14 +21,25 @@ type viewResponse struct {
 	render func(ui.Req) (ui.SafeHTML, error)
 }
 
-type noContent struct{}
+type noContent struct{ cookies []*http.Cookie }
 
 type goResponse struct{ url string }
 
 type bytesResponse struct {
 	contentType string
 	body        io.Reader
+	cache, etag string
 }
+
+// BytesOption sets a header of a Bytes answer that host/web would otherwise fix.
+type BytesOption func(*bytesResponse)
+
+// CacheControl replaces the answer's Cache-Control, no-store by default.
+func CacheControl(v string) BytesOption { return func(b *bytesResponse) { b.cache = v } }
+
+// ETag sets the answer's entity tag, a quoted string; a matching If-None-Match is
+// 304 when the body is an io.ReadSeeker.
+func ETag(v string) BytesOption { return func(b *bytesResponse) { b.etag = v } }
 
 type hijackResponse struct {
 	serve func(http.ResponseWriter)
@@ -47,17 +58,22 @@ func View[T any](v ui.View[T], data T) Response {
 	return viewResponse{render: func(env ui.Req) (ui.SafeHTML, error) { return v.Render(env, data) }}
 }
 
-// NoContent answers 204.
-func NoContent() Response { return noContent{} }
+// NoContent answers 204, setting cookies: a sign-out expires its session cookie.
+func NoContent(cookies ...*http.Cookie) Response { return noContent{cookies: cookies} }
 
 // Go sends the browser to url, a path on this origin: 303 for a navigation,
 // HX-Location for htmx. Any other url is 500 web/internal.
 func Go(url string) Response { return goResponse{url: url} }
 
 // Bytes answers body as contentType under the download policy, which runs and
-// loads nothing.
-func Bytes(contentType string, body io.Reader) Response {
-	return bytesResponse{contentType: contentType, body: body}
+// loads nothing. A body that is an io.ReadSeeker is served with conditional
+// requests, ranges and HEAD; any other is copied.
+func Bytes(contentType string, body io.Reader, opts ...BytesOption) Response {
+	b := bytesResponse{contentType: contentType, body: body}
+	for _, o := range opts {
+		o(&b)
+	}
+	return b
 }
 
 // Hijack hands the response writer to serve; only a Stream route may answer it.
@@ -113,11 +129,49 @@ type problemView struct {
 	Text string
 }
 
+// codeStatus pairs each code with the statuses it may carry (architecture.md
+// §5.3 error mapping): web/bad-request is 400, or 413 and 422 for form limits and
+// schema; agent/duplicate-message answers the first receipt and is never an error.
+var codeStatus = map[string][]int{
+	CodeBadRequest:      {http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+	CodeForgery:         {http.StatusForbidden},
+	CodeInternal:        {http.StatusInternalServerError},
+	CodeDenied:          {http.StatusForbidden},
+	CodeNoPolicy:        {http.StatusForbidden},
+	CodeWriterHeld:      {http.StatusConflict},
+	CodeDuplicate:       {},
+	CodeQuestionUnknown: {http.StatusNotFound},
+	CodeReplyQueued:     {http.StatusConflict},
+	CodeQuestionInvalid: {http.StatusUnprocessableEntity},
+}
+
+// bareStatus are the statuses a Problem may carry with no code: admission's 401
+// and 403, a miss, a conflict, the limits, the retryable statuses and a fault.
+var bareStatus = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+	http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity,
+	http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable}
+
+// valid reports whether p's code and status are a pair the architecture lists, and
+// a 429 or 503 carries Retry-After.
+func (p *Problem) valid() bool {
+	if p.Code == "" {
+		if !slices.Contains(bareStatus, p.Status) {
+			return false
+		}
+	} else if !slices.Contains(codeStatus[p.Code], p.Status) {
+		return false
+	}
+	retry := p.Status == http.StatusTooManyRequests || p.Status == http.StatusServiceUnavailable
+	return retry == (p.RetryAfter > 0)
+}
+
 // writeProblem renders p: problem+json for a JSON client, the notice fragment
 // retargeted into #notices for htmx, a page for a navigation. A code outside
-// Codes, or a status that is not an error, is replaced by 500 web/internal.
+// Codes, a status the code does not carry, a status outside the list, or a 429 or
+// 503 without Retry-After (or Retry-After on any other) is replaced by 500
+// web/internal: no route answers outside tech-spec §7.3.
 func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
-	if p.Status < 400 || p.Status > 599 || (p.Code != "" && !slices.Contains(Codes, p.Code)) {
+	if !p.valid() {
 		p = &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: p.RequestID}
 	}
 	h := w.Header()

@@ -5,7 +5,9 @@ import (
 	"os"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 )
 
@@ -15,8 +17,9 @@ const Name = "host.auth"
 // Key is host.auth's service.
 var Key = cordis.NewServiceKey[Service]("host.auth")
 
-// The /auth/ mount and its two actions. Both are Required POSTs, so the listener's
-// origin check makes them same-origin before the cookie is read.
+// The /auth/ prefix and its two actions. Both are Action routes of the host.web
+// table: the listener's origin check runs before the cookie is read, and the
+// pipeline's forgery check needs the peer's form token.
 const (
 	Prefix        = "/auth/"
 	SignOutPath   = Prefix + "sign-out"
@@ -24,12 +27,16 @@ const (
 )
 
 // Component is host.auth: it opens the session table in the database under
-// kv.DBKey, answers listen.Authenticate and listen.Exchange, mounts /auth/ and
-// provides the service under Key. Sign-ins are announced on standard error, the
+// kv.DBKey, answers listen.Authenticate and listen.Exchange, registers the /auth/
+// routes in the host.web table and provides the service under Key. Sign-ins are announced on standard error, the
 // host's terminal. Unloading it ends every peer's context; the rows stay, so a
 // restart signs nobody out.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	l, err := listen.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -58,46 +65,32 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}); err != nil {
 		return err
 	}
-	if err := l.Mount(ctx, listen.Mount{Prefix: Prefix, Serve: a.Handler()}); err != nil {
+	if _, err := routes.Handle(ctx, a.Routes()...); err != nil {
 		return err
 	}
 	_, err = Key.Provide(ctx, Service(a))
 	return err
-}, cordis.WithInject(listen.Key.Name(), kv.DBKey.Name()))
+}, cordis.WithInject(listen.Key.Name(), web.Key.Name(), kv.DBKey.Name()))
 
-// Handler serves /auth/: POST sign-out ends this browser's session and expires its
-// cookie; POST revoke-all, for the owner only, ends every session.
-func (a *Auth) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, ok := listen.PeerFrom(r.Context())
-		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		if r.URL.Path != SignOutPath && r.URL.Path != RevokeAllPath {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		var err error
-		if r.URL.Path == SignOutPath {
-			err = a.SignOut(r.Context(), p.ID())
-		} else if !p.Principal().IsOwner() {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		} else {
-			err = a.RevokeAll(r.Context())
-		}
-		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		http.SetCookie(w, &http.Cookie{Name: a.cookieFor(p.Principal()), Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.opts.Secure})
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusNoContent)
-	})
+// Routes are the /auth/ actions: auth.sign-out ends this browser's session and
+// expires its cookie, for every admitted peer; auth.revoke-all ends every session,
+// for the owner only.
+func (a *Auth) Routes() []web.Route {
+	return []web.Route{
+		{Name: "auth.sign-out", Method: http.MethodPost, Pattern: SignOutPath, Access: access.Admitted(), Kind: web.Action,
+			Handle: func(rq *web.Request) web.Response {
+				return a.ended(rq, a.SignOut(rq.Context(), rq.Peer().ID()))
+			}},
+		{Name: "auth.revoke-all", Method: http.MethodPost, Pattern: RevokeAllPath, Access: access.Owner(), Kind: web.Action,
+			Handle: func(rq *web.Request) web.Response { return a.ended(rq, a.RevokeAll(rq.Context())) }},
+	}
+}
+
+// ended answers a sign-out or revoke-all: 204 expiring the caller's cookie, or 500.
+func (a *Auth) ended(rq *web.Request, err error) web.Response {
+	if err != nil {
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	return web.NoContent(&http.Cookie{Name: a.cookieFor(rq.Principal()), Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.opts.Secure})
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
@@ -101,6 +102,10 @@ func hlceBoot(layout home.Layout, name string) (*hlceTree, error) {
 		var port uint16
 		if _, err := t.keep(t.root.Use(listen.Component, listen.Config{Port: &port, ShutdownGrace: 2 * time.Second})); err != nil {
 			return t, fmt.Errorf("load host.listen: %w", err)
+		}
+		// host.auth registers its actions in the host.web table.
+		if _, err := t.keep(t.root.Use(web.Component, web.Config{})); err != nil {
+			return t, fmt.Errorf("load host.web: %w", err)
 		}
 		if _, err := t.keep(t.root.Use(auth.Component, auth.Config{})); err != nil {
 			return t, fmt.Errorf("load host.auth: %w", err)

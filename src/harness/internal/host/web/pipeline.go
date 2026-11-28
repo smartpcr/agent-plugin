@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -53,6 +56,7 @@ type Request struct {
 	form      any
 	requestID string
 	multipart *multipart.Reader
+	body      *bodyReader
 }
 
 // Context ends with the client, the listener, the handler timeout or the owner.
@@ -103,6 +107,10 @@ func (rq *Request) Form() any { return rq.form }
 // Multipart is an Upload's body after its _token part; nil on other kinds.
 func (rq *Request) Multipart() *multipart.Reader { return rq.multipart }
 
+// URL is a copy of the request URL; a Download subtree route reads the path below
+// its pattern from it.
+func (rq *Request) URL() url.URL { return *rq.http.URL }
+
 // Header is a request header.
 func (rq *Request) Header(name string) string { return rq.http.Header.Get(name) }
 
@@ -152,6 +160,9 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		return
 	}
 	resp := r.handle(rq, e)
+	if p := rq.body.overflow(); p != nil {
+		resp = p
+	}
 	r.reply(w, req, e, resp, rq)
 }
 
@@ -167,17 +178,22 @@ func (r *Routes) admit(rq *Request, e *entry) *Problem {
 	if changing && !r.sameOrigin(req) {
 		return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Detail: "the request did not come from this origin"}
 	}
+	if req.ContentLength > limit {
+		return tooLarge()
+	}
 	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = http.MaxBytesReader(nil, req.Body, limit)
+		rq.body = &bodyReader{ReadCloser: http.MaxBytesReader(nil, req.Body, limit)}
+		req.Body = rq.body
 	}
 	var values url.Values
 	var token string
 	switch e.route.Kind {
 	case Action:
-		if err := req.ParseForm(); err != nil {
-			return bodyProblem(err)
+		var p *Problem
+		if values, p = readForm(req); p != nil {
+			return p
 		}
-		values, token = req.PostForm, req.PostForm.Get(TokenField)
+		token = values.Get(TokenField)
 	case Upload:
 		mr, err := req.MultipartReader()
 		if err != nil {
@@ -260,9 +276,65 @@ func firstToken(mr *multipart.Reader) (string, error) {
 // 400 otherwise.
 func bodyProblem(err error) *Problem {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return &Problem{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest, Detail: "the request body is too large"}
+		return tooLarge()
 	}
 	return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "the request body could not be read"}
+}
+
+func tooLarge() *Problem {
+	return &Problem{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest, Detail: "the request body is too large"}
+}
+
+// readForm reads an Action's whole body, for every method (Request.ParseForm reads
+// none for DELETE): an empty body, or one of application/x-www-form-urlencoded.
+func readForm(req *http.Request) (url.Values, *Problem) {
+	if req.Body == nil || req.Body == http.NoBody {
+		return url.Values{}, nil
+	}
+	b, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, bodyProblem(err)
+	}
+	if len(b) == 0 {
+		return url.Values{}, nil
+	}
+	if media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type")); media != "application/x-www-form-urlencoded" {
+		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "an action's body is a url-encoded form"}
+	}
+	values, err := url.ParseQuery(string(b))
+	if err != nil {
+		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "the form could not be parsed"}
+	}
+	return values, nil
+}
+
+// bodyReader is a request body under the size limit that remembers it was passed:
+// a handler may read an Upload lazily, or stop early, and still the request is 413.
+type bodyReader struct {
+	io.ReadCloser
+	over atomic.Bool
+}
+
+func (b *bodyReader) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		b.over.Store(true)
+	}
+	return n, err
+}
+
+// overflow drains what the handler left of the body, up to the limit, and is the
+// 413 that replaces the handler's answer when the body passed the limit; nil
+// otherwise. b may be nil.
+func (b *bodyReader) overflow() *Problem {
+	if b == nil {
+		return nil
+	}
+	_, _ = io.Copy(io.Discard, b)
+	if b.over.Load() {
+		return tooLarge()
+	}
+	return nil
 }
 
 // decide is the access stub of this stage: a Public route admits anyone; any
@@ -389,6 +461,9 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, html.String())
 	case noContent:
+		for _, c := range v.cookies {
+			http.SetCookie(w, c)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case goResponse:
 		if !localPath(v.url) {
@@ -406,6 +481,19 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 	case bytesResponse:
 		h.Set(HeaderCSP, downloadPolicy)
 		h.Set("Content-Type", v.contentType)
+		if v.cache != "" {
+			h.Set("Cache-Control", v.cache)
+		}
+		if v.etag != "" {
+			h.Set("ETag", v.etag)
+		}
+		if rs, ok := v.body.(io.ReadSeeker); ok {
+			http.ServeContent(w, req, "", time.Time{}, rs)
+			if c, ok := v.body.(io.Closer); ok {
+				_ = c.Close()
+			}
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		if v.body != nil && req.Method != http.MethodHead {
 			_, _ = io.Copy(w, v.body)

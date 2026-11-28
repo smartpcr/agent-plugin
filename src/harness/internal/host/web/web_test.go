@@ -2,15 +2,16 @@ package web_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
-	"strings"
 	"testing"
 	"time"
 
@@ -540,5 +541,66 @@ func TestConcurrentPublication(t *testing.T) {
 	}
 	if got := routes.List(); len(got) != 1 || got[0].Name != "stable" {
 		t.Fatalf("table after cleanup %v, want stable alone", got)
+	}
+}
+
+// On the loopback listener, a form POST from a foreign origin is refused by the
+// listener as a 403 web/forgery Problem, and a 2 MiB body with a valid token is
+// 413; each Problem carries a request id (TC-02s).
+//
+//dsh:test DH-T-API-2
+func TestForgeryAndOversizeOnSocket(t *testing.T) {
+	r := root(t)
+	_, origin := host(t, r)
+	var calls atomic.Int32
+	act := route("test.act", http.MethodPost, "/act", web.Action)
+	act.Handle = func(*web.Request) web.Response { calls.Add(1); return web.NoContent() }
+	if _, err := load(t, r, "act routes", func(ctx *cordis.Context) error {
+		k, err := web.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = k.Handle(ctx, act)
+		return err
+	}, web.Key.Name()); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t)
+	send := func(from string, body string) (int, web.Problem) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, origin+"/act", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Origin", from)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var p web.Problem
+		if ct := resp.Header.Get("Content-Type"); ct != web.MediaProblem {
+			t.Fatalf("content type %q, want %s", ct, web.MediaProblem)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.RequestID == "" || p.RequestID != resp.Header.Get(web.HeaderRequestID) {
+			t.Errorf("request id %q, header %q", p.RequestID, resp.Header.Get(web.HeaderRequestID))
+		}
+		if resp.Header.Get("Content-Security-Policy") == "" {
+			t.Error("refusal without the security headers")
+		}
+		return resp.StatusCode, p
+	}
+	token := web.TokenField + "=form-p1"
+	if code, p := send("http://evil.example", token); code != http.StatusForbidden || p.Code != web.CodeForgery {
+		t.Errorf("foreign origin: %d %+v, want 403 %s", code, p, web.CodeForgery)
+	}
+	big := token + "&title=" + strings.Repeat("a", 2<<20)
+	if code, p := send(origin, big); code != http.StatusRequestEntityTooLarge || p.Code != web.CodeBadRequest {
+		t.Errorf("2 MiB body: %d %+v, want 413", code, p)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("handler ran %d times", n)
 	}
 }

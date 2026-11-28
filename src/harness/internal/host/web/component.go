@@ -15,8 +15,10 @@ const Prefix = "/"
 // Key is the route table.
 var Key = cordis.NewServiceKey[*Routes]("host.web")
 
-// Component is host.web: it mounts a new table on the listener as a Required mount,
-// so a route runs only after admission with the peer in its request context, and
+// Component is host.web: it mounts a new table on the listener, Required except for
+// a Public route's class, so a route runs only after admission with the peer in its
+// request context. The listener's own refusals and the launch exchange's security
+// headers come from the table, so only host/web writes them (rule 3). It
 // provides the table under Key. Unloading it removes the mount, and every component
 // that registered routes depends on Key, so its routes leave first.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
@@ -25,7 +27,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	routes := New(cfg, Options{Log: ctx.Logger().Errorf, Origin: l.Origin})
-	if err := l.Mount(ctx, listen.Mount{Prefix: Prefix, Stream: routes.Streams, Serve: routes}); err != nil {
+	if err := l.Mount(ctx, listen.Mount{Prefix: Prefix, Classify: routes.Classify, Stream: routes.Streams,
+		UncompressedFor: routes.Uncompressed, Headers: routes.Headers, Refuse: routes.Refuse, Serve: routes}); err != nil {
 		return err
 	}
 	_, err = Key.Provide(ctx, routes)

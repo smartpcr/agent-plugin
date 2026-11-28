@@ -496,3 +496,78 @@ func TestEgressRulesExemptions(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyWebWritesSecurityHeaders is archtest rule 3 over the real harness
+// module: no non-test file outside internal/host/web names one of the six security
+// headers (TC-10s).
+//
+//dsh:test DH-T-API-2
+func TestOnlyWebWritesSecurityHeaders(t *testing.T) {
+	found, err := SecurityHeaderWrites(os.DirFS(moduleDirs[HarnessModule]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		t.Error(f)
+	}
+}
+
+// TestEveryRouteLiteralHasAccess is archtest rule 4 over the real harness module:
+// no non-test web.Route literal leaves Access out.
+//
+//dsh:test DH-T-API-1
+func TestEveryRouteLiteralHasAccess(t *testing.T) {
+	found, err := RoutesWithoutAccess(os.DirFS(moduleDirs[HarnessModule]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		t.Error(f)
+	}
+}
+
+// TestSeededTreeFailsTheWebRules is TC-10s: over testdata/web, a seeded tree,
+// rules 3 and 4 report exactly the lines marked "// seeded:" -- among them a file
+// of internal/ui that sets Content-Security-Policy -- and nothing in host/web's
+// own header writes or in a test file.
+//
+//dsh:test DH-T-API-1, DH-T-API-2
+func TestSeededTreeFailsTheWebRules(t *testing.T) {
+	tree := os.DirFS(filepath.Join("testdata", "web"))
+	want := seededLines(t, tree)
+	headers, err := SecurityHeaderWrites(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := RoutesWithoutAccess(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := append(headers, routes...)
+	got := map[string]bool{}
+	for _, f := range all {
+		parts := strings.SplitN(f, ":", 3)
+		got[parts[0]+":"+parts[1]] = true
+	}
+	for line := range want {
+		if !got[line] {
+			t.Errorf("%s is seeded but not reported", line)
+		}
+	}
+	for line := range got {
+		if !want[line] {
+			t.Errorf("%s is reported but not seeded", line)
+		}
+	}
+	if !slices.ContainsFunc(headers, func(f string) bool {
+		return strings.HasPrefix(f, "internal/ui/policy.go:7:") && strings.Contains(f, "Content-Security-Policy")
+	}) {
+		t.Errorf("the internal/ui CSP writer is not reported:\n%s", strings.Join(all, "\n"))
+	}
+	if _, err := SecurityHeaderWrites(fstest.MapFS{}); err == nil {
+		t.Error("an empty tree passed rule 3")
+	}
+	if _, err := RoutesWithoutAccess(fstest.MapFS{}); err == nil {
+		t.Error("an empty tree passed rule 4")
+	}
+}

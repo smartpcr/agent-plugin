@@ -3,8 +3,8 @@
 //
 // Only GET and HEAD are answered. A path with a dot segment, an encoded or
 // backslash separator, a directory and a miss are 404 and never return file bytes.
-// The content type comes from the harness table (internal/util/mediatype) with
-// nosniff. A file whose name carries its content hash ("app.3f2a9c1b.js") is
+// The content type comes from the harness table (internal/util/mediatype); host/web
+// adds nosniff and the other security headers. A file whose name carries its content hash ("app.3f2a9c1b.js") is
 // immutable with a long cache lifetime; any other gets the build hash as its ETag
 // and no-cache, so a matching If-None-Match is 304.
 package assets
@@ -17,13 +17,14 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype"
 )
 
@@ -82,48 +83,51 @@ func BuildHash(fsys fs.FS) (string, error) {
 	return hex.EncodeToString(h.Sum(nil))[:16], nil
 }
 
-// Handler serves fsys; the request path is the file's path below the mount.
-func Handler(fsys fs.FS, build string) http.Handler {
+// RouteName is the route's name in the host.web table.
+const RouteName = "assets.file"
+
+// Route is the /assets/ route: a public Download subtree over fsys, so a page's
+// files load before and without a credential, never compressed on the fly
+// (DH-T-HOST-7). host/web writes its security headers.
+func Route(fsys fs.FS, build string) web.Route {
+	public, err := access.Public(access.ClassAnonymous, "a page's files load before sign-in")
+	if err != nil {
+		panic("assets: " + err.Error())
+	}
+	return web.Route{Name: RouteName, Method: http.MethodGet, Pattern: Prefix, Access: public, Kind: web.Download,
+		Handle: handle(fsys, build)}
+}
+
+// handle serves fsys; the file is the request path below Prefix.
+func handle(fsys fs.FS, build string) func(*web.Request) web.Response {
 	etag := `"` + build + `"`
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		name, ok := fileName(r)
+	return func(rq *web.Request) web.Response {
+		name, ok := fileName(rq.URL())
 		if !ok {
-			http.NotFound(w, r)
-			return
+			return &web.Problem{Status: http.StatusNotFound}
 		}
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			// A directory fails ReadFile as well, so it is a miss.
-			http.NotFound(w, r)
-			return
+			return &web.Problem{Status: http.StatusNotFound}
 		}
-		h := w.Header()
-		h.Set("Content-Type", contentType(name))
-		h.Set("X-Content-Type-Options", "nosniff")
+		cache := []web.BytesOption{web.CacheControl("no-cache"), web.ETag(etag)}
 		if hashed(path.Base(name)) {
-			h.Set("Cache-Control", Immutable)
-		} else {
-			h.Set("Cache-Control", "no-cache")
-			h.Set("ETag", etag)
+			cache = []web.BytesOption{web.CacheControl(Immutable)}
 		}
-		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
-	})
+		return web.Bytes(contentType(name), bytes.NewReader(b), cache...)
+	}
 }
 
-// fileName returns the fs.FS name a request asks for, or false for a path that
-// could name something other than one file under the root.
-func fileName(r *http.Request) (string, bool) {
-	raw := strings.ToLower(r.URL.RawPath)
-	if strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(r.URL.Path, `\`) {
+// fileName returns the fs.FS name a request URL asks for below Prefix, or false
+// for a path that could name something other than one file under the root.
+func fileName(u url.URL) (string, bool) {
+	raw := strings.ToLower(u.RawPath)
+	if strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(u.Path, `\`) {
 		return "", false
 	}
-	name := strings.TrimPrefix(r.URL.Path, "/")
-	if name == "" || !fs.ValidPath(name) {
+	name, ok := strings.CutPrefix(u.Path, Prefix)
+	if !ok || name == "" || !fs.ValidPath(name) {
 		return "", false
 	}
 	return name, true
@@ -140,10 +144,10 @@ func contentType(name string) string {
 	return typ
 }
 
-// Component is host.assets: it mounts the embedded files at /assets/ as an
-// anonymous mount, so a page's files load before and without a credential.
+// Component is host.assets: it registers Route over the embedded files in the
+// host.web table.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
-	l, err := listen.Key.Get(ctx)
+	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -152,11 +156,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	return l.Mount(ctx, listen.Mount{
-		Prefix:   Prefix,
-		Classify: func(*http.Request) listen.Class { return listen.Anonymous },
-		Serve:    http.StripPrefix(strings.TrimSuffix(Prefix, "/"), Handler(files, build)),
-		// Assets are never compressed on the fly (DH-T-HOST-7).
-		Uncompressed: true,
-	})
-}, cordis.WithInject(listen.Key.Name()))
+	_, err = routes.Handle(ctx, Route(files, build))
+	return err
+}, cordis.WithInject(web.Key.Name()))

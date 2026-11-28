@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 )
@@ -76,6 +77,10 @@ func abscStart(dir string, cfg listen.Config) (*abscHost, error) {
 	cfg.ShutdownGrace = 2 * time.Second
 	if err := h.keep(h.root.Use(listen.Component, cfg)); err != nil {
 		return h, fmt.Errorf("load host.listen: %w", err)
+	}
+	// host.auth registers its actions in the host.web table.
+	if err := h.keep(h.root.Use(web.Component, web.Config{})); err != nil {
+		return h, fmt.Errorf("load host.web: %w", err)
 	}
 	if err := h.keep(h.root.Use(auth.Component, auth.Config{})); err != nil {
 		return h, fmt.Errorf("load host.auth: %w", err)
