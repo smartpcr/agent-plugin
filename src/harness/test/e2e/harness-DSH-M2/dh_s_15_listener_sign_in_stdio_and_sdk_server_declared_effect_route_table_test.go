@@ -29,7 +29,7 @@ type drtPeer struct{ id string }
 
 func (p drtPeer) ID() string                  { return p.id }
 func (p drtPeer) Context() context.Context    { return context.Background() }
-func (p drtPeer) Principal() access.Principal { return access.Owner() }
+func (p drtPeer) Principal() access.Principal { return access.OwnerPrincipal() }
 func (p drtPeer) FormToken() string           { return "" }
 
 var drtWildcard = regexp.MustCompile(`\{([^{}]*)\}`)

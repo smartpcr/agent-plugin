@@ -305,7 +305,7 @@ func TestSignOutAndRevokeAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.svc.Issue(bg, access.Owner(), time.Hour); err == nil {
+	if _, err := h.svc.Issue(bg, access.OwnerPrincipal(), time.Hour); err == nil {
 		t.Error("Issue made an owner session")
 	}
 	if resp := send(t, c, "GET", api, []*http.Cookie{guest}); resp.StatusCode != http.StatusOK || h.last().Principal().Kind != "guest" {
