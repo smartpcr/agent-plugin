@@ -20,7 +20,7 @@
 //	      authored: DH-S-1
 //	      credential: none
 //	  DH-S-19:
-//	    - id: DH-E-STORAGE-1
+//	    - id: DH-E-EXAMPLE-1
 //	      authored: DH-S-8
 //	      credential: claude-session
 //	      evidence: real-model
