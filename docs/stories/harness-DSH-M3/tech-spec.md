@@ -193,6 +193,7 @@ records close.** This story therefore keeps two orders apart.
 | DH-S-20 record `built` | also DH-S-19, DH-S-14, DH-S-6 `built` | impl.md DH-S-20 "Entry" |
 | DH-S-21 record `built` | also DH-S-19, DH-S-20, DH-S-16, DH-S-10 `built` | impl.md DH-S-21 "Entry" |
 | Guarded runs 19.7, 21.13 | the stage's entry records hold and `harness-gate entry` passes | impl.md sec. 7.4 |
+| S19 / S20 manual checks (TC-26m) | that stage's code merged and its own row above satisfied (M2 closed; its entry records `built`); never S21 or S22 prerequisites | architecture.md "Closure"; avoids a cycle with the DH-S-21 row |
 | Any S22 run | DH-S-21 `built` with 21.13 passed; DH-S-17 `closed` | impl.md DH-S-22 "Entry" |
 
 Consequences, used everywhere in this file:
@@ -323,7 +324,8 @@ impl.md's stage numbering is the order (sec. 3.1). Inside the story:
 | `gate` (every lane, every commit: `win.ps1`, `wsl.sh`, hosted CI) | Unit, golden, archtest, coverage; `in-process`, `golden` and ephemeral `service:*` rows only. **No browser**: Chromium is never a gate dependency | `go test ./...`, `harness-gate verify` on both lanes |
 | `browser-lane` (separate hosted CI jobs on `ubuntu-latest` and `windows-latest` that provide Chromium) | The keyless browser lane once 21.12 lands (TC-16s); a Chromium preflight in these jobs fails the run, never skips | Required check for closing S21; not a gate row |
 | `guarded` (step 19.7, 21.13) | Two-process scenarios on scratch homes, Linux (WSL lane); 21.13 drives Chromium after `browser.Preflight` passes | `harness-gate entry` (needs M1 closed), impl.md sec. 7.4 |
-| `acceptance` (S22, plus the manual checks of S19 and S20, TC-26m) | 20 scenarios in a real browser against the real built binary; each Chromium run starts with `browser.Preflight` on the lane machine (`DSH_BROWSER`) | DH-S-17 closed; S21 built with 21.13 passed |
+| `acceptance` -- S22 runs | 20 scenarios in a real browser against the real built binary; each Chromium run starts with `browser.Preflight` on the lane machine (`DSH_BROWSER`) | DH-S-17 closed; DH-S-21 built with 21.13 passed (impl.md DH-S-22 "Entry") |
+| `acceptance` -- S19 and S20 manual checks (TC-26m) | The SSE-reconnect and forgery walks (S19) and the gallery walk (S20) in Chromium on a lane machine, recorded `manual`; each starts with `browser.Preflight` (`DSH_BROWSER`) | Only that stage's own prerequisites (sec. 3.1 table (b)): its code merged and its entry records `built` with M2 closed. No dependency on S21, 21.13 or DH-S-17; the result is evidence **for closing that stage** (architecture.md "Closure": S19 and S20 close on their gate rows and manual checks) |
 
 ### 4.2 Scenarios executed in this story (23)
 
