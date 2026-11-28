@@ -24,7 +24,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	routes := New(cfg, ctx.Logger().Errorf)
+	routes := New(cfg, Options{Log: ctx.Logger().Errorf, Origin: l.Origin})
 	if err := l.Mount(ctx, listen.Mount{Prefix: Prefix, Stream: routes.Streams, Serve: routes}); err != nil {
 		return err
 	}
