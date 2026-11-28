@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 const chunk = 256
 
 // Scan reads window w of the directories of dir in fsys, sorted by case-folded name
-// (ties by the name itself). It keeps at most w.Offset+w.Limit+1 entries while it
+// (ties by the name itself). It keeps at most w.End()+1 entries while it
 // reads, so memory follows the window and not the directory, and more reports a
 // directory beyond the window. Links and other non-plain entries count when they
 // resolve to a directory inside fsys; broken, cyclic and escaping ones are skipped.
@@ -41,7 +42,13 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 	if !ok {
 		return nil, false, herr.Newf(ReasonNotFound, "%s is not a directory", dir)
 	}
-	keep := w.Offset + w.Limit + 1
+	end := w.End()
+	if end == math.MaxInt {
+		// No directory holds math.MaxInt entries, so the window starts past the
+		// end; answering at once also keeps keep below from overflowing.
+		return []Entry{}, false, nil
+	}
+	keep := end + 1
 	h := &largest{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -77,11 +84,11 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 		}
 		return 0
 	})
-	more = len(kept) > w.Offset+w.Limit
+	more = len(kept) > end
 	if w.Offset >= len(kept) {
 		return []Entry{}, false, nil
 	}
-	kept = kept[w.Offset:min(len(kept), w.Offset+w.Limit)]
+	kept = kept[w.Offset:min(len(kept), end)]
 	entries = make([]Entry, 0, len(kept))
 	for _, c := range kept {
 		entries = append(entries, Entry{Name: c.name, Hidden: hidden(c.name, c.info, c.d)})

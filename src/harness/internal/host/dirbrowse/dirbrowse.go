@@ -11,6 +11,7 @@ package dirbrowse
 
 import (
 	"context"
+	"math"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -84,6 +85,15 @@ func (w Window) Bounded(max int) Window {
 		w.Limit = max
 	}
 	return w
+}
+
+// End is Offset+Limit, the index just past the window, saturating at math.MaxInt
+// so that an offset near the top of int does not wrap negative.
+func (w Window) End() int {
+	if w.Limit > 0 && w.Offset > math.MaxInt-w.Limit {
+		return math.MaxInt
+	}
+	return w.Offset + w.Limit
 }
 
 // Entry is one directory of a listing.

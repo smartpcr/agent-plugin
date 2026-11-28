@@ -11,6 +11,7 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,6 +33,8 @@ type Options struct {
 	// Workspaces, when set, lists further roots on each call: the registered
 	// workspace directories.
 	Workspaces func(ctx context.Context) ([]string, error)
+	// Warn, when set, reports a failure that Roots cannot return.
+	Warn func(format string, args ...any)
 }
 
 // Browser is the dirbrowse.Browser over the OS filesystem.
@@ -40,6 +43,7 @@ type Browser struct {
 	home       string
 	max        int
 	workspaces func(ctx context.Context) ([]string, error)
+	warn       func(format string, args ...any)
 }
 
 var _ dirbrowse.Browser = (*Browser)(nil)
@@ -47,7 +51,10 @@ var _ dirbrowse.Browser = (*Browser)(nil)
 // New returns the browser of o. A configured root must be absolute once "~" is
 // expanded; one that does not exist is skipped until it does.
 func New(o Options) (*Browser, error) {
-	b := &Browser{max: o.Config.Max(), workspaces: o.Workspaces}
+	b := &Browser{max: o.Config.Max(), workspaces: o.Workspaces, warn: o.Warn}
+	if b.warn == nil {
+		b.warn = func(string, ...any) {}
+	}
 	for _, r := range o.Config.Roots {
 		p, err := homedir.ExpandTilde(strings.TrimSpace(r))
 		if err != nil {
@@ -71,60 +78,85 @@ func New(o Options) (*Browser, error) {
 // root is one root as given and with its links resolved.
 type root struct{ given, real string }
 
-// roots resolves the roots now: a root that is not an existing directory is
-// dropped, and two that resolve to the same directory are one.
-func (b *Browser) roots(ctx context.Context) []root {
+// roots resolves the roots now. A root that does not exist, or is not a
+// directory, is dropped (a configured or registered directory may come later),
+// and two that resolve to the same directory are one. Any other failure, the
+// workspace registry's or a root that cannot be resolved (denied), is returned:
+// a partial set of roots would make a root look outside the roots.
+func (b *Browser) roots(ctx context.Context) ([]root, error) {
 	given := slices.Clone(b.static)
 	if b.workspaces != nil {
-		if ws, err := b.workspaces(ctx); err == nil {
-			for _, w := range ws {
-				if filepath.IsAbs(w) {
-					given = append(given, filepath.Clean(w))
-				}
+		ws, err := b.workspaces(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("dirbrowse: list the workspace roots: %w", err)
+		}
+		for _, w := range ws {
+			if filepath.IsAbs(w) {
+				given = append(given, filepath.Clean(w))
 			}
 		}
 	}
 	var out []root
 	for _, g := range given {
 		real, err := realPath(g)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
+			return nil, dirbrowse.Classify(err, "root "+g)
+		}
+		st, err := os.Stat(real)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if st, err := os.Stat(real); err != nil || !st.IsDir() {
-			continue
+		if err != nil {
+			return nil, dirbrowse.Classify(err, "root "+g)
 		}
-		if slices.ContainsFunc(out, func(r root) bool { return samePath(r.real, real) }) {
+		if !st.IsDir() || slices.ContainsFunc(out, func(r root) bool { return samePath(r.real, real) }) {
 			continue
 		}
 		out = append(out, root{given: g, real: real})
 	}
 	slices.SortFunc(out, func(a, b root) int { return strings.Compare(dirbrowse.FoldKey(a.real), dirbrowse.FoldKey(b.real)) })
-	return out
+	return out, nil
 }
 
-// Roots are the resolved roots, in case-folded order.
+// Roots are the resolved roots, in case-folded order. The contract gives it no
+// error, so a failure resolving them is reported through Options.Warn and Roots
+// is empty; List and Create return the same failure.
 func (b *Browser) Roots() []string {
+	roots, err := b.roots(context.Background())
+	if err != nil {
+		b.warn("dirbrowse: the roots cannot be resolved: %v", err)
+		return nil
+	}
 	var out []string
-	for _, r := range b.roots(context.Background()) {
+	for _, r := range roots {
 		out = append(out, r.real)
 	}
 	return out
 }
 
-// resolve fences path: it must be absolute, inside a root once cleaned, and inside
-// a root once its links are resolved. It returns that root and the resolved path.
+// resolve fences path in two stages, both required: it must be absolute and,
+// once cleaned, inside a root as written (a root's given or resolved form, so a
+// root that is itself a link is reached through either); then, once its links
+// are resolved, inside a root again. A link outside the roots that points into
+// one is refused by the first stage, a link inside one that points out by the
+// second. It returns that root and the resolved path.
 func (b *Browser) resolve(ctx context.Context, path string) (string, string, error) {
 	if !filepath.IsAbs(path) {
 		return "", "", herr.Newf(dirbrowse.ReasonInvalid, "%q is not an absolute path", path)
 	}
 	clean := filepath.Clean(path)
-	roots := b.roots(ctx)
-	lexical := slices.ContainsFunc(roots, func(r root) bool { return within(r.given, clean) || within(r.real, clean) })
+	roots, err := b.roots(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if !slices.ContainsFunc(roots, func(r root) bool { return within(r.given, clean) || within(r.real, clean) }) {
+		return "", "", herr.Newf(dirbrowse.ReasonOutsideRoots, "%s is outside the roots", clean)
+	}
 	real, err := realPath(clean)
 	if err != nil {
-		if !lexical {
-			return "", "", herr.Newf(dirbrowse.ReasonOutsideRoots, "%s is outside the roots", clean)
-		}
 		return "", "", dirbrowse.Classify(err, clean)
 	}
 	best := ""
@@ -146,7 +178,7 @@ func (b *Browser) List(ctx context.Context, path string, w dirbrowse.Window) (di
 		return dirbrowse.Listing{}, err
 	}
 	if path == "" {
-		return b.rootsLevel(ctx, w), nil
+		return b.rootsLevel(ctx, w)
 	}
 	top, real, err := b.resolve(ctx, path)
 	if err != nil {
@@ -180,14 +212,18 @@ func (b *Browser) List(ctx context.Context, path string, w dirbrowse.Window) (di
 	return l, nil
 }
 
-func (b *Browser) rootsLevel(ctx context.Context, w dirbrowse.Window) dirbrowse.Listing {
-	roots := b.roots(ctx)
+func (b *Browser) rootsLevel(ctx context.Context, w dirbrowse.Window) (dirbrowse.Listing, error) {
+	roots, err := b.roots(ctx)
+	if err != nil {
+		return dirbrowse.Listing{}, err
+	}
 	l := dirbrowse.Listing{Entries: []dirbrowse.Entry{}, Window: w, Home: b.resolvedHome()}
-	for i := w.Offset; i < len(roots) && i < w.Offset+w.Limit; i++ {
+	end := w.End()
+	for i := w.Offset; i < len(roots) && i < end; i++ {
 		l.Entries = append(l.Entries, dirbrowse.Entry{Name: roots[i].real, Path: roots[i].real})
 	}
-	l.More = len(roots) > w.Offset+w.Limit
-	return l
+	l.More = len(roots) > end
+	return l, nil
 }
 
 func (b *Browser) resolvedHome() string {

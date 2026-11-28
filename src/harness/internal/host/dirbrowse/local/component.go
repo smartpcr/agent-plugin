@@ -37,7 +37,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg dirbrowse.Conf
 			paths = append(paths, w.Path)
 		}
 		return paths, nil
-	}})
+	}, Warn: ctx.Logger().Warnf})
 	if err != nil {
 		return err
 	}

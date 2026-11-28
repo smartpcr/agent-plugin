@@ -2,11 +2,15 @@ package local_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
@@ -179,4 +183,132 @@ func TestRootsLevelAndAncestors(t *testing.T) {
 	if _, err := local.New(local.Options{Config: dirbrowse.Config{Roots: []string{"relative"}}}); herr.Kind(err) != dirbrowse.ReasonInvalid {
 		t.Errorf("relative root: %v", err)
 	}
+}
+
+// A link outside every root that points into one is refused by the fence as
+// written, before its target is looked at; a configured root that is itself a
+// link is still reached through its own path and through its target's.
+//
+//dsh:test DH-T-HOST-25
+func TestOutsideLinkIntoARootRefused(t *testing.T) {
+	base := t.TempDir()
+	root := mkdir(t, filepath.Join(base, "root"))
+	mkdir(t, filepath.Join(root, "sub"))
+	outside := mkdir(t, filepath.Join(base, "outside"))
+	in := filepath.Join(outside, "in")
+	dirLink(t, filepath.Join(root, "sub"), in)
+	b := newBrowser(t, root)
+	for _, p := range []string{in, filepath.Join(in, ".")} {
+		if _, err := b.List(bg, p, dirbrowse.Window{}); herr.Kind(err) != dirbrowse.ReasonOutsideRoots {
+			t.Errorf("List(%s) = %v, want %s", p, err, dirbrowse.ReasonOutsideRoots)
+		}
+		if _, err := b.Create(bg, p, "x"); herr.Kind(err) != dirbrowse.ReasonOutsideRoots {
+			t.Errorf("Create(%s) = %v, want %s", p, err, dirbrowse.ReasonOutsideRoots)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "sub", "x")); !os.IsNotExist(err) {
+		t.Errorf("a refused Create wrote through the link: %v", err)
+	}
+
+	real := mkdir(t, filepath.Join(base, "real"))
+	mkdir(t, filepath.Join(real, "kid"))
+	linkRoot := filepath.Join(base, "linkroot")
+	dirLink(t, real, linkRoot)
+	lb := newBrowser(t, linkRoot)
+	for _, p := range []string{linkRoot, filepath.Join(linkRoot, "kid"), filepath.Join(resolved(t, real), "kid")} {
+		if _, err := lb.List(bg, p, dirbrowse.Window{}); err != nil {
+			t.Errorf("List(%s) under a link root: %v", p, err)
+		}
+	}
+}
+
+// An offset near math.MaxInt is past the end of a directory and of the roots
+// level; neither panics nor reports more.
+//
+//dsh:test DH-T-HOST-25
+func TestHugeOffsetIsAnEmptyPage(t *testing.T) {
+	root := mkdir(t, filepath.Join(t.TempDir(), "root"))
+	mkdir(t, filepath.Join(root, "a"))
+	b := newBrowser(t, root)
+	for _, p := range []string{root, ""} {
+		for _, off := range []int{math.MaxInt, math.MaxInt - 1} {
+			l, err := b.List(bg, p, dirbrowse.Window{Offset: off, Limit: 10})
+			if err != nil || len(l.Entries) != 0 || l.More {
+				t.Errorf("List(%q, offset %d) = %+v %v", p, off, l, err)
+			}
+		}
+	}
+}
+
+// A failing workspace registry fails List, Create and the roots level instead of
+// shrinking the roots, so a registered workspace never reads as outside the
+// roots; Roots, which has no error, reports it through Warn and is empty.
+//
+//dsh:test DH-T-HOST-26
+func TestWorkspaceRegistryFailureSurfaces(t *testing.T) {
+	root := mkdir(t, filepath.Join(t.TempDir(), "root"))
+	boom := errors.New("registry unavailable")
+	var warned []string
+	b, err := local.New(local.Options{Config: dirbrowse.Config{Roots: []string{root}},
+		Workspaces: func(context.Context) ([]string, error) { return nil, boom },
+		Warn:       func(f string, a ...any) { warned = append(warned, fmt.Sprintf(f, a...)) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", root} {
+		if _, err := b.List(bg, p, dirbrowse.Window{}); !errors.Is(err, boom) {
+			t.Errorf("List(%q) = %v, want the registry's error", p, err)
+		}
+	}
+	if _, err := b.Create(bg, root, "x"); !errors.Is(err, boom) {
+		t.Errorf("Create = %v, want the registry's error", err)
+	}
+	if got := b.Roots(); len(got) != 0 || len(warned) != 1 || !strings.Contains(warned[0], boom.Error()) {
+		t.Errorf("Roots = %v, warned %q", got, warned)
+	}
+}
+
+// A root that cannot be read is denied, never outside the roots and never
+// silently dropped: on Unix its parent is made untraversable, so resolving the
+// root itself fails; on Windows a deny entry refuses opening it.
+//
+//dsh:test DH-T-HOST-26
+func TestDeniedRootIsDenied(t *testing.T) {
+	base := t.TempDir()
+	parent := mkdir(t, filepath.Join(base, "parent"))
+	root := mkdir(t, filepath.Join(parent, "root"))
+	other := mkdir(t, filepath.Join(base, "other"))
+	b := newBrowser(t, root, other)
+	deny(t, parent, root)
+	if _, err := b.List(bg, root, dirbrowse.Window{}); herr.Kind(err) != dirbrowse.ReasonDenied {
+		t.Errorf("List(root) = %v, want %s", err, dirbrowse.ReasonDenied)
+	}
+	if _, err := b.Create(bg, root, "x"); herr.Kind(err) != dirbrowse.ReasonDenied {
+		t.Errorf("Create(root) = %v, want %s", err, dirbrowse.ReasonDenied)
+	}
+	if runtime.GOOS != "windows" {
+		if _, err := b.List(bg, "", dirbrowse.Window{}); herr.Kind(err) != dirbrowse.ReasonDenied {
+			t.Errorf("roots level = %v, want %s", err, dirbrowse.ReasonDenied)
+		}
+	}
+}
+
+// deny takes the caller's access away: on Unix from parent (no search, so
+// nothing under it resolves), on Windows from root. It is restored at cleanup.
+func deny(t *testing.T, parent, root string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("icacls", root, "/deny", "*S-1-1-0:(F)").CombinedOutput(); err != nil {
+			t.Skipf("icacls deny: %v %s", err, out)
+		}
+		t.Cleanup(func() { _ = exec.Command("icacls", root, "/remove:d", "*S-1-1-0").Run() })
+		return
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	if err := os.Chmod(parent, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 }

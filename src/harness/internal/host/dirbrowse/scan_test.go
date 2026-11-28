@@ -3,6 +3,7 @@ package dirbrowse_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -90,5 +91,26 @@ func TestWindowBoundsAndRefusals(t *testing.T) {
 	cancel()
 	if _, _, err := dirbrowse.Scan(ctx, fsys, "a", w); err == nil {
 		t.Error("a cancelled scan succeeded")
+	}
+}
+
+// A window whose end would overflow int is past every directory's end: Scan
+// answers an empty page without panicking, still after checking the directory.
+//
+//dsh:test DH-T-HOST-25
+func TestWindowNearMaxIntIsPastTheEnd(t *testing.T) {
+	fsys := fstest.MapFS{"a/b/x": &fstest.MapFile{}, "a/c/x": &fstest.MapFile{}}
+	for _, off := range []int{math.MaxInt, math.MaxInt - 10, math.MaxInt - 11} {
+		w := dirbrowse.Window{Offset: off, Limit: 10}.Bounded(0)
+		got, more, err := dirbrowse.Scan(context.Background(), fsys, "a", w)
+		if err != nil || len(got) != 0 || more {
+			t.Errorf("offset %d: %+v more=%v %v", off, got, more, err)
+		}
+		if _, _, err := dirbrowse.Scan(context.Background(), fsys, "missing", w); herr.Kind(err) != dirbrowse.ReasonNotFound {
+			t.Errorf("offset %d, missing: %v", off, err)
+		}
+	}
+	if e := (dirbrowse.Window{Offset: math.MaxInt, Limit: 10}).End(); e != math.MaxInt {
+		t.Errorf("end = %d", e)
 	}
 }
