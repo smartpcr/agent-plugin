@@ -31,7 +31,8 @@ const EnvBrowser = "DSH_BROWSER"
 
 // MinMajor is the lowest Chromium major version the preflight accepts: the pinned
 // major of the Chrome for Testing the lanes use with chromedp v0.24.0
-// (DH-ADR-PLAYWRIGHT-1).
+// (DH-ADR-PLAYWRIGHT-1). The operator pinned 150 (open question
+// chrome-min-major); raise it only with a new pin.
 const MinMajor = 150
 
 // StartTimeout bounds the headless start of the preflight.
