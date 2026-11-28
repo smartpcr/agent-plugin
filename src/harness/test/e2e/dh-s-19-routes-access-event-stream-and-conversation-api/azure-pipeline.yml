@@ -1,23 +1,32 @@
-# Stage 2.1 E2E (impl.md DH-S-19, access rule contract and principal rename;
-# TC-03a, M3-C-13, TC-01s) on Azure Pipelines. Mirrors
+# DH-S-19 phase E2E (impl.md DH-S-19) on Azure Pipelines. Mirrors
 # .github/workflows/e2e-dh-s-19-routes-access-event-stream-and-conversation-api.yml.
 #
-# Manual runs only. Microsoft-hosted Linux and Windows agents; no variable group,
-# no secrets, no containers. service:loopback-http is the M2 listener tests' own
-# 127.0.0.1:0 sockets. The job fails if any scenario skips or does not pass.
+# Jobs:
+#   access_rule        Stage 2.1: access rule contract and principal rename
+#                      (TC-03a, M3-C-13, TC-01s).
+#   streamframe_notice Stage 2.4: agent.StreamFrame notice (C65).
+#
+# Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
+# self-provisioned: service:loopback-http is the M2 listener tests' own
+# 127.0.0.1:0 sockets, service:sqlite-embedded is a modernc.org/sqlite file under
+# a testkit/temphome home, the model is the in-memory scripted replay layer and
+# the clock is testkit/clock. No docker, no secrets, no variable group; the
+# hosted ubuntu-latest and windows-latest pools suffice. Each job fails if any
+# scenario skips or is undefined (godog Strict) or does not pass.
 trigger: none
 pr: none
 
 variables:
   - name: GOWORK
     value: "off"
-  - name: SUITE
-    value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_access_rule_contract_and_principal_rename$'
 
 jobs:
   - job: access_rule
     displayName: DH-S-19 access rule and principal rename
     timeoutInMinutes: 45
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_access_rule_contract_and_principal_rename$'
     strategy:
       matrix:
         linux:
@@ -47,3 +56,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-access-rule-$(image)
+
+  - job: streamframe_notice
+    displayName: DH-S-19 agent StreamFrame notice (C65)
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_agent_streamframe_notice$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-streamframe-notice.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 20m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Frames_arrive_in_order_per_attempt Frames_are_never_journaled; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_agent_streamframe_notice/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: StreamFrame scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-streamframe-notice-$(image)
