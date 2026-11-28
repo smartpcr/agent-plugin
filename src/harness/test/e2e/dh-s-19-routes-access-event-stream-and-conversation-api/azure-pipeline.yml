@@ -1,0 +1,49 @@
+# Stage 2.1 E2E (impl.md DH-S-19, access rule contract and principal rename;
+# TC-03a, M3-C-13, TC-01s) on Azure Pipelines. Mirrors
+# .github/workflows/e2e-dh-s-19-routes-access-event-stream-and-conversation-api.yml.
+#
+# Manual runs only. Microsoft-hosted Linux and Windows agents; no variable group,
+# no secrets, no containers. service:loopback-http is the M2 listener tests' own
+# 127.0.0.1:0 sockets. The job fails if any scenario skips or does not pass.
+trigger: none
+pr: none
+
+variables:
+  - name: GOWORK
+    value: "off"
+  - name: SUITE
+    value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_access_rule_contract_and_principal_rename$'
+
+jobs:
+  - job: access_rule
+    displayName: DH-S-19 access rule and principal rename
+    timeoutInMinutes: 45
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-access-rule.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 40m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Owner_rule_and_owner_principal_are_distinct Public_needs_a_class_and_a_reason M2_host_groups_still_pass_after_the_rename; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_access_rule_contract_and_principal_rename/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Access rule contract and principal rename (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-access-rule-$(image)

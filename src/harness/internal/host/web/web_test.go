@@ -108,7 +108,7 @@ func TestUndeclaredRouteRefused(t *testing.T) {
 type peer string
 
 func (p peer) ID() string                { return string(p) }
-func (peer) Principal() access.Principal { return access.Owner() }
+func (peer) Principal() access.Principal { return access.OwnerPrincipal() }
 func (peer) Context() context.Context    { return context.Background() }
 func (peer) FormToken() string           { return "" }
 

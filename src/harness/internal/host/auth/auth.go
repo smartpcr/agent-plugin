@@ -215,7 +215,7 @@ func (a *Auth) Exchange(c *listen.Credentials) ([]*http.Cookie, bool, error) {
 		return nil, false, nil
 	}
 	label := label(c.Request)
-	cookie, r, err := a.create(c.Request.Context(), access.Owner(), label, a.opts.Config.CookieMaxAge, a.cookie)
+	cookie, r, err := a.create(c.Request.Context(), access.OwnerPrincipal(), label, a.opts.Config.CookieMaxAge, a.cookie)
 	if err != nil {
 		return nil, false, err
 	}
