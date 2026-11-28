@@ -17,11 +17,17 @@ import (
 // chunk is how many entries Scan reads from the directory at a time.
 const chunk = 256
 
+// MaxOffset is the deepest offset Scan pages to. Sorting forces Scan to hold
+// every entry before the window, so an unbounded offset would let any caller
+// make it hold the whole directory.
+const MaxOffset = 1 << 14
+
 // Scan reads window w of the directories of dir in fsys, sorted by case-folded name
 // (ties by the name itself). It keeps at most w.End()+1 entries (saturating at
-// math.MaxInt) while it
-// reads, so memory follows the window and not the directory, and more reports a
-// directory beyond the window. Links and other non-plain entries count when they
+// math.MaxInt) while it reads, and none when w.Offset is above MaxOffset, so memory
+// follows the window and not the directory, and more reports a directory beyond the
+// window. An offset above MaxOffset answers an empty page when the directory ends
+// before it and is ReasonInvalid otherwise. Links and other non-plain entries count when they
 // resolve to a directory inside fsys; broken, cyclic and escaping ones are skipped.
 // The returned entries carry Name and Hidden; Path is the caller's to set. w must
 // already be bounded (Window.Bounded). Cancelling ctx stops the scan.
@@ -51,6 +57,10 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 	if keep < math.MaxInt {
 		keep++
 	}
+	// Past MaxOffset Scan keeps nothing and only counts, so it can still tell a page
+	// past the end (empty) from one too deep to serve.
+	deep := w.Offset > MaxOffset
+	count := 0
 	h := &largest{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -60,6 +70,10 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 		for _, d := range batch {
 			c, ok := candidateOf(fsys, dir, d)
 			if !ok {
+				continue
+			}
+			count++
+			if deep {
 				continue
 			}
 			if h.Len() < keep {
@@ -75,6 +89,12 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 		if rerr != nil {
 			return nil, false, Classify(rerr, dir)
 		}
+	}
+	if deep {
+		if count <= w.Offset {
+			return []Entry{}, false, nil
+		}
+		return nil, false, herr.Newf(ReasonInvalid, "offset %d is deeper than %d", w.Offset, MaxOffset)
 	}
 	kept := []candidate(*h)
 	slices.SortFunc(kept, func(a, b candidate) int {
