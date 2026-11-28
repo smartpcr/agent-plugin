@@ -51,8 +51,16 @@ func variant() string {
 	return b.String()
 }
 
-// buildKey is the key of builds for tags and the current variant.
-func buildKey(tags []string) string { return strings.Join(tags, ",") + "\n" + variant() }
+// DshPackage is the package Path builds.
+const DshPackage = "./cmd/dsh"
+
+// buildKey is the key of builds of ./cmd/dsh for tags and the current variant.
+func buildKey(tags []string) string { return programKey(DshPackage, tags) }
+
+// programKey is the key of builds of pkg for tags and the current variant.
+func programKey(pkg string, tags []string) string {
+	return pkg + "\n" + strings.Join(tags, ",") + "\n" + variant()
+}
 
 // Default reports whether no VariantEnv variable changed since the test binary started,
 // so a binary built for the host's default build (DSH_BIN) stands for Path(t).
@@ -62,7 +70,7 @@ func Default() bool {
 	return variant() == base
 }
 
-// bin is one build of ./cmd/dsh: its path, or the first build's failure.
+// bin is one build of a program: its path, or the first build's failure.
 type bin struct{ path, failed string }
 
 // Main runs the tests of m through Run and exits with their status. A TestMain
@@ -99,15 +107,24 @@ func Run(m *testing.M) int {
 // build fails t and every later caller for the same pair, without a second build.
 func Path(t testing.TB, tags ...string) string {
 	t.Helper()
+	return Program(t, DshPackage, tags...)
+}
+
+// Program is Path for another main package of Module: pkg is a path relative to
+// the module directory (such as "./internal/testkit/browser/testdata/stubbrowser",
+// a test kit's stub program), built once per test binary, tag set and variant into
+// the same directory, which Main removes.
+func Program(t testing.TB, pkg string, tags ...string) string {
+	t.Helper()
 	mu.Lock()
 	defer mu.Unlock()
-	key := buildKey(tags)
+	key := programKey(pkg, tags)
 	b := builds[key]
 	switch {
 	case b != nil && b.path != "":
 		return b.path
 	case b != nil:
-		t.Fatalf("dshbin: the build of ./cmd/dsh (tags %q) failed earlier in this test binary:\n%s", key, b.failed)
+		t.Fatalf("dshbin: the build of %s (tags %q) failed earlier in this test binary:\n%s", pkg, strings.Join(tags, ","), b.failed)
 	case !inMain:
 		t.Fatal("dshbin: the package's TestMain must run its tests through dshbin.Main, which removes the binary built once per test binary")
 	}
@@ -131,7 +148,7 @@ func Path(t testing.TB, tags ...string) string {
 		b.failed = err.Error()
 		t.Fatalf("dshbin: %v", err)
 	}
-	p := launcher.Build(&once{TB: t, dir: d, b: b}, mod, "./cmd/dsh", tags...)
+	p := launcher.Build(&once{TB: t, dir: d, b: b}, mod, pkg, tags...)
 	if err := Verify(p, tags); err != nil {
 		b.failed = err.Error()
 		t.Fatalf("dshbin: %v", err)

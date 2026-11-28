@@ -30,11 +30,18 @@ func goList(t *testing.T, module string) []Package {
 // environment.
 func goListDir(t *testing.T, dir string, env ...string) []Package {
 	t.Helper()
+	return goListDeps(t, dir, "./...", env...)
+}
+
+// goListDeps runs `go list -deps -json pattern` in dir, with env added to the
+// environment.
+func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
+	t.Helper()
 	tool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("the go tool is required: %v", err)
 	}
-	cmd := exec.Command(tool, "list", "-deps", "-json", "./...")
+	cmd := exec.Command(tool, "list", "-deps", "-json", pattern)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
@@ -107,6 +114,69 @@ func TestSeededTreeFailsTheC3Rules(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("violations over testdata/c3:\n got  %q\n want %q", got, want)
+	}
+}
+
+// rule9 is the archtest rule 9 entry of Rules.
+func rule9(t *testing.T) Rule {
+	t.Helper()
+	for _, r := range Rules {
+		if strings.HasPrefix(r.Name, "rule 9:") {
+			return r
+		}
+	}
+	t.Fatal("Rules has no rule 9")
+	return Rule{}
+}
+
+// TestDshDependsOnNoChromedp is rule 9 over `go list -deps ./cmd/dsh` of the real
+// module: the product's dependency list has no chromedp path, and the browser
+// test kit, which does import chromedp, is the only importer (M3-C-5).
+func TestDshDependsOnNoChromedp(t *testing.T) {
+	dir := moduleDirs[HarnessModule]
+	deps := goListDeps(t, dir, "./cmd/dsh")
+	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
+		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
+	}
+	for _, p := range deps {
+		if within(p.ImportPath, ChromedpModule) {
+			t.Errorf("go list -deps ./cmd/dsh lists %s", p.ImportPath)
+		}
+	}
+	for _, v := range rule9(t).Check(deps) {
+		t.Error(v)
+	}
+	all := goListDir(t, dir)
+	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == BrowserPackage })
+	if i < 0 || !slices.ContainsFunc(all[i].Imports, func(imp string) bool { return within(imp, ChromedpModule) }) {
+		t.Fatalf("%s does not import chromedp; rule 9 guards nothing", BrowserPackage)
+	}
+}
+
+// TestSeededTreeFailsRule9 loads the committed testdata/chromedp module, where
+// internal/ui imports a chromedp stand-in and cmd/dsh imports internal/ui, and
+// runs every harness rule over it: exactly the two halves of rule 9 fail, and
+// internal/testkit/browser importing chromedp passes (TC-10s).
+func TestSeededTreeFailsRule9(t *testing.T) {
+	pkgs := goListDir(t, filepath.Join("testdata", "chromedp"), "GOWORK=off")
+	var got []string
+	for _, r := range Rules {
+		if r.Module == HarnessModule {
+			got = append(got, r.Check(pkgs)...)
+		}
+	}
+	ui := HarnessModule + "/internal/ui"
+	chromedp := ChromedpModule + "/chromedp"
+	want := []string{
+		ui + " imports " + chromedp + "; only " + BrowserPackage + " may",
+		ui + " test imports " + chromedp + "; only " + BrowserPackage + " may",
+		HarnessModule + "/internal/report test imports " + chromedp + "; only " + BrowserPackage + " may",
+		DshCommand + " depends on " + chromedp + " through " + DshCommand + " -> " + ui + " -> " + chromedp,
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("violations over testdata/chromedp:\n got  %q\n want %q", got, want)
 	}
 }
 

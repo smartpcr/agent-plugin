@@ -69,28 +69,37 @@ func TestParseIndex(t *testing.T) {
 }
 
 func TestParseIndexRejects(t *testing.T) {
+	const head = "built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n"
 	tests := map[string]struct{ src, want string }{
-		"no built-through":    {"stages:\n  DH-S-1: []\n", "no built-through"},
-		"no stages":           {"built-through: DH-S-1\n", "no stages"},
-		"bad stage":           {"built-through: DH-S-1\nstages:\n  S-18: []\n", `"S-18" is not a stage ID`},
-		"duplicate stage":     {"built-through: DH-S-1\nstages:\n  DH-S-2: []\n  DH-S-2: []\n", "stage DH-S-2 listed twice"},
-		"bad scenario":        {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-T-X-1\n      authored: DH-S-1\n", "want \"- id: DH-E-"},
-		"missing authored":    {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n    - id: DH-E-X-2\n      authored: DH-S-1\n", "DH-E-X-1 has no authored stage"},
-		"trailing no author":  {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n", "DH-E-X-1 has no authored stage"},
-		"entry under []":      {"built-through: DH-S-1\nstages:\n  DH-S-2: []\n    - id: DH-E-X-1\n", "line 4: unexpected"},
-		"unknown key":         {"built-through: DH-S-1\nowner: me\nstages:\n", "line 2: unexpected"},
-		"tab indentation":     {"built-through: DH-S-1\nstages:\n\tDH-S-2: []\n", "tab in indentation"},
-		"bad built-through":   {"built-through: one\nstages:\n", `built-through "one"`},
-		"two authored stages": {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      authored: DH-S-1\n", "two authored stages"},
-		"requires not a list": {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: DH-S-1\n", "line 6: DH-E-X-1: requires \"DH-S-1\" is not a non-empty list"},
-		"requires empty":      {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: []\n", "is not a non-empty list"},
-		"requires bad stage":  {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [S-1]\n", `requires "S-1" is not a stage ID`},
-		"requires later":      {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [DH-S-3]\n", "requires DH-S-3, after its executing stage DH-S-2"},
-		"requires twice":      {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [DH-S-1, DH-S-1]\n", "requires DH-S-1 twice"},
-		"missing credential":  {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n", "DH-E-X-1 has no credential (none, claude-session, copilot-session)"},
-		"bad credential":      {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      credential: api-key\n", `line 6: DH-E-X-1: credential "api-key" is not one of none, claude-session, copilot-session`},
-		"two credentials":     {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      credential: none\n      credential: none\n", "DH-E-X-1 has two credentials"},
-		"two requires lists":  {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [DH-S-1]\n      requires: [DH-S-2]\n", "two requires lists"},
+		"unknown evidence":          {head + "      credential: none\n      evidence: browser\n", `line 7: DH-E-X-1: evidence "browser" is not one of replay, real-model, no-model`},
+		"two evidence kinds":        {head + "      credential: none\n      evidence: replay\n      evidence: replay\n", "line 8: DH-E-X-1 has two evidence kinds"},
+		"real-model without signin": {head + "      credential: none\n      evidence: real-model\n", "line 7: DH-E-X-1: evidence real-model needs a signed-in credential, not none (M3-C-6)"},
+		"real-model, credential after": {head + "      evidence: real-model\n      credential: none\n    - id: DH-E-X-2\n      authored: DH-S-1\n      credential: none\n",
+			"line 6: DH-E-X-1: evidence real-model needs a signed-in credential"},
+		"replay with signin":   {head + "      credential: claude-session\n      evidence: replay\n", "line 7: DH-E-X-1: evidence replay needs credential none, not claude-session (M3-C-6)"},
+		"no-model with signin": {head + "      credential: copilot-session\n      evidence: no-model\n", "line 7: DH-E-X-1: evidence no-model needs credential none, not copilot-session (M3-C-6)"},
+		"evidence at indent 4": {head + "      credential: none\n    evidence: replay\n", "line 7: unexpected"},
+		"no built-through":     {"stages:\n  DH-S-1: []\n", "no built-through"},
+		"no stages":            {"built-through: DH-S-1\n", "no stages"},
+		"bad stage":            {"built-through: DH-S-1\nstages:\n  S-18: []\n", `"S-18" is not a stage ID`},
+		"duplicate stage":      {"built-through: DH-S-1\nstages:\n  DH-S-2: []\n  DH-S-2: []\n", "stage DH-S-2 listed twice"},
+		"bad scenario":         {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-T-X-1\n      authored: DH-S-1\n", "want \"- id: DH-E-"},
+		"missing authored":     {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n    - id: DH-E-X-2\n      authored: DH-S-1\n", "DH-E-X-1 has no authored stage"},
+		"trailing no author":   {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n", "DH-E-X-1 has no authored stage"},
+		"entry under []":       {"built-through: DH-S-1\nstages:\n  DH-S-2: []\n    - id: DH-E-X-1\n", "line 4: unexpected"},
+		"unknown key":          {"built-through: DH-S-1\nowner: me\nstages:\n", "line 2: unexpected"},
+		"tab indentation":      {"built-through: DH-S-1\nstages:\n\tDH-S-2: []\n", "tab in indentation"},
+		"bad built-through":    {"built-through: one\nstages:\n", `built-through "one"`},
+		"two authored stages":  {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      authored: DH-S-1\n", "two authored stages"},
+		"requires not a list":  {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: DH-S-1\n", "line 6: DH-E-X-1: requires \"DH-S-1\" is not a non-empty list"},
+		"requires empty":       {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: []\n", "is not a non-empty list"},
+		"requires bad stage":   {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [S-1]\n", `requires "S-1" is not a stage ID`},
+		"requires later":       {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [DH-S-3]\n", "requires DH-S-3, after its executing stage DH-S-2"},
+		"requires twice":       {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [DH-S-1, DH-S-1]\n", "requires DH-S-1 twice"},
+		"missing credential":   {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n", "DH-E-X-1 has no credential (none, claude-session, copilot-session)"},
+		"bad credential":       {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      credential: api-key\n", `line 6: DH-E-X-1: credential "api-key" is not one of none, claude-session, copilot-session`},
+		"two credentials":      {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      credential: none\n      credential: none\n", "DH-E-X-1 has two credentials"},
+		"two requires lists":   {"built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n      requires: [DH-S-1]\n      requires: [DH-S-2]\n", "two requires lists"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -99,6 +108,157 @@ func TestParseIndexRejects(t *testing.T) {
 				t.Errorf("ParseIndex = %v, want an error containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestParseIndexEvidence: each accepted evidence kind parses with its matching
+// credential, and an entry without the line is unstated (plan Stage 1.1).
+func TestParseIndexEvidence(t *testing.T) {
+	const head = "built-through: DH-S-1\nstages:\n  DH-S-2:\n    - id: DH-E-X-1\n      authored: DH-S-1\n"
+	tests := map[string]struct {
+		src  string
+		want Evidence
+	}{
+		"replay":                    {head + "      credential: none\n      evidence: replay\n", EvidenceReplay},
+		"no-model":                  {head + "      credential: none\n      evidence: no-model # TC-21s, acceptance\n", EvidenceNoModel},
+		"real-model claude":         {head + "      credential: claude-session\n      evidence: real-model\n", EvidenceRealModel},
+		"real-model copilot":        {head + "      evidence: real-model\n      credential: copilot-session\n", EvidenceRealModel},
+		"unstated, credential none": {head + "      credential: none\n", EvidenceUnstated},
+		"unstated, claude-session":  {head + "      credential: claude-session\n      requires: [DH-S-1]\n", EvidenceUnstated},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e, ok := mustParse(t, tt.src).Entry("DH-E-X-1")
+			if !ok || e.Evidence != tt.want {
+				t.Errorf("Entry(DH-E-X-1) = %+v, %v; want evidence %q", e, ok, tt.want)
+			}
+		})
+	}
+	for _, v := range []string{"replay", "real-model", "no-model"} {
+		if e, err := ParseEvidence(v); err != nil || string(e) != v {
+			t.Errorf("ParseEvidence(%q) = %q, %v", v, e, err)
+		}
+	}
+	for _, v := range []string{"", "browser", "manual", "Replay"} {
+		if _, err := ParseEvidence(v); err == nil {
+			t.Errorf("ParseEvidence(%q) accepted", v)
+		}
+	}
+}
+
+// listIndex renders a parsed index one entry per line, the form the golden
+// listings hold.
+func listIndex(x *Index) string {
+	var b strings.Builder
+	b.WriteString("built-through: " + x.BuiltThrough + "\n")
+	for _, s := range x.Stages {
+		if len(s.Scenarios) == 0 {
+			b.WriteString(s.ID + " (none)\n")
+		}
+		for _, e := range s.Scenarios {
+			ev := string(e.Evidence)
+			if e.Evidence == EvidenceUnstated {
+				ev = "unstated"
+			}
+			b.WriteString(s.ID + " " + e.ID + " authored=" + e.Authored + " credential=" + string(e.Credential) +
+				" evidence=" + ev + " requires=[" + strings.Join(e.Requires, ",") + "]\n")
+		}
+	}
+	return b.String()
+}
+
+// TestParseIndexM2Golden: the index as it stood before harness:DSH-M3
+// (testdata/index_m2.yaml, a byte-for-byte copy) still loads, with the entries and
+// built-through of testdata/index_m2.golden and every evidence kind unstated.
+func TestParseIndexM2Golden(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("testdata", "index_m2.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := ParseIndex(strings.NewReader(string(src)))
+	if err != nil {
+		t.Fatalf("ParseIndex(index_m2.yaml): %v", err)
+	}
+	got := listIndex(x)
+	golden := filepath.Join("testdata", "index_m2.golden")
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != strings.ReplaceAll(string(want), "\r\n", "\n") {
+		t.Errorf("index_m2.yaml lists\n%s\nwant (%s)\n%s", got, golden, want)
+	}
+	for _, s := range x.Stages {
+		for _, e := range s.Scenarios {
+			if e.Evidence != EvidenceUnstated {
+				t.Errorf("pre-M3 entry %s states evidence %q", e.ID, e.Evidence)
+			}
+		}
+	}
+}
+
+// m3Scenarios are the harness:DSH-M3 index entries and the stage that executes
+// each: the 23 of tech-spec sec. 4.2 and the 4 of sec. 4.5.
+var m3Scenarios = map[string]string{
+	"DH-E-STORAGE-1": "DH-S-19",
+	"DH-E-HUMAN-2":   "DH-S-21", "DH-E-BOOT-2": "DH-S-21",
+	"DH-E-WEBAPP-5": "DH-S-22", "DH-E-HOST-1": "DH-S-22", "DH-E-HOST-2": "DH-S-22", "DH-E-API-2": "DH-S-22",
+	"DH-E-BOOT-1": "DH-S-22", "DH-E-API-1": "DH-S-22", "DH-E-GOUISTACK-1": "DH-S-22", "DH-E-GOUISTACK-2": "DH-S-22",
+	"DH-E-UICORE-1": "DH-S-22", "DH-E-UICORE-2": "DH-S-22", "DH-E-UICORE-3": "DH-S-22",
+	"DH-E-UIKIT-1": "DH-S-22", "DH-E-UIKIT-2": "DH-S-22", "DH-E-UICONV-1": "DH-S-22", "DH-E-UICHAT-5": "DH-S-22",
+	"DH-E-HUMAN-1": "DH-S-22", "DH-E-HUMAN-6": "DH-S-22", "DH-E-HUMAN-7": "DH-S-22", "DH-E-BUNDLE-3": "DH-S-22",
+	"DH-E-UIKIT-5":  "DH-S-22",
+	"DH-E-UICONV-2": "DH-S-48", "DH-E-UICONV-4": "DH-S-39", "DH-E-UICONV-5": "DH-S-32", "DH-E-API-5": "DH-S-48",
+}
+
+// TestLiveIndexListsM3: the committed index lists every harness:DSH-M3 scenario
+// exactly once under its executing stage with its evidence stated, keeps every
+// other entry of testdata/index_m2.golden unchanged, and still reads built-through
+// DH-S-11 (plan Stage 1.1 step 4). A missing or unreadable index fails the test.
+func TestLiveIndexListsM3(t *testing.T) {
+	x, err := ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.BuiltThrough != "DH-S-11" {
+		t.Errorf("built-through = %s, want DH-S-11", x.BuiltThrough)
+	}
+	if len(m3Scenarios) != 27 {
+		t.Fatalf("m3Scenarios has %d entries; want 23 + 4", len(m3Scenarios))
+	}
+	seen := map[string]int{}
+	for _, s := range x.Stages {
+		for _, e := range s.Scenarios {
+			want, ok := m3Scenarios[e.ID]
+			if !ok {
+				continue
+			}
+			seen[e.ID]++
+			if s.ID != want {
+				t.Errorf("%s is under %s; want %s", e.ID, s.ID, want)
+			}
+			if e.Evidence == EvidenceUnstated {
+				t.Errorf("%s states no evidence", e.ID)
+			}
+		}
+	}
+	for id := range m3Scenarios {
+		if seen[id] != 1 {
+			t.Errorf("%s is listed %d times; want once", id, seen[id])
+		}
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "index_m2.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(listIndex(x), "\n")
+	for _, line := range strings.Split(strings.ReplaceAll(string(want), "\r\n", "\n"), "\n") {
+		if f := strings.Fields(line); len(f) > 1 && m3Scenarios[f[1]] != "" {
+			continue
+		}
+		if !slices.Contains(got, line) {
+			t.Errorf("%s no longer lists %q (testdata/index_m2.golden)", IndexPath, line)
+		}
 	}
 }
 
