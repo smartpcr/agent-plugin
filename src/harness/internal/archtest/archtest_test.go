@@ -169,6 +169,8 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 	chromedp := ChromedpModule + "/chromedp"
 	want := []string{
 		ui + " imports " + chromedp + "; only " + BrowserPackage + " may",
+		ui + " test imports " + chromedp + "; only " + BrowserPackage + " may",
+		HarnessModule + "/internal/report test imports " + chromedp + "; only " + BrowserPackage + " may",
 		DshCommand + " depends on " + chromedp + " through " + DshCommand + " -> " + ui + " -> " + chromedp,
 	}
 	slices.Sort(got)

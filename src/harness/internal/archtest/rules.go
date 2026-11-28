@@ -31,7 +31,11 @@ type Package struct {
 	DepOnly    bool
 	GoFiles    []string
 	Imports    []string
-	Module     *struct{ Path string }
+	// TestImports and XTestImports are the imports of the package's _test.go
+	// files, in the package and in its _test package (rule 9).
+	TestImports  []string
+	XTestImports []string
+	Module       *struct{ Path string }
 }
 
 // Parse reads the stream of JSON objects that `go list -json` prints.
@@ -91,7 +95,7 @@ var Rules = []Rule{
 	{HarnessModule, "only internal/world/fs/ops imports internal/world/sandbox/policy: every tool reaches the fence through ops (INV-1, DH-T-FS-26)", importedOnlyBy(SandboxPolicyPackage, FSOpsPackage)},
 	{HarnessModule, "internal/session/workdir and internal/world/sandbox/policy import the world/fs contract, never world/fs/local or world/fs/ops: no inverted import across cycle C-3 (R-06, DH-T-FS-26)", allOf(belowImportsNoneUnder(WorkdirPackage, FSLocalPackage, FSOpsPackage), belowImportsNoneUnder(SandboxPolicyPackage, FSLocalPackage, FSOpsPackage))},
 	{HarnessModule, "no non-test package but another fake imports fstest, sandboxtest or workdirtest (TC-01a)", importedOnlyAmong(FstestPackage, SandboxtestPackage, WorkdirtestPackage)},
-	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporter(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
+	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporterWithTests(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
 }
 
 // Packages the rules name.
@@ -169,6 +173,26 @@ func onlyImporter(module, owner string) func([]Package) []string {
 			for _, imp := range p.Imports {
 				if within(imp, module) {
 					bad = append(bad, fmt.Sprintf("%s imports %s; only %s may", p.ImportPath, imp, owner))
+				}
+			}
+		}
+		return bad
+	}
+}
+
+// onlyImporterWithTests is onlyImporter that also fails the imports of every
+// other package's _test.go files: a test is not an exception to rule 9.
+func onlyImporterWithTests(module, owner string) func([]Package) []string {
+	reportBuild := onlyImporter(module, owner)
+	return func(pkgs []Package) []string {
+		bad := reportBuild(pkgs)
+		for _, p := range pkgs {
+			if p.ImportPath == owner || !within(p.ImportPath, HarnessModule) {
+				continue
+			}
+			for _, imp := range slices.Concat(p.TestImports, p.XTestImports) {
+				if within(imp, module) {
+					bad = append(bad, fmt.Sprintf("%s test imports %s; only %s may", p.ImportPath, imp, owner))
 				}
 			}
 		}
