@@ -112,7 +112,7 @@ func newBrowser() *Browser { return &Browser{byID: map[network.RequestID]int{}} 
 // the browser sent it, before the command that follows it returns; the
 // violations reach it as Runtime.bindingCalled events on the same loop. Close
 // drains the page before it stops the browser, so Evidence after Close holds
-// everything the page did before Close.
+// the events the page queued before Close (see Close for the drain's bound).
 func New(ctx context.Context, profileDir string) (*Browser, error) {
 	info, err := Probe{}.resolve()
 	if err != nil {
@@ -360,15 +360,33 @@ func (b *Browser) SetCookie(url, name, value string) error {
 // drainTimeout bounds Close's drain of the page.
 const drainTimeout = 5 * time.Second
 
-// drainScript resolves after the page's queued tasks, the violation reports
-// and timers already due among them, have run.
-const drainScript = `new Promise((resolve) => setTimeout(() => resolve(true), 0))`
+// drainScript resolves after three rounds, each a MessageChannel round
+// trip followed by a 16ms timer. HTML does not order tasks across task sources,
+// so one setTimeout(0) can run before a violation task queued earlier on the
+// DOM-manipulation source, and a nested timer is clamped to 4ms. Each round
+// yields to the posted-message source and then waits past the clamp, so the
+// violation tasks a page queued before the drain, and those their handlers
+// queue in turn, run before it resolves.
+const drainScript = `(async () => {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => { ch.port1.close(); resolve(); };
+      ch.port2.postMessage(0);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+  return true;
+})()`
 
 // Close drains the page, then closes it and the browser and waits for its
-// process to end. The drain is the barrier of the evidence: its reply comes
-// after every event the page sent before it, and the listener has recorded
-// each of them before the reply returns. Close reports a failed drain or stop
-// and the recording's faults (Err). It is idempotent.
+// process to end. The drain is a bounded barrier: it lets the violation tasks
+// the page queued before Close, and timers already due, run, and the listener
+// records each report before the drain's reply returns, because the bindings
+// and the reply arrive in order on the same read loop. It does not cover a
+// violation the page triggers later, such as from a timer that is not yet
+// due; a scenario that needs one waits for it before Close. Close reports a
+// failed drain or stop and the recording's faults (Err). It is idempotent.
 func (b *Browser) Close() error {
 	b.closeOnce.Do(func() {
 		var errs []error
