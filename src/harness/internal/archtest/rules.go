@@ -91,6 +91,7 @@ var Rules = []Rule{
 	{HarnessModule, "only internal/world/fs/ops imports internal/world/sandbox/policy: every tool reaches the fence through ops (INV-1, DH-T-FS-26)", importedOnlyBy(SandboxPolicyPackage, FSOpsPackage)},
 	{HarnessModule, "internal/session/workdir and internal/world/sandbox/policy import the world/fs contract, never world/fs/local or world/fs/ops: no inverted import across cycle C-3 (R-06, DH-T-FS-26)", allOf(belowImportsNoneUnder(WorkdirPackage, FSLocalPackage, FSOpsPackage), belowImportsNoneUnder(SandboxPolicyPackage, FSLocalPackage, FSOpsPackage))},
 	{HarnessModule, "no non-test package but another fake imports fstest, sandboxtest or workdirtest (TC-01a)", importedOnlyAmong(FstestPackage, SandboxtestPackage, WorkdirtestPackage)},
+	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporter(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
 }
 
 // Packages the rules name.
@@ -131,6 +132,8 @@ const (
 	IdentPackage          = HarnessModule + "/internal/util/ident"
 	EgressPackage         = HarnessModule + "/internal/util/egress"
 	TestkitPackage        = HarnessModule + "/internal/testkit"
+	BrowserPackage        = TestkitPackage + "/browser"
+	DshCommand            = HarnessModule + "/cmd/dsh"
 	ContextPackage        = HarnessModule + "/internal/context"
 	ExecPackage           = "os/exec"
 
@@ -150,6 +153,8 @@ const (
 	YAMLModule   = "go.yaml.in/yaml/v4"
 	ExprModule   = "github.com/expr-lang/expr"
 	SQLiteModule = "modernc.org/sqlite"
+	// ChromedpModule is the owner prefix of chromedp and its cdproto (rule 9).
+	ChromedpModule = "github.com/chromedp"
 )
 
 // onlyImporter fails every harness package other than owner that directly imports a
@@ -422,6 +427,45 @@ func stdlibOnly(pkgs ...string) func([]Package) []string {
 				if strings.Contains(first, ".") {
 					bad = append(bad, fmt.Sprintf("%s imports %s; it may import the standard library only", p.ImportPath, imp))
 				}
+			}
+		}
+		return bad
+	}
+}
+
+// dependsOnNone fails root when a package under one of mods is among its
+// transitive imports, naming the import chain that reaches it. A list without
+// root yields nothing.
+func dependsOnNone(root string, mods ...string) func([]Package) []string {
+	return func(pkgs []Package) []string {
+		imports := map[string][]string{}
+		for _, p := range pkgs {
+			imports[p.ImportPath] = p.Imports
+		}
+		if _, ok := imports[root]; !ok {
+			return nil
+		}
+		via := map[string]string{root: ""}
+		queue := []string{root}
+		var bad []string
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, imp := range imports[cur] {
+				if _, seen := via[imp]; seen {
+					continue
+				}
+				via[imp] = cur
+				if slices.ContainsFunc(mods, func(m string) bool { return within(imp, m) }) {
+					chain := []string{imp}
+					for at := cur; at != ""; at = via[at] {
+						chain = append(chain, at)
+					}
+					slices.Reverse(chain)
+					bad = append(bad, fmt.Sprintf("%s depends on %s through %s", root, imp, strings.Join(chain, " -> ")))
+					continue
+				}
+				queue = append(queue, imp)
 			}
 		}
 		return bad
