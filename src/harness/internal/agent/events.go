@@ -55,9 +55,13 @@ const (
 // StreamFrame is the live, observe-only view of one model attempt as it streams
 // (C65, the frame part of DH-D-AGENT-1). The driver sends Start before the
 // attempt's first delta, one Chunk per text or reasoning delta (Text or
-// Reasoning holds it; tool-call deltas send none), and End once the attempt's
-// settlement is in the log. Seq counts the frames of one attempt from 0 (the
-// Start) with no gap; a retry is a new Attempt whose Seq starts at 0 again.
+// Reasoning holds it; tool-call deltas send none), and one End that always
+// closes the attempt's frames. End follows the attempt's settlement into the
+// log when that append succeeds, but it is also sent when the attempt fails to
+// settle (the stream produced no record, or the append failed), so End alone
+// does not mean a settled message is readable from the log. Seq counts the
+// frames of one attempt from 0 (the Start) with no gap; a retry is a new
+// Attempt whose Seq starts at 0 again.
 // Step names the step whose Attempt it is, since every step counts its
 // attempts from 1. A frame is never journaled: the settled message is the
 // log's record, and a frame nobody listens to is dropped where it is made.
