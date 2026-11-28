@@ -1,0 +1,56 @@
+# Stage 2.4 E2E (impl.md DH-S-19, agent.StreamFrame notice; C65). Mirrors
+# src/harness/test/e2e/dh-s-19-routes-access-event-stream-and-conversation-api/azure-pipeline.yml.
+#
+# Setup "compose" here is service-backed, self-provisioned: service:sqlite-embedded
+# is a modernc.org/sqlite file under a testkit/temphome home, the model is the
+# in-memory scripted replay layer and the clock is testkit/clock. No docker, no
+# secrets, no environment; GitHub-hosted runners suffice. The job fails if any
+# scenario skips or is undefined (godog Strict) or does not pass.
+name: e2e-dh-s-19-routes-access-event-stream-and-conversation-api
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  streamframe-notice:
+    name: Agent StreamFrame Notice (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: StreamFrame scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/streamframe-notice.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 20m \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_agent_streamframe_notice$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Frames_arrive_in_order_per_attempt Frames_are_never_journaled; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_agent_streamframe_notice/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-streamframe-notice-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn

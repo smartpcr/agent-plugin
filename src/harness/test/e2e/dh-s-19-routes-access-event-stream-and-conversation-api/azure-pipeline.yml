@@ -1,0 +1,52 @@
+# Stage 2.4 E2E (impl.md DH-S-19, agent.StreamFrame notice; C65) on Azure
+# Pipelines. Mirrors
+# .github/workflows/e2e-dh-s-19-routes-access-event-stream-and-conversation-api.yml.
+#
+# Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
+# self-provisioned: service:sqlite-embedded is a modernc.org/sqlite file under a
+# testkit/temphome home, the model is the in-memory scripted replay layer and
+# the clock is testkit/clock. No docker, no secrets, no variable group; the
+# hosted ubuntu-latest and windows-latest pools suffice. The job fails if any
+# scenario skips or is undefined (godog Strict) or does not pass.
+trigger: none
+pr: none
+
+variables:
+  - name: GOWORK
+    value: "off"
+  - name: SUITE
+    value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_agent_streamframe_notice$'
+
+jobs:
+  - job: streamframe_notice
+    displayName: Agent StreamFrame Notice (C65)
+    timeoutInMinutes: 30
+    strategy:
+      matrix:
+        linux:
+          vmImage: ubuntu-latest
+        windows:
+          vmImage: windows-latest
+    pool:
+      vmImage: $(vmImage)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/streamframe-notice.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 20m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Frames_arrive_in_order_per_attempt Frames_are_never_journaled; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_agent_streamframe_notice/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: StreamFrame scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-streamframe-notice-$(vmImage)
