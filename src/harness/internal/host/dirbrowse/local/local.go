@@ -288,16 +288,51 @@ func escaped(err error, path string) error {
 }
 
 // segment reports whether name is one non-empty path segment other than "." and
-// "..", without a separator (or, on Windows, a drive or stream colon).
+// "..", without a separator (or, on Windows, a drive or stream colon). On Windows
+// it also refuses a name Win32 would change or redirect, so the created path is
+// the returned one: a trailing dot or space (stripped by CreateDirectory), a
+// character Win32 forbids, and a reserved device name (CON, NUL, COM1, ...).
 func segment(name string) bool {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, 0) {
 		return false
 	}
 	seps := "/" + string(filepath.Separator)
 	if runtime.GOOS == "windows" {
-		seps += `\:`
+		seps += `\:<>"|?*`
 	}
-	return !strings.ContainsAny(name, seps)
+	if strings.ContainsAny(name, seps) {
+		return false
+	}
+	if runtime.GOOS != "windows" {
+		return true
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return false
+	}
+	for _, c := range name {
+		if c < 0x20 {
+			return false
+		}
+	}
+	return !reservedDevice(name)
+}
+
+// reservedDevice reports whether name is a Windows reserved device name, alone
+// or with an extension ("nul", "CON.txt", "com1 .log"), without regard to case.
+func reservedDevice(name string) bool {
+	base, _, _ := strings.Cut(name, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	if len(base) >= 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) {
+		switch base[3:] {
+		case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+			return true
+		}
+	}
+	return false
 }
 
 // within reports whether path is dir or below it. filepath.Rel compares without
