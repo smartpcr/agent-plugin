@@ -296,7 +296,8 @@ func startHeadless(ctx context.Context, path string, timeout time.Duration) (str
 		return "", herr.Wrap(ReasonUnavailable, err, "the preflight profile")
 	}
 	defer os.RemoveAll(profile)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	actx, acancel := chromedp.NewExecAllocator(ctx, allocatorOptions(path, profile)...)
 	defer acancel()
@@ -304,7 +305,11 @@ func startHeadless(ctx context.Context, path string, timeout time.Duration) (str
 	defer bcancel()
 	v, err := chromedp.CallBrowser(bctx, cdpbrowser.GetVersion, cdp.Empty{})
 	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		// The caller's cancellation or deadline is not a slow start.
+		if perr := parent.Err(); perr != nil {
+			return "", herr.Wrap(ReasonUnavailable, perr, fmt.Sprintf("the headless start of %s was cancelled by the caller", path))
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", herr.Wrap(ReasonStartTimeout, err, fmt.Sprintf("%s did not start headless within %s", path, timeout))
 		}
 		return "", herr.Wrap(ReasonUnavailable, err, fmt.Sprintf("%s did not start headless", path))
