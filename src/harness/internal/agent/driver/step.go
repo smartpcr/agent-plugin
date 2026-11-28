@@ -228,12 +228,17 @@ func (d *Driver) call(t *turnState, ss *stepState, n int, sel agent.ModelSelecti
 		}
 		var rec llm.Attempt
 		var got bool
-		for range p.Stream(ss.ctx, req, llm.AttemptSinkFunc(func(a llm.Attempt) error { rec, got = a, true; return nil })) {
+		fr := d.frames(t.turn, n, attempt)
+		for c := range p.Stream(ss.ctx, req, llm.AttemptSinkFunc(func(a llm.Attempt) error { rec, got = a, true; return nil })) {
+			fr.chunk(c)
 		}
 		if !got {
+			fr.end()
 			return nil, nil, fmt.Errorf("driver: attempt %d of step %d settled no record", attempt, n)
 		}
-		if err := d.settle(ss.ctx, rec); err != nil {
+		err = d.settle(ss.ctx, rec)
+		fr.end()
+		if err != nil {
 			return nil, nil, err
 		}
 		if rec.Succeeded() {
@@ -285,6 +290,38 @@ func (d *Driver) retryWait(ss *stepState, turn, n, attempt int, after time.Durat
 		Agent: d.o.Agent.Ref(), Turn: turn, Step: n, Attempt: attempt, Cancelled: !ended,
 	})
 	return ended
+}
+
+// frames sends the agent.StreamFrames of one attempt: its Start at once, then
+// a Chunk per text or reasoning delta and its End, with Seq counting from 0.
+// They go to the observers only, never to the log.
+func (d *Driver) frames(turn, step, attempt int) *frameSender {
+	f := &frameSender{d: d, base: agent.StreamFrame{Session: d.o.Agent.Ref().Session, Turn: turn, Step: step, Attempt: attempt}}
+	f.send(agent.StreamFrame{Kind: agent.FrameStart})
+	return f
+}
+
+type frameSender struct {
+	d    *Driver
+	base agent.StreamFrame
+	seq  int
+}
+
+func (f *frameSender) chunk(c vocab.Chunk) {
+	switch c := c.(type) {
+	case vocab.TextDelta:
+		f.send(agent.StreamFrame{Kind: agent.FrameChunk, Text: c.Text})
+	case vocab.ReasoningDelta:
+		f.send(agent.StreamFrame{Kind: agent.FrameChunk, Reasoning: c.Text})
+	}
+}
+
+func (f *frameSender) end() { f.send(agent.StreamFrame{Kind: agent.FrameEnd}) }
+
+func (f *frameSender) send(fr agent.StreamFrame) {
+	fr.Session, fr.Turn, fr.Step, fr.Attempt, fr.Seq = f.base.Session, f.base.Turn, f.base.Step, f.base.Attempt, f.seq
+	f.seq++
+	agent.Notify(f.d.o.Context, agent.Streamed, f.d.o.Agent, fr)
 }
 
 // settle appends the attempt's one settlement event. An interrupted attempt

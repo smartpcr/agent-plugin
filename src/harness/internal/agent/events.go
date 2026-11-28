@@ -2,6 +2,7 @@ package agent
 
 import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 )
@@ -40,6 +41,35 @@ type StepNotice struct {
 	Seq        event.Seq
 }
 
+// FrameKind is the place of a StreamFrame in its attempt.
+type FrameKind string
+
+// The frame kinds: one Start, a Chunk per provider text or reasoning delta,
+// one End.
+const (
+	FrameStart FrameKind = "start"
+	FrameChunk FrameKind = "chunk"
+	FrameEnd   FrameKind = "end"
+)
+
+// StreamFrame is the live, observe-only view of one model attempt as it streams
+// (C65, the frame part of DH-D-AGENT-1). The driver sends Start before the
+// attempt's first delta, one Chunk per text or reasoning delta (Text or
+// Reasoning holds it; tool-call deltas send none), and End once the attempt's
+// settlement is in the log. Seq counts the frames of one attempt from 0 (the
+// Start) with no gap; a retry is a new Attempt whose Seq starts at 0 again.
+// Step names the step whose Attempt it is, since every step counts its
+// attempts from 1. A frame is never journaled: the settled message is the
+// log's record, and a frame nobody listens to is dropped where it is made.
+type StreamFrame struct {
+	Session         session.ID
+	Turn, Step      int
+	Attempt         int
+	Kind            FrameKind
+	Seq             int
+	Text, Reasoning string
+}
+
 // The lifecycle events. Created is ordered (Emit); the rest are observe-only
 // (Notify): an observer's error or panic is logged and never changes an outcome.
 var (
@@ -48,6 +78,8 @@ var (
 	StatusChanged = scope.NewEvent[StatusNotice]("agent/status")
 	Failed        = scope.NewEvent[FailedNotice]("agent/error")
 	StepDecided   = scope.NewEvent[StepNotice]("agent/step-decided")
+	// Streamed carries the StreamFrames of every attempt (Notify only).
+	Streamed = scope.NewEvent[StreamFrame]("agent/assistant-stream")
 )
 
 // Notify sends an observe-only notice about a through its scope filter. The
