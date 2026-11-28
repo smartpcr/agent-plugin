@@ -981,13 +981,16 @@ DH-E-UICONV-4 (S39), DH-E-UICONV-5 (S32).
 - **Gate provisioning**: no connection env-var is defined, so the unset path is the
   only path. `service:sqlite-embedded` and
   `service:loopback-http` as in Phase 2; `service:tempfs` for the directory chooser;
-  `service:dsh-process` is the binary built by `testkit/dshbin` into `t.TempDir()` and
-  started by `internal/testkit/web` (`web.Start(t, opts)`: `dsh web --port 0 --no-open`
-  on a temp `DSH_HOME` with the replay layer), reaped by `testkit/procwait`. Each helper
-  fails the test (never skips) when it cannot provision. TC-15s
-  drives the WEBAPP-6 harness itself with a stub `dsh` and a stub browser built from
-  test sources, so no real Chromium is needed on the gate; the real-Chromium TC-16s
-  proof is Phase 6.
+  `service:dsh-process` for TC-14s is the binary built by `testkit/dshbin` into
+  `t.TempDir()` and started by `testkit/launcher` as `dsh web --port 0 --no-open` on a
+  `testkit/temphome` home with the replay layer, reaped by `testkit/procwait`
+  (plan Stage 4.12). This path never calls `browser.Require` and never reads
+  `DSH_BROWSER`, so it runs on a gate host with no Chrome. Each helper fails the test
+  (never skips) when it cannot provision. The browser-aware `internal/testkit/web`
+  harness (`web.Start`, which calls `browser.Require(t)` and opens a browser profile,
+  plan Stage 4.13) is used in the gate **only** by TC-15s, where it is given a stub
+  `dsh` and the stub browser of plan Stage 1.5 built from test sources; with a real
+  browser it is used only in the provided-browser venues (Phase 6 TC-16s, Phases 7-9).
 
 ### Scenarios
 
@@ -1110,10 +1113,14 @@ DH-E-UICONV-4 (S39), DH-E-UICONV-5 (S32).
   ```
 - **Scenario:** Readiness before the URL
   ```gherkin
-  @TC-14s @proof:service:dsh-process @venue:gate
-  Given dsh web started by web.Start on a temp home with the replay layer
-  When standard output prints the launch URL
-  Then a request to that URL already answers 200, never a refused connection
+  @TC-14s @proof:service:dsh-process @venue:gate @edge
+  Given the dsh binary built by testkit/dshbin and a fresh home from testkit/temphome
+  And DSH_BROWSER unset and no Chrome installed on the gate host
+  When testkit/launcher starts "dsh web --port 0 --no-open" on that home with the replay layer
+  And standard output prints the launch URL
+  Then an immediate GET / on that URL answers 200 with the shell page, never a refused connection
+  And the host log shows readiness before the URL line
+  And no browser preflight ran, so the scenario passes on a browser-free gate host
   ```
 - **Scenario:** The browser-lane harness fails on its tripwires
   ```gherkin
