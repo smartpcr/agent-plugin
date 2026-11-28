@@ -27,6 +27,8 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // cspBinding is the page function the violation listener reports through.
@@ -123,12 +125,34 @@ func New(ctx context.Context, profileDir string) (*Browser, error) {
 	tctx, tcancel := chromedp.NewContext(actx)
 	b := newBrowser()
 	b.ctx, b.cancel, b.allocCancel = tctx, tcancel, acancel
-	// Listen starts the browser on tctx, which has no deadline of its own.
-	if err := chromedp.Listen(tctx, b.record); err != nil {
+	// Listen starts the browser on tctx and binds the browser's life to it, so
+	// the start cannot run under context.WithTimeout: the deadline would stop
+	// the browser too. A watchdog bounds the start instead, as Preflight's is
+	// bounded (M3-C-15): past StartTimeout it stops the browser, and New fails
+	// with ReasonStartTimeout.
+	watchdog := time.AfterFunc(StartTimeout, acancel)
+	err = b.start(tctx)
+	if !watchdog.Stop() {
+		b.Close()
+		if err == nil {
+			err = context.DeadlineExceeded
+		}
+		return nil, herr.Wrap(ReasonStartTimeout, err, fmt.Sprintf("%s did not start headless within %s", info.Path, StartTimeout))
+	}
+	if err != nil {
 		b.Close()
 		return nil, fmt.Errorf("browser: start %s: %w", info.Path, err)
 	}
-	err = chromedp.Do(tctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+	return b, nil
+}
+
+// start starts the browser on tctx, attaches the recorder and enables the
+// domains it records.
+func (b *Browser) start(tctx context.Context) error {
+	if err := chromedp.Listen(tctx, b.record); err != nil {
+		return err
+	}
+	return chromedp.Do(tctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 		if _, err := cdp.Call(ctx, t, runtime.Enable, cdp.Empty{}); err != nil {
 			return err
 		}
@@ -144,11 +168,6 @@ func New(ctx context.Context, profileDir string) (*Browser, error) {
 		_, err := cdp.Call(ctx, t, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: cspListener})
 		return err
 	}))
-	if err != nil {
-		b.Close()
-		return nil, fmt.Errorf("browser: start %s: %w", info.Path, err)
-	}
-	return b, nil
 }
 
 // freshProfile makes dir, which must not hold anything yet.
