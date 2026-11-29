@@ -360,10 +360,12 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 	return Page{Main: main, Cursor: at.Next}, err
 }
 
-// Rows folds sid up to before (exclusive) and returns every node of the
-// projection in (seq, node key) order: the input of the chat row planner
-// (C78). A fold only moves forward, so a projection an earlier call folded
-// further is returned as it stands.
+// Rows folds sid up to before (exclusive) and returns the nodes of the
+// projection that start before it, in (seq, node key) order: the input of
+// the chat row planner (C78), lined up with a live stream resuming at
+// before. A fold only moves forward, so a projection an earlier call folded
+// further keeps its later nodes out of the result; a node it returns may
+// still carry the Last and Body of an update at or past before.
 func (s *Service) Rows(ctx context.Context, sid session.ID, before event.Seq) ([]Row, error) {
 	q, err := s.query()
 	if err != nil {
@@ -371,7 +373,13 @@ func (s *Service) Rows(ctx context.Context, sid session.ID, before event.Seq) ([
 	}
 	var rows []Row
 	err = s.settled(ctx, q, s.backend(), string(sid), before, func(c cut, _ mark) error {
-		return c.asc(0, func(r Row) bool { rows = append(rows, r); return true })
+		return c.asc(0, func(r Row) bool {
+			if r.Seq >= before {
+				return false
+			}
+			rows = append(rows, r)
+			return true
+		})
 	})
 	return rows, err
 }
