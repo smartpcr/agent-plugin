@@ -101,7 +101,7 @@ func Lint(markup string) error {
 		if !n.named(ids, labels) {
 			fail(n, "%s has no accessible name", role)
 		}
-		if _, off := n.attrs["disabled"]; !off && n.attrs["id"] == "" {
+		if !n.disabled() && n.attrs["id"] == "" {
 			if t := n.inside(targets); t != nil {
 				fail(n, "focusable %s inside swap target %s has no id to restore focus to", role, t)
 			}
@@ -132,6 +132,28 @@ func swapTargets(nodes []*node) map[*node]bool {
 		}
 	}
 	return out
+}
+
+// disabled reports whether the browser takes n out of the focus order as
+// disabled: only a form control honours disabled, its own or a disabled
+// fieldset's (outside that fieldset's first legend). On any other element, an
+// anchor say, the attribute does nothing.
+func (n *node) disabled() bool {
+	switch n.tag {
+	case "button", "input", "select", "textarea":
+	default:
+		return false
+	}
+	if _, ok := n.attrs["disabled"]; ok {
+		return true
+	}
+	child := n
+	for p := n.parent; p != nil; child, p = p, p.parent {
+		if _, ok := p.attrs["disabled"]; ok && p.tag == "fieldset" && (p.legend == nil || p.legend != child) {
+			return true
+		}
+	}
+	return false
 }
 
 // inside is the nearest swap target that contains n, or nil.
@@ -169,6 +191,7 @@ type node struct {
 	order  []string // attribute names in source order, for String
 	text   strings.Builder
 	parent *node
+	legend *node // a fieldset's first legend child
 }
 
 func (n *node) String() string {
@@ -310,6 +333,9 @@ func parse(s string) ([]*node, error) {
 			s = rest
 			if len(open) > 0 {
 				n.parent = open[len(open)-1]
+				if p := n.parent; n.tag == "legend" && p.tag == "fieldset" && p.legend == nil {
+					p.legend = n
+				}
 			}
 			nodes = append(nodes, n)
 			if !voids[n.tag] {
