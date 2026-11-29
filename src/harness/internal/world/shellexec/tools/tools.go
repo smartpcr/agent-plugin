@@ -20,6 +20,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -108,14 +109,33 @@ type Result struct {
 	Stderr Stream `json:"stderr"`
 	// Confinement is what the launch plan was confirmed under.
 	Confinement Confinement `json:"confinement"`
-	// Owner is the tree owner that held the command's tree; it follows
-	// confinement in the model's text.
+	// Owner is the tree owner that held the command's tree; the model's text
+	// names its kind on the line after the confinement's (ModelText).
 	Owner ResultOwner `json:"owner"`
 	// Limits is what that owner did with the configured resource caps.
 	Limits ResultLimits `json:"limits"`
 	// Error is a failure after the command ran (stopping what it left running,
 	// removing its private directory).
 	Error string `json:"error,omitempty"`
+}
+
+// ModelText is the model-facing text of r (htools.ModelTexter): its compact
+// JSON, then one line each for the confinement state, the tree owner and the
+// limits state, in that order:
+//
+//	{...}
+//	confinement: <state>
+//	owner: <kind>
+//	limits: <state>
+//
+// The JSON is the first value of the text, so a reader decoding one JSON value
+// from it gets every field.
+func (r Result) ModelText() (string, error) {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s\nconfinement: %s\nowner: %s\nlimits: %s", raw, r.Confinement.State, r.Owner.Kind, r.Limits.State), nil
 }
 
 // ResultOwner is the tree owner, by the area's names (OwnerKind).
@@ -309,7 +329,7 @@ func (s *shell) description(lim shellexec.Limits, e *shellexec.Executor) string 
 	}
 	fmt.Fprintf(&b, " Nothing carries between calls: the directory and the environment are rebuilt each time, and the command reads no input."+
 		" timeout is in milliseconds: default %d, at most %d.", lim.Timeout.Milliseconds(), lim.MaxTimeout.Milliseconds())
-	b.WriteString(" The result is JSON: outcome, exit_code, stop, the tail of stdout and stderr (with a spill id when cut), the confinement, the process-tree owner and the state of its resource limits.")
+	b.WriteString(" The result is JSON (outcome, exit_code, stop, the tail of stdout and stderr with a spill id when cut, the confinement, the process-tree owner and the state of its resource limits), followed by the lines confinement: <state>, owner: <kind> and limits: <state>.")
 	b.WriteString(" If the sandbox denied a command you need, retry it once with sandbox_permissions set to a wider mode and a justification; a person decides, and only that call is widened.")
 	return b.String()
 }

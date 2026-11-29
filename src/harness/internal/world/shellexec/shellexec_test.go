@@ -515,21 +515,25 @@ func TestReasonsAreValid(t *testing.T) {
 	}
 }
 
-// recordSpecs swaps the starter for one that records each Spec and then
-// starts it for real.
-func recordSpecs(t *testing.T) *[]subprocess.Spec {
+// fakeExecutor is an executor over shell whose commands start tree, the
+// in-process stand-in for subprocess.Start: no OS process runs.
+func fakeExecutor(t *testing.T, lim shellexec.Limits, tree *shellexec.FakeTree) *shellexec.Executor {
 	t.Helper()
-	var specs []subprocess.Spec
-	t.Cleanup(shellexec.SwapStart(func(ctx context.Context, s subprocess.Spec) (*subprocess.Process, error) {
-		specs = append(specs, s)
-		return subprocess.Start(ctx, s)
-	}))
-	return &specs
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := shellexec.New(&fakeShell{path: exe, limits: lim}, shellexec.Options{Sandbox: newService(t), Env: hostEnv{}, Start: tree.Start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
 }
 
 // TestResourcesReachTheSpawnSpec (E2E-G5-01): the resources of a bash.Config
-// and a pwsh.Config reach the subprocess.Spec of every command and the
-// outcome; no resources is the zero Limits, as before.
+// and a pwsh.Config reach the subprocess.Spec the starter receives and the
+// outcome; no resources is the zero Limits, as before. The starter is the
+// in-process fake: no OS process runs.
 func TestResourcesReachTheSpawnSpec(t *testing.T) {
 	asked := shellexec.Resources{MemoryBytes: 268435456, Processes: 64}
 	exe, err := os.Executable()
@@ -554,21 +558,44 @@ func TestResourcesReachTheSpawnSpec(t *testing.T) {
 		"memory alone": {bash.Config{Resources: shellexec.Resources{MemoryBytes: 1 << 30}}.Limits(), subprocess.Limits{MemoryBytes: 1 << 30}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			specs := recordSpecs(t)
-			c.limits.Grace = 100 * time.Millisecond
-			e := newExecutor(t, &fakeShell{limits: c.limits}, nil)
-			o := wait(t, start(t, e, shellexec.Request{Command: "exit3"}))
-			if len(*specs) != 1 || (*specs)[0].Limits != c.want {
-				t.Fatalf("specs = %+v, want one with Limits %+v", *specs, c.want)
+			tree := &shellexec.FakeTree{Owner: subprocess.Owner{Kind: subprocess.JobObject, Exact: true}, Limits: subprocess.LimitsReport{State: subprocess.LimitsNone}}
+			o := wait(t, start(t, fakeExecutor(t, c.limits, tree), shellexec.Request{Command: "exit3"}))
+			if specs := tree.Specs(); len(specs) != 1 || specs[0].Limits != c.want {
+				t.Fatalf("specs = %+v, want one with Limits %+v", specs, c.want)
 			}
 			if o.Kind != shellexec.Exited || o.Resources.Spec() != c.want {
 				t.Fatalf("Outcome = %+v, want exited with resources %+v", o, c.want)
 			}
-			if o.Owner.Kind == "" || o.Limits.State == "" {
-				t.Fatalf("Outcome owner %+v, limits %+v: want both reported", o.Owner, o.Limits)
+		})
+	}
+}
+
+// TestOutcomeCarriesTheTreeReport (E2E-G5-03, executor half): for each owner
+// rung and limit state the started tree reports, the executor's watch puts
+// them on the outcome as reported, after it has stopped the tree, with the
+// caps asked for; the exit code and the stream are the tree's.
+func TestOutcomeCarriesTheTreeReport(t *testing.T) {
+	asked := shellexec.Resources{MemoryBytes: 268435456, Processes: 64}
+	for _, c := range []struct {
+		owner subprocess.Owner
+		lim   subprocess.LimitsReport
+	}{
+		{subprocess.Owner{Kind: subprocess.JobObject, Exact: true}, subprocess.LimitsReport{State: subprocess.LimitsEnforced, Detail: "memory and processes"}},
+		{subprocess.Owner{Kind: subprocess.ControlGroup, Exact: true}, subprocess.LimitsReport{State: subprocess.LimitsPartial, Detail: "pids not delegated"}},
+		{subprocess.Owner{Kind: subprocess.ProcessGroup, Fallback: "no delegated control group"}, subprocess.LimitsReport{State: subprocess.LimitsUnavailable, Detail: "a process group has no limits"}},
+		{subprocess.Owner{Kind: subprocess.JobObject, Exact: true}, subprocess.LimitsReport{State: subprocess.LimitsNone}},
+	} {
+		t.Run(string(c.owner.Kind)+"/"+string(c.lim.State), func(t *testing.T) {
+			tree := &shellexec.FakeTree{Code: 3, Stdout: "hi\n", Owner: c.owner, Limits: c.lim}
+			o := wait(t, start(t, fakeExecutor(t, shellexec.Limits{Resources: asked}, tree), shellexec.Request{Command: "exit3"}))
+			if o.Kind != shellexec.Exited || o.ExitCode != 3 || string(o.Stdout.Tail) != "hi\n" {
+				t.Fatalf("Outcome = %+v, want exited 3 with stdout hi", o)
 			}
-			if c.want.IsZero() && o.Limits.State != subprocess.LimitsNone {
-				t.Fatalf("no resources gave limits %v, want none", o.Limits)
+			if o.Owner != c.owner || o.Limits != c.lim || o.Resources != asked {
+				t.Fatalf("Outcome owner %+v, limits %+v, resources %+v; want %+v, %+v, %+v", o.Owner, o.Limits, o.Resources, c.owner, c.lim, asked)
+			}
+			if tree.Stopped() != 1 {
+				t.Fatalf("the tree was stopped %d times, want once before the report is read", tree.Stopped())
 			}
 		})
 	}

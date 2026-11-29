@@ -27,6 +27,33 @@ type Options struct {
 	// Spill keeps the part of a stream that leaves its tail; nil keeps the
 	// tail only.
 	Spill spill.Store
+	// Start starts each command's tree; nil is subprocess.Start, the one
+	// starter (C38). A test sets it to see the Spec or to stand in for the
+	// started tree.
+	Start Starter
+}
+
+// Process is what the executor uses of a started tree; *subprocess.Process is
+// the one production implementation.
+type Process interface {
+	Wait() error
+	ExitCode() int
+	Confinement() sandbox.Confinement
+	StopTree(ctx context.Context, grace time.Duration) error
+	Owner() subprocess.Owner
+	Limits() subprocess.LimitsReport
+}
+
+// Starter starts a command's tree from its Spec.
+type Starter func(context.Context, subprocess.Spec) (Process, error)
+
+// startProcess is subprocess.Start as a Starter.
+func startProcess(ctx context.Context, s subprocess.Spec) (Process, error) {
+	p, err := subprocess.Start(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // Executor runs one dialect's commands.
@@ -35,9 +62,6 @@ type Executor struct {
 	limits Limits
 	opts   Options
 }
-
-// startProcess is the one starter (C38); a test swaps it to see the Spec.
-var startProcess = subprocess.Start
 
 // New returns the executor of shell.
 func New(shell Shell, o Options) (*Executor, error) {
@@ -157,7 +181,11 @@ func (e *Executor) Start(ctx context.Context, req Request) (*Execution, error) {
 	run, stop := context.WithCancelCause(context.WithoutCancel(ctx))
 	x.run, x.stop = run, stop
 	unwatch := context.AfterFunc(ctx, func() { x.cancel(context.Cause(ctx)) })
-	p, err := startProcess(run, subprocess.Spec{
+	start := e.opts.Start
+	if start == nil {
+		start = startProcess
+	}
+	p, err := start(run, subprocess.Spec{
 		Argv:   argv,
 		Dir:    r.Dir,
 		Env:    env,
@@ -263,7 +291,7 @@ type Execution struct {
 	resources Resources
 	started   time.Time
 
-	proc           *subprocess.Process
+	proc           Process
 	stdout, stderr *subprocess.Collector
 	run            context.Context
 	stop           context.CancelCauseFunc
