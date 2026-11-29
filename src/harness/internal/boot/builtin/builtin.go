@@ -41,6 +41,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
@@ -105,10 +106,11 @@ func Storage() []catalog.Item {
 	}
 }
 
-// UI is the ui family's items: the page shell.
+// UI is the ui family's items: the page shell and the stored view state.
 func UI() []catalog.Item {
 	return []catalog.Item{
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
+		{Name: prefs.Name, Component: prefs.Component, Provides: []string{prefs.Key.Name()}},
 	}
 }
 

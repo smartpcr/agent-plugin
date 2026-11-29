@@ -120,6 +120,10 @@ type Shell interface {
 	Epoch() uint64
 	// Changed is closed when Epoch next increases.
 	Changed() <-chan struct{}
+	// Refresh increases Epoch without changing the composition, so every open
+	// stream redraws its regions: something they render from changed (a stored
+	// preference, ui.prefs).
+	Refresh()
 	// Regions are the declared regions with the fiber that declared each, sorted
 	// by name (host.inventory).
 	Regions() []Declared
@@ -319,6 +323,12 @@ func (s *shell) Changed() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.changed
+}
+
+func (s *shell) Refresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bumpLocked()
 }
 
 // bumpLocked increases the epoch and wakes every Changed waiter; s.mu is held.
