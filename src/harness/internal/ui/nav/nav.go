@@ -1,0 +1,284 @@
+// Package nav is C82, the live session list (DH-D-UISIDE-1, Stage 4.9): the
+// #nav-list it contributes to the shell's #nav, one group per workspace the
+// principal may see and one row per session, each row marked with its one
+// status (Pending > Running > Unread) and each workspace with a "new session"
+// form that posts session.create. The list is kept live through the stream hub:
+// a status change redraws its row, a created, retitled or removed session the
+// whole list. Reading records (package reading) make a session Unread.
+package nav
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"html/template"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+)
+
+// ListID is the element the list draws into, inside the shell's #nav.
+const ListID = "nav-list"
+
+// DefaultInterval is how often the list's facts are read for a change.
+const DefaultInterval = time.Second
+
+// Lister lists every session grouped by workspace (*query.Service).
+type Lister interface {
+	ListByProject(ctx context.Context, o query.ListOptions) (query.Listing, error)
+}
+
+// Reads are the reading records (*reading.Store).
+type Reads interface {
+	Unread(principal string, sid session.ID, head event.Seq) bool
+	Opened(ctx context.Context, principal string, sid session.ID, seq event.Seq) error
+	Subscribe(fn func()) (cancel func())
+}
+
+// Deps are the services the list reads, looked up on each read so that one that
+// loads later, or is replaced, is the one read. A nil func reads as none.
+type Deps struct {
+	Sessions func() (Lister, bool)
+	Access   func() (access.Service, bool)
+	// Running reports a session whose live agent is in a turn.
+	Running func(session.ID) bool
+	// Pending is every session with an interaction waiting for the person.
+	Pending func() []session.ID
+	Reads   Reads
+	// RequestID is the requestId a new-session form carries; random by default.
+	RequestID func() string
+	// Interval is how often the facts are read for a change; DefaultInterval
+	// when zero.
+	Interval time.Duration
+	Log      func(format string, args ...any)
+}
+
+// Nav is the list over its Deps. It is safe for concurrent use.
+type Nav struct {
+	d Deps
+
+	mu   sync.Mutex
+	ch   chan struct{}
+	last *snapshot
+}
+
+// New is the list over d.
+func New(d Deps) *Nav {
+	if d.RequestID == nil {
+		d.RequestID = randomID
+	}
+	if d.Interval <= 0 {
+		d.Interval = DefaultInterval
+	}
+	if d.Log == nil {
+		d.Log = func(string, ...any) {}
+	}
+	return &Nav{d: d, ch: make(chan struct{})}
+}
+
+func randomID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// snapshot is the principal-independent facts of the list: what a change of is
+// a redraw.
+type snapshot struct {
+	Groups    []groupFacts
+	Truncated bool
+}
+
+type groupFacts struct {
+	Workspace, Title string
+	Rows             []rowFacts
+}
+
+type rowFacts struct {
+	ID               session.ID
+	Workspace, Title string
+	// Head is the session's next seq, its record count.
+	Head             event.Seq
+	Running, Pending bool
+}
+
+// facts reads the list's facts now.
+func (n *Nav) facts(ctx context.Context) (snapshot, error) {
+	if n.d.Sessions == nil {
+		return snapshot{}, nil
+	}
+	q, ok := n.d.Sessions()
+	if !ok || q == nil {
+		return snapshot{}, nil
+	}
+	l, err := q.ListByProject(ctx, query.ListOptions{IncludeBlank: true})
+	if err != nil {
+		return snapshot{}, err
+	}
+	pending := map[session.ID]bool{}
+	if n.d.Pending != nil {
+		for _, sid := range n.d.Pending() {
+			pending[sid] = true
+		}
+	}
+	s := snapshot{Truncated: l.Truncated}
+	for _, g := range l.Groups {
+		gf := groupFacts{}
+		if !g.Ungrouped {
+			gf.Workspace, gf.Title = g.Workspace.ID, g.Workspace.Title
+			if gf.Title == "" {
+				gf.Title = filepath.Base(g.Workspace.Path)
+			}
+		}
+		for _, e := range g.Sessions {
+			if e.Header.Origin == "subagent" {
+				continue
+			}
+			r := rowFacts{ID: e.ID, Workspace: gf.Workspace, Title: e.Summary.Preview, Head: e.Events, Pending: pending[e.ID]}
+			if n.d.Running != nil {
+				r.Running = n.d.Running(e.ID)
+			}
+			gf.Rows = append(gf.Rows, r)
+		}
+		if g.Ungrouped && len(gf.Rows) == 0 {
+			continue
+		}
+		s.Groups = append(s.Groups, gf)
+	}
+	return s, nil
+}
+
+// The views' data. Each element id is derived from a workspace or session id
+// (elemID), so a row is replaced by its id on the stream.
+type (
+	listView struct {
+		Groups    []groupView
+		Truncated bool
+		// OOB marks the list as a stream replacement of #nav-list.
+		OOB bool
+	}
+	groupView struct {
+		ID        string
+		Title     kit.Text
+		Workspace string
+		Token     string
+		RequestID string
+		Rows      []rowView
+	}
+	rowView struct {
+		ID      string
+		Session session.ID
+		Href    string
+		Title   kit.Text
+		Status  Status
+		Badge   *kit.Badge
+		Current bool
+		OOB     bool
+	}
+)
+
+var (
+	set   = template.Must(kit.Template("nav").Parse(templates))
+	views = struct {
+		List ui.View[listView]
+		Row  ui.View[rowView]
+	}{List: ui.Register[listView]("nav.list", set), Row: ui.Register[rowView]("nav.row", set)}
+)
+
+const templates = `{{define "nav.list"}}<div class="nav-list" id="nav-list"{{if .OOB}} hx-swap-oob="true"{{end}}>
+{{- range .Groups}}{{template "nav.group" .}}{{else}}<p class="k-list-empty">{{t "nav.empty"}}</p>{{end -}}
+{{if .Truncated}}<p class="nav-truncated" role="status">{{t "nav.truncated"}}</p>{{end}}</div>{{end}}
+{{define "nav.group"}}<section class="nav-group" id="{{.ID}}" aria-labelledby="{{.ID}}-title"><div class="nav-group-head"><h2 class="nav-group-title" id="{{.ID}}-title">{{template "kit/text" .Title}}</h2>
+{{- if .Workspace}}{{template "nav.new" .}}{{end}}</div>
+{{- if .Rows}}<ul class="k-list nav-rows" aria-labelledby="{{.ID}}-title">{{range .Rows}}{{template "nav.row" .}}{{end}}</ul>
+{{- else}}<p class="k-list-empty">{{t "nav.group-empty"}}</p>{{end}}</section>{{end}}
+{{define "nav.new"}}<form class="nav-new" method="post" action="/sessions" hx-post="/sessions" hx-swap="none">
+{{- if .Token}}<input type="hidden" name="_token" value="{{.Token}}">{{end -}}
+<input type="hidden" name="workspace" value="{{.Workspace}}"><input type="hidden" name="requestId" value="{{.RequestID}}">
+{{- /**/ -}}
+<button type="submit" class="k-button" data-variant="secondary" data-size="small">{{t "nav.new-session"}}</button></form>{{end}}
+{{define "nav.row"}}<li class="k-row nav-row" id="{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
+{{- /**/ -}}
+<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}}</li>{{end}}`
+
+var plainID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// elemID is the element id of a workspace or session id: prefix "-" and the id
+// when it is a plain id, prefix "_x" and its hex otherwise, so two ids never
+// share an element.
+func elemID(prefix, id string) string {
+	if plainID.MatchString(id) {
+		return prefix + "-" + id
+	}
+	return prefix + "_x" + hex.EncodeToString([]byte(id))
+}
+
+// model is what rq's principal sees of s, with current the session the page
+// shows.
+func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, s snapshot) listView {
+	p := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
+	var sessions, workspaces access.Filter
+	if n.d.Access != nil {
+		if a, ok := n.d.Access(); ok && a != nil {
+			sessions = a.Filter(ctx, p, access.ResourceSession)
+			workspaces = a.Filter(ctx, p, access.ResourceWorkspace)
+		}
+	}
+	who := reading.Principal(p.Kind, p.ID)
+	out := listView{Truncated: s.Truncated}
+	for _, g := range s.Groups {
+		if g.Workspace != "" && !workspaces.Allows(g.Workspace) {
+			continue
+		}
+		gv := groupView{Title: kit.Msg(msg.NavUngrouped), Workspace: g.Workspace, Token: rq.FormToken}
+		if g.Workspace != "" {
+			gv.ID, gv.Title, gv.RequestID = elemID("ws", g.Workspace), kit.Verbatim(g.Title), n.d.RequestID()
+		} else {
+			gv.ID = "ws_ungrouped"
+		}
+		for _, r := range g.Rows {
+			if !sessions.Allows(string(r.ID)) {
+				continue
+			}
+			f := Facts{Pending: r.Pending, Running: r.Running}
+			if n.d.Reads != nil && r.ID != current {
+				// The session the page shows is being read.
+				f.Unread = n.d.Reads.Unread(who, r.ID, r.Head)
+			}
+			rv := rowView{ID: elemID("sess", string(r.ID)), Session: r.ID, Href: "/sessions/" + url.PathEscape(string(r.ID)),
+				Title: kit.Verbatim(r.Title), Status: StatusOf(f), Current: r.ID == current}
+			if r.Title == "" {
+				rv.Title = kit.Msg(msg.NavUntitled)
+			}
+			rv.Badge = rv.Status.badge()
+			gv.Rows = append(gv.Rows, rv)
+		}
+		if g.Workspace == "" && len(gv.Rows) == 0 {
+			continue
+		}
+		out.Groups = append(out.Groups, gv)
+	}
+	return out
+}
+
+// Render is the list's shell contribution to shell.nav, read now and drawn for
+// rq with the page's session current.
+func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+	s, err := n.facts(ctx)
+	if err != nil {
+		return ui.SafeHTML{}, err
+	}
+	return views.List.HTML(rq, n.model(ctx, rq, session.ID(sc.Session), s))
+}

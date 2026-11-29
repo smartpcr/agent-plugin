@@ -146,5 +146,15 @@
   "ui.state.reset": "catching up",
   "ui.state.offline": "offline, waiting for the network",
   "ui.state.stopped": "stopped",
-  "ui.state.retry": "try again"
+  "ui.state.retry": "try again",
+  "nav.label": "Sessions",
+  "nav.ungrouped": "Other sessions",
+  "nav.untitled": "Untitled session",
+  "nav.new-session": "New session",
+  "nav.status.pending": "waiting for you",
+  "nav.status.running": "running",
+  "nav.status.unread": "unread",
+  "nav.empty": "No workspaces yet",
+  "nav.group-empty": "No sessions yet",
+  "nav.truncated": "Some sessions are not shown"
 }

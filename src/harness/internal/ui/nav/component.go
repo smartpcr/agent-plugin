@@ -1,0 +1,115 @@
+package nav
+
+import (
+	"context"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+)
+
+// Name is the component's catalogue name.
+const Name = "ui.nav"
+
+// ContributionID is the list's contribution to shell.nav.
+const ContributionID = "nav.sessions"
+
+// Component is ui.nav: it opens the reading records on storage.db, contributes
+// the list to shell.nav, registers its stream topic and runs its watcher. The
+// session store, the agents, the pending interactions and the access service are
+// the ones the tree provides when the list is read; one not loaded reads as
+// none.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+	s, err := shell.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	db, err := kv.DBKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	reads, err := reading.Open(context.Background(), db)
+	if err != nil {
+		return err
+	}
+	t := &tree{ctx: ctx, db: db}
+	n := New(Deps{
+		Sessions: t.sessions,
+		Access:   func() (access.Service, bool) { return access.Key.Lookup(ctx) },
+		Running: func(sid session.ID) bool {
+			agents, ok := agent.Agents.Lookup(ctx)
+			if !ok || agents == nil {
+				return false
+			}
+			a, ok := agents.Get(sid)
+			return ok && a.Status() == agent.StatusRunning
+		},
+		Pending: func() []session.ID {
+			h, ok := human.Key.Lookup(ctx)
+			if !ok || h == nil {
+				return nil
+			}
+			var out []session.ID
+			for _, it := range h.PendingAll() {
+				out = append(out, it.Session)
+			}
+			return out
+		},
+		Reads: reads,
+		Log:   ctx.Logger().Warnf,
+	})
+	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionNav, ID: ContributionID, Render: n.Render}); err != nil {
+		return err
+	}
+	if err := hub.Register(ctx, n.Source()); err != nil {
+		return err
+	}
+	_, err = ctx.Effect("watch", func() (cordis.Disposer, error) {
+		wctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); n.Watch(wctx) }()
+		return func() error { cancel(); <-done; return nil }, nil
+	})
+	return err
+}, cordis.WithInject(shell.Key.Name(), stream.Key.Name(), kv.DBKey.Name()))
+
+// tree reads the session store of the component's tree on each read, grouped by
+// the home database's workspace registry, opened once.
+type tree struct {
+	ctx *cordis.Context
+	db  kv.DB
+
+	mu  sync.Mutex
+	reg *workspace.Registry
+}
+
+func (t *tree) sessions() (Lister, bool) {
+	st, ok := session.StoreKey.Lookup(t.ctx)
+	if !ok || st == nil {
+		return nil, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reg == nil {
+		reg, err := workspace.Open(context.Background(), t.db)
+		if err != nil {
+			t.ctx.Logger().Errorf("ui/nav: open the workspace registry: %v", err)
+			return nil, false
+		}
+		t.reg = reg
+	}
+	return query.New(st, query.WithWorkspaces(t.reg)), true
+}
