@@ -234,8 +234,8 @@
     "name": "ui.shell"
   },
   {
-    "id": "ui.brand",
-    "name": "ui.brand"
+    "id": "ui.prefs",
+    "name": "ui.prefs"
   },
   {
     "id": "host.routes.sessions",
