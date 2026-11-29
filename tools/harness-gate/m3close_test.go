@@ -11,7 +11,8 @@ import (
 )
 
 // m3Trees are the immutable M3 fixture trees of implementation-plan Stage 1.2 under
-// testdata/closure/m3; each holds an acceptance index and the four M3 stage records.
+// testdata/closure/m3; each holds an acceptance index and the four M3 stage records,
+// and runs over the closed M1 and M2 records of testdata/entry/m3/m2_closed.
 var m3Trees = []string{"real_model_replay", "manual_row", "multi_browser", "boot1_one_leg", "guarded_missing", "guarded_bad_leg", "ready_open"}
 
 // m3Commands are the subcommands run on every M3 tree, with --root appended.
@@ -25,8 +26,37 @@ var m3Commands = [][]string{
 
 func runM3(t *testing.T, tree string, cmd []string) (int, string, string) {
 	t.Helper()
-	root := closureTree(t, filepath.Join("testdata", "closure", "m3", tree))
-	return runClosureGate(t, append(append([]string{}, cmd...), "--root", root)...)
+	return runClosureGate(t, append(append([]string{}, cmd...), "--root", m3EnteredTree(t, tree))...)
+}
+
+// m3EnteredTree is the M3 fixture tree laid over testdata/entry/m3/m2_closed, so the
+// M3 entry holds (M3-DEC-1: ready, close and records refuse M3 records that precede
+// it) and each tree is judged on its M3 records alone. The index is m2_closed's M2
+// stages and built-through followed by the tree's own stages.
+func m3EnteredTree(t *testing.T, tree string) string {
+	t.Helper()
+	root := closureTree(t, filepath.Join("testdata", "entry", "m3", "m2_closed"))
+	src := filepath.Join("testdata", "closure", "m3", tree)
+	if err := os.CopyFS(filepath.Join(root, "docs"), os.DirFS(filepath.Join(src, "docs"))); err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	read := func(dir string) string {
+		b, err := os.ReadFile(filepath.Join(dir, "test", "harness", "acceptance-index.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+	m2, m3 := read(root), read(src)
+	head, _, ok := strings.Cut(m2, "  # M3 stages\n")
+	_, stages, ok2 := strings.Cut(m3, "\nstages:\n")
+	if !ok || !ok2 {
+		t.Fatalf("cannot merge the indexes of m2_closed and %s", tree)
+	}
+	if err := os.WriteFile(filepath.Join(root, "test", "harness", "acceptance-index.yaml"), []byte(head+stages), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
 }
 
 // TestM3ClosureGolden runs ready, close and milestone over the M3 fixture trees; the

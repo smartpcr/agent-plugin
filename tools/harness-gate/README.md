@@ -289,6 +289,61 @@ repository and checks that its result agrees with the live records, whatever
 their state. To regenerate the golden, run `go test -run TestEntryGolden . -update`
 (refused when `CI` is set).
 
+### M3 entry (M3-DEC-1)
+
+harness:DSH-M3 implementation-plan Stage 1.3 (tech-spec sec. 3.1 table (b)): no
+M3 record, guarded batch, manual check or Phase 5 run happens before M2 is closed.
+Closed status lines are necessary but not sufficient. `harness-gate entry --story
+harness:DSH-M3` checks, in this order, each unmet condition on its own line:
+
+- the M2 entry itself (the M1 records, the M1 closure record and `built-through`
+  `DH-S-11`), each condition prefixed `harness:DSH-M2 entry: `;
+- the seven M2 records `docs/stories/harness-DSH-M2/evidence/DH-S-12.md` ..
+  `DH-S-18.md` read `Closure status: closed`;
+- the M2 closure record lists the 35 M2 deliverables (M2 tech-spec order), each
+  `done` or `built` with a reason; the M2 table gives the reason in its
+  `Finishing stage or held-open item` column when it has no `Reason` column;
+- the M2 milestone predicate holds (`M2 refused: ...` lines: DH-S-17 and DH-S-18
+  closed in their modes, every DH-S-16 guarded row of step 16.8 `passed` with
+  evidence);
+- the M2 closure record declares `M2 reached: yes` (a `no` line is named with its
+  line number; a `yes` line is judged by the milestone's declaration rules once the
+  predicate holds);
+- `built-through` is `DH-S-18` or later.
+
+`--stage DH-S-22` additionally requires the M3 `DH-S-21` record to pass `ready
+--built` (so the 21.13 rows DH-E-HUMAN-2 and DH-E-BOOT-2 read `passed`) and the M2
+`DH-S-17` record to read closed (impl.md DH-S-22 "Entry"); each such line is
+prefixed `DH-S-22 entry: `. Without `--stage` only the story entry is checked;
+`--stage` with any other value, or for another story, exits 2.
+
+**Where it runs.** `harness-gate entry --story harness:DSH-M3` is the mandatory
+first command of opening the live M3 records (Stage 1.4), of the guarded batches
+(`harness-gate guarded --story harness:DSH-M3`, Stages 2.11 and 4.14, whose `entry`
+gate runs it), of the S19, S20 and S21 manual checks and stage records (Stages
+2.12, 3.14 and 4.15) and, with `--stage DH-S-22`, of every Phase 5 run. The gate
+venue (`verify`) never calls it.
+
+**Records may not precede entry.** While any file exists under
+`docs/stories/harness-DSH-M3/evidence/`, `harness-gate records`, `ready` and
+`close` with `--story harness:DSH-M3` first evaluate the M3 entry and, while it is
+unmet, report a blocker naming the evidence files (`records may not precede entry
+(M3-DEC-1): ...`) followed by one `entry: <condition>` blocker per unmet condition
+(`close` refuses with `entry-unmet`). With `--story harness:DSH-M2` (the default)
+they behave as before.
+
+Fixtures (`testdata/entry/m3/`, immutable): `m2_open/` (DH-S-17 open, two M2
+deliverables missing, `built-through: DH-S-11`; with one M3 record added the
+`entry`, `ready`, `close` and `records` output is `m2_open.golden`),
+`m2_status_only/` (every M2 status line closed and the table complete, but an M1
+record open, a DH-S-16 guarded row `not run` and `M2 reached: no`;
+`m2_status_only.golden`), `m2_closed/` (passes) and `m2_closed_s21_open/`
+(`m2_closed` plus an M3 `DH-S-21.md` whose 21.13 rows read `not run`; `--stage
+DH-S-22` gives `m2_closed_s21_open.golden`). The M3 closure trees under
+`testdata/closure/m3/` run laid over `m2_closed`. A live test checks the M3 entry
+against the committed M1 and M2 records, whatever their state. Regenerate with `go
+test -run 'TestM3EntryStatusOnlyGolden|TestM3StageEntryGolden|TestM3RecordsRefusedBeforeEntry' . -update`.
+
 ## Sandbox policy text (M2-C-6)
 
 The prompt builder adds a sandbox policy section only from a shipped
@@ -1001,8 +1056,8 @@ Its gates, in order, stop at the first failure:
 
 1. `entry`: [Story entry](#story-entry-harness-gate-entry) of `--story`
    (default harness:DSH-M2); while harness:DSH-M1 is not closed nothing runs
-   (M2-DEC-1). `--story harness:DSH-M3` checks the M3 entry instead, and is
-   refused while that story has no entry condition.
+   (M2-DEC-1). `--story harness:DSH-M3` checks the M3 entry instead
+   ([M3 entry](#m3-entry-m3-dec-1)): while M2 is not closed nothing runs.
 2. `require`: the stage's IDs (`harness-gate require --stage DH-S-16`), checked
    against the index; an ID may require the stage itself (DH-E-FS-3 requires
    DH-S-16) but no later one. The Windows lane drops DH-E-STORE-2 and records

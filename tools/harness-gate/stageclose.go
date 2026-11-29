@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
@@ -25,6 +28,81 @@ import (
 // (missing file, a section given twice, a malformed table). It is distinct from
 // closure.NotYetClosed, which means the status line was read and reads open.
 const recordUnreadable = "record-unreadable"
+
+// entryUnmet is close's refusal when the story's records may not precede its entry and
+// the entry does not hold (entryBlockers).
+const entryUnmet = "entry-unmet"
+
+// recordsFollowEntry are the stories whose evidence records may not precede their entry
+// (M3-DEC-1: no harness:DSH-M3 stage record before M2 closes). For them records, ready
+// and close first evaluate closure.Entries[story] whenever any file exists under the
+// story's evidence directory. harness:DSH-M2 records predate its entry by design
+// (Stage 1.1), so its commands are unchanged.
+var recordsFollowEntry = map[string]bool{"harness:DSH-M3": true}
+
+// entryBlockers returns, for a story whose records follow entry, one blocker naming
+// the evidence files that precede the unmet entry and then each unmet entry condition,
+// or none when the story's evidence directory is empty or the entry holds. A non-zero
+// code is a setup error already reported on stderr.
+func entryBlockers(name, root, story string, stderr io.Writer) ([]string, int) {
+	if !recordsFollowEntry[story] {
+		return nil, 0
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate %s: %v\n", name, err)
+		return nil, 2
+	}
+	files, err := evidenceFiles(abs, story)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate %s: %v\n", name, err)
+		return nil, 2
+	}
+	if len(files) == 0 {
+		return nil, 0
+	}
+	e := closure.Entries[story]
+	in, err := closure.ReadEntryInputs(abs, e)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate %s: %v\n", name, err)
+		return nil, 2
+	}
+	unmet := e.Check(in)
+	if len(unmet) == 0 {
+		return nil, 0
+	}
+	out := []string{fmt.Sprintf("records may not precede entry (%s): %s exists while `harness-gate entry --story %s` is unmet",
+		entryDecisions[story], strings.Join(files, ", "), story)}
+	for _, c := range unmet {
+		out = append(out, "entry: "+c)
+	}
+	return out, 0
+}
+
+// evidenceFiles are the files under story's evidence directory, as sorted
+// slash-separated paths relative to root; none when the directory does not exist.
+func evidenceFiles(root, story string) ([]string, error) {
+	dir := filepath.Join(root, filepath.FromSlash(closure.EvidenceDir(story)))
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == dir && errors.Is(err, fs.ErrNotExist) {
+				return filepath.SkipDir
+			}
+			return err
+		}
+		if !d.IsDir() {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	slices.Sort(out)
+	return out, err
+}
 
 type closeFlags struct {
 	root, stage, story string
@@ -79,6 +157,12 @@ func runReady(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	head := fmt.Sprintf("harness-gate ready: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
+	if blockers, code := entryBlockers("ready", f.root, f.story, stderr); code != 0 {
+		return code
+	} else if len(blockers) > 0 {
+		printBlockers(stdout, head+": NOT READY", blockers)
+		return 1
+	}
 	rec, err := readRecordAt(f)
 	if err != nil {
 		printBlockers(stdout, head+": NOT READY", []string{err.Error()})
@@ -103,6 +187,12 @@ func runClose(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	head := fmt.Sprintf("harness-gate close: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
+	if blockers, code := entryBlockers("close", f.root, f.story, stderr); code != 0 {
+		return code
+	} else if len(blockers) > 0 {
+		printBlockers(stdout, head+": REFUSED "+entryUnmet, blockers)
+		return 1
+	}
 	rec, err := readRecordAt(f)
 	if err != nil {
 		printBlockers(stdout, head+": REFUSED "+recordUnreadable, []string{err.Error()})
@@ -136,6 +226,12 @@ func runRecords(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	abs, _ := filepath.Abs(root)
+	if blockers, code := entryBlockers("records", root, story, stderr); code != 0 {
+		return code
+	} else if len(blockers) > 0 {
+		printBlockers(stdout, "harness-gate records: "+story+": FAILED", blockers)
+		return 1
+	}
 	if problems := closure.CheckRecords(abs, s, x); len(problems) > 0 {
 		printBlockers(stdout, "harness-gate records: "+story+": FAILED", problems)
 		return 1

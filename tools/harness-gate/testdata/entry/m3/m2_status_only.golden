@@ -1,0 +1,4 @@
+harness-gate entry: harness:DSH-M3: harness:DSH-M2 is not closed (M3-DEC-1); no run may start, 3 blockers:
+  - harness:DSH-M2 entry: DH-S-4: docs/stories/harness-DSH-M1/evidence/DH-S-4.md reads "Closure status: open"; want closed
+  - M2 refused: guarded scenarios of DH-S-16: DH-E-STORE-1 [Linux (WSL)]: result "not run" with no reason: not run counts as open, and its reason must be recorded (M2-C-2)
+  - docs/stories/harness-DSH-M2/evidence/closure.md:5: reads "M2 reached: no"; want "M2 reached: yes"

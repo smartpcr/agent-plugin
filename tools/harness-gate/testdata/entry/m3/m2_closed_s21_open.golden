@@ -1,0 +1,3 @@
+harness-gate entry: harness:DSH-M3 DH-S-22: the entry does not hold (M3-DEC-1; impl.md DH-S-22 "Entry"); no run may start, 2 blockers:
+  - DH-S-22 entry: DH-S-21 built (docs/stories/harness-DSH-M3/evidence/DH-S-21.md): DH-E-HUMAN-2 [Linux (WSL)]: result "not run" with no reason: not run counts as open, and its reason must be recorded (M2-C-2)
+  - DH-S-22 entry: DH-S-21 built (docs/stories/harness-DSH-M3/evidence/DH-S-21.md): DH-E-BOOT-2 [Linux (WSL)]: result "not run" with no reason: not run counts as open, and its reason must be recorded (M2-C-2)
