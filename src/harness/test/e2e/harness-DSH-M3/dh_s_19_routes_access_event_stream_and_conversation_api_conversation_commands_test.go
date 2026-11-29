@@ -317,9 +317,11 @@ type ccmState struct {
 
 	created [2]conversation.Created
 
-	parent  []event.Event
-	forked  conversation.Forked
-	contErr error
+	parent    []event.Event
+	parentReq fakemodel.Body
+	forked    conversation.Forked
+	cont      conversation.Receipt
+	contErr   error
 
 	rows     []ccmRow
 	mappings []conversation.Mapping
@@ -487,25 +489,55 @@ func (s *ccmState) thenOneSession() (err error) {
 func (s *ccmState) givenTwoCompletedTurns() (err error) {
 	defer ccmGuard(&err)
 	s.path = s.home()
-	s.r = ccmOpen(s.tb, s.path, ccmReplies(3)...)
+	// Two completed turns, a third that fails with a continuable code, and the
+	// answer the child's retry is served.
+	replies := ccmReplies(3)
+	failed := fakemodel.Turn{Events: []fakemodel.Event{fakemodel.Error(vocab.CodeServer, "the provider failed")}}
+	s.r = ccmOpen(s.tb, s.path, replies[0], replies[1], failed, replies[2])
 	s.sid = s.r.create(s.ctx, s.tb.TempDir())
 	s.r.prompt(s.ctx, s.sid, "r1", "first")
 	s.r.settle(s.ctx, s.sid, 1)
 	s.r.prompt(s.ctx, s.sid, "r2", "second")
 	s.r.settle(s.ctx, s.sid, 2)
+	s.r.prompt(s.ctx, s.sid, "r3", "third")
+	s.r.settle(s.ctx, s.sid, 3)
 	s.parent = s.r.events(s.ctx, s.sid)
-	ends := 0
+	completed, failures := 0, 0
 	for _, ev := range s.parent {
-		if ev.Type() == event.TurnEndType.Name() {
-			ends++
+		if ev.Type() != event.TurnEndType.Name() {
+			continue
+		}
+		p := ccmMust(event.TurnEndType.As(ev))
+		switch {
+		case p.Reason.Failure != nil && p.Reason.Failure.Code == vocab.CodeServer:
+			failures++
+		case p.Reason.Kind == event.ReasonCompleted && p.Reason.Failure == nil:
+			completed++
 		}
 	}
-	if ends != 2 {
-		return fmt.Errorf("parent log holds %d turn/end events, want 2", ends)
+	if completed != 2 || failures != 1 {
+		return fmt.Errorf("parent log holds %d completed and %d llm/server turn/end events, want 2 and 1", completed, failures)
 	}
+	if pc := ccmMust(s.r.cmds.Continuation(s.ctx, s.sid)); !pc.Offered() || pc.Failure != vocab.CodeServer {
+		return fmt.Errorf("parent fold after the failed turn = %+v, want continue offered", pc)
+	}
+	s.parentReq = ccmRequestBody(s.r.tr.Requests()[2])
 	return nil
 }
 
+// ccmRequestBody decodes the body the fake model's adapter posted.
+func ccmRequestBody(r fakemodel.Request) fakemodel.Body {
+	var b fakemodel.Body
+	if err := json.Unmarshal(r.Body, &b); err != nil {
+		panic(ccmFatal{fmt.Sprintf("model request body %q: %v", r.Body, err)})
+	}
+	return b
+}
+
+// whenForkAndContinue forks at the parent's last settled turn, the failed one:
+// the scenario's "last completed" is the last turn/end, and it is the one the
+// child must inherit for Continue to be offered. Fork's default boundary skips
+// failed turns, so At is explicit.
 func (s *ccmState) whenForkAndContinue() (err error) {
 	defer ccmGuard(&err)
 	var last event.Seq
@@ -518,7 +550,11 @@ func (s *ccmState) whenForkAndContinue() (err error) {
 	if s.forked.Through != last || s.forked.Session == "" || s.forked.Session == s.sid {
 		return fmt.Errorf("fork = %+v, want a new session through seq %d", s.forked, last)
 	}
-	_, s.contErr = s.r.cmds.Continue(s.ctx, conversation.ContinueRequest{Session: s.forked.Session, RequestID: "c1", By: "owner"})
+	s.cont, s.contErr = s.r.cmds.Continue(s.ctx, conversation.ContinueRequest{Session: s.forked.Session, RequestID: "c1", By: "owner"})
+	if s.contErr != nil {
+		return fmt.Errorf("continue on the child after the inherited llm/server failure: %w", s.contErr)
+	}
+	s.r.settle(s.ctx, s.forked.Session, 4)
 	return nil
 }
 
@@ -536,35 +572,54 @@ func (s *ccmState) thenChildStartsWithParent() (err error) {
 			return fmt.Errorf("child event %d differs from the parent's:\n child  %+v\n parent %+v", i, c, p)
 		}
 	}
-	if got, want := ccmPromptTexts(child[:n]), []string{"first", "second"}; !slices.Equal(got, want) {
+	if got, want := ccmPromptTexts(child[:n]), []string{"first", "second", "third"}; !slices.Equal(got, want) {
 		return fmt.Errorf("inherited user messages %q, want %q", got, want)
 	}
+	// The child's Continue left the parent as it was before the fork.
 	after := s.r.events(s.ctx, s.sid)
 	if len(after) != len(s.parent) {
-		return fmt.Errorf("parent log grew from %d to %d events across the fork", len(s.parent), len(after))
+		return fmt.Errorf("parent log grew from %d to %d events across the fork and the child's Continue", len(s.parent), len(after))
 	}
 	for i := range after {
 		if !after[i].Record().Equal(s.parent[i].Record()) {
-			return fmt.Errorf("parent event %d changed across the fork", i)
+			return fmt.Errorf("parent event %d changed across the fork and the child's Continue", i)
 		}
 	}
 	if child[n].Seq() != s.forked.Through+1 {
 		return fmt.Errorf("child's first own event is at seq %d, want %d", child[n].Seq(), s.forked.Through+1)
 	}
-	if last := s.parent[s.forked.Through]; last.Type() != event.TurnEndType.Name() {
+	last := s.parent[s.forked.Through]
+	if last.Type() != event.TurnEndType.Name() {
 		return fmt.Errorf("fork point is %s, want the last turn/end", last.Type())
+	}
+	if p := ccmMust(event.TurnEndType.As(last)); p.Reason.Failure == nil || p.Reason.Failure.Code != vocab.CodeServer {
+		return fmt.Errorf("fork point ends with %+v, want the llm/server failure", p.Reason)
 	}
 	if s.forked.Title != "first (fork 1)" {
 		return fmt.Errorf("fork title = %q, want %q", s.forked.Title, "first (fork 1)")
 	}
-	// Nothing failed in the inherited turns, so Continue offers no retry.
-	if !errors.Is(s.contErr, conversation.ErrNotContinuable) {
-		return fmt.Errorf("continue on the child after a completed turn: %v, want not-continuable", s.contErr)
+	// Continue admitted one retry splice on the child, after its title.
+	if s.cont.Duplicate || s.cont.Session != s.forked.Session || s.cont.Message != "c1" || s.cont.Seq <= s.forked.Through+1 {
+		return fmt.Errorf("continue receipt = %+v, want a fresh c1 on %s after seq %d", s.cont, s.forked.Session, s.forked.Through+1)
 	}
+	retries := 0
 	for _, ev := range child[n:] {
-		if ev.Type() == agent.SplicedType.Name() {
-			return fmt.Errorf("a refused Continue appended a splice at seq %d", ev.Seq())
+		if ev.Type() != agent.SplicedType.Name() {
+			continue
 		}
+		sp := ccmMust(agent.SplicedType.As(ev))
+		for _, m := range sp.Inserted {
+			if m.Source != conversation.SourceRetry {
+				return fmt.Errorf("child splice at seq %d inserts a %s message, want only the retry", ev.Seq(), m.Source)
+			}
+			if m.ID != "c1" || ev.Seq() != s.cont.Seq {
+				return fmt.Errorf("retry %q spliced at seq %d, want c1 at %d", m.ID, ev.Seq(), s.cont.Seq)
+			}
+			retries++
+		}
+	}
+	if retries != 1 {
+		return fmt.Errorf("child holds %d retry messages, want 1", retries)
 	}
 	return nil
 }
@@ -579,32 +634,48 @@ func (s *ccmState) thenFoldNamesParent() (err error) {
 	if cont.Model.Route != pc.Model.Route || cont.Model.Model != pc.Model.Model || cont.Model.Route != ccmRoute || cont.Model.Model != fakemodel.ModelName {
 		return fmt.Errorf("child model %+v, parent %+v; want %s %s", cont.Model, pc.Model, ccmRoute, fakemodel.ModelName)
 	}
-	if cont.Blank || cont.Failure != "" {
-		return fmt.Errorf("child fold %+v, want a non-blank session without a failure", cont)
+	if cont.Blank || cont.Failure != "" || cont.LastRetry != "c1" || cont.RetrySeq != s.cont.Seq {
+		return fmt.Errorf("child fold %+v, want a non-blank session whose retry c1 at seq %d cleared the failure", cont, s.cont.Seq)
+	}
+	// The parent still offers its own continue: the child's retry was not its.
+	if !pc.Offered() || pc.Failure != vocab.CodeServer || pc.LastRetry != "" {
+		return fmt.Errorf("parent fold %+v, want its llm/server failure still offered and no retry", pc)
 	}
 	return nil
 }
 
 func (s *ccmState) thenChildContinues() (err error) {
 	defer ccmGuard(&err)
-	rc := s.r.prompt(s.ctx, s.forked.Session, "r3", "third")
-	if rc.Duplicate || rc.Session != s.forked.Session {
-		return fmt.Errorf("prompt on the child = %+v, want a fresh admission", rc)
+	reqs := s.r.tr.Requests()
+	if len(reqs) != 4 {
+		return fmt.Errorf("model served %d requests, want the parent's 3 and the child's retry", len(reqs))
 	}
-	s.r.settle(s.ctx, s.forked.Session, 3)
-	cont := ccmMust(s.r.cmds.Continuation(s.ctx, s.forked.Session))
-	if cont.Failure != "" || cont.Model.Model != fakemodel.ModelName || cont.Model.Route != ccmRoute {
-		return fmt.Errorf("child fold after its own turn = %+v, want a completed turn on the parent's model", cont)
+	retry := ccmRequestBody(reqs[3])
+	if retry.Route != ccmRoute || retry.Model != fakemodel.ModelName {
+		return fmt.Errorf("child's retry served on %s %s, want the parent's %s %s", retry.Route, retry.Model, ccmRoute, fakemodel.ModelName)
 	}
-	if n := ccmUserMessages(s.r.events(s.ctx, s.forked.Session)); n != 3 {
-		return fmt.Errorf("child user messages = %d, want the 2 inherited and its own", n)
+	if s.parentReq.Route != retry.Route || s.parentReq.Model != retry.Model {
+		return fmt.Errorf("parent's failed turn was on %s %s, the child's retry on %s %s", s.parentReq.Route, s.parentReq.Model, retry.Route, retry.Model)
 	}
-	if n := ccmUserMessages(s.r.events(s.ctx, s.sid)); n != 2 {
-		return fmt.Errorf("parent user messages = %d after the child's turn, want 2", n)
+	// The retry carries the inherited history, not a fresh conversation.
+	if retry.Messages < s.parentReq.Messages {
+		return fmt.Errorf("child's retry sent %d messages, want at least the %d of the parent's failed turn", retry.Messages, s.parentReq.Messages)
+	}
+	var end *event.TurnEnd
+	for _, ev := range s.r.events(s.ctx, s.forked.Session) {
+		if ev.Seq() > s.cont.Seq && ev.Type() == event.TurnEndType.Name() {
+			p := ccmMust(event.TurnEndType.As(ev))
+			end = &p
+		}
+	}
+	if end == nil || end.Reason.Kind != event.ReasonCompleted || end.Reason.Failure != nil {
+		return fmt.Errorf("child's turn after the retry ended %+v, want completed", end)
+	}
+	if n := ccmUserMessages(s.r.events(s.ctx, s.sid)); n != 3 {
+		return fmt.Errorf("parent user messages = %d after the child's retry, want 3", n)
 	}
 	return nil
 }
-
 // ---------------------------------------------------------------- M3-C-10
 
 func (s *ccmState) givenSixCodes(tbl *godog.Table) error {
