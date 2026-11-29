@@ -551,7 +551,28 @@ func gwsTable(src, heading string) []map[string]string {
 	return rows
 }
 
-// gwsWalkProblems names what src's "### Manual checks" rows owe (TC-26m, M3-C-7).
+// gwsSection is the text under the first line starting with heading, up to the next
+// heading (as m3Section in tools/harness-gate/m3close_test.go).
+func gwsSection(src, heading string) string {
+	lines := strings.Split(src, "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), heading) })
+	if i < 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, l := range lines[i+1:] {
+		if strings.HasPrefix(strings.TrimSpace(l), "#") {
+			break
+		}
+		b.WriteString(l + "\n")
+	}
+	return b.String()
+}
+
+// gwsWalkProblems names what a DH-S-20 record owes beyond the gate (Stage 3.14 steps
+// 2 and 3): the "### Manual checks" rows (TC-26m, M3-C-7) and the held-open rows H-9
+// and H-22 under "### Open items". It keeps the same conditions as the stage's oracle,
+// m3S20RecordOracle in tools/harness-gate/m3close_test.go; change both together.
 func gwsWalkProblems(src string) []string {
 	rows := gwsTable(src, "### Manual checks")
 	row := func(name string) map[string]string {
@@ -563,7 +584,7 @@ func gwsWalkProblems(src string) []string {
 		return nil
 	}
 	var out []string
-	if r := row("chrom"); r == nil || r["label"] != "manual" || !regexp.MustCompile(`^\d+(\.\d+)+$`).MatchString(r["version"]) || r["seen"] == "" {
+	if r := row("chrom"); r == nil || r["label"] != "manual" || r["version"] == "" || r["seen"] == "" {
 		out = append(out, fmt.Sprintf("Chromium: want a manual row with the browser name, version and what was seen, got %v", r))
 	}
 	if r := row("firefox"); r == nil || r["label"] != "manual" || r["seen"] == "" {
@@ -575,6 +596,12 @@ func gwsWalkProblems(src string) []string {
 	for _, r := range rows {
 		if strings.Contains(strings.ToLower(r["label"]+" "+r["seen"]), "passed") {
 			out = append(out, fmt.Sprintf("%s: reads passed (M3-C-7)", r["browser"]))
+		}
+	}
+	open := gwsSection(src, "### Open items")
+	for _, h := range []string{"H-9", "H-22"} {
+		if !regexp.MustCompile(`\|\s*` + h + `\s*\|`).MatchString(open) {
+			out = append(out, h+": want a held-open row under ### Open items")
 		}
 	}
 	return out
@@ -660,6 +687,25 @@ var gwsWalkChanges = map[string]func(string) string{
 	"safari label reads passed": func(s string) string {
 		return gwsRowEdit(s, "safari", func(c []string) { c[3] = " passed " })
 	},
+	"H-22 row removed": func(s string) string { return gwsOpenRowRemove(s, "H-22") },
+	"H-9 row removed":  func(s string) string { return gwsOpenRowRemove(s, "H-9") },
+}
+
+// gwsOpenRowRemove removes the "### Open items" row whose first cell is id.
+func gwsOpenRowRemove(src, id string) string {
+	lines := strings.Split(src, "\n")
+	in := false
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "#") {
+			in = strings.HasPrefix(t, "### Open items")
+			continue
+		}
+		if c := strings.Split(t, "|"); in && len(c) > 2 && strings.TrimSpace(c[1]) == id {
+			return strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
+		}
+	}
+	return src
 }
 
 // gwsRowEdit edits (or, with a nil edit, removes) the "### Manual checks" row
@@ -704,6 +750,17 @@ func (s *gwsState) walkCheckLive(t *godog.Table) error {
 		}
 		if !slices.ContainsFunc(gwsWalkProblems(broken), func(p string) bool { return strings.HasPrefix(p, name+":") }) {
 			return fmt.Errorf("%s with %q: the walk check finds %q, want one naming %s", record, change, gwsWalkProblems(broken), name)
+		}
+	}
+	// The held-open rows are part of the same record check (m3S20RecordOracle), so
+	// their removal is refused whatever the scenario's table lists.
+	for _, h := range []string{"H-9", "H-22"} {
+		broken := gwsWalkChanges[h+" row removed"](s.fixture)
+		if broken == s.fixture {
+			return fmt.Errorf("%s has no ### Open items row %s", record, h)
+		}
+		if !slices.ContainsFunc(gwsWalkProblems(broken), func(p string) bool { return strings.HasPrefix(p, h+":") }) {
+			return fmt.Errorf("%s without %s: the record check finds %q, want one naming %s", record, h, gwsWalkProblems(broken), h)
 		}
 	}
 	return nil
