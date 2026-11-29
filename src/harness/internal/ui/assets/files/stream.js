@@ -462,7 +462,7 @@
         f.src = el.dataset.frame;
         f.onload = () => {
           const d = f.contentDocument;
-          if (frames.has(f) && !(d && d.querySelector('[data-module]'))) {
+          if (frames.has(f) && !(d && d.documentElement.dataset.dsh)) {
             drop(f);
           }
         };

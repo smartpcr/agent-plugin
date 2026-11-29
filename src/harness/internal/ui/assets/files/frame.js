@@ -2,9 +2,10 @@
 // served by its own Frame route under its frame policy, holds the island's empty
 // element, data-island and data-module set, and a modulepreload link carrying
 // the module's sha384 integrity. It is the same document for every instance.
-// This script relays the closed message set with the page that framed it, both
-// of this origin, checking the sender's origin and window: it says ready, waits
-// for init, which comes first and once, sets the instance's initialization on
+// This script marks the document bootstrapped (data-dsh), then relays the
+// closed message set with the page that framed it, both of this origin, checking
+// the sender's origin and window: it says ready, waits for init, which comes
+// first and once, sets the instance's initialization on
 // the element as data-init (JSON), imports the module, whose default export is
 // the element's class, defines the element and answers mounted, or failed if
 // the import fails, so the page keeps its fallback and frames it again later.
@@ -14,6 +15,9 @@
   if (!window.customElements || window.parent === window) {
     return;
   }
+  // The page drops, at its load, a frame without this mark: one whose loader
+  // never ran.
+  document.documentElement.dataset.dsh = 'ready';
   const tell = (dsh) => window.parent.postMessage({ dsh }, location.origin);
   let started = false;
   window.addEventListener('message', (e) => {
