@@ -17,8 +17,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 )
 
-// Bounds of a file completion: entries read from one directory, and
-// candidates answered.
+// Bounds of a file completion: entries read from a directory per batch, and
+// candidates answered (the smallest matches, in order).
 const (
 	maxReadEntries = 1000
 	maxCandidates  = 50
@@ -81,26 +81,44 @@ func listPrefix(cwd, prefix string) ([]string, error) {
 	if !fi.IsDir() {
 		return []string{}, nil
 	}
-	entries, err := readDir(f, maxReadEntries)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("routes/sessions: read %q under the working directory: %w", clean, err)
-	}
+	// The whole directory is read in batches and filtered as it is read; only
+	// the maxCandidates smallest matches are kept, so the answer does not
+	// depend on the order the OS returns entries in.
 	out := []string{}
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), name) {
-			continue
+	for {
+		entries, err := readDir(f, maxReadEntries)
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), name) {
+				continue
+			}
+			c := dir + e.Name()
+			if e.IsDir() {
+				c += "/"
+			}
+			out = keepSmallest(out, c)
 		}
-		c := dir + e.Name()
-		if e.IsDir() {
-			c += "/"
+		if errors.Is(err, io.EOF) || (err == nil && len(entries) == 0) {
+			break
 		}
-		out = append(out, c)
+		if err != nil {
+			return nil, fmt.Errorf("routes/sessions: read %q under the working directory: %w", clean, err)
+		}
 	}
-	slices.Sort(out)
+	return out, nil
+}
+
+// keepSmallest inserts c into the sorted out, keeping at most maxCandidates of
+// the smallest.
+func keepSmallest(out []string, c string) []string {
+	i, _ := slices.BinarySearch(out, c)
+	if i >= maxCandidates {
+		return out
+	}
+	out = slices.Insert(out, i, c)
 	if len(out) > maxCandidates {
 		out = out[:maxCandidates]
 	}
-	return out, nil
+	return out
 }
 
 // openDir and readDir are the filesystem calls of listPrefix; tests replace
