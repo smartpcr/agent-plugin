@@ -168,5 +168,15 @@
   "toolcard.truncated": "该工具的输出在记录前已被截断；这里显示的并非全部。",
   "toolcard.returned-later.ok": "稍后返回：成功。",
   "toolcard.returned-later.failed": "稍后返回：失败。",
-  "brand.home": "%s 首页"
+  "brand.home": "%s 首页",
+  "nav.label": "会话",
+  "nav.ungrouped": "其他会话",
+  "nav.untitled": "未命名会话",
+  "nav.new-session": "新建会话",
+  "nav.status.pending": "等待你处理",
+  "nav.status.running": "运行中",
+  "nav.status.unread": "未读",
+  "nav.empty": "还没有工作区",
+  "nav.group-empty": "还没有会话",
+  "nav.truncated": "部分会话未显示"
 }
