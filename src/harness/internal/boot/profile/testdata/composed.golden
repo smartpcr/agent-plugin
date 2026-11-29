@@ -266,6 +266,38 @@
     "name": "ui.theme"
   },
   {
+    "id": "ui.composer",
+    "name": "ui.composer"
+  },
+  {
+    "id": "ui.transcript",
+    "name": "ui.transcript"
+  },
+  {
+    "id": "ui.toolcard",
+    "name": "ui.toolcard"
+  },
+  {
+    "id": "human.interactions",
+    "name": "human.interactions"
+  },
+  {
+    "id": "human.approval",
+    "name": "human.approval"
+  },
+  {
+    "id": "ui.interaction",
+    "name": "ui.interaction"
+  },
+  {
+    "id": "ui.interaction.grants",
+    "name": "ui.interaction.grants"
+  },
+  {
+    "id": "ui.interaction.questions",
+    "name": "ui.interaction.questions"
+  },
+  {
     "id": "host.routes.sessions",
     "name": "host.routes.sessions"
   },

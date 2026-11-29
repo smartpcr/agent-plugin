@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 var bg = context.Background()
@@ -298,6 +299,22 @@ func TestUserTextStaysPlain(t *testing.T) {
 	for _, banned := range []string{"<strong>", "<script"} {
 		if strings.Contains(h, banned) {
 			t.Errorf("user text draws %q: %s", banned, h)
+		}
+	}
+}
+
+// H-8 is held open, and visibly so (tech-spec sec. 4.6): under the plain user
+// text each language draws the "not available yet" notice for chips and masked
+// credentials, the text itself unchanged.
+func TestUserTextMarksChipsNotAvailableYet(t *testing.T) {
+	r := record(t)
+	r.user(t, "u1", "hello")
+	for _, lang := range ui.Langs {
+		h := ok(r.svc(nil).Page(bg, ui.Req{Lang: lang}, "s1")).Main.String()
+		want := `<div class="t-user">hello</div><p class="not-available-yet" data-held-open="H-8">` +
+			msg.Table(lang)[msg.TranscriptChipsNotAvailableYet] + `</p>`
+		if msg.Table(lang)[msg.TranscriptChipsNotAvailableYet] == "" || !strings.Contains(h, want) {
+			t.Errorf("%s: the user node does not mark H-8 (%s):\n%s", lang, want, h)
 		}
 	}
 }
