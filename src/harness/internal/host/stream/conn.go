@@ -64,6 +64,11 @@ type Request struct {
 	Resources []access.Resource
 	// Journal is the session's journal after the cursor; the stream closes it.
 	Journal Follower
+	// From is the seq Journal starts at on a KindSession stream. The reset
+	// frame carries <Session>:<From-1> as its id, or an empty id when From is
+	// 0, so the page's Last-Event-ID moves to where the stream resumed and a
+	// later reconnect does not reset again.
+	From event.Seq
 	// Reset sends reset first on a known tab too: the cursor could not be
 	// resumed (more than ReplayLimit missed, or past the log).
 	Reset  bool
@@ -246,7 +251,7 @@ func (c *Connection) fail(err error) {
 
 func (c *Connection) run(reset bool, base *LiveTail) {
 	defer c.finish()
-	if reset && !c.write(EventReset, "", "") {
+	if reset && !c.writeReset() {
 		return
 	}
 	c.attachAll()
@@ -452,6 +457,23 @@ func (c *Connection) write(name, id, data string) bool {
 	return c.frameOut(name, id, data)
 }
 
+// writeReset writes the reset. On a session stream it carries the resume
+// position as its id; an empty id line clears the page's lastEventId when the
+// stream resumes at seq 0 (WHATWG SSE: an empty id field resets it).
+func (c *Connection) writeReset() bool {
+	if c.ctx.Err() != nil {
+		return false
+	}
+	if c.rq.Kind != KindSession || c.rq.Session == "" {
+		return c.frameOut(EventReset, "", "")
+	}
+	id := ""
+	if c.rq.From > 0 {
+		id = fmt.Sprintf("%s:%d", c.rq.Session, c.rq.From-1)
+	}
+	return c.frameID(EventReset, id, true, "")
+}
+
 // writeFinal writes the last event of a cancelled stream, the park.
 func (c *Connection) writeFinal(name string) { c.frameOut(name, "", "") }
 
@@ -476,10 +498,19 @@ func (c *Connection) send(frame string) bool {
 }
 
 func (c *Connection) frameOut(name, id, data string) bool {
+	return c.frameID(name, id, id != "", data)
+}
+
+// frameID frames one SSE event; withID writes the id line even when id is empty.
+func (c *Connection) frameID(name, id string, withID bool, data string) bool {
 	var b strings.Builder
 	b.WriteString("event: " + name + "\n")
-	if id != "" {
-		b.WriteString("id: " + id + "\n")
+	if withID {
+		if id == "" {
+			b.WriteString("id\n")
+		} else {
+			b.WriteString("id: " + id + "\n")
+		}
 	}
 	for _, line := range strings.Split(strings.ReplaceAll(data, "\r", ""), "\n") {
 		b.WriteString("data: " + line + "\n")
