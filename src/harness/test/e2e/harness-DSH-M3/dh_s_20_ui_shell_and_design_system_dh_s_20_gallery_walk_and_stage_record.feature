@@ -8,10 +8,12 @@ Feature: DH-S-20 gallery walk and stage record
   citing m3-unconfirmed-defaults (M3-DOD-5), DH-S-19 built (tech-spec sec. 3.1
   table (b)) and the M3 entry passing (M3-DEC-1).
 
-  The record is docs/stories/harness-DSH-M3/evidence/DH-S-20.md once committed;
-  until then it is the stage's committed fixture record
-  (tools/harness-gate/testdata/closure/m3/ready_s20), so both checks are live
-  whatever the committed state.
+  The live record is docs/stories/harness-DSH-M3/evidence/DH-S-20.md. The record
+  check is first proven over the stage's fixture record
+  (tools/harness-gate/testdata/closure/m3/ready_s20), named as such; the live
+  record is never replaced by the fixture. While the live record is not
+  committed, its steps prove only that the built check refuses the stage for it,
+  and the run log says the operator's rows are not yet proven.
 
   # TC-26m; M3-C-7 [proof: service:chromium; deps: provided, lane machine Chrome
   # for Testing via DSH_BROWSER, else the runner's Chrome; preflight fails the run
@@ -24,23 +26,21 @@ Feature: DH-S-20 gallery walk and stage record
     Then every control of the gallery was reached by Tab alone in each language and scheme
     And each walk drew the page in its language and scheme with no console error
     And an overlay opener opened its dialog with Enter and Escape closed it back to the opener
-    And "evidence/DH-S-20.md" holds a Chromium "manual" row with the browser name and version
-    And it holds a Firefox "manual" row
-    And it holds a Safari "not run" row with its reason
-    And no gallery walk row reads "passed"
-    And the record check is live: a copy with this change is refused naming the browser
+    And the record check accepts the fixture record "tools/harness-gate/testdata/closure/m3/ready_s20/docs/stories/harness-DSH-M3/evidence/DH-S-20.md": a Chromium "manual" row with the browser name and version, a Firefox "manual" row, a Safari "not run" row with its reason, and no row reading "passed"
+    And the record check refuses a copy of the fixture record with this change, naming the browser
       | change                        | browser  |
       | chromium label reads passed   | Chromium |
       | chromium version cleared      | Chromium |
       | firefox row removed           | Firefox  |
       | safari reason cleared         | Safari   |
       | safari label reads passed     | Safari   |
+    And the live "docs/stories/harness-DSH-M3/evidence/DH-S-20.md", once committed, passes the same record check; while it is not committed the built check refuses DH-S-20 naming "no evidence record docs/stories/harness-DSH-M3/evidence/DH-S-20.md"
     And the harness-gate test "TestM3S20RecordOracleOverFixture" passes
 
   # [proof: golden; deps: committed live record and index are input and oracle;
   # state-relative]
   Scenario: Built check over the live record
-    Given the committed "docs/stories/harness-DSH-M3/evidence/DH-S-20.md" and "test/harness/acceptance-index.yaml"
+    Given "docs/stories/harness-DSH-M3/evidence/DH-S-20.md" as committed at HEAD, or absent from both HEAD and the work tree, and the committed "test/harness/acceptance-index.yaml"
     When "harness-gate ready --story harness:DSH-M3 --stage DH-S-20 --built" runs on the repository
     Then it exits 0 if and only if 20.1..20.15 carry commits, the owner defaults cite "m3-unconfirmed-defaults", DH-S-19 is built and the M3 entry passes
     And otherwise it names each blocker

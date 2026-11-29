@@ -85,17 +85,18 @@ type gwsWalk struct {
 }
 
 type gwsState struct {
-	root     string
-	info     browser.Info
-	browser  *browser.Browser
-	walks    []*gwsWalk
-	overlay  error
-	record   string // repository path of the record read
-	src      string // its text
-	gate     string // built harness-gate binary
-	code     int
-	out      string
-	cleanups []func()
+	root        string
+	info        browser.Info
+	browser     *browser.Browser
+	walks       []*gwsWalk
+	overlay     error
+	fixture     string // the stage fixture record's text, once the check accepts it
+	livePresent bool   // the live record is committed at HEAD
+	recordKnown bool   // livePresent was established
+	gate        string // built harness-gate binary
+	code        int
+	out         string
+	cleanups    []func()
 }
 
 func gwsIsFile(p string) bool {
@@ -454,26 +455,50 @@ func (s *gwsState) drawnInLanguageAndScheme() error {
 
 func (s *gwsState) overlayOpened() error { return s.overlay }
 
-// readRecord is the committed DH-S-20 record, else the stage fixture's.
-func (s *gwsState) readRecord() error {
-	if s.src != "" {
-		return nil
-	}
+// gwsReadRepo is the text of the repository file rel.
+func (s *gwsState) gwsReadRepo(rel string) (string, error) {
 	if err := s.ensureRoot(); err != nil {
-		return err
+		return "", err
 	}
-	live := gwsEvDir + "/DH-S-20.md"
-	s.record = live
-	if !gwsIsFile(filepath.Join(s.root, filepath.FromSlash(live))) {
-		s.record = gwsFixture + "/" + live
-		gwsOuterT.Logf("%s is not committed yet: reading the stage fixture record %s", live, s.record)
-	}
-	b, err := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(s.record)))
+	b, err := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(rel)))
 	if err != nil {
-		return err
+		return "", err
 	}
-	s.src = gwsNorm(string(b))
-	return nil
+	return gwsNorm(string(b)), nil
+}
+
+func (s *gwsState) git(args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = s.root
+	return cmd.Run()
+}
+
+// recordState is whether rel is committed: true when it is in HEAD and the work
+// tree holds it unchanged, false when it is in neither; anything between (an
+// uncommitted, modified or deleted copy) is an error, so no step reads a record
+// that is not the committed one.
+func (s *gwsState) recordState(rel string) (bool, error) {
+	if err := s.ensureRoot(); err != nil {
+		return false, err
+	}
+	if err := s.git("rev-parse", "--is-inside-work-tree"); err != nil {
+		return false, fmt.Errorf("%s is not a git work tree: %w", s.root, err)
+	}
+	inHead := s.git("cat-file", "-e", "HEAD:"+rel) == nil
+	onDisk := gwsIsFile(filepath.Join(s.root, filepath.FromSlash(rel)))
+	switch {
+	case inHead && onDisk:
+		if err := s.git("diff", "--quiet", "HEAD", "--", rel); err != nil {
+			return false, fmt.Errorf("%s differs from its committed copy at HEAD", rel)
+		}
+		return true, nil
+	case !inHead && !onDisk:
+		return false, nil
+	case onDisk:
+		return false, fmt.Errorf("%s is in the work tree but not committed at HEAD", rel)
+	default:
+		return false, fmt.Errorf("%s is committed at HEAD but missing from the work tree", rel)
+	}
 }
 
 // gwsTable is the first markdown table under heading in src, its columns keyed by
@@ -555,59 +580,72 @@ func gwsWalkProblems(src string) []string {
 	return out
 }
 
-func (s *gwsState) problemFor(name string) error {
-	if err := s.readRecord(); err != nil {
+// fixtureAccepted proves the record check over the stage's fixture record; it is
+// the fixture's rows, not the live record's, that this step reports on.
+func (s *gwsState) fixtureAccepted(rel, chromium, firefox, safari, word string) error {
+	if rel != gwsFixture+"/"+gwsEvDir+"/DH-S-20.md" {
+		return fmt.Errorf("the stage fixture record is %s/%s/DH-S-20.md, not %s", gwsFixture, gwsEvDir, rel)
+	}
+	if err := gwsLabels(chromium, firefox, safari, word); err != nil {
 		return err
 	}
-	for _, p := range gwsWalkProblems(s.src) {
-		if strings.HasPrefix(p, name+":") {
-			return fmt.Errorf("%s: %s", s.record, p)
-		}
+	src, err := s.gwsReadRepo(rel)
+	if err != nil {
+		return err
+	}
+	if len(gwsTable(src, "### Manual checks")) == 0 {
+		return fmt.Errorf("%s has no ### Manual checks rows", rel)
+	}
+	if p := gwsWalkProblems(src); len(p) > 0 {
+		return fmt.Errorf("the record check refuses the fixture record %s: %v", rel, p)
+	}
+	s.fixture = src
+	gwsOuterT.Logf("record check accepts the fixture record %s (fixture rows, not the operator's)", rel)
+	return nil
+}
+
+func gwsLabels(chromium, firefox, safari, word string) error {
+	if chromium != "manual" || firefox != "manual" || safari != "not run" || word != "passed" {
+		return fmt.Errorf("the record's labels are Chromium manual, Firefox manual, Safari not run, never passed; got %q %q %q %q", chromium, firefox, safari, word)
 	}
 	return nil
 }
 
-func (s *gwsState) chromiumRow(label string) error {
-	if label != "manual" {
-		return fmt.Errorf("the Chromium row's label is manual, not %q", label)
+// liveRecord holds the committed live record to the record check; while it is not
+// committed it proves only that the built check refuses DH-S-20 for it, and says
+// so: the operator's per-browser rows are then not proven.
+func (s *gwsState) liveRecord(rel, missing string) error {
+	if rel != gwsEvDir+"/DH-S-20.md" {
+		return fmt.Errorf("the live record is %s/DH-S-20.md, not %s", gwsEvDir, rel)
 	}
-	if err := s.problemFor("Chromium"); err != nil {
+	present, err := s.recordState(rel)
+	if err != nil {
 		return err
 	}
-	for _, r := range gwsTable(s.src, "### Manual checks") {
-		if strings.Contains(strings.ToLower(r["browser"]), "chrom") {
-			gwsOuterT.Logf("%s: Chromium row %q %s, seen %q", s.record, r["browser"], r["version"], r["seen"])
+	if present {
+		src, err := s.gwsReadRepo(rel)
+		if err != nil {
+			return err
 		}
+		if len(gwsTable(src, "### Manual checks")) == 0 {
+			return fmt.Errorf("%s has no ### Manual checks rows", rel)
+		}
+		if p := gwsWalkProblems(src); len(p) > 0 {
+			return fmt.Errorf("the record check refuses the live record %s: %v", rel, p)
+		}
+		for _, r := range gwsTable(src, "### Manual checks") {
+			gwsOuterT.Logf("%s: %s %q %s, seen %q", rel, r["label"], r["browser"], r["version"], r["seen"])
+		}
+		return nil
 	}
-	return nil
-}
-
-func (s *gwsState) firefoxRow(label string) error {
-	if label != "manual" {
-		return fmt.Errorf("the Firefox row's label is manual, not %q", label)
-	}
-	return s.problemFor("Firefox")
-}
-
-func (s *gwsState) safariRow(label string) error {
-	if label != "not run" {
-		return fmt.Errorf("the Safari row's label is not run, not %q", label)
-	}
-	return s.problemFor("Safari")
-}
-
-func (s *gwsState) noRowPassed(word string) error {
-	if err := s.readRecord(); err != nil {
+	code, out, err := s.runGate(gwsReadyArgs("DH-S-20", s.root)...)
+	if err != nil {
 		return err
 	}
-	if len(gwsTable(s.src, "### Manual checks")) == 0 {
-		return fmt.Errorf("%s has no ### Manual checks rows", s.record)
+	if code != 1 || !slices.ContainsFunc(gwsBlockers(out), func(l string) bool { return strings.Contains(l, missing) }) {
+		return fmt.Errorf("%s is not committed, yet ready DH-S-20 --built exits %d without a blocker naming %q:\n%s", rel, code, missing, out)
 	}
-	for _, p := range gwsWalkProblems(s.src) {
-		if strings.Contains(p, "reads "+word) {
-			return fmt.Errorf("%s: %s", s.record, p)
-		}
-	}
+	gwsOuterT.Logf("NOT PROVEN: %s is not committed, so the operator's per-browser rows are not proven; ready DH-S-20 --built refuses the stage naming %q", rel, missing)
 	return nil
 }
 
@@ -650,21 +688,22 @@ func gwsRowEdit(src, name string, edit func([]string)) string {
 }
 
 func (s *gwsState) walkCheckLive(t *godog.Table) error {
-	if err := s.readRecord(); err != nil {
-		return err
+	if s.fixture == "" {
+		return errors.New("the fixture record was not read: the record check has not accepted it")
 	}
+	record := gwsFixture + "/" + gwsEvDir + "/DH-S-20.md"
 	for _, row := range t.Rows[1:] {
 		change, name := row.Cells[0].Value, row.Cells[1].Value
 		f, ok := gwsWalkChanges[change]
 		if !ok {
 			return fmt.Errorf("no record change %q", change)
 		}
-		broken := f(s.src)
-		if broken == s.src {
-			return fmt.Errorf("%s: change %q leaves the record as it was", s.record, change)
+		broken := f(s.fixture)
+		if broken == s.fixture {
+			return fmt.Errorf("%s: change %q leaves the record as it was", record, change)
 		}
 		if !slices.ContainsFunc(gwsWalkProblems(broken), func(p string) bool { return strings.HasPrefix(p, name+":") }) {
-			return fmt.Errorf("%s with %q: the walk check finds %q, want one naming %s", s.record, change, gwsWalkProblems(broken), name)
+			return fmt.Errorf("%s with %q: the walk check finds %q, want one naming %s", record, change, gwsWalkProblems(broken), name)
 		}
 	}
 	return nil
@@ -697,15 +736,25 @@ func (s *gwsState) gateTests3(a, b, c string) error { return s.gateTests(a, b, c
 // ---- Scenario: Built check over the live record ----
 
 func (s *gwsState) committed(record, index string) error {
-	if err := s.ensureRoot(); err != nil {
-		return err
-	}
 	if record != gwsEvDir+"/DH-S-20.md" || index != gwsIndex {
 		return fmt.Errorf("unexpected record %q / index %q", record, index)
 	}
-	if !gwsIsFile(filepath.Join(s.root, filepath.FromSlash(index))) {
+	in, err := s.recordState(index)
+	if err != nil {
+		return err
+	}
+	if !in {
 		return fmt.Errorf("no committed %s", index)
 	}
+	if s.livePresent, err = s.recordState(record); err != nil {
+		return err
+	}
+	if s.livePresent {
+		gwsOuterT.Logf("%s is committed at HEAD: the built check judges it", record)
+	} else {
+		gwsOuterT.Logf("%s is not committed: the built check must refuse DH-S-20 for it", record)
+	}
+	s.recordKnown = true
 	return nil
 }
 
@@ -775,8 +824,11 @@ func gwsBlockers(out string) []string {
 // liveConditions are the unmet conditions of the repository's DH-S-20 record as
 // this file reads it, each with the text a ready blocker naming it holds.
 func (s *gwsState) liveConditions(cite string) ([][2]string, error) {
+	if !s.recordKnown {
+		return nil, errors.New("the live record's committed state was not established")
+	}
 	ev := filepath.Join(s.root, filepath.FromSlash(gwsEvDir))
-	if entries, _ := os.ReadDir(ev); len(entries) == 0 {
+	if !s.livePresent {
 		return [][2]string{{"the DH-S-20 record", "no evidence record " + gwsEvDir + "/DH-S-20.md"}}, nil
 	}
 	if code, _, err := s.runGate("entry", "--story", gwsStory, "--root", s.root); err != nil {
@@ -786,7 +838,7 @@ func (s *gwsState) liveConditions(cite string) ([][2]string, error) {
 	}
 	b, err := os.ReadFile(filepath.Join(ev, "DH-S-20.md"))
 	if err != nil {
-		return [][2]string{{"the DH-S-20 record", "no evidence record " + gwsEvDir + "/DH-S-20.md"}}, nil
+		return nil, err
 	}
 	src := gwsNorm(string(b))
 	var out [][2]string
@@ -986,14 +1038,12 @@ func InitializeScenario_dh_s_20_ui_shell_and_design_system_dh_s_20_gallery_walk_
 	ctx.Step(`^every control of the gallery was reached by Tab alone in each language and scheme$`, s.everyControlReached)
 	ctx.Step(`^each walk drew the page in its language and scheme with no console error$`, s.drawnInLanguageAndScheme)
 	ctx.Step(`^an overlay opener opened its dialog with Enter and Escape closed it back to the opener$`, s.overlayOpened)
-	ctx.Step(`^"evidence/DH-S-20\.md" holds a Chromium "([^"]*)" row with the browser name and version$`, s.chromiumRow)
-	ctx.Step(`^it holds a Firefox "([^"]*)" row$`, s.firefoxRow)
-	ctx.Step(`^it holds a Safari "([^"]*)" row with its reason$`, s.safariRow)
-	ctx.Step(`^no gallery walk row reads "([^"]*)"$`, s.noRowPassed)
-	ctx.Step(`^the record check is live: a copy with this change is refused naming the browser$`, s.walkCheckLive)
+	ctx.Step(`^the record check accepts the fixture record "([^"]*)": a Chromium "([^"]*)" row with the browser name and version, a Firefox "([^"]*)" row, a Safari "([^"]*)" row with its reason, and no row reading "([^"]*)"$`, s.fixtureAccepted)
+	ctx.Step(`^the record check refuses a copy of the fixture record with this change, naming the browser$`, s.walkCheckLive)
+	ctx.Step(`^the live "([^"]*)", once committed, passes the same record check; while it is not committed the built check refuses DH-S-20 naming "([^"]*)"$`, s.liveRecord)
 	ctx.Step(`^the harness-gate test "([^"]*)" passes$`, s.gateTest)
 
-	ctx.Step(`^the committed "([^"]*)" and "([^"]*)"$`, s.committed)
+	ctx.Step(`^"([^"]*)" as committed at HEAD, or absent from both HEAD and the work tree, and the committed "([^"]*)"$`, s.committed)
 	ctx.Step(`^"([^"]*)" runs on the repository$`, s.readyRuns)
 	ctx.Step(`^it exits 0 if and only if 20\.1\.\.20\.15 carry commits, the owner defaults cite "([^"]*)", DH-S-19 is built and the M3 entry passes$`, s.exitsIff)
 	ctx.Step(`^otherwise it names each blocker$`, s.namesEachBlocker)
