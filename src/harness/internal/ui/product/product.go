@@ -133,7 +133,7 @@ var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.
 //
 //   - each file has exactly one row whose hash and size match its bytes and
 //     which names a source, a version and a licence, and each row names a file;
-//   - each address a page loads (Loads), without its fragment, is a row's URL:
+//   - each address a page loads (Loads), without its fragment or query string, is a row's URL:
 //     a page loads nothing from another origin, another local path, or under
 //     Mount by a name no row has;
 //   - each vendored file (a row whose source is not this project's) has a
@@ -195,7 +195,9 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 			fail("page %d: %v", i, err)
 		}
 		for _, u := range loads {
-			p, ok := byURL[strings.SplitN(u, "#", 2)[0]]
+			key, _, _ := strings.Cut(u, "#")
+			key, _, _ = strings.Cut(key, "?")
+			p, ok := byURL[key]
 			if !ok {
 				fail("a page loads %s, which no manifest row names", u)
 				continue
