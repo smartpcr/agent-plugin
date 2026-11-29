@@ -6,6 +6,7 @@ import (
 	"errors"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -448,6 +449,83 @@ func TestPeerRevocationEndsStreams(t *testing.T) {
 	resp := get(t, h.origin+"/sessions/s1/live?after=2&tab="+tab)
 	if b, _ := io.ReadAll(resp.Body); strings.Contains(string(b), "s1:3") {
 		t.Fatalf("a revoked peer was served %s", b)
+	}
+}
+
+// A client that stops reading is cut off WriteTimeout after its socket fills: the
+// stream closes with the write's timeout, its follower and tab are released, and
+// the event that failed is not counted, so the cursor never runs ahead of what
+// reached the client.
+func TestWriteTimeoutClosesStuckStream(t *testing.T) {
+	const records = 20000
+	st := openStore(t, homeDB(t))
+	seed(t, st, "s1", records-1)
+	const timeout = 300 * time.Millisecond
+	h := serve(t, st, stream.Config{WriteTimeout: timeout, ReplayLimit: records})
+	tab, _ := h.hub.Tab(h.hub.NewTab(owner).ID(), owner)
+
+	raw, err := net.Dial("tcp", strings.TrimPrefix(h.origin, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	_ = raw.(*net.TCPConn).SetReadBuffer(4096)
+	io.WriteString(raw, "GET /sessions/s1/live?tab="+tab.ID()+" HTTP/1.1\r\nHost: 127.0.0.1\r\n"+
+		"Accept: text/event-stream\r\nSec-Fetch-Site: same-origin\r\n\r\n")
+
+	var c *stream.Connection
+	deadline := time.Now().Add(5 * time.Second)
+	for c == nil && time.Now().Before(deadline) {
+		if open := stream.Open(h.hub); len(open) == 1 {
+			c = open[0]
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if c == nil {
+		raw.SetReadDeadline(time.Now().Add(time.Second))
+		b, _ := io.ReadAll(io.LimitReader(raw, 2048))
+		t.Fatalf("the stream never opened: %q", b)
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatalf("a client that stopped reading held the stream open (cursor %d)", c.Cursor())
+	}
+	var ne net.Error
+	if err := c.Err(); !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("the stream ended with %v, want the write timeout", err)
+	}
+	if tab.LastStreamClosed().IsZero() || len(stream.Open(h.hub)) != 0 {
+		t.Fatal("the stuck stream was not released from its tab and hub")
+	}
+	cursor := c.Cursor()
+	if cursor >= records-1 {
+		t.Fatalf("cursor %d: every record counted as delivered to a client that read none", cursor)
+	}
+
+	// Drain what reached the client: every event the cursor counts is there.
+	raw.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReaderSize(raw, 1<<16)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, id := int64(-1), ""
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		switch line := sc.Text(); {
+		case strings.HasPrefix(line, "id: s1:"):
+			id = strings.TrimPrefix(line, "id: s1:")
+		case line == "" && id != "":
+			n, _ := strconv.ParseInt(id, 10, 64)
+			if n != last+1 {
+				t.Fatalf("received s1:%s after s1:%d", id, last)
+			}
+			last, id = n, ""
+		}
+	}
+	if last < int64(cursor) {
+		t.Fatalf("cursor %d counts events the client never received (it has through %d)", cursor, last)
 	}
 }
 
