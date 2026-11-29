@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
@@ -62,7 +63,13 @@ var contextInstructions = cordis.Define(InstructionsName, func(ctx *cordis.Conte
 	if err != nil {
 		return err
 	}
-	cfg = userHomes(ctx, cfg)
+	var launch string
+	if l, ok := home.Key.Lookup(ctx); ok {
+		launch = l.Root()
+	}
+	if cfg, err = userHomes(cfg, launch, homedir.ExpandTilde); err != nil {
+		return err
+	}
 	seam, err := fs.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -93,21 +100,23 @@ var contextInstructions = cordis.Define(InstructionsName, func(ctx *cordis.Conte
 
 // userHomes fills the user-global chain's homes the config leaves empty
 // (context-compaction-skill.md sec. 6.2): HarnessHome is the launch's home
-// (home.Key; none mounted leaves it empty), AgentsHome is ~/.agents. A set
-// value is kept as given.
-func userHomes(ctx *cordis.Context, cfg instructions.Config) instructions.Config {
+// (launch; "" when no home.Key is mounted, which leaves that file unread), and
+// AgentsHome is ~/.agents through expand. A set value is kept as given and
+// expand is not called. When the user's home is unknown the mount fails with
+// homedir.ReasonNoUserHome naming the fix, rather than leaving the chain
+// silently short.
+func userHomes(cfg instructions.Config, launch string, expand func(string) (string, error)) (instructions.Config, error) {
 	if cfg.HarnessHome == "" {
-		if l, ok := home.Key.Lookup(ctx); ok {
-			cfg.HarnessHome = l.Root()
-		}
+		cfg.HarnessHome = launch
 	}
 	if cfg.AgentsHome == "" {
-		// No user home leaves the agents home unread, as an empty one is.
-		if p, err := homedir.ExpandTilde("~/.agents"); err == nil {
-			cfg.AgentsHome = p
+		p, err := expand("~/.agents")
+		if err != nil {
+			return cfg, herr.Wrap(homedir.ReasonNoUserHome, err, InstructionsName+": the user's home directory is unknown, so ~/.agents cannot be read; set agentsHome in its config")
 		}
+		cfg.AgentsHome = p
 	}
-	return cfg
+	return cfg, nil
 }
 
 // ownedEngine is a fiber-owned watch.Watcher as the watch.Engine a reconciler
