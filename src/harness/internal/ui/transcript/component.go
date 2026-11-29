@@ -32,7 +32,9 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 
 // Component is ui.transcript: it provides a Service over the tree's session
 // store and storage.db, read on each call, and installs it as the stream
-// hub's renderer as an effect, so unloading it uninstalls it.
+// hub's renderer as an effect, so unloading it uninstalls it. It is a build
+// catalogue item (boot/builtin UI) and the web bundle composes it after
+// host.stream, so host.routes.sessions finds Key in the assembled host.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf})
