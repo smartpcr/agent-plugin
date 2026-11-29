@@ -1,0 +1,72 @@
+{{- /* The kit's partials (C72). Each validates its data first: a refused struct
+fails the view, which writes nothing. Text is escaped by html/template. */ -}}
+
+{{define "kit/text"}}{{check .}}{{if .IsMsg}}{{msgf (t .Key) .Args}}{{else}}{{.Value}}{{end}}{{end}}
+
+{{define "kit/data"}}{{check .}}{{.Value}}{{end}}
+
+{{define "kit/button-attrs"}}{{if .ID}} id="{{.ID}}"{{end}} class="k-button" data-variant="{{.VariantName}}" data-size="{{.SizeName}}"
+{{- if .Label.IsZero}} aria-label="{{template "kit/text" .Name}}"{{end}}
+{{- if .State.Disabled}}{{if .ReasonID}} aria-disabled="true" aria-describedby="{{.ReasonID}}"{{else}} disabled{{end}}{{end}}
+{{- if .State.Busy}} aria-busy="true"{{end}}
+{{- with .State.Pressed}} aria-pressed="{{.}}"{{end}}
+{{- if .State.Current}} aria-current="{{if .Action.Href}}page{{else}}true{{end}}"{{end}}
+{{- end}}
+
+{{define "kit/button-label"}}{{if not .Label.IsZero}}<span class="k-button-label">{{template "kit/text" .Label}}</span>{{end}}{{end}}
+
+{{define "kit/button-reason"}}{{if .ReasonID}}<span class="k-reason" id="{{.ReasonID}}">{{template "kit/text" .State.Reason}}</span>{{end}}{{end}}
+
+{{define "kit/button"}}{{check .}}
+{{- if .Action.Href -}}
+<a{{template "kit/button-attrs" .}} href="{{.Action.Href}}">{{template "kit/button-label" .}}</a>
+{{- else if .Action.Do -}}
+{{with .Action.Do}}<form class="k-action" method="{{.FormMethod}}" action="{{.Path}}" data-route="{{.Route}}"
+{{- if .IsPost}} hx-post="{{.Path}}"{{else}} hx-get="{{.Path}}"{{end}}
+{{- if .Target}} hx-target="{{.Target}}"{{end}}
+{{- if .Swap}} hx-swap="{{.Swap}}"{{end}}
+{{- if .Confirm}} data-confirm="{{.Confirm}}"{{end}}>
+{{- if .IsPost}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end -}}
+<button type="{{if .State.Disabled}}button{{else}}submit{{end}}"{{template "kit/button-attrs" .}}>{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}</form>
+{{- else if .Action.Opens -}}
+<button type="button"{{template "kit/button-attrs" .}}{{if not .State.Disabled}} popovertarget="{{.Action.Opens}}"{{end}}>{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}
+{{- else -}}
+<button type="{{if .State.Disabled}}button{{else}}submit{{end}}"{{template "kit/button-attrs" .}}>{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}
+{{- end}}{{end}}
+
+{{define "kit/field"}}{{check .}}<div class="k-field"{{if not .Error.IsZero}} data-invalid="true"{{end}}><label class="k-field-label" for="{{.ID}}">{{template "kit/text" .Label}}</label>
+{{- if eq .TypeName "textarea" -}}
+<textarea class="k-input" id="{{.ID}}" name="{{.Name}}"{{template "kit/field-attrs" .}}>{{.Value}}</textarea>
+{{- else -}}
+<input class="k-input" type="{{.TypeName}}" id="{{.ID}}" name="{{.Name}}"{{if ne .TypeName "password"}} value="{{.Value}}"{{end}}{{template "kit/field-attrs" .}}>
+{{- end -}}
+{{if .HelpID}}<p class="k-field-help" id="{{.HelpID}}">{{template "kit/text" .Help}}</p>{{end -}}
+{{if .ErrorID}}<p class="k-field-error" id="{{.ErrorID}}">{{template "kit/text" .Error}}</p>{{end -}}
+</div>{{end}}
+
+{{define "kit/field-attrs"}}
+{{- if not .Placeholder.IsZero}} placeholder="{{template "kit/text" .Placeholder}}"{{end}}
+{{- if .DescribedBy}} aria-describedby="{{.DescribedBy}}"{{end}}
+{{- if .ErrorID}} aria-invalid="true"{{end}}
+{{- if .Required}} required{{end}}
+{{- if .Disabled}} disabled{{end}}
+{{- end}}
+
+{{define "kit/list"}}{{check .}}
+{{- if not .Items -}}
+<p class="k-list-empty"{{if .ID}} id="{{.ID}}"{{end}}>{{template "kit/text" .Empty}}</p>
+{{- else if .Ordered -}}
+<ol class="k-list"{{if .ID}} id="{{.ID}}"{{end}} aria-label="{{template "kit/text" .Label}}">{{template "kit/list-items" .Items}}</ol>
+{{- else -}}
+<ul class="k-list"{{if .ID}} id="{{.ID}}"{{end}} aria-label="{{template "kit/text" .Label}}">{{template "kit/list-items" .Items}}</ul>
+{{- end}}{{end}}
+
+{{define "kit/list-items"}}{{range .}}<li class="k-row"{{if .ID}} id="{{.ID}}"{{end}}>
+{{- if .Href}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Text}}</a>{{else}}{{template "kit/text" .Text}}{{end -}}
+</li>{{end}}{{end}}
+
+{{define "kit/notice"}}{{check .}}<div class="k-notice"{{if .ID}} id="{{.ID}}"{{end}} data-tone="{{.ToneName}}" role="{{.Role}}"{{if .TitleID}} aria-labelledby="{{.TitleID}}"{{end}}>
+{{- if not .Title.IsZero}}<p class="k-notice-title"{{if .TitleID}} id="{{.TitleID}}"{{end}}>{{template "kit/text" .Title}}</p>{{end -}}
+<p class="k-notice-body">{{template "kit/text" .Body}}</p></div>{{end}}
+
+{{define "kit/badge"}}{{check .}}<span class="k-badge" data-tone="{{.ToneName}}">{{template "kit/text" .Label}}</span>{{end}}
