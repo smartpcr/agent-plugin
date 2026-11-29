@@ -148,7 +148,7 @@ const (
 
 // EnvReconnectScale is the test-build-only factor the delays a page is drawn
 // with are multiplied by, so a browser scenario runs the whole plan in seconds.
-// A release build ignores it: only a build with the testhook or scenario tag
+// A release build ignores it: only a build with the testhook, scenario or e2e tag
 // reads it.
 const EnvReconnectScale = "DSH_TEST_RECONNECT_SCALE"
 

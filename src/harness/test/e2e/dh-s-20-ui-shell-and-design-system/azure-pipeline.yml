@@ -9,6 +9,11 @@
 #                      archtest rule 2 (DH-T-UICORE-1..-13, TC-08a, TC-08g, TC-10s).
 #   component_inventory Stage 3.5: host.inventory follows the composition and
 #                      holds plugin rows open (C69; TC-14a, H-9).
+#   asset_tree_stream  Stage 3.3: asset tree, stream script and connection state --
+#                      manifest (TC-14a), reconnect plan (F5), #ui-state goldens
+#                      (TC-08g) and the stream script reaching stalled in headless
+#                      Chrome (F5). DSH_BROWSER (pipeline variable) when set, else
+#                      the hosted image's preinstalled Chrome; a missing one fails.
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (the embed.FS catalogue, an in-process
@@ -132,3 +137,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-component-inventory-$(image)
+
+  - job: asset_tree_stream
+    displayName: DH-S-20 asset tree, stream script and connection state
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_asset_tree_stream_script_and_connection_state$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-asset-tree-stream.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Manifest_covers_the_tree Reconnect_gives_up_after_the_limit Exhausted_retries_reach_stalled_in_a_browser Connection_states_rendered_without_script; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_asset_tree_stream_script_and_connection_state/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Asset tree, stream script and connection state (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-asset-tree-stream-$(image)

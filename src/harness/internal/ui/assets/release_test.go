@@ -1,4 +1,4 @@
-//go:build !testhook && !scenario
+//go:build !testhook && !scenario && !e2e
 
 package assets_test
 
