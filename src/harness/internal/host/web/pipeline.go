@@ -159,9 +159,25 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		r.reply(w, req, e, p, rq)
 		return
 	}
+	if e.route.Kind != Stream {
+		timeout := e.route.Limits.HandlerTimeout
+		if timeout <= 0 {
+			timeout = r.cfg.HandlerTimeout
+		}
+		ctx, cancel := context.WithTimeoutCause(rq.ctx, timeout, errHandlerTimeout)
+		defer cancel()
+		rq.ctx = ctx
+	}
 	resp := r.handle(rq, e)
-	if p := rq.body.overflow(); p != nil {
-		resp = p
+	if e.route.Kind.changing() {
+		// The rest of the body is read under the handler's deadline and the
+		// route's lifetime: 413 past the limit replaces any answer; a failed or
+		// unfinished body replaces a success, never a refusal the handler chose.
+		if p := rq.body.overflow(rq.ctx, w); p != nil {
+			if _, refused := resp.(*Problem); !refused || p.Status == http.StatusRequestEntityTooLarge {
+				resp = p
+			}
+		}
 	}
 	r.reply(w, req, e, resp, rq)
 }
@@ -323,16 +339,35 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// overflow drains what the handler left of the body, up to the limit, and is the
-// 413 that replaces the handler's answer when the body passed the limit; nil
-// otherwise. b may be nil.
-func (b *bodyReader) overflow() *Problem {
+// overflow reads what the handler left of the body, up to the limit, until ctx
+// ends (the handler deadline, or the route unloading). It is the 413 when the body
+// passed the limit; the 400 of bodyProblem when the rest could not be read or did
+// not arrive before ctx ended; nil otherwise. b may be nil.
+//
+// The read runs aside so a stalled client cannot hold the answer: when ctx ends
+// first, the connection's read deadline is set to now, which ends the read on a
+// real connection; the server closes the body once the answer is written.
+func (b *bodyReader) overflow(ctx context.Context, w http.ResponseWriter) *Problem {
 	if b == nil {
 		return nil
 	}
-	_, _ = io.Copy(io.Discard, b)
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, b)
+		done <- err
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		err = fmt.Errorf("the request body did not arrive in time: %w", context.Cause(ctx))
+	}
 	if b.over.Load() {
 		return tooLarge()
+	}
+	if err != nil {
+		return bodyProblem(err)
 	}
 	return nil
 }
@@ -403,17 +438,9 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	return nil
 }
 
-// handle runs Handle under the handler timeout and recovers a panic as 500.
+// handle runs Handle under the handler timeout serve set on rq.ctx and recovers a
+// panic as 500.
 func (r *Routes) handle(rq *Request, e *entry) (resp Response) {
-	if e.route.Kind != Stream {
-		timeout := e.route.Limits.HandlerTimeout
-		if timeout <= 0 {
-			timeout = r.cfg.HandlerTimeout
-		}
-		ctx, cancel := context.WithTimeoutCause(rq.ctx, timeout, errHandlerTimeout)
-		defer cancel()
-		rq.ctx = ctx
-	}
 	defer func() {
 		if v := recover(); v != nil {
 			r.opts.Log("web: route %q (request %s) panicked: %v", e.route.Name, rq.requestID, v)

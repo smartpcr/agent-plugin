@@ -360,24 +360,27 @@ func (s *Server) Mount(owner *cordis.Context, m Mount) error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.enter()
 	defer s.leave()
+	// The mount is only looked up here, so every refusal, the source checks
+	// included, is rendered by the mount that writes the security headers; the
+	// checks run in the same order, before any credential is read.
+	m := longest(*s.mounts.Load(), r.URL.Path)
 	if !fromAllowedSource(r) {
-		refuse(w, http.StatusForbidden, ReasonSource)
+		m.refuse(w, r, http.StatusForbidden, ReasonSource, string(ReasonSource))
 		return
 	}
 	if !s.hostAllowed(r.Host) {
-		refuse(w, http.StatusForbidden, ReasonHost)
+		m.refuse(w, r, http.StatusForbidden, ReasonHost, string(ReasonHost))
 		return
 	}
 	if fromUntrustedPeer(r) {
-		refuse(w, http.StatusForbidden, ReasonUntrustedPeer)
+		m.refuse(w, r, http.StatusForbidden, ReasonUntrustedPeer, string(ReasonUntrustedPeer))
 		return
 	}
 	token, bad := tokenParameter(r)
 	if bad {
-		refuse(w, http.StatusBadRequest, ReasonTokenParameter)
+		m.refuse(w, r, http.StatusBadRequest, ReasonTokenParameter, string(ReasonTokenParameter))
 		return
 	}
-	m := longest(*s.mounts.Load(), r.URL.Path)
 	if token != "" {
 		s.exchange(w, r, m, token)
 		return
@@ -455,7 +458,7 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request, m *Mount, toke
 	}
 	if m == nil || m.Headers == nil {
 		s.ctx.Logger().Errorf("listen: launch exchange under %q: no mount writes its security headers", r.URL.Path)
-		refuse(w, http.StatusServiceUnavailable, ReasonStarting)
+		http.Error(w, string(ReasonStarting), http.StatusServiceUnavailable)
 		return
 	}
 	for _, c := range cookies {

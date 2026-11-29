@@ -25,6 +25,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -587,12 +588,56 @@ func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.table.Load()
 	setSecurityHeaders(w.Header(), t.policy)
 	if !cleanPath(req.URL.Path) {
-		id := newRequestID()
-		w.Header().Set(HeaderRequestID, id)
-		writeProblem(w, req, &Problem{Status: http.StatusNotFound, RequestID: id})
+		unmatched(w, req, http.StatusNotFound)
 		return
 	}
-	t.mux.ServeHTTP(w, req)
+	h, pattern := t.mux.Handler(req)
+	if pattern != "" {
+		t.mux.ServeHTTP(w, req) // sets the path values Handler does not
+		return
+	}
+	// No route: ServeMux's own answer is a plain-text 404 or 405 (or a redirect to
+	// the slash form). A 404 or 405 is rendered as a Problem instead.
+	c := &captured{header: http.Header{}}
+	h.ServeHTTP(c, req)
+	switch c.code {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		if allow := c.header.Get("Allow"); allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		unmatched(w, req, c.code)
+	default:
+		for k, v := range c.header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(c.code)
+		w.Write(c.body.Bytes())
+	}
+}
+
+// unmatched answers a request no route takes as a Problem with a request id.
+func unmatched(w http.ResponseWriter, req *http.Request, status int) {
+	id := newRequestID()
+	w.Header().Set(HeaderRequestID, id)
+	writeProblem(w, req, &Problem{Status: status, RequestID: id})
+}
+
+// captured holds ServeMux's answer to an unmatched request.
+type captured struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (c *captured) Header() http.Header { return c.header }
+func (c *captured) WriteHeader(code int) {
+	if c.code == 0 {
+		c.code = code
+	}
+}
+func (c *captured) Write(b []byte) (int, error) {
+	c.WriteHeader(http.StatusOK)
+	return c.body.Write(b)
 }
 
 // cleanPath reports whether p is its own path.Clean, its trailing slash kept.
@@ -643,18 +688,25 @@ func (r *Routes) Uncompressed(req *http.Request) bool {
 // listener writes itself: the launch exchange.
 func (r *Routes) Headers(h http.Header) { setSecurityHeaders(h, r.table.Load().policy) }
 
-// Refuse renders a refusal the listener decides, with the security headers and a
-// request id: a foreign origin is a 403 web/forgery Problem; any other reason is
-// answered as the listener's plain reason text, as in M2.
+// Refuse renders a refusal the listener decides as a Problem, with the security
+// headers and a request id; the listener's reason is the Detail. A foreign origin
+// is web/forgery, a denied class access/denied, a fault web/internal, and a 503
+// (the host still starting) carries Retry-After.
 func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, reason herr.Reason) {
 	setSecurityHeaders(w.Header(), r.table.Load().policy)
-	id := newRequestID()
-	w.Header().Set(HeaderRequestID, id)
-	if reason == listen.ReasonOrigin {
-		writeProblem(w, req, &Problem{Status: status, Code: CodeForgery, Detail: string(reason), RequestID: id})
-		return
+	p := &Problem{Status: status, Detail: string(reason), RequestID: newRequestID()}
+	switch {
+	case reason == listen.ReasonOrigin:
+		p.Code = CodeForgery
+	case reason == listen.ReasonDenied:
+		p.Code = CodeDenied
+	case status == http.StatusInternalServerError:
+		p.Code = CodeInternal
+	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
+		p.RetryAfter = 1
 	}
-	http.Error(w, string(reason), status)
+	w.Header().Set(HeaderRequestID, p.RequestID)
+	writeProblem(w, req, p)
 }
 
 // ServeHTTP runs the route's pipeline with a context that also ends when the

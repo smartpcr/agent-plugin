@@ -604,3 +604,44 @@ func TestForgeryAndOversizeOnSocket(t *testing.T) {
 		t.Errorf("handler ran %d times", n)
 	}
 }
+
+// On the loopback listener, the refusals admission makes before any route is
+// looked at -- a foreign Host, a malformed token parameter -- carry the
+// six security headers and are Problems with a request id and the listener's reason.
+//
+//dsh:test DH-T-API-2
+func TestListenerRefusalsCarryTheHeaderSet(t *testing.T) {
+	r := root(t)
+	_, origin := host(t, r)
+	c := client(t)
+	for _, tc := range []struct {
+		path, host string
+		status     int
+		reason     herr.Reason
+	}{
+		{"/", "evil.example", http.StatusForbidden, listen.ReasonHost},
+		{"/?token=a&token=b", "", http.StatusBadRequest, listen.ReasonTokenParameter},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, origin+tc.path, nil)
+		if tc.host != "" {
+			req.Host = tc.host
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p web.Problem
+		err = json.NewDecoder(resp.Body).Decode(&p)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.status || p.Detail != string(tc.reason) || p.RequestID == "" ||
+			p.RequestID != resp.Header.Get(web.HeaderRequestID) {
+			t.Errorf("%s (Host %q): %d %+v %v", tc.path, tc.host, resp.StatusCode, p, err)
+		}
+		for _, h := range web.SecurityHeaders {
+			if resp.Header.Get(h) == "" {
+				t.Errorf("%s: no %s", tc.path, h)
+			}
+		}
+	}
+}

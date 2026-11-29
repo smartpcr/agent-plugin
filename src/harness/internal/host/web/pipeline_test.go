@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -538,18 +539,135 @@ func TestProblemCodeMatchesStatus(t *testing.T) {
 	}
 }
 
-// Refuse renders a foreign origin as a 403 web/forgery Problem with a request id
-// and the security headers; other refusals keep the listener's plain reason.
+// Every refusal the listener decides is a Problem with a request id and the
+// security headers, its reason in Detail: problem+json for a JSON client, a
+// #notices fragment for htmx, a page for a navigation; a 503 carries Retry-After.
 func TestRefuseRepresentation(t *testing.T) {
 	routes, _, _ := table(t, web.Config{})
-	rec := httptest.NewRecorder()
-	routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodPost, "/x", nil)), http.StatusForbidden, listen.ReasonOrigin)
-	if p := problem(t, rec); rec.Code != 403 || p.Code != web.CodeForgery || rec.Header().Get("Content-Security-Policy") == "" {
-		t.Errorf("origin: %d %+v %v", rec.Code, p, rec.Header())
+	for _, c := range []struct {
+		status int
+		reason herr.Reason
+		code   string
+	}{
+		{http.StatusForbidden, listen.ReasonOrigin, web.CodeForgery},
+		{http.StatusForbidden, listen.ReasonSource, ""},
+		{http.StatusForbidden, listen.ReasonHost, ""},
+		{http.StatusForbidden, listen.ReasonUntrustedPeer, ""},
+		{http.StatusForbidden, listen.ReasonDenied, web.CodeDenied},
+		{http.StatusBadRequest, listen.ReasonTokenParameter, ""},
+		{http.StatusUnauthorized, listen.ReasonUnauthorized, ""},
+		{http.StatusInternalServerError, listen.ReasonInternal, web.CodeInternal},
+		{http.StatusServiceUnavailable, listen.ReasonStarting, ""},
+	} {
+		rec := httptest.NewRecorder()
+		routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodGet, "/x", nil)), c.status, c.reason)
+		p := problem(t, rec)
+		if rec.Code != c.status || p.Code != c.code || p.Detail != string(c.reason) || rec.Header().Get(web.HeaderCSP) == "" {
+			t.Errorf("%s json: %d %+v %v", c.reason, rec.Code, p, rec.Header())
+		}
+		if retry := rec.Header().Get("Retry-After"); (c.status == http.StatusServiceUnavailable) != (retry != "") {
+			t.Errorf("%s: Retry-After %q", c.reason, retry)
+		}
+		hx := httptest.NewRequest(http.MethodGet, "/x", nil)
+		hx.Header.Set("HX-Request", "true")
+		rec = httptest.NewRecorder()
+		routes.Refuse(rec, hx, c.status, c.reason)
+		if rec.Code != c.status || rec.Header().Get("HX-Retarget") != web.Notices || !strings.Contains(rec.Body.String(), string(c.reason)) ||
+			!strings.Contains(rec.Body.String(), rec.Header().Get(web.HeaderRequestID)) {
+			t.Errorf("%s htmx: %d %v %q", c.reason, rec.Code, rec.Header(), rec.Body)
+		}
+		rec = httptest.NewRecorder()
+		routes.Refuse(rec, httptest.NewRequest(http.MethodGet, "/x", nil), c.status, c.reason)
+		if body := rec.Body.String(); rec.Code != c.status || !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, string(c.reason)) ||
+			!strings.Contains(body, rec.Header().Get(web.HeaderRequestID)) {
+			t.Errorf("%s page: %d %q", c.reason, rec.Code, body)
+		}
 	}
-	rec = httptest.NewRecorder()
-	routes.Refuse(rec, httptest.NewRequest(http.MethodGet, "/x", nil), http.StatusUnauthorized, listen.ReasonUnauthorized)
-	if rec.Code != 401 || strings.TrimSpace(rec.Body.String()) != string(listen.ReasonUnauthorized) || rec.Header().Get(web.HeaderRequestID) == "" {
-		t.Errorf("unauthorized: %d %q %v", rec.Code, rec.Body, rec.Header())
+}
+
+// A request no route takes is a 404 Problem, and a known path on another method a
+// 405 Problem with Allow; each has a request id and the security headers.
+func TestUnmatchedIsAProblem(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	register(t, r, routes, route("test.page", http.MethodGet, "/page", web.Page))
+	for _, c := range []struct {
+		method, path string
+		status       int
+	}{{http.MethodGet, "/nowhere", 404}, {http.MethodPost, "/page", 405}, {http.MethodGet, "/a/../page", 404}} {
+		rec := serve(routes, jsonReq(httptest.NewRequest(c.method, c.path, nil)))
+		if p := problem(t, rec); rec.Code != c.status || p.Status != c.status || rec.Header().Get(web.HeaderCSP) == "" {
+			t.Errorf("%s %s: %d %+v", c.method, c.path, rec.Code, p)
+		}
+		if c.status == 405 && !strings.Contains(rec.Header().Get("Allow"), http.MethodGet) {
+			t.Errorf("405 without Allow: %v", rec.Header())
+		}
+		page := serve(routes, httptest.NewRequest(c.method, c.path, nil))
+		if page.Code != c.status || !strings.Contains(page.Body.String(), "<!doctype html>") {
+			t.Errorf("%s %s page: %d %q", c.method, c.path, page.Code, page.Body)
+		}
+	}
+}
+
+// failing is a body that fails after its prefix.
+type failing struct{ r io.Reader }
+
+func (f *failing) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err == io.EOF {
+		return n, errors.New("connection reset")
+	}
+	return n, err
+}
+
+// An Upload whose unread rest stalls is answered by the handler deadline, not
+// held by the client; one whose rest fails to read is 400, not the handler's
+// success.
+func TestUploadBodyStallsOrFails(t *testing.T) {
+	routes, r, _ := table(t, web.Config{HandlerTimeout: 100 * time.Millisecond})
+	up := route("test.upload", http.MethodPost, "/upload", web.Upload)
+	up.Handle = func(rq *web.Request) web.Response {
+		part, err := rq.Multipart().NextPart()
+		if err != nil {
+			return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+		}
+		io.CopyN(io.Discard, part, 4)
+		return web.NoContent()
+	}
+	register(t, r, routes, up)
+	prefix := func() (*bytes.Buffer, string) {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, "form-p1")
+		fw, _ := mw.CreateFormFile("file", "a.bin")
+		fw.Write(bytes.Repeat([]byte("x"), 64))
+		return &b, mw.FormDataContentType()
+	}
+	request := func(body io.Reader, ct string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/upload", body)
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Origin", testOrigin)
+		return jsonReq(req)
+	}
+
+	b, ct := prefix()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go func() { pw.Write(b.Bytes()) }() // and then never more, never closed
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- serve(routes, request(pr, ct)) }()
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusBadRequest || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("stalled body: %d %s", rec.Code, rec.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled body held the answer past the handler deadline")
+	}
+
+	b, ct = prefix()
+	rec := serve(routes, request(&failing{r: b}, ct))
+	if rec.Code != http.StatusBadRequest || problem(t, rec).Code != web.CodeBadRequest {
+		t.Errorf("failing body: %d %s", rec.Code, rec.Body)
 	}
 }

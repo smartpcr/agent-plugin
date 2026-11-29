@@ -283,8 +283,3 @@ func tokenParameter(r *http.Request) (token string, refuse bool) {
 	}
 	return toks[0], false
 }
-
-// refuse answers a pipeline refusal: the reason is the whole body.
-func refuse(w http.ResponseWriter, code int, reason herr.Reason) {
-	http.Error(w, string(reason), code)
-}
