@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -161,6 +162,62 @@ func TestCreateInWorkspace(t *testing.T) {
 		if body := get(q); strings.Contains(body, "<li>") {
 			t.Errorf("completions of %q leave the folder: %s", q, body)
 		}
+	}
+}
+
+// Mounted as production mounts it today, with no queue and no file-completion
+// backend provided (operator answer deferred-route-backends), session.queue,
+// session.unqueue and completions/file answer 503 with Retry-After; a stored
+// closed session is not resumed by the refused queue requests, and a live
+// session's queued message is left as it was.
+func TestBackendsUnavailableUntilProvided(t *testing.T) {
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	h := bareHost(t, model.Turn{Events: []model.Event{model.Text("working")}, Hang: true})
+	w := must(h.st.Create(bg, store.Header{ID: "closed", Cwd: t.TempDir()}, store.CreateOptions{}))
+	if err := w.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	c := must(h.cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
+		Model: agent.ModelSelection{Route: route, Model: model.ModelName}}))
+	live := "/sessions/" + string(c.Session)
+	if code, body := post(t, h, live+"/prompt", url.Values{"requestId": {"m1"}, "text": {"first"}}); code != http.StatusOK {
+		t.Fatalf("first prompt: %d %s", code, body)
+	}
+	if err := h.tr.WaitRequests(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := post(t, h, live+"/prompt", url.Values{"requestId": {"m2"}, "text": {"second"}}); code != http.StatusOK {
+		t.Fatalf("queued prompt: %d %s", code, body)
+	}
+	unavailable := func(name string, req *http.Request) {
+		t.Helper()
+		req.AddCookie(h.cookie)
+		resp := must(h.client.Do(req))
+		body := string(must(io.ReadAll(resp.Body)))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+			t.Errorf("%s: %d (Retry-After %q) %s, want 503 with Retry-After", name, resp.StatusCode, resp.Header.Get("Retry-After"), body)
+		}
+	}
+	for _, base := range []string{"/sessions/closed", live} {
+		unavailable("edit "+base, h.form(http.MethodPut, base+"/inbox/m2", h.token, url.Values{"text": {"x"}}, false))
+		unavailable("steer "+base, h.form(http.MethodPut, base+"/inbox/m2", h.token, url.Values{"steer": {"true"}}, false))
+		unavailable("withdraw "+base, h.form(http.MethodDelete, base+"/inbox/m2", h.token, url.Values{}, false))
+		unavailable("files "+base, must(http.NewRequest(http.MethodGet, h.origin+base+"/completions/file?q=", nil)))
+	}
+	if _, ok := h.reg.Get("closed"); ok {
+		t.Error("a refused queue request resumed a closed session")
+	}
+	a := must1(h.reg.Get(c.Session))
+	if err := sessions.InboxQueue().Withdraw(ctx, a, "m2"); err != nil {
+		t.Errorf("m2 is no longer queued after the refused requests: %v", err)
+	}
+	if code, body := post(t, h, live+"/cancel", url.Values{}); code != http.StatusNoContent {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	if err := agent.WaitIdle(ctx, a); err != nil {
+		t.Fatal(err)
 	}
 }
 

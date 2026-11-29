@@ -282,6 +282,18 @@ func conversationHost(t *testing.T, turns ...model.Turn) *rig {
 // home database, so the component reads the same workspace registry as ws.
 func conversationHostAt(t *testing.T, path string, turns ...model.Turn) *rig {
 	t.Helper()
+	return newRig(t, path, true, turns...)
+}
+
+// bareHost is conversationHost as production mounts it today: no queue and no
+// file-completion backend is provided.
+func bareHost(t *testing.T, turns ...model.Turn) *rig {
+	t.Helper()
+	return newRig(t, filepath.Join(t.TempDir(), "dsh.db"), false, turns...)
+}
+
+func newRig(t *testing.T, path string, backends bool, turns ...model.Turn) *rig {
+	t.Helper()
 	st := must(sqlite.Open(bg, path))
 	r := cordis.New()
 	r.Loggers().ClearExporters()
@@ -326,6 +338,11 @@ func conversationHostAt(t *testing.T, path string, turns ...model.Turn) *rig {
 		if err := provide(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if backends {
+		stores := func() (store.Store, bool) { return st, true }
+		must(sessions.QueueKey.Provide(r, sessions.InboxQueue()))
+		must(sessions.FilesKey.Provide(r, sessions.WorkspaceFiles(stores)))
 	}
 	for _, c := range []struct {
 		c   *cordis.Component

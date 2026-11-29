@@ -62,6 +62,26 @@ type FileSource interface {
 	Files(ctx context.Context, id session.ID, prefix string) ([]string, error)
 }
 
+// Queue revises and withdraws the messages queued in a live agent's inbox:
+// the backend of session.queue and session.unqueue.
+type Queue interface {
+	Revise(ctx context.Context, a agent.Agent, id, text string, to agent.List) (agent.Receipt, error)
+	Withdraw(ctx context.Context, a agent.Agent, id string) error
+}
+
+// InboxQueue is the Queue over the agent's inbox (agent.Revise, agent.Withdraw).
+func InboxQueue() Queue { return inboxQueue{} }
+
+type inboxQueue struct{}
+
+func (inboxQueue) Revise(ctx context.Context, a agent.Agent, id, text string, to agent.List) (agent.Receipt, error) {
+	return agent.Revise(ctx, a, id, text, to)
+}
+
+func (inboxQueue) Withdraw(ctx context.Context, a agent.Agent, id string) error {
+	return agent.Withdraw(ctx, a, id)
+}
+
 // Deps are the services the routes call, looked up on each request so that a
 // service that loads after the routes, or is replaced, is the one called. A
 // lookup that finds nothing answers 503 with Retry-After.
@@ -74,6 +94,7 @@ type Deps struct {
 	Workspaces  func() (*workspace.Registry, bool)
 	Attachments func() (Attachments, bool)
 	Files       func() (FileSource, bool)
+	Queue       func() (Queue, bool)
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
 }
@@ -187,12 +208,23 @@ const maxCreated = 256
 // session, a subagent's, a writer held elsewhere, a broken preset) answers
 // the request as that Problem. session.prompt is deferred: Prompt resumes only
 // once its input is valid, and Continue decides from the stored fold first, so
-// a refused or repeated Continue never resumes a closed session.
+// a refused or repeated Continue never resumes a closed session. The queue
+// routes are deferred while there is no Queue backend, so their 503 resumes
+// nothing.
 func Activator(d Deps) web.Activator { return activator{d} }
 
 type activator struct{ d Deps }
 
-func (a activator) Defers(rq *web.Request) bool { return rq.Route() == "session.prompt" }
+func (a activator) Defers(rq *web.Request) bool {
+	switch rq.Route() {
+	case "session.prompt":
+		return true
+	case "session.queue", "session.unqueue":
+		_, bad := need(a.d.Queue, "queue backend")
+		return bad != nil
+	}
+	return false
+}
 
 func (a activator) Live(_ context.Context, sid string) bool {
 	reg, bad := need(a.d.Agents, "agent registry")
@@ -531,6 +563,10 @@ func (h *handlers) cancel(rq *web.Request) web.Response {
 // steering (next-step), or both. A message the driver has claimed, or one
 // already on next-step, is no longer queued: 409.
 func (h *handlers) edit(rq *web.Request) web.Response {
+	q, bad := need(h.d.Queue, "queue backend")
+	if bad != nil {
+		return bad
+	}
 	f := rq.Form().(*queueForm)
 	if f.Text == "" && !f.Steer {
 		return invalid("a queue edit needs text or steer")
@@ -543,7 +579,7 @@ func (h *handlers) edit(rq *web.Request) web.Response {
 	if f.Steer {
 		to = agent.ListNextStep
 	}
-	r, err := agent.Revise(rq.Context(), a, rq.Param("mid"), f.Text, to)
+	r, err := q.Revise(rq.Context(), a, rq.Param("mid"), f.Text, to)
 	if err != nil {
 		return h.queueFail(rq, err)
 	}
@@ -554,11 +590,15 @@ func (h *handlers) edit(rq *web.Request) web.Response {
 
 // withdraw takes a queued message out of the inbox before the driver claims it.
 func (h *handlers) withdraw(rq *web.Request) web.Response {
+	q, bad := need(h.d.Queue, "queue backend")
+	if bad != nil {
+		return bad
+	}
 	a, bad := h.live(rq)
 	if bad != nil {
 		return bad
 	}
-	if err := agent.Withdraw(rq.Context(), a, rq.Param("mid")); err != nil {
+	if err := q.Withdraw(rq.Context(), a, rq.Param("mid")); err != nil {
 		return h.queueFail(rq, err)
 	}
 	return web.NoContent()

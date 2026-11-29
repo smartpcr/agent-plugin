@@ -22,28 +22,38 @@ const Name = "host.routes.sessions"
 // Config configures the component; it has no fields yet.
 type Config struct{}
 
+// QueueKey and FilesKey are where the component finds the queue and the
+// file-completion backends. No component provides them yet (operator answer
+// deferred-route-backends: 503 until a later stage adds the backends).
+var (
+	QueueKey = cordis.NewServiceKey[Queue]("host.routes.sessions.queue")
+	FilesKey = cordis.NewServiceKey[FileSource]("host.routes.sessions.files")
+)
+
 // Component is host.routes.sessions: it registers Routes on the host.web table
 // (web.Key) as its effect, so unloading it removes them, and installs their
 // Activator, so a MayResume route resumes a stored session. The conversation
 // commands, the session store and its query, the title service, the agents
 // and the workspace registry are the ones the tree provides when a request
-// runs; file completions read the session's working directory. No attachment
-// store is provided yet: upload and attachment answer 503.
+// runs. The queue and file-completion backends are looked up at QueueKey and
+// FilesKey, which a later stage provides; until then session.queue,
+// session.unqueue and completions/file answer 503, as do upload and
+// attachment, for which no attachment store is provided yet.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
 	t := &tree{ctx: ctx}
-	stores := func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) }
 	d := Deps{
 		Commands:   func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
 		Query:      t.query,
-		Store:      stores,
+		Store:      func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) },
 		Titles:     func() (*title.Service, bool) { return title.Key.Lookup(ctx) },
 		Agents:     func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
 		Workspaces: t.workspaces,
-		Files:      func() (FileSource, bool) { return WorkspaceFiles(stores), true },
+		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
+		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
 		Log:        ctx.Logger().Errorf,
 	}
 	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {
