@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -103,6 +104,7 @@ func TestCrumbsAndRoots(t *testing.T) {
 // under a configured root and a temp home's registry.
 type env struct {
 	srv  *httptest.Server
+	sh   shell.Shell
 	reg  *workspace.Registry
 	root string
 }
@@ -138,6 +140,7 @@ func newEnv(t *testing.T) *env {
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return e.srv.URL },
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
 	sh := shell.New(shell.WithRoutes(routes))
+	e.sh = sh
 	f, err := testkit.Tree(t).Apply("routes", func(ctx *cordis.Context) error {
 		if _, err := routes.Handle(ctx, workspaces.Routes(workspaces.Deps{
 			Workspaces: func(context.Context) (*workspace.Registry, error) { return reg, nil },
@@ -146,6 +149,12 @@ func newEnv(t *testing.T) *env {
 			return err
 		}
 		if err := sh.AddIsland(ctx, dirpick.Island()); err != nil {
+			return err
+		}
+		if err := sh.Declare(ctx, shell.Region{Name: shell.RegionNav, Kind: shell.List}); err != nil {
+			return err
+		}
+		if err := sh.Contribute(ctx, dirpick.Entry()); err != nil {
 			return err
 		}
 		_, err := routes.Handle(ctx, dirpick.Routes(browser, sh, t.Logf)...)
@@ -176,21 +185,50 @@ func (e *env) get(t *testing.T, path string) (int, string) {
 
 func (e *env) add(t *testing.T, path string) (int, string) {
 	t.Helper()
-	form := url.Values{"path": {path}, web.TokenField: {owner{}.FormToken()}}
-	req, err := http.NewRequest(http.MethodPost, e.srv.URL+"/workspaces", strings.NewReader(form.Encode()))
+	resp, body := e.post(t, "/workspaces", url.Values{"path": {path}}, map[string]string{"Accept": "application/json"})
+	return resp.StatusCode, body
+}
+
+// post sends form, with the owner's token, as a browser on e's origin would; a
+// redirect is answered, not followed.
+func (e *env) post(t *testing.T, path string, form url.Values, header map[string]string) (*http.Response, string) {
+	t.Helper()
+	form.Set(web.TokenField, owner{}.FormToken())
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", e.srv.URL)
-	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(body)
+	return resp, string(body)
+}
+
+// formFields reads the hidden fields of the form with id in page.
+func formFields(t *testing.T, page, id string) url.Values {
+	t.Helper()
+	at := strings.Index(page, `id="`+id+`"`)
+	if at < 0 {
+		t.Fatalf("no form #%s in %s", id, page)
+	}
+	form := page[at:]
+	form = form[:strings.Index(form, "</form>")]
+	v := url.Values{}
+	for _, m := range regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`).FindAllStringSubmatch(form, -1) {
+		if m[1] != web.TokenField {
+			v.Set(m[1], html.UnescapeString(m[2]))
+		}
+	}
+	return v
 }
 
 // The owner browses from the root to proj and adds it with workspace.add: the
@@ -229,5 +267,77 @@ func TestAddRealDirectory(t *testing.T) {
 	}
 	if status, body := e.get(t, dirpick.ModulePath); status != http.StatusOK || !strings.Contains(body, "extends HTMLElement") {
 		t.Fatalf("island module = %d %q", status, body)
+	}
+}
+
+// With no workspace at all the owner's sidebar offers the chooser
+// (ui-sidebar-workspace.md §6.2) and its link opens it; a guest's has no entry.
+func TestEntryOpensTheChooser(t *testing.T) {
+	e := newEnv(t)
+	if list, err := e.reg.List(bg); err != nil || len(list) != 0 {
+		t.Fatalf("registry lists %+v (%v), want none", list, err)
+	}
+	nav := e.sh.RenderRegion(bg, ui.Req{Lang: "en", Principal: ui.Principal{Kind: access.KindOwner}}, shell.RegionNav, shell.Scope{}, ui.SafeHTML{}).String()
+	m := regexp.MustCompile(`<a id="dirpick-open"[^>]* href="([^"]+)"`).FindStringSubmatch(nav)
+	if m == nil || !strings.Contains(nav, "Add a workspace") {
+		t.Fatalf("owner's shell.nav = %q, want the chooser entry", nav)
+	}
+	if status, body := e.get(t, html.UnescapeString(m[1])); status != http.StatusOK || !strings.Contains(body, "<"+dirpick.Tag) || !strings.Contains(body, `data-path="`+html.EscapeString(e.root)+`"`) {
+		t.Fatalf("GET %s = %d %s, want the chooser at the configured root", m[1], status, body)
+	}
+	if nav := e.sh.RenderRegion(bg, ui.Req{Lang: "en", Principal: ui.Principal{Kind: "guest"}}, shell.RegionNav, shell.Scope{}, ui.SafeHTML{}).String(); strings.Contains(nav, "dirpick-open") {
+		t.Fatalf("guest's shell.nav = %q, want no chooser entry", nav)
+	}
+}
+
+// The chooser's own forms, posted as a browser without script: creating a
+// folder lands on the chooser opened at it, ready to add; adding it lands on
+// the home page with the row stored. Under htmx the add answers HX-Location,
+// and a next off this origin is refused before anything is stored.
+func TestFormsReturnToTheProduct(t *testing.T) {
+	e := newEnv(t)
+	browser := map[string]string{"Accept": "text/html,application/xhtml+xml"}
+	_, page := e.get(t, dirpick.ViewPath+"?path="+url.QueryEscape(e.root))
+
+	create := formFields(t, page, "dirpick-new")
+	create.Set("name", "fresh")
+	resp, body := e.post(t, "/directories", create, browser)
+	fresh := filepath.Join(e.root, "fresh")
+	want := dirpick.ViewPath + "?path=" + url.QueryEscape(fresh)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
+		t.Fatalf("directory.create from the chooser = %d %q %s, want 303 to %s", resp.StatusCode, resp.Header.Get("Location"), body, want)
+	}
+	if fi, err := os.Stat(fresh); err != nil || !fi.IsDir() {
+		t.Fatalf("fresh not made: %v", err)
+	}
+	status, page := e.get(t, resp.Header.Get("Location"))
+	add := formFields(t, page, "dirpick-add")
+	if status != http.StatusOK || add.Get("path") != fresh {
+		t.Fatalf("chooser after create = %d, add form %v, want fresh selectable", status, add)
+	}
+
+	bad := url.Values{"path": {fresh}, "next": {"//evil.example/"}}
+	if resp, body := e.post(t, "/workspaces", bad, browser); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("workspace.add with an off-origin next = %d %s, want 400", resp.StatusCode, body)
+	}
+	if list, _ := e.reg.List(bg); len(list) != 0 {
+		t.Fatalf("refused next stored %+v", list)
+	}
+
+	resp, body = e.post(t, "/workspaces", add, browser)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Fatalf("workspace.add without script = %d %q %s, want 303 to /", resp.StatusCode, resp.Header.Get("Location"), body)
+	}
+	if list, err := e.reg.List(bg); err != nil || len(list) != 1 || list[0].Path != fresh {
+		t.Fatalf("registry lists %+v (%v), want fresh", list, err)
+	}
+
+	add.Set("path", filepath.Join(e.root, "proj"))
+	resp, body = e.post(t, "/workspaces", add, map[string]string{"HX-Request": "true"})
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("HX-Location") != "/" {
+		t.Fatalf("workspace.add under htmx = %d HX-Location %q %s, want home", resp.StatusCode, resp.Header.Get("HX-Location"), body)
+	}
+	if status, body := e.add(t, filepath.Join(e.root, "notes.txt")); status != http.StatusUnprocessableEntity || !strings.HasPrefix(strings.TrimSpace(body), "{") {
+		t.Fatalf("JSON workspace.add of the file = %d %s, want the JSON problem", status, body)
 	}
 }

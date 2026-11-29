@@ -247,5 +247,6 @@
   "dirpick.more": "更多文件夹",
   "dirpick.add": "将此文件夹添加为工作区",
   "dirpick.name": "新文件夹名称",
-  "dirpick.create": "新建文件夹"
+  "dirpick.create": "新建文件夹",
+  "dirpick.open": "添加工作区"
 }

@@ -11,7 +11,8 @@ import (
 const Name = "ui.dirpick"
 
 // Component is ui.dirpick: it registers dirpick.view and dirpick.module on
-// host.web and the island <dsh-dirpick> on ui.shell. The directory browser is
+// host.web, and the entry point on shell.nav and the island <dsh-dirpick> on
+// ui.shell. The directory browser is
 // the one the tree provides when the chooser is drawn; none loaded is 503.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	routes, err := web.Key.Get(ctx)
@@ -24,6 +25,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	browser := func() (dirbrowse.Browser, bool) { return dirbrowse.Key.Lookup(ctx) }
 	if _, err := routes.Handle(ctx, Routes(browser, sh, ctx.Logger().Errorf)...); err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, Entry()); err != nil {
 		return err
 	}
 	return sh.AddIsland(ctx, Island())

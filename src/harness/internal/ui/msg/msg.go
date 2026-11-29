@@ -379,6 +379,7 @@ const (
 	DirpickAdd     Key = "dirpick.add"
 	DirpickName    Key = "dirpick.name"
 	DirpickCreate  Key = "dirpick.create"
+	DirpickOpen    Key = "dirpick.open"
 )
 
 var keys = []Key{
@@ -435,7 +436,7 @@ var keys = []Key{
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
-	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate,
+	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 }
 
 // Keys are the typed keys, in declaration order.

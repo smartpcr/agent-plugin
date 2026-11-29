@@ -100,10 +100,10 @@ var views = template.Must(kit.Template("dirpick").Parse(
 		`{{if .Listing.More}}<p class="dirpick-more"><a href="{{.MoreHref}}">{{t "dirpick.more"}}</a></p>{{end}}` +
 		`{{if .Listing.Path}}` +
 		`<form class="dirpick-add" id="dirpick-add" method="post" action="/workspaces" data-route="workspace.add" hx-post="/workspaces" hx-swap="none">` +
-		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="path" value="{{.Listing.Path}}">` +
+		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="path" value="{{.Listing.Path}}"><input type="hidden" name="next" value="/">` +
 		`<button type="submit" id="dirpick-add-button" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">{{t "dirpick.add"}}</span></button></form>` +
-		`<form class="dirpick-create" method="post" action="/directories" data-route="directory.create">` +
-		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="parent" value="{{.Listing.Path}}">` +
+		`<form class="dirpick-create" id="dirpick-new" method="post" action="/directories" data-route="directory.create">` +
+		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="parent" value="{{.Listing.Path}}"><input type="hidden" name="next" value="` + ViewPath + `">` +
 		`<div class="k-field"><label class="k-field-label" for="dirpick-name">{{t "dirpick.name"}}</label>` +
 		`<input class="k-input" id="dirpick-name" name="name" autocomplete="off" spellcheck="false"></div>` +
 		`<button type="submit" id="dirpick-create" class="k-button" data-variant="ghost" data-size="md"><span class="k-button-label">{{t "dirpick.create"}}</span></button></form>` +

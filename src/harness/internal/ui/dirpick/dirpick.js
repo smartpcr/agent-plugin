@@ -2,9 +2,9 @@
 // §6.2). Its child chooser is the fallback and works without it: links walk the
 // folders, the path form opens a typed path and the add form posts
 // workspace.add. The island makes the folder list one tab stop walked by the
-// arrow keys, Home and End (Enter opens the focused folder), and, once
-// workspace.add answers through htmx, opens the home page; a refusal is drawn
-// in #notices by htmx as any other.
+// arrow keys, Home and End (Enter opens the focused folder). Both forms carry a
+// next, so workspace.add and directory.create answer a browser by going there
+// (303, or HX-Location under htmx); a refusal is drawn in #notices by htmx.
 const ENTRY = 'a.dirpick-entry';
 
 export default class Dirpick extends HTMLElement {
@@ -14,12 +14,8 @@ export default class Dirpick extends HTMLElement {
     this.list = list;
     this.onKey = (e) => this.key(e);
     this.onFocus = (e) => { if (e.target.matches(ENTRY)) this.rove(e.target); };
-    this.onAdded = (e) => {
-      if (e.target.closest('form.dirpick-add') && e.detail && e.detail.successful) location.assign('/');
-    };
     list.addEventListener('keydown', this.onKey);
     list.addEventListener('focusin', this.onFocus);
-    this.addEventListener('htmx:afterRequest', this.onAdded);
     const first = this.entries()[0];
     if (first) this.rove(first);
     this.dataset.ready = 'yes';
@@ -29,7 +25,6 @@ export default class Dirpick extends HTMLElement {
     if (!this.list) return;
     this.list.removeEventListener('keydown', this.onKey);
     this.list.removeEventListener('focusin', this.onFocus);
-    this.removeEventListener('htmx:afterRequest', this.onAdded);
     this.list = null;
   }
 

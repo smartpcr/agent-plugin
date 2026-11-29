@@ -244,5 +244,6 @@
   "dirpick.more": "More folders",
   "dirpick.add": "Add this folder as a workspace",
   "dirpick.name": "New folder name",
-  "dirpick.create": "Create folder"
+  "dirpick.create": "Create folder",
+  "dirpick.open": "Add a workspace"
 }
