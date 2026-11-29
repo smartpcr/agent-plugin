@@ -62,6 +62,8 @@ type Options struct {
 	Profile string
 	// Env is added to dsh's environment after DSH_HOME.
 	Env []string
+	// Layers are more configuration layer files, applied after the replay's.
+	Layers []string
 }
 
 // Instance is a started run.
@@ -116,8 +118,13 @@ var (
 
 var (
 	launchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
+	token      = regexp.MustCompile(`([?&]token=)[A-Za-z0-9_\-]+`)
 	control    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 )
+
+// redact blanks every launch token in s: saved evidence outlives the run and
+// is uploaded by the lane, and a token is a sign-in credential.
+func redact(s string) string { return token.ReplaceAllString(s, "${1}REDACTED") }
 
 // Start runs o and fails t (never skips it) when the browser is missing, too
 // old or does not start, or when dsh prints no launch link. The run is stopped
@@ -147,6 +154,9 @@ func Start(t testing.TB, o Options) *Instance {
 		}
 		in.requests = requests
 		args = append(args, "--layer", layer)
+	}
+	for _, l := range o.Layers {
+		args = append(args, "--layer", l)
 	}
 	args = append(args, "web", "--port", "0", "--no-open")
 	in.host = launcher.Spawn(t, launcher.Program{Argv: args, Env: append([]string{"DSH_HOME=" + root}, o.Env...)})
@@ -202,6 +212,11 @@ func (in *Instance) Stop() Tripwires {
 		t := in.t
 		var html string
 		if in.page != nil {
+			// Run the page's queued tasks before sampling, so a reset that
+			// was already in flight is counted, not lost in Close's drain.
+			if _, err := in.page.evalString(drainTasks); err != nil {
+				in.wires.ConsoleErrors = append(in.wires.ConsoleErrors, "web: draining the page: "+err.Error())
+			}
 			if s, err := in.page.evalString(readResets); err != nil {
 				in.wires.ConsoleErrors = append(in.wires.ConsoleErrors, "web: reading the recorded resets: "+err.Error())
 			} else if r, err := parseResets(s); err != nil {
@@ -241,7 +256,7 @@ func (in *Instance) saveEvidence(html string) {
 	t := in.t
 	dir := t.ArtifactDir()
 	files := map[string]string{
-		"host.log": "stdout:\n" + in.host.Stdout.String() + "\nterminal:\n" + in.terminal(),
+		"host.log": redact("stdout:\n" + in.host.Stdout.String() + "\nterminal:\n" + in.terminal()),
 	}
 	if b, err := json.MarshalIndent(in.wires, "", "  "); err == nil {
 		files["tripwires.json"] = string(b) + "\n"
@@ -315,6 +330,20 @@ func (t shortT) TempDir() string {
 	if err != nil {
 		t.Fatalf("web: short temp dir: %v", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Cleanup(func() { removeAll(t, dir) })
 	return dir
+}
+
+// removeAll removes dir, retrying while a just-stopped process (or, on
+// Windows, a virus scanner) still holds a file, and fails t when it cannot.
+func removeAll(t testing.TB, dir string) {
+	t.Helper()
+	var err error
+	for range 40 {
+		if err = os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("web: removing %s: %v", dir, err)
 }

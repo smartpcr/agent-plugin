@@ -77,6 +77,21 @@ const resetRecorder = `(() => {
   window.EventSource = Watched;
 })()`
 
+// drainTasks resolves after the page's queued tasks have run (three rounds of a
+// MessageChannel round trip and a 16ms timer, as testkit/browser drains before
+// Close), so a reset event already delivered is recorded before readResets.
+const drainTasks = `(async () => {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => { ch.port1.close(); resolve(); };
+      ch.port2.postMessage(0);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+  return 'drained';
+})()`
+
 // readResets is the recorded resets as a JSON array; empty off the origin.
 const readResets = `(() => { try { return sessionStorage.getItem('` + resetsKey + `') || '[]'; } catch (_) { return '[]'; } })()`
 

@@ -89,6 +89,9 @@ type fakePage struct {
 	resets  string
 	scripts []string
 	closed  bool
+	// late, when set, is the resets the page holds once its queued tasks
+	// have run: a reset delivered but not yet recorded when Stop begins.
+	late string
 }
 
 func (p *fakePage) BeforeEachDocument(js string) error {
@@ -104,7 +107,13 @@ func (p *fakePage) Close() error {
 }
 
 func (p *fakePage) evalString(expr string) (string, error) {
-	if expr == readResets {
+	switch expr {
+	case drainTasks:
+		if p.late != "" {
+			p.resets = p.late
+		}
+		return "drained", nil
+	case readResets:
 		return p.resets, nil
 	}
 	return "<html><body>fake</body></html>", nil
@@ -209,6 +218,24 @@ func TestTripwiresFireOnConsoleErrorsAndResets(t *testing.T) {
 			t.Fatalf("errors %q, want the ConsoleErrors and Resets tripwires", rec.errs)
 		}
 	})
+	t.Run("reset delivered as the run stops", func(t *testing.T) {
+		p := &fakePage{resets: "[]", late: `["/sessions/s1/live?tab=t1 late"]`}
+		stub := overStubs(t, p)
+		rec := &recordingTB{TB: t}
+		var w Tripwires
+		rec.run(func(tb testing.TB) { w = Start(tb, Options{Binary: stub}).Stop() })
+		if len(w.Resets) != 1 || !strings.Contains(w.Resets[0], "late") || len(rec.errs) != 1 {
+			t.Fatalf("tripwires %+v, errors %q: want the late reset counted", w, rec.errs)
+		}
+	})
+}
+
+// TestEvidenceRedactsTheLaunchToken: the saved host.log carries no sign-in token.
+func TestEvidenceRedactsTheLaunchToken(t *testing.T) {
+	got := redact("dsh: open http://127.0.0.1:5/?token=s3cr3t-T_ok\n")
+	if strings.Contains(got, "s3cr3t") || !strings.Contains(got, "?token=REDACTED") {
+		t.Fatalf("redact = %q", got)
+	}
 }
 
 // TestStartFailsAndNeverSkipsOnTheStubBrowser: Start over the stub browser,
