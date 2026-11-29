@@ -219,6 +219,7 @@ func (s *shell) element(ctx context.Context, rq ui.Req, p *PlacedIsland, sc Scop
 // frameDoc is the data of a framed island's document.
 type frameDoc struct {
 	Env                     ui.Req
+	Look                    Look
 	Tag, Stylesheet         string
 	Module, Integrity       string
 	Loader, LoaderIntegrity string
@@ -227,8 +228,8 @@ type frameDoc struct {
 
 var frameView = ui.Register[frameDoc]("shell.frame", template.Must(ui.Template("shell.frame").Parse(
 	`{{define "shell.frame"}}<!doctype html>
-<html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
-<head><meta charset="utf-8"><title>{{.Tag}}</title>{{with .Stylesheet}}<link rel="stylesheet" href="{{.}}">{{end}}<link rel="modulepreload" href="{{.Module}}" integrity="{{.Integrity}}"><script src="{{.Loader}}" integrity="{{.LoaderIntegrity}}" defer></script></head>
+<html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-appearance="{{.Look.Scheme}}"{{with .Look.Size}} data-text-size="{{.}}"{{end}}{{with .Look.Font}} data-font="{{.}}"{{end}}>
+<head><meta charset="utf-8"><meta name="color-scheme" content="{{.Look.ColorScheme}}"><title>{{.Tag}}</title>{{with .Stylesheet}}<link rel="stylesheet" href="{{.}}">{{end}}<link rel="modulepreload" href="{{.Module}}" integrity="{{.Integrity}}"><script src="{{.Loader}}" integrity="{{.LoaderIntegrity}}" defer></script></head>
 <body>{{.Element.HTML}}</body>
 </html>
 {{end}}`)))
@@ -248,13 +249,15 @@ func (s *shell) frame(tag string) func(*web.Request) web.Response {
 			return web.View(unavailableView, tag)
 		}
 		env := rq.Env()
+		look := s.lookOf(rq.Context(), env)
+		env.Theme = look.Scheme
 		el, err := ui.CustomElement(tag, []ui.Attr{{Name: "data-island", Value: ""}, {Name: "data-module", Value: p.Module.URL}}, ui.SafeHTML{})
 		if err != nil {
 			// Unreachable: AddIsland checked the tag.
 			return web.View(unavailableView, tag)
 		}
 		return web.View(frameView, frameDoc{
-			Env: env, Tag: tag, Stylesheet: p.Stylesheet, Module: p.Module.URL, Integrity: p.Module.Integrity,
+			Env: env, Look: look, Tag: tag, Stylesheet: p.Stylesheet, Module: p.Module.URL, Integrity: p.Module.Integrity,
 			Loader: assets.URL(assets.Frame), LoaderIntegrity: assets.Integrity(assets.Frame), Element: el,
 		})
 	}

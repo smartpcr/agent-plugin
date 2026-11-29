@@ -37,14 +37,16 @@ type Config struct {
 	// AllowWindowsPowerShell lets resolution fall back to Windows PowerShell
 	// 5.1 when no PowerShell 7 is found (true).
 	AllowWindowsPowerShell bool `json:"allowWindowsPowerShell"`
+	// Resources cap every command's process tree (none).
+	Resources shellexec.Resources `json:"resources,omitempty"`
 }
 
 // DefaultConfig is the Config of the defaults.
 func DefaultConfig() Config { return Config{AllowWindowsPowerShell: true} }
 
-// Limits are the Config's budgets, defaults applied.
+// Limits are the Config's budgets, defaults applied, with its resource caps.
 func (c Config) Limits() shellexec.Limits {
-	return shellexec.Limits{Timeout: c.Timeout, MaxTimeout: c.MaxTimeout, TailBytes: c.TailBytes, SpillBytes: c.SpillBytes, Grace: c.Grace}.WithDefaults()
+	return shellexec.Limits{Timeout: c.Timeout, MaxTimeout: c.MaxTimeout, TailBytes: c.TailBytes, SpillBytes: c.SpillBytes, Grace: c.Grace, Resources: c.Resources}.WithDefaults()
 }
 
 // The PowerShell editions, as $PSVersionTable.PSEdition names them.

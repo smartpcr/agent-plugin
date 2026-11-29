@@ -280,6 +280,33 @@ const (
 	NavTruncated     Key = "nav.truncated"
 )
 
+// The labels of ui.keys's built-in commands and the refusals of its rebinding
+// action (Stage 3.8, C71): a conflict takes the chord, the owner's label and the
+// owner's id; an invalid chord its cause; an unknown command its id.
+const (
+	KeysNavFocus     Key = "keys.nav.focus"
+	KeysComposerSend Key = "keys.composer.send"
+	KeysConflict     Key = "keys.conflict"
+	KeysInvalid      Key = "keys.invalid"
+	KeysUnknown      Key = "keys.unknown"
+)
+
+// The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
+// the text size and font choices and the button that applies them.
+const (
+	ThemeMenu       Key = "theme.menu"
+	ThemeScheme     Key = "theme.scheme"
+	ThemeLight      Key = "theme.light"
+	ThemeDark       Key = "theme.dark"
+	ThemeSystem     Key = "theme.system"
+	ThemeSize       Key = "theme.size"
+	ThemeFont       Key = "theme.font"
+	ThemeFontSystem Key = "theme.font.system"
+	ThemeFontSerif  Key = "theme.font.serif"
+	ThemeFontMono   Key = "theme.font.mono"
+	ThemeApply      Key = "theme.apply"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -322,6 +349,9 @@ var keys = []Key{
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
+	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
+	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
+	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
 }
 
 // Keys are the typed keys, in declaration order.

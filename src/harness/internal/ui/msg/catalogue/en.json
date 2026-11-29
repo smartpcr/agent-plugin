@@ -55,12 +55,10 @@
   "web.status.429": "Too Many Requests",
   "web.status.500": "Internal Server Error",
   "web.status.503": "Service Unavailable",
-
   "stream.tab-missing": "the stream needs its tab",
   "stream.store-not-loaded": "the session store is not loaded",
   "stream.reconnect-too-fast": "the stream reconnects too fast",
   "stream.bad-cursor": "after= is not a seq",
-
   "workspaces.owner-only": "only the owner archives, pins or manages grants on a session",
   "workspaces.not-a-count": "%s is not a count",
   "workspaces.session-working": "the session is working: %s",
@@ -93,7 +91,6 @@
   "workspaces.refused.grant-not-found": "no such grant",
   "workspaces.refused.interaction-not-yours": "the interaction belongs to another channel",
   "workspaces.refused.interaction-invalid": "the answer is not valid",
-
   "conversation.failure.empty-response": "The model returned an empty response. You can continue.",
   "conversation.failure.rate-limit": "The model is rate limited. Wait, then continue.",
   "conversation.failure.server": "The model provider reported a server error. You can continue.",
@@ -178,5 +175,21 @@
   "nav.status.unread": "unread",
   "nav.empty": "No workspaces yet",
   "nav.group-empty": "No sessions yet",
-  "nav.truncated": "Some sessions are not shown"
+  "nav.truncated": "Some sessions are not shown",
+  "keys.nav.focus": "Go to the navigation",
+  "keys.composer.send": "Send the message",
+  "keys.conflict": "the shortcut %s is taken by %s (%s)",
+  "keys.invalid": "the shortcut %s is not valid",
+  "keys.unknown": "there is no command %s",
+  "theme.menu": "Appearance",
+  "theme.scheme": "Theme",
+  "theme.light": "Light",
+  "theme.dark": "Dark",
+  "theme.system": "System",
+  "theme.size": "Text size",
+  "theme.font": "Font",
+  "theme.font.system": "System",
+  "theme.font.serif": "Serif",
+  "theme.font.mono": "Monospace",
+  "theme.apply": "Apply"
 }

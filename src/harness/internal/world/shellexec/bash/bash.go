@@ -27,11 +27,13 @@ type Config struct {
 	SpillBytes int64 `json:"spillBytes,omitempty"`
 	// Grace is the stop ladder's wait between rungs (3 s).
 	Grace time.Duration `json:"grace,omitempty"`
+	// Resources cap every command's process tree (none).
+	Resources shellexec.Resources `json:"resources,omitempty"`
 }
 
-// Limits are the Config's budgets, defaults applied.
+// Limits are the Config's budgets, defaults applied, with its resource caps.
 func (c Config) Limits() shellexec.Limits {
-	return shellexec.Limits{Timeout: c.Timeout, MaxTimeout: c.MaxTimeout, TailBytes: c.TailBytes, SpillBytes: c.SpillBytes, Grace: c.Grace}.WithDefaults()
+	return shellexec.Limits{Timeout: c.Timeout, MaxTimeout: c.MaxTimeout, TailBytes: c.TailBytes, SpillBytes: c.SpillBytes, Grace: c.Grace, Resources: c.Resources}.WithDefaults()
 }
 
 // Defaults are the entries bash adds to the child's environment.

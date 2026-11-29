@@ -242,6 +242,14 @@
     "name": "ui.prefs"
   },
   {
+    "id": "ui.keys",
+    "name": "ui.keys"
+  },
+  {
+    "id": "ui.theme",
+    "name": "ui.theme"
+  },
+  {
     "id": "ui.nav",
     "name": "ui.nav"
   },
