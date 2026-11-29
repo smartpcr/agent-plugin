@@ -264,6 +264,22 @@ const (
 	BrandHome Key = "brand.home"
 )
 
+// The live session list #nav-list (Stage 4.9, C82): its name, the ungrouped
+// group, a row with no prompt yet, the new-session button, each row status, and
+// the empty and truncated states.
+const (
+	NavLabel         Key = "nav.label"
+	NavUngrouped     Key = "nav.ungrouped"
+	NavUntitled      Key = "nav.untitled"
+	NavNewSession    Key = "nav.new-session"
+	NavStatusPending Key = "nav.status.pending"
+	NavStatusRunning Key = "nav.status.running"
+	NavStatusUnread  Key = "nav.status.unread"
+	NavEmpty         Key = "nav.empty"
+	NavGroupEmpty    Key = "nav.group-empty"
+	NavTruncated     Key = "nav.truncated"
+)
+
 // The labels of ui.keys's built-in commands and the refusals of its rebinding
 // action (Stage 3.8, C71): a conflict takes the chord, the owner's label and the
 // owner's id; an invalid chord its cause; an unknown command its id.
@@ -315,6 +331,8 @@ var keys = []Key{
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
 	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
 	BrandHome,
+	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
+	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 }
 
