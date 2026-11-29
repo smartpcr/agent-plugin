@@ -72,10 +72,10 @@ func (a *Answerer) Lookup(id human.ID) (it Item, settled bool, why human.Reason,
 	return it, settled, why, ok
 }
 
-// rooted is the item id as drawn and whether it has settled, after noting
+// rooted is the item id as drawn, whether it has settled and why, after noting
 // root as the session whose region lists it, so a baseline drawn once its
 // subagent is gone still lists it there.
-func (a *Answerer) rooted(id human.ID, root session.ID) (it Item, settled, ok bool) {
+func (a *Answerer) rooted(id human.ID, root session.ID) (it Item, settled bool, why human.Reason, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	it, ok = a.items[id]
@@ -83,8 +83,8 @@ func (a *Answerer) rooted(id human.ID, root session.ID) (it Item, settled, ok bo
 		it.Root = root
 		a.items[id] = it
 	}
-	_, settled = a.settled[id]
-	return it, settled, ok
+	why, settled = a.settled[id]
+	return it, settled, why, ok
 }
 
 // Recent is the settled items the answerer remembers, oldest first, each as

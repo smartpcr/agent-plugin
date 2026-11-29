@@ -97,82 +97,104 @@ type rooter interface {
 	Root(agent.Ref) (agent.Ref, bool)
 }
 
-// root is the session whose region lists it: its agent's root's, so a
-// subagent's request is listed in the root session's region; its own when the
-// chain has no root.
-func (d *drawer) root(it human.Item) session.ID {
+// root is the session whose region lists an item of the agent ref asking in
+// session own: its root's, so a subagent's request is listed in the root
+// session's region; own when the chain has no root.
+func (d *drawer) root(ref agent.Ref, own session.ID) session.ID {
 	if r, ok := d.reg.(rooter); ok {
-		if ref, ok := r.Root(it.To.Agent); ok {
+		if ref, ok := r.Root(ref); ok {
 			return ref.Session
 		}
 	}
-	return it.Session
+	return own
 }
 
 // baseline replaces the whole interaction region with what the session may
 // show now: the settled items the answerer remembers (at most keepBaseline,
 // the latest) and every pending item, each drawn once. Every attachment sends
 // it, so a reconnected tab whose page kept its region loses a row drawn twice
-// and the form of an item settled while it was away.
+// and the form of an item settled while it was away. Every item read is
+// marked drawn, listed or not, so a later items appends none of them again.
 func (d *drawer) baseline() {
-	sid := d.sub.Session()
-	var rows, settled []Row
-	for _, r := range d.a.Recent() {
-		if sid == "" || r.Item.Root == sid {
-			settled = append(settled, r)
-		}
-	}
-	if len(settled) > keepBaseline {
-		settled = settled[len(settled)-keepBaseline:]
-	}
+	pending, settled := d.fresh()
 	for _, r := range settled {
 		s := &slot{settled: true}
 		s.sent.Store(true)
 		d.drawn[r.Item.ID] = s
-		rows = append(rows, r)
 	}
-	for _, it := range d.pending() {
+	for _, r := range pending {
 		s := &slot{}
 		s.sent.Store(true)
-		d.drawn[it.ID] = s
-		rows = append(rows, Row{Item: it})
+		d.drawn[r.Item.ID] = s
 	}
+	if len(settled) > keepBaseline {
+		settled = settled[len(settled)-keepBaseline:]
+	}
+	rows := append(settled, pending...)
 	d.sub.Replace("#"+Container, func() (ui.SafeHTML, error) { return List(d.sub.Env(), rows) })
 }
 
 // keepBaseline is the most settled rows a baseline lists.
 const keepBaseline = 20
 
-// pending is each pending item of the region the drawer has not drawn yet, as
-// drawn by the answerer, with the root that lists it noted.
-func (d *drawer) pending() []Item {
+// fresh is every item of the region the drawer has not drawn yet, as drawn by
+// the answerer: those reg holds pending, and the settled ones the answerer
+// remembers. Pending is read first and the remembered settlements after, so
+// an item that settles meanwhile is either found settled when it is looked up
+// or among the settlements; none is missed. An item settled after its lookup
+// is drawn pending and redrawn at the change its settlement signals.
+func (d *drawer) fresh() (pending, settled []Row) {
 	sid := d.sub.Session()
-	var out []Item
+	read := map[human.ID]bool{}
 	for _, it := range d.reg.PendingAll() {
-		if _, seen := d.drawn[it.ID]; seen {
+		if _, drawn := d.drawn[it.ID]; drawn {
 			continue
 		}
-		root := d.root(it)
+		root := d.root(it.To.Agent, it.Session)
 		if sid != "" && root != sid {
 			continue
 		}
-		b, settled, ok := d.a.rooted(it.ID, root)
-		if !ok || settled {
+		b, done, why, ok := d.a.rooted(it.ID, root)
+		if !ok {
 			continue
 		}
-		out = append(out, b)
+		read[it.ID] = true
+		if done {
+			settled = append(settled, Row{Item: b, Settled: true, Why: why})
+		} else {
+			pending = append(pending, Row{Item: b})
+		}
 	}
-	return out
+	for _, r := range d.a.Recent() {
+		if _, drawn := d.drawn[r.Item.ID]; drawn || read[r.Item.ID] {
+			continue
+		}
+		if sid != "" && d.root(r.Item.Agent, r.Item.Root) != sid {
+			continue
+		}
+		settled = append(settled, r)
+	}
+	return pending, settled
 }
 
+// items draws what changed since the drawer last drew: each new pending item
+// appended, each new settlement of an item it never drew appended settled,
+// and each drawn item that settled redrawn settled.
 func (d *drawer) items() {
-	for _, b := range d.pending() {
-		s := &slot{}
+	pending, settled := d.fresh()
+	for _, r := range pending {
+		b, s := r.Item, &slot{}
 		d.drawn[b.ID] = s
 		d.sub.Replace("#"+Region(b.ID), func() (ui.SafeHTML, error) {
 			s.sent.Store(true)
 			return Pending(d.sub.Env(), b)
 		})
+	}
+	for _, r := range settled {
+		id, why, s := r.Item.ID, r.Why, &slot{settled: true}
+		s.sent.Store(true)
+		d.drawn[id] = s
+		d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return Settled(d.sub.Env(), id, why, true) })
 	}
 	for id, s := range d.drawn {
 		if s.settled {

@@ -174,13 +174,20 @@ type pendingOnly struct {
 	human.Registry
 	mu    sync.Mutex
 	items []human.Item
+	// read, when set, runs once after PendingAll took its snapshot.
+	read func()
 }
 
 func (p *pendingOnly) set(items ...human.Item) { p.mu.Lock(); p.items = items; p.mu.Unlock() }
 func (p *pendingOnly) PendingAll() []human.Item {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.items)
+	out, read := slices.Clone(p.items), p.read
+	p.read = nil
+	p.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return out
 }
 
 // fakeSub is an always-on stream subscription that keeps each region's
@@ -204,6 +211,12 @@ func (s *fakeSub) Replace(region string, render func() (ui.SafeHTML, error)) {
 	defer s.mu.Unlock()
 	s.pending[region] = render
 	s.calls[region]++
+}
+
+func (s *fakeSub) count(region string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[region]
 }
 
 func (s *fakeSub) waitCalls(t *testing.T, region string, n int) {
@@ -298,6 +311,67 @@ func TestPendingDrawnOnce(t *testing.T) {
 	if err := kit.Lint(s); err != nil {
 		t.Errorf("lint: %v\n%s", err, s)
 	}
+}
+
+// An item that settles while a baseline is being built still reaches the tab
+// settled, without another reconnect: settled between the registry's pending
+// read and its lookup, it is listed settled in the baseline; dropped from the
+// registry's pending before the answerer settles it, it is in neither read and
+// is appended settled at the change its settlement signals.
+func TestSettledDuringBaseline(t *testing.T) {
+	item := func(id human.ID) human.Item {
+		it := writeUnder("/w/a")
+		it.ID = id
+		return it
+	}
+	newSub := func() *fakeSub {
+		return &fakeSub{ctx: t.Context(), pending: map[string]func() (ui.SafeHTML, error){}, calls: map[string]int{}}
+	}
+
+	t.Run("between the pending read and the lookup", func(t *testing.T) {
+		reg, a := &pendingOnly{}, interaction.NewAnswerer()
+		for _, id := range []human.ID{"a", "b"} {
+			_ = a.Deliver(t.Context(), item(id))
+		}
+		reg.set(item("a"), item("b"))
+		reg.read = func() { a.Withdraw("a", human.Reason(human.OutcomeDenied)) }
+		sub := newSub()
+		if err := interaction.Source(reg, a, nil).Open(sub); err != nil {
+			t.Fatal(err)
+		}
+		s := sub.flush(t)["#interactions"]
+		if strings.Count(s, `data-iid="a"`) != 1 || !strings.Contains(s, `data-iid="a" data-state="settled" data-outcome="denied"`) ||
+			!strings.Contains(s, `data-iid="b" data-state="pending"`) {
+			t.Fatalf("baseline = %s, want a settled and b pending", s)
+		}
+	})
+
+	t.Run("before the answerer settles it", func(t *testing.T) {
+		reg, a := &pendingOnly{}, interaction.NewAnswerer()
+		for _, id := range []human.ID{"a", "b"} {
+			_ = a.Deliver(t.Context(), item(id))
+		}
+		reg.set(item("b"))
+		sub := newSub()
+		if err := interaction.Source(reg, a, nil).Open(sub); err != nil {
+			t.Fatal(err)
+		}
+		if s := sub.flush(t)["#interactions"]; strings.Contains(s, `data-iid="a"`) {
+			t.Fatalf("baseline = %s, want a, in neither read, absent", s)
+		}
+		a.Withdraw("a", human.Reason(human.OutcomeAllowedOnce))
+		sub.waitCalls(t, "#ia-a", 1)
+		s := sub.flush(t)["#ia-a"]
+		if !strings.Contains(s, `hx-swap-oob="beforeend:#interactions"`) || !strings.Contains(s, `data-iid="a" data-state="settled"`) {
+			t.Fatalf("a's settlement = %s, want its settled row appended", s)
+		}
+		a.Withdraw("b", human.Reason(human.OutcomeDenied))
+		reg.set()
+		sub.waitCalls(t, "#ia-b", 1)
+		if s := sub.flush(t); strings.Contains(s["#ia-b"], "beforeend") || sub.count("#ia-a") != 1 {
+			t.Fatalf("after b settled: %v (a drawn %d times), want b replaced and a not drawn again", s, sub.count("#ia-a"))
+		}
+	})
 }
 
 // The grant strip lists each live grant with its revoke (grant.revoke) and
