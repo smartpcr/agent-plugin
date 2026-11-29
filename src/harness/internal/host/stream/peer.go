@@ -44,7 +44,7 @@ func (e *ReconnectError) Unwrap() error { return ErrReconnecting }
 // Problem is the 429 answer, its Retry-After in whole seconds and at least one.
 func (e *ReconnectError) Problem() *web.Problem {
 	secs := int((e.RetryAfter + time.Second - 1) / time.Second)
-	return &web.Problem{Status: http.StatusTooManyRequests, Detail: "the stream reconnects too fast",
+	return &web.Problem{Status: http.StatusTooManyRequests, Key: msgReconnectTooFast,
 		RetryAfter: max(secs, 1)}
 }
 

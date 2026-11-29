@@ -10,6 +10,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 // ChannelUI is the answering channel of the browser (C81).
@@ -42,18 +43,18 @@ type answerForm struct {
 // item (architecture.md §5.3).
 func (h handlers) answer(rq *web.Request) web.Response {
 	if h.d.Interactions == nil {
-		return unavailable("no interaction registry")
+		return unavailable(msg.WorkspacesNoInteractionRegistry)
 	}
 	reg, ok := h.d.Interactions()
 	if !ok || reg == nil {
-		return unavailable("no interaction registry")
+		return unavailable(msg.WorkspacesNoInteractionRegistry)
 	}
 	id := human.ID(rq.Param("iid"))
 	if !slices.ContainsFunc(reg.PendingAll(), func(it human.Item) bool { return it.ID == id }) {
 		if s, ok := reg.(Settler); ok && s.Settled(id) {
-			return &web.Problem{Status: http.StatusConflict, Detail: "the interaction has settled"}
+			return &web.Problem{Status: http.StatusConflict, Key: msg.WorkspacesInteractionSettled}
 		}
-		return &web.Problem{Status: http.StatusNotFound, Detail: "no such interaction"}
+		return &web.Problem{Status: http.StatusNotFound, Key: msg.WorkspacesNoInteraction}
 	}
 	f := rq.Form().(*answerForm)
 	by := human.Actor{Channel: ChannelUI, Name: rq.Principal().Kind, Peer: human.PeerRef(rq.Peer().ID())}
@@ -65,11 +66,11 @@ func (h handlers) answer(rq *web.Request) web.Response {
 
 func (h handlers) grantDeps() (GrantDeps, web.Response) {
 	if h.d.Grants == nil {
-		return GrantDeps{}, unavailable("no grant table")
+		return GrantDeps{}, unavailable(msg.WorkspacesNoGrantTable)
 	}
 	g, ok := h.d.Grants()
 	if !ok || g.Table == nil || g.Agents == nil {
-		return GrantDeps{}, unavailable("no grant table")
+		return GrantDeps{}, unavailable(msg.WorkspacesNoGrantTable)
 	}
 	return g, nil
 }
@@ -99,14 +100,14 @@ func (h handlers) revoke(rq *web.Request) web.Response {
 	sid := session.ID(rq.Session("sid"))
 	a, ok := g.Agents.Get(sid)
 	if !ok {
-		return &web.Problem{Status: http.StatusNotFound, Detail: "the session has no live grants"}
+		return &web.Problem{Status: http.StatusNotFound, Key: msg.WorkspacesNoLiveGrants}
 	}
 	if g.Sessions == nil {
-		return unavailable("no live sessions")
+		return unavailable(msg.WorkspacesNoLiveSessions)
 	}
 	log, ok := g.Sessions.Get(sid)
 	if !ok {
-		return &web.Problem{Status: http.StatusNotFound, Detail: "the session has no live grants"}
+		return &web.Problem{Status: http.StatusNotFound, Key: msg.WorkspacesNoLiveGrants}
 	}
 	if err := g.Table.Revoke(rq.Context(), log, a.Ref(), rq.Param("gid"), rq.Principal().Kind); err != nil {
 		return h.fail(rq, err)
@@ -114,17 +115,19 @@ func (h handlers) revoke(rq *web.Request) web.Response {
 	return web.NoContent()
 }
 
-// humanStatus maps the interaction registry's and the grant table's refusals.
-func humanStatus(err error) (int, bool) {
+// humanRefusal maps the interaction registry's and the grant table's refusals.
+func humanRefusal(err error) (refusal, bool) {
 	switch {
 	case errors.Is(err, human.ErrSettled):
-		return http.StatusConflict, true
-	case errors.Is(err, human.ErrUnknown), errors.Is(err, approval.ErrGrantNotFound):
-		return http.StatusNotFound, true
+		return refusal{http.StatusConflict, msg.WorkspacesHumanSettled}, true
+	case errors.Is(err, human.ErrUnknown):
+		return refusal{http.StatusNotFound, msg.WorkspacesHumanUnknown}, true
+	case errors.Is(err, approval.ErrGrantNotFound):
+		return refusal{http.StatusNotFound, msg.WorkspacesGrantNotFound}, true
 	case errors.Is(err, human.ErrNotYours):
-		return http.StatusForbidden, true
+		return refusal{http.StatusForbidden, msg.WorkspacesHumanNotYours}, true
 	case errors.Is(err, human.ErrInvalid):
-		return http.StatusUnprocessableEntity, true
+		return refusal{http.StatusUnprocessableEntity, msg.WorkspacesHumanInvalid}, true
 	}
-	return 0, false
+	return refusal{}, false
 }

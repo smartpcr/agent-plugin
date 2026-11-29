@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -43,7 +44,7 @@ type Deps struct {
 	// Grants is the session grant table, the live agents whose grants it holds
 	// and the live sessions a revoke's grant/ended is written to.
 	Grants func() (GrantDeps, bool)
-	// Log reports a failure answered 500.
+	// Log reports a failure answered 500 and the diagnostic of a refusal.
 	Log func(format string, args ...any)
 }
 
@@ -123,7 +124,7 @@ type handlers struct{ d Deps }
 func ownerOnly(next func(*web.Request) web.Response) func(*web.Request) web.Response {
 	return func(rq *web.Request) web.Response {
 		if !rq.Principal().IsOwner() {
-			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "only the owner archives, pins or manages grants on a session"}
+			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Key: msg.WorkspacesOwnerOnly}
 		}
 		return next(rq)
 	}
@@ -143,14 +144,14 @@ func viewOf(w workspace.Workspace) wsView {
 
 func (h handlers) registry(rq *web.Request) (*workspace.Registry, web.Response) {
 	if h.d.Workspaces == nil {
-		return nil, unavailable("no workspace registry")
+		return nil, unavailable(msg.WorkspacesNoWorkspaceRegistry)
 	}
 	reg, err := h.d.Workspaces(rq.Context())
 	if err != nil {
 		return nil, h.fail(rq, err)
 	}
 	if reg == nil {
-		return nil, unavailable("no workspace registry")
+		return nil, unavailable(msg.WorkspacesNoWorkspaceRegistry)
 	}
 	return reg, nil
 }
@@ -192,7 +193,7 @@ func (h handlers) ensureDefault(rq *web.Request) web.Response {
 		return bad
 	}
 	if h.d.Documents == nil {
-		return unavailable("no documents folder")
+		return unavailable(msg.WorkspacesNoDocuments)
 	}
 	dir, err := h.d.Documents(rq.Context())
 	if err != nil {
@@ -267,14 +268,14 @@ func (h handlers) remove(rq *web.Request) web.Response {
 
 func (h handlers) archiver(rq *web.Request) (*workspace.Archiver, web.Response) {
 	if h.d.Archiver == nil {
-		return nil, unavailable("no archiver")
+		return nil, unavailable(msg.WorkspacesNoArchiver)
 	}
 	a, err := h.d.Archiver(rq.Context())
 	if err != nil {
 		return nil, h.fail(rq, err)
 	}
 	if a == nil {
-		return nil, unavailable("no archiver")
+		return nil, unavailable(msg.WorkspacesNoArchiver)
 	}
 	return a, nil
 }
@@ -330,7 +331,7 @@ func (h handlers) browse(rq *web.Request) web.Response {
 		if v := q.Get(name); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 0 {
-				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: name + " is not a count"}
+				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Key: msg.WorkspacesNotACount, Args: []any{name}}
 			}
 			*dst = n
 		}
@@ -359,11 +360,11 @@ func (h handlers) create(rq *web.Request) web.Response {
 
 func (h handlers) browser() (dirbrowse.Browser, web.Response) {
 	if h.d.Browser == nil {
-		return nil, unavailable("no directory browser")
+		return nil, unavailable(msg.WorkspacesNoDirectoryBrowser)
 	}
 	b, ok := h.d.Browser()
 	if !ok || b == nil {
-		return nil, unavailable("no directory browser")
+		return nil, unavailable(msg.WorkspacesNoDirectoryBrowser)
 	}
 	return b, nil
 }
@@ -379,29 +380,46 @@ func answerJSON(v any) web.Response {
 // retryAfter is the Retry-After seconds of a 503.
 const retryAfter = 1
 
-func unavailable(detail string) web.Response {
-	return &web.Problem{Status: http.StatusServiceUnavailable, Detail: detail, RetryAfter: retryAfter}
+func unavailable(key msg.Key) web.Response {
+	return &web.Problem{Status: http.StatusServiceUnavailable, Key: key, RetryAfter: retryAfter}
 }
 
-// statusOf maps the reasons of storage/workspace and host/dirbrowse to statuses.
-var statusOf = map[herr.Reason]int{
-	workspace.ReasonNotFound:        http.StatusNotFound,
-	workspace.ReasonNoSession:       http.StatusNotFound,
-	workspace.ReasonExists:          http.StatusConflict,
-	workspace.ReasonActive:          http.StatusConflict,
-	workspace.ReasonArchiveConflict: http.StatusConflict,
-	workspace.ReasonNotDirectory:    http.StatusUnprocessableEntity,
-	workspace.ReasonInvalid:         http.StatusUnprocessableEntity,
-	workspace.ReasonOutside:         http.StatusUnprocessableEntity,
-	dirbrowse.ReasonOutsideRoots:    http.StatusForbidden,
-	dirbrowse.ReasonDenied:          http.StatusForbidden,
-	dirbrowse.ReasonNotFound:        http.StatusNotFound,
-	dirbrowse.ReasonExists:          http.StatusConflict,
-	dirbrowse.ReasonInvalid:         http.StatusUnprocessableEntity,
+// refusal is the status and catalogue message of a refusal.
+type refusal struct {
+	status int
+	key    msg.Key
 }
 
-// fail answers err: a refusal of the called package by its reason (an active
-// session's 409 lists its work), a busy database 503, anything else 500.
+// refusalOf maps the reasons of storage/workspace and host/dirbrowse to their
+// statuses and messages.
+var refusalOf = map[herr.Reason]refusal{
+	workspace.ReasonNotFound:        {http.StatusNotFound, msg.WorkspacesWorkspaceNotFound},
+	workspace.ReasonNoSession:       {http.StatusNotFound, msg.WorkspacesNoSession},
+	workspace.ReasonExists:          {http.StatusConflict, msg.WorkspacesWorkspaceExists},
+	workspace.ReasonActive:          {http.StatusConflict, msg.WorkspacesSessionActive},
+	workspace.ReasonArchiveConflict: {http.StatusConflict, msg.WorkspacesArchiveConflict},
+	workspace.ReasonNotDirectory:    {http.StatusUnprocessableEntity, msg.WorkspacesNotADirectory},
+	workspace.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesWorkspaceInvalid},
+	workspace.ReasonOutside:         {http.StatusUnprocessableEntity, msg.WorkspacesOutsideWorkspace},
+	dirbrowse.ReasonOutsideRoots:    {http.StatusForbidden, msg.WorkspacesOutsideRoots},
+	dirbrowse.ReasonDenied:          {http.StatusForbidden, msg.WorkspacesDirectoryDenied},
+	dirbrowse.ReasonNotFound:        {http.StatusNotFound, msg.WorkspacesDirectoryNotFound},
+	dirbrowse.ReasonExists:          {http.StatusConflict, msg.WorkspacesDirectoryExists},
+	dirbrowse.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesDirectoryInvalid},
+}
+
+// refuse answers a refusal with its catalogued explanation only; the refusal's
+// own text, an English diagnostic that may name a path, goes to the log.
+func (h handlers) refuse(rq *web.Request, r refusal, err error) web.Response {
+	if h.d.Log != nil {
+		h.d.Log("routes/workspaces: route %q (request %s) refused: %v", rq.Route(), rq.RequestID(), err)
+	}
+	return &web.Problem{Status: r.status, Key: r.key}
+}
+
+// fail answers err: a refusal of the called package by its reason, explained in
+// the request's language (an active session's 409 lists its work), a busy
+// database 503, anything else 500.
 func (h handlers) fail(rq *web.Request, err error) web.Response {
 	var active *workspace.ActiveError
 	if errors.As(err, &active) {
@@ -409,18 +427,18 @@ func (h handlers) fail(rq *web.Request, err error) web.Response {
 		for i, a := range active.Activity {
 			work[i] = a.Provider + ": " + a.Detail
 		}
-		return &web.Problem{Status: http.StatusConflict, Detail: "the session is working: " + strings.Join(work, "; ")}
+		return &web.Problem{Status: http.StatusConflict, Key: msg.WorkspacesSessionWorking, Args: []any{strings.Join(work, "; ")}}
 	}
-	if status, ok := humanStatus(err); ok {
-		return &web.Problem{Status: status, Detail: err.Error()}
+	if r, ok := humanRefusal(err); ok {
+		return h.refuse(rq, r, err)
 	}
-	for reason, status := range statusOf {
+	for reason, r := range refusalOf {
 		if herr.Has(err, reason) {
-			return &web.Problem{Status: status, Detail: err.Error()}
+			return h.refuse(rq, r, err)
 		}
 	}
 	if errors.Is(err, kv.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
-		return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the home database is busy", RetryAfter: retryAfter}
+		return &web.Problem{Status: http.StatusServiceUnavailable, Key: msg.WorkspacesDatabaseBusy, RetryAfter: retryAfter}
 	}
 	if h.d.Log != nil {
 		h.d.Log("routes/workspaces: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)

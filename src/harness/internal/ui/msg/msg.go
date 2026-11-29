@@ -1,0 +1,235 @@
+// Package msg is C66, the message catalogue (DH-D-UICORE-7): one typed Key per
+// user-visible string, its English and Chinese text compiled in through embed.FS,
+// and T, which draws a key in the language of the request (ui.Req.Lang, resolved
+// on the host from the preference cookie, then Accept-Language, then English).
+//
+// Importing the package installs the catalogue as the ui.Req.T seam
+// (ui.SetCatalogue), so host/web and host/stream, which may import no
+// ui/<feature> package (rule 6), render Problem details through it.
+package msg
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"path"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+)
+
+// Key names one message; an alias of ui.MsgKey so a host package's key and a
+// catalogue key are the same type.
+type Key = ui.MsgKey
+
+// The Problem details of host/web (Stages 2.2..2.5). host/web declares the same
+// strings as ui.MsgKey; the catalogue test checks it draws only these.
+const (
+	WebForgeryOrigin        Key = "web.forgery.origin"
+	WebForgeryToken         Key = "web.forgery.token"
+	WebUploadNotMultipart   Key = "web.upload.not-multipart"
+	WebBodyUnreadable       Key = "web.body.unreadable"
+	WebBodyTooLarge         Key = "web.body.too-large"
+	WebFormNotURLEncoded    Key = "web.form.not-urlencoded"
+	WebFormUnparsable       Key = "web.form.unparsable"
+	WebFormNoFields         Key = "web.form.no-fields"
+	WebResourceNotFound     Key = "web.resource.not-found"
+	WebHandlerTimeout       Key = "web.handler.timeout"
+	WebSessionNotLive       Key = "web.session.not-live"
+	WebSessionNoResume      Key = "web.session.no-resume"
+	WebSessionResumeFailed  Key = "web.session.resume-failed"
+	WebDownloadPrecondition Key = "web.download.precondition"
+	WebDownloadRange        Key = "web.download.range"
+	WebRouteChanged         Key = "web.route.changed"
+	WebFormInvalid          Key = "web.form.invalid"
+	WebAccessNoPolicy       Key = "web.access.no-policy"
+	WebAccessDenied         Key = "web.access.denied"
+	WebRefuseSource         Key = "web.refuse.source"
+	WebRefuseHost           Key = "web.refuse.host"
+	WebRefuseUntrustedPeer  Key = "web.refuse.untrusted-peer"
+	WebRefuseTokenParameter Key = "web.refuse.token-parameter"
+	WebRefuseOrigin         Key = "web.refuse.origin"
+	WebRefuseUnauthorized   Key = "web.refuse.unauthorized"
+	WebRefuseDenied         Key = "web.refuse.denied"
+	WebRefuseStarting       Key = "web.refuse.starting"
+	WebRefuseInternal       Key = "web.refuse.internal"
+	WebRefuseOther          Key = "web.refuse.other"
+	WebProblemRequest       Key = "web.problem.request"
+)
+
+// The explanations of one form issue (web.form.invalid's parameter), each taking
+// the field's path first, and the separator between issues.
+const (
+	WebFormIssueRequired  Key = "web.form.issue.required"
+	WebFormIssueUnknown   Key = "web.form.issue.unknown"
+	WebFormIssueType      Key = "web.form.issue.type"
+	WebFormIssueEnum      Key = "web.form.issue.enum"
+	WebFormIssueTooShort  Key = "web.form.issue.too-short"
+	WebFormIssueTooLong   Key = "web.form.issue.too-long"
+	WebFormIssueTooSmall  Key = "web.form.issue.too-small"
+	WebFormIssueTooLarge  Key = "web.form.issue.too-large"
+	WebFormIssueAbove     Key = "web.form.issue.above"
+	WebFormIssueBelow     Key = "web.form.issue.below"
+	WebFormIssuePattern   Key = "web.form.issue.pattern"
+	WebFormIssueOther     Key = "web.form.issue.other"
+	WebFormIssueSeparator Key = "web.form.issue.separator"
+)
+
+// The status texts of a Problem page, one per status a Problem may carry.
+const (
+	WebStatus400 Key = "web.status.400"
+	WebStatus401 Key = "web.status.401"
+	WebStatus403 Key = "web.status.403"
+	WebStatus404 Key = "web.status.404"
+	WebStatus405 Key = "web.status.405"
+	WebStatus409 Key = "web.status.409"
+	WebStatus412 Key = "web.status.412"
+	WebStatus413 Key = "web.status.413"
+	WebStatus416 Key = "web.status.416"
+	WebStatus422 Key = "web.status.422"
+	WebStatus429 Key = "web.status.429"
+	WebStatus500 Key = "web.status.500"
+	WebStatus503 Key = "web.status.503"
+)
+
+// The Problem details of host/stream (Stages 2.6..2.8), declared there as
+// ui.MsgKey too.
+const (
+	StreamTabMissing       Key = "stream.tab-missing"
+	StreamStoreNotLoaded   Key = "stream.store-not-loaded"
+	StreamReconnectTooFast Key = "stream.reconnect-too-fast"
+	StreamBadCursor        Key = "stream.bad-cursor"
+)
+
+// The Problem details of routes/workspaces (Stage 2.9).
+const (
+	WorkspacesOwnerOnly             Key = "workspaces.owner-only"
+	WorkspacesNotACount             Key = "workspaces.not-a-count"
+	WorkspacesSessionWorking        Key = "workspaces.session-working"
+	WorkspacesDatabaseBusy          Key = "workspaces.database-busy"
+	WorkspacesInteractionSettled    Key = "workspaces.interaction-settled"
+	WorkspacesNoInteraction         Key = "workspaces.no-interaction"
+	WorkspacesNoLiveGrants          Key = "workspaces.no-live-grants"
+	WorkspacesNoInteractionRegistry Key = "workspaces.no-interaction-registry"
+	WorkspacesNoGrantTable          Key = "workspaces.no-grant-table"
+	WorkspacesNoLiveSessions        Key = "workspaces.no-live-sessions"
+	WorkspacesNoWorkspaceRegistry   Key = "workspaces.no-workspace-registry"
+	WorkspacesNoDocuments           Key = "workspaces.no-documents"
+	WorkspacesNoArchiver            Key = "workspaces.no-archiver"
+	WorkspacesNoDirectoryBrowser    Key = "workspaces.no-directory-browser"
+)
+
+// The refusals of storage/workspace, host/dirbrowse, the interaction registry
+// and the grant table, by reason; each explains the refusal with no parameter,
+// the refusal's own text going to the log.
+const (
+	WorkspacesWorkspaceNotFound Key = "workspaces.refused.workspace-not-found"
+	WorkspacesNoSession         Key = "workspaces.refused.no-session"
+	WorkspacesWorkspaceExists   Key = "workspaces.refused.workspace-exists"
+	WorkspacesSessionActive     Key = "workspaces.refused.session-active"
+	WorkspacesArchiveConflict   Key = "workspaces.refused.archive-conflict"
+	WorkspacesNotADirectory     Key = "workspaces.refused.not-a-directory"
+	WorkspacesWorkspaceInvalid  Key = "workspaces.refused.workspace-invalid"
+	WorkspacesOutsideWorkspace  Key = "workspaces.refused.outside-workspace"
+	WorkspacesOutsideRoots      Key = "workspaces.refused.outside-roots"
+	WorkspacesDirectoryDenied   Key = "workspaces.refused.directory-denied"
+	WorkspacesDirectoryNotFound Key = "workspaces.refused.directory-not-found"
+	WorkspacesDirectoryExists   Key = "workspaces.refused.directory-exists"
+	WorkspacesDirectoryInvalid  Key = "workspaces.refused.directory-invalid"
+	WorkspacesHumanSettled      Key = "workspaces.refused.interaction-settled"
+	WorkspacesHumanUnknown      Key = "workspaces.refused.interaction-unknown"
+	WorkspacesGrantNotFound     Key = "workspaces.refused.grant-not-found"
+	WorkspacesHumanNotYours     Key = "workspaces.refused.interaction-not-yours"
+	WorkspacesHumanInvalid      Key = "workspaces.refused.interaction-invalid"
+)
+
+// The Problem details of host/conversation (Stage 2.10): the six continuation
+// failure codes and the commands' own refusals.
+const (
+	ConversationFailureEmptyResponse Key = "conversation.failure.empty-response"
+	ConversationFailureRateLimit     Key = "conversation.failure.rate-limit"
+	ConversationFailureServer        Key = "conversation.failure.server"
+	ConversationFailureTimeout       Key = "conversation.failure.timeout"
+	ConversationFailureTransport     Key = "conversation.failure.transport"
+	ConversationFailureStreamClosed  Key = "conversation.failure.stream-closed"
+	ConversationInvalid              Key = "conversation.invalid"
+	ConversationNotContinuable       Key = "conversation.not-continuable"
+	ConversationNotAvailableYet      Key = "conversation.not-available-yet"
+	ConversationSubagentSession      Key = "conversation.subagent-session"
+	ConversationWriterHeld           Key = "conversation.writer-held"
+	ConversationNotFound             Key = "conversation.not-found"
+	ConversationPreset               Key = "conversation.preset"
+	ConversationInternal             Key = "conversation.internal"
+)
+
+var keys = []Key{
+	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
+	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
+	WebSessionNotLive, WebSessionNoResume, WebSessionResumeFailed, WebDownloadPrecondition, WebDownloadRange,
+	WebRouteChanged, WebFormInvalid, WebAccessNoPolicy, WebAccessDenied, WebRefuseSource, WebRefuseHost,
+	WebRefuseUntrustedPeer, WebRefuseTokenParameter, WebRefuseOrigin, WebRefuseUnauthorized, WebRefuseDenied,
+	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest,
+	WebFormIssueRequired, WebFormIssueUnknown, WebFormIssueType, WebFormIssueEnum, WebFormIssueTooShort,
+	WebFormIssueTooLong, WebFormIssueTooSmall, WebFormIssueTooLarge, WebFormIssueAbove, WebFormIssueBelow, WebFormIssuePattern, WebFormIssueOther,
+	WebFormIssueSeparator,
+	WebStatus400, WebStatus401, WebStatus403, WebStatus404, WebStatus405, WebStatus409, WebStatus412,
+	WebStatus413, WebStatus416, WebStatus422, WebStatus429, WebStatus500, WebStatus503,
+	StreamTabMissing, StreamStoreNotLoaded, StreamReconnectTooFast, StreamBadCursor,
+	WorkspacesOwnerOnly, WorkspacesNotACount, WorkspacesSessionWorking, WorkspacesDatabaseBusy,
+	WorkspacesInteractionSettled, WorkspacesNoInteraction, WorkspacesNoLiveGrants,
+	WorkspacesNoInteractionRegistry, WorkspacesNoGrantTable, WorkspacesNoLiveSessions,
+	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser,
+	WorkspacesWorkspaceNotFound, WorkspacesNoSession, WorkspacesWorkspaceExists, WorkspacesSessionActive,
+	WorkspacesArchiveConflict, WorkspacesNotADirectory, WorkspacesWorkspaceInvalid, WorkspacesOutsideWorkspace,
+	WorkspacesOutsideRoots, WorkspacesDirectoryDenied, WorkspacesDirectoryNotFound, WorkspacesDirectoryExists,
+	WorkspacesDirectoryInvalid, WorkspacesHumanSettled, WorkspacesHumanUnknown, WorkspacesGrantNotFound,
+	WorkspacesHumanNotYours, WorkspacesHumanInvalid,
+	ConversationFailureEmptyResponse, ConversationFailureRateLimit, ConversationFailureServer,
+	ConversationFailureTimeout, ConversationFailureTransport, ConversationFailureStreamClosed,
+	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
+	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
+}
+
+// Keys are the typed keys, in declaration order.
+func Keys() []Key { return append([]Key(nil), keys...) }
+
+//go:embed catalogue/*.json
+var files embed.FS
+
+// tables is each language's text by key, read from catalogue/<lang>.json.
+var tables = load()
+
+func load() map[string]map[Key]string {
+	entries, err := files.ReadDir("catalogue")
+	if err != nil {
+		panic(fmt.Sprintf("msg: %v", err))
+	}
+	out := map[string]map[Key]string{}
+	for _, e := range entries {
+		b, err := files.ReadFile(path.Join("catalogue", e.Name()))
+		if err != nil {
+			panic(fmt.Sprintf("msg: %v", err))
+		}
+		t := map[Key]string{}
+		if err := json.Unmarshal(b, &t); err != nil {
+			panic(fmt.Sprintf("msg: catalogue %s: %v", e.Name(), err))
+		}
+		out[strings.TrimSuffix(e.Name(), ".json")] = t
+	}
+	return out
+}
+
+func init() { ui.SetCatalogue(lookup) }
+
+// lookup is key's non-empty text in lang.
+func lookup(lang string, key Key) (string, bool) {
+	s, ok := tables[lang][key]
+	return s, ok && s != ""
+}
+
+// Table is a copy of the catalogue of lang; nil for a language it lacks.
+func Table(lang string) map[Key]string { return maps.Clone(tables[lang]) }
+
+// T is key's text in req.Lang, else English, formatted with args.
+func T(req ui.Req, key Key, args ...any) string { return req.T(key, args...) }

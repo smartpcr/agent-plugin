@@ -699,12 +699,14 @@ func (r *Routes) Uncompressed(req *http.Request) bool {
 func (r *Routes) Headers(h http.Header) { setSecurityHeaders(h, r.table.Load().policy) }
 
 // Refuse renders a refusal the listener decides as a Problem, with the security
-// headers and a request id; the listener's reason is the Detail. A foreign origin
+// headers and a request id; the Detail says the listener's reason in the
+// request's language and carries the reason itself. A foreign origin
 // is web/forgery, a denied class access/denied, a fault web/internal, and a 503
 // (the host still starting) carries Retry-After.
 func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, reason herr.Reason) {
 	setSecurityHeaders(w.Header(), r.table.Load().policy)
-	p := &Problem{Status: status, Detail: string(reason), RequestID: newRequestID()}
+	p := &Problem{Status: status, Key: refuseKey(reason), Args: []any{string(reason)}, Reason: string(reason),
+		RequestID: newRequestID()}
 	switch {
 	case reason == listen.ReasonOrigin:
 		p.Code = CodeForgery
@@ -730,7 +732,7 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 func (e *entry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if e.route.Kind == Stream {
 		if stream, ok := listen.Streaming(req.Context()); ok && !stream {
-			e.routes.reply(w, req, e, &Problem{Status: http.StatusServiceUnavailable, Detail: "the route changed; retry", RetryAfter: 1})
+			e.routes.reply(w, req, e, &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1})
 			return
 		}
 	}
