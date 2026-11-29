@@ -859,8 +859,12 @@ func providedBy(t *testing.T, cat *catalog.Catalog, e loader.EntryOptions, entri
 // providers, so every one has settled before the next waits on it.
 func providers(cat *catalog.Catalog, e loader.EntryOptions, entries map[string]loader.EntryOptions) []loader.EntryOptions {
 	by := map[string]string{} // service -> component name
+	own, _ := cat.Lookup(e.Name)
 	for name := range entries {
-		if item, err := cat.Lookup(name); err == nil {
+		// A provider that also provides what e declares (cli.headless and
+		// wire.sdk provide human.interactions and human.approval) would shadow
+		// e's own provide, so it is never chosen as one of e's providers.
+		if item, err := cat.Lookup(name); err == nil && !slices.ContainsFunc(item.Provides, func(s string) bool { return slices.Contains(own.Provides, s) }) {
 			for _, s := range item.Provides {
 				by[s] = name
 			}

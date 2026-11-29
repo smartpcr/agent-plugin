@@ -243,11 +243,17 @@ func Run(ctx context.Context, o Options) (status int) {
 		s.fatal("boot", err)
 		return forced
 	}
-	// Step 8: ready, unless a stop came first; MarkReady refuses then.
-	if s.stopRequested(ctx) || !s.App.MarkReady() {
+	// Step 8: ready, unless a stop came first; MarkReady refuses then. The audit
+	// is the launch's readiness report: it is written before Ready closes, so it
+	// precedes the launch link host.launch prints once Ready has closed
+	// (DH-T-WEBAPP-2).
+	if s.stopRequested(ctx) {
 		return s.shutdownStopped()
 	}
 	s.printAudit()
+	if !s.App.MarkReady() {
+		return s.shutdownStopped()
+	}
 	// The layer watch runs from readiness; shutdown stops it first.
 	s.startReload(ctx)
 	// Step 9: run until the first stop.
