@@ -151,15 +151,10 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		w.Header().Set(HeaderCSP, framePolicy(w.Header().Get(HeaderCSP), e.route.Policy))
 	}
 	rq.peer, _ = r.opts.Peer(req)
-	if p := r.admit(rq, e); p != nil {
-		r.reply(w, req, e, p, rq)
-		return
-	}
-	if p := r.activate(rq, e); p != nil {
-		r.reply(w, req, e, p, rq)
-		return
-	}
 	if e.route.Kind != Stream {
+		// The deadline starts before admission: the form and an Upload's token
+		// part are read under it, so a client that stalls its body cannot hold
+		// the request, or the route's unload, past it.
 		timeout := e.route.Limits.HandlerTimeout
 		if timeout <= 0 {
 			timeout = r.cfg.HandlerTimeout
@@ -167,6 +162,14 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		ctx, cancel := context.WithTimeoutCause(rq.ctx, timeout, errHandlerTimeout)
 		defer cancel()
 		rq.ctx = ctx
+	}
+	if p := r.admit(w, rq, e); p != nil {
+		r.reply(w, req, e, p, rq)
+		return
+	}
+	if p := r.activate(rq, e); p != nil {
+		r.reply(w, req, e, p, rq)
+		return
 	}
 	resp := r.handle(rq, e)
 	if e.route.Kind.changing() {
@@ -183,8 +186,8 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 }
 
 // admit runs the forgery check, the access decision and the form decode; a non-nil
-// Problem refuses the request before its handler.
-func (r *Routes) admit(rq *Request, e *entry) *Problem {
+// Problem refuses the request before its handler. The body is read under rq.ctx.
+func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 	req := rq.http
 	limit := e.route.Limits.MaxFormBytes
 	if limit <= 0 {
@@ -206,7 +209,7 @@ func (r *Routes) admit(rq *Request, e *entry) *Problem {
 	switch e.route.Kind {
 	case Action:
 		var p *Problem
-		if values, p = readForm(req); p != nil {
+		if values, p = readForm(rq.ctx, w, req); p != nil {
 			return p
 		}
 		token = values.Get(TokenField)
@@ -217,7 +220,7 @@ func (r *Routes) admit(rq *Request, e *entry) *Problem {
 		}
 		rq.multipart = mr
 		if token = req.Header.Get(HeaderToken); token == "" {
-			if token, err = firstToken(mr); err != nil {
+			if token, err = readAside(rq.ctx, w, func() (string, error) { return firstToken(mr) }); err != nil {
 				return bodyProblem(err)
 			}
 		}
@@ -303,11 +306,12 @@ func tooLarge() *Problem {
 
 // readForm reads an Action's whole body, for every method (Request.ParseForm reads
 // none for DELETE): an empty body, or one of application/x-www-form-urlencoded.
-func readForm(req *http.Request) (url.Values, *Problem) {
+// The body is read until ctx ends, as readAside does.
+func readForm(ctx context.Context, w http.ResponseWriter, req *http.Request) (url.Values, *Problem) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return url.Values{}, nil
 	}
-	b, err := io.ReadAll(req.Body)
+	b, err := readAside(ctx, w, func() ([]byte, error) { return io.ReadAll(req.Body) })
 	if err != nil {
 		return nil, bodyProblem(err)
 	}
@@ -322,6 +326,31 @@ func readForm(req *http.Request) (url.Values, *Problem) {
 		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "the form could not be parsed"}
 	}
 	return values, nil
+}
+
+// readAside runs read, a read of the request body, aside until ctx ends (the
+// handler deadline, or the route unloading). When ctx ends first, the
+// connection's read deadline is set to now, which ends the read on a real
+// connection, and the error wraps the cause; the server closes the body once the
+// answer is written.
+func readAside[T any](ctx context.Context, w http.ResponseWriter, read func() (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := read()
+		done <- result{v, err}
+	}()
+	select {
+	case res := <-done:
+		return res.v, res.err
+	case <-ctx.Done():
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		var zero T
+		return zero, fmt.Errorf("the request body did not arrive in time: %w", context.Cause(ctx))
+	}
 }
 
 // bodyReader is a request body under the size limit that remembers it was passed:
