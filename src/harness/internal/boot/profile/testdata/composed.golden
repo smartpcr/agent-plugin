@@ -258,6 +258,10 @@
     "name": "ui.nav"
   },
   {
+    "id": "ui.dirpick",
+    "name": "ui.dirpick"
+  },
+  {
     "id": "ui.theme",
     "name": "ui.theme"
   },

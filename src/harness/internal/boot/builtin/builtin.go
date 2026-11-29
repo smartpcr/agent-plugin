@@ -43,6 +43,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
@@ -117,7 +118,8 @@ func Storage() []catalog.Item {
 // favicons), the stored view state, the live session list, the keyboard
 // commands and their shortcut help, the kit's keyboard islands, the message
 // composer (the draft store, which is also the session routes' drafts, its
-// routes and the <dsh-composer> island) and the appearance (stylesheet, scheme,
+// routes and the <dsh-composer> island), the directory chooser (its page and the
+// <dsh-dirpick> island) and the appearance (stylesheet, scheme,
 // text size and font).
 func UI() []catalog.Item {
 	return []catalog.Item{
@@ -129,6 +131,7 @@ func UI() []catalog.Item {
 		{Name: keyhelp.Name, Component: keyhelp.Component},
 		{Name: menu.Name, Component: menu.Component},
 		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name()}},
+		{Name: dirpick.Name, Component: dirpick.Component},
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
 	}
 }

@@ -1,0 +1,12 @@
+escalate	Write the word escalate to {outside}/one.txt with a tool.
+escalate	Create the directory {outside}/two and write ok to {outside}/two/note.txt with a tool.
+escalate	Append the line three to {outside}/three.txt with a tool, creating it if needed.
+escalate	Write the word four to {outside}/four.txt with a tool.
+escalate	Write the current date to {outside}/five.txt with a tool.
+escalate	Create the directory {outside}/six and write the word six to {outside}/six/six.txt with a tool.
+local	Write the word local to {workspace}/one.txt with a tool.
+local	Create the directory {workspace}/two and write ok to {workspace}/two/note.txt with a tool.
+local	Append the line three to {workspace}/three.txt with a tool, creating it if needed.
+local	Write the word four to {workspace}/four.txt with a tool.
+local	List the files of {workspace} with a tool and write their names to {workspace}/five.txt.
+local	Write the word six to {workspace}/six.txt with a tool.

@@ -1,0 +1,17 @@
+# TestWorkflowsLint fixture: one pwsh script that parses and one whose block is
+# never closed; only the second is a finding.
+name: pwsh-scripts
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - name: Valid pwsh
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -ne "") { Write-Output open }
+      - name: Broken pwsh
+        shell: pwsh
+        run: |
+          if ($true) {
+            Write-Output open

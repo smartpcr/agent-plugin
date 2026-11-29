@@ -94,6 +94,23 @@ func unwrap(a Agent) (Agent, *entry) {
 	return a, nil
 }
 
+// InboxHolder is an Instance whose inbox a component beside the loop writes
+// to: a late question answer is admitted into it (DH-D-HUMAN-5).
+type InboxHolder interface {
+	Inbox() *Inbox
+}
+
+// InboxOf is a's inbox; ok is false for an agent whose instance keeps none.
+func InboxOf(a Agent) (*Inbox, bool) {
+	a, _ = unwrap(a)
+	if h, ok := a.(InboxHolder); ok {
+		if in := h.Inbox(); in != nil {
+			return in, true
+		}
+	}
+	return nil, false
+}
+
 // Reporter is an Instance that a resume opened: OpenReport is what the
 // session's open closed (agent-loop.md §6.3 step 2), for the carrier.
 type Reporter interface {

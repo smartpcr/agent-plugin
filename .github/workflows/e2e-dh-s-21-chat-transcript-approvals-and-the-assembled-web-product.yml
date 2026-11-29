@@ -49,6 +49,23 @@
 #                   message, request ids minted per draft, and the composer
 #                   partial in en and zh against its committed goldens (TC-13s,
 #                   TC-05s, TC-13a, TC-08g).
+#   late-question-card-and-reply Stage 4.8: late question card and reply -- over
+#                   an embedded SQLite store in a temp home on an ephemeral
+#                   127.0.0.1:0 host, a question asked before a restart answered
+#                   with question.reply after it resumes the session and queues
+#                   exactly one answer message; a second answer 409, an unknown
+#                   call 404 and empty text 422; and the card retargeted from
+#                   /interactions to question.reply at the deadline against the
+#                   committed question-open and question-pending goldens
+#                   (TC-13s, TC-12g, flow F4b). Runs under -race.
+#   directory-chooser Stage 4.10: directory chooser and add workspace -- over a
+#                   t.TempDir() tree under a configured root and an embedded
+#                   SQLite storage.db in a temp home on an ephemeral loopback
+#                   listener, proj browsed to and added with workspace.add (stored,
+#                   listed, kept across a reopen) and notes.txt refused 404/422
+#                   with no row stored; the chooser in en and zh without script
+#                   against the committed dirpick chooser.golden (TC-06s, TC-08g).
+#                   Runs under -race.
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
@@ -387,5 +404,86 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-plain-message-composer-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  late-question-card-and-reply:
+    name: DH-S-21 late question card and reply (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Late question card and reply (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-late-question-card-and-reply-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Late_answer_after_restart_becomes_one_message Second_and_unknown_answers Card_retargets_at_the_deadline; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-late-question-card-and-reply-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  directory-chooser:
+    name: DH-S-21 directory chooser and add workspace (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Directory chooser and add workspace (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-directory-chooser-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_directory_chooser_and_add_workspace$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Add_a_real_directory Chooser_fallback_pinned; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_directory_chooser_and_add_workspace/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '2 scenarios (2 passed)' || { echo "::error::expected exactly 2 passing scenarios"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-directory-chooser-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn

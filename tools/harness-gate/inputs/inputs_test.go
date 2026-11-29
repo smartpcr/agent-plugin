@@ -360,3 +360,72 @@ func TestGuardedDHS16CarriesEveryStoreInput(t *testing.T) {
 		t.Errorf("STORE2_START does not start the claude-code host in {workspace}: %s", v)
 	}
 }
+
+// TestGitHubEnvDelimitsAndKeepsRunnerNames: GitHubEnv writes each entry as
+// NAME<<DELIM, value, DELIM with a fresh delimiter absent from the value, and
+// skips (and logs) a name the environment already sets.
+func TestGitHubEnvDelimitsAndKeepsRunnerNames(t *testing.T) {
+	f, err := Parse("x.env", []byte("DSH_SCENARIO_A='one'\nDSH_SCENARIO_B='DSH_INPUTS_ looks like a delimiter'\nDSH_SCENARIO_C='kept'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w, log bytes.Buffer
+	if err := f.GitHubEnv([]string{"PATH=/bin", "DSH_SCENARIO_C=runner"}, &w, &log); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.String(); got != "kept from the runner: DSH_SCENARIO_C\n" {
+		t.Errorf("log = %q", got)
+	}
+	lines := strings.Split(strings.TrimSuffix(w.String(), "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("GITHUB_ENV text = %q, want two three-line entries", w.String())
+	}
+	var delims []string
+	for i, want := range []Entry{f.Entries[0], f.Entries[1]} {
+		head, val, tail := lines[3*i], lines[3*i+1], lines[3*i+2]
+		name, delim, _ := strings.Cut(head, "<<")
+		if name != want.Name || val != want.Value || tail != delim || !strings.HasPrefix(delim, "DSH_INPUTS_") || strings.Contains(val, delim) {
+			t.Errorf("entry %d = %q, want %s<<DELIM, %q, DELIM", i, lines[3*i:3*i+3], want.Name, want.Value)
+		}
+		delims = append(delims, delim)
+	}
+	if delims[0] == delims[1] {
+		t.Errorf("both entries use delimiter %s, want a fresh one per entry", delims[0])
+	}
+}
+
+// TestResolveRewritesCommittedFilesOnly: Resolve makes a relative value naming a
+// regular file under root absolute and keeps directories, missing paths, escapes
+// and text.
+func TestResolveRewritesCommittedFilesOnly(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "d", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "d", "layer.yml"), []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Parse("x.env", []byte("DSH_SCENARIO_FILE='d/layer.yml'\nDSH_SCENARIO_DIR='d/sub'\nDSH_SCENARIO_MISSING='d/none.yml'\nDSH_SCENARIO_UP='../layer.yml'\nDSH_SCENARIO_TEXT='Reply with ready.'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.Resolve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"DSH_SCENARIO_FILE":    filepath.Join(root, "d", "layer.yml"),
+		"DSH_SCENARIO_DIR":     "d/sub",
+		"DSH_SCENARIO_MISSING": "d/none.yml",
+		"DSH_SCENARIO_UP":      "../layer.yml",
+		"DSH_SCENARIO_TEXT":    "Reply with ready.",
+	}
+	for name, v := range want {
+		if got, _ := r.Lookup(name); got != v {
+			t.Errorf("%s = %q, want %q", name, got, v)
+		}
+	}
+	if got, _ := f.Lookup("DSH_SCENARIO_FILE"); got != "d/layer.yml" {
+		t.Errorf("Resolve changed its receiver: %q", got)
+	}
+}

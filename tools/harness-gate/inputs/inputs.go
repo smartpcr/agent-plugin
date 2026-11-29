@@ -19,9 +19,13 @@
 package inputs
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -154,4 +158,70 @@ func (f File) Lookup(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Resolve returns f with every value that is a relative path naming an existing
+// regular file under root replaced by that file's absolute path, so a reader that
+// opens the value from another working directory (layerInput opens it from the
+// scenario package's directory under go test) finds the committed file. Directory
+// values and every other value are kept: a directory input such as
+// DSH_SCENARIO_TOOLCHAIN1_DIR is joined with the repository root by its reader.
+func (f File) Resolve(root string) (File, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return File{}, fmt.Errorf("inputs: %w", err)
+	}
+	out := File{Path: f.Path, Entries: slices.Clone(f.Entries)}
+	for i, e := range out.Entries {
+		if e.Value == "" || filepath.IsAbs(e.Value) || !filepath.IsLocal(filepath.FromSlash(e.Value)) {
+			continue
+		}
+		p := filepath.Join(abs, filepath.FromSlash(e.Value))
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			out.Entries[i].Value = p
+		}
+	}
+	return out, nil
+}
+
+// GitHubEnv appends f's entries to w in the multi-line-safe NAME<<DELIM form of
+// a $GITHUB_ENV file, each with a random delimiter checked to be absent from its
+// value. A name already set in environ (os.Environ form) is skipped and
+// "kept from the runner: NAME" is written to log, so a runner-level override wins.
+func (f File) GitHubEnv(environ []string, w, log io.Writer) error {
+	set := map[string]bool{}
+	for _, kv := range environ {
+		if name, _, ok := strings.Cut(kv, "="); ok {
+			set[name] = true
+		}
+	}
+	for _, e := range f.Entries {
+		if set[e.Name] {
+			fmt.Fprintf(log, "kept from the runner: %s\n", e.Name)
+			continue
+		}
+		delim, err := delimiter(e.Value)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "%s<<%s\n%s\n%s\n", e.Name, delim, e.Value, delim); err != nil {
+			return fmt.Errorf("inputs: %w", err)
+		}
+	}
+	return nil
+}
+
+// delimiter returns a random heredoc delimiter that does not occur in value.
+func delimiter(value string) (string, error) {
+	for range 8 {
+		var b [12]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", fmt.Errorf("inputs: delimiter: %w", err)
+		}
+		d := "DSH_INPUTS_" + hex.EncodeToString(b[:])
+		if !strings.Contains(value, d) {
+			return d, nil
+		}
+	}
+	return "", errors.New("inputs: no delimiter absent from the value")
 }
