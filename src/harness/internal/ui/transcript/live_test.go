@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,23 +65,30 @@ func replay() (frames []agent.StreamFrame, end agent.StreamFrame, text string) {
 }
 
 // tailHost is host.web, host.access, host.stream and ui.transcript over an
-// in-memory session s1 that holds a turn start and a user message (seq 0, 1).
+// in-memory session s1 that holds a turn start, step 1's start and a user
+// message (seq 0 to 2).
 type tailHost struct {
 	hub    stream.Hub
 	routes *web.Routes
 	origin string
 	h      session.Handle
+	q      *query.Service
 }
 
 // assemble builds the tree; on loopback it listens on 127.0.0.1:0, admitting
-// every request as the owner, else the route table is served by hand.
-func assemble(t *testing.T, loopback bool) *tailHost {
+// every request as the owner, else the route table is served by hand. cfg, when
+// given, is host.web's configuration.
+func assemble(t *testing.T, loopback bool, cfg ...web.Config) *tailHost {
 	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
 	t.Cleanup(r.Dispose)
 	st := memstore.New()
-	out := &tailHost{}
+	out := &tailHost{q: query.New(st)}
+	var wcfg web.Config
+	if len(cfg) > 0 {
+		wcfg = cfg[0]
+	}
 	wait := func(f interface{ Wait() error }, err error) {
 		t.Helper()
 		if err == nil {
@@ -109,10 +118,10 @@ func assemble(t *testing.T, loopback bool) *tailHost {
 			})
 			return err
 		})
-		use(web.Component, web.Config{})
+		use(web.Component, wcfg)
 	} else {
 		apply("routes", func(ctx *cordis.Context) error {
-			out.routes = web.New(web.Config{}, web.Options{
+			out.routes = web.New(wcfg, web.Options{
 				Peer:     func(*http.Request) (listen.Peer, bool) { return tailPeer{}, true },
 				Resolver: access.Stores{Sessions: query.New(st)},
 			})
@@ -145,6 +154,7 @@ func assemble(t *testing.T, loopback bool) *tailHost {
 	t.Cleanup(func() { _ = h.Close(ctxBG) })
 	out.h = h
 	out.append(t)(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	out.append(t)(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
 	m, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("go"))
 	if err != nil {
 		t.Fatal(err)
@@ -165,17 +175,43 @@ func (h *tailHost) append(t *testing.T) func(event.Draft, error) {
 	}
 }
 
-// settle appends the settled assistant message (seq 2), then the End frame, in
+// settle appends the settled assistant message (seq 3), then the End frame, in
 // the order the agent does.
 func (h *tailHost) settle(t *testing.T, text string, end agent.StreamFrame) {
+	t.Helper()
+	h.message(t, text)
+	h.hub.Frame(end)
+}
+
+// message appends the settled assistant message alone.
+func (h *tailHost) message(t *testing.T, text string) {
 	t.Helper()
 	m, err := vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.TextBlock(text))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.append(t)(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m}))
-	h.hub.Frame(end)
 }
+
+// record is the journal record of s1 at seq n as the stream delivers it.
+func (h *tailHost) record(t *testing.T, n event.Seq) []stream.Event {
+	t.Helper()
+	o, err := h.q.Observe(ctxBG, "s1", query.Window{From: n, Limit: 1})
+	if err != nil || len(o.Events) != 1 {
+		t.Fatalf("record %d: %v %d", n, err, len(o.Events))
+	}
+	return []stream.Event{{Name: stream.EventSession, ID: fmt.Sprintf("s1:%d", n), Record: o.Events[0]}}
+}
+
+// tailSvc is a transcript service over h's journal; its warnings are kept.
+func (h *tailHost) tailSvc(warns *[]string) *transcript.Service {
+	return transcript.New(transcript.Options{
+		Query: func() (*query.Service, bool) { return h.q, true },
+		Warn:  func(format string, args ...any) { *warns = append(*warns, fmt.Sprintf(format, args...)) },
+	})
+}
+
+const emptiedTail = `<div id="transcript-live" class="transcript-live" hx-swap-oob="true"></div>`
 
 type sse struct {
 	name, id, data string
@@ -236,9 +272,11 @@ func (s *stamped) seen() []sse {
 // a later one replaces the tail; the settling record empties it in the same
 // output and resets the position (TC-12g).
 func TestStaleFlushDropped(t *testing.T) {
-	svc := transcript.New(transcript.Options{})
+	h := assemble(t, false)
+	var warns []string
+	svc := h.tailSvc(&warns)
 	env := ui.Req{Tab: "t1"}
-	frames, _, _ := replay()
+	frames, _, text := replay()
 	tail := func(baseline bool, fs ...agent.StreamFrame) ui.SafeHTML {
 		return svc.Live(env, "s1", stream.LiveTail{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Frames: fs, Baseline: baseline})
 	}
@@ -260,9 +298,9 @@ func TestStaleFlushDropped(t *testing.T) {
 	if p, _ := svc.TailPosition("t1", "s1"); p.FrameSeq != 8 {
 		t.Fatalf("FrameSeq %d after seq 8", p.FrameSeq)
 	}
-	rec := event.Record{Seq: 2, Type: event.AssistantMessage.Name()}
-	out := svc.Events(env, []stream.Event{{Name: stream.EventSession, ID: "s1:2", Record: rec}}).String()
-	if !strings.Contains(out, `<div id="transcript-live" class="transcript-live" hx-swap-oob="true"></div>`) {
+	h.message(t, text)
+	out := svc.Events(env, h.record(t, 3)).String()
+	if !strings.Contains(out, emptiedTail) {
 		t.Errorf("settling event %q has no emptied tail", out)
 	}
 	if p, ok := svc.TailPosition("t1", "s1"); ok {
@@ -270,6 +308,147 @@ func TestStaleFlushDropped(t *testing.T) {
 	}
 	if got := tail(false, frames[9]).String(); got != "" {
 		t.Errorf("a flush of the settled attempt drew %q", got)
+	}
+	if len(warns) != 0 {
+		t.Errorf("warnings %q", warns)
+	}
+}
+
+// The settling record is matched to its attempt by the journal, not by when
+// either was drawn (TC-12g).
+func TestSettleOrderings(t *testing.T) {
+	frames, end, text := replay()
+	attempt := func(n int, fs ...agent.StreamFrame) []agent.StreamFrame {
+		out := make([]agent.StreamFrame, len(fs))
+		for i, f := range fs {
+			f.Attempt = n
+			out[i] = f
+		}
+		return out
+	}
+	live := func(svc *transcript.Service, n int, baseline bool, fs ...agent.StreamFrame) string {
+		return svc.Live(ui.Req{Tab: "t1"}, "s1", stream.LiveTail{Session: "s1", Turn: 1, Step: 1, Attempt: n,
+			Frames: attempt(n, fs...), Baseline: baseline, Ended: len(fs) > 0 && fs[len(fs)-1].Kind == agent.FrameEnd}).String()
+	}
+	env := ui.Req{Tab: "t1"}
+
+	// A baseline captured before the message was appended and drawn after it
+	// (the reconnect writes its baseline before the record): the record still
+	// empties the tail it drew.
+	t.Run("baseline drawn after the append", func(t *testing.T) {
+		h := assemble(t, false)
+		var warns []string
+		svc := h.tailSvc(&warns)
+		h.message(t, text)
+		if got := live(svc, 1, true, frames[:50]...); !strings.Contains(got, "w49") {
+			t.Fatalf("baseline drew %q", got)
+		}
+		if out := svc.Events(env, h.record(t, 3)).String(); !strings.Contains(out, emptiedTail) {
+			t.Fatalf("the settling event %q left the tail", out)
+		}
+		if got := live(svc, 1, false, append(frames[50:], end)...); got != "" {
+			t.Errorf("the settled attempt's pending frames drew %q", got)
+		}
+		if len(warns) != 0 {
+			t.Errorf("warnings %q", warns)
+		}
+	})
+
+	// The record drawn before the attempt's first flush: nothing was in the
+	// tail to empty, and the attempt's pending frames then draw nothing.
+	t.Run("record before the first flush", func(t *testing.T) {
+		h := assemble(t, false)
+		var warns []string
+		svc := h.tailSvc(&warns)
+		h.message(t, text)
+		if out := svc.Events(env, h.record(t, 3)).String(); strings.Contains(out, "transcript-live") {
+			t.Errorf("the settling event %q drew a tail", out)
+		}
+		if got := live(svc, 1, false, frames...); got != "" {
+			t.Errorf("the settled attempt's pending frames drew %q", got)
+		}
+		if got := live(svc, 1, false, end); got != "" {
+			t.Errorf("the settled attempt's End drew %q", got)
+		}
+		if got := live(svc, 1, true, frames[:20]...); strings.Contains(got, "w1") {
+			t.Errorf("a baseline of the settled attempt drew %q", got)
+		}
+	})
+
+	// A retry: the failed first attempt's record is drawn after the second
+	// attempt's tail; it leaves that tail, and the second's own record empties it.
+	t.Run("late record of the attempt before", func(t *testing.T) {
+		h := assemble(t, false)
+		var warns []string
+		svc := h.tailSvc(&warns)
+		live(svc, 1, false, frames[:10]...)
+		f, err := vocab.NewFailure(vocab.CodeEmptyResponse, "no message")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.append(t)(event.AssistantAttempt.Draft(event.AssistantAttemptPayload{Failure: f}))
+		if got := live(svc, 2, false, frames[:30]...); !strings.Contains(got, "w29") {
+			t.Fatalf("attempt 2 drew %q", got)
+		}
+		if out := svc.Events(env, h.record(t, 3)).String(); strings.Contains(out, "transcript-live") {
+			t.Errorf("attempt 1's record %q emptied attempt 2's tail", out)
+		}
+		if p, ok := svc.TailPosition("t1", "s1"); !ok || p.Attempt != 2 || p.FrameSeq != 29 {
+			t.Errorf("position %+v %v, want attempt 2 at 29", p, ok)
+		}
+		h.message(t, text)
+		if out := svc.Events(env, h.record(t, 4)).String(); !strings.Contains(out, emptiedTail) {
+			t.Errorf("attempt 2's record %q left its tail", out)
+		}
+		if got := live(svc, 1, false, frames[10:]...); got != "" {
+			t.Errorf("attempt 1's late frames drew %q", got)
+		}
+	})
+}
+
+// A settling record whose attempt cannot be named (the session query is not
+// loaded) is reported and is no journal position to trust: it leaves a tail
+// still streaming, which its End then empties; one that arrives after the End
+// empties it in the same event.
+func TestSettleUnnamed(t *testing.T) {
+	h := assemble(t, false)
+	frames, end, text := replay()
+	h.message(t, text)
+	rec := h.record(t, 3)
+	for _, ended := range []bool{false, true} {
+		var warns []string
+		svc := transcript.New(transcript.Options{
+			Query: func() (*query.Service, bool) { return nil, false },
+			Warn:  func(format string, args ...any) { warns = append(warns, fmt.Sprintf(format, args...)) },
+		})
+		env := ui.Req{Tab: "t1"}
+		tail := func(fs ...agent.StreamFrame) string {
+			return svc.Live(env, "s1", stream.LiveTail{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Frames: fs,
+				Ended: fs[len(fs)-1].Kind == agent.FrameEnd}).String()
+		}
+		tail(frames[:10]...)
+		if ended {
+			tail(end)
+		}
+		out := svc.Events(env, rec).String()
+		if !slices.ContainsFunc(warns, func(w string) bool { return strings.Contains(w, "seq 3 of s1 settles is unknown") }) {
+			t.Errorf("ended %v: warnings %q, want the unknown attempt reported", ended, warns)
+		}
+		if ended {
+			if !strings.Contains(out, emptiedTail) {
+				t.Errorf("after the End the record %q left the tail", out)
+			}
+			continue
+		}
+		if strings.Contains(out, "transcript-live") {
+			t.Errorf("the unnamed record %q emptied a streaming tail", out)
+		}
+		if p, ok := svc.TailPosition("t1", "s1"); !ok || p.FrameSeq != 9 {
+			t.Errorf("position %+v %v after the unnamed record", p, ok)
+		}
+		if got := tail(end); !strings.Contains(got, emptiedTail) {
+			t.Errorf("the End drew %q, want the emptied tail", got)
+		}
 	}
 }
 
@@ -287,7 +466,7 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 		ctx, cancel := context.WithCancel(ctxBG)
 		defer cancel()
 		rec := &stamped{ResponseRecorder: httptest.NewRecorder()}
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/sessions/s1/live?after=1&tab="+tab, nil)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/sessions/s1/live?after=2&tab="+tab, nil)
 		req.Header.Set("Accept", "text/event-stream")
 		done := make(chan struct{})
 		go func() { defer close(done); h.routes.ServeHTTP(rec, req) }()
@@ -302,16 +481,12 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 			t.Fatalf("settle at %v, want 1s", d)
 		}
 		h.settle(t, text, end)
-		settled := func() bool {
-			for _, ev := range rec.seen() {
-				if ev.id == "s1:2" {
-					return true
-				}
-			}
-			return false
-		}
-		for i := 0; i < 40 && !settled(); i++ {
-			clock.Advance(50 * time.Millisecond)
+		// The observation horizon: the settle at 1 s plus one journal poll,
+		// the longest the follower takes to deliver the settling record.
+		horizon := start.Add(time.Second + query.DefaultFollowInterval)
+		clock.Advance(query.DefaultFollowInterval)
+		if !time.Now().Equal(horizon) {
+			t.Fatalf("observed until %v, want %v", time.Since(start), horizon.Sub(start))
 		}
 		cancel()
 		<-done
@@ -331,10 +506,46 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 		if len(lives) < 2 || len(lives) > 21 {
 			t.Fatalf("%d live events, want 2..21", len(lives))
 		}
+		if lives[0].at.After(start) || regexp.MustCompile(`w\d`).MatchString(lives[0].data) {
+			t.Fatalf("first live event %q at %v, want the connect baseline", lives[0].data, lives[0].at.Sub(start))
+		}
 		for i := 2; i < len(lives); i++ {
 			if gap := lives[i].at.Sub(lives[i-1].at); gap < 50*time.Millisecond {
 				t.Errorf("live events %d and %d %v apart", i-1, i, gap)
 			}
+		}
+		// Frame i (text w<i>) is sent at i*5 ms. Windows are half-open
+		// [k*50, (k+1)*50) ms: a flush holds the frames sent before it and none
+		// sent at its instant, so frames 10, 20, ... on a boundary belong to the
+		// next window.
+		const window, step = 50 * time.Millisecond, 5 * time.Millisecond
+		word := regexp.MustCompile(`w(\d+)`)
+		windows := map[time.Duration]bool{}
+		for _, ev := range lives[1:] {
+			at := ev.at.Sub(start)
+			if at <= 0 || ev.at.After(horizon) {
+				t.Fatalf("live event at %v, outside (0, %v]", at, horizon.Sub(start))
+			}
+			k := at / window
+			if windows[k] {
+				t.Errorf("two live events in window [%v, %v)", k*window, (k+1)*window)
+			}
+			windows[k] = true
+			want := min(int((at+step-1)/step)-1, 199)
+			got := -1
+			for _, m := range word.FindAllStringSubmatch(ev.data, -1) {
+				n, err := strconv.Atoi(m[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = max(got, n)
+			}
+			if got != want {
+				t.Errorf("live event at %v (window %d) draws through w%d, want w%d", at, k, got, want)
+			}
+		}
+		if !windows[1] || !windows[2] {
+			t.Fatalf("no flush in windows 1 and 2: %v", windows)
 		}
 		var after []sse
 		for _, ev := range evs[last+1:] {
@@ -342,8 +553,8 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 				after = append(after, ev)
 			}
 		}
-		if len(after) != 1 || after[0].id != "s1:2" || !strings.Contains(after[0].data, `id="transcript-live"`) {
-			t.Fatalf("after the last live: %+v, want one session event s1:2 with the emptied tail", after)
+		if len(after) != 1 || after[0].id != "s1:3" || !strings.Contains(after[0].data, emptiedTail) || after[0].at.After(horizon) {
+			t.Fatalf("after the last live: %+v, want one session event s1:3 with the emptied tail by the horizon", after)
 		}
 	})
 }
@@ -430,16 +641,46 @@ func feed(h *tailHost, frames []agent.StreamFrame) {
 
 // Settle without flicker over loopback: the tab sees the reply grow in live
 // events, then exactly one session event carrying the settled message with
-// the emptied tail, and no live event after it (TC-12g).
+// the emptied tail, and no live event after it (TC-12g). The reply settles once
+// the last chunk was drawn, and also with chunks still pending in the stream's
+// coalescer: a LiveMinInterval longer than the journal poll holds them past
+// the settling record, and they never draw.
 func TestSettleWithoutFlicker(t *testing.T) {
-	h := assemble(t, true)
-	tab := h.hub.NewTab(access.OwnerPrincipal()).ID()
-	r := follow(t, h.origin+"/sessions/s1/live?after=1&tab="+tab)
-	frames, end, text := replay()
-	feed(h, frames)
-	evs := r.until(t, func(ev sse) bool { return ev.name == stream.EventLive && strings.Contains(ev.data, "w199") })
-	h.settle(t, text, end)
-	evs = append(evs, r.until(t, func(ev sse) bool { return ev.name == stream.EventSession })...)
+	t.Run("drawn", func(t *testing.T) {
+		h := assemble(t, true)
+		r := follow(t, h.origin+"/sessions/s1/live?after=2&tab="+h.hub.NewTab(access.OwnerPrincipal()).ID())
+		frames, end, text := replay()
+		feed(h, frames)
+		evs := r.until(t, func(ev sse) bool { return ev.name == stream.EventLive && strings.Contains(ev.data, "w199") })
+		h.settle(t, text, end)
+		settledOnce(t, r, append(evs, r.until(t, func(ev sse) bool { return ev.name == stream.EventSession })...), time.Second)
+	})
+	t.Run("chunks pending", func(t *testing.T) {
+		interval := 500 * time.Millisecond
+		h := assemble(t, true, web.Config{LiveMinInterval: interval})
+		r := follow(t, h.origin+"/sessions/s1/live?after=2&tab="+h.hub.NewTab(access.OwnerPrincipal()).ID())
+		frames, end, text := replay()
+		feed(h, frames[:100])
+		evs := r.until(t, func(ev sse) bool { return ev.name == stream.EventLive && strings.Contains(ev.data, "w99") })
+		for _, f := range frames[100:] {
+			h.hub.Frame(f)
+		}
+		h.settle(t, text, end)
+		rest := r.until(t, func(ev sse) bool { return ev.name == stream.EventSession })
+		for _, ev := range rest[:len(rest)-1] {
+			if ev.name == stream.EventLive {
+				t.Fatalf("a live event %q came before the settling record; the chunks were not pending", ev.data)
+			}
+		}
+		settledOnce(t, r, append(evs, rest...), 2*interval+time.Second)
+	})
+}
+
+// settledOnce checks evs, which end with the settling session event: some live
+// event drew the reply, the session event equals the settle golden, and no
+// event follows it within quiet.
+func settledOnce(t *testing.T, r *reader, evs []sse, quiet time.Duration) {
+	t.Helper()
 	var drawn int
 	for _, ev := range evs[1:] {
 		if ev.name == stream.EventLive {
@@ -450,8 +691,8 @@ func TestSettleWithoutFlicker(t *testing.T) {
 		t.Fatal("no live event drew the reply")
 	}
 	got := evs[len(evs)-1]
-	if got.id != "s1:2" {
-		t.Fatalf("session event %s, want s1:2", got.id)
+	if got.id != "s1:3" {
+		t.Fatalf("session event %s, want s1:3", got.id)
 	}
 	golden.Assert(t, "settle", strings.ReplaceAll(got.data, "><", ">\n<")+"\n")
 	select {
@@ -459,7 +700,7 @@ func TestSettleWithoutFlicker(t *testing.T) {
 		if ok {
 			t.Fatalf("event %q (%s) after the settle", ev.name, ev.id)
 		}
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(quiet):
 	}
 }
 
@@ -473,13 +714,13 @@ func TestReconnectRebuildsTail(t *testing.T) {
 	tab := h.hub.NewTab(access.OwnerPrincipal()).ID()
 	url := h.origin + "/sessions/s1/live?tab=" + tab
 	frames, _, _ := replay()
-	first := follow(t, url+"&after=1")
+	first := follow(t, url+"&after=2")
 	feed(h, frames[:51])
 	first.until(t, func(ev sse) bool { return ev.name == stream.EventLive && strings.Contains(ev.data, "w50") })
 	first.resp.Body.Close()
 	feed(h, frames[51:61])
 
-	again := follow(t, url, stream.HeaderLastEventID, "s1:1")
+	again := follow(t, url, stream.HeaderLastEventID, "s1:2")
 	ev := again.next(t)
 	if ev.name != stream.EventLive || !strings.Contains(ev.data, "w1 w2 ") || !strings.Contains(ev.data, "w60") {
 		t.Fatalf("first event after reconnect %q %q, want the tail baseline through w60", ev.name, ev.data)

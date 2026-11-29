@@ -484,7 +484,7 @@ func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	for _, e := range evs {
 		sid := sessionOf(e)
 		parts = append(parts, s.fragment(ctx, env, sid, event.Of(e.Record))...)
-		if s.tails.Settle(env.Tab, session.ID(sid), e.Record.Seq, settles(e.Record.Type)) {
+		if s.settle(ctx, env, session.ID(sid), e.Record) {
 			parts = append(parts, must(liveView.HTML(env, liveData{})))
 		}
 	}
@@ -562,22 +562,74 @@ func settles(typ string) bool {
 	return typ == event.AssistantMessage.Name() || typ == event.AssistantAttempt.Name()
 }
 
+// settle reports whether rec settles the attempt env's tab draws in its tail of
+// sid, which then empties in the same output. The record names its attempt
+// from the journal, so the match does not depend on when the tail or the record
+// was drawn; a record whose attempt cannot be named is reported and trusted
+// only as far as live.Tails.Unnamed does.
+func (s *Service) settle(ctx context.Context, env ui.Req, sid session.ID, rec event.Record) bool {
+	if env.Tab == "" || !settles(rec.Type) {
+		return false
+	}
+	at, ok, err := s.attemptOf(ctx, sid, rec.Seq)
+	if err != nil {
+		s.warn(fmt.Errorf("transcript: the attempt seq %d of %s settles is unknown: %w", rec.Seq, sid, err))
+	}
+	if !ok {
+		return s.tails.Unnamed(env.Tab, sid)
+	}
+	return s.tails.Settle(env.Tab, sid, at)
+}
+
+// attemptScan bounds how far before a settling record attemptOf looks for its
+// step/start.
+const attemptScan = 4 * query.MaxWindow
+
+// attemptOf names the attempt the settling record at seq n of sid settles: the
+// driver settles each attempt with exactly one record, so it is the k-th
+// attempt of the step whose step/start is the nearest before n, k-1 being the
+// settling records between them. false (with a nil error) when no step/start
+// is within attemptScan.
+func (s *Service) attemptOf(ctx context.Context, sid session.ID, n event.Seq) (live.Attempt, bool, error) {
+	q, err := s.query()
+	if err != nil {
+		return live.Attempt{}, false, err
+	}
+	k := 1
+	for to := n; to > 0 && n-to < attemptScan; {
+		from := to - min(to, query.MaxWindow)
+		o, err := q.Observe(ctx, sid, query.Window{From: from, Limit: int(to - from)})
+		if err != nil {
+			return live.Attempt{}, false, err
+		}
+		for i := len(o.Events) - 1; i >= 0; i-- {
+			rec := o.Events[i]
+			if rec.Seq >= to {
+				continue
+			}
+			ev := event.Of(rec)
+			switch {
+			case settles(rec.Type):
+				k++
+			case rec.Type == event.StepStartType.Name():
+				st, err := event.StepStartType.As(ev)
+				if err != nil {
+					return live.Attempt{}, false, err
+				}
+				return live.Attempt{Turn: st.Turn, Step: st.Step, N: k}, true, nil
+			}
+		}
+		to = from
+	}
+	return live.Attempt{}, false, nil
+}
+
 // Live is the stream.Renderer's tail region: the tab's in-flight attempt so
 // far, replacing #transcript-live. A flush that changes nothing (a stale or
 // repeated frame, an attempt already settled) draws nothing, so no event is
 // sent; a baseline always draws, rebuilt from the attempt's state.
 func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.SafeHTML {
-	shown, draw := s.tails.Apply(env.Tab, tail, func() event.Seq {
-		q, err := s.query()
-		if err != nil {
-			return 0
-		}
-		n, err := q.Head(context.Background(), sid)
-		if err != nil {
-			return 0
-		}
-		return n
-	})
+	shown, draw := s.tails.Apply(env.Tab, tail)
 	if !draw {
 		return ui.SafeHTML{}
 	}

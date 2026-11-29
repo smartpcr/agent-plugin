@@ -12,7 +12,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 )
 
 // TailPosition is the last frame a tab's tail drew: the attempt's turn and
@@ -39,37 +38,44 @@ type key struct {
 	sid session.ID
 }
 
-type attempt struct{ turn, step, n int }
+// Attempt names one model attempt: the N-th attempt of step Step of turn Turn.
+// A settling record names its attempt from the journal alone (the step/start
+// before it and the settling records between), so it is matched to a tail by
+// what it settles, never by when either was drawn.
+type Attempt struct{ Turn, Step, N int }
 
-func (a attempt) before(b attempt) bool {
-	if a.turn != b.turn {
-		return a.turn < b.turn
+func (a Attempt) before(b Attempt) bool {
+	if a.Turn != b.Turn {
+		return a.Turn < b.Turn
 	}
-	if a.step != b.step {
-		return a.step < b.step
+	if a.Step != b.Step {
+		return a.Step < b.Step
 	}
-	return a.n < b.n
+	return a.N < b.N
 }
 
 type tail struct {
 	active   bool
-	at       attempt
+	at       Attempt
 	seq      int
 	text     strings.Builder
 	thinking strings.Builder
-	// floor is the session's next journal position when the attempt was first
-	// seen: a settling record at or past it is this attempt's.
-	floor event.Seq
-	// done is the last attempt settled; its late flushes are dropped.
-	done    attempt
+	// done is the latest attempt settled; its flushes, and those of every
+	// attempt before it, are dropped, even ones that arrive before any was drawn.
+	done    Attempt
 	settled bool
+	// doubt is set when a settling record that could not be named arrived while
+	// this attempt was drawn and had not ended: it cannot clear the tail, so the
+	// attempt's End does. ended is set once the attempt's End frame was drawn.
+	doubt   bool
+	ended   bool
 	touched uint64
 }
 
 func (t *tail) shown() Shown { return Shown{Text: t.text.String(), Reasoning: t.thinking.String()} }
 
 func (t *tail) reset() {
-	t.active, t.seq = false, -1
+	t.active, t.seq, t.doubt, t.ended = false, -1, false, false
 	t.text.Reset()
 	t.thinking.Reset()
 }
@@ -110,35 +116,26 @@ func (ts *Tails) get(k key) *tail {
 // and reports what to draw. draw is false for a flush that changes nothing: a
 // stale or repeated Seq, an attempt already settled or superseded, or frames
 // that add no text. A baseline always draws, rebuilt from its frames alone,
-// never continued by FrameSeq. floor is called once, when an attempt is first
-// seen.
-func (ts *Tails) Apply(tab string, lt stream.LiveTail, floor func() event.Seq) (Shown, bool) {
+// never continued by FrameSeq.
+func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	t := ts.get(key{tab, lt.Session})
-	if lt.Baseline && len(lt.Frames) == 0 {
-		t.reset()
-		return Shown{}, true
-	}
-	at := attempt{lt.Turn, lt.Step, lt.Attempt}
-	if t.settled && !t.done.before(at) {
-		if lt.Baseline {
-			t.reset()
-			return Shown{}, true
-		}
-		return Shown{}, false
-	}
+	at := Attempt{lt.Turn, lt.Step, lt.Attempt}
 	if t.active && at.before(t.at) {
 		return t.shown(), lt.Baseline
 	}
 	before := t.shown()
-	if lt.Baseline || !t.active || t.at != at {
-		fresh := !t.active || t.at != at
+	if (lt.Baseline && len(lt.Frames) == 0) || (t.settled && !t.done.before(at)) {
+		// Nothing in flight, or this attempt settled already: its record may
+		// have been drawn before any of its frames were flushed.
 		t.reset()
-		t.active, t.at = true, at
-		if fresh {
-			t.floor = floor()
-		}
+		return Shown{}, lt.Baseline || before != Shown{}
+	}
+	if lt.Baseline || !t.active || t.at != at {
+		doubt := t.active && t.at == at && t.doubt
+		t.reset()
+		t.active, t.at, t.doubt = true, at, doubt
 	}
 	for _, f := range lt.Frames {
 		if f.Seq <= t.seq {
@@ -150,22 +147,48 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail, floor func() event.Seq) (
 			t.thinking.WriteString(f.Reasoning)
 		}
 	}
+	t.ended = t.ended || lt.Ended
+	if t.ended && t.doubt {
+		t.done, t.settled = at, true
+		t.reset()
+		return Shown{}, lt.Baseline || before != Shown{}
+	}
 	now := t.shown()
 	return now, lt.Baseline || now != before
 }
 
-// Settle reports whether a journal record at seq settles tab's in-flight tail
-// of sid: settles marks a record that ends an attempt (its message or its
-// failure), and only one at or past the attempt's floor counts. A settled tail
-// is emptied, its position reset and its attempt's late flushes dropped.
-func (ts *Tails) Settle(tab string, sid session.ID, seq event.Seq, settles bool) bool {
-	if !settles {
+// Settle reports whether the journal record that settled attempt at (its
+// message or its failure) empties tab's tail of sid: it does when the tail
+// draws that attempt or an earlier one. Either way at and every attempt before
+// it are settled for tab, so a flush of one that arrives later draws nothing.
+// An emptied tail's position is reset.
+func (ts *Tails) Settle(tab string, sid session.ID, at Attempt) bool {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t := ts.get(key{tab, sid})
+	if !t.settled || t.done.before(at) {
+		t.done, t.settled = at, true
+	}
+	if !t.active || at.before(t.at) {
 		return false
 	}
+	t.reset()
+	return true
+}
+
+// Unnamed takes a settling record whose attempt could not be named, so it is
+// no journal position to trust: it empties tab's tail of sid (reporting true)
+// only when the drawn attempt has already ended, and otherwise leaves the tail
+// to that attempt's End.
+func (ts *Tails) Unnamed(tab string, sid session.ID) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	t, ok := ts.tails[key{tab, sid}]
-	if !ok || !t.active || seq < t.floor {
+	if !ok || !t.active {
+		return false
+	}
+	if !t.ended {
+		t.doubt = true
 		return false
 	}
 	t.done, t.settled = t.at, true
@@ -182,5 +205,5 @@ func (ts *Tails) Position(tab string, sid session.ID) (TailPosition, bool) {
 	if !ok || !t.active {
 		return TailPosition{}, false
 	}
-	return TailPosition{Session: sid, Turn: t.at.turn, Attempt: t.at.n, FrameSeq: t.seq}, true
+	return TailPosition{Session: sid, Turn: t.at.Turn, Attempt: t.at.N, FrameSeq: t.seq}, true
 }
