@@ -28,6 +28,11 @@
 #   islands-and-import-map Stage 3.4: the import map and the CSP agree, equal to
 #                      host/web/testdata/csp.golden (TC-02g), and an unloaded
 #                      island's hash and fallback leave with it (TC-08a).
+#   stylesheet-tokens-and-appearance Stage 3.10: style.css declares the six
+#                      layers in order, kit paints only tokens, the file equals
+#                      ui/theme/testdata/style.golden (TC-08g), and a principal's
+#                      appearance (dark, system, light) is drawn on <html> and
+#                      color-scheme through ui.theme's route (TC-09a).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -370,5 +375,46 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-islands-and-import-map-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  stylesheet-tokens-and-appearance:
+    name: DH-S-20 stylesheet tokens and appearance (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Stylesheet tokens and appearance (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-stylesheet-tokens-and-appearance-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          # The outline's three rows (dark, system, light) are separate subtests.
+          for s in Layers_and_tokens_pinned Appearance_preference_applied 'Appearance_preference_applied#01' 'Appearance_preference_applied#02'; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance/$s (" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-stylesheet-tokens-and-appearance-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn

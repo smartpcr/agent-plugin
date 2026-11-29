@@ -169,10 +169,12 @@ func Agent() []catalog.Item {
 	}, agentpreset.Items(nil)...)
 }
 
-// LLM is the llm family's items: the runtime, with no route.
+// LLM is the llm family's items: the runtime, and the claude-code route item
+// (routes.go), which no shipped profile mounts.
 func LLM() []catalog.Item {
 	return []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
+		claudeCodeItem(),
 	}
 }
 

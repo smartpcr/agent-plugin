@@ -27,6 +27,11 @@
 #   islands_and_import_map Stage 3.4: the import map and the CSP agree, equal to
 #                      host/web/testdata/csp.golden (TC-02g), and an unloaded
 #                      island's hash and fallback leave with it (TC-08a).
+#   stylesheet_tokens_and_appearance Stage 3.10: style.css declares the six
+#                      layers in order, kit paints only tokens, the file equals
+#                      ui/theme/testdata/style.golden (TC-08g), and a principal's
+#                      appearance (dark, system, light) is drawn on <html> and
+#                      color-scheme through ui.theme's route (TC-09a).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (the embed.FS catalogue, an in-process
@@ -330,3 +335,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-islands-and-import-map-$(image)
+
+  - job: stylesheet_tokens_and_appearance
+    displayName: DH-S-20 stylesheet tokens and appearance
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-stylesheet-tokens-and-appearance.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Layers_and_tokens_pinned Appearance_preference_applied 'Appearance_preference_applied#01' 'Appearance_preference_applied#02'; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance/$s (" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Stylesheet tokens and appearance (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-stylesheet-tokens-and-appearance-$(image)

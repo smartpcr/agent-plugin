@@ -1,0 +1,133 @@
+package builtin
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"reflect"
+	"slices"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+)
+
+// ClaudeCodeName is the catalogue name of the release claude-code route item
+// (K1, DH-D-LLM-12): it registers the claude-code route (claudecode.Route) over
+// the user's installed, signed-in Claude Code client. No shipped profile or
+// preset mounts it (optional.yml), so a default dsh sends nothing off the
+// machine; a configuration layer inserts it, and cli.headless's route config
+// (or the SDK's session/model/set) selects it.
+const ClaudeCodeName = "llm.claude-code"
+
+// ClaudeCodeConfig is llm.claude-code's configuration. It has no sandbox field:
+// the one unconfined-helper exemption the client needs is compiled in
+// (unconfinedHelpers), so no layer can widen it.
+type ClaudeCodeConfig struct {
+	// Program is the client's absolute path; empty looks up "claude" on the
+	// child's PATH.
+	Program string `json:"program,omitempty"`
+	// Models are the route's model names; empty is the client's aliases
+	// (claudecode.Models). A name of claudecode.Models keeps its efforts.
+	Models []string `json:"models,omitempty"`
+	// TempDir is the parent of the attempt directories; empty is the system's.
+	TempDir string `json:"tempDir,omitempty"`
+	// Env are extra variables for the client. A name the secret store reports
+	// as a secret name is refused, as is one the route removes.
+	Env map[string]string `json:"env,omitempty"`
+	// MaxConcurrent caps the route's concurrent attempts; zero is uncapped.
+	MaxConcurrent int `json:"maxConcurrent,omitempty"`
+}
+
+// claudeCodeReason is why the client runs unconfined.
+const claudeCodeReason = "the signed-in Claude Code client needs its own configuration home and network (DH-D-LLM-12, DH-ADR-LLM-10)"
+
+// unconfinedHelpers are the helper kinds a release item lets run unconfined,
+// with their reasons: only the claude-code client (INV-G2). A release item
+// builds its helper resolver from this map and nothing else.
+var unconfinedHelpers = map[string]string{string(claudecode.RouteID): claudeCodeReason}
+
+// claudeCodeEnv is cfg.Env as NAME=value entries in name order, each name
+// checked against the secret store.
+func claudeCodeEnv(env map[string]string, secrets *secret.Store) ([]string, error) {
+	out := make([]string, 0, len(env))
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		if secrets.IsSecretName(name) {
+			return nil, fmt.Errorf("%s: env %q is a secret name; the client never gets a secret from configuration", ClaudeCodeName, name)
+		}
+		out = append(out, name+"="+env[name])
+	}
+	return out, nil
+}
+
+// claudeCodeModels maps names onto the route's models.
+func claudeCodeModels(names []string) []llm.Model {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]llm.Model, 0, len(names))
+	for _, n := range names {
+		m := llm.Model{Name: n}
+		if i := slices.IndexFunc(claudecode.Models, func(k llm.Model) bool { return k.Name == n }); i >= 0 {
+			m = claudecode.Models[i]
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+var claudeCode = cordis.Define(ClaudeCodeName, func(ctx *cordis.Context, cfg ClaudeCodeConfig) error {
+	rt, err := llm.RuntimeKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	secrets, err := secret.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.Program != "" && !filepath.IsAbs(cfg.Program) {
+		return fmt.Errorf("%s: program %q is not an absolute path", ClaudeCodeName, cfg.Program)
+	}
+	if cfg.TempDir != "" && !filepath.IsAbs(cfg.TempDir) {
+		return fmt.Errorf("%s: tempDir %q is not an absolute path", ClaudeCodeName, cfg.TempDir)
+	}
+	if cfg.MaxConcurrent < 0 {
+		return fmt.Errorf("%s: maxConcurrent %d is negative", ClaudeCodeName, cfg.MaxConcurrent)
+	}
+	// The stored references are named first, so a stored secret's variable is
+	// refused in env and removed from the client's environment.
+	if err := secrets.NameStored(ctx.Lifetime()); err != nil {
+		return fmt.Errorf("%s: reading the stored secret names: %w", ClaudeCodeName, err)
+	}
+	env, err := claudeCodeEnv(cfg.Env, secrets)
+	if err != nil {
+		return err
+	}
+	res, err := ops.HelperResolver(ctx, unconfinedHelpers)
+	if err != nil {
+		return err
+	}
+	route, err := claudecode.Route(claudecode.Config{
+		Program: cfg.Program, Models: claudeCodeModels(cfg.Models), Env: env, Secrets: secrets,
+		TempDir: cfg.TempDir, MaxConcurrent: cfg.MaxConcurrent, Sandbox: res,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", ClaudeCodeName, err)
+	}
+	_, err = ctx.Effect("llm.claude-code.register", func() (cordis.Disposer, error) {
+		reg, err := rt.Register(ClaudeCodeName, route)
+		if err != nil {
+			return nil, err
+		}
+		return func() error { reg.Close(); return nil }, nil
+	})
+	return err
+}, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name()))
+
+// claudeCodeItem is the llm.claude-code catalogue item.
+func claudeCodeItem() catalog.Item {
+	return catalog.Item{Name: ClaudeCodeName, Component: claudeCode, Config: reflect.TypeFor[ClaudeCodeConfig]()}
+}
