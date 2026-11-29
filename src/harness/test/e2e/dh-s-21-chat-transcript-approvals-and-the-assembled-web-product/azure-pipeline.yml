@@ -24,8 +24,8 @@
 #                   same temp home after its holder was killed (TC-12g, TC-14s).
 #   embedded_asset_audit Stage 4.11: embedded asset audit -- the embedded tree
 #                   against its manifest and drawn pages, the manifest counted in
-#                   the 2 MiB budget, a padded copy over it, the SVG-namespace
-#                   allow-list, and a stray extra.js fixture (TC-14a).
+#                   the 2 MiB budget, padded copies at and over it, no body
+#                   holding http:// or https://, and a stray extra.js fixture (TC-14a).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the

@@ -31,9 +31,9 @@
 #   embedded-asset-audit Stage 4.11: embedded asset audit -- the real embedded
 #                   ui/assets tree against its manifest and the pages the real
 #                   routes draw, the manifest counted in the 2 MiB budget, a
-#                   padded fstest.MapFS copy over it, the only http:// the
-#                   committed SVG-namespace allow-list, and a stray extra.js in a
-#                   fixture embed.FS (TC-14a).
+#                   padded fstest.MapFS copy at and one byte over it through
+#                   product.Audit, no body holding http:// or https://, and a stray
+#                   extra.js in a fixture embed.FS (TC-14a).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
