@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,6 +15,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -22,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -76,16 +80,43 @@ func (stubPrompt) Render(a prompt.Assembly) (string, error) { return a.Sections[
 // rig is the commands over a driven registry on a SQLite store at path and the
 // fake model serving turns in order.
 type rig struct {
-	t     *testing.T
-	reg   agent.Registry
-	svc   session.Service
-	st    *sqlite.Store
-	tr    *model.Transport
-	cmds  conversation.Commands
-	close func()
+	t       *testing.T
+	root    *cordis.Context
+	reg     agent.Registry
+	svc     session.Service
+	st      *sqlite.Store
+	tr      *model.Transport
+	views   *views.Registry
+	presets *agentpreset.Registry
+	cmds    conversation.Commands
+	close   func()
 }
 
+// testConfig offers the fake model's one route and model (H-5).
+var testConfig = conversation.Config{Route: route, Models: []string{model.ModelName}}
+
 func newRig(t *testing.T, path string, turns ...model.Turn) *rig {
+	t.Helper()
+	r := newEnv(t, path, turns...)
+	r.cmds = r.commands()
+	return r
+}
+
+// commands is a Commands over r, as a host restarted over its services builds.
+func (r *rig) commands() conversation.Commands {
+	r.t.Helper()
+	cmds, err := conversation.New(conversation.Options{Owner: r.root, Agents: r.reg, Sessions: r.svc, Store: r.st,
+		Presets: r.presets, Views: r.views, Config: testConfig})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return cmds
+}
+
+// newEnv is the services the commands run over: a driven registry on a SQLite
+// store at path whose folds the registry r.views keeps, the presets test-preset
+// (the default) and other, and the fake model serving turns in order.
+func newEnv(t *testing.T, path string, turns ...model.Turn) *rig {
 	t.Helper()
 	ctx := context.Background()
 	st, err := sqlite.Open(ctx, path)
@@ -113,23 +144,25 @@ func newRig(t *testing.T, path string, turns ...model.Turn) *rig {
 		tsvc, err = tools.Key.Get(c)
 		return err
 	})).Wait())
-	svc := session.NewService(root, st, session.Config{})
+	folds := views.New()
+	svc := session.NewService(root, st, session.Config{Folder: folds})
 	reg := agent.NewRegistry(root)
 	rt := llm.New()
 	tr := model.NewTransport(t, turns...)
 	model.Register(t, rt, route, tr)
+	scopes := scope.NewTable(root)
 	var drvCtx *cordis.Context
 	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
 	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: drvCtx, Sessions: svc, Scopes: scope.NewTable(root), Models: rt, Tools: tsvc, Prompt: stubPrompt{},
+		Context: drvCtx, Sessions: svc, Scopes: scopes, Models: rt, Tools: tsvc, Prompt: stubPrompt{},
 	}))
 	must(reg.SetFactory(root, f))
-	cmds, err := conversation.New(conversation.Options{Owner: root, Agents: reg, Sessions: svc, Store: st,
-		Config: conversation.Config{Route: route, Models: []string{model.ModelName}}})
-	if err != nil {
+	cat := must(catalog.Build([]catalog.Item{{Name: "session.scope", Component: scope.Component}}))
+	presets := must(agentpreset.New(root, agentpreset.Options{Catalogue: cat, Scopes: scopes, Version: "test"}))
+	if err := presets.Load(agentpreset.Config{Default: "test-preset"}, []agentpreset.Declaration{{ID: "test-preset"}, {ID: "other"}}); err != nil {
 		t.Fatal(err)
 	}
-	return &rig{t: t, reg: reg, svc: svc, st: st, tr: tr, cmds: cmds, close: closeAll}
+	return &rig{t: t, root: root, reg: reg, svc: svc, st: st, tr: tr, views: folds, presets: presets, close: closeAll}
 }
 
 func dbPath(t *testing.T) string {
@@ -285,10 +318,28 @@ func TestBlankSessionReusedUnderLease(t *testing.T) {
 	if len(page.Summaries) != 1 {
 		t.Errorf("store holds %d sessions, want 1", len(page.Summaries))
 	}
+	// Commands built again over the same services, with nothing cached, find
+	// the blank in the store and take it up.
+	if d, err := r.commands().Create(ctx, conversation.CreateRequest{Workspace: ws}); err != nil || d.Session != a || !d.Reused {
+		t.Errorf("create by fresh commands = %+v, %v; want %s reused", d, err, a)
+	}
 	// Another preset is not served by the blank: a new session runs it.
 	c, err := r.cmds.Create(ctx, conversation.CreateRequest{Workspace: ws, Preset: "other"})
 	if err != nil || c.Session == a || c.Reused {
 		t.Errorf("create with another preset = %+v, %v; want a new session", c, err)
+	}
+	// Without a fold registry (no session.views item in the build yet) the fold
+	// is read from the log, and the blank is still found and reused.
+	bare, err := conversation.New(conversation.Options{Owner: r.root, Agents: r.reg, Sessions: r.svc, Store: r.st,
+		Presets: r.presets, Config: testConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cont := must(bare.Continuation(ctx, a)); !cont.Blank || !cont.Lease.Held || cont.Preset != "test-preset" {
+		t.Errorf("log-folded continuation = %+v, want the blank, leased, under test-preset", cont)
+	}
+	if e, err := bare.Create(ctx, conversation.CreateRequest{Workspace: ws}); err != nil || e.Session != a || !e.Reused {
+		t.Errorf("create without a fold registry = %+v, %v; want %s reused", e, err, a)
 	}
 }
 
@@ -379,5 +430,107 @@ func TestHeldOpenModelAndSkill(t *testing.T) {
 	}
 	if got := r.cmds.Completions(conversation.CompletionSkill, ""); got == nil || len(got) != 0 {
 		t.Errorf("skill completions = %#v, want an empty list", got)
+	}
+}
+
+// The continuation fold is checkpointed with the log: after the store reopens,
+// its row holds the model chosen at Create, though the session closed before
+// any prompt, and the restored session prompts with that model.
+func TestContinuationCheckpointSurvivesReopen(t *testing.T) {
+	ctx := testCtx(t)
+	path := dbPath(t)
+	r := newRig(t, path)
+	ws := t.TempDir()
+	id := r.create(ctx, ws)
+	r.close()
+
+	r2 := newRig(t, path, replies(t, 1)...)
+	rs, release, err := r2.svc.OpenRead(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok := rs.(session.Checkpointed)
+	if !ok {
+		release()
+		t.Fatal("a SQLite read session lists no checkpoints")
+	}
+	cps := must(cp.Checkpoints(ctx))
+	stored, v := views.StoredState(conversation.ContinuationView(), rs.Header(), cps, rs.Len())
+	release()
+	if v.State != views.Current {
+		t.Fatalf("stored continuation row is %v, want current", v.State)
+	}
+	if stored.Session != id || stored.Workspace != ws || stored.Preset != "test-preset" || !stored.Blank ||
+		stored.Model.Route != route || stored.Model.Model != model.ModelName {
+		t.Errorf("stored row = %+v, want the blank session with its preset and model", stored)
+	}
+	r2.prompt(ctx, id, "r1", "hello")
+	r2.settle(ctx, id, 1)
+	cont := must(r2.cmds.Continuation(ctx, id))
+	if cont.Blank || cont.Failure != "" || cont.Model.Model != model.ModelName {
+		t.Errorf("fold after the first turn = %+v, want a completed turn on the chosen model", cont)
+	}
+}
+
+// A fork boundary past the log, or inside a running turn, is refused as
+// invalid (400), never an internal error.
+func TestForkRefusesInvalidBoundaries(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), replies(t, 1)...)
+	sid := r.create(ctx, t.TempDir())
+	r.prompt(ctx, sid, "r1", "first")
+	r.settle(ctx, sid, 1)
+	evs := r.events(ctx, sid)
+	start := event.Seq(0)
+	for _, ev := range evs {
+		if ev.Type() == event.TurnStartType.Name() {
+			start = ev.Seq()
+		}
+	}
+	for _, at := range []event.Seq{event.Seq(len(evs)), event.Seq(len(evs)) + 10, start} {
+		_, err := r.cmds.Fork(ctx, conversation.ForkRequest{Session: sid, At: at})
+		if !errors.Is(err, conversation.ErrInvalid) || conversation.Map(err).Status != http.StatusBadRequest {
+			t.Errorf("fork at %d: %v, want invalid (400)", at, err)
+		}
+	}
+}
+
+// The component waits for the preset registry however late it is provided,
+// and the commands then bind the requested preset.
+func TestComponentWaitsForPresetsAndBinds(t *testing.T) {
+	ctx := testCtx(t)
+	r := newEnv(t, dbPath(t))
+	for _, p := range []func() error{
+		func() error { _, err := agent.Agents.Provide(r.root, r.reg); return err },
+		func() error { _, err := session.Key.Provide(r.root, r.svc); return err },
+		func() error { _, err := session.StoreKey.Provide(r.root, store.Store(r.st)); return err },
+		func() error { _, err := views.Key.Provide(r.root, r.views); return err },
+	} {
+		if err := p(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fb := must(r.root.Use(conversation.Component, testConfig))
+	if err := fb.Wait(); err != nil || fb.State() != cordis.Pending {
+		t.Fatalf("without presets: state %v, %v; want pending", fb.State(), err)
+	}
+	if _, err := agentpreset.Key.Provide(r.root, r.presets); err != nil {
+		t.Fatal(err)
+	}
+	if err := fb.Wait(); err != nil || fb.State() != cordis.Active {
+		t.Fatalf("with presets: state %v, %v; want active", fb.State(), err)
+	}
+	var cmds conversation.Commands
+	must(0, must(r.root.Inject([]string{conversation.Key.Name()}, func(c *cordis.Context) (err error) {
+		cmds, err = conversation.Key.Get(c)
+		return err
+	})).Wait())
+	c := must(cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "other"}))
+	s, ok := r.svc.Get(c.Session)
+	if !ok {
+		t.Fatalf("session %s is not live", c.Session)
+	}
+	if b := must(agentpreset.BindingOf(ctx, s)); b.Preset != "other" || b.Cause != agentpreset.CauseCreate {
+		t.Errorf("binding = %+v, want preset other bound at create", b)
 	}
 }

@@ -108,8 +108,3 @@ func ContinuationView() views.Definition[Continuation] {
 		},
 	}
 }
-
-// RegisterView registers the continuation fold in r, area A06's registry.
-func RegisterView(r *views.Registry) (views.Handle[Continuation], error) {
-	return views.Register(r, ContinuationView())
-}

@@ -29,27 +29,24 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 		return Created{}, err
 	}
 	preset := r.Preset
-	if preset == "" && c.o.Presets != nil {
+	if preset == "" {
 		preset = c.o.Presets.Default()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if id, ok := c.blanks[ws]; ok {
-		a, reuse, err := c.reusable(ctx, id, preset)
-		if err != nil {
-			return Created{}, err
-		}
-		if reuse {
-			if r.Model.Route != "" {
-				if _, err := agent.SelectModel(ctx, a, r.Model); err != nil {
-					return Created{}, err
-				}
-			}
-			return Created{Session: id, Reused: true}, nil
-		}
-		delete(c.blanks, ws)
+	a, id, err := c.blank(ctx, ws, preset)
+	if err != nil {
+		return Created{}, err
 	}
-	id := c.o.NewID()
+	if a != nil {
+		if r.Model.Route != "" {
+			if _, err := agent.SelectModel(ctx, a, r.Model); err != nil {
+				return Created{}, err
+			}
+		}
+		return Created{Session: id, Reused: true}, nil
+	}
+	id = c.o.NewID()
 	h, err := c.o.Agents.Create(c.o.Owner, agent.CreateOptions{
 		Session: id, Preset: preset, Cwd: ws, Model: r.Model, Setup: c.setup(ctx, preset, agentpreset.CauseCreate),
 	})
@@ -57,29 +54,53 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 		return Created{}, err
 	}
 	c.handles[id] = h
-	c.blanks[ws] = id
+	// The creation options' selection lives only in the agent's memory: record
+	// it, so a session closed before its first turn resumes with it.
+	if r.Model.Route != "" {
+		if _, err := agent.SelectModel(ctx, h.Agent(), r.Model); err != nil {
+			return Created{}, err
+		}
+	}
 	return Created{Session: id}, nil
 }
 
-// reusable is the live agent of the blank id when it may be taken up again.
-func (c *commands) reusable(ctx context.Context, id session.ID, preset string) (agent.Agent, bool, error) {
-	a, live := c.o.Agents.Get(id)
-	if _, ours := c.handles[id]; !live || !ours {
-		return nil, false, nil
+// blank is the workspace's blank session Create takes up again, nil when there
+// is none: a stored session of ws whose writer lease this host's live agent
+// holds, which is no subagent's, and whose fold, re-read under c.mu, is blank
+// and names preset. A session another holder writes is never taken.
+func (c *commands) blank(ctx context.Context, ws, preset string) (agent.Agent, session.ID, error) {
+	for q := (store.Query{Cwd: ws, Limit: store.MaxPage}); ; {
+		page, err := c.o.Store.List(ctx, q)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, s := range page.Summaries {
+			if s.Holder == nil || s.Header.Origin == "subagent" || s.Header.ForkSource != "" {
+				continue
+			}
+			id := session.ID(s.Header.ID)
+			a, live := c.o.Agents.Get(id)
+			if !live {
+				continue
+			}
+			cont, err := c.Continuation(ctx, id)
+			if err != nil {
+				return nil, "", err
+			}
+			if cont.Blank && cont.Lease.Held && cont.Preset == preset {
+				return a, id, nil
+			}
+		}
+		if page.Next == "" {
+			return nil, "", nil
+		}
+		q.Cursor = page.Next
 	}
-	cont, err := c.Continuation(ctx, id)
-	if err != nil {
-		return nil, false, err
-	}
-	return a, cont.Blank && cont.Lease.Held && cont.Preset == preset, nil
 }
 
 // setup binds a new or resumed agent to its preset before it goes live, as the
-// headless carrier does; with no registry it binds nothing.
+// headless carrier does.
 func (c *commands) setup(ctx context.Context, preset string, cause agentpreset.Cause) agent.SetupFunc {
-	if c.o.Presets == nil {
-		return nil
-	}
 	return func(sc *cordis.Context, a agent.Agent) (func() error, error) {
 		s, live := c.o.Sessions.Get(a.Ref().Session)
 		own, ok := scopeOf(a)
@@ -194,17 +215,43 @@ func send(ctx context.Context, a agent.Agent, list agent.List, m agent.InboxMess
 	return Receipt{Session: id, Message: rec.MessageID, Seq: rec.Seq}, nil
 }
 
-// Continuation is id's fold refolded from its log, with the store's lease.
+// Continuation is id's continuation fold, read through the fold registry: a
+// live session's from memory, a closed one's from its stored checkpoint row and
+// the log after it; with no registry, folded from the log. The lease is the
+// store's.
 func (c *commands) Continuation(ctx context.Context, id session.ID) (Continuation, error) {
 	sum, err := c.o.Store.Stat(ctx, string(id))
 	if err != nil {
 		return Continuation{}, err
 	}
-	hdr, evs, err := c.read(ctx, id)
+	if c.o.Views == nil {
+		hdr, evs, err := c.read(ctx, id)
+		if err != nil {
+			return Continuation{}, err
+		}
+		cont := views.Refold(ContinuationView(), hdr, evs)
+		cont.Lease = Lease{Epoch: sum.LeaseEpoch, Held: sum.Holder != nil}
+		return cont, nil
+	}
+	var rs session.ReadSession
+	if s, ok := c.o.Sessions.Get(id); ok {
+		rs = s
+	} else {
+		h, release, err := c.o.Sessions.OpenRead(ctx, id)
+		if err != nil {
+			return Continuation{}, err
+		}
+		defer release()
+		rs = h
+	}
+	snap, err := c.o.Views.Read(ctx, rs, FoldKey)
 	if err != nil {
 		return Continuation{}, err
 	}
-	cont := views.Refold(ContinuationView(), hdr, evs)
+	cont, err := c.fold.Get(snap)
+	if err != nil {
+		return Continuation{}, err
+	}
 	cont.Lease = Lease{Epoch: sum.LeaseEpoch, Held: sum.Holder != nil}
 	return cont, nil
 }
@@ -248,12 +295,12 @@ func (c *commands) Fork(ctx context.Context, r ForkRequest) (Forked, error) {
 			return Forked{}, errorf(CodeInvalid, "session %q has no completed turn to fork at", r.Session)
 		}
 	}
-	upto := evs
-	for i, ev := range evs {
-		if ev.Seq() > at {
-			upto = evs[:i]
-			break
-		}
+	if int(at) >= len(evs) {
+		return Forked{}, errorf(CodeInvalid, "session %q has no seq %d to fork at: its log ends at %d", r.Session, at, len(evs))
+	}
+	upto := evs[:at+1]
+	if t, open := views.Refold(views.TurnIndexView(), hdr, upto).Open(); open {
+		return Forked{}, errorf(CodeInvalid, "session %q: seq %d is inside turn %d, which ends later", r.Session, at, t.Turn)
 	}
 	cont := views.Refold(ContinuationView(), hdr, upto)
 	if !seat.counted {

@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 )
 
 // Receipt proves a prompt's admission (architecture.md sec. 4): Message is the
@@ -192,19 +193,26 @@ type Options struct {
 	Agents   agent.Registry
 	Sessions session.Service
 	Store    store.Store
-	// Presets is the agent preset registry; nil binds none.
+	// Presets is the agent preset registry each new or resumed agent is bound
+	// through; required.
 	Presets *agentpreset.Registry
-	Config  Config
+	// Views is the process's fold registry (views.Key); New registers the
+	// continuation fold in it, and the session service's Folder keeps its
+	// checkpoint rows. Nil (no session.views in this build) folds the log on
+	// each read.
+	Views  *views.Registry
+	Config Config
 	// NewID mints a session id; nil is ses_ and 32 hex digits.
 	NewID func() session.ID
 }
 
 type commands struct {
-	o   Options
-	cfg Config
+	o    Options
+	cfg  Config
+	fold views.Handle[Continuation]
 
+	// mu serializes Create's pick of a blank and holds the handles.
 	mu      sync.Mutex
-	blanks  map[string]session.ID
 	handles map[session.ID]agent.Handle
 	// resume serializes MayResume: concurrent prompts resume a session once.
 	resume sync.Mutex
@@ -225,8 +233,8 @@ type forkSeat struct {
 
 // New is the commands over o.
 func New(o Options) (Commands, error) {
-	if o.Owner == nil || o.Agents == nil || o.Sessions == nil || o.Store == nil {
-		return nil, errorf(CodeInvalid, "commands need an owner, the agents, the sessions and the store")
+	if o.Owner == nil || o.Agents == nil || o.Sessions == nil || o.Store == nil || o.Presets == nil {
+		return nil, errorf(CodeInvalid, "commands need an owner, the agents, the sessions, the store and the presets")
 	}
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
@@ -234,8 +242,15 @@ func New(o Options) (Commands, error) {
 	if o.NewID == nil {
 		o.NewID = newID
 	}
-	return &commands{o: o, cfg: o.Config.WithDefaults(), blanks: map[string]session.ID{},
-		handles: map[session.ID]agent.Handle{}, forks: map[session.ID]*forkSeat{}}, nil
+	c := &commands{o: o, cfg: o.Config.WithDefaults(), handles: map[session.ID]agent.Handle{}, forks: map[session.ID]*forkSeat{}}
+	if o.Views != nil {
+		fold, err := views.Ensure(o.Views, ContinuationView())
+		if err != nil {
+			return nil, fmt.Errorf("conversation: register the continuation fold: %w", err)
+		}
+		c.fold = fold
+	}
+	return c, nil
 }
 
 func newID() session.ID {
