@@ -7,7 +7,9 @@
 #   harness the dsh harness quality gate (tools/harness-gate, DH-D-TOOLCHAIN-4) on
 #           hosted Linux and Windows with cgo on for -race and the floor toolchain
 #           of src/harness/go.mod, plus the keyless release rehearsal
-#           (DH-D-TOOLCHAIN-5) on Linux; the gate output is uploaded. These hosted
+#           (DH-D-TOOLCHAIN-5) on Linux; the gate output is uploaded. The gate only
+#           vets the e2e layer, so the job also runs the DH-S-20 Stage 3.8 e2e
+#           suite (keyboard commands and keymap). These hosted
 #           lanes are regression signals only: under decision platforms-windows-wsl
 #           (docs/stories/harness-DSH-M1/decisions.md) the evidence of record is the
 #           local Windows and WSL lanes (tools/harness-gate/lanes/), and macOS is out

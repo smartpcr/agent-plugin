@@ -46,6 +46,10 @@ const (
 	RegionNav     = "shell.nav"
 	RegionHeader  = "shell.header"
 	RegionAside   = "shell.aside"
+	// RegionKeys fills the hidden #ui-keys with the shortcut table the stream
+	// script dispatches from. ui.keys declares it (a One region it alone writes);
+	// undeclared, #ui-keys is empty.
+	RegionKeys = "shell.keys"
 )
 
 // Env is the view environment of r for principal p, outside a route handler
@@ -595,6 +599,7 @@ type layout struct {
 	ImportMap                         ui.SafeHTML
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
+	Keys                              ui.SafeHTML
 }
 
 // htmxConfig is the htmx configuration the page carries: no eval, no script in
@@ -616,7 +621,7 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <div id="dialogs"></div>
 <div id="announce" role="status" aria-live="polite"></div>
 {{.State.HTML}}
-<div id="ui-keys" hidden></div>
+<div id="ui-keys" hidden>{{.Keys.HTML}}</div>
 </body>
 </html>
 {{end}}`))
@@ -666,6 +671,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		Nav:       s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
 		Header:    s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
 		Aside:     s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
+		Keys:      s.RenderRegion(ctx, rq, RegionKeys, sc, ui.SafeHTML{}),
 	})
 	if err != nil {
 		return err
