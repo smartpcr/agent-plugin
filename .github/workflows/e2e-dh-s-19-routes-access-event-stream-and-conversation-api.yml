@@ -319,7 +319,7 @@ jobs:
           mkdir -p artifacts/e2e
           log=artifacts/e2e/dh-s-19-conversation-commands-${{ matrix.os }}.txt
           echo "commit ${GITHUB_SHA}" | tee "$log"
-          go -C src/harness test -tags e2e -race -v -timeout 15m \
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m \
             -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_conversation_commands$' \
             ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
