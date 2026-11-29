@@ -59,7 +59,7 @@ func TestButtonNeedsAccessibleName(t *testing.T) {
 				t.Errorf("%s: %s\nlacks %s", c.env.Lang, got, want)
 			}
 		}
-		if err := Lint(got); err != nil {
+		if err := Lint(onPage(got)); err != nil {
 			t.Errorf("%s: lint: %v", c.env.Lang, err)
 		}
 	}
@@ -228,6 +228,17 @@ func examples(text func(string) Text) map[string]Validator {
 	}
 }
 
+// pageContext is what the page around an example fragment holds: the shell's
+// #main swap target and the confirm dialog and popover the examples name. Lint
+// checks every id reference against the whole page, so a fragment is linted in
+// it rather than alone.
+const pageContext = `<main id="main"></main>` +
+	`<div id="confirm-1" role="dialog" aria-label="confirm"></div>` +
+	`<div id="menu-1-pop" popover></div>`
+
+// onPage places fragment on a page with pageContext.
+func onPage(fragment string) string { return fragment + pageContext }
+
 func names(m map[string]Validator) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -251,7 +262,7 @@ func TestExamplesPassLint(t *testing.T) {
 				t.Errorf("%s %s: %v", name, env.Lang, err)
 				continue
 			}
-			if err := Lint(w.String()); err != nil {
+			if err := Lint(onPage(w.String())); err != nil {
 				t.Errorf("%s %s: %v\n%s", name, env.Lang, err, w.String())
 			}
 		}
