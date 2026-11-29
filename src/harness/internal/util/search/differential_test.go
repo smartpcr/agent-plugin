@@ -251,3 +251,93 @@ func entryNames(es []fs.DirEntry) string {
 	slices.Sort(out)
 	return strings.Join(out, ",")
 }
+
+// writeFiles writes files into a new temporary directory and returns it.
+func writeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		f := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// wrap is p with each side passed through w.
+func (p pair) wrap(w func(Source) Source) pair { return pair{w(p.changed), w(p.ref)} }
+
+// TestDifferentialContractFixtures runs the fixtures of the other search
+// contract tests through both paths: the ignore-rule table, unreadable and
+// oversized ignore files, long lines, the byte budget under out-of-order
+// scheduling, and cancellation once the walk is done.
+func TestDifferentialContractFixtures(t *testing.T) {
+	t.Run("ignore rules", func(t *testing.T) {
+		for _, c := range ignoreRuleCases {
+			p := pairOf(t, writeFiles(t, c.files))
+			p.filesBoth(t, FilesQuery{})
+			p.filesBoth(t, FilesQuery{Hidden: true})
+			p.grepBoth(t, GrepQuery{Pattern: "^"})
+		}
+	})
+	t.Run("ignore file failures", func(t *testing.T) {
+		files := withIgnore(map[string]string{"keep.txt": "k\n", "build/out.txt": "o\n", "sub/a.txt": "a\n"})
+		unreadable := pairOf(t, writeFiles(t, files)).wrap(func(s Source) Source {
+			return failing{s, map[string]bool{".gitignore": true}}
+		})
+		files["sub/.gitignore"] = strings.Repeat("# padding\n", maxIgnoreSize/10+1) + "a.txt\n"
+		oversized := pairOf(t, writeFiles(t, files))
+		for _, p := range []pair{unreadable, oversized} {
+			p.filesBoth(t, FilesQuery{})
+			p.grepBoth(t, GrepQuery{Pattern: "."})
+		}
+	})
+	t.Run("long line", func(t *testing.T) {
+		big := strings.Repeat("a", maxScanLine+10)
+		p := pairOf(t, writeFiles(t, map[string]string{"beyond": big + "needle\nshort needle\n", "anchor": big + "b\n"}))
+		for _, q := range []GrepQuery{{Pattern: "needle"}, {Pattern: "a$"}, {Pattern: "needle", Root: "beyond"}, {Pattern: "needle", Limits: Limits{MaxBytes: maxScanLine / 2}}} {
+			p.grepBoth(t, q)
+		}
+	})
+	t.Run("byte budget", func(t *testing.T) {
+		files := map[string]string{}
+		for _, name := range []string{"a", "b", "c", "d", "e"} {
+			files[name] = strings.Repeat("hay\n", 15) + strings.Repeat("needle "+name+"\n", 5)
+		}
+		base := pairOf(t, writeFiles(t, files))
+		for _, output := range []Output{OutputLines, OutputCounts, OutputFiles} {
+			p := base.wrap(func(s Source) Source { return &lagging{Source: s, first: "a", others: 4, go_: make(chan struct{})} })
+			p.grepBoth(t, GrepQuery{Pattern: "needle", Output: output, Limits: Limits{MaxBytes: 250}})
+		}
+	})
+	t.Run("cancel after walk", func(t *testing.T) {
+		p := pairOf(t, writeFiles(t, map[string]string{"a.txt": "needle\n"}))
+		run := func(l Local, src Source) string {
+			s := &stalled{Source: src, opened: make(chan struct{}), release: make(chan struct{}, 1)}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			type out struct {
+				sum Summary
+				err error
+			}
+			done := make(chan out, 1)
+			go func() {
+				l.Workers = 1
+				sum, err := l.Grep(ctx, GrepQuery{From: s, Pattern: "needle"}, func(Match) bool { return true })
+				done <- out{sum, err}
+			}()
+			<-s.opened
+			cancel()
+			s.release <- struct{}{}
+			got := <-done
+			return fmt.Sprintf("%+v %v", got.sum, got.err)
+		}
+		if got, want := run(Local{}, p.changed), run(reference, p.ref); got != want {
+			t.Fatalf("cancelled: %s; reference %s", got, want)
+		}
+	})
+}

@@ -208,3 +208,33 @@ func TestHandleCacheEviction(t *testing.T) {
 		t.Fatal("the root handle was closed")
 	}
 }
+
+// TestReferenceOptionListsSerially: Local{noReadAhead: true} is the reference
+// walk the differential tests compare against, so through both Files and Grep it
+// runs one listing at once, and the default Local runs several.
+func TestReferenceOptionListsSerially(t *testing.T) {
+	ctx := context.Background()
+	slow := func(string) time.Duration { return time.Millisecond }
+	for _, c := range []struct {
+		name string
+		l    Local
+		ref  bool
+	}{{"reference", Local{noReadAhead: true}, true}, {"default", Local{}, false}} {
+		if got := c.l.readAhead(); (got == 0) != c.ref {
+			t.Fatalf("%s: readAhead() = %d", c.name, got)
+		}
+		files := &slowSource{fsys: wideTree(), delay: slow}
+		if _, err := c.l.Files(ctx, FilesQuery{From: files, NoIgnore: true}, func(string) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		grep := &slowSource{fsys: wideTree(), delay: slow}
+		if _, err := c.l.Grep(ctx, GrepQuery{From: grep, Pattern: "x", NoIgnore: true}, func(Match) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		for op, s := range map[string]*slowSource{"Files": files, "Grep": grep} {
+			if m := s.most.Load(); c.ref && m != 1 || !c.ref && m < 2 {
+				t.Errorf("%s %s: %d listings at once", c.name, op, m)
+			}
+		}
+	}
+}

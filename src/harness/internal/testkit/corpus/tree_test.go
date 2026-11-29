@@ -154,6 +154,9 @@ func TestParseTreeShapeRejects(t *testing.T) {
 		"no root file":  strings.Replace(strings.Replace(good, `"depth":1,"dirs":1,"files":1`, `"depth":1,"dirs":1,"files":0`, 1), `"depth":2,"dirs":0,"files":1`, `"depth":2,"dirs":0,"files":2`, 1),
 		"orphan depth":  strings.Replace(strings.Replace(good, `"dirs":1,"depthHistogram"`, `"dirs":0,"depthHistogram"`, 1), `"depth":1,"dirs":1`, `"depth":1,"dirs":0`, 1),
 		"no lines":      strings.Replace(good, `"lines":["// TODO x"]`, `"lines":[]`, 1),
+		"fan-out bits":  strings.Replace(good, `"extensions"`, `"fanoutHistogram":[{"bits":65,"dirs":1}],"extensions"`, 1),
+		"fan-out neg":   strings.Replace(good, `"extensions"`, `"fanoutHistogram":[{"bits":-1,"dirs":1}],"extensions"`, 1),
+		"fan-out dirs":  strings.Replace(good, `"extensions"`, `"fanoutHistogram":[{"bits":3,"dirs":-1}],"extensions"`, 1),
 	} {
 		if _, err := ParseTreeShape([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted", name)

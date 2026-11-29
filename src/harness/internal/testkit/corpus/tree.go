@@ -122,6 +122,11 @@ func ParseTreeShape(b []byte) (*TreeShape, error) {
 		}
 		sizes += z.Files
 	}
+	for _, f := range s.FanoutHistogram {
+		if f.Bits < 0 || f.Bits > 40 || f.Dirs < 0 {
+			return nil, fmt.Errorf("corpus: tree shape: fan-out bucket %d with %d directories", f.Bits, f.Dirs)
+		}
+	}
 	switch {
 	case s.Files < 1:
 		return nil, errors.New("corpus: tree shape: no files")

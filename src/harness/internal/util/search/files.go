@@ -55,7 +55,7 @@ const defaultReadAhead = 8
 
 func (l Local) readAhead() int {
 	if l.noReadAhead {
-		return defaultReadAhead
+		return 0
 	}
 	return defaultReadAhead
 }
