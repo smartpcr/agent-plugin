@@ -17,7 +17,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
@@ -272,9 +271,6 @@ func init() {
 		catalog.Item{Name: TestCommandName, Component: testCommand},
 		catalog.Item{Name: TestSleepName, Component: testSleep},
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
-		// The keyless replay of a recorded session (DH-D-UTIL-7), driven by
-		// test/replay against this build.
-		catalog.Item{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},
 		// The crash component of the HOST-4 legs: fails at load, or panics or
 		// faults in a diag.Go goroutine (DH-E-HOST-4, K11).
 		catalog.Item{Name: crashtest.Name, Component: crashtest.Component, Config: reflect.TypeFor[crashtest.Config]()})

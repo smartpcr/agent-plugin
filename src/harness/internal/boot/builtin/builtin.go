@@ -33,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	secretfile "github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -169,12 +170,14 @@ func Agent() []catalog.Item {
 	}, agentpreset.Items(nil)...)
 }
 
-// LLM is the llm family's items: the runtime, and the claude-code route item
-// (routes.go), which no shipped profile mounts.
+// LLM is the llm family's items: the runtime, the claude-code route item
+// (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7), which
+// `dsh headless --replay` inserts; no shipped profile mounts either.
 func LLM() []catalog.Item {
 	return []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
 		claudeCodeItem(),
+		{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},
 	}
 }
 

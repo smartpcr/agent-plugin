@@ -3,8 +3,11 @@ package fixture
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 )
 
 // DH-T-UTIL-16: equal identities get equal tokens and a normalised fixture is a
@@ -142,5 +145,42 @@ func TestReadManifest(t *testing.T) {
 	}
 	if _, err := ReadManifest(t.TempDir()); err == nil {
 		t.Error("a missing manifest read")
+	}
+}
+
+// K5: moving the manifest into llm/replay is schema-neutral: every committed
+// scenario.json under src/harness decodes equal through replay.ReadScenario and
+// ReadManifest.
+func TestCommittedManifestsDecodeEqualThroughBothNames(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && d.Name() == replay.ScenarioFile && strings.Contains(filepath.ToSlash(p), "/testdata/") {
+			dirs = append(dirs, filepath.Dir(p))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) == 0 {
+		t.Fatal("no committed scenario.json under src/harness")
+	}
+	for _, dir := range dirs {
+		a, aerr := replay.ReadScenario(dir)
+		b, berr := ReadManifest(dir)
+		if aerr != nil || berr != nil {
+			t.Errorf("%s: %v; %v", dir, aerr, berr)
+			continue
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Errorf("%s: replay.ReadScenario %+v, ReadManifest %+v", dir, a, b)
+		}
 	}
 }

@@ -103,6 +103,15 @@ func (r *runner) once(ctx context.Context) int {
 		return r.fail(err, output.Usage)
 	}
 	task := args.Task
+	var rp *replayRun
+	if args.Replay != "" {
+		var status int
+		if rp, status, err = r.startReplay(args.Replay); rp == nil {
+			return r.fail(err, status)
+		}
+		defer func() { _ = rp.close() }()
+		task = rp.scenario.Input
+	}
 	if args.Command == "" && args.Stdin {
 		if r.inTTY {
 			return r.fail(output.Usagef("no task: give it as words, or pipe it on standard input"), output.Usage)
@@ -122,10 +131,15 @@ func (r *runner) once(ctx context.Context) int {
 	// A command may never reach the model, so it runs without a route; a turn
 	// it hands the agent then fails on the missing route instead.
 	route, err := r.route()
+	if rp != nil {
+		// --replay answers on the route llm.replay registers for the scenario,
+		// whatever cli.headless's route names (INV-G4).
+		route, err = vocab.RouteID(rp.scenario.Route), nil
+	}
 	if err != nil && args.Command == "" {
 		return r.fail(err, output.Failed)
 	}
-	h, status := r.open(ctx, args, route)
+	h, status := r.open(ctx, args, route, rp)
 	if h == nil {
 		return status
 	}
@@ -211,6 +225,11 @@ func (r *runner) once(ctx context.Context) int {
 	if err := r.result(rs.ID(), f); err != nil {
 		return r.fail(err, output.Failed)
 	}
+	if rp != nil {
+		if err := rp.compare(f.played); err != nil {
+			return r.fail(err, output.Failed)
+		}
+	}
 	return status
 }
 
@@ -219,11 +238,16 @@ func (r *runner) once(ctx context.Context) int {
 // preset's tools and prompt sections reach its scope) and to channel cli. A
 // fresh run uses the agent preset registry's default unless --agent-preset
 // names one; a resumed run binds the session's recorded preset, refused with
-// status 5 when it no longer exists or is broken, with no fallback. It returns a
-// nil handle and the status on failure.
-func (r *runner) open(ctx context.Context, args Args, route vocab.RouteID) (agent.Handle, int) {
+// status 5 when it no longer exists or is broken, with no fallback. A --replay
+// run (rp) works in the scenario's workspace copy on the route's own model. It
+// returns a nil handle and the status on failure.
+func (r *runner) open(ctx context.Context, args Args, route vocab.RouteID, rp *replayRun) (agent.Handle, int) {
 	presets, hasPresets := agentpreset.Key.Lookup(r.owner)
 	o := agent.CreateOptions{Model: agent.ModelSelection{Route: route, Model: r.cfg.Model}}
+	cwd := r.data.Cwd
+	if rp != nil {
+		o.Model.Model, cwd = "", rp.workspace
+	}
 	o.Setup = func(sc *cordis.Context, a agent.Agent) (func() error, error) {
 		if hasPresets {
 			if err := r.bindPreset(ctx, presets, sc, a, args); err != nil {
@@ -238,7 +262,7 @@ func (r *runner) open(ctx context.Context, args Args, route vocab.RouteID) (agen
 		o.Session = session.ID(args.Session)
 		h, err = r.agents.Resume(r.owner, o)
 	} else {
-		o.Session, o.Preset, o.Cwd = newID(), args.AgentPreset, r.data.Cwd
+		o.Session, o.Preset, o.Cwd = newID(), args.AgentPreset, cwd
 		if hasPresets && o.Preset == "" {
 			o.Preset = presets.Default()
 		}

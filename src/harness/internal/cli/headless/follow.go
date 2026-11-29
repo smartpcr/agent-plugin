@@ -46,6 +46,7 @@ type follower struct {
 
 	text   string
 	turn   int
+	played int // assistant/message and assistant/attempt events, a replay's script unit
 	reason string
 	err    error
 }
@@ -94,6 +95,9 @@ func (f *follower) drain(ctx context.Context) {
 func (f *follower) handle(e event.Event) {
 	if f.json {
 		f.export(e)
+	}
+	if t := e.Type(); t == "assistant/message" || t == "assistant/attempt" {
+		f.played++
 	}
 	switch e.Type() {
 	case event.RequestHeader.Name():

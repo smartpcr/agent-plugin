@@ -22,6 +22,7 @@ host.stream             A18   -                         host.stream             
 host.web                A18   web.Config                host.web                                         -     all
 human.secrets           A17   file.Config               secret.store                                     -     all
 llm.claude-code         A04   builtin.ClaudeCodeConfig  -                                                -     all
+llm.replay              A04   replay.Config             -                                                -     all
 llm.runtime             A04   -                         llm.runtime                                      -     all
 permission.presets      A17   permission.Config         permission.presets                               -     all
 sandbox.local           A10   local.Config              sandbox                                          -     all

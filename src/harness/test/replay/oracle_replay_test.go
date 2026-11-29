@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	llmreplay "github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
@@ -71,23 +72,109 @@ func keylessEnv(host []string) []string {
 	return out
 }
 
-// scenarios lists the scenario directories under testdata.
-func scenarios(t *testing.T) []string {
-	t.Helper()
-	entries, err := os.ReadDir("testdata")
-	if err != nil {
-		t.Fatal(err)
+// rehearsalReplay is the authored scenario the release rehearsal replays
+// (harness-gate's replay clause); the suite holds its oracles too.
+const rehearsalReplay = "../../internal/testkit/scenarios/testdata/rehearsal-replay"
+
+// kind is what a scenario directory holds.
+type kind string
+
+const (
+	// recorded has a session.jsonl the suite replays.
+	recorded kind = "recorded"
+	// seed is a live scenario whose first session.jsonl the record step
+	// writes into a copy; it has nothing to replay yet.
+	seed kind = "seed"
+	// layered holds its own layer.yml, which play never applies; its stage
+	// test drives it.
+	layered kind = "layered"
+)
+
+// scenarioDir is one discovered scenario directory; err is set when the
+// directory is none of the kinds.
+type scenarioDir struct {
+	dir  string
+	kind kind
+	err  error
+}
+
+// classify says what the scenario directory dir holds.
+func classify(dir string) (kind, error) {
+	if _, err := os.Stat(filepath.Join(dir, "layer.yml")); err == nil {
+		return layered, nil
 	}
+	if _, err := os.Stat(filepath.Join(dir, "session.jsonl")); err == nil {
+		return recorded, nil
+	}
+	s, err := llmreplay.ReadScenario(dir)
+	if err != nil {
+		return "", fmt.Errorf("%s: no session.jsonl and %w", dir, err)
+	}
+	if s.Recording != "live" {
+		return "", fmt.Errorf("%s: a %s scenario has no session.jsonl", dir, s.Recording)
+	}
+	return seed, nil
+}
+
+// discoverIn lists the scenario directories under each root, a root holding
+// a scenario.json being a scenario itself.
+func discoverIn(t *testing.T, roots ...string) []scenarioDir {
+	t.Helper()
 	var dirs []string
-	for _, e := range entries {
-		if e.IsDir() {
-			dirs = append(dirs, filepath.Join("testdata", e.Name()))
+	for _, root := range roots {
+		if _, err := os.Stat(filepath.Join(root, llmreplay.ScenarioFile)); err == nil {
+			dirs = append(dirs, root)
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				dirs = append(dirs, filepath.Join(root, e.Name()))
+			}
 		}
 	}
-	if len(dirs) == 0 {
+	var out []scenarioDir
+	n := 0
+	for _, dir := range dirs {
+		k, err := classify(dir)
+		if k == recorded {
+			n++
+		}
+		out = append(out, scenarioDir{dir: dir, kind: k, err: err})
+	}
+	if n == 0 {
 		t.Fatal("testdata holds no scenario")
 	}
-	return dirs
+	return out
+}
+
+// discover lists the suite's scenario directories.
+func discover(t *testing.T) []scenarioDir {
+	t.Helper()
+	return discoverIn(t, "testdata", rehearsalReplay)
+}
+
+// each runs fn in one subtest per recorded entry; a seed or layered entry is
+// skipped and a broken one fails before fn runs.
+func each(t *testing.T, entries []scenarioDir, fn func(t *testing.T, dir string)) {
+	t.Helper()
+	for _, e := range entries {
+		name := filepath.Base(e.dir)
+		t.Run(name, func(t *testing.T) {
+			switch {
+			case e.err != nil:
+				t.Fatal(e.err)
+			case e.kind == seed:
+				t.Skip(name + " skipped (unrecorded live seed)")
+			case e.kind == layered:
+				t.Skip(name + " skipped (own layer.yml; driven by its stage test)")
+			}
+			fn(t, e.dir)
+		})
+	}
 }
 
 // outcome is one replay's normalised log and requests and its workspace.
@@ -194,37 +281,35 @@ func play(t *testing.T, bin, dir string, refresh bool) outcome {
 func TestReplayMatchesTheCommittedOracle(t *testing.T) {
 	bin := dshbin.Path(t, "testhook")
 	refresh := os.Getenv(RefreshEnv) == "1"
-	for _, dir := range scenarios(t) {
-		t.Run(filepath.Base(dir), func(t *testing.T) {
-			o := play(t, bin, dir, refresh)
-			if refresh {
-				writeOracle(t, dir, o)
-				return
-			}
-			want, err := os.ReadFile(filepath.Join(dir, "log.expected.jsonl"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if d := fixture.Diff("log.expected.jsonl", o.log, want); d != "" {
+	each(t, discover(t), func(t *testing.T, dir string) {
+		o := play(t, bin, dir, refresh)
+		if refresh {
+			writeOracle(t, dir, o)
+			return
+		}
+		want, err := os.ReadFile(filepath.Join(dir, "log.expected.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := fixture.Diff("log.expected.jsonl", o.log, want); d != "" {
+			t.Error(d)
+		}
+		wantReqs, err := fixture.Tree(filepath.Join(dir, "requests.expected"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameKeys(o.requests, wantReqs) {
+			t.Errorf("requests: got %v, want %v", keys(o.requests), keys(wantReqs))
+		}
+		for name, b := range wantReqs {
+			if d := fixture.Diff("requests.expected/"+name, o.requests[name], b); d != "" {
 				t.Error(d)
 			}
-			wantReqs, err := fixture.Tree(filepath.Join(dir, "requests.expected"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !sameKeys(o.requests, wantReqs) {
-				t.Errorf("requests: got %v, want %v", keys(o.requests), keys(wantReqs))
-			}
-			for name, b := range wantReqs {
-				if d := fixture.Diff("requests.expected/"+name, o.requests[name], b); d != "" {
-					t.Error(d)
-				}
-			}
-			if err := fixture.CompareTrees(o.workspace, filepath.Join(dir, "workspace.expected")); err != nil {
-				t.Errorf("workspace:\n%v", err)
-			}
-		})
-	}
+		}
+		if err := fixture.CompareTrees(o.workspace, filepath.Join(dir, "workspace.expected")); err != nil {
+			t.Errorf("workspace:\n%v", err)
+		}
+	})
 }
 
 // DH-T-TOOLCHAIN-1 (keyless): a credential planted in the test's environment
@@ -295,46 +380,44 @@ func TestReplayIsDeterministicAndLeavesTheFixture(t *testing.T) {
 		t.Skip("refreshing rewrites the fixture")
 	}
 	bin := dshbin.Path(t, "testhook")
-	for _, dir := range scenarios(t) {
-		t.Run(filepath.Base(dir), func(t *testing.T) {
-			before, err := fixture.Tree(dir)
-			if err != nil {
-				t.Fatal(err)
+	each(t, discover(t), func(t *testing.T, dir string) {
+		before, err := fixture.Tree(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, b := range before {
+			if err := fixture.Guard(b); err != nil {
+				t.Errorf("%s: %v", name, err)
 			}
-			for name, b := range before {
-				if err := fixture.Guard(b); err != nil {
-					t.Errorf("%s: %v", name, err)
-				}
-			}
-			a, b := play(t, bin, dir, false), play(t, bin, dir, false)
-			if d := fixture.Diff("log", a.log, b.log); d != "" {
+		}
+		a, b := play(t, bin, dir, false), play(t, bin, dir, false)
+		if d := fixture.Diff("log", a.log, b.log); d != "" {
+			t.Error("two replays differ: " + d)
+		}
+		if !sameKeys(a.requests, b.requests) {
+			t.Errorf("two replays sent different requests: %v, then %v", keys(a.requests), keys(b.requests))
+		}
+		for name := range a.requests {
+			if d := fixture.Diff(name, a.requests[name], b.requests[name]); d != "" {
 				t.Error("two replays differ: " + d)
 			}
-			if !sameKeys(a.requests, b.requests) {
-				t.Errorf("two replays sent different requests: %v, then %v", keys(a.requests), keys(b.requests))
+		}
+		if err := fixture.CompareTrees(a.workspace, b.workspace); err != nil {
+			t.Errorf("two replays left different workspaces:\n%v", err)
+		}
+		after, err := fixture.Tree(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameKeys(before, after) {
+			t.Errorf("the fixture's files changed: %v, then %v", keys(before), keys(after))
+		}
+		for name, b := range before {
+			if !bytes.Equal(b, after[name]) {
+				t.Errorf("replaying changed %s", name)
 			}
-			for name := range a.requests {
-				if d := fixture.Diff(name, a.requests[name], b.requests[name]); d != "" {
-					t.Error("two replays differ: " + d)
-				}
-			}
-			if err := fixture.CompareTrees(a.workspace, b.workspace); err != nil {
-				t.Errorf("two replays left different workspaces:\n%v", err)
-			}
-			after, err := fixture.Tree(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !sameKeys(before, after) {
-				t.Errorf("the fixture's files changed: %v, then %v", keys(before), keys(after))
-			}
-			for name, b := range before {
-				if !bytes.Equal(b, after[name]) {
-					t.Errorf("replaying changed %s", name)
-				}
-			}
-		})
-	}
+		}
+	})
 }
 
 // DH-T-TOOLCHAIN-1: every Go file of the replay layer, and every scenario file,
