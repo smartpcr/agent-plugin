@@ -1,0 +1,6 @@
+<div class="tc" data-call="c1" data-state="outcome-unknown"><header class="tc-call"><span class="k-badge" data-tone="warning">outcome unknown</span> <code class="tc-name">shell</code></header><details class="tc-args"><summary>Arguments</summary><div class="sanitized" hx-disable><pre><code>{
+  &#34;command&#34;: &#34;ls ./src&#34;,
+  &#34;cwd&#34;: &#34;.&#34;
+}</code></pre>
+</div></details><p class="tc-warning" role="note">The tool may still be running or may have taken effect; verify before repeating it.</p><p class="tc-code"><code>tools/outcome-unknown</code></p><details class="tc-output"><summary>Output</summary><div class="sanitized" hx-disable><pre><code>tools/outcome-unknown: the outcome of the tool call &#34;shell&#34; is unknown: the turn was closed while it ran (interrupted)</code></pre>
+</div></details></div>
