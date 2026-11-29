@@ -126,7 +126,7 @@ func Arrange(s State, frame int) Layout {
 }
 
 func navWidth(stored int) int {
-	if stored == 0 {
+	if stored <= 0 {
 		return NavDefault
 	}
 	return min(max(stored, NavMin), NavMax)
@@ -195,7 +195,7 @@ func Attrs(s State) []Attr {
 // upward, else AsideShare of the frame, kept within AsideMin and AsideMaxShare.
 func asideWidth(stored, frame int) int {
 	w := int(math.Round(AsideShare * float64(frame)))
-	if stored != 0 && frame >= Wide {
+	if stored > 0 && frame >= Wide {
 		w = stored
 	}
 	return min(max(w, AsideMin), int(AsideMaxShare*float64(frame)))
