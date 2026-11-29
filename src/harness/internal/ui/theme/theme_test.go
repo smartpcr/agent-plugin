@@ -2,10 +2,14 @@ package theme_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -16,6 +20,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
@@ -54,10 +60,10 @@ func TestAppearancePreferenceApplied(t *testing.T) {
 		t.Fatal(err, f.Wait())
 	}
 	owner, guest, other := access.OwnerPrincipal(), access.Principal{Kind: "guest", ID: "g1"}, access.Principal{Kind: "guest", ID: "g2"}
-	if err := p.Set(bg, owner, theme.Dark, 16, theme.FontSerif); err != nil {
+	if err := p.Set(bg, owner, theme.Choice{Scheme: theme.Dark, Size: 16, Font: theme.FontSerif}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Appearance.Set(bg, guest, theme.System); err != nil {
+	if err := p.Set(bg, guest, theme.Choice{Scheme: theme.System, Size: theme.DefaultTextSize, Font: theme.FontSystem}); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -79,8 +85,8 @@ func TestAppearancePreferenceApplied(t *testing.T) {
 	}
 }
 
-// The preferences refuse values outside their sets, and Set stores none of
-// the three when one is refused.
+// The preference refuses a choice with any part outside its set, and Set stores
+// none of the three when one is refused.
 func TestPreferencesRefuseOutsideTheirSets(t *testing.T) {
 	p, err := theme.Define(prefs.NewMemory(), "")
 	if err != nil {
@@ -88,22 +94,128 @@ func TestPreferencesRefuseOutsideTheirSets(t *testing.T) {
 	}
 	who := access.OwnerPrincipal()
 	for _, bad := range []func() error{
-		func() error { return p.Set(bg, who, "sepia", 14, theme.FontMono) },
-		func() error { return p.Set(bg, who, theme.Dark, 11, theme.FontMono) },
-		func() error { return p.Set(bg, who, theme.Dark, 21, theme.FontMono) },
-		func() error { return p.Set(bg, who, theme.Dark, 14, "comic") },
-		func() error { return p.Appearance.Set(bg, who, "sepia") },
-		func() error { return p.TextSize.SetForm(bg, who, url.Values{"value": {"99"}}) },
+		func() error { return p.Set(bg, who, theme.Choice{Scheme: "sepia", Size: 14, Font: theme.FontMono}) },
+		func() error { return p.Set(bg, who, theme.Choice{Scheme: theme.Dark, Size: 11, Font: theme.FontMono}) },
+		func() error { return p.Set(bg, who, theme.Choice{Scheme: theme.Dark, Size: 21, Font: theme.FontMono}) },
+		func() error { return p.Set(bg, who, theme.Choice{Scheme: theme.Dark, Size: 14, Font: "comic"}) },
+		func() error {
+			return p.Choice.Set(bg, who, theme.Choice{Scheme: "sepia", Size: 14, Font: theme.FontMono})
+		},
+		func() error {
+			return p.Choice.SetForm(bg, who, url.Values{"value.scheme": {"dark"}, "value.size": {"99"}, "value.font": {"mono"}})
+		},
 	} {
 		if bad() == nil {
 			t.Error("a value outside its set was stored")
 		}
 	}
-	if a, s, f := p.Appearance.Get(bg, who), p.TextSize.Get(bg, who), p.Font.Get(bg, who); a != theme.System || s != theme.DefaultTextSize || f != theme.FontSystem {
-		t.Errorf("after refusals the preferences read %q %d %q, want the defaults", a, s, f)
+	if got, want := p.Get(bg, who), (theme.Choice{Scheme: theme.System, Size: theme.DefaultTextSize, Font: theme.FontSystem}); got != want {
+		t.Errorf("after refusals the preference reads %+v, want the default %+v", got, want)
 	}
 	if _, err := theme.Define(prefs.NewMemory(), "sepia"); err == nil {
 		t.Error("a default outside the set was admitted")
+	}
+}
+
+// flaky is a database whose writes fail once armed, after allow more succeed.
+type flaky struct {
+	kv.DB
+	mu     sync.Mutex
+	armed  bool
+	allow  int
+	writes int
+}
+
+func (f *flaky) arm(allow int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.armed, f.allow, f.writes = true, allow, 0
+}
+
+func (f *flaky) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	f.mu.Lock()
+	fail := f.armed && f.writes >= f.allow
+	if f.armed {
+		f.writes++
+	}
+	f.mu.Unlock()
+	if fail {
+		return errors.New("flaky: disk full")
+	}
+	return f.DB.WriteTx(ctx, fn)
+}
+
+// A store failure part way through a submission leaves the previous choice
+// whole: a failing write stores nothing, and a submission is one write, so no
+// later failure can strand a mixed choice of old and new parts.
+func TestSetIsAtomicOverStoreFailure(t *testing.T) {
+	db, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "home.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(bg) })
+	fl := &flaky{DB: db}
+	s, err := prefs.Open(bg, fl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	p, err := theme.Define(s, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := access.OwnerPrincipal()
+	before := theme.Choice{Scheme: theme.Dark, Size: 16, Font: theme.FontSerif}
+	after := theme.Choice{Scheme: theme.Light, Size: 20, Font: theme.FontMono}
+	if err := p.Set(bg, who, before); err != nil {
+		t.Fatal(err)
+	}
+
+	fl.arm(0)
+	if err := p.Set(bg, who, after); err == nil {
+		t.Fatal("Set over a failing store reported success")
+	}
+	if got := p.Get(bg, who); got != before {
+		t.Errorf("after a failed Set the choice reads %+v, want the previous %+v", got, before)
+	}
+
+	// Only the first write of the submission succeeds: it must be the whole of it.
+	fl.arm(1)
+	err = p.Set(bg, who, after)
+	got := p.Get(bg, who)
+	if fl.writes != 1 {
+		t.Errorf("a submission took %d writes, want 1", fl.writes)
+	}
+	if got != before && got != after || err == nil && got != after || err != nil && got != before {
+		t.Errorf("Set = %v, then the choice reads %+v: neither the previous %+v nor the new %+v", err, got, before, after)
+	}
+}
+
+// Concurrent submissions never interleave: the stored choice is always one
+// that a single submission made.
+func TestConcurrentSetsNeverMix(t *testing.T) {
+	p, err := theme.Define(prefs.NewMemory(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := access.OwnerPrincipal()
+	choice := func(i int) theme.Choice {
+		return theme.Choice{Scheme: theme.Appearances[i%3], Size: theme.MinTextSize + theme.TextSize(i), Font: theme.Fonts[i%3]}
+	}
+	for round := 0; round < 20; round++ {
+		var wg sync.WaitGroup
+		for i := range 9 {
+			wg.Go(func() {
+				if err := p.Set(bg, who, choice(i)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		got := p.Get(bg, who)
+		if i := int(got.Size - theme.MinTextSize); i < 0 || i > 8 || got != choice(i) {
+			t.Fatalf("round %d: the choice reads %+v, which no submission made", round, got)
+		}
 	}
 }
 

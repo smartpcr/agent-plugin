@@ -100,7 +100,7 @@ var manifest = []Row{
 	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "e7ed50527f914dd80c3310bf4de1f22a1a822909918503d0d8a95e325a3a57c5", Bytes: 16380, Source: "dsh", Version: "3", Licence: "MIT"},
-	{Path: Style, Hash: "59f45b1f72cade9398115fee035a037950966d88b3682bdbba7b738cb6812f9c", Bytes: 13256, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Style, Hash: "50b145ba934e66537528ec5005dab2972ba2253487103ce195b55b2d88e08094", Bytes: 13981, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

@@ -110,12 +110,28 @@ func (f Font) Validate() error {
 	return fmt.Errorf("theme: font %q is not system, serif or mono", string(f))
 }
 
-// The preference names.
-const (
-	PrefAppearance = "appearance"
-	PrefTextSize   = "text.size"
-	PrefFont       = "text.font"
-)
+// PrefAppearance is the name of the one preference that holds a principal's
+// Choice.
+const PrefAppearance = "appearance"
+
+// Choice is a principal's appearance, text size and font. The three are one
+// preference, so a change stores all of them in one write or none of them, and
+// two concurrent changes never interleave into a mixed choice.
+type Choice struct {
+	Scheme Appearance `json:"scheme"`
+	Size   TextSize   `json:"size"`
+	Font   Font       `json:"font"`
+}
+
+// Validate refuses a choice with any part outside its set.
+func (c Choice) Validate() error {
+	for _, v := range []interface{ Validate() error }{c.Scheme, c.Size, c.Font} {
+		if err := v.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Config is ui.theme's configuration: the appearance of a principal who has not
 // chosen one; empty is system.
@@ -123,54 +139,38 @@ type Config struct {
 	Default Appearance `json:"default,omitempty"`
 }
 
-// Prefs are the typed handles of the three preferences.
+// Prefs is the typed handle of the appearance preference.
 type Prefs struct {
-	Appearance prefs.Pref[Appearance]
-	TextSize   prefs.Pref[TextSize]
-	Font       prefs.Pref[Font]
+	Choice prefs.Pref[Choice]
 }
 
-// Define declares the preferences on s, the appearance defaulting to def; a
-// component on the shared store declares them through Component.
+// Define declares the preference on s, the appearance defaulting to def; a
+// component on the shared store declares it through Component.
 func Define(s *prefs.Store, def Appearance) (Prefs, error) {
-	return declareWith(def,
-		func(name string, d Appearance) (prefs.Pref[Appearance], error) { return prefs.Define(s, name, d) },
-		func(name string, d TextSize) (prefs.Pref[TextSize], error) { return prefs.Define(s, name, d) },
-		func(name string, d Font) (prefs.Pref[Font], error) { return prefs.Define(s, name, d) })
+	return declareWith(def, func(name string, d Choice) (prefs.Pref[Choice], error) { return prefs.Define(s, name, d) })
 }
 
-// declare is Define on the store under prefs.Key, as effects of owner.
+// declare is Define on the store under prefs.Key, as an effect of owner.
 func declare(owner *cordis.Context, def Appearance) (Prefs, error) {
-	return declareWith(def,
-		func(name string, d Appearance) (prefs.Pref[Appearance], error) { return prefs.Declare(owner, name, d) },
-		func(name string, d TextSize) (prefs.Pref[TextSize], error) { return prefs.Declare(owner, name, d) },
-		func(name string, d Font) (prefs.Pref[Font], error) { return prefs.Declare(owner, name, d) })
+	return declareWith(def, func(name string, d Choice) (prefs.Pref[Choice], error) { return prefs.Declare(owner, name, d) })
 }
 
-func declareWith(def Appearance,
-	appearance func(string, Appearance) (prefs.Pref[Appearance], error),
-	size func(string, TextSize) (prefs.Pref[TextSize], error),
-	font func(string, Font) (prefs.Pref[Font], error),
-) (Prefs, error) {
+func declareWith(def Appearance, choice func(string, Choice) (prefs.Pref[Choice], error)) (Prefs, error) {
 	if def == "" {
 		def = System
 	}
 	if err := def.Validate(); err != nil {
 		return Prefs{}, err
 	}
-	var p Prefs
-	var err error
-	if p.Appearance, err = appearance(PrefAppearance, def); err != nil {
+	pref, err := choice(PrefAppearance, Choice{Scheme: def, Size: DefaultTextSize, Font: FontSystem})
+	if err != nil {
 		return Prefs{}, err
 	}
-	if p.TextSize, err = size(PrefTextSize, DefaultTextSize); err != nil {
-		return Prefs{}, err
-	}
-	if p.Font, err = font(PrefFont, FontSystem); err != nil {
-		return Prefs{}, err
-	}
-	return p, nil
+	return Prefs{Choice: pref}, nil
 }
+
+// Get is who's choice, or the default.
+func (p Prefs) Get(ctx context.Context, who access.Principal) Choice { return p.Choice.Get(ctx, who) }
 
 func principal(rq ui.Req) access.Principal {
 	return access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
@@ -178,12 +178,8 @@ func principal(rq ui.Req) access.Principal {
 
 // Look is how rq's principal reads the UI, which the shell draws on <html>.
 func (p Prefs) Look(ctx context.Context, rq ui.Req) shell.Look {
-	who := principal(rq)
-	return shell.Look{
-		Scheme: string(p.Appearance.Get(ctx, who)),
-		Size:   strconv.Itoa(int(p.TextSize.Get(ctx, who))),
-		Font:   string(p.Font.Get(ctx, who)),
-	}
+	c := p.Get(ctx, principal(rq))
+	return shell.Look{Scheme: string(c.Scheme), Size: strconv.Itoa(int(c.Size)), Font: string(c.Font)}
 }
 
 // Route is the appearance menu's route: it stores the chosen appearance, text
@@ -239,33 +235,24 @@ var fontKeys = map[Font]msg.Key{FontSystem: msg.ThemeFontSystem, FontSerif: msg.
 // Menu draws the header's appearance menu for rq's principal, its current
 // choices selected: a form posted to RoutePath with the form token.
 func (p Prefs) Menu(ctx context.Context, rq ui.Req) (ui.SafeHTML, error) {
-	who := principal(rq)
-	scheme, size, font := p.Appearance.Get(ctx, who), p.TextSize.Get(ctx, who), p.Font.Get(ctx, who)
-	m := menu{Action: RoutePath, Token: rq.FormToken, Size: size, Sizes: TextSizes()}
+	c := p.Get(ctx, principal(rq))
+	m := menu{Action: RoutePath, Token: rq.FormToken, Size: c.Size, Sizes: TextSizes()}
 	for _, a := range Appearances {
-		m.Schemes = append(m.Schemes, option{Value: string(a), ID: "theme-appearance-" + string(a), Key: schemeKeys[a], Checked: a == scheme})
+		m.Schemes = append(m.Schemes, option{Value: string(a), ID: "theme-appearance-" + string(a), Key: schemeKeys[a], Checked: a == c.Scheme})
 	}
 	for _, f := range Fonts {
-		m.Fonts = append(m.Fonts, option{Value: string(f), Key: fontKeys[f], Checked: f == font})
+		m.Fonts = append(m.Fonts, option{Value: string(f), Key: fontKeys[f], Checked: f == c.Font})
 	}
 	return menuView.HTML(rq, m)
 }
 
-// Set stores the menu's choices as who's preferences: all three, or none when
-// one is refused.
-func (p Prefs) Set(ctx context.Context, who access.Principal, a Appearance, size TextSize, font Font) error {
-	for _, v := range []interface{ Validate() error }{a, size, font} {
-		if err := v.Validate(); err != nil {
-			return err
-		}
-	}
-	if err := p.Appearance.Set(ctx, who, a); err != nil {
+// Set stores c as who's choice in one write: all three parts, or none when one
+// is refused or the store fails.
+func (p Prefs) Set(ctx context.Context, who access.Principal, c Choice) error {
+	if err := c.Validate(); err != nil {
 		return err
 	}
-	if err := p.TextSize.Set(ctx, who, size); err != nil {
-		return err
-	}
-	return p.Font.Set(ctx, who, font)
+	return p.Choice.Set(ctx, who, c)
 }
 
 // Route is the appearance menu's route over p: any admitted principal sets its
@@ -277,7 +264,7 @@ func (p Prefs) Route() web.Route {
 			f := rq.Form().(*form)
 			// The form's schema already held each field to its set, so a failure
 			// here is the store's.
-			if err := p.Set(rq.Context(), rq.Principal(), Appearance(f.Appearance), TextSize(f.Size), Font(f.Font)); err != nil {
+			if err := p.Set(rq.Context(), rq.Principal(), Choice{Scheme: Appearance(f.Appearance), Size: TextSize(f.Size), Font: Font(f.Font)}); err != nil {
 				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 			}
 			return web.Go(Back(rq.Header("Referer")))

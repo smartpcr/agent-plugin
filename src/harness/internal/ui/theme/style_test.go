@@ -212,9 +212,10 @@ var tokenValue = regexp.MustCompile(`^(var\(--ui-[a-z0-9-]+(, ?var\(--ui-[a-z0-9
 // token read is defined; hover is only under (hover: hover) and motion only
 // under prefers-reduced-motion: no-preference; it imports nothing and names no
 // other origin; and the file equals ui/theme/testdata/style.golden (TC-08g).
-// DH-T-UIKIT-5 and -6 are proven in part: no fixture per rule, no contrast.
+// Contrast is TestStylesheetContrast (DH-T-UIKIT-6). DH-T-UIKIT-5 is proven in
+// part: no fixture per rule for the radius, shadow and prefix rules.
 //
-//dsh:test DH-T-UIKIT-5, DH-T-UIKIT-6, DH-T-UIKIT-7
+//dsh:test DH-T-UIKIT-5, DH-T-UIKIT-7
 func TestStylesheetLayersAndTokens(t *testing.T) {
 	src, layers := stylesheet(t)
 	for _, banned := range []string{"@import", "url(", "//"} {
