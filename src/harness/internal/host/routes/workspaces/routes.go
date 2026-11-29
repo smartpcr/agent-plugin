@@ -1,7 +1,8 @@
 // Package workspaces is C64's route component (architecture.md §5.3, DH-D-API-6):
-// the workspace registry, a session's archive and pin, and the host's directory
-// browser, registered on the host.web table. Every handler is a thin call into
-// storage/workspace or host/dirbrowse; a refusal is a Problem of tech-spec §7.3.
+// the workspace registry, a session's archive and pin, the host's directory
+// browser, live interaction answers and session grants, registered on the host.web
+// table. Every handler is a thin call into storage/workspace, host/dirbrowse,
+// human or human/approval; a refusal is a Problem of tech-spec §7.3.
 // It imports no other route package (archtest rule 7).
 package workspaces
 
@@ -11,12 +12,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -35,6 +38,11 @@ type Deps struct {
 	Browser func() (dirbrowse.Browser, bool)
 	// Documents is the folder workspace.default registers on first use.
 	Documents func(ctx context.Context) (string, error)
+	// Interactions is the live interaction registry.
+	Interactions func() (human.Registry, bool)
+	// Grants is the session grant table, the live agents whose grants it holds
+	// and the live sessions a revoke's grant/ended is written to.
+	Grants func() (GrantDeps, bool)
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
 }
@@ -66,7 +74,7 @@ func Routes(d Deps) []web.Route {
 	h := handlers{d}
 	wid := access.On(access.Workspace("wid"))
 	sid := access.On(access.Session("sid"))
-	return []web.Route{
+	routes := []web.Route{
 		{Name: "workspace.list", Method: http.MethodGet, Pattern: "/workspaces", Kind: web.List, Access: access.On(), Handle: h.list},
 		{Name: "workspace.add", Method: http.MethodPost, Pattern: "/workspaces", Kind: web.Action, Access: access.On(), Form: &addForm{}, Handle: h.add},
 		{Name: "workspace.default", Method: http.MethodPost, Pattern: "/workspaces/default", Kind: web.Action, Access: access.On(), Handle: h.ensureDefault},
@@ -82,10 +90,39 @@ func Routes(d Deps) []web.Route {
 		{Name: "session.unpin", Method: http.MethodDelete, Pattern: "/sessions/{sid}/pin", Kind: web.Action, Access: sid, Handle: h.pin(false)},
 		{Name: "directory.browse", Method: http.MethodGet, Pattern: "/directories", Kind: web.Fragment, Access: access.Owner(), Handle: h.browse},
 		{Name: "directory.create", Method: http.MethodPost, Pattern: "/directories", Kind: web.Action, Access: access.Owner(), Form: &createForm{}, Handle: h.create},
+		{Name: "interaction.answer", Method: http.MethodPost, Pattern: "/interactions/{iid}", Kind: web.Action, Access: access.On(access.Opaque("iid")), Form: &answerForm{}, Handle: h.answer},
+		{Name: "grant.list", Method: http.MethodGet, Pattern: "/sessions/{sid}/grants", Kind: web.Fragment, Access: sid, Handle: h.grants},
+		{Name: "grant.revoke", Method: http.MethodDelete, Pattern: "/sessions/{sid}/grants/{gid}", Kind: web.Action, Access: access.On(access.Session("sid"), access.Opaque("gid")), Handle: h.revoke},
 	}
+	for i := range routes {
+		if slices.Contains(ownerRoutes, routes[i].Name) {
+			routes[i].Handle = ownerOnly(routes[i].Handle)
+		}
+	}
+	return routes
 }
 
+// ownerRoutes are the routes architecture.md §5.3 declares Owner() whose {sid} the
+// On rule must still resolve: their handler refuses any other principal.
+var ownerRoutes = []string{"session.archive", "session.unarchive", "session.pin", "session.unpin"}
+
+// OwnerOnly reports whether the named route's handler refuses a non-owner even
+// when the access policy allowed the request.
+func OwnerOnly(name string) bool { return slices.Contains(ownerRoutes, name) }
+
 type handlers struct{ d Deps }
+
+// ownerOnly keeps a session's archive and pin to the owner (architecture.md §5.3
+// Owner()) whatever a registered access policy allows: the route's On rule still
+// resolves {sid}, so an unknown session is 404 first.
+func ownerOnly(next func(*web.Request) web.Response) func(*web.Request) web.Response {
+	return func(rq *web.Request) web.Response {
+		if !rq.Principal().IsOwner() {
+			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "only the owner archives or pins a session"}
+		}
+		return next(rq)
+	}
+}
 
 // wsView is a workspace as the routes answer it.
 type wsView struct {
@@ -350,6 +387,9 @@ func (h handlers) fail(rq *web.Request, err error) web.Response {
 			work[i] = a.Provider + ": " + a.Detail
 		}
 		return &web.Problem{Status: http.StatusConflict, Detail: "the session is working: " + strings.Join(work, "; ")}
+	}
+	if status, ok := humanStatus(err); ok {
+		return &web.Problem{Status: status, Detail: err.Error()}
 	}
 	for reason, status := range statusOf {
 		if herr.Has(err, reason) {

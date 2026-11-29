@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -36,11 +38,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	t := &tree{ctx: ctx}
 	_, err = routes.Handle(ctx, Routes(Deps{
-		Workspaces: t.registry,
-		Archiver:   t.archiver,
-		Browser:    func() (dirbrowse.Browser, bool) { return dirbrowse.Key.Lookup(ctx) },
-		Documents:  func(context.Context) (string, error) { return documents(cfg.DocumentsDirectory) },
-		Log:        ctx.Logger().Errorf,
+		Workspaces:   t.registry,
+		Archiver:     t.archiver,
+		Browser:      func() (dirbrowse.Browser, bool) { return dirbrowse.Key.Lookup(ctx) },
+		Documents:    func(context.Context) (string, error) { return documents(cfg.DocumentsDirectory) },
+		Interactions: func() (human.Registry, bool) { return human.Key.Lookup(ctx) },
+		Grants:       t.grants,
+		Log:          ctx.Logger().Errorf,
 	})...)
 	return err
 }, cordis.WithInject(web.Key.Name()))
@@ -65,7 +69,8 @@ func (t *tree) registry(ctx context.Context) (*workspace.Registry, error) {
 	if t.reg != nil && t.db == db {
 		return t.reg, nil
 	}
-	reg, err := workspace.Open(ctx, db)
+	// A committed change re-renders the shell's workspace list (C64).
+	reg, err := workspace.Open(ctx, db, workspace.WithChanged(func(c workspace.Change) { workspace.Changed.Notify(t.ctx, c) }))
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +95,24 @@ func (t *tree) archiver(ctx context.Context) (*workspace.Archiver, error) {
 		}
 	}
 	return workspace.NewArchiver(reg, providers...), nil
+}
+
+// grants is the approval service's grant table with the live agents and
+// sessions; none while either service is missing.
+func (t *tree) grants() (GrantDeps, bool) {
+	svc, ok := approval.Key.Lookup(t.ctx)
+	if !ok || svc == nil || svc.Grants() == nil {
+		return GrantDeps{}, false
+	}
+	agents, ok := agent.Agents.Lookup(t.ctx)
+	if !ok || agents == nil {
+		return GrantDeps{}, false
+	}
+	g := GrantDeps{Table: svc.Grants(), Agents: agents}
+	if sessions, ok := session.Key.Lookup(t.ctx); ok && sessions != nil {
+		g.Sessions = sessions
+	}
+	return g, true
 }
 
 // documents is dir, or the user's Documents folder when it exists, else the

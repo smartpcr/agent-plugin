@@ -174,3 +174,29 @@ func TestOrder(t *testing.T) {
 		t.Fatalf("a refused order bumped the revision %d -> %d", rev, got)
 	}
 }
+
+// WithChanged reports each committed change with its revision; a refused change
+// (an invalid order, an unknown rename) reports nothing.
+func TestChangedFollowsCommits(t *testing.T) {
+	home := t.TempDir()
+	var got []workspace.Change
+	reg := must(workspace.Open(bg, openDB(t, filepath.Join(home, "dsh.db")), workspace.WithChanged(func(c workspace.Change) { got = append(got, c) })))
+	a := must(reg.Add(bg, mkdir(t, filepath.Join(home, "a"))))
+	b := must(reg.Add(bg, mkdir(t, filepath.Join(home, "b"))))
+	if len(got) != 2 || got[1].Revision != must(reg.Revision(bg)) || got[0].Revision >= got[1].Revision {
+		t.Fatalf("after two adds changes = %+v, revision %d", got, must(reg.Revision(bg)))
+	}
+	if err := reg.Order(bg, []string{a.ID}); !errors.Is(err, workspace.ErrInvalid) {
+		t.Fatalf("a partial order: %v", err)
+	}
+	if _, err := reg.Rename(bg, "ws_0000000000000000", "x"); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("an unknown rename: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("refused changes reported %+v", got[2:])
+	}
+	must(0, reg.Order(bg, []string{b.ID, a.ID}))
+	if len(got) != 3 || got[2].Revision != must(reg.Revision(bg)) {
+		t.Fatalf("after an order changes = %+v", got)
+	}
+}

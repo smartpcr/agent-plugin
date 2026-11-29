@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -68,9 +69,23 @@ type Workspace struct {
 // Registry is the workspace registry over one database. It is safe for
 // concurrent use; the database's one writer serialises changes.
 type Registry struct {
-	db  kv.DB
-	now func() time.Time
+	db      kv.DB
+	now     func() time.Time
+	changed func(Change)
 }
+
+// Change is what Changed carries: the registry's revision after a committed change.
+type Change struct {
+	Revision int64 `json:"revision"`
+}
+
+// Changed is raised after a change to the registry commits (the shell's workspace
+// list re-renders on it); a refused or rolled-back change raises nothing.
+var Changed = cordis.NewEvent[Change]("workspace.changed")
+
+// WithChanged calls fn after every change made through this registry commits,
+// with the revision it committed; a write that bumps no revision calls nothing.
+func WithChanged(fn func(Change)) Option { return func(r *Registry) { r.changed = fn } }
 
 // Option configures Open.
 type Option func(*Registry)
@@ -92,7 +107,35 @@ func Open(ctx context.Context, db kv.DB, opts ...Option) (*Registry, error) {
 	}); err != nil {
 		return nil, kv.Classify(err)
 	}
+	if r.changed != nil {
+		r.db = notifying{DB: db, fn: r.changed}
+	}
 	return r, nil
+}
+
+// notifying is a database whose committed writes that raise the registry's
+// revision call fn after the commit.
+type notifying struct {
+	kv.DB
+	fn func(Change)
+}
+
+func (n notifying) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	var before, after int64
+	err := n.DB.WriteTx(ctx, func(tx *sql.Tx) (err error) {
+		if before, err = kv.Revision(ctx, tx, Namespace); err != nil {
+			return err
+		}
+		if err = fn(tx); err != nil {
+			return err
+		}
+		after, err = kv.Revision(ctx, tx, Namespace)
+		return err
+	})
+	if err == nil && after > before {
+		n.fn(Change{Revision: after})
+	}
+	return err
 }
 
 const columns = `id, path, requested_path, title, position, created_at, updated_at`
