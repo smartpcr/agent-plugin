@@ -14,8 +14,10 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
@@ -34,12 +36,18 @@ var (
 // use's error.
 func bootClaudeCode(t *testing.T, cfg ClaudeCodeConfig) (*llm.Runtime, error) {
 	t.Helper()
+	return bootClaudeCodeWith(t, secret.NewStore(), cfg)
+}
+
+// bootClaudeCodeWith is bootClaudeCode over store.
+func bootClaudeCodeWith(t *testing.T, store *secret.Store, cfg ClaudeCodeConfig) (*llm.Runtime, error) {
+	t.Helper()
 	root := testkit.Tree(t)
 	rt := llm.New()
 	if _, err := llm.RuntimeKey.Provide(root, rt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := secret.Key.Provide(root, secret.NewStore()); err != nil {
+	if _, err := secret.Key.Provide(root, store); err != nil {
 		t.Fatal(err)
 	}
 	f, err := root.Use(claudeCode, cfg)
@@ -77,6 +85,39 @@ func TestClaudeCodeItemRegistersTheRoute(t *testing.T) {
 		if slices.Contains(rt.Routes(), claudecode.RouteID) {
 			t.Errorf("%s: the route was registered", name)
 		}
+	}
+}
+
+// llm.claude-code refuses, in env, the variable of a reference the managed store
+// holds even when configuration never names it and its name is not
+// credential-shaped: the item names the stored references before checking env,
+// so nothing is registered.
+func TestClaudeCodeRefusesAStoredSecretNameInEnv(t *testing.T) {
+	l := home.New(filepath.Join(t.TempDir(), "home"))
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	managed := file.New(l.Secrets(), file.Options{})
+	ref := secret.MustParse("secret://deploy/host")
+	if _, err := managed.Set(context.Background(), ref, secret.NewValue("v"), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh store over the seeded file: only NameStored can tell it DEPLOY_HOST.
+	store := secret.NewStore(managed)
+	name := ref.EnvName()
+	if name != "DEPLOY_HOST" || secret.SecretShaped(name) || store.IsSecretName(name) {
+		t.Fatalf("%s must be a stored-only secret name before boot", name)
+	}
+	rt, err := bootClaudeCodeWith(t, store, ClaudeCodeConfig{Env: map[string]string{name: "x"}})
+	if err == nil || !strings.Contains(err.Error(), ClaudeCodeName) || !strings.Contains(err.Error(), name) {
+		t.Fatalf("env %s: %v, want a refusal naming %s and %s", name, err, ClaudeCodeName, name)
+	}
+	if slices.Contains(rt.Routes(), claudecode.RouteID) {
+		t.Fatal("the route was registered")
+	}
+	// An env name the store does not hold still boots over the same store.
+	if _, err := bootClaudeCodeWith(t, store, ClaudeCodeConfig{Env: map[string]string{"DEPLOY_MODE": "x"}}); err != nil {
+		t.Fatalf("env DEPLOY_MODE: %v", err)
 	}
 }
 
