@@ -45,6 +45,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
 var bg = context.Background()
@@ -75,10 +77,16 @@ func root(t *testing.T) *cordis.Context {
 // the owner, resolving sessions over stores.
 func table(t *testing.T, r *cordis.Context, d sessions.Deps, stores access.Stores, origin func() string) *web.Routes {
 	t.Helper()
+	return tableOf(t, r, sessions.Routes(d), stores, origin)
+}
+
+// tableOf is table over the routes rs.
+func tableOf(t *testing.T, r *cordis.Context, rs []web.Route, stores access.Stores, origin func() string) *web.Routes {
+	t.Helper()
 	routes := web.New(web.Config{}, web.Options{Origin: origin, Resolver: stores,
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
 	f, err := r.Apply("routes", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, sessions.Routes(d)...)
+		_, err := routes.Handle(ctx, rs...)
 		return err
 	})
 	if err != nil {
@@ -145,12 +153,12 @@ func seed(t *testing.T, r *cordis.Context, text string) (*sqlite.Store, session.
 	return st, svc
 }
 
-// No model text before safe rendering (M3-C-1): the session page and its
-// history draw the events' kind, seq and time and no part of the message text.
-func TestPlaceholderDrawsNoModelText(t *testing.T) {
+// The session page and its history draw through ui/transcript (Stage 4.3;
+// H-8): the user's text escaped, the model's script stripped by ui/render, and
+// the home page draws no message text.
+func TestTranscriptDrawsSafeText(t *testing.T) {
 	r := root(t)
-	const text = "<script>alert(1)</script>"
-	st, _ := seed(t, r, text)
+	st, _ := seed(t, r, "<script>alert(1)</script>")
 	q := query.New(st)
 	routes := table(t, r, sessions.Deps{Query: func() (*query.Service, bool) { return q, true }}, access.Stores{Sessions: q}, nil)
 	for _, path := range []string{"/sessions/s1", "/sessions/s1/events?at=0", "/"} {
@@ -160,14 +168,58 @@ func TestPlaceholderDrawsNoModelText(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", path, rec.Code, body)
 		}
-		for _, part := range []string{"script", "alert", "hello"} {
-			if strings.Contains(body, part) {
-				t.Errorf("GET %s draws %q:\n%s", path, part, body)
+		if strings.Contains(body, "<script>alert") {
+			t.Errorf("GET %s draws the model's script:\n%s", path, body)
+		}
+		if path == "/" {
+			if strings.Contains(body, "hello") {
+				t.Errorf("GET / draws message text:\n%s", body)
 			}
+			continue
 		}
-		if path != "/" && (!strings.Contains(body, event.AssistantMessage.Name()) || !strings.Contains(body, `data-seq="1"`)) {
-			t.Errorf("GET %s does not draw the events by kind and seq:\n%s", path, body)
+		if !strings.Contains(body, `<div class="t-user">hello</div>`) || !strings.Contains(body, `data-seq="1"`) {
+			t.Errorf("GET %s does not draw the transcript nodes:\n%s", path, body)
 		}
+	}
+}
+
+// A node the routes' own transcript cannot fold is drawn as the one "could
+// not render" node beside the others, and the fold's cause goes to Deps.Log.
+func TestTranscriptFailureIsLogged(t *testing.T) {
+	r := root(t)
+	st, _ := seed(t, r, "reply")
+	q := query.New(st)
+	var mu sync.Mutex
+	var logged []string
+	d := sessions.Deps{Query: func() (*query.Service, bool) { return q, true }, Log: func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, fmt.Sprintf(format, args...))
+	}}
+	faulty := transcript.NodeDef{
+		Kind:  "probe",
+		Types: []string{event.AssistantMessage.Name()},
+		Match: func(event.Event) (string, transcript.Role, bool, bool) { return "x", transcript.Start, false, true },
+		Fold:  func(transcript.State, event.Event) transcript.State { panic("boom") },
+		View:  func(transcript.State, ui.Req) transcript.Node { return transcript.Node{} },
+	}
+	routes := tableOf(t, r, sessions.RoutesDefining(d, faulty), access.Stores{Sessions: q}, nil)
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/s1", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /sessions/s1: %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, `id="t-probe_3ax" class="t-node t-failed" data-kind="probe" data-seq="1"`) || !strings.Contains(body, `<div class="t-user">hello</div>`) {
+		t.Errorf("the failed node is not drawn beside the others:\n%s", body)
+	}
+	if strings.Contains(body, "boom") {
+		t.Errorf("the cause is drawn:\n%s", body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if all := strings.Join(logged, "\n"); !strings.Contains(all, "transcript: probe fold of "+event.AssistantMessage.Name()+" at seq 1: boom") {
+		t.Errorf("the fold's cause is not logged: %q", logged)
 	}
 }
 

@@ -68,7 +68,7 @@ func TestRenderWritesNothingOnError(t *testing.T) {
 		t.Fatalf("a failed view wrote %q", rec.Body.String())
 	}
 	var b strings.Builder
-	if err := EventsPlaceholder().Render(&b, Req{}, EventMarks{Session: "s1"}); err != nil || !strings.HasPrefix(b.String(), `<section class="session-events"`) {
+	if err := SessionsPlaceholder().Render(&b, Req{}, SessionMarks{}); err != nil || !strings.HasPrefix(b.String(), `<section class="sessions"`) {
 		t.Fatalf("placeholder Render: %q, %v", b.String(), err)
 	}
 }
@@ -77,7 +77,7 @@ func TestRenderWritesNothingOnError(t *testing.T) {
 // kind, an id or a candidate, so no model or tool text can be drawn through them.
 func TestPlaceholderDataHasNoBody(t *testing.T) {
 	allowed := map[string]bool{"Kind": true, "Session": true, "ID": true, "Notice": true, "Items": true}
-	for _, typ := range []reflect.Type{reflect.TypeFor[EventMarks](), reflect.TypeFor[EventMark](),
+	for _, typ := range []reflect.Type{
 		reflect.TypeFor[SessionMarks](), reflect.TypeFor[SessionMark](), reflect.TypeFor[Completions]()} {
 		for f := range typ.Fields() {
 			name := strings.ToLower(f.Name)
@@ -91,9 +91,9 @@ func TestPlaceholderDataHasNoBody(t *testing.T) {
 			}
 		}
 	}
-	h, err := EventsPlaceholder().HTML(Req{}, EventMarks{Session: "s1", Events: []EventMark{{Kind: "<b>", Seq: 3, Time: time.Unix(0, 0)}}})
-	if err != nil || !strings.Contains(h.String(), "&lt;b&gt;") || !strings.Contains(h.String(), `data-seq="3"`) {
-		t.Fatalf("events: %q, %v", h, err)
+	h, err := SessionsPlaceholder().HTML(Req{}, SessionMarks{Sessions: []SessionMark{{ID: "<b>", Events: 3, Last: time.Unix(0, 0)}}})
+	if err != nil || !strings.Contains(h.String(), "&lt;b&gt;") || !strings.Contains(h.String(), `<span>3</span>`) {
+		t.Fatalf("sessions: %q, %v", h, err)
 	}
 }
 
