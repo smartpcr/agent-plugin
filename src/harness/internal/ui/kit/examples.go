@@ -14,6 +14,7 @@ var (
 	sampleAction = Msg(msg.GallerySampleAction)
 	sampleReason = Msg(msg.GallerySampleReason)
 	pressed      = true
+	unpressed    = false
 	// sampleGet is a request the gallery answers itself, so no example posts.
 	sampleGet = &Request{Route: "gallery", Path: "/gallery", Method: "GET", Target: "#main"}
 )
@@ -40,12 +41,17 @@ var _ = []ui.Example{
 	ui.AddExample(Views.Button, "icon", Button{ID: "gallery-button-icon", Name: Msg(msg.KitMoreActions), Icon: IconMore, Variant: Ghost, Action: Action{Submit: true}}),
 	ui.AddExample(Views.Button, "link", Button{ID: "gallery-button-link", Label: sampleAction, Variant: Outline, Action: Action{Href: "/gallery"}}),
 	ui.AddExample(Views.Button, "current", Button{ID: "gallery-button-current", Label: sampleAction, Variant: Ghost, Action: Action{Href: "/gallery"}, State: State{Current: true}}),
+	ui.AddExample(Views.Button, "current-button", Button{ID: "gallery-button-current-button", Label: sampleAction, Variant: Toolbar, Action: Action{Submit: true}, State: State{Current: true}}),
 	ui.AddExample(Views.Button, "request", Button{ID: "gallery-button-request", Label: sampleAction, Action: Action{Do: sampleGet}}),
-	ui.AddExample(Views.Button, "opens", Button{ID: "gallery-button-opens", Label: sampleAction, Action: Action{Opens: "gallery-dialog"}}),
+	// The gallery draws the popover this opens next to it.
+	ui.AddExample(Views.Button, "opens", Button{ID: "gallery-button-opens", Label: sampleAction, Action: Action{Opens: "gallery-popover"}}),
 	ui.AddExample(Views.Button, "disabled", Button{ID: "gallery-button-disabled", Label: sampleAction, Action: Action{Submit: true},
 		State: State{Disabled: true, Reason: sampleReason}}),
+	ui.AddExample(Views.Button, "disabled-native", Button{ID: "gallery-button-disabled-native", Label: sampleAction, Action: Action{Submit: true},
+		State: State{Disabled: true}}),
 	ui.AddExample(Views.Button, "busy", Button{ID: "gallery-button-busy", Label: sampleAction, Action: Action{Submit: true}, State: State{Busy: true}}),
 	ui.AddExample(Views.Button, "pressed", Button{ID: "gallery-button-pressed", Label: sampleAction, Variant: Toolbar, Action: Action{Submit: true}, State: State{Pressed: &pressed}}),
+	ui.AddExample(Views.Button, "unpressed", Button{ID: "gallery-button-unpressed", Label: sampleAction, Variant: Toolbar, Action: Action{Submit: true}, State: State{Pressed: &unpressed}}),
 
 	ui.AddExample(Views.Field, "text", Field{ID: "gallery-text", Name: "name", Label: Msg(msg.GallerySampleLabel)}),
 	ui.AddExample(Views.Field, "help", Field{ID: "gallery-help", Name: "name", Label: Msg(msg.GallerySampleLabel), Help: Msg(msg.GallerySampleHelp)}),

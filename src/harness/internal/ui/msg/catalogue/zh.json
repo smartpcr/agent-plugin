@@ -236,6 +236,8 @@
   "gallery.sample.body": "该会话及其历史将被删除。",
   "gallery.sample.item": "条目 %d",
   "gallery.sample.empty": "暂无内容。",
+  "gallery.open": "打开",
+  "gallery.described": "带说明的控件",
   "composer.label": "消息编辑器",
   "composer.message": "消息",
   "composer.send": "发送",

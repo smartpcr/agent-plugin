@@ -2,15 +2,26 @@
 <section class="gallery" id="gallery" aria-labelledby="gallery-title">
 <h1 id="gallery-title">{{t "gallery.title"}}</h1>
 <p>{{t "gallery.intro"}}</p>
+{{- /* An empty k-dialog, in view as the page loads, loads the dialog island
+before an opener is used, so the first dialog swapped in finds its opener
+focused rather than the control htmx autofocuses; it holds no dialog and
+does nothing itself. */}}
+<k-dialog data-island></k-dialog>
 {{range .Groups -}}
 <section class="gallery-view" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
 <h2 id="{{.ID}}-title"><code>{{.View}}</code></h2>
 {{range .States -}}
 <figure class="gallery-state" data-state="{{.Name}}"><figcaption><code>{{.Name}}</code></figcaption>
-{{.HTML.HTML}}
+{{.Before.HTML}}{{.HTML.HTML}}{{.After.HTML}}
 </figure>
 {{end -}}
 </section>
 {{end -}}
 </section>
 {{- end}}
+
+{{define "gallery/example"}}{{.HTML}}{{end}}
+
+{{define "gallery/popover"}}<div class="gallery-popover" id="{{.}}" popover><p>{{t "gallery.sample.body"}}</p></div>{{end}}
+
+{{define "gallery/described"}}<button type="button" class="k-button" id="{{.ID}}" data-variant="outline" data-size="md" aria-describedby="{{.Tip}}">{{t "gallery.described"}}</button>{{end}}

@@ -233,6 +233,8 @@
   "gallery.sample.body": "The session and its history are removed.",
   "gallery.sample.item": "Item %d",
   "gallery.sample.empty": "Nothing here yet.",
+  "gallery.open": "Open",
+  "gallery.described": "Described",
   "composer.label": "Composer",
   "composer.message": "Message",
   "composer.send": "Send",

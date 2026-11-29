@@ -360,6 +360,8 @@ const (
 	GallerySampleBody   Key = "gallery.sample.body"
 	GallerySampleItem   Key = "gallery.sample.item"
 	GallerySampleEmpty  Key = "gallery.sample.empty"
+	GalleryOpen         Key = "gallery.open"
+	GalleryDescribed    Key = "gallery.described"
 )
 
 // The composer (Stage 4.2, C77): its region and field labels, the send,
@@ -431,7 +433,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
-	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty,
+	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
 }

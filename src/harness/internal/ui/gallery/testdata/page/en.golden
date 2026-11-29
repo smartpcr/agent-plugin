@@ -1,25 +1,26 @@
 <section class="gallery" id="gallery" aria-labelledby="gallery-title">
 <h1 id="gallery-title">Kit gallery</h1>
 <p>Every kit control and widget, in every state.</p>
+<k-dialog data-island></k-dialog>
 <section class="gallery-view" id="gallery-frame-confirm" aria-labelledby="gallery-frame-confirm-title">
 <h2 id="gallery-frame-confirm-title"><code>frame/confirm</code></h2>
 <figure class="gallery-state" data-state="default"><figcaption><code>default</code></figcaption>
-<k-dialog data-island><dialog class="k-dialog" id="gallery-confirm" data-modal open role="alertdialog" aria-labelledby="gallery-confirm-title" aria-describedby="gallery-confirm-desc"><div class="k-dialog-head"><h2 class="k-dialog-title" id="gallery-confirm-title">Delete the session?</h2><form class="k-dialog-close" method="dialog"><button type="submit" id="gallery-confirm-close" class="k-button" data-variant="ghost" data-size="sm" aria-label="Close"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg></button></form></div><p class="k-dialog-body" id="gallery-confirm-desc">The session and its history are removed.</p><form class="k-dialog-actions" method="post" action="/gallery" data-route="gallery" hx-post="/gallery" hx-target="#main"><input type="hidden" name="_token" value="example"><a class="k-button" id="gallery-confirm-cancel" data-variant="outline" data-size="md" href="/gallery" autofocus>Cancel</a><button type="submit" id="gallery-confirm-ok" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">Run</span></button></form></dialog></k-dialog>
+<form class="k-action" method="get" action="/gallery/frame-confirm-default" data-route="gallery.frame-confirm-default" hx-get="/gallery/frame-confirm-default" hx-target="#dialogs" hx-swap="beforeend"><button type="submit" id="gallery-open-frame-confirm-default" class="k-button" data-variant="outline" data-size="md"><span class="k-button-label">Open</span></button></form>
 </figure>
 <figure class="gallery-state" data-state="danger"><figcaption><code>danger</code></figcaption>
-<k-dialog data-island><dialog class="k-dialog" id="gallery-confirm-danger" data-modal open role="alertdialog" aria-labelledby="gallery-confirm-danger-title" aria-describedby="gallery-confirm-danger-desc"><div class="k-dialog-head"><h2 class="k-dialog-title" id="gallery-confirm-danger-title">Delete the session?</h2><form class="k-dialog-close" method="dialog"><button type="submit" id="gallery-confirm-danger-close" class="k-button" data-variant="ghost" data-size="sm" aria-label="Close"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg></button></form></div><p class="k-dialog-body" id="gallery-confirm-danger-desc">The session and its history are removed.</p><form class="k-dialog-actions" method="post" action="/gallery" data-route="gallery" hx-post="/gallery" hx-target="#main"><input type="hidden" name="_token" value="example"><a class="k-button" id="gallery-confirm-danger-cancel" data-variant="outline" data-size="md" href="/gallery" autofocus>Cancel</a><button type="submit" id="gallery-confirm-danger-ok" class="k-button" data-variant="danger" data-size="md"><span class="k-button-label">Run</span></button></form></dialog></k-dialog>
+<form class="k-action" method="get" action="/gallery/frame-confirm-danger" data-route="gallery.frame-confirm-danger" hx-get="/gallery/frame-confirm-danger" hx-target="#dialogs" hx-swap="beforeend"><button type="submit" id="gallery-open-frame-confirm-danger" class="k-button" data-variant="outline" data-size="md"><span class="k-button-label">Open</span></button></form>
 </figure>
 </section>
 <section class="gallery-view" id="gallery-frame-dialog" aria-labelledby="gallery-frame-dialog-title">
 <h2 id="gallery-frame-dialog-title"><code>frame/dialog</code></h2>
 <figure class="gallery-state" data-state="body"><figcaption><code>body</code></figcaption>
-<k-dialog data-island><dialog class="k-dialog" id="gallery-dialog" data-modal open aria-labelledby="gallery-dialog-title" aria-describedby="gallery-dialog-desc"><div class="k-dialog-head"><h2 class="k-dialog-title" id="gallery-dialog-title">Delete the session?</h2><form class="k-dialog-close" method="dialog"><button type="submit" id="gallery-dialog-close" class="k-button" data-variant="ghost" data-size="sm" aria-label="Close"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg></button></form></div><p class="k-dialog-body" id="gallery-dialog-desc">The session and its history are removed.</p><p class="k-dialog-actions"><a class="k-button" id="gallery-dialog-back" data-variant="outline" data-size="md" href="/gallery">Close</a></p></dialog></k-dialog>
+<form class="k-action" method="get" action="/gallery/frame-dialog-body" data-route="gallery.frame-dialog-body" hx-get="/gallery/frame-dialog-body" hx-target="#dialogs" hx-swap="beforeend"><button type="submit" id="gallery-open-frame-dialog-body" class="k-button" data-variant="outline" data-size="md"><span class="k-button-label">Open</span></button></form>
 </figure>
 </section>
 <section class="gallery-view" id="gallery-frame-tooltip" aria-labelledby="gallery-frame-tooltip-title">
 <h2 id="gallery-frame-tooltip-title"><code>frame/tooltip</code></h2>
 <figure class="gallery-state" data-state="text"><figcaption><code>text</code></figcaption>
-<k-tip data-island><span class="k-tip" id="gallery-tip" role="tooltip" popover="manual">Shown to everyone in the session.</span></k-tip>
+<button type="button" class="k-button" id="gallery-described" data-variant="outline" data-size="md" aria-describedby="gallery-tip">Described</button><k-tip data-island><span class="k-tip" id="gallery-tip" role="tooltip" popover="manual">Shown to everyone in the session.</span></k-tip>
 </figure>
 </section>
 <section class="gallery-view" id="gallery-kit-badge" aria-labelledby="gallery-kit-badge-title">
@@ -69,20 +70,29 @@
 <figure class="gallery-state" data-state="current"><figcaption><code>current</code></figcaption>
 <a id="gallery-button-current" class="k-button" data-variant="ghost" data-size="md" aria-current="page" href="/gallery"><span class="k-button-label">Run</span></a>
 </figure>
+<figure class="gallery-state" data-state="current-button"><figcaption><code>current-button</code></figcaption>
+<button type="submit" id="gallery-button-current-button" class="k-button" data-variant="toolbar" data-size="md" aria-current="true"><span class="k-button-label">Run</span></button>
+</figure>
 <figure class="gallery-state" data-state="request"><figcaption><code>request</code></figcaption>
 <form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><button type="submit" id="gallery-button-request" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">Run</span></button></form>
 </figure>
 <figure class="gallery-state" data-state="opens"><figcaption><code>opens</code></figcaption>
-<button type="button" id="gallery-button-opens" class="k-button" data-variant="primary" data-size="md" popovertarget="gallery-dialog"><span class="k-button-label">Run</span></button>
+<button type="button" id="gallery-button-opens" class="k-button" data-variant="primary" data-size="md" popovertarget="gallery-popover"><span class="k-button-label">Run</span></button><div class="gallery-popover" id="gallery-popover" popover><p>The session and its history are removed.</p></div>
 </figure>
 <figure class="gallery-state" data-state="disabled"><figcaption><code>disabled</code></figcaption>
 <button type="button" id="gallery-button-disabled" class="k-button" data-variant="primary" data-size="md" aria-disabled="true" aria-describedby="gallery-button-disabled-reason"><span class="k-button-label">Run</span></button><span class="k-reason" id="gallery-button-disabled-reason">Not available while the session runs.</span>
+</figure>
+<figure class="gallery-state" data-state="disabled-native"><figcaption><code>disabled-native</code></figcaption>
+<button type="button" id="gallery-button-disabled-native" class="k-button" data-variant="primary" data-size="md" disabled><span class="k-button-label">Run</span></button>
 </figure>
 <figure class="gallery-state" data-state="busy"><figcaption><code>busy</code></figcaption>
 <button type="submit" id="gallery-button-busy" class="k-button" data-variant="primary" data-size="md" aria-busy="true"><span class="k-button-label">Run</span></button>
 </figure>
 <figure class="gallery-state" data-state="pressed"><figcaption><code>pressed</code></figcaption>
 <button type="submit" id="gallery-button-pressed" class="k-button" data-variant="toolbar" data-size="md" aria-pressed="true"><span class="k-button-label">Run</span></button>
+</figure>
+<figure class="gallery-state" data-state="unpressed"><figcaption><code>unpressed</code></figcaption>
+<button type="submit" id="gallery-button-unpressed" class="k-button" data-variant="toolbar" data-size="md" aria-pressed="false"><span class="k-button-label">Run</span></button>
 </figure>
 </section>
 <section class="gallery-view" id="gallery-kit-data" aria-labelledby="gallery-kit-data-title">
