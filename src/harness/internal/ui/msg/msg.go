@@ -357,6 +357,24 @@ const (
 	ThemeApply      Key = "theme.apply"
 )
 
+// The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
+// text its examples draw, so every example shows in en and zh.
+const (
+	GalleryTitle        Key = "gallery.title"
+	GalleryIntro        Key = "gallery.intro"
+	GallerySampleAction Key = "gallery.sample.action"
+	GallerySampleLabel  Key = "gallery.sample.label"
+	GallerySampleHelp   Key = "gallery.sample.help"
+	GallerySampleError  Key = "gallery.sample.error"
+	GallerySampleReason Key = "gallery.sample.reason"
+	GallerySampleTitle  Key = "gallery.sample.title"
+	GallerySampleBody   Key = "gallery.sample.body"
+	GallerySampleItem   Key = "gallery.sample.item"
+	GallerySampleEmpty  Key = "gallery.sample.empty"
+	GalleryOpen         Key = "gallery.open"
+	GalleryDescribed    Key = "gallery.described"
+)
+
 // The composer (Stage 4.2, C77): its region and field labels, the send,
 // continue and stop buttons, the waiting line of a running turn, the attachment
 // list, the draft-save status (saved in another tab, not saved), and the labels of the Enter and Shift+Enter commands it registers.
@@ -446,6 +464,8 @@ var keys = []Key{
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
+	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
+	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,

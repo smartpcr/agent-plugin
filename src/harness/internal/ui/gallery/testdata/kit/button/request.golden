@@ -1,0 +1,4 @@
+<!-- en -->
+<form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><button type="submit" id="gallery-button-request" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">Run</span></button></form>
+<!-- zh -->
+<form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><button type="submit" id="gallery-button-request" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">运行</span></button></form>

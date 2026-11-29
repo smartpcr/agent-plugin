@@ -1,0 +1,4 @@
+<!-- en -->
+<div class="k-field" data-invalid="true"><label class="k-field-label" for="gallery-error">Name</label><input class="k-input" type="text" id="gallery-error" name="name" value="" aria-describedby="gallery-error-help gallery-error-error" aria-invalid="true" required><p class="k-field-help" id="gallery-error-help">Shown to everyone in the session.</p><p class="k-field-error" id="gallery-error-error">Enter a name.</p></div>
+<!-- zh -->
+<div class="k-field" data-invalid="true"><label class="k-field-label" for="gallery-error">名称</label><input class="k-input" type="text" id="gallery-error" name="name" value="" aria-describedby="gallery-error-help gallery-error-error" aria-invalid="true" required><p class="k-field-help" id="gallery-error-help">会话中的所有人都能看到。</p><p class="k-field-error" id="gallery-error-error">请输入名称。</p></div>

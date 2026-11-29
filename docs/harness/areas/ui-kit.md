@@ -270,7 +270,7 @@ Scales. Radius is upstream's: 4, 8, 12, 16, 20 and 28 px, chosen by role (`docs/
 | `PUT /ui/prefs/{name}` (C1's `ui.pref`) | Used as written for the preferences `appearance` and `frame`. An appearance change answers with `HX-Refresh`, because the scheme attribute and the stylesheet link belong to the document |
 | `GET /ui/shortcuts` (`ui.shortcuts`) | Fragment: the shortcut help dialog. Access: global |
 | `GET /sessions/{sid}/menus/{kind}?ref=` (`menu.session`); `GET /workspaces/{wid}/menu` (`menu.workspace`) | Fragment: the resolved menu. `{kind}` is opaque and must be a registered kind (else 404); `ref` is a path, address or tab id inside that session. Access: the session or workspace. Activation `None` |
-| `GET /dev/kit`, `GET /dev/kit/{partial}` (`ui.gallery`) | Page: the gallery. Exists only while `ui.gallery` is loaded. Owner |
+| `GET /gallery` (`gallery`); `GET /gallery/{view}-{state}` (`gallery.{view}-{state}`, one per dialog or confirm example) | Page: the gallery, every kit partial in every state. An overlay route answers an htmx request with the dialog alone and a plain navigation with a page that draws it open. Exists only while `ui.gallery` is loaded, which only test builds (`-tags testhook`) do. Owner |
 
 **Event stream.** No new event name and no stream source. A toast is a fragment in A19's `notice` event or in a route's answer; the dock's strips are a `view` region of C6.
 

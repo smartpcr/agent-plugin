@@ -1,0 +1,4 @@
+<!-- en -->
+<ul class="k-list" aria-label="Name"><li class="k-row">Item 1</li><li class="k-row">Item 2</li></ul>
+<!-- zh -->
+<ul class="k-list" aria-label="名称"><li class="k-row">条目 1</li><li class="k-row">条目 2</li></ul>

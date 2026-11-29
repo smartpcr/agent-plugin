@@ -1,0 +1,4 @@
+<!-- en -->
+<div class="k-field"><label class="k-field-label" for="gallery-disabled-field">Name</label><input class="k-input" type="text" id="gallery-disabled-field" name="name" value="DeepSeek" disabled></div>
+<!-- zh -->
+<div class="k-field"><label class="k-field-label" for="gallery-disabled-field">名称</label><input class="k-input" type="text" id="gallery-disabled-field" name="name" value="DeepSeek" disabled></div>

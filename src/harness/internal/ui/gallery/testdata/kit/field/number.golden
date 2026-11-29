@@ -1,0 +1,4 @@
+<!-- en -->
+<div class="k-field"><label class="k-field-label" for="gallery-number">Name</label><input class="k-input" type="number" id="gallery-number" name="count" value="3"></div>
+<!-- zh -->
+<div class="k-field"><label class="k-field-label" for="gallery-number">名称</label><input class="k-input" type="number" id="gallery-number" name="count" value="3"></div>

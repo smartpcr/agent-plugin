@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
@@ -273,5 +274,8 @@ func init() {
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
 		// The crash component of the HOST-4 legs: fails at load, or panics or
 		// faults in a diag.Go goroutine (DH-E-HOST-4, K11).
-		catalog.Item{Name: crashtest.Name, Component: crashtest.Component, Config: reflect.TypeFor[crashtest.Config]()})
+		catalog.Item{Name: crashtest.Name, Component: crashtest.Component, Config: reflect.TypeFor[crashtest.Config]()},
+		// The kit gallery (C75, DH-D-UIKIT-10): dev and test builds only, so no
+		// release profile mounts GET /gallery.
+		catalog.Item{Name: gallery.Name, Component: gallery.Component})
 }
