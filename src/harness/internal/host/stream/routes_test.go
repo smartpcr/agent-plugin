@@ -486,11 +486,30 @@ func TestWriteTimeoutClosesStuckStream(t *testing.T) {
 		b, _ := io.ReadAll(io.LimitReader(raw, 2048))
 		t.Fatalf("the stream never opened: %q", b)
 	}
-	select {
-	case <-c.Done():
-	case <-time.After(15 * time.Second):
-		t.Fatalf("a client that stopped reading held the stream open (cursor %d)", c.Cursor())
+	// The stall is timed from the cursor's last advance (the last write that went
+	// through, after which the next write sets its deadline and blocks) to the
+	// close, apart from seeding and draining.
+	lastSeq, lastMove := c.Cursor(), time.Now()
+	var stall time.Duration
+	for wait := time.After(15 * time.Second); stall == 0; {
+		select {
+		case <-c.Done():
+			stall = time.Since(lastMove)
+		case <-wait:
+			t.Fatalf("a client that stopped reading held the stream open (cursor %d)", c.Cursor())
+		case <-time.After(2 * time.Millisecond):
+			if s := c.Cursor(); s != lastSeq {
+				lastSeq, lastMove = s, time.Now()
+			}
+		}
 	}
+	// At least the configured timeout less the poll step; at most a margin for the
+	// race detector and a loaded runner, still far below the 10s default, so a
+	// host that ignored host.stream's writeTimeout fails here.
+	if stall < timeout-50*time.Millisecond || stall > timeout+2*time.Second {
+		t.Fatalf("the stuck write was cut off %s after the last delivered event, want about the configured %s", stall, timeout)
+	}
+	t.Logf("stuck write cut off after %s (configured %s)", stall, timeout)
 	var ne net.Error
 	if err := c.Err(); !errors.As(err, &ne) || !ne.Timeout() {
 		t.Fatalf("the stream ended with %v, want the write timeout", err)
