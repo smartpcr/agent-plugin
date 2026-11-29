@@ -301,6 +301,12 @@ func oracleClosureIssues(src string, deliverables []string) []string {
 	for i, h := range header {
 		col[h] = i
 	}
+	// The M2 closure record gives its reason in the finishing-stage column.
+	if i, ok := col["finishing stage or held-open item"]; ok {
+		if _, has := col["reason"]; !has {
+			col["reason"] = i
+		}
+	}
 	for _, c := range []string{"deliverable", "state", "reason"} {
 		if _, ok := col[c]; !ok {
 			issues = append(issues, `"`+c+`"`)

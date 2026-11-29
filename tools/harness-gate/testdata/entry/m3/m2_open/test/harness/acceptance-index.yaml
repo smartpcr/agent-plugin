@@ -1,0 +1,158 @@
+# Immutable fixture of harness-gate entry --story harness:DSH-M3 (implementation-plan Stage 1.3):
+# the DH-S-16 and DH-S-17 entries of testdata/closure/closed_ready, the DH-S-18 entry of the
+# live index, and the DH-S-21 entry of testdata/closure/m3/ready_open.
+built-through: DH-S-11
+
+stages:
+  DH-S-16:
+    - id: DH-E-STORE-1
+      credential: none
+      authored: DH-S-7
+    - id: DH-E-STORE-6
+      credential: none
+      authored: DH-S-7
+  # The 14 scenarios of DH-S-17 (tech-spec sec. 4.2 rows 5-18), for the DH-S-17 closure golden.
+  DH-S-17:
+    - id: DH-E-SDK-1
+      credential: claude-session
+      authored: DH-S-16
+    - id: DH-E-TOOLCHAIN-1
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-LOADER-1
+      credential: none
+      authored: DH-S-6
+    - id: DH-E-LLM-1
+      credential: claude-session
+      authored: DH-S-9
+    - id: DH-E-LLM-3
+      credential: claude-session
+      authored: DH-S-9
+    - id: DH-E-VIEW-1
+      credential: claude-session
+      authored: DH-S-9
+    - id: DH-E-TOOLS-1
+      credential: claude-session
+      authored: DH-S-10
+    - id: DH-E-SESSION-1
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-SESSION-2
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-AGENT-1
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-AGENT-2
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-AGENT-3
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-AGENT-4
+      credential: claude-session
+      authored: DH-S-11
+    - id: DH-E-SANDBOX-7
+      credential: claude-session
+      authored: DH-S-12
+  DH-S-18:
+    - id: DH-E-TOOLCHAIN-2
+      authored: DH-S-1
+      credential: none
+    # The watcher, search and durable-replace scenarios of the leaf packages built in
+    # DH-S-4 (impl.md steps 18.7, 18.8, 18.11).
+    - id: DH-E-CHOKIDAR-1
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-CHOKIDAR-2
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-NODEFS-1
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-RIPGREP-1
+      authored: DH-S-4
+      credential: none
+    - id: DH-E-RIPGREP-2
+      authored: DH-S-4
+      credential: none
+    # Linux: a whole process tree is killed (impl.md step 18.3), and a host that
+    # dies leaves a readable report on each OS (step 18.2); authored with the
+    # test kit that closes circle C-1 (DH-S-6, step 6.17).
+    - id: DH-E-EXEC-1
+      authored: DH-S-6
+      credential: none
+    - id: DH-E-HOST-4
+      authored: DH-S-6
+      credential: none
+    # Owed by DH-S-6 under rule 4 (impl.md sec. 7.5 places them in DH-S-18) and
+    # authored late by gap-closure Stage 13.6 (M1-G-CLOSE-7): the host's delegated
+    # scope over a real SSH login (impl.md step 18.3), and stored data another
+    # local user cannot read (step 18.10).
+    - id: DH-E-EXEC-10
+      authored: DH-S-6
+      credential: none
+    - id: DH-E-STORAGE-6
+      authored: DH-S-6
+      credential: none
+    # The fence, a long real-model session and the working directory on real
+    # filesystems (filesystem.md DH-E-FS-1, DH-E-FS-2; session-views.md
+    # DH-E-VIEW-5); authored by DH-S-12 (implementation-plan Stage 2.8) against
+    # the SDK boundary. FS-1 drives the pipeline from a scripted model endpoint
+    # (operator decision fs-scripted-model-vs-replay); FS-2 and VIEW-5 run on the
+    # signed-in Claude Code route and need the agent loop (DH-S-11); VIEW-5 also
+    # reads the sandbox status command (DH-S-13). All need the headless launcher
+    # (DH-S-16).
+    - id: DH-E-FS-1
+      authored: DH-S-12
+      credential: none
+      requires: [DH-S-16]
+    - id: DH-E-FS-2
+      authored: DH-S-12
+      credential: claude-session
+      requires: [DH-S-11, DH-S-16]
+    - id: DH-E-VIEW-5
+      authored: DH-S-12
+      credential: claude-session
+      requires: [DH-S-11, DH-S-13, DH-S-16]
+    # The Linux confinement backends on real machines over SSH (sandbox-ssh.md
+    # DH-E-SANDBOX-1; node-addon-system.md DH-E-NATIVESYSTEM-1 to -4) and an
+    # instruction file changed by a real editor and git (context-compaction-skill.md
+    # DH-E-CONTEXT-2); authored by DH-S-13 (implementation-plan Stage 3.9) against
+    # the SDK boundary, each command one bash call of the scripted model endpoint.
+    # They need the sandbox seam, its status command and the instruction files
+    # (DH-S-13) and the headless launcher (DH-S-16).
+    - id: DH-E-SANDBOX-1
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-1
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-2
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-3
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-NATIVESYSTEM-4
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+    - id: DH-E-CONTEXT-2
+      authored: DH-S-13
+      credential: none
+      requires: [DH-S-13, DH-S-16]
+  # M3 stages
+  DH-S-21:
+    - id: DH-E-HUMAN-2
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+    - id: DH-E-BOOT-2
+      authored: DH-S-21
+      credential: none
+      evidence: no-model

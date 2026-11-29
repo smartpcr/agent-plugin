@@ -1,0 +1,35 @@
+$ harness-gate entry --story harness:DSH-M3
+harness-gate entry: harness:DSH-M3: harness:DSH-M2 is not closed (M3-DEC-1); no run may start, 6 blockers:
+  - DH-S-17: docs/stories/harness-DSH-M2/evidence/DH-S-17.md reads "Closure status: open"; want closed
+  - docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-UTIL-8 has no row
+  - docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-VIEW-4 has no row
+  - M2 refused: DH-S-17 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0
+  - docs/stories/harness-DSH-M2/evidence/closure.md:5: reads "M2 reached: no"; want "M2 reached: yes"
+  - built-through in test/harness/acceptance-index.yaml reads DH-S-11; want DH-S-18 or later
+$ harness-gate ready --story harness:DSH-M3 --stage DH-S-19 --built
+harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): NOT READY, 7 blockers:
+  - records may not precede entry (M3-DEC-1): docs/stories/harness-DSH-M3/evidence/DH-S-19.md exists while `harness-gate entry --story harness:DSH-M3` is unmet
+  - entry: DH-S-17: docs/stories/harness-DSH-M2/evidence/DH-S-17.md reads "Closure status: open"; want closed
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-UTIL-8 has no row
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-VIEW-4 has no row
+  - entry: M2 refused: DH-S-17 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md:5: reads "M2 reached: no"; want "M2 reached: yes"
+  - entry: built-through in test/harness/acceptance-index.yaml reads DH-S-11; want DH-S-18 or later
+$ harness-gate close --story harness:DSH-M3 --stage DH-S-19 --built
+harness-gate close: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): REFUSED entry-unmet, 7 blockers:
+  - records may not precede entry (M3-DEC-1): docs/stories/harness-DSH-M3/evidence/DH-S-19.md exists while `harness-gate entry --story harness:DSH-M3` is unmet
+  - entry: DH-S-17: docs/stories/harness-DSH-M2/evidence/DH-S-17.md reads "Closure status: open"; want closed
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-UTIL-8 has no row
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-VIEW-4 has no row
+  - entry: M2 refused: DH-S-17 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md:5: reads "M2 reached: no"; want "M2 reached: yes"
+  - entry: built-through in test/harness/acceptance-index.yaml reads DH-S-11; want DH-S-18 or later
+$ harness-gate records --story harness:DSH-M3
+harness-gate records: harness:DSH-M3: FAILED, 7 blockers:
+  - records may not precede entry (M3-DEC-1): docs/stories/harness-DSH-M3/evidence/DH-S-19.md exists while `harness-gate entry --story harness:DSH-M3` is unmet
+  - entry: DH-S-17: docs/stories/harness-DSH-M2/evidence/DH-S-17.md reads "Closure status: open"; want closed
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-UTIL-8 has no row
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-VIEW-4 has no row
+  - entry: M2 refused: DH-S-17 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0
+  - entry: docs/stories/harness-DSH-M2/evidence/closure.md:5: reads "M2 reached: no"; want "M2 reached: yes"
+  - entry: built-through in test/harness/acceptance-index.yaml reads DH-S-11; want DH-S-18 or later
