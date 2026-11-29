@@ -140,7 +140,7 @@ type (
 
 // Routes are C62's declarations over d.
 func Routes(d Deps) []web.Route {
-	h := &handlers{d: d, created: map[string]createdJSON{}}
+	h := &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}}
 	sid := access.On(access.Session("sid"))
 	msg := access.On(access.Session("sid"), access.Opaque("mid"))
 	routes := []web.Route{
@@ -192,11 +192,15 @@ func ownerOnly(next func(*web.Request) web.Response) func(*web.Request) web.Resp
 type handlers struct {
 	d Deps
 
-	// mu serialises session.create, whose answers are kept by principal and
-	// request id, oldest dropped first past maxCreated.
-	mu      sync.Mutex
-	created map[string]createdJSON
-	order   []string
+	// mu guards created, order and inflight only; it is never held across a
+	// create. session.create answers are kept by principal and request id,
+	// oldest dropped first past maxCreated. inflight holds the create running
+	// for a key, so a repeat of that key waits for it rather than starting a
+	// second session, while creates for other keys run concurrently.
+	mu       sync.Mutex
+	created  map[string]createdJSON
+	order    []string
+	inflight map[string]chan struct{}
 }
 
 // maxCreated bounds the create answers kept for a repeated request id.
@@ -345,12 +349,36 @@ func (h *handlers) create(rq *web.Request) web.Response {
 	}
 	f := rq.Form().(*createForm)
 	key := rq.Principal().ID + "\x00" + f.RequestID
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if c, ok := h.created[key]; ok {
-		return answerJSON(c)
-	}
 	ctx := rq.Context()
+	// Claim the key under the short lock: answer a kept result, wait out a
+	// create already running for the same key (then look again, since it may
+	// have failed), or mark this one in flight.
+	for {
+		h.mu.Lock()
+		if c, ok := h.created[key]; ok {
+			h.mu.Unlock()
+			return answerJSON(c)
+		}
+		running, ok := h.inflight[key]
+		if !ok {
+			h.inflight[key] = make(chan struct{})
+			h.mu.Unlock()
+			break
+		}
+		h.mu.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return h.fail(rq, ctx.Err())
+		}
+	}
+	defer func() {
+		h.mu.Lock()
+		done := h.inflight[key]
+		delete(h.inflight, key)
+		h.mu.Unlock()
+		close(done)
+	}()
 	w, err := reg.Get(ctx, f.Workspace)
 	if errors.Is(err, workspace.ErrNotFound) {
 		return invalid("no workspace " + strconv.Quote(f.Workspace))
@@ -375,11 +403,13 @@ func (h *handlers) create(rq *web.Request) web.Response {
 		}
 	}
 	out := createdJSON{string(c.Session), c.Reused}
+	h.mu.Lock()
 	h.created[key] = out
 	if h.order = append(h.order, key); len(h.order) > maxCreated {
 		delete(h.created, h.order[0])
 		h.order = h.order[1:]
 	}
+	h.mu.Unlock()
 	return answerJSON(out)
 }
 
