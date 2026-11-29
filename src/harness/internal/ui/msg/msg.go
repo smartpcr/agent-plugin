@@ -205,6 +205,7 @@ const (
 	InventoryKindRegion             Key = "inventory.kind.region"
 	InventoryKindSource             Key = "inventory.kind.source"
 	InventoryKindIsland             Key = "inventory.kind.island"
+	InventoryKindContribution       Key = "inventory.kind.contribution"
 	InventoryEmpty                  Key = "inventory.empty"
 	InventoryPlugins                Key = "inventory.plugins"
 	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
@@ -261,7 +262,7 @@ var keys = []Key{
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
-	InventoryKindIsland, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
+	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	BrandHome,

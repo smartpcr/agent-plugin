@@ -235,6 +235,32 @@ CREATE TABLE IF NOT EXISTS workspace_session_order (
 	position INTEGER NOT NULL CHECK (position >= 0)
 ) STRICT;
 `,
+	// 9: the transcript projection of ui.transcript (C79, architecture.md §4.6):
+	// one row per transcript node of a session, keyed by (session, node key),
+	// and per session the seq the fold has reached, the open turn and the
+	// signature of the node definitions folded (a change refolds). Both are
+	// derived from the log and go with their session on delete. Additive: no
+	// existing row changes. IF NOT EXISTS keeps the step idempotent on a home
+	// whose layout number was lowered by hand.
+	`
+CREATE TABLE IF NOT EXISTS transcript_node (
+	session  TEXT    NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+	node_key TEXT    NOT NULL CHECK (node_key <> ''),
+	kind     TEXT    NOT NULL CHECK (kind <> ''),
+	seq      INTEGER NOT NULL CHECK (seq >= 0),
+	turn     INTEGER NOT NULL DEFAULT 0,
+	last     INTEGER NOT NULL CHECK (last >= seq),
+	body     TEXT    NOT NULL,
+	PRIMARY KEY (session, node_key)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS transcript_node_seq ON transcript_node (session, seq, node_key);
+CREATE TABLE IF NOT EXISTS transcript_fold (
+	session  TEXT    PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+	next_seq INTEGER NOT NULL CHECK (next_seq >= 0),
+	turn     INTEGER NOT NULL DEFAULT 0,
+	defs     TEXT    NOT NULL DEFAULT ''
+) STRICT, WITHOUT ROWID;
+`,
 }
 
 // layoutBinaryVersion is the first layout whose hosts rows carry

@@ -15,6 +15,9 @@
 #                      stalled in headless Chrome (F5; DH-E-UICORE-2 step 7). The
 #                      browser is DSH_BROWSER (repo variable) when set, else the
 #                      hosted runner's preinstalled Chrome; a missing one fails.
+#   contribution-points Stage 3.6: a second writer of a One region fails at load,
+#                      and a feature's #nav item leaves with it (Epoch, render and
+#                      one stream replacement; DH-T-UICORE, TC-08a).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -197,5 +200,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-asset-tree-stream-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  contribution-points:
+    name: DH-S-20 contribution points (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Contribution points (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-contribution-points-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_contribution_points$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Second_writer_for_a_One_region_fails_at_load "A_feature's_UI_leaves_with_it"; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_contribution_points/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-contribution-points-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn

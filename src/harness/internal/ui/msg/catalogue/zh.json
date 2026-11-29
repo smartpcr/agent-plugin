@@ -133,6 +133,7 @@
   "inventory.kind.region": "区域",
   "inventory.kind.source": "流来源",
   "inventory.kind.island": "交互组件",
+  "inventory.kind.contribution": "界面贡献",
   "inventory.empty": "尚未组合任何内容。主机一片安静。",
   "inventory.plugins": "插件",
   "inventory.plugins.not-available-yet": "插件暂不可用。",
