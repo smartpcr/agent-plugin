@@ -86,6 +86,7 @@ func (l Local) Grep(ctx context.Context, q GrepQuery, emit func(Match) bool) (Su
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0)
 	}
+	defer releaseHandles(q.From)
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -114,7 +115,7 @@ func (l Local) Grep(ctx context.Context, q GrepQuery, emit func(Match) bool) (Su
 	w := &walker{ctx: ctx, src: q.From, sum: &walkSum, opt: walkOptions{
 		hidden: q.Hidden, noIgnore: q.NoIgnore,
 		maxFiles: pick(q.Limits.MaxFiles, DefaultMaxFiles),
-		enter:    include.mayContain(root),
+		enter:    include.mayContain(root), readAhead: l.readAhead(),
 	}}
 	walked := make(chan struct{})
 	go func() {
