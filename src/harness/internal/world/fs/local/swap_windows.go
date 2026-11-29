@@ -20,12 +20,13 @@ func classify(err error, what string, rec *attemptRec) error {
 	return classifyWith(err, what, rec, func(s side) (ident, error) { return reresolve(rec.pin, s) })
 }
 
-// reresolve resolves s.path again the way the attempt did (following the final
-// link only if s.follow) and reads its identity the way capture did: under
-// s.dir, the write root the attempt captured under. The pinned policy is
-// consulted only as the sandbox check; which root rootFor picks is ignored.
+// reresolve resolves s.path again without following its final link (s.path is
+// the canonical path the attempt captured, read by identIn as itself) and reads
+// its identity the way capture did: under s.dir, the write root the attempt
+// captured under. The pinned policy is consulted only as the sandbox check;
+// which root rootFor picks is ignored.
 func reresolve(pin *pinned, s side) (ident, error) {
-	q, err := resolve(s.path, !s.follow)
+	q, err := resolve(s.path, true)
 	if err != nil {
 		return ident{}, err
 	}

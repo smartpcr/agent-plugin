@@ -199,6 +199,24 @@ jobs:
             grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap/$s" "$log" \
               || { echo "::error::$s did not pass"; exit 1; }
           done
+      # This runs the DH-S-20 Stage 3.10 Gherkin suite (TC-08g, TC-09a), the
+      # execution venue its plan Setup declares. It fails on a skipped,
+      # undefined or unpassed scenario.
+      - name: E2E DH-S-20 stylesheet tokens and appearance (must run and pass)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/harness
+          log=artifacts/harness/e2e-dh-s-20-stylesheet-tokens-and-appearance-${{ runner.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          GOWORK=off go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Layers_and_tokens_pinned Appearance_preference_applied 'Appearance_preference_applied#01' 'Appearance_preference_applied#02'; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance/$s (" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
       - name: Release rehearsal (publishes nothing)
         if: runner.os == 'Linux'
         run: |

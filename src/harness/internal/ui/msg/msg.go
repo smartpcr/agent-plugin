@@ -259,6 +259,33 @@ const (
 	ToolcardReturnedFailed  Key = "toolcard.returned-later.failed"
 )
 
+// The inline approval and the session grant (Stage 4.7, C81): the approval's
+// title (taking the tool), its answers (allow-for-session taking the subject),
+// the question's answer, the settled row (taking what settled it), the grant notices (taking
+// the subject; ended also the reason), the grant strip's name, its empty state
+// and the revoke button.
+const (
+	InteractionApproval     Key = "interaction.approval"
+	InteractionAllowOnce    Key = "interaction.allow-once"
+	InteractionAllowSession Key = "interaction.allow-session"
+	InteractionDeny         Key = "interaction.deny"
+	InteractionAnswer       Key = "interaction.answer"
+	InteractionSessionWide  Key = "interaction.session-wide"
+	InteractionSettled      Key = "interaction.settled"
+	InteractionAgent        Key = "interaction.agent"
+	InteractionVia          Key = "interaction.via"
+	InteractionCall         Key = "interaction.call"
+	InteractionOrigin       Key = "interaction.origin"
+	InteractionReason       Key = "interaction.reason"
+	InteractionMode         Key = "interaction.mode"
+	InteractionScope        Key = "interaction.scope"
+	GrantCreated            Key = "grant.created"
+	GrantEnded              Key = "grant.ended"
+	GrantStrip              Key = "grant.strip"
+	GrantNone               Key = "grant.none"
+	GrantRevoke             Key = "grant.revoke"
+)
+
 // The product mark's link in #header (Stage 3.12, C74), taking the product name.
 const (
 	BrandHome Key = "brand.home"
@@ -363,6 +390,10 @@ var keys = []Key{
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
 	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
+	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
+	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
+	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
+	GrantCreated, GrantEnded, GrantStrip, GrantNone, GrantRevoke,
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
