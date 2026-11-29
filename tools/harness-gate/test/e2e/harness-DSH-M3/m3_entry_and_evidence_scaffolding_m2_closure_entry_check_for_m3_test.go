@@ -751,8 +751,57 @@ func (o m2eOracle) met() bool {
 		len(o.milestoneOpen) == 0 && o.declaration == "yes" && o.built >= 18
 }
 
+// m2eScenarioRowsUnmet reads an acceptance-stage record's "## Scenarios" table without
+// the closure package and names each row an acceptance close cannot accept: a result
+// other than passed, "out of scope (<decision>)" or a recorded leg's failure; a row that
+// ran without its environment, commit SHA or artifacts; or a table with no row that ran.
+// Rows whose evidence reads replay are left to the gate (they are judged against the
+// index's real-model entries).
+func m2eScenarioRowsUnmet(src string) []string {
+	rows, ok := m2eTable(src, "## Scenarios")
+	if !ok {
+		return []string{"no ## Scenarios section"}
+	}
+	var unmet []string
+	ran := false
+	for _, r := range rows {
+		if strings.EqualFold(r["evidence"], "replay") {
+			continue
+		}
+		name := r["scenario"] + " [" + r["variant"] + "]"
+		result := strings.ToLower(strings.TrimSpace(r["result"]))
+		leg := strings.ToLower(r["leg"])
+		passed := result == "passed" || strings.HasPrefix(result, "passed (")
+		failed := strings.HasPrefix(result, "failed")
+		venue, hasVenue := r["venue"]
+		switch {
+		case leg != "" && leg != "required" && leg != "recorded",
+			hasVenue && !slices.Contains([]string{"guarded", "acceptance", "later"}, strings.ToLower(venue)):
+			unmet = append(unmet, name)
+			continue
+		case passed, failed && leg == "recorded":
+			if r["environment"] == "" || !m2eSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
+				unmet = append(unmet, name)
+				continue
+			}
+			ran = true
+		case strings.HasPrefix(result, "out of scope (") && strings.HasSuffix(result, ")") &&
+			strings.TrimSpace(result[len("out of scope ("):len(result)-1]) != "":
+		default:
+			unmet = append(unmet, name)
+		}
+	}
+	if !ran && len(unmet) == 0 {
+		unmet = append(unmet, "no scenario row that ran")
+	}
+	return unmet
+}
+
 func m2eReadOracle(root string) (m2eOracle, error) {
 	o := m2eOracle{built: -1}
+	// The M2 entry conditions M3 entry repeats ("harness:DSH-M2 entry: ...") are taken
+	// from "harness-gate entry --story harness:DSH-M2", which its own e2e suite tests
+	// against the M1 records; here they are compared for parity, not re-derived.
 	m2, err := m2eExec("entry", "--story", "harness:DSH-M2", "--root", root)
 	if err != nil {
 		return o, err
@@ -798,16 +847,33 @@ func m2eReadOracle(root string) (m2eOracle, error) {
 			}
 		}
 	}
+	// DH-S-17 and DH-S-18 are read from the record contents (status line plus every
+	// scenario row, m2eScenarioRowsUnmet) independently of the gate. The parts of the
+	// close predicate those contents cannot show (the acceptance index's listing of the
+	// stage's scenarios, scope-decision names, replay rows) are delegated to
+	// "harness-gate close", which is tested separately; the two readings must agree
+	// wherever the contents decide, so a close regression that accepts an unmet row fails
+	// here instead of moving both sides together.
 	for _, st := range []string{"DH-S-17", "DH-S-18"} {
-		if !m2eClosed(filepath.Join(ev, st+".md")) {
+		path := filepath.Join(ev, st+".md")
+		if !m2eClosed(path) {
 			o.milestoneOpen = append(o.milestoneOpen, st+" ")
 			continue
+		}
+		var unmet []string
+		if data, err := os.ReadFile(path); err != nil {
+			unmet = []string{err.Error()}
+		} else {
+			unmet = m2eScenarioRowsUnmet(string(data))
 		}
 		c, err := m2eExec("close", "--story", m2eEntry.Prior, "--stage", st, "--root", root)
 		if err != nil {
 			return o, err
 		}
-		if c.code != 0 {
+		if len(unmet) > 0 && c.code == 0 {
+			return o, fmt.Errorf("close accepts %s, whose record the oracle reads as unmet: %q\n%s", st, unmet, c.stdout)
+		}
+		if len(unmet) > 0 || c.code != 0 {
 			o.milestoneOpen = append(o.milestoneOpen, st+" ")
 		}
 	}
