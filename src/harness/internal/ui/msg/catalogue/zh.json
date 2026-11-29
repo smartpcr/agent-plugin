@@ -116,5 +116,12 @@
   "shell.unavailable": "此部分无法显示。",
   "sessions.title.home": "会话",
   "sessions.title.session": "会话 %s",
-  "render.truncated": "文本过长，无法完整显示；其余部分已截去。"
+  "render.truncated": "文本过长，无法完整显示；其余部分已截去。",
+  "transcript.failed": "无法显示此项。",
+  "transcript.earlier": "加载更早的内容",
+  "kit.close": "关闭",
+  "kit.copy": "复制",
+  "kit.copied": "已复制",
+  "kit.more-actions": "更多操作",
+  "kit.show-more": "显示更多"
 }

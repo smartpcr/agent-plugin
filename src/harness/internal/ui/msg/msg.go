@@ -191,6 +191,13 @@ const (
 	RenderTruncated Key = "render.truncated"
 )
 
+// The transcript's own text (Stage 4.3, C79): the row of a node that could not
+// be drawn and the control that loads earlier nodes.
+const (
+	TranscriptFailed  Key = "transcript.failed"
+	TranscriptEarlier Key = "transcript.earlier"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -220,6 +227,7 @@ var keys = []Key{
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
 	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
 	RenderTruncated,
+	TranscriptFailed, TranscriptEarlier,
 }
 
 // Keys are the typed keys, in declaration order.

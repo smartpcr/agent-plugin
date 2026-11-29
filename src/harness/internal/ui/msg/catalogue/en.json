@@ -121,5 +121,7 @@
   "kit.copied": "Copied",
   "kit.more-actions": "More actions",
   "kit.show-more": "Show more",
-  "render.truncated": "This text is too long to show in full; the rest was cut."
+  "render.truncated": "This text is too long to show in full; the rest was cut.",
+  "transcript.failed": "Could not render this item.",
+  "transcript.earlier": "Load earlier"
 }

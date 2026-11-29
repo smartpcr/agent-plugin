@@ -6,9 +6,10 @@
 // session/query, session/title, the agent registry or the session store; a
 // refusal is a Problem of tech-spec §7.3.
 //
-// Until Stage 4.1 brings the one sanitizer, home, session.open and
-// session.history draw through ui's placeholders (M3-C-1): an event's kind, seq
-// and time, never model or tool text.
+// session.open and session.history draw the session's transcript through
+// ui/transcript (C79): its projection at one cut, user text escaped and model
+// text through the one sanitizer (H-8). Home still draws ui's sessions
+// placeholder: ids, counts and times, never a title.
 // It imports no other route package (archtest rule 7).
 package sessions
 
@@ -40,6 +41,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -96,6 +98,9 @@ type Deps struct {
 	Attachments func() (Attachments, bool)
 	Files       func() (FileSource, bool)
 	Queue       func() (Queue, bool)
+	// Transcript draws the session page and its history; without it (nil, or a
+	// lookup that finds nothing) the routes keep one over Query in memory.
+	Transcript func() (*transcript.Service, bool)
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
 }
@@ -141,7 +146,7 @@ type (
 
 // Routes are C62's declarations over d.
 func Routes(d Deps) []web.Route {
-	h := &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}}
+	h := &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}, local: transcript.New(transcript.Options{Query: d.Query})}
 	sid := access.On(access.Session("sid"))
 	msg := access.On(access.Session("sid"), access.Opaque("mid"))
 	routes := []web.Route{
@@ -202,6 +207,19 @@ type handlers struct {
 	created  map[string]createdJSON
 	order    []string
 	inflight map[string]chan struct{}
+
+	// local is the transcript the routes draw when Deps.Transcript has none.
+	local *transcript.Service
+}
+
+// transcript is the deps' transcript service, else the routes' own over Query.
+func (h *handlers) transcript() *transcript.Service {
+	if h.d.Transcript != nil {
+		if t, ok := h.d.Transcript(); ok && t != nil {
+			return t
+		}
+	}
+	return h.local
 }
 
 // maxCreated bounds the create answers kept for a repeated request id.
@@ -444,28 +462,28 @@ func invalid(detail string) web.Response {
 	return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: detail}
 }
 
-// open is the session page: its latest window of events through the placeholder.
+// open is the session page: its transcript at one cut, which the page's
+// #stream-cursor and cursor name.
 func (h *handlers) open(rq *web.Request) web.Response {
-	q, bad := need(h.d.Query, "session query")
-	if bad != nil {
+	if _, bad := need(h.d.Query, "session query"); bad != nil {
 		return bad
 	}
 	id := sessionOf(rq)
-	head, err := q.Head(rq.Context(), id)
+	p, err := h.transcript().Page(rq.Context(), rq.Env(), id)
 	if err != nil {
 		return h.fail(rq, err)
 	}
-	page := ui.Page{Title: rq.Env().T(msg.SessionsTitleSession, string(id)), Session: string(id), Cursor: uint64(head)}
-	return h.window(rq, q, id, back(head, query.DefaultWindow), query.DefaultWindow, page)
+	page := ui.Page{Title: rq.Env().T(msg.SessionsTitleSession, string(id)), Session: string(id), Cursor: uint64(p.Cursor)}
+	return web.PageView(transcript.Main(), transcript.Drawn{Body: p.Main}, page)
 }
 
-// history is a window of the session's events: ?at= starts it at a seq,
-// ?before= ends it before one, ?around= centres it on one; ?limit= sizes it,
-// from 1 to query.MaxWindow. Every selector is checked before any is used: one
-// that is not a count, is given twice, or is given with another is 400.
+// history is a window of the session's transcript nodes by their start seq:
+// ?at= starts it at a seq, ?before= ends it before one, ?around= centres it on
+// one; ?limit= sizes it, from 1 to query.MaxWindow. Every selector is checked
+// before any is used: one that is not a count, is given twice, or is given
+// with another is 400.
 func (h *handlers) history(rq *web.Request) web.Response {
-	q, bad := need(h.d.Query, "session query")
-	if bad != nil {
+	if _, bad := need(h.d.Query, "session query"); bad != nil {
 		return bad
 	}
 	u := rq.URL()
@@ -496,47 +514,26 @@ func (h *handlers) history(rq *web.Request) web.Response {
 	if len(sel) > 1 {
 		return badQuery("at, before and around are exclusive")
 	}
-	var from event.Seq
+	w := transcript.Window{Mode: transcript.At, Limit: int(limit)}
 	if n, ok := sel["at"]; ok {
-		from = event.Seq(n)
+		w.Seq = event.Seq(n)
 	}
 	if n, ok := sel["before"]; ok {
 		// The window ends just before n: never n itself or after it.
-		from = back(event.Seq(n), int(limit))
-		if limit = min(limit, n-int64(from)); limit == 0 {
-			return web.View(ui.EventsPlaceholder(), ui.EventMarks{Session: string(sessionOf(rq))})
-		}
+		w.Mode, w.Seq = transcript.Before, event.Seq(n)
 	}
 	if n, ok := sel["around"]; ok {
-		from = back(event.Seq(n), int(limit)/2)
+		w.Mode, w.Seq = transcript.Around, event.Seq(n)
 	}
-	return h.window(rq, q, sessionOf(rq), from, int(limit), ui.Page{})
+	out, err := h.transcript().History(rq.Context(), rq.Env(), sessionOf(rq), w)
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	return web.View(transcript.Main(), transcript.Drawn{Body: out})
 }
 
 func badQuery(detail string) web.Response {
 	return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: detail}
-}
-
-// back is n steps before seq, not below 0.
-func back(seq event.Seq, n int) event.Seq {
-	if seq <= event.Seq(n) {
-		return 0
-	}
-	return seq - event.Seq(n)
-}
-
-// window draws a window of id's events; on the session page, p is the page the
-// layout draws around it.
-func (h *handlers) window(rq *web.Request, q *query.Service, id session.ID, from event.Seq, limit int, p ui.Page) web.Response {
-	o, err := q.Observe(rq.Context(), id, query.Window{From: from, Limit: limit})
-	if err != nil {
-		return h.fail(rq, err)
-	}
-	marks := ui.EventMarks{Session: string(id), Next: int64(o.Next), More: o.More}
-	for _, r := range o.Events {
-		marks.Events = append(marks.Events, ui.EventMark{Kind: r.Type, Seq: int64(r.Seq), Time: time.UnixMilli(r.Time)})
-	}
-	return web.PageView(ui.EventsPlaceholder(), marks, p)
 }
 
 // receiptJSON is a prompt's receipt; the same request id answers the same one.

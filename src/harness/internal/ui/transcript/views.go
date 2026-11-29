@@ -1,0 +1,242 @@
+package transcript
+
+import (
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"strconv"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+)
+
+// The built-in node kinds of M3 (ui-conversation.md §6.3); C80 and C81
+// register theirs through Register.
+const (
+	KindTurn      = "turn"
+	KindUser      = "user"
+	KindAssistant = "assistant"
+)
+
+type (
+	nodeData struct {
+		Kind      string
+		Seq, Turn int64
+		Shell     ui.SafeHTML
+		// Failed is the event type of a node that could not be drawn.
+		Failed string
+		// OOB replaces the node on the page by its id.
+		OOB bool
+	}
+	cursorData struct {
+		After int64
+		OOB   bool
+	}
+	earlierData struct {
+		Session string
+		Before  int64
+	}
+	earlierBox struct {
+		E   *earlierData
+		OOB bool
+	}
+	pageData struct {
+		Session string
+		Nodes   []nodeData
+		Cursor  cursorData
+		Earlier earlierBox
+	}
+	historyData struct {
+		Session string
+		Nodes   []nodeData
+		More    bool
+		Replace bool
+		Earlier earlierBox
+	}
+	userData struct{ Text kit.Data }
+	turnData struct {
+		Turn   int
+		Reason string
+	}
+)
+
+var views = template.Must(kit.Template("transcript").Parse(
+	`{{define "transcript/node"}}<article id="t-{{.Seq}}" class="t-node{{if .Failed}} t-failed{{end}}" data-kind="{{.Kind}}" data-seq="{{.Seq}}" data-turn="{{.Turn}}"{{if .Failed}} data-type="{{.Failed}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+		`{{if .Failed}}<p class="t-failed-text">{{t "transcript.failed"}}</p>{{else}}{{.Shell.HTML}}{{end}}</article>{{end}}` +
+		`{{define "transcript/append"}}<div hx-swap-oob="beforeend:#transcript">{{template "transcript/node" .}}</div>{{end}}` +
+		`{{define "transcript/cursor"}}<div id="stream-cursor" hidden data-after="{{.After}}"{{if .OOB}} hx-swap-oob="true"{{end}}></div>{{end}}` +
+		`{{define "transcript/earlier"}}<div id="transcript-earlier"{{if .OOB}} hx-swap-oob="true"{{end}}>{{with .E}}<a id="transcript-earlier-link" class="transcript-earlier" href="/sessions/{{.Session}}/events?before={{.Before}}" hx-get="/sessions/{{.Session}}/events?before={{.Before}}" hx-target="#transcript" hx-swap="afterbegin">{{t "transcript.earlier"}}</a>{{end}}</div>{{end}}` +
+		`{{define "transcript/page"}}{{template "transcript/earlier" .Earlier}}<section id="transcript" class="transcript" data-session="{{.Session}}">{{range .Nodes}}{{template "transcript/node" .}}{{end}}</section>{{template "transcript/cursor" .Cursor}}{{end}}` +
+		`{{define "transcript/history"}}<div class="transcript-history" data-session="{{.Session}}"{{if .More}} data-more="true"{{end}}>{{range .Nodes}}{{template "transcript/node" .}}{{end}}</div>{{if .Replace}}{{template "transcript/earlier" .Earlier}}{{end}}{{end}}` +
+		`{{define "transcript/user"}}<div class="t-user">{{template "kit/data" .Text}}</div>{{end}}` +
+		`{{define "transcript/assistant"}}<div class="t-assistant">{{.Body.HTML}}</div>{{end}}` +
+		`{{define "transcript/main"}}{{.Body.HTML}}{{end}}` +
+		`{{define "transcript/turn"}}<div class="t-turn" data-turn="{{.Turn}}"{{with .Reason}} data-reason="{{.}}"{{end}}></div>{{end}}`))
+
+var (
+	nodeView      = ui.Register[nodeData]("transcript/node", views)
+	appendView    = ui.Register[nodeData]("transcript/append", views)
+	cursorView    = ui.Register[cursorData]("transcript/cursor", views)
+	pageView      = ui.Register[pageData]("transcript/page", views)
+	historyView   = ui.Register[historyData]("transcript/history", views)
+	userView      = ui.Register[userData]("transcript/user", views)
+	assistantView = ui.Register[Drawn]("transcript/assistant", views)
+	turnView      = ui.Register[turnData]("transcript/turn", views)
+	mainView      = ui.Register[Drawn]("transcript/main", views)
+)
+
+// Drawn is markup the transcript drew, as a view's data: a struct so no view is
+// instantiated at ui.SafeHTML itself (archtest TestNoHTMLConversionOutsideUI).
+type Drawn struct{ Body ui.SafeHTML }
+
+// Main is the view a route answers a drawn Page.Main or History with.
+func Main() ui.View[Drawn] { return mainView }
+
+func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
+	out := make([]nodeData, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, s.node(env, r, false))
+	}
+	return out
+}
+
+// node is r drawn by its definition; a failed fold, a kind no longer
+// registered or a View that panics is the one "could not render" row.
+func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
+	n = nodeData{Kind: r.Kind, Seq: int64(r.Seq), Turn: int64(r.Turn), OOB: oob}
+	if f, ok := isFailed(r.Body); ok {
+		n.Failed = f.Failed
+		return n
+	}
+	d, ok := s.reg.def(r.Kind)
+	if !ok {
+		n.Failed = r.Kind
+		return n
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			n.Shell, n.Failed = ui.SafeHTML{}, r.Kind
+		}
+	}()
+	n.Shell = d.View(r.Body, env).Shell
+	return n
+}
+
+// seqID matches every event of its type as the start of its own node.
+func seqID(ev event.Event) (string, Role, bool, bool) {
+	return strconv.FormatUint(uint64(ev.Seq()), 10), Start, false, true
+}
+
+// text is m's text blocks, a blank line apart.
+func text(m vocab.Message) string {
+	var parts []string
+	for _, b := range m.Blocks() {
+		if b.Kind == vocab.KindText && b.Text != nil {
+			parts = append(parts, b.Text.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func encode(v any) State {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func decode[T any](s State) T {
+	var v T
+	if err := json.Unmarshal(s, &v); err != nil {
+		panic(fmt.Sprintf("transcript: state: %v", err))
+	}
+	return v
+}
+
+// textState is the state of a user or assistant node.
+type textState struct {
+	Text string `json:"text"`
+}
+
+func builtins() []NodeDef {
+	return []NodeDef{
+		{
+			Kind:  KindTurn,
+			Types: []string{event.TurnStartType.Name(), event.TurnEndType.Name()},
+			Match: func(ev event.Event) (string, Role, bool, bool) {
+				if ev.Type() == event.TurnStartType.Name() {
+					t, err := event.TurnStartType.As(ev)
+					return strconv.Itoa(t.Turn), Start, false, err == nil
+				}
+				t, err := event.TurnEndType.As(ev)
+				return strconv.Itoa(t.Turn), Update, false, err == nil
+			},
+			Fold: func(prev State, ev event.Event) State {
+				if ev.Type() == event.TurnStartType.Name() {
+					t, err := event.TurnStartType.As(ev)
+					if err != nil {
+						panic(err)
+					}
+					return encode(turnData{Turn: t.Turn})
+				}
+				t, err := event.TurnEndType.As(ev)
+				if err != nil {
+					panic(err)
+				}
+				return encode(turnData{Turn: t.Turn, Reason: t.Reason.Kind})
+			},
+			View: func(s State, env ui.Req) Node {
+				return Node{Shell: viewOf(turnView.HTML(env, decode[turnData](s)))}
+			},
+		},
+		{
+			Kind:  KindUser,
+			Types: []string{event.UserMessage.Name()},
+			Match: seqID,
+			Fold: func(_ State, ev event.Event) State {
+				p, err := event.UserMessage.As(ev)
+				if err != nil {
+					panic(err)
+				}
+				t := p.Display
+				if t == "" {
+					t = text(p.Message)
+				}
+				return encode(textState{Text: t})
+			},
+			// H-8: sent user text is escaped data, never Markdown.
+			View: func(s State, env ui.Req) Node {
+				return Node{Shell: viewOf(userView.HTML(env, userData{Text: kit.Data{Value: decode[textState](s).Text}}))}
+			},
+		},
+		{
+			Kind:  KindAssistant,
+			Types: []string{event.AssistantMessage.Name()},
+			Match: seqID,
+			Fold: func(_ State, ev event.Event) State {
+				p, err := event.AssistantMessage.As(ev)
+				if err != nil {
+					panic(err)
+				}
+				return encode(textState{Text: text(p.Message)})
+			},
+			// Model text goes through the one sanitizer.
+			View: func(s State, env ui.Req) Node {
+				return Node{Shell: viewOf(assistantView.HTML(env, Drawn{render.Markdown(env, decode[textState](s).Text)}))}
+			},
+		},
+	}
+}
+
+// viewOf is h; a view that fails is a node that cannot be drawn.
+func viewOf(h ui.SafeHTML, err error) ui.SafeHTML {
+	if err != nil {
+		panic(err)
+	}
+	return h
+}

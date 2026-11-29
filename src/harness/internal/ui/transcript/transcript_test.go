@@ -1,0 +1,284 @@
+package transcript
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+)
+
+var bg = context.Background()
+
+func ok[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// recorded is a session s1 on a sqlite store in a temp home: two turns, the
+// first with a user message and a markdown reply carrying script.
+type recorded struct {
+	st *sqlite.Store
+	h  session.Handle
+	q  *query.Service
+}
+
+func record(t *testing.T) *recorded {
+	t.Helper()
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	t.Cleanup(r.Dispose)
+	st := ok(sqlite.OpenHome(bg, temphome.New(t)))
+	t.Cleanup(func() { _ = st.Close(bg) })
+	svc := session.NewService(r, st, session.Config{})
+	h := ok(svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s1", Cwd: t.TempDir()}}))
+	return &recorded{st: st, h: h, q: query.New(st)}
+}
+
+func (r *recorded) append(t *testing.T) func(event.Draft, error) {
+	return func(d event.Draft, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.h.Append(bg, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (r *recorded) user(t *testing.T, id, text string) {
+	m := ok(vocab.RestoreMessage(id, vocab.RoleUser, nil, vocab.TextBlock(text)))
+	r.append(t)(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m}))
+}
+
+func (r *recorded) assistant(t *testing.T, id, text string) {
+	m := ok(vocab.RestoreMessage(id, vocab.RoleAssistant, nil, vocab.TextBlock(text)))
+	r.append(t)(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m}))
+}
+
+func (r *recorded) turns(t *testing.T) {
+	r.append(t)(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	r.user(t, "u1", "**hi** <script>x</script>")
+	r.assistant(t, "a1", "# Reply\n\nSome *markdown*.\n\n<script>alert(1)</script>")
+	r.append(t)(event.TurnEndType.Draft(event.TurnEnd{Turn: 1, Reason: event.Reason{Kind: event.ReasonCompleted}}))
+	r.append(t)(event.TurnStartType.Draft(event.TurnStart{Turn: 2}))
+	r.user(t, "u2", "again")
+}
+
+func (r *recorded) svc(db kv.DB) *Service {
+	o := Options{Query: func() (*query.Service, bool) { return r.q, true }}
+	if db != nil {
+		o.DB = func() (kv.DB, bool) { return db, true }
+	}
+	return New(o)
+}
+
+// dom is the htmx swap model the stream drives: the page's markup, with each
+// fragment's out-of-band elements swapped in by id.
+type dom struct{ root *html.Node }
+
+func parse(t *testing.T, h ui.SafeHTML) []*html.Node {
+	t.Helper()
+	body := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+	ns, err := html.ParseFragment(strings.NewReader(h.String()), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns
+}
+
+func newDOM(t *testing.T, h ui.SafeHTML) *dom {
+	d := &dom{root: &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}}
+	for _, n := range parse(t, h) {
+		d.root.AppendChild(n)
+	}
+	return d
+}
+
+func attr(n *html.Node, key string) (string, int) {
+	for i, a := range n.Attr {
+		if a.Key == key {
+			return a.Val, i
+		}
+	}
+	return "", -1
+}
+
+func (d *dom) byID(id string) *html.Node {
+	var find func(*html.Node) *html.Node
+	find = func(n *html.Node) *html.Node {
+		if v, i := attr(n, "id"); i >= 0 && v == id {
+			return n
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if f := find(c); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	return find(d.root)
+}
+
+func (d *dom) swap(t *testing.T, h ui.SafeHTML) {
+	t.Helper()
+	for _, n := range parse(t, h) {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		how, i := attr(n, "hx-swap-oob")
+		if i < 0 {
+			t.Fatalf("a stream fragment is not out of band: %s", h)
+		}
+		n.Attr = append(n.Attr[:i], n.Attr[i+1:]...)
+		if sel, ok := strings.CutPrefix(how, "beforeend:#"); ok {
+			target := d.byID(sel)
+			if target == nil {
+				t.Fatalf("no #%s for %s", sel, h)
+			}
+			for c := n.FirstChild; c != nil; c = n.FirstChild {
+				n.RemoveChild(c)
+				target.AppendChild(c)
+			}
+			continue
+		}
+		id, _ := attr(n, "id")
+		old := d.byID(id)
+		if how != "true" || old == nil {
+			t.Fatalf("cannot swap %q into #%s", how, id)
+		}
+		old.Parent.InsertBefore(n, old)
+		old.Parent.RemoveChild(old)
+	}
+}
+
+func (d *dom) render(t *testing.T, id string) string {
+	t.Helper()
+	n := d.byID(id)
+	if n == nil {
+		t.Fatalf("no #%s", id)
+	}
+	var b bytes.Buffer
+	if err := html.Render(&b, n); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// Page and stream agree (TC-12g): the page drawn before the session's events,
+// with every event's fragments swapped in, is the page drawn after them.
+func TestPageAndStreamAgree(t *testing.T) {
+	r := record(t)
+	live := r.svc(nil)
+	first := ok(live.Page(bg, ui.Req{}, "s1"))
+	if first.Cursor != 0 {
+		t.Fatalf("empty session cursor %d", first.Cursor)
+	}
+	streamed := newDOM(t, first.Main)
+	r.turns(t)
+	obs := ok(r.q.Observe(bg, "s1", query.Window{}))
+	for _, rec := range obs.Events {
+		streamed.swap(t, live.Events(ui.Req{}, []stream.Event{{Name: "session", ID: fmt.Sprintf("s1:%d", rec.Seq), Record: rec}}))
+	}
+	final := ok(r.svc(nil).Page(bg, ui.Req{}, "s1"))
+	paged := newDOM(t, final.Main)
+	got := paged.render(t, "transcript")
+	if s := streamed.render(t, "transcript"); s != got {
+		t.Errorf("stream:\n%s\npage:\n%s", s, got)
+	}
+	want := fmt.Sprintf(`data-after="%d"`, obs.Events[len(obs.Events)-1].Seq)
+	for name, d := range map[string]*dom{"stream": streamed, "page": paged} {
+		if c := d.render(t, "stream-cursor"); !strings.Contains(c, want) {
+			t.Errorf("%s cursor %s, want %s", name, c, want)
+		}
+	}
+	golden.Assert(t, "transcript", strings.ReplaceAll(got, "</article>", "</article>\n"))
+}
+
+// rows is every projection row of sid and its fold position.
+func rows(t *testing.T, b backend, sid string) (mark, []Row) {
+	t.Helper()
+	var m mark
+	var out []Row
+	if err := b.view(bg, sid, func(c cut) (err error) {
+		if m, err = c.mark(); err != nil {
+			return err
+		}
+		return c.asc(0, func(r Row) bool { out = append(out, r); return true })
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return m, out
+}
+
+// Projection persists and reopens (TC-13s): the rows folded on storage.db are
+// the same rows after the store is closed and reopened, and the page's
+// #stream-cursor names the last folded seq.
+func TestProjectionPersistsAndReopens(t *testing.T) {
+	layout := temphome.New(t)
+	st := ok(sqlite.OpenHome(bg, layout))
+	r := &recorded{st: st, q: query.New(st)}
+	cr := cordis.New()
+	cr.Loggers().ClearExporters()
+	t.Cleanup(cr.Dispose)
+	r.h = ok(session.NewService(cr, st, session.Config{}).Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s1", Cwd: t.TempDir()}}))
+	r.turns(t)
+	if err := r.h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	ok(r.svc(st).Page(bg, ui.Req{}, "s1"))
+	at, before := rows(t, dbBackend{st}, "s1")
+	if at.Next != 6 || len(before) != 5 {
+		t.Fatalf("folded to %d with %d rows", at.Next, len(before))
+	}
+	if err := st.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	st = ok(sqlite.OpenHome(bg, layout))
+	t.Cleanup(func() { _ = st.Close(bg) })
+	r = &recorded{st: st, q: query.New(st)}
+	p := ok(r.svc(st).Page(bg, ui.Req{}, "s1"))
+	again, after := rows(t, dbBackend{st}, "s1")
+	if again != at || !reflect.DeepEqual(after, before) {
+		t.Errorf("reopened at %+v with\n%+v\nwant %+v with\n%+v", again, after, at, before)
+	}
+	if !strings.Contains(p.Main.String(), `<div id="stream-cursor" hidden data-after="5">`) || p.Cursor != 6 {
+		t.Errorf("cursor %d in %s", p.Cursor, p.Main)
+	}
+}
+
+// User text stays plain (H-8; TC-11g): the sent text is escaped, never
+// rendered as markdown or markup.
+func TestUserTextStaysPlain(t *testing.T) {
+	r := record(t)
+	r.user(t, "u1", "**hi** <script>x</script>")
+	h := ok(r.svc(nil).Page(bg, ui.Req{}, "s1")).Main.String()
+	if !strings.Contains(h, `<div class="t-user">**hi** &lt;script&gt;x&lt;/script&gt;</div>`) {
+		t.Errorf("user text not drawn escaped: %s", h)
+	}
+	for _, banned := range []string{"<strong>", "<script"} {
+		if strings.Contains(h, banned) {
+			t.Errorf("user text draws %q: %s", banned, h)
+		}
+	}
+}

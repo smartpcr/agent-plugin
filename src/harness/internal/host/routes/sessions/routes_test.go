@@ -145,12 +145,12 @@ func seed(t *testing.T, r *cordis.Context, text string) (*sqlite.Store, session.
 	return st, svc
 }
 
-// No model text before safe rendering (M3-C-1): the session page and its
-// history draw the events' kind, seq and time and no part of the message text.
-func TestPlaceholderDrawsNoModelText(t *testing.T) {
+// The session page and its history draw through ui/transcript (Stage 4.3;
+// H-8): the user's text escaped, the model's script stripped by ui/render, and
+// the home page draws no message text.
+func TestTranscriptDrawsSafeText(t *testing.T) {
 	r := root(t)
-	const text = "<script>alert(1)</script>"
-	st, _ := seed(t, r, text)
+	st, _ := seed(t, r, "<script>alert(1)</script>")
 	q := query.New(st)
 	routes := table(t, r, sessions.Deps{Query: func() (*query.Service, bool) { return q, true }}, access.Stores{Sessions: q}, nil)
 	for _, path := range []string{"/sessions/s1", "/sessions/s1/events?at=0", "/"} {
@@ -160,13 +160,17 @@ func TestPlaceholderDrawsNoModelText(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", path, rec.Code, body)
 		}
-		for _, part := range []string{"script", "alert", "hello"} {
-			if strings.Contains(body, part) {
-				t.Errorf("GET %s draws %q:\n%s", path, part, body)
-			}
+		if strings.Contains(body, "<script>alert") {
+			t.Errorf("GET %s draws the model's script:\n%s", path, body)
 		}
-		if path != "/" && (!strings.Contains(body, event.AssistantMessage.Name()) || !strings.Contains(body, `data-seq="1"`)) {
-			t.Errorf("GET %s does not draw the events by kind and seq:\n%s", path, body)
+		if path == "/" {
+			if strings.Contains(body, "hello") {
+				t.Errorf("GET / draws message text:\n%s", body)
+			}
+			continue
+		}
+		if !strings.Contains(body, `<div class="t-user">hello</div>`) || !strings.Contains(body, `data-seq="1"`) {
+			t.Errorf("GET %s does not draw the transcript nodes:\n%s", path, body)
 		}
 	}
 }
