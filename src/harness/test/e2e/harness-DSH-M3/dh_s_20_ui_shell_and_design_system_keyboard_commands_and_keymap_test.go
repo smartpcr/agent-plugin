@@ -82,9 +82,13 @@ type kckState struct {
 	sh     shell.Shell
 
 	// Conflicting chord refused
-	rebindErr error
-	formErr   error
-	httpCode  int
+	rebindID     string
+	rebindChord  keys.Chord
+	rebindErr    error
+	rebindStored keys.Chord
+	formErr      error
+	formStored   keys.Chord
+	httpCode     int
 	httpProb  kckProblem
 	httpBody  string
 
@@ -137,10 +141,17 @@ func (s *kckState) givenCommands(id1, chord1, scope1, id2, chord2, scope2 string
 
 func (s *kckState) isReboundTo(id, chord string) error {
 	owner := kckPeers["owner"].p
+	s.rebindID, s.rebindChord = id, keys.Chord(chord)
 	s.rebindErr = s.reg.Rebind(context.Background(), owner, id, chord)
+	s.rebindStored = s.km.Get(context.Background(), owner)[id]
+	// Clear the owner's keymap so the form action below must store the chord itself.
+	if err := s.km.Set(context.Background(), owner, keys.Keymap{}); err != nil {
+		return fmt.Errorf("reset the owner's keymap: %w", err)
+	}
 	// The form action with a lower-case chord and a token field, as a browser posts it.
 	s.formErr = s.reg.RebindForm(context.Background(), owner,
 		url.Values{keys.FieldCommand: {id}, keys.FieldChord: {strings.ToLower(chord)}, web.TokenField: {"t"}})
+	s.formStored = s.km.Get(context.Background(), owner)[id]
 
 	// The same rebinding over HTTP, as the guest, whose keymap is separate.
 	g := kckPeers["guest"]
@@ -195,6 +206,13 @@ func (s *kckState) accepted() error {
 	}
 	if s.formErr != nil {
 		return fmt.Errorf("RebindForm = %v, want accepted", s.formErr)
+	}
+	if s.rebindStored != s.rebindChord {
+		return fmt.Errorf("Rebind stored %s = %q, want %q", s.rebindID, s.rebindStored, s.rebindChord)
+	}
+	if s.formStored != s.rebindChord {
+		return fmt.Errorf("RebindForm alone stored %s = %q from %q, want %q",
+			s.rebindID, s.formStored, strings.ToLower(string(s.rebindChord)), s.rebindChord)
 	}
 	return nil
 }
