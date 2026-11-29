@@ -233,7 +233,7 @@ func (b Button) Validate() error {
 	}
 	what := b.Action.describe()
 	switch {
-	case b.Label.IsZero() && b.Name.IsZero():
+	case b.Label.blank() && b.Name.blank():
 		return invalid("button", "%s has no accessible name: set Label or Name", what)
 	case !b.Label.IsZero() && !b.Name.IsZero():
 		return invalid("button", "%s sets both Label and Name; the visible label is its name", what)
@@ -248,6 +248,8 @@ func (b Button) Validate() error {
 	switch {
 	case !b.State.Reason.IsZero() && !b.State.Disabled:
 		return invalid("button", "%s has a disabled reason but is not disabled", what)
+	case !b.State.Reason.IsZero() && b.State.Reason.blank():
+		return invalid("button", "%s has a blank disabled reason", what)
 	case !b.State.Reason.IsZero() && b.ID == "":
 		return invalid("button", "%s has a disabled reason and needs an id to be described by it", what)
 	case b.State.Disabled && b.Action.Href != "":
@@ -355,7 +357,7 @@ func (f Field) Validate() error {
 			return err
 		}
 	}
-	if f.Label.IsZero() {
+	if f.Label.blank() {
 		return invalid("field", "field %s has no accessible name: set Label", f.ID)
 	}
 	if !slices.Contains(inputTypes, f.TypeName()) {
@@ -395,10 +397,10 @@ func (l List) Validate() error {
 			return err
 		}
 	}
-	if l.Label.IsZero() {
+	if l.Label.blank() {
 		return invalid("list", "list %s has no accessible name: set Label", l.ID)
 	}
-	if len(l.Items) == 0 && l.Empty.IsZero() {
+	if len(l.Items) == 0 && l.Empty.blank() {
 		return invalid("list", "list %s has no items and no Empty text", l.ID)
 	}
 	ids := []string{l.ID}
@@ -410,7 +412,7 @@ func (l List) Validate() error {
 			return err
 		}
 		switch {
-		case it.Text.IsZero():
+		case it.Text.blank():
 			return invalid("list", "item %d has no text", i)
 		case it.Href != "" && !safeHref(it.Href):
 			return invalid("list", "item %d: address %q is not a path, a fragment or an http(s) address", i, it.Href)
@@ -479,8 +481,11 @@ func (n Notice) Validate() error {
 			return err
 		}
 	}
-	if n.Body.IsZero() {
+	if n.Body.blank() {
 		return invalid("notice", "notice %s has no body", n.ID)
+	}
+	if !n.Title.IsZero() && n.Title.blank() {
+		return invalid("notice", "notice %s has a blank title", n.ID)
 	}
 	if !slices.Contains(tones, n.ToneName()) {
 		return invalid("notice", "tone %q is not a tone", n.Tone)
@@ -507,7 +512,7 @@ func (b Badge) Validate() error {
 	if err := b.Label.Validate(); err != nil {
 		return err
 	}
-	if b.Label.IsZero() {
+	if b.Label.blank() {
 		return invalid("badge", "badge has no label")
 	}
 	if !slices.Contains(tones, b.ToneName()) {

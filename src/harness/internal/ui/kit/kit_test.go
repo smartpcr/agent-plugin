@@ -26,6 +26,8 @@ func cancel() *Request {
 // A button without an accessible name fails validation naming what is missing,
 // and its view writes nothing; with a label it is a <button> carrying its name
 // and, in its no-script form, the form token (DH-T-UIKIT-2; TC-09a).
+//
+//dsh:test DH-T-UIKIT-2
 func TestButtonNeedsAccessibleName(t *testing.T) {
 	b := Button{Action: Action{Do: cancel()}}
 	err := b.Validate()
@@ -87,6 +89,8 @@ func TestDataIsEscapedTextOnly(t *testing.T) {
 
 // Validate refuses each malformed struct, and a refused struct writes zero
 // bytes, alone and nested in a feature's view (DH-T-UIKIT-2; TC-09a).
+//
+//dsh:test DH-T-UIKIT-2
 func TestValidateRefuses(t *testing.T) {
 	label := Msg(msg.KitClose)
 	pressed := true
@@ -97,6 +101,9 @@ func TestValidateRefuses(t *testing.T) {
 		want   string
 	}{
 		{"button no name", Button{Action: Action{Submit: true}}, nil, "no accessible name"},
+		{"button blank label", Button{Label: Verbatim(" "), Action: Action{Submit: true}}, nil, "no accessible name"},
+		{"button blank name", Button{Name: Verbatim("\t\n "), Action: Action{Do: cancel()}}, nil, "no accessible name"},
+		{"button blank reason", Button{ID: "b", Label: label, Action: Action{Submit: true}, State: State{Disabled: true, Reason: Verbatim(" ")}}, nil, "blank disabled reason"},
 		{"button label and name", Button{Label: label, Name: label, Action: Action{Submit: true}}, nil, "both Label and Name"},
 		{"button unknown variant", Button{Label: label, Variant: "loud", Action: Action{Submit: true}}, nil, "variant"},
 		{"button unknown size", Button{Label: label, Size: "xl", Action: Action{Submit: true}}, nil, "size"},
@@ -117,6 +124,13 @@ func TestValidateRefuses(t *testing.T) {
 		{"get request with query", Button{Label: label, Action: Action{Do: &Request{Route: "r", Path: "/x?a=1", Method: "GET"}}}, nil, "drops its path's query"},
 		{"field no id", Field{Name: "q", Label: label}, nil, "id is required"},
 		{"field no label", Field{ID: "q", Name: "q"}, nil, "no accessible name"},
+		{"field blank label", Field{ID: "q", Name: "q", Label: Verbatim("  ")}, nil, "no accessible name"},
+		{"list blank name", List{Label: Verbatim(" "), Items: []Item{{Text: label}}}, nil, "no accessible name"},
+		{"list blank item link", List{Label: label, Items: []Item{{Text: Verbatim(" "), Href: "/x"}}}, nil, "no text"},
+		{"list blank empty text", List{Label: label, Empty: Verbatim(" ")}, nil, "no Empty text"},
+		{"notice blank body", Notice{Body: Verbatim(" ")}, nil, "no body"},
+		{"notice blank title", Notice{ID: "n", Title: Verbatim(" "), Body: label}, nil, "blank title"},
+		{"badge blank label", Badge{Label: Verbatim(" ")}, nil, "no label"},
 		{"field reserved name", Field{ID: "q", Name: "_token", Label: label}, nil, "reserved"},
 		{"field unknown type", Field{ID: "q", Name: "q", Label: label, Type: "color"}, nil, "not a field control"},
 		{"list no name", List{Items: []Item{{Text: label}}}, nil, "no accessible name"},
@@ -187,6 +201,7 @@ func examples(text func(string) Text) map[string]Validator {
 		"button do get":      Button{ID: "more", Name: text("more"), Action: Action{Do: &Request{Route: "sessions.list", Path: "/sessions/more", Method: "GET", Confirm: "confirm-1"}}},
 		"button submit":      Button{Label: text("save"), Action: Action{Submit: true}, State: State{Busy: true}},
 		"button opens":       Button{ID: "menu-1", Name: text("menu"), Variant: Toolbar, Action: Action{Opens: "menu-1-pop"}, State: State{Pressed: &no}},
+		"button opens off":   Button{ID: "menu-2", Name: text("menu"), Variant: Toolbar, Action: Action{Opens: "menu-2-pop"}, State: State{Disabled: true, Reason: text("busy")}},
 		"button toggle":      Button{Label: text("wrap"), Variant: Outline, Action: Action{Submit: true}, State: State{Pressed: &yes}},
 		"button disabled":    Button{Label: text("send"), Action: Action{Submit: true}, State: State{Disabled: true}},
 		"button reason":      Button{ID: "send", Label: text("send"), Action: Action{Do: cancel()}, State: State{Disabled: true, Reason: text("busy")}},
@@ -216,6 +231,8 @@ func names(m map[string]Validator) []string {
 // Every example of every partial renders in en and zh and passes the
 // accessibility lint: each interactive element has a name, a role and a place
 // in the focus order (DH-T-UIKIT-4; TC-09a).
+//
+//dsh:test DH-T-UIKIT-4
 func TestExamplesPassLint(t *testing.T) {
 	ex := examples(Verbatim)
 	for _, name := range names(ex) {
@@ -238,7 +255,9 @@ func TestExamplesPassLint(t *testing.T) {
 
 // A table of hostile strings through every Text and data field yields no new
 // element, attribute, hx-* attribute or javascript: address; a hostile id or
-// address is refused (DH-T-UIKIT-3, extends DH-T-GOUISTACK-2; TC-09a).
+// address is refused (DH-T-UIKIT-3, extends the UI stack's hostile-string test; TC-09a).
+//
+//dsh:test DH-T-UIKIT-3
 func TestHostileStringsAddNoMarkup(t *testing.T) {
 	hostile := []string{
 		`<script>alert(1)</script>`,
@@ -320,6 +339,8 @@ func address(a string) bool {
 
 // The lint refuses each accessibility fault, with a fixture per rule
 // (DH-T-UIKIT-4; TC-09a).
+//
+//dsh:test DH-T-UIKIT-4
 func TestLintRefuses(t *testing.T) {
 	for _, c := range []struct{ markup, want string }{
 		{`<div role="button" tabindex="0">Go</div>`, "not on a native control"},
@@ -331,6 +352,19 @@ func TestLintRefuses(t *testing.T) {
 		{`<label for="q"></label><input id="q" name="q">`, "no accessible name"},
 		{`<button type="button" role="presentation">x</button>`, `role "presentation"`},
 		{`<button type="button" tabindex="-1">x</button>`, "out of the focus order"},
+		{`<button tabindex="-2">Go</button>`, "out of the focus order"},
+		{`<a href="/x" tabindex=" -01 ">x</a>`, "out of the focus order"},
+		{`<div role="link" tabindex="-5">x</div>`, "out of the focus order"},
+		{`<a href="/x" tabindex="+1">x</a>`, "positive"},
+		{`<a href="/x" tabindex="01">x</a>`, "positive"},
+		{`<p tabindex="1.5">x</p>`, "not a number"},
+		{`<button role="status"></button>`, "button has no accessible name"},
+		{`<button role="status">Go</button>`, `non-interactive role "status"`},
+		{`<a href="/x" role="none">x</a>`, `non-interactive role "none"`},
+		{`<input role="presentation" aria-label="q">`, `non-interactive role "presentation"`},
+		{`<main id="main"><button type="button">Go</button></main>`, `inside swap target <main id="main">`},
+		{`<div id="list"><p><a href="/x">x</a></p></div><button type="button" id="b" hx-get="/l" hx-target="#list">Go</button>`, `inside swap target <div id="list">`},
+		{`<div hx-swap-oob="true" id="n"><button type="button">x</button></div>`, "inside swap target"},
 		{`<a href="/x" tabindex="2">x</a>`, "positive"},
 		{`<p id="a">x</p><p id="a">y</p>`, `"a" is used twice`},
 		{`<button type="button" aria-describedby="gone">x</button>`, `"gone", which is not on the page`},
@@ -349,6 +383,10 @@ func TestLintRefuses(t *testing.T) {
 		`<input type="hidden" name="_token" value="t"><input type="submit" value="Send">`,
 		`<p id="t">Title</p><button type="button" aria-labelledby="t"></button>`,
 		`<a>not a link</a><main tabindex="-1" id="main">x</main><img src="/x" alt="">`,
+		`<a href="/x" tabindex=" 0 ">x</a><button tabindex="-0">y</button><p tabindex="-1">z</p>`,
+		`<button role="switch" aria-checked="false">Dark</button><a href="/x" role="tab">t</a>`,
+		`<main id="main"><button type="button" id="go">Go</button><button type="button" disabled>Off</button><input type="hidden" name="_token" value="t"></main>`,
+		`<div id="list"><a href="/x" id="x">x</a></div><button type="button" id="b" hx-get="/l" hx-target="#list">Go</button>`,
 		`<dialog aria-labelledby="h"><h2 id="h">Confirm</h2></dialog>`,
 		`<script>if (a<b) {}</script><!-- <button></button> -->`,
 	} {
@@ -380,6 +418,33 @@ func TestStatesAreAttributes(t *testing.T) {
 		if err := render(&w, en, ex[name]); err != nil || !strings.Contains(w.String(), want) {
 			t.Errorf("%s: %v\n%s\nlacks %s", name, err, w.String(), want)
 		}
+	}
+}
+
+// A disabled opener stays focusable and described by its reason but opens
+// nothing: native activation of a popovertarget would ignore aria-disabled.
+func TestDisabledOpenerOpensNothing(t *testing.T) {
+	var w bytes.Buffer
+	if err := render(&w, en, examples(Verbatim)["button opens off"]); err != nil {
+		t.Fatal(err)
+	}
+	got := w.String()
+	if strings.Contains(got, "popovertarget") || !strings.Contains(got, `aria-disabled="true" aria-describedby="menu-2-reason"`) {
+		t.Fatalf("disabled opener: %s", got)
+	}
+	if err := Lint(got); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Whitespace names nothing, but whitespace is still data: Data draws it as is.
+func TestWhitespaceIsDataNotAName(t *testing.T) {
+	var w bytes.Buffer
+	if err := render(&w, en, Data{Value: " \t "}); err != nil || w.String() != " \t " {
+		t.Fatalf("whitespace data: %v, %q", err, w.String())
+	}
+	if err := render(&w, en, Verbatim("  ")); err != nil {
+		t.Fatalf("whitespace text: %v", err)
 	}
 }
 

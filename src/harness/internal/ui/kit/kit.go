@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"html/template"
 	"regexp"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -54,6 +55,11 @@ func (t Text) IsMsg() bool { return t.key != "" }
 
 // IsZero reports whether t draws nothing.
 func (t Text) IsZero() bool { return t.key == "" && t.value == "" }
+
+// blank reports whether t draws no visible character, so it names nothing: a
+// whitespace-only Verbatim is blank, a catalogue key never is (msg.Has refuses
+// one without text).
+func (t Text) blank() bool { return t.key == "" && strings.TrimSpace(t.value) == "" }
 
 // Key is t's catalogue key; empty for data.
 func (t Text) Key() msg.Key { return t.key }

@@ -12,6 +12,8 @@ import (
 // TC-09a): every interactive element is a native control with a role, an
 // accessible name and a place in the focus order; every id is used once and
 // every id an ARIA attribute or a label names exists; no tabindex is positive;
+// every focusable element inside a swap target (a shell landmark, an hx-target,
+// an out-of-band swap) has an id for focus to return to;
 // a dialog is labelled and an image has alt text. It reads the markup html/template
 // and the kit write (quoted attributes, escaped text), not arbitrary HTML.
 func Lint(markup string) error {
@@ -43,6 +45,7 @@ func Lint(markup string) error {
 			labels[n.attrs["for"]] = n
 		}
 	}
+	targets := swapTargets(nodes)
 	for _, n := range nodes {
 		for _, attr := range []string{"aria-labelledby", "aria-describedby", "aria-controls", "for"} {
 			v, ok := n.attrs[attr]
@@ -59,10 +62,9 @@ func Lint(markup string) error {
 				}
 			}
 		}
-		if v, ok := n.attrs["tabindex"]; ok {
-			if i, err := strconv.Atoi(v); err != nil || i > 0 {
-				fail(n, "tabindex %q is positive or not a number", v)
-			}
+		tabindex, hasTabindex, err := n.tabindex()
+		if err != nil {
+			fail(n, "%v", err)
 		}
 		if n.tag == "img" {
 			if _, ok := n.attrs["alt"]; !ok {
@@ -74,25 +76,90 @@ func Lint(markup string) error {
 				fail(n, "dialog is not labelled")
 			}
 		}
-		role, interactive := n.role()
-		if !interactive {
+		// A native control stays operable whatever role it claims, so its
+		// interactivity is read from the element, never from the role override.
+		native := n.nativeRole()
+		explicit := n.attrs["role"]
+		role := native
+		if interactiveRoles[explicit] {
+			role = explicit
+		}
+		if role == "" && hasTabindex && tabindex >= 0 {
+			role = "focusable " + n.tag
+		}
+		if role == "" {
 			continue
 		}
-		if !n.native() {
+		if native == "" {
 			fail(n, "role %q is not on a native control", role)
+		} else if explicit != "" && !interactiveRoles[explicit] {
+			fail(n, "native %s has the non-interactive role %q", native, explicit)
 		}
-		switch n.attrs["role"] {
-		case "none", "presentation":
-			fail(n, "interactive element has role %q", n.attrs["role"])
-		}
-		if n.attrs["tabindex"] == "-1" {
-			fail(n, "interactive element is taken out of the focus order")
+		if hasTabindex && tabindex < 0 {
+			fail(n, "interactive element is taken out of the focus order (tabindex %d)", tabindex)
 		}
 		if !n.named(ids, labels) {
 			fail(n, "%s has no accessible name", role)
 		}
+		if _, off := n.attrs["disabled"]; !off && n.attrs["id"] == "" {
+			if t := n.inside(targets); t != nil {
+				fail(n, "focusable %s inside swap target %s has no id to restore focus to", role, t)
+			}
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// landmarks are the shell's swap targets (C3's regions): a fragment swapped
+// into one restores focus by id, so each focusable element in it has one.
+var landmarks = map[string]bool{"notices": true, "nav": true, "header": true, "main": true,
+	"aside": true, "dialogs": true}
+
+// swapTargets are the elements a fragment may replace: the shell landmarks,
+// every element an hx-target names by id, and every out-of-band swap.
+func swapTargets(nodes []*node) map[*node]bool {
+	named := map[string]bool{}
+	for _, n := range nodes {
+		if t, ok := strings.CutPrefix(n.attrs["hx-target"], "#"); ok {
+			named[t] = true
+		}
+	}
+	out := map[*node]bool{}
+	for _, n := range nodes {
+		_, oob := n.attrs["hx-swap-oob"]
+		if id := n.attrs["id"]; oob || (id != "" && (landmarks[id] || named[id])) {
+			out[n] = true
+		}
+	}
+	return out
+}
+
+// inside is the nearest swap target that contains n, or nil.
+func (n *node) inside(targets map[*node]bool) *node {
+	for p := n.parent; p != nil; p = p.parent {
+		if targets[p] {
+			return p
+		}
+	}
+	return nil
+}
+
+// tabindex is n's tabindex read as the browser reads it (an integer, signs and
+// leading zeros allowed) and whether n has one; a positive or non-integer
+// tabindex is an error.
+func (n *node) tabindex() (int, bool, error) {
+	v, ok := n.attrs["tabindex"]
+	if !ok {
+		return 0, false, nil
+	}
+	i, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return 0, true, fmt.Errorf("tabindex %q is not a number", v)
+	}
+	if i > 0 {
+		return i, true, fmt.Errorf("tabindex %q is positive", v)
+	}
+	return i, true, nil
 }
 
 // node is one element of the linted markup.
@@ -124,55 +191,39 @@ var interactiveRoles = map[string]bool{"button": true, "link": true, "checkbox":
 	"switch": true, "menuitem": true, "menuitemcheckbox": true, "menuitemradio": true, "tab": true,
 	"option": true, "textbox": true, "searchbox": true, "combobox": true, "slider": true, "spinbutton": true}
 
-// role is n's role and whether it is interactive.
-func (n *node) role() (string, bool) {
-	if r := n.attrs["role"]; r != "" && r != "none" && r != "presentation" {
-		return r, interactiveRoles[r]
-	}
+// nativeRole is the role of the control the browser makes n, whatever role
+// attribute n carries; empty when n is no native control.
+func (n *node) nativeRole() string {
 	switch n.tag {
 	case "a":
-		_, ok := n.attrs["href"]
-		return "link", ok
+		if _, ok := n.attrs["href"]; ok {
+			return "link"
+		}
 	case "button", "summary":
-		return "button", true
+		return "button"
 	case "select":
-		return "combobox", true
+		return "combobox"
 	case "textarea":
-		return "textbox", true
+		return "textbox"
 	case "input":
 		switch t := n.attrs["type"]; t {
 		case "hidden":
-			return "", false
+			return ""
 		case "submit", "button", "reset", "image":
-			return "button", true
+			return "button"
 		case "checkbox", "radio":
-			return t, true
+			return t
 		case "range":
-			return "slider", true
+			return "slider"
 		case "number":
-			return "spinbutton", true
+			return "spinbutton"
 		case "search":
-			return "searchbox", true
+			return "searchbox"
 		default:
-			return "textbox", true
+			return "textbox"
 		}
 	}
-	if v, ok := n.attrs["tabindex"]; ok && v != "-1" {
-		return "focusable " + n.tag, true
-	}
-	return "", false
-}
-
-// native reports whether n is an element the browser makes operable.
-func (n *node) native() bool {
-	switch n.tag {
-	case "button", "input", "select", "textarea", "summary":
-		return true
-	case "a":
-		_, ok := n.attrs["href"]
-		return ok
-	}
-	return false
+	return ""
 }
 
 // named reports whether n has an accessible name.

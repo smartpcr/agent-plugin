@@ -29,7 +29,7 @@ fails the view, which writes nothing. Text is escaped by html/template. */ -}}
 {{- if .IsPost}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end -}}
 <button type="{{if .State.Disabled}}button{{else}}submit{{end}}"{{template "kit/button-attrs" .}}>{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}</form>
 {{- else if .Action.Opens -}}
-<button type="button"{{template "kit/button-attrs" .}} popovertarget="{{.Action.Opens}}">{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}
+<button type="button"{{template "kit/button-attrs" .}}{{if not .State.Disabled}} popovertarget="{{.Action.Opens}}"{{end}}>{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}
 {{- else -}}
 <button type="{{if .State.Disabled}}button{{else}}submit{{end}}"{{template "kit/button-attrs" .}}>{{template "kit/button-label" .}}</button>{{template "kit/button-reason" .}}
 {{- end}}{{end}}
