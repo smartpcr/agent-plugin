@@ -57,9 +57,16 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 		return Created{}, err
 	}
 	c.handles[id] = h
+	// A failure past this point must not leave a live agent the caller never
+	// learns of: a retry would start a second session beside it.
+	abandon := func(err error) (Created, error) {
+		delete(c.made.epochs, id)
+		delete(c.handles, id)
+		return Created{}, errors.Join(err, h.Dispose(ctx))
+	}
 	sum, err := c.o.Store.Stat(ctx, string(id))
 	if err != nil {
-		return Created{}, err
+		return abandon(err)
 	}
 	if sum.Holder != nil {
 		c.made.epochs[id] = sum.LeaseEpoch
@@ -68,7 +75,7 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 	// it, so a session closed before its first turn resumes with it.
 	if r.Model.Route != "" {
 		if _, err := agent.SelectModel(ctx, h.Agent(), r.Model); err != nil {
-			return Created{}, err
+			return abandon(err)
 		}
 	}
 	return Created{Session: id}, nil
