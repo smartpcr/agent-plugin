@@ -450,6 +450,9 @@ func (s *awpState) sessionPageChips(sid, text string) error {
 	if n := strings.Count(html, `data-held-open="H-8"`); n != 1 {
 		return fmt.Errorf("the session page marks H-8 %d times, want once:\n%s", n, page)
 	}
+	if strings.Index(html, user) > strings.Index(html, chips) {
+		return fmt.Errorf("the session page marks H-8 before the transcript, want after:\n%s", page)
+	}
 	return nil
 }
 
