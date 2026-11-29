@@ -254,6 +254,8 @@ func (b Button) Validate() error {
 		return invalid("button", "%s has a disabled reason and needs an id to be described by it", what)
 	case b.State.Disabled && b.Action.Href != "":
 		return invalid("button", "a link cannot be disabled; draw no link instead")
+	case b.State.Pressed != nil && b.Action.Href != "":
+		return invalid("button", "%s cannot be a toggle; use Do or Submit", what)
 	}
 	return nil
 }
