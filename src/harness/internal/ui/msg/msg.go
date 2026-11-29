@@ -12,6 +12,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path"
 	"strings"
@@ -230,24 +231,34 @@ var files embed.FS
 // tables is each language's text by key, read from catalogue/<lang>.json.
 var tables = load()
 
+// load reads the compiled-in catalogue; a broken one stops the program at start.
 func load() map[string]map[Key]string {
-	entries, err := files.ReadDir("catalogue")
+	out, err := loadFS(files)
 	if err != nil {
-		panic(fmt.Sprintf("msg: %v", err))
+		panic(err.Error())
+	}
+	return out
+}
+
+// loadFS reads each catalogue/<lang>.json of fsys.
+func loadFS(fsys fs.FS) (map[string]map[Key]string, error) {
+	entries, err := fs.ReadDir(fsys, "catalogue")
+	if err != nil {
+		return nil, fmt.Errorf("msg: %w", err)
 	}
 	out := map[string]map[Key]string{}
 	for _, e := range entries {
-		b, err := files.ReadFile(path.Join("catalogue", e.Name()))
+		b, err := fs.ReadFile(fsys, path.Join("catalogue", e.Name()))
 		if err != nil {
-			panic(fmt.Sprintf("msg: %v", err))
+			return nil, fmt.Errorf("msg: %w", err)
 		}
 		t := map[Key]string{}
 		if err := json.Unmarshal(b, &t); err != nil {
-			panic(fmt.Sprintf("msg: catalogue %s: %v", e.Name(), err))
+			return nil, fmt.Errorf("msg: catalogue %s: %w", e.Name(), err)
 		}
 		out[strings.TrimSuffix(e.Name(), ".json")] = t
 	}
-	return out
+	return out, nil
 }
 
 func init() { ui.SetCatalogue(lookup) }
@@ -256,6 +267,17 @@ func init() { ui.SetCatalogue(lookup) }
 func lookup(lang string, key Key) (string, bool) {
 	s, ok := tables[lang][key]
 	return s, ok && s != ""
+}
+
+// Has reports whether key has non-empty text in every language of ui.Langs: a
+// kit partial's label key must (DH-D-UIKIT-1).
+func Has(key Key) bool {
+	for _, lang := range ui.Langs {
+		if _, ok := lookup(lang, key); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // Table is a copy of the catalogue of lang; nil for a language it lacks.

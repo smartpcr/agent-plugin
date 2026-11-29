@@ -1,0 +1,7 @@
+<div class="sanitized" hx-disable><p>Inline <code class="math-inline">$\class{x}{y}$</code> and <code class="math-inline">\(\href{javascript:alert(1)}{z}\)</code> math.</p>
+<pre class="math-display"><code>$$
+\href{javascript:alert(2)}{\text{click}} &lt; x &gt; &amp; y
+$$</code></pre>
+<pre class="math-display"><code>\[ \style{color:red}{a} \]</code></pre>
+<p>A price of $5 and $6 stays prose only if unpaired.</p>
+</div>

@@ -1,0 +1,68 @@
+# DH-S-21 phase E2E (impl.md DH-S-21). Mirrors
+# src/harness/test/e2e/dh-s-21-chat-transcript-approvals-and-the-assembled-web-product/azure-pipeline.yml.
+#
+# Jobs:
+#   safe-rendering  Stage 4.1: safe rendering of model and tool text -- the
+#                   TC-11g hostile corpus against its committed goldens, archtest
+#                   rule 1 (only internal/ui/render imports goldmark/bluemonday
+#                   and calls ui.FromSanitizer) over packages the go tool loads,
+#                   and the 4 MiB MaxBytes bound (TC-11g, TC-10s).
+#
+# Setup type compose, but no containers start (architecture.md test-plan rule 6):
+# the proofs are in-process -- committed goldens, the go tool as the ephemeral
+# package loader and an in-process render. No secrets. Runs on both hosted OSes;
+# the job fails if any scenario skips, is undefined (godog Strict) or does not pass.
+name: e2e-dh-s-21-chat-transcript-approvals-and-the-assembled-web-product
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      # Whole module: archtest rule 1 (TC-10s) scans ./...
+      - src/harness/**
+      - src/go/cordis/**
+      - .github/workflows/e2e-dh-s-21-chat-transcript-approvals-and-the-assembled-web-product.yml
+
+permissions:
+  contents: read
+
+jobs:
+  safe-rendering:
+    name: DH-S-21 safe rendering of model and tool text (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Safe rendering of model and tool text (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-safe-rendering-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_safe_rendering_of_model_and_tool_text$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Hostile_corpus_renders_inert Only_the_sanitizer_mints_SafeHTML_from_model_text Oversized_input_is_bounded; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_safe_rendering_of_model_and_tool_text/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-safe-rendering-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn

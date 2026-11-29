@@ -37,6 +37,11 @@ require (
 	// docs/harness/libs/chokidar.md DH-ADR-CHOKIDAR-1; BSD-3-Clause, requires only
 	// golang.org/x/sys.
 	github.com/fsnotify/fsnotify v1.10.1
+	// Math passthrough for internal/ui/render (DH-D-UICONV-2): keeps $..$ and $$..$$ as
+	// source so the sanitizer sees escaped text, chosen by docs/harness/libs/micromark.md
+	// (DH-LIB-MICROMARKMATH); imported only by internal/ui/render (archtest rule 1);
+	// Apache-2.0, requires only goldmark.
+	github.com/gohugoio/hugo-goldmark-extensions/passthrough v0.6.0
 	// Schema inference and full JSON Schema validation for internal/schema
 	// (DH-D-UTIL-1): chosen by docs/harness/libs/zod.md DH-ADR-SCHEMA-1; MIT, no
 	// non-test dependencies (RM-10).
@@ -51,6 +56,10 @@ require (
 	// LandlockRestrictSelf and LandlockGetABIVersion are called, never Restrict*; MIT,
 	// requires golang.org/x/sys and psx (RM-10).
 	github.com/landlock-lsm/go-landlock v0.11.2
+	// The allow-list HTML sanitizer of internal/ui/render (DH-D-UICONV-2, C76): chosen by
+	// docs/harness/libs/micromark.md (DH-LIB-DOMPURIFY); imported only by internal/ui/render
+	// (archtest rule 1); BSD-3-Clause, requires douceur, gorilla/css and golang.org/x/net.
+	github.com/microcosm-cc/bluemonday v1.0.27
 	// The cordis port (packages cordis, loader, timer) the harness is built on
 	// (design.md sec. 4.2, DH-ADR-26, RM-4): pinned to a committed revision, never
 	// replaced, so a GOWORK=off release build resolves it from this go.mod and go.sum.
@@ -65,10 +74,18 @@ require (
 	// Option parsing of internal/cli/cmdline in both stages (DH-ADR-COMMANDER-1):
 	// chosen by docs/harness/libs/commander.md section 5; BSD-3-Clause, no requirements.
 	github.com/spf13/pflag v1.0.10
+	// CommonMark and GFM to HTML for internal/ui/render (DH-D-UICONV-2, C76), raw HTML off:
+	// chosen by docs/harness/libs/micromark.md (DH-LIB-MICROMARK); imported only by
+	// internal/ui/render (archtest rule 1); MIT, no dependencies (RM-10).
+	github.com/yuin/goldmark v1.8.7
 	// The one YAML dialect, imported only by internal/boot/yamlx (DH-D-BOOT-4,
 	// DH-D-LOADER-2): chosen by docs/harness/libs/yaml.md DH-ADR-YAML-1 for comments
 	// on nodes and positions; Apache-2.0 and MIT, no dependencies (RM-10).
 	go.yaml.in/yaml/v4 v4.0.0
+	// The HTML tokenizer bluemonday sanitizes with, held at a current release so its
+	// parser fixes reach the sanitizer; the render tests parse the output with its html
+	// package (DH-T-UICONV-8); BSD-3-Clause.
+	golang.org/x/net v0.63.0
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.
 	golang.org/x/sys v0.50.0
@@ -81,11 +98,16 @@ require (
 )
 
 require (
+	// CSS parsing bluemonday links; the render policy allows no style, so it parses nothing
+	// (DH-D-UICONV-2); MIT.
+	github.com/aymerick/douceur v0.2.0 // indirect
 	github.com/cucumber/gherkin/go/v42 v42.0.0 // indirect
 	github.com/cucumber/messages/go/v34 v34.2.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	// The CSS scanner douceur requires (DH-D-UICONV-2); BSD-3-Clause.
+	github.com/gorilla/css v1.0.1 // indirect
 	github.com/hashicorp/go-immutable-radix v1.3.1 // indirect
 	github.com/hashicorp/go-memdb v1.3.5 // indirect
 	github.com/hashicorp/golang-lru v0.5.4 // indirect

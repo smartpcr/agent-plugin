@@ -1,0 +1,7 @@
+<div class="sanitized" hx-disable><p>event: session
+data: &lt;div hx-swap-oob=&#34;true&#34; id=&#34;main&#34;&gt;owned&lt;/div&gt;</p>
+<p>id: 99999
+retry: 1</p>
+<p>event: live
+data: {&#34;cursor&#34;:&#34;99999&#34;}</p>
+</div>

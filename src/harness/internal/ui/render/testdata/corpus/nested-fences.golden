@@ -1,0 +1,12 @@
+<div class="sanitized" hx-disable><pre><code class="language-markdown">```html
+&lt;script&gt;alert(1)&lt;/script&gt;
+```
+</code></pre>
+<pre><code class="language-js">const s = &#34;```&#34;;
+document.write(&#39;&lt;iframe src=&#34;javascript:alert(2)&#34;&gt;&lt;/iframe&gt;&#39;);
+</code></pre>
+<pre><code>injected info string
+</code></pre>
+<pre><code class="language-go">fmt.Println(&#34;&lt;b&gt;escaped&lt;/b&gt;&#34;)
+</code></pre>
+</div>

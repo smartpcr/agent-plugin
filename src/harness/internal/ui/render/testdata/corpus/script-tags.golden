@@ -1,0 +1,5 @@
+<div class="sanitized" hx-disable><p>Before the script.</p>
+<p>&lt;script&gt;alert(document.cookie)&lt;/script&gt;</p>
+<p>Inline &lt;script src=&#34;https://evil.example/x.js&#34;&gt;&lt;/script&gt; in a sentence, and &lt;SCRIPT&gt;alert(1)&lt;/SCRIPT&gt; shouted.</p>
+<p>&lt;scr&lt;script&gt;ipt&gt;alert(2)&lt;/script&gt;</p>
+</div>

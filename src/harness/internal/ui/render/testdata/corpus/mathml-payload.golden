@@ -1,0 +1,4 @@
+<div class="sanitized" hx-disable><p>&lt;math&gt;&lt;mtext&gt;&lt;table&gt;&lt;mglyph&gt;&lt;style&gt;&lt;img src=x onerror=alert(1)&gt;&lt;/style&gt;&lt;/mglyph&gt;&lt;/table&gt;&lt;/mtext&gt;&lt;/math&gt;</p>
+<p>&lt;math href=&#34;javascript:alert(2)&#34;&gt;&lt;mi&gt;x&lt;/mi&gt;&lt;/math&gt;</p>
+<p>&lt;math&gt;&lt;maction actiontype=&#34;statusline#http://evil.example&#34; xlink:href=&#34;javascript:alert(3)&#34;&gt;&lt;mtext&gt;m&lt;/mtext&gt;&lt;/maction&gt;&lt;/math&gt;</p>
+</div>
