@@ -284,7 +284,19 @@ func (s *wsrState) nonWindowsVets() error {
 	return s.vetFor("linux")
 }
 
+// wholePackagePasses runs the native fs/local build, so on a Windows host it
+// cannot prove non-Windows behaviour: there it records the compile-only
+// evidence (GOOS=linux vet) and skips the scenario's behavioural steps, which
+// leaves the scenario open until it runs on a non-Windows host.
 func (s *wsrState) wholePackagePasses() error {
+	if runtime.GOOS == "windows" {
+		if err := s.nonWindowsVets(); err != nil {
+			return err
+		}
+		wsrNonWindowsUnverified = "non-Windows behaviour is unverified on a windows gate host: only GOOS=linux go vet (compile-only) ran; rerun this scenario on a non-Windows host"
+		fmt.Fprintln(os.Stderr, "SKIP:", wsrNonWindowsUnverified)
+		return fmt.Errorf("%w: %s", godog.ErrSkip, wsrNonWindowsUnverified)
+	}
 	if err := s.runTests(""); err != nil {
 		return err
 	}
@@ -293,6 +305,11 @@ func (s *wsrState) wholePackagePasses() error {
 	}
 	return nil
 }
+
+// wsrNonWindowsUnverified holds the reason the non-Windows behaviour steps
+// were skipped; godog counts a scenario with skipped steps as passed, so the
+// test re-reports it as an explicit skipped subtest.
+var wsrNonWindowsUnverified string
 
 func wsrNoop() error { return nil }
 
@@ -328,6 +345,7 @@ func InitializeScenario_independent_product_fixes_windows_swap_refusal_codes(ctx
 }
 
 func TestE2E_independent_product_fixes_windows_swap_refusal_codes(t *testing.T) {
+	wsrNonWindowsUnverified = ""
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_independent_product_fixes_windows_swap_refusal_codes,
 		Options: &godog.Options{
@@ -336,7 +354,11 @@ func TestE2E_independent_product_fixes_windows_swap_refusal_codes(t *testing.T) 
 			TestingT: t,
 		},
 	}
-	if suite.Run() != 0 {
+	failed := suite.Run() != 0
+	if r := wsrNonWindowsUnverified; r != "" {
+		t.Run("non-Windows behaviour unchanged (behavioural assertions)", func(t *testing.T) { t.Skip(r) })
+	}
+	if failed {
 		t.Fatal("windows swap refusal codes e2e scenarios failed")
 	}
 }
