@@ -20,7 +20,7 @@ Feature: Tool cards with honest states (C80, ui.toolcard)
 
   Scenario: Restart shows outcome unknown
     Given a stored session "tc-restart" in a temp home whose last tool entry "c1" was "running" when its process was killed
-    When the host is restarted on the same home and the session page is fetched by the signed-in owner
+    When the built "dsh web --port 0 --no-open" is restarted on the same home and the session page is fetched by the owner signed in through its launch link
     Then the page answers 200
     And the card for "c1" reads "outcome-unknown"
     And the page offers no cancel action

@@ -33,21 +33,17 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -358,7 +354,7 @@ func (s *tchState) killedHolder(sid, call, state string) error {
 	if call != tchCall || state != string(toolcard.Running) {
 		return fmt.Errorf("the holder journals %s as running, not %s as %s", tchCall, call, state)
 	}
-	s.layout, s.sid = temphome.New(s.t), sid
+	s.layout, s.sid = temphome.New(tchShortT{s.t}), sid
 	ctx, cancel := context.WithTimeout(tchBG, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestE2E_tchKilledToolHolder$", "-test.count=1")
@@ -405,84 +401,94 @@ func (s *tchState) killedHolder(sid, call, state string) error {
 	return nil
 }
 
-// restartAndFetch is the restarted host on the same home: a new process tree
-// over a newly opened storage.db, the loopback listener with cookie admission,
-// host.routes.sessions drawing the page through a ui/transcript service on
-// which the ui.toolcard component registered the "tool" kind. The owner signs
-// in through a launch link and fetches GET /sessions/{sid}.
-func (s *tchState) restartAndFetch() error {
-	st, err := sqlite.OpenHome(tchBG, s.layout)
-	if err != nil {
-		return fmt.Errorf("reopen storage.db after the kill: %w", err)
-	}
-	r := cordis.New()
-	r.Loggers().ClearExporters()
-	s.t.Cleanup(func() { r.Dispose(); _ = st.Close(tchBG) })
+// tchTerminalEnv names the binary this test binary runs on a pseudo-terminal
+// when it is re-executed as the terminal host (init below).
+const tchTerminalEnv = "DSH_E2E_TOOLCARD_TERMINAL_HOST"
 
-	q := query.New(st)
-	tr := transcript.New(transcript.Options{
-		Query: func() (*query.Service, bool) { return q, true },
-		DB:    func() (kv.DB, bool) { return kv.DB(st), true },
-		Warn:  func(format string, args ...any) { s.t.Logf("transcript: "+format, args...) },
-	})
-	for _, provide := range []func() error{
-		func() error { _, err := session.StoreKey.Provide(r, store.Store(st)); return err },
-		func() error { _, err := kv.DBKey.Provide(r, kv.DB(st)); return err },
-		func() error { _, err := transcript.Key.Provide(r, tr); return err },
-	} {
-		if err := provide(); err != nil {
-			return err
+func init() {
+	if bin := os.Getenv(tchTerminalEnv); bin != "" {
+		os.Exit(tchHostTerminal(bin, os.Args[1:]))
+	}
+}
+
+func tchWithoutTerminalHost(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if !strings.HasPrefix(kv, tchTerminalEnv+"=") {
+			out = append(out, kv)
 		}
 	}
-	port := uint16(0)
-	for _, c := range []struct {
-		c   *cordis.Component
-		cfg any
-	}{
-		{toolcard.Component, struct{}{}},
-		{listen.Component, listen.Config{Port: &port}},
-		{access.Component, cordis.None{}},
-		{web.Component, web.Config{}},
-		{auth.Component, auth.Config{}},
-		{sessions.Component, sessions.Config{}},
-	} {
-		f, err := r.Use(c.c, c.cfg)
-		if err != nil {
-			return err
-		}
-		if err := f.Wait(); err != nil {
-			return err
-		}
+	return out
+}
+
+var (
+	tchLaunchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
+	tchControl    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
+)
+
+// tchShortT roots a temp home in a short directory of its own: dsh web binds
+// its control socket at <home>/run/web-<hash>.sock, and under t.TempDir (named
+// after this suite's long test name) that path exceeds the 108-byte limit of a
+// Unix socket address.
+type tchShortT struct{ *testing.T }
+
+func (t tchShortT) TempDir() string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "tch")
+	if err != nil {
+		t.Fatalf("short temp dir: %v", err)
 	}
-	var origin string
-	var svcAuth auth.Service
-	f, err := r.Apply("probe", func(ctx *cordis.Context) error {
-		l, err := listen.Key.Get(ctx)
-		if err != nil {
-			return err
-		}
-		if svcAuth, err = auth.Key.Get(ctx); err != nil {
-			return err
-		}
-		origin = l.Origin()
-		return nil
-	}, listen.Key.Name(), auth.Key.Name())
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// restartAndFetch restarts the real dsh on the same home: this checkout's
+// ./cmd/dsh built into a temp dir (the dshbin package, launcher.Build), started
+// by testkit/launcher as `dsh web --port 0 --no-open` in a process tree of its
+// own and stopped with it at cleanup. host.launch prints the launch link only
+// on a character device (launch/component.go terminal), so dsh runs on a
+// pseudo-terminal this test binary hosts, as testkit/scenarios does; the
+// link is polled for with testkit/procwait, the owner signs in through it and
+// fetches GET /sessions/{sid}.
+func (s *tchState) restartAndFetch() error {
+	mod, err := dshbin.ModuleDir()
 	if err != nil {
 		return err
 	}
-	if err := f.Wait(); err != nil {
+	bin := launcher.Build(s.t, mod, dshbin.DshPackage)
+	self, err := os.Executable()
+	if err != nil {
 		return err
 	}
+	root := s.layout.Root()
+	h := launcher.Spawn(s.t, launcher.Program{
+		Argv: []string{self, "--home", root, "web", "--port", "0", "--no-open"},
+		Env:  []string{tchTerminalEnv + "=" + bin, "DSH_HOME=" + root},
+	})
+	s.t.Cleanup(func() { _ = h.Stop() })
+	ctx, cancel := context.WithTimeout(tchBG, 2*time.Minute)
+	defer cancel()
+	var link string
+	exited := false
+	if err := procwait.Poll(ctx, func() bool {
+		link = tchLaunchLink.FindString(tchControl.ReplaceAllString(h.Stderr.String(), ""))
+		select {
+		case <-h.Process.Exited():
+			exited = true
+		default:
+		}
+		return link != "" || exited
+	}); err != nil || link == "" {
+		return fmt.Errorf("the restarted dsh web printed no launch link (exited=%v, %v):\nstdout:\n%s\nterminal:\n%s",
+			exited, err, h.Stdout.String(), tchControl.ReplaceAllString(h.Stderr.String(), ""))
+	}
+	origin, _, _ := strings.Cut(link, "/?token=")
 	if !strings.HasPrefix(origin, "http://127.0.0.1:") {
-		return fmt.Errorf("listener %s is not on IPv4 loopback", origin)
+		return fmt.Errorf("dsh web listens on %s, not IPv4 loopback", origin)
 	}
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 20 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	s.t.Cleanup(client.CloseIdleConnections)
-	link, err := svcAuth.Mint()
-	if err != nil {
-		return err
-	}
 	resp, err := client.Get(link)
 	if err != nil {
 		return err
@@ -495,7 +501,7 @@ func (s *tchState) restartAndFetch() error {
 		}
 	}
 	if cookie == nil {
-		return fmt.Errorf("sign-in answered %d and set no session cookie", resp.StatusCode)
+		return fmt.Errorf("sign-in through the launch link answered %d and set no session cookie", resp.StatusCode)
 	}
 	req, err := http.NewRequest(http.MethodGet, origin+"/sessions/"+s.sid, nil)
 	if err != nil {
@@ -511,7 +517,6 @@ func (s *tchState) restartAndFetch() error {
 	s.status, s.body = resp.StatusCode, string(b)
 	return err
 }
-
 func (s *tchState) pageAnswers(code int) error {
 	if s.status != code {
 		return fmt.Errorf("GET /sessions/%s answered %d, want %d:\n%s", s.sid, s.status, code, s.body)
@@ -614,7 +619,7 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the card still reads "([^"]+)"$`, s.stillReads)
 
 	ctx.Step(`^a stored session "([^"]+)" in a temp home whose last tool entry "([^"]+)" was "([^"]+)" when its process was killed$`, s.killedHolder)
-	ctx.Step(`^the host is restarted on the same home and the session page is fetched by the signed-in owner$`, s.restartAndFetch)
+	ctx.Step(`^the built "dsh web --port 0 --no-open" is restarted on the same home and the session page is fetched by the owner signed in through its launch link$`, s.restartAndFetch)
 	ctx.Step(`^the page answers (\d+)$`, s.pageAnswers)
 	ctx.Step(`^the card for "([^"]+)" reads "([^"]+)"$`, s.cardReads)
 	ctx.Step(`^the page offers no cancel action$`, s.noCancelAction)
