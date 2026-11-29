@@ -1411,7 +1411,14 @@ func InitializeScenario_model_routes_and_replay_toolchain_record_and_replay(ctx 
 }
 
 func TestE2E_model_routes_and_replay_toolchain_record_and_replay(t *testing.T) {
+	// The build and suite caches live under trrRoot, which testing removes after
+	// each invocation; reset them so -count=N rebuilds into the new TempDir.
 	trrRoot = t.TempDir()
+	trrBuildOnce, trrBuildErr = sync.Once{}, nil
+	trrBins = struct{ dsh, standin, front string }{}
+	trrSuiteOnce = sync.Once{}
+	trrSuite.out, trrSuite.code, trrSuite.err = "", 0, nil
+	trrSuite.before, trrSuite.after = nil, nil
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_model_routes_and_replay_toolchain_record_and_replay,
 		Options: &godog.Options{
