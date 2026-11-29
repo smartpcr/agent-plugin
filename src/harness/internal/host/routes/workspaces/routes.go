@@ -108,7 +108,7 @@ func Routes(d Deps) []web.Route {
 
 // ownerRoutes are the routes architecture.md §5.3 declares Owner() whose {sid} the
 // On rule must still resolve: their handler refuses any other principal.
-var ownerRoutes = []string{"session.archive", "session.unarchive", "session.pin", "session.unpin"}
+var ownerRoutes = []string{"session.archive", "session.unarchive", "session.pin", "session.unpin", "grant.list", "grant.revoke"}
 
 // OwnerOnly reports whether the named route's handler refuses a non-owner even
 // when the access policy allowed the request.
@@ -116,13 +116,14 @@ func OwnerOnly(name string) bool { return slices.Contains(ownerRoutes, name) }
 
 type handlers struct{ d Deps }
 
-// ownerOnly keeps a session's archive and pin to the owner (architecture.md §5.3
-// Owner()) whatever a registered access policy allows: the route's On rule still
+// ownerOnly keeps a session's archive, pin and grants to the owner (architecture.md §5.3,
+// ui-conversation.md §6.2
+// Owner) whatever a registered access policy allows: the route's On rule still
 // resolves {sid}, so an unknown session is 404 first.
 func ownerOnly(next func(*web.Request) web.Response) func(*web.Request) web.Response {
 	return func(rq *web.Request) web.Response {
 		if !rq.Principal().IsOwner() {
-			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "only the owner archives or pins a session"}
+			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "only the owner archives, pins or manages grants on a session"}
 		}
 		return next(rq)
 	}
