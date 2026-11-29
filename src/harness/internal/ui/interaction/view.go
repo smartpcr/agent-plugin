@@ -84,8 +84,9 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`{{if .Display}}<pre class="ia-display">{{.Display}}</pre>{{end}}` +
 		`<form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none">` +
 		`<input type="hidden" name="` + web.TokenField + `" value="{{.Token}}">` +
-		`{{if .Question}}<input type="text" id="{{.Region}}-text" name="text" aria-labelledby="{{.Region}}-title">{{end}}` +
-		`{{range .Options}}<button type="submit" id="{{.ID}}" name="outcome" value="{{.Outcome}}"{{if .Default}} autofocus data-default="true"{{end}}>{{template "kit/text" .Label}}</button>{{end}}` +
+		`{{if .Question}}<input type="text" id="{{.Region}}-text" name="text" aria-labelledby="{{.Region}}-title" autofocus required>{{end}}` +
+		`{{range .Options}}<button type="submit" id="{{.ID}}" name="outcome" value="{{.Outcome}}"` +
+		`{{if .Default}}{{if not $.Question}} autofocus{{end}} data-default="true"{{else if $.Question}} formnovalidate{{end}}>{{template "kit/text" .Label}}</button>{{end}}` +
 		`</form></section>{{end}}` +
 		`{{define "interaction/pending"}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "interaction/form" .}}</div>{{end}}` +
 		`{{define "interaction/row"}}<section id="{{.Region}}"{{if .OOB}} hx-swap-oob="true"{{end}} class="ia" data-iid="{{.ID}}" data-state="settled" data-outcome="{{.Outcome}}">` +
@@ -134,7 +135,8 @@ func Region(id human.ID) string {
 }
 
 // Pending is it drawn as its answer form, appended to #interactions, with its
-// default option focused.
+// default option focused; a question focuses, and requires, its text input
+// instead, so Enter cannot submit an empty answer (Deny skips validation).
 func Pending(env ui.Req, it Item) (ui.SafeHTML, error) {
 	return pendingView.HTML(env, pendingOf(env, it))
 }
