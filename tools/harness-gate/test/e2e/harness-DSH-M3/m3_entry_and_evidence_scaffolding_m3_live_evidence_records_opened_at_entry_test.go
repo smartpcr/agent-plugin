@@ -154,7 +154,7 @@ func lerHashTree(dir string) (map[string][32]byte, error) {
 // testdata/entry/m3/m2_closed tree (as m3close_test.go's m3EnteredTree does), so the M3
 // entry holds and the tree is judged on its M3 records alone. The index is m2_closed's
 // head followed by the M3 tree's stages.
-func lerEnteredTree(m3Rel, baseRel string) (string, error) {
+func lerEnteredTree(m3Rel, baseRel string) (_ string, err error) {
 	root, err := lerModuleRoot()
 	if err != nil {
 		return "", err
@@ -163,6 +163,11 @@ func lerEnteredTree(m3Rel, baseRel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
 	if err := os.CopyFS(tmp, os.DirFS(filepath.Join(root, filepath.FromSlash(baseRel)))); err != nil {
 		return "", err
 	}
@@ -294,7 +299,7 @@ func (s *lerState) fixtureOver(m3Rel, baseRel string) error {
 	return s.useTree(tree, true, filepath.Join(mod, filepath.FromSlash(m3Rel)))
 }
 
-func (s *lerState) copyPlusRecord(treeRel, recordRel string) error {
+func (s *lerState) copyPlusRecord(treeRel, recordRel string) (err error) {
 	mod, err := lerModuleRoot()
 	if err != nil {
 		return err
@@ -303,6 +308,13 @@ func (s *lerState) copyPlusRecord(treeRel, recordRel string) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		// Before useTree takes ownership, nothing else removes tmp; afterwards reset does,
+		// and a second RemoveAll of the same path is harmless.
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
 	fixture := filepath.Join(mod, filepath.FromSlash(treeRel))
 	if err := os.CopyFS(tmp, os.DirFS(fixture)); err != nil {
 		return err
