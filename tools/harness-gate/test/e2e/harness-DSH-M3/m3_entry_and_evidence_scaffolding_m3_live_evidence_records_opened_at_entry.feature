@@ -8,9 +8,10 @@ Feature: M3 live evidence records opened at entry
   # The live scenarios are state-relative. When the repository commits M3 records, the
   # live tree is the input. While it commits none (the entry is unmet, so Stage 1.4 may
   # create none), the step first proves that blocked state against the live gate, then
-  # takes the committed tree testdata/closure/m3/opened_at_entry -- the records Stage 1.4
-  # opens -- laid over testdata/entry/m3/m2_closed so the entry holds. Either way every
-  # When/Then runs and asserts; nothing is skipped.
+  # reports the scenario pending, so it stays open; the committed fixture is not live
+  # evidence. Live scenarios assert only facts every opened-at-entry record set must hold
+  # (exit codes, the REFUSED header, DH-S-22 not closed); byte-for-byte goldens describe
+  # the committed fixture testdata/closure/m3/opened_at_entry and are compared only there.
 
   Scenario: Live records match the obligations
     Given the committed M3 evidence records
@@ -27,8 +28,19 @@ Feature: M3 live evidence records opened at entry
     When "harness-gate records --story harness:DSH-M3" runs on them
     Then it exits 0
     And the closure record has no declaration problem
-    And its stdout equals the committed "testdata/closure/m3/unattained_records.golden"
     When "harness-gate milestone --story harness:DSH-M3" runs on them
+    Then it exits 1
+    And its stdout reports "harness-gate milestone: harness:DSH-M3 M3: REFUSED, "
+    And a blocker names "M3 refused: DH-S-22 is not closed"
+
+  Scenario: Opened-at-entry fixture matches the unattained goldens
+    Given the committed fixture tree "testdata/closure/m3/opened_at_entry" laid over "testdata/entry/m3/m2_closed"
+    And the M3 closure record reads "M3 reached: no"
+    When "harness-gate records --story harness:DSH-M3 --root <tree>" runs
+    Then it exits 0
+    And the closure record has no declaration problem
+    And its stdout equals the committed "testdata/closure/m3/unattained_records.golden"
+    When "harness-gate milestone --story harness:DSH-M3 --root <tree>" runs
     Then it exits 1
     And its first line is "harness-gate milestone: harness:DSH-M3 M3: REFUSED, 4 blockers:"
     And its blockers are exactly 4
@@ -37,6 +49,7 @@ Feature: M3 live evidence records opened at entry
     And a blocker names "M3 refused: guarded scenarios of DH-S-21: DH-E-HUMAN-2 [Linux (WSL)]"
     And a blocker names "M3 refused: guarded scenarios of DH-S-21: DH-E-BOOT-2 [Linux (WSL)]"
     And its stdout equals the committed "testdata/closure/m3/unattained_milestone.golden"
+    And the committed fixture tree is unchanged
 
   Scenario: Premature yes declaration refused
     Given the committed fixture tree "testdata/closure/m3/premature_yes" laid over "testdata/entry/m3/m2_closed"
