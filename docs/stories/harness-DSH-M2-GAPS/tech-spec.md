@@ -74,7 +74,7 @@ this table is the contract the stages and the evaluator check against.
 | G4 | `diag.crashtest` exists only in `testhook` builds; config `failure: load`, `panic`, `fault` each produce an owner-only report named on stderr and a non-zero exit; twelve load failures leave ten reports (`diag.MaxReports = 10`) | `go list -deps` absence check; built-testhook-binary tests (K10, K11) |
 | G5 | The bash (and pwsh) tool result reports `owner` and `limits` in JSON and as `owner:` / `limits:` text lines; configured resource limits reach `subprocess.Spec.Limits` | executor tests with fake process; real-process test on the gate host's OS (K12) |
 | G6 | A **release** `dsh` with `AGENTS.md` in the session workdir sends its content in the model request, and an edit is seen on the next request | release-binary test over an `llm.replay` layer's `requests` directory (K13, K14; depends on G3) |
-| G7 | `home.Ensure` creates private `cache/` and `cache/request-images/`; a group-writable `spill/` is refused by the spill store only; a committed seed path stores one attachment and one spill file through a release `dsh` | home tests; boot-with-stub-catalogue test; seed-scenario release-binary test (K15, K16; depends on G3, G6) |
+| G7 | **Deliverable now:** `home.Ensure` creates private `cache/` and `cache/request-images/`; a group-writable `spill/` is refused by the spill store only; the committed seed path (`--replay storage6-seed`) runs on a release `dsh` and stores one spill file cited by one `tool/result` event. **Completion awaiting `storage6-image-input`:** the seed's input attachment (`pixel.png`, stored as one attachment and one request image) is built only after that answer, because `dsh headless` has no attachment input today; G7 is complete only when that leg lands too | home tests; boot-with-stub-catalogue test; seed-scenario release-binary test, spill leg now, image leg after the answer (K15, K16; depends on G3, G6) |
 | G8 | `search.DirSource` returns the first 250 matches within 3 s on a reproducible 22,247-file NTFS corpus, output identical to the current code path, and Linux does not regress | `TestBudgetDirSourceFirstMatches` under the `budget` gate; differential golden (K17, K18) |
 | G9 | Windows link-swap refusals map into `fs/sandbox-denied`, `fs/not-found`, `fs/not-directory`; a stable path keeps its original code; non-Windows unchanged | `classifyWith` unit tests on all OSes; NTFS swap stress test (K19) |
 | G10 | `harness-scenarios.yml` has an `s17` job that is `workflow_dispatch`-only on the self-hosted signed-in WSL runner, equal to `s17_job.golden`; the workflow lints; `tools/harness-gate/inputs/s17.env` is committed and every input the job's tests read is loaded from it | `TestS17JobIsKeylessAndSelfHosted`, `TestS17JobIsDispatchOnly`, `TestWorkflowsLint`, `TestS17InputsLoadBeforeFirstReader`, `TestS17InputsValueShapes` (K20, K21) |
@@ -106,7 +106,7 @@ stage notes.
 - The one compiled-in unconfined-helper exemption, for `claudecode.RouteID` only.
 - Catalogue golden row (`internal/boot/catalog/testdata/catalog.golden`) and one
   `optional.yml` row (no shipped profile mounts it).
-- `internal/testkit/claudestandin` library and `cmd/claude-standin` (`e2e` tag),
+- `internal/testkit/claudestandin` library and `internal/testkit/claudestandin/cmd/claude-standin` (`e2e` tag),
   extracted from `llm/provider/claudecode/standin_test.go`; the `claudecode` tests move
   onto the library with no behaviour change.
 - Doc update: areas/llm.md implementation notes for the release item (no scenario text).
@@ -118,7 +118,7 @@ stage notes.
   candidates (`src/sdk/sdk`, `host/conversation.Commands`, `testkit/launcher`,
   `testkit/scenario`, `harness-gate guarded`) do not create/fork/delete sessions or
   attach images outside a turn. **No driver exists**, so the stage builds one.
-- `internal/testkit/scenariodriver` (library) and `cmd/dsh-scenario-driver` (build tags
+- `internal/testkit/scenariodriver` (library) and `internal/testkit/scenariodriver/cmd/dsh-scenario-driver` (build tags
   `testhook,e2e`): a `serve` verb owning a `dsh --profile sdk` child over stdio, short
   verbs over loopback, and store-level verbs (fork, images, large, delete, delete-begin,
   requests) on the home's SQLite store (settled `store-driver-channel` A).
@@ -177,8 +177,12 @@ stage notes.
   (`context2-workdir-scope` settled A; `context2-route-item` open).
 - Release item `context.instructions` (new `Context()` set in `internal/boot/builtin`)
   wrapping `instructions.Start`; added as a child of `agentpreset/presets/standard.yml`.
-- Release item `session.views` providing `session/views.Key`; move `session.workdir`,
-  `fs.local`, `fs.ops`, `sandbox.policy` from `optional.yml` to their layers.
+- Release item `session.views` providing `session/views.Key` in `builtin.Session()`;
+  move `session.workdir`, `fs.local`, `fs.ops`, `sandbox.policy` and, by
+  `title-boot-wiring`, `session.title` from `optional.yml` into `core.yml` and
+  `base.yml` (architecture.md K14). `builtin.go` already notes that `session.title`'s
+  bundle entries land with `session.views`, so the title wiring is part of this stage,
+  not a separate one.
 - Conditional K22 `llm.deepseek` endpoint route item, **only if** `context2-route-item`
   is answered A. The rest of G6 does not wait on it.
 - Catalogue golden update; docs for the new items in areas/context-compaction-skill.md implementation notes (the area that owns DH-D-CONTEXT-2).
@@ -195,8 +199,11 @@ stage notes.
   standard preset's declared child); optional `spill.Key` lookup in `world/fs/tools`.
 - Committed seed scenario `src/harness/test/replay/testdata/storage6-seed/` with its
   `layer.yml`, run as `dsh --layer storage6-seed/layer.yml headless --replay
-  storage6-seed` (settled `storage6-seed-path` A). The request-image leg waits on open
-  question `storage6-image-input`.
+  storage6-seed` (settled `storage6-seed-path` A). Built now: the scripted `read big.txt`
+  turn that stores one spill file. Waits on open question `storage6-image-input`: the
+  input attachment (`pixel.png`) that stores one attachment and one request image, since
+  `dsh headless` has no attachment input today (the recommended answer adds `--attach
+  FILE`). G7 is not complete until that leg lands.
 
 ### 3.8 G8 -- RIPGREP-1 Windows speed-up
 
@@ -364,7 +371,7 @@ this story. This divergence is tracked as TS-R-11.
 |---|---|---|---|
 | `context2-route-item` | G6 | K22 `llm.deepseek` endpoint route item (the CONTEXT-2 scenario's scripted route) | Instruction loading, `session.views`, workdir mounts, keyless proof via `llm.replay` |
 | `workflow-lint-tool` | G10 | Embedded-shell half of `TestWorkflowsLint` (tool-module dependency choice) | Job, golden, inputs file, Actions-schema lint |
-| `storage6-image-input` | G7 | Request-image leg of the seed scenario (attachment input form on `dsh headless`) | `cache/` layout, scoped spill refusal, attachment + spill seed |
+| `storage6-image-input` | G7 | The seed's input attachment: its input form on `dsh headless`, the stored attachment and the request image (G7 completion) | `cache/` layout, scoped spill refusal, the seed scenario's spill leg |
 
 This document raises no further question: every other gap either had its answer in the
 brief or in sec. 7.1.
