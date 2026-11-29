@@ -334,6 +334,9 @@ func (s *eaaState) everyFileReferenced() error {
 // the table's namespaces may hold plain; any other attribute, text, comment,
 // processing instruction or directive, and every non-XML body, may hold
 // neither secure nor plain. The table must be exactly product.NamespaceURIs.
+// Every .svg is tokenized, never pre-screened on its raw bytes: the decoder
+// resolves character references (https&#58;//...) in attributes and text, as
+// browsers do, so a URL spelled only with references is still found.
 func (s *eaaState) noExternalURL(secure, plain string, tbl *godog.Table) error {
 	var uris []string
 	for _, r := range tbl.Rows[1:] {
@@ -349,11 +352,11 @@ func (s *eaaState) noExternalURL(secure, plain string, tbl *godog.Table) error {
 	}
 	declared := 0
 	for p, body := range files {
-		if !holds(string(body)) {
-			continue
-		}
 		if !strings.HasSuffix(p, ".svg") {
-			return fmt.Errorf("%s, not an XML body, holds %q or %q", p, secure, plain)
+			if holds(string(body)) {
+				return fmt.Errorf("%s, not an XML body, holds %q or %q", p, secure, plain)
+			}
+			continue
 		}
 		dec := xml.NewDecoder(bytes.NewReader(body))
 		for {
