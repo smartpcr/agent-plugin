@@ -5,7 +5,9 @@
 // a component removes what it placed and bumps the epoch. Render lays a Page out
 // as one complete document that works without script (M3-C-4), with the
 // landmarks #notices #nav #header #main #aside #dialogs #announce #ui-state and
-// #ui-keys; an htmx request gets only #main's content.
+// #ui-keys; an htmx request gets only #main's content. An island (island.go) is a
+// custom element drawn with its server-rendered fallback, whose module joins the
+// route table's import map and page policy in one swap (F-5, M3-C-3).
 package shell
 
 import (
@@ -120,6 +122,10 @@ type Shell interface {
 	Epoch() uint64
 	// Changed is closed when Epoch next increases.
 	Changed() <-chan struct{}
+	// Refresh increases Epoch without changing the composition, so every open
+	// stream redraws its regions: something they render from changed (a stored
+	// preference, ui.prefs).
+	Refresh()
 	// Regions are the declared regions with the fiber that declared each, sorted
 	// by name (host.inventory).
 	Regions() []Declared
@@ -137,6 +143,12 @@ type Shell interface {
 	// Render writes p for rq: the whole document, or only p.Main for a partial
 	// request. It writes nothing when it fails.
 	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
+	// AddIsland registers an island as effects of owner (island.go).
+	AddIsland(owner *cordis.Context, is Island) error
+	// Islands are the registered islands, sorted by tag (host.inventory).
+	Islands() []Placed
+	// RenderIsland draws a registered island with its fallback; nothing otherwise.
+	RenderIsland(ctx context.Context, rq ui.Req, tag string, s Scope) ui.SafeHTML
 }
 
 // Declared is one declared region and the fiber whose effect declared it.
@@ -156,6 +168,8 @@ type shell struct {
 	regions map[string]Region
 	owners  map[string]*cordis.Fiber // region name -> the fiber that declared it
 	placed  map[string]*placed       // region name -> the declared instance's contributions
+	islands map[string]*Placed       // tag -> the registered island
+	routes  *web.Routes
 	epoch   atomic.Uint64
 	changed chan struct{} // closed and replaced at each epoch bump, under mu
 	seq     uint64
@@ -192,9 +206,13 @@ func WithLog(log func(format string, args ...any)) Option { return func(s *shell
 // web.DefaultReconnectGiveUp. Component takes the route table's.
 func WithReconnectGiveUp(n int) Option { return func(s *shell) { s.giveUp = n } }
 
+// WithRoutes is the route table islands register their modules on; without it
+// AddIsland fails. Component takes the mounted table.
+func WithRoutes(r *web.Routes) Option { return func(s *shell) { s.routes = r } }
+
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{},
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*Placed{},
 		tabID: newTabID, log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
@@ -348,6 +366,12 @@ func (s *shell) Changed() <-chan struct{} {
 	return s.changed
 }
 
+func (s *shell) Refresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bumpLocked()
+}
+
 // bumpLocked increases the epoch and wakes every Changed waiter; s.mu is held.
 func (s *shell) bumpLocked() {
 	s.epoch.Add(1)
@@ -459,6 +483,8 @@ type layout struct {
 	Page                              Page
 	Headers, Product                  string
 	HTMX, HTMXConfig, Stream          string
+	HTMXIntegrity, StreamIntegrity    string
+	ImportMap                         ui.SafeHTML
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
 }
@@ -470,7 +496,7 @@ const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicator
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
 	`{{define "shell.page"}}<!doctype html>
 <html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}"><script src="{{.HTMX}}" defer></script><script src="{{.Stream}}" defer></script>{{.Head.HTML}}</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
@@ -493,8 +519,9 @@ var (
 
 // Render writes p for rq. A full document carries the tab id (rq.Tab, else a new
 // one) and the form token in the body's hx-headers, so every htmx request names
-// its tab. It holds no inline script: the head loads htmx and the stream script
-// from ui/assets, and #ui-state carries the reconnect plan, hidden until the
+// its tab. Its only inline script is the import map of the table generation the
+// request was served over, admitted by its hash in that generation's CSP; the
+// head loads htmx and the stream script from ui/assets with their integrity, and #ui-state carries the reconnect plan, hidden until the
 // stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
@@ -520,11 +547,13 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	err = pageView.Render(&b, rq, layout{
 		Env: rq, Page: p, Headers: string(headers), Product: s.productName(), State: state,
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
-		Head:    s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
-		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
-		Nav:     s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
-		Header:  s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
-		Aside:   s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
+		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
+		ImportMap: web.ImportMapOf(ctx).Script(),
+		Head:      s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
+		Notices:   s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
+		Nav:       s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
+		Header:    s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
+		Aside:     s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
 	})
 	if err != nil {
 		return err
@@ -548,7 +577,9 @@ var landmarks = []Region{
 	{Name: RegionAside, Kind: Keyed, Doc: "#aside: the side tab the URL selects (?side=)"},
 }
 
-// Component is ui.shell: it provides the shell under Key, declares the regions
+// Component is ui.shell: it provides the shell under Key, registers the page
+// scripts on the route table (so their hashes join the page policy) and lets
+// islands register their modules there, declares the regions
 // the layout draws, registers its stream topic (Source) on the hub, and installs
 // the layout every Page route's full navigation is drawn through on the route
 // table.
@@ -572,8 +603,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	log := ctx.Logger()
 	cfg := routes.Config()
-	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp))
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithRoutes(routes))
 	if _, err := Key.Provide(ctx, s); err != nil {
+		return err
+	}
+	if _, err := routes.Scripts(ctx, PageScripts()...); err != nil {
 		return err
 	}
 	for _, r := range landmarks {

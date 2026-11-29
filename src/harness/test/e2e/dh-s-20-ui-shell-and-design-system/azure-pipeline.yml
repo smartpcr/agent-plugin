@@ -17,6 +17,9 @@
 #   contribution_points Stage 3.6: a second writer of a One region fails at load,
 #                      and a feature's #nav item leaves with it (Epoch, render and
 #                      one stream replacement; DH-T-UICORE, TC-08a).
+#   icons_and_product_mark Stage 3.12: every icon used is in the sprite (TC-14a)
+#                      and the header shows the name dsh and the neutral mark,
+#                      equal to ui/brand/testdata/header.golden (TC-08g).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (the embed.FS catalogue, an in-process
@@ -212,3 +215,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-contribution-points-$(image)
+
+  - job: icons_and_product_mark
+    displayName: DH-S-20 icons and product mark
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_icons_and_product_mark$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-icons-and-product-mark.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Every_icon_used_is_in_the_sprite Header_shows_the_product_name; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_icons_and_product_mark/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Icons and product mark (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-icons-and-product-mark-$(image)
