@@ -20,6 +20,10 @@
 #   icons_and_product_mark Stage 3.12: every icon used is in the sprite (TC-14a)
 #                      and the header shows the name dsh and the neutral mark,
 #                      equal to ui/brand/testdata/header.golden (TC-08g).
+#   stored_ui_preferences Stage 3.7: a preference survives a store close and
+#                      reopen on a sqlite file under testkit/temphome, a stored
+#                      string for an int reads the default (TC-13s), and a
+#                      Pref[bool] refuses the form value "yes" (TC-09a).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (the embed.FS catalogue, an in-process
@@ -251,3 +255,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-icons-and-product-mark-$(image)
+
+  - job: stored_ui_preferences
+    displayName: DH-S-20 stored UI preferences
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_stored_ui_preferences$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-stored-ui-preferences.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Preferences_survive_a_restart Typed_handles_reject_wrong_types; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_stored_ui_preferences/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Stored UI preferences (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-stored-ui-preferences-$(image)

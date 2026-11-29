@@ -1,0 +1,5 @@
+harness-gate milestone: harness:DSH-M3 M3: REFUSED, 4 blockers:
+  - M3 refused: DH-S-22 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0 (and 35 more)
+  - M3 refused: guarded scenarios of DH-S-19: DH-E-STORAGE-1 [Linux (WSL)]: result "not run (records opened at entry; no run yet)": not run counts as open (M2-C-2)
+  - M3 refused: guarded scenarios of DH-S-21: DH-E-HUMAN-2 [Linux (WSL)]: result "not run (records opened at entry; no run yet)": not run counts as open (M2-C-2)
+  - M3 refused: guarded scenarios of DH-S-21: DH-E-BOOT-2 [Linux (WSL)]: result "not run (records opened at entry; no run yet)": not run counts as open (M2-C-2)
