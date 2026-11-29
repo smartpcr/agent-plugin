@@ -16,6 +16,15 @@
 (() => {
   'use strict';
 
+  // htmx swaps no 4xx or 5xx answer. One host.web retargeted (a refused form's
+  // notice, sent into #notices) is swapped, so the refusal is shown.
+  document.addEventListener('htmx:beforeSwap', (e) => {
+    const d = e.detail;
+    if (d.isError && d.xhr && d.xhr.getResponseHeader('HX-Retarget')) {
+      d.shouldSwap = true;
+    }
+  });
+
   const ui = document.getElementById('ui-state');
   if (!ui || typeof window.EventSource !== 'function') {
     return;
