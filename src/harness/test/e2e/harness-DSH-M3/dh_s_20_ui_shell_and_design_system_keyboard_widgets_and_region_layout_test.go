@@ -128,7 +128,13 @@ func (s *kwrState) layoutsAre(table *godog.Table) error {
 	}
 	for _, row := range table.Rows[1:] {
 		cell := func(k string) string { return row.Cells[head[k]].Value }
-		num := func(k string) (int, error) { return strconv.Atoi(cell(k)) }
+		num := func(k string) (int, error) {
+			n, err := strconv.Atoi(cell(k))
+			if err != nil {
+				return 0, fmt.Errorf("the %q cell %q is not an integer: %w", k, cell(k), err)
+			}
+			return n, nil
+		}
 		f, err := num("frame")
 		if err != nil {
 			return err
@@ -138,10 +144,27 @@ func (s *kwrState) layoutsAre(table *godog.Table) error {
 			return err
 		}
 		l := r.layout
-		navW, _ := num("navWidth")
-		asideW, _ := num("asideWidth")
-		main, _ := num("main")
-		open := cell("aside") == "open"
+		navW, err := num("navWidth")
+		if err != nil {
+			return err
+		}
+		asideW, err := num("asideWidth")
+		if err != nil {
+			return err
+		}
+		main, err := num("main")
+		if err != nil {
+			return err
+		}
+		var open bool
+		switch cell("aside") {
+		case "open":
+			open = true
+		case "closed":
+			open = false
+		default:
+			return fmt.Errorf("at %d px the aside cell is %q; want open or closed", f, cell("aside"))
+		}
 		if string(l.Nav) != cell("nav") || l.NavWidth != navW {
 			return fmt.Errorf("at %d px nav is %s %d px; want %s %d px", f, l.Nav, l.NavWidth, cell("nav"), navW)
 		}
