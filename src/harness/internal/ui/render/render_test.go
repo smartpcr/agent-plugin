@@ -210,6 +210,18 @@ func TestCodeBlockAndRuneBounds(t *testing.T) {
 	}
 }
 
+// Code draws text as escaped code, never Markdown: markup and Markdown syntax
+// stay literal, and text past MaxCodeBytes is cut with the notice once.
+func TestCodeIsEscapedTextAndBounded(t *testing.T) {
+	out := Code(en, "<b>*x*</b>").String()
+	if !strings.Contains(out, "<pre><code>&lt;b&gt;*x*&lt;/b&gt;</code></pre>") || strings.Contains(out, NoticeClass) {
+		t.Errorf("code not drawn as escaped text: %q", out)
+	}
+	if out := New(Config{MaxCodeBytes: 8}).Code(en, "0123456789").String(); !strings.Contains(out, "<code>01234567</code>") || strings.Count(out, NoticeClass) != 1 {
+		t.Errorf("code not cut at 8 bytes: %q", out)
+	}
+}
+
 // The gate itself drops what no renderer writes, so a renderer defect that let
 // markup through would still be stopped (control 3 of DH-ADR-DOMPURIFY-1).
 //

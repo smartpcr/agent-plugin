@@ -191,6 +191,20 @@ type textState struct {
 	Text string `json:"text"`
 }
 
+// Text is the text of a user or assistant node; "" for any other kind, and
+// for an assistant message that only asks for tool calls.
+func Text(r Row) string {
+	if (r.Kind != KindUser && r.Kind != KindAssistant) || len(r.Body) == 0 {
+		return ""
+	}
+	return decode[textState](r.Body).Text
+}
+
+// Ended reports whether r is a turn node whose turn has ended.
+func Ended(r Row) bool {
+	return r.Kind == KindTurn && len(r.Body) > 0 && decode[turnData](r.Body).Reason != ""
+}
+
 func builtins() []NodeDef {
 	return []NodeDef{
 		{

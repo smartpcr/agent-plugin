@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -455,9 +456,12 @@ func TestProblemRendering(t *testing.T) {
 	}
 }
 
-// The headers of a page response equal testdata/csp.golden; the policy has no
+// The headers of a page response, after a swap with the page scripts and two
+// islands registered, equal testdata/csp.golden; the import map lists both
+// modules with their sha384 integrity, and script-src holds exactly their hashes,
+// htmx's, the stream script's and the import map's; the policy has no
 // unsafe-inline and no nonce; a 404 carries the same security headers; a Download
-// has the sandbox policy (TC-02g, M3-C-3).
+// has the sandbox policy (TC-02g, M3-C-3, F-5).
 //
 //dsh:test DH-T-API-2
 func TestHeaderSetGolden(t *testing.T) {
@@ -466,6 +470,21 @@ func TestHeaderSetGolden(t *testing.T) {
 	page := route("test.page", http.MethodGet, "/page", web.Page)
 	page.Handle = func(*web.Request) web.Response { return web.NoContent() }
 	register(t, r, routes, page, dl)
+	s := shell.New(shell.WithRoutes(routes))
+	islands := []shell.Island{testIsland("dsh-alpha", "alpha"), testIsland("dsh-beta", "beta")}
+	if _, err := load(t, r, "islands", func(ctx *cordis.Context) error {
+		if _, err := routes.Scripts(ctx, shell.PageScripts()...); err != nil {
+			return err
+		}
+		for _, is := range islands {
+			if err := s.AddIsland(ctx, is); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	rec := serve(routes, httptest.NewRequest(http.MethodGet, "/page", nil))
 	var lines []string
 	for name, values := range rec.Header() {
@@ -480,6 +499,25 @@ func TestHeaderSetGolden(t *testing.T) {
 	csp := rec.Header().Get(web.HeaderCSP)
 	if csp == "" || strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "nonce-") || csp != routes.Policy() {
 		t.Errorf("page CSP %q", csp)
+	}
+	m := routes.ImportMap()
+	want := []string{"'" + m.Hash() + "'"}
+	for _, is := range islands {
+		if m.Imports()[is.Tag] != is.Module.URL || m.Integrity()[is.Module.URL] != is.Module.Integrity ||
+			!strings.HasPrefix(is.Module.Integrity, "sha384-") {
+			t.Errorf("import map %s lacks %s at %s with %s", m.Text(), is.Tag, is.Module.URL, is.Module.Integrity)
+		}
+		want = append(want, "'"+is.Module.Integrity+"'")
+	}
+	if len(m.Imports()) != len(islands) {
+		t.Errorf("import map %s lists %d modules, want %d", m.Text(), len(m.Imports()), len(islands))
+	}
+	for _, p := range shell.PageScripts() {
+		want = append(want, "'"+p.Integrity+"'")
+	}
+	slices.Sort(want)
+	if got := scriptHashes(csp); !slices.Equal(got, want) {
+		t.Errorf("script-src hashes %q, want %q", got, want)
 	}
 	missing := serve(routes, httptest.NewRequest(http.MethodGet, "/nowhere", nil))
 	for _, h := range web.SecurityHeaders {
@@ -974,5 +1012,47 @@ func TestPageLayout(t *testing.T) {
 	routes.SetLayout(nil)
 	if rec := get("/page", false); rec.Body.String() != "<p>&lt;x&gt;</p>" {
 		t.Errorf("layout removed: %q", rec.Body)
+	}
+}
+
+// unflushable is a response whose body write succeeds and whose flush to the
+// connection fails, as a browser gone before the page reached it.
+type unflushable struct{ *httptest.ResponseRecorder }
+
+func (unflushable) FlushError() error { return errors.New("browser gone") }
+
+// A layout's web.AfterDelivery hooks run once its page response is written and
+// flushed, and never when the flush fails or the layout fails; outside a
+// layout nothing is queued.
+func TestAfterDeliveryWaitsForTheResponse(t *testing.T) {
+	if web.AfterDelivery(context.Background(), func() {}) {
+		t.Fatal("AfterDelivery queued outside a layout")
+	}
+	routes, r, _ := table(t, web.Config{})
+	page := route("test.page", http.MethodGet, "/page", web.Page)
+	page.Handle = func(*web.Request) web.Response { return web.PageView(mainView, "x", ui.Page{Title: "T"}) }
+	register(t, r, routes, page)
+	var delivered atomic.Int32
+	var failLayout atomic.Bool
+	routes.SetLayout(func(ctx context.Context, w io.Writer, _ ui.Req, p ui.Page) error {
+		if !web.AfterDelivery(ctx, func() { delivered.Add(1) }) {
+			return errors.New("a layout's context takes no hook")
+		}
+		if failLayout.Load() {
+			return errors.New("layout failed")
+		}
+		_, err := fmt.Fprint(w, p.Main)
+		return err
+	})
+	req := func() *http.Request { return httptest.NewRequest(http.MethodGet, "/page", nil) }
+	routes.ServeHTTP(unflushable{httptest.NewRecorder()}, req())
+	failLayout.Store(true)
+	routes.ServeHTTP(httptest.NewRecorder(), req())
+	if n := delivered.Load(); n != 0 {
+		t.Fatalf("%d hooks ran for pages never delivered", n)
+	}
+	failLayout.Store(false)
+	if rec := serve(routes, req()); rec.Code != 200 || delivered.Load() != 1 {
+		t.Fatalf("a delivered page (%d) ran %d hooks, want 1", rec.Code, delivered.Load())
 	}
 }

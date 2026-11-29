@@ -1,0 +1,2 @@
+<div class="tc" data-call="c1" data-state="not-started"><header class="tc-call"><span class="k-badge" data-tone="neutral">未开始</span> <code class="tc-name">c1</code></header><p class="tc-code"><code>tools/not-started</code></p><details class="tc-output"><summary>输出</summary><div class="sanitized" hx-disable><pre><code>tools/not-started: &#34;shell&#34; is not a tool of this step</code></pre>
+</div></details></div>

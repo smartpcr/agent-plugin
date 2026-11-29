@@ -105,6 +105,7 @@ type Connection struct {
 	notices []notice
 	live    Coalescer
 	cursor  event.Seq
+	wrote   bool // a journal record was written: cursor is its seq
 	err     error
 
 	subs []*subscription // the writer's own
@@ -428,7 +429,7 @@ func (c *Connection) writeRecord(rec event.Record) bool {
 		return false
 	}
 	c.mu.Lock()
-	c.cursor = rec.Seq
+	c.cursor, c.wrote = rec.Seq, true
 	c.mu.Unlock()
 	return true
 }
@@ -688,6 +689,12 @@ func (s *subscription) Principal() access.Principal { return s.c.rq.Principal }
 func (s *subscription) Env() ui.Req                 { return s.c.rq.Env }
 func (s *subscription) Key() string                 { return s.key }
 func (s *subscription) Session() session.ID         { return s.c.rq.Session }
+
+func (s *subscription) Delivered() (event.Seq, bool) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	return s.c.cursor, s.c.wrote
+}
 
 func (s *subscription) Replace(region string, render func() (ui.SafeHTML, error)) {
 	if region == "" || render == nil || s.ctx.Err() != nil {
