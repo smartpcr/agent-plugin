@@ -64,6 +64,13 @@ type (
 		Turn   int
 		Reason string
 	}
+	// liveData is the tail region: the in-flight attempt's reasoning and its
+	// text drawn as markdown; empty, it clears the region.
+	liveData struct {
+		Reasoning kit.Data
+		Text      ui.SafeHTML
+		Shown     bool
+	}
 )
 
 var views = template.Must(kit.Template("transcript").Parse(
@@ -72,7 +79,8 @@ var views = template.Must(kit.Template("transcript").Parse(
 		`{{define "transcript/append"}}<div hx-swap-oob="beforeend:#transcript">{{template "transcript/node" .}}</div>{{end}}` +
 		`{{define "transcript/cursor"}}<div id="stream-cursor" hidden data-after="{{.After}}"{{if .OOB}} hx-swap-oob="true"{{end}}></div>{{end}}` +
 		`{{define "transcript/earlier"}}<div id="transcript-earlier"{{if .OOB}} hx-swap-oob="true"{{end}}>{{with .E}}<a id="transcript-earlier-link" class="transcript-earlier" href="/sessions/{{.Session}}/events?before={{.Before}}" hx-get="/sessions/{{.Session}}/events?before={{.Before}}" hx-target="#transcript" hx-swap="afterbegin">{{t "transcript.earlier"}}</a>{{end}}</div>{{end}}` +
-		`{{define "transcript/page"}}{{template "transcript/earlier" .Earlier}}<section id="transcript" class="transcript" data-session="{{.Session}}">{{range .Nodes}}{{template "transcript/node" .}}{{end}}</section>{{template "transcript/cursor" .Cursor}}{{end}}` +
+		`{{define "transcript/page"}}{{template "transcript/earlier" .Earlier}}<section id="transcript" class="transcript" data-session="{{.Session}}">{{range .Nodes}}{{template "transcript/node" .}}{{end}}</section><div id="transcript-live" class="transcript-live"></div>{{template "transcript/cursor" .Cursor}}{{end}}` +
+		`{{define "transcript/live"}}<div id="transcript-live" class="transcript-live" hx-swap-oob="true">{{if .Reasoning.Value}}<div class="t-live-reasoning">{{template "kit/data" .Reasoning}}</div>{{end}}{{if .Shown}}<div class="t-assistant t-live">{{.Text.HTML}}</div>{{end}}</div>{{end}}` +
 		`{{define "transcript/history"}}<div class="transcript-history" data-session="{{.Session}}"{{if .More}} data-more="true"{{end}}>{{range .Nodes}}{{template "transcript/node" .}}{{end}}</div>{{if .Replace}}{{template "transcript/earlier" .Earlier}}{{end}}{{end}}` +
 		`{{define "transcript/user"}}<div class="t-user">{{template "kit/data" .Text}}</div>{{end}}` +
 		`{{define "transcript/assistant"}}<div class="t-assistant">{{.Body.HTML}}</div>{{end}}` +
@@ -89,6 +97,7 @@ var (
 	assistantView = ui.Register[Drawn]("transcript/assistant", views)
 	turnView      = ui.Register[turnData]("transcript/turn", views)
 	mainView      = ui.Register[Drawn]("transcript/main", views)
+	liveView      = ui.Register[liveData]("transcript/live", views)
 )
 
 // Drawn is markup the transcript drew, as a view's data: a struct so no view is

@@ -16,6 +16,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
 
 // Options are a Service's sources, looked up on each call so that a service
@@ -49,13 +52,15 @@ type Service struct {
 	locks sync.Map // session id -> *sync.Mutex
 	// beforeRead, when set (tests only), runs between a fold and its read.
 	beforeRead func(sid string)
+	// tails is each tab's live tail of the in-flight attempt.
+	tails *live.Tails
 }
 
 var _ stream.Renderer = (*Service)(nil)
 
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
-	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend()}
+	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}}
 	for _, d := range builtins() {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)
@@ -466,7 +471,10 @@ func (s *Service) History(ctx context.Context, env ui.Req, sid session.ID, w Win
 // Events is the stream.Renderer's session fragments: for each journal record,
 // the nodes it starts appended to #transcript and the nodes it changes
 // replaced by id, drawn as of that record, then #stream-cursor moved to the
-// last one. A record no definition takes draws nothing but the cursor.
+// last one. A record no definition takes draws nothing but the cursor. A record
+// that settles the tab's in-flight attempt (its assistant message or failure)
+// also empties the live tail in the same output, so the settled text never
+// shows twice.
 func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	if len(evs) == 0 {
 		return ui.SafeHTML{}
@@ -474,7 +482,11 @@ func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	ctx := context.Background()
 	var parts []ui.SafeHTML
 	for _, e := range evs {
-		parts = append(parts, s.fragment(ctx, env, sessionOf(e), event.Of(e.Record))...)
+		sid := sessionOf(e)
+		parts = append(parts, s.fragment(ctx, env, sid, event.Of(e.Record))...)
+		if s.tails.Settle(env.Tab, session.ID(sid), e.Record.Seq, settles(e.Record.Type)) {
+			parts = append(parts, must(liveView.HTML(env, liveData{})))
+		}
 	}
 	parts = append(parts, must(cursorView.HTML(env, cursorData{After: int64(evs[len(evs)-1].Record.Seq), OOB: true})))
 	return ui.Join(parts...)
@@ -545,8 +557,36 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 	return out
 }
 
-// Live is the in-flight attempt's frame; the live element is a later step.
-func (s *Service) Live(ui.Req, session.ID, stream.LiveTail) ui.SafeHTML { return ui.SafeHTML{} }
+// settles reports whether a record of type typ ends an attempt.
+func settles(typ string) bool {
+	return typ == event.AssistantMessage.Name() || typ == event.AssistantAttempt.Name()
+}
+
+// Live is the stream.Renderer's tail region: the tab's in-flight attempt so
+// far, replacing #transcript-live. A flush that changes nothing (a stale or
+// repeated frame, an attempt already settled) draws nothing, so no event is
+// sent; a baseline always draws, rebuilt from the attempt's state.
+func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.SafeHTML {
+	shown, draw := s.tails.Apply(env.Tab, tail, func() event.Seq {
+		q, err := s.query()
+		if err != nil {
+			return 0
+		}
+		n, err := q.Head(context.Background(), sid)
+		if err != nil {
+			return 0
+		}
+		return n
+	})
+	if !draw {
+		return ui.SafeHTML{}
+	}
+	d := liveData{Reasoning: kit.Data{Value: shown.Reasoning}}
+	if shown.Text != "" {
+		d.Text, d.Shown = render.Markdown(env, shown.Text), true
+	}
+	return must(liveView.HTML(env, d))
+}
 
 // Body is one lazy part of node k of sid as of at, the requesting page's cut
 // (its Cursor): evidence at or after at is ignored, and the projection is

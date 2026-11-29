@@ -433,7 +433,8 @@ func (c *Connection) writeRecord(rec event.Record) bool {
 	return true
 }
 
-// writeLive writes the live tail; a renderer that panics drops it.
+// writeLive writes the live tail; a renderer that panics drops it, and one that
+// draws nothing (a flush that changes nothing on the page) sends no event.
 func (c *Connection) writeLive(tail LiveTail) bool {
 	r := c.h.currentRenderer()
 	if r == nil {
@@ -442,6 +443,9 @@ func (c *Connection) writeLive(tail LiveTail) bool {
 	out, err := safeRender(func() (ui.SafeHTML, error) { return r.Live(c.rq.Env, c.rq.Session, tail), nil })
 	if err != nil {
 		c.h.logOnce(fmt.Sprintf("live %s %d/%d", c.rq.Session, tail.Turn, tail.Attempt), "stream: drawing the live tail of %s: %v", c.rq.Session, err)
+		return true
+	}
+	if out.String() == "" {
 		return true
 	}
 	return c.write(EventLive, "", out.String())
