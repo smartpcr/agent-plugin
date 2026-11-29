@@ -3,6 +3,7 @@
 package dock_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"html"
@@ -17,9 +18,18 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 )
+
+// drawerMenu is the menu the drawer holds on /frame?menu=1.
+var drawerMenu = menu.Menu{ID: "nav-menu", Label: kit.Verbatim("More"), Items: []menu.Item{
+	{ID: "nav-rename", Label: kit.Verbatim("Rename"), Href: "/rename"},
+	{ID: "nav-share", Label: kit.Verbatim("Share"), Href: "/share", Reason: kit.Verbatim("Sharing is off.")},
+}}
 
 // region is one region as the browser drew it.
 type region struct {
@@ -87,13 +97,24 @@ func frameServer(t *testing.T, states map[string]dock.State) *httptest.Server {
 		if r.URL.Query().Get("js") == "1" {
 			script = fmt.Sprintf(`<script type="module">import D from %q; customElements.define("k-dock", D);</script>`, assets.URL(assets.KitDock))
 		}
+		// With menu=1 the drawer holds a real ui/menu menu and its k-menu module.
+		navMenu := ""
+		if r.URL.Query().Get("menu") == "1" {
+			var b bytes.Buffer
+			if err := menu.Views.Menu.Render(&b, ui.Req{Lang: "en"}, drawerMenu); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			navMenu = b.String()
+			script += fmt.Sprintf(`<script type="module">import M from %q; customElements.define(%q, M);</script>`, assets.URL(assets.KitMenu), menu.TagMenu)
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>frame</title><link rel="icon" href="data:,">`+
 			`<link rel="stylesheet" href="%s">%s</head><body%s><a class="skip" href="#main">Skip</a>`+
 			`<k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false">Navigation</a><a class="frame-drawer-close" href="#main">Close</a></k-dock>`+
-			`<div id="notices"></div><nav id="nav"><a id="n1" href="/one">One</a> <a id="n2" href="/two">Two</a></nav>`+
+			`<div id="notices"></div><nav id="nav"><a id="n1" href="/one">One</a> <a id="n2" href="/two">Two</a>%s</nav>`+
 			`<header id="header"><button id="h1" type="button">Header</button></header><main id="main">Main <a id="m1" href="/m">more</a></main><aside id="aside">%s</aside></body></html>`,
-			assets.URL(assets.Style), script, attrs, aside)
+			assets.URL(assets.Style), script, attrs, navMenu, aside)
 	})
 	mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -139,6 +160,12 @@ func load(t *testing.T, b *browser.Browser, w int, name string, s dock.State, js
 	if s.NavOpen {
 		hash = "#nav"
 	}
+	loadQuery(t, b, w, q, hash, js)
+}
+
+func loadQuery(t *testing.T, b *browser.Browser, w int, q url.Values, hash string, js bool) {
+	t.Helper()
+	name := q.Get("s")
 	if _, err := browser.Eval[bool](b, fmt.Sprintf(`(async () => {
   const f = document.createElement('iframe');
   f.style.cssText = 'border:0;display:block;width:%dpx;height:600px';
@@ -303,5 +330,53 @@ func TestNavDrawerIsModalInABrowser(t *testing.T) {
 	press(kb.Enter)
 	if got := inFrame[drawer](t, b, drawerState); got.Hash != "#main" || got.Shown || got.Focus != "frame-drawer-open" || len(got.Inert) != 0 {
 		t.Fatalf("after the close link: %+v, want the drawer closed and focus back on its control", got)
+	}
+}
+
+// A widget inside the drawer owns the keys it handles: with a ui/menu menu open
+// in the drawer, the first Escape closes only the menu and returns focus to its
+// opener, the drawer still open over an inert page; the second closes the
+// drawer and returns focus to its control.
+//
+//dsh:test DH-T-UIKIT-12
+func TestMenuInDrawerOwnsEscapeInABrowser(t *testing.T) {
+	b := openBrowser(t, frameServer(t, frameStates(t)))
+	loadQuery(t, b, 360, url.Values{"s": {"aside-shut"}, "js": {"1"}, "menu": {"1"}}, "", true)
+	inFrame[bool](t, b, `w.customElements.whenDefined('k-menu').then(() => true)`)
+	if err := b.Click("iframe"); err != nil {
+		t.Fatal(err)
+	}
+	press := func(k string) {
+		t.Helper()
+		if err := b.Press(k); err != nil {
+			t.Fatal(err)
+		}
+		inFrame[bool](t, b, `new Promise((r) => w.setTimeout(() => w.requestAnimationFrame(() => r(true)), 50))`)
+	}
+	type state struct {
+		drawer
+		Menu bool `json:"menu"`
+	}
+	now := func() state {
+		t.Helper()
+		var s state
+		s.drawer = inFrame[drawer](t, b, drawerState)
+		s.Menu = inFrame[bool](t, b, `d.getElementById('nav-menu').matches(':popover-open')`)
+		return s
+	}
+	inFrame[bool](t, b, `(d.querySelector('.frame-drawer-open').focus(), true)`)
+	press(kb.Enter)
+	inFrame[bool](t, b, `(d.getElementById('nav-menu-open').focus(), true)`)
+	press(kb.ArrowDown)
+	if got := now(); got.Hash != "#nav" || !got.Shown || !got.Menu || got.Focus != "nav-rename" || len(got.Inert) != 4 {
+		t.Fatalf("menu opened in the drawer: %+v, want both open and focus on nav-rename", got)
+	}
+	press(kb.Escape)
+	if got := now(); got.Hash != "#nav" || !got.Shown || got.Menu || got.Focus != "nav-menu-open" || got.Expanded != "true" || len(got.Inert) != 4 {
+		t.Fatalf("first Escape: %+v, want only the menu closed and focus on its opener", got)
+	}
+	press(kb.Escape)
+	if got := now(); got.Hash != "" || got.Shown || got.Menu || got.Focus != "frame-drawer-open" || got.Expanded != "false" || len(got.Inert) != 0 {
+		t.Fatalf("second Escape: %+v, want the drawer closed and focus on its control", got)
 	}
 }

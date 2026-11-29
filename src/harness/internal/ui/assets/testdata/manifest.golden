@@ -7,7 +7,7 @@ icons/artwork.svg	066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1
 icons/glyphs.svg	bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a	1130	1	MIT	/assets/bb386f4c1b27e205-glyphs.svg	dsh: drawn for this project
 kit/combobox.js	353c2dce3cd33e68853476add0685dd379ff0859a644201492b26dcd5dc53c61	3324	1	MIT	/assets/353c2dce3cd33e68-combobox.js	dsh
 kit/dialog.js	7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429	2019	1	MIT	/assets/7d6fa9fcdb1266a9-dialog.js	dsh
-kit/dock.js	abd5c2c94a06768d97d0e5527762ac90b8480c553d6e3f1c795701f99cba0544	4036	1	MIT	/assets/abd5c2c94a06768d-dock.js	dsh
+kit/dock.js	9dfa120bf6d2704d963ca6215568963b7de372c6e7882e7c7b97d0d4dc8b5817	4084	1	MIT	/assets/9dfa120bf6d2704d-dock.js	dsh
 kit/menu.js	d53c2f882073f0565eed1981d08b97ae2d6be626bfe388684007d91c8b99d449	3175	1	MIT	/assets/d53c2f882073f056-menu.js	dsh
 kit/tabs.js	8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73	1929	1	MIT	/assets/8c38078b7af39453-tabs.js	dsh
 kit/tip.js	1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1	1932	1	MIT	/assets/1704ade807691d55-tip.js	dsh

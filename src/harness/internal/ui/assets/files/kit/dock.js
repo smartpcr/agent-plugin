@@ -1,6 +1,6 @@
 // k-dock (DH-D-UIKIT-5): draws dock.Attrs' stored widths from 1024 px up and
-// folds the side panel (data-aside-fold) where #main would fall under 400 px;
-// below 768 px #nav is a modal drawer: the page behind is inert, Tab stays in,
+// folds the side panel (data-aside-fold) where #main is under 400 px; below
+// 768 px #nav is a modal drawer: the page behind is inert, Tab stays in,
 // Escape closes, focus returns. Without script #nav:target is the drawer.
 const NARROW = 768, WIDE = 1024, RAIL = 56, CENTRE = 400;
 const TABBABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
@@ -60,7 +60,6 @@ export default class extends HTMLElement {
   show() {
     const nav = document.getElementById('nav');
     if (!nav) return;
-
     this.open = true;
     const a = document.activeElement;
     this.back = a && a !== document.body && !nav.contains(a) ? a : null;
@@ -84,10 +83,8 @@ export default class extends HTMLElement {
 
   close(restore) {
     if (!this.open) return;
-
     this.open = false;
     for (const el of this.inerted) el.inert = false;
-
     this.inerted = [];
     document.removeEventListener('keydown', this.onKey);
     this.opener?.setAttribute('aria-expanded', 'false');
@@ -99,14 +96,13 @@ export default class extends HTMLElement {
   }
 
   key(e) {
+    if (e.defaultPrevented) return; // a widget in the drawer handled it
     if (e.key === 'Escape') {
       e.preventDefault();
       location.replace('#');
       return;
     }
-    if (e.key !== 'Tab') {
-      return;
-    }
+    if (e.key !== 'Tab') return;
     const s = this.stops();
     if (!s.length) return;
     e.preventDefault();
