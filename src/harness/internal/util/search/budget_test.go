@@ -39,10 +39,20 @@ const linuxBaselineTolerance = 2.0
 // memory limit corpus.MemoryLimit (R-6). On Linux it also compares the mean
 // search time (ns/op) with the committed Linux baseline.
 //
-// Before timing, every file is read once in parallel: a virus scanner scans a
-// new file on its first open (Microsoft Defender takes tens of milliseconds a
-// file), which a checked-out repository has long paid and a just-written tree
-// has not.
+// Windows host prerequisite (operator decision
+// ripgrep1-budget-unreachable-on-defender-host): the 3 s budget is judged only
+// on a Windows gate host whose temp and work trees are excluded from Microsoft
+// Defender real-time scanning. Defender scans each file as it is opened, and on
+// a scanning host that is about 88% of the time, so the search cannot meet the
+// budget there. Operators configure the exclusion; this test does not check it
+// or change the host. On a host without the exclusion the test still asserts
+// 3 s and is expected to fail. Such a failure is not budget evidence, either
+// passed or failed, and budget evidence for the stage stays pending until the
+// test runs on a qualified host.
+//
+// Before timing, every file is read once in parallel. That is not a substitute
+// for the exclusion: it only spares the first scan of a just-written tree,
+// which a checked-out repository has long paid.
 func TestBudgetDirSourceFirstMatches(t *testing.T) {
 	dir, shape, st := generatedTree(t)
 	src, err := OpenDir(dir)
