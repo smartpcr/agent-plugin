@@ -17,7 +17,7 @@ var streamed = []struct {
 	keyed      bool
 }{
 	{RegionNotices, "shell-notices", false}, {RegionNav, "nav", false}, {RegionHeader, "shell-header", false},
-	{RegionAside, "aside", true},
+	{RegionAside, "aside", true}, {RegionKeys, "ui-keys", false},
 }
 
 type oob struct {
@@ -30,7 +30,8 @@ var oobView = ui.Register[oob]("shell.oob", template.Must(ui.Template("shell.oob
 	`{{define "shell.oob"}}<div id="{{.ID}}" hx-swap-oob="innerHTML" data-shell-epoch="{{.Epoch}}">{{.Inner.HTML}}</div>{{end}}`)))
 
 // Source is the shell's stream topic (stream.EventShell, a State class): each
-// stream's always-on subscription draws #notices, #nav, #header's controls and #aside
+// stream's always-on subscription draws #notices, #nav, #header's controls, #aside
+// and the shortcut table #ui-keys
 // when it opens, and again on every change of the shell's Epoch, one shell event
 // per region carrying the epoch it was drawn at. A page composed before a
 // component loaded or unloaded so catches up without a reload, and a reconnect

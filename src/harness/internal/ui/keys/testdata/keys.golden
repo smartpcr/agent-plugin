@@ -1,0 +1,1 @@
+{"version":1,"commands":[{"id":"composer.send","scope":"composer","chord":"Ctrl+Enter","default":"Ctrl+Enter"},{"id":"nav.focus","scope":"global","chord":"Ctrl+K","default":"Ctrl+K"}]}
