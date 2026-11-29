@@ -147,19 +147,37 @@ func TestGoWithoutPanicAndTheRealStop(t *testing.T) {
 			t.Errorf("app result = %v, %d; want %v, %d", reason, code, launch.Fatal, output.Fatal)
 		}
 	})
-	t.Run("no app", func(t *testing.T) {
-		dir := t.TempDir()
-		p := New(Config{Reports: dir})
-		calls := fakeStop(t)
-		ctx := goRoot(t, p, nil)
-		synctest.Test(t, func(t *testing.T) {
-			Go(ctx, "crash", func() { panic("boom") })
-			synctest.Wait()
-		})
-		if said, _ := p.Said(); !said || calls.Load() != 0 {
-			t.Errorf("said = %v, stops = %d; want a report and no stop without an app", said, calls.Load())
-		}
-	})
+}
+
+// noAppEnv names the report directory of the test binary run again by
+// TestGoWithoutAnAppExitsFatal, which then starts a panicking goroutine with a
+// fatal path and no app.
+const noAppEnv = "DSH_DIAG_TEST_NO_APP"
+
+// A context with a fatal path but no app fails closed: the panic is reported, then
+// the process exits with output.Fatal rather than carrying on.
+func TestGoWithoutAnAppExitsFatal(t *testing.T) {
+	if dir := os.Getenv(noAppEnv); dir != "" {
+		ctx := goRoot(t, New(Config{Reports: dir, Stderr: os.Stderr}), nil)
+		done := make(chan struct{})
+		Go(ctx, "crash", func() { panic("boom without an app") })
+		<-done
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestGoWithoutAnAppExitsFatal$")
+	cmd.Env = append(os.Environ(), noAppEnv+"="+dir)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != output.Fatal {
+		t.Fatalf("the process ended with %v, want exit %d:\n%s", err, output.Fatal, out)
+	}
+	names, err := Reports(dir)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("reports = %q, %v; want one", names, err)
+	}
+	if want := "dsh: fatal: crash: panic: boom without an app (report: " + filepath.Join(dir, names[0]) + ")"; !strings.Contains(string(out), want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
 }
 
 // noPathEnv makes the test binary, run again by TestGoWithoutAFatalPathCrashes,
