@@ -1,0 +1,180 @@
+//go:build testhook && e2e
+
+package scenariodriver
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+)
+
+// Exit statuses of every verb.
+const (
+	ExitOK      = 0
+	ExitRefused = 1 // a product refusal (session/owned, ...) or a failed step
+	ExitUsage   = 2
+)
+
+// Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
+var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
+	"fork", "images", "large", "delete", "delete-begin", "requests", "kill"}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+// Main runs `dsh-scenario-driver <verb> [flags]` and returns its exit status.
+// Result lines go to stdout; a refusal is printed there as "error: <code>: ..."
+// and a usage error to stderr.
+func Main(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintf(stderr, "usage: dsh-scenario-driver <%s> [flags]\n", strings.Join(Verbs, "|"))
+		return ExitUsage
+	}
+	verb := args[0]
+	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	root := fs.String("home", "", "the harness home")
+	proc := fs.String("proc", "", "the serve to use (session verbs, serve, kill)")
+	session := fs.String("session", "", "the session id")
+	text := fs.String("text", "", "the prompt text (create, resume, begin, prompt)")
+	bin := fs.String("bin", "", "serve: the dsh binary (default $DSH_BIN)")
+	route := fs.String("route", "", "serve: the provider route of every session")
+	model := fs.String("model", "", "serve: the model of that route")
+	replay := fs.Int("replay", 0, "serve: add a keyless llm.replay route of n replies and select it")
+	seed := fs.Bool("seed", false, "create: add the STORE-6 images and spill file once the turn is done")
+	noTurn := fs.Bool("no-turn", false, "resume: take the lease only, run no turn")
+	var layers, insert multi
+	fs.Var(&insert, "insert", "serve: a catalogue item to insert ("+ClaudeCodeItem+", over the claude on PATH)")
+	fs.Var(&layers, "layer", "serve: a --layer file for dsh (repeatable)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return ExitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "usage: %s takes no arguments, got %q\n", verb, fs.Args())
+		return ExitUsage
+	}
+	if *root == "" {
+		fmt.Fprintf(stderr, "usage: %s needs --home\n", verb)
+		return ExitUsage
+	}
+	abs, err := filepath.Abs(*root)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return ExitUsage
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	lines, err := run(ctx, verb, abs, *proc, *session, *text, *bin, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	for _, l := range lines {
+		fmt.Fprintln(stdout, l)
+	}
+	var usage *UsageError
+	switch {
+	case err == nil:
+		return ExitOK
+	case errors.As(err, &usage):
+		fmt.Fprintln(stderr, err)
+		return ExitUsage
+	default:
+		fmt.Fprintf(stdout, "error: %v\n", err)
+		return ExitRefused
+	}
+}
+
+func needs(verb string, vals map[string]string) error {
+	for name, v := range vals {
+		if v == "" {
+			return Usagef("%s needs --%s", verb, name)
+		}
+	}
+	return nil
+}
+
+func run(ctx context.Context, verb, root, proc, session, text, bin, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
+	switch verb {
+	case "serve":
+		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
+			return nil, err
+		}
+		return nil, Serve(ctx, ServeOptions{Home: root, Proc: proc, Bin: bin, Layers: layers, Insert: insert, Route: route, Model: model, Replay: replay, Stderr: stderr})
+	case "pid", "prompt":
+		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
+			return nil, err
+		}
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text})
+	case "create":
+		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
+			return nil, err
+		}
+		lines, err := Send(ctx, root, proc, Call{Verb: verb, Text: text})
+		if err != nil || !seed {
+			return lines, err
+		}
+		id := strings.TrimPrefix(lines[0], "session=")
+		if _, err := Send(ctx, root, proc, Call{Verb: "close", Session: id}); err != nil {
+			return lines, err
+		}
+		return lines, Seed(ctx, root, id)
+	case "resume", "begin", "close":
+		if err := needs(verb, map[string]string{"proc": proc, "session": session}); err != nil {
+			return nil, err
+		}
+		if verb == "resume" && noTurn {
+			verb = "acquire"
+		}
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text})
+	case "kill":
+		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
+			return nil, err
+		}
+		return Kill(root, proc)
+	case "large":
+		id, err := Large(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		return []string{"session=" + id}, nil
+	}
+	if err := needs(verb, map[string]string{"session": session}); err != nil {
+		return nil, err
+	}
+	switch verb {
+	case "fork":
+		id, err := Fork(ctx, root, session)
+		if err != nil {
+			return nil, err
+		}
+		return []string{"fork=" + id, "session=" + id}, nil
+	case "images":
+		paths, err := Images(ctx, root, session)
+		var lines []string
+		for _, p := range paths {
+			lines = append(lines, "image="+p)
+		}
+		return lines, err
+	case "delete":
+		if err := Delete(ctx, root, session); err != nil {
+			return nil, err
+		}
+		return []string{"deleted=" + session}, nil
+	case "delete-begin":
+		p, err := DeleteBegin(ctx, root, session)
+		if err != nil {
+			return nil, err
+		}
+		return []string{"chunk=1", fmt.Sprintf("worker=%d", p.Pid), fmt.Sprintf("deleted=%d", p.Deleted)}, nil
+	case "delete-worker":
+		return nil, DeleteWorker(ctx, root, session)
+	case "requests":
+		return Requests(ctx, root, session)
+	}
+	return nil, Usagef("no verb %q (verbs: %s)", verb, strings.Join(Verbs, ", "))
+}

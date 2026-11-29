@@ -1,0 +1,422 @@
+//go:build testhook && e2e
+
+package scenariodriver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
+	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
+)
+
+// ClaudeCodeItem is the testhook Claude Code route item serve --insert knows.
+const ClaudeCodeItem = "llm.testkit-claude-code"
+
+// TokenHeader carries the state file's token on every loopback call; a call
+// without it is refused, so another local user cannot drive the serve.
+const TokenHeader = "X-Dsh-Driver-Token"
+
+// TurnWait bounds a verb's wait for its turn (run completion, turn/start).
+const TurnWait = 45 * time.Second
+
+// ServeOptions configure one serve.
+type ServeOptions struct {
+	Home, Proc string
+	// Bin is the dsh binary; empty takes $DSH_BIN.
+	Bin string
+	// Layers are --layer files passed to dsh in order.
+	Layers []string
+	// Insert names catalogue items to insert with a driver-written config; only
+	// ClaudeCodeItem, over the claude program on PATH, is known (STORE-2).
+	Insert []string
+	// Route and Model, when Route is set, name the model of every session the
+	// serve creates or resumes.
+	Route, Model string
+	// Replay, when positive, adds a keyless llm.replay layer of that many
+	// "Done." replies and, when Route is empty, selects it.
+	Replay int
+	// Stderr receives dsh's diagnostics.
+	Stderr io.Writer
+	// Ready, when set, is called with the state once it is written.
+	Ready func(State)
+}
+
+// server is one serve's live state.
+type server struct {
+	h     *sdk.Harness
+	state State
+	cwd   string
+	model *protocol.ModelRoute
+
+	mu       sync.Mutex
+	sessions map[string]*sdk.Session
+}
+
+// Serve runs dsh as its stdio child until the child exits or ctx ends, serving
+// the verbs' API meanwhile. It returns nil when the child exited (killed or
+// not): the STORE templates run serve in the foreground and judge the child.
+func Serve(ctx context.Context, o ServeOptions) error {
+	if err := CheckProc(o.Proc); err != nil {
+		return err
+	}
+	if o.Home == "" {
+		return Usagef("serve needs --home")
+	}
+	root, err := filepath.Abs(o.Home)
+	if err != nil {
+		return err
+	}
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})
+	bin, err := resolveBin(o.Bin, env)
+	if err != nil {
+		return err
+	}
+	argv := []string{bin, "--home", root}
+	for _, l := range o.Layers {
+		argv = append(argv, "--layer", l)
+	}
+	for _, item := range o.Insert {
+		if item != ClaudeCodeItem {
+			return Usagef("serve --insert knows only %s, not %q", ClaudeCodeItem, item)
+		}
+		path, err := writeClaudeLayer(root, o.Proc, env)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path)
+	}
+	if o.Replay > 0 {
+		path, err := writeReplay(root, o.Proc, o.Replay)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+	}
+	argv = append(argv, "--profile", "sdk")
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	childIn, hostOut, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	hostIn, childOut, err := os.Pipe()
+	if err != nil {
+		_ = childIn.Close()
+		_ = hostOut.Close()
+		return err
+	}
+	stderr := o.Stderr
+	if stderr == nil {
+		stderr = subprocess.Discard
+	}
+	proc, err := subprocess.Start(ctx, subprocess.Spec{
+		Argv: argv, Env: env, Stdin: childIn, Stdout: childOut, Stderr: stderr,
+		Launch: sandbox.Trusted("scenario driver: the dsh under test, run by a scenario on a scenario home"),
+	})
+	// The child holds its own copies of its ends; the driver keeps only its own.
+	_ = childIn.Close()
+	_ = childOut.Close()
+	if err != nil {
+		_ = hostOut.Close()
+		_ = hostIn.Close()
+		return fmt.Errorf("start %s: %w", bin, err)
+	}
+	defer func() { _ = hostIn.Close() }()
+	h, err := sdk.Connect(ctx, sdk.Transport{In: hostIn, Out: hostOut}, sdk.Options{
+		ClientInfo: protocol.Implementation{Name: "dsh-scenario-driver", Version: "1"},
+	})
+	if err != nil {
+		_ = proc.Kill()
+		_ = proc.Wait()
+		return fmt.Errorf("connect to %s: %w", bin, err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = proc.Kill()
+		_ = proc.Wait()
+		return err
+	}
+	cwd, _ := os.Getwd()
+	srv := &server{h: h, cwd: cwd, model: o.route(), sessions: map[string]*sdk.Session{}, state: State{
+		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), Addr: ln.Addr().String(),
+		Token: newToken(), Home: root, StartedAt: time.Now().UTC(),
+	}}
+	if err := writeJSON(StatePath(root, o.Proc), srv.state); err != nil {
+		_ = ln.Close()
+		_ = proc.Kill()
+		_ = proc.Wait()
+		return err
+	}
+	if o.Ready != nil {
+		o.Ready(srv.state)
+	}
+	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = hs.Serve(ln) }()
+
+	select {
+	case <-proc.Exited():
+	case <-h.Done():
+		<-proc.Exited()
+	case <-ctx.Done():
+		_ = h.Close(context.WithoutCancel(ctx))
+		<-proc.Exited()
+	}
+	_ = hs.Close()
+	_ = proc.Wait()
+	// A stale state file names a dead pid; kill is idempotent on it, and a new
+	// serve for the same proc overwrites it.
+	_ = os.Remove(StatePath(root, o.Proc))
+	return nil
+}
+
+func resolveBin(bin string, env subprocess.Env) (string, error) {
+	if bin == "" {
+		bin = os.Getenv("DSH_BIN")
+	}
+	if bin == "" {
+		return "", Usagef("serve needs --bin or $DSH_BIN")
+	}
+	if filepath.IsAbs(bin) {
+		return bin, nil
+	}
+	if strings.ContainsAny(bin, `/\`) {
+		return filepath.Abs(bin)
+	}
+	return subprocess.Lookup(bin, env)
+}
+
+// writeClaudeLayer writes {home}.driver/{proc}.claude.yml, inserting
+// llm.testkit-claude-code over the claude program on PATH.
+func writeClaudeLayer(root, proc string, env subprocess.Env) (string, error) {
+	claude, err := subprocess.Lookup("claude", env)
+	if err != nil {
+		return "", Refusef("driver/no-claude", "--insert "+ClaudeCodeItem+" needs claude on PATH: %v", err)
+	}
+	quoted, _ := json.Marshal(claude)
+	text := "- insert:\n    - id: claude\n      name: " + ClaudeCodeItem + "\n      config:\n        program: " + string(quoted) + "\n"
+	path := filepath.Join(StateDir(root), proc+".claude.yml")
+	if err := writeFile(path, []byte(text)); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func writeFile(path string, data []byte) error {
+	if err := home.EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// Call is one verb sent to serve.
+type Call struct {
+	Verb    string `json:"verb"`
+	Session string `json:"session,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
+// Reply is serve's answer: Lines on success, or Code and Error on a refusal.
+type Reply struct {
+	Lines []string `json:"lines,omitempty"`
+	Code  string   `json:"code,omitempty"`
+	Error string   `json:"error,omitempty"`
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/call" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Header.Get(TokenHeader) != s.state.Token {
+		http.Error(w, "driver/token: the token does not match the state file", http.StatusForbidden)
+		return
+	}
+	var c Call
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&c); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), TurnWait)
+	defer cancel()
+	lines, err := s.do(ctx, c)
+	rep := Reply{Lines: lines}
+	if err != nil {
+		rep.Code, rep.Error = refusalCode(err), err.Error()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(rep)
+}
+
+// refusalCode is the host's reason for an RPC refusal, else driver/failed.
+func refusalCode(err error) string {
+	var re *jsonrpc.Error
+	if errors.As(err, &re) && re.Reason != "" {
+		return re.Reason
+	}
+	var rf *Refusal
+	if errors.As(err, &rf) {
+		return rf.Code
+	}
+	return "driver/failed"
+}
+
+func (s *server) do(ctx context.Context, c Call) ([]string, error) {
+	switch c.Verb {
+	case "pid":
+		return []string{fmt.Sprintf("pid=%d", s.state.DshPid)}, nil
+	case "create":
+		ses, err := s.h.Create(ctx, sdk.CreateOptions{Cwd: s.cwd, Model: s.model})
+		if err != nil {
+			return nil, err
+		}
+		s.keep(ses)
+		lines := []string{"session=" + ses.ID}
+		res, err := ses.Run(ctx, sdk.Input{Text: textOr(c.Text)})
+		if err != nil {
+			return lines, err
+		}
+		return append(lines, "finish="+res.FinishReason, "reply="+oneLine(res.FinalResponse)), nil
+	case "resume":
+		ses, err := s.session(ctx, c.Session)
+		if err != nil {
+			return nil, err
+		}
+		res, err := ses.Run(ctx, sdk.Input{Text: textOr(c.Text)})
+		if err != nil {
+			return nil, err
+		}
+		return []string{"session=" + ses.ID, "finish=" + res.FinishReason, "reply=" + oneLine(res.FinalResponse)}, nil
+	case "acquire":
+		ses, err := s.session(ctx, c.Session)
+		if err != nil {
+			return nil, err
+		}
+		return []string{"session=" + ses.ID}, nil
+	case "begin":
+		return s.begin(ctx, c)
+	case "prompt":
+		var ses *sdk.Session
+		var err error
+		if c.Session == "" {
+			ses, err = s.h.Create(ctx, sdk.CreateOptions{Cwd: s.cwd, Model: s.model})
+			if err == nil {
+				s.keep(ses)
+			}
+		} else {
+			ses, err = s.session(ctx, c.Session)
+		}
+		if err != nil {
+			return nil, err
+		}
+		rc, err := ses.Prompt(ctx, sdk.Input{Text: textOr(c.Text)})
+		if err != nil {
+			return nil, err
+		}
+		return []string{"session=" + ses.ID, "message=" + rc.MessageID}, nil
+	case "close":
+		s.mu.Lock()
+		ses := s.sessions[c.Session]
+		delete(s.sessions, c.Session)
+		s.mu.Unlock()
+		if ses == nil {
+			return nil, Refusef("driver/not-held", "proc %s does not hold session %s", s.state.Proc, c.Session)
+		}
+		// A turn begin or prompt queued finishes first, so close releases an idle session.
+		if err := ses.Wait(ctx); err != nil {
+			return nil, err
+		}
+		if err := ses.Close(ctx); err != nil {
+			return nil, err
+		}
+		return []string{"closed=" + c.Session}, nil
+	}
+	return nil, Usagef("serve has no verb %q", c.Verb)
+}
+
+// begin starts a turn on the session and returns once its turn/start is recorded.
+func (s *server) begin(ctx context.Context, c Call) ([]string, error) {
+	ses, err := s.session(ctx, c.Session)
+	if err != nil {
+		return nil, err
+	}
+	sub := ses.Events(256)
+	defer sub.Close()
+	rc, err := ses.Prompt(ctx, sdk.Input{Text: textOr(c.Text)})
+	if err != nil {
+		return nil, err
+	}
+	for {
+		select {
+		case ev, ok := <-sub.C():
+			if !ok {
+				return nil, fmt.Errorf("the event stream ended before turn/start: %v", sub.Err())
+			}
+			if ev.Type == "turn/start" {
+				return []string{"session=" + ses.ID, "message=" + rc.MessageID, fmt.Sprintf("turn-start-seq=%d", ev.Seq)}, nil
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("no turn/start within %s: %w", TurnWait, ctx.Err())
+		}
+	}
+}
+
+func (s *server) keep(ses *sdk.Session) {
+	s.mu.Lock()
+	s.sessions[ses.ID] = ses
+	s.mu.Unlock()
+}
+
+// session is the held session id, resumed (taking its lease) when not held.
+func (s *server) session(ctx context.Context, id string) (*sdk.Session, error) {
+	if id == "" {
+		return nil, Usagef("the verb needs --session")
+	}
+	s.mu.Lock()
+	ses := s.sessions[id]
+	s.mu.Unlock()
+	if ses != nil {
+		return ses, nil
+	}
+	ses, err := s.h.Resume(ctx, id, sdk.ResumeOptions{Model: s.model})
+	if err != nil {
+		return nil, err
+	}
+	s.keep(ses)
+	return ses, nil
+}
+
+func textOr(t string) string {
+	if t == "" {
+		return "Say done."
+	}
+	return t
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// route is the serve's model selection, nil when no --route was given.
+func (o ServeOptions) route() *protocol.ModelRoute {
+	if o.Route == "" {
+		return nil
+	}
+	return &protocol.ModelRoute{Provider: o.Route, Model: o.Model}
+}

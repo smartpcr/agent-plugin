@@ -1,0 +1,91 @@
+# scenariodriver
+
+`dsh-scenario-driver` lets the guarded STORE scenarios (DH-E-STORE-1, STORE-2,
+STORE-6) run as shell command templates. It is test-only: every file carries
+`//go:build testhook && e2e`, and a release `cmd/dsh` does not link it (INV-G3).
+
+Build it with:
+
+```
+go build -tags testhook,e2e -o <dir>/dsh-scenario-driver ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver
+```
+
+## Usage
+
+```
+dsh-scenario-driver <verb> --home <home> [flags]
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done. The result lines are on stdout. |
+| 1 | The product refused. Stdout ends with `error: <code>: <message>`, for example `error: session/owned: ...`. |
+| 2 | Usage error (unknown verb, missing or bad flag). The message goes to stderr. |
+
+## Session verbs (through a running `serve`)
+
+| Verb | Flags | Prints |
+|---|---|---|
+| `serve` | `--proc`, `--bin` (default `$DSH_BIN`), `--layer` (repeatable), `--insert llm.testkit-claude-code`, `--replay <n>`, `--route`, `--model` | nothing; runs in the foreground until dsh exits |
+| `pid` | `--proc` | `pid=<dsh pid>` |
+| `create` | `--proc`, `--text`, `--seed` | `session=`, `finish=`, `reply=` |
+| `resume` | `--proc`, `--session`, `--text`, `--no-turn` | `session=`, plus `finish=` and `reply=` when a turn runs |
+| `begin` | `--proc`, `--session`, `--text` | `session=`, `message=`, `turn-start-seq=` once the turn is recorded |
+| `prompt` | `--proc`, `--session` (empty creates a session), `--text` | `session=`, `message=` |
+| `close` | `--proc`, `--session` | nothing |
+| `kill` | `--proc` | `worker=<pid>` for each delete worker, then `killed=<pid>`, or `killed=none` when no serve is running |
+
+`serve` starts `<bin> --home <home> [--layer L]... --profile sdk` as its child
+over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
+
+- `--replay <n>` writes a keyless `llm.replay` script of `n` "Done." replies
+  and its layer. When `--route` is not given, it also selects that route
+  (`drv`/`replay`).
+- `--insert llm.testkit-claude-code` writes a layer for the Claude Code route
+  item, using the `claude` it finds on PATH. No committed file names a host
+  path.
+- `create --seed` runs the turn, closes the session, then adds the STORE-6
+  artefacts (see below).
+
+## Store verbs (directly on `<home>`'s SQLite store)
+
+| Verb | Flags | Prints |
+|---|---|---|
+| `fork` | `--session` | `fork=<id>`, `session=<id>`; the fork keeps the first image |
+| `images` | `--session` | `image=<absolute blob path>` per stored image |
+| `large` | | `session=<id>`; 10,000 events, the first tool result spilled |
+| `delete` | `--session` | `deleted=<id>`; refused `session/owned` while a host holds the session |
+| `delete-begin` | `--session` | `chunk=1`, `worker=<pid>`, `deleted=<n>`; the worker deletes in chunks of 100, stops after the first committed chunk and waits to be killed |
+| `requests` | `--session` | one JSON document per model request, in order |
+
+STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
+(`spill/`). It appends the matching image-part and spilled tool/result events
+through the SQLite writer.
+
+## State files
+
+Everything the driver keeps sits beside the home, never inside it, in
+`<home>.driver/`:
+
+- `<proc>.json`: one serve's state: `proc`, `driverPid`, `dshPid`, `addr`
+  (`127.0.0.1:<port>`), `token`, `home`, `startedAt`. Every loopback call must
+  carry the token in `X-Dsh-Driver-Token`; a call without it gets 403. The file
+  is removed when the serve ends.
+- `<proc>.replay/`, `<proc>.claude.yml`: the layers `serve` writes.
+- `delete-<session>.json` and `.log`: the progress file and log of a
+  `delete-begin` worker. `kill` removes them.
+
+## Inputs file grammar
+
+The guarded run reads its templates from `tools/harness-gate/inputs/*.env`,
+decoded by `tools/harness-gate/inputs` (and by `lanes/inputs.ps1` on Windows):
+
+- Each line is `NAME='VALUE'`. `NAME` starts with `DSH_SCENARIO_`. The value is
+  the exact bytes between the single quotes.
+- Blank lines and lines starting with `#` are skipped. Lines may end in LF or
+  CRLF.
+- These are refused as `inputs: <file>:<line>: <reason>`: `export`, spaces
+  around `=`, unquoted or double-quoted values, text after the closing quote,
+  duplicate names, and any model-key name.
+- Placeholders such as `{home}`, `{proc}` and `{session}` are expanded by the
+  scenario before the line runs through the gate host's shell.

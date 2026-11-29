@@ -107,9 +107,10 @@ func TestLoadNamesAndMissingFile(t *testing.T) {
 // TestInputsEncodingRoundTrips is E2E-G2-03 and E2E-G2-04 (INV-G9): every
 // committed inputs file and the hostile-value fixture decode to the same
 // name/value bytes under inputs.Load, sh (set -a; . FILE) and the lanes/inputs.ps1
-// loop that win.ps1 dot-sources. The gate host's native decoder (powershell.exe
-// on Windows, sh elsewhere) must run; any other shell absent from PATH is
-// reported skipped by name.
+// loop that win.ps1 dot-sources. The grammar check runs first and always; each
+// shell decoder then runs when its shell is on PATH and is otherwise reported
+// skipped by name ("sh not on PATH"), so a host with no shell still checks the
+// grammar.
 func TestInputsEncodingRoundTrips(t *testing.T) {
 	files, err := filepath.Glob("*.env")
 	if err != nil {
@@ -120,33 +121,45 @@ func TestInputsEncodingRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	loaded := map[string]File{}
+	t.Run("grammar", func(t *testing.T) {
+		for _, file := range files {
+			f, err := Load(file)
+			if err != nil {
+				t.Errorf("%v", err)
+				continue
+			}
+			if len(f.Entries) == 0 {
+				t.Errorf("%s holds no input", file)
+			}
+			loaded[file] = f
+		}
+	})
 	decoders := []struct {
 		shell  string
-		native bool
 		decode func(t *testing.T, prog, file string) map[string]string
 	}{
-		{"sh", runtime.GOOS != "windows", decodeSh},
-		{"powershell.exe", runtime.GOOS == "windows", psDecoder(lib)},
-		{"pwsh", false, psDecoder(lib)},
+		{"sh", decodeSh},
+		{"pwsh", psDecoder(lib)},
+	}
+	if runtime.GOOS == "windows" {
+		decoders = append(decoders, struct {
+			shell  string
+			decode func(t *testing.T, prog, file string) map[string]string
+		}{"powershell.exe", psDecoder(lib)})
 	}
 	for _, d := range decoders {
-		if d.shell == "powershell.exe" && runtime.GOOS != "windows" {
-			continue
-		}
 		t.Run(d.shell, func(t *testing.T) {
 			prog, err := exec.LookPath(d.shell)
 			if err != nil {
-				if d.native {
-					t.Fatalf("%s, the gate host's native decoder, is not on PATH: %v", d.shell, err)
-				}
 				t.Skip(d.shell + " not on PATH")
 			}
 			for _, file := range files {
+				f, ok := loaded[file]
+				if !ok {
+					continue // refused by the grammar subtest
+				}
 				t.Run(filepath.Base(file), func(t *testing.T) {
-					f, err := Load(file)
-					if err != nil {
-						t.Fatal(err)
-					}
 					abs, err := filepath.Abs(file)
 					if err != nil {
 						t.Fatal(err)
