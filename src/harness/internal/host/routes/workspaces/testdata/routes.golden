@@ -1,7 +1,7 @@
 directory.browse GET /directories kind=fragment access=owner() activation=0 params=
 directory.create POST /directories kind=action access=owner() activation=0 params=
-grant.list GET /sessions/{sid}/grants kind=fragment access=on(session:sid) activation=0 params=sid
-grant.revoke DELETE /sessions/{sid}/grants/{gid} kind=action access=on(session:sid,opaque:gid) activation=0 params=sid,gid
+grant.list GET /sessions/{sid}/grants kind=fragment access=on(session:sid) activation=0 params=sid guard=owner
+grant.revoke DELETE /sessions/{sid}/grants/{gid} kind=action access=on(session:sid,opaque:gid) activation=0 params=sid,gid guard=owner
 interaction.answer POST /interactions/{iid} kind=action access=on(opaque:iid) activation=0 params=iid
 session.archive POST /sessions/{sid}/archive kind=action access=on(session:sid) activation=0 params=sid guard=owner
 session.pin PUT /sessions/{sid}/pin kind=action access=on(session:sid) activation=0 params=sid guard=owner
