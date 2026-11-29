@@ -267,9 +267,14 @@ func (s *awpState) noExtraActive() error {
 	return nil
 }
 
-func (s *awpState) pluginsNotAvailable(_ string) error {
+func (s *awpState) pluginsNotAvailable(want string) error {
 	if s.inv.Plugins().Available {
 		return fmt.Errorf("the inventory's plugin part is available before EXT-4 (H-9)")
+	}
+	// The feature's quoted text anchors the English entry; every language is
+	// then checked against its own translation of that same key.
+	if en := msg.Table("en")[msg.InventoryPluginsNotAvailableYet]; !strings.Contains(en, want) {
+		return fmt.Errorf("the en entry %s reads %q, which does not contain %q", msg.InventoryPluginsNotAvailableYet, en, want)
 	}
 	for _, lang := range ui.Langs {
 		html, err := inventory.PluginsView.HTML(ui.Req{Lang: lang}, s.inv.Plugins())
