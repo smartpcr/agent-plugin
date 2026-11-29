@@ -332,8 +332,21 @@ func TestGuardedDHS16CarriesEveryStoreInput(t *testing.T) {
 			t.Errorf("%s is no input DH-E-FS-3 reads", n)
 		}
 	}
-	// FS3_EDITOR names a committed script beside this file, for sh and for cmd;
-	// the other FS3 inputs wait on a profile mounting fs.local.
+	// Operator decision g2-fs3-input-shape: FS3's settings (layer, route, model,
+	// lock timeout) are configuration values for a profile mounting fs.local,
+	// committed by the G6 filesystem-profile workstream, not by this stage.
+	g6 := []string{"DSH_SCENARIO_FS3_LAYER", "DSH_SCENARIO_FS3_LOCK_TIMEOUT", "DSH_SCENARIO_FS3_MODEL", "DSH_SCENARIO_FS3_ROUTE"}
+	for _, n := range fs3 {
+		if n != "DSH_SCENARIO_FS3_EDITOR" && !slices.Contains(g6, n) {
+			t.Errorf("guarded.Inputs derives %s for DH-E-FS-3, which neither this stage nor G6 owns", n)
+		}
+	}
+	for _, n := range g6 {
+		if count[n] != 0 {
+			t.Errorf("%s is in guarded-dh-s-16.env; the G6 filesystem-profile workstream commits it", n)
+		}
+	}
+	// FS3_EDITOR names a committed script beside this file, for sh and for cmd.
 	if count["DSH_SCENARIO_FS3_EDITOR"] != 1 || values["DSH_SCENARIO_FS3_EDITOR"] != "dsh-fs3-editor" {
 		t.Errorf("DSH_SCENARIO_FS3_EDITOR is %q (%d entries), want dsh-fs3-editor once", values["DSH_SCENARIO_FS3_EDITOR"], count["DSH_SCENARIO_FS3_EDITOR"])
 	}
