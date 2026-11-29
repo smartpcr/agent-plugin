@@ -11,12 +11,73 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
+	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
 )
+
+// Human2Create is the session human2-sdk creates: in workspace, on route, with
+// no permission preset. The SDK carrier serves no presets (a named one is
+// permission/unavailable); the always-ask guard is tools.testkit-ask, which
+// puts every testkit_mark call to approval whatever the preset.
+func Human2Create(workspace string, route *protocol.ModelRoute) sdk.CreateOptions {
+	return sdk.CreateOptions{Cwd: workspace, Model: route}
+}
+
+// Human2Reply is what the creator does with one approval request.
+type Human2Reply int
+
+const (
+	// Human2Allow answers allowed-once: turn 1's first request.
+	Human2Allow Human2Reply = iota
+	// Human2Withhold gives no reply until the turn is cancelled: turn 2's first.
+	Human2Withhold
+	// Human2Unexpected refuses a request no leg expects: a second one in a
+	// turn, or one outside turns 1 and 2. The scenario fails on it.
+	Human2Unexpected
+)
+
+// Human2Turns numbers the creator's turns and the approval requests within
+// each, so a reply follows the turn the request came in rather than a count
+// across turns. Begin(n) is called before turn n is sent; turn n+1 begins only
+// after turn n's Run returned, so a request is never counted in the wrong turn.
+type Human2Turns struct {
+	mu   sync.Mutex
+	turn int
+	asks map[int]int
+}
+
+// Begin starts turn n.
+func (t *Human2Turns) Begin(n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.turn = n
+}
+
+// Ask counts one approval request in the current turn and returns the turn
+// and the reply it gets.
+func (t *Human2Turns) Ask() (int, Human2Reply) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.asks == nil {
+		t.asks = map[int]int{}
+	}
+	t.asks[t.turn]++
+	switch {
+	case t.asks[t.turn] > 1:
+		return t.turn, Human2Unexpected
+	case t.turn == 1:
+		return t.turn, Human2Allow
+	case t.turn == 2:
+		return t.turn, Human2Withhold
+	}
+	return t.turn, Human2Unexpected
+}
 
 // Human2Tool is the session's one tool: testkit_mark (tools.testkit-mark), whose
 // body first appends its call id to the marks file, and which tools.testkit-ask

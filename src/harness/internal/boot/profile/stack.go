@@ -161,6 +161,14 @@ func Stack(def Definition, src Sources) ([]loader.Layer, []loader.Issue, error) 
 		issues = append(issues, found...)
 		return nil
 	}
+	if testkitBundle != "" {
+		p := filepath.Join(filepath.Dir(UserLayerPath(src.Home)), testkitBundle)
+		if _, err := read(p); err == nil {
+			if err := file(BundleLabel+"testkit", p, false, false); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 	if err := file(ProfileLabel, LayerPath(src.Home, def.Name), true, true); err != nil {
 		return nil, nil, err
 	}
@@ -179,6 +187,11 @@ func Stack(def Definition, src Sources) ([]loader.Layer, []loader.Issue, error) 
 	launcher := loader.Layer{Label: LauncherLabel, Ops: append(ops, src.Launcher...)}
 	return append(layers, launcher), issues, nil
 }
+
+// testkitBundle is the file in the home's config directory a testhook build adds,
+// when it exists, as the last bundle layer (testkit/probe.BundleFile); "" in a
+// release build.
+var testkitBundle string
 
 // BundleLayers returns the embedded bundle layers of def, in its order.
 func BundleLayers(def Definition) ([]loader.Layer, error) {

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
@@ -24,10 +23,10 @@ import (
 // Human2Verbs are the DH-E-HUMAN-2 verbs (testkit/scenarios human_creator_scenario_test.go).
 var Human2Verbs = []string{"human2-sdk", "human2-web", "human2-log"}
 
-
 // human2Event is one line human2-sdk appends to its events file.
 type human2Event struct {
 	Event       string `json:"event"`
+	Turn        int    `json:"turn,omitempty"`
 	Session     string `json:"session,omitempty"`
 	Call        string `json:"call,omitempty"`
 	Interaction string `json:"interaction,omitempty"`
@@ -62,7 +61,6 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 	bin := fs.String("bin", "", "sdk: the dsh binary (default $DSH_BIN)")
 	route := fs.String("route", "", "sdk: the session's model route")
 	model := fs.String("model", "", "sdk: the model of that route")
-	mode := fs.String("permission", "read-only", "sdk: the session's permission preset")
 	text := fs.String("text", Human2Text, "sdk: the task of each turn")
 	page := fs.String("page", "", "web: the launch link of the dsh web host")
 	interaction := fs.String("interaction", "", "web: the interaction to answer")
@@ -88,7 +86,7 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 	switch verb {
 	case "human2-sdk":
 		err = Human2SDK(ctx, Human2SDKOptions{Home: *root, Events: *events, Control: *control, Workspace: *workspace, Marks: *marks, Bin: *bin,
-			Route: &protocol.ModelRoute{Provider: *route, Model: *model}, Permission: *mode, Text: *text, Stderr: stderr})
+			Route: &protocol.ModelRoute{Provider: *route, Model: *model}, Text: *text, Stderr: stderr})
 	case "human2-web":
 		var a Human2Answer
 		if a, err = Human2Web(ctx, *page, *interaction); err == nil {
@@ -115,18 +113,20 @@ type Human2SDKOptions struct {
 	Home, Events, Control, Bin string
 	// Workspace is the session's working directory; Marks the marker tool's file.
 	Workspace, Marks string
-	Route                      *protocol.ModelRoute
-	Permission, Text           string
-	Stderr                     io.Writer
+	Route            *protocol.ModelRoute
+	Text             string
+	Stderr           io.Writer
 }
 
 // Human2SDK is the session's creator: it writes Human2Layers into the empty
 // Home, starts `dsh --profile sdk` on it and creates a session in Workspace on
-// Route whose one tool, testkit_mark, always asks. Its first turn's first approval is
-// answered allowed-once once {Control}/allow exists; its second turn's
-// approvals get no reply, and once {Control}/stop exists it cancels the turn,
-// closes the session and returns. It appends a session line, an asked line per
-// approval and a decided line per answer it gave to Events.
+// Route (Human2Create) whose one tool, testkit_mark, always asks. Replies follow
+// Human2Turns: turn 1's first approval is answered allowed-once once
+// {Control}/allow exists; turn 2's first gets no reply, and once {Control}/stop
+// exists it cancels the turn, closes the session and returns; any other request
+// is refused at once with an unexpected line. It appends a session line, an
+// asked line per approval (with its turn) and a decided line per answer it gave
+// to Events.
 func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 	if err := os.MkdirAll(o.Home, 0o700); err != nil {
 		return err
@@ -138,7 +138,7 @@ func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 		return err
 	}
 	allow, stop := filepath.Join(o.Control, "allow"), filepath.Join(o.Control, "stop")
-	var asks atomic.Int32
+	var turns Human2Turns
 	var mu sync.Mutex
 	var emitErr error
 	emit := func(e human2Event) {
@@ -149,10 +149,17 @@ func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 		}
 	}
 	approve := func(hctx context.Context, r protocol.ApprovalRequest) protocol.ApprovalResult {
-		emit(human2Event{Event: "asked", Session: r.SessionID, Call: r.CallID, Interaction: r.InteractionID})
-		if asks.Add(1) == 1 && waitFile(hctx, allow) == nil {
-			emit(human2Event{Event: "decided", Call: r.CallID, Outcome: "allowed-once", Channel: "sdk"})
-			return protocol.ApprovalResult{Outcome: "allowed-once"}
+		turn, reply := turns.Ask()
+		emit(human2Event{Event: "asked", Turn: turn, Session: r.SessionID, Call: r.CallID, Interaction: r.InteractionID})
+		switch reply {
+		case Human2Allow:
+			if waitFile(hctx, allow) == nil {
+				emit(human2Event{Event: "decided", Turn: turn, Call: r.CallID, Outcome: "allowed-once", Channel: "sdk"})
+				return protocol.ApprovalResult{Outcome: "allowed-once"}
+			}
+		case Human2Unexpected:
+			emit(human2Event{Event: "unexpected", Turn: turn, Call: r.CallID, Outcome: "rejected", Channel: "sdk"})
+			return protocol.ApprovalResult{Outcome: "rejected"}
 		}
 		<-hctx.Done() // this creator stops replying; the host withdraws the request at cancel
 		return protocol.ApprovalResult{Outcome: "cancelled"}
@@ -164,14 +171,16 @@ func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 		return err
 	}
 	defer func() { _ = h.Close(context.WithoutCancel(ctx)) }()
-	s, err := h.Create(ctx, sdk.CreateOptions{Cwd: o.Workspace, Model: o.Route, PermissionMode: o.Permission})
+	s, err := h.Create(ctx, Human2Create(o.Workspace, o.Route))
 	if err != nil {
 		return err
 	}
 	emit(human2Event{Event: "session", Session: s.ID})
+	turns.Begin(1)
 	if _, err := s.Run(ctx, sdk.Input{Text: o.Text}); err != nil {
 		return fmt.Errorf("first turn: %w", err)
 	}
+	turns.Begin(2)
 	if _, err := s.Prompt(ctx, sdk.Input{Text: o.Text}); err != nil {
 		return fmt.Errorf("second turn: %w", err)
 	}

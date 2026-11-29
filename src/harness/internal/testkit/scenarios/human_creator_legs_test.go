@@ -112,3 +112,25 @@ func TestHuman2AnswerIsTheWebInputsLastLine(t *testing.T) {
 		t.Fatal("an error line was read as an answer")
 	}
 }
+
+// TestHuman2SecondFirstTurnAskIsNotTurnTwo: a model that asks twice in turn 1
+// gets its second request refused at once (an unexpected event), and leg 2's
+// wait reports it instead of taking that request for turn 2's.
+func TestHuman2SecondFirstTurnAskIsNotTurnTwo(t *testing.T) {
+	ask1 := human2Event{Event: "asked", Turn: 1, Call: "c1"}
+	ask1again := human2Event{Event: "asked", Turn: 1, Call: "c1b"}
+	extra := human2Event{Event: "unexpected", Turn: 1, Call: "c1b"}
+	ask2 := human2Event{Event: "asked", Turn: 2, Call: "c2"}
+	if _, ok, err := human2AskedIn([]human2Event{ask1, ask1again}, 2); ok || err != nil {
+		t.Fatalf("turn 2 found in turn 1's two requests (ok %v, err %v)", ok, err)
+	}
+	if e, ok, err := human2AskedIn([]human2Event{ask1, ask1again, extra}, 2); ok || err == nil || !strings.Contains(err.Error(), "c1b") {
+		t.Fatalf("an unexpected turn-1 request = %+v, %v, %v; want an error naming c1b", e, ok, err)
+	}
+	if e, ok, err := human2AskedIn([]human2Event{ask1, ask2}, 2); !ok || err != nil || e.Call != "c2" {
+		t.Fatalf("turn 2's request = %+v, %v, %v; want c2", e, ok, err)
+	}
+	if e, ok, err := human2AskedIn([]human2Event{ask1, ask2}, 1); !ok || err != nil || e.Call != "c1" {
+		t.Fatalf("turn 1's request = %+v, %v, %v; want c1", e, ok, err)
+	}
+}

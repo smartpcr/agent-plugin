@@ -21,10 +21,12 @@ import (
 
 // human2Event is one line the SDK program appends to its events file: the
 // session it created ("session"), an approval the tool asked for ("asked", with
-// the call and the interaction) and a decided record ("decided", with its
-// outcome and channel).
+// its turn, the call and the interaction), a decided record ("decided", with its
+// outcome and channel) and a request no leg expects that it refused at once
+// ("unexpected": a second request in a turn).
 type human2Event struct {
 	Event       string `json:"event"`
+	Turn        int    `json:"turn"`
 	Session     string `json:"session"`
 	Call        string `json:"call"`
 	Interaction string `json:"interaction"`
@@ -276,6 +278,39 @@ func (h *human2) await(t *testing.T, kind string, n int) human2Event {
 	return got
 }
 
+// asked waits for the approval request of turn and returns it; an unexpected
+// request (a second one in any turn) fails t at once, so a model that asks twice
+// in turn 1 is not mistaken for turn 2's request.
+func (h *human2) asked(t *testing.T, turn int) human2Event {
+	t.Helper()
+	var got human2Event
+	waitUntil(t, h.bound, fmt.Sprintf("the SDK program's turn %d asked event", turn), func() bool {
+		e, ok, err := human2AskedIn(h.read(t), turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = e
+		return ok
+	})
+	return got
+}
+
+// human2AskedIn finds turn's asked event in events; any unexpected event is an
+// error, whichever turn it came in.
+func human2AskedIn(events []human2Event, turn int) (human2Event, bool, error) {
+	for _, e := range events {
+		if e.Event == "unexpected" {
+			return human2Event{}, false, fmt.Errorf("the SDK program refused an unexpected approval request: call %s in turn %d (one request per turn)", e.Call, e.Turn)
+		}
+	}
+	for _, e := range events {
+		if e.Event == "asked" && e.Turn == turn {
+			return e, true, nil
+		}
+	}
+	return human2Event{}, false, nil
+}
+
 // signal drops the control file name the SDK program waits for.
 func (h *human2) signal(t *testing.T, name string) {
 	t.Helper()
@@ -356,7 +391,7 @@ func (h *human2) decided(t *testing.T, before int) (call, outcome, channel strin
 // sdkAllow is leg 1: the browser's answer is refused as not its own and the
 // call waits; the SDK program's allow runs the tool, recorded on channel sdk.
 func (h *human2) sdkAllow(t *testing.T) {
-	asked := h.await(t, "asked", 1)
+	asked := h.asked(t, 1)
 	h.session = asked.Session
 	if h.session == "" {
 		h.session = h.await(t, "session", 1).Session
@@ -389,7 +424,7 @@ func (h *human2) sdkAllow(t *testing.T) {
 
 // cancelled is leg 2: the SDK program stops replying and cancels the turn.
 func (h *human2) cancelled(t *testing.T) {
-	asked := h.await(t, "asked", 2)
+	asked := h.asked(t, 2)
 	h.signal(t, "stop")
 	call, outcome, _, _ := h.decided(t, 1)
 	if call != asked.Call || outcome != "cancelled" {
@@ -401,6 +436,9 @@ func (h *human2) cancelled(t *testing.T) {
 		t.Fatalf("the SDK program did not exit within %s", h.bound)
 	}
 	h.sdk.wait(t)
+	if _, _, err := human2AskedIn(h.read(t), 2); err != nil {
+		t.Fatal(err)
+	}
 	h.neverRan(t, asked.Call, "after the SDK host exited")
 }
 

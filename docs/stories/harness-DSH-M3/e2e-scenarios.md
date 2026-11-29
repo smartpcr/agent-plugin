@@ -143,7 +143,7 @@ pattern (a missing input fails the scenario naming the variable; it never skips)
 | `DSH_TEST_RECONNECT_SCALE` | float (new, test builds only) | Phase 6, Phase 8 (UICORE-2 step 7) | 1.0; release builds ignore it |
 | `DSH_SCENARIO_STORAGE1_LAYER`, `_LONG_PROMPT`, `_LIST` | layer template over `{workspace}`, `{route}`, `{model}`; long task; command template over `{home}`, `{bin}` printing `workspace=<id>` lines and `session=<id> workspace=<id> archive=<state>` lines (`archive=none` when unarchived) (plan Stage 2.11: the scenario drives A's C64 routes over HTTP and runs B as `dsh headless` itself, replacing the `_WEB`, `_ADD`, `_CREATE`, `_RUN`, `_PROMPT`, `_ARCHIVE`, `_ARCHIVE_STOP`, `_UNARCHIVE`, `_STOP`, `_REQUESTS` templates) | DH-E-STORAGE-1 | Exported by `harness-gate guarded` with `DSH_SCENARIO_WEB_ARGS` and `DSH_SCENARIO_CLAUDE_CODE_MODEL`; unset fails naming the variable |
 | `DSH_SCENARIO_HUMAN2_*` (`_SDK`, `_WEB`, `_HEADLESS`, `_TERMINAL`, `_LOG`, `_BOUND`) | command templates over `{home}` (new, plan Stage 4.14; committed in `tools/harness-gate/inputs/guarded-dh-s-21.env` as `dsh-scenario-driver human2-sdk`/`human2-web`/`human2-log` verbs and `$DSH_BIN headless` lines); `_SDK` also takes `{workspace}` and `{marks}` (scratch paths) and `{route}`, `{model}` (claude-code, `DSH_SCENARIO_CLAUDE_CODE_MODEL`) and writes the home's layers: that route, the testhook tool `testkit_mark` whose body appends its call id to `{marks}`, and `tools.testkit-ask` before it; `_HEADLESS` also takes `{workspace}`; `_WEB` prints the answer's status and interaction code; `_LOG` prints the session's approval decisions (a body ran exactly when `{marks}` holds its call), `_BOUND` is each wait's bound (a Go duration) | DH-E-HUMAN-2 | Required; unset records every leg `not run` naming the variable |
-| `DSH_SCENARIO_BOOT2_START`, `_HOOK`, `_HOLD`, `_KILL`, `_INSPECT`, `_REJECTION`, `_PROFILE` | templates and profile (existing) | DH-E-BOOT-2 | Required; `_PROFILE=web` for M3 |
+| `DSH_SCENARIO_BOOT2_START`, `_HOOK`, `_HOLD`, `_KILL`, `_INSPECT`, `_REJECTION`, `_PROFILE` | templates and profile (existing; committed for M3 in `tools/harness-gate/inputs/guarded-dh-s-21.env`): `_START` provisions `{home}/testkit-control` and `{home}/config/testkit.yml` (probe1, probe2 of the testhook component `session.testkit-probe`, `testkit/probe.Bundle`, below the profile layer) and runs A, B as `dsh web --no-open --port 0` and C as `dsh headless -` on a held fifo; the testhook control each launch serves on loopback (`boot/testkit_testhook.go`) backs `_HOOK` (an edit through `config.Service.Apply`), `_INSPECT`, `_REJECTION` and `_HOLD`, reached by `curl` | DH-E-BOOT-2 | Required; `_PROFILE=web` for M3 |
 | `DSH_SCENARIO_HOST1_DRIVER`, `_BROWSERS`, `_DEFAULT`, `_ALIAS`, `_NO_OPEN` | driver, browser list, alias name (existing) | DH-E-HOST-1 | Required |
 | `DSH_SCENARIO_HOST2_ADDR`, `_NAME`, `_PAIR`, `_RENEWED`, `_PROXY`, `_PROXY_URL`, `_DIRS`, `_LAYER`, `_OPEN_IN`, `_DRIVER` | E5 inputs (existing) | DH-E-HOST-2, DH-E-API-2 | Required; absent E5 records `not run (E5 absent)` (M3-R-04) |
 | `DSH_SCENARIO_BOOT1_HTTP`, `_OPTIONAL`, `_LAYER`, `_BOUND`, `_CHILDREN` | inputs (existing) | DH-E-BOOT-1 | Required |
@@ -1283,10 +1283,10 @@ same commit before the DH-S-21 record is closed.
   secret `DSH_LAB_RUNNER_TOKEN`. No model key: the signed-in Claude Code route only.
 - **Pre-test bootstrap**: `harness-gate entry --story harness:DSH-M3` (exit 0);
   `harness-gate require --stage DH-S-21`; build `dsh`, the scenario build
-  (`go -C src/harness build -tags scenario -o $DSH_BIN ./cmd/dsh`) and the scenario
+  (the guarded gate's `go -C src/harness build -tags testhook -o $DSH_BIN ./cmd/dsh`) and the scenario
   driver whose `human2-sdk` verb is HUMAN-2's SDK program (built by the guarded gate);
   export the `DSH_SCENARIO_HUMAN2_*` templates of
-  `tools/harness-gate/inputs/guarded-dh-s-21.env` and the `DSH_SCENARIO_BOOT2_*` templates.
+  `tools/harness-gate/inputs/guarded-dh-s-21.env` and its `DSH_SCENARIO_BOOT2_*` templates (their probe and control are in that testhook build only).
 - **Gate provisioning**: not applicable (lab). A failed signed-in, browser or WSL-home
   preflight fails the run and records `not run (<service> preflight failed)`; a
   HUMAN-2 run with any of its four legs not run records `not run` naming the leg, and

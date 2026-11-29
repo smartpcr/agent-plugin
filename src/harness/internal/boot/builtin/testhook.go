@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
@@ -319,6 +320,8 @@ func init() {
 		catalog.Item{Name: TestSleepName, Component: testSleep},
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
 		catalog.Item{Name: TestMarkName, Component: testMark, Config: reflect.TypeFor[TestMarkConfig]()},
+		// The probe of the two-process edits (DH-E-BOOT-2): records each start.
+		catalog.Item{Name: probe.Name, Component: probe.Component, Config: reflect.TypeFor[probe.Config]()},
 		// The crash component of the HOST-4 legs: fails at load, or panics or
 		// faults in a diag.Go goroutine (DH-E-HOST-4, K11).
 		catalog.Item{Name: crashtest.Name, Component: crashtest.Component, Config: reflect.TypeFor[crashtest.Config]()},

@@ -134,3 +134,31 @@ func TestHuman2AnswerNamesOnlyTheInteractionRefusals(t *testing.T) {
 		t.Fatal("the catalogue is not linked")
 	}
 }
+
+// TestHuman2TurnsReplyByTurnNotByCount: the creator's reply follows the turn a
+// request came in: turn 1's first is allowed, a second in turn 1 is unexpected
+// (refused at once, not held for turn 2), turn 2's first is withheld until the
+// cancel, and a request outside turns 1 and 2 is unexpected.
+func TestHuman2TurnsReplyByTurnNotByCount(t *testing.T) {
+	var turns Human2Turns
+	type step struct {
+		begin int
+		turn  int
+		reply Human2Reply
+	}
+	for i, s := range []step{
+		{-1, 0, Human2Unexpected},
+		{1, 1, Human2Allow},
+		{-1, 1, Human2Unexpected},
+		{2, 2, Human2Withhold},
+		{-1, 2, Human2Unexpected},
+		{3, 3, Human2Unexpected},
+	} {
+		if s.begin >= 0 {
+			turns.Begin(s.begin)
+		}
+		if turn, reply := turns.Ask(); turn != s.turn || reply != s.reply {
+			t.Errorf("step %d: Ask() = turn %d reply %d, want turn %d reply %d", i, turn, reply, s.turn, s.reply)
+		}
+	}
+}
