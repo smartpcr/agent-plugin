@@ -11,6 +11,7 @@ fs.ops              A08   -                        fs.ops                       
 host.access         A18   -                        host.access                                      -     all
 host.assets         A18   -                        -                                                -     all
 host.auth           A18   auth.Config              host.auth                                        -     all
+host.conversation   A18   conversation.Config      host.conversation                                -     all
 host.launch         A18   launch.Config            host.launch                                      -     all
 host.listen         A18   listen.Config            host.listen                                      -     all
 host.sharing        A18   sharing.Config           -                                                -     all

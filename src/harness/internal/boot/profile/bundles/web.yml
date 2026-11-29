@@ -1,8 +1,8 @@
 # web: the layer of the web profile (bundle-preset.md §6.2, DH-D-BUNDLE-1), applied
 # over core, base and presets. It mounts the host plane: the listener on loopback,
 # admission over the home database, the static assets, the route table, the
-# runtime record and control endpoint, access, the stream hub, the directory
-# browser and the page shell.
+# runtime record and control endpoint, access, the stream hub, the conversation
+# commands, the directory browser and the page shell.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the route
@@ -33,6 +33,9 @@
       name: host.access
     - id: host.stream
       name: host.stream
+    # The conversation commands (C61): create, prompt, continue and fork.
+    - id: host.conversation
+      name: host.conversation
     # The host's directory browser (DH-D-HOST-8): the user's home, the
     # registered workspaces and any configured roots.
     - id: dirbrowse.local
