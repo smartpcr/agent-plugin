@@ -46,7 +46,13 @@ Feature: Host crash component (diag.crashtest) drives the HOST-4 crash legs
     And catalog.golden has no diag.crashtest row
 
   Scenario: unknown failure refused
+    Given crashtest.Config with failure "explode"
+    When the item decodes it
+    Then decoding fails with a config error naming the allowed values
+
+  Scenario: unknown failure refused by the testhook dsh at boot
     Given a testhook dsh and a temp home whose headless profile inserts diag.crashtest with failure "explode"
     When the testhook dsh runs headless on that home
-    Then decoding fails with a config error naming the allowed values
+    Then it exits non-zero
+    And boot refuses the entry on stderr naming the allowed values
     And no report file was written

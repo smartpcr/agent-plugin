@@ -5,11 +5,13 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -102,13 +104,18 @@ type hccState struct {
 	report     string
 
 	// dsh
-	bin       string
-	home      string
-	before    []string
-	codes     []int
-	outs      []string
-	firstTwo  []string
-	newReport string
+	bin     string
+	home    string
+	before  []string
+	codes   []int
+	outs    []string // standard error of each run, captured apart from stdout
+	stdouts []string
+
+	// in-process decode
+	configJSON string
+	decode     hccDecodeResult
+	firstTwo   []string
+	newReport  string
 
 	// release
 	modDir string
@@ -244,8 +251,8 @@ func (s *hccState) reports() ([]string, error) {
 
 func (s *hccState) runOnce() error {
 	cmd := exec.Command(s.bin, "--home", s.home, "headless", "crash")
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	var stdout, out bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &out
 	done := make(chan error, 1)
 	if err := cmd.Start(); err != nil {
@@ -258,7 +265,7 @@ func (s *hccState) runOnce() error {
 	case <-time.After(2 * time.Minute):
 		_ = cmd.Process.Kill()
 		<-done
-		return fmt.Errorf("dsh did not exit within 2m\n%s", out.String())
+		return fmt.Errorf("dsh did not exit within 2m\nstdout:\n%s\nstderr:\n%s", stdout.String(), out.String())
 	}
 	code := 0
 	var exit *exec.ExitError
@@ -267,10 +274,11 @@ func (s *hccState) runOnce() error {
 	case errors.As(err, &exit):
 		code = exit.ExitCode()
 	default:
-		return fmt.Errorf("dsh: %v\n%s", err, out.String())
+		return fmt.Errorf("dsh: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), out.String())
 	}
 	s.codes = append(s.codes, code)
 	s.outs = append(s.outs, out.String())
+	s.stdouts = append(s.stdouts, stdout.String())
 	return nil
 }
 
@@ -327,16 +335,31 @@ func (s *hccState) oneNewReport() error {
 	return nil
 }
 
+// newReportOwnerOnly is the ACL check on Windows (home.CheckPrivate) and, off
+// Windows, the exact mode 0600 as well.
 func (s *hccState) newReportOwnerOnly() error {
 	if err := home.CheckPrivate(s.newReport); err != nil {
 		return fmt.Errorf("report %s not owner-only: %w", s.newReport, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(s.newReport)
+		if err != nil {
+			return err
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			return fmt.Errorf("report %s mode %04o, want 0600", s.newReport, got)
+		}
 	}
 	return nil
 }
 
 func (s *hccState) stderrPrintsNewReport() error {
-	if want := "(report: " + s.newReport + ")"; !strings.Contains(s.outs[0], want) {
+	want := "(report: " + s.newReport + ")"
+	if !strings.Contains(s.outs[0], want) {
 		return fmt.Errorf("stderr does not name %s:\n%s", s.newReport, s.outs[0])
+	}
+	if strings.Contains(s.stdouts[0], want) {
+		return fmt.Errorf("the report path went to stdout, not only stderr:\n%s", s.stdouts[0])
 	}
 	return nil
 }
@@ -428,10 +451,92 @@ func (s *hccState) goldenNoRow() error {
 	return nil
 }
 
-func (s *hccState) configErrorNamesAllowed() error {
-	out := strings.Join(s.outs, "\n")
-	if want := `failure "explode" is not one of load, panic, fault`; !strings.Contains(out, want) {
-		return fmt.Errorf("output lacks %q:\n%s", want, out)
+// hccDecodeResult is what testdata/hccdecode prints: crashtest.Config decoded
+// and validated in its process (crashtest compiles only under testhook).
+type hccDecodeResult struct {
+	Decoded     bool   `json:"decoded"`
+	ConfigError bool   `json:"configError"`
+	Error       string `json:"error"`
+	Issues      []struct {
+		Path    string `json:"path"`
+		Message string `json:"message"`
+	} `json:"issues"`
+	Failures []string `json:"failures"`
+}
+
+var (
+	hccDecodeOnce sync.Once
+	hccDecodePath string
+	hccDecodeErr  error
+)
+
+func hccDecoder() (string, error) {
+	hccDecodeOnce.Do(func() {
+		if _, err := hccTesthookDsh(); err != nil { // makes hccBinDir
+			hccDecodeErr = err
+			return
+		}
+		dir, err := dshbin.ModuleDir()
+		if err != nil {
+			hccDecodeErr = err
+			return
+		}
+		out := filepath.Join(hccBinDir, "hccdecode")
+		if runtime.GOOS == "windows" {
+			out += ".exe"
+		}
+		cmd := exec.Command("go", "build", "-tags", "testhook", "-o", out, "./test/e2e/harness-DSH-M2-GAPS/testdata/hccdecode")
+		cmd.Dir = dir
+		if b, err := cmd.CombinedOutput(); err != nil {
+			hccDecodeErr = fmt.Errorf("go build -tags testhook hccdecode: %v\n%s", err, b)
+			return
+		}
+		hccDecodePath = out
+	})
+	return hccDecodePath, hccDecodeErr
+}
+
+func (s *hccState) crashConfig(failure string) error {
+	s.configJSON = `{"failure":"` + failure + `"}`
+	return nil
+}
+
+func (s *hccState) itemDecodes() error {
+	bin, err := hccDecoder()
+	if err != nil {
+		return err
+	}
+	out, err := exec.Command(bin, s.configJSON).Output()
+	if err != nil {
+		return fmt.Errorf("hccdecode %s: %v", s.configJSON, err)
+	}
+	s.decode = hccDecodeResult{}
+	return json.Unmarshal(out, &s.decode)
+}
+
+func (s *hccState) decodeFailsNamingAllowed() error {
+	d := s.decode
+	if d.Decoded {
+		return errors.New("crashtest.Config with failure explode decoded")
+	}
+	if !d.ConfigError {
+		return fmt.Errorf("decode error %q is not a *cordis.ConfigError", d.Error)
+	}
+	if len(d.Issues) != 1 || d.Issues[0].Path != "failure" {
+		return fmt.Errorf("issues %+v, want one on failure", d.Issues)
+	}
+	if !slices.Equal(d.Failures, []string{"load", "panic", "fault"}) {
+		return fmt.Errorf("allowed failures %v, want load, panic, fault", d.Failures)
+	}
+	if want := `failure "explode" is not one of ` + strings.Join(d.Failures, ", "); !strings.Contains(d.Issues[0].Message, want) {
+		return fmt.Errorf("issue %q does not name the allowed values (%q)", d.Issues[0].Message, want)
+	}
+	return nil
+}
+
+func (s *hccState) bootRefusesNamingAllowed() error {
+	if want := `failure "explode" is not one of load, panic, fault`; !strings.Contains(s.outs[0], want) {
+		return fmt.Errorf("stderr lacks %q:\nstderr:\n%s\nstdout:\n%s", want, s.outs[0], s.stdouts[0])
 	}
 	return nil
 }
@@ -482,7 +587,10 @@ func InitializeScenario_independent_product_fixes_host_crash_component(ctx *godo
 	ctx.Step(`^internal/host/diag/crashtest is not a dependency$`, s.crashtestNotDep)
 	ctx.Step(`^catalog\.golden has no diag\.crashtest row$`, s.goldenNoRow)
 
-	ctx.Step(`^decoding fails with a config error naming the allowed values$`, s.configErrorNamesAllowed)
+	ctx.Step(`^crashtest\.Config with failure "([^"]*)"$`, s.crashConfig)
+	ctx.Step(`^the item decodes it$`, s.itemDecodes)
+	ctx.Step(`^decoding fails with a config error naming the allowed values$`, s.decodeFailsNamingAllowed)
+	ctx.Step(`^boot refuses the entry on stderr naming the allowed values$`, s.bootRefusesNamingAllowed)
 	ctx.Step(`^no report file was written$`, s.noReport)
 }
 
