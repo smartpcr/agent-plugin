@@ -176,6 +176,15 @@ const (
 	SessionsTitleSession Key = "sessions.title.session"
 )
 
+// The kit's standard labels (Stage 3.9, DH-D-UIKIT-1), in the kit namespace.
+const (
+	KitClose       Key = "kit.close"
+	KitCopy        Key = "kit.copy"
+	KitCopied      Key = "kit.copied"
+	KitMoreActions Key = "kit.more-actions"
+	KitShowMore    Key = "kit.show-more"
+)
+
 // The notice internal/ui/render appends once when it cut model or tool text at
 // a render.Config bound (Stage 4.1).
 const (
@@ -209,6 +218,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
+	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
 	RenderTruncated,
 }
 
