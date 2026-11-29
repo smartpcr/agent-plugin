@@ -8,14 +8,15 @@
 package product
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -88,15 +89,58 @@ func Measure(tree fs.FS, rows []assets.Row) (Totals, error) {
 // an xmlns declaration of one is the only http:// a body may hold.
 var NamespaceURIs = []string{"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://www.w3.org/1999/xhtml"}
 
-// namespaceDecl is an xmlns or xmlns:prefix declaration of a NamespaceURIs name.
-var namespaceDecl = func() *regexp.Regexp {
-	uris := make([]string, len(NamespaceURIs))
-	for i, u := range NamespaceURIs {
-		uris[i] = regexp.QuoteMeta(u)
+// namesExternalURL reports whether body holds https://, or an http:// other
+// than the value of an XML namespace attribute (xmlns or xmlns:prefix) that is
+// exactly one of NamespaceURIs. Only a body of an XML file (.svg, .xml,
+// .xhtml) that tokenizes as XML can have namespace attributes; every other
+// body, and every comment, text, processing instruction, directive and
+// non-namespace attribute of an XML body, may hold no http:// at all.
+func namesExternalURL(p string, body []byte) bool {
+	external := func(s string) bool { return strings.Contains(s, "http://") || strings.Contains(s, "https://") }
+	if !external(string(body)) {
+		return false
 	}
-	alt := strings.Join(uris, "|")
-	return regexp.MustCompile(`xmlns(?::[A-Za-z_][\w.-]*)?\s*=\s*(?:"(?:` + alt + `)"|'(?:` + alt + `)')`)
-}()
+	switch path.Ext(p) {
+	case ".svg", ".xml", ".xhtml":
+	default:
+		return true
+	}
+	dec := xml.NewDecoder(bytes.NewReader(body))
+	for {
+		tok, err := dec.RawToken()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			for _, a := range t.Attr {
+				ns := (a.Name.Space == "" && a.Name.Local == "xmlns") || (a.Name.Space == "xmlns" && a.Name.Local != "")
+				if external(a.Value) && !(ns && slices.Contains(NamespaceURIs, a.Value)) {
+					return true
+				}
+			}
+		case xml.CharData:
+			if external(string(t)) {
+				return true
+			}
+		case xml.Comment:
+			if external(string(t)) {
+				return true
+			}
+		case xml.ProcInst:
+			if external(string(t.Inst)) {
+				return true
+			}
+		case xml.Directive:
+			if external(string(t)) {
+				return true
+			}
+		}
+	}
+}
 
 // loadAttrs are the attributes whose value a browser, or the island loaders,
 // fetch as a resource of the page, by element; "*" applies to every element.
@@ -186,7 +230,8 @@ func Loads(page string) ([]string, error) {
 //     the same licence as the vendored row;
 //   - each file is referenced by a page or, as a licence, by the manifest;
 //   - no file is a source map or names one, and no body contains https:// or
-//     an http:// other than an xmlns declaration of one of NamespaceURIs;
+//     an http:// other than an XML file's xmlns or xmlns:prefix attribute
+//     whose value is one of NamespaceURIs (namesExternalURL);
 //   - Measure(tree, rows).Total(), the files' and the manifest's totals, is
 //     at most MaxEmbeddedBytes (ErrOverBudget).
 func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
@@ -287,7 +332,7 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 		if strings.HasSuffix(p, ".map") || strings.Contains(string(b), "sourceMappingURL") {
 			fail("%s is or names a source map", p)
 		}
-		if body := namespaceDecl.ReplaceAllString(string(b), ""); strings.Contains(body, "http://") || strings.Contains(body, "https://") {
+		if namesExternalURL(p, b) {
 			fail("%s names an external URL", p)
 		}
 	}

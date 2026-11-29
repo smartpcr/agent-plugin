@@ -463,6 +463,7 @@ func TestOnlyNamespaceDeclarationsMayNameHTTP(t *testing.T) {
 		`<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink="http://www.w3.org/1999/xlink"></svg>`,
 		`<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"></div></foreignObject></svg>`,
 		`<svg xmlns:h = "http://www.w3.org/1999/xhtml"></svg>`,
+		`<svg xmlns="http&#58;//www.w3.org/2000/svg"></svg>`,
 	} {
 		if err := audit(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
@@ -475,9 +476,22 @@ func TestOnlyNamespaceDeclarationsMayNameHTTP(t *testing.T) {
 		`<svg xmlns="https://www.w3.org/2000/svg"></svg>`,
 		`<svg><a href="http://www.w3.org/1999/xlink">x</a></svg>`,
 		`<svg data-ns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg" data-xmlns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg" data-xmlns:x="http://www.w3.org/1999/xlink"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><!-- xmlns="http://www.w3.org/2000/svg" --></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><text>xmlns="http://www.w3.org/1999/xhtml"</text></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><![CDATA[ xmlns:h="http://www.w3.org/1999/xhtml" ]]></svg>`,
+		`<?pi xmlns="http://www.w3.org/2000/svg"?><svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><text>http&#58;//example.com</text></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"`,
 	} {
 		if err := audit(bad); err == nil || !strings.Contains(err.Error(), "a.svg names an external URL") {
 			t.Errorf("%s: audit = %v, want an external URL", bad, err)
 		}
+	}
+	tree := fstest.MapFS{"a.js": {Data: []byte(`// xmlns="http://www.w3.org/2000/svg"`)}}
+	rows := rowsOf(t, tree)
+	if err := product.Audit(tree, rows, `<script src="`+rows[0].URL()+`"></script>`); err == nil || !strings.Contains(err.Error(), "a.js names an external URL") {
+		t.Errorf("a.js: audit = %v, want an external URL", err)
 	}
 }
