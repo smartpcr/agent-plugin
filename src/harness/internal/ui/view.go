@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -17,8 +18,8 @@ var registry = struct {
 	views map[string]*template.Template
 }{views: map[string]*template.Template{}}
 
-// helpers is the one function map every view template is parsed with; Render
-// rebinds each to the request it draws for.
+// helpers is the one function map every view template is parsed with; a view
+// binds it to a request's language in that language's clone of its set.
 func helpers(r Req) template.FuncMap {
 	return template.FuncMap{
 		// t is catalogue text for a key in the request's language.
@@ -31,7 +32,8 @@ func helpers(r Req) template.FuncMap {
 func Template(name string) *template.Template { return template.New(name).Funcs(helpers(Req{})) }
 
 // Register makes the view name over set's template of that name. set should come
-// from Template and must never be executed itself: each render clones it. It is
+// from Template and must never be executed itself: the view clones it once per
+// language on first use. It is
 // meant for package-level variables, so it panics on an empty name, a nil set or
 // a name already registered; Check reports a name set does not define.
 func Register[T any](name string, set *template.Template) View[T] {
@@ -44,12 +46,27 @@ func Register[T any](name string, set *template.Template) View[T] {
 		panic(fmt.Sprintf("ui: view %q is registered twice", name))
 	}
 	registry.views[name] = set
+	// The helpers depend only on the request's language, so each language gets
+	// one clone, escaped on its first Execute and reused after that.
+	var byLang sync.Map // language -> *template.Template
 	return View[T]{name: name, render: func(env Req, data T) (SafeHTML, error) {
-		t, err := set.Clone()
-		if err != nil {
-			return SafeHTML{}, fmt.Errorf("ui: view %q: %w", name, err)
+		lang := env.Lang
+		if !slices.Contains(Langs, lang) {
+			// T falls back to English for a language the catalogue lacks.
+			lang = DefaultLang
 		}
-		if t = t.Funcs(helpers(env)).Lookup(name); t == nil {
+		var t *template.Template
+		if v, ok := byLang.Load(lang); ok {
+			t = v.(*template.Template)
+		} else {
+			c, err := set.Clone()
+			if err != nil {
+				return SafeHTML{}, fmt.Errorf("ui: view %q: %w", name, err)
+			}
+			v, _ := byLang.LoadOrStore(lang, c.Funcs(helpers(Req{Lang: lang})))
+			t = v.(*template.Template)
+		}
+		if t = t.Lookup(name); t == nil {
 			return SafeHTML{}, fmt.Errorf("ui: view %q: %w", name, ErrNoView)
 		}
 		var b bytes.Buffer
