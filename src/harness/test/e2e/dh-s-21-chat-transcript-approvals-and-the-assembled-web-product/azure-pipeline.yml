@@ -342,3 +342,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-plain-message-composer-$(image)
+
+  - job: late_question_card_and_reply
+    displayName: DH-S-21 late question card and reply
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-late-question-card-and-reply.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Late_answer_after_restart_becomes_one_message Second_and_unknown_answers Card_retargets_at_the_deadline; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Late question card and reply (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-late-question-card-and-reply-$(image)

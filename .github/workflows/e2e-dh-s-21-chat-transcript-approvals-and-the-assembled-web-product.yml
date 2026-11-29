@@ -389,3 +389,43 @@ jobs:
           name: e2e-dh-s-21-plain-message-composer-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
+
+  late-question-card-and-reply:
+    name: DH-S-21 late question card and reply (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Late question card and reply (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-late-question-card-and-reply-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Late_answer_after_restart_becomes_one_message Second_and_unknown_answers Card_retargets_at_the_deadline; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-late-question-card-and-reply-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
