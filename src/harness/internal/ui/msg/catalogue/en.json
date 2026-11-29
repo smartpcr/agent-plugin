@@ -120,5 +120,6 @@
   "kit.copy": "Copy",
   "kit.copied": "Copied",
   "kit.more-actions": "More actions",
-  "kit.show-more": "Show more"
+  "kit.show-more": "Show more",
+  "render.truncated": "This text is too long to show in full; the rest was cut."
 }

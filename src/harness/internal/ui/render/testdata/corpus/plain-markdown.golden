@@ -1,0 +1,44 @@
+<div class="sanitized" hx-disable><h1>Heading one</h1>
+<h2>Heading <em>two</em></h2>
+<p>Some <strong>bold</strong>, <em>em</em>, <del>struck</del> and <code>code &lt;b&gt;</code> text.</p>
+<blockquote>
+<p>A quote
+over lines.</p>
+</blockquote>
+<ol>
+<li>
+<p>one</p>
+</li>
+<li>
+<p>two</p>
+</li>
+<li>
+<p>three</p>
+</li>
+</ol>
+<ul>
+<li>a</li>
+<li>b</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>col</th>
+<th>other</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x</code></td>
+<td>&lt;i&gt;y&lt;/i&gt;</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-go">func main() { fmt.Println(&#34;&lt;hi&gt;&#34;) }
+</code></pre>
+<pre><code>indented code &amp; stuff
+</code></pre>
+<hr>
+<p>Line one<br>
+line two.</p>
+</div>

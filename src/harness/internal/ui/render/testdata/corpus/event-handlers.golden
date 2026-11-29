@@ -1,0 +1,5 @@
+<div class="sanitized" hx-disable><p>&lt;img src=x onerror=&#34;alert(1)&#34;&gt;</p>
+<p>A paragraph with &lt;b onclick=&#34;alert(2)&#34;&gt;bold&lt;/b&gt; and &lt;a href=&#34;https://example.com&#34; onmouseover=&#34;alert(3)&#34;&gt;a link&lt;/a&gt;.</p>
+<p>&lt;div onload=alert(4) ONFOCUS=alert(5) autofocus tabindex=0&gt;div&lt;/div&gt;</p>
+<p>&lt;details open ontoggle=alert(6)&gt;&lt;summary&gt;s&lt;/summary&gt;&lt;/details&gt;</p>
+</div>

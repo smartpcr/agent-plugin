@@ -185,6 +185,12 @@ const (
 	KitShowMore    Key = "kit.show-more"
 )
 
+// The notice internal/ui/render appends once when it cut model or tool text at
+// a render.Config bound (Stage 4.1).
+const (
+	RenderTruncated Key = "render.truncated"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -213,6 +219,7 @@ var keys = []Key{
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
 	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
+	RenderTruncated,
 }
 
 // Keys are the typed keys, in declaration order.
