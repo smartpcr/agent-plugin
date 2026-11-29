@@ -15,7 +15,22 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
+
+// The catalogue keys of host/stream's Problem details. ui/msg declares each as a
+// msg.Key; this package may not import it (rule 6), so it names them here.
+const (
+	msgTabMissing       ui.MsgKey = "stream.tab-missing"
+	msgStoreNotLoaded   ui.MsgKey = "stream.store-not-loaded"
+	msgReconnectTooFast ui.MsgKey = "stream.reconnect-too-fast"
+)
+
+// MessageKeys are the catalogue keys host/stream draws Problem details from; the
+// catalogue test checks ui/msg has each.
+func MessageKeys() []ui.MsgKey {
+	return []ui.MsgKey{msgTabMissing, msgStoreNotLoaded, msgReconnectTooFast}
+}
 
 // CursorElement is the id of the element the page carries its journal cursor in,
 // the seq it sends back as after= (architecture.md sec. 4.3).
@@ -104,7 +119,7 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 			req.Peer = p.ID()
 		}
 		if req.Tab == "" && kind != KindAttention {
-			return badRequest("the stream needs its tab")
+			return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Key: msgTabMissing}
 		}
 		ctx, release := lifetime(rq)
 		served := false
@@ -121,7 +136,7 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 			}
 			js, ok := journals()
 			if !ok || js == nil {
-				return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the session store is not loaded", RetryAfter: 1}
+				return &web.Problem{Status: http.StatusServiceUnavailable, Key: msgStoreNotLoaded, RetryAfter: 1}
 			}
 			head, err := js.Head(ctx, req.Session)
 			if errors.Is(err, store.ErrNotFound) {

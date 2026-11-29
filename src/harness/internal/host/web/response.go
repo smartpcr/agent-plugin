@@ -86,6 +86,10 @@ type Problem struct {
 	// Code is one of Codes, or empty for a status-only answer.
 	Code   string `json:"code,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// Key, when set, is the catalogue message (C66) the answer's Detail is drawn
+	// from in the request's language, formatted with Args; it replaces Detail.
+	Key  ui.MsgKey `json:"-"`
+	Args []any     `json:"-"`
 	// RequestID ties the answer to the log line of the request.
 	RequestID string `json:"requestId,omitempty"`
 	// RetryAfter is the Retry-After seconds of a 429 or 503; 0 sends none.
@@ -110,6 +114,36 @@ const (
 var Codes = []string{CodeBadRequest, CodeForgery, CodeInternal, CodeDenied, CodeNoPolicy,
 	CodeWriterHeld, CodeDuplicate, CodeQuestionUnknown, CodeReplyQueued, CodeQuestionInvalid}
 
+// The catalogue keys of host/web's own Problem details. ui/msg declares each as
+// a msg.Key; this package may not import it (rule 6), so it names them here.
+const (
+	msgForgeryOrigin        ui.MsgKey = "web.forgery.origin"
+	msgForgeryToken         ui.MsgKey = "web.forgery.token"
+	msgUploadNotMultipart   ui.MsgKey = "web.upload.not-multipart"
+	msgBodyUnreadable       ui.MsgKey = "web.body.unreadable"
+	msgBodyTooLarge         ui.MsgKey = "web.body.too-large"
+	msgFormNotURLEncoded    ui.MsgKey = "web.form.not-urlencoded"
+	msgFormUnparsable       ui.MsgKey = "web.form.unparsable"
+	msgFormNoFields         ui.MsgKey = "web.form.no-fields"
+	msgResourceNotFound     ui.MsgKey = "web.resource.not-found"
+	msgHandlerTimeout       ui.MsgKey = "web.handler.timeout"
+	msgSessionNotLive       ui.MsgKey = "web.session.not-live"
+	msgSessionNoResume      ui.MsgKey = "web.session.no-resume"
+	msgSessionResumeFailed  ui.MsgKey = "web.session.resume-failed"
+	msgDownloadPrecondition ui.MsgKey = "web.download.precondition"
+	msgDownloadRange        ui.MsgKey = "web.download.range"
+	msgRouteChanged         ui.MsgKey = "web.route.changed"
+)
+
+// MessageKeys are the catalogue keys host/web draws Problem details from; the
+// catalogue test checks ui/msg has each.
+func MessageKeys() []ui.MsgKey {
+	return []ui.MsgKey{msgForgeryOrigin, msgForgeryToken, msgUploadNotMultipart, msgBodyUnreadable,
+		msgBodyTooLarge, msgFormNotURLEncoded, msgFormUnparsable, msgFormNoFields, msgResourceNotFound,
+		msgHandlerTimeout, msgSessionNotLive, msgSessionNoResume, msgSessionResumeFailed,
+		msgDownloadPrecondition, msgDownloadRange, msgRouteChanged}
+}
+
 // Notices is the element an htmx Problem fragment is swapped into.
 const Notices = "#notices"
 
@@ -120,13 +154,14 @@ const MediaProblem = "application/problem+json"
 const HeaderRequestID = "X-Request-Id"
 
 var problemPage = template.Must(template.New("problem").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{{.Status}} {{.Text}}</title></head>
+<html lang="{{.Lang}}"><head><meta charset="utf-8"><title>{{.Status}} {{.Text}}</title></head>
 <body><main id="notices">{{template "notice" .}}</main></body></html>
 {{define "notice"}}<div class="notice notice-error" role="alert" data-code="{{.Code}}" data-request-id="{{.RequestID}}"><strong>{{.Status}} {{.Text}}</strong>{{if .Detail}} <span>{{.Detail}}</span>{{end}}{{if .RequestID}} <small>request {{.RequestID}}</small>{{end}}</div>{{end}}`))
 
 type problemView struct {
 	*Problem
 	Text string
+	Lang string
 }
 
 // codeStatus pairs each code with the statuses it may carry (architecture.md
@@ -171,10 +206,17 @@ func (p *Problem) valid() bool {
 // retargeted into #notices for htmx, a page for a navigation. A code outside
 // Codes, a status the code does not carry, a status outside the list, or a 429 or
 // 503 without Retry-After (or Retry-After on any other) is replaced by 500
-// web/internal: no route answers outside tech-spec §7.3.
+// web/internal: no route answers outside tech-spec §7.3. A Problem with a Key
+// carries that message in the request's language as its Detail.
 func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 	if !p.valid() {
 		p = &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: p.RequestID}
+	}
+	lang := resolveLang(req)
+	if p.Key != "" {
+		q := *p
+		q.Detail = ui.Req{Lang: lang}.T(p.Key, p.Args...)
+		p = &q
 	}
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
@@ -192,12 +234,12 @@ func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 		h.Set("HX-Reswap", "beforeend")
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(p.Status)
-		_ = problemPage.ExecuteTemplate(w, "notice", problemView{p, http.StatusText(p.Status)})
+		_ = problemPage.ExecuteTemplate(w, "notice", problemView{p, http.StatusText(p.Status), lang})
 	default:
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(p.Status)
-		_ = problemPage.Execute(w, problemView{p, http.StatusText(p.Status)})
+		_ = problemPage.Execute(w, problemView{p, http.StatusText(p.Status), lang})
 	}
 }
 

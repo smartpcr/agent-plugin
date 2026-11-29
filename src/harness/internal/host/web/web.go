@@ -730,7 +730,7 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 func (e *entry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if e.route.Kind == Stream {
 		if stream, ok := listen.Streaming(req.Context()); ok && !stream {
-			e.routes.reply(w, req, e, &Problem{Status: http.StatusServiceUnavailable, Detail: "the route changed; retry", RetryAfter: 1})
+			e.routes.reply(w, req, e, &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1})
 			return
 		}
 	}

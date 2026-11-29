@@ -125,12 +125,7 @@ type Request struct {
 }
 
 // tabID is the tab the request names: the tab header, else the tab= query.
-func (rq *Request) tabID() string {
-	if id := rq.http.Header.Get(HeaderTab); id != "" {
-		return id
-	}
-	return rq.http.URL.Query().Get("tab")
-}
+func (rq *Request) tabID() string { return tabOf(rq.http) }
 
 // Tab is the request's browser tab; never nil. Without a known tab of the
 // request's principal its Watch fails with ErrNoTab.
@@ -215,13 +210,15 @@ func (rq *Request) URL() url.URL { return *rq.http.URL }
 // Header is a request header.
 func (rq *Request) Header(name string) string { return rq.http.Header.Get(name) }
 
-// Env is the view environment of the request. The shell environment (Stage 3.2)
-// resolves language, zone and theme; until then they are the defaults.
+// Env is the view environment of the request, resolved on the host
+// (DH-ADR-GOUISTACK-8): the language from the lang cookie, else Accept-Language,
+// else English; its direction; the zone and theme cookies; the tab; the platform
+// from the user agent; Partial for an htmx request; and the admitted principal
+// and its form token.
 func (rq *Request) Env() ui.Req {
+	env := envOf(rq.http)
 	p := rq.Principal()
-	env := ui.Req{Lang: ui.DefaultLang, Dir: ui.DefaultDir, Zone: ui.DefaultZone, Theme: ui.DefaultTheme,
-		Principal: ui.Principal{Kind: string(p.Kind), ID: p.ID}, Partial: isHTMX(rq.http)}
-	env.Tab = rq.tabID()
+	env.Principal = ui.Principal{Kind: string(p.Kind), ID: p.ID}
 	if rq.peer != nil {
 		env.FormToken = rq.peer.FormToken()
 	}
@@ -294,7 +291,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 	}
 	changing := e.route.Kind.changing()
 	if changing && !r.sameOrigin(req) {
-		return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Detail: "the request did not come from this origin"}
+		return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Key: msgForgeryOrigin}
 	}
 	if req.ContentLength > limit {
 		return tooLarge()
@@ -315,7 +312,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 	case Upload:
 		mr, err := req.MultipartReader()
 		if err != nil {
-			return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "the upload is not multipart"}
+			return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgUploadNotMultipart}
 		}
 		rq.multipart = mr
 		if token = req.Header.Get(HeaderToken); token == "" {
@@ -331,7 +328,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 			token = h
 		}
 		if !r.tokenValid(rq.peer, token) {
-			return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Detail: "the form token is missing or not this peer's"}
+			return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Key: msgForgeryToken}
 		}
 	}
 	if p := r.decide(rq, e); p != nil {
@@ -396,11 +393,11 @@ func bodyProblem(err error) *Problem {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return tooLarge()
 	}
-	return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "the request body could not be read"}
+	return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgBodyUnreadable}
 }
 
 func tooLarge() *Problem {
-	return &Problem{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest, Detail: "the request body is too large"}
+	return &Problem{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest, Key: msgBodyTooLarge}
 }
 
 // readForm reads an Action's whole body, for every method (Request.ParseForm reads
@@ -418,11 +415,11 @@ func readForm(ctx context.Context, stop func(), req *http.Request) (url.Values, 
 		return url.Values{}, nil
 	}
 	if media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type")); media != "application/x-www-form-urlencoded" {
-		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "an action's body is a url-encoded form"}
+		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgFormNotURLEncoded}
 	}
 	values, err := url.ParseQuery(string(b))
 	if err != nil {
-		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "the form could not be parsed"}
+		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgFormUnparsable}
 	}
 	return values, nil
 }
@@ -546,7 +543,7 @@ func (r *Routes) decide(rq *Request, e *entry) *Problem {
 	}
 	rs, err := access.Resolve(rq.ctx, res, rule, rq.http.PathValue)
 	if errors.Is(err, access.ErrUnknown) {
-		return &Problem{Status: http.StatusNotFound, Detail: "the resource does not exist"}
+		return &Problem{Status: http.StatusNotFound, Key: msgResourceNotFound}
 	}
 	if err != nil {
 		r.opts.Log("web: %s: resolving its resources: %v", e.route.Name, err)
@@ -572,7 +569,7 @@ func (r *Routes) decode(rq *Request, e *entry, values url.Values) *Problem {
 	}
 	if e.form == nil {
 		if e.route.Kind.changing() && len(fields) > 0 {
-			return &Problem{Status: http.StatusUnprocessableEntity, Code: CodeBadRequest, Detail: "the route takes no form fields"}
+			return &Problem{Status: http.StatusUnprocessableEntity, Code: CodeBadRequest, Key: msgFormNoFields}
 		}
 		return nil
 	}
@@ -600,7 +597,7 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	}
 	tooLong := func() *Problem {
 		if errors.Is(context.Cause(ctx), errHandlerTimeout) {
-			return &Problem{Status: http.StatusServiceUnavailable, Detail: "the handler took too long", RetryAfter: 1}
+			return &Problem{Status: http.StatusServiceUnavailable, Key: msgHandlerTimeout, RetryAfter: 1}
 		}
 		return nil
 	}
@@ -616,16 +613,16 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 		return p
 	}
 	if e.route.Activation == LiveOnly {
-		return &Problem{Status: http.StatusConflict, Detail: "the session has no live agent"}
+		return &Problem{Status: http.StatusConflict, Key: msgSessionNotLive}
 	}
 	if act == nil {
-		return &Problem{Status: http.StatusServiceUnavailable, Detail: "sessions cannot be resumed yet", RetryAfter: 5}
+		return &Problem{Status: http.StatusServiceUnavailable, Key: msgSessionNoResume, RetryAfter: 5}
 	}
 	if err := act.Resume(ctx, sid); err != nil {
 		if p := tooLong(); p != nil {
 			return p
 		}
-		return &Problem{Status: http.StatusServiceUnavailable, Detail: "the session could not be resumed", RetryAfter: 5}
+		return &Problem{Status: http.StatusServiceUnavailable, Key: msgSessionResumeFailed, RetryAfter: 5}
 	}
 	return nil
 }
@@ -642,7 +639,7 @@ func (r *Routes) handle(rq *Request, e *entry) (resp Response) {
 	resp = e.route.Handle(rq)
 	if errors.Is(context.Cause(rq.ctx), errHandlerTimeout) {
 		if _, hijacked := resp.(hijackResponse); !hijacked {
-			return &Problem{Status: http.StatusServiceUnavailable, Detail: "the handler took too long", RetryAfter: 1}
+			return &Problem{Status: http.StatusServiceUnavailable, Key: msgHandlerTimeout, RetryAfter: 1}
 		}
 	}
 	if resp == nil {
@@ -682,9 +679,9 @@ func (c *contentWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 func contentProblem(status int, requestID string) *Problem {
 	switch status {
 	case http.StatusPreconditionFailed:
-		return &Problem{Status: status, Detail: "a precondition of the request does not hold", RequestID: requestID}
+		return &Problem{Status: status, Key: msgDownloadPrecondition, RequestID: requestID}
 	case http.StatusRequestedRangeNotSatisfiable:
-		return &Problem{Status: status, Detail: "the requested range cannot be satisfied", RequestID: requestID}
+		return &Problem{Status: status, Key: msgDownloadRange, RequestID: requestID}
 	}
 	return &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: requestID}
 }

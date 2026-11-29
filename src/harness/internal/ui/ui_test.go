@@ -37,3 +37,32 @@ func TestBasePolicy(t *testing.T) {
 		t.Errorf("BasePolicy %q does not end with frame-ancestors 'none'", BasePolicy)
 	}
 }
+
+// Req.T draws the installed catalogue in the request's language, else English,
+// else the key; without a catalogue it is the key.
+func TestReqTSeam(t *testing.T) {
+	t.Cleanup(func() { SetCatalogue(nil) })
+	if got := (Req{Lang: "zh"}).T("k.only"); got != "k.only" {
+		t.Fatalf("no catalogue: %q", got)
+	}
+	SetCatalogue(func(lang string, key MsgKey) (string, bool) {
+		texts := map[string]map[MsgKey]string{"en": {"k.both": "both %d", "k.en": "english"}, "zh": {"k.both": "两者 %d"}}
+		s, ok := texts[lang][key]
+		return s, ok
+	})
+	for _, c := range []struct {
+		lang string
+		key  MsgKey
+		args []any
+		want string
+	}{
+		{"zh", "k.both", []any{2}, "两者 2"},
+		{"en", "k.both", []any{2}, "both 2"},
+		{"zh", "k.en", nil, "english"},
+		{"zh", "k.none", nil, "k.none"},
+	} {
+		if got := (Req{Lang: c.lang}).T(c.key, c.args...); got != c.want {
+			t.Errorf("%s %s: %q, want %q", c.lang, c.key, got, c.want)
+		}
+	}
+}
