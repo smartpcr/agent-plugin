@@ -68,6 +68,16 @@ type server struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sdk.Session
+	// resuming holds the in-flight Resume per session id, so concurrent verbs
+	// on one unheld session share a single Resume (and lease) instead of racing.
+	resuming map[string]*resumeCall
+}
+
+// resumeCall is one in-flight Resume; done closes once ses or err is set.
+type resumeCall struct {
+	done chan struct{}
+	ses  *sdk.Session
+	err  error
 }
 
 // Serve runs dsh as its stdio child until the child exits or ctx ends, serving
@@ -162,7 +172,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	srv := &server{h: h, cwd: cwd, model: o.route(), sessions: map[string]*sdk.Session{}, state: State{
+	srv := &server{h: h, cwd: cwd, model: o.route(), sessions: map[string]*sdk.Session{}, resuming: map[string]*resumeCall{}, state: State{
 		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), Addr: ln.Addr().String(),
 		Token: newToken(), Home: root, StartedAt: time.Now().UTC(),
 	}}
@@ -404,22 +414,38 @@ func (s *server) keep(ses *sdk.Session) {
 }
 
 // session is the held session id, resumed (taking its lease) when not held.
+// Concurrent callers for one unheld id wait on a single in-flight Resume.
 func (s *server) session(ctx context.Context, id string) (*sdk.Session, error) {
 	if id == "" {
 		return nil, Usagef("the verb needs --session")
 	}
 	s.mu.Lock()
-	ses := s.sessions[id]
-	s.mu.Unlock()
-	if ses != nil {
+	if ses := s.sessions[id]; ses != nil {
+		s.mu.Unlock()
 		return ses, nil
 	}
-	ses, err := s.h.Resume(ctx, id, sdk.ResumeOptions{Model: s.model})
-	if err != nil {
-		return nil, err
+	if rc := s.resuming[id]; rc != nil {
+		s.mu.Unlock()
+		select {
+		case <-rc.done:
+			return rc.ses, rc.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	s.keep(ses)
-	return ses, nil
+	rc := &resumeCall{done: make(chan struct{})}
+	s.resuming[id] = rc
+	s.mu.Unlock()
+
+	rc.ses, rc.err = s.h.Resume(ctx, id, sdk.ResumeOptions{Model: s.model})
+	s.mu.Lock()
+	if rc.err == nil {
+		s.sessions[id] = rc.ses
+	}
+	delete(s.resuming, id)
+	s.mu.Unlock()
+	close(rc.done)
+	return rc.ses, rc.err
 }
 
 func textOr(t string) string {
