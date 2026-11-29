@@ -2,7 +2,7 @@
 # over core, base and presets. It mounts the host plane: the listener on loopback,
 # admission over the home database, the static assets, the route table, the
 # runtime record and control endpoint, access, the stream hub, the directory
-# browser, the page shell and the workspace routes.
+# browser, the page shell, the session routes and the workspace routes.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
@@ -50,6 +50,11 @@
       name: dirbrowse.local
     - id: ui.shell
       name: ui.shell
+    # The session routes (C62): the home page, the session list, open, history,
+    # prompt, cancel, queue, rename, model, fork, delete, uploads, attachments and
+    # completions. session.follow stays with host.stream.
+    - id: host.routes.sessions
+      name: host.routes.sessions
     # The workspace, archive and directory routes (C64, DH-D-API-6).
     - id: host.routes.workspaces
       name: host.routes.workspaces

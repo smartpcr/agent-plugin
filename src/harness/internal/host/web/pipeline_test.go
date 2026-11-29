@@ -334,16 +334,27 @@ func TestUploadToken(t *testing.T) {
 type activator struct {
 	live    bool
 	resumed atomic.Int32
+	err     error
+	defers  string
 }
 
 func (a *activator) Live(context.Context, string) bool { return a.live }
 func (a *activator) Resume(_ context.Context, sid string) error {
 	a.resumed.Add(1)
-	return nil
+	return a.err
+}
+func (a *activator) Defers(rq *web.Request) bool { return rq.Route() == a.defers }
+
+type refusal struct{ status int }
+
+func (r refusal) Error() string { return "refused" }
+func (r refusal) Problem(*web.Request) *web.Problem {
+	return &web.Problem{Status: r.status, Code: web.CodeWriterHeld}
 }
 
 // LiveOnly is 409 without a live agent; MayResume resumes once, and is 503 with no
-// activator installed.
+// activator installed. A Resume error that is a Refusal answers its Problem, any
+// other 503; a request the activator defers reaches its handler unresumed.
 func TestActivation(t *testing.T) {
 	routes, r, _ := table(t, web.Config{})
 	routes.SetResolver(knownSessions{"s1"})
@@ -368,6 +379,24 @@ func TestActivation(t *testing.T) {
 	routes.SetActivator(a)
 	if c := get("/s/s1/resume"); c != http.StatusNoContent || a.resumed.Load() != 1 {
 		t.Errorf("MayResume: %d, resumed %d", c, a.resumed.Load())
+	}
+	a.err = fmt.Errorf("resume: %w", refusal{http.StatusConflict})
+	if rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/s/s1/resume", nil))); rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), web.CodeWriterHeld) {
+		t.Errorf("MayResume refused: %d %s", rec.Code, rec.Body)
+	}
+	a.err = errors.New("disk on fire")
+	if c := get("/s/s1/resume"); c != http.StatusServiceUnavailable {
+		t.Errorf("MayResume failed: %d", c)
+	}
+	a.defers = "test.resume"
+	before := a.resumed.Load()
+	if c := get("/s/s1/resume"); c != http.StatusNoContent || a.resumed.Load() != before {
+		t.Errorf("MayResume deferred: %d, resumed %d more", c, a.resumed.Load()-before)
+	}
+	a.defers = "test.live"
+	if c := get("/s/s1/live"); c != http.StatusConflict {
+		t.Errorf("LiveOnly is never deferred: %d", c)
 	}
 	a.live = true
 	if c := get("/s/s1/live"); c != http.StatusOK {
@@ -503,6 +532,47 @@ func TestActionBodyOnEveryMethod(t *testing.T) {
 		if rec := serve(routes, jsonReq(req)); rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("%s streamed oversize with header token: %d", m, rec.Code)
 		}
+	}
+}
+
+// An Action takes a multipart/form-data body of fields as it takes a
+// url-encoded one, token included: the forgery check still refuses another
+// peer's token, a file part is 400 (files go to an Upload), and the size limit
+// holds.
+func TestActionMultipartForm(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	var got atomic.Pointer[renameForm]
+	d := route("test.multipart", http.MethodPost, "/multipart", web.Action)
+	d.Form = &renameForm{}
+	d.Handle = func(rq *web.Request) web.Response { got.Store(rq.Form().(*renameForm)); return web.NoContent() }
+	register(t, r, routes, d)
+	send := func(token, title string, file bool) *httptest.ResponseRecorder {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, token)
+		mw.WriteField("title", title)
+		if file {
+			fw, _ := mw.CreateFormFile("file", "a.txt")
+			fw.Write([]byte("x"))
+		}
+		mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/multipart", &b)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Origin", testOrigin)
+		return serve(routes, jsonReq(req))
+	}
+	if rec := send("form-p1", "hello", false); rec.Code != http.StatusNoContent || got.Load() == nil || got.Load().Title != "hello" {
+		t.Fatalf("multipart action: %d %s", rec.Code, rec.Body)
+	}
+	got.Store(nil)
+	if rec := send("form-p2", "hello", false); rec.Code != http.StatusForbidden || problem(t, rec).Code != web.CodeForgery || got.Load() != nil {
+		t.Errorf("another peer's token: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("form-p1", "hello", true); rec.Code != http.StatusBadRequest || got.Load() != nil {
+		t.Errorf("file part: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("form-p1", strings.Repeat("a", 2048), false); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversize: %d", rec.Code)
 	}
 }
 

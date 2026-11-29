@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -35,8 +36,24 @@ const (
 type Activator interface {
 	// Live reports whether the session has a live agent.
 	Live(ctx context.Context, session string) bool
-	// Resume makes the session's agent live, once.
+	// Resume makes the session's agent live, once. An error that is a Refusal
+	// answers its Problem; any other is 503.
 	Resume(ctx context.Context, session string) error
+}
+
+// Refusal is a Resume error that refuses the request with its own Problem (no
+// such session, a writer held elsewhere, a broken preset) in place of the 503
+// of a failed activation.
+type Refusal interface {
+	error
+	Problem(rq *Request) *Problem
+}
+
+// Deferring is an Activator that leaves some requests' activation to their
+// handler, whose command checks the request before it resumes the session.
+// For a request Defers reports, the pipeline calls neither Live nor Resume.
+type Deferring interface {
+	Defers(rq *Request) bool
 }
 
 // SetActivator installs a; nil removes it.
@@ -401,8 +418,9 @@ func tooLarge() *Problem {
 }
 
 // readForm reads an Action's whole body, for every method (Request.ParseForm reads
-// none for DELETE): an empty body, or one of application/x-www-form-urlencoded.
-// The body is read until ctx ends, as readAside does.
+// none for DELETE): an empty body, an application/x-www-form-urlencoded form, or a
+// multipart/form-data form of fields only (files go to an Upload route). The body
+// is read until ctx ends, as readAside does.
 func readForm(ctx context.Context, stop func(), req *http.Request) (url.Values, *Problem) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return url.Values{}, nil
@@ -414,7 +432,12 @@ func readForm(ctx context.Context, stop func(), req *http.Request) (url.Values, 
 	if len(b) == 0 {
 		return url.Values{}, nil
 	}
-	if media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type")); media != "application/x-www-form-urlencoded" {
+	media, params, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	switch media {
+	case "application/x-www-form-urlencoded":
+	case "multipart/form-data":
+		return multipartFields(b, params["boundary"])
+	default:
 		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgFormNotURLEncoded}
 	}
 	values, err := url.ParseQuery(string(b))
@@ -422,6 +445,38 @@ func readForm(ctx context.Context, stop func(), req *http.Request) (url.Values, 
 		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgFormUnparsable}
 	}
 	return values, nil
+}
+
+// multipartFields are the fields of the multipart form b, already read under the
+// size limit; a file part is refused.
+func multipartFields(b []byte, boundary string) (url.Values, *Problem) {
+	bad := func(detail string) (url.Values, *Problem) {
+		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: detail}
+	}
+	if boundary == "" {
+		return bad("the multipart form names no boundary")
+	}
+	values := url.Values{}
+	mr := multipart.NewReader(bytes.NewReader(b), boundary)
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			return values, nil
+		}
+		if err != nil {
+			return bad("the form could not be parsed")
+		}
+		if part.FileName() != "" || part.FormName() == "" {
+			_ = part.Close()
+			return bad("an action's multipart form carries named fields only; files go to an upload")
+		}
+		v, err := io.ReadAll(part)
+		_ = part.Close()
+		if err != nil {
+			return bad("the form could not be parsed")
+		}
+		values.Add(part.FormName(), string(v))
+	}
 }
 
 // stopRead returns the stop of readAside and overflow for rq: it sets the
@@ -606,6 +661,9 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if p := r.activator.Load(); p != nil {
 		act = *p
 	}
+	if d, ok := act.(Deferring); ok && e.route.Activation == MayResume && d.Defers(rq) {
+		return nil
+	}
 	if act != nil && act.Live(ctx, sid) {
 		return nil
 	}
@@ -621,6 +679,11 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if err := act.Resume(ctx, sid); err != nil {
 		if p := tooLong(); p != nil {
 			return p
+		}
+		if ref, ok := errors.AsType[Refusal](err); ok {
+			if p := ref.Problem(rq); p != nil {
+				return p
+			}
 		}
 		return &Problem{Status: http.StatusServiceUnavailable, Key: msgSessionResumeFailed, RetryAfter: 5}
 	}

@@ -89,6 +89,9 @@ type Commands interface {
 	Prompt(ctx context.Context, r PromptRequest) (Receipt, error)
 	Continue(ctx context.Context, r ContinueRequest) (Receipt, error)
 	Fork(ctx context.Context, r ForkRequest) (Forked, error)
+	// Resume gives id a live agent, resuming it once however many callers ask
+	// together: the MayResume activation of the session routes.
+	Resume(ctx context.Context, id session.ID) error
 	// Continuation is id's fold with its lease, read at one cut.
 	Continuation(ctx context.Context, id session.ID) (Continuation, error)
 	// CheckModel refuses a model the one provider's routes do not offer (H-5).

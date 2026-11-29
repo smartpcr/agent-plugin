@@ -280,3 +280,57 @@ func TestFailedFlushOwesTheWakeUntilSync(t *testing.T) {
 	default:
 	}
 }
+
+// session.queue: a queued message is edited in place or moved to steering, and
+// withdrawn; one a turn has claimed, or one withdrawn before, is not queued.
+// The fold of the log after a reopen equals the live lists.
+func TestReviseAndWithdrawQueuedMessages(t *testing.T) {
+	_, h := inboxSession(t, memstore.New(), "s-queue")
+	t.Cleanup(func() { h.Close(bg) })
+	in := must(agent.OpenInbox(bg, h))
+	for _, id := range []string{"a", "b", "c", "d"} {
+		must(in.Send(bg, agent.ListNextTurn, userText(id, id)))
+	}
+	ids := func(l agent.List) string {
+		var out []string
+		for _, m := range in.Pending(l) {
+			out = append(out, m.ID+"="+m.Text)
+		}
+		return strings.Join(out, ",")
+	}
+	if m, ok, err := in.ClaimTurn(bg, 1); err != nil || !ok || m.ID != "a" {
+		t.Fatalf("claim = %+v %v %v", m, ok, err)
+	}
+	if _, err := in.Revise(bg, "a", "late", agent.ListNextTurn); !errors.Is(err, agent.ErrNotQueued) {
+		t.Fatalf("revise a claimed message = %v, want not queued", err)
+	}
+	if _, err := in.Revise(bg, "b", "b2", agent.ListNextTurn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Revise(bg, "c", "", agent.ListNextStep); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Withdraw(bg, "d"); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Withdraw(bg, "d"); !errors.Is(err, agent.ErrNotQueued) {
+		t.Fatalf("withdraw twice = %v, want not queued", err)
+	}
+	if _, err := in.Revise(bg, "nope", "x", agent.ListNextTurn); !errors.Is(err, agent.ErrNotQueued) {
+		t.Fatalf("revise unknown = %v, want not queued", err)
+	}
+	if got := ids(agent.ListNextTurn) + "|" + ids(agent.ListNextStep); got != "b=b2|c=c" {
+		t.Fatalf("lists %s, want b=b2|c=c", got)
+	}
+	if _, err := in.Send(bg, agent.ListNextTurn, userText("b", "again")); !errors.Is(err, agent.ErrDuplicateMessage) {
+		t.Fatalf("a revised id is taken: %v", err)
+	}
+	again := must(agent.OpenInbox(bg, h))
+	in = again
+	if got := ids(agent.ListNextTurn) + "|" + ids(agent.ListNextStep); got != "b=b2|c=c" {
+		t.Fatalf("folded lists %s, want b=b2|c=c", got)
+	}
+	if err := in.Withdraw(bg, "c"); err != nil || ids(agent.ListNextStep) != "" {
+		t.Fatalf("withdraw steering c = %v, left %q", err, ids(agent.ListNextStep))
+	}
+}

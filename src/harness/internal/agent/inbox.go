@@ -554,6 +554,10 @@ func (b *Inbox) claimLocked(ctx context.Context, list List, n, turn int, lead ..
 func (b *Inbox) Discard(ctx context.Context, list List, id, cause string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.discardLocked(ctx, list, id, cause)
+}
+
+func (b *Inbox) discardLocked(ctx context.Context, list List, id, cause string) (bool, error) {
 	i := slices.IndexFunc(b.pending[list], func(m InboxMessage) bool { return m.ID == id })
 	if i < 0 {
 		return false, nil
@@ -575,6 +579,70 @@ func (b *Inbox) Discard(ctx context.Context, list List, id, cause string) (bool,
 		return false, fmt.Errorf("agent: discard: flush: %w", err)
 	}
 	return true, nil
+}
+
+// CodeNotQueued is a revision or withdrawal of a message that is not waiting:
+// claimed by a turn, withdrawn before, or never sent.
+const CodeNotQueued Code = "agent/not-queued"
+
+// ErrNotQueued matches a CodeNotQueued refusal with errors.Is.
+var ErrNotQueued = &Error{Code: CodeNotQueued}
+
+// The discard causes of a revision and a withdrawal.
+const (
+	CauseRevised   = "revised"
+	CauseWithdrawn = "withdrawn"
+)
+
+// Revise replaces the queued next-turn message id: with text when text is not
+// "", and on to's end when to is next-step (a move to steering), in its place
+// otherwise. The old item leaves discarded with CauseRevised and the new one,
+// under the same id, arrives in the same group, so a crash keeps one or the
+// other. It runs under the lock a claim takes, so a message a turn has claimed
+// is never revised: that, and any id not queued, is ErrNotQueued.
+func (b *Inbox) Revise(ctx context.Context, id, text string, to List) (Receipt, error) {
+	if to != ListNextTurn && to != ListNextStep {
+		return Receipt{}, errorf(CodeInboxInvalid, "list %q", to)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l := b.pending[ListNextTurn]
+	i := slices.IndexFunc(l, func(m InboxMessage) bool { return m.ID == id })
+	if i < 0 {
+		return Receipt{}, errorf(CodeNotQueued, "message %q is not queued", id)
+	}
+	m := l[i]
+	if text != "" {
+		m.Text = text
+	}
+	if _, err := m.Message(); err != nil {
+		return Receipt{}, errorf(CodeInboxInvalid, "message %q: %v", id, err)
+	}
+	out := Splice{List: ListNextTurn, Position: i, Removed: 1, Outcome: &SpliceOutcome{Kind: OutcomeDiscarded, Cause: CauseRevised}}
+	splices := []Splice{{List: ListNextTurn, Position: i, Removed: 1, Inserted: []InboxMessage{m}, Outcome: out.Outcome}}
+	if to == ListNextStep {
+		splices = []Splice{out, {List: ListNextStep, Position: len(b.pending[ListNextStep]), Inserted: []InboxMessage{m}}}
+	}
+	r, err := b.groupLocked(ctx, "revise", splices, nil)
+	if err != nil {
+		return r, err
+	}
+	return Receipt{MessageID: id, Seq: r.Seq}, nil
+}
+
+// Withdraw discards the waiting message id, from next-turn or next-step, with
+// CauseWithdrawn; it never runs. As with Revise, a claimed or unknown id is
+// ErrNotQueued.
+func (b *Inbox) Withdraw(ctx context.Context, id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range []List{ListNextTurn, ListNextStep} {
+		ok, err := b.discardLocked(ctx, l, id, CauseWithdrawn)
+		if err != nil || ok {
+			return err
+		}
+	}
+	return errorf(CodeNotQueued, "message %q is not queued", id)
 }
 
 func mintMessageID() string {

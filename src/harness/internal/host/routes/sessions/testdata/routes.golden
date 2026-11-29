@@ -1,0 +1,16 @@
+home GET / kind=page access=owner() activation=0 params=
+session.attachment GET /sessions/{sid}/attachments/{ref} kind=download access=on(session:sid,opaque:ref) activation=0 params=sid,ref
+session.cancel POST /sessions/{sid}/cancel kind=action access=on(session:sid) activation=1 params=sid
+session.complete GET /sessions/{sid}/completions/{kind} kind=fragment access=on(session:sid,opaque:kind) activation=0 params=sid,kind
+session.create POST /sessions kind=action access=on() activation=0 params=
+session.delete DELETE /sessions/{sid} kind=action access=on(session:sid) activation=0 params=sid guard=owner
+session.fork POST /sessions/{sid}/fork kind=action access=on(session:sid) activation=0 params=sid
+session.history GET /sessions/{sid}/events kind=fragment access=on(session:sid) activation=0 params=sid
+session.list GET /sessions kind=list access=on() activation=0 params=
+session.model PUT /sessions/{sid}/model kind=action access=on(session:sid) activation=2 params=sid
+session.open GET /sessions/{sid} kind=page access=on(session:sid) activation=0 params=sid
+session.prompt POST /sessions/{sid}/prompt kind=action access=on(session:sid) activation=2 params=sid
+session.queue PUT /sessions/{sid}/inbox/{mid} kind=action access=on(session:sid,opaque:mid) activation=2 params=sid,mid
+session.rename PUT /sessions/{sid}/title kind=action access=on(session:sid) activation=2 params=sid
+session.unqueue DELETE /sessions/{sid}/inbox/{mid} kind=action access=on(session:sid,opaque:mid) activation=2 params=sid,mid
+session.upload POST /sessions/{sid}/uploads kind=upload access=on(session:sid) activation=0 params=sid

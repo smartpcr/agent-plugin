@@ -2,8 +2,10 @@ package ui
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The zero View fails without output; a view made through the seam renders into a
@@ -23,6 +25,30 @@ func TestViewSeam(t *testing.T) {
 	}
 	if string(trusted("<i>").HTML()) != "<i>" {
 		t.Fatal("HTML lost the text")
+	}
+}
+
+// The placeholders' data types hold no body (M3-C-1): every string field is a
+// kind, an id or a candidate, so no model or tool text can be drawn through them.
+func TestPlaceholderDataHasNoBody(t *testing.T) {
+	allowed := map[string]bool{"Kind": true, "Session": true, "ID": true, "Notice": true, "Items": true}
+	for _, typ := range []reflect.Type{reflect.TypeFor[EventMarks](), reflect.TypeFor[EventMark](),
+		reflect.TypeFor[SessionMarks](), reflect.TypeFor[SessionMark](), reflect.TypeFor[Completions]()} {
+		for f := range typ.Fields() {
+			name := strings.ToLower(f.Name)
+			for _, banned := range []string{"body", "text", "content", "title", "message", "payload"} {
+				if strings.Contains(name, banned) {
+					t.Errorf("%s.%s is a body field", typ.Name(), f.Name)
+				}
+			}
+			if k := f.Type.Kind(); (k == reflect.String || k == reflect.Slice && f.Type.Elem().Kind() == reflect.String) && !allowed[f.Name] {
+				t.Errorf("%s.%s is a free text field", typ.Name(), f.Name)
+			}
+		}
+	}
+	h, err := EventsPlaceholder().Render(Req{}, EventMarks{Session: "s1", Events: []EventMark{{Kind: "<b>", Seq: 3, Time: time.Unix(0, 0)}}})
+	if err != nil || !strings.Contains(h.String(), "&lt;b&gt;") || !strings.Contains(h.String(), `data-seq="3"`) {
+		t.Fatalf("events: %q, %v", h, err)
 	}
 }
 

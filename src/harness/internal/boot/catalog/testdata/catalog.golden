@@ -14,6 +14,7 @@ host.auth               A18   auth.Config              host.auth                
 host.conversation       A18   conversation.Config      host.conversation                                -     all
 host.launch             A18   launch.Config            host.launch                                      -     all
 host.listen             A18   listen.Config            host.listen                                      -     all
+host.routes.sessions    A18   sessions.Config          -                                                -     all
 host.routes.workspaces  A18   workspaces.Config        -                                                -     all
 host.sharing            A18   sharing.Config           -                                                -     all
 host.stream             A18   -                        host.stream                                      -     all

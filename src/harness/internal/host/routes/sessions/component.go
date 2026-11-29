@@ -1,0 +1,120 @@
+package sessions
+
+import (
+	"context"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+)
+
+// Name is the component's catalogue name.
+const Name = "host.routes.sessions"
+
+// Config configures the component; it has no fields yet.
+type Config struct{}
+
+// QueueKey and FilesKey are where the component finds the queue and the
+// file-completion backends. No component provides them yet (operator answer
+// deferred-route-backends: 503 until a later stage adds the backends).
+var (
+	QueueKey = cordis.NewServiceKey[Queue]("host.routes.sessions.queue")
+	FilesKey = cordis.NewServiceKey[FileSource]("host.routes.sessions.files")
+)
+
+// Component is host.routes.sessions: it registers Routes on the host.web table
+// (web.Key) as its effect, so unloading it removes them, and installs their
+// Activator, so a MayResume route resumes a stored session. The conversation
+// commands, the session store and its query, the title service, the agents
+// and the workspace registry are the ones the tree provides when a request
+// runs. The queue and file-completion backends are looked up at QueueKey and
+// FilesKey, which a later stage provides; until then session.queue,
+// session.unqueue and completions/file answer 503, as do upload and
+// attachment, for which no attachment store is provided yet.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	t := &tree{ctx: ctx}
+	d := Deps{
+		Commands:   func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
+		Query:      t.query,
+		Store:      func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) },
+		Titles:     func() (*title.Service, bool) { return title.Key.Lookup(ctx) },
+		Agents:     func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
+		Workspaces: t.workspaces,
+		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
+		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
+		Log:        ctx.Logger().Errorf,
+	}
+	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {
+		return err
+	}
+	_, err = ctx.Effect("session activator", func() (cordis.Disposer, error) {
+		routes.SetActivator(Activator(d))
+		return func() error { routes.SetActivator(nil); return nil }, nil
+	})
+	return err
+}, cordis.WithInject(web.Key.Name()))
+
+// tree reads the services of the component's tree on each request; the
+// workspace registry is opened once per database.
+type tree struct {
+	ctx *cordis.Context
+
+	mu  sync.Mutex
+	db  kv.DB
+	reg *workspace.Registry
+}
+
+// query reads the tree's session store, grouped by and filtered with the home
+// database's workspace registry when there is one.
+func (t *tree) query() (*query.Service, bool) {
+	st, ok := session.StoreKey.Lookup(t.ctx)
+	if !ok || st == nil {
+		return nil, false
+	}
+	reg, err := t.registry(context.Background())
+	if err != nil {
+		t.ctx.Logger().Errorf("routes/sessions: open the workspace registry: %v", err)
+		return nil, false
+	}
+	return query.New(st, query.WithWorkspaces(reg)), true
+}
+
+// workspaces is the home database's workspace registry, when there is one.
+func (t *tree) workspaces() (*workspace.Registry, bool) {
+	reg, err := t.registry(context.Background())
+	if err != nil {
+		t.ctx.Logger().Errorf("routes/sessions: open the workspace registry: %v", err)
+		return nil, false
+	}
+	return reg, reg != nil
+}
+
+func (t *tree) registry(ctx context.Context) (*workspace.Registry, error) {
+	db, ok := kv.DBKey.Lookup(t.ctx)
+	if !ok || db == nil {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reg != nil && t.db == db {
+		return t.reg, nil
+	}
+	reg, err := workspace.Open(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	t.db, t.reg = db, reg
+	return reg, nil
+}

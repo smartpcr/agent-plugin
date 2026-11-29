@@ -234,6 +234,10 @@
     "name": "ui.shell"
   },
   {
+    "id": "host.routes.sessions",
+    "name": "host.routes.sessions"
+  },
+  {
     "id": "host.routes.workspaces",
     "name": "host.routes.workspaces"
   }
