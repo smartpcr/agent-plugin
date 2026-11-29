@@ -472,9 +472,13 @@ and no scenario reads or edits them.
   And a layer (not the --replay flag) inserting
     {id: replay, name: llm.replay, config: {scenario: <one-turn dir>, requests: <tmp>/requests}}
     and {id: attach, name: storage.attachments}
+  And the same layer applying the established test-local merge
+    {id: preset.standard, name: agent.preset, merge: {children: {shellexec.tools: null}}}
+    (the storage6-seed/layer.yml form; the shipped preset stays Broken without it, E2E-G7-08)
   When "dsh --home <home> --layer <layer> headless --attach a.png --attach b.png describe the images"
     runs in <ws> with no --replay flag
-  Then it exits 0
+  Then the standard preset revision reported for the session is usable (not Broken) before the turn
+  And it exits 0
   And <home>/blobs/v1/names/ holds exactly two attachments
   And <home>/cache/request-images/ holds exactly two owner-only files
   And <tmp>/requests/000.json carries two image parts, a.png's before b.png's, followed by the task text
@@ -539,22 +543,26 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
 - **CI runner**: GitHub-hosted `ubuntu-latest` and `windows-latest`, the `harness` job matrix of `.github/workflows/ci.yml`. The `s17` job's own runner (`[self-hosted, linux, dsh-e1, dsh-signed-in-claude, dsh-signed-in-copilot]`) is only parsed as text here, never used.
 - **Secrets**: none. `s17.env` and `guarded-dh-s-16.env` are committed data and are scanned by `modelKeyRefs` to prove they hold no credential or model-key name.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: the driver tests build a testhook `dsh`, `dsh-scenario-driver` (`-tags testhook,e2e`) and the G2-owned `claude-stub` (`-tags e2e`, installed as `claude` in `<tmp>/stub/`) in `TestMain` into `t.TempDir()`; the stub plays a committed fixture so STORE-2's templates run without an installed, signed-in or networked Claude client. `serve` is started asynchronously, awaited for readiness under a deadline and killed and reaped in `t.Cleanup`; it listens on `127.0.0.1:0`; the scripted model is `llm.replay`; the store is the embedded SQLite `<home>/dsh.db`. Shell round-trips use the gate host's own shell (`cmd /C` and `powershell.exe` on Windows, `sh -c` on Linux), which is part of the OS image. A second shell (`pwsh` on Linux, `sh` on Windows) and `shellcheck` are optional and covered only by `@informational` scenarios. `GITHUB_ENV` is a temp file. Nothing reads a connection env var.
+- **Gate provisioning**: the driver tests build a testhook `dsh`, `dsh-scenario-driver` (`-tags testhook,e2e`) and the G2-owned `claude-stub` (`-tags e2e`, installed as `claude` in `<tmp>/stub/`) in `TestMain` into `t.TempDir()`; the stub plays a committed fixture so STORE-2's templates run without an installed, signed-in or networked Claude client. `serve` is started asynchronously, awaited for readiness under a deadline and killed and reaped in `t.Cleanup`; `delete-begin` is likewise started asynchronously, read until `chunk=1` and then killed and reaped; the FS-3 editor script is started and stopped by the test through its `<stop>` file (FS-3 has no driver templates); it listens on `127.0.0.1:0`; the scripted model is `llm.replay`; the store is the embedded SQLite `<home>/dsh.db`. Shell round-trips use the gate host's own shell (`cmd /C` and `powershell.exe` on Windows, `sh -c` on Linux), which is part of the OS image. A second shell (`pwsh` on Linux, `sh` on Windows) and `shellcheck` are optional and covered only by `@informational` scenarios. `GITHUB_ENV` is a temp file. Nothing reads a connection env var.
 
 ### Scenarios
 
 #### Feature: G2 -- the guarded STORE and FS-3 inputs resolve to a real driver (Stage 3.1)
 
-- **Scenario:** E2E-G2-01 Every STORE and FS-3 input has a driver template `@required @proof:service:filesystem`
+- **Scenario:** E2E-G2-01 Every STORE and FS-3 input has a committed value of the right shape `@required @proof:service:filesystem`
   ```gherkin
   Given the scenario sources of DH-E-STORE-1, DH-E-STORE-2, DH-E-STORE-6 and DH-E-FS-3
   And the committed tools/harness-gate/inputs/guarded-dh-s-16.env
   When guarded.Inputs derives the needed DSH_SCENARIO_STORE1_*, STORE2_*, STORE6_* and FS3_* names
     and inputs.Load decodes the file
   Then every derived name has exactly one entry and no entry is unneeded
-  And every value's first word is "dsh-scenario-driver", except FS3_EDITOR, which names the committed
-    editor script beside the env file
-  And STORE-2's START template inserts llm.testkit-claude-code with the claude path the driver resolves
+  And every STORE1_*, STORE2_* and STORE6_* value is a command template whose first word is
+    "dsh-scenario-driver"
+  And the FS3_* values are not driver commands: FS3_EDITOR names the committed editor script
+    beside the env file, FS3_LAYER is a layer template, FS3_ROUTE and FS3_MODEL are identifiers,
+    and FS3_LOCK_TIMEOUT is a Go duration (shapes checked in E2E-G2-09c)
+  And STORE-2's START template inserts llm.testkit-claude-code and leaves the claude program to the
+    driver's exec.LookPath
   ```
 
 - **Scenario Outline:** E2E-G2-02 The inputs grammar refuses ambiguous lines `@required @proof:in-process`
@@ -680,21 +688,49 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
   `claude` (`claude.exe` on Windows). The stub plays the committed one-turn fixture
   `internal/testkit/scenariodriver/testdata/claude-stub.jsonl` in the claude stream-json
   line format and opens no socket. It does not depend on G1's `claude-standin`.
+  The STORE inputs are command templates over `{home}`, `{proc}`, `{session}`,
+  `{workspace}` and `{prompt}` (readers: `store_two_process_scenario_test.go:124-129`,
+  `store_crash_recovery_scenario_test.go:56-61`, `store_deletion_scenario_test.go:175-182`).
+  Each template has one of three lifecycle kinds, and the test drives each kind
+  differently. Only `short` commands are required to exit 0:
+
+  | Kind | Inputs | How the test runs it | Pass condition |
+  |---|---|---|---|
+  | `start` (foreground until its child exits) | `STORE1_START`, `STORE2_START`, `STORE6_START` | `exec.Cmd.Start`; a `t.Cleanup` registered at once that runs the id's `KILL` template and then `Wait`s the process | readiness within 30 s: `{home}.driver/{proc}.json` exists, decodes, and its `dshPid` is alive. The process's own exit status is never asserted as success; it ends because `KILL` ended its child |
+  | `long` (runs until killed) | `STORE6_DELETE_BEGIN` | `exec.Cmd.Start` with stdout piped; the test reads lines until `chunk=1` (30 s deadline), then runs `STORE6_KILL` and `Wait`s the worker | `chunk=1` seen; after `KILL` the worker has exited and `Wait` returns within 30 s. An exit by kill is the expected outcome, recorded as "terminated", not "passed" |
+  | `short` | `STORE1_PID`, `_CREATE`, `_RESUME`, `_BEGIN`, `_KILL`; `STORE2_PROMPT`, `_REQUEST`, `_RESUME`, `_KILL`, `_DELETE`; `STORE6_CREATE`, `_FORK`, `_IMAGES`, `_LARGE`, `_DELETE`, `_KILL` | `exec.CommandContext` with a 30 s deadline, `Run`, one after another | exit 0 and the documented output line (`pid=`, `session=`, `fork=`, `image=`) |
+
   ```gherkin
-  Given each START and verb template of guarded-dh-s-16.env with placeholders expanded to temp values
+  Given the STORE-1, STORE-2 and STORE-6 templates of guarded-dh-s-16.env with placeholders
+    expanded to temp values ({home} a fresh temp home per id, {workspace} a temp workspace)
   And a child PATH of exactly <tmp>/bin (driver), <tmp>/stub (claude-stub as "claude") and the OS
     system directory (C:\Windows\System32 or /usr/bin:/bin), so no installed claude can be found
+  And CLAUDE_STUB_LOG=<tmp>/stub.log, so the stub appends one line (argv and cwd) per invocation
   And HOME, CLAUDE_CONFIG_DIR and DSH_HOME pointed at empty temp dirs and every modelKeyRefs name unset
-  When, for each scenario id in [STORE-1, STORE-2, STORE-6, FS-3], the test starts its START
-    template with "cmd /C" on a Windows gate host or "sh -c" on a Linux gate host asynchronously
-    (exec.Cmd.Start) and registers a t.Cleanup that runs the kill template and reaps the process
-  And it waits, under a 30 s deadline, for {home}.driver/{proc}.json to exist and the pid template to exit 0
-  And it then runs that id's verb templates in their scenario order, each awaited with a 30 s deadline
-  Then every verb template exits 0 and dsh-scenario-driver was found without a path
-  And for STORE-2 the state file's layer names llm.testkit-claude-code with program <tmp>/stub/claude,
-    the stub's recorded invocation count is at least 1, and its reply text appears in the prompt output
-  And after cleanup no driver, dsh or stub pid started by the test is alive
+  And every template is run through "cmd /C" on a Windows gate host or "sh -c" on a Linux gate host
+
+  When STORE-1 runs START (start), PID, CREATE, RESUME, BEGIN (short) and KILL (short)
+  Then START was ready within 30 s, every short command exited 0, and after KILL the
+    driverPid and dshPid of the state file are gone and START's process has been reaped
+
+  When STORE-2 runs START (start), PROMPT and REQUEST (short), KILL (short), START again (start),
+    RESUME (short), KILL (short) and DELETE (short, no host running)
+  Then every short command exited 0
+  And <tmp>/stub.log has at least one line whose argv[0] is <tmp>/stub/claude (or claude.exe)
+  And PROMPT's output carries the reply text of claude-stub.jsonl
+  And REQUEST prints at least one model request for the session
+
+  When STORE-6 runs START (start), CREATE, FORK, IMAGES and LARGE (short), DELETE_BEGIN (long)
+    until "chunk=1", KILL (short), then DELETE (short)
+  Then every short command exited 0, IMAGES printed image=<abs path> lines, DELETE_BEGIN
+    printed chunk=1 and was terminated by KILL, and DELETE removed the session's rows
+
+  Then dsh-scenario-driver was always found without a path
+  And after every t.Cleanup no driver, dsh, delete worker or stub pid started by the test is alive
   ```
+  The proof that STORE-2 used the stub is the stub's own invocation log and its reply
+  text, not a state-file field: the state file holds only `proc`, `driverPid`, `dshPid`,
+  `addr`, `token`, `home` and `startedAt` (architecture.md sec. 4.3).
 
 - **Scenario:** E2E-G2-09b The committed STORE-2 template names the production route, unchanged by the test `@required @proof:service:filesystem`
   ```gherkin
@@ -707,6 +743,33 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
   Running STORE-2 against the real signed-in `claude` is the operators' guarded run on the
   WSL runner, outside this story (pin 2); no scenario here installs, signs in to or calls a
   live model.
+
+- **Scenario:** E2E-G2-09c The FS-3 inputs have the shapes their reader consumes, with a test-owned editor lifecycle `@required @proof:service:os-process`
+
+  DH-E-FS-3's reader (`src/harness/internal/testkit/scenarios/fs_two_process_scenario_test.go:68-86`)
+  launches its own two `dsh` processes through `startSDK`. It takes no START, PID or KILL
+  template and does not use the driver. Its five inputs are: `FS3_EDITOR`, an executable
+  run as `<editor> <file> <log> <stop>`; `FS3_LAYER`, a layer template over `{scenario}`,
+  `{route}`, `{model}` and `{locks}`; `FS3_ROUTE` and `FS3_MODEL`, plain identifiers; and
+  `FS3_LOCK_TIMEOUT`, a Go duration. This scenario checks each shape and runs the
+  committed editor as the reader would. It does not run DH-E-FS-3.
+  ```gherkin
+  Given the FS3_* entries of guarded-dh-s-16.env decoded by inputs.Load
+  Then FS3_LOCK_TIMEOUT parses with time.ParseDuration
+  And FS3_ROUTE and FS3_MODEL are non-empty identifiers with no space or path separator
+  When FS3_LAYER is expanded with scenario=<tmp>/s, route=<FS3_ROUTE>, model=<FS3_MODEL>, locks=<tmp>/locks
+    and decoded by the boot/profile layer decoder
+  Then it inserts exactly one llm.replay item with config scenario, route and model equal to the
+    expanded values, and its configuration places file locks under <tmp>/locks
+  Given FS3_EDITOR resolved beside the env file, a temp file <f> holding the FS-3 anchor line,
+    a log path <log> and a stop path <stop> that does not exist yet
+  When the test starts "<editor> <f> <log> <stop>" asynchronously through the gate host's shell
+    and registers a t.Cleanup that creates <stop> and reaps the process
+  And after at least five save lines appear in <log> (10 s deadline) it creates <stop>
+  Then the editor exits 0 within 10 s
+  And every <log> line matches "<RFC 3339 start> <RFC 3339 end> <64 hex sha256>"
+  And <f> still holds exactly the anchor line (each save wrote back what it read)
+  ```
 
 - **Scenario:** E2E-G2-10 The guarded build step builds the driver beside `DSH_BIN` `@required @proof:in-process`
   ```gherkin
@@ -1131,7 +1194,7 @@ K19). All four are independent of every other gap and of each other. Answers use
 | G3 | 1.2 | E2E-G3-01..12 | DH-E-TOOLCHAIN-1 record/replay; DH-E-TOOLCHAIN-2 replay clause |
 | G6 | 2.1 | E2E-G6-01..08 | DH-E-CONTEXT-2 |
 | G7 | 2.2 | E2E-G7-01..10, E2E-G7-07b | DH-E-STORAGE-6 |
-| G2 | 3.1 | E2E-G2-01..11, E2E-G2-02b, E2E-G2-09b | DH-E-STORE-1, STORE-2 (WSL), STORE-6, DH-E-FS-3 (guarded) |
+| G2 | 3.1 | E2E-G2-01..11, E2E-G2-02b, E2E-G2-09b, E2E-G2-09c | DH-E-STORE-1, STORE-2 (WSL), STORE-6, DH-E-FS-3 (guarded) |
 | G10 | 3.2 | E2E-G10-01..09 | S17 job dispatch |
 | G4 | 4.1 | E2E-G4-01..05 | DH-E-HOST-4 load, panic, fault, twelve-failure legs |
 | G5 | 4.2 | E2E-G5-01..04 | DH-E-EXEC-1, DH-E-EXEC-10 (owner, limits) |
