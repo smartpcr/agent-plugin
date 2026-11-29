@@ -1,0 +1,579 @@
+//go:build e2e
+
+package e2e
+
+// Step definitions of
+// dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product.feature:
+// C84, ui/product -- the assembled web product (Stage 4.12; TC-14g, TC-14a,
+// TC-14s, DH-T-WEBAPP-1, DH-T-WEBAPP-2).
+// Proof, scenario 1: golden. The shipped web profile is composed from its real
+// bundle layers and compared with the web section of the committed
+// internal/boot/profile/testdata/composed.golden; then the same profile is
+// booted in-process by boot.Run on a temp home (port 0, no launch link) with one
+// probe component that captures the C69 inventory, which must list exactly the
+// composed components.
+// Proof, scenario 2: service:dsh-process. This checkout's ./cmd/dsh is built
+// into a temp dir (testkit/dshbin, testkit/launcher.Build) and started by
+// testkit/launcher as `dsh web --port 0 --no-open` on a testkit/temphome home,
+// on the pseudo-terminal this test binary hosts (tchHostTerminal: host.launch
+// prints its link only on a character device), and reaped at scenario end; the
+// link is awaited with testkit/procwait. Nothing reads DSH_BROWSER or calls
+// browser.Require, and nothing is skipped.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cucumber/godog"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+)
+
+// awpOuterT is the test running the suite.
+var awpOuterT *testing.T
+
+// awpGoldenDir is where the profile package's golden test (TC-14g) writes the
+// committed composition of every shipped profile.
+var awpGoldenDir = filepath.Join("..", "..", "..", "internal", "boot", "profile", "testdata")
+
+// awpTB is the scenario-scoped testing.TB (dcaTB) whose temp dirs are short:
+// dsh web binds its control socket at <home>/run/web-<hash>.sock, and a temp
+// dir named after this suite's long test name passes the length limit of a
+// Unix socket address.
+type awpTB struct{ *dcaTB }
+
+func (t awpTB) TempDir() string {
+	dir, err := os.MkdirTemp("", "awp")
+	if err != nil {
+		t.Fatalf("short temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// awpEntry is one composed component as the inventory names it: the tree id
+// and the component.
+type awpEntry struct{ id, name string }
+
+type awpState struct {
+	t awpTB
+
+	// Scenario 1.
+	def      profile.Definition
+	layers   []loader.Layer
+	listed   string
+	section  string
+	composed []awpEntry
+	app      *launch.Control
+	done     chan int
+	stderr   *testkit.Buffer
+	captured chan *cordis.Context
+	inv      inventory.Inventory
+	active   []awpEntry
+
+	// Scenario 2.
+	bin    string
+	root   string
+	host   *launcher.Host
+	out    string
+	link   string
+	client *http.Client
+	resp   *http.Response
+	body   string
+}
+
+// ---- Scenario 1: composition equals inventory ----
+
+func (s *awpState) composeProfile(name string) error {
+	def, err := profile.Lookup(name)
+	if err != nil {
+		return err
+	}
+	layers, err := profile.BundleLayers(def)
+	if err != nil {
+		return fmt.Errorf("%s bundle layers: %w", name, err)
+	}
+	s.def, s.layers = def, layers
+	return nil
+}
+
+func (s *awpState) listComposition() error {
+	tree, issues, err := profile.Compose(s.def, s.layers)
+	if err != nil || len(issues) > 0 {
+		return fmt.Errorf("%s does not compose: %v %v", s.def.Name, err, issues)
+	}
+	got, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return err
+	}
+	s.listed = string(got)
+	return nil
+}
+
+func (s *awpState) equalsGoldenSection(name, file string) error {
+	section, err := awpSection(filepath.Join(awpGoldenDir, file), name)
+	if err != nil {
+		return err
+	}
+	s.section = section
+	if s.listed != section {
+		return fmt.Errorf("%s composes to\n%s\nwant its section of %s\n%s", name, s.listed, file, section)
+	}
+	return nil
+}
+
+func (s *awpState) sectionHoldsComponents(name, file string) error {
+	var golden []loader.EntryOptions
+	if err := json.Unmarshal([]byte(s.section), &golden); err != nil {
+		return fmt.Errorf("the %s section of %s is not a tree: %w", name, file, err)
+	}
+	s.composed = awpEntriesOf(golden)
+	if len(s.composed) == 0 {
+		return fmt.Errorf("the %s section of %s holds no enabled component", name, file)
+	}
+	return nil
+}
+
+func (s *awpState) bootWithProbe(name string) error {
+	if name != s.def.Name {
+		return fmt.Errorf("booting %q but %q was composed", name, s.def.Name)
+	}
+	homeDir := temphome.Dir(s.t)
+	root := filepath.Dir(homeDir)
+	overlay := filepath.Join(root, "overlay.yml")
+	temphome.Write(s.t, overlay, "- insert:\n    - id: probe\n      name: x.capture\n"+
+		"- id: host.listen\n  name: host.listen\n  merge:\n    port: 0\n"+
+		"- id: host.launch\n  name: host.launch\n  merge:\n    open: false\n    print: false\n")
+	s.captured = make(chan *cordis.Context, 1)
+	capture := catalog.Item{Name: "x.capture", Component: cordis.Define("x.capture", func(c *cordis.Context, _ struct{}) error {
+		select {
+		case s.captured <- c:
+		default:
+		}
+		return nil
+	}, cordis.WithInject(inventory.Key.Name()))}
+	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{capture})...)
+	if err != nil {
+		return err
+	}
+	s.app = launch.NewApp()
+	s.stderr = &testkit.Buffer{}
+	opts := boot.Options{
+		Request: launch.Request{Args: []string{"dsh", name}, Cwd: root, Home: homeDir, Profile: name, Overlays: []string{overlay}},
+		Profile: s.def,
+		Catalog: cat,
+		App:     s.app,
+		Stderr:  s.stderr,
+	}
+	s.done = make(chan int, 1)
+	var wg sync.WaitGroup
+	s.t.Cleanup(wg.Wait)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.done <- boot.Run(context.Background(), opts)
+	}()
+	app := s.app
+	s.t.Cleanup(func() { app.Stop(launch.Requested, output.OK) })
+	return nil
+}
+
+func (s *awpState) reachesReady() error {
+	select {
+	case <-s.app.Ready():
+	case status := <-s.done:
+		return fmt.Errorf("web ended with %d before ready:\n%s", status, s.stderr.String())
+	case <-time.After(2 * time.Minute):
+		return fmt.Errorf("web never reached ready:\n%s", s.stderr.String())
+	}
+	var c *cordis.Context
+	select {
+	case c = <-s.captured:
+	case <-time.After(30 * time.Second):
+		return fmt.Errorf("the inventory probe never ran:\n%s", s.stderr.String())
+	}
+	inv, err := inventory.Key.Get(c)
+	if err != nil {
+		return err
+	}
+	s.inv = inv
+	s.active = nil
+	for _, e := range inv.List() {
+		if e.Kind == inventory.KindComponent && e.Component != "probe" {
+			s.active = append(s.active, awpEntry{e.Component, e.Name})
+		}
+	}
+	awpSort(s.active)
+	return nil
+}
+
+func (s *awpState) composedAllActive() error {
+	var missing []string
+	for _, w := range s.composed {
+		if !slices.Contains(s.active, w) {
+			missing = append(missing, w.id+" ("+w.name+")")
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("composed entries not active in the inventory: %s\nhost log:\n%s", strings.Join(missing, ", "), s.stderr.String())
+	}
+	return nil
+}
+
+func (s *awpState) noExtraActive() error {
+	var extra []string
+	for _, l := range s.active {
+		if !slices.Contains(s.composed, l) {
+			extra = append(extra, l.id+" ("+l.name+")")
+		}
+	}
+	if len(extra) > 0 {
+		return fmt.Errorf("the inventory lists components the composition does not hold: %s", strings.Join(extra, ", "))
+	}
+	if len(s.active) != len(s.composed) {
+		return fmt.Errorf("the inventory lists %d components, the composition %d", len(s.active), len(s.composed))
+	}
+	return nil
+}
+
+func (s *awpState) pluginsNotAvailable(want string) error {
+	if s.inv.Plugins().Available {
+		return fmt.Errorf("the inventory's plugin part is available before EXT-4 (H-9)")
+	}
+	// The feature's quoted text anchors the English entry; every language is
+	// then checked against its own translation of that same key.
+	if en := msg.Table("en")[msg.InventoryPluginsNotAvailableYet]; !strings.Contains(en, want) {
+		return fmt.Errorf("the en entry %s reads %q, which does not contain %q", msg.InventoryPluginsNotAvailableYet, en, want)
+	}
+	for _, lang := range ui.Langs {
+		html, err := inventory.PluginsView.HTML(ui.Req{Lang: lang}, s.inv.Plugins())
+		if err != nil {
+			return err
+		}
+		text := msg.Table(lang)[msg.InventoryPluginsNotAvailableYet]
+		if text == "" || !strings.Contains(html.String(), text) {
+			return fmt.Errorf("%s: the plugin part does not read %q:\n%s", lang, text, html)
+		}
+	}
+	return nil
+}
+
+// ---- Scenario 2: URL only after readiness ----
+
+func (s *awpState) buildDsh() error {
+	mod, err := dshbin.ModuleDir()
+	if err != nil {
+		return err
+	}
+	s.bin = launcher.Build(s.t, mod, dshbin.DshPackage)
+	if fi, err := os.Stat(s.bin); err != nil || fi.IsDir() {
+		return fmt.Errorf("no dsh binary at %s: %v", s.bin, err)
+	}
+	return nil
+}
+
+func (s *awpState) seedHome(sid, text string) error {
+	s.root = temphome.New(s.t).Root()
+	ctx := context.Background()
+	st, err := sqlite.OpenHome(ctx, home.New(s.root))
+	if err != nil {
+		return fmt.Errorf("open storage.db: %w", err)
+	}
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	defer r.Dispose()
+	h, err := session.NewService(r, st, session.Config{}).Create(ctx, nil,
+		session.CreateOptions{Header: session.Header{ID: sid, Cwd: s.t.TempDir()}})
+	if err != nil {
+		_ = st.Close(ctx)
+		return fmt.Errorf("create %s: %w", sid, err)
+	}
+	user, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock(text))
+	if err != nil {
+		return err
+	}
+	draft, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user})
+	if err != nil {
+		return err
+	}
+	if _, err := h.Append(ctx, draft); err != nil {
+		return fmt.Errorf("append: %w", err)
+	}
+	if err := h.Close(ctx); err != nil {
+		return fmt.Errorf("close %s: %w", sid, err)
+	}
+	return st.Close(ctx)
+}
+
+func (s *awpState) startDsh(cmdline string) error {
+	args := strings.Fields(cmdline)
+	if len(args) == 0 || args[0] != "dsh" {
+		return fmt.Errorf("not a dsh command line: %q", cmdline)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	argv := append([]string{self, "--home", s.root}, args[1:]...)
+	s.host = launcher.Spawn(s.t, launcher.Program{
+		Argv: argv,
+		Env:  []string{tchTerminalEnv + "=" + s.bin, "DSH_HOME=" + s.root},
+	})
+	h := s.host
+	s.t.Cleanup(func() { _ = h.Stop() })
+	return nil
+}
+
+func (s *awpState) linkPrinted() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	exited := false
+	err := procwait.Poll(ctx, func() bool {
+		s.out = tchControl.ReplaceAllString(s.host.Stderr.String(), "")
+		s.link = tchLaunchLink.FindString(s.out)
+		select {
+		case <-s.host.Process.Exited():
+			exited = true
+		default:
+		}
+		return s.link != "" || exited
+	})
+	if err != nil || s.link == "" {
+		return fmt.Errorf("dsh web printed no launch link (exited=%v, %v):\nstdout:\n%s\nterminal:\n%s", exited, err, s.host.Stdout.String(), s.out)
+	}
+	return nil
+}
+
+func (s *awpState) immediateGet(path string) error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+	s.client = &http.Client{Transport: &http.Transport{}, Jar: jar, Timeout: 20 * time.Second}
+	s.t.Cleanup(s.client.CloseIdleConnections)
+	resp, err := s.client.Get(s.link)
+	if err != nil {
+		return fmt.Errorf("the first request through the printed link failed: %w", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	s.resp, s.body = resp, string(body)
+	if resp.StatusCode != http.StatusOK || resp.Request.URL.Path != path {
+		return fmt.Errorf("the printed link led to %s answering %d, want %s answering 200:\n%s", resp.Request.URL, resp.StatusCode, path, body)
+	}
+	return nil
+}
+
+func (s *awpState) isShellPage() error {
+	for _, mark := range []string{`<nav id="nav"`, `<header id="header">`, `<main id="main">`} {
+		if !strings.Contains(s.body, mark) {
+			return fmt.Errorf("GET / is not the shell page: no %s in\n%s", mark, s.body)
+		}
+	}
+	return nil
+}
+
+func (s *awpState) readinessBeforeLink(line string) error {
+	ready := strings.Index(s.out, line)
+	at := strings.Index(s.out, s.link)
+	if ready < 0 || at < 0 || ready > at {
+		return fmt.Errorf("the host log does not show readiness (%q) before the URL line:\n%s", line, s.out)
+	}
+	return nil
+}
+
+func awpGeneralMark() string {
+	return `data-held-open="H-22">` + msg.Table("en")[msg.ThemeGeneralNotAvailableYet] + `</p>`
+}
+
+func (s *awpState) shellMarksGeneral() error {
+	if want := awpGeneralMark(); !strings.Contains(s.body, want) {
+		return fmt.Errorf("GET / does not mark H-22 (%s):\n%s", want, s.body)
+	}
+	return nil
+}
+
+func (s *awpState) sessionPageChips(sid, text string) error {
+	base := strings.TrimSuffix(s.resp.Request.URL.String(), "/")
+	resp, err := s.client.Get(base + "/sessions/" + sid)
+	if err != nil {
+		return err
+	}
+	page, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET /sessions/%s answered %d:\n%s", sid, resp.StatusCode, page)
+	}
+	// H-8 is said once per transcript, beside the live region, never per
+	// message (#345 review): the user node holds only its text.
+	html := string(page)
+	user := `<div class="t-user">` + text + `</div></article>`
+	chips := `<div id="transcript-live" class="transcript-live"></div><p class="not-available-yet" id="transcript-chips" data-held-open="H-8">` +
+		msg.Table("en")[msg.TranscriptChipsNotAvailableYet] + `</p>`
+	for _, want := range []string{user, chips, awpGeneralMark()} {
+		if !strings.Contains(html, want) {
+			return fmt.Errorf("the session page does not draw %s:\n%s", want, page)
+		}
+	}
+	if n := strings.Count(html, `data-held-open="H-8"`); n != 1 {
+		return fmt.Errorf("the session page marks H-8 %d times, want once:\n%s", n, page)
+	}
+	if strings.Index(html, user) > strings.Index(html, chips) {
+		return fmt.Errorf("the session page marks H-8 before the transcript, want after:\n%s", page)
+	}
+	return nil
+}
+
+// ---- helpers ----
+
+// awpSection is the named profile's tree as the golden at path holds it: the
+// lines under "# <name>" up to the next profile's header, comments dropped.
+func awpSection(path, name string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	headers := map[string]bool{}
+	for _, d := range profile.Definitions() {
+		headers["# "+d.Name] = true
+	}
+	var out []string
+	in, found := false, false
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if headers[line] {
+			if in {
+				break
+			}
+			in = line == "# "+name
+			found = found || in
+			continue
+		}
+		if in && !strings.HasPrefix(line, "# ") {
+			out = append(out, line)
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("%s has no %s section", path, name)
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), "\n"), nil
+}
+
+// awpEntriesOf is every enabled component entry of tree, under enabled groups
+// only, sorted.
+func awpEntriesOf(tree []loader.EntryOptions) []awpEntry {
+	var out []awpEntry
+	var walk func([]loader.EntryOptions)
+	walk = func(es []loader.EntryOptions) {
+		for _, e := range es {
+			if e.Disabled {
+				continue
+			}
+			if !e.Group {
+				out = append(out, awpEntry{e.ID, e.Name})
+			}
+			walk(e.Children)
+		}
+	}
+	walk(tree)
+	awpSort(out)
+	return out
+}
+
+func awpSort(es []awpEntry) {
+	slices.SortFunc(es, func(a, b awpEntry) int { return strings.Compare(a.id+"\x00"+a.name, b.id+"\x00"+b.name) })
+}
+
+func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product(ctx *godog.ScenarioContext) {
+	s := &awpState{}
+	ctx.Before(func(c context.Context, _ *godog.Scenario) (context.Context, error) {
+		*s = awpState{t: awpTB{&dcaTB{TB: awpOuterT}}}
+		return c, nil
+	})
+	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
+		if ferr := s.t.finish(); ferr != nil && err == nil {
+			return c, ferr
+		}
+		return c, nil
+	})
+	g0 := func(f func() error) func() error { return func() error { return dcaGuard(f) } }
+	g1 := func(f func(string) error) func(string) error {
+		return func(a string) error { return dcaGuard(func() error { return f(a) }) }
+	}
+	g2 := func(f func(string, string) error) func(string, string) error {
+		return func(a, b string) error { return dcaGuard(func() error { return f(a, b) }) }
+	}
+
+	ctx.Step(`^the shipped "([^"]+)" profile composed from its bundle layers$`, g1(s.composeProfile))
+	ctx.Step(`^the composition is listed$`, g0(s.listComposition))
+	ctx.Step(`^it equals the "([^"]+)" section of the committed "([^"]+)"$`, g2(s.equalsGoldenSection))
+	ctx.Step(`^the "([^"]+)" section of "([^"]+)" holds at least one enabled component$`, g2(s.sectionHoldsComponents))
+	ctx.Step(`^the "([^"]+)" profile is booted on a temp home with a free port, no launch link and an inventory probe$`, g1(s.bootWithProbe))
+	ctx.Step(`^the host reaches ready$`, g0(s.reachesReady))
+	ctx.Step(`^every composed component is an active component of the C69 inventory$`, g0(s.composedAllActive))
+	ctx.Step(`^the C69 inventory lists no component the composition does not hold$`, g0(s.noExtraActive))
+	ctx.Step(`^the inventory's plugin part is not available and reads "([^"]+)" in every language$`, g1(s.pluginsNotAvailable))
+
+	ctx.Step(`^the dsh binary built from this checkout into a temp dir$`, g0(s.buildDsh))
+	ctx.Step(`^a temp home holding session "([^"]+)" with the user message "([^"]+)"$`, g2(s.seedHome))
+	ctx.Step(`^"([^"]+)" is started by testkit/launcher on that home$`, g1(s.startDsh))
+	ctx.Step(`^the launch link is printed$`, g0(s.linkPrinted))
+	ctx.Step(`^an immediate GET through the printed link, with no retry, answers 200 at "([^"]+)"$`, g1(s.immediateGet))
+	ctx.Step(`^the answer is the shell page with its nav, header and main regions$`, g0(s.isShellPage))
+	ctx.Step(`^the host log shows the readiness line "([^"]+)" before the launch link$`, g1(s.readinessBeforeLink))
+	ctx.Step(`^the shell page marks H-22 General settings as not available yet$`, g0(s.shellMarksGeneral))
+	ctx.Step(`^the page of session "([^"]+)" draws "([^"]+)" as plain user text and marks H-8 chips as not available yet once, after the transcript$`, g2(s.sessionPageChips))
+}
+
+func TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product(t *testing.T) {
+	awpOuterT = t
+	suite := godog.TestSuite{
+		Name:                "dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product",
+		ScenarioInitializer: InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product,
+		Options: &godog.Options{
+			Format:   "pretty",
+			Paths:    []string{"dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product.feature"},
+			TestingT: t,
+			Strict:   true,
+		},
+	}
+	if suite.Run() != 0 {
+		t.Fatal("assembled web product scenarios failed")
+	}
+}
