@@ -106,9 +106,11 @@ func (f *follower) Events() <-chan event.Record { return f.ch }
 func (f *follower) Err() error                  { return nil }
 func (f *follower) Close()                      { f.closed.Store(true) }
 
-// renderer draws every event as the empty fragment, calling hook first.
+// renderer draws every event as the empty fragment, calling hook first, and each
+// live tail calling live.
 type renderer struct {
 	hook func(ev stream.Event)
+	live func(tail stream.LiveTail)
 }
 
 func (r renderer) Events(_ ui.Req, evs []stream.Event) ui.SafeHTML {
@@ -120,7 +122,12 @@ func (r renderer) Events(_ ui.Req, evs []stream.Event) ui.SafeHTML {
 	return ui.SafeHTML{}
 }
 
-func (renderer) Live(ui.Req, session.ID, stream.LiveTail) ui.SafeHTML { return ui.SafeHTML{} }
+func (r renderer) Live(_ ui.Req, _ session.ID, tail stream.LiveTail) ui.SafeHTML {
+	if r.live != nil {
+		r.live(tail)
+	}
+	return ui.SafeHTML{}
+}
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()

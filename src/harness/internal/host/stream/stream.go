@@ -114,6 +114,10 @@ type Hub interface {
 	Connect(ctx context.Context, rq Request) (*Connection, error)
 	// Frame delivers a live frame (C65) to the streams of its session.
 	Frame(f agent.StreamFrame)
+	// Recheck re-decides the sources of p's open streams (nil: every stream), on
+	// access.Changed: each stream drops its subscriptions and attaches again what
+	// p may still see, so the baselines are re-sent without what was revoked.
+	Recheck(p *access.Principal)
 }
 
 // Options are the hub's collaborators; every field is optional.
@@ -140,6 +144,10 @@ type hub struct {
 	renderer Renderer
 	logged   map[string]bool
 	live     map[session.ID]*attempt
+	// opens are the times each tab id opened a stream within ReconnectWindow.
+	opens map[string][]time.Time
+	// serial orders streams that started at the same instant.
+	serial uint64
 }
 
 // New returns an empty hub.
@@ -158,7 +166,8 @@ func New(opts ...Options) Hub {
 		o.Log = func(string, ...any) {}
 	}
 	return &hub{opts: o, cfg: o.Config.WithDefaults(), sources: map[string]Source{}, tabs: map[string]*Tab{},
-		conns: map[*Connection]struct{}{}, logged: map[string]bool{}, live: map[session.ID]*attempt{}}
+		conns: map[*Connection]struct{}{}, logged: map[string]bool{}, live: map[session.ID]*attempt{},
+		opens: map[string][]time.Time{}}
 }
 
 func (h *hub) Register(owner *cordis.Context, s Source) error {
@@ -248,8 +257,9 @@ func (w webTabs) Tab(id string, p access.Principal) (web.Tab, bool) {
 
 // Component is host.stream: it provides the hub under Key, beside the route table
 // its stream routes join and the access service that checks every subscription.
-// It installs the hub's tabs on the route table, so rq.Tab reaches them, and feeds
-// the hub the agents' live frames.
+// It installs the hub's tabs on the route table, so rq.Tab reaches them, feeds
+// the hub the agents' live frames, and re-checks the open streams on
+// access.Changed.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
@@ -268,6 +278,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	if _, err := agent.Streamed.On(ctx, func(_ *cordis.Context, f agent.StreamFrame) error {
 		h.Frame(f)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if _, err := access.Changed.On(ctx, func(_ *cordis.Context, c access.Change) error {
+		h.Recheck(c.Principal)
 		return nil
 	}); err != nil {
 		return err

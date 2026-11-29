@@ -1,0 +1,393 @@
+package stream_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+)
+
+var owner = access.OwnerPrincipal()
+
+// open connects a stream of kind for peer on a fresh tab of p, then advances clk
+// a second so the streams' ages differ.
+func open(t *testing.T, hub stream.Hub, clk *clock, p access.Principal, peer string, kind stream.Kind, tls bool) (*stream.Connection, *wire) {
+	t.Helper()
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(p).ID(), Peer: peer, TLS: tls,
+		Kind: kind, Principal: p, Writer: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	clk.Advance(time.Second)
+	return c, w
+}
+
+func done(c *stream.Connection) bool {
+	select {
+	case <-c.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func wait(t *testing.T, c *stream.Connection) {
+	t.Helper()
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream did not close")
+	}
+}
+
+// A fifth session stream of one plain-HTTP peer parks the longest-open one; the
+// attention stream stays open, four session streams remain, and a second
+// attention stream closes the first without park (DH-T-API-16; TC-04a).
+func TestFifthStreamParksTheOldest(t *testing.T) {
+	clk := newClock()
+	hub := stream.New(stream.Options{Now: clk.Now})
+	var sessions []*stream.Connection
+	var wires []*wire
+	for range 4 {
+		c, w := open(t, hub, clk, owner, "p1", stream.KindSession, false)
+		sessions, wires = append(sessions, c), append(wires, w)
+	}
+	att, attWire := open(t, hub, clk, owner, "p1", stream.KindAttention, false)
+	fifth, _ := open(t, hub, clk, owner, "p1", stream.KindSession, false)
+	sessions = append(sessions, fifth)
+
+	wait(t, sessions[0])
+	if !errors.Is(sessions[0].Err(), stream.ErrParked) {
+		t.Errorf("the oldest stream's error = %v, want ErrParked", sessions[0].Err())
+	}
+	if evs := wires[0].events(); len(evs) == 0 || evs[len(evs)-1].name != stream.EventPark {
+		t.Errorf("the oldest stream wrote %q, want park last", names(evs))
+	}
+	if !sessions[0].Tab().Parked() {
+		t.Error("the parked stream's tab is not marked parked")
+	}
+	open4 := 0
+	for _, c := range sessions[1:] {
+		if !done(c) {
+			open4++
+		}
+	}
+	if open4 != 4 || done(att) {
+		t.Fatalf("open session streams = %d, attention closed %v; want 4 and false", open4, done(att))
+	}
+
+	// Another peer and a TLS peer park nothing.
+	open(t, hub, clk, owner, "p2", stream.KindSession, false)
+	for range 6 {
+		open(t, hub, clk, owner, "p3", stream.KindSession, true)
+	}
+	for _, c := range sessions[1:] {
+		if done(c) {
+			t.Fatal("another peer's stream parked one of p1's")
+		}
+	}
+
+	open(t, hub, clk, owner, "p1", stream.KindAttention, false)
+	wait(t, att)
+	if !errors.Is(att.Err(), stream.ErrReplaced) {
+		t.Errorf("the first attention stream's error = %v, want ErrReplaced", att.Err())
+	}
+	for _, ev := range attWire.events() {
+		if ev.name == stream.EventPark {
+			t.Error("the attention stream was sent park")
+		}
+	}
+	for _, c := range sessions[1:] {
+		if done(c) {
+			t.Error("an attention stream closed a session stream")
+		}
+	}
+}
+
+// A tab that opens more than ReconnectBurst streams within ReconnectWindow is
+// refused with a 429 carrying Retry-After until the oldest open leaves the window;
+// another tab is not affected (DH-T-API-26; TC-04a).
+func TestReconnectBurstAnswers429(t *testing.T) {
+	clk := newClock()
+	hub := stream.New(stream.Options{Now: clk.Now})
+	tab := hub.NewTab(owner).ID()
+	rq := func(tab string) stream.Request {
+		return stream.Request{Tab: tab, Peer: "p1", Kind: stream.KindSession, Principal: owner, Writer: &wire{}}
+	}
+	for i := range 10 {
+		c, err := hub.Connect(context.Background(), rq(tab))
+		if err != nil {
+			t.Fatalf("open %d: %v", i+1, err)
+		}
+		c.Close()
+		clk.Advance(100 * time.Millisecond)
+	}
+	_, err := hub.Connect(context.Background(), rq(tab))
+	var re *stream.ReconnectError
+	if !errors.As(err, &re) || !errors.Is(err, stream.ErrReconnecting) {
+		t.Fatalf("open 11 = %v, want a ReconnectError", err)
+	}
+	if re.RetryAfter != 9*time.Second {
+		t.Errorf("RetryAfter = %v, want 9s", re.RetryAfter)
+	}
+	if p := re.Problem(); p.Status != http.StatusTooManyRequests || p.RetryAfter != 9 {
+		t.Errorf("problem = %+v, want 429 with Retry-After 9", p)
+	}
+	other, err := hub.Connect(context.Background(), rq(hub.NewTab(owner).ID()))
+	if err != nil {
+		t.Fatalf("another tab was refused: %v", err)
+	}
+	other.Close()
+	clk.Advance(9 * time.Second)
+	c, err := hub.Connect(context.Background(), rq(tab))
+	if err != nil {
+		t.Fatalf("after the window: %v", err)
+	}
+	c.Close()
+}
+
+// The live baseline is written before a frame that arrived while a source opened,
+// and the next tail waits LiveMinInterval after it.
+func TestLiveBaselineFirst(t *testing.T) {
+	clk := newClock()
+	hub := stream.New(stream.Options{Now: clk.Now})
+	opened, release := make(chan struct{}), make(chan struct{})
+	register(t, hub, stream.Source{Topic: "slow", Access: access.Owner(), Open: func(stream.Subscription) error {
+		close(opened)
+		<-release
+		return nil
+	}})
+	var mu sync.Mutex
+	var tails []stream.LiveTail
+	hub.SetRenderer(renderer{live: func(tail stream.LiveTail) {
+		mu.Lock()
+		tails = append(tails, tail)
+		mu.Unlock()
+	}})
+	got := func() []stream.LiveTail {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]stream.LiveTail(nil), tails...)
+	}
+	frame := func(seq int) agent.StreamFrame {
+		return agent.StreamFrame{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Seq: seq}
+	}
+	hub.Frame(frame(1))
+	connect(t, hub, hub.NewTab(owner).ID(), newFollower(), &wire{})
+	<-opened
+	hub.Frame(frame(2))
+	close(release)
+	eventually(t, "the baseline", func() bool { return len(got()) > 0 })
+	time.Sleep(20 * time.Millisecond)
+	if ts := got(); len(ts) != 1 || !ts[0].Baseline || len(ts[0].Frames) != 1 || ts[0].Frames[0].Seq != 1 {
+		t.Fatalf("tails before the interval = %+v, want the baseline of seq 1 alone", ts)
+	}
+	clk.Advance(50 * time.Millisecond)
+	eventually(t, "the next tail", func() bool { return len(got()) == 2 })
+	if ts := got(); ts[1].Baseline || len(ts[1].Frames) != 1 || ts[1].Frames[0].Seq != 2 {
+		t.Errorf("second tail = %+v, want seq 2", ts[1])
+	}
+}
+
+// keys counts the open subscriptions of a source per key.
+type keys struct {
+	mu    sync.Mutex
+	open  map[string]int
+	opens atomic.Int32
+}
+
+func (k *keys) source(topic string, rule access.Rule) stream.Source {
+	k.open = map[string]int{}
+	return stream.Source{Topic: topic, Access: rule, Open: func(s stream.Subscription) error {
+		k.opens.Add(1)
+		id := s.Principal().Kind + "/" + s.Key()
+		k.mu.Lock()
+		k.open[id]++
+		k.mu.Unlock()
+		go func() {
+			<-s.Context().Done()
+			k.mu.Lock()
+			k.open[id]--
+			k.mu.Unlock()
+		}()
+		return nil
+	}}
+}
+
+func (k *keys) count(id string) int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.open[id]
+}
+
+func (k *keys) total() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	n := 0
+	for _, v := range k.open {
+		n += v
+	}
+	return n
+}
+
+// Racing Watch and Unwatch leave a stream subscribed to exactly the tab's final
+// interests.
+func TestWatchUnwatchRaceMatchesInterests(t *testing.T) {
+	hub := stream.New()
+	var k keys
+	register(t, hub, k.source("row", access.Owner()))
+	tab := hub.NewTab(owner)
+	connect(t, hub, tab.ID(), newFollower(), &wire{})
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 200 {
+				key := "k" + strconv.Itoa(i%5)
+				if (i+g)%2 == 0 {
+					_ = tab.Watch("row", key)
+				} else {
+					tab.Unwatch("row", key)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	want := tab.Interests()
+	eventually(t, "subscriptions to match the interests", func() bool {
+		if k.total() != len(want)+1 {
+			return false
+		}
+		for _, in := range want {
+			if k.count(owner.Kind+"/"+in.Key) != 1 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// Replace from other goroutines while the writer draws the region is safe, and
+// the last value is written.
+func TestConcurrentReplace(t *testing.T) {
+	hub := stream.New()
+	subs := make(chan stream.Subscription, 1)
+	register(t, hub, stream.Source{Topic: "a", Access: access.Owner(), Open: func(s stream.Subscription) error {
+		subs <- s
+		return nil
+	}})
+	connect(t, hub, hub.NewTab(owner).ID(), newFollower(), &wire{})
+	sub := <-subs
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				sub.Replace("#r", func() (ui.SafeHTML, error) { return ui.SafeHTML{}, nil })
+			}
+		})
+	}
+	wg.Wait()
+	var last atomic.Bool
+	sub.Replace("#r", func() (ui.SafeHTML, error) { last.Store(true); return ui.SafeHTML{}, nil })
+	eventually(t, "the last value", last.Load)
+}
+
+// deciding allows On rules while allow is set.
+type deciding struct {
+	access.Service
+	deny atomic.Bool
+}
+
+func (d *deciding) Decide(context.Context, access.Principal, string, []access.Resource) access.Decision {
+	return access.Decision{Allowed: !d.deny.Load()}
+}
+
+// Recheck of one principal re-decides only its streams; Recheck(nil) every one,
+// and what is allowed again is attached again with its baseline.
+func TestRecheckFollowsAccess(t *testing.T) {
+	acc := &deciding{Service: access.NewService(nil)}
+	clk := newClock()
+	hub := stream.New(stream.Options{Access: acc, Now: clk.Now})
+	var k keys
+	register(t, hub, k.source("row", access.On()))
+	guest := access.Principal{Kind: "guest", ID: "g1"}
+	open(t, hub, clk, owner, "", stream.KindShell, false)
+	open(t, hub, clk, guest, "", stream.KindShell, false)
+	eventually(t, "both attached", func() bool { return k.count("owner/") == 1 && k.count("guest/") == 1 })
+
+	acc.deny.Store(true)
+	hub.Recheck(&guest)
+	eventually(t, "the guest detached", func() bool { return k.count("guest/") == 0 })
+	if k.count("owner/") != 1 {
+		t.Fatal("rechecking the guest detached the owner")
+	}
+	hub.Recheck(nil)
+	eventually(t, "the owner detached", func() bool { return k.count("owner/") == 0 })
+	acc.deny.Store(false)
+	hub.Recheck(nil)
+	eventually(t, "both attached again", func() bool { return k.count("owner/") == 1 && k.count("guest/") == 1 })
+	if n := k.opens.Load(); n != 4 {
+		t.Errorf("opens = %d, want 4", n)
+	}
+}
+
+// host.stream re-checks its streams on access.Changed: Invalidate re-opens the
+// sources, re-sending their baselines.
+func TestComponentRechecksOnAccessChanged(t *testing.T) {
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	r.Loggers().AddExporter(&cordis.MemoryExporter{})
+	for _, use := range []struct {
+		c   *cordis.Component
+		cfg any
+	}{{listen.Component, listen.Config{Port: new(uint16(0))}}, {access.Component, cordis.None{}},
+		{web.Component, web.Config{}}, {stream.Component, cordis.None{}}} {
+		f, err := r.Use(use.c, use.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(f.Dispose)
+		if err := f.Wait(); err != nil {
+			t.Fatalf("%s: %v", use.c.Name(), err)
+		}
+	}
+	var k keys
+	var hub stream.Hub
+	var acc access.Service
+	f, err := r.Apply("source", func(ctx *cordis.Context) error {
+		var err error
+		if hub, err = stream.Key.Get(ctx); err != nil {
+			return err
+		}
+		if acc, err = access.Key.Get(ctx); err != nil {
+			return err
+		}
+		return hub.Register(ctx, k.source("row", access.Owner()))
+	}, stream.Key.Name(), access.Key.Name())
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	t.Cleanup(f.Dispose)
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(owner).ID(), Kind: stream.KindShell,
+		Principal: owner, Writer: &wire{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	eventually(t, "attached", func() bool { return k.opens.Load() == 1 })
+	acc.Invalidate(nil)
+	eventually(t, "re-attached on access.Changed", func() bool { return k.opens.Load() == 2 && k.count("owner/") == 1 })
+}

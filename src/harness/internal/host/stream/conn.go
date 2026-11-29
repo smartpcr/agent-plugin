@@ -92,6 +92,14 @@ type Connection struct {
 	err     error
 
 	subs []*subscription // the writer's own
+	// liveReady is set once the live baseline is written; until then the
+	// coalescer holds what arrives. The writer's own.
+	liveReady bool
+
+	// serial and closing are guarded by the hub's lock: closing marks a stream
+	// already chosen to park or be replaced.
+	serial  uint64
+	closing bool
 }
 
 // slot is one region's latest value and its one writer.
@@ -116,13 +124,21 @@ func (h *hub) Connect(ctx context.Context, rq Request) (*Connection, error) {
 		c.cancel(ErrForeignTab)
 		return nil, ErrForeignTab
 	}
+	if err := h.admitLocked(rq.Tab, c.started); err != nil {
+		h.mu.Unlock()
+		c.cancel(err)
+		return nil, err
+	}
 	if !known {
 		t = h.addTabLocked(rq.Tab, rq.Principal)
 	}
 	t.streams[c] = struct{}{}
 	t.parked = false
 	c.tab = t
+	h.serial++
+	c.serial = h.serial
 	h.conns[c] = struct{}{}
+	victims, cause := h.overflowLocked(c)
 	// The baseline is read under the lock that adds c to the frames' receivers,
 	// so a frame is either in the baseline or delivered to c, never both or none.
 	var base *LiveTail
@@ -131,6 +147,9 @@ func (h *hub) Connect(ctx context.Context, rq Request) (*Connection, error) {
 		base = &b
 	}
 	h.mu.Unlock()
+	for _, v := range victims {
+		v.cancel(cause)
+	}
 	go c.run(!known, base)
 	return c, nil
 }
@@ -211,6 +230,7 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 		c.live.last = c.h.opts.Now()
 		c.mu.Unlock()
 	}
+	c.liveReady = true
 	var journal <-chan event.Record
 	if c.rq.Journal != nil {
 		journal = c.rq.Journal.Events()
@@ -219,7 +239,7 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 	timer.Stop()
 	defer timer.Stop()
 	for {
-		if !c.drain(timer) {
+		if c.ctx.Err() != nil || !c.drain(timer) {
 			return
 		}
 		select {
@@ -243,8 +263,17 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 	}
 }
 
-// finish unlinks the stream from the hub and its tab.
+// finish unlinks the stream from the hub and its tab. A parked stream is sent
+// park first, and a tab whose last stream was parked is marked so.
 func (c *Connection) finish() {
+	cause := context.Cause(c.ctx)
+	parked := errors.Is(cause, ErrParked)
+	if parked || errors.Is(cause, ErrReplaced) {
+		c.fail(cause)
+	}
+	if parked {
+		c.write(EventPark, "", "")
+	}
 	c.cancel(nil)
 	if c.rq.Journal != nil {
 		c.rq.Journal.Close()
@@ -255,6 +284,7 @@ func (c *Connection) finish() {
 	delete(c.tab.streams, c)
 	if len(c.tab.streams) == 0 {
 		c.tab.lastClosed = h.opts.Now()
+		c.tab.parked = parked
 	}
 	h.mu.Unlock()
 	close(c.done)
@@ -279,24 +309,35 @@ func (c *Connection) drain(timer *time.Timer) bool {
 		region := c.dirty[0]
 		c.dirty = c.dirty[1:]
 		sl := c.slots[region]
+		var render func() (ui.SafeHTML, error)
+		var topic string
+		if sl != nil {
+			// Snapshot under the lock: Replace may swap the render meanwhile.
+			render, topic = sl.render, sl.owner.topic
+		}
 		c.mu.Unlock()
-		if sl == nil {
+		if render == nil {
 			continue
 		}
-		out, err := safeRender(sl.render)
+		out, err := safeRender(render)
 		data := out.String()
 		if err != nil {
-			c.h.opts.Log("stream: region %s of %s: %v", region, sl.owner.topic, err)
+			c.h.opts.Log("stream: region %s of %s: %v", region, topic, err)
 			data = staleMarker(region)
 		}
-		if !c.write(stateEvent(sl.owner.topic), "", data) {
+		if !c.write(stateEvent(topic), "", data) {
 			return false
 		}
 	}
 	c.mu.Lock()
 	notices := c.notices
 	c.notices = nil
-	tail, wait, ok := c.live.Flush(c.h.opts.Now())
+	var tail LiveTail
+	var wait time.Duration
+	var ok bool
+	if c.liveReady {
+		tail, wait, ok = c.live.Flush(c.h.opts.Now())
+	}
 	c.mu.Unlock()
 	for _, n := range notices {
 		if !c.write(n.Name, "", n.Data.String()) {
@@ -431,12 +472,14 @@ func (c *Connection) attachAll() {
 	}
 }
 
-// attachTopic attaches the source of in's topic for in's key, on a Watch.
+// attachTopic attaches the source of in's topic for in's key, on a Watch, when
+// the tab still watches it.
 func (c *Connection) attachTopic(in Interest) {
 	c.h.mu.Lock()
 	s, ok := c.h.sources[in.Topic]
+	watched := slices.Contains(c.tab.interests, in)
 	c.h.mu.Unlock()
-	if ok {
+	if ok && watched {
 		c.attach(s, in.Key)
 	}
 }

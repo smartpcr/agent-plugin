@@ -82,11 +82,12 @@ func (t *Tab) Watch(topic, key string) error {
 		return ErrInterestCap
 	}
 	t.interests = append(t.interests, in)
-	conns := t.openStreams()
-	t.h.mu.Unlock()
-	for _, c := range conns {
+	// Posting under the lock keeps each stream's operations in the order of the
+	// interest changes, so a racing Unwatch's detach always follows this attach.
+	for _, c := range t.openStreams() {
 		c.post(func() { c.attachTopic(in) })
 	}
+	t.h.mu.Unlock()
 	return nil
 }
 
@@ -101,11 +102,10 @@ func (t *Tab) Unwatch(topic, key string) {
 		return
 	}
 	t.interests = slices.Delete(t.interests, i, i+1)
-	conns := t.openStreams()
-	t.h.mu.Unlock()
-	for _, c := range conns {
+	for _, c := range t.openStreams() {
 		c.post(func() { c.detach(in) })
 	}
+	t.h.mu.Unlock()
 }
 
 // openStreams is the tab's open streams; the hub's lock is held.
@@ -161,4 +161,5 @@ func (h *hub) sweepLocked() {
 			delete(h.tabs, id)
 		}
 	}
+	h.sweepOpensLocked(now)
 }
