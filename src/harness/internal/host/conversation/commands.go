@@ -18,8 +18,9 @@ import (
 )
 
 // Create starts a session in r.Workspace, or takes up the workspace's blank
-// session again: only while this host's agent holds its writer lease, the
-// re-checked fold still reads blank and it runs the requested preset.
+// session again: only one Create made in this process whose writer lease is
+// still the claim it made, whose re-checked fold still reads blank and which
+// runs the requested preset.
 func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error) {
 	ws, err := workspaceOf(r.Workspace)
 	if err != nil {
@@ -32,6 +33,8 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 	if preset == "" {
 		preset = c.o.Presets.Default()
 	}
+	c.made.mu.Lock()
+	defer c.made.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, id, err := c.blank(ctx, ws, preset)
@@ -54,6 +57,13 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 		return Created{}, err
 	}
 	c.handles[id] = h
+	sum, err := c.o.Store.Stat(ctx, string(id))
+	if err != nil {
+		return Created{}, err
+	}
+	if sum.Holder != nil {
+		c.made.epochs[id] = sum.LeaseEpoch
+	}
 	// The creation options' selection lives only in the agent's memory: record
 	// it, so a session closed before its first turn resumes with it.
 	if r.Model.Route != "" {
@@ -65,9 +75,11 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 }
 
 // blank is the workspace's blank session Create takes up again, nil when there
-// is none: a stored session of ws whose writer lease this host's live agent
-// holds, which is no subagent's, and whose fold, re-read under c.mu, is blank
-// and names preset. A session another holder writes is never taken.
+// is none: a stored session of ws that Create made in this process, whose
+// writer lease is still the claim recorded then and held by a live agent here,
+// and whose fold, re-read under the ledger's lock, is blank and names preset. A
+// session resumed since (by this host or an earlier one) or written by another
+// holder is never taken; a ledger entry that can no longer qualify is dropped.
 func (c *commands) blank(ctx context.Context, ws, preset string) (agent.Agent, session.ID, error) {
 	for q := (store.Query{Cwd: ws, Limit: store.MaxPage}); ; {
 		page, err := c.o.Store.List(ctx, q)
@@ -75,19 +87,25 @@ func (c *commands) blank(ctx context.Context, ws, preset string) (agent.Agent, s
 			return nil, "", err
 		}
 		for _, s := range page.Summaries {
-			if s.Holder == nil || s.Header.Origin == "subagent" || s.Header.ForkSource != "" {
+			id := session.ID(s.Header.ID)
+			epoch, made := c.made.epochs[id]
+			if !made {
 				continue
 			}
-			id := session.ID(s.Header.ID)
 			a, live := c.o.Agents.Get(id)
-			if !live {
+			if s.Holder == nil || s.LeaseEpoch != epoch || !live {
+				delete(c.made.epochs, id)
 				continue
 			}
 			cont, err := c.Continuation(ctx, id)
 			if err != nil {
 				return nil, "", err
 			}
-			if cont.Blank && cont.Lease.Held && cont.Preset == preset {
+			if !cont.Blank || !cont.Lease.Held {
+				delete(c.made.epochs, id)
+				continue
+			}
+			if cont.Preset == preset {
 				return a, id, nil
 			}
 		}

@@ -472,6 +472,34 @@ func TestContinuationCheckpointSurvivesReopen(t *testing.T) {
 	}
 }
 
+// A blank made by an earlier process and resumed by this one is not this
+// process's creation: Create leaves it alone and starts a new session.
+func TestResumedPriorProcessBlankIsNotReused(t *testing.T) {
+	ctx := testCtx(t)
+	path := dbPath(t)
+	r := newRig(t, path)
+	ws := t.TempDir()
+	old := r.create(ctx, ws)
+	r.close()
+
+	r2 := newRig(t, path)
+	if _, err := r2.cmds.Continue(ctx, conversation.ContinueRequest{Session: old, RequestID: "c1"}); !errors.Is(err, conversation.ErrNotContinuable) {
+		t.Fatalf("continue on a blank session = %v, want not continuable", err)
+	}
+	if cont := must(r2.cmds.Continuation(ctx, old)); !cont.Blank || !cont.Lease.Held {
+		t.Fatalf("old blank after continue = %+v, want it resumed, blank and leased here", cont)
+	}
+	n, err := r2.cmds.Create(ctx, conversation.CreateRequest{Workspace: ws})
+	if err != nil || n.Session == old || n.Reused {
+		t.Fatalf("create = %+v, %v; want a new session, not the resumed %s", n, err, old)
+	}
+	// The new blank is this process's: rebuilt Commands take it up again.
+	if again, err := r2.commands().Create(ctx, conversation.CreateRequest{Workspace: ws}); err != nil ||
+		again.Session != n.Session || !again.Reused {
+		t.Errorf("create by fresh commands = %+v, %v; want %s reused", again, err, n.Session)
+	}
+}
+
 // A fork boundary past the log, or inside a running turn, is refused as
 // invalid (400), never an internal error.
 func TestForkRefusesInvalidBoundaries(t *testing.T) {

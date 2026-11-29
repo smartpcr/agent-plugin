@@ -210,6 +210,7 @@ type commands struct {
 	o    Options
 	cfg  Config
 	fold views.Handle[Continuation]
+	made *ledger
 
 	// mu serializes Create's pick of a blank and holds the handles.
 	mu      sync.Mutex
@@ -231,6 +232,26 @@ type forkSeat struct {
 	counted bool
 }
 
+// ledger is the record of the sessions Create made in this process for one
+// agent registry, each with the lease epoch its creation claimed: only those,
+// still under that same claim, are blanks Create may take up again. A session
+// resumed later (by another host, or by this one after a close) holds a newer
+// epoch and is never reused. mu serializes Create across every Commands over
+// the registry.
+type ledger struct {
+	mu     sync.Mutex
+	epochs map[session.ID]uint64
+}
+
+// ledgers holds one ledger per agent registry, so Commands rebuilt over the
+// same services share it.
+var ledgers sync.Map
+
+func ledgerOf(r agent.Registry) *ledger {
+	v, _ := ledgers.LoadOrStore(r, &ledger{epochs: map[session.ID]uint64{}})
+	return v.(*ledger)
+}
+
 // New is the commands over o.
 func New(o Options) (Commands, error) {
 	if o.Owner == nil || o.Agents == nil || o.Sessions == nil || o.Store == nil || o.Presets == nil {
@@ -242,7 +263,7 @@ func New(o Options) (Commands, error) {
 	if o.NewID == nil {
 		o.NewID = newID
 	}
-	c := &commands{o: o, cfg: o.Config.WithDefaults(), handles: map[session.ID]agent.Handle{}, forks: map[session.ID]*forkSeat{}}
+	c := &commands{o: o, cfg: o.Config.WithDefaults(), made: ledgerOf(o.Agents), handles: map[session.ID]agent.Handle{}, forks: map[session.ID]*forkSeat{}}
 	if o.Views != nil {
 		fold, err := views.Ensure(o.Views, ContinuationView())
 		if err != nil {
