@@ -12,7 +12,9 @@ package e2e
 // beside the embed.FS, is counted in the budget by product.Audit itself
 // (product.ManifestBytes, cross-checked against an independent JSON encoding),
 // and the budget boundary is driven through product.Audit at 2,097,152 and
-// 2,097,153 bytes. No body may contain http:// or https:// at all. The stray
+// 2,097,153 bytes. No body may contain https://, nor an http:// other than an
+// xmlns declaration of the SVG, XLink or XHTML namespace; edited copies of the
+// tree prove product.Audit accepts those three and rejects any other. The stray
 // scenario audits a committed fixture embed.FS. Nothing is skipped.
 
 import (
@@ -28,6 +30,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -325,24 +329,93 @@ func (s *eaaState) everyFileReferenced() error {
 	return nil
 }
 
-func (s *eaaState) noBodyContains(x, y string) error {
+// noExternalURL strips, by its own pattern, each xmlns or xmlns:prefix
+// declaration of one of the table's namespaces, then requires no body to hold
+// secure or plain; the table must be exactly product.NamespaceURIs.
+func (s *eaaState) noExternalURL(secure, plain string, tbl *godog.Table) error {
+	var uris []string
+	for _, r := range tbl.Rows[1:] {
+		uris = append(uris, r.Cells[0].Value)
+	}
+	if !slices.Equal(uris, product.NamespaceURIs) {
+		return fmt.Errorf("product.NamespaceURIs = %q, want %q", product.NamespaceURIs, uris)
+	}
+	quoted := make([]string, len(uris))
+	for i, u := range uris {
+		quoted[i] = regexp.QuoteMeta(u)
+	}
+	decl := regexp.MustCompile(`xmlns(?::[A-Za-z_][\w.-]*)?\s*=\s*["'](?:` + strings.Join(quoted, "|") + `)["']`)
 	files, err := s.files()
 	if err != nil {
 		return err
 	}
 	for p, body := range files {
-		for _, needle := range []string{x, y} {
-			if strings.Contains(string(body), needle) {
-				return fmt.Errorf("%s contains %q", p, needle)
+		rest := decl.ReplaceAllString(string(body), "")
+		for _, needle := range []string{secure, plain} {
+			if strings.Contains(rest, needle) {
+				return fmt.Errorf("%s contains %q outside a namespace declaration", p, needle)
 			}
 		}
 	}
 	return nil
 }
 
+// auditEdited copies the tree with attrs added to name's root element, after
+// its "<svg", recomputes name's manifest row, points the pages at its new
+// address and runs product.Audit over the copy.
+func (s *eaaState) auditEdited(name, attrs string) error {
+	files, err := s.files()
+	if err != nil {
+		return err
+	}
+	body, ok := files[name]
+	if !ok || !bytes.HasPrefix(body, []byte("<svg")) {
+		return fmt.Errorf("%s is not an embedded file whose body starts with <svg", name)
+	}
+	edited := append([]byte("<svg"+attrs), body[len("<svg"):]...)
+	copied := fstest.MapFS{}
+	for p, b := range files {
+		copied[p] = &fstest.MapFile{Data: b}
+	}
+	copied[name] = &fstest.MapFile{Data: edited}
+	rows := append([]assets.Row(nil), s.rows...)
+	var from, to string
+	for i, r := range rows {
+		if r.Path == name {
+			from = r.URL()
+			rows[i].Hash, rows[i].Bytes = assets.Sum(edited), int64(len(edited))
+			to = rows[i].URL()
+		}
+	}
+	if from == "" {
+		return fmt.Errorf("%s has no manifest row", name)
+	}
+	pages := make([]string, len(s.pages))
+	moved := false
+	for i, p := range s.pages {
+		pages[i] = strings.ReplaceAll(p, from, to)
+		moved = moved || pages[i] != p
+	}
+	if !moved {
+		return fmt.Errorf("no drawn page loads %s", from)
+	}
+	s.err, s.ran = product.Audit(copied, rows, pages...), true
+	return nil
+}
+
+func (s *eaaState) failsNamingAlone(msg string) error {
+	if err := s.failsNaming(msg); err != nil {
+		return err
+	}
+	if strings.Contains(s.err.Error(), "\n") {
+		return fmt.Errorf("audit reported more than %q: %v", msg, s.err)
+	}
+	return nil
+}
+
 // svgStillNamespaced decodes every embedded .svg as XML and requires its root
-// to be in the SVG namespace, so writing the declaration with a character
-// reference (http&#58;//) keeps each file a standalone SVG document.
+// to be in the SVG namespace: the declaration the audit allows is the one
+// each file needs to stay a standalone SVG document.
 func (s *eaaState) svgStillNamespaced(ns string) error {
 	files, err := s.files()
 	if err != nil {
@@ -558,11 +631,13 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the audit passes$`, s.auditPasses)
 	ctx.Step(`^every embedded file has exactly one manifest row with a matching hash and a licence$`, s.oneRowEach)
 	ctx.Step(`^every embedded file is loaded by a drawn page or is a vendored file's licence$`, s.everyFileReferenced)
-	ctx.Step(`^no embedded file body contains "([^"]*)" or "([^"]*)"$`, s.noBodyContains)
+	ctx.Step(`^no embedded file body contains "([^"]*)", nor "([^"]*)" outside an xmlns declaration of one of these namespaces:$`, s.noExternalURL)
 	ctx.Step(`^every embedded \.svg still decodes with its root in the namespace "([^"]*)"$`, s.svgStillNamespaced)
 	ctx.Step(`^the summed uncompressed size of every embedded regular file, licences included, plus the manifest is at most (\d+) bytes$`, s.sizeAtMost)
 	ctx.Step(`^a test-only fstest\.MapFS copy whose files and manifest total (\d+) bytes is audited$`, s.auditPadded)
 	ctx.Step(`^the audit fails with the over-budget error alone$`, s.failsOverBudgetAlone)
+	ctx.Step("^a copy of the tree whose \"([^\"]*)\" root also declares `([^`]*)` is audited$", s.auditEdited)
+	ctx.Step(`^the audit fails naming "([^"]*)" alone$`, s.failsNamingAlone)
 
 	ctx.Step(`^a fixture embed\.FS holding "([^"]*)" and an unreferenced "([^"]*)", each with a manifest row$`, s.strayFixture)
 	ctx.Step(`^a page that loads only "([^"]*)"$`, s.pageLoadsOnly)
