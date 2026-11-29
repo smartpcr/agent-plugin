@@ -1073,18 +1073,38 @@ func (w *ssdWorld) dbHoldsTheEvents(images, spilled int) error {
 		if err != nil {
 			return err
 		}
-		var im, sp int
+		var im int
+		var spills []string
 		for _, rec := range recs {
 			if rec.Type != event.ToolResult.Name() {
 				continue
 			}
 			im += len(ssdImageRefs(rec))
-			if strings.Contains(rec.Payload, `"spill":`) {
-				sp++
+			var p event.ToolResultPayload
+			if err := json.Unmarshal([]byte(rec.Payload), &p); err != nil {
+				return fmt.Errorf("tool/result seq %d payload does not decode: %w", rec.Seq, err)
+			}
+			if p.Spill != nil && p.Spill.Path != "" {
+				spills = append(spills, p.Spill.Path)
 			}
 		}
-		if im != images || sp != spilled {
-			return fmt.Errorf("dsh.db holds %d image parts and %d spilled results for %s, want %d and %d", im, sp, w.seeded, images, spilled)
+		if im != images || len(spills) != spilled {
+			return fmt.Errorf("dsh.db holds %d image parts and %d spilled results %v for %s, want %d and %d", im, len(spills), spills, w.seeded, images, spilled)
+		}
+		// Each spill reference must name a file on disk under spill/<owner>.
+		root := home.New(w.root).Spill()
+		onDisk := map[string]bool{}
+		for _, f := range ssdFiles(filepath.Join(root, spill.OwnerDir(w.seeded))) {
+			rel, err := filepath.Rel(root, f)
+			if err != nil {
+				return err
+			}
+			onDisk[filepath.ToSlash(rel)] = true
+		}
+		for _, id := range spills {
+			if !onDisk[id] {
+				return fmt.Errorf("spill reference %q in dsh.db names no file under %s (found %v)", id, filepath.Join(root, spill.OwnerDir(w.seeded)), onDisk)
+			}
 		}
 		return nil
 	})
