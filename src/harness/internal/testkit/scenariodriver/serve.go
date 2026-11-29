@@ -50,6 +50,9 @@ type ServeOptions struct {
 	// Replay, when positive, adds a keyless llm.replay layer of that many
 	// "Done." replies and, when Route is empty, selects it.
 	Replay int
+	// Workspace, when set, is the dsh child's working directory and the cwd of
+	// every session the serve creates (STORE-2); empty is the driver's own.
+	Workspace string
 	// Stderr receives dsh's diagnostics.
 	Stderr io.Writer
 	// Ready, when set, is called with the state once it is written.
@@ -129,7 +132,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		stderr = subprocess.Discard
 	}
 	proc, err := subprocess.Start(ctx, subprocess.Spec{
-		Argv: argv, Env: env, Stdin: childIn, Stdout: childOut, Stderr: stderr,
+		Argv: argv, Env: env, Dir: o.Workspace, Stdin: childIn, Stdout: childOut, Stderr: stderr,
 		Launch: sandbox.Trusted("scenario driver: the dsh under test, run by a scenario on a scenario home"),
 	})
 	// The child holds its own copies of its ends; the driver keeps only its own.
@@ -155,7 +158,10 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		_ = proc.Wait()
 		return err
 	}
-	cwd, _ := os.Getwd()
+	cwd := o.Workspace
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
 	srv := &server{h: h, cwd: cwd, model: o.route(), sessions: map[string]*sdk.Session{}, state: State{
 		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), Addr: ln.Addr().String(),
 		Token: newToken(), Home: root, StartedAt: time.Now().UTC(),

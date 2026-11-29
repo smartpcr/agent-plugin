@@ -308,3 +308,44 @@ func TestGuardedPreflightGatesStorage1(t *testing.T) {
 		t.Errorf("preflight of a STORE-2 plan: %v", err)
 	}
 }
+
+// TestGuardedScenariosFindTheDriverOnPath (E2E-G2-10): the build step's driver
+// command builds dsh-scenario-driver with the testhook,e2e tags, and the
+// scenario child's PATH starts with the driver's bin directory, then the
+// host's PATH, so a STORE template names the driver without a path.
+func TestGuardedScenariosFindTheDriverOnPath(t *testing.T) {
+	want := []string{"build", "-tags", "testhook,e2e", "-o", "/scratch/bin/dsh-scenario-driver", "./internal/testkit/scenariodriver/cmd/dsh-scenario-driver"}
+	if got := guardedDriverBuildArgs("/scratch/bin/dsh-scenario-driver"); !slices.Equal(got, want) {
+		t.Errorf("driver build go %q, want go %q", got, want)
+	}
+	root := t.TempDir()
+	mod := filepath.Join(root, "src", "harness")
+	scratch := t.TempDir()
+	driver := filepath.Join(scratch, "bin", "dsh-scenario-driver")
+	host := filepath.Join(root, "hostbin")
+	c := &Config{Root: root, Modules: []string{mod}, Go: "go", Environ: []string{"PATH=" + host, "HOME=/h"}}
+	store1 := acceptance.Scenario{ID: "DH-E-STORE-1", Test: "TestTwoProcessesShareOneHomeWithOneWriter", File: "src/harness/internal/testkit/scenarios/store_two_process_scenario_test.go"}
+	var env []string
+	g := &guardedRun{stage: "DH-S-16", lane: guarded.WSL, commit: "abcdef0123", scratch: scratch, bin: "/scratch/dsh", driver: driver,
+		plan: acceptance.Plan{Scenarios: []acceptance.Scenario{store1}},
+		goTest: func(_ context.Context, _ *Config, _ string, e, _ []string, _ io.Writer) (string, error) {
+			env = e
+			return "--- PASS: TestTwoProcessesShareOneHomeWithOneWriter (1.00s)\n", nil
+		}}
+	if err := g.scenarios(context.Background(), c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, e := range env {
+		if envKey(e) == envKey("PATH=") {
+			paths = append(paths, e)
+		}
+	}
+	wantPath := "PATH=" + filepath.Join(scratch, "bin") + string(os.PathListSeparator) + host
+	if len(paths) != 1 || paths[0] != wantPath {
+		t.Errorf("the scenario child's PATH is %q, want exactly %q", paths, wantPath)
+	}
+	if !slices.Contains(env, "DSH_BIN=/scratch/dsh") || !slices.Contains(env, "HOME=/h") {
+		t.Errorf("the scenario child lost DSH_BIN or the host environment: %q", env)
+	}
+}

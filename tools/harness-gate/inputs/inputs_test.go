@@ -6,9 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/guarded"
 )
 
 // TestLoadRefusesAmbiguousLines is E2E-G2-02: every line outside the one pinned
@@ -249,4 +252,71 @@ func stderrOf(err error) string {
 		return string(ee.Stderr)
 	}
 	return ""
+}
+
+// TestGuardedDHS16CarriesEveryStoreInput (E2E-G2-01, E2E-G2-09b): every STORE
+// input the STORE scenarios read, as the guarded preflight derives them
+// (guarded.Inputs), is in guarded-dh-s-16.env exactly once; each is a
+// dsh-scenario-driver command found on PATH, so no value names an absolute,
+// machine-local or temporary path, and STORE-2's host inserts the claude-code
+// route.
+func TestGuardedDHS16CarriesEveryStoreInput(t *testing.T) {
+	f, err := Load("guarded-dh-s-16.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	values := map[string]string{}
+	for _, e := range f.Entries {
+		count[e.Name]++
+		values[e.Name] = e.Value
+	}
+	dir := filepath.Join("..", "..", "..", "src", "harness", "internal", "testkit", "scenarios")
+	var want []string
+	for file, test := range map[string]string{
+		"store_two_process_scenario_test.go":    "TestTwoProcessesShareOneHomeWithOneWriter",
+		"store_crash_recovery_scenario_test.go": "TestKilledHostRecoversHonestly",
+		"store_deletion_scenario_test.go":       "TestDeletedSessionLeavesNothingBehind",
+	} {
+		src, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := guarded.Inputs(file, src, test)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			if strings.HasPrefix(n, "DSH_SCENARIO_STORE") {
+				want = append(want, n)
+			}
+		}
+	}
+	if len(want) != 20 {
+		t.Fatalf("guarded.Inputs derived %d STORE inputs, want the 20 of STORE-1, -2 and -6: %q", len(want), want)
+	}
+	for _, n := range want {
+		if count[n] != 1 {
+			t.Errorf("%s is in guarded-dh-s-16.env %d times, want once", n, count[n])
+		}
+	}
+	for n, v := range values {
+		if !strings.HasPrefix(n, "DSH_SCENARIO_STORE") {
+			continue
+		}
+		if !slices.Contains(want, n) {
+			t.Errorf("%s is no input a STORE scenario reads", n)
+		}
+		if first, _, _ := strings.Cut(v, " "); first != "dsh-scenario-driver" {
+			t.Errorf("%s runs %q, want dsh-scenario-driver", n, first)
+		}
+		for _, bad := range []string{"/tmp", "/home/", "/Users/", `:\`, "%TEMP%", "$TMPDIR", "$HOME"} {
+			if strings.Contains(v, bad) {
+				t.Errorf("%s names a machine path (%s): %s", n, bad, v)
+			}
+		}
+	}
+	if v := values["DSH_SCENARIO_STORE2_START"]; !strings.Contains(v, "--insert llm.testkit-claude-code") || !strings.Contains(v, `--workspace "{workspace}"`) {
+		t.Errorf("STORE2_START does not start the claude-code host in {workspace}: %s", v)
+	}
 }

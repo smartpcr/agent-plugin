@@ -46,6 +46,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	session := fs.String("session", "", "the session id")
 	text := fs.String("text", "", "the prompt text (create, resume, begin, prompt)")
 	bin := fs.String("bin", "", "serve: the dsh binary (default $DSH_BIN)")
+	workspace := fs.String("workspace", "", "serve: the dsh child's and its sessions' working directory")
 	route := fs.String("route", "", "serve: the provider route of every session")
 	model := fs.String("model", "", "serve: the model of that route")
 	replay := fs.Int("replay", 0, "serve: add a keyless llm.replay route of n replies and select it")
@@ -72,7 +73,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	lines, err := run(ctx, verb, abs, *proc, *session, *text, *bin, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	lines, err := run(ctx, verb, abs, *proc, *session, *text, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
 	for _, l := range lines {
 		fmt.Fprintln(stdout, l)
 	}
@@ -98,13 +99,13 @@ func needs(verb string, vals map[string]string) error {
 	return nil
 }
 
-func run(ctx context.Context, verb, root, proc, session, text, bin, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
+func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
 	switch verb {
 	case "serve":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
 		}
-		return nil, Serve(ctx, ServeOptions{Home: root, Proc: proc, Bin: bin, Layers: layers, Insert: insert, Route: route, Model: model, Replay: replay, Stderr: stderr})
+		return nil, Serve(ctx, ServeOptions{Home: root, Proc: proc, Bin: bin, Workspace: workspace, Layers: layers, Insert: insert, Route: route, Model: model, Replay: replay, Stderr: stderr})
 	case "pid", "prompt":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err

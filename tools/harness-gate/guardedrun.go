@@ -38,13 +38,16 @@ import (
 //     the stage itself (guarded.RequiresBuilt);
 //   - inputs: every run-time input the planned scenarios read is set, a program
 //     input resolves (service:git-and-editor), a signed-in route is signed in;
-//   - build: dsh built once from this checkout, its SHA-256 recorded (DSH_BIN);
+//   - build: dsh built once from this checkout, its SHA-256 recorded (DSH_BIN),
+//     and the STORE scenario driver (dsh-scenario-driver, -tags testhook,e2e)
+//     into a bin directory, its SHA-256 recorded beside it;
 //   - preflight: the M2 signed-in route preflight (guarded.PreflightTest) on each
 //     client route a planned scenario names in guarded.RoutePreflight, one real
 //     prompt against the built dsh; a route that does not answer starts no
 //     scenario (harness:DSH-M3 Stage 2.11);
 //   - scenarios: go test -tags scenario -count=1 -p 1 -v of the plan in the
-//     scenario package with TMPDIR, TMP and TEMP on a scratch directory, so every
+//     scenario package with TMPDIR, TMP and TEMP on a scratch directory and PATH
+//     starting with the driver's bin directory, so every
 //     scratch home and workspace (t.TempDir) is under it; the scratch tree listed
 //     before and after (the cleanup evidence), a skip or a planned test that did
 //     not pass fails, and one Scenarios-table row per required ID is printed.
@@ -148,6 +151,10 @@ type guardedRun struct {
 	out  []guarded.Excluded
 	bin  string
 	sum  string
+	// driver is the built dsh-scenario-driver, in a bin directory of its own
+	// that the scenario child's PATH starts with (the STORE templates name it
+	// without a path).
+	driver string
 }
 
 func (g *guardedRun) gates(c *Config) []Gate {
@@ -323,7 +330,51 @@ func (g *guardedRun) build(ctx context.Context, c *Config, w io.Writer) error {
 	}
 	g.sum = sum
 	fmt.Fprintf(w, "build: DSH_BIN=%s sha256 %s\n", g.bin, sum)
+	binDir := filepath.Join(g.scratch, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		return err
+	}
+	g.driver = filepath.Join(binDir, driverName)
+	if runtime.GOOS == "windows" {
+		g.driver += ".exe"
+	}
+	if err := c.goStep(ctx, w, mod, c.env(), guardedDriverBuildArgs(g.driver)...); err != nil {
+		return err
+	}
+	dsum, err := fileSHA256(g.driver)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "build: %s=%s sha256 %s\n", driverName, g.driver, dsum)
 	return nil
+}
+
+// driverName is the STORE scenario driver's program name, the first word of
+// every STORE template of the committed inputs file.
+const driverName = "dsh-scenario-driver"
+
+// guardedDriverBuildArgs builds the STORE scenario driver in src/harness: it
+// links the testhook,e2e store hooks, so it is never part of a release dsh
+// (INV-G3).
+func guardedDriverBuildArgs(bin string) []string {
+	return []string{"build", "-tags", "testhook,e2e", "-o", bin, "./internal/testkit/scenariodriver/cmd/" + driverName}
+}
+
+// scenarioEnv is the scenario child's environment: c.env with kv, and, once the
+// driver is built, PATH starting with the driver's bin directory.
+func (g *guardedRun) scenarioEnv(c *Config, kv ...string) []string {
+	if g.driver != "" {
+		path := filepath.Dir(g.driver)
+		for _, e := range c.Environ {
+			if envKey(e) == envKey("PATH=") {
+				if _, v, _ := strings.Cut(e, "="); v != "" {
+					path += string(os.PathListSeparator) + v
+				}
+			}
+		}
+		kv = append(kv, "PATH="+path)
+	}
+	return c.env(kv...)
 }
 
 // preflightTimeout bounds one route's preflight: one probe turn on a real model.
@@ -410,7 +461,7 @@ func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) erro
 	if run == nil {
 		run = execGoTest
 	}
-	out, runErr := run(ctx, c, mod, c.env("TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin,
+	out, runErr := run(ctx, c, mod, g.scenarioEnv(c, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin,
 		acceptance.RequireEnv+"="+strings.Join(planIDs(g.plan), ","), "DSH_SCENARIO_REPORT="+report), args, w)
 	listScratch(w, "after", tmp)
 	ev := evidenceLines(out)

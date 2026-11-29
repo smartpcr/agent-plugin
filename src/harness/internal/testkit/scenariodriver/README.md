@@ -26,7 +26,7 @@ dsh-scenario-driver <verb> --home <home> [flags]
 
 | Verb | Flags | Prints |
 |---|---|---|
-| `serve` | `--proc`, `--bin` (default `$DSH_BIN`), `--layer` (repeatable), `--insert llm.testkit-claude-code`, `--replay <n>`, `--route`, `--model` | nothing; runs in the foreground until dsh exits |
+| `serve` | `--proc`, `--bin` (default `$DSH_BIN`), `--layer` (repeatable), `--insert llm.testkit-claude-code`, `--replay <n>`, `--route`, `--model`, `--workspace <dir>` (the dsh child's and its sessions' working directory; default the driver's) | nothing; runs in the foreground until dsh exits |
 | `pid` | `--proc` | `pid=<dsh pid>` |
 | `create` | `--proc`, `--text`, `--seed` | `session=`, `finish=`, `reply=` |
 | `resume` | `--proc`, `--session`, `--text`, `--no-turn` | `session=`, plus `finish=` and `reply=` when a turn runs |

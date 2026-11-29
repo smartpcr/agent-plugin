@@ -269,6 +269,9 @@ func TestServeDrivesARealDshAndRefusesAHeldDelete(t *testing.T) {
 		return err == nil
 	})
 	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("serve stderr:\n%s", serve.Stderr.String())
+		}
 		runDriver(t, ExitOK, drv, "kill", "--home", root, "--proc", "p1")
 		if !serve.Await(30 * time.Second) {
 			t.Errorf("serve did not exit within 30s of kill; stderr:\n%s", serve.Stderr.String())
@@ -282,6 +285,7 @@ func TestServeDrivesARealDshAndRefusesAHeldDelete(t *testing.T) {
 	}
 
 	verb := func(code int, args ...string) string {
+		t.Helper()
 		return runDriver(t, code, drv, append(args, "--home", root, "--proc", "p1")...)
 	}
 	if out := verb(ExitOK, "pid"); !strings.Contains(out, "pid="+strconv.Itoa(st.DshPid)) {
@@ -349,8 +353,11 @@ func TestServeDrivesARealDshAndRefusesAHeldDelete(t *testing.T) {
 	if iout := runDriver(t, ExitOK, drv, "images", "--home", root, "--session", sid[1]); strings.Count(iout, "image=") != 2 {
 		t.Fatalf("images of the seeded session printed %q, want two image= lines", iout)
 	}
-	verb(ExitOK, "resume", "--session", sid[1])
-	verb(ExitOK, "close", "--session", sid[1])
+	// STORE-6 never resumes a seeded session; it deletes it with no host holding it.
+	runDriver(t, ExitOK, drv, "delete", "--home", root, "--session", sid[1])
+	if _, err := readLog(t.Context(), root, sid[1]); err == nil {
+		t.Fatal("the seeded session survived its delete")
+	}
 }
 
 // runDriver runs the built driver once and checks its exit status.
