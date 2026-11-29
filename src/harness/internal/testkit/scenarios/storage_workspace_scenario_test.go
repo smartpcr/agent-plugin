@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 
@@ -309,6 +310,85 @@ func TestStorageVisibleWithinRejectsLateListing(t *testing.T) {
 	}
 }
 
+// storageQuiet is a testing.TB whose every log line and failure message goes
+// through storageRedact before it reaches the logger: launcher.Spawn logs a
+// surviving tree's whole stderr at cleanup, and A's stderr holds its launch
+// link, token included.
+type storageQuiet struct{ testing.TB }
+
+func (q storageQuiet) Log(a ...any)            { q.TB.Logf("%s", storageRedact(fmt.Sprint(a...))) }
+func (q storageQuiet) Logf(f string, a ...any) { q.TB.Logf("%s", storageRedact(fmt.Sprintf(f, a...))) }
+func (q storageQuiet) Error(a ...any)          { q.TB.Errorf("%s", storageRedact(fmt.Sprint(a...))) }
+func (q storageQuiet) Errorf(f string, a ...any) {
+	q.TB.Errorf("%s", storageRedact(fmt.Sprintf(f, a...)))
+}
+func (q storageQuiet) Fatal(a ...any) { q.TB.Fatalf("%s", storageRedact(fmt.Sprint(a...))) }
+func (q storageQuiet) Fatalf(f string, a ...any) {
+	q.TB.Fatalf("%s", storageRedact(fmt.Sprintf(f, a...)))
+}
+func (q storageQuiet) Skip(a ...any) { q.TB.Skipf("%s", storageRedact(fmt.Sprint(a...))) }
+func (q storageQuiet) Skipf(f string, a ...any) {
+	q.TB.Skipf("%s", storageRedact(fmt.Sprintf(f, a...)))
+}
+
+// storageHost is startDsh for A: bin in a process tree of its own that
+// terminate can reach, with the launcher's lines -- a surviving tree's stderr at
+// cleanup among them -- logged to log through storageQuiet.
+func storageHost(t *testing.T, log testing.TB, env []string, bin string, args ...string) *dshHost {
+	t.Helper()
+	argv, env, pid := hostCommand(t, env, bin, args...)
+	h := launcher.Spawn(storageQuiet{log}, launcher.Program{Argv: argv, Env: env})
+	return &dshHost{Host: h, pid: func() int { return pid(h) }}
+}
+
+// storageSurvivorEnv makes a re-executed test binary print a launch link holding
+// the value as its token to stderr and outlive its test, as a hung A would
+// (TestStorageHostCleanupLogsNoCredential).
+const storageSurvivorEnv = "DSH_SCENARIO_STORAGE1_SURVIVOR"
+
+func init() {
+	if tok := os.Getenv(storageSurvivorEnv); tok != "" {
+		fmt.Fprintf(os.Stderr, "dsh web: open http://127.0.0.1:1/%s%s to sign in\n", tokenMark, tok)
+		time.Sleep(10 * time.Minute)
+		os.Exit(0)
+	}
+}
+
+// TestStorageHostCleanupLogsNoCredential: when A outlives the scenario, the
+// launcher's cleanup line quoting its stderr reaches the log with the launch
+// token redacted. A re-executed test binary prints a planted token and stays
+// up; the test fails on any recorded line holding it. It starts no dsh.
+func TestStorageHostCleanupLogsNoCredential(t *testing.T) {
+	const launch = "launchTOKENsurvivor0123456789"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec *storageLogRecorder
+	t.Run("survivor", func(st *testing.T) {
+		rec = &storageLogRecorder{TB: st}
+		h := storageHost(st, rec, []string{storageSurvivorEnv + "=" + launch}, self)
+		deadline := time.Now().Add(time.Minute)
+		for !strings.Contains(h.Stderr.String(), launch) {
+			if time.Now().After(deadline) {
+				st.Fatalf("the survivor printed no launch link: %q", storageRedact(h.Stderr.String(), launch))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if h.await(0) {
+			st.Fatal("the survivor exited before its test ended")
+		}
+	})
+	if !slices.ContainsFunc(rec.lines, func(l string) bool { return strings.Contains(l, "surviving tree") }) {
+		t.Fatalf("the launcher logged no surviving tree: %q", rec.lines)
+	}
+	for _, l := range rec.lines {
+		if holdsCredential(l, launch) {
+			t.Errorf("a logged line carries the launch token: %q", l)
+		}
+	}
+}
+
 // storageLogRecorder is a testing.TB that keeps every line logged or failed
 // through it; a Fatal ends only the goroutine calling it.
 type storageLogRecorder struct {
@@ -559,10 +639,20 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 				webArgs = append(webArgs, arg)
 			}
 		}
-		a := startDshOnTerminal(t, []string{"DSH_HOME=" + root}, s.Bin, webArgs...)
+		// A runs as startDshOnTerminal would start it, with the launcher's
+		// cleanup lines redacted (storageHost): its output holds the launch token.
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := storageHost(t, t, []string{"DSH_HOME=" + root, terminalHostEnv + "=" + s.Bin}, self, webArgs...)
 		s.Cleanup(func() {
-			_ = terminate(t, a)
-			a.await(time.Minute)
+			if err := terminate(t, a); err != nil {
+				t.Logf("terminating A: %v", err)
+			}
+			if !a.await(time.Minute) {
+				t.Log("A did not exit within a minute of termination; the launcher stops its tree")
+			}
 		})
 		c := storageSignIn(t, s.Context(), storageLaunchLink(t, a, 2*time.Minute))
 
