@@ -232,7 +232,7 @@ jobs:
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-conversation-commands.txt"
           echo "commit $(Build.SourceVersion)" | tee "$log"
-          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
           for s in Concurrent_duplicate_prompts_give_one_message Duplicate_after_store_reopen Blank_session_reused_under_lease Fork_and_continue Failure_codes_map_to_Problems; do
             grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_conversation_commands/$s" "$log" \

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -274,6 +275,26 @@ func ccmUserMessages(evs []event.Event) int {
 	return n
 }
 
+// ccmPromptTexts are the texts of the user messages spliced into evs, in order.
+func ccmPromptTexts(evs []event.Event) []string {
+	var out []string
+	for _, ev := range evs {
+		if ev.Type() != agent.SplicedType.Name() {
+			continue
+		}
+		sp, err := agent.SplicedType.As(ev)
+		if err != nil {
+			continue
+		}
+		for _, m := range sp.Inserted {
+			if m.Source == agent.SourceUser {
+				out = append(out, m.Text)
+			}
+		}
+	}
+	return out
+}
+
 type ccmRow struct {
 	code   vocab.Code
 	status int
@@ -505,13 +526,30 @@ func (s *ccmState) thenChildStartsWithParent() (err error) {
 	defer ccmGuard(&err)
 	child := s.r.events(s.ctx, s.forked.Session)
 	n := int(s.forked.Through) + 1
-	if len(child) < n {
-		return fmt.Errorf("child holds %d events, want at least the %d inherited", len(child), n)
+	if len(child) <= n {
+		return fmt.Errorf("child holds %d events, want the %d inherited and its own title", len(child), n)
 	}
+	// Every persisted field of each inherited event, payload and cold bytes
+	// included, is the parent's.
 	for i := range n {
-		if child[i].Seq() != s.parent[i].Seq() || child[i].Type() != s.parent[i].Type() {
-			return fmt.Errorf("child event %d = %s@%d, parent's %s@%d", i, child[i].Type(), child[i].Seq(), s.parent[i].Type(), s.parent[i].Seq())
+		if c, p := child[i].Record(), s.parent[i].Record(); !c.Equal(p) {
+			return fmt.Errorf("child event %d differs from the parent's:\n child  %+v\n parent %+v", i, c, p)
 		}
+	}
+	if got, want := ccmPromptTexts(child[:n]), []string{"first", "second"}; !slices.Equal(got, want) {
+		return fmt.Errorf("inherited user messages %q, want %q", got, want)
+	}
+	after := s.r.events(s.ctx, s.sid)
+	if len(after) != len(s.parent) {
+		return fmt.Errorf("parent log grew from %d to %d events across the fork", len(s.parent), len(after))
+	}
+	for i := range after {
+		if !after[i].Record().Equal(s.parent[i].Record()) {
+			return fmt.Errorf("parent event %d changed across the fork", i)
+		}
+	}
+	if child[n].Seq() != s.forked.Through+1 {
+		return fmt.Errorf("child's first own event is at seq %d, want %d", child[n].Seq(), s.forked.Through+1)
 	}
 	if last := s.parent[s.forked.Through]; last.Type() != event.TurnEndType.Name() {
 		return fmt.Errorf("fork point is %s, want the last turn/end", last.Type())
