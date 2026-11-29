@@ -19,9 +19,9 @@
 // Content-Security-Policy is composed from ui.BasePolicy when the table is swapped,
 // never per response.
 //
-// Held open in this stage: the access decision is the owner-only stub of the M2
-// host.access service until Stage 2.3 resolves a rule's resources; View answers are
-// the fragment alone until the page layout of Stage 3.2.
+// Held open in this stage: the access decision is the owner-only host.access
+// service over a rule's resolved resources (no policy registered in M3); View
+// answers are the fragment alone until the page layout of Stage 3.2.
 package web
 
 import (
@@ -400,6 +400,11 @@ type Options struct {
 	Origin func() string
 	// Peer is the authenticated peer of a request; nil takes listen.PeerFrom.
 	Peer func(*http.Request) (listen.Peer, bool)
+	// Access decides each request; nil is the owner-only service.
+	Access access.Service
+	// Resolver resolves an On rule's Session and Workspace parameters; without one
+	// such a route answers 500.
+	Resolver access.Resolver
 }
 
 // Routes is the route table. Its zero value is not usable; build one with New.
@@ -408,6 +413,8 @@ type Routes struct {
 	opts Options
 
 	activator atomic.Pointer[Activator]
+	access    atomic.Pointer[access.Service]
+	resolver  atomic.Pointer[access.Resolver]
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]
@@ -422,6 +429,8 @@ func New(cfg Config, opts Options) *Routes {
 		opts.Peer = func(req *http.Request) (listen.Peer, bool) { return listen.PeerFrom(req.Context()) }
 	}
 	r := &Routes{cfg: cfg.WithDefaults(), opts: opts}
+	r.SetAccess(opts.Access)
+	r.SetResolver(opts.Resolver)
 	empty, _ := build(nil)
 	r.table.Store(empty)
 	return r

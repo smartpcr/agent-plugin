@@ -279,6 +279,16 @@ func notFound(id session.ID) error {
 	return store.Errorf(store.CodeNotFound, "no session %s", id)
 }
 
+// WorkspaceOf is the workspace session id belongs to, "" for none; a session
+// the caller may not see is notFound.
+func (s *Service) WorkspaceOf(ctx context.Context, id session.ID) (string, error) {
+	if _, err := s.check(ctx, id); err != nil {
+		return "", err
+	}
+	ws, _, err := s.access(ctx, id)
+	return ws, err
+}
+
 // check is session id's summary when the caller may see it, notFound otherwise.
 func (s *Service) check(ctx context.Context, id session.ID) (store.Summary, error) {
 	sum, err := s.st.Stat(ctx, string(id))
