@@ -107,5 +107,13 @@
   "conversation.writer-held": "Another process is writing this session.",
   "conversation.not-found": "The session does not exist.",
   "conversation.preset": "The agent preset is missing or broken.",
-  "conversation.internal": "Something went wrong. Reload to see the current state."
+  "conversation.internal": "Something went wrong. Reload to see the current state.",
+  "shell.product": "dsh",
+  "shell.skip": "Skip to content",
+  "shell.nav": "Navigation",
+  "shell.aside": "Side panel",
+  "shell.notices": "Notices",
+  "shell.unavailable": "This part could not be shown.",
+  "sessions.title.home": "Sessions",
+  "sessions.title.session": "Session %s"
 }

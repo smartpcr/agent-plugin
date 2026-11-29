@@ -2,29 +2,74 @@ package ui
 
 import (
 	"errors"
+	"html/template"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The zero View fails without output; a view made through the seam renders into a
-// SafeHTML, and a failing one returns no fragment.
-func TestViewSeam(t *testing.T) {
+// The zero View fails without output; a registered view renders into a SafeHTML
+// with the request's helpers; a name is registered once.
+func TestViewRegistry(t *testing.T) {
 	var zero View[int]
-	if h, err := zero.Render(Req{}, 1); !errors.Is(err, ErrNoView) || !h.IsZero() {
+	if h, err := zero.HTML(Req{}, 1); !errors.Is(err, ErrNoView) || !h.IsZero() {
 		t.Fatalf("zero view: %q, %v", h, err)
 	}
-	ok := newView("test.ok", func(env Req, n int) (string, error) { return "<b>" + env.Lang + "</b>", nil })
-	if h, err := ok.Render(Req{Lang: "zh"}, 1); err != nil || h.String() != "<b>zh</b>" || ok.Name() != "test.ok" {
+	t.Cleanup(func() { SetCatalogue(nil) })
+	SetCatalogue(func(lang string, key MsgKey) (string, bool) { return lang + ":" + string(key), true })
+	set := template.Must(Template("test.registry").Parse(`{{define "test.ok"}}<b>{{t "k.x"}} {{.}}</b>{{end}}`))
+	ok := Register[string]("test.ok", set)
+	if h, err := ok.HTML(Req{Lang: "zh"}, "<i>"); err != nil || h.String() != "<b>zh:k.x &lt;i&gt;</b>" || ok.Name() != "test.ok" {
 		t.Fatalf("view: %q, %v", h, err)
 	}
-	bad := newView("test.bad", func(Req, int) (string, error) { return "<partial", errors.New("boom") })
-	if h, err := bad.Render(Req{}, 1); err == nil || !h.IsZero() {
-		t.Fatalf("failed view: %q, %v", h, err)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("a second registration of test.ok did not panic")
+			}
+		}()
+		Register[string]("test.ok", set)
+	}()
+	Register[int]("test.missing", set)
+	if err := Check(); err == nil || !strings.Contains(err.Error(), `"test.missing"`) || strings.Contains(err.Error(), `"test.ok"`) {
+		t.Errorf("Check: %v", err)
+	}
+	registry.Lock()
+	delete(registry.views, "test.missing")
+	registry.Unlock()
+	if err := Check(); err != nil {
+		t.Errorf("Check over the remaining views: %v", err)
 	}
 	if string(trusted("<i>").HTML()) != "<i>" {
 		t.Fatal("HTML lost the text")
+	}
+	if got := Join(trusted("<a>"), SafeHTML{}, trusted("</a>")).String(); got != "<a></a>" {
+		t.Errorf("Join: %q", got)
+	}
+	if got := FromSanitizer([]byte("<p>x</p>")).String(); got != `<div class="sanitized" hx-disable><p>x</p></div>` {
+		t.Errorf("FromSanitizer: %q", got)
+	}
+}
+
+// A view whose template fails halfway writes nothing to its writer and returns
+// the error (DH-T-UICORE-1; TC-08a).
+func TestRenderWritesNothingOnError(t *testing.T) {
+	set := template.Must(Template("test.halfway").Funcs(template.FuncMap{
+		"boom": func() (string, error) { return "", errors.New("boom") },
+	}).Parse(`{{define "test.halfway"}}<section>written before the failure {{boom}}</section>{{end}}`))
+	v := Register[int]("test.halfway", set)
+	rec := httptest.NewRecorder()
+	if err := v.Render(rec, Req{}, 1); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("Render: %v", err)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("a failed view wrote %q", rec.Body.String())
+	}
+	var b strings.Builder
+	if err := EventsPlaceholder().Render(&b, Req{}, EventMarks{Session: "s1"}); err != nil || !strings.HasPrefix(b.String(), `<section class="session-events"`) {
+		t.Fatalf("placeholder Render: %q, %v", b.String(), err)
 	}
 }
 
@@ -46,7 +91,7 @@ func TestPlaceholderDataHasNoBody(t *testing.T) {
 			}
 		}
 	}
-	h, err := EventsPlaceholder().Render(Req{}, EventMarks{Session: "s1", Events: []EventMark{{Kind: "<b>", Seq: 3, Time: time.Unix(0, 0)}}})
+	h, err := EventsPlaceholder().HTML(Req{}, EventMarks{Session: "s1", Events: []EventMark{{Kind: "<b>", Seq: 3, Time: time.Unix(0, 0)}}})
 	if err != nil || !strings.Contains(h.String(), "&lt;b&gt;") || !strings.Contains(h.String(), `data-seq="3"`) {
 		t.Fatalf("events: %q, %v", h, err)
 	}

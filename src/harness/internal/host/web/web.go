@@ -416,6 +416,7 @@ type Routes struct {
 	access    atomic.Pointer[access.Service]
 	resolver  atomic.Pointer[access.Resolver]
 	tabs      atomic.Pointer[Tabs]
+	layout    atomic.Pointer[Layout]
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]

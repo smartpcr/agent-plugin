@@ -701,3 +701,83 @@ func TestSeededTreeFailsTheWebRules(t *testing.T) {
 		t.Error("an empty tree passed rule 4")
 	}
 }
+
+// goLoad runs `go list -export -deps -json patterns` in dir: the ephemeral package
+// loader rule 2 type-checks over, with every dependency's export data built.
+func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
+	t.Helper()
+	tool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("the go tool is required: %v", err)
+	}
+	cmd := exec.Command(tool, append([]string{"list", "-export", "-deps", "-json"}, patterns...)...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list in %s: %v\n%s", dir, err, stderr.String())
+	}
+	pkgs, err := ParseLoaded(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkgs
+}
+
+// TestNoHTMLConversionOutsideUI is archtest rule 2 over the real harness module,
+// type-checked: no non-test file outside internal/ui converts to template.HTML or
+// its kin, or to ui.SafeHTML, or instantiates a generic at one (TC-10s).
+//
+//dsh:test DH-T-UICORE-1
+func TestNoHTMLConversionOutsideUI(t *testing.T) {
+	dir := moduleDirs[HarnessModule]
+	found, err := SafeHTMLForgeries(dir, goLoad(t, dir, "./..."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		t.Error(f)
+	}
+}
+
+// TestSeededTreeFailsRule2 is the stage scenario "SafeHTML cannot be forged": the
+// compilable seeded packages of testdata/safehtml, loaded by the go tool and
+// type-checked, report exactly the lines marked "// seeded:" -- a conversion in
+// internal/ui/nav, through a renamed import, a dot import, a type alias, a
+// function value and a generic instantiation -- and nothing in internal/ui
+// itself, a new named string type, an empty SafeHTML or a test file.
+//
+//dsh:test DH-T-UICORE-1
+func TestSeededTreeFailsRule2(t *testing.T) {
+	base, err := filepath.Abs(filepath.Join("testdata", "safehtml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := seededLines(t, os.DirFS(base))
+	found, err := SafeHTMLForgeries(base, goLoad(t, moduleDirs[HarnessModule], "./internal/archtest/testdata/safehtml/..."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, f := range found {
+		parts := strings.SplitN(f, ":", 3)
+		got[parts[0]+":"+parts[1]] = true
+	}
+	for line := range want {
+		if !got[line] {
+			t.Errorf("%s is seeded but not reported", line)
+		}
+	}
+	for line := range got {
+		if !want[line] {
+			t.Errorf("%s is reported but not seeded", line)
+		}
+	}
+	if !slices.ContainsFunc(found, func(f string) bool { return strings.HasPrefix(f, "internal/ui/nav/nav.go:") }) {
+		t.Errorf("the internal/ui/nav conversion is not reported:\n%s", strings.Join(found, "\n"))
+	}
+	if _, err := SafeHTMLForgeries(base, nil); err == nil {
+		t.Error("nothing loaded passed rule 2")
+	}
+}

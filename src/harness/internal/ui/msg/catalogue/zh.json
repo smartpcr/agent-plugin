@@ -107,5 +107,13 @@
   "conversation.writer-held": "另一个进程正在写入此会话。",
   "conversation.not-found": "会话不存在。",
   "conversation.preset": "代理预设缺失或已损坏。",
-  "conversation.internal": "出现错误。请重新加载以查看当前状态。"
+  "conversation.internal": "出现错误。请重新加载以查看当前状态。",
+  "shell.product": "dsh",
+  "shell.skip": "跳到正文",
+  "shell.nav": "导航",
+  "shell.aside": "侧边栏",
+  "shell.notices": "通知",
+  "shell.unavailable": "此部分无法显示。",
+  "sessions.title.home": "会话",
+  "sessions.title.session": "会话 %s"
 }

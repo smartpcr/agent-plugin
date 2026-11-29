@@ -3,23 +3,25 @@
 //
 // It is a leaf toward the host: it imports no internal/host package and no
 // internal/ui/<feature> package, so host/web and host/stream can depend on it.
-// Until Stage 3.2 (the view registry and Render) and Stage 4.1 (the one
-// sanitizer) fill its constructor seam, nothing outside this package can build a
-// SafeHTML or a View.
+// Outside this package nothing builds a SafeHTML from text: a registered view
+// (Register) renders one, Join concatenates them, and FromSanitizer, called by
+// Stage 4.1's one sanitizer, wraps sanitized markup. Archtest rule 2 refuses any
+// html/template.HTML conversion elsewhere.
 package ui
 
 import (
 	"errors"
 	"html/template"
+	"io"
 )
 
 // SafeHTML is HTML that may be written to a response as it is. It has no public
-// constructor from a string (rule 2): only a registered view's Render and, from
-// Stage 4.1, FromSanitizer produce one. The zero value is the empty fragment.
+// constructor from a string (rule 2): only a registered view and FromSanitizer
+// produce one. The zero value is the empty fragment.
 type SafeHTML struct{ s string }
 
 // trusted is the constructor seam: the one way to make a SafeHTML from text. Its
-// callers are this package's view rendering and, from Stage 4.1, FromSanitizer.
+// callers are this package's view rendering, Join and FromSanitizer.
 func trusted(s string) SafeHTML { return SafeHTML{s: s} }
 
 // String is the HTML text.
@@ -57,6 +59,9 @@ type Req struct {
 	Platform string
 	// Partial is true for an htmx request: the fragment alone, no page layout.
 	Partial bool
+	// Side is the side tab the URL selects (?side=<tab>, ui-sidebar-workspace.md), the key the shell's keyed
+	// aside draws; "" names none.
+	Side string
 	// FormToken is the peer's form token, which a state-changing form carries as
 	// its _token field.
 	FormToken string
@@ -73,35 +78,34 @@ const (
 // ErrNoView is the error of rendering a View no registration made.
 var ErrNoView = errors.New("ui: the view is not registered")
 
-// View is a registered view of data type T (architecture.md §4.5). Its zero value
-// renders nothing and fails with ErrNoView. Stage 3.2 registers views through the
-// constructor seam newView.
+// View is a registered view of data type T (architecture.md §4.5): Register makes
+// one. Its zero value renders nothing and fails with ErrNoView.
 type View[T any] struct {
 	name   string
 	render func(Req, T) (SafeHTML, error)
 }
 
-// newView is the constructor seam of View, for Stage 3.2's registry.
-func newView[T any](name string, render func(Req, T) (string, error)) View[T] {
-	return View[T]{name: name, render: func(env Req, data T) (SafeHTML, error) {
-		s, err := render(env, data)
-		if err != nil {
-			return SafeHTML{}, err
-		}
-		return trusted(s), nil
-	}}
-}
-
 // Name is the view's registered name; empty for the zero View.
 func (v View[T]) Name() string { return v.name }
 
-// Render draws data for env into a buffer: on error nothing is returned, so a
+// HTML draws data for env into a buffer: on error no fragment is returned, so a
 // failed view writes nothing (DH-LIB-GOUISTACK-R13).
-func (v View[T]) Render(env Req, data T) (SafeHTML, error) {
+func (v View[T]) HTML(env Req, data T) (SafeHTML, error) {
 	if v.render == nil {
 		return SafeHTML{}, ErrNoView
 	}
 	return v.render(env, data)
+}
+
+// Render draws data for env and writes it to w only once the whole view has
+// rendered: a view that fails halfway writes nothing.
+func (v View[T]) Render(w io.Writer, env Req, data T) error {
+	h, err := v.HTML(env, data)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, h.s)
+	return err
 }
 
 // BasePolicy is the page Content-Security-Policy of DH-ADR-GOUISTACK-3: no inline

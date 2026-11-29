@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -909,5 +910,69 @@ func TestRequestTab(t *testing.T) {
 	}
 	if !slices.Equal(tab.watched, []string{"session.row/s1", "session.row/s1"}) {
 		t.Errorf("watched = %q", tab.watched)
+	}
+}
+
+var (
+	layoutViews = template.Must(ui.Template("web.test").Funcs(template.FuncMap{
+		"boom": func() (string, error) { return "", errors.New("boom") },
+	}).Parse(`{{define "web.test.main"}}<p>{{.}}</p>{{end}}{{define "web.test.halfway"}}<p>written before {{boom}}</p>{{end}}`))
+	mainView    = ui.Register[string]("web.test.main", layoutViews)
+	halfwayView = ui.Register[string]("web.test.halfway", layoutViews)
+)
+
+// A Page route's full navigation is drawn through the installed layout with its
+// page; an htmx request, a Fragment route and no layout get the fragment alone; a
+// view or layout that fails writes nothing and answers 500 web/internal
+// (DH-T-UICORE-1; TC-08a).
+func TestPageLayout(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	page := route("test.page", http.MethodGet, "/page", web.Page)
+	page.Handle = func(*web.Request) web.Response {
+		return web.PageView(mainView, "<x>", ui.Page{Title: "T", Session: "s1", Cursor: 7})
+	}
+	frag := route("test.frag", http.MethodGet, "/frag", web.Fragment)
+	frag.Handle = func(*web.Request) web.Response { return web.View(mainView, "f") }
+	bad := route("test.bad", http.MethodGet, "/bad", web.Page)
+	bad.Handle = func(*web.Request) web.Response { return web.View(halfwayView, "b") }
+	register(t, r, routes, page, frag, bad)
+	get := func(path string, htmx bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if htmx {
+			req.Header.Set("HX-Request", "true")
+		}
+		return serve(routes, req)
+	}
+	if rec := get("/page", false); rec.Code != 200 || rec.Body.String() != "<p>&lt;x&gt;</p>" {
+		t.Fatalf("no layout: %d %q", rec.Code, rec.Body)
+	}
+	var failLayout atomic.Bool
+	routes.SetLayout(func(_ context.Context, w io.Writer, env ui.Req, p ui.Page) error {
+		if failLayout.Load() {
+			return errors.New("layout failed")
+		}
+		_, err := fmt.Fprintf(w, "<html>%s|%s|%d|%s|%s</html>", p.Title, p.Session, p.Cursor, env.Lang, p.Main)
+		return err
+	})
+	if rec := get("/page", false); rec.Code != 200 || rec.Body.String() != "<html>T|s1|7|en|<p>&lt;x&gt;</p></html>" {
+		t.Errorf("page: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get("/page", true); rec.Body.String() != "<p>&lt;x&gt;</p>" {
+		t.Errorf("htmx page: %q", rec.Body)
+	}
+	if rec := get("/frag", false); rec.Body.String() != "<p>f</p>" {
+		t.Errorf("fragment: %q", rec.Body)
+	}
+	for _, path := range []string{"/bad", "/page"} {
+		failLayout.Store(path == "/page")
+		req := jsonReq(httptest.NewRequest(http.MethodGet, path, nil))
+		rec := serve(routes, req)
+		if p := problem(t, rec); rec.Code != http.StatusInternalServerError || p.Code != web.CodeInternal || strings.Contains(rec.Body.String(), "written before") {
+			t.Errorf("%s: %d %q", path, rec.Code, rec.Body)
+		}
+	}
+	routes.SetLayout(nil)
+	if rec := get("/page", false); rec.Body.String() != "<p>&lt;x&gt;</p>" {
+		t.Errorf("layout removed: %q", rec.Body)
 	}
 }

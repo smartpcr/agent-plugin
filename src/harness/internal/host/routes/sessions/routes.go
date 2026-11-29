@@ -39,6 +39,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -294,7 +295,7 @@ func (h *handlers) home(rq *web.Request) web.Response {
 	for _, e := range p.Entries {
 		marks.Sessions = append(marks.Sessions, ui.SessionMark{ID: string(e.ID), Events: int64(e.Events), Last: e.LastEventAt})
 	}
-	return web.View(ui.SessionsPlaceholder(), marks)
+	return web.PageView(ui.SessionsPlaceholder(), marks, ui.Page{Title: rq.Env().T(msg.SessionsTitleHome)})
 }
 
 // sessionJSON is a listed session as session.list answers it.
@@ -454,7 +455,8 @@ func (h *handlers) open(rq *web.Request) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
-	return h.window(rq, q, id, back(head, query.DefaultWindow), query.DefaultWindow)
+	page := ui.Page{Title: rq.Env().T(msg.SessionsTitleSession, string(id)), Session: string(id), Cursor: uint64(head)}
+	return h.window(rq, q, id, back(head, query.DefaultWindow), query.DefaultWindow, page)
 }
 
 // history is a window of the session's events: ?at= starts it at a seq,
@@ -508,7 +510,7 @@ func (h *handlers) history(rq *web.Request) web.Response {
 	if n, ok := sel["around"]; ok {
 		from = back(event.Seq(n), int(limit)/2)
 	}
-	return h.window(rq, q, sessionOf(rq), from, int(limit))
+	return h.window(rq, q, sessionOf(rq), from, int(limit), ui.Page{})
 }
 
 func badQuery(detail string) web.Response {
@@ -523,7 +525,9 @@ func back(seq event.Seq, n int) event.Seq {
 	return seq - event.Seq(n)
 }
 
-func (h *handlers) window(rq *web.Request, q *query.Service, id session.ID, from event.Seq, limit int) web.Response {
+// window draws a window of id's events; on the session page, p is the page the
+// layout draws around it.
+func (h *handlers) window(rq *web.Request, q *query.Service, id session.ID, from event.Seq, limit int, p ui.Page) web.Response {
 	o, err := q.Observe(rq.Context(), id, query.Window{From: from, Limit: limit})
 	if err != nil {
 		return h.fail(rq, err)
@@ -532,7 +536,7 @@ func (h *handlers) window(rq *web.Request, q *query.Service, id session.ID, from
 	for _, r := range o.Events {
 		marks.Events = append(marks.Events, ui.EventMark{Kind: r.Type, Seq: int64(r.Seq), Time: time.UnixMilli(r.Time)})
 	}
-	return web.View(ui.EventsPlaceholder(), marks)
+	return web.PageView(ui.EventsPlaceholder(), marks, p)
 }
 
 // receiptJSON is a prompt's receipt; the same request id answers the same one.

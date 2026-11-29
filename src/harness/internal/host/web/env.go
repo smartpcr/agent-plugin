@@ -22,13 +22,19 @@ const (
 // Themes are the values a theme preference may take.
 var Themes = []string{"light", "dark", "system"}
 
+// EnvOf is the view environment req carries on its own, without the principal and
+// form token admission adds (Request.Env).
+func EnvOf(req *http.Request) ui.Req { return envOf(req) }
+
 // envOf resolves the view environment req carries on its own: language and
-// direction, zone, theme, tab, platform and whether it is a fragment request.
+// direction, zone, theme, tab, platform, the side tab the URL selects (side=) and whether it is a fragment
+// request.
 // The principal and form token come from admission (Request.Env).
 func envOf(req *http.Request) ui.Req {
 	lang := resolveLang(req)
 	return ui.Req{Lang: lang, Dir: ui.DirOf(lang), Zone: resolveZone(req), Theme: resolveTheme(req),
-		Tab: tabOf(req), Platform: platformOf(req), Partial: isHTMX(req)}
+		Tab: tabOf(req), Platform: platformOf(req), Partial: isHTMX(req),
+		Side: req.URL.Query().Get("side")}
 }
 
 // cookieValue is the value of req's cookie name; "" without one.
