@@ -30,6 +30,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	secretfile "github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -45,6 +46,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
@@ -52,6 +54,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
@@ -120,8 +124,9 @@ func Storage() []catalog.Item {
 // commands and their shortcut help, the kit's keyboard islands, the message
 // composer (the draft store, which is also the session routes' drafts, its
 // routes and the <dsh-composer> island), the directory chooser (its page and the
-// <dsh-dirpick> island) and the appearance (stylesheet, scheme,
-// text size and font).
+// <dsh-dirpick> island), the appearance (stylesheet, scheme,
+// text size and font), the transcript and its tool cards, and the page's
+// approvals, grant notices and questions.
 func UI() []catalog.Item {
 	return []catalog.Item{
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
@@ -134,6 +139,11 @@ func UI() []catalog.Item {
 		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name()}},
 		{Name: dirpick.Name, Component: dirpick.Component},
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
+		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},
+		{Name: toolcard.Name, Component: toolcard.Component},
+		{Name: interaction.Name, Component: interaction.Component, Provides: []string{interaction.AnswererKey.Name()}},
+		{Name: interaction.GrantsName, Component: interaction.GrantsComponent},
+		{Name: interaction.QuestionsName, Component: interaction.QuestionsComponent, Provides: []string{question.Key.Name()}},
 	}
 }
 
@@ -215,10 +225,14 @@ func Sandbox() []catalog.Item {
 }
 
 // Human is the human family's items: the secret store over the home's file
-// backend, which `dsh secret set` writes through.
+// backend, which `dsh secret set` writes through, and the interaction registry
+// and approval service of a profile whose carrier owns neither (the web
+// profile).
 func Human() []catalog.Item {
 	return []catalog.Item{
 		{Name: secretfile.Name, Component: secretfile.Component, Config: reflect.TypeFor[secretfile.Config](), Provides: []string{secret.Key.Name()}},
+		{Name: human.Name, Component: human.Component, Provides: []string{human.Key.Name()}},
+		{Name: approval.Name, Component: approval.Component, Provides: []string{approval.Key.Name()}},
 	}
 }
 

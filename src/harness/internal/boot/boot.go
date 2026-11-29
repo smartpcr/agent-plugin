@@ -243,11 +243,20 @@ func Run(ctx context.Context, o Options) (status int) {
 		s.fatal("boot", err)
 		return forced
 	}
-	// Step 8: ready, unless a stop came first; MarkReady refuses then.
-	if s.stopRequested(ctx) || !s.App.MarkReady() {
+	// Step 8: ready, unless a stop came first; MarkReady refuses then. The audit
+	// is the launch's readiness report: it is written before Ready closes, so it
+	// precedes the launch link host.launch prints once Ready has closed
+	// (DH-T-WEBAPP-2). A stop that lands between the audit and MarkReady makes
+	// MarkReady refuse; the audit is then followed by a line saying the launch
+	// never became ready, so the report is not read as a successful launch.
+	if s.stopRequested(ctx) {
 		return s.shutdownStopped()
 	}
 	s.printAudit()
+	if !s.App.MarkReady() {
+		s.printNotReady()
+		return s.shutdownStopped()
+	}
 	// The layer watch runs from readiness; shutdown stops it first.
 	s.startReload(ctx)
 	// Step 9: run until the first stop.
@@ -336,5 +345,17 @@ func (s *State) printAudit() {
 	}
 	if line := s.Audit.WarningLine(); line != "" {
 		_, _ = io.WriteString(s.Stderr, line+"\n")
+	}
+}
+
+// notReadyLine follows the audit when a stop arrived after it was printed and
+// before readiness: the launch was abandoned, not ready.
+const notReadyLine = "dsh: audit: launch stopped before ready"
+
+// printNotReady writes notReadyLine to the diagnostic stream and the ring.
+func (s *State) printNotReady() {
+	_, _ = io.WriteString(s.Stderr, notReadyLine+"\n")
+	if s.Ring != nil {
+		_, _ = fmt.Fprintf(s.Ring, "%s\n", notReadyLine)
 	}
 }
