@@ -73,8 +73,8 @@ var manifest = []Row{
 	{Path: HTMXLicence, Hash: "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38", Bytes: 642,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE",
 		Version: HTMXVersion, Licence: "0BSD"},
-	{Path: Stream, Hash: "56f75af52394cb8fe9d3ec147d7159f1a65e4a60d27bb42c6a56b63e89b68ec4", Bytes: 15872, Source: "dsh", Version: "3", Licence: "MIT"},
-	{Path: Frame, Hash: "8f15f4e61ab24ad8446b0411d9e53087bd5997ba1191ca967a8d07386abd16b5", Bytes: 1105, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Stream, Hash: "27f5a35c569c9cf6e69af89c2ff4cd8d5b0d1644092fd0df30ae3cffefc9d2fe", Bytes: 16383, Source: "dsh", Version: "3", Licence: "MIT"},
+	{Path: Frame, Hash: "fa0a603ccc3c26c4512d73030c1eedceabb5a85e277dcfa592f9dd9a96b80200", Bytes: 1750, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

@@ -114,8 +114,9 @@ func TestIslandUnloadRemovesItsHash(t *testing.T) {
 }
 
 // Scripts refuses a script it cannot admit, a module specifier registered twice,
-// and an island without a fallback or with a bad tag, leaving the table as it was;
-// with no module registered there is no import map and no hash for one.
+// and an island without a fallback, with a bad tag or, framed or not, with a
+// module the page scripts' rule refuses, leaving the routes, the islands and the
+// table as they were; with no module registered there is no import map.
 func TestScriptsRefuse(t *testing.T) {
 	routes, r, _ := table(t, web.Config{})
 	good := testIsland("dsh-one", "one")
@@ -166,13 +167,18 @@ func TestScriptsRefuse(t *testing.T) {
 	noFallback.Fallback = nil
 	framed := testIsland("dsh-three", "three")
 	framed.Policy = web.FramePolicy{"script-src 'unsafe-eval'"}
-	for _, is := range []shell.Island{noFallback, badTag, framed} {
+	external, malformed := testIsland("dsh-four", "four"), testIsland("dsh-five", "five")
+	external.Policy, malformed.Policy = web.FramePolicy{"worker-src blob:"}, web.FramePolicy{"worker-src blob:"}
+	external.Module.URL, malformed.Module.Integrity = "https://cdn.example/four.js", "sha384-xyz"
+	routesBefore := len(routes.List())
+	for _, is := range []shell.Island{noFallback, badTag, framed, external, malformed} {
 		if _, err := load(t, r, "bad island", func(ctx *cordis.Context) error { return s.AddIsland(ctx, is) }); err == nil {
 			t.Errorf("island %q admitted", is.Tag)
 		}
 	}
-	if routes.Policy() != policy {
-		t.Errorf("a refused registration changed the policy:\n%s\n%s", routes.Policy(), policy)
+	if routes.Policy() != policy || len(routes.List()) != routesBefore || len(s.Islands()) != 1 {
+		t.Errorf("a refused registration changed the table: %d routes, %d islands\n%s\n%s",
+			len(routes.List()), len(s.Islands()), routes.Policy(), policy)
 	}
 	if err := shell.New().AddIsland(r, good); err == nil {
 		t.Error("an island registered without a route table")
@@ -266,16 +272,33 @@ func TestFramedIslandHasItsOwnFrameRoute(t *testing.T) {
 		`<link rel="stylesheet" href="` + framed.Stylesheet + `">`,
 		`<link rel="modulepreload" href="` + framed.Module.URL + `" integrity="` + framed.Module.Integrity + `">`,
 		`<script src="` + assets.URL(assets.Frame) + `" integrity="` + assets.Integrity(assets.Frame) + `" defer></script>`,
-		`<dsh-framed data-island="" data-module="` + framed.Module.URL + `"><p class="fallback">fallback framed</p></dsh-framed>`,
+		`<dsh-framed data-island="" data-module="` + framed.Module.URL + `"></dsh-framed>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("frame document lacks %s:\n%s", want, body)
 		}
 	}
+	if strings.Contains(body, "fallback framed") {
+		t.Errorf("the frame document draws a fallback for no instance:\n%s", body)
+	}
 	rq := ui.Req{Lang: "en"}
-	if h := s.RenderIsland(context.Background(), rq, "dsh-framed", shell.Scope{}).String(); h !=
-		`<dsh-framed data-island="" data-frame="/ui/frames/dsh-framed"><p class="fallback">fallback framed</p></dsh-framed>` {
-		t.Errorf("page draws the framed island as %q", h)
+	for _, c := range []struct {
+		sc   shell.Scope
+		init string
+	}{
+		{shell.Scope{}, `{"session":"","key":"","data":null}`},
+		{shell.Scope{Session: "s1", Key: "a", Data: map[string]int{"n": 1}}, `{"session":"s1","key":"a","data":{"n":1}}`},
+		{shell.Scope{Session: "s1", Key: "b", Data: "two"}, `{"session":"s1","key":"b","data":"two"}`},
+	} {
+		want := `<dsh-framed data-island="" data-frame="/ui/frames/dsh-framed" data-init="` + html.EscapeString(c.init) +
+			`"><p class="fallback">fallback framed</p></dsh-framed>`
+		if h := s.RenderIsland(context.Background(), rq, "dsh-framed", c.sc).String(); h != want {
+			t.Errorf("page draws the framed island for %+v as\n%s, want\n%s", c.sc, h, want)
+		}
+	}
+	if h := s.RenderIsland(context.Background(), rq, "dsh-framed", shell.Scope{Data: func() {}}).String(); h !=
+		`<dsh-framed data-island=""><p class="fallback">fallback framed</p></dsh-framed>` {
+		t.Errorf("a scope that does not encode draws %q", h)
 	}
 	owner.Dispose()
 	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/ui/frames/dsh-framed", nil)); rec.Code != http.StatusNotFound {

@@ -33,8 +33,10 @@ type script struct {
 // call's pointer is distinct.
 type scripts struct{ _ byte }
 
-// check is the static validation of one Script.
-func (s Script) check() error {
+// Check is the static validation of one Script: a local URL, a sha384 integrity
+// of 48 bytes and, for a module, a bare specifier. Scripts applies it, and so
+// does a framed island's module, which its Frame route loads instead.
+func (s Script) Check() error {
 	switch {
 	case !localPath(s.URL) || strings.ContainsAny(s.URL, " \t\"'<>"):
 		return fmt.Errorf("script %q: URL %q is not a local path", s.Specifier, s.URL)
@@ -68,7 +70,7 @@ func (r *Routes) Scripts(owner *cordis.Context, list ...Script) (*cordis.EffectH
 	urls := map[string]string{}
 	label := make([]string, 0, len(list))
 	for _, s := range list {
-		if err := s.check(); err != nil {
+		if err := s.Check(); err != nil {
 			return nil, herr.Newf(ReasonInvalid, "%v", err)
 		}
 		if s.Specifier != "" {

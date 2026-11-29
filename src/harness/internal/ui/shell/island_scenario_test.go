@@ -26,9 +26,11 @@ import (
 // lateModule is an island class that marks itself ready when it is connected.
 const lateModule = `export default class extends HTMLElement { connectedCallback() { this.dataset.ready = 'yes'; } }`
 
-// framedModule also starts a blob: worker, which only its frame policy admits.
+// framedModule reads its instance's init and also starts a blob: worker, which
+// only its frame policy admits.
 const framedModule = `export default class extends HTMLElement {
   connectedCallback() {
+    this.dataset.key = JSON.parse(this.dataset.init).key;
     this.dataset.ready = 'yes';
     ` + workerProbe + `.then((v) => { this.dataset.worker = v; });
   }
@@ -46,10 +48,14 @@ const workerProbe = `new Promise((ok) => {
   }
 })`
 
+// hits counts the requests the test server answers for an island.
+type hits struct{ late, shakyFrame, shaky atomic.Int32 }
+
 // islandPage serves a page holding the unframed island dsh-late, whose module
-// fails its first request, and the framed island dsh-framed with the frame
-// policy "worker-src blob:"; hits counts the requests for dsh-late's module.
-func islandPage(t *testing.T) (srv *httptest.Server, hits *atomic.Int32) {
+// fails its first request; two instances, keys a and b, of the framed island
+// dsh-framed with the frame policy "worker-src blob:"; and the framed island
+// dsh-shaky, whose first frame request and first module request fail.
+func islandPage(t *testing.T) (*httptest.Server, *hits) {
 	root := testkit.Tree(t)
 	var origin string
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin },
@@ -64,10 +70,14 @@ func islandPage(t *testing.T) (srv *httptest.Server, hits *atomic.Int32) {
 		Fallback: fallback("late")}
 	framed := shell.Island{Tag: "dsh-framed", Module: shell.Module{URL: "/islands/framed.js", Integrity: ui.Integrity([]byte(framedModule))},
 		Policy: web.FramePolicy{"worker-src blob:"}, Fallback: fallback("framed")}
+	shaky := shell.Island{Tag: "dsh-shaky", Module: shell.Module{URL: "/islands/shaky.js", Integrity: ui.Integrity([]byte(framedModule))},
+		Policy: web.FramePolicy{"worker-src blob:"}, Fallback: fallback("shaky")}
 	page := web.Route{Name: "test.islands", Method: http.MethodGet, Pattern: "/islands", Access: access.Owner(), Kind: web.Page,
 		Handle: func(rq *web.Request) web.Response {
 			h := s.RenderIsland(rq.Context(), rq.Env(), late.Tag, shell.Scope{}).String() +
-				s.RenderIsland(rq.Context(), rq.Env(), framed.Tag, shell.Scope{}).String()
+				s.RenderIsland(rq.Context(), rq.Env(), framed.Tag, shell.Scope{Session: "s1", Key: "a"}).String() +
+				s.RenderIsland(rq.Context(), rq.Env(), framed.Tag, shell.Scope{Session: "s1", Key: "b"}).String() +
+				s.RenderIsland(rq.Context(), rq.Env(), shaky.Tag, shell.Scope{Key: "s"}).String()
 			return web.View(markView, template.HTML(h))
 		}}
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
@@ -80,7 +90,7 @@ func islandPage(t *testing.T) (srv *httptest.Server, hits *atomic.Int32) {
 		if _, err := routes.Scripts(ctx, shell.PageScripts()...); err != nil {
 			return err
 		}
-		for _, is := range []shell.Island{late, framed} {
+		for _, is := range []shell.Island{late, framed, shaky} {
 			if err := s.AddIsland(ctx, is); err != nil {
 				return err
 			}
@@ -95,36 +105,55 @@ func islandPage(t *testing.T) (srv *httptest.Server, hits *atomic.Int32) {
 		t.Fatal(err, af.Wait())
 	}
 	routes.SetLayout(s.Render)
-	hits = &atomic.Int32{}
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	n := &hits{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fail := func(c *atomic.Int32) bool {
+			if c.Add(1) == 1 {
+				http.Error(w, "not yet", http.StatusServiceUnavailable)
+				return true
+			}
+			return false
+		}
 		switch r.URL.Path {
 		case late.Module.URL:
-			if hits.Add(1) == 1 {
-				http.Error(w, "not yet", http.StatusServiceUnavailable)
+			if fail(&n.late) {
 				return
 			}
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = w.Write([]byte(lateModule))
+		case shaky.Module.URL:
+			if fail(&n.shaky) {
+				return
+			}
+			fallthrough
 		case framed.Module.URL:
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = w.Write([]byte(framedModule))
+		case shell.FramePath(shaky.Tag):
+			if fail(&n.shakyFrame) {
+				return
+			}
+			routes.ServeHTTP(w, r)
 		default:
 			routes.ServeHTTP(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return srv, hits
+	return srv, n
 }
 
 // The island loader in a real Chromium (DH-D-UICORE-4, ui-core.md §6.3): a failed
 // import leaves the fallback and is retried when the element next appears, then
-// defines the element; a framed island is mounted as an iframe of its Frame
-// route and runs there under its frame policy, which the page's policy does not
-// share, and neither document records a violation.
+// defines the element. A framed island is mounted as an iframe of its Frame
+// route, the same URL for every instance, and runs there under its frame policy,
+// which the page's policy does not share; each instance's module gets its own
+// init from the page. A framed island whose frame request is refused, or whose
+// frame fails its import, keeps its fallback and is framed again when it next
+// appears, until it mounts in place of the fallback.
 func TestIslandLoaderInABrowser(t *testing.T) {
 	browser.Require(t)
-	srv, hits := islandPage(t)
+	srv, n := islandPage(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
@@ -135,42 +164,76 @@ func TestIslandLoaderInABrowser(t *testing.T) {
 	if err := b.Navigate(srv.URL + "/islands"); err != nil {
 		t.Fatal(err)
 	}
+	// reshow hides el and shows it again: its next appearance.
+	reshow := func(el string) {
+		eval[bool](t, b, `document.querySelector('`+el+`').hidden = true`)
+		time.Sleep(300 * time.Millisecond)
+		eval[bool](t, b, `!(document.querySelector('`+el+`').hidden = false)`)
+	}
 
-	await(t, "the first import of dsh-late", 10*time.Second, func() bool { return hits.Load() >= 1 })
+	await(t, "the first import of dsh-late", 10*time.Second, func() bool { return n.late.Load() >= 1 })
 	time.Sleep(300 * time.Millisecond)
-	if eval[bool](t, b, `!!customElements.get('dsh-late')`) || hits.Load() != 1 ||
+	if eval[bool](t, b, `!!customElements.get('dsh-late')`) || n.late.Load() != 1 ||
 		eval[string](t, b, `document.querySelector('dsh-late .fallback').textContent`) != "late" {
-		t.Fatalf("after a failed import: defined or refetched (%d) or the fallback is gone", hits.Load())
+		t.Fatalf("after a failed import: defined or refetched (%d) or the fallback is gone", n.late.Load())
 	}
 	eval[bool](t, b, `document.querySelector('dsh-late').hidden = true`)
 	time.Sleep(300 * time.Millisecond)
-	if hits.Load() != 1 {
-		t.Fatalf("hidden island imported again: %d", hits.Load())
+	if n.late.Load() != 1 {
+		t.Fatalf("hidden island imported again: %d", n.late.Load())
 	}
 	eval[bool](t, b, `!(document.querySelector('dsh-late').hidden = false)`)
 	await(t, "dsh-late defined on its next appearance", 10*time.Second, func() bool {
 		return eval[string](t, b, `document.querySelector('dsh-late').dataset.ready || ''`) == "yes"
 	})
-	if hits.Load() != 2 {
-		t.Errorf("module requested %d times, want 2", hits.Load())
+	if n.late.Load() != 2 {
+		t.Errorf("module requested %d times, want 2", n.late.Load())
 	}
 
-	frame := `document.querySelector('dsh-framed iframe')`
-	await(t, "dsh-framed running in its frame", 10*time.Second, func() bool {
-		return eval[string](t, b, `(() => { const f = `+frame+`; const el = f && f.contentDocument && f.contentDocument.querySelector('dsh-framed'); return (el && el.dataset.ready) || ''; })()`) == "yes"
-	})
-	await(t, "the framed island's worker", 10*time.Second, func() bool {
-		return eval[string](t, b, frame+`.contentDocument.querySelector('dsh-framed').dataset.worker || ''`) != ""
-	})
-	if got := eval[string](t, b, frame+`.contentDocument.querySelector('dsh-framed').dataset.worker`); got != "ran" {
-		t.Errorf("the framed island's worker %s under its frame policy", got)
+	// in is the framed element inside the i-th dsh-framed's iframe.
+	in := func(i int, js string) string {
+		return `(() => { const f = document.querySelectorAll('dsh-framed > iframe')[` + string(rune('0'+i)) +
+			`]; const el = f && !f.hidden && f.contentDocument && f.contentDocument.querySelector('dsh-framed'); return el ? ` + js + ` : ''; })()`
 	}
-	if got := eval[string](t, b, frame+`.getAttribute('src')`); got != shell.FramePath("dsh-framed") {
-		t.Errorf("frame src %q", got)
+	for i, key := range []string{"a", "b"} {
+		await(t, "dsh-framed "+key+" running in its frame", 10*time.Second, func() bool {
+			return eval[string](t, b, in(i, `el.dataset.ready || ''`)) == "yes"
+		})
+		await(t, "the framed island's worker", 10*time.Second, func() bool {
+			return eval[string](t, b, in(i, `el.dataset.worker || ''`)) != ""
+		})
+		if got := eval[string](t, b, in(i, `el.dataset.key + ' ' + el.dataset.worker`)); got != key+" ran" {
+			t.Errorf("instance %s in its frame: init key and worker %q", key, got)
+		}
+	}
+	if got := eval[string](t, b, `Array.from(document.querySelectorAll('dsh-framed'), (el) => el.childElementCount + ' ' + el.firstElementChild.getAttribute('src')).join(',')`); got !=
+		"1 "+shell.FramePath("dsh-framed")+",1 "+shell.FramePath("dsh-framed") {
+		t.Errorf("mounted frames (children, src): %q", got)
 	}
 	if eval[bool](t, b, `!!customElements.get('dsh-framed')`) {
 		t.Error("the framed island's module was defined in the page")
 	}
+
+	shaky := `(() => { const el = document.querySelector('dsh-shaky'); const fb = el.querySelector('.fallback'); return (fb ? fb.textContent : '-') + ' ' + el.querySelectorAll('iframe').length; })()`
+	await(t, "the refused frame request of dsh-shaky", 10*time.Second, func() bool { return n.shakyFrame.Load() >= 1 })
+	time.Sleep(500 * time.Millisecond)
+	if got := eval[string](t, b, shaky); got != "shaky 0" || n.shaky.Load() != 0 || n.shakyFrame.Load() != 1 {
+		t.Fatalf("after a refused frame: fallback and frames %q, %d module and %d frame requests", got, n.shaky.Load(), n.shakyFrame.Load())
+	}
+	reshow("dsh-shaky")
+	await(t, "the failed import in dsh-shaky's frame", 10*time.Second, func() bool { return n.shaky.Load() >= 1 })
+	time.Sleep(500 * time.Millisecond)
+	if got := eval[string](t, b, shaky); got != "shaky 0" || n.shakyFrame.Load() != 2 {
+		t.Fatalf("after a failed framed import: fallback and frames %q, %d frame requests", got, n.shakyFrame.Load())
+	}
+	reshow("dsh-shaky")
+	await(t, "dsh-shaky mounted on its next appearance", 10*time.Second, func() bool {
+		return eval[string](t, b, `(() => { const f = document.querySelector('dsh-shaky > iframe'); const el = f && !f.hidden && f.contentDocument.querySelector('dsh-shaky'); return el ? el.dataset.key : ''; })()`) == "s"
+	})
+	if got := eval[string](t, b, shaky); got != "- 1" || n.shaky.Load() != 2 || n.shakyFrame.Load() != 3 {
+		t.Errorf("mounted dsh-shaky: fallback and frames %q, %d module and %d frame requests", got, n.shaky.Load(), n.shakyFrame.Load())
+	}
+
 	time.Sleep(200 * time.Millisecond)
 	if v := b.Evidence().Violations; len(v) != 0 {
 		t.Errorf("policy violations: %+v", v)

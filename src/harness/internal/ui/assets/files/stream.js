@@ -409,16 +409,10 @@
   connect();
 })();
 
-// The island loader (C68, DH-D-UICORE-4, F-5). An island is a custom element
-// the shell draws with its server-rendered fallback inside and data-island set;
-// the page works without it (M3-C-4). Nothing is defined or imported before the
-// element is shown: an IntersectionObserver waits for it to enter the viewport,
-// then the loader adds its stylesheet and imports the module by the element's
-// tag, a bare specifier the page's import map resolves to a hashed URL with its
-// sha384 integrity. The module's default export is the element's class. A
-// failed import leaves the fallback and keeps the element watched, so the import
-// is retried when the element next appears. A framed island (data-frame) is
-// mounted instead as an iframe of its own Frame route, under its frame policy.
+// The island loader (C68, DH-D-UICORE-4, F-5): an island keeps its fallback
+// (M3-C-4) until shown, then its tag is imported (import map, sha384); a framed
+// one gets a hidden iframe that says ready, gets init first, then says mounted
+// (shown) or failed. A failure is retried when the island is next seen.
 (() => {
   'use strict';
 
@@ -427,15 +421,55 @@
   }
   const loading = new Map();
   const seen = new WeakSet();
-  // show starts el and reports whether it needs watching no more.
+  const frames = new Map();
+  const drop = (f) => {
+    frames.delete(f);
+    f.remove();
+  };
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (e.origin !== location.origin || !d) {
+      return;
+    }
+    for (const [f, el] of frames) {
+      if (f.contentWindow !== e.source) {
+        continue;
+      }
+      if (d.dsh === 'ready') {
+        e.source.postMessage({ dsh: 'init', init: el.dataset.init || '' }, location.origin);
+      } else if (d.dsh === 'mounted') {
+        frames.delete(f);
+        while (el.firstChild !== f) {
+          el.firstChild.remove();
+        }
+        f.hidden = false;
+        if (watch) {
+          watch.unobserve(el);
+        }
+      } else if (d.dsh === 'failed') {
+        drop(f);
+      }
+    }
+  });
+  // show reports whether el needs watching no more.
   const show = (el) => {
     const tag = el.localName;
     if (el.dataset.frame) {
-      const f = document.createElement('iframe');
-      f.src = el.dataset.frame;
-      f.title = tag;
-      el.replaceChildren(f);
-      return true;
+      if (!el.querySelector(':scope > iframe')) {
+        const f = document.createElement('iframe');
+        f.hidden = true;
+        f.title = tag;
+        f.src = el.dataset.frame;
+        f.onload = () => {
+          const d = f.contentDocument;
+          if (frames.has(f) && !(d && d.querySelector('[data-module]'))) {
+            drop(f);
+          }
+        };
+        frames.set(f, el);
+        el.appendChild(f);
+      }
+      return false;
     }
     if (customElements.get(tag)) {
       return true;
@@ -456,7 +490,6 @@
         customElements.define(tag, m.default);
       }
     }).catch(() => {
-      // The fallback stays; the next sighting tries again.
       loading.delete(tag);
       seen.delete(el);
     }));

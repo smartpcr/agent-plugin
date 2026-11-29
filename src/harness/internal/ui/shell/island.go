@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -68,8 +69,9 @@ func (is Island) check() error {
 	if is.Fallback == nil {
 		errs = append(errs, fmt.Errorf("shell: island %q has no fallback", is.Tag))
 	}
-	if is.Module.URL == "" || is.Module.Integrity == "" {
-		errs = append(errs, fmt.Errorf("shell: island %q has no module URL or integrity", is.Tag))
+	// Framed or not, the module meets the page scripts' rule.
+	if err := (web.Script{Specifier: is.Tag, URL: is.Module.URL, Integrity: is.Module.Integrity}).Check(); err != nil {
+		errs = append(errs, fmt.Errorf("shell: island %q: %w", is.Tag, err))
 	}
 	if is.Stylesheet != "" && (!strings.HasPrefix(is.Stylesheet, "/") || strings.HasPrefix(is.Stylesheet, "//")) {
 		errs = append(errs, fmt.Errorf("shell: island %q: stylesheet %q is not a local path", is.Tag, is.Stylesheet))
@@ -154,10 +156,13 @@ func (s *shell) Islands() []Placed {
 }
 
 // RenderIsland draws island tag for sc: the custom element holding its fallback,
-// marked data-island for the loader, and for a framed island data-frame naming
-// its Frame route, which the loader mounts as an iframe when it is shown. An
-// island not registered draws nothing; a fallback that fails or panics draws the
-// unavailable notice inside the element.
+// marked data-island for the loader. A framed island also carries data-frame,
+// its Frame route, and data-init, sc's session, key and data as JSON: the
+// instance's initialization, which the loader sends the frame in its init
+// message, so the frame URL is the same for every instance. An island not
+// registered draws nothing; a fallback that fails or panics draws the
+// unavailable notice inside the element, and a framed island whose scope does
+// not encode draws its fallback alone.
 func (s *shell) RenderIsland(ctx context.Context, rq ui.Req, tag string, sc Scope) ui.SafeHTML {
 	s.mu.Lock()
 	p, ok := s.islands[tag]
@@ -168,11 +173,23 @@ func (s *shell) RenderIsland(ctx context.Context, rq ui.Req, tag string, sc Scop
 	attrs := []ui.Attr{{Name: "data-island", Value: ""}}
 	switch {
 	case p.framed():
-		attrs = append(attrs, ui.Attr{Name: "data-frame", Value: FramePath(tag)})
+		init, err := json.Marshal(frameInit{Session: sc.Session, Key: sc.Key, Data: sc.Data})
+		if err != nil {
+			s.log("shell: island %q: scope does not encode, drawn without its frame: %v", tag, err)
+			break
+		}
+		attrs = append(attrs, ui.Attr{Name: "data-frame", Value: FramePath(tag)}, ui.Attr{Name: "data-init", Value: string(init)})
 	case p.Stylesheet != "":
 		attrs = append(attrs, ui.Attr{Name: "data-stylesheet", Value: p.Stylesheet})
 	}
 	return s.element(ctx, rq, p, sc, attrs)
+}
+
+// frameInit is the initialization a framed island's instance sends its frame.
+type frameInit struct {
+	Session string `json:"session"`
+	Key     string `json:"key"`
+	Data    any    `json:"data"`
 }
 
 // element is p's custom element with attrs around its fallback for sc.
@@ -217,9 +234,11 @@ var frameView = ui.Register[frameDoc]("shell.frame", template.Must(ui.Template("
 {{end}}`)))
 
 // frame is the handler of tag's Frame route: a minimal document holding the
-// island's element and fallback, its stylesheet, its module preloaded with its
-// integrity and the frame loader, served under the route's frame policy. The
-// element carries data-module, which the frame loader imports.
+// island's empty element, marked data-module for the frame loader, its
+// stylesheet, its module preloaded with its integrity and the frame loader,
+// served under the route's frame policy. It is the same for every instance: the
+// instance's initialization arrives in the init message, and until the frame
+// reports the module mounted the page shows the instance's own fallback.
 func (s *shell) frame(tag string) func(*web.Request) web.Response {
 	return func(rq *web.Request) web.Response {
 		s.mu.Lock()
@@ -229,7 +248,11 @@ func (s *shell) frame(tag string) func(*web.Request) web.Response {
 			return web.View(unavailableView, tag)
 		}
 		env := rq.Env()
-		el := s.element(rq.Context(), env, p, Scope{}, []ui.Attr{{Name: "data-island", Value: ""}, {Name: "data-module", Value: p.Module.URL}})
+		el, err := ui.CustomElement(tag, []ui.Attr{{Name: "data-island", Value: ""}, {Name: "data-module", Value: p.Module.URL}}, ui.SafeHTML{})
+		if err != nil {
+			// Unreachable: AddIsland checked the tag.
+			return web.View(unavailableView, tag)
+		}
 		return web.View(frameView, frameDoc{
 			Env: env, Tag: tag, Stylesheet: p.Stylesheet, Module: p.Module.URL, Integrity: p.Module.Integrity,
 			Loader: assets.URL(assets.Frame), LoaderIntegrity: assets.Integrity(assets.Frame), Element: el,
