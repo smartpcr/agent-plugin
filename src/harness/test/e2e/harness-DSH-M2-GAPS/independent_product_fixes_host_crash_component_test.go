@@ -105,6 +105,7 @@ type hccState struct {
 
 	// dsh
 	bin     string
+	failure string // the crash leg configured in testhookHome
 	home    string
 	before  []string
 	codes   []int
@@ -238,6 +239,7 @@ func (s *hccState) testhookHome(failure string) error {
 		return err
 	}
 	s.bin = bin
+	s.failure = failure
 	s.home = temphome.New(hccT).Root()
 	temphome.Layer(hccT, s.home, profile.Headless,
 		`- insert: [{id: crash, name: diag.crashtest, config: {failure: "`+failure+`"}}]`+"\n")
@@ -369,9 +371,21 @@ func (s *hccState) newReportHoldsSource(source string) error {
 	if err != nil {
 		return err
 	}
-	for _, want := range []string{"source:  " + source, "== goroutines", "goroutine "} {
+	wants := []string{"source:  " + source, "== goroutines", "goroutine "}
+	// Per-leg markers, so a panic or fault leg that fell back to the load
+	// path (or never reached diag.Go) cannot pass.
+	switch s.failure {
+	case "load":
+	case "panic":
+		wants = append(wants, "diag.Go")
+	case "fault":
+		wants = append(wants, "diag.Go", "runtime error:")
+	default:
+		return fmt.Errorf("unknown crash leg %q", s.failure)
+	}
+	for _, want := range wants {
 		if !bytes.Contains(text, []byte(want)) {
-			return fmt.Errorf("report lacks %q:\n%s", want, text)
+			return fmt.Errorf("%s report lacks %q:\n%s", s.failure, want, text)
 		}
 	}
 	return nil
