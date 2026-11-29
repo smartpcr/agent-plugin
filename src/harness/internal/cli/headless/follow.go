@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -46,7 +47,7 @@ type follower struct {
 
 	text   string
 	turn   int
-	played int // assistant/message and assistant/attempt events, a replay's script unit
+	played int // settlements served by llm.replay (served_by == replay.ServedBy), a replay's script unit
 	reason string
 	err    error
 }
@@ -96,10 +97,11 @@ func (f *follower) handle(e event.Event) {
 	if f.json {
 		f.export(e)
 	}
-	if t := e.Type(); t == "assistant/message" || t == "assistant/attempt" {
-		f.played++
-	}
 	switch e.Type() {
+	case event.AssistantAttempt.Name():
+		if p, err := event.AssistantAttempt.As(e); err == nil && p.ServedBy == replay.ServedBy {
+			f.played++
+		}
 	case event.RequestHeader.Name():
 		if p, err := event.RequestHeader.As(e); err == nil && p.Route != "" {
 			f.route = p.Route
@@ -116,6 +118,9 @@ func (f *follower) handle(e event.Event) {
 		p, err := event.AssistantMessage.As(e)
 		if err != nil {
 			return
+		}
+		if p.ServedBy == replay.ServedBy {
+			f.played++
 		}
 		var text, thought strings.Builder
 		for _, b := range p.Message.Blocks() {
