@@ -130,9 +130,20 @@ func s17Needs(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	ids := strings.Split(strings.TrimSpace(string(golden)), ",")
+	// A scan error in a file that authors no s17 ID (another stage's file) does
+	// not bear on s17's inputs; it only fails here when an s17 ID goes unresolved,
+	// since a malformed s17 file then yields no scenario for that ID.
 	scenarios, err := acceptance.ScanScenarios(root, []string{filepath.Join(root, "src", "harness", "internal", "testkit", "scenarios")})
 	if err != nil {
-		t.Fatal(err)
+		found := map[string]bool{}
+		for _, s := range scenarios {
+			found[s.ID] = true
+		}
+		for _, id := range ids {
+			if !found[id] {
+				t.Fatalf("s17 scenario %s unresolved: %v", id, err)
+			}
+		}
 	}
 	names, err := variants.InputsFor(root, scenarios, ids, "linux")
 	if err != nil {
