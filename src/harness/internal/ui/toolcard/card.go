@@ -175,14 +175,56 @@ func prettyJSON(s string) string {
 }
 
 // shorten writes the working directory as "." and the home as "~" in s.
+// Only whole path occurrences are replaced: a match must not continue a
+// longer path on either side, so "/home/me" leaves "/home/meg" and
+// "/opt/home/me" alone. A root-only cwd or home ("/", `C:\`) is never
+// shortened, since that would rewrite every separator.
 func shorten(s, cwd, home string) string {
-	if cwd != "" {
-		s = strings.ReplaceAll(s, cwd, ".")
+	s = replacePath(s, cwd, ".")
+	return replacePath(s, home, "~")
+}
+
+// replacePath replaces each whole-path occurrence of dir in s with short.
+func replacePath(s, dir, short string) string {
+	dir = strings.TrimRight(dir, `/\`)
+	if dir == "" || (len(dir) == 2 && dir[1] == ':') {
+		return s
 	}
-	if home != "" {
-		s = strings.ReplaceAll(s, home, "~")
+	var b strings.Builder
+	for {
+		i := strings.Index(s, dir)
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		end := i + len(dir)
+		if (i == 0 || !isPathByte(s[i-1])) && (end == len(s) || endsPath(s[end])) {
+			b.WriteString(s[:i])
+			b.WriteString(short)
+		} else {
+			b.WriteString(s[:end])
+		}
+		s = s[end:]
 	}
-	return s
+}
+
+// endsPath reports whether c may follow a complete directory path.
+func endsPath(c byte) bool {
+	switch c {
+	case '/', '\\', '"', '\'', '`', ' ', '\t', '\n', '\r', ',', ';', ':', ')', ']', '}':
+		return true
+	}
+	return false
+}
+
+// isPathByte reports whether c may be part of a path, so a match preceded by
+// it would be the tail of a longer path.
+func isPathByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte(`/\._-~`, c) >= 0
 }
 
 // headLines is s's first n lines and how many lines follow them.
