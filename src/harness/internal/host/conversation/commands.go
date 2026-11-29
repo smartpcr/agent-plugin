@@ -1,0 +1,344 @@
+package conversation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+)
+
+// Create starts a session in r.Workspace, or takes up the workspace's blank
+// session again: only while this host's agent holds its writer lease, the
+// re-checked fold still reads blank and it runs the requested preset.
+func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error) {
+	ws, err := workspaceOf(r.Workspace)
+	if err != nil {
+		return Created{}, err
+	}
+	if err := c.CheckModel(r.Model); err != nil {
+		return Created{}, err
+	}
+	preset := r.Preset
+	if preset == "" && c.o.Presets != nil {
+		preset = c.o.Presets.Default()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id, ok := c.blanks[ws]; ok {
+		a, reuse, err := c.reusable(ctx, id, preset)
+		if err != nil {
+			return Created{}, err
+		}
+		if reuse {
+			if r.Model.Route != "" {
+				if _, err := agent.SelectModel(ctx, a, r.Model); err != nil {
+					return Created{}, err
+				}
+			}
+			return Created{Session: id, Reused: true}, nil
+		}
+		delete(c.blanks, ws)
+	}
+	id := c.o.NewID()
+	h, err := c.o.Agents.Create(c.o.Owner, agent.CreateOptions{
+		Session: id, Preset: preset, Cwd: ws, Model: r.Model, Setup: c.setup(ctx, preset, agentpreset.CauseCreate),
+	})
+	if err != nil {
+		return Created{}, err
+	}
+	c.handles[id] = h
+	c.blanks[ws] = id
+	return Created{Session: id}, nil
+}
+
+// reusable is the live agent of the blank id when it may be taken up again.
+func (c *commands) reusable(ctx context.Context, id session.ID, preset string) (agent.Agent, bool, error) {
+	a, live := c.o.Agents.Get(id)
+	if _, ours := c.handles[id]; !live || !ours {
+		return nil, false, nil
+	}
+	cont, err := c.Continuation(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
+	return a, cont.Blank && cont.Lease.Held && cont.Preset == preset, nil
+}
+
+// setup binds a new or resumed agent to its preset before it goes live, as the
+// headless carrier does; with no registry it binds nothing.
+func (c *commands) setup(ctx context.Context, preset string, cause agentpreset.Cause) agent.SetupFunc {
+	if c.o.Presets == nil {
+		return nil
+	}
+	return func(sc *cordis.Context, a agent.Agent) (func() error, error) {
+		s, live := c.o.Sessions.Get(a.Ref().Session)
+		own, ok := scopeOf(a)
+		if !ok || !live {
+			return nil, errors.New("conversation: the agent's scope or session cannot be bound to a preset")
+		}
+		id := preset
+		if cause == agentpreset.CauseResume {
+			b, err := agentpreset.BindingOf(ctx, a.Session())
+			if err != nil {
+				return nil, err
+			}
+			if id = b.Preset; id == "" {
+				id = a.Session().Header().Preset
+			}
+		}
+		if _, err := c.o.Presets.Bind(ctx, agentpreset.Target{Session: s, Scope: own, Owner: sc}, id, cause); err != nil {
+			return nil, fmt.Errorf("agent preset %q: %w", id, err)
+		}
+		return nil, nil
+	}
+}
+
+// live is id's live agent, resuming the session once however many callers ask
+// together (MayResume). A writer another process holds is store.ErrOwned.
+func (c *commands) live(ctx context.Context, id session.ID) (agent.Agent, error) {
+	if a, ok := c.o.Agents.Get(id); ok {
+		return a, nil
+	}
+	c.resume.Lock()
+	defer c.resume.Unlock()
+	if a, ok := c.o.Agents.Get(id); ok {
+		return a, nil
+	}
+	rs, release, err := c.o.Sessions.OpenRead(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	hdr := rs.Header()
+	release()
+	if hdr.Origin == "subagent" {
+		return nil, errorf(CodeSubagent, "session %q is a subagent's; prompt its root %q", id, hdr.Creator)
+	}
+	h, err := c.o.Agents.Resume(c.o.Owner, agent.CreateOptions{Session: id, Setup: c.setup(ctx, "", agentpreset.CauseResume)})
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.handles[id] = h
+	c.mu.Unlock()
+	return h.Agent(), nil
+}
+
+// Prompt admits r.Text with the request id as the message id. A repeat, racing
+// the first send, after its claim or after a store reopen, appends nothing and
+// answers the first receipt with Duplicate set.
+func (c *commands) Prompt(ctx context.Context, r PromptRequest) (Receipt, error) {
+	if r.RequestID == "" {
+		return Receipt{}, errorf(CodeInvalid, "a prompt carries a request id")
+	}
+	if strings.TrimSpace(r.Text) == "" {
+		return Receipt{}, errorf(CodeInvalid, "a prompt has content")
+	}
+	a, err := c.live(ctx, r.Session)
+	if err != nil {
+		return Receipt{}, err
+	}
+	list := agent.ListNextTurn
+	if r.Steer {
+		list = agent.ListNextStep
+	}
+	return send(ctx, a, list, agent.InboxMessage{ID: r.RequestID, Source: agent.SourceUser, By: r.By, Text: r.Text})
+}
+
+// Continue admits an empty message with source retry: only when the last turn
+// failed with a continuable code, the agent is idle and nothing is pending. A
+// repeat of the last Continue answers its first receipt.
+func (c *commands) Continue(ctx context.Context, r ContinueRequest) (Receipt, error) {
+	if r.RequestID == "" {
+		return Receipt{}, errorf(CodeInvalid, "a continue carries a request id")
+	}
+	a, err := c.live(ctx, r.Session)
+	if err != nil {
+		return Receipt{}, err
+	}
+	c.contMu.Lock()
+	defer c.contMu.Unlock()
+	cont, err := c.Continuation(ctx, r.Session)
+	if err != nil {
+		return Receipt{}, err
+	}
+	switch {
+	case cont.LastRetry == r.RequestID:
+		return Receipt{Session: r.Session, Message: r.RequestID, Seq: cont.RetrySeq, Duplicate: true}, nil
+	case !cont.Offered():
+		return Receipt{}, errorf(CodeNotContinuable, "session %q: the last turn did not fail with a continuable code, or input is pending", r.Session)
+	case a.Status() != agent.StatusIdle:
+		return Receipt{}, errorf(CodeNotContinuable, "session %q is running a turn", r.Session)
+	}
+	return send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: r.RequestID, Source: SourceRetry, By: r.By})
+}
+
+func send(ctx context.Context, a agent.Agent, list agent.List, m agent.InboxMessage) (Receipt, error) {
+	id := a.Ref().Session
+	rec, err := agent.Send(ctx, a, list, m)
+	if dup, ok := errors.AsType[*agent.DuplicateError](err); ok {
+		return Receipt{Session: id, Message: dup.First.MessageID, Seq: dup.First.Seq, Duplicate: true}, nil
+	}
+	if err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{Session: id, Message: rec.MessageID, Seq: rec.Seq}, nil
+}
+
+// Continuation is id's fold refolded from its log, with the store's lease.
+func (c *commands) Continuation(ctx context.Context, id session.ID) (Continuation, error) {
+	sum, err := c.o.Store.Stat(ctx, string(id))
+	if err != nil {
+		return Continuation{}, err
+	}
+	hdr, evs, err := c.read(ctx, id)
+	if err != nil {
+		return Continuation{}, err
+	}
+	cont := views.Refold(ContinuationView(), hdr, evs)
+	cont.Lease = Lease{Epoch: sum.LeaseEpoch, Held: sum.Holder != nil}
+	return cont, nil
+}
+
+// read is id's header and whole log: the live session's, else a read handle's.
+func (c *commands) read(ctx context.Context, id session.ID) (session.Header, []event.Event, error) {
+	if s, ok := c.o.Sessions.Get(id); ok {
+		evs, err := s.Read(ctx, 0, 0)
+		return s.Header(), evs, err
+	}
+	rs, release, err := c.o.Sessions.OpenRead(ctx, id)
+	if err != nil {
+		return session.Header{}, nil, err
+	}
+	defer release()
+	evs, err := rs.Read(ctx, 0, 0)
+	return rs.Header(), evs, err
+}
+
+// Fork copies r.Session's log through r.At into a new session under a
+// host-assigned title, "<title> (fork N)": forks of one source are serialized,
+// so concurrent forks get distinct titles. The child names the parent's preset
+// and inherits its model selection with the log.
+func (c *commands) Fork(ctx context.Context, r ForkRequest) (Forked, error) {
+	seat := c.seat(r.Session)
+	seat.mu.Lock()
+	defer seat.mu.Unlock()
+	if s, ok := c.o.Sessions.Get(r.Session); ok {
+		if _, err := s.Flush(ctx); err != nil {
+			return Forked{}, err
+		}
+	}
+	hdr, evs, err := c.read(ctx, r.Session)
+	if err != nil {
+		return Forked{}, err
+	}
+	at := r.At
+	if at <= 0 {
+		var ok bool
+		if at, ok = lastCompleted(hdr, evs); !ok {
+			return Forked{}, errorf(CodeInvalid, "session %q has no completed turn to fork at", r.Session)
+		}
+	}
+	upto := evs
+	for i, ev := range evs {
+		if ev.Seq() > at {
+			upto = evs[:i]
+			break
+		}
+	}
+	cont := views.Refold(ContinuationView(), hdr, upto)
+	if !seat.counted {
+		n, err := c.countForks(ctx, r.Session, hdr.Cwd)
+		if err != nil {
+			return Forked{}, err
+		}
+		seat.n, seat.counted = n, true
+	}
+	name := forkTitle(views.Refold(title.TitleFold(title.Config{}), hdr, upto).Text, seat.n+1)
+	id := c.o.NewID()
+	w, err := c.o.Store.Create(ctx, store.Header{ID: string(id), CreatedAt: time.Now().UTC(), Cwd: hdr.Cwd, Preset: cont.Preset},
+		store.CreateOptions{ForkOf: &store.ForkOf{ID: string(r.Session), Through: at}})
+	if err != nil {
+		return Forked{}, err
+	}
+	err = writeTitle(ctx, w, at+1, name)
+	if err = errors.Join(err, w.Close(ctx)); err != nil {
+		return Forked{}, err
+	}
+	seat.n++
+	return Forked{Session: id, Through: at, Title: name}, nil
+}
+
+func (c *commands) seat(id session.ID) *forkSeat {
+	c.forkMu.Lock()
+	defer c.forkMu.Unlock()
+	s, ok := c.forks[id]
+	if !ok {
+		s = &forkSeat{}
+		c.forks[id] = s
+	}
+	return s
+}
+
+// countForks is the number of stored forks of src, listed in its workspace.
+func (c *commands) countForks(ctx context.Context, src session.ID, cwd string) (int, error) {
+	n := 0
+	for q := (store.Query{Cwd: cwd, Limit: store.MaxPage}); ; {
+		page, err := c.o.Store.List(ctx, q)
+		if err != nil {
+			return 0, err
+		}
+		for _, s := range page.Summaries {
+			if s.Header.ForkSource == string(src) {
+				n++
+			}
+		}
+		if page.Next == "" {
+			return n, nil
+		}
+		q.Cursor = page.Next
+	}
+}
+
+// lastCompleted is the end seq of the last turn that completed.
+func lastCompleted(hdr session.Header, evs []event.Event) (event.Seq, bool) {
+	idx := views.Refold(views.TurnIndexView(), hdr, evs)
+	for i := len(idx.Turns) - 1; i >= 0; i-- {
+		if t := idx.Turns[i]; t.Settled && t.Reason == event.ReasonCompleted {
+			return t.End, true
+		}
+	}
+	return 0, false
+}
+
+func forkTitle(parent string, n int) string {
+	if parent = title.Normalize(parent, 0); parent == "" {
+		parent = "Untitled"
+	}
+	return title.Normalize(fmt.Sprintf("%s (fork %d)", parent, n), 0)
+}
+
+// writeTitle appends the fork's session/title at seq, the child's first own event.
+func writeTitle(ctx context.Context, w store.Writer, seq event.Seq, name string) error {
+	d, err := title.TitleType.Draft(title.TitlePayload{Title: name, Source: title.SourceUser})
+	if err != nil {
+		return err
+	}
+	rec, err := d.Stamp(seq, time.Now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	if err := w.Append(ctx, store.Batch{First: seq, Records: []store.Record{rec}}); err != nil {
+		return err
+	}
+	return w.Flush(ctx)
+}

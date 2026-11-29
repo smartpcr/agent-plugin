@@ -216,6 +216,10 @@
     "name": "host.stream"
   },
   {
+    "id": "host.conversation",
+    "name": "host.conversation"
+  },
+  {
     "id": "dirbrowse.local",
     "name": "dirbrowse.local"
   },

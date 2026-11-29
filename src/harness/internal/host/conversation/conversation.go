@@ -1,0 +1,281 @@
+// Package conversation is host.conversation (C61, DH-D-API-5): the commands a
+// carrier needs that no single spine service offers. Create reuses a blank
+// session of the workspace under its lease, Prompt sends with the request id as
+// the message id and answers a repeat with its first receipt, Continue admits an
+// empty retry after one of the six continuable failure codes, and Fork cuts a
+// session at a seq under a host-assigned title.
+package conversation
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+)
+
+// Receipt proves a prompt's admission (architecture.md sec. 4): Message is the
+// request id; Duplicate is true when the id was admitted before and Seq is the
+// first admission's.
+type Receipt struct {
+	Session   session.ID
+	Message   string
+	Seq       event.Seq
+	Duplicate bool
+}
+
+// CreateRequest is session.create's input.
+type CreateRequest struct {
+	// Workspace is the absolute directory the session starts in.
+	Workspace string
+	// Preset is the agent preset; "" is the registry's default.
+	Preset string
+	// Model is the initial model; a blank Route is the default.
+	Model agent.ModelSelection
+}
+
+// Created is Create's answer; Reused is true for a blank session taken up again.
+type Created struct {
+	Session session.ID
+	Reused  bool
+}
+
+// PromptRequest is session.prompt's input.
+type PromptRequest struct {
+	Session   session.ID
+	RequestID string
+	Text      string
+	// Steer queues on next-step; false is a follow-up on next-turn.
+	Steer bool
+	By    string
+}
+
+// ContinueRequest is session.prompt with continue=1.
+type ContinueRequest struct {
+	Session   session.ID
+	RequestID string
+	By        string
+}
+
+// ForkRequest is session.fork's input; At is the last inherited seq, 0 for the
+// end of the last completed turn.
+type ForkRequest struct {
+	Session session.ID
+	At      event.Seq
+}
+
+// Forked is Fork's answer.
+type Forked struct {
+	Session session.ID
+	Through event.Seq
+	Title   string
+}
+
+// Commands is the service behind Key.
+type Commands interface {
+	Create(ctx context.Context, r CreateRequest) (Created, error)
+	Prompt(ctx context.Context, r PromptRequest) (Receipt, error)
+	Continue(ctx context.Context, r ContinueRequest) (Receipt, error)
+	Fork(ctx context.Context, r ForkRequest) (Forked, error)
+	// Continuation is id's fold with its lease, read at one cut.
+	Continuation(ctx context.Context, id session.ID) (Continuation, error)
+	// CheckModel refuses a model the one provider's routes do not offer (H-5).
+	CheckModel(sel agent.ModelSelection) error
+	// Completions answers a completion kind; skill answers none yet (H-6).
+	Completions(kind, prefix string) []string
+}
+
+// Name is the catalogue name of Component.
+const Name = "host.conversation"
+
+// Key is the conversation commands service.
+var Key = cordis.NewServiceKey[Commands]("host.conversation")
+
+// Code is a closed conversation error code.
+type Code string
+
+// The conversation error codes; ProblemOf maps each.
+const (
+	CodeInvalid          Code = "conversation/invalid"
+	CodeNotContinuable   Code = "conversation/not-continuable"
+	CodeModelUnavailable Code = "conversation/model-unavailable"
+	CodeSubagent         Code = "conversation/subagent-session"
+)
+
+// Error is a conversation error with a closed code.
+type Error struct {
+	Code Code
+	Msg  string
+}
+
+func (e *Error) Error() string { return string(e.Code) + ": " + e.Msg }
+
+// Is matches a sentinel *Error (one with only a code) by code.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t.Code == e.Code && t.Msg == ""
+}
+
+// Sentinels for errors.Is.
+var (
+	ErrInvalid          = &Error{Code: CodeInvalid}
+	ErrNotContinuable   = &Error{Code: CodeNotContinuable}
+	ErrModelUnavailable = &Error{Code: CodeModelUnavailable}
+	ErrSubagent         = &Error{Code: CodeSubagent}
+)
+
+func errorf(c Code, format string, args ...any) error {
+	return &Error{Code: c, Msg: fmt.Sprintf(format, args...)}
+}
+
+// Config is the component's configuration (architecture.md sec. 4).
+type Config struct {
+	// PageMinMessages, PageMinTurns and PageMaxMessages bound an opening history
+	// page: at least 50 messages across 2 turns, at most 500.
+	PageMinMessages int `json:"pageMinMessages,omitempty"`
+	PageMinTurns    int `json:"pageMinTurns,omitempty"`
+	PageMaxMessages int `json:"pageMaxMessages,omitempty"`
+	// Route and Models are the one provider the M2 routes offer (H-5): a
+	// session.model outside them is refused; no Models is the route's default
+	// only.
+	Route  vocab.RouteID `json:"route,omitempty"`
+	Models []string      `json:"models,omitempty"`
+}
+
+// The paging defaults.
+const (
+	DefaultPageMinMessages = 50
+	DefaultPageMinTurns    = 2
+	DefaultPageMaxMessages = 500
+)
+
+// WithDefaults is c with each unset page bound at its default.
+func (c Config) WithDefaults() Config {
+	if c.PageMinMessages <= 0 {
+		c.PageMinMessages = DefaultPageMinMessages
+	}
+	if c.PageMinTurns <= 0 {
+		c.PageMinTurns = DefaultPageMinTurns
+	}
+	if c.PageMaxMessages <= 0 {
+		c.PageMaxMessages = DefaultPageMaxMessages
+	}
+	return c
+}
+
+// Validate refuses page bounds that cannot hold.
+func (c Config) Validate() error {
+	if c = c.WithDefaults(); c.PageMinMessages > c.PageMaxMessages {
+		return errorf(CodeInvalid, "pageMinMessages %d exceeds pageMaxMessages %d", c.PageMinMessages, c.PageMaxMessages)
+	}
+	return nil
+}
+
+// CompletionSkill is the completion kind held open by H-6.
+const CompletionSkill = "skill"
+
+// Options are New's dependencies.
+type Options struct {
+	// Owner owns the agents the commands create or resume.
+	Owner    *cordis.Context
+	Agents   agent.Registry
+	Sessions session.Service
+	Store    store.Store
+	// Presets is the agent preset registry; nil binds none.
+	Presets *agentpreset.Registry
+	Config  Config
+	// NewID mints a session id; nil is ses_ and 32 hex digits.
+	NewID func() session.ID
+}
+
+type commands struct {
+	o   Options
+	cfg Config
+
+	mu      sync.Mutex
+	blanks  map[string]session.ID
+	handles map[session.ID]agent.Handle
+	// resume serializes MayResume: concurrent prompts resume a session once.
+	resume sync.Mutex
+	// contMu serializes Continue's check and send.
+	contMu sync.Mutex
+	// forks serializes forks per source and counts them for the title.
+	forkMu sync.Mutex
+	forks  map[session.ID]*forkSeat
+}
+
+// forkSeat is one source's fork lock and the number of its forks, counted
+// from the store on first use.
+type forkSeat struct {
+	mu      sync.Mutex
+	n       int
+	counted bool
+}
+
+// New is the commands over o.
+func New(o Options) (Commands, error) {
+	if o.Owner == nil || o.Agents == nil || o.Sessions == nil || o.Store == nil {
+		return nil, errorf(CodeInvalid, "commands need an owner, the agents, the sessions and the store")
+	}
+	if err := o.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if o.NewID == nil {
+		o.NewID = newID
+	}
+	return &commands{o: o, cfg: o.Config.WithDefaults(), blanks: map[string]session.ID{},
+		handles: map[session.ID]agent.Handle{}, forks: map[session.ID]*forkSeat{}}, nil
+}
+
+func newID() session.ID {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return session.ID("ses_" + hex.EncodeToString(b[:]))
+}
+
+func (c *commands) CheckModel(sel agent.ModelSelection) error {
+	switch {
+	case sel.Route == "" && sel.Model == "":
+		return nil
+	case sel.Route != "" && sel.Route != c.cfg.Route:
+		return errorf(CodeModelUnavailable, "route %q is not available yet", sel.Route)
+	case sel.Model != "" && !slices.Contains(c.cfg.Models, sel.Model):
+		return errorf(CodeModelUnavailable, "model %q is not available yet", sel.Model)
+	}
+	return nil
+}
+
+func (c *commands) Completions(kind, _ string) []string {
+	if kind == CompletionSkill {
+		return []string{}
+	}
+	return nil
+}
+
+// workspaceOf is ws, refused when blank.
+func workspaceOf(ws string) (string, error) {
+	if strings.TrimSpace(ws) == "" {
+		return "", errorf(CodeInvalid, "a session needs a workspace")
+	}
+	return ws, nil
+}
+
+// scopeOf is the agent's own scope, for a preset binding.
+func scopeOf(a agent.Agent) (*scope.Scope, bool) {
+	own, ok := a.(interface{ OwnScope() *scope.Scope })
+	if !ok {
+		return nil, false
+	}
+	return own.OwnScope(), true
+}
