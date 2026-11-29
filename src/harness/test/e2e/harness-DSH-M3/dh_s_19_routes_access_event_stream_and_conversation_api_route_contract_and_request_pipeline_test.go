@@ -45,6 +45,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -550,6 +552,20 @@ func (s *rcpState) givenSwappedWithM2() error {
 	page := web.Route{Name: "test.page", Method: http.MethodGet, Pattern: "/page", Access: access.Owner(), Kind: web.Page,
 		Handle: func(*web.Request) web.Response { return web.NoContent() }}
 	if err := s.handle("page", page); err != nil {
+		return err
+	}
+	// The scripts csp.golden pins since Stage 3.4 (TC-02g): htmx, the stream
+	// script and the modules of two islands dsh-alpha and dsh-beta, built as
+	// host/web's TestHeaderSetGolden builds them.
+	scripts := shell.PageScripts()
+	for _, name := range []string{"alpha", "beta"} {
+		scripts = append(scripts, web.Script{Specifier: "dsh-" + name, URL: "/assets/0123456789abcdef-" + name + ".js",
+			Integrity: ui.Integrity([]byte("export default class extends HTMLElement {} // " + name))})
+	}
+	if _, err := s.apply("scripts", func(ctx *cordis.Context) error {
+		_, err := s.routes.Scripts(ctx, scripts...)
+		return err
+	}); err != nil {
 		return err
 	}
 	var names []string
@@ -1200,7 +1216,7 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^each Problem carries a request id equal to its X-Request-Id header$`, s.thenEachRequestID)
 	ctx.Step(`^the handler never ran$`, func() error { return s.thenHandlerCount(0) })
 
-	ctx.Step(`^the route table after a swap with the M2 groups$`, s.givenSwappedWithM2)
+	ctx.Step(`^the route table after a swap with the M2 groups, the page scripts and two island modules$`, s.givenSwappedWithM2)
 	ctx.Step(`^a page response is recorded$`, s.whenPageRecorded)
 	ctx.Step(`^its headers equal "([^"]*)"$`, s.thenHeadersGolden)
 	ctx.Step(`^the CSP has no "([^"]*)" and no nonce$`, s.thenCSPClean)

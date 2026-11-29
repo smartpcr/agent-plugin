@@ -248,9 +248,10 @@ func (s *rpsState) everyLandmarkOnce() error {
 	return nil
 }
 
-// rpsLoaded is a script element that loads a ui/assets file by src with no body
-// of its own (Stage 3.3); any other script element is inline.
-var rpsLoaded = regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" defer></script>`)
+// rpsLoaded is a script element that loads a ui/assets file by src, with its
+// sha384 integrity (Stage 3.4), and no body of its own (Stage 3.3); any other
+// script element is inline. It matches the lower-cased body.
+var rpsLoaded = regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" integrity="sha384-(?:[a-z0-9/=]|&#43;)+" defer></script>`)
 
 func (s *rpsState) noInlineScript() error {
 	lower := rpsLoaded.ReplaceAllString(strings.ToLower(s.body), "")

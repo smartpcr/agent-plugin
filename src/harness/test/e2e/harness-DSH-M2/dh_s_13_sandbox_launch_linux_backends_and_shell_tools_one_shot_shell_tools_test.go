@@ -442,7 +442,7 @@ func (w *osstWorld) loggedResult() (map[string]any, error) {
 			}
 		case string:
 			var inner any
-			if strings.HasPrefix(strings.TrimSpace(x), "{") && json.Unmarshal([]byte(x), &inner) == nil {
+			if strings.HasPrefix(strings.TrimSpace(x), "{") && json.NewDecoder(strings.NewReader(x)).Decode(&inner) == nil {
 				walk(inner)
 			}
 		}

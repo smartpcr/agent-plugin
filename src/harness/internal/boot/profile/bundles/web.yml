@@ -3,7 +3,8 @@
 # admission over the home database, the static assets, the route table, the
 # runtime record and control endpoint, access, the stream hub, the directory
 # browser, the page shell, the product mark, the stored view state, the session
-# routes, the workspace routes and the component inventory.
+# list, the appearance, the session routes, the workspace routes and the
+# component inventory.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
@@ -59,10 +60,15 @@
     # the home database's ui-prefs namespace; a change redraws through the shell.
     - id: ui.prefs
       name: ui.prefs
-    # The live session list (C82, DH-D-UISIDE-1): #nav's workspaces and sessions,
-    # each row's status, "new session", and the reading records on storage.db.
+    # The live session list (C82, DH-D-UISIDE-1): the sessions in shell.nav over
+    # the reading records on storage.db, redrawn on the nav stream topic.
     - id: ui.nav
       name: ui.nav
+    # The appearance (C73, DH-D-UIKIT-2/3): the one stylesheet in shell.head, and
+    # the light, dark or system scheme, text size and font per principal, set
+    # from the header menu; with no choice a page follows the system.
+    - id: ui.theme
+      name: ui.theme
     # The session routes (C62): the home page, the session list, open, history,
     # prompt, cancel, queue, rename, model, fork, delete, uploads, attachments and
     # completions. session.follow stays with host.stream.
