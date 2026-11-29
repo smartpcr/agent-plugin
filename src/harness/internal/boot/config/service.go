@@ -240,6 +240,42 @@ func (s *Service) Desired() *Snapshot {
 	return s.desired
 }
 
+// Applied is the snapshot whose composed tree the running tree holds: Current
+// when the loader's tree is Current's, else the newest application already
+// started whose tree the loader has published (being reconciled, or settled and
+// not yet resolved). A snapshot only accepted, waiting for the loader, is never
+// Applied, so who supplied a live entry (Report.Index) is read from the
+// composition that put it there. Current when none matches (a runtime edit).
+func (s *Service) Applied() *Snapshot {
+	if s.opts.Loader == nil {
+		return s.Current()
+	}
+	running := s.opts.Loader.Snapshot()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if composes(running, s.current.Report.Tree) {
+		return s.current
+	}
+	var pick *Snapshot
+	consider := func(app *application) {
+		if (pick == nil || app.snap.seq > pick.seq) && composes(running, app.snap.Report.Tree) {
+			pick = app.snap
+		}
+	}
+	for _, stack := range s.apps {
+		for _, app := range stack {
+			consider(app)
+		}
+	}
+	for _, app := range s.settled {
+		consider(app)
+	}
+	if pick == nil {
+		return s.current
+	}
+	return pick
+}
+
 // Pending reports whether an accepted snapshot is not yet effective.
 func (s *Service) Pending() bool {
 	s.mu.Lock()

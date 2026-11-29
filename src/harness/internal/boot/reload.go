@@ -79,14 +79,15 @@ func (s *State) startReload(ctx context.Context) {
 }
 
 // layerOwner names the layer that supplied the composed entry of tree id id
-// (inventory.LayersKey). Once the reload runs it reads the tree the reload last
-// accepted, which the running tree is applying or has applied, so an entry a
-// later layer inserts or moves is attributed to that layer; before, the start-up
-// composition's.
+// (inventory.LayersKey). Once the reload runs it reads the composition the
+// running tree holds (config.Service.Applied), so an entry a later layer inserts
+// or moves is attributed to that layer once that tree reaches the loader, and a
+// change only accepted, still waiting behind another application, attributes
+// nothing early; before, the start-up composition's.
 func (s *State) layerOwner(id string) (string, bool) {
 	index := s.Index
 	if svc := s.reloads.Load(); svc != nil {
-		if snap := svc.Desired(); snap != nil && snap.Report != nil {
+		if snap := svc.Applied(); snap != nil && snap.Report != nil {
 			index = snap.Report.Index
 		}
 	}

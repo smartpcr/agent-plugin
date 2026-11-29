@@ -1073,6 +1073,97 @@ func TestEditDuringStuckApplicationWaitsForItToSettle(t *testing.T) {
 	}
 }
 
+// A live entry is attributed to the composition the running tree holds, not to
+// one only accepted: while reload A is stuck removing hold (holding the loader),
+// edit B, which removes other, is Desired but not yet applied, so other, still
+// running, keeps A's owner; once B applies, Applied is B and other is gone.
+func TestAppliedNamesTheRunningCompositionWhileAReloadIsStuck(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	temphome.Write(t, profile.LayerPath(h.root, h.def.Name), profileText+"- insert:\n    - id: hold\n      name: x.hold\n")
+	ldr, cs := boot(t, h, p)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	var once sync.Once
+	release := func() { once.Do(func() { close(p.gate) }) }
+	t.Cleanup(release)
+	start := func(fn func() error) chan error {
+		done := make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			done <- fn()
+		}()
+		return done
+	}
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.After(10 * time.Second)
+		for !ok() {
+			select {
+			case <-tick.C:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	owner := func(snap *config.Snapshot, id string) string {
+		label, _ := snap.Report.Index.Owner(id, "")
+		return label
+	}
+	if got := owner(cs.Applied(), "other"); got != profile.ProfileLabel {
+		t.Fatalf("before any reload other is owned by %q, want %q", got, profile.ProfileLabel)
+	}
+
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: hold\n  remove: true\n")
+	reload := start(cs.Reload)
+	waitFor("the reload to be accepted", cs.Pending)
+	reloaded := cs.Revision()
+	edit := start(func() error {
+		_, err := cs.Apply(context.Background(), config.Edit{Revision: reloaded, Ops: []loader.Op{{Kind: loader.OpRemove, ID: "other"}}})
+		return err
+	})
+	waitFor("the edit to be accepted", func() bool { return cs.Revision() != reloaded })
+	select {
+	case err := <-edit:
+		t.Fatalf("the edit returned %v while the reload before it was stuck", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if e := ldr.Find("other"); e == nil || !ldr.Active(e) {
+		t.Fatal("other left the running tree before the stuck reload settled")
+	}
+	if _, ok := cs.Desired().Report.Index.Owner("other", ""); ok {
+		t.Fatal("the accepted edit still composes other; the scenario does not separate Desired from Applied")
+	}
+	if applied := cs.Applied(); applied.Revision != reloaded || owner(applied, "other") != profile.ProfileLabel {
+		t.Errorf("while stuck Applied = %s owning other by %q, want the reload %s owning it by %q",
+			short(applied.Revision), owner(applied, "other"), short(reloaded), profile.ProfileLabel)
+	}
+
+	release()
+	for what, done := range map[string]chan error{"reload": reload, "edit": edit} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the %s never returned after the cleanup was released", what)
+		}
+	}
+	applied := cs.Applied()
+	if applied.Revision != cs.Revision() || applied != cs.Current() {
+		t.Errorf("after both settled Applied = %s, want Current %s", short(applied.Revision), short(cs.Current().Revision))
+	}
+	if _, ok := applied.Report.Index.Owner("other", ""); ok || ldr.Find("other") != nil {
+		t.Error("other is still composed or running after the edit removing it applied")
+	}
+	if got := owner(applied, "probe"); got != profile.ProfileLabel {
+		t.Errorf("probe is owned by %q after both applied, want %q", got, profile.ProfileLabel)
+	}
+}
+
 // A listener told of a reload may make a valid edit of its own: the nested edit is
 // applied (not dropped or reported early) and the outer reload returns once the
 // newer tree has settled.
