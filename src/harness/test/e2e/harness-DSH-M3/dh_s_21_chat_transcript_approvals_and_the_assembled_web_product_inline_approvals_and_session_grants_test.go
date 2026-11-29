@@ -80,17 +80,21 @@ func (iasgPeer) Principal() access.Principal { return access.OwnerPrincipal() }
 func (iasgPeer) Context() context.Context    { return iasgBg }
 func (iasgPeer) FormToken() string           { return "form-p1" }
 
-// iasgCounting is the human registry, counting the answers that settled an
-// item: the ones that reached Registry.Answer and won.
+// iasgCounting is the human registry, counting every Registry.Answer
+// invocation (calls), the ones that settled the item (settled) and the ones it
+// refused (refused), so a scenario can tell which answers reached it.
 type iasgCounting struct {
 	human.Registry
-	settled atomic.Int32
+	calls, settled, refused atomic.Int32
 }
 
 func (c *iasgCounting) Answer(ctx context.Context, by human.Actor, id human.ID, a human.Answer) error {
+	c.calls.Add(1)
 	err := c.Registry.Answer(ctx, by, id, a)
 	if err == nil {
 		c.settled.Add(1)
+	} else {
+		c.refused.Add(1)
 	}
 	return err
 }
@@ -481,7 +485,8 @@ type iasgWorld struct {
 	statuses  []int
 	gid       string
 	settledBy int32
-	afterList string
+	calls     int32
+	refused   int32
 }
 
 func (w *iasgWorld) close() {
@@ -650,7 +655,7 @@ func (w *iasgWorld) bothTabsPostAllowingOnce() error {
 	}
 	close(start)
 	wg.Wait()
-	w.settledBy = w.h.reg.settled.Load()
+	w.calls, w.settledBy, w.refused = w.h.reg.calls.Load(), w.h.reg.settled.Load(), w.h.reg.refused.Load()
 	return errors.Join(errs...)
 }
 
@@ -660,8 +665,9 @@ func (w *iasgWorld) exactlyOneReachesAnswer() error {
 	if got[0] != http.StatusNoContent || got[1] != http.StatusConflict {
 		return fmt.Errorf("answers = %v, want one 204 and one 409", w.statuses)
 	}
-	if w.settledBy != 1 {
-		return fmt.Errorf("%d answers settled the item through Registry.Answer, want 1", w.settledBy)
+	if w.calls != 1 || w.settledBy != 1 || w.refused != 0 {
+		return fmt.Errorf("Registry.Answer was invoked %d times (%d settled, %d refused), want exactly one invocation that settled the item",
+			w.calls, w.settledBy, w.refused)
 	}
 	return nil
 }
@@ -827,6 +833,7 @@ func TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inl
 		ScenarioInitializer: InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inline_approvals_and_session_grants,
 		Options: &godog.Options{
 			Format:   "pretty",
+			Strict:   true,
 			Paths:    []string{"dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inline_approvals_and_session_grants.feature"},
 			TestingT: t,
 		},
