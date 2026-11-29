@@ -172,6 +172,8 @@
   "composer.continue": "继续",
   "composer.cancel": "停止",
   "composer.waiting": "正在等待回复：",
+  "composer.stale": "另一个标签页已保存：",
+  "composer.unsaved": "未保存；已保留在此标签页，正在重试。",
   "composer.attachments": "附件",
   "keys.composer.submit": "发送消息（Enter）",
   "keys.composer.newline": "换行"

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -76,11 +77,12 @@ type Queue interface {
 func InboxQueue() Queue { return inboxQueue{} }
 
 // Drafts is the composer's draft store (C77) as the routes tell it what was
-// sent: an admitted prompt clears the draft that carried its request id, so the
-// next draft mints a new one; each uploaded file is listed on the draft by
-// reference.
+// sent: an admitted prompt clears the draft that carried its request id at the
+// revision it posted (0 when it posted none), so the next draft mints a new id
+// and text saved after that revision is kept; each uploaded file is listed on
+// the draft by reference.
 type Drafts interface {
-	Sent(ctx context.Context, who access.Principal, id session.ID, requestID string) error
+	Sent(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) error
 	Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error
 }
 
@@ -138,6 +140,8 @@ type (
 		Steer     bool   `json:"steer,omitempty"`
 		// Continue is 1 to continue the last turn instead of sending text.
 		Continue int `json:"continue,omitempty" dsh:"min=0,max=1"`
+		// Rev is the composer draft's revision the text was read at.
+		Rev uint64 `json:"rev,omitempty"`
 	}
 	// queueForm revises a queued message: new text, a move to steering, or
 	// both; one of them is required.
@@ -631,14 +635,38 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 	}
 	if f.Continue != 1 {
 		if d, ok := h.drafts(); ok {
-			if err := d.Sent(rq.Context(), rq.Principal(), sessionOf(rq), f.RequestID); err != nil {
+			if err := d.Sent(rq.Context(), rq.Principal(), sessionOf(rq), f.RequestID, f.Rev); err != nil {
 				// The message is admitted; a draft left behind is sent again as
 				// a duplicate of it, never as a second message.
 				h.log("routes/sessions: clear the draft of %s: %v", sessionOf(rq), err)
 			}
 		}
 	}
+	if navigation(rq) {
+		// A plain form post (no script): the host answers 303 to the session
+		// page, which draws the sent message and the composer's next draft.
+		return web.Go("/sessions/" + url.PathEscape(string(sessionOf(rq))))
+	}
 	return answerJSON(receiptJSON{Session: string(r.Session), Message: r.Message, Seq: uint64(r.Seq), Duplicate: r.Duplicate})
+}
+
+// navigation reports whether rq is a browser's form submission rather than a
+// call that reads the answer: not htmx, and an Accept that names HTML before
+// JSON, or neither.
+func navigation(rq *web.Request) bool {
+	if rq.Header("HX-Request") == "true" {
+		return false
+	}
+	for _, part := range strings.Split(rq.Header("Accept"), ",") {
+		media, _, _ := strings.Cut(strings.TrimSpace(part), ";")
+		switch strings.TrimSpace(media) {
+		case "application/json", web.MediaProblem:
+			return false
+		case "text/html":
+			return true
+		}
+	}
+	return true
 }
 
 // drafts is the deps' draft store, when there is one.

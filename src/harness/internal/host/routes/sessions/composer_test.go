@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -38,7 +40,7 @@ func TestComposerSendIsOneMessage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = routes.Handle(c, composer.Routes(drafts, nil, t.Logf)...)
+		_, err = routes.Handle(c, composer.Routes(drafts, nil, nil, t.Logf)...)
 		return err
 	}, web.Key.Name())).Wait())
 	c := must(h.cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
@@ -68,7 +70,7 @@ func TestComposerSendIsOneMessage(t *testing.T) {
 		t.Fatalf("stale save: %d %s, want 409 carrying the stored text", code, body)
 	}
 
-	form := func() url.Values { return url.Values{"requestId": {r1}, "text": {"hello"}} }
+	form := func() url.Values { return url.Values{"requestId": {r1}, "rev": {"2"}, "text": {"hello"}} }
 	code1, body1 := send(t, h, http.MethodPost, base+"/prompt", form(), true)
 	code2, body2 := send(t, h, http.MethodPost, base+"/prompt", form(), true)
 	type receipt struct {
@@ -98,5 +100,44 @@ func TestComposerSendIsOneMessage(t *testing.T) {
 	}
 	if next := drawnID(); next == r1 {
 		t.Errorf("after the send the composer still carries %s, want a new request id", r1)
+	}
+	if d := must(drafts.Get(bg, access.OwnerPrincipal(), c.Session)); d.Text != "" || d.Rev <= 2 {
+		t.Errorf("after the send the draft is %+v, want it emptied past rev 2", d)
+	}
+}
+
+// Without script the composer's form is a navigation: the host answers 303 to
+// the session page, not the receipt (ui-chat.md §6.1). Text another tab saved
+// after the revision the form posted is kept as the next draft, through the
+// send and its duplicate retry.
+func TestComposerPlainSendRedirects(t *testing.T) {
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	h := conversationHost(t, model.Reply("hi there"))
+	drafts := must(composer.Open(bg, h.st))
+	must(sessions.DraftsKey.Provide(h.root, sessions.Drafts(composer.Hook{S: drafts})))
+	c := must(h.cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
+		Model: agent.ModelSelection{Route: route, Model: model.ModelName}}))
+	base := "/sessions/" + string(c.Session)
+	who := access.OwnerPrincipal()
+	d := must(drafts.Get(bg, who, c.Session))
+	a := must(drafts.Save(bg, who, c.Session, "sent from tab A", d.Rev, d.RequestID))
+	b := must(drafts.Save(bg, who, c.Session, "typed later in tab B", a.Rev, a.RequestID))
+	for _, try := range []string{"send", "retry"} {
+		req := h.form(http.MethodPost, base+"/prompt", h.token,
+			url.Values{"requestId": {a.RequestID}, "rev": {strconv.FormatUint(a.Rev, 10)}, "text": {a.Text}}, true)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+		req.AddCookie(h.cookie)
+		resp := must(h.client.Do(req))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != base {
+			t.Fatalf("%s: %d to %q, want 303 to %s", try, resp.StatusCode, resp.Header.Get("Location"), base)
+		}
+		if got := must(drafts.Get(bg, who, c.Session)); got.Text != b.Text || got.RequestID == a.RequestID {
+			t.Fatalf("%s: the draft is %+v, want tab B's text under a new request id", try, got)
+		}
+	}
+	if users := count(t, h.st, c.Session, event.UserMessage.Name()); users != 1 {
+		t.Fatalf("the log holds %d user messages, want 1", users)
 	}
 }

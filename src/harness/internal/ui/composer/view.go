@@ -43,11 +43,12 @@ var views = template.Must(kit.Template("composer").Parse(
 		`<form class="composer-cancel" method="post" action="{{.Path "cancel"}}" data-route="session.cancel" hx-post="{{.Path "cancel"}}" hx-swap="none">` +
 		`<input type="hidden" name="_token" value="{{.Token}}">` +
 		`<button type="submit" id="composer-cancel" class="k-button" data-variant="danger" data-size="md"><span class="k-button-label">{{t "composer.cancel"}}</span></button></form>{{end}}` +
-		`<form class="composer-form" id="composer-form" method="post" action="{{.Path "prompt"}}" enctype="multipart/form-data" data-route="session.prompt" data-rev="{{.Draft.Rev}}">` +
-		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.Draft.RequestID}}">` +
+		`<form class="composer-form" id="composer-form" method="post" action="{{.Path "prompt"}}" enctype="multipart/form-data" data-route="session.prompt" data-rev="{{.Draft.Rev}}" data-draft="{{.Path "draft"}}" data-view="{{.Path "composer"}}">` +
+		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.Draft.RequestID}}"><input type="hidden" name="rev" value="{{.Draft.Rev}}">` +
 		`<div class="k-field"><label class="k-field-label" for="composer-text">{{t "composer.message"}}</label>` +
 		`<textarea class="k-input" id="composer-text" name="text" data-command="composer.newline">{{.Draft.Text}}</textarea></div>` +
 		`{{with .Draft.Attachments}}<ul class="composer-attachments" aria-label="{{t "composer.attachments"}}">{{range .}}<li data-ref="{{.Ref}}">{{if .Name}}{{.Name}}{{else}}{{.Ref}}{{end}}</li>{{end}}</ul>{{end}}` +
+		`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}"></p>` +
 		`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
 		`{{if not .Running}}<form class="composer-continue" method="post" action="{{.Path "prompt"}}" enctype="multipart/form-data" data-route="session.prompt">` +
 		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.ContinueID}}"><input type="hidden" name="continue" value="1">` +

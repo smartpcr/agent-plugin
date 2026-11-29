@@ -198,6 +198,8 @@
   "composer.continue": "Continue",
   "composer.cancel": "Stop",
   "composer.waiting": "Waiting for the reply to:",
+  "composer.stale": "Saved in another tab: ",
+  "composer.unsaved": "Not saved; kept in this tab, retrying.",
   "composer.attachments": "Attachments",
   "keys.composer.submit": "Send the message (Enter)",
   "keys.composer.newline": "Start a new line"

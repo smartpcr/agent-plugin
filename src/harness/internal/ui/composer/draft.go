@@ -9,8 +9,11 @@
 // commands fold to the first receipt (agent/duplicate-message, C61), so the
 // session shows one message (flow F3). Every save names the revision it read; a
 // save over a newer revision is refused with the stored draft (StaleError, the
-// 409 of architecture.md §5.3). Clear removes the draft, revision and all, once
-// its send is admitted; the next Get mints a new request id.
+// 409 of architecture.md §5.3). Clear empties the draft once its send is
+// admitted, naming the request id and revision that were sent: the row stays
+// with a new request id at the next revision, so revisions never repeat and a
+// tab still holding the sent draft is refused, not written into the next one.
+// Text saved after the sent revision is kept, under a new request id.
 package composer
 
 import (
@@ -96,7 +99,6 @@ type op int
 const (
 	keep op = iota
 	put
-	drop
 )
 
 // change runs fn over the row of (who, id) in one transaction.
@@ -113,8 +115,6 @@ func (s *Store) change(ctx context.Context, who access.Principal, id session.ID,
 		switch o {
 		case put:
 			s.mem[key] = clone(next)
-		case drop:
-			delete(s.mem, key)
 		}
 		return nil
 	}
@@ -130,8 +130,6 @@ func (s *Store) change(ctx context.Context, who access.Principal, id session.ID,
 		switch o {
 		case put:
 			return tx.Put(key, next)
-		case drop:
-			return tx.Delete(key)
 		}
 		return nil
 	})
@@ -167,9 +165,23 @@ func (s *Store) Get(ctx context.Context, who access.Principal, id session.ID) (D
 // Save stores text as the draft's text if the stored revision is still ifRev,
 // and answers the draft at its next revision. A save over another revision, or
 // over a draft cleared (sent) since it was read, fails with a *StaleError
-// holding what is stored now.
-func (s *Store) Save(ctx context.Context, who access.Principal, id session.ID, text string, ifRev uint64) (Draft, error) {
-	return s.revise(ctx, who, id, ifRev, func(d *Draft) { d.Text = text })
+// holding what is stored now. A requestID other than "" must also be the stored
+// draft's, so a save read from a sent draft never lands in the next one.
+func (s *Store) Save(ctx context.Context, who access.Principal, id session.ID, text string, ifRev uint64, requestID string) (Draft, error) {
+	var out Draft
+	err := s.change(ctx, who, id, func(cur Draft, ok bool) (Draft, op, error) {
+		if !ok || cur.Rev != ifRev || (requestID != "" && cur.RequestID != requestID) {
+			if !ok {
+				cur = Draft{Session: id}
+			}
+			return cur, keep, &StaleError{Draft: cur}
+		}
+		cur.Text = text
+		cur.Rev++
+		out = cur
+		return cur, put, nil
+	})
+	return out, err
 }
 
 // Attach lists a on the draft at its next revision; a reference already listed
@@ -213,17 +225,26 @@ func (s *Store) revise(ctx context.Context, who access.Principal, id session.ID,
 	return out, err
 }
 
-// Clear removes the draft once the send carrying requestID was admitted, so the
-// next Get mints a new request id. A draft with another request id (a newer
-// draft, or none) is left alone; Clear reports whether it removed one.
-func (s *Store) Clear(ctx context.Context, who access.Principal, id session.ID, requestID string) (bool, error) {
+// Clear empties the draft once the send carrying requestID at revision rev was
+// admitted: the row is kept, empty, with a newly minted request id at the next
+// revision. When the stored draft carries requestID at a later revision (or rev
+// is 0, unknown), it holds text saved after what was sent: that text and its
+// attachments are kept and only the request id is renewed, so it is sent as a
+// message of its own. A draft with another request id (already renewed, or a
+// newer draft) is left alone. Clear reports whether it emptied the draft.
+func (s *Store) Clear(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) (bool, error) {
 	var cleared bool
 	err := s.change(ctx, who, id, func(cur Draft, ok bool) (Draft, op, error) {
 		if !ok || cur.RequestID != requestID {
 			return cur, keep, nil
 		}
-		cleared = true
-		return cur, drop, nil
+		if rev != 0 && cur.Rev == rev {
+			cleared = true
+			cur.Text, cur.Attachments = "", nil
+		}
+		cur.RequestID = MintRequestID()
+		cur.Rev++
+		return cur, put, nil
 	})
 	return cleared, err
 }

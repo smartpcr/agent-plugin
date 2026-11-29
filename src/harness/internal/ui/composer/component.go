@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
 // Name is the catalogue name of Component.
@@ -31,8 +32,9 @@ var Commands = []keys.Command{
 
 // Component is ui.composer: it opens the draft store over the home database,
 // provides it under Key and, as the session routes' drafts, under
-// sessions.DraftsKey, registers Commands on ui.keys and composer.view and
-// composer.draft on host.web. A running turn is read from the live agents.
+// sessions.DraftsKey, registers Commands on ui.keys, composer.view,
+// composer.draft and composer.module on host.web, and the island <dsh-composer>
+// on ui.shell. A running turn is read from the live agents.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	db, err := kv.DBKey.Get(ctx)
 	if err != nil {
@@ -43,6 +45,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	reg, err := keys.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	sh, err := shell.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -62,7 +68,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		}
 		return Running(c, agents, id)
 	}
-	if _, err := routes.Handle(ctx, Routes(s, status, ctx.Logger().Errorf)...); err != nil {
+	if _, err := routes.Handle(ctx, Routes(s, status, sh, ctx.Logger().Errorf)...); err != nil {
+		return err
+	}
+	if err := sh.AddIsland(ctx, Island()); err != nil {
 		return err
 	}
 	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {
@@ -70,14 +79,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	_, err = Key.Provide(ctx, s)
 	return err
-}, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), keys.Key.Name()))
+}, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), keys.Key.Name(), shell.Key.Name()))
 
 // Hook is s as the session routes' drafts.
 type Hook struct{ S *Store }
 
-// Sent clears the draft that carried requestID.
-func (h Hook) Sent(ctx context.Context, who access.Principal, id session.ID, requestID string) error {
-	_, err := h.S.Clear(ctx, who, id, requestID)
+// Sent clears the draft that carried requestID at revision rev (Store.Clear).
+func (h Hook) Sent(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) error {
+	_, err := h.S.Clear(ctx, who, id, requestID, rev)
 	return err
 }
 

@@ -309,7 +309,7 @@ const (
 
 // The composer (Stage 4.2, C77): its region and field labels, the send,
 // continue and stop buttons, the waiting line of a running turn, the attachment
-// list, and the labels of the Enter and Shift+Enter commands it registers.
+// list, the draft-save status (saved in another tab, not saved), and the labels of the Enter and Shift+Enter commands it registers.
 const (
 	ComposerLabel       Key = "composer.label"
 	ComposerMessage     Key = "composer.message"
@@ -318,6 +318,8 @@ const (
 	ComposerCancel      Key = "composer.cancel"
 	ComposerWaiting     Key = "composer.waiting"
 	ComposerAttachments Key = "composer.attachments"
+	ComposerStale       Key = "composer.stale"
+	ComposerUnsaved     Key = "composer.unsaved"
 	KeysComposerSubmit  Key = "keys.composer.submit"
 	KeysComposerNewline Key = "keys.composer.newline"
 )
@@ -368,7 +370,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
-	ComposerAttachments, KeysComposerSubmit, KeysComposerNewline,
+	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
 }
 
 // Keys are the typed keys, in declaration order.

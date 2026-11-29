@@ -49,14 +49,14 @@ func TestStaleDraftRefused(t *testing.T) {
 		t.Fatalf("open: %+v %v, want rev 1", d, err)
 	}
 	for rev := uint64(1); rev < 3; rev++ {
-		if d, err = s.Save(bg, owner, sid, "draft", rev); err != nil {
+		if d, err = s.Save(bg, owner, sid, "draft", rev, d.RequestID); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if d.Rev != 3 {
 		t.Fatalf("draft at rev %d, want 3", d.Rev)
 	}
-	a, err := s.Save(bg, owner, sid, "from tab A", 3)
+	a, err := s.Save(bg, owner, sid, "from tab A", 3, d.RequestID)
 	if err != nil || a.Rev != 4 {
 		t.Fatalf("tab A: %+v %v, want rev 4", a, err)
 	}
@@ -65,7 +65,7 @@ func TestStaleDraftRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = other.Save(bg, owner, sid, "from tab B", 3)
+	_, err = other.Save(bg, owner, sid, "from tab B", 3, "")
 	var stale *composer.StaleError
 	if !errors.As(err, &stale) || !errors.Is(err, composer.ErrStale) || stale.Draft.Text != "from tab A" || stale.Draft.Rev != 4 {
 		t.Fatalf("tab B: %v, want stale carrying tab A's text at rev 4", err)
@@ -83,8 +83,9 @@ func TestStaleDraftRefused(t *testing.T) {
 }
 
 // Each fresh draft mints its own request id, and a reloaded draft keeps it
-// (TC-13a); drafts are per principal and session; Clear removes only the draft
-// whose id was sent, and the next draft mints a new one.
+// (TC-13a); drafts are per principal and session; Clear empties only the draft
+// whose id and revision were sent, and the next draft mints a new id at a
+// later revision.
 func TestRequestIDMintedPerDraft(t *testing.T) {
 	s := composer.NewMemory()
 	a, err := s.Get(bg, owner, sid)
@@ -105,21 +106,88 @@ func TestRequestIDMintedPerDraft(t *testing.T) {
 	if again, _ := s.Get(bg, owner, sid); again.RequestID != a.RequestID {
 		t.Fatalf("reloaded id %q, want %q", again.RequestID, a.RequestID)
 	}
-	if _, err := s.Save(bg, owner, sid, "hi", a.Rev); err != nil {
+	hi, err := s.Save(bg, owner, sid, "hi", a.Rev, a.RequestID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.Clear(bg, owner, sid, "another-id"); ok || err != nil {
+	if ok, err := s.Clear(bg, owner, sid, "another-id", hi.Rev); ok || err != nil {
 		t.Fatalf("Clear with another id = %v %v, want the draft kept", ok, err)
 	}
-	if ok, err := s.Clear(bg, owner, sid, a.RequestID); !ok || err != nil {
-		t.Fatalf("Clear = %v %v, want the draft removed", ok, err)
+	if ok, err := s.Clear(bg, owner, sid, a.RequestID, hi.Rev); !ok || err != nil {
+		t.Fatalf("Clear = %v %v, want the draft emptied", ok, err)
 	}
-	if _, err := s.Save(bg, owner, sid, "late", 2); !errors.Is(err, composer.ErrStale) {
+	if _, err := s.Save(bg, owner, sid, "late", hi.Rev, ""); !errors.Is(err, composer.ErrStale) {
 		t.Fatalf("save over a sent draft = %v, want stale", err)
 	}
 	next, _ := s.Get(bg, owner, sid)
-	if next.RequestID == a.RequestID || next.Text != "" || next.Rev != 1 {
-		t.Fatalf("after the send %+v, want a new empty draft", next)
+	if next.RequestID == a.RequestID || next.Text != "" || next.Rev <= hi.Rev {
+		t.Fatalf("after the send %+v, want a new empty draft past rev %d", next, hi.Rev)
+	}
+}
+
+// A send read at an older revision than another tab's later save keeps that
+// tab's text, under a new request id, through the send's acceptance and its
+// duplicate retry; the newer draft's own send then empties it.
+func TestNewerEditsSurviveAnOlderSend(t *testing.T) {
+	s := composer.NewMemory()
+	h := composer.Hook{S: s}
+	d, _ := s.Get(bg, owner, sid)
+	a, err := s.Save(bg, owner, sid, "tab A sends this", d.Rev, d.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Save(bg, owner, sid, "tab B wrote this later", a.Rev, a.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Attached(bg, owner, sid, "att-b", "b.txt"); err != nil {
+		t.Fatal(err)
+	}
+	for _, try := range []string{"accepted", "duplicate retry"} {
+		if err := h.Sent(bg, owner, sid, a.RequestID, a.Rev); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := s.Get(bg, owner, sid)
+		if got.Text != b.Text || len(got.Attachments) != 1 || got.RequestID == a.RequestID || got.Rev <= b.Rev {
+			t.Fatalf("after A's send (%s): %+v, want B's text and upload under a new request id", try, got)
+		}
+	}
+	got, _ := s.Get(bg, owner, sid)
+	if err := h.Sent(bg, owner, sid, got.RequestID, got.Rev); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.Get(bg, owner, sid); after.Text != "" || after.Attachments != nil || after.RequestID == got.RequestID {
+		t.Fatalf("after B's send: %+v, want an empty draft with a new request id", after)
+	}
+}
+
+// Revisions never repeat across drafts: once a draft is sent, a tab still
+// holding it is refused (409) at its old revision even after the next draft
+// is opened and saved, and at any revision while it names the sent request id.
+func TestOldTabCannotWriteIntoTheNextDraft(t *testing.T) {
+	s := composer.NewMemory()
+	d, _ := s.Get(bg, owner, sid)
+	sent, err := s.Save(bg, owner, sid, "sent", d.Rev, d.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Clear(bg, owner, sid, sent.RequestID, sent.Rev); !ok || err != nil {
+		t.Fatalf("Clear = %v %v", ok, err)
+	}
+	next, _ := s.Get(bg, owner, sid)
+	saved, err := s.Save(bg, owner, sid, "the next message", next.Rev, next.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range []uint64{d.Rev, sent.Rev, saved.Rev} {
+		_, err := s.Save(bg, owner, sid, "old tab", rev, sent.RequestID)
+		var stale *composer.StaleError
+		if !errors.As(err, &stale) || stale.Draft.Text != "the next message" {
+			t.Fatalf("old tab's save at rev %d = %v, want 409 carrying the next draft", rev, err)
+		}
+	}
+	if got, _ := s.Get(bg, owner, sid); got.Text != "the next message" || got.Rev != saved.Rev {
+		t.Fatalf("stored %+v, want the next draft untouched", got)
 	}
 }
 

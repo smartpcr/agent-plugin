@@ -10,66 +10,91 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
-// The composer's routes (ui-chat.md §6.1): the partial, and the draft save.
-// Both are on the session, so access is the session's, as session.prompt's.
+// The composer's routes (ui-chat.md §6.1): the partial, the draft save and the
+// island's module. The first two are on the session, so access is the
+// session's, as session.prompt's; the module is static code any admitted peer
+// may load, as a page's other scripts.
 const (
-	RouteView  = "composer.view"
-	RouteDraft = "composer.draft"
+	RouteView   = "composer.view"
+	RouteDraft  = "composer.draft"
+	RouteModule = "composer.module"
 )
 
 // Status reports whether session id runs a turn, and then the text of the
 // message it is answering.
 type Status func(ctx context.Context, id session.ID) (running bool, waiting string)
 
-// draftForm is a draft save: the text and the revision it was read at.
+// draftForm is a draft save: the text, the revision it was read at and,
+// optionally, the request id of the draft it was read from.
 type draftForm struct {
-	Text string `json:"text,omitempty"`
-	Rev  uint64 `json:"rev" dsh:"min=1"`
+	Text      string `json:"text,omitempty"`
+	Rev       uint64 `json:"rev" dsh:"min=1"`
+	RequestID string `json:"requestId,omitempty"`
 }
 
-// Routes are composer.view and composer.draft over s. status may be nil: the
-// form is then drawn idle.
-func Routes(s *Store, status Status, log func(string, ...any)) []web.Route {
+// Routes are composer.view, composer.draft and composer.module over s. status
+// may be nil: the form is then drawn idle. With sh, composer.view draws the
+// form inside the registered island (Island); without it, or before the
+// island is registered, the plain form.
+func Routes(s *Store, status Status, sh shell.Shell, log func(string, ...any)) []web.Route {
 	if log == nil {
 		log = func(string, ...any) {}
 	}
 	sid := access.On(access.Session("sid"))
-	h := routes{s: s, status: status, log: log}
+	h := routes{s: s, status: status, sh: sh, log: log}
 	return []web.Route{
 		{Name: RouteView, Method: http.MethodGet, Pattern: "/sessions/{sid}/composer", Kind: web.Fragment, Access: sid, Handle: h.view},
 		{Name: RouteDraft, Method: http.MethodPut, Pattern: "/sessions/{sid}/draft", Kind: web.Action, Access: sid, Form: &draftForm{}, Handle: h.save},
+		{Name: RouteModule, Method: http.MethodGet, Pattern: ModulePath, Kind: web.Download, Access: access.Admitted(), Handle: serveModule},
 	}
 }
 
 type routes struct {
 	s      *Store
 	status Status
+	sh     shell.Shell
 	log    func(string, ...any)
 }
 
-// view draws the composer for the request's principal: its stored draft, or a
-// new one with a fresh request id.
-func (h routes) view(rq *web.Request) web.Response {
+// NewForm is the composer of the request's session for its principal: the
+// stored draft, or a new one with a fresh request id, and the turn it runs.
+func NewForm(rq *web.Request, s *Store, status Status) (Form, error) {
 	id := session.ID(rq.Session("sid"))
-	d, err := h.s.Get(rq.Context(), rq.Principal(), id)
+	d, err := s.Get(rq.Context(), rq.Principal(), id)
+	if err != nil {
+		return Form{}, err
+	}
+	f := Form{Session: id, Token: rq.Peer().FormToken(), Draft: d, ContinueID: MintRequestID()}
+	if status != nil {
+		f.Running, f.Waiting = status(rq.Context(), id)
+	}
+	return f, nil
+}
+
+// view draws the composer for the request's principal.
+func (h routes) view(rq *web.Request) web.Response {
+	f, err := NewForm(rq, h.s, h.status)
 	if err != nil {
 		return h.fail(err)
 	}
-	f := Form{Session: id, Token: rq.Peer().FormToken(), Draft: d, ContinueID: MintRequestID()}
-	if h.status != nil {
-		f.Running, f.Waiting = h.status(rq.Context(), id)
+	if h.sh != nil {
+		if el := Element(rq.Context(), h.sh, rq.Env(), f); el.String() != "" {
+			return web.View(elementView, el)
+		}
 	}
 	return web.View(formView, f)
 }
 
 // save stores the draft's text at its next revision and answers the draft as
-// JSON. A save over another revision is 409 carrying the stored text, so the
-// tab that lost can show it (architecture.md §5.3, "stale draft Rev").
+// JSON. A save over another revision, or read from a draft already sent, is
+// 409 carrying the stored text, so the tab that lost can show it
+// (architecture.md §5.3, "stale draft Rev").
 func (h routes) save(rq *web.Request) web.Response {
 	f := rq.Form().(*draftForm)
-	d, err := h.s.Save(rq.Context(), rq.Principal(), session.ID(rq.Session("sid")), f.Text, f.Rev)
+	d, err := h.s.Save(rq.Context(), rq.Principal(), session.ID(rq.Session("sid")), f.Text, f.Rev, f.RequestID)
 	var stale *StaleError
 	switch {
 	case errors.As(err, &stale):
