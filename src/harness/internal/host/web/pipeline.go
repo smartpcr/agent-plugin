@@ -67,6 +67,46 @@ func (r *Routes) SetResolver(res access.Resolver) {
 
 func (r *Routes) accessService() access.Service { return *r.access.Load() }
 
+// HeaderTab names the browser tab on every htmx request; the page layout puts it
+// on <body hx-headers>, and a stream request carries the same id as its tab= query
+// (architecture.md §4.3, I-6).
+const HeaderTab = "X-Dsh-Tab"
+
+// Tab is a browser tab as a handler reaches it (rq.Tab). A fragment route that
+// renders a live region calls Watch; a collapse or close request calls Unwatch. The
+// browser never watches. host/stream implements it; this package cannot import
+// host/stream, which imports it.
+type Tab interface {
+	ID() string
+	Watch(topic, key string) error
+	Unwatch(topic, key string)
+}
+
+// Tabs finds a request's tab; host.stream installs it.
+type Tabs interface {
+	// Tab is the known tab id of p; false for an unknown id or another principal's.
+	Tab(id string, p access.Principal) (Tab, bool)
+}
+
+// ErrNoTab is Watch's error on a request whose tab the host does not know.
+var ErrNoTab = errors.New("web: the request names no known tab")
+
+// SetTabs installs the tab table; nil removes it.
+func (r *Routes) SetTabs(t Tabs) {
+	if t == nil {
+		r.tabs.Store(nil)
+		return
+	}
+	r.tabs.Store(&t)
+}
+
+// noTab is the tab of a request whose id is missing or unknown: its Watch fails.
+type noTab struct{ id string }
+
+func (t noTab) ID() string               { return t.id }
+func (noTab) Watch(string, string) error { return ErrNoTab }
+func (noTab) Unwatch(string, string)     {}
+
 // Request is one matched request as a handler sees it.
 type Request struct {
 	ctx       context.Context
@@ -79,6 +119,27 @@ type Request struct {
 	body      *bodyReader
 	access    access.Service
 	decision  access.Decision
+	tabs      *Tabs
+}
+
+// tabID is the tab the request names: the tab header, else the tab= query.
+func (rq *Request) tabID() string {
+	if id := rq.http.Header.Get(HeaderTab); id != "" {
+		return id
+	}
+	return rq.http.URL.Query().Get("tab")
+}
+
+// Tab is the request's browser tab; never nil. Without a known tab of the
+// request's principal its Watch fails with ErrNoTab.
+func (rq *Request) Tab() Tab {
+	id := rq.tabID()
+	if id != "" && rq.tabs != nil {
+		if t, ok := (*rq.tabs).Tab(id, rq.Principal()); ok {
+			return t
+		}
+	}
+	return noTab{id: id}
 }
 
 // Context ends with the client, the listener, the handler timeout or the owner.
@@ -151,9 +212,7 @@ func (rq *Request) Env() ui.Req {
 	p := rq.Principal()
 	env := ui.Req{Lang: ui.DefaultLang, Dir: ui.DefaultDir, Zone: ui.DefaultZone, Theme: ui.DefaultTheme,
 		Principal: ui.Principal{Kind: string(p.Kind), ID: p.ID}, Partial: isHTMX(rq.http)}
-	if env.Tab = rq.http.Header.Get("X-DSH-Tab"); env.Tab == "" {
-		env.Tab = rq.http.URL.Query().Get("tab")
-	}
+	env.Tab = rq.tabID()
 	if rq.peer != nil {
 		env.FormToken = rq.peer.FormToken()
 	}
@@ -172,7 +231,7 @@ var errHandlerTimeout = errors.New("web: the handler timeout passed")
 // serve is the pipeline of one matched request: forgery, access, form,
 // activation, then Handle, and the rendering of its Response.
 func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
-	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID(), access: r.accessService()}
+	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID(), access: r.accessService(), tabs: r.tabs.Load()}
 	w.Header().Set(HeaderRequestID, rq.requestID)
 	w.Header().Set("Cache-Control", "no-store")
 	switch e.route.Kind {
