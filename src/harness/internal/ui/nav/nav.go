@@ -324,7 +324,10 @@ func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHT
 			}
 		})
 	}
-	s, err := n.facts(ctx)
+	// Watch keeps the facts fresh every Interval; a page reads its snapshot
+	// rather than listing every session per load. A session that changed since
+	// is redrawn by the page's stream (follow), which reads the same snapshot.
+	s, err := n.current(ctx)
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
