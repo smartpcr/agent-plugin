@@ -408,3 +408,125 @@
   show('connecting');
   connect();
 })();
+
+// The island loader (C68, DH-D-UICORE-4, F-5): an island keeps its fallback
+// (M3-C-4) until shown, then its tag is imported (import map, sha384); a framed
+// one gets a hidden iframe that says ready, gets init first, then says mounted
+// (shown) or failed. A failure is retried when the island is next seen.
+(() => {
+  'use strict';
+
+  if (!window.customElements || !document.querySelectorAll) {
+    return;
+  }
+  const loading = new Map();
+  const seen = new WeakSet();
+  const frames = new Map();
+  const drop = (f) => {
+    frames.delete(f);
+    f.remove();
+  };
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (e.origin !== location.origin || !d) {
+      return;
+    }
+    for (const [f, el] of frames) {
+      if (f.contentWindow !== e.source) {
+        continue;
+      }
+      if (d.dsh === 'ready') {
+        e.source.postMessage({ dsh: 'init', init: el.dataset.init || '' }, location.origin);
+      } else if (d.dsh === 'mounted') {
+        frames.delete(f);
+        while (el.firstChild !== f) {
+          el.firstChild.remove();
+        }
+        f.hidden = false;
+        if (watch) {
+          watch.unobserve(el);
+        }
+      } else if (d.dsh === 'failed') {
+        drop(f);
+      }
+    }
+  });
+  // show reports whether el needs watching no more.
+  const show = (el) => {
+    const tag = el.localName;
+    if (el.dataset.frame) {
+      if (!el.querySelector(':scope > iframe')) {
+        const f = document.createElement('iframe');
+        f.hidden = true;
+        f.title = tag;
+        f.src = el.dataset.frame;
+        f.onload = () => {
+          const d = f.contentDocument;
+          if (frames.has(f) && !(d && d.documentElement.dataset.dsh)) {
+            drop(f);
+          }
+        };
+        frames.set(f, el);
+        el.appendChild(f);
+      }
+      return false;
+    }
+    if (customElements.get(tag)) {
+      return true;
+    }
+    if (loading.has(tag)) {
+      return false;
+    }
+    const css = el.dataset.stylesheet;
+    if (css && !document.querySelector('link[data-island-style="' + tag + '"]')) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = css;
+      link.dataset.islandStyle = tag;
+      document.head.appendChild(link);
+    }
+    loading.set(tag, import(tag).then((m) => {
+      if (!customElements.get(tag) && typeof m.default === 'function') {
+        customElements.define(tag, m.default);
+      }
+    }).catch(() => {
+      loading.delete(tag);
+      seen.delete(el);
+    }));
+    return false;
+  };
+  const watch = typeof window.IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting && show(e.target)) {
+          watch.unobserve(e.target);
+        }
+      }
+    })
+    : null;
+  const scan = (root) => {
+    if (!root || !root.querySelectorAll) {
+      return;
+    }
+    const found = Array.from(root.querySelectorAll('[data-island]'));
+    if (root.hasAttribute && root.hasAttribute('data-island')) {
+      found.push(root);
+    }
+    for (const el of found) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        if (watch) {
+          watch.observe(el);
+        } else {
+          show(el);
+        }
+      }
+    }
+  };
+  document.addEventListener('htmx:load', (e) => scan(e.target));
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => scan(document.body));
+  } else {
+    scan(document.body);
+  }
+})();
