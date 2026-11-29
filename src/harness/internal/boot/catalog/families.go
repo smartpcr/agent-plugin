@@ -24,7 +24,7 @@ var Families = []Family{
 	{"web", "A15"}, {"office", "A16"}, {"browser", "A16"}, {"computer", "A16"},
 	{"program", "A11"}, {"workflow", "A11"}, {"subprocess", "A09"}, {"terminal", "A09"},
 	{"shell", "A09"}, {"shellexec", "A09"}, {"sandbox", "A10"}, {"fs", "A08"},
-	{"deliver", "A08"}, {"dirbrowse", "A18"},
+	{"deliver", "A08"}, {"dirbrowse", "A18"}, {"diag", "A18"},
 	{"translate", "X6"}, {"title", "X6"},
 }
 

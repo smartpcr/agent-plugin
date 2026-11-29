@@ -288,6 +288,25 @@ type FileSystem interface {
 
 No operation is retried by this area, except the bounded retry of a Windows rename while another program holds the target open ([../libs/node-fs-path-os-zlib.md](../libs/node-fs-path-os-zlib.md) §6.1).
 
+### 6.4 Implementation notes
+
+**Windows swap mapping** (`internal/world/fs/local`: `swap.go`, `swap_windows.go`, `swap_other.go`, `ident_windows.go`, `ident_other.go`; settled `fs1-swap-io-codes` A). While a link is swapped on a path, Windows fails a mutation with errors that say nothing about the swap: a sharing violation, a delete pending, and so on. Mapped as they are they would be `fs/io` or `fs/permission-denied`, outside the refusals a fenced call may give (DH-E-FS-1). So each mutation attempt records, right after it opens its write-root handle (and again after it creates missing parents), the identity of every name it addresses: the immediate parent's and the target's `FILE_ID_INFO`, whether each exists, and whether the target is a reparse point (`FILE_ATTRIBUTE_TAG_INFO`, the target opened for `FILE_READ_ATTRIBUTES` only, without following a reparse point). A move records its `source` and `destination` under the one write root holding both. The record is in memory only and is reset each attempt.
+
+Both terminal results of the mutation retry loop (any other failure, and the last tree change once its budget of 64 is spent) go through the classifier. It re-resolves each recorded side once and measures it under the write root it was captured under; the pinned policy is used only as the sandbox check, never to pick a new root.
+
+| Windows error during a call | Re-resolution finds | Code returned |
+|---|---|---|
+| 32, 303, 1920, 1921, 4390, or 5 on a captured reparse point | path now leaves the root | `fs/sandbox-denied` |
+| same | a component is missing | `fs/not-found` |
+| same | a parent is not a directory | `fs/not-directory` |
+| same | the same canonical path, measured under the captured write root, with the same immediate-parent ID (or parent still absent) and the same target ID (or still no target, the create case); which write root would be picked now is not compared | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
+| same | a different canonical path or one no longer within the captured write root, a different parent ID, a parent or target where none was, or a different target ID | `fs/not-found` |
+| same | the side cannot be measured (re-opening it fails with a sharing violation, an access denial or any other error that shows no change) | the unchanged mapping |
+| same, but no side was recorded for the attempt | -- (not re-resolved) | the unchanged mapping |
+| 5 where no recorded side is a reparse point | -- (not transient) | the unchanged mapping |
+
+For a move the table is applied per side (`source`, then `destination`): the first side that leaves the root, misses a component or meets a non-directory parent decides; otherwise any swapped side gives `fs/not-found`. A genuine error on a path nobody swapped is never rewritten. Off Windows nothing is captured and the mapping is unchanged.
+
 ## 7. Decisions
 
 <a id="dh-adr-fs-1"></a>
