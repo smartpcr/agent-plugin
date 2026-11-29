@@ -233,6 +233,32 @@ const (
 	TranscriptEarlier Key = "transcript.earlier"
 )
 
+// The tool card's text (Stage 4.6, C80): each state of the honest state machine,
+// the arguments and output disclosures, the cut-lines note, the approval
+// decision that let a call run, the logged-truncation note and the warnings of
+// a call whose outcome the harness does not know, and its late return.
+const (
+	ToolcardPreparing       Key = "toolcard.state.preparing"
+	ToolcardWaitingApproval Key = "toolcard.state.waiting-approval"
+	ToolcardRunning         Key = "toolcard.state.running"
+	ToolcardFinished        Key = "toolcard.state.finished"
+	ToolcardFailed          Key = "toolcard.state.failed"
+	ToolcardDenied          Key = "toolcard.state.denied"
+	ToolcardCancelled       Key = "toolcard.state.cancelled"
+	ToolcardNotStarted      Key = "toolcard.state.not-started"
+	ToolcardOutcomeUnknown  Key = "toolcard.state.outcome-unknown"
+	ToolcardArguments       Key = "toolcard.arguments"
+	ToolcardOutput          Key = "toolcard.output"
+	ToolcardLinesCut        Key = "toolcard.lines-cut"
+	ToolcardUnknownHint     Key = "toolcard.outcome-unknown.hint"
+	ToolcardWaitingHint     Key = "toolcard.waiting-approval.hint"
+	ToolcardAllowedOnce     Key = "toolcard.decision.allowed-once"
+	ToolcardAllowedByGrant  Key = "toolcard.decision.allowed-by-grant"
+	ToolcardTruncated       Key = "toolcard.truncated"
+	ToolcardReturnedLater   Key = "toolcard.returned-later.ok"
+	ToolcardReturnedFailed  Key = "toolcard.returned-later.failed"
+)
+
 // The product mark's link in #header (Stage 3.12, C74), taking the product name.
 const (
 	BrandHome Key = "brand.home"
@@ -289,6 +315,10 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier,
+	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
+	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
+	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
+	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
