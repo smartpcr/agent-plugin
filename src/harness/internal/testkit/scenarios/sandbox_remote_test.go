@@ -295,7 +295,7 @@ func shellResult(t *testing.T, o *toolOutcome) (shellOutcome, bool) {
 			}
 		case string:
 			var s shellOutcome
-			if found == nil && strings.Contains(x, `"outcome"`) && json.Unmarshal([]byte(x), &s) == nil && s.Outcome != "" {
+			if found == nil && strings.Contains(x, `"outcome"`) && json.NewDecoder(strings.NewReader(x)).Decode(&s) == nil && s.Outcome != "" {
 				found = &s
 			}
 		}

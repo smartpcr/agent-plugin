@@ -245,6 +245,7 @@ var codes = map[herr.Reason]int{
 	"sandbox/unavailable":              Unavailable,
 
 	"shellexec/bad-config":    Config,
+	"shellexec/bad-limits":    Config,
 	"shellexec/bad-request":   Invalid,
 	"shellexec/not-found":     Unavailable,
 	"shellexec/script-failed": Failed,

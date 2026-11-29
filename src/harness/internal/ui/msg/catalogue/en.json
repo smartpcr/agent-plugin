@@ -180,5 +180,16 @@
   "keys.composer.send": "Send the message",
   "keys.conflict": "the shortcut %s is taken by %s (%s)",
   "keys.invalid": "the shortcut %s is not valid",
-  "keys.unknown": "there is no command %s"
+  "keys.unknown": "there is no command %s",
+  "theme.menu": "Appearance",
+  "theme.scheme": "Theme",
+  "theme.light": "Light",
+  "theme.dark": "Dark",
+  "theme.system": "System",
+  "theme.size": "Text size",
+  "theme.font": "Font",
+  "theme.font.system": "System",
+  "theme.font.serif": "Serif",
+  "theme.font.mono": "Monospace",
+  "theme.apply": "Apply"
 }
