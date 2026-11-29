@@ -65,12 +65,15 @@ func sendTo(ctx context.Context, st State, token string, c Call) ([]string, erro
 
 // Kill hard-kills the dsh child of proc (TerminateProcess on Windows, SIGKILL
 // on POSIX: no clean stop) and every delete worker of the home, through
-// subprocess.KillPid. It is idempotent only where that is confirmed: no serve
-// state, or a recorded pid with no process, is success. A worker record is
-// removed only once its process is confirmed gone; a record read that the
-// worker's own replacement of it contends with is retried (readRecord), and a
-// record that stays unreadable, does not parse or names no pid, or a failed
-// kill, is returned. It returns what it killed.
+// subprocess.KillPid. Each pid is killed only while it is still the process
+// that was recorded (its start identity matches), so a stale record never ends
+// another process that reused the pid. It is idempotent only where that is
+// confirmed: no serve state, or a recorded pid with no process or with another
+// process, is success. A worker record is removed only once its process is
+// confirmed gone; a record read that the worker's own replacement of it
+// contends with is retried (readRecord), and a record that stays unreadable,
+// does not parse or names no pid, or a failed kill, is returned. It returns
+// what it killed.
 func Kill(root, proc string) ([]string, error) {
 	if err := CheckProc(proc); err != nil {
 		return nil, err
@@ -97,7 +100,7 @@ func Kill(root, proc string) ([]string, error) {
 			errs = append(errs, fmt.Errorf("delete worker record %s: %w", path, err))
 			continue
 		}
-		was, err := subprocess.KillPid(p.Pid)
+		was, err := subprocess.KillPid(p.Pid, p.PidStart)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -117,7 +120,7 @@ func Kill(root, proc string) ([]string, error) {
 	case err != nil:
 		errs = append(errs, err)
 	default:
-		was, err := subprocess.KillPid(st.DshPid)
+		was, err := subprocess.KillPid(st.DshPid, st.DshPidStart)
 		switch {
 		case err != nil:
 			errs = append(errs, err)
