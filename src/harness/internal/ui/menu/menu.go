@@ -99,6 +99,9 @@ func (m Menu) Validate() error {
 		if !it.Separator {
 			rows++
 			ids = append(ids, it.ID)
+			if it.Blocked() {
+				ids = append(ids, it.ReasonID())
+			}
 		}
 	}
 	if rows == 0 {

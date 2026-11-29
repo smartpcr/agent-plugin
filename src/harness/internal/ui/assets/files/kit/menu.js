@@ -1,8 +1,8 @@
 // k-menu (C72, DH-D-UIKIT-4): the keyboard of a popover menu. Opening by key
 // focuses the first item; Up and Down move and wrap, Home and End jump, a letter
-// moves to the next item starting with it, Escape or Tab closes, and closing
-// returns focus to the opener. Without the module the popover is a list of
-// buttons, forms and links reached by Tab.
+// moves to the next item starting with it, Enter or Space activates, Escape or
+// Tab closes, and closing returns focus to the opener. Without the module the
+// popover is a list of buttons, forms and links reached by Tab.
 const items = (pop) => Array.from(pop.querySelectorAll('[role="menuitem"]'));
 
 export default class extends HTMLElement {
@@ -61,6 +61,15 @@ export default class extends HTMLElement {
         case 'Tab':
           opener.focus();
           pop.hidePopover();
+          return;
+        case ' ':
+          // A button activates on Space by itself; a link does not.
+          if (i >= 0 && l[i].localName === 'a') {
+            e.preventDefault();
+            if (l[i].getAttribute('aria-disabled') !== 'true') {
+              l[i].click();
+            }
+          }
           return;
         default:
           if (e.key.length === 1 && e.key.trim() && !e.ctrlKey && !e.metaKey && !e.altKey) {

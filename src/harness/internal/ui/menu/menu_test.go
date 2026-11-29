@@ -121,6 +121,7 @@ func TestWidgetsRefuse(t *testing.T) {
 		"no items":       func(m *menu.Menu) { m.Items = nil },
 		"only separator": func(m *menu.Menu) { m.Items = []menu.Item{{Separator: true}} },
 		"dup id":         func(m *menu.Menu) { m.Items[1].ID = "rename" },
+		"dup reason id":  func(m *menu.Menu) { m.Items[0].ID = "share-why" },
 		"opener clash":   func(m *menu.Menu) { m.Items[0].ID = "session-menu-open" },
 		"off origin":     func(m *menu.Menu) { m.Items[0].Href = "https://example.com/" },
 		"no token":       func(m *menu.Menu) { m.Items[1].Do.Token = "" },

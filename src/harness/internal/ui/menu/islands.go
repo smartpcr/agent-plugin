@@ -15,6 +15,7 @@ const Name = "ui.menu"
 // The kit's keyboard island tags.
 const (
 	TagDialog   = "k-dialog"
+	TagDock     = "k-dock"
 	TagMenu     = "k-menu"
 	TagTabs     = "k-tabs"
 	TagTip      = "k-tip"
@@ -25,6 +26,7 @@ const (
 var modules = map[string]string{
 	TagCombobox: assets.KitCombobox,
 	TagDialog:   assets.KitDialog,
+	TagDock:     assets.KitDock,
 	TagMenu:     assets.KitMenu,
 	TagTabs:     assets.KitTabs,
 	TagTip:      assets.KitTip,
@@ -35,7 +37,7 @@ var modules = map[string]string{
 // fallback; drawn bare by the shell an island holds nothing.
 func Islands() []shell.Island {
 	out := make([]shell.Island, 0, len(modules))
-	for _, tag := range []string{TagCombobox, TagDialog, TagMenu, TagTabs, TagTip} {
+	for _, tag := range []string{TagCombobox, TagDialog, TagDock, TagMenu, TagTabs, TagTip} {
 		out = append(out, shell.Island{Tag: tag, Module: shell.AssetModule(modules[tag]), Fallback: bare})
 	}
 	return out

@@ -5,12 +5,16 @@ package dock_test
 import (
 	"context"
 	"fmt"
+	"html"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
@@ -28,126 +32,276 @@ type drawn struct {
 	Nav, Main, Aside region
 }
 
-// measure loads the frame regions under the real stylesheet in an iframe w
-// pixels wide, the aside holding content when it is requested open and the
-// navigation targeted when the drawer is.
-func measure(t *testing.T, b *browser.Browser, w int, s dock.State) drawn {
+// frameStates are the states the frame page draws, by name: the defaults, and
+// those Intent.Apply leaves after a collapse, a resize and a narrow swap.
+func frameStates(t *testing.T) map[string]dock.State {
 	t.Helper()
-	aside, hash := 0, ""
-	if s.AsideOpen {
-		aside = 1
+	apply := func(in dock.Intent, s dock.State, frame int) dock.State {
+		out, _, err := in.Apply(s, frame)
+		if err != nil {
+			t.Fatalf("%+v at %d: %v", in, frame, err)
+		}
+		return out
 	}
-	if s.NavOpen {
-		hash = "#nav"
+	open := dock.State{AsideOpen: true}
+	s := map[string]dock.State{
+		"aside-open":  open,
+		"aside-shut":  {},
+		"drawer-open": {NavOpen: true, AsideOpen: true},
+		"collapsed":   apply(dock.Intent{Op: dock.Collapse, Region: dock.Nav}, open, 1280),
+		"nav-300":     apply(dock.Intent{Op: dock.Resize, Region: dock.Nav, Width: 300}, open, 1280),
+		"nav-420":     apply(dock.Intent{Op: dock.Resize, Region: dock.Nav, Width: 420}, open, 1920),
+		"aside-700":   apply(dock.Intent{Op: dock.Resize, Region: dock.Aside, Width: 700}, open, 1920),
+		// Stored at a wide frame, it folds the panel once the frame narrows.
+		"aside-900":  {Prefs: dock.Prefs{AsideWidth: 900}, AsideOpen: true},
+		"main-front": apply(dock.Intent{Op: dock.Swap, Region: dock.Aside}, open, 360),
 	}
-	got, err := browser.Eval[drawn](b, fmt.Sprintf(`(async () => {
-  const f = document.createElement('iframe');
-  f.style.cssText = 'border:0;display:block;width:%dpx;height:600px';
-  const loaded = new Promise((r) => { f.onload = r; });
-  f.src = '/frame?aside=%d%s';
-  document.body.replaceChildren(f);
-  await loaded;
-  const d = f.contentDocument;
-  const one = (id) => {
-    const e = d.getElementById(id);
-    const cs = f.contentWindow.getComputedStyle(e);
-    return { w: e.getBoundingClientRect().width, shown: cs.display !== 'none', fixed: cs.position === 'fixed' };
-  };
-  return { Nav: one('nav'), Main: one('main'), Aside: one('aside') };
-})()`, w, aside, hash))
-	if err != nil {
-		t.Fatalf("measure %d: %v", w, err)
+	if !s["collapsed"].NavCollapsed || s["nav-300"].NavWidth != 300 || s["nav-420"].NavWidth != 420 ||
+		s["aside-700"].AsideWidth != 700 || !s["main-front"].MainFront {
+		t.Fatalf("the intents left %+v", s)
 	}
-	return got
+	return s
 }
 
-func near(got float64, want int) bool { return math.Abs(got-float64(want)) <= 1 }
-
-// The stylesheet draws the frame ui/dock arranges: at every width the
-// navigation's form and width, the side panel open, folded or in front, and
-// #main's width are those of Arrange, with #main never under CentreMin where it
-// is drawn beside other regions.
-//
-//dsh:test DH-T-UIKIT-12
-func TestStylesheetDrawsArrangeInABrowser(t *testing.T) {
-	browser.Require(t)
+// frameServer serves the stylesheet, the kit and /frame?s=<state>&js=1: the
+// shell's frame (ui/shell's page: dock.Attrs on <body>, the k-dock drawer
+// controls, then the regions) for a state of frameStates, with the k-dock
+// module defined when js is 1.
+func frameServer(t *testing.T, states map[string]dock.State) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle(assets.Mount, http.StripPrefix(assets.Mount, http.FileServerFS(assets.Served())))
 	mux.HandleFunc("/frame", func(w http.ResponseWriter, r *http.Request) {
-		aside := ""
-		if r.URL.Query().Get("aside") == "1" {
-			aside = "Panel"
+		s, ok := states[r.URL.Query().Get("s")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		attrs, aside, script := "", "", ""
+		for _, a := range dock.Attrs(s) {
+			attrs += fmt.Sprintf(` %s="%s"`, a.Name, html.EscapeString(a.Value))
+		}
+		if s.AsideOpen {
+			aside = `<button id="a1" type="button">Panel</button>`
+		}
+		if r.URL.Query().Get("js") == "1" {
+			script = fmt.Sprintf(`<script type="module">import D from %q; customElements.define("k-dock", D);</script>`, assets.URL(assets.KitDock))
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>frame</title><link rel="icon" href="data:,">`+
-			`<link rel="stylesheet" href="%s"></head><body><div id="notices"></div><nav id="nav">Nav</nav>`+
-			`<header id="header">Header</header><main id="main">Main</main><aside id="aside">%s</aside></body></html>`,
-			assets.URL(assets.Style), aside)
+			`<link rel="stylesheet" href="%s">%s</head><body%s><a class="skip" href="#main">Skip</a>`+
+			`<k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false">Navigation</a><a class="frame-drawer-close" href="#main">Close</a></k-dock>`+
+			`<div id="notices"></div><nav id="nav"><a id="n1" href="/one">One</a> <a id="n2" href="/two">Two</a></nav>`+
+			`<header id="header"><button id="h1" type="button">Header</button></header><main id="main">Main <a id="m1" href="/m">more</a></main><aside id="aside">%s</aside></body></html>`,
+			assets.URL(assets.Style), script, attrs, aside)
 	})
 	mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>host</title><link rel="icon" href="data:,"></head><body></body></html>`)
 	})
 	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+func openBrowser(t *testing.T, srv *httptest.Server) *browser.Browser {
+	t.Helper()
+	browser.Require(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
 	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if errs := b.Evidence().ConsoleErrors; len(errs) != 0 {
 			t.Errorf("console errors: %q", errs)
 		}
 		if err := b.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	if err := b.Navigate(srv.URL + "/"); err != nil {
 		t.Fatal(err)
 	}
+	return b
+}
 
-	states := map[string]dock.State{
-		"aside open":  {AsideOpen: true},
-		"aside shut":  {},
-		"drawer open": {NavOpen: true, AsideOpen: true},
+// load puts the frame page for state name in an iframe w pixels wide, the
+// navigation targeted when the drawer is open, and waits for k-dock with js.
+func load(t *testing.T, b *browser.Browser, w int, name string, s dock.State, js bool) {
+	t.Helper()
+	q := url.Values{"s": {name}}
+	if js {
+		q.Set("js", "1")
 	}
-	for _, w := range []int{360, 767, 800, 900, 1024, 1240, 1280, 1920} {
-		for name, s := range states {
-			if s.NavOpen && w >= dock.Narrow {
-				continue
-			}
-			l := dock.Arrange(s, w)
-			got := measure(t, b, w, s)
-			at := fmt.Sprintf("%d px, %s", w, name)
-			switch l.Nav {
-			case dock.Drawer:
-				if got.Nav.Shown != l.DrawerOpen || (got.Nav.Shown && !got.Nav.Fixed) {
-					t.Errorf("%s: drawer drawn %+v, want shown=%v over the page", at, got.Nav, l.DrawerOpen)
+	hash := ""
+	if s.NavOpen {
+		hash = "#nav"
+	}
+	if _, err := browser.Eval[bool](b, fmt.Sprintf(`(async () => {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'border:0;display:block;width:%dpx;height:600px';
+  const loaded = new Promise((r) => { f.onload = r; });
+  f.src = %q;
+  document.body.replaceChildren(f);
+  await loaded;
+  if (%v) {
+    await f.contentWindow.customElements.whenDefined('k-dock');
+  }
+  await new Promise((r) => f.contentWindow.requestAnimationFrame(() => r()));
+  return true;
+})()`, w, "/frame?"+q.Encode()+hash, js)); err != nil {
+		t.Fatalf("load %d %s: %v", w, name, err)
+	}
+}
+
+// measure is the frame's regions as the browser drew them.
+func measure(t *testing.T, b *browser.Browser) drawn {
+	t.Helper()
+	return inFrame[drawn](t, b, `(() => {
+  const one = (id) => {
+    const e = d.getElementById(id);
+    const cs = w.getComputedStyle(e);
+    return { w: e.getBoundingClientRect().width, shown: cs.display !== 'none', fixed: cs.position === 'fixed' };
+  };
+  return { Nav: one('nav'), Main: one('main'), Aside: one('aside') };
+})()`)
+}
+
+// inFrame evaluates expr in the iframe's window w and document d.
+func inFrame[T any](t *testing.T, b *browser.Browser, expr string) T {
+	t.Helper()
+	got, err := browser.Eval[T](b, `(() => { const f = document.querySelector('iframe'); const w = f.contentWindow, d = f.contentDocument; return `+expr+`; })()`)
+	if err != nil {
+		t.Fatalf("eval %s: %v", expr, err)
+	}
+	return got
+}
+
+func near(got float64, want int) bool { return math.Abs(got-float64(want)) <= 1 }
+
+// The stylesheet, and k-dock over it, draw the frame ui/dock arranges: at every
+// width and for the defaults, a collapse, a resize and a narrow swap, the
+// navigation's form and width, the side panel open, folded or in front, and
+// #main's width are those of Arrange, with #main never under CentreMin where it
+// is drawn beside other regions. Without script the rail and the swap are
+// drawn and the stored widths give way to the defaults.
+//
+//dsh:test DH-T-UIKIT-12
+func TestStylesheetDrawsArrangeInABrowser(t *testing.T) {
+	states := frameStates(t)
+	b := openBrowser(t, frameServer(t, states))
+	for _, js := range []bool{false, true} {
+		for _, w := range []int{360, 767, 800, 900, 1024, 1240, 1280, 1920} {
+			for name, s := range states {
+				if s.NavOpen && w >= dock.Narrow {
+					continue
 				}
-			default:
-				if !got.Nav.Shown || got.Nav.Fixed || !near(got.Nav.Width, l.NavWidth) {
-					t.Errorf("%s: nav drawn %+v, want a %s column of %d px", at, got.Nav, l.Nav, l.NavWidth)
+				want := s
+				if !js {
+					want.NavWidth, want.AsideWidth = 0, 0
 				}
-			}
-			if l.Aside {
-				if !got.Aside.Shown || !near(got.Aside.Width, l.AsideWidth) {
-					t.Errorf("%s: aside drawn %+v, want %d px", at, got.Aside, l.AsideWidth)
+				l := dock.Arrange(want, w)
+				load(t, b, w, name, s, js)
+				got := measure(t, b)
+				at := fmt.Sprintf("%d px, %s, script %v", w, name, js)
+				switch l.Nav {
+				case dock.Drawer:
+					if got.Nav.Shown != l.DrawerOpen || (got.Nav.Shown && !got.Nav.Fixed) {
+						t.Errorf("%s: drawer drawn %+v, want shown=%v over the page", at, got.Nav, l.DrawerOpen)
+					}
+				default:
+					if !got.Nav.Shown || got.Nav.Fixed || !near(got.Nav.Width, l.NavWidth) {
+						t.Errorf("%s: nav drawn %+v, want a %s column of %d px", at, got.Nav, l.Nav, l.NavWidth)
+					}
 				}
-			} else if got.Aside.Shown && got.Aside.Width >= 1 {
-				t.Errorf("%s: aside drawn %+v, want closed (folded=%v)", at, got.Aside, l.AsideFolded)
-			}
-			if l.MainHidden {
-				if got.Main.Shown {
-					t.Errorf("%s: #main drawn %+v, want behind the side panel", at, got.Main)
+				if l.Aside {
+					if !got.Aside.Shown || !near(got.Aside.Width, l.AsideWidth) {
+						t.Errorf("%s: aside drawn %+v, want %d px", at, got.Aside, l.AsideWidth)
+					}
+				} else if got.Aside.Shown && got.Aside.Width >= 1 {
+					t.Errorf("%s: aside drawn %+v, want closed (folded=%v)", at, got.Aside, l.AsideFolded)
 				}
-			} else if !got.Main.Shown || !near(got.Main.Width, l.Main) {
-				t.Errorf("%s: #main drawn %+v, want %d px", at, got.Main, l.Main)
-			} else if w >= dock.Narrow && got.Main.Width < float64(dock.CentreMin) {
-				t.Errorf("%s: #main %.1f px is under %d", at, got.Main.Width, dock.CentreMin)
+				if l.MainHidden {
+					if got.Main.Shown {
+						t.Errorf("%s: #main drawn %+v, want behind the side panel", at, got.Main)
+					}
+				} else if !got.Main.Shown || !near(got.Main.Width, l.Main) {
+					t.Errorf("%s: #main drawn %+v, want %d px", at, got.Main, l.Main)
+				} else if w >= dock.Narrow && got.Main.Width < float64(dock.CentreMin) {
+					t.Errorf("%s: #main %.1f px is under %d", at, got.Main.Width, dock.CentreMin)
+				}
 			}
 		}
+	}
+}
+
+// drawer is the narrow frame's drawer as the browser has it.
+type drawer struct {
+	Hash     string `json:"hash"`
+	Shown    bool   `json:"shown"`
+	Focus    string `json:"focus"`
+	Expanded string `json:"expanded"`
+	// Inert is each region behind the drawer that is inert.
+	Inert []string `json:"inert"`
+}
+
+const drawerState = `(() => ({
+  hash: w.location.hash,
+  shown: w.getComputedStyle(d.getElementById('nav')).display !== 'none',
+  focus: d.activeElement ? (d.activeElement.id || d.activeElement.className) : '',
+  expanded: d.querySelector('.frame-drawer-open').getAttribute('aria-expanded'),
+  inert: ['notices', 'header', 'main', 'aside'].filter((id) => d.getElementById(id).inert),
+}))()`
+
+// Below Narrow k-dock makes #nav a modal drawer: opened from its control, the
+// page behind is inert and focus starts inside; Tab cycles through the drawer
+// and its close link without leaving; Escape closes it, and focus returns to
+// the control; the close link does the same.
+//
+//dsh:test DH-T-UIKIT-12
+func TestNavDrawerIsModalInABrowser(t *testing.T) {
+	b := openBrowser(t, frameServer(t, frameStates(t)))
+	load(t, b, 360, "aside-shut", dock.State{}, true)
+	// A headless page has no focus until a real click.
+	if err := b.Click("iframe"); err != nil {
+		t.Fatal(err)
+	}
+	press := func(k string) {
+		t.Helper()
+		if err := b.Press(k); err != nil {
+			t.Fatal(err)
+		}
+		// Let the key's events (a navigation's hashchange among them) run.
+		inFrame[bool](t, b, `new Promise((r) => w.setTimeout(() => w.requestAnimationFrame(() => r(true)), 50))`)
+	}
+	open := func() {
+		t.Helper()
+		inFrame[bool](t, b, `(d.querySelector('.frame-drawer-open').focus(), true)`)
+		press(kb.Enter)
+
+		got := inFrame[drawer](t, b, drawerState)
+		if got.Hash != "#nav" || !got.Shown || got.Focus != "n1" || got.Expanded != "true" || len(got.Inert) != 4 {
+			t.Fatalf("opened: %+v, want the drawer shown, focus on n1 and the page behind inert", got)
+		}
+	}
+	open()
+	for i, want := range []string{"n2", "frame-drawer-close", "n1", "n2", "frame-drawer-close", "n1"} {
+		press(kb.Tab)
+		if got := inFrame[drawer](t, b, drawerState); got.Focus != want {
+			t.Fatalf("Tab %d: focus on %q, want %q", i+1, got.Focus, want)
+		}
+	}
+	press(kb.Escape)
+	if got := inFrame[drawer](t, b, drawerState); got.Hash != "" || got.Shown || got.Focus != "frame-drawer-open" || got.Expanded != "false" || len(got.Inert) != 0 {
+		t.Fatalf("after Escape: %+v, want the drawer closed and focus back on its control", got)
+	}
+	open()
+	press(kb.Tab)
+	press(kb.Tab)
+	press(kb.Enter)
+	if got := inFrame[drawer](t, b, drawerState); got.Hash != "#main" || got.Shown || got.Focus != "frame-drawer-open" || len(got.Inert) != 0 {
+		t.Fatalf("after the close link: %+v, want the drawer closed and focus back on its control", got)
 	}
 }

@@ -84,13 +84,16 @@ const (
 	KitTabs     = "kit/tabs.js"
 	KitTip      = "kit/tip.js"
 	KitCombobox = "kit/combobox.js"
+	// KitDock is the frame's island (DH-D-UIKIT-5): ui/dock's stored widths and
+	// the modal navigation drawer.
+	KitDock = "kit/dock.js"
 )
 
 // Sprites are the tree's sprite files.
 var Sprites = []string{Glyphs, Artwork}
 
 // KitModules are the kit's widget island modules.
-var KitModules = []string{KitCombobox, KitDialog, KitMenu, KitTabs, KitTip}
+var KitModules = []string{KitCombobox, KitDialog, KitDock, KitMenu, KitTabs, KitTip}
 
 // KitModuleLimit is the most bytes a kit island module may hold (DH-D-UIKIT-4).
 const KitModuleLimit = 4096
@@ -112,13 +115,14 @@ var manifest = []Row{
 		Version: HTMXVersion, Licence: "0BSD"},
 	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
-	{Path: KitCombobox, Hash: "597e8ede6a088a7aa2a772303e938a09efc496fe54ece126b9393029f3afa395", Bytes: 3090, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: KitCombobox, Hash: "353c2dce3cd33e68853476add0685dd379ff0859a644201492b26dcd5dc53c61", Bytes: 3324, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitDialog, Hash: "7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429", Bytes: 2019, Source: "dsh", Version: "1", Licence: "MIT"},
-	{Path: KitMenu, Hash: "59695f7a2bf792ddfbe6da0fb1d3039ae79199899087be9bb6ab9a98cff101cb", Bytes: 2843, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: KitDock, Hash: "abd5c2c94a06768d97d0e5527762ac90b8480c553d6e3f1c795701f99cba0544", Bytes: 4036, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: KitMenu, Hash: "d53c2f882073f0565eed1981d08b97ae2d6be626bfe388684007d91c8b99d449", Bytes: 3175, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTabs, Hash: "8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73", Bytes: 1929, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "eae040bb10efc7a63b9da7c856a633c58205e207646fa9f779f66a9263becde6", Bytes: 16362, Source: "dsh", Version: "4", Licence: "MIT"},
-	{Path: Style, Hash: "ff7d88931f6a8e66cab3d3610fcfb2399bfc310f0a131aecc7c76de7de2bfab3", Bytes: 15533, Source: "dsh", Version: "2", Licence: "MIT"},
+	{Path: Style, Hash: "caba192755badac577fbcb995b1651fdb081f0acc03e973ce23ef0a7cd407cb2", Bytes: 16593, Source: "dsh", Version: "2", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

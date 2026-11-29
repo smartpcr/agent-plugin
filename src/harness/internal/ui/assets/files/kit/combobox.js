@@ -45,6 +45,14 @@ export default class extends HTMLElement {
       b.hidden = true;
     }
     open(false);
+    // With the listbox shown htmx has already filtered; Enter does not reload.
+    if (input.form) {
+      input.form.addEventListener('submit', (e) => {
+        if (shown()) {
+          e.preventDefault();
+        }
+      });
+    }
     input.addEventListener('keydown', (e) => {
       const l = opts();
       switch (e.key) {

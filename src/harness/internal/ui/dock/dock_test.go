@@ -2,6 +2,7 @@ package dock_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock"
@@ -131,5 +132,20 @@ func TestRefusedIntents(t *testing.T) {
 	}
 	if _, _, err := (dock.Intent{Op: dock.Swap, Region: dock.Aside}).Apply(dock.State{}, 360); !errors.Is(err, dock.ErrIntent) {
 		t.Errorf("swap with no aside open = %v", err)
+	}
+}
+
+// Attrs writes what the stylesheet and k-dock draw: the rail, the stored widths
+// clamped to the rule, and #main in front; the zero state writes nothing.
+//
+//dsh:test DH-T-UIKIT-12
+func TestAttrsCarryTheState(t *testing.T) {
+	if got := dock.Attrs(dock.State{AsideOpen: true, NavOpen: true}); len(got) != 0 {
+		t.Errorf("open regions alone wrote %v", got)
+	}
+	s := dock.State{Prefs: dock.Prefs{NavWidth: 900, AsideWidth: 120, NavCollapsed: true}, MainFront: true}
+	want := []dock.Attr{{dock.AttrNav, "rail"}, {dock.AttrNavWidth, "420"}, {dock.AttrAsideWidth, "300"}, {dock.AttrMainFront, ""}}
+	if got := dock.Attrs(s); !slices.Equal(got, want) {
+		t.Errorf("Attrs = %v, want %v", got, want)
 	}
 }

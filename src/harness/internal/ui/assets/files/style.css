@@ -266,16 +266,33 @@
     body { grid-template-columns: var(--frame-rail) minmax(var(--frame-centre-min), 1fr) minmax(0, auto); }
     #nav { padding: var(--ui-space-3); overflow: hidden; }
   }
-  /* Too narrow for the side panel beside a 400 px centre: it stays closed. */
-  @media (min-width: 768px) and (max-width: 828px), (min-width: 1024px) and (max-width: 1235px) {
-    #aside { display: none; }
+  /* dock.Attrs: a collapsed navigation is the rail at every width. */
+  @media (min-width: 1024px) {
+    body[data-nav="rail"] { grid-template-columns: var(--frame-rail) minmax(var(--frame-centre-min), 1fr) minmax(0, auto); }
+    body[data-nav="rail"] #nav { padding: var(--ui-space-3); overflow: hidden; }
+  }
+  /* Too narrow for the side panel beside a 400 px centre: it stays closed. With
+     k-dock (data-dock) the stored widths decide, and data-aside-fold says so. */
+  @media (min-width: 768px) and (max-width: 828px) {
+    body:not([data-dock]) #aside { display: none; }
+  }
+  @media (min-width: 1024px) and (max-width: 1235px) {
+    body:not([data-dock]):not([data-nav="rail"]) #aside { display: none; }
+  }
+  body[data-aside-fold] #aside { display: none; }
+  .frame-dock { position: fixed; inset-block-start: 0; inset-inline-end: 0; z-index: 21; display: flex; }
+  .frame-dock > a { padding: var(--ui-space-3) var(--ui-space-4); color: var(--ui-label-primary); background: var(--ui-bg-secondary); }
+  @media (min-width: 768px) {
+    .frame-dock > a { display: none; }
   }
   @media (max-width: 767px) {
     body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "notices" "header" "main"; }
     #nav { position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 20; width: min(var(--frame-nav), 85vw); overflow: auto; }
     #nav:not(:target) { display: none; }
+    body:has(#nav:target) .frame-drawer-open, body:not(:has(#nav:target)) .frame-drawer-close { display: none; }
     #aside:not(:empty) { grid-area: main; width: auto; border-inline-start: 0; }
-    body:has(#aside:not(:empty)) #main { display: none; }
+    body:not([data-main-front]):has(#aside:not(:empty)) #main { display: none; }
+    body[data-main-front] #aside { display: none; }
   }
 }
 

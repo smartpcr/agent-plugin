@@ -32,10 +32,14 @@ func TestStylesheetFollowsDock(t *testing.T) {
 		fmt.Sprintf("--frame-aside-max: %.0fvw;", 100*dock.AsideMaxShare),
 		fmt.Sprintf("--frame-centre-min: %dpx;", dock.CentreMin),
 		fmt.Sprintf("@media (min-width: %dpx) and (max-width: %dpx) {", dock.Narrow, dock.Wide-1),
-		fmt.Sprintf("@media (min-width: %dpx) and (max-width: %dpx), (min-width: %dpx) and (max-width: %dpx) {",
-			dock.Narrow, rail-1, dock.Wide, column-1),
+		fmt.Sprintf("@media (min-width: %dpx) and (max-width: %dpx) {\n    body:not([data-dock]) #aside { display: none; }", dock.Narrow, rail-1),
+		fmt.Sprintf("@media (min-width: %dpx) and (max-width: %dpx) {\n    body:not([data-dock]):not([%s=\"rail\"]) #aside { display: none; }",
+			dock.Wide, column-1, dock.AttrNav),
+		fmt.Sprintf("@media (min-width: %dpx) {\n    body[%s=\"rail\"] { grid-template-columns: var(--frame-rail) ", dock.Wide, dock.AttrNav),
+		"body[data-aside-fold] #aside { display: none; }",
 		fmt.Sprintf("@media (max-width: %dpx) {", dock.Narrow-1),
-		"body:has(#aside:not(:empty)) #main { display: none; }",
+		fmt.Sprintf("body:not([%s]):has(#aside:not(:empty)) #main { display: none; }", dock.AttrMainFront),
+		fmt.Sprintf("body[%s] #aside { display: none; }", dock.AttrMainFront),
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("style.css lacks %q", want)

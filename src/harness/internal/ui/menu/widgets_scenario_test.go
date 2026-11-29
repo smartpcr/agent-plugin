@@ -9,8 +9,10 @@ import (
 	"html/template"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +32,8 @@ import (
 // it arrives as its opener, as when a dialog is swapped into #dialogs.
 var widgetsPage = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>kit</title><link rel="icon" href="data:,">
-<link rel="stylesheet" href="{{.Style}}"></head>
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>
+<link rel="stylesheet" href="{{.Style}}"><script src="{{.HTMX}}" defer></script></head>
 <body>
 <button type="button" id="outside">Outside</button>
 <button type="button" id="opener">Open</button>
@@ -48,16 +51,41 @@ document.body.dataset.ready = 'yes';
 </script>
 </body></html>`))
 
-func serveWidgets(t *testing.T) *httptest.Server {
+// models are the pick list's options in the browser; the page filters them
+// with menu.Filter as the host does.
+var models = []menu.Option{
+	{Value: "deepseek-chat", Label: kit.Verbatim("DeepSeek Chat")},
+	{Value: "deepseek-reasoner", Label: kit.Verbatim("DeepSeek Reasoner")},
+	{Value: "local", Label: kit.Verbatim("Local model")},
+}
+
+func modelPick(rq ui.Req, q string) menu.PickList {
+	p := pick()
+	p.Query = q
+	p.Options, p.Results = menu.Filter(rq, q, models, 0)
+	return p
+}
+
+// widgets is the page's server and the choices posted to it.
+type widgets struct {
+	*httptest.Server
+	mu     sync.Mutex
+	chosen []url.Values
+}
+
+func (s *widgets) choices() []url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]url.Values(nil), s.chosen...)
+}
+
+func serveWidgets(t *testing.T) *widgets {
 	t.Helper()
 	rq := ui.Req{Lang: "en"}
-	part := func(f func(*bytes.Buffer) error) template.HTML {
-		t.Helper()
+	part := func(f func(*bytes.Buffer) error) (template.HTML, error) {
 		var w bytes.Buffer
-		if err := f(&w); err != nil {
-			t.Fatal(err)
-		}
-		return template.HTML(w.String())
+		err := f(&w)
+		return template.HTML(w.String()), err
 	}
 	islands := map[string]string{}
 	for _, is := range menu.Islands() {
@@ -67,31 +95,66 @@ func serveWidgets(t *testing.T) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var page bytes.Buffer
-	if err := widgetsPage.Execute(&page, map[string]any{
-		"Style": assets.URL(assets.Style),
-		"Menu":  part(func(w *bytes.Buffer) error { return menu.Views.Menu.Render(w, rq, sessionMenu()) }),
-		"Tabs":  part(func(w *bytes.Buffer) error { return menu.Views.Tabs.Render(w, rq, tabs()) }),
-		"Pick":  part(func(w *bytes.Buffer) error { return menu.Views.PickList.Render(w, rq, pick()) }),
-		"Tip": part(func(w *bytes.Buffer) error {
-			return frame.Views.Tooltip.Render(w, rq, frame.Tooltip{ID: "tip", Text: kit.Verbatim("Explains")})
-		}),
-		"Confirm": part(func(w *bytes.Buffer) error { return frame.Views.Confirm.Render(w, rq, confirmDelete()) }),
-		"Islands": template.JS(js),
-	}); err != nil {
+	page := func(q string) ([]byte, error) {
+		data := map[string]any{"Style": assets.URL(assets.Style), "HTMX": assets.URL(assets.HTMX), "Islands": template.JS(js)}
+		for name, f := range map[string]func(*bytes.Buffer) error{
+			"Menu": func(w *bytes.Buffer) error { return menu.Views.Menu.Render(w, rq, sessionMenu()) },
+			"Tabs": func(w *bytes.Buffer) error { return menu.Views.Tabs.Render(w, rq, tabs()) },
+			"Pick": func(w *bytes.Buffer) error { return menu.Views.PickList.Render(w, rq, modelPick(rq, q)) },
+			"Tip": func(w *bytes.Buffer) error {
+				return frame.Views.Tooltip.Render(w, rq, frame.Tooltip{ID: "tip", Text: kit.Verbatim("Explains")})
+			},
+			"Confirm": func(w *bytes.Buffer) error { return frame.Views.Confirm.Render(w, rq, confirmDelete()) },
+		} {
+			h, err := part(f)
+			if err != nil {
+				return nil, err
+			}
+			data[name] = h
+		}
+		var b bytes.Buffer
+		err := widgetsPage.Execute(&b, data)
+		return b.Bytes(), err
+	}
+	if _, err := page(""); err != nil {
 		t.Fatal(err)
+	}
+	s := &widgets{}
+	html := func(w http.ResponseWriter, b []byte) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(b)
 	}
 	mux := http.NewServeMux()
 	mux.Handle(assets.Mount, http.StripPrefix(assets.Mount, http.FileServerFS(assets.Served())))
-	mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(page.Bytes())
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		b, _ := page("")
+		html(w, b)
 	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
+	mux.HandleFunc("GET /settings/model", func(w http.ResponseWriter, r *http.Request) {
+		b, err := page(r.URL.Query().Get(menu.FieldQuery))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		html(w, b)
+	})
+	mux.HandleFunc("POST /settings/model", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.chosen = append(s.chosen, r.PostForm)
+		s.mu.Unlock()
+		html(w, []byte(`<p id="chosen">`+template.HTMLEscapeString(r.PostForm.Get("model"))+`</p>`))
+	})
+	mux.HandleFunc("GET /sessions/s1/rename", func(w http.ResponseWriter, _ *http.Request) {
+		html(w, []byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>rename</title><link rel="icon" href="data:,"></head><body><p id="renamed">Rename</p></body></html>`))
+	})
+	s.Server = httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
 }
-
 func confirmDelete() frame.Confirm {
 	return frame.Confirm{
 		ID:     "confirm-delete",
@@ -138,6 +201,12 @@ func focused(t *testing.T, b *browser.Browser) string {
 
 func openWidgets(t *testing.T) *browser.Browser {
 	t.Helper()
+	b, _ := openServed(t)
+	return b
+}
+
+func openServed(t *testing.T) (*browser.Browser, *widgets) {
+	t.Helper()
 	browser.Require(t)
 	srv := serveWidgets(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -164,7 +233,7 @@ func openWidgets(t *testing.T) *browser.Browser {
 		t.Fatal(err)
 	}
 	await(t, b, "page focus", "document.hasFocus() && document.activeElement.id === 'outside'")
-	return b
+	return b, srv
 }
 
 // A confirm dialog arriving in #dialogs opens modal: the page behind it is
@@ -224,6 +293,17 @@ func TestMenuKeyboardInABrowser(t *testing.T) {
 		t.Errorf("after Escape focus is on %q, want the menu button", id)
 	}
 
+	// Space on a blocked item does nothing; on a link item it follows the link.
+	key(t, b, kb.ArrowDown)
+	await(t, b, "reopened", `document.activeElement.id === 'rename'`)
+	key(t, b, kb.End)
+	key(t, b, " ")
+	if open, id := eval[bool](t, b, `document.getElementById('session-menu').matches(':popover-open')`), focused(t, b); !open || id != "share" {
+		t.Fatalf("Space on the blocked item: open=%v focus=%q, want it to stay", open, id)
+	}
+	key(t, b, kb.Home)
+	key(t, b, " ")
+	await(t, b, "followed", `location.pathname === '/sessions/s1/rename' && document.getElementById('renamed')`)
 }
 
 // Only the selected tab is in the Tab order; Right and Left wrap, Home and End
@@ -285,12 +365,16 @@ func TestTooltipInABrowser(t *testing.T) {
 }
 
 // With script the pick list hides its Filter button and its listbox until
-// asked: Down opens it on the first option and Escape closes it.
+// asked: Down opens it on the first option and Escape closes it. Typing asks
+// the filter address, the listbox is replaced by the matches and their number
+// is announced; Down and Enter post the active option with the form token; a
+// query matching nothing draws an empty listbox with no active option.
 //
 //dsh:test DH-T-UIKIT-4
 func TestPickListKeyboardInABrowser(t *testing.T) {
-	b := openWidgets(t)
+	b, srv := openServed(t)
 	const state = `(() => { const i = document.getElementById('model-q'); return [i.getAttribute('aria-expanded'), document.getElementById('model-list').hidden, i.getAttribute('aria-activedescendant'), document.getElementById('model-filter').hidden].join(' '); })()`
+	const options = `[...document.querySelectorAll('#model-list [role=option]')].map(o => o.value).join(' ')`
 	if got := eval[string](t, b, state); got != "false true  true" {
 		t.Errorf("enhanced pick list %q, want closed with Filter hidden", got)
 	}
@@ -306,5 +390,38 @@ func TestPickListKeyboardInABrowser(t *testing.T) {
 	key(t, b, kb.Escape)
 	if got := eval[string](t, b, state); got != "false true  true" {
 		t.Errorf("after Escape %q, want closed", got)
+	}
+
+	key(t, b, "zzz")
+	await(t, b, "no matches", `document.getElementById('announce').textContent === '0 results' && !document.querySelector('#model-list [role=option]')`)
+	if got := eval[string](t, b, state); got != "true false  true" {
+		t.Errorf("empty results %q, want an open empty listbox", got)
+	}
+	key(t, b, kb.ArrowDown)
+	if got := eval[string](t, b, state); got != "true false  true" {
+		t.Errorf("Down on no matches %q, want no active option", got)
+	}
+
+	eval[bool](t, b, `(document.getElementById('model-q').value = '', true)`)
+	key(t, b, "rea")
+	await(t, b, "filtered", `document.getElementById('announce').textContent === '1 results'`)
+	if got := eval[string](t, b, options); got != "deepseek-reasoner" {
+		t.Fatalf("filtered options %q, want the reasoner only", got)
+	}
+	if id := focused(t, b); id != "model-q" {
+		t.Fatalf("filtering moved focus to %q", id)
+	}
+	key(t, b, kb.ArrowDown)
+	if got := eval[string](t, b, state); got != "true false model-o0 true" {
+		t.Errorf("Down after filtering %q, want the first match active", got)
+	}
+	key(t, b, kb.Enter)
+	await(t, b, "chosen", `document.getElementById('chosen')`)
+	got := srv.choices()
+	if len(got) != 1 || got[0].Get("model") != "deepseek-reasoner" || got[0].Get("_token") != "tok" || got[0].Has(menu.FieldQuery) {
+		t.Errorf("posted %v, want model=deepseek-reasoner with the token and without the query", got)
+	}
+	if p := eval[string](t, b, "location.pathname"); p != "/" {
+		t.Errorf("choosing navigated to %q instead of posting with htmx", p)
 	}
 }

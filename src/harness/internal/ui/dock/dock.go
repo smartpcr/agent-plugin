@@ -2,7 +2,8 @@
 // docs/harness/areas/ui-kit.md §6.1 "Frame"): how wide #nav, #main and #aside
 // are at a frame width, and how an intent (open, close, collapse, expand,
 // resize, swap) changes the stored state. It is pure: Arrange and Intent.Apply
-// compute, and the stylesheet and the embedder draw what they return.
+// compute, and the stylesheet and kit/dock.js draw what they return from the
+// <body> attributes Attrs writes.
 //
 // The layout rule: the navigation is 264 to 420 px wide (default 280), or a
 // 56 px rail when collapsed, and from 768 to 1,023 px always the rail; the side
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 )
 
 // The layout rule's limits, in CSS pixels.
@@ -128,6 +130,65 @@ func navWidth(stored int) int {
 		return NavDefault
 	}
 	return min(max(stored, NavMin), NavMax)
+}
+
+// The <body> attributes of a Body: the drawing contract between dock, the
+// stylesheet and kit/dock.js (k-dock).
+const (
+	// AttrNav is "rail" when the navigation is collapsed; the stylesheet draws
+	// the rail from Wide upward without script.
+	AttrNav = "data-nav"
+	// AttrNavWidth and AttrAsideWidth are the stored widths; k-dock applies
+	// them from Wide upward and keeps the side panel closed where #main would
+	// fall under CentreMin. Without script the default widths are drawn.
+	AttrNavWidth   = "data-nav-width"
+	AttrAsideWidth = "data-aside-width"
+	// AttrMainFront brings #main in front of an open side panel below Narrow.
+	AttrMainFront = "data-main-front"
+)
+
+// Body is what of a State the page's <body> carries: the rail, the stored widths
+// clamped to the rule (0 for the defaults), and #main in front. NavOpen and
+// AsideOpen are not on it: the drawer is #nav as the URL's fragment, and the
+// side panel is open when #aside has content. A template writes it with the
+// fixed names of Attrs.
+type Body struct {
+	Rail                 bool
+	NavWidth, AsideWidth int
+	MainFront            bool
+}
+
+// BodyOf is s's Body.
+func BodyOf(s State) Body {
+	b := Body{Rail: s.NavCollapsed, MainFront: s.MainFront}
+	if s.NavWidth > 0 {
+		b.NavWidth = navWidth(s.NavWidth)
+	}
+	if s.AsideWidth > 0 {
+		b.AsideWidth = max(s.AsideWidth, AsideMin)
+	}
+	return b
+}
+
+// Attr is one <body> attribute; a valueless attribute has Value "".
+type Attr struct{ Name, Value string }
+
+// Attrs is s's Body as attributes; the zero state has none.
+func Attrs(s State) []Attr {
+	b, out := BodyOf(s), []Attr(nil)
+	if b.Rail {
+		out = append(out, Attr{AttrNav, "rail"})
+	}
+	if b.NavWidth > 0 {
+		out = append(out, Attr{AttrNavWidth, strconv.Itoa(b.NavWidth)})
+	}
+	if b.AsideWidth > 0 {
+		out = append(out, Attr{AttrAsideWidth, strconv.Itoa(b.AsideWidth)})
+	}
+	if b.MainFront {
+		out = append(out, Attr{AttrMainFront, ""})
+	}
+	return out
 }
 
 // asideWidth is the side panel's width at frame: the stored width from Wide
