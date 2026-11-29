@@ -832,7 +832,7 @@ func output(d *tools.Declaration, v any) (text string, parts []vocab.Part, msg s
 }
 
 // render is the model-facing text of a body's value: a string as it is, raw JSON
-// as its bytes, anything else as JSON.
+// as its bytes, a tools.ModelTexter as its own text, anything else as JSON.
 func render(v any) (string, error) {
 	switch x := v.(type) {
 	case nil:
@@ -841,6 +841,8 @@ func render(v any) (string, error) {
 		return x, nil
 	case json.RawMessage:
 		return string(x), nil
+	case tools.ModelTexter:
+		return x.ModelText()
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {

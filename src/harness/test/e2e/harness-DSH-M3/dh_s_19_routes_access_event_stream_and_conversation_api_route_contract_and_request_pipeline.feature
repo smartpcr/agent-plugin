@@ -34,7 +34,7 @@ Feature: Route Contract and Request Pipeline
 
   # proof: golden; deps: committed host/web/testdata/csp.golden
   Scenario: Header set and CSP pinned
-    Given the route table after a swap with the M2 groups
+    Given the route table after a swap with the M2 groups, the page scripts and two island modules
     When a page response is recorded
     Then its headers equal "internal/host/web/testdata/csp.golden"
     And the CSP has no "unsafe-inline" and no nonce

@@ -1,0 +1,6 @@
+entry: blocker: DH-S-17: docs/stories/harness-DSH-M2/evidence/DH-S-17.md reads "Closure status: open"; want closed
+entry: blocker: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-UTIL-8 has no row
+entry: blocker: docs/stories/harness-DSH-M2/evidence/closure.md: deliverable DH-D-VIEW-4 has no row
+entry: blocker: M2 refused: DH-S-17 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0
+entry: blocker: docs/stories/harness-DSH-M2/evidence/closure.md:5: reads "M2 reached: no"; want "M2 reached: yes"
+entry: blocker: built-through in test/harness/acceptance-index.yaml reads DH-S-11; want DH-S-18 or later

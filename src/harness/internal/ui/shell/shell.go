@@ -46,6 +46,10 @@ const (
 	RegionNav     = "shell.nav"
 	RegionHeader  = "shell.header"
 	RegionAside   = "shell.aside"
+	// RegionKeys fills the hidden #ui-keys with the shortcut table the stream
+	// script dispatches from. ui.keys declares it (a One region it alone writes);
+	// undeclared, #ui-keys is empty.
+	RegionKeys = "shell.keys"
 )
 
 // Env is the view environment of r for principal p, outside a route handler
@@ -177,13 +181,17 @@ type Shell interface {
 	// SetProduct names the product in every page's <title> as an effect of owner,
 	// in place of the catalogue's shell.product; one owner names it at a time.
 	SetProduct(owner *cordis.Context, name string) error
+	// SetLook sets how every document's <html> is dressed for a request (its
+	// appearance, text size and font) as an effect of owner; one owner sets it at
+	// a time (ui.theme). Without one a page draws the request's Theme.
+	SetLook(owner *cordis.Context, look func(ctx context.Context, rq ui.Req) Look) error
 	// Render writes p for rq: the whole document, or only p.Main for a partial
 	// request. It writes nothing when it fails.
 	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
 	// AddIsland registers an island as effects of owner (island.go).
 	AddIsland(owner *cordis.Context, is Island) error
 	// Islands are the registered islands, sorted by tag (host.inventory).
-	Islands() []Placed
+	Islands() []PlacedIsland
 	// RenderIsland draws a registered island with its fallback; nothing otherwise.
 	RenderIsland(ctx context.Context, rq ui.Req, tag string, s Scope) ui.SafeHTML
 }
@@ -192,6 +200,23 @@ type Shell interface {
 type Declared struct {
 	Region
 	Owner *cordis.Fiber
+}
+
+// Look is how a document's <html> is dressed: Scheme is light, dark or system
+// (data-appearance, and the color-scheme the page declares); Size and Font, when
+// set, are data-text-size and data-font, which the stylesheet's user layer reads.
+type Look struct {
+	Scheme, Size, Font string
+}
+
+// ColorScheme is the color-scheme Scheme declares: "light", "dark", or "light
+// dark" for system and anything else.
+func (l Look) ColorScheme() string {
+	switch l.Scheme {
+	case "light", "dark":
+		return l.Scheme
+	}
+	return "light dark"
 }
 
 // Placed is one placed contribution and the fiber whose effect placed it.
@@ -205,7 +230,7 @@ type shell struct {
 	regions map[string]Region
 	owners  map[string]*cordis.Fiber // region name -> the fiber that declared it
 	placed  map[string]*placed       // region name -> the declared instance's contributions
-	islands map[string]*Placed       // tag -> the registered island
+	islands map[string]*PlacedIsland // tag -> the registered island
 	routes  *web.Routes
 	epoch   atomic.Uint64
 	changed chan struct{} // closed and replaced at each epoch bump, under mu
@@ -214,6 +239,7 @@ type shell struct {
 	log     func(format string, args ...any)
 	giveUp  int
 	product string // the <title>'s product name; "" draws shell.product
+	look    func(ctx context.Context, rq ui.Req) Look
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -249,7 +275,7 @@ func WithRoutes(r *web.Routes) Option { return func(s *shell) { s.routes = r } }
 
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*Placed{},
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*PlacedIsland{},
 		tabID: newTabID, log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
@@ -309,6 +335,54 @@ func (s *shell) SetProduct(owner *cordis.Context, name string) error {
 		}, nil
 	})
 	return err
+}
+
+func (s *shell) SetLook(owner *cordis.Context, look func(ctx context.Context, rq ui.Req) Look) error {
+	if look == nil {
+		return errors.New("shell: a look needs a function")
+	}
+	_, err := owner.Effect("look", func() (cordis.Disposer, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.look != nil {
+			return nil, errors.New("shell: the look is already set")
+		}
+		s.look = look
+		s.bumpLocked()
+		return func() error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.look = nil
+			s.bumpLocked()
+			return nil
+		}, nil
+	})
+	return err
+}
+
+// lookOf is the look for rq: the owner's, else rq.Theme alone. A look that
+// panics is logged and drawn as rq.Theme, so the page is complete; a scheme
+// other than light or dark draws as system.
+func (s *shell) lookOf(ctx context.Context, rq ui.Req) (out Look) {
+	s.mu.Lock()
+	look := s.look
+	s.mu.Unlock()
+	out = Look{Scheme: rq.Theme}
+	if look != nil {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					s.log("shell: the look failed: %v", p)
+					out = Look{Scheme: rq.Theme}
+				}
+			}()
+			out = look(ctx, rq)
+		}()
+	}
+	if out.Scheme != "light" && out.Scheme != "dark" {
+		out.Scheme = ui.DefaultTheme
+	}
+	return out
 }
 
 func (s *shell) Regions() []Declared {
@@ -517,6 +591,7 @@ func (s *shell) draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui
 // layout is the data of the page view.
 type layout struct {
 	Env                               ui.Req
+	Look                              Look
 	Page                              Page
 	Headers, Product                  string
 	HTMX, HTMXConfig, Stream          string
@@ -524,6 +599,7 @@ type layout struct {
 	ImportMap                         ui.SafeHTML
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
+	Keys                              ui.SafeHTML
 }
 
 // htmxConfig is the htmx configuration the page carries: no eval, no script in
@@ -531,9 +607,10 @@ type layout struct {
 const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}`
 
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
+	`{{define "shell.look"}}data-appearance="{{.Scheme}}"{{with .Size}} data-text-size="{{.}}"{{end}}{{with .Font}} data-font="{{.}}"{{end}}{{end}}` +
 	`{{define "shell.page"}}<!doctype html>
-<html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script>{{.Head.HTML}}</head>
+<html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" {{template "shell.look" .Look}}>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="{{.Look.ColorScheme}}"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
@@ -544,7 +621,7 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <div id="dialogs"></div>
 <div id="announce" role="status" aria-live="polite"></div>
 {{.State.HTML}}
-<div id="ui-keys" hidden></div>
+<div id="ui-keys" hidden>{{.Keys.HTML}}</div>
 </body>
 </html>
 {{end}}`))
@@ -581,9 +658,11 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	if err != nil {
 		return err
 	}
+	look := s.lookOf(ctx, rq)
+	rq.Theme = look.Scheme
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Page: p, Headers: string(headers), Product: s.productName(), State: state,
+		Env: rq, Look: look, Page: p, Headers: string(headers), Product: s.productName(), State: state,
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
 		ImportMap: web.ImportMapOf(ctx).Script(),
@@ -592,6 +671,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		Nav:       s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
 		Header:    s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
 		Aside:     s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
+		Keys:      s.RenderRegion(ctx, rq, RegionKeys, sc, ui.SafeHTML{}),
 	})
 	if err != nil {
 		return err

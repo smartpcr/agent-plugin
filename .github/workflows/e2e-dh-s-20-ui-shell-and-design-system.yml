@@ -25,6 +25,9 @@
 #                      reopen on a sqlite file under testkit/temphome, a stored
 #                      string for an int reads the default (TC-13s), and a
 #                      Pref[bool] refuses the form value "yes" (TC-09a).
+#   islands-and-import-map Stage 3.4: the import map and the CSP agree, equal to
+#                      host/web/testdata/csp.golden (TC-02g), and an unloaded
+#                      island's hash and fallback leave with it (TC-08a).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -327,5 +330,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-stored-ui-preferences-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  islands-and-import-map:
+    name: DH-S-20 islands and import map (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Islands and import map (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-islands-and-import-map-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_islands_and_import_map$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Import_map_and_CSP_agree Island_unload_removes_its_hash; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_islands_and_import_map/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-islands-and-import-map-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
