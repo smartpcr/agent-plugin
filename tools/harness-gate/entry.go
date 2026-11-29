@@ -72,11 +72,7 @@ func runEntry(args []string, stdout, stderr io.Writer) int {
 	subject := e.Story
 	head := fmt.Sprintf("harness-gate entry: %s: %s is not closed (%s)", subject, e.Prior, entryDecisions[e.Story])
 	if staged {
-		x, code := readIndexFor("entry", abs, stderr)
-		if x == nil {
-			return code
-		}
-		unmet = append(unmet, stageEntryBlockers(abs, x, e, stage, se, in)...)
+		unmet = append(unmet, stageEntryBlockers(abs, e, stage, se, in)...)
 		subject += " " + stage
 		head = fmt.Sprintf("harness-gate entry: %s: the entry does not hold (%s; impl.md %s \"Entry\")", subject, entryDecisions[e.Story], stage)
 	}
@@ -96,14 +92,17 @@ func runEntry(args []string, stdout, stderr io.Writer) int {
 // stageEntryBlockers are the stage entry's own conditions, each prefixed "<stage>
 // entry: ": the story's build stage passes Story.Ready with --built (a missing or
 // unreadable record is itself the condition), and the prior stage's record reads
-// closed.
-func stageEntryBlockers(root string, x *acceptance.Index, e closure.Entry, stage string, se stageEntry, in closure.EntryInputs) []string {
+// closed. The index is the one the story entry read (in.Index): a missing index is
+// named here too, since ready cannot be judged without it, and never hides the rest.
+func stageEntryBlockers(root string, e closure.Entry, stage string, se stageEntry, in closure.EntryInputs) []string {
 	var out []string
 	prefix := fmt.Sprintf("%s entry: %s built (%s): ", stage, se.built, closure.RecordPath(e.Story, se.built))
 	if rec, err := closure.ReadRecord(root, e.Story, se.built); err != nil {
 		out = append(out, prefix+err.Error())
+	} else if in.Index == nil {
+		out = append(out, prefix+"no acceptance index "+acceptance.IndexPath+": ready --built cannot be judged")
 	} else {
-		for _, b := range closure.Stories[e.Story].Ready(x, se.built, rec, true) {
+		for _, b := range closure.Stories[e.Story].Ready(in.Index, se.built, rec, true) {
 			out = append(out, prefix+b)
 		}
 	}

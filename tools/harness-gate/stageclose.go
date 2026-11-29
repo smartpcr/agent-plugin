@@ -152,16 +152,16 @@ func runReady(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
-	x, code := readIndexFor("ready", f.root, stderr)
-	if x == nil {
-		return code
-	}
 	head := fmt.Sprintf("harness-gate ready: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
 	if blockers, code := entryBlockers("ready", f.root, f.story, stderr); code != 0 {
 		return code
 	} else if len(blockers) > 0 {
 		printBlockers(stdout, head+": NOT READY", blockers)
 		return 1
+	}
+	x, code := readIndexFor("ready", f.root, stderr)
+	if x == nil {
+		return code
 	}
 	rec, err := readRecordAt(f)
 	if err != nil {
@@ -182,16 +182,16 @@ func runClose(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
-	x, code := readIndexFor("close", f.root, stderr)
-	if x == nil {
-		return code
-	}
 	head := fmt.Sprintf("harness-gate close: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
 	if blockers, code := entryBlockers("close", f.root, f.story, stderr); code != 0 {
 		return code
 	} else if len(blockers) > 0 {
 		printBlockers(stdout, head+": REFUSED "+entryUnmet, blockers)
 		return 1
+	}
+	x, code := readIndexFor("close", f.root, stderr)
+	if x == nil {
+		return code
 	}
 	rec, err := readRecordAt(f)
 	if err != nil {
@@ -221,17 +221,17 @@ func runRecords(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "harness-gate records: unknown story %q\n", story)
 		return 2
 	}
-	x, code := readIndexFor("records", root, stderr)
-	if x == nil {
-		return code
-	}
-	abs, _ := filepath.Abs(root)
 	if blockers, code := entryBlockers("records", root, story, stderr); code != 0 {
 		return code
 	} else if len(blockers) > 0 {
 		printBlockers(stdout, "harness-gate records: "+story+": FAILED", blockers)
 		return 1
 	}
+	x, code := readIndexFor("records", root, stderr)
+	if x == nil {
+		return code
+	}
+	abs, _ := filepath.Abs(root)
 	if problems := closure.CheckRecords(abs, s, x); len(problems) > 0 {
 		printBlockers(stdout, "harness-gate records: "+story+": FAILED", problems)
 		return 1

@@ -329,8 +329,10 @@ venue (`verify`) never calls it.
 `close` with `--story harness:DSH-M3` first evaluate the M3 entry and, while it is
 unmet, report a blocker naming the evidence files (`records may not precede entry
 (M3-DEC-1): ...`) followed by one `entry: <condition>` blocker per unmet condition
-(`close` refuses with `entry-unmet`). With `--story harness:DSH-M2` (the default)
-they behave as before.
+(`close` refuses with `entry-unmet`). The entry is evaluated before the index is
+read, so a missing index is one of the named entry conditions, not an exit 2 that
+hides the rest; `entry --stage DH-S-22` likewise names it for the DH-S-21 condition.
+With `--story harness:DSH-M2` (the default) they behave as before.
 
 Fixtures (`testdata/entry/m3/`, immutable): `m2_open/` (DH-S-17 open, two M2
 deliverables missing, `built-through: DH-S-11`; with one M3 record added the
