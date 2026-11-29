@@ -311,6 +311,9 @@ type lqcrWorld struct {
 	reqs      int
 	status    int
 	body      string
+	// pendingCard is question.read's body right after the restart, before
+	// any reply.
+	pendingCard string
 
 	fold  *interaction.Questions
 	asked time.Time
@@ -372,6 +375,7 @@ func (w *lqcrWorld) aHostRestartedOnThatStore() error {
 	if status != http.StatusOK || !strings.Contains(body, `data-state="pending"`) {
 		return fmt.Errorf("question.read of the stored question after the restart: %d %s", status, body)
 	}
+	w.pendingCard = body
 	return nil
 }
 
@@ -406,15 +410,21 @@ func (w *lqcrWorld) theSessionResumes(sid string) error {
 	return nil
 }
 
-// restoreReopened: the reply resolved q1 from the restored fold (it would be
-// 404 question/unknown otherwise); the card it now reads is answered and has
-// no form, and its pending form posted to question.reply.
+// restoreReopened: the restored pending card (read after the restart, before
+// any reply) was q1's and its form posted to question.reply, not to the
+// /interactions route; the reply resolved q1 from the restored fold (it would
+// be 404 question/unknown otherwise); the card it now reads is answered and
+// has no form.
 func (w *lqcrWorld) restoreReopened(action string) error {
+	p := w.pendingCard
+	if !strings.Contains(p, `data-state="pending"`) || !strings.Contains(p, `data-call="c1"`) || !strings.Contains(p, `id="ia-q1"`) {
+		return fmt.Errorf("the restored pending card is not q1's: %s", p)
+	}
+	if !strings.Contains(p, `action="`+action+`"`) || !strings.Contains(p, `hx-post="`+action+`"`) || strings.Contains(p, "/interactions/q1") {
+		return fmt.Errorf("the restored pending card does not post to %s: %s", action, p)
+	}
 	if !strings.Contains(w.body, `data-call="c1"`) || !strings.Contains(w.body, `id="ia-q1"`) {
 		return fmt.Errorf("the reply's card is not q1's: %s", w.body)
-	}
-	if action != "/sessions/"+w.sid+"/questions/c1" {
-		return fmt.Errorf("unexpected action %q", action)
 	}
 	status, body, err := w.h.do(http.MethodGet, "/sessions/"+w.sid+"/questions/c1", nil)
 	if err != nil {
