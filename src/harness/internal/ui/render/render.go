@@ -1,0 +1,130 @@
+// Package render is C76, the one sanitizer (DH-D-UICONV-2, DH-ADR-UICONV-4,
+// architecture.md §3.4 rule 1): the only path from model or tool text to HTML.
+//
+// Markdown is parsed by goldmark with raw HTML off and math passed through as
+// source; this package's node renderers write only the gate's vocabulary (raw
+// HTML is shown as escaped text, an image as its alt text, a link only for an
+// http, https or mailto address, a code block as escaped text with a language
+// class); the result passes a bluemonday allow-list policy, and ui.FromSanitizer
+// wraps it in the hx-disable container. Input is bounded by Config, and a cut
+// adds the catalogue's "truncated" notice once, at the end.
+//
+// Only this package imports goldmark or bluemonday and only it calls
+// ui.FromSanitizer (archtest rule 1).
+package render
+
+import (
+	"bytes"
+	"fmt"
+	"html"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+)
+
+// Config bounds what one render reads (ui-conversation.md §6.2, render.Config).
+// A field that is zero or negative takes its default.
+type Config struct {
+	// MaxBytes is the most Markdown read from one text; the rest is cut.
+	MaxBytes int
+	// MaxCodeBytes is the most text drawn from one code block; the rest is cut.
+	MaxCodeBytes int
+}
+
+// The defaults of Config; unmeasured starting points (ui-conversation.md).
+const (
+	DefaultMaxBytes     = 1 << 20
+	DefaultMaxCodeBytes = 256 << 10
+)
+
+// DefaultConfig is Config with every default.
+func DefaultConfig() Config {
+	return Config{MaxBytes: DefaultMaxBytes, MaxCodeBytes: DefaultMaxCodeBytes}
+}
+
+// NoticeClass is the class of the paragraph that carries the "truncated" notice.
+const NoticeClass = "render-truncated"
+
+// Renderer turns Markdown into ui.SafeHTML under one Config. It is built once and
+// safe for concurrent use.
+type Renderer struct {
+	cfg Config
+	md  goldmark.Markdown
+}
+
+// New is a Renderer for cfg, with defaults for its unset fields.
+func New(cfg Config) *Renderer {
+	if cfg.MaxBytes <= 0 {
+		cfg.MaxBytes = DefaultMaxBytes
+	}
+	if cfg.MaxCodeBytes <= 0 {
+		cfg.MaxCodeBytes = DefaultMaxCodeBytes
+	}
+	return &Renderer{cfg: cfg, md: newMarkdown(cfg)}
+}
+
+// Config is the renderer's Config, defaults filled in.
+func (r *Renderer) Config() Config { return r.cfg }
+
+var standard = sync.OnceValue(func() *Renderer { return New(DefaultConfig()) })
+
+// Markdown renders src for req with DefaultConfig.
+func Markdown(req ui.Req, src string) ui.SafeHTML { return standard().Markdown(req, src) }
+
+// Markdown renders src for req: Markdown to HTML, the allow-list gate, then
+// ui.FromSanitizer. It never fails: a text the parser or a renderer cannot draw
+// is shown as escaped plain text.
+func (r *Renderer) Markdown(req ui.Req, src string) ui.SafeHTML {
+	in, cut := clip([]byte(src), r.cfg.MaxBytes)
+	out, codeCut, err := r.html(in)
+	if err != nil {
+		out = []byte("<pre>" + html.EscapeString(string(in)) + "</pre>\n")
+		codeCut = false
+	}
+	if cut || codeCut {
+		out = append(out, `<p class="`+NoticeClass+`">`+html.EscapeString(req.T(msg.RenderTruncated))+"</p>\n"...)
+	}
+	return ui.FromSanitizer(policy().SanitizeBytes(out))
+}
+
+// html is goldmark's output for src, and whether a code block was cut.
+func (r *Renderer) html(src []byte) (out []byte, codeCut bool, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out, codeCut, err = nil, false, fmt.Errorf("render: %v", p)
+		}
+	}()
+	doc := r.md.Parser().Parse(text.NewReader(src))
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering && isCode(n) {
+			if codeLen(n) > r.cfg.MaxCodeBytes {
+				codeCut = true
+			}
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	var b bytes.Buffer
+	if err := r.md.Renderer().Render(&b, src, doc); err != nil {
+		return nil, false, err
+	}
+	return b.Bytes(), codeCut, nil
+}
+
+// clip is b cut to at most limit bytes on a rune boundary, and whether it was cut.
+func clip(b []byte, limit int) ([]byte, bool) {
+	if len(b) <= limit {
+		return b, false
+	}
+	i := limit
+	for i > 0 && !utf8.RuneStart(b[i]) {
+		i--
+	}
+	return b[:i], true
+}

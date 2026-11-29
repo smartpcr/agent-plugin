@@ -97,6 +97,7 @@ var Rules = []Rule{
 	{HarnessModule, "no non-test package but another fake imports fstest, sandboxtest or workdirtest (TC-01a)", importedOnlyAmong(FstestPackage, SandboxtestPackage, WorkdirtestPackage)},
 	{HarnessModule, "rule 7: internal/host/routes/sessions and internal/host/routes/workspaces do not import each other: each route package owns its routes (architecture.md §3.4, C64)", allOf(belowImportsNoneUnder(RoutesSessionsPackage, RoutesWorkspacesPackage), belowImportsNoneUnder(RoutesWorkspacesPackage, RoutesSessionsPackage))},
 	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporterWithTests(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
+	{HarnessModule, "rule 1: only internal/ui/render imports goldmark, its passthrough extension or bluemonday: one sanitizer turns model and tool text into HTML (C76, DH-D-UICONV-2, M3-C-1)", allOf(onlyImporterWithTests(GoldmarkModule, RenderPackage), onlyImporterWithTests(PassthroughModule, RenderPackage), onlyImporterWithTests(BluemondayModule, RenderPackage))},
 	{HarnessModule, "rule 6: internal/host/stream imports internal/ui and depends on no internal/ui/<feature> package, and internal/ui does not depend on internal/host/stream: the stream draws through stream.Renderer only (C60, C67)", allOf(mustImport(StreamPackage, UIPackage), dependsOnNoneBelow(StreamPackage, UIPackage), dependsOnNone(UIPackage, StreamPackage))},
 }
 
@@ -141,6 +142,7 @@ const (
 	BrowserPackage        = TestkitPackage + "/browser"
 	DshCommand            = HarnessModule + "/cmd/dsh"
 	UIPackage             = HarnessModule + "/internal/ui"
+	RenderPackage         = UIPackage + "/render"
 	StreamPackage         = HarnessModule + "/internal/host/stream"
 	ContextPackage        = HarnessModule + "/internal/context"
 	ExecPackage           = "os/exec"
@@ -167,6 +169,11 @@ const (
 	SQLiteModule = "modernc.org/sqlite"
 	// ChromedpModule is the owner prefix of chromedp and its cdproto (rule 9).
 	ChromedpModule = "github.com/chromedp"
+	// GoldmarkModule, PassthroughModule and BluemondayModule are the Markdown
+	// parser, its math extension and the HTML sanitizer (rule 1).
+	GoldmarkModule    = "github.com/yuin/goldmark"
+	PassthroughModule = "github.com/gohugoio/hugo-goldmark-extensions/passthrough"
+	BluemondayModule  = "github.com/microcosm-cc/bluemonday"
 )
 
 // onlyImporter fails every harness package other than owner that directly imports a
