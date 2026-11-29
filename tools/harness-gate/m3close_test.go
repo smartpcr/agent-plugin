@@ -397,3 +397,207 @@ func m3Contains(s string, parts []string) bool {
 	}
 	return true
 }
+
+// m3S20Cmd is `<sub> --story harness:DSH-M3 --stage DH-S-20 --built --root root`.
+func m3S20Cmd(t *testing.T, root, sub string) (int, string, string) {
+	t.Helper()
+	return runClosureGate(t, sub, "--story", "harness:DSH-M3", "--stage", "DH-S-20", "--built", "--root", root)
+}
+
+// m3Edit replaces the one occurrence of old in the M3 record of stage under root.
+func m3Edit(t *testing.T, root, stage, old, new string) {
+	t.Helper()
+	rec := filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence", stage+".md")
+	b, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.ReplaceAll(string(b), "\r\n", "\n")
+	if n := strings.Count(src, old); n != 1 {
+		t.Fatalf("%s holds %d %q, want 1", rec, n, old)
+	}
+	if err := os.WriteFile(rec, []byte(strings.Replace(src, old, new, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stage 3.14 step 4 over the ready_s20 fixture (a complete DH-S-20 record after a
+// built DH-S-19, entered over the closed M2 tree): ready exits 0 while the status line
+// reads open, close refuses not-yet-closed, and once the status line alone reads
+// "closed at <sha>" close exits 0.
+func TestM3S20CloseProtocol(t *testing.T) {
+	root := m3EnteredTree(t, "ready_s20")
+	if code, stdout, stderr := m3S20Cmd(t, root, "ready"); code != 0 || !m3Contains(stdout, []string{": ready;", "it reads open"}) {
+		t.Fatalf("ready over ready_s20: exit %d, want 0\nstdout:\n%sstderr:\n%s", code, stdout, stderr)
+	}
+	if code, stdout, _ := m3S20Cmd(t, root, "close"); code != 1 || !strings.Contains(stdout, "REFUSED "+closure.NotYetClosed) {
+		t.Errorf("close while the status line reads open: exit %d, want 1 refusing %s\n%s", code, closure.NotYetClosed, stdout)
+	}
+	m3Edit(t, root, "DH-S-20", "Closure status: open\n", "Closure status: closed at 0123abcd\n")
+	if code, stdout, _ := m3S20Cmd(t, root, "close"); code != 0 || !strings.Contains(stdout, `: closed; every ready condition holds and the status line reads "closed at 0123abcd"`) {
+		t.Errorf("close after the status line reads closed: exit %d, want 0\n%s", code, stdout)
+	}
+}
+
+// Scenario "Built check over the live record" (Stage 3.14), its "otherwise" half over
+// fixtures: with each condition broken alone, ready --built exits 1 with one blocker
+// naming it -- a step without its commit or row, an owner default not citing
+// m3-unconfirmed-defaults (M3-DOD-5), coverage missing or below 85% (QG), the gallery
+// walk unrecorded, DH-S-19 not built (tech-spec sec. 3.1 table (b)) and the M3 entry
+// unmet (M3-DEC-1).
+func TestM3S20ReadyNamesEachBlocker(t *testing.T) {
+	const cov = "Coverage: ui/shell 88.1%, ui/kit 90.4%, ui/gallery 86.0%, host/inventory 85.2% (go test -cover; fixture)\n"
+	for _, tc := range []struct{ name, stage, old, new, want string }{
+		{"step without commit", "DH-S-20", "| 20.7 | DH-D-UICORE-5 | 0a1b2c3 |", "| 20.7 | DH-D-UICORE-5 |  |", "step 20.7"},
+		{"step row deleted", "DH-S-20", "| 20.15 | DH-D-UIKIT-10 | 0a1b2c3 | gallery goldens; single-CSP-writer check |\n", "", "step 20.15 has no row"},
+		{"default not cited", "DH-S-20", "| Phones best effort | impl.md sec. 9.1; m3-unconfirmed-defaults |", "| Phones best effort | impl.md sec. 9.1 |",
+			`owner default "Phones best effort" does not cite m3-unconfirmed-defaults`},
+		{"coverage below the floor", "DH-S-20", "ui/gallery 86.0%", "ui/gallery 80.0%", "coverage 80.0% is below 85%"},
+		{"no coverage", "DH-S-20", cov, "", "no coverage recorded"},
+		{"gallery walk unseen", "DH-S-20", "| seen as described per browser below |", "|  |", "20.15"},
+		{"DH-S-19 not built", "DH-S-19", "| 19.4 |  | 0a1b2c3 |", "| 19.4 |  |  |",
+			"DH-S-19 is not built (harness-gate ready --story harness:DSH-M3 --stage DH-S-19 --built; tech-spec sec. 3.1 table (b)): step 19.4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := m3EnteredTree(t, "ready_s20")
+			m3Edit(t, root, tc.stage, tc.old, tc.new)
+			code, stdout, _ := m3S20Cmd(t, root, "ready")
+			if b := conditionLines(stdout); code != 1 || len(b) != 1 || !strings.Contains(b[0], tc.want) {
+				t.Errorf("exit %d, want 1 with one blocker naming %q\n%s", code, tc.want, stdout)
+			}
+		})
+	}
+	t.Run("DH-S-19 record absent", func(t *testing.T) {
+		root := m3EnteredTree(t, "ready_s20")
+		if err := os.Remove(filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-19.md")); err != nil {
+			t.Fatal(err)
+		}
+		for _, sub := range []string{"ready", "close"} {
+			code, stdout, _ := m3S20Cmd(t, root, sub)
+			if code != 1 || !m3Contains(stdout, []string{"DH-S-19 is not built", "no evidence record docs/stories/harness-DSH-M3/evidence/DH-S-19.md"}) {
+				t.Errorf("%s: exit %d, want 1 naming the absent DH-S-19 record\n%s", sub, code, stdout)
+			}
+		}
+	})
+	t.Run("M3 entry unmet", func(t *testing.T) {
+		root := closureTree(t, filepath.Join("testdata", "entry", "m3", "m2_open"))
+		if err := os.CopyFS(filepath.Join(root, "docs"), os.DirFS(filepath.Join("testdata", "closure", "m3", "ready_s20", "docs"))); err != nil {
+			t.Fatal(err)
+		}
+		for sub, want := range map[string]string{"ready": "NOT READY", "close": "REFUSED entry-unmet"} {
+			code, stdout, _ := m3S20Cmd(t, root, sub)
+			if code != 1 || !m3Contains(stdout, []string{want, "records may not precede entry (M3-DEC-1)"}) {
+				t.Errorf("%s: exit %d, want 1 naming M3-DEC-1\n%s", sub, code, stdout)
+			}
+		}
+	})
+}
+
+// Scenario "Built check over the live record" (Stage 3.14; proof: golden over the
+// committed live record and index, state-relative). Whatever the committed state,
+// `ready --story harness:DSH-M3 --stage DH-S-20 --built` on the repository agrees with
+// it: no M3 record yet, exit 1 naming the DH-S-20 record; records before the M3 entry
+// passes, exit 1 naming M3-DEC-1; and whenever ready exits 0, the record holds what
+// the gate does not read (m3S20RecordOracle: the per-browser gallery walk, TC-26m,
+// M3-C-7; held-open H-9 and H-22).
+func TestM3ReadyBuiltLiveRecordS20(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if _, err := os.Stat(filepath.Join(root, "test", "harness", "acceptance-index.yaml")); err != nil {
+		t.Skipf("not run inside the repository: %v", err)
+	}
+	code, stdout, stderr := m3S20Cmd(t, root, "ready")
+	t.Logf("live ready DH-S-20 --built (exit %d):\n%s", code, stdout)
+	if code == 2 {
+		t.Fatalf("ready exits 2: %s", stderr)
+	}
+	evDir := filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence")
+	if entries, _ := os.ReadDir(evDir); len(entries) == 0 {
+		if code != 1 || !strings.Contains(stdout, "no evidence record docs/stories/harness-DSH-M3/evidence/DH-S-20.md") {
+			t.Errorf("no M3 record: ready exit %d, want 1 naming the DH-S-20 record\n%s", code, stdout)
+		}
+		return
+	}
+	if entryCode, _, _ := runClosureGate(t, "entry", "--story", "harness:DSH-M3", "--root", root); entryCode != 0 {
+		if code != 1 || !strings.Contains(stdout, "records may not precede entry (M3-DEC-1)") {
+			t.Errorf("M3 records exist while the M3 entry exits %d: ready exit %d, want 1 naming M3-DEC-1\n%s", entryCode, code, stdout)
+		}
+		return
+	}
+	if code != 0 {
+		return
+	}
+	src, err := os.ReadFile(filepath.Join(evDir, "DH-S-20.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range m3S20RecordOracle(strings.ReplaceAll(string(src), "\r\n", "\n")) {
+		t.Errorf("ready exits 0 but the live DH-S-20 record leaves %s unmet", u)
+	}
+}
+
+// The record oracle over ready_s20 and over damaged copies of it, so the live check
+// is not vacuous while the repository holds no M3 record.
+func TestM3S20RecordOracleOverFixture(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "closure", "m3", "ready_s20", "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-20.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.ReplaceAll(string(b), "\r\n", "\n")
+	if u := m3S20RecordOracle(src); len(u) != 0 {
+		t.Fatalf("ready_s20: oracle finds %q unmet", u)
+	}
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"chromium passed", "| 131.0.6778.85 | `manual` |", "| 131.0.6778.85 | passed |", "Chromium"},
+		{"chromium without version", "| 131.0.6778.85 |", "|  |", "Chromium"},
+		{"firefox row absent", "| Firefox | 133.0 | `manual` | the written checklist walked |\n", "", "Firefox"},
+		{"safari without reason", "| no macOS machine (macos-return-stage) |", "|  |", "Safari"},
+		{"safari passed", "| Safari |  | `not run` |", "| Safari |  | passed |", "Safari"},
+		{"H-22 not listed", "| H-22 | 20.11 | open until step 43.2 |\n", "", "H-22"},
+	} {
+		broken := strings.Replace(src, tc.old, tc.new, 1)
+		if broken == src {
+			t.Fatalf("%s: fixture lacks %q", tc.name, tc.old)
+		}
+		if u := m3S20RecordOracle(broken); !slices.ContainsFunc(u, func(s string) bool { return strings.Contains(s, tc.want) }) {
+			t.Errorf("%s: oracle finds %q unmet, want one naming %q", tc.name, u, tc.want)
+		}
+	}
+}
+
+// m3S20RecordOracle names what a DH-S-20 record owes beyond the gate (Stage 3.14
+// steps 2 and 3): under "### Manual checks", a Chromium-family row labelled manual
+// with its version, a Firefox row labelled manual and a Safari row labelled not run
+// with its reason, none reading passed (TC-26m; M3-C-7); and the held-open rows H-9
+// and H-22 under "### Open items".
+func m3S20RecordOracle(src string) []string {
+	var out []string
+	walk := m3Table(src, "### Manual checks")
+	row := func(browser string) map[string]string {
+		i := slices.IndexFunc(walk, func(r map[string]string) bool { return strings.Contains(strings.ToLower(r["browser"]), browser) })
+		if i < 0 {
+			return nil
+		}
+		return walk[i]
+	}
+	if r := row("chrom"); r == nil || r["label"] != "manual" || r["version"] == "" {
+		out = append(out, "a Chromium manual row with the browser's name and version")
+	}
+	if r := row("firefox"); r == nil || r["label"] != "manual" {
+		out = append(out, "a Firefox manual row")
+	}
+	if r := row("safari"); r == nil || r["label"] != "not run" || r["seen"] == "" {
+		out = append(out, "a Safari not run row with its reason")
+	}
+	for _, r := range walk {
+		if strings.Contains(strings.ToLower(r["label"]+" "+r["seen"]), "passed") {
+			out = append(out, fmt.Sprintf("no walk row reading passed (M3-C-7): %s reads passed", r["browser"]))
+		}
+	}
+	open := m3Section(src, "### Open items")
+	for _, h := range []string{"H-9", "H-22"} {
+		if !regexp.MustCompile(`\|\s*` + h + `\s*\|`).MatchString(open) {
+			out = append(out, "held-open row "+h)
+		}
+	}
+	return out
+}

@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
-	"github.com/smartpcr/agent-plugin/tools/harness-gate/inputs"
 )
 
 // TestAuthoredScenariosAreIndexedAndCompileButDoNotRun: on the repository, the

@@ -168,7 +168,7 @@ func runReady(args []string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, head+": NOT READY", []string{err.Error()})
 		return 1
 	}
-	if blockers := f.s.Ready(x, f.stage, rec, f.built); len(blockers) > 0 {
+	if blockers := f.s.ReadyAfter(x, f.stage, rec, f.built, f.reader()); len(blockers) > 0 {
 		printBlockers(stdout, head+": NOT READY", blockers)
 		return 1
 	}
@@ -198,7 +198,7 @@ func runClose(args []string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, head+": REFUSED "+recordUnreadable, []string{err.Error()})
 		return 1
 	}
-	if refusal, blockers := f.s.Close(x, f.stage, rec, f.built); refusal != "" {
+	if refusal, blockers := f.s.CloseAfter(x, f.stage, rec, f.built, f.reader()); refusal != "" {
 		printBlockers(stdout, head+": REFUSED "+refusal, blockers)
 		return 1
 	}
@@ -303,6 +303,18 @@ func readRecordAt(f closeFlags) (*closure.Record, error) {
 		return nil, err
 	}
 	return closure.ReadRecord(abs, f.story, f.stage)
+}
+
+// reader reads the story's other stage records under --root, for the stages a record
+// must follow built (closure.Obligations.BuiltAfter).
+func (f closeFlags) reader() closure.RecordReader {
+	return func(stage string) (*closure.Record, error) {
+		abs, err := filepath.Abs(f.root)
+		if err != nil {
+			return nil, err
+		}
+		return closure.ReadRecord(abs, f.story, stage)
+	}
 }
 
 func printBlockers(w io.Writer, head string, blockers []string) {
