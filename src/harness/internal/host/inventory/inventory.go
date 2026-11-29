@@ -10,8 +10,7 @@
 //
 // Held open (H-9): only compiled-in components are listed. Plugin processes
 // arrive with EXT-4 (impl.md step 34.8); until then Plugins reports Available
-// false and no row, and the fragment says so in every language. Island is a kind
-// of the listing, but no island registry exists yet, so none is listed.
+// false and no row, and the fragment says so in every language.
 package inventory
 
 import (
@@ -156,6 +155,9 @@ func (p projection) List() []Entry {
 		}
 		for _, c := range s.Contributions() {
 			row(c.Owner, KindContribution, c.Region+"/"+c.ID)
+		}
+		for _, is := range s.Islands() {
+			row(is.Owner, KindIsland, is.Tag)
 		}
 	}
 	if h, ok := stream.Key.Lookup(p.ctx); ok && h != nil {
