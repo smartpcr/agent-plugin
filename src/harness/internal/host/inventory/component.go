@@ -23,9 +23,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	inv := New(ctx)
 	w := &watcher{inv: inv, last: inv.List()}
 	publish := func(skip string) {
-		if c, ok := w.swap(skip); ok {
-			Changed.Notify(ctx, c)
-		}
+		w.swap(skip, func(c Change) { Changed.Notify(ctx, c) })
 	}
 	if _, err := ctx.Effect("inventory swaps", func() (cordis.Disposer, error) {
 		remove := ctx.Internal().OnStatus(func(f *cordis.Fiber, _, next cordis.FiberState) {
@@ -54,19 +52,54 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 })
 
 // watcher holds the listing last published. Status handlers may run on several
-// goroutines, so swap diffs under mu; Changed is notified outside it, so a
-// listener may load or unload without waiting on the next handler.
+// goroutines, so swap diffs under mu and queues each Change in diff order. One
+// caller at a time drains the queue, notifying Changed outside mu, so listeners
+// see Changes in the order the diffs were taken and may still load or unload: a
+// swap raised from inside a listener only queues its Change, and the draining
+// caller delivers it after the current one returns.
 type watcher struct {
-	inv  Inventory
-	mu   sync.Mutex
-	last []Entry
+	inv        Inventory
+	mu         sync.Mutex
+	last       []Entry
+	pending    []Change
+	delivering bool
 }
 
-// swap re-lists and returns what changed since the last listing, leaving out the
-// added rows of component skip (when not "").
-func (w *watcher) swap(skip string) (Change, bool) {
+// swap re-lists, queues what changed since the last listing, leaving out the
+// added rows of component skip (when not ""), and delivers queued Changes in
+// order unless another caller is already delivering them.
+func (w *watcher) swap(skip string, deliver func(Change)) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
+	if c, ok := w.diffLocked(skip); ok {
+		w.pending = append(w.pending, c)
+	}
+	if w.delivering {
+		w.mu.Unlock()
+		return
+	}
+	w.delivering = true
+	for len(w.pending) > 0 {
+		c := w.pending[0]
+		w.pending = w.pending[1:]
+		w.mu.Unlock()
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					w.mu.Lock()
+					w.delivering = false
+					w.mu.Unlock()
+					panic(r)
+				}
+			}()
+			deliver(c)
+		}()
+		w.mu.Lock()
+	}
+	w.delivering = false
+	w.mu.Unlock()
+}
+
+func (w *watcher) diffLocked(skip string) (Change, bool) {
 	next := w.inv.List()
 	if slices.Equal(next, w.last) {
 		return Change{}, false
