@@ -261,7 +261,7 @@ and `claude-standin`).
 
 - **Scenario:** E2E-G3-10 `dsh-replay record` writes only after the comparison passes `@required @proof:service:os-process`
   ```gherkin
-  Given a release dsh, claude-standin playing claudecode/testdata/tool-ran.jsonl, and a copy of toolchain-1/
+  Given a release dsh, claude-standin playing claudecode/testdata/text.jsonl, and a copy of toolchain-1/
   When "dsh-replay record --bin <dsh> --scenario <copy> --home <home> --workspace <ws>
         --route claude-code --model m-test --program <claude-standin>" runs
   Then it exits 0 and prints "toolchain-1 executed"
