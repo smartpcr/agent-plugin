@@ -12,10 +12,17 @@
 #                   projection persists across a close and reopen of an embedded
 #                   SQLite storage.db in a temp home, and user text stays plain
 #                   (TC-12g, TC-13s, TC-11g/H-8).
+#   tool-cards      Stage 4.6: tool cards with honest states -- the nine states in
+#                   en and zh against the committed goldens, the waiting-approval
+#                   fold, and the restart: a killed holder process, then this
+#                   checkout's dsh built into a temp dir and run as
+#                   `dsh web --port 0 --no-open` on the same temp home (on a
+#                   pseudo-terminal the test hosts, its only link channel) (TC-12g,
+#                   TC-14s, flow F5).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
-# package loader and an in-process render. No secrets. Runs on both hosted OSes;
+# package loader and an in-process render -- or the ephemeral built dsh process. No secrets. Runs on both hosted OSes;
 # the job fails if any scenario skips, is undefined (godog Strict) or does not pass.
 name: e2e-dh-s-21-chat-transcript-approvals-and-the-assembled-web-product
 
@@ -109,5 +116,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-transcript-nodes-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  tool-cards:
+    name: DH-S-21 tool cards with honest states (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Tool cards with honest states (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-tool-cards-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_tool_cards_with_honest_states$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Every_state_pinned No_state_without_a_journal_record Restart_shows_outcome_unknown; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_tool_cards_with_honest_states/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-tool-cards-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
