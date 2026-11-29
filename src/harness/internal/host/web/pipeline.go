@@ -783,11 +783,14 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		env := rq.Env()
 		html, err := v.render(env)
 		body := html.String()
+		var d *delivery
 		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page && !env.Partial {
 			p := v.page
 			p.Main = html
 			var b bytes.Buffer
-			if err = (*l)(rq.ctx, &b, env, p); err == nil {
+			var lctx context.Context
+			lctx, d = withDelivery(rq.ctx)
+			if err = (*l)(lctx, &b, env, p); err == nil {
 				body = b.String()
 			}
 		}
@@ -800,7 +803,11 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		h.Set("Cache-Control", "no-store")
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, body)
+		if d == nil {
+			_, _ = io.WriteString(w, body)
+		} else if deliver(w, body) {
+			d.run()
+		}
 	case noContent:
 		for _, c := range v.cookies {
 			http.SetCookie(w, c)
