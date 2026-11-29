@@ -13,10 +13,14 @@ Feature: Embedded asset audit (Stage 4.11, C84 ui/product, TC-14a)
     Then the audit passes
     And every embedded file has exactly one manifest row with a matching hash and a licence
     And every embedded file is loaded by a drawn page or is a vendored file's licence
-    And no embedded file body contains "http://" or "https://" outside an XML namespace
-    And the summed uncompressed size of every embedded regular file is at most 2097152 bytes
+    And no embedded file body contains "https://"
+    And every "http://" in an embedded file body is listed in the committed allow-list "testdata/embedded_asset_audit/external_urls.golden"
+    And every allow-listed "http://" is the SVG namespace declaration of a .svg file and no drawn page loads it
+    And the summed uncompressed size of every embedded regular file, licences included, plus the serialized manifest is at most 2097152 bytes
     When a test-only fstest.MapFS copy of the tree padded to 2097153 bytes is audited
     Then the audit fails with the over-budget error alone
+    And a copy padded so that its files plus the serialized manifest total 2097153 bytes fails the manifest-inclusive budget check
+    And a copy padded so that its files plus the serialized manifest total 2097152 bytes passes it
 
   Scenario: Stray asset fails
     Given a fixture embed.FS holding "page.js" and an unreferenced "extra.js", each with a manifest row
