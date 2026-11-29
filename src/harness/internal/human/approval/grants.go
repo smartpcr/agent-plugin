@@ -62,6 +62,19 @@ func (s Subject) canonical() (Subject, error) {
 	return Subject{}, fmt.Errorf("approval: scope kind %q is not directory or application", s.Kind)
 }
 
+// Grantable reports whether an allowed-session answer to a request of kind k
+// (approval when "") naming subject s can create a grant: a consent never can,
+// and s must be a subject a grant can hold (no process id, an application
+// named by provider and app, a directory by its path). An answerer offers the
+// session choice only when it holds.
+func Grantable(k Kind, s *Subject) bool {
+	if k != "" && k != KindApproval || s == nil {
+		return false
+	}
+	_, err := s.canonical()
+	return err == nil
+}
+
 // canonicalPath is p absolute, clean and with links resolved as far as it
 // exists, so a link that points out of a granted directory does not match it.
 func canonicalPath(p string) string {
@@ -199,11 +212,47 @@ type Grants struct {
 	disposed map[session.ID]struct{}
 	// lookups counts Match calls, so a test can prove a request consulted no grant.
 	lookups atomic.Uint64
+
+	subMu sync.Mutex
+	subs  map[uint64]func()
+	subN  uint64
 }
 
 // NewGrants is an empty table.
 func NewGrants() *Grants {
-	return &Grants{byAgent: map[agent.Ref][]Grant{}, disposed: map[session.ID]struct{}{}}
+	return &Grants{byAgent: map[agent.Ref][]Grant{}, disposed: map[session.ID]struct{}{}, subs: map[uint64]func(){}}
+}
+
+// Subscribe calls fn after each change of the table (a grant created, revoked,
+// ended or forgotten), outside the table's lock; the returned func stops it. It
+// only tells a view to read List again: nothing is granted or ended through it.
+func (g *Grants) Subscribe(fn func()) (cancel func()) {
+	g.subMu.Lock()
+	defer g.subMu.Unlock()
+	if g.subs == nil {
+		g.subs = map[uint64]func(){}
+	}
+	g.subN++
+	id := g.subN
+	g.subs[id] = fn
+	return func() {
+		g.subMu.Lock()
+		delete(g.subs, id)
+		g.subMu.Unlock()
+	}
+}
+
+// changed calls every subscriber; never under g.mu.
+func (g *Grants) changed() {
+	g.subMu.Lock()
+	fns := make([]func(), 0, len(g.subs))
+	for _, fn := range g.subs {
+		fns = append(fns, fn)
+	}
+	g.subMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 // Lookups is how many times Match has been called on g.
@@ -257,6 +306,14 @@ var grantChannels = []string{"ui", "cli", "tui"}
 
 // create records a grant of s for ref given by by, logging grant/created first.
 func (g *Grants) create(ctx context.Context, log Log, ref agent.Ref, s Subject, by By, tool, call string) (Grant, error) {
+	gr, err := g.insert(ctx, log, ref, s, by, tool, call)
+	if err == nil {
+		g.changed()
+	}
+	return gr, err
+}
+
+func (g *Grants) insert(ctx context.Context, log Log, ref agent.Ref, s Subject, by By, tool, call string) (Grant, error) {
 	if !slices.Contains(grantChannels, by.Channel) {
 		return Grant{}, fmt.Errorf("%w: channel %q cannot grant", ErrGrantRefused, by.Channel)
 	}
@@ -287,9 +344,9 @@ func (g *Grants) create(ctx context.Context, log Log, ref agent.Ref, s Subject, 
 // grant/created is closed at the next resume.
 func (g *Grants) Revoke(ctx context.Context, log Log, ref agent.Ref, id, who string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	i := slices.IndexFunc(g.byAgent[ref], func(gr Grant) bool { return gr.ID == id })
 	if i < 0 {
+		g.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrGrantNotFound, id)
 	}
 	err := appendEnded(ctx, log, id, EndRevoked, who)
@@ -297,6 +354,8 @@ func (g *Grants) Revoke(ctx context.Context, log Log, ref agent.Ref, id, who str
 	if len(g.byAgent[ref]) == 0 {
 		delete(g.byAgent, ref)
 	}
+	g.mu.Unlock()
+	g.changed()
 	return err
 }
 
@@ -307,14 +366,18 @@ func (g *Grants) Revoke(ctx context.Context, log Log, ref agent.Ref, id, who str
 // log's unended grant/created is closed at the next resume.
 func (g *Grants) EndAll(ctx context.Context, log Log, ref agent.Ref, reason string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	var errs []error
+	had := len(g.byAgent[ref]) > 0
 	for _, gr := range g.byAgent[ref] {
 		if err := appendEnded(ctx, log, gr.ID, reason, ""); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", gr.ID, err))
 		}
 	}
 	delete(g.byAgent, ref)
+	g.mu.Unlock()
+	if had {
+		g.changed()
+	}
 	return errors.Join(errs...)
 }
 
@@ -367,8 +430,12 @@ func (g *Grants) Bind(root *cordis.Context, sessions Sessions) ([]*cordis.Effect
 			return g.EndAll(context.Background(), s, n.Ref, EndSessionEnded)
 		}
 		g.mu.Lock()
+		_, had := g.byAgent[n.Ref]
 		delete(g.byAgent, n.Ref)
 		g.mu.Unlock()
+		if had {
+			g.changed()
+		}
 		return nil
 	})
 	if err != nil {
@@ -391,11 +458,16 @@ func (g *Grants) takeDisposed(id session.ID) bool {
 // forgetOlder drops the grants of ref's session held by any other incarnation.
 func (g *Grants) forgetOlder(ref agent.Ref) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	had := false
 	for r := range g.byAgent {
 		if r.Session == ref.Session && r != ref {
 			delete(g.byAgent, r)
+			had = true
 		}
+	}
+	g.mu.Unlock()
+	if had {
+		g.changed()
 	}
 }
 
