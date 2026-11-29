@@ -754,12 +754,8 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
-	defer func() { _ = body.Close() }()
-	b, err := io.ReadAll(body)
-	if err != nil {
-		return h.fail(rq, err)
-	}
-	return web.Bytes("application/octet-stream", bytes.NewReader(b), web.CacheControl("private, no-store"))
+	// Streamed, not buffered: web.Bytes copies body and closes it after the write.
+	return web.Bytes("application/octet-stream", body, web.CacheControl("private, no-store"))
 }
 
 // CompletionFile is the completion kind of a workspace's files.
