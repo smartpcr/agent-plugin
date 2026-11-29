@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"debug/buildinfo"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -191,7 +192,7 @@ func TestGuardedM3RefusesBeforeEntry(t *testing.T) {
 	for _, g := range gs {
 		names = append(names, g.Name)
 	}
-	if !slices.Equal(names, []string{"entry", "require", "inputs", "build", "scenarios"}) {
+	if !slices.Equal(names, []string{"entry", "require", "inputs", "build", "preflight", "scenarios"}) {
 		t.Fatalf("gates %q, want entry first", names)
 	}
 	var buf bytes.Buffer
@@ -222,5 +223,88 @@ func TestGuardedM3RefusesBeforeEntry(t *testing.T) {
 	ok := run.gates(&Config{Root: m3EntryTree(t, "m2_closed")})[0]
 	if err := ok.Run(context.Background(), io.Discard); err != nil {
 		t.Errorf("entry over m2_closed: %v, want nil", err)
+	}
+}
+
+// TestGuardedPreflightGatesStorage1: a guarded batch planning DH-E-STORAGE-1
+// runs the M2 signed-in route preflight (TestSignedInRoutePreflight) on
+// claude-code against the built dsh after the build and before the scenarios,
+// and the inputs gate names the preflight's inputs; a preflight that fails or
+// skips fails its gate, so Run never starts the scenarios gate and
+// STORAGE-1's test is never run, while a passing one lets it run. A plan
+// without such a scenario runs no preflight.
+func TestGuardedPreflightGatesStorage1(t *testing.T) {
+	root := t.TempDir()
+	mod := filepath.Join(root, "src", "harness")
+	c := &Config{Root: root, Modules: []string{mod}, Go: "go"}
+	storage1 := acceptance.Scenario{ID: "DH-E-STORAGE-1", Test: "TestWorkspaceSharedAndArchiveStopsWork", File: "src/harness/internal/testkit/scenarios/storage_workspace_scenario_test.go"}
+	for _, tc := range []struct {
+		name, out string
+		err       error
+		wantFail  bool
+	}{
+		{"fails", "--- FAIL: TestSignedInRoutePreflight (1.00s)\nFAIL\n", errors.New("exit status 1"), true},
+		{"skips", "--- SKIP: TestSignedInRoutePreflight (0.00s)\nPASS\n", nil, true},
+		{"passes", "--- PASS: TestSignedInRoutePreflight (3.00s)\nPASS\n", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var runs []string
+			var preflightEnv []string
+			g := &guardedRun{stage: "DH-S-19", lane: guarded.WSL, commit: "abcdef0123", scratch: t.TempDir(), bin: "/scratch/dsh",
+				plan: acceptance.Plan{Scenarios: []acceptance.Scenario{storage1}},
+				goTest: func(_ context.Context, _ *Config, dir string, env, args []string, _ io.Writer) (string, error) {
+					pattern := args[slices.Index(args, "-run")+1]
+					runs = append(runs, pattern)
+					if dir != mod || args[len(args)-1] != "./internal/testkit/scenarios" {
+						t.Errorf("go %q in %s, want the scenario package of %s", args, dir, mod)
+					}
+					if pattern == "^TestSignedInRoutePreflight$" {
+						preflightEnv = env
+						return tc.out, tc.err
+					}
+					return "--- PASS: TestWorkspaceSharedAndArchiveStopsWork (1.00s)\n", nil
+				}}
+			var gs []Gate
+			for _, gate := range g.gates(c) {
+				if gate.Name == "preflight" || gate.Name == "scenarios" {
+					gs = append(gs, gate)
+				}
+			}
+			var buf bytes.Buffer
+			results := Run(context.Background(), &buf, gs)
+			if len(runs) == 0 || runs[0] != "^TestSignedInRoutePreflight$" {
+				t.Fatalf("runs %q, want the route preflight first", runs)
+			}
+			if !slices.Contains(preflightEnv, "DSH_SCENARIO_ROUTES=claude-code") || !slices.Contains(preflightEnv, "DSH_BIN=/scratch/dsh") {
+				t.Errorf("the preflight ran without its route or the built dsh: %q", preflightEnv)
+			}
+			if tc.wantFail {
+				if len(results) != 1 || results[0].Passed() || len(runs) != 1 || !strings.Contains(results[0].Err.Error(), "no scenario is started") {
+					t.Errorf("results %+v, runs %q: want the preflight gate to fail and STORAGE-1 never run\n%s", results, runs, buf.String())
+				}
+				return
+			}
+			if ExitCode(results) != 0 || !slices.Equal(runs, []string{"^TestSignedInRoutePreflight$", "^(TestWorkspaceSharedAndArchiveStopsWork)$"}) {
+				t.Errorf("results %+v, runs %q: want the preflight, then STORAGE-1\n%s", results, runs, buf.String())
+			}
+		})
+	}
+
+	src, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(guarded.PreflightFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := guarded.PreflightInputs(src, "claude-code")
+	if want := []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_PREFLIGHT_LAYER", "DSH_SCENARIO_PREFLIGHT_PROMPT"}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("PreflightInputs = %q, %v; want %q", names, err, want)
+	}
+
+	none := &guardedRun{plan: acceptance.Plan{Scenarios: []acceptance.Scenario{{ID: "DH-E-STORE-2"}}},
+		goTest: func(context.Context, *Config, string, []string, []string, io.Writer) (string, error) {
+			t.Error("a plan without a route-preflighted scenario ran go")
+			return "", nil
+		}}
+	if err := none.preflight(context.Background(), c, io.Discard); err != nil {
+		t.Errorf("preflight of a STORE-2 plan: %v", err)
 	}
 }

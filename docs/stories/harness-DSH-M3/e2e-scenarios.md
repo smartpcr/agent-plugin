@@ -141,7 +141,7 @@ pattern (a missing input fails the scenario naming the variable; it never skips)
 | `DSH_SCENARIO_PREFLIGHT_LAYER`, `DSH_SCENARIO_PREFLIGHT_PROMPT` | signed-in preflight (existing) | Phases 3, 7, 9 | Required |
 | `DSH_SCENARIO_WEB_ARGS` | extra `dsh web` arguments (existing, `host_web_test.go`) | web-host scenarios | Defaults to `--port 0 --no-open` |
 | `DSH_TEST_RECONNECT_SCALE` | float (new, test builds only) | Phase 6, Phase 8 (UICORE-2 step 7) | 1.0; release builds ignore it |
-| `DSH_SCENARIO_STORAGE1_LAYER`, `_LONG_PROMPT`, `_LIST` | layer template over `{workspace}`, `{route}`, `{model}`; long task; command template over `{home}`, `{bin}` printing `workspace=<id>` lines (plan Stage 2.11: the scenario drives A's C64 routes over HTTP and runs B as `dsh headless` itself, replacing the `_WEB`, `_ADD`, `_CREATE`, `_RUN`, `_PROMPT`, `_ARCHIVE`, `_ARCHIVE_STOP`, `_UNARCHIVE`, `_STOP`, `_REQUESTS` templates) | DH-E-STORAGE-1 | Exported by `harness-gate guarded` with `DSH_SCENARIO_WEB_ARGS` and `DSH_SCENARIO_CLAUDE_CODE_MODEL`; unset fails naming the variable |
+| `DSH_SCENARIO_STORAGE1_LAYER`, `_LONG_PROMPT`, `_LIST` | layer template over `{workspace}`, `{route}`, `{model}`; long task; command template over `{home}`, `{bin}` printing `workspace=<id>` lines and `session=<id> workspace=<id> archive=<state>` lines (`archive=none` when unarchived) (plan Stage 2.11: the scenario drives A's C64 routes over HTTP and runs B as `dsh headless` itself, replacing the `_WEB`, `_ADD`, `_CREATE`, `_RUN`, `_PROMPT`, `_ARCHIVE`, `_ARCHIVE_STOP`, `_UNARCHIVE`, `_STOP`, `_REQUESTS` templates) | DH-E-STORAGE-1 | Exported by `harness-gate guarded` with `DSH_SCENARIO_WEB_ARGS` and `DSH_SCENARIO_CLAUDE_CODE_MODEL`; unset fails naming the variable |
 | `DSH_SCENARIO_HUMAN2_*` (`_SDK`, `_WEB`, `_HEADLESS`, `_TERMINAL`) | command templates over `{home}` (new, plan Stage 4.14) | DH-E-HUMAN-2 | Required |
 | `DSH_SCENARIO_BOOT2_START`, `_HOOK`, `_HOLD`, `_KILL`, `_INSPECT`, `_REJECTION`, `_PROFILE` | templates and profile (existing) | DH-E-BOOT-2 | Required; `_PROFILE=web` for M3 |
 | `DSH_SCENARIO_HOST1_DRIVER`, `_BROWSERS`, `_DEFAULT`, `_ALIAS`, `_NO_OPEN` | driver, browser list, alias name (existing) | DH-E-HOST-1 | Required |
@@ -711,7 +711,9 @@ Runs only after `harness-gate entry --story harness:DSH-M3` exits 0 (M3-DEC-1).
 - **Pre-test bootstrap**: `harness-gate entry --story harness:DSH-M3` (exit 0 required);
   `harness-gate require --stage DH-S-19` to derive `DSH_REQUIRE_SCENARIOS`;
   `go -C src/harness build -o $DSH_BIN ./cmd/dsh`; the guarded batch exports the
-  `DSH_SCENARIO_STORAGE1_*` templates and `DSH_SCENARIO_CLAUDE_CODE_MODEL`.
+  `DSH_SCENARIO_STORAGE1_*` templates and `DSH_SCENARIO_CLAUDE_CODE_MODEL`, and its
+  `preflight` gate runs `TestSignedInRoutePreflight` on claude-code (with
+  `DSH_SCENARIO_PREFLIGHT_LAYER` and `_PROMPT`) after the build and before the scenario.
 - **Gate provisioning**: not applicable (lab). When the WSL home, the signed-in route
   or `DSH_BROWSER` is absent, the preflight fails the run and the row is recorded
   `not run (<service> preflight failed)`; 19.7 then stays open. The scenario never
@@ -729,18 +731,20 @@ Runs only after `harness-gate entry --story harness:DSH-M3` exits 0 (M3-DEC-1).
   And the built dsh binary from DSH_BIN
   And process A started as a web host (dsh web, DSH_SCENARIO_WEB_ARGS)
   And process B started as a command-line run on the same home (dsh headless through testkit/launcher)
-  And [binding] the signed-in Claude Code route instead of a model API key
-  And a session in B running a turn with a long shell command
-  And the controller drives A over HTTP on loopback and B through its standard input
-  When (1) A adds workspace "w1" with POST /workspaces
-  And (2) B lists workspaces
+  And [binding] the signed-in Claude Code route instead of a model API key, which the batch's route preflight (TestSignedInRoutePreflight) answered before the scenario started
+  And the controller drives A over HTTP on loopback with a client signed in through A's launch link, logging no launch or form token
+  When (1) B starts a session in the folder "w1" with a short prompt
+  And (2) A adds workspace "w1" with POST /workspaces and adopt=1, and B lists the registry
+  And B resumes the session with a turn running a long shell command
   And (3) A archives B's session without "stop"
   And (4) A archives it with "stop=1"
   And (5) A unarchives it and B sends a new prompt
-  Then B lists "w1" within two seconds
+  Then every model request settled in the session records an invocation of the Claude Code client and none was served by a substitute (a replay run never counts)
+  And A's workspace has w1's path, A's GET /sessions lists B's session in it, and B lists "w1" with the session in it within two seconds
   And step 3 answers 409 naming the other process's activity and hides nothing
-  And after step 4 B's turn ends cancelled by the user, no model request is logged after the archive time plus one refresh interval, and A hides the session
+  And after step 4 B's turn ends cancelled by the user, no model request (assistant/message or assistant/attempt timing.start) and no step starts after the archive time plus one refresh interval, and A hides the session
   And after step 5 the session accepts the prompt and its log is contiguous
+  And A's GET /workspaces and GET /sessions and B's listing show "w1" with the session in it unarchived
   And the scratch home listed after cleanup is empty
   # Cleanup: stop both processes and delete the home; on failure keep the home and both logs under DSH_LAB_EVIDENCE_URL
   ```

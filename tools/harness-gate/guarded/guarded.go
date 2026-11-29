@@ -191,5 +191,48 @@ var Programs = map[string]string{
 // (e2e-scenarios.md Phase 7, WSL lane: claude signed in). Its index entry reads
 // credential none: the keyless scenario workflow never plans it.
 var SignIn = map[string]acceptance.Credential{
-	"DH-E-STORE-2": acceptance.CredentialClaude,
+	"DH-E-STORE-2":   acceptance.CredentialClaude,
+	"DH-E-STORAGE-1": acceptance.CredentialClaude,
+}
+
+// RoutePreflight maps a guarded scenario to the client route the M2 signed-in
+// route preflight (PreflightTest, harness:DSH-M2 Stage 7.1) must answer one real
+// prompt on before any scenario starts (harness:DSH-M3 Stage 2.11: the M3 entry,
+// then the signed-in preflight, then the scenario). A sign-in probe only shows
+// the client signed in; the preflight shows the route answers.
+var RoutePreflight = map[string]string{
+	"DH-E-STORAGE-1": "claude-code",
+}
+
+// The signed-in route preflight: the test, its file, and the variable that
+// selects its route.
+const (
+	PreflightTest      = "TestSignedInRoutePreflight"
+	PreflightFile      = "src/harness/internal/testkit/scenarios/signedin_routes_test.go"
+	PreflightRoutesEnv = "DSH_SCENARIO_ROUTES"
+)
+
+// preflightRouteInputs maps a client route to the infix of its model input.
+var preflightRouteInputs = map[string]string{
+	"claude-code": "CLAUDE_CODE",
+	"copilot-cli": "COPILOT_CLI",
+}
+
+// PreflightInputs returns, sorted, the run-time inputs the preflight reads on
+// route: those of PreflightTest's body in src (PreflightFile) and the route's
+// DSH_SCENARIO_<route>_MODEL, which the body reads through its route value.
+func PreflightInputs(src []byte, route string) ([]string, error) {
+	infix, ok := preflightRouteInputs[route]
+	if !ok {
+		return nil, fmt.Errorf("route preflight: unknown client route %q", route)
+	}
+	names, err := Inputs(PreflightFile, src, PreflightTest)
+	if err != nil {
+		return nil, err
+	}
+	if n := "DSH_SCENARIO_" + infix + "_MODEL"; !slices.Contains(names, n) {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names, nil
 }
