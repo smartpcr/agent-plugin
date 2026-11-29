@@ -88,8 +88,8 @@ const HTMXVersion = "2.0.11"
 // manifest is the tree's manifest, one row per file; TestManifestCoversTheTree
 // checks each row against the bytes, so an edited file must update its row.
 var manifest = []Row{
-	{Path: FaviconDark, Hash: "7edb73c8f7756e8642894a4c8d41991ee1f08bd819c552ec29a0c2ff6f3fa5c1", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
-	{Path: Favicon, Hash: "758d7365aca0dfeb09b14fbe86114b36ffacf1af59a403502bcd50e9ec7d5b3a", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: FaviconDark, Hash: "d319e18d3977ec6254190b4f11ec9a864db8975662664346535a8cd3707a2156", Bytes: 264, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Favicon, Hash: "55221179bbd38eece7e10bac3951ef9cf6ad2dc81312adebc928486b2e0689ef", Bytes: 264, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Frame, Hash: "c8bee8ccf043eaf181094cbca13f7cd746761736a60c136b5b130aeedfa52d10", Bytes: 1946, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: HTMX, Hash: "cd460a9dea4403923c6bbd47fe690ade53df278ea3c230bdaab5914186965ff4", Bytes: 52183,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz dist/htmx.min.js, allowEval default set to false",
@@ -97,8 +97,8 @@ var manifest = []Row{
 	{Path: HTMXLicence, Hash: "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38", Bytes: 642,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE",
 		Version: HTMXVersion, Licence: "0BSD"},
-	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
-	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Artwork, Hash: "30eab0309373410c0de3421d8593de311cb1886446fd54d20be9024019e8aab6", Bytes: 368, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Glyphs, Hash: "5aa7c92cb1d785e822b2ee949484816ed957458501abb17d4102b34c448fe32a", Bytes: 1134, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "eae040bb10efc7a63b9da7c856a633c58205e207646fa9f779f66a9263becde6", Bytes: 16362, Source: "dsh", Version: "4", Licence: "MIT"},
 	{Path: Style, Hash: "50b145ba934e66537528ec5005dab2972ba2253487103ce195b55b2d88e08094", Bytes: 13981, Source: "dsh", Version: "1", Licence: "MIT"},
 }

@@ -3,7 +3,8 @@
 // ui/assets tree. C68 owns the tree, its manifest and the per-file hash check
 // (assets.Check); Audit adds that every embedded file is referenced by a page or
 // by the manifest, every file a page loads has a row, no asset names another
-// origin or carries a source map, and the tree stays inside MaxEmbeddedBytes.
+// origin or carries a source map, and the tree with its manifest stays inside
+// MaxEmbeddedBytes.
 package product
 
 import (
@@ -14,7 +15,6 @@ import (
 	"io/fs"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -25,8 +25,9 @@ import (
 
 // MaxEmbeddedBytes is the embedded UI's byte budget (DH-ADR-WEBAPP-7): the sum
 // of the uncompressed sizes of every regular file of the ui/assets tree, licence
-// files included. A measurement may lower it; raising it needs a recorded
-// reason. The first measurement, at Stage 4.11, was 87,128 bytes.
+// files included, and of its manifest (ManifestBytes). A measurement may lower
+// it; raising it needs a recorded reason. The first measurement, at Stage 4.11,
+// was 87,128 bytes of files; with the manifest counted, 88,839 bytes.
 const MaxEmbeddedBytes = 2 << 20
 
 // ErrOverBudget is the failure of a tree whose size is over MaxEmbeddedBytes.
@@ -47,6 +48,14 @@ func Size(tree fs.FS) (int64, error) {
 		return nil
 	})
 	return total, err
+}
+
+// ManifestBytes is the size of the manifest rows as shipped data: their JSON
+// encoding. The manifest is a Go value beside the tree, not a file of it, so
+// Size does not see it; the budget counts it here.
+func ManifestBytes(rows []assets.Row) (int64, error) {
+	b, err := json.Marshal(rows)
+	return int64(len(b)), err
 }
 
 // loadAttrs are the attributes whose value a browser, or the island loaders,
@@ -124,10 +133,6 @@ func Loads(page string) ([]string, error) {
 	}
 }
 
-// namespace is an XML namespace declaration: a name the format requires, which
-// no browser fetches, so it is not an external URL.
-var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.org/[0-9]{4}/[\w/]+"`)
-
 // Audit checks the embedded tree against its manifest rows and the bodies of the
 // pages drawn over it, and reports every failure at once:
 //
@@ -140,9 +145,11 @@ var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.
 //     licence file beside it whose row matches its embedded bytes and names
 //     the same licence as the vendored row;
 //   - each file is referenced by a page or, as a licence, by the manifest;
-//   - no file is a source map or names one, and no body names an http:// or
-//     https:// address other than an XML namespace;
-//   - Size(tree) is at most MaxEmbeddedBytes (ErrOverBudget).
+//   - no file is a source map or names one, and no body contains http:// or
+//     https://, an XML namespace declaration included (an SVG spells its
+//     namespace with a character reference, http&#58;//, which XML decodes);
+//   - Size(tree) plus ManifestBytes(rows) is at most MaxEmbeddedBytes
+//     (ErrOverBudget).
 func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf("ui/product: "+format, args...)) }
@@ -241,17 +248,21 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 		if strings.HasSuffix(p, ".map") || strings.Contains(string(b), "sourceMappingURL") {
 			fail("%s is or names a source map", p)
 		}
-		if body := namespace.ReplaceAllString(string(b), ""); strings.Contains(body, "http://") || strings.Contains(body, "https://") {
+		if strings.Contains(string(b), "http://") || strings.Contains(string(b), "https://") {
 			fail("%s names an external URL", p)
 		}
 	}
 
 	size, err := Size(tree)
+	m, merr := ManifestBytes(rows)
 	switch {
 	case err != nil:
 		errs = append(errs, fmt.Errorf("ui/product: size the embedded tree: %w", err))
-	case size > MaxEmbeddedBytes:
-		errs = append(errs, fmt.Errorf("%w: %d bytes, limit %d", ErrOverBudget, size, MaxEmbeddedBytes))
+	case merr != nil:
+		errs = append(errs, fmt.Errorf("ui/product: size the manifest: %w", merr))
+	case size+m > MaxEmbeddedBytes:
+		errs = append(errs, fmt.Errorf("%w: %d bytes of files and %d of manifest, %d in all, limit %d",
+			ErrOverBudget, size, m, size+m, MaxEmbeddedBytes))
 	}
 	return errors.Join(errs...)
 }
