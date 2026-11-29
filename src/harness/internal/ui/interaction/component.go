@@ -194,14 +194,24 @@ func (d *drawer) items() {
 		id, why, s := r.Item.ID, r.Why, &slot{settled: true}
 		s.sent.Store(true)
 		d.drawn[id] = s
+		if q, ok := lateQuestion(r.Item, why); ok {
+			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return lateCard(d.sub.Env(), q, true) })
+			continue
+		}
 		d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return Settled(d.sub.Env(), id, why, true) })
 	}
 	for id, s := range d.drawn {
 		if s.settled {
 			continue
 		}
-		if _, settled, why, _ := d.a.Lookup(id); settled {
+		if it, settled, why, _ := d.a.Lookup(id); settled {
 			s.settled = true
+			if q, ok := lateQuestion(it, why); ok {
+				d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) {
+					return lateCard(d.sub.Env(), q, !s.sent.Swap(true))
+				})
+				continue
+			}
 			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) {
 				return Settled(d.sub.Env(), id, why, !s.sent.Swap(true))
 			})

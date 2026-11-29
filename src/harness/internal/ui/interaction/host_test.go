@@ -78,6 +78,7 @@ type stubAgent struct {
 	ref agent.Ref
 	h   session.Handle
 	sc  *scope.Scope
+	in  *agent.Inbox
 	on  func(agent.Ref, approval.Log, string)
 }
 
@@ -88,6 +89,9 @@ func (a *stubAgent) ScopeKey() scope.Key          { return a.sc.Key() }
 func (a *stubAgent) OwnScope() *scope.Scope       { return a.sc }
 func (a *stubAgent) Status() agent.Status         { return agent.StatusIdle }
 func (a *stubAgent) State() agent.State           { return agent.StateLive }
+
+// Inbox is the agent's inbox over its session, where a late answer is queued.
+func (a *stubAgent) Inbox() *agent.Inbox { return a.in }
 func (a *stubAgent) Close(ctx context.Context) error {
 	_ = a.sc.Close()
 	return a.h.Close(ctx)
@@ -103,7 +107,8 @@ func (a *stubAgent) Send(_ context.Context, _ agent.List, m agent.InboxMessage) 
 // with ui.transcript as its renderer, the conversation commands with the
 // session routes (session.prompt resumes a stored session), the workspaces
 // routes, the human registry, the approval service with its grant table bound
-// to the agent lifecycle, ui.interaction and ui.interaction.grants. Its agents
+// to the agent lifecycle, ui.interaction, ui.interaction.grants and
+// ui.interaction.questions. Its agents
 // are bound to the ui channel, or Via the agent via names for their session.
 type host struct {
 	root     *cordis.Context
@@ -158,7 +163,11 @@ func start(t *testing.T, path, dir string) *host {
 		if _, err := h.reg.Bind(sc.Ctx(), ref, b); err != nil {
 			return nil, err
 		}
-		return &stubAgent{ref: ref, h: s, sc: sc, on: func(ref agent.Ref, log approval.Log, call string) {
+		in, err := agent.OpenInbox(bg, s)
+		if err != nil {
+			return nil, err
+		}
+		return &stubAgent{ref: ref, h: s, sc: sc, in: in, on: func(ref agent.Ref, log approval.Log, call string) {
 			go func() { h.decided <- <-h.ask(ref, log, call, h.dir) }()
 		}}, nil
 	})); err != nil {
@@ -226,6 +235,7 @@ func start(t *testing.T, path, dir string) *host {
 	use(workspaces.Component, workspaces.Config{})
 	use(interaction.Component, cordis.None{})
 	use(interaction.GrantsComponent, cordis.None{})
+	use(interaction.QuestionsComponent, cordis.None{})
 	apply("get", func(ctx *cordis.Context) error {
 		l, err := listen.Key.Get(ctx)
 		if err != nil {
