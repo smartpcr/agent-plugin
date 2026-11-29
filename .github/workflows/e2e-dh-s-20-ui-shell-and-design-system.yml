@@ -29,6 +29,7 @@ on:
       # goldens import session, testkit and cordis packages.
       - src/harness/**
       - src/go/cordis/**
+      - src/go/loader/**
       - .github/workflows/e2e-dh-s-20-ui-shell-and-design-system.yml
 
 permissions:
