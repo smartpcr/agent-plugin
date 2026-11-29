@@ -3,18 +3,20 @@
 // ui/assets tree. C68 owns the tree, its manifest and the per-file hash check
 // (assets.Check); Audit adds that every embedded file is referenced by a page or
 // by the manifest, every file a page loads has a row, no asset names another
-// origin or carries a source map, and the tree stays inside MaxEmbeddedBytes.
+// origin or carries a source map, and the tree with its manifest stays inside
+// MaxEmbeddedBytes.
 package product
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -25,8 +27,10 @@ import (
 
 // MaxEmbeddedBytes is the embedded UI's byte budget (DH-ADR-WEBAPP-7): the sum
 // of the uncompressed sizes of every regular file of the ui/assets tree, licence
-// files included. A measurement may lower it; raising it needs a recorded
-// reason. The first measurement, at Stage 4.11, was 87,128 bytes.
+// files included, and of its manifest (ManifestBytes), each measured as its own
+// total (Measure). A measurement may lower it; raising it needs a recorded
+// reason. The first measurement, at Stage 4.11, was 87,128 bytes of files and
+// 1,695 of manifest, 88,823 in all.
 const MaxEmbeddedBytes = 2 << 20
 
 // ErrOverBudget is the failure of a tree whose size is over MaxEmbeddedBytes.
@@ -47,6 +51,98 @@ func Size(tree fs.FS) (int64, error) {
 		return nil
 	})
 	return total, err
+}
+
+// ManifestBytes is the size of the manifest rows as shipped data: their JSON
+// encoding. The manifest is a Go value beside the tree, not a file of it, so
+// Size does not see it; the budget counts it here.
+func ManifestBytes(rows []assets.Row) (int64, error) {
+	b, err := json.Marshal(rows)
+	return int64(len(b)), err
+}
+
+// Totals are the embedded UI's two measured totals: the tree's files (Size)
+// and its manifest (ManifestBytes), counted separately.
+type Totals struct {
+	Files    int64
+	Manifest int64
+}
+
+// Total is the budgeted sum of the two totals.
+func (t Totals) Total() int64 { return t.Files + t.Manifest }
+
+// Measure is tree's and rows' Totals.
+func Measure(tree fs.FS, rows []assets.Row) (Totals, error) {
+	files, err := Size(tree)
+	if err != nil {
+		return Totals{}, fmt.Errorf("ui/product: size the embedded tree: %w", err)
+	}
+	m, err := ManifestBytes(rows)
+	if err != nil {
+		return Totals{}, fmt.Errorf("ui/product: size the manifest: %w", err)
+	}
+	return Totals{Files: files, Manifest: m}, nil
+}
+
+// NamespaceURIs are the XML namespace names a body may declare: SVG, XLink
+// and XHTML. They are names the formats require, which no browser fetches, so
+// an xmlns declaration of one is the only http:// a body may hold.
+var NamespaceURIs = []string{"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://www.w3.org/1999/xhtml"}
+
+// namesExternalURL reports whether body holds https://, or an http:// other
+// than the value of an XML namespace attribute (xmlns or xmlns:prefix) that is
+// exactly one of NamespaceURIs. Only a body of an XML file (.svg, .xml,
+// .xhtml) that tokenizes as XML can have namespace attributes; every other
+// body, and every comment, text, processing instruction, directive and
+// non-namespace attribute of an XML body, may hold no http:// at all.
+//
+// An XML body is always tokenized, never pre-screened on its raw bytes: the
+// tokenizer decodes character references (https&#58;//...) in attributes and
+// text, as browsers do, so a URL spelled only with references is still found.
+// A body that stops tokenizing is judged on the tokens read so far and its raw
+// bytes.
+func namesExternalURL(p string, body []byte) bool {
+	external := func(s string) bool { return strings.Contains(s, "http://") || strings.Contains(s, "https://") }
+	switch path.Ext(p) {
+	case ".svg", ".xml", ".xhtml":
+	default:
+		return external(string(body))
+	}
+	dec := xml.NewDecoder(bytes.NewReader(body))
+	for {
+		tok, err := dec.RawToken()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			return external(string(body))
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			for _, a := range t.Attr {
+				ns := (a.Name.Space == "" && a.Name.Local == "xmlns") || (a.Name.Space == "xmlns" && a.Name.Local != "")
+				if external(a.Value) && !(ns && slices.Contains(NamespaceURIs, a.Value)) {
+					return true
+				}
+			}
+		case xml.CharData:
+			if external(string(t)) {
+				return true
+			}
+		case xml.Comment:
+			if external(string(t)) {
+				return true
+			}
+		case xml.ProcInst:
+			if external(string(t.Inst)) {
+				return true
+			}
+		case xml.Directive:
+			if external(string(t)) {
+				return true
+			}
+		}
+	}
 }
 
 // loadAttrs are the attributes whose value a browser, or the island loaders,
@@ -124,10 +220,6 @@ func Loads(page string) ([]string, error) {
 	}
 }
 
-// namespace is an XML namespace declaration: a name the format requires, which
-// no browser fetches, so it is not an external URL.
-var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.org/[0-9]{4}/[\w/]+"`)
-
 // Audit checks the embedded tree against its manifest rows and the bodies of the
 // pages drawn over it, and reports every failure at once:
 //
@@ -140,9 +232,11 @@ var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.
 //     licence file beside it whose row matches its embedded bytes and names
 //     the same licence as the vendored row;
 //   - each file is referenced by a page or, as a licence, by the manifest;
-//   - no file is a source map or names one, and no body names an http:// or
-//     https:// address other than an XML namespace;
-//   - Size(tree) is at most MaxEmbeddedBytes (ErrOverBudget).
+//   - no file is a source map or names one, and no body contains https:// or
+//     an http:// other than an XML file's xmlns or xmlns:prefix attribute
+//     whose value is one of NamespaceURIs (namesExternalURL);
+//   - Measure(tree, rows).Total(), the files' and the manifest's totals, is
+//     at most MaxEmbeddedBytes (ErrOverBudget).
 func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf("ui/product: "+format, args...)) }
@@ -241,17 +335,18 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 		if strings.HasSuffix(p, ".map") || strings.Contains(string(b), "sourceMappingURL") {
 			fail("%s is or names a source map", p)
 		}
-		if body := namespace.ReplaceAllString(string(b), ""); strings.Contains(body, "http://") || strings.Contains(body, "https://") {
+		if namesExternalURL(p, b) {
 			fail("%s names an external URL", p)
 		}
 	}
 
-	size, err := Size(tree)
+	t, err := Measure(tree, rows)
 	switch {
 	case err != nil:
-		errs = append(errs, fmt.Errorf("ui/product: size the embedded tree: %w", err))
-	case size > MaxEmbeddedBytes:
-		errs = append(errs, fmt.Errorf("%w: %d bytes, limit %d", ErrOverBudget, size, MaxEmbeddedBytes))
+		errs = append(errs, err)
+	case t.Total() > MaxEmbeddedBytes:
+		errs = append(errs, fmt.Errorf("%w: files %d bytes, manifest %d bytes, %d in all, limit %d",
+			ErrOverBudget, t.Files, t.Manifest, t.Total(), MaxEmbeddedBytes))
 	}
 	return errors.Join(errs...)
 }
