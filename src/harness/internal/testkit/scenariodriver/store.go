@@ -391,7 +391,25 @@ func DeleteBegin(ctx context.Context, root, id string) (Progress, error) {
 			return false
 		}
 	})
-	if err == nil && p.Pid == 0 {
+	if err != nil {
+		// The worker is detached, so nothing else can stop it: a failed
+		// delete-begin must not leave it deleting in the background.
+		select {
+		case <-proc.Exited():
+		default:
+			if _, kerr := subprocess.KillPid(proc.Pid()); kerr != nil {
+				err = errors.Join(err, kerr)
+			}
+			select {
+			case <-proc.Exited():
+			case <-time.After(TurnWait):
+				err = errors.Join(err, fmt.Errorf("the delete worker (pid %d) did not exit after kill", proc.Pid()))
+			}
+		}
+		_ = os.Remove(progressPath(root, id))
+		return Progress{}, err
+	}
+	if p.Pid == 0 {
 		log, _ := os.ReadFile(logf.Name())
 		return Progress{}, fmt.Errorf("the delete worker exited before its first chunk: %s", strings.TrimSpace(string(log)))
 	}
