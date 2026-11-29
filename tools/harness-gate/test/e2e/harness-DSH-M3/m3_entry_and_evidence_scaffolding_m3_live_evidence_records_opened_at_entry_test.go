@@ -26,8 +26,8 @@ import (
 
 const lerStory = "harness:DSH-M3"
 
-// lerOpened is the committed tree of the records Stage 1.4 opens at entry; it stands in
-// for the live records only while the repository commits none (see liveRecords).
+// lerOpened is the committed tree of the records Stage 1.4 opens at entry. It is never a
+// stand-in for the live records (see liveRecords).
 const lerOpened = "testdata/closure/m3/opened_at_entry"
 
 var (
@@ -229,8 +229,8 @@ func (s *lerState) useTree(root string, temp bool, fixture string) error {
 // liveRecords selects the committed M3 records. When the repository commits any file
 // under docs/stories/harness-DSH-M3/evidence/, the repository root is the input and the
 // live entry must hold (records may not precede it). While it commits none, Stage 1.4 is
-// blocked on the entry (M3-DEC-1); that state is asserted against the live gate before
-// the committed opened-at-entry tree, laid over m2_closed, becomes the input.
+// blocked on the entry (M3-DEC-1); that state is asserted against the live gate and the
+// step then returns godog.ErrPending, so the live scenarios stay open instead of passing.
 func (s *lerState) liveRecords() error {
 	mod, err := lerModuleRoot()
 	if err != nil {
@@ -276,12 +276,10 @@ func (s *lerState) liveRecords() error {
 			return fmt.Errorf("live records before entry: blocker %d is %q, want it to start %q", i+1, got[i], w)
 		}
 	}
-	fmt.Printf("    (no live M3 record: entry unmet with %d blockers, so the committed %s laid over m2_closed is the input)\n", len(lerBlockers(lerNorm(entry.stdout))), lerOpened)
-	tree, err := lerEnteredTree(lerOpened, "testdata/entry/m3/m2_closed")
-	if err != nil {
-		return err
-	}
-	return s.useTree(tree, true, "")
+	// The blocked state is proven, but a blocked required scenario stays open: report it
+	// pending (Strict fails the suite) rather than substituting the committed fixture.
+	return fmt.Errorf("%w: no live M3 record under %s; `harness-gate entry --story %s` is unmet with %d blockers, so the live-record scenario stays open until Stage 1.4 commits the records (the %s fixture is not live evidence)",
+		godog.ErrPending, closure.EvidenceDir(lerStory), lerStory, len(lerBlockers(lerNorm(entry.stdout))), lerOpened)
 }
 
 func (s *lerState) fixtureOver(m3Rel, baseRel string) error {
