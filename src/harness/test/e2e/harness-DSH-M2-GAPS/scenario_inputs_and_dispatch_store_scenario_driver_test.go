@@ -1737,7 +1737,7 @@ func InitializeScenario_scenario_inputs_and_dispatch_store_scenario_driver(ctx *
 	ctx.Step(`^the driver is found without a path and every verb exits 0 with its documented line$`, w.theDriverIsFoundWithoutAPath)
 	ctx.Step(`^every STORE template of "([^"]*)" was run$`, w.everyStoreTemplateRan)
 
-	ctx.Step(`^"([^"]*)"$`, w.cmdDsh)
+	ctx.Step(`^"(cmd/dsh)"$`, w.cmdDsh)
 	ctx.Step(`^go list -deps runs without tags$`, w.goListWithoutTags)
 	ctx.Step(`^the dsh session store is listed$`, w.theStoreIsListed)
 	ctx.Step(`^no "([^"]*)" package is listed$`, w.noDriverListed)
