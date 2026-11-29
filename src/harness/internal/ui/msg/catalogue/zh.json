@@ -235,5 +235,17 @@
   "composer.unsaved": "未保存；已保留在此标签页，正在重试。",
   "composer.attachments": "附件",
   "keys.composer.submit": "发送消息（Enter）",
-  "keys.composer.newline": "换行"
+  "keys.composer.newline": "换行",
+  "dirpick.title": "添加工作区",
+  "dirpick.crumbs": "位置",
+  "dirpick.roots": "所有位置",
+  "dirpick.path": "文件夹路径",
+  "dirpick.go": "打开",
+  "dirpick.folders": "文件夹",
+  "dirpick.parent": "上一级",
+  "dirpick.empty": "此文件夹中没有文件夹。",
+  "dirpick.more": "更多文件夹",
+  "dirpick.add": "将此文件夹添加为工作区",
+  "dirpick.name": "新文件夹名称",
+  "dirpick.create": "新建文件夹"
 }

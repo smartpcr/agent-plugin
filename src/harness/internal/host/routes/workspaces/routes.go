@@ -408,6 +408,18 @@ var refusalOf = map[herr.Reason]refusal{
 	dirbrowse.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesDirectoryInvalid},
 }
 
+// Refusal is the problem these routes answer err with when it is a refusal of
+// storage/workspace or host/dirbrowse (its status and catalogued message only),
+// for a page that draws over the same calls (ui/dirpick).
+func Refusal(err error) (*web.Problem, bool) {
+	for reason, r := range refusalOf {
+		if herr.Has(err, reason) {
+			return &web.Problem{Status: r.status, Key: r.key}, true
+		}
+	}
+	return nil, false
+}
+
 // refuse answers a refusal with its catalogued explanation only; the refusal's
 // own text, an English diagnostic that may name a path, goes to the log.
 func (h handlers) refuse(rq *web.Request, r refusal, err error) web.Response {
