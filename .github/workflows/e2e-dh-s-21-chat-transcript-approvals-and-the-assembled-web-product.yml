@@ -16,10 +16,16 @@
 #                   recorded transcript are equal and match the committed
 #                   plan.golden row for row, and a node streamed in at the tail
 #                   keeps every earlier row's Pos (TC-13a).
+#   live-tail-streaming Stage 4.5: live tail streaming -- stale flushes dropped,
+#                   live coalescing bounded in virtual time (testkit/clock, an
+#                   in-memory recorder, no socket), settle without flicker over
+#                   an ephemeral loopback server against the committed
+#                   settle.golden, and reconnect rebuilding the tail (TC-12g, TC-04s).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
-# package loader and an in-process render. No secrets. Runs on both hosted OSes;
+# package loader, an in-process render and an ephemeral 127.0.0.1:0 listener
+# over an in-memory store. No secrets. Runs on both hosted OSes;
 # the job fails if any scenario skips, is undefined (godog Strict) or does not pass.
 name: e2e-dh-s-21-chat-transcript-approvals-and-the-assembled-web-product
 
@@ -153,5 +159,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-chat-row-planner-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  live-tail-streaming:
+    name: DH-S-21 live tail streaming (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Live tail streaming (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-live-tail-streaming-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_live_tail_streaming$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Stale_flush_dropped Live_coalescing_bounded_in_virtual_time Settle_without_flicker_over_loopback Reconnect_rebuilds_the_tail; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_live_tail_streaming/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-live-tail-streaming-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
