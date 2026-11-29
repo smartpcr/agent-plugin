@@ -1,0 +1,56 @@
+# DH-S-20 phase E2E (impl.md DH-S-20) on Azure Pipelines. Mirrors
+# .github/workflows/e2e-dh-s-20-ui-shell-and-design-system.yml.
+#
+# Jobs:
+#   message_catalogue  Stage 3.1: message catalogue in English and Chinese
+#                      (DH-T-UICORE, TC-08a).
+#
+# Manual runs only (no trigger, no pr). Setup "compose" here starts no
+# containers: the proofs are in-process (the embed.FS catalogue and an in-process
+# host/web route table on httptest recorders); architecture.md test-plan rule 6
+# forbids docker. No secrets, no variable group; the hosted ubuntu-latest and
+# windows-latest pools suffice. Each job fails if any scenario skips or is
+# undefined (godog Strict) or does not pass.
+trigger: none
+pr: none
+
+variables:
+  - name: GOWORK
+    value: "off"
+
+jobs:
+  - job: message_catalogue
+    displayName: DH-S-20 message catalogue in English and Chinese
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_message_catalogue_in_english_and_chinese$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-message-catalogue.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Every_key_has_both_languages Language_chosen_per_request; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_message_catalogue_in_english_and_chinese/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Message catalogue in English and Chinese (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-message-catalogue-$(image)
