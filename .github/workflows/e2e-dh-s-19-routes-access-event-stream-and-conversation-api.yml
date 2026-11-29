@@ -27,6 +27,14 @@ on:
       - src/harness/internal/agent/**
       - src/harness/internal/archtest/**
       - src/harness/internal/ui/**
+      - src/harness/internal/session/store/sqlite/**
+      - src/harness/internal/storage/kv/**
+      - src/harness/internal/util/herr/**
+      # The jobs run with GOWORK=off, so cordis (github.com/smartpcr/agent-plugin/src/go)
+      # resolves from the pinned revision in go.mod/go.sum; a cordis change reaches these
+      # jobs only through a pin bump in these two files.
+      - src/harness/go.mod
+      - src/harness/go.sum
       - src/harness/test/e2e/harness-DSH-M3/**
       - .github/workflows/e2e-dh-s-19-routes-access-event-stream-and-conversation-api.yml
 
