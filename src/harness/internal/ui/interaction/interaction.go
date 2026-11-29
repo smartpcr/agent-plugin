@@ -9,6 +9,7 @@
 package interaction
 
 import (
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
@@ -29,28 +30,41 @@ type Option struct {
 // Item is one interaction as the UI draws it: its options in the order they
 // are drawn and the one focused when it appears.
 type Item struct {
-	ID      human.ID
+	ID human.ID
+	// Session is the asking agent's session; Root the root session whose
+	// region lists it (Session itself for a root agent), set by the drawer.
 	Session session.ID
+	Root    session.ID
+	Agent   agent.Ref
 	Kind    human.Kind
 	// Tool is the tool an approval is for; Text a question's text.
-	Tool    string
-	Text    string
-	Subject *approval.Subject
-	Options []Option
-	Default human.Outcome
+	Tool string
+	Text string
+	// The approval's context (DH-ADR-UICONV-7): the call and the call that
+	// started it, who asked for it, the policy's reason, what the call shows
+	// and the sandbox mode it asks for.
+	Call, Parent, Origin, Reason, Display, Mode string
+	Subject                                     *approval.Subject
+	Options                                     []Option
+	Default                                     human.Outcome
 }
 
 // Build is it as the UI draws it. An approval offers "Allow once" (the
-// default), "Allow for this session" scoped to its subject when it has one,
-// and "Deny"; a question offers its answer and "Deny".
+// default), "Allow for this session" scoped to its subject when the approval
+// service could grant it (approval.Grantable), and "Deny"; a question offers
+// its answer and "Deny".
 func Build(it human.Item) Item {
-	out := Item{ID: it.ID, Session: it.Session, Kind: it.Kind}
+	out := Item{ID: it.ID, Session: it.Session, Root: it.Session, Agent: it.To.Agent, Kind: it.Kind, Call: it.Call}
 	switch it.Kind {
 	case human.KindApproval:
 		p := approvalPrompt(it.Payload)
 		out.Tool, out.Subject = p.Tool, p.Subject
+		if p.Call != "" {
+			out.Call = p.Call
+		}
+		out.Parent, out.Origin, out.Reason, out.Display, out.Mode = p.Parent, p.Origin, p.Reason, p.Display, p.Mode
 		out.Options = []Option{{Outcome: human.OutcomeAllowedOnce}}
-		if p.Subject != nil {
+		if approval.Grantable(p.Kind, p.Subject) {
 			s := *p.Subject
 			out.Options = append(out.Options, Option{Outcome: human.OutcomeAllowedSession, Scope: &s})
 		}

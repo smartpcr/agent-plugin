@@ -85,6 +85,19 @@ func (r *registry) rootLocked(ref agent.Ref) (ch Channel, path []agent.Ref, ok b
 	return "", path, false
 }
 
+// Root is the agent at the end of ref's Via chain, whose channel ref's items
+// go to (ref itself when it is bound to a channel), and false when ref has no
+// root. An answerer lists a subagent's item with its root's.
+func (r *registry) Root(ref agent.Ref) (agent.Ref, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, path, ok := r.rootLocked(ref)
+	if !ok {
+		return agent.Ref{}, false
+	}
+	return path[len(path)-1], true
+}
+
 func unavailable(detail string) (Answer, Actor, error) {
 	return Answer{Outcome: OutcomeUnavailable, Detail: detail}, Actor{}, nil
 }

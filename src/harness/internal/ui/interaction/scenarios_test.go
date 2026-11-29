@@ -4,17 +4,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
 )
 
 // First answer wins across tabs (TC-13s): one pending approval is drawn in two
@@ -22,10 +20,10 @@ import (
 // settles it through Registry.Answer, the other answers 409, and both tabs
 // receive the settled row.
 func TestFirstAnswerWinsAcrossTabs(t *testing.T) {
-	h := start(t, homeDB(t))
-	ref, log := h.live(t, "s1")
+	h := start(t, homeDB(t), workDir(t))
+	h.live(t, "s1")
 	tabs := []tab{h.tab(t, "/events"), h.tab(t, "/events")}
-	decided := h.ask(ref, log, "c1", workDir(t))
+	h.prompt(t, "s1", "c1")
 
 	var iid string
 	for i, tb := range tabs {
@@ -58,29 +56,101 @@ func TestFirstAnswerWinsAcrossTabs(t *testing.T) {
 			t.Errorf("tab %d settled row is no replacement: %s", i, data)
 		}
 	}
-	select {
-	case d := <-decided:
-		if d.Outcome != approval.OutcomeAllowedOnce {
-			t.Fatalf("decision = %+v", d)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the request did not return")
+	if d := h.decision(t); d.Outcome != approval.OutcomeAllowedOnce {
+		t.Fatalf("decision = %+v", d)
 	}
+}
+
+var deleteAttr = regexp.MustCompile(`hx-delete="([^"]+)"`)
+
+// allowForSession answers the pending write of call on tb "Allow for this
+// session" and is the grant it created, once the strip lists it and the
+// transcript draws its grant/created notice.
+func (h *host) allowForSession(t *testing.T, tb tab, call string) (gid, revoke string) {
+	t.Helper()
+	data := tb.await(t, stream.EventInteraction, `data-state="pending"`, `data-fact="call">`+call+`<`, `value="allowed-session"`)
+	iid := iidAttr.FindStringSubmatch(data)[1]
+	if status, body := h.do(t, http.MethodPost, "/interactions/"+url.PathEscape(iid), url.Values{"outcome": {string(human.OutcomeAllowedSession)}}); status != http.StatusNoContent {
+		t.Fatalf("answer = %d %s", status, body)
+	}
+	d := h.decision(t)
+	if !d.Approved() || d.Grant == "" {
+		t.Fatalf("decision = %+v", d)
+	}
+	strip, _ := tb.awaitBoth(t, []string{stream.EventInteraction, `id="grants"`, `data-grant="` + d.Grant + `"`},
+		[]string{stream.EventSession, `data-grant="` + d.Grant + `"`, `data-state="live"`})
+	return d.Grant, deleteAttr.FindStringSubmatch(strip)[1]
+}
+
+// asksAgain matches the pending item of call, for await or awaitBoth.
+func asksAgain(call string) []string {
+	return []string{stream.EventInteraction, `data-state="pending"`, `data-fact="call">` + call + `<`}
 }
 
 // Grant ends with the incarnation (INV-8, TC-13s): "Allow for this session" for
 // writes under /w/a in session s1 creates a grant drawn in the session's strip
-// and journaled as grant/created; after the host restarts over the same store
-// and s1 is resumed, GET /sessions/s1/grants lists none, the log holds the
-// grant/ended the resume wrote, and the next write under /w/a asks again.
+// and, as grant/created, in its transcript; after the host restarts over the
+// same store and s1 is resumed by session.prompt, GET /sessions/s1/grants lists
+// none, the transcript draws the grant ended, and the prompted write under /w/a
+// asks again.
 func TestGrantEndsWithTheIncarnation(t *testing.T) {
 	path, dir := homeDB(t), workDir(t)
-	h := start(t, path)
-	ref, log := h.live(t, "s1")
-	strip := h.tab(t, "/sessions/s1/live")
-	strip.await(t, stream.EventInteraction, `id="grants"`, `Nothing is allowed for this session.`)
-	decided := h.ask(ref, log, "c1", dir)
-	data := strip.await(t, stream.EventInteraction, `data-state="pending"`, `value="allowed-session"`)
+	h := start(t, path, dir)
+	h.live(t, "s1")
+	live := h.tab(t, "/sessions/s1/live")
+	live.await(t, stream.EventInteraction, `id="grants"`, `Nothing is allowed for this session.`)
+	h.prompt(t, "s1", "r1")
+	gid, _ := h.allowForSession(t, live, "r1")
+	var list []approval.Grant
+	if status, body := h.do(t, http.MethodGet, "/sessions/s1/grants", nil); status != http.StatusOK || json.Unmarshal([]byte(body), &list) != nil || len(list) != 1 || list[0].ID != gid {
+		t.Fatalf("grants before the restart = %d %s, want %s", status, body, gid)
+	}
+	h.stop()
+
+	h = start(t, path, dir)
+	if _, ok := h.agents.Get("s1"); ok {
+		t.Fatal("s1 is live before it is prompted")
+	}
+	h.prompt(t, "s1", "r2")
+	if _, ok := h.agents.Get("s1"); !ok {
+		t.Fatal("session.prompt did not resume s1")
+	}
+	if status, body := h.do(t, http.MethodGet, "/sessions/s1/grants", nil); status != http.StatusOK || strings.TrimSpace(body) != "[]" {
+		t.Fatalf("grants after the restart = %d %s, want []", status, body)
+	}
+	live = h.tab(t, "/sessions/s1/live")
+	live.awaitBoth(t, asksAgain("r2"), []string{stream.EventSession, `data-grant="` + gid + `"`, `data-state="ended"`})
+}
+
+// A grant revoked from the strip (grant.revoke with the strip's X-DSH-Token)
+// ends: the transcript draws its grant/ended notice, the strip is empty again
+// and the next write under the directory asks again.
+func TestGrantRevokedFromTheStrip(t *testing.T) {
+	h := start(t, homeDB(t), workDir(t))
+	h.live(t, "s1")
+	live := h.tab(t, "/sessions/s1/live")
+	h.prompt(t, "s1", "r1")
+	gid, revoke := h.allowForSession(t, live, "r1")
+	if status := h.revoke(t, revoke); status != http.StatusNoContent {
+		t.Fatalf("revoke %s = %d", revoke, status)
+	}
+	live.awaitBoth(t, []string{stream.EventSession, `data-grant="` + gid + `"`, `data-state="ended"`},
+		[]string{stream.EventInteraction, `id="grants"`, `Nothing is allowed for this session.`})
+	h.prompt(t, "s1", "r2")
+	live.await(t, asksAgain("r2")[0], asksAgain("r2")[1:]...)
+}
+
+// A subagent bound Via its parent asks through the parent's ui answerer: its
+// request is listed in the parent session's region with its lineage, and an
+// allowed-session answer grants the subagent, not the parent.
+func TestChildApprovalInRootRegion(t *testing.T) {
+	h := start(t, homeDB(t), workDir(t))
+	parent, _ := h.live(t, "s1")
+	h.via["k1"] = parent
+	child, log := h.live(t, "k1")
+	live := h.tab(t, "/sessions/s1/live")
+	decided := h.ask(child, log, "kc", h.dir)
+	data := live.await(t, stream.EventInteraction, `data-state="pending"`, `data-fact="agent">k1#1<`, `data-fact="via">s1<`)
 	iid := iidAttr.FindStringSubmatch(data)[1]
 	if status, body := h.do(t, http.MethodPost, "/interactions/"+url.PathEscape(iid), url.Values{"outcome": {string(human.OutcomeAllowedSession)}}); status != http.StatusNoContent {
 		t.Fatalf("answer = %d %s", status, body)
@@ -88,66 +158,8 @@ func TestGrantEndsWithTheIncarnation(t *testing.T) {
 	if d := <-decided; !d.Approved() || d.Grant == "" {
 		t.Fatalf("decision = %+v", d)
 	}
-	strip.await(t, stream.EventInteraction, `id="grants"`, `hx-delete="/sessions/s1/grants/`)
-	var list []approval.Grant
-	if status, body := h.do(t, http.MethodGet, "/sessions/s1/grants", nil); status != http.StatusOK || json.Unmarshal([]byte(body), &list) != nil || len(list) != 1 {
-		t.Fatalf("grants before the restart = %d %s, want one", status, body)
-	}
-	h.stop()
-
-	h = start(t, path)
-	ref2, log2 := h.live(t, "s1")
-	if status, body := h.do(t, http.MethodGet, "/sessions/s1/grants", nil); status != http.StatusOK || strings.TrimSpace(body) != "[]" {
-		t.Fatalf("grants after the restart = %d %s, want []", status, body)
-	}
-	evs, err := log2.Read(bg, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notices := grantNotices(t, evs)
-	if len(notices) != 1 || !notices[0].Ended || notices[0].ID != list[0].ID || notices[0].Subject != list[0].Subject {
-		t.Fatalf("grant notices = %+v, want %s created and ended", notices, list[0].ID)
-	}
-	h.ask(ref2, log2, "c2", dir)
-	deadline := time.Now().Add(10 * time.Second)
-	for !slices.ContainsFunc(h.reg.PendingAll(), func(it human.Item) bool { return it.Call == "c2" }) {
-		if time.Now().After(deadline) {
-			t.Fatal("the next write under the directory did not ask")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if c, p := h.grants.List(child), h.grants.List(parent); len(c) != 1 || len(p) != 0 {
+		t.Fatalf("grants: child %v, parent %v; want the child's only", c, p)
 	}
 }
 
-// grantNotices folds evs through the grant node definition as the transcript
-// does, and draws each notice.
-func grantNotices(t *testing.T, evs []event.Event) []interaction.GrantFacts {
-	t.Helper()
-	def := interaction.GrantDef()
-	states := map[string][]byte{}
-	var order []string
-	for _, ev := range evs {
-		if !slices.Contains(def.Types, ev.Type()) {
-			continue
-		}
-		id, _, _, ok := def.Match(ev)
-		if !ok {
-			t.Fatalf("%s did not match", ev.Type())
-		}
-		if _, seen := states[id]; !seen {
-			order = append(order, id)
-		}
-		states[id] = def.Fold(states[id], ev)
-	}
-	var out []interaction.GrantFacts
-	for _, id := range order {
-		var f interaction.GrantFacts
-		if err := json.Unmarshal(states[id], &f); err != nil {
-			t.Fatal(err)
-		}
-		if n := def.View(states[id], en); !strings.Contains(string(n.Shell.HTML()), `data-grant="`+id+`"`) {
-			t.Fatalf("notice of %s = %s", id, n.Shell.HTML())
-		}
-		out = append(out, f)
-	}
-	return out
-}

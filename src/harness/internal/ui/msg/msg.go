@@ -272,6 +272,13 @@ const (
 	InteractionAnswer       Key = "interaction.answer"
 	InteractionSessionWide  Key = "interaction.session-wide"
 	InteractionSettled      Key = "interaction.settled"
+	InteractionAgent        Key = "interaction.agent"
+	InteractionVia          Key = "interaction.via"
+	InteractionCall         Key = "interaction.call"
+	InteractionOrigin       Key = "interaction.origin"
+	InteractionReason       Key = "interaction.reason"
+	InteractionMode         Key = "interaction.mode"
+	InteractionScope        Key = "interaction.scope"
 	GrantCreated            Key = "grant.created"
 	GrantEnded              Key = "grant.ended"
 	GrantStrip              Key = "grant.strip"
@@ -367,7 +374,8 @@ var keys = []Key{
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
 	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
 	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
-	InteractionSessionWide, InteractionSettled,
+	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
+	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
 	GrantCreated, GrantEnded, GrantStrip, GrantNone, GrantRevoke,
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,

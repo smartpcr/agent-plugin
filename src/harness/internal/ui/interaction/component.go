@@ -1,12 +1,15 @@
 package interaction
 
 import (
+	"sync/atomic"
+
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
@@ -18,8 +21,9 @@ type GrantSource func() (*approval.Grants, agent.Registry, bool)
 
 // Source is the "interaction" topic (stream.EventInteraction, a State class).
 // Each stream's always-on subscription draws every pending item of the "ui"
-// channel in reg (only the stream's session's on a session stream) when it
-// opens and as items arrive, and redraws an item it drew as the settled row
+// channel in reg (on a session stream only those listed in that session's
+// region: its own agent's and its subagents', by their root) when it opens and
+// as items arrive, and redraws an item it drew as the settled row
 // once it settles, whichever tab answered. A session stream also draws the
 // grant strip of the session's live incarnation and redraws it on each change
 // of the grant table.
@@ -29,7 +33,7 @@ func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
 			if sub.Key() != "" {
 				return nil
 			}
-			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]bool{}}
+			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]*slot{}}
 			changed := a.Changed()
 			var grantChanged chan struct{}
 			if sub.Session() != "" && grants != nil {
@@ -66,36 +70,74 @@ func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
 		}}
 }
 
-// drawer is one subscription's drawing; only its goroutine uses it. drawn
-// holds the items it drew, true once drawn settled.
+// drawer is one subscription's drawing; only its goroutine changes drawn.
+// drawn holds a slot for every item it drew, so an item is drawn pending once.
 type drawer struct {
 	reg   human.Registry
 	a     *Answerer
 	sub   stream.Subscription
-	drawn map[human.ID]bool
+	drawn map[human.ID]*slot
 	strip func()
+}
+
+// slot is one drawn item's region. sent is set by the render that writes the
+// pending form to the tab; the stream coalesces a region to its latest value,
+// so an item settled before its form went out is appended settled instead of
+// replacing an element the tab never had.
+type slot struct {
+	settled bool
+	sent    atomic.Bool
+}
+
+// rooter is the human registry's Root (registry.go): the agent at the end of
+// a Via chain.
+type rooter interface {
+	Root(agent.Ref) (agent.Ref, bool)
+}
+
+// root is the session whose region lists it: its agent's root's, so a
+// subagent's request is listed in the root session's region; its own when the
+// chain has no root.
+func (d *drawer) root(it human.Item) session.ID {
+	if r, ok := d.reg.(rooter); ok {
+		if ref, ok := r.Root(it.To.Agent); ok {
+			return ref.Session
+		}
+	}
+	return it.Session
 }
 
 func (d *drawer) items() {
 	sid := d.sub.Session()
 	for _, it := range d.reg.PendingAll() {
-		if d.drawn[it.ID] || sid != "" && it.Session != sid {
+		if _, seen := d.drawn[it.ID]; seen {
+			continue
+		}
+		root := d.root(it)
+		if sid != "" && root != sid {
 			continue
 		}
 		b, settled, _, ok := d.a.Lookup(it.ID)
 		if !ok || settled {
 			continue
 		}
-		d.drawn[it.ID] = false
-		d.sub.Replace("#"+Region(it.ID), func() (ui.SafeHTML, error) { return Pending(d.sub.Env(), b) })
+		b.Root = root
+		s := &slot{}
+		d.drawn[it.ID] = s
+		d.sub.Replace("#"+Region(it.ID), func() (ui.SafeHTML, error) {
+			s.sent.Store(true)
+			return Pending(d.sub.Env(), b)
+		})
 	}
-	for id, done := range d.drawn {
-		if done {
+	for id, s := range d.drawn {
+		if s.settled {
 			continue
 		}
 		if _, settled, why, _ := d.a.Lookup(id); settled {
-			d.drawn[id] = true
-			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return Settled(d.sub.Env(), id, why) })
+			s.settled = true
+			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) {
+				return Settled(d.sub.Env(), id, why, !s.sent.Swap(true))
+			})
 		}
 	}
 }

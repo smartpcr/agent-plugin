@@ -62,6 +62,19 @@ func (s Subject) canonical() (Subject, error) {
 	return Subject{}, fmt.Errorf("approval: scope kind %q is not directory or application", s.Kind)
 }
 
+// Grantable reports whether an allowed-session answer to a request of kind k
+// (approval when "") naming subject s can create a grant: a consent never can,
+// and s must be a subject a grant can hold (no process id, an application
+// named by provider and app, a directory by its path). An answerer offers the
+// session choice only when it holds.
+func Grantable(k Kind, s *Subject) bool {
+	if k != "" && k != KindApproval || s == nil {
+		return false
+	}
+	_, err := s.canonical()
+	return err == nil
+}
+
 // canonicalPath is p absolute, clean and with links resolved as far as it
 // exists, so a link that points out of a granted directory does not match it.
 func canonicalPath(p string) string {

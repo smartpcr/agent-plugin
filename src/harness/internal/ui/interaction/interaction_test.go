@@ -1,11 +1,20 @@
 package interaction_test
 
 import (
+	"context"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
@@ -86,9 +95,188 @@ func TestAnswererSettles(t *testing.T) {
 	if _, settled, why, ok := a.Lookup("apr-1"); !ok || !settled || why != human.Reason(human.OutcomeDenied) {
 		t.Fatalf("withdrawn item: ok %v settled %v why %s", ok, settled, why)
 	}
-	h, err := interaction.Settled(en, "apr-1", human.Reason(human.OutcomeDenied))
+	h, err := interaction.Settled(en, "apr-1", human.Reason(human.OutcomeDenied), false)
 	if err != nil || !strings.Contains(string(h.HTML()), `data-state="settled"`) || !strings.Contains(string(h.HTML()), "Answered: Deny") {
 		t.Fatalf("settled row = %s, %v", h.HTML(), err)
+	}
+}
+
+// "Allow for this session" is offered only when the approval service could
+// grant the subject (approval.Grantable): never for a consent, a process id or
+// an application missing its provider or app.
+func TestSessionOptionOnlyWhenGrantable(t *testing.T) {
+	app := func(provider, name string, pid int) *approval.Subject {
+		return &approval.Subject{Kind: approval.ScopeApplication, Provider: provider, App: name, PID: pid}
+	}
+	for name, c := range map[string]struct {
+		kind approval.Kind
+		s    *approval.Subject
+		want bool
+	}{
+		"application":          {approval.KindApproval, app("macos", "com.example.App", 0), true},
+		"directory":            {"", &approval.Subject{Kind: approval.ScopeDirectory, Path: "/w/a"}, true},
+		"process id":           {approval.KindApproval, app("macos", "com.example.App", 42), false},
+		"no app":               {approval.KindApproval, app("macos", "", 0), false},
+		"no provider":          {approval.KindApproval, app("", "com.example.App", 0), false},
+		"directory, no path":   {approval.KindApproval, &approval.Subject{Kind: approval.ScopeDirectory}, false},
+		"unknown kind":         {approval.KindApproval, &approval.Subject{Kind: "origin", Path: "/w/a"}, false},
+		"consent with subject": {approval.KindConsent, &approval.Subject{Kind: approval.ScopeDirectory, Path: "/w/a"}, false},
+	} {
+		it := interaction.Build(human.Item{ID: "apr-1", Kind: human.KindApproval, Payload: approval.Prompt{Kind: c.kind, Tool: "t", Subject: c.s}})
+		got := slices.ContainsFunc(it.Options, func(o interaction.Option) bool { return o.Outcome == human.OutcomeAllowedSession })
+		if got != c.want || approval.Grantable(c.kind, c.s) != c.want {
+			t.Errorf("%s: session option %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// Two approvals of the same tool are told apart by their context: the agent,
+// the root it asks through, the call and its parent, the origin, the reason,
+// the sandbox mode, the scope and the display, each escaped.
+func TestApprovalContext(t *testing.T) {
+	draw := func(it human.Item) string {
+		b := interaction.Build(it)
+		b.Root = "root"
+		h, err := interaction.Pending(en, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := kit.Lint(string(h.HTML())); err != nil {
+			t.Errorf("lint: %v\n%s", err, h.HTML())
+		}
+		return string(h.HTML())
+	}
+	a := draw(human.Item{ID: "apr-1", Kind: human.KindApproval, Session: "child", To: human.Audience{Agent: agent.Ref{Session: "child", Incarnation: 2}},
+		Payload: approval.Prompt{Tool: "write", Call: "c1", Parent: "p0", Origin: "model", Reason: "writes <outside>", Display: `{"path":"/w/a/x"}`, Mode: "workspace-write",
+			Subject: &approval.Subject{Kind: approval.ScopeDirectory, Path: "/w/a"}}})
+	b := draw(human.Item{ID: "apr-2", Kind: human.KindApproval, Session: "root", To: human.Audience{Agent: agent.Ref{Session: "root", Incarnation: 1}},
+		Payload: approval.Prompt{Tool: "write", Call: "c2", Origin: "user", Reason: "overwrites", Display: `{"path":"/w/b/y"}`}})
+	for _, frag := range []string{`data-fact="agent">child#2<`, `data-fact="via">root<`, `data-fact="call">c1 ← p0<`, `data-fact="origin">model<`,
+		`data-fact="reason">writes &lt;outside&gt;<`, `data-fact="mode">workspace-write<`, `data-fact="scope">/w/a<`, `/w/a/x`, `>Reason<`, `>Sandbox mode<`} {
+		if !strings.Contains(a, frag) {
+			t.Errorf("first approval lacks %q:\n%s", frag, a)
+		}
+	}
+	for _, frag := range []string{`data-fact="call">c2<`, `data-fact="origin">user<`, `data-fact="reason">overwrites<`, `/w/b/y`} {
+		if !strings.Contains(b, frag) {
+			t.Errorf("second approval lacks %q:\n%s", frag, b)
+		}
+	}
+	for _, frag := range []string{`data-fact="via"`, `data-fact="mode"`, `data-fact="scope"`, `<outside>`} {
+		if strings.Contains(b, frag) || frag == `<outside>` && strings.Contains(a, frag) {
+			t.Errorf("unexpected %q", frag)
+		}
+	}
+}
+
+// pendingOnly is a human registry whose pending items are set by the test.
+type pendingOnly struct {
+	human.Registry
+	mu    sync.Mutex
+	items []human.Item
+}
+
+func (p *pendingOnly) set(items ...human.Item) { p.mu.Lock(); p.items = items; p.mu.Unlock() }
+func (p *pendingOnly) PendingAll() []human.Item {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.items)
+}
+
+// fakeSub is an always-on stream subscription that keeps each region's
+// latest render, as the stream does, until flush writes them.
+type fakeSub struct {
+	ctx     context.Context
+	mu      sync.Mutex
+	pending map[string]func() (ui.SafeHTML, error)
+	calls   map[string]int
+}
+
+func (s *fakeSub) Context() context.Context      { return s.ctx }
+func (s *fakeSub) Principal() access.Principal   { return access.OwnerPrincipal() }
+func (s *fakeSub) Env() ui.Req                   { return en }
+func (s *fakeSub) Key() string                   { return "" }
+func (s *fakeSub) Session() session.ID           { return "" }
+func (s *fakeSub) Delivered() (event.Seq, bool)  { return 0, false }
+func (s *fakeSub) Notify(stream.Event)           {}
+func (s *fakeSub) Replace(region string, render func() (ui.SafeHTML, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending[region] = render
+	s.calls[region]++
+}
+
+func (s *fakeSub) waitCalls(t *testing.T, region string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		got := s.calls[region]
+		s.mu.Unlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s replaced %d times, want %d", region, got, n)
+		}
+	}
+}
+
+func (s *fakeSub) flush(t *testing.T) map[string]string {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]string{}
+	for region, render := range s.pending {
+		h, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[region] = string(h.HTML())
+	}
+	clear(s.pending)
+	return out
+}
+
+// Each item is drawn pending once, however often the answerer changes, and an
+// item settled before its pending form was written (the stream keeps only a
+// region's latest value) is appended settled rather than replacing an element
+// the tab never had.
+func TestPendingDrawnOnce(t *testing.T) {
+	reg, a := &pendingOnly{}, interaction.NewAnswerer()
+	item := func(id human.ID) human.Item {
+		it := writeUnder("/w/a")
+		it.ID = id
+		return it
+	}
+	for _, id := range []human.ID{"a", "b"} {
+		_ = a.Deliver(t.Context(), item(id))
+	}
+	reg.set(item("a"), item("b"))
+	sub := &fakeSub{ctx: t.Context(), pending: map[string]func() (ui.SafeHTML, error){}, calls: map[string]int{}}
+	if err := interaction.Source(reg, a, nil).Open(sub); err != nil {
+		t.Fatal(err)
+	}
+	if out := sub.flush(t); !strings.Contains(out["#ia-a"], `data-state="pending"`) || !strings.Contains(out["#ia-b"], `data-state="pending"`) {
+		t.Fatalf("first draw = %v", out)
+	}
+	a.Withdraw("a", human.Reason(human.OutcomeDenied))
+	reg.set(item("b"))
+	sub.waitCalls(t, "#ia-a", 2)
+	_ = a.Deliver(t.Context(), item("c"))
+	reg.set(item("b"), item("c"))
+	sub.waitCalls(t, "#ia-c", 1)
+	a.Withdraw("c", human.Reason(human.OutcomeAllowedOnce))
+	reg.set(item("b"))
+	sub.waitCalls(t, "#ia-c", 2)
+	out := sub.flush(t)
+	if _, again := out["#ia-b"]; again {
+		t.Errorf("b was drawn again: %s", out["#ia-b"])
+	}
+	if s := out["#ia-a"]; !strings.Contains(s, `data-state="settled"`) || !strings.Contains(s, `hx-swap-oob="true"`) || strings.Contains(s, "beforeend") {
+		t.Errorf("a's settled row is no replacement: %s", s)
+	}
+	if s := out["#ia-c"]; !strings.Contains(s, `data-state="settled"`) || !strings.Contains(s, `hx-swap-oob="beforeend:#interactions"`) || strings.Contains(s, `hx-swap-oob="true"`) {
+		t.Errorf("c, settled before its form was written, is not appended settled: %s", s)
 	}
 }
 
