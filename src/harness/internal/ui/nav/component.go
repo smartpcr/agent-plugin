@@ -2,6 +2,7 @@ package nav
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -12,12 +13,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	sviews "github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // Name is the component's catalogue name.
@@ -124,26 +127,35 @@ var titleFold = title.TitleFold(title.Config{})
 
 // title is sid's title: the title service's for a session it has attached,
 // else the title fold's stored row at head, so a rename shows while the session
-// is live and after it closes.
-func (t *tree) title(ctx context.Context, sid session.ID, head event.Seq) (string, bool) {
+// is live and after it closes. A session the service does not follow, an empty
+// log, or a session gone from the store (deleted since it was listed) has no
+// title and no error; any other failure to read it is an error.
+func (t *tree) title(ctx context.Context, sid session.ID, head event.Seq) (string, error) {
 	if ts, ok := title.Key.Lookup(t.ctx); ok && ts != nil {
-		if v, err := ts.Get(ctx, sid); err == nil {
-			return v.Text, v.Text != ""
+		v, err := ts.Get(ctx, sid)
+		if err == nil {
+			return v.Text, nil
+		}
+		if !herr.Has(err, title.CodeUnavailable) {
+			return "", err
 		}
 	}
 	st, ok := session.StoreKey.Lookup(t.ctx)
 	if !ok || st == nil || head == 0 {
-		return "", false
+		return "", nil
 	}
 	r, err := st.OpenRead(ctx, string(sid))
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	defer func() { _ = r.Close(ctx) }()
 	cps, err := r.Checkpoints(ctx)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	v, _ := sviews.StoredState(titleFold, r.Header(), cps, head)
-	return v.Text, v.Text != ""
+	return v.Text, nil
 }

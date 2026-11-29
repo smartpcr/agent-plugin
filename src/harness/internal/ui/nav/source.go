@@ -103,7 +103,7 @@ func (n *Nav) follow(sub stream.Subscription) {
 	if err != nil {
 		n.d.Log("ui/nav: read the session list: %v", err)
 	}
-	last := n.model(ctx, rq, sid, s)
+	last := n.model(ctx, rq, sid, 0, s)
 	// The delivered cursor raises no event: a session stream looks at it every
 	// Interval as well as on every change.
 	var tick <-chan time.Time
@@ -129,7 +129,7 @@ func (n *Nav) follow(sub stream.Subscription) {
 		if s, err = n.current(ctx); err != nil {
 			continue
 		}
-		next := n.model(ctx, rq, sid, s)
+		next := n.model(ctx, rq, sid, 0, s)
 		n.push(sub, last, next)
 		last = next
 	}

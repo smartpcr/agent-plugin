@@ -92,6 +92,39 @@ type Scope struct {
 	Session, Key string
 	Cursor       uint64
 	Data         any
+
+	written *afterWrite
+}
+
+// afterWrite is what a page's contributions asked to run once the page is
+// written.
+type afterWrite struct {
+	mu  sync.Mutex
+	fns []func()
+}
+
+// AfterWrite runs fn once the full page this scope is drawn into has been
+// written to its response, and never when rendering or writing it fails; it
+// reports false, running nothing, when the scope belongs to no page (a stream's
+// redraw, a region drawn alone).
+func (sc Scope) AfterWrite(fn func()) bool {
+	if sc.written == nil {
+		return false
+	}
+	sc.written.mu.Lock()
+	sc.written.fns = append(sc.written.fns, fn)
+	sc.written.mu.Unlock()
+	return true
+}
+
+func (a *afterWrite) run() {
+	a.mu.Lock()
+	fns := a.fns
+	a.fns = nil
+	a.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 // Contribution is one thing a component places in a region. Order sorts a List
@@ -484,8 +517,9 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	if err != nil {
 		return err
 	}
-	sc := Scope{Session: p.Session, Cursor: p.Cursor}
-	aside := Scope{Session: p.Session, Key: rq.Side, Cursor: p.Cursor}
+	written := &afterWrite{}
+	sc := Scope{Session: p.Session, Cursor: p.Cursor, written: written}
+	aside := Scope{Session: p.Session, Key: rq.Side, Cursor: p.Cursor, written: written}
 	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
 	ind.Hidden = true
 	state, err := ind.HTML(rq)
@@ -505,8 +539,11 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	if err != nil {
 		return err
 	}
-	_, err = b.WriteTo(w)
-	return err
+	if _, err := b.WriteTo(w); err != nil {
+		return err
+	}
+	written.run()
+	return nil
 }
 
 // landmarks are the regions Component declares, the places the layout draws.

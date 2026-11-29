@@ -57,9 +57,10 @@ type Deps struct {
 	// Pending is every session with an interaction waiting for the person.
 	Pending func() []session.ID
 	// Title is a session's persisted title (session/title, or the title fold's
-	// fallback), false when it has none; the row falls back to the list
-	// summary's preview, then to "Untitled session".
-	Title func(ctx context.Context, sid session.ID, head event.Seq) (string, bool)
+	// fallback), "" when it has none; the row falls back to the list summary's
+	// preview, then to "Untitled session". An error is a failed read, not a
+	// missing title: it is logged and the row falls back the same way.
+	Title func(ctx context.Context, sid session.ID, head event.Seq) (string, error)
 	Reads Reads
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
@@ -76,6 +77,28 @@ type Nav struct {
 	mu   sync.Mutex
 	ch   chan struct{}
 	last *snapshot
+	// titleErr is each session's title read failure last logged.
+	titleErr map[session.ID]string
+}
+
+// titleFailed logs sid's failed title read once per distinct error, since the
+// list is read every Interval, and forgets it once a read succeeds.
+func (n *Nav) titleFailed(sid session.ID, err error) {
+	n.mu.Lock()
+	prev, had := n.titleErr[sid]
+	switch {
+	case err == nil:
+		delete(n.titleErr, sid)
+	case !had || prev != err.Error():
+		if n.titleErr == nil {
+			n.titleErr = map[session.ID]string{}
+		}
+		n.titleErr[sid] = err.Error()
+	}
+	n.mu.Unlock()
+	if err != nil && (!had || prev != err.Error()) {
+		n.d.Log("ui/nav: read %s's title: %v", sid, err)
+	}
 }
 
 // New is the list over d.
@@ -152,7 +175,9 @@ func (n *Nav) facts(ctx context.Context) (snapshot, error) {
 			}
 			r := rowFacts{ID: e.ID, Workspace: gf.Workspace, Title: e.Summary.Preview, Head: e.Events, Pending: pending[e.ID]}
 			if n.d.Title != nil {
-				if t, ok := n.d.Title(ctx, e.ID, e.Events); ok && t != "" {
+				t, err := n.d.Title(ctx, e.ID, e.Events)
+				n.titleFailed(e.ID, err)
+				if err == nil && t != "" {
 					r.Title = t
 				}
 			}
@@ -235,8 +260,10 @@ func elemID(prefix, id string) string {
 }
 
 // model is what rq's principal sees of s, with current the session the page
-// shows.
-func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, s snapshot) listView {
+// shows and drawn the cursor the page draws current through (0 for none): a
+// page drawing current through its head shows it read, as the page records it
+// once written, while a record past drawn leaves it Unread.
+func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn uint64, s snapshot) listView {
 	p := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
 	var sessions, workspaces access.Filter
 	if n.d.Access != nil {
@@ -263,7 +290,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, s snapsh
 			}
 			f := Facts{Pending: r.Pending, Running: r.Running}
 			if n.d.Reads != nil {
-				f.Unread = n.d.Reads.Unread(who, r.ID, r.Head)
+				f.Unread = n.d.Reads.Unread(who, r.ID, r.Head) && !(r.ID == current && drawn >= uint64(r.Head))
 			}
 			rv := rowView{ID: elemID("sess", string(r.ID)), Session: r.ID, Href: "/sessions/" + url.PathEscape(string(r.ID)),
 				Title: kit.Verbatim(r.Title), Status: StatusOf(f), Current: r.ID == current}
@@ -283,20 +310,23 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, s snapsh
 
 // Render is the list's shell contribution to shell.nav, read now and drawn for
 // rq with the page's session current. Drawn into a full session page (the
-// scope carries the page's Cursor), it first records the session read through
-// the last record the page drew, so a page that never opens its stream is read
-// too; a stream's redraw has no cursor and records nothing.
+// scope carries the page's Cursor), it records the session read through the
+// last record the page drew once the shell has written the page, so a page
+// that never opens its stream is read too, and a page that fails to render or
+// to reach the browser is not; a stream's redraw records nothing.
 func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 	sid := session.ID(sc.Session)
 	if sid != "" && sc.Cursor > 0 && n.d.Reads != nil {
-		who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
-		if err := n.d.Reads.Opened(ctx, who, sid, event.Seq(sc.Cursor-1)); err != nil {
-			n.d.Log("ui/nav: record %s read: %v", sid, err)
-		}
+		who, seq := reading.Principal(rq.Principal.Kind, rq.Principal.ID), event.Seq(sc.Cursor-1)
+		sc.AfterWrite(func() {
+			if err := n.d.Reads.Opened(context.WithoutCancel(ctx), who, sid, seq); err != nil {
+				n.d.Log("ui/nav: record %s read: %v", sid, err)
+			}
+		})
 	}
 	s, err := n.facts(ctx)
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return views.List.HTML(rq, n.model(ctx, rq, sid, s))
+	return views.List.HTML(rq, n.model(ctx, rq, sid, sc.Cursor, s))
 }

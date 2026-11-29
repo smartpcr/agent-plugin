@@ -2,7 +2,9 @@ package nav_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -150,6 +152,68 @@ func newNav(l *list, r *reads, interval time.Duration) *nav.Nav {
 }
 
 var ownerReq = ui.Principal{Kind: access.KindOwner}
+
+// A title that fails to read is logged once per distinct failure, not every
+// poll, and its row falls back to the preview; a good read draws the title and
+// forgets the failure, so the next one is logged again.
+func TestAFailedTitleIsLoggedAndFallsBack(t *testing.T) {
+	l, r := fixture()
+	var mu sync.Mutex
+	var logs []string
+	var titleErr error
+	n := nav.New(nav.Deps{
+		Sessions: func() (nav.Lister, bool) { return l, true },
+		Access:   func() (access.Service, bool) { return access.NewService(nil), true },
+		Running:  l.isRunning, Pending: l.pendingAll, Reads: r,
+		Title: func(_ context.Context, sid session.ID, _ event.Seq) (string, error) {
+			if sid != "a2" {
+				return "", nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if titleErr != nil {
+				return "", titleErr
+			}
+			return "renamed docs", nil
+		},
+		Log: func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
+	})
+	draw := func() string {
+		t.Helper()
+		h, err := n.Render(context.Background(), ui.Req{Lang: "en", Principal: ownerReq}, shell.Scope{}, ui.SafeHTML{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(h.HTML())
+	}
+	logged := func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(logs) }
+	titleErr = errors.New("disk I/O error")
+	for i := 0; i < 3; i++ {
+		if got := draw(); !strings.Contains(got, ">write docs</a>") {
+			t.Fatalf("a failed title does not fall back to the preview:\n%s", got)
+		}
+	}
+	if got := logged(); len(got) != 1 || !strings.Contains(got[0], "a2") || !strings.Contains(got[0], "disk I/O error") {
+		t.Fatalf("three failed reads logged %q, want one naming a2 and the error", got)
+	}
+	mu.Lock()
+	titleErr = nil
+	mu.Unlock()
+	if got := draw(); !strings.Contains(got, ">renamed docs</a>") {
+		t.Fatalf("a good read does not draw the title:\n%s", got)
+	}
+	mu.Lock()
+	titleErr = errors.New("disk I/O error")
+	mu.Unlock()
+	draw()
+	if got := logged(); len(got) != 2 {
+		t.Fatalf("a failure after a good read logged %q, want it logged again", got)
+	}
+}
 
 // #nav-list draws two workspaces with a pending, a running and an unread session
 // in each, in English and Chinese, as the committed golden (TC-08g).

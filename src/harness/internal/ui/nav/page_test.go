@@ -2,6 +2,7 @@ package nav_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,8 +51,25 @@ type site struct {
 	db     *sqlite.Store
 	titles *title.Service
 	hub    stream.Hub
+	shell  shell.Shell
 	s1     session.Handle
 	ws     workspace.Workspace
+}
+
+// appendRecord appends user message i to h.
+func appendRecord(t *testing.T, h session.Handle, i int) {
+	t.Helper()
+	m, err := vocab.RestoreMessage(fmt.Sprint("m", i), vocab.RoleUser, nil, vocab.TextBlock("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Append(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func serveSite(t *testing.T) *site {
@@ -86,17 +104,7 @@ func serveSite(t *testing.T) *site {
 	}
 	t.Cleanup(func() { _ = h.Close(bg) })
 	for i := 0; i < 2; i++ {
-		m, err := vocab.RestoreMessage(fmt.Sprint("m", i), vocab.RoleUser, nil, vocab.TextBlock("hello"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := h.Append(bg, d); err != nil {
-			t.Fatal(err)
-		}
+		appendRecord(t, h, i)
 	}
 	q := query.New(st, query.WithWorkspaces(reg))
 	var origin string
@@ -147,7 +155,7 @@ func serveSite(t *testing.T) *site {
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return &site{srv: srv, db: st, titles: ts, hub: hub, ws: ws, s1: h}
+	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, ws: ws, s1: h}
 }
 
 func (s *site) get(t *testing.T, path string) string {
@@ -192,6 +200,43 @@ func TestOpeningTheSessionPageRecordsItRead(t *testing.T) {
 	}
 	if reads.Unread(ownerWho, "s1", 2) || !reads.Unread(ownerWho, "s1", 3) {
 		t.Fatal("s1 is not read at its head, or not Unread past it")
+	}
+}
+
+// pageFail refuses every write, as a response whose browser has gone.
+type pageFail struct{}
+
+func (pageFail) Write([]byte) (int, error) { return 0, errors.New("browser gone") }
+
+// A session page that never reaches the browser records nothing: s1's reading
+// record keeps its earlier seq and s1 stays Unread; the page written records it.
+func TestAnUndeliveredPageKeepsTheReadingRecord(t *testing.T) {
+	s := serveSite(t)
+	bg := context.Background()
+	s.get(t, "/sessions/s1")
+	appendRecord(t, s.s1, 2)
+	p := access.OwnerPrincipal()
+	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: p.Kind, ID: p.ID}, FormToken: "form-p1"}
+	page := shell.Page{Title: "s1", Session: "s1", Cursor: 3}
+	if err := s.shell.Render(bg, pageFail{}, rq, page); err == nil {
+		t.Fatal("a failed write reported no error")
+	}
+	reads, err := reading.Open(bg, kv.DB(s.db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := reads.Get(ownerWho, "s1"); !ok || rec.Seq != 1 || !reads.Unread(ownerWho, "s1", 3) {
+		t.Fatalf("after an undelivered page s1's record = %+v %v, want seq 1 and Unread", rec, ok)
+	}
+	var b strings.Builder
+	if err := s.shell.Render(bg, &b, rq, page); err != nil {
+		t.Fatal(err)
+	}
+	if reads, err = reading.Open(bg, kv.DB(s.db)); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := reads.Get(ownerWho, "s1"); rec.Seq != 2 || reads.Unread(ownerWho, "s1", 3) {
+		t.Fatalf("after the written page s1's record = %+v, want seq 2", rec)
 	}
 }
 
