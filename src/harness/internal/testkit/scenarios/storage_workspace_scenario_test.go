@@ -676,8 +676,12 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		var added storageWorkspaceView
-		if code, body := c.call(http.MethodPost, "/workspaces", url.Values{"path": {w1}, "adopt": {"1"}}, &added); code != http.StatusOK || added.ID == "" {
-			t.Fatalf("(2) POST /workspaces answered %d: %s", code, body)
+		addCode, addBody := c.call(http.MethodPost, "/workspaces", url.Values{"path": {w1}, "adopt": {"1"}}, &added)
+		// The visibility bound runs from A's answer, so A's own checks below
+		// spend B's budget rather than extending it.
+		addedAt := time.Now()
+		if addCode != http.StatusOK || added.ID == "" {
+			t.Fatalf("(2) POST /workspaces answered %d: %s", addCode, addBody)
 		}
 		if filepath.Clean(added.Path) != filepath.Clean(realW1) {
 			t.Fatalf("(2) workspace %s has path %q, want w1 %q", added.ID, added.Path, realW1)
@@ -689,11 +693,11 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 		if code, body := c.call(http.MethodGet, "/sessions", nil, &page); code != http.StatusOK || !slices.ContainsFunc(page.Sessions, inW1) {
 			t.Fatalf("(2) A's GET /sessions answered %d without session %s in workspace %s: %s", code, sid, added.ID, body)
 		}
-		listed, err := storageVisibleWithin(storageListWithin, 100*time.Millisecond, listB, func(l storageListing) bool {
+		listed, err := storageVisibleWithin(storageListWithin-time.Since(addedAt), 100*time.Millisecond, listB, func(l storageListing) bool {
 			return slices.Contains(l.Workspaces, added.ID) && l.Sessions[sid].Workspace == added.ID
 		})
 		if err != nil {
-			t.Fatalf("(2) B did not list workspace %s with session %s in it within %s: %v; last listing %+v", added.ID, sid, storageListWithin, err, listed)
+			t.Fatalf("(2) B did not list workspace %s with session %s in it within %s of A's answer: %v; last listing %+v", added.ID, sid, storageListWithin, err, listed)
 		}
 
 		b := &dshHost{Host: s.Spawn(nil, "--home", root, "headless", "--session", sid, longPrompt)}
