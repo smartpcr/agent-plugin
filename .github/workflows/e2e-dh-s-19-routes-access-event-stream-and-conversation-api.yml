@@ -565,8 +565,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/e2e-lab"
           log="$RUNNER_TEMP/e2e-lab/guarded-shared-state-lab-wsl.txt"
           { echo "commit ${GITHUB_SHA}"; uname -a; claude --version; } | tee "$log"
+          # DSH_E2E_LAB=wsl selects every scenario (tags ""), including the strict
+          # @pending-impl ephemeral one that fails by design until DH-D-STORAGE-7,
+          # so -run narrows this job to the lab scenario's subtest only.
           go -C src/harness test -tags e2e -count=1 -v -timeout 80m \
-            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario$' \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario$/^Web_host_and_command_line_share_machine_state$' \
             ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -qE -- '--- SKIP|lab scenario not run|^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "the lab scenario did not run in full on the lab"; exit 1; fi
           grep -qE -- '--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario/Web_host_and_command_line_share_machine_state \(' "$log" || { echo "the guarded DH-E-STORAGE-1 lab scenario did not pass"; exit 1; }
