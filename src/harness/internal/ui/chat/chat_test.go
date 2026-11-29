@@ -276,14 +276,16 @@ func TestStreamedInsertKeepsPositions(t *testing.T) {
 	}
 
 	// Turn 3 streams in after the recording: two answers around a tool call,
+	// then a reasoning node (the C81 kind the replay transport cannot stream),
 	// its turn still open, then its end.
 	nodes := append(r.rows(t, r.head),
 		node(transcript.KindTurn, 100, `{"Turn":3,"Reason":""}`),
 		node(transcript.KindUser, 101, `{"text":"again"}`),
 		node(transcript.KindAssistant, 102, `{"text":"First."}`),
 		node("tool", 103, `"tool/call"`),
-		node(transcript.KindAssistant, 104, `{"text":"Second."}`))
-	k0 := len(nodes) - 5
+		node(transcript.KindAssistant, 104, `{"text":"Second."}`),
+		node("reasoning", 105, `"reasoning"`))
+	k0 := len(nodes) - 6
 	for _, p := range allPrefs {
 		for k := k0; k < len(nodes); k++ {
 			before, after := Plan(nodes[:k], p), Plan(nodes[:k+1], p)
@@ -303,9 +305,17 @@ func TestStreamedInsertKeepsPositions(t *testing.T) {
 				t.Errorf("%+v: the turn end moved row %+v to %+v", p, open[i], end[i])
 			}
 		}
-		wantFirst := ""
+		wantFirst, wantWork := "", ""
 		if p == (Prefs{Folded, FinalReplies}) {
 			wantFirst = Group(3)
+		}
+		if p.WorkDetails != Verbose {
+			wantWork = Group(3)
+		}
+		for _, rows := range [][]Row{open, end} {
+			if rr := rows[k0+5]; rr.Pos != Process || rr.Hidden || rr.Group != wantWork {
+				t.Errorf("%+v: reasoning row %+v, want a visible process row in %q", p, rr, wantWork)
+			}
 		}
 		if end[k0+2].Group != wantFirst || end[k0+4].Group != "" {
 			t.Errorf("%+v: at turn end the answers are in %q and %q, want %q and none", p, end[k0+2].Group, end[k0+4].Group, wantFirst)
