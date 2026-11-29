@@ -213,5 +213,16 @@
   "theme.font.system": "系统",
   "theme.font.serif": "衬线",
   "theme.font.mono": "等宽",
-  "theme.apply": "应用"
+  "theme.apply": "应用",
+  "composer.label": "消息编辑器",
+  "composer.message": "消息",
+  "composer.send": "发送",
+  "composer.continue": "继续",
+  "composer.cancel": "停止",
+  "composer.waiting": "正在等待回复：",
+  "composer.stale": "另一个标签页已保存：",
+  "composer.unsaved": "未保存；已保留在此标签页，正在重试。",
+  "composer.attachments": "附件",
+  "keys.composer.submit": "发送消息（Enter）",
+  "keys.composer.newline": "换行"
 }
