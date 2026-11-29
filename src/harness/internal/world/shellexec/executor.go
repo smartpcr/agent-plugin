@@ -36,6 +36,9 @@ type Executor struct {
 	opts   Options
 }
 
+// startProcess is the one starter (C38); a test swaps it to see the Spec.
+var startProcess = subprocess.Start
+
 // New returns the executor of shell.
 func New(shell Shell, o Options) (*Executor, error) {
 	if shell == nil || !shell.Dialect().Valid() {
@@ -124,7 +127,7 @@ func (e *Executor) Start(ctx context.Context, req Request) (*Execution, error) {
 	if err != nil {
 		return nil, err
 	}
-	x := &Execution{req: r, program: e.shell.Program(), started: time.Now(), done: make(chan struct{})}
+	x := &Execution{req: r, program: e.shell.Program(), resources: e.limits.Resources, started: time.Now(), done: make(chan struct{})}
 	argv, err := e.shell.Argv(r.Command, x.scratchDir)
 	if err != nil {
 		return x.fail(err), nil
@@ -154,7 +157,7 @@ func (e *Executor) Start(ctx context.Context, req Request) (*Execution, error) {
 	run, stop := context.WithCancelCause(context.WithoutCancel(ctx))
 	x.run, x.stop = run, stop
 	unwatch := context.AfterFunc(ctx, func() { x.cancel(context.Cause(ctx)) })
-	p, err := subprocess.Start(run, subprocess.Spec{
+	p, err := startProcess(run, subprocess.Spec{
 		Argv:   argv,
 		Dir:    r.Dir,
 		Env:    env,
@@ -163,6 +166,7 @@ func (e *Executor) Start(ctx context.Context, req Request) (*Execution, error) {
 		Grace:  e.limits.Grace,
 		Drain:  e.limits.Drain,
 		Launch: plan,
+		Limits: e.limits.Resources.Spec(),
 	})
 	if err != nil {
 		unwatch()
@@ -233,6 +237,13 @@ type Outcome struct {
 	Stdout, Stderr subprocess.Collected
 	// Confinement is what the launch plan was confirmed under; zero for Failed.
 	Confinement sandbox.Confinement
+	// Owner is the tree owner that held the command's tree; zero for Failed.
+	Owner subprocess.Owner
+	// Limits is what that owner did with Resources, read once the tree is
+	// gone; zero for Failed.
+	Limits subprocess.LimitsReport
+	// Resources are the caps the run asked for (Limits.Resources).
+	Resources Resources
 	// Duration is from Start to the end of the run.
 	Duration time.Duration
 	// Timeout is the resolved timeout the run had.
@@ -247,9 +258,10 @@ type Outcome struct {
 // Execution is one started command. Its foreground result (Wait) and its
 // background reads (Reader) are views of the same process.
 type Execution struct {
-	req     Request
-	program Program
-	started time.Time
+	req       Request
+	program   Program
+	resources Resources
+	started   time.Time
 
 	proc           *subprocess.Process
 	stdout, stderr *subprocess.Collector
@@ -270,6 +282,9 @@ type Execution struct {
 
 // Request is the resolved request the execution runs.
 func (x *Execution) Request() Request { return x.req }
+
+// Resources are the caps the execution's tree was asked to run under.
+func (x *Execution) Resources() Resources { return x.resources }
 
 // Program is the shell program the execution runs.
 func (x *Execution) Program() Program { return x.program }
@@ -404,7 +419,7 @@ func (x *Execution) fail(err error) *Execution {
 	if cerr := x.cleanup(); cerr != nil {
 		err = errors.Join(err, cerr)
 	}
-	x.outcome = Outcome{Kind: Failed, ExitCode: -1, Duration: time.Since(x.started), Timeout: x.req.Timeout, Err: err}
+	x.outcome = Outcome{Kind: Failed, ExitCode: -1, Duration: time.Since(x.started), Timeout: x.req.Timeout, Resources: x.resources, Err: err}
 	close(x.done)
 	return x
 }
@@ -434,6 +449,8 @@ func (x *Execution) watch(cancelTimer context.CancelFunc) {
 	if err := p.StopTree(context.Background(), 0); err != nil {
 		o.Err = err
 	}
+	// The owner and what it did with the caps are read once the tree is gone.
+	o.Owner, o.Limits, o.Resources = p.Owner(), p.Limits(), x.resources
 	x.stop(nil)
 	o.Stdout, o.Stderr = x.stdout.Collected(), x.stderr.Collected()
 	if err := x.cleanup(); err != nil && o.Err == nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -559,6 +560,147 @@ func TestOutputPastTheRingIsSpilled(t *testing.T) {
 		}
 		if past != (out.Spill != nil) || past && out.Spill.Bytes != int64(c.bytes) {
 			t.Fatalf("%q under a %d-byte ring: spill = %+v; want the whole stream spilled exactly when cut", c.command, ring, out.Spill)
+		}
+	}
+}
+
+// TestResultReportsOwnerAndLimits (E2E-G5-03): for each owner rung and limit
+// state the process reports, the bash and the pwsh result name the owner by
+// the area's vocabulary with exact and fallback, echo the limit state, its
+// detail and the requested caps, and place owner and limits right after
+// confinement in the model's text; every other field is as without them.
+func TestResultReportsOwnerAndLimits(t *testing.T) {
+	asked := shellexec.Resources{MemoryBytes: 268435456, Processes: 64}
+	for _, c := range []struct {
+		owner subprocess.Owner
+		lim   subprocess.LimitsReport
+		res   shellexec.Resources
+		kind  string
+	}{
+		{subprocess.Owner{Kind: subprocess.JobObject, Exact: true}, subprocess.LimitsReport{State: subprocess.LimitsEnforced, Detail: "memory=268435456, processes=64"}, asked, "job-object"},
+		{subprocess.Owner{Kind: subprocess.ControlGroup, Exact: true}, subprocess.LimitsReport{State: subprocess.LimitsPartial, Detail: "memory.max=268435456; pids not delegated"}, asked, "cgroup"},
+		{subprocess.Owner{Kind: subprocess.ProcessGroup, Fallback: "no delegated control group"}, subprocess.LimitsReport{State: subprocess.LimitsUnavailable, Detail: "a process group has no limits"}, asked, "process-group"},
+		{subprocess.Owner{Kind: subprocess.JobObject, Exact: true}, subprocess.LimitsReport{State: subprocess.LimitsNone}, shellexec.Resources{}, "job-object"},
+	} {
+		for _, d := range []shellexec.Dialect{shellexec.Bash, shellexec.Pwsh} {
+			name := fmt.Sprintf("%s/%s/%s", d, c.kind, c.lim.State)
+			req := shellexec.Request{Shell: d, Command: "true", Dir: t.TempDir(), Description: "probe", Policy: sandboxtest.Policy(sandbox.DangerFullAccess)}
+			base := shellexec.Outcome{
+				Kind: shellexec.Exited, ExitCode: 0, Timeout: time.Second, Duration: 5 * time.Millisecond,
+				Stdout:      subprocess.Collected{Tail: []byte("hi\n"), Written: 3},
+				Confinement: sandbox.Confinement{State: sandbox.StateUnconfined, Backend: sandbox.BackendNone},
+			}
+			o := base
+			o.Owner, o.Limits, o.Resources = c.owner, c.lim, c.res
+			prog := shellexec.Program{Path: "/bin/sh", Edition: "fake"}
+			r := shelltools.ResultOf(d, req, prog, req.Policy, o, 64)
+			want := shelltools.ResultOwner{Kind: c.kind, Exact: c.owner.Exact, Fallback: c.owner.Fallback}
+			if r.Owner != want {
+				t.Errorf("%s: owner = %+v, want %+v", name, r.Owner, want)
+			}
+			wantLim := shelltools.ResultLimits{State: string(c.lim.State), Detail: c.lim.Detail, MemoryBytes: c.res.MemoryBytes, Processes: c.res.Processes}
+			if r.Limits != wantLim {
+				t.Errorf("%s: limits = %+v, want %+v", name, r.Limits, wantLim)
+			}
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(raw)
+			conf := strings.Index(text, `"confinement":{`)
+			tail := fmt.Sprintf(`},"owner":{"kind":%q,"exact":%v`, c.kind, c.owner.Exact)
+			if conf < 0 || !strings.HasPrefix(text[conf+strings.Index(text[conf:], "}"):], tail) {
+				t.Errorf("%s: owner does not follow confinement: %s", name, text)
+			}
+			if !strings.Contains(text, fmt.Sprintf(`},"limits":{"state":%q`, c.lim.State)) ||
+				!strings.Contains(text, fmt.Sprintf(`"memoryBytes":%d,"processes":%d}`, c.res.MemoryBytes, c.res.Processes)) ||
+				strings.Index(text, `"limits":`) < strings.Index(text, `"owner":`) {
+				t.Errorf("%s: limits do not follow owner: %s", name, text)
+			}
+			plain := shelltools.ResultOf(d, req, prog, req.Policy, base, 64)
+			r.Owner, r.Limits = shelltools.ResultOwner{}, shelltools.ResultLimits{}
+			if !reflect.DeepEqual(r, plain) {
+				t.Errorf("%s: the other fields changed:\n got %+v\nwant %+v", name, r, plain)
+			}
+		}
+	}
+	for k, want := range map[subprocess.OwnerKind]string{
+		subprocess.JobObject: "job-object", subprocess.ControlGroup: "cgroup", subprocess.ProcessGroup: "process-group", subprocess.Detached: "detached",
+	} {
+		if got := shelltools.OwnerKind(k); got != want {
+			t.Errorf("OwnerKind(%s) = %q, want %q", k, got, want)
+		}
+	}
+}
+
+// TestRealOwnerRungOnTheGateHost (E2E-G5-04): a real command with resources
+// set reports the owner rung and the limit state of the host it ran on: a
+// job object with the caps enforced on Windows; on Linux a control group
+// that took caps, else the process group with the caps unavailable. The row
+// fails, never skips, where its shell is required.
+func TestRealOwnerRungOnTheGateHost(t *testing.T) {
+	h := shellexec.LocalHost(os.Environ())
+	res := shellexec.Resources{MemoryBytes: 1 << 30, Processes: 64}
+	opts := shellexec.Options{Sandbox: localSandbox(t), Env: builder()}
+	var (
+		e       *shellexec.Executor
+		name    string
+		command string
+		err     error
+	)
+	if runtime.GOOS == "windows" {
+		p, ferr := pwsh.Find("", false, h)
+		if ferr != nil {
+			t.Fatalf("pwsh is required on the Windows lane: %v", ferr)
+		}
+		e, err = pwsh.New(pwsh.Config{Path: p.Path, Resources: res}, h, opts)
+		name, command = shelltools.PwshName, "Write-Output hi"
+	} else {
+		if _, ferr := bash.Find("", h); ferr != nil {
+			if runtime.GOOS == "linux" {
+				t.Fatalf("bash is required on the Linux lane: %v", ferr)
+			}
+			t.Skipf("no bash on this lane: %v", ferr)
+		}
+		e, err = bash.New(bash.Config{Timeout: 60 * time.Second, Resources: res}, h, opts)
+		name, command = shelltools.BashName, "echo hi"
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := shellexec.NewRegistry()
+	if _, err := reg.Register(e); err != nil {
+		t.Fatal(err)
+	}
+	got, logged := newRig(t, reg, sandbox.DangerFullAccess).run(name, map[string]any{"command": command})
+	if got.IsError {
+		t.Fatalf("%q: %s", command, got.Text)
+	}
+	out := got.Value.(shelltools.Result)
+	if out.Limits.MemoryBytes != res.MemoryBytes || out.Limits.Processes != res.Processes {
+		t.Fatalf("limits = %+v, want the caps %+v echoed", out.Limits, res)
+	}
+	switch kind := shelltools.OwnerKind(subprocess.TreeOwner().Kind); {
+	case runtime.GOOS == "windows":
+		if out.Owner.Kind != shelltools.OwnerJobObject || !out.Owner.Exact || out.Limits.State != string(subprocess.LimitsEnforced) {
+			t.Fatalf("owner %+v, limits %+v; want an exact job-object with the caps enforced", out.Owner, out.Limits)
+		}
+	case kind == shelltools.OwnerCgroup:
+		if out.Owner.Kind != kind || !out.Owner.Exact ||
+			(out.Limits.State != string(subprocess.LimitsEnforced) && out.Limits.State != string(subprocess.LimitsPartial)) {
+			t.Fatalf("owner %+v, limits %+v; want an exact cgroup that took the caps", out.Owner, out.Limits)
+		}
+	default:
+		if out.Owner.Kind != shelltools.OwnerProcessGroup || out.Owner.Exact || out.Limits.State != string(subprocess.LimitsUnavailable) {
+			t.Fatalf("owner %+v, limits %+v; want the process group with the caps unavailable", out.Owner, out.Limits)
+		}
+	}
+	for _, want := range []string{
+		fmt.Sprintf(`\"owner\":{\"kind\":\"%s\"`, out.Owner.Kind),
+		fmt.Sprintf(`\"limits\":{\"state\":\"%s\"`, out.Limits.State),
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("the logged result lacks %s: %s", want, logged)
 		}
 	}
 }

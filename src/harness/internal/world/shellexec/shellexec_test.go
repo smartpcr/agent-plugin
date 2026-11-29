@@ -18,6 +18,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
@@ -510,5 +512,92 @@ func TestReasonsAreValid(t *testing.T) {
 		if !r.Valid() {
 			t.Errorf("reason %q is not valid", r)
 		}
+	}
+}
+
+// recordSpecs swaps the starter for one that records each Spec and then
+// starts it for real.
+func recordSpecs(t *testing.T) *[]subprocess.Spec {
+	t.Helper()
+	var specs []subprocess.Spec
+	t.Cleanup(shellexec.SwapStart(func(ctx context.Context, s subprocess.Spec) (*subprocess.Process, error) {
+		specs = append(specs, s)
+		return subprocess.Start(ctx, s)
+	}))
+	return &specs
+}
+
+// TestResourcesReachTheSpawnSpec (E2E-G5-01): the resources of a bash.Config
+// and a pwsh.Config reach the subprocess.Spec of every command and the
+// outcome; no resources is the zero Limits, as before.
+func TestResourcesReachTheSpawnSpec(t *testing.T) {
+	asked := shellexec.Resources{MemoryBytes: 268435456, Processes: 64}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := shellexec.LocalHost(os.Environ())
+	if sh, err := bash.NewShell(bash.Config{Path: exe, Resources: asked}, h); err != nil || sh.Limits().Resources != asked {
+		t.Fatalf("bash.NewShell = %v; want Limits().Resources %+v", err, asked)
+	}
+	if sh, err := pwsh.NewShell(pwsh.Config{Path: exe, Resources: asked}, h); err != nil || sh.Limits().Resources != asked {
+		t.Fatalf("pwsh.NewShell = %v; want Limits().Resources %+v", err, asked)
+	}
+	for name, c := range map[string]struct {
+		limits shellexec.Limits
+		want   subprocess.Limits
+	}{
+		"bash":         {bash.Config{Resources: asked}.Limits(), subprocess.Limits{MemoryBytes: 268435456, Processes: 64}},
+		"pwsh":         {pwsh.Config{Resources: asked}.Limits(), subprocess.Limits{MemoryBytes: 268435456, Processes: 64}},
+		"bash, none":   {bash.Config{}.Limits(), subprocess.Limits{}},
+		"pwsh, none":   {pwsh.DefaultConfig().Limits(), subprocess.Limits{}},
+		"memory alone": {bash.Config{Resources: shellexec.Resources{MemoryBytes: 1 << 30}}.Limits(), subprocess.Limits{MemoryBytes: 1 << 30}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			specs := recordSpecs(t)
+			c.limits.Grace = 100 * time.Millisecond
+			e := newExecutor(t, &fakeShell{limits: c.limits}, nil)
+			o := wait(t, start(t, e, shellexec.Request{Command: "exit3"}))
+			if len(*specs) != 1 || (*specs)[0].Limits != c.want {
+				t.Fatalf("specs = %+v, want one with Limits %+v", *specs, c.want)
+			}
+			if o.Kind != shellexec.Exited || o.Resources.Spec() != c.want {
+				t.Fatalf("Outcome = %+v, want exited with resources %+v", o, c.want)
+			}
+			if o.Owner.Kind == "" || o.Limits.State == "" {
+				t.Fatalf("Outcome owner %+v, limits %+v: want both reported", o.Owner, o.Limits)
+			}
+			if c.want.IsZero() && o.Limits.State != subprocess.LimitsNone {
+				t.Fatalf("no resources gave limits %v, want none", o.Limits)
+			}
+		})
+	}
+}
+
+// TestNegativeResourcesRefused (E2E-G5-02): a negative cap is
+// shellexec/bad-limits, from Validate and from every constructor.
+func TestNegativeResourcesRefused(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := shellexec.LocalHost(os.Environ())
+	o := shellexec.Options{Sandbox: newService(t), Env: hostEnv{}}
+	for _, r := range []shellexec.Resources{{MemoryBytes: -1}, {Processes: -1}, {MemoryBytes: -1, Processes: 8}} {
+		if err := (shellexec.Limits{Resources: r}).WithDefaults().Validate(); herr.Kind(err) != shellexec.ReasonBadLimits {
+			t.Errorf("%+v: Validate = %v, want %s", r, err, shellexec.ReasonBadLimits)
+		}
+		if _, err := shellexec.New(&fakeShell{path: exe, limits: shellexec.Limits{Resources: r}}, o); herr.Kind(err) != shellexec.ReasonBadLimits {
+			t.Errorf("%+v: New = %v, want %s", r, err, shellexec.ReasonBadLimits)
+		}
+		if _, err := bash.New(bash.Config{Path: exe, Resources: r}, h, o); herr.Kind(err) != shellexec.ReasonBadLimits {
+			t.Errorf("%+v: bash.New = %v, want %s", r, err, shellexec.ReasonBadLimits)
+		}
+		if _, err := pwsh.New(pwsh.Config{Path: exe, Resources: r}, h, o); herr.Kind(err) != shellexec.ReasonBadLimits {
+			t.Errorf("%+v: pwsh.New = %v, want %s", r, err, shellexec.ReasonBadLimits)
+		}
+	}
+	if err := (shellexec.Limits{Resources: shellexec.Resources{MemoryBytes: 1, Processes: 1}}).WithDefaults().Validate(); err != nil {
+		t.Errorf("positive caps: Validate = %v", err)
 	}
 }
