@@ -702,13 +702,37 @@ func TestSeededTreeFailsTheWebRules(t *testing.T) {
 	}
 }
 
-// TestNoHTMLConversionOutsideUI is archtest rule 2 over the real harness module:
-// no non-test file outside internal/ui converts text to template.HTML or its kin,
-// or to ui.SafeHTML (TC-10s).
+// goLoad runs `go list -export -deps -json patterns` in dir: the ephemeral package
+// loader rule 2 type-checks over, with every dependency's export data built.
+func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
+	t.Helper()
+	tool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("the go tool is required: %v", err)
+	}
+	cmd := exec.Command(tool, append([]string{"list", "-export", "-deps", "-json"}, patterns...)...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list in %s: %v\n%s", dir, err, stderr.String())
+	}
+	pkgs, err := ParseLoaded(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkgs
+}
+
+// TestNoHTMLConversionOutsideUI is archtest rule 2 over the real harness module,
+// type-checked: no non-test file outside internal/ui converts to template.HTML or
+// its kin, or to ui.SafeHTML, or instantiates a generic at one (TC-10s).
 //
 //dsh:test DH-T-UICORE-1
 func TestNoHTMLConversionOutsideUI(t *testing.T) {
-	found, err := SafeHTMLForgeries(os.DirFS(moduleDirs[HarnessModule]))
+	dir := moduleDirs[HarnessModule]
+	found, err := SafeHTMLForgeries(dir, goLoad(t, dir, "./..."))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -717,16 +741,21 @@ func TestNoHTMLConversionOutsideUI(t *testing.T) {
 	}
 }
 
-// TestSeededTreeFailsRule2 is the stage scenario "SafeHTML cannot be forged": over
-// testdata/safehtml, rule 2 reports exactly the lines marked "// seeded:" --
-// among them a template.HTML conversion in internal/ui/nav -- and nothing in
-// internal/ui itself, an empty SafeHTML literal or a test file.
+// TestSeededTreeFailsRule2 is the stage scenario "SafeHTML cannot be forged": the
+// compilable seeded packages of testdata/safehtml, loaded by the go tool and
+// type-checked, report exactly the lines marked "// seeded:" -- a conversion in
+// internal/ui/nav, through a renamed import, a dot import, a type alias, a
+// function value and a generic instantiation -- and nothing in internal/ui
+// itself, a new named string type, an empty SafeHTML or a test file.
 //
 //dsh:test DH-T-UICORE-1
 func TestSeededTreeFailsRule2(t *testing.T) {
-	tree := os.DirFS(filepath.Join("testdata", "safehtml"))
-	want := seededLines(t, tree)
-	found, err := SafeHTMLForgeries(tree)
+	base, err := filepath.Abs(filepath.Join("testdata", "safehtml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := seededLines(t, os.DirFS(base))
+	found, err := SafeHTMLForgeries(base, goLoad(t, moduleDirs[HarnessModule], "./internal/archtest/testdata/safehtml/..."))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +777,7 @@ func TestSeededTreeFailsRule2(t *testing.T) {
 	if !slices.ContainsFunc(found, func(f string) bool { return strings.HasPrefix(f, "internal/ui/nav/nav.go:") }) {
 		t.Errorf("the internal/ui/nav conversion is not reported:\n%s", strings.Join(found, "\n"))
 	}
-	if _, err := SafeHTMLForgeries(fstest.MapFS{}); err == nil {
-		t.Error("an empty tree passed rule 2")
+	if _, err := SafeHTMLForgeries(base, nil); err == nil {
+		t.Error("nothing loaded passed rule 2")
 	}
 }

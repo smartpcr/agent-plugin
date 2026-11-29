@@ -59,6 +59,9 @@ type Req struct {
 	Platform string
 	// Partial is true for an htmx request: the fragment alone, no page layout.
 	Partial bool
+	// Panel is the side panel the URL names (?panel=), the key the shell's keyed
+	// aside draws; "" names none.
+	Panel string
 	// FormToken is the peer's form token, which a state-changing form carries as
 	// its _token field.
 	FormToken string

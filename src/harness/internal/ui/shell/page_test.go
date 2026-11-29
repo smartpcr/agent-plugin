@@ -3,6 +3,7 @@ package shell_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -180,4 +181,124 @@ func mark(v string) ui.SafeHTML {
 		panic(err)
 	}
 	return h
+}
+
+// A full page draws the keyed aside the URL's panel= names, and none without one.
+func TestFullPageDrawsTheNamedPanel(t *testing.T) {
+	s := shell.New(shell.WithTabIDs(func() string { return "t" }))
+	f, err := testkit.Tree(t).Apply("aside", func(c *cordis.Context) error {
+		return errors.Join(s.Declare(c, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
+			s.Contribute(c, shell.Contribution{Region: shell.RegionAside, ID: "files", Key: "files",
+				Render: func(context.Context, ui.Req, shell.Scope, ui.SafeHTML) (ui.SafeHTML, error) {
+					return mark("<p>files-panel</p>"), nil
+				}}))
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	for url, want := range map[string]bool{"/?panel=files": true, "/?panel=other": false, "/": false} {
+		rq := web.EnvOf(httptest.NewRequest(http.MethodGet, url, nil))
+		var b strings.Builder
+		if err := s.Render(context.Background(), &b, rq, shell.Page{Title: "T", Main: mark("m")}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(b.String(), "files-panel"); got != want {
+			t.Errorf("%s: panel drawn %v, want %v", url, got, want)
+		}
+	}
+}
+
+// A contribution that fails, panics or is a failing Wrap layer is logged once per
+// registration, however often it is drawn (ui-core.md §6.3).
+func TestContributionFailureIsLoggedOncePerRegistration(t *testing.T) {
+	var logs []string
+	s := shell.New(shell.WithLog(func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }))
+	failing := func(context.Context, ui.Req, shell.Scope, ui.SafeHTML) (ui.SafeHTML, error) {
+		return ui.SafeHTML{}, errors.New("boom")
+	}
+	panicking := func(context.Context, ui.Req, shell.Scope, ui.SafeHTML) (ui.SafeHTML, error) { panic("bang") }
+	root := testkit.Tree(t)
+	f, err := root.Apply("regions", func(c *cordis.Context) error {
+		return errors.Join(s.Declare(c, shell.Region{Name: "list", Kind: shell.List}),
+			s.Declare(c, shell.Region{Name: "wrap", Kind: shell.Wrap}))
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	contribute := func() *cordis.Fiber {
+		f, err := root.Apply("contributions", func(c *cordis.Context) error {
+			return errors.Join(s.Contribute(c, shell.Contribution{Region: "list", ID: "err", Render: failing}),
+				s.Contribute(c, shell.Contribution{Region: "list", ID: "panic", Render: panicking}),
+				s.Contribute(c, shell.Contribution{Region: "wrap", ID: "layer", Render: failing}))
+		})
+		if err != nil || f.Wait() != nil {
+			t.Fatal(err, f.Wait())
+		}
+		return f
+	}
+	draw := func() {
+		for range 3 {
+			s.RenderRegion(context.Background(), ui.Req{}, "list", shell.Scope{}, ui.SafeHTML{})
+			if got := s.RenderRegion(context.Background(), ui.Req{}, "wrap", shell.Scope{}, mark("in")).String(); got != "in" {
+				t.Fatalf("failing wrap layer: %q", got)
+			}
+		}
+	}
+	first := contribute()
+	draw()
+	if len(logs) != 3 || !strings.Contains(strings.Join(logs, "\n"), "boom") || !strings.Contains(strings.Join(logs, "\n"), "panic: bang") {
+		t.Fatalf("logs after one registration: %q", logs)
+	}
+	first.Dispose()
+	contribute()
+	draw()
+	if len(logs) != 6 {
+		t.Fatalf("a new registration logs afresh: %q", logs)
+	}
+}
+
+// Component validates every registered view before it installs the layout, which
+// a full navigation is then drawn through and which unloading removes.
+func TestComponentChecksViewsAndInstallsTheLayout(t *testing.T) {
+	q := query.New(memstore.New())
+	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q},
+		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
+	root := testkit.Tree(t)
+	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
+		if _, err := web.Key.Provide(ctx, routes); err != nil {
+			return err
+		}
+		if _, err := access.Key.Provide(ctx, access.NewService(ctx)); err != nil {
+			return err
+		}
+		_, err := routes.Handle(ctx, sessions.Routes(sessions.Deps{Query: func() (*query.Service, bool) { return q, true }})...)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	home := func() string {
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		return rec.Body.String()
+	}
+	sf, err := root.Use(shell.Component, cordis.None{})
+	if err != nil || sf.Wait() != nil {
+		t.Fatal(err, sf.Wait())
+	}
+	if !strings.HasPrefix(home(), "<!doctype html>") {
+		t.Fatalf("the layout is not installed: %q", home())
+	}
+	sf.Dispose()
+	if strings.Contains(home(), "<!doctype html>") {
+		t.Fatalf("unloading left the layout installed")
+	}
+	ui.Register[int]("shell.test.missing", ui.Template("shell.test.other"))
+	bf, err := root.Use(shell.Component, cordis.None{})
+	if err == nil {
+		err = bf.Wait()
+	}
+	if err == nil || !strings.Contains(err.Error(), "shell.test.missing") {
+		t.Fatalf("a view without its template loaded: %v", err)
+	}
 }

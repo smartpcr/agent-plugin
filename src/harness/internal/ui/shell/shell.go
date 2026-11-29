@@ -126,6 +126,7 @@ type shell struct {
 	epoch   atomic.Uint64
 	seq     uint64
 	tabID   func() string
+	log     func(format string, args ...any)
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -134,7 +135,8 @@ type placed struct{ items map[string]item }
 // item is a contribution with its registration order, the last tie-break.
 type item struct {
 	Contribution
-	seq uint64
+	seq    uint64
+	logged *atomic.Bool // the first failure of this registration has been logged
 }
 
 // Option configures New.
@@ -144,9 +146,14 @@ type Option func(*shell)
 // characters); goldens fix it.
 func WithTabIDs(next func() string) Option { return func(s *shell) { s.tabID = next } }
 
+// WithLog sets where a contribution's failure is logged, once per registration;
+// by default it is dropped. Component logs to its fiber's logger.
+func WithLog(log func(format string, args ...any)) Option { return func(s *shell) { s.log = log } }
+
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID}
+	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID,
+		log: func(string, ...any) {}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -201,7 +208,7 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 			return nil, err
 		}
 		s.seq++
-		in.items[c.ID] = item{Contribution: c, seq: s.seq}
+		in.items[c.ID] = item{Contribution: c, seq: s.seq, logged: new(atomic.Bool)}
 		s.epoch.Add(1)
 		// The disposer is bound to the region instance this contribution joined
 		// (the instance captured as in), never to whatever region holds the name at
@@ -267,24 +274,24 @@ func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Sco
 	case One:
 		for _, it := range items {
 			if it.Match == nil || it.Match(rq, sc) {
-				return draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
+				return s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
 			}
 		}
 	case List:
 		parts := make([]ui.SafeHTML, 0, len(items))
 		for _, it := range items {
-			parts = append(parts, draw(ctx, rq, sc, it, ui.SafeHTML{}, false))
+			parts = append(parts, s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false))
 		}
 		return ui.Join(parts...)
 	case Keyed:
 		for _, it := range items {
 			if it.Key == sc.Key {
-				return draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
+				return s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
 			}
 		}
 	case Wrap:
 		for i := len(items) - 1; i >= 0; i-- {
-			inner = draw(ctx, rq, sc, items[i], inner, true)
+			inner = s.draw(ctx, rq, sc, items[i], inner, true)
 		}
 		return inner
 	}
@@ -292,12 +299,16 @@ func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Sco
 }
 
 // draw is one contribution's Render; one that fails or panics is replaced by the
-// unavailable notice, or for a Wrap layer by what it wraps.
-func draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui.SafeHTML, wrap bool) (out ui.SafeHTML) {
+// unavailable notice, or for a Wrap layer by what it wraps; the first failure of
+// each registration is logged.
+func (s *shell) draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui.SafeHTML, wrap bool) (out ui.SafeHTML) {
 	if it.Render == nil {
 		return inner
 	}
-	fail := func() ui.SafeHTML {
+	fail := func(cause any) ui.SafeHTML {
+		if it.logged.CompareAndSwap(false, true) {
+			s.log("shell: contribution %q in region %q failed: %v", it.ID, it.Region, cause)
+		}
 		if wrap {
 			return inner
 		}
@@ -305,13 +316,13 @@ func draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui.SafeHTML, 
 		return h
 	}
 	defer func() {
-		if recover() != nil {
-			out = fail()
+		if p := recover(); p != nil {
+			out = fail(fmt.Sprintf("panic: %v", p))
 		}
 	}()
 	h, err := it.Render(ctx, rq, sc, inner)
 	if err != nil {
-		return fail()
+		return fail(err)
 	}
 	return h
 }
@@ -365,6 +376,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		return err
 	}
 	sc := Scope{Session: p.Session}
+	aside := Scope{Session: p.Session, Key: rq.Panel}
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
 		Env: rq, Page: p, Headers: string(headers), Epoch: s.Epoch(),
@@ -372,7 +384,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
 		Nav:     s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
 		Header:  s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
-		Aside:   s.RenderRegion(ctx, rq, RegionAside, sc, ui.SafeHTML{}),
+		Aside:   s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
 	})
 	if err != nil {
 		return err
@@ -401,7 +413,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := access.Key.Get(ctx); err != nil {
 		return err
 	}
-	s := New()
+	if err := ui.Check(); err != nil {
+		return err
+	}
+	log := ctx.Logger()
+	s := New(WithLog(log.Warnf))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

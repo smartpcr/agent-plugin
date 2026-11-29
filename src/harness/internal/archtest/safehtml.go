@@ -1,11 +1,17 @@
 package archtest
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/importer"
+	"go/parser"
 	"go/token"
-	"io/fs"
-	"path"
+	"go/types"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 )
 
@@ -13,7 +19,7 @@ import (
 // package that turns text into trusted HTML (architecture.md §3.4 rule 2).
 const UIOwner = "internal/ui"
 
-// uiPath and templatePath are the import paths rule 2 watches.
+// uiPath and templatePath are the import paths of the types rule 2 guards.
 const (
 	uiPath       = "github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	templatePath = "html/template"
@@ -22,50 +28,131 @@ const (
 // trustedTypes are html/template's string types that bypass its escaping.
 var trustedTypes = []string{"HTML", "HTMLAttr", "JS", "JSStr", "CSS", "URL", "Srcset"}
 
-// SafeHTMLForgeries is archtest rule 2 (DH-D-UICORE-1, TC-10s): it parses every
-// non-test Go file of fsys outside UIOwner itself, this package and testdata
-// directories and names each conversion to one of html/template's trusted types
-// (template.HTML(s) and its kin), each conversion to ui.SafeHTML and each
-// ui.SafeHTML literal with fields. Only a registered view, Join and
-// FromSanitizer make trusted HTML; a subpackage of internal/ui is not exempt.
-func SafeHTMLForgeries(fsys fs.FS) ([]string, error) {
-	var found []string
-	err := eachSource(fsys, []string{archtestDir}, func(fset *token.FileSet, file string, f *ast.File) {
-		if path.Dir(file) == UIOwner {
-			return
+// Loaded is the part of one `go list -export -deps -json` record rule 2 type-checks.
+type Loaded struct {
+	ImportPath string
+	Dir        string
+	DepOnly    bool
+	GoFiles    []string
+	Export     string
+	ImportMap  map[string]string
+}
+
+// ParseLoaded reads the stream of JSON objects `go list -export -deps -json` prints.
+func ParseLoaded(r io.Reader) ([]Loaded, error) {
+	var pkgs []Loaded
+	dec := json.NewDecoder(r)
+	for {
+		var p Loaded
+		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+			return pkgs, nil
+		} else if err != nil {
+			return nil, err
 		}
-		tmpl, ui := importName(f, templatePath), importName(f, uiPath)
-		is := func(e ast.Expr, local string, names ...string) (string, bool) {
-			sel, ok := e.(*ast.SelectorExpr)
-			if !ok || local == "" {
-				return "", false
-			}
-			id, ok := sel.X.(*ast.Ident)
-			if !ok || id.Name != local || !slices.Contains(names, sel.Sel.Name) {
-				return "", false
-			}
-			return sel.Sel.Name, true
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.CallExpr:
-				if name, ok := is(n.Fun, tmpl, trustedTypes...); ok {
-					found = append(found, fmt.Sprintf("%s: a conversion to %s.%s is made only in %s", fset.Position(n.Pos()), templatePath, name, UIOwner))
-				}
-				if _, ok := is(n.Fun, ui, "SafeHTML"); ok {
-					found = append(found, fmt.Sprintf("%s: a conversion to ui.SafeHTML is made only in %s", fset.Position(n.Pos()), UIOwner))
-				}
-			case *ast.CompositeLit:
-				if _, ok := is(n.Type, ui, "SafeHTML"); ok && len(n.Elts) > 0 {
-					found = append(found, fmt.Sprintf("%s: a ui.SafeHTML with content is built only in %s", fset.Position(n.Pos()), UIOwner))
-				}
-			}
-			return true
-		})
-	})
+		pkgs = append(pkgs, p)
+	}
+}
+
+// SafeHTMLForgeries is archtest rule 2 (DH-D-UICORE-1, TC-10s). It type-checks
+// the non-test files of every listed package (not DepOnly) against the export
+// data of its dependencies and names each conversion whose target type is one
+// of html/template's trusted types or ui.SafeHTML, and each instantiation of a
+// generic function or type at one, outside the package whose directory is
+// UIOwner below base. Resolving by type, not by spelling, catches renamed and
+// dot imports and type aliases. Positions are relative to base. Only a
+// registered view, Join and FromSanitizer make trusted HTML; a subpackage of
+// internal/ui is not exempt. Nothing listed is an error, so a wrong root cannot pass.
+func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
+	base, err := filepath.Abs(base)
 	if err != nil {
 		return nil, err
 	}
+	exports := map[string]string{}
+	for _, p := range pkgs {
+		if p.Export != "" {
+			exports[p.ImportPath] = p.Export
+		}
+	}
+	fset := token.NewFileSet()
+	var found []string
+	checked := 0
+	for _, p := range pkgs {
+		if p.DepOnly || len(p.GoFiles) == 0 {
+			continue
+		}
+		rel, err := filepath.Rel(base, p.Dir)
+		if err != nil {
+			return nil, err
+		}
+		checked++
+		if filepath.ToSlash(rel) == UIOwner {
+			continue
+		}
+		files := make([]*ast.File, 0, len(p.GoFiles))
+		for _, name := range p.GoFiles {
+			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, f)
+		}
+		imp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+			if m, ok := p.ImportMap[path]; ok {
+				path = m
+			}
+			file, ok := exports[path]
+			if !ok {
+				return nil, fmt.Errorf("archtest: no export data for %s", path)
+			}
+			return os.Open(file)
+		})
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}}
+		if _, err := (&types.Config{Importer: imp}).Check(p.ImportPath, fset, files, info); err != nil {
+			return nil, fmt.Errorf("archtest: type-check %s: %w", p.ImportPath, err)
+		}
+		where := func(pos token.Pos) string {
+			at := fset.Position(pos)
+			if r, err := filepath.Rel(base, at.Filename); err == nil {
+				at.Filename = filepath.ToSlash(r)
+			}
+			return at.String()
+		}
+		for _, f := range files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && len(call.Args) == 1 {
+					if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
+						if name, bad := guarded(tv.Type); bad {
+							found = append(found, fmt.Sprintf("%s: a conversion to %s is made only in %s", where(call.Pos()), name, UIOwner))
+						}
+					}
+				}
+				return true
+			})
+		}
+		for id, inst := range info.Instances {
+			for i := 0; i < inst.TypeArgs.Len(); i++ {
+				if name, bad := guarded(inst.TypeArgs.At(i)); bad {
+					found = append(found, fmt.Sprintf("%s: %s instantiated at %s may convert to it outside %s", where(id.Pos()), id.Name, name, UIOwner))
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		return nil, fmt.Errorf("archtest: no Go package to check")
+	}
 	slices.Sort(found)
 	return found, nil
+}
+
+// guarded reports whether t, through any alias, is a type rule 2 guards.
+func guarded(t types.Type) (string, bool) {
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return "", false
+	}
+	pkg, name := n.Obj().Pkg().Path(), n.Obj().Name()
+	if (pkg == templatePath && slices.Contains(trustedTypes, name)) || (pkg == uiPath && name == "SafeHTML") {
+		return pkg + "." + name, true
+	}
+	return "", false
 }
