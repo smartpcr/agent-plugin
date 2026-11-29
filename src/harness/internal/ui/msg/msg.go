@@ -176,6 +176,40 @@ const (
 	SessionsTitleSession Key = "sessions.title.session"
 )
 
+// The kit's standard labels (Stage 3.9, DH-D-UIKIT-1), in the kit namespace.
+const (
+	KitClose       Key = "kit.close"
+	KitCopy        Key = "kit.copy"
+	KitCopied      Key = "kit.copied"
+	KitMoreActions Key = "kit.more-actions"
+	KitShowMore    Key = "kit.show-more"
+)
+
+// The notice internal/ui/render appends once when it cut model or tool text at
+// a render.Config bound (Stage 4.1).
+const (
+	RenderTruncated Key = "render.truncated"
+)
+
+// The component inventory's fragment (Stage 3.5, C69): its headings, columns,
+// entry kinds, empty state, and the plugin section held open until EXT-4 (H-9).
+const (
+	InventoryTitle                  Key = "inventory.title"
+	InventoryComponents             Key = "inventory.components"
+	InventoryColumnComponent        Key = "inventory.column.component"
+	InventoryColumnKind             Key = "inventory.column.kind"
+	InventoryColumnName             Key = "inventory.column.name"
+	InventoryColumnBundle           Key = "inventory.column.bundle"
+	InventoryKindComponent          Key = "inventory.kind.component"
+	InventoryKindRoute              Key = "inventory.kind.route"
+	InventoryKindRegion             Key = "inventory.kind.region"
+	InventoryKindSource             Key = "inventory.kind.source"
+	InventoryKindIsland             Key = "inventory.kind.island"
+	InventoryEmpty                  Key = "inventory.empty"
+	InventoryPlugins                Key = "inventory.plugins"
+	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
+)
+
 // The connection indicator #ui-state (Stage 3.3): its name, each state's label
 // and the stalled state's button.
 const (
@@ -218,6 +252,11 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
+	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
+	RenderTruncated,
+	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
+	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
+	InventoryKindIsland, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 }
