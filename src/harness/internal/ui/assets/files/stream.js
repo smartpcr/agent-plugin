@@ -408,3 +408,77 @@
   show('connecting');
   connect();
 })();
+
+// The island loader (C68, DH-D-UICORE-4, F-5). An island is a custom element
+// the shell draws with its server-rendered fallback inside and data-island set;
+// the page works without it (M3-C-4). Nothing is defined or imported before the
+// element is shown: an IntersectionObserver waits for it to enter the viewport,
+// then the loader adds its stylesheet and imports the module by the element's
+// tag, a bare specifier the page's import map resolves to a hashed URL with its
+// sha384 integrity. The module's default export is the element's class.
+(() => {
+  'use strict';
+
+  if (!window.customElements || !document.querySelectorAll) {
+    return;
+  }
+  const loading = new Map();
+  const seen = new WeakSet();
+  const show = (el) => {
+    const tag = el.localName;
+    if (customElements.get(tag) || loading.has(tag)) {
+      return;
+    }
+    const css = el.dataset.stylesheet;
+    if (css && !document.querySelector('link[data-island-style="' + tag + '"]')) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = css;
+      link.dataset.islandStyle = tag;
+      document.head.appendChild(link);
+    }
+    loading.set(tag, import(tag).then((m) => {
+      if (!customElements.get(tag) && typeof m.default === 'function') {
+        customElements.define(tag, m.default);
+      }
+    }).catch(() => {
+      // The fallback stays; a later sighting tries again.
+      loading.delete(tag);
+    }));
+  };
+  const watch = typeof window.IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) {
+          watch.unobserve(e.target);
+          show(e.target);
+        }
+      }
+    })
+    : null;
+  const scan = (root) => {
+    if (!root || !root.querySelectorAll) {
+      return;
+    }
+    const found = Array.from(root.querySelectorAll('[data-island]'));
+    if (root.hasAttribute && root.hasAttribute('data-island')) {
+      found.push(root);
+    }
+    for (const el of found) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        if (watch) {
+          watch.observe(el);
+        } else {
+          show(el);
+        }
+      }
+    }
+  };
+  document.addEventListener('htmx:load', (e) => scan(e.target));
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => scan(document.body));
+  } else {
+    scan(document.body);
+  }
+})();

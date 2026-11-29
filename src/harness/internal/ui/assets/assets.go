@@ -1,6 +1,6 @@
 // Package assets is ui.assets (architecture.md §3.3 C68, DH-D-UICORE-3): the
 // embedded tree of files pages load, its manifest, the stream script on
-// EventSource and the #ui-state connection indicator.
+// EventSource with the island loader, and the #ui-state connection indicator.
 //
 // The tree is committed as it is served: htmx 2.0.11 vendored with eval off
 // (its allowEval default flipped to false, and the shell's htmx-config meta
@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
 
 // Mount is where host.assets serves the tree; URL names its files below it.
@@ -69,7 +71,28 @@ var manifest = []Row{
 	{Path: HTMXLicence, Hash: "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38", Bytes: 642,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE",
 		Version: HTMXVersion, Licence: "0BSD"},
-	{Path: Stream, Hash: "7e71ce8c15af946d461eda978b6273218f52c6421a466caad907e8935f93036d", Bytes: 12894, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Stream, Hash: "4769caa40f896068ed7df9f3ad28cd3bcb134e97528e52db30e6ec26810d6d5f", Bytes: 15306, Source: "dsh", Version: "2", Licence: "MIT"},
+}
+
+// integrity is each manifest file's subresource integrity, read once.
+var integrity = func() map[string]string {
+	out := make(map[string]string, len(manifest))
+	for _, r := range manifest {
+		if b, err := fs.ReadFile(Files(), r.Path); err == nil {
+			out[r.Path] = ui.Integrity(b)
+		}
+	}
+	return out
+}()
+
+// Integrity is the sha384 integrity of the tree's file p, which a page's script
+// tag carries and the page policy admits (F-5); it panics for a path the
+// manifest lacks, as URL does.
+func Integrity(p string) string {
+	if v, ok := integrity[p]; ok {
+		return v
+	}
+	panic("ui/assets: no manifest row for " + p)
 }
 
 // Manifest is a copy of the tree's manifest, in path order.

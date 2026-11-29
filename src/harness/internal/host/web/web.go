@@ -16,8 +16,9 @@
 // forgery check of every Action and Upload, the access decision, the strict form
 // decode, the activation, then Handle; web renders the closed Response the handler
 // returns. web is the only writer of the security headers (rule 3); the page
-// Content-Security-Policy is composed from ui.BasePolicy when the table is swapped,
-// never per response.
+// Content-Security-Policy is composed from ui.BasePolicy and the registered page
+// scripts and island modules (Scripts) when the table is swapped, never per
+// response, together with the import map the page layout draws (ImportMapOf).
 //
 // Held open in this stage: the access decision is the owner-only host.access
 // service over a rule's resolved resources (no policy registered in M3); View
@@ -43,6 +44,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -435,7 +437,7 @@ func New(cfg Config, opts Options) *Routes {
 	r := &Routes{cfg: cfg.WithDefaults(), opts: opts}
 	r.SetAccess(opts.Access)
 	r.SetResolver(opts.Resolver)
-	empty, _ := build(nil)
+	empty, _ := build(nil, nil)
 	r.table.Store(empty)
 	return r
 }
@@ -443,13 +445,15 @@ func New(cfg Config, opts Options) *Routes {
 // Config is the table's config with its defaults.
 func (r *Routes) Config() Config { return r.cfg }
 
-// table is one immutable generation of the routes and of the page policy composed
-// for them.
+// table is one immutable generation of the routes, the page scripts, and the page
+// policy and import map composed for them.
 type table struct {
-	mux     *http.ServeMux
-	entries []*entry
-	byKey   map[string]*entry
-	policy  string
+	mux       *http.ServeMux
+	entries   []*entry
+	byKey     map[string]*entry
+	scripts   []*script
+	policy    string
+	importMap ui.ImportMap
 }
 
 // entry is one registered route and the group of the Handle call that added it.
@@ -462,12 +466,12 @@ type entry struct {
 	routes *Routes
 }
 
-// build compiles entries into a new table and composes its page policy. A pattern
-// the standard library refuses, or one that conflicts with another, is an error and
-// no table is built.
-func build(entries []*entry) (*table, error) {
-	t := &table{mux: http.NewServeMux(), entries: entries, byKey: make(map[string]*entry, len(entries)),
-		policy: composePolicy(entries)}
+// build compiles entries into a new table and composes its page policy and import
+// map from scripts. A pattern the standard library refuses, or one that conflicts
+// with another, is an error and no table is built.
+func build(entries []*entry, scripts []*script) (*table, error) {
+	t := &table{mux: http.NewServeMux(), entries: entries, byKey: make(map[string]*entry, len(entries)), scripts: scripts}
+	t.policy, t.importMap = composePolicy(scripts)
 	for _, e := range entries {
 		if err := register(t.mux, e); err != nil {
 			return nil, err
@@ -548,7 +552,7 @@ func (r *Routes) add(g *group, owner *cordis.Fiber, decls []Route) error {
 		}
 		next = append(next, e)
 	}
-	t, err := build(next)
+	t, err := build(next, cur.scripts)
 	if err != nil {
 		return err
 	}
@@ -562,7 +566,7 @@ func (r *Routes) remove(g *group) {
 	r.mu.Lock()
 	cur := r.table.Load()
 	kept := slices.DeleteFunc(slices.Clone(cur.entries), func(e *entry) bool { return e.group == g })
-	t, err := build(kept)
+	t, err := build(kept, cur.scripts)
 	if err == nil {
 		r.table.Store(t)
 	}
@@ -602,6 +606,7 @@ func (r *Routes) Policy() string { return r.table.Load().policy }
 func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.table.Load()
 	setSecurityHeaders(w.Header(), t.policy)
+	req = req.WithContext(context.WithValue(req.Context(), generationKey{}, t))
 	if !cleanPath(req.URL.Path) {
 		unmatched(w, req, http.StatusNotFound)
 		return

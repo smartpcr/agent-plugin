@@ -33,9 +33,37 @@ const permissionsPolicy = "accelerometer=(), autoplay=(), camera=(), display-cap
 // nothing and load nothing, even if a browser renders it.
 const downloadPolicy = "sandbox; default-src 'none'"
 
-// composePolicy is the page policy of a table: ui.BasePolicy. Stage 3.4 joins one
-// script-src hash per registered import map here, at the swap, never per response.
-func composePolicy([]*entry) string { return ui.BasePolicy }
+// composePolicy is the page policy of a table generation and the import map drawn
+// with it, both from scripts (F-5, M3-C-3): ui.BasePolicy with script-src joined
+// by the integrity hash of every registered script and, when any module is
+// registered, of the import map naming them. One source, composed at the swap,
+// never per response, so a page's import map and its CSP cannot disagree.
+func composePolicy(scripts []*script) (string, ui.ImportMap) {
+	m := ui.ImportMap{Imports: map[string]string{}, Integrity: map[string]string{}}
+	var hashes []string
+	for _, s := range scripts {
+		hashes = append(hashes, "'"+s.Integrity+"'")
+		if s.Specifier != "" {
+			m.Imports[s.Specifier] = s.URL
+			m.Integrity[s.URL] = s.Integrity
+		}
+	}
+	if !m.Empty() {
+		hashes = append(hashes, "'"+m.Hash()+"'")
+	}
+	if len(hashes) == 0 {
+		return ui.BasePolicy, ui.ImportMap{}
+	}
+	slices.Sort(hashes)
+	hashes = slices.Compact(hashes)
+	directives := strings.Split(ui.BasePolicy, "; ")
+	for i, d := range directives {
+		if strings.HasPrefix(d, "script-src ") {
+			directives[i] = d + " " + strings.Join(hashes, " ")
+		}
+	}
+	return strings.Join(directives, "; "), m
+}
 
 // framePolicy is a Frame route's policy: the page policy with the route's additions
 // joined into their directives and frame-ancestors 'self', so only the UI frames it.
