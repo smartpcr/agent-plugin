@@ -1,0 +1,30 @@
+# claude-code-select: the configuration layer that selects the release
+# claude-code route (llm.claude-code, DH-D-LLM-12) for `dsh headless`. A test
+# fills the quoted placeholders ("{program}", "{model}", "{fixture}") with JSON
+# strings and passes the file as `dsh --layer <file> headless ...`.
+#
+# dsh headless has no --model flag: a run's route and model are cli.headless's
+# route and model config, merged below in the form bundles/headless.yml uses.
+
+- insert:
+    # The route over the stand-in client: program is claude-standin's absolute
+    # path (testkit/claudestandin/cmd/claude-standin, built with -tags e2e) and
+    # env carries its fixture.
+    - id: claude
+      name: llm.claude-code
+      config:
+        program: "{program}"
+        models: ["{model}"]
+        env:
+          STANDIN_FIXTURE: "{fixture}"
+    # The secret store llm.claude-code injects, so every stored secret name is
+    # refused in env and removed from the client's environment. The headless
+    # profile mounts none (its human.secrets merge matches no entry).
+    - id: human.secrets
+      name: human.secrets
+
+- id: cli.headless
+  name: cli.headless
+  merge:
+    route: claude-code
+    model: "{model}"
