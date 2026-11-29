@@ -115,14 +115,16 @@ func (ts *Tails) get(k key) *tail {
 // Apply folds one coalesced flush (or connect baseline) for tab into its tail
 // and reports what to draw. draw is false for a flush that changes nothing: a
 // stale or repeated Seq, an attempt already settled or superseded, or frames
-// that add no text. A baseline always draws, rebuilt from its frames alone,
-// never continued by FrameSeq.
+// that add no text. A baseline is the host's word on what is in flight: it
+// always draws, rebuilt from its frames alone, never continued by FrameSeq and
+// never dropped as stale; an empty one (an attempt ended with no record, then
+// the tab reconnected) empties the tail.
 func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	t := ts.get(key{tab, lt.Session})
 	at := Attempt{lt.Turn, lt.Step, lt.Attempt}
-	if t.active && at.before(t.at) {
+	if !lt.Baseline && t.active && at.before(t.at) {
 		return t.shown(), lt.Baseline
 	}
 	before := t.shown()
