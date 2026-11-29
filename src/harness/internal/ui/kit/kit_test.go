@@ -59,7 +59,7 @@ func TestButtonNeedsAccessibleName(t *testing.T) {
 				t.Errorf("%s: %s\nlacks %s", c.env.Lang, got, want)
 			}
 		}
-		if err := Lint(got); err != nil {
+		if err := Lint(onPage(got)); err != nil {
 			t.Errorf("%s: lint: %v", c.env.Lang, err)
 		}
 	}
@@ -69,6 +69,14 @@ func TestButtonNeedsAccessibleName(t *testing.T) {
 	h, err := Views.Button.HTML(en, b)
 	if err != nil || !strings.Contains(h.String(), `aria-label="More actions"`) {
 		t.Fatalf("named button: %q, %v", h, err)
+	}
+
+	// Its icon is a decorative <use> of the glyph sprite.
+	b.Icon = IconMore
+	h, err = Views.Button.HTML(en, b)
+	want := `<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="` + IconMore.Href() + `"></use></svg>`
+	if err != nil || !strings.Contains(h.String(), want) || !strings.HasSuffix(IconMore.Href(), "#dsh-icon-more-regular") {
+		t.Fatalf("icon button: %q, %v; want %s", h, err, want)
 	}
 }
 
@@ -107,6 +115,7 @@ func TestValidateRefuses(t *testing.T) {
 		{"button label and name", Button{Label: label, Name: label, Action: Action{Submit: true}}, nil, "both Label and Name"},
 		{"button unknown variant", Button{Label: label, Variant: "loud", Action: Action{Submit: true}}, nil, "variant"},
 		{"button unknown size", Button{Label: label, Size: "xl", Action: Action{Submit: true}}, nil, "size"},
+		{"button unknown icon", Button{Label: label, Icon: "fish-logo", Action: Action{Submit: true}}, nil, "not a kit icon"},
 		{"button no action", Button{Label: label}, nil, "no action"},
 		{"button two actions", Button{Label: label, Action: Action{Submit: true, Href: "/x"}}, nil, "two actions"},
 		{"button reason not disabled", Button{ID: "b", Label: label, Action: Action{Submit: true}, State: State{Reason: label}}, nil, "not disabled"},
@@ -219,6 +228,17 @@ func examples(text func(string) Text) map[string]Validator {
 	}
 }
 
+// pageContext is what the page around an example fragment holds: the shell's
+// #main swap target and the confirm dialog and popover the examples name. Lint
+// checks every id reference against the whole page, so a fragment is linted in
+// it rather than alone.
+const pageContext = `<main id="main"></main>` +
+	`<div id="confirm-1" role="dialog" aria-label="confirm"></div>` +
+	`<div id="menu-1-pop" popover></div>`
+
+// onPage places fragment on a page with pageContext.
+func onPage(fragment string) string { return fragment + pageContext }
+
 func names(m map[string]Validator) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -242,7 +262,7 @@ func TestExamplesPassLint(t *testing.T) {
 				t.Errorf("%s %s: %v", name, env.Lang, err)
 				continue
 			}
-			if err := Lint(w.String()); err != nil {
+			if err := Lint(onPage(w.String())); err != nil {
 				t.Errorf("%s %s: %v\n%s", name, env.Lang, err, w.String())
 			}
 		}

@@ -148,5 +148,6 @@
   "ui.state.stopped": "stopped",
   "ui.state.retry": "try again",
   "transcript.failed": "Could not render this item.",
-  "transcript.earlier": "Load earlier"
+  "transcript.earlier": "Load earlier",
+  "brand.home": "%s home"
 }

@@ -233,6 +233,11 @@ const (
 	TranscriptEarlier Key = "transcript.earlier"
 )
 
+// The product mark's link in #header (Stage 3.12, C74), taking the product name.
+const (
+	BrandHome Key = "brand.home"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -268,6 +273,7 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier,
+	BrandHome,
 }
 
 // Keys are the typed keys, in declaration order.
