@@ -221,6 +221,29 @@ type Service struct {
 	unsynced map[string]unsynced
 	// running counts the registry interactions; Close waits for them.
 	running sync.WaitGroup
+	// heard are the OnSettled listeners, by subscription.
+	heard map[int]func(id string)
+	nextL int
+}
+
+// OnSettled has f hear the id of each question whose settlement attempt ended
+// (journaled, or failed and open again), after its question/answered is in
+// the log; the returned func stops it. f runs on the settling goroutine and
+// must not block.
+func (s *Service) OnSettled(f func(id string)) (stop func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.heard == nil {
+		s.heard = map[int]func(string){}
+	}
+	n := s.nextL
+	s.nextL++
+	s.heard[n] = f
+	return func() {
+		s.mu.Lock()
+		delete(s.heard, n)
+		s.mu.Unlock()
+	}
 }
 
 type unsynced struct {
@@ -396,7 +419,14 @@ func (s *Service) finish(id string, o *open, toCall, written bool, r Result, err
 		delete(s.open, id)
 		s.done[id] = true
 	}
+	heard := make([]func(string), 0, len(s.heard))
+	for _, f := range s.heard {
+		heard = append(heard, f)
+	}
 	s.mu.Unlock()
+	for _, f := range heard {
+		f(id)
+	}
 	if written && o.cancel != nil {
 		o.cancel()
 	}

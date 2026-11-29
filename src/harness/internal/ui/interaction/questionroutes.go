@@ -251,16 +251,25 @@ var QuestionsComponent = cordis.Define(QuestionsName, func(ctx *cordis.Context, 
 	if _, err := svc.Bind(ctx, sessions); err != nil {
 		return err
 	}
+	changed := func() {
+		if a, ok := AnswererKey.Lookup(ctx); ok && a != nil {
+			a.Touch()
+		}
+	}
+	// A question answered or denied through interaction.answer is journaled
+	// after its interaction settles: the streams read the fold again then.
+	if _, err := ctx.Effect("question settlements", func() (cordis.Disposer, error) {
+		stop := svc.OnSettled(func(string) { changed() })
+		return func() error { stop(); return nil }, nil
+	}); err != nil {
+		return err
+	}
 	d := QuestionDeps{
 		Questions:    func() (*question.Service, bool) { return svc, true },
 		Sessions:     func() (session.Service, bool) { return sessions, true },
 		Interactions: func() (human.Registry, bool) { return human.Key.Lookup(ctx) },
-		Changed: func() {
-			if a, ok := AnswererKey.Lookup(ctx); ok && a != nil {
-				a.Touch()
-			}
-		},
-		Log: ctx.Logger().Errorf,
+		Changed:      changed,
+		Log:          ctx.Logger().Errorf,
 	}
 	_, err = routes.Handle(ctx, QuestionRoutes(d)...)
 	return err

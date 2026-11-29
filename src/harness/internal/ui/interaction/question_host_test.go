@@ -1,12 +1,14 @@
 package interaction_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 )
 
 // askedOnly is a session sid whose log holds question/asked{q1, c1} and no
@@ -415,5 +418,87 @@ func TestReplyRefoldFailureInventsNoAnswer(t *testing.T) {
 	}
 	if got := h.answers(t, sid); len(got) != 1 || got[0].Text != "yes" {
 		t.Fatalf("inbox answers = %+v, want one yes", got)
+	}
+}
+
+// gated holds, once armed, each answer's admission (Inbox) and each close
+// (Log) until gate closes, as a slow journal does.
+type gated struct {
+	question.Inbox
+	log   question.Log
+	armed *atomic.Bool
+	gate  chan struct{}
+}
+
+func (g gated) hold() {
+	if g.armed.Load() {
+		<-g.gate
+	}
+}
+
+func (g gated) SendWith(ctx context.Context, l agent.List, m agent.InboxMessage, also ...event.Draft) (agent.Receipt, error) {
+	g.hold()
+	return g.Inbox.SendWith(ctx, l, m, also...)
+}
+
+func (g gated) Hand(ctx context.Context, m agent.InboxMessage, cause string, also ...event.Draft) (agent.Receipt, error) {
+	g.hold()
+	return g.Inbox.Hand(ctx, m, cause, also...)
+}
+
+func (g gated) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
+	g.hold()
+	return g.log.Append(ctx, d)
+}
+
+// TestLiveAnswerAndDenialRedrawFromTheFold is flow F4b on a live session: a
+// question answered or denied through interaction.answer, whose settlement
+// the log takes only later, is drawn pending (answerable through
+// question.reply) until then, and redrawn from the fold, answered with its
+// text, once its question/answered is journaled.
+func TestLiveAnswerAndDenialRedrawFromTheFold(t *testing.T) {
+	for _, tc := range []struct {
+		outcome, text, note string
+	}{
+		{"answered", "yes", "Answered: yes"},
+		{"denied", "", "Closed without an answer: declined"},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			sid := session.ID("s-live-" + tc.outcome)
+			h := start(t, homeDB(t), workDir(t))
+			ref, s := h.live(t, sid)
+			a, _ := h.agents.Get(sid)
+			in, _ := agent.InboxOf(a)
+			tb := h.tab(t, "/sessions/"+string(sid)+"/live")
+			tb.await(t, stream.EventInteraction, `<div id="interactions"`)
+			g := gated{Inbox: in, log: s, armed: new(atomic.Bool), gate: make(chan struct{})}
+			res, err := h.questions(t).Ask(bg, g, g, question.Question{Agent: ref, Call: "c1", Text: "Ship it?", Choices: []string{"yes"}, Timeout: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.armed.Store(true)
+			t.Cleanup(func() {
+				select {
+				case <-g.gate:
+				default:
+					close(g.gate)
+				}
+			})
+			region := `id="ia-` + res.ID + `"`
+			tb.await(t, stream.EventInteraction, region, `data-state="open"`)
+			fields := url.Values{"outcome": {tc.outcome}}
+			if tc.text != "" {
+				fields.Set("text", tc.text)
+			}
+			if status, body := h.do(t, http.MethodPost, "/interactions/"+res.ID, fields); status != http.StatusNoContent {
+				t.Fatalf("interaction.answer: %d %s", status, body)
+			}
+			tb.await(t, stream.EventInteraction, region, `data-state="pending"`, `action="/sessions/`+string(sid)+`/questions/c1"`)
+			close(g.gate)
+			data := tb.await(t, stream.EventInteraction, region, `data-state="answered"`)
+			if !containsAll(data, []string{"Ship it?", tc.note}) || strings.Contains(data, "<form") || strings.Contains(data, `data-state="settled"`) {
+				t.Fatalf("settled card = %s, want the question answered from the fold (%s)", data, tc.note)
+			}
+		})
 	}
 }

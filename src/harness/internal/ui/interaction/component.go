@@ -276,6 +276,23 @@ func (d *drawer) card(it Item, state QuestionState) QuestionItem {
 	return q
 }
 
+// settledCard is the card a question item whose interaction settled for why
+// is drawn as: the fold's, answered once the log holds its settlement and
+// pending (answerable through question.reply) until then; without the fold,
+// a timed-out question pending (lateQuestion). false: drawn as a settled row.
+func (d *drawer) settledCard(it Item, why human.Reason) (QuestionItem, bool) {
+	if it.Kind != human.KindQuestion {
+		return QuestionItem{}, false
+	}
+	if q, ok := d.qs[it.ID]; ok && it.Call != "" {
+		if q.State != QuestionAnswered {
+			q.State = QuestionPending
+		}
+		return q, true
+	}
+	return lateQuestion(it, why)
+}
+
 // withQuestions lays the questions fold over a baseline's rows: each question
 // row is drawn as its card from the fold (answered whatever the answerer
 // remembers), and each question the registry no longer holds and rows lack
@@ -287,13 +304,16 @@ func (d *drawer) withQuestions(rows []Row, qs []QuestionItem) []Row {
 			continue
 		}
 		if q, ok := d.qs[r.Item.ID]; ok {
-			switch _, late := lateQuestion(r.Item, r.Why); {
+			switch {
 			case q.State == QuestionAnswered:
 				rows[i] = Row{Item: r.Item, Settled: true, Question: &q}
-			case r.Settled && late:
+			case r.Settled:
+				// Timed out, or answered or denied through its interaction
+				// but not yet journaled: answerable through question.reply
+				// until the log has its settlement.
 				q.State = QuestionPending
 				rows[i].Question = &q
-			case !r.Settled:
+			default:
 				rows[i].Question = &q
 			}
 		}
@@ -436,8 +456,7 @@ func (d *drawer) items() {
 		s.sent.Store(true)
 		d.drawn[id] = s
 		d.mark(r)
-		if _, ok := lateQuestion(r.Item, why); ok {
-			q := d.card(r.Item, QuestionPending)
+		if q, ok := d.settledCard(r.Item, why); ok {
 			d.shown[id] = q.State
 			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return lateCard(d.sub.Env(), q, true) })
 			continue
@@ -451,8 +470,7 @@ func (d *drawer) items() {
 		if it, settled, why, _ := d.a.Lookup(id); settled {
 			s.settled = true
 			d.mark(Row{Item: it, Settled: true, Why: why})
-			if _, ok := lateQuestion(it, why); ok {
-				q := d.card(it, QuestionPending)
+			if q, ok := d.settledCard(it, why); ok {
 				d.shown[id] = q.State
 				d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) {
 					return lateCard(d.sub.Env(), q, !s.sent.Swap(true))
