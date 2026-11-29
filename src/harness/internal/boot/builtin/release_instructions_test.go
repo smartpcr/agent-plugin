@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 )
@@ -130,40 +132,57 @@ func resultSession(t *testing.T, out string) string {
 }
 
 // K13, G6 of DSH-M2-GAPS: a dsh built with no tags sends the working
-// directory's AGENTS.md in an <instructions> block, and a resumed session sends
-// the edited text. headless runs one task per process, so each turn is its own
-// run with its own requests directory: requests1/000.json is turn one's,
-// requests2/000.json turn two's (the plan's 000.json and 001.json).
+// directory's AGENTS.md in an <instructions> block. An edit seen by the same
+// live agent is boot's TestReleaseLiveAgentSeesAnExternalInstructionEdit.
 func TestReleaseInstructionFilesReachTheModel(t *testing.T) {
 	root := t.TempDir()
 	workdir := filepath.Join(root, "work")
 	writeFile(t, filepath.Join(workdir, "AGENTS.md"), "T1: always answer in haiku.\n")
-	env := releaseHome(root)
-	sc := replayScenario(t, root)
+	req := filepath.Join(root, "requests")
+	writeFile(t, filepath.Join(req, ".keep"), "")
+	code, out := headlessRun(t, workdir, replayLayer(t, root, replayScenario(t, root), req), releaseHome(root), "hello")
+	if code != 0 || strings.Contains(out, "agentpreset/") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if r := readRequest(t, req); !strings.Contains(r, "<instructions>") || !strings.Contains(r, "T1: always answer in haiku.") {
+		t.Fatalf("the request lacks the AGENTS.md block:\n%s", r)
+	}
+}
 
-	req1 := filepath.Join(root, "requests1")
-	writeFile(t, filepath.Join(req1, ".keep"), "")
-	code, out := headlessRun(t, workdir, replayLayer(t, filepath.Join(root, "l1"), sc, req1), env, "hello")
+// K13: with no config the user-global chain is read: $DSH_HOME/AGENTS.md (the
+// launch's home), then ~/.agents/AGENTS.md, before the project's file.
+func TestReleaseUserInstructionChain(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "work")
+	writeFile(t, filepath.Join(workdir, "AGENTS.md"), "PROJECT-RULE\n")
+	user := "HOME"
+	if runtime.GOOS == "windows" {
+		user = "USERPROFILE"
+	}
+	writeFile(t, filepath.Join(root, strings.ToLower(user), ".agents", "AGENTS.md"), "AGENTS-HOME-RULE\n")
+	// The home is made private first, as a launch would; a file written into a
+	// fresh directory would leave it with inherited access.
+	layout := home.New(filepath.Join(root, "dsh_home"))
+	if err := home.Ensure(layout); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(layout.Root(), "AGENTS.md"), "DSH-HOME-RULE\n")
+	req := filepath.Join(root, "requests")
+	writeFile(t, filepath.Join(req, ".keep"), "")
+	code, out := headlessRun(t, workdir, replayLayer(t, root, replayScenario(t, root), req), releaseHome(root), "hello")
 	if code != 0 {
-		t.Fatalf("turn one: exit %d:\n%s", code, out)
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	if strings.Contains(out, "agentpreset/") {
-		t.Fatalf("turn one: the standard revision is not usable:\n%s", out)
+	r := readRequest(t, req)
+	at := func(text string) int {
+		i := strings.Index(r, text)
+		if i < 0 {
+			t.Fatalf("the request lacks %q:\n%s", text, r)
+		}
+		return i
 	}
-	id := resultSession(t, out)
-	if r := readRequest(t, req1); !strings.Contains(r, "<instructions>") || !strings.Contains(r, "T1: always answer in haiku.") {
-		t.Fatalf("turn one's request lacks the AGENTS.md block:\n%s", r)
-	}
-
-	writeFile(t, filepath.Join(workdir, "AGENTS.md"), "T2: answer in prose.\n")
-	req2 := filepath.Join(root, "requests2")
-	writeFile(t, filepath.Join(req2, ".keep"), "")
-	code, out = headlessRun(t, workdir, replayLayer(t, filepath.Join(root, "l2"), sc, req2), env, "--session", id, "again")
-	if code != 0 {
-		t.Fatalf("turn two: exit %d:\n%s", code, out)
-	}
-	if r := readRequest(t, req2); !strings.Contains(r, "T2: answer in prose.") {
-		t.Fatalf("turn two's request lacks the edited AGENTS.md:\n%s", r)
+	if d, a, p := at("DSH-HOME-RULE"), at("AGENTS-HOME-RULE"), at("PROJECT-RULE"); !(d < a && a < p) {
+		t.Errorf("the chain is out of order (dsh home %d, agents home %d, project %d):\n%s", d, a, p, r)
 	}
 }
 

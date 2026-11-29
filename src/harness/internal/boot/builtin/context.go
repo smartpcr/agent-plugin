@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"context"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -11,7 +12,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
@@ -49,10 +53,16 @@ const InstructionsName = "context.instructions"
 // carries the AGENTS.md chain of the session's working directory. Its config
 // is instructions.Config; zero fields are instructions.Default's. The seam is
 // the provider under fs.Key (a bounded opener); fs.ops is injected so the files
-// are read only once the fenced plane is up. No watch is set: a file edited
-// outside the agent's own tools is seen by the next process, or at the next
-// touch of the directory.
+// are read only once the fenced plane is up. Every candidate path is watched
+// through util.watch, owned by this fiber, so a file edited outside the agent
+// is seen at the next request of the live session. The user-global chain
+// defaults to the launch's home and ~/.agents (userHomes).
 var contextInstructions = cordis.Define(InstructionsName, func(ctx *cordis.Context, cfg instructions.Config) error {
+	w, err := watch.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	cfg = userHomes(ctx, cfg)
 	seam, err := fs.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -77,9 +87,40 @@ var contextInstructions = cordis.Define(InstructionsName, func(ctx *cordis.Conte
 	if err != nil {
 		return err
 	}
-	_, err = instructions.Start(ctx, instructions.ServiceOptions{FS: seam, Workdir: wd, Pipeline: pipe, Views: reg, Config: cfg})
+	_, err = instructions.Start(ctx, instructions.ServiceOptions{FS: seam, Workdir: wd, Pipeline: pipe, Views: reg, Config: cfg, Watch: ownedEngine{ctx, w}})
 	return err
-}, cordis.WithInject(fs.Key.Name(), ops.Key.Name(), workdir.Key.Name(), views.Key.Name(), tools.Key.Name(), agent.Agents.Name(), scope.TableKey.Name()))
+}, cordis.WithInject(watch.Key.Name(), fs.Key.Name(), ops.Key.Name(), workdir.Key.Name(), views.Key.Name(), tools.Key.Name(), agent.Agents.Name(), scope.TableKey.Name()))
+
+// userHomes fills the user-global chain's homes the config leaves empty
+// (context-compaction-skill.md sec. 6.2): HarnessHome is the launch's home
+// (home.Key; none mounted leaves it empty), AgentsHome is ~/.agents. A set
+// value is kept as given.
+func userHomes(ctx *cordis.Context, cfg instructions.Config) instructions.Config {
+	if cfg.HarnessHome == "" {
+		if l, ok := home.Key.Lookup(ctx); ok {
+			cfg.HarnessHome = l.Root()
+		}
+	}
+	if cfg.AgentsHome == "" {
+		// No user home leaves the agents home unread, as an empty one is.
+		if p, err := homedir.ExpandTilde("~/.agents"); err == nil {
+			cfg.AgentsHome = p
+		}
+	}
+	return cfg
+}
+
+// ownedEngine is a fiber-owned watch.Watcher as the watch.Engine a reconciler
+// takes: each watch is an effect of owner, so it closes when the component
+// unloads even if a reconciler is never closed.
+type ownedEngine struct {
+	owner *cordis.Context
+	w     watch.Watcher
+}
+
+func (e ownedEngine) Watch(_ context.Context, t watch.Target, changed func(error)) (watch.Watch, error) {
+	return e.w.Watch(e.owner, t, changed)
+}
 
 // Context is the context family's items: the instruction files, a preset child
 // of the standard preset (core.yml, presets/standard.yml).
