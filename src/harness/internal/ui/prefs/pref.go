@@ -123,7 +123,7 @@ func define[T any](s *Store, name string, def T, keyed bool) (*handle[T], error)
 	if h.def, err = h.encode(def); err != nil {
 		return nil, herr.Wrap(ReasonInvalid, err, "the default of preference "+name)
 	}
-	h.d = &decl{typ: tname, keyed: keyed, setForm: h.setForm}
+	h.d = &decl{typ: tname}
 	if err := s.declare(name, h.d); err != nil {
 		return nil, err
 	}

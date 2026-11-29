@@ -143,24 +143,6 @@ func (s *Store) Declared(name string) bool {
 	return ok
 }
 
-// SetForm sets the declared preference name of who from a form, as the handle's
-// SetForm: for the route, which knows the name only. An undeclared name is
-// ui/pref-unknown; a key given to a preference that is not Keyed, or a value
-// that is not of its shape, is ui/pref-invalid and leaves the stored value as it
-// was.
-func (s *Store) SetForm(ctx context.Context, who access.Principal, name, key string, form url.Values) error {
-	s.mu.Lock()
-	d := s.declared[name]
-	s.mu.Unlock()
-	if d == nil {
-		return herr.Newf(ReasonUnknown, "preference %q is not declared", name)
-	}
-	if !d.keyed && key != "" {
-		return herr.Newf(ReasonInvalid, "preference %q takes no key", name)
-	}
-	return d.setForm(ctx, who, key, form)
-}
-
 // rowKey is the row of name for who (and key, for a Keyed preference). Each part
 // is path-escaped, so no principal id or key can reach another row.
 func rowKey(who access.Principal, name, key string, keyed bool) string {
@@ -217,12 +199,8 @@ func (s *Store) report(row string, raw json.RawMessage, typ string, err error) {
 }
 
 // decl is one declaration of a name; a name declared again is a new decl, so a
-// handle of an ended declaration cannot write. setForm is its handle's SetForm.
-type decl struct {
-	typ     string
-	keyed   bool
-	setForm func(ctx context.Context, who access.Principal, key string, form url.Values) error
-}
+// handle of an ended declaration cannot write.
+type decl struct{ typ string }
 
 func (s *Store) declare(name string, d *decl) error {
 	if !namePattern.MatchString(name) {

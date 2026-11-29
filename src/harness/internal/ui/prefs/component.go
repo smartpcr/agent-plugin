@@ -2,7 +2,6 @@ package prefs
 
 import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
@@ -15,8 +14,7 @@ const Name = "ui.prefs"
 var Key = cordis.NewServiceKey[*Store]("ui.prefs")
 
 // Component is ui.prefs: it opens the store over the home database (storage.db)
-// and provides it under Key, and registers the route ui.pref (Routes) on
-// host.web. Every change refreshes the shell, so each open page
+// and provides it under Key. Every change refreshes the shell, so each open page
 // redraws its regions through the shell source with the new value; a stored
 // value that reads as its default is logged to the fiber's logger.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
@@ -25,10 +23,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	sh, err := shell.Key.Get(ctx)
-	if err != nil {
-		return err
-	}
-	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -44,9 +38,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}); err != nil {
 		return err
 	}
-	if _, err := Key.Provide(ctx, s); err != nil {
-		return err
-	}
-	_, err = routes.Handle(ctx, Routes(s)...)
+	_, err = Key.Provide(ctx, s)
 	return err
-}, cordis.WithInject(kv.DBKey.Name(), shell.Key.Name(), web.Key.Name()))
+}, cordis.WithInject(kv.DBKey.Name(), shell.Key.Name()))
