@@ -29,3 +29,6 @@ Feature: Message catalogue in English and Chinese
       |        | en     | en   |
       |        |        | en   |
       | zh-CN  | en     | en   |
+      |        | zh     | zh   |
+      | en     | zh     | zh   |
+      | fr-FR  |        | en   |
