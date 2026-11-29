@@ -14,6 +14,8 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/cucumber/godog"
@@ -96,6 +99,7 @@ type rcpState struct {
 	assetBody []byte
 	assetETag string
 	revalid   int
+	hashed    []rcpHashedAsset
 	signIn    *http.Response
 	cookie    *http.Cookie
 	signOut   int
@@ -622,7 +626,165 @@ func (s *rcpState) postAuth(path string, cookie *http.Cookie, token string) (int
 	return resp.StatusCode, nil
 }
 
+// rcpHashedAsset is one content-hashed favicon name fetched over a socket.
+type rcpHashedAsset struct {
+	path, cache, etag string
+	status            int
+	ctype, csp, sniff string
+	body              []byte
+	revalid           int
+}
+
+// rcpFaviconHash is the first 8 hex digits of the favicon's SHA-256, forced to
+// carry a letter so the bundler convention ("name.<hash>.ext") treats it as a hash.
+func rcpFaviconHash(b []byte) string {
+	sum := sha256.Sum256(b)
+	h := hex.EncodeToString(sum[:])[:8]
+	if !strings.ContainsAny(h, "abcdef") {
+		h = "a" + h[1:]
+	}
+	return h
+}
+
+// hashedAssets stands up a second host -- host.listen on 127.0.0.1:0 and host.web,
+// in a root of its own -- whose migrated /assets/ route (assets.Route, the route
+// host.assets registers) serves the embedded files plus the embedded favicon
+// under the two hashed names a build emits: "<hash>-favicon.svg" and the bundler's
+// "favicon.<hash>.svg". Each is fetched over the socket, then revalidated.
+func (s *rcpState) hashedAssets() error {
+	fav, err := fs.ReadFile(assets.Files(), "favicon.svg")
+	if err != nil {
+		return err
+	}
+	h := rcpFaviconHash(fav)
+	fsys := fstest.MapFS{}
+	if err := fs.WalkDir(assets.Files(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(assets.Files(), p)
+		fsys[p] = &fstest.MapFile{Data: b}
+		return err
+	}); err != nil {
+		return err
+	}
+	names := []string{h + "-favicon.svg", "favicon." + h + ".svg"}
+	for _, n := range names {
+		fsys[n] = &fstest.MapFile{Data: fav}
+	}
+	build, err := assets.BuildHash(fsys)
+	if err != nil {
+		return err
+	}
+
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	use := func(c *cordis.Component, cfg any) error {
+		f, err := root.Use(c, cfg)
+		if err != nil {
+			return err
+		}
+		s.cleanups = append(s.cleanups, f.Dispose)
+		return f.Wait()
+	}
+	if err := use(listen.Component, listen.Config{Port: new(uint16(0))}); err != nil {
+		return fmt.Errorf("second loopback listener: %w", err)
+	}
+	if err := use(web.Component, web.Config{}); err != nil {
+		return err
+	}
+	var origin string
+	f, err := root.Apply("hashed assets", func(ctx *cordis.Context) error {
+		l, err := listen.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		origin = l.Origin()
+		routes, err := web.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = routes.Handle(ctx, assets.Route(fsys, build))
+		return err
+	}, listen.Key.Name(), web.Key.Name())
+	if err != nil {
+		return err
+	}
+	s.cleanups = append(s.cleanups, f.Dispose)
+	if err := f.Wait(); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(origin, "http://127.0.0.1:") {
+		return fmt.Errorf("second origin %q is not on the IPv4 loopback", origin)
+	}
+
+	fetch := func(path string, header ...string) (*http.Response, []byte, error) {
+		req, err := http.NewRequest(http.MethodGet, origin+path, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return resp, b, err
+	}
+	s.hashed = nil
+	for _, n := range names {
+		resp, b, err := fetch(assets.Prefix + n)
+		if err != nil {
+			return err
+		}
+		a := rcpHashedAsset{path: assets.Prefix + n, status: resp.StatusCode, body: b,
+			ctype: resp.Header.Get("Content-Type"), cache: resp.Header.Get("Cache-Control"), etag: resp.Header.Get("ETag"),
+			csp: resp.Header.Get(web.HeaderCSP), sniff: resp.Header.Get("X-Content-Type-Options")}
+		if a.etag != "" {
+			again, _, err := fetch(a.path, "If-None-Match", a.etag)
+			if err != nil {
+				return err
+			}
+			a.revalid = again.StatusCode
+		}
+		s.hashed = append(s.hashed, a)
+	}
+	return nil
+}
+
+// thenHashedAsInM2: both hashed names answer the favicon's bytes as image/svg+xml
+// with the download headers; "<hash>-favicon.svg" is not in the bundler's
+// "name.<hash>.ext" form, so it is no-cache with the build ETag and revalidates
+// to 304, while "favicon.<hash>.svg" is immutable with no ETag.
+func (s *rcpState) thenHashedAsInM2(fav []byte) error {
+	if len(s.hashed) != 2 {
+		return fmt.Errorf("%d hashed assets fetched, want 2", len(s.hashed))
+	}
+	for _, a := range s.hashed {
+		if a.status != http.StatusOK || a.ctype != "image/svg+xml" || !bytes.Equal(a.body, fav) {
+			return fmt.Errorf("GET %s = %d %q (%d bytes), want 200 image/svg+xml with the favicon", a.path, a.status, a.ctype, len(a.body))
+		}
+		if a.sniff != "nosniff" || a.csp != "sandbox; default-src 'none'" {
+			return fmt.Errorf("GET %s security headers nosniff=%q csp=%q", a.path, a.sniff, a.csp)
+		}
+	}
+	dash, dotted := s.hashed[0], s.hashed[1]
+	if dash.cache != "no-cache" || dash.etag == "" || dash.revalid != http.StatusNotModified {
+		return fmt.Errorf("GET %s cache %q etag %q revalidation %d, want no-cache, an ETag and 304", dash.path, dash.cache, dash.etag, dash.revalid)
+	}
+	if dotted.cache != assets.Immutable || dotted.etag != "" {
+		return fmt.Errorf("GET %s cache %q etag %q, want %q and no ETag", dotted.path, dotted.cache, dotted.etag, assets.Immutable)
+	}
+	return nil
+}
+
 func (s *rcpState) whenAssetAndSignIn() error {
+	if err := s.hashedAssets(); err != nil {
+		return err
+	}
 	resp, b, err := s.get("/assets/favicon.svg", nil)
 	if err != nil {
 		return err
@@ -706,6 +868,9 @@ func (s *rcpState) thenAsInM2() error {
 	}
 	if !bytes.Equal(s.assetBody, want) {
 		return errors.New("favicon bytes differ from the embedded file")
+	}
+	if err := s.thenHashedAsInM2(want); err != nil {
+		return err
 	}
 	if h.Get("ETag") != s.assetETag || h.Get("Cache-Control") != "no-cache" {
 		return fmt.Errorf("favicon ETag %q Cache-Control %q, want %s no-cache", h.Get("ETag"), h.Get("Cache-Control"), s.assetETag)
@@ -975,7 +1140,7 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^the CSP has no "([^"]*)" and no nonce$`, s.thenCSPClean)
 
 	ctx.Step(`^the migrated /assets/ and /auth/ routes on a loopback listener$`, s.givenM2OnLoopback)
-	ctx.Step(`^GET /assets/favicon\.svg and the sign-in callback are requested$`, s.whenAssetAndSignIn)
+	ctx.Step(`^GET /assets/<hash>-favicon\.svg, the embedded /assets/favicon\.svg and the sign-in callback are requested$`, s.whenAssetAndSignIn)
 	ctx.Step(`^they answer as in M2$`, s.thenAsInM2)
 	ctx.Step(`^an in-flight handler is cancelled when its group unloads$`, s.thenInFlightCancelled)
 

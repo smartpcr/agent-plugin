@@ -39,10 +39,12 @@ Feature: Route Contract and Request Pipeline
     Then its headers equal "internal/host/web/testdata/csp.golden"
     And the CSP has no "unsafe-inline" and no nonce
 
-  # proof: service:loopback-http; deps: ephemeral listener, embedded SQLite home
+  # proof: service:loopback-http; deps: ephemeral listeners, embedded SQLite home.
+  # <hash> is the favicon's SHA-256 prefix; the migrated assets route also serves
+  # the bundler form favicon.<hash>.svg (immutable) on the same socket.
   Scenario: M2 groups answer after migration
     Given the migrated /assets/ and /auth/ routes on a loopback listener
-    When GET /assets/favicon.svg and the sign-in callback are requested
+    When GET /assets/<hash>-favicon.svg, the embedded /assets/favicon.svg and the sign-in callback are requested
     Then they answer as in M2
     And an in-flight handler is cancelled when its group unloads
 
