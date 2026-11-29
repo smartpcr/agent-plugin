@@ -273,6 +273,26 @@ func (in *instance) Send(ctx context.Context, list agent.List, m agent.InboxMess
 	return in.inbox.Send(ctx, list, m)
 }
 
+// Revise implements agent.Queuer; from T1 on it is refused with agent/closing.
+func (in *instance) Revise(ctx context.Context, id, text string, to agent.List) (agent.Receipt, error) {
+	in.admit.RLock()
+	defer in.admit.RUnlock()
+	if in.closing {
+		return agent.Receipt{}, agent.Closing(in.ref)
+	}
+	return in.inbox.Revise(ctx, id, text, to)
+}
+
+// Withdraw implements agent.Queuer; from T1 on it is refused with agent/closing.
+func (in *instance) Withdraw(ctx context.Context, id string) error {
+	in.admit.RLock()
+	defer in.admit.RUnlock()
+	if in.closing {
+		return agent.Closing(in.ref)
+	}
+	return in.inbox.Withdraw(ctx, id)
+}
+
 // WaitIdle implements agent.Idler; an agent not yet live runs nothing.
 func (in *instance) WaitIdle(ctx context.Context) error {
 	if d := in.driver(); d != nil {

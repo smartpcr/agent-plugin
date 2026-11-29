@@ -476,6 +476,47 @@ func TestActionBodyOnEveryMethod(t *testing.T) {
 	}
 }
 
+// An Action takes a multipart/form-data body of fields as it takes a
+// url-encoded one, token included: the forgery check still refuses another
+// peer's token, a file part is 400 (files go to an Upload), and the size limit
+// holds.
+func TestActionMultipartForm(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	var got atomic.Pointer[renameForm]
+	d := route("test.multipart", http.MethodPost, "/multipart", web.Action)
+	d.Form = &renameForm{}
+	d.Handle = func(rq *web.Request) web.Response { got.Store(rq.Form().(*renameForm)); return web.NoContent() }
+	register(t, r, routes, d)
+	send := func(token, title string, file bool) *httptest.ResponseRecorder {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, token)
+		mw.WriteField("title", title)
+		if file {
+			fw, _ := mw.CreateFormFile("file", "a.txt")
+			fw.Write([]byte("x"))
+		}
+		mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/multipart", &b)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Origin", testOrigin)
+		return serve(routes, jsonReq(req))
+	}
+	if rec := send("form-p1", "hello", false); rec.Code != http.StatusNoContent || got.Load() == nil || got.Load().Title != "hello" {
+		t.Fatalf("multipart action: %d %s", rec.Code, rec.Body)
+	}
+	got.Store(nil)
+	if rec := send("form-p2", "hello", false); rec.Code != http.StatusForbidden || problem(t, rec).Code != web.CodeForgery || got.Load() != nil {
+		t.Errorf("another peer's token: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("form-p1", "hello", true); rec.Code != http.StatusBadRequest || got.Load() != nil {
+		t.Errorf("file part: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("form-p1", strings.Repeat("a", 2048), false); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversize: %d", rec.Code)
+	}
+}
+
 // An Upload past MaxFormBytes is a 413 Problem with a request id, whether its
 // length is declared or streamed, even when the handler stops reading early.
 func TestUploadOversize(t *testing.T) {

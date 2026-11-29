@@ -23,24 +23,36 @@ const Name = "host.routes.sessions"
 type Config struct{}
 
 // Component is host.routes.sessions: it registers Routes on the host.web table
-// (web.Key) as its effect, so unloading it removes them. The conversation
-// commands, the session store and its query, the title service and the agents
-// are the ones the tree provides when a request runs. No queue editor,
-// attachment store or file source is provided yet: those routes answer 503.
+// (web.Key) as its effect, so unloading it removes them, and installs their
+// Activator, so a MayResume route resumes a stored session. The conversation
+// commands, the session store and its query, the title service, the agents
+// and the workspace registry are the ones the tree provides when a request
+// runs; file completions read the session's working directory. No attachment
+// store is provided yet: upload and attachment answer 503.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
 	t := &tree{ctx: ctx}
-	_, err = routes.Handle(ctx, Routes(Deps{
-		Commands: func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
-		Query:    t.query,
-		Store:    func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) },
-		Titles:   func() (*title.Service, bool) { return title.Key.Lookup(ctx) },
-		Agents:   func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
-		Log:      ctx.Logger().Errorf,
-	})...)
+	stores := func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) }
+	d := Deps{
+		Commands:   func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
+		Query:      t.query,
+		Store:      stores,
+		Titles:     func() (*title.Service, bool) { return title.Key.Lookup(ctx) },
+		Agents:     func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
+		Workspaces: t.workspaces,
+		Files:      func() (FileSource, bool) { return WorkspaceFiles(stores), true },
+		Log:        ctx.Logger().Errorf,
+	}
+	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {
+		return err
+	}
+	_, err = ctx.Effect("session activator", func() (cordis.Disposer, error) {
+		routes.SetActivator(Activator(d))
+		return func() error { routes.SetActivator(nil); return nil }, nil
+	})
 	return err
 }, cordis.WithInject(web.Key.Name()))
 
@@ -67,6 +79,16 @@ func (t *tree) query() (*query.Service, bool) {
 		return nil, false
 	}
 	return query.New(st, query.WithWorkspaces(reg)), true
+}
+
+// workspaces is the home database's workspace registry, when there is one.
+func (t *tree) workspaces() (*workspace.Registry, bool) {
+	reg, err := t.registry(context.Background())
+	if err != nil {
+		t.ctx.Logger().Errorf("routes/sessions: open the workspace registry: %v", err)
+		return nil, false
+	}
+	return reg, reg != nil
 }
 
 func (t *tree) registry(ctx context.Context) (*workspace.Registry, error) {

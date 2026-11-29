@@ -180,6 +180,12 @@ func (c *commands) live(ctx context.Context, id session.ID) (agent.Agent, error)
 	return h.Agent(), nil
 }
 
+// Resume is live without its agent.
+func (c *commands) Resume(ctx context.Context, id session.ID) error {
+	_, err := c.live(ctx, id)
+	return err
+}
+
 // rootOnly is a, or ErrSubagent when hdr is a subagent session's.
 func rootOnly(id session.ID, hdr session.Header, a agent.Agent) (agent.Agent, error) {
 	if hdr.Origin == "subagent" {

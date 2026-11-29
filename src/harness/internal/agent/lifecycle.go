@@ -55,6 +55,31 @@ type Sender interface {
 	Send(ctx context.Context, list List, m InboxMessage) (Receipt, error)
 }
 
+// Queuer is a Sender whose waiting input can be revised and withdrawn (the
+// Inbox's Revise and Withdraw).
+type Queuer interface {
+	Revise(ctx context.Context, id, text string, to List) (Receipt, error)
+	Withdraw(ctx context.Context, id string) error
+}
+
+// Revise revises a's queued message id (Inbox.Revise).
+func Revise(ctx context.Context, a Agent, id, text string, to List) (Receipt, error) {
+	a, _ = unwrap(a)
+	if q, ok := a.(Queuer); ok {
+		return q.Revise(ctx, id, text, to)
+	}
+	return Receipt{}, errorf(CodeInvalid, "%s keeps no queue", a.Ref())
+}
+
+// Withdraw withdraws a's waiting message id (Inbox.Withdraw).
+func Withdraw(ctx context.Context, a Agent, id string) error {
+	a, _ = unwrap(a)
+	if q, ok := a.(Queuer); ok {
+		return q.Withdraw(ctx, id)
+	}
+	return errorf(CodeInvalid, "%s keeps no queue", a.Ref())
+}
+
 // Runner is an Instance that reports when its loop has stopped.
 type Runner interface {
 	// Done is closed when the loop goroutine has exited; it is nil before

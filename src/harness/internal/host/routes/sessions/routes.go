@@ -19,8 +19,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -33,14 +36,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
-
-// Queue edits and withdraws a message still waiting in a session's inbox.
-type Queue interface {
-	Edit(ctx context.Context, id session.ID, message, text string) error
-	Withdraw(ctx context.Context, id session.ID, message string) error
-}
 
 // Attachment is one stored upload as the routes answer it.
 type Attachment struct {
@@ -71,7 +69,7 @@ type Deps struct {
 	Store       func() (store.Store, bool)
 	Titles      func() (*title.Service, bool)
 	Agents      func() (agent.Registry, bool)
-	Queue       func() (Queue, bool)
+	Workspaces  func() (*workspace.Registry, bool)
 	Attachments func() (Attachments, bool)
 	Files       func() (FileSource, bool)
 	// Log reports a failure answered 500.
@@ -81,10 +79,15 @@ type Deps struct {
 // Forms of the routes that take fields.
 type (
 	createForm struct {
+		// Workspace is a registered workspace's id.
 		Workspace string `json:"workspace" dsh:"min=1"`
+		// Directory is where the session starts, inside the workspace: relative
+		// to its folder, or absolute; "" is the folder.
+		Directory string `json:"directory,omitempty"`
 		Preset    string `json:"preset,omitempty"`
 		Route     string `json:"route,omitempty"`
 		Model     string `json:"model,omitempty"`
+		RequestID string `json:"requestId" dsh:"min=1"`
 	}
 	promptForm struct {
 		RequestID string `json:"requestId" dsh:"min=1"`
@@ -93,8 +96,11 @@ type (
 		// Continue is 1 to continue the last turn instead of sending text.
 		Continue int `json:"continue,omitempty" dsh:"min=0,max=1"`
 	}
+	// queueForm revises a queued message: new text, a move to steering, or
+	// both; one of them is required.
 	queueForm struct {
-		Text string `json:"text" dsh:"min=1"`
+		Text  string `json:"text,omitempty"`
+		Steer bool   `json:"steer,omitempty"`
 	}
 	titleForm struct {
 		Title string `json:"title" dsh:"min=1"`
@@ -111,7 +117,7 @@ type (
 
 // Routes are C62's declarations over d.
 func Routes(d Deps) []web.Route {
-	h := handlers{d}
+	h := &handlers{d: d, created: map[string]createdJSON{}}
 	sid := access.On(access.Session("sid"))
 	msg := access.On(access.Session("sid"), access.Opaque("mid"))
 	routes := []web.Route{
@@ -160,7 +166,48 @@ func ownerOnly(next func(*web.Request) web.Response) func(*web.Request) web.Resp
 	}
 }
 
-type handlers struct{ d Deps }
+type handlers struct {
+	d Deps
+
+	// mu serialises session.create, whose answers are kept by principal and
+	// request id, oldest dropped first past maxCreated.
+	mu      sync.Mutex
+	created map[string]createdJSON
+	order   []string
+}
+
+// maxCreated bounds the create answers kept for a repeated request id.
+const maxCreated = 256
+
+// Activator is the web.Activator of a MayResume route over d: a session is
+// live when the agent registry holds it, and Resume makes it live through the
+// conversation commands. A refusal that is no fault of the host (no such
+// session, a subagent's, a writer held elsewhere) is left to the handler,
+// whose own call answers it precisely.
+func Activator(d Deps) web.Activator { return activator{d} }
+
+type activator struct{ d Deps }
+
+func (a activator) Live(_ context.Context, sid string) bool {
+	reg, bad := need(a.d.Agents, "agent registry")
+	if bad != nil {
+		return false
+	}
+	_, ok := reg.Get(session.ID(sid))
+	return ok
+}
+
+func (a activator) Resume(ctx context.Context, sid string) error {
+	cmds, bad := need(a.d.Commands, "conversation commands")
+	if bad != nil {
+		return errors.New("routes/sessions: no conversation commands")
+	}
+	err := cmds.Resume(ctx, session.ID(sid))
+	if err != nil && conversation.Map(err).Status < http.StatusInternalServerError {
+		return nil
+	}
+	return err
+}
 
 // need is the service get finds, or a 503 naming what.
 func need[T any](get func() (T, bool), what string) (T, web.Response) {
@@ -183,7 +230,7 @@ func query1(rq *web.Request, name string) string {
 }
 
 // home lists the sessions the owner sees through the placeholder.
-func (h handlers) home(rq *web.Request) web.Response {
+func (h *handlers) home(rq *web.Request) web.Response {
 	q, bad := need(h.d.Query, "session query")
 	if bad != nil {
 		return bad
@@ -208,7 +255,7 @@ type sessionJSON struct {
 }
 
 // list is one page of the sessions the principal may see: ?cursor= and ?limit=.
-func (h handlers) list(rq *web.Request) web.Response {
+func (h *handlers) list(rq *web.Request) web.Response {
 	q, bad := need(h.d.Query, "session query")
 	if bad != nil {
 		return bad
@@ -231,25 +278,96 @@ func (h handlers) list(rq *web.Request) web.Response {
 	return answerJSON(out)
 }
 
-func (h handlers) create(rq *web.Request) web.Response {
+// createdJSON is session.create's answer.
+type createdJSON struct {
+	Session string `json:"session"`
+	Reused  bool   `json:"reused"`
+}
+
+// create starts a session in a registered workspace, in its folder or a
+// directory inside it. The same principal's repeated request id answers the
+// first session again.
+func (h *handlers) create(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
 		return bad
 	}
+	reg, bad := need(h.d.Workspaces, "workspace registry")
+	if bad != nil {
+		return bad
+	}
 	f := rq.Form().(*createForm)
-	c, err := cmds.Create(rq.Context(), conversation.CreateRequest{Workspace: f.Workspace, Preset: f.Preset,
+	key := rq.Principal().ID + "\x00" + f.RequestID
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c, ok := h.created[key]; ok {
+		return answerJSON(c)
+	}
+	ctx := rq.Context()
+	w, err := reg.Get(ctx, f.Workspace)
+	if errors.Is(err, workspace.ErrNotFound) {
+		return invalid("no workspace " + strconv.Quote(f.Workspace))
+	}
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	dir, atRoot, bad := within(w.Path, f.Directory)
+	if bad != nil {
+		return bad
+	}
+	c, err := cmds.Create(ctx, conversation.CreateRequest{Workspace: dir, Preset: f.Preset,
 		Model: agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model}})
 	if err != nil {
 		return h.fail(rq, err)
 	}
-	return answerJSON(struct {
-		Session string `json:"session"`
-		Reused  bool   `json:"reused"`
-	}{string(c.Session), c.Reused})
+	// Membership is of a session in the workspace's own folder; one in a
+	// directory below it is grouped by its path.
+	if atRoot {
+		if err := reg.Attach(ctx, w.ID, c.Session); err != nil {
+			return h.fail(rq, err)
+		}
+	}
+	out := createdJSON{string(c.Session), c.Reused}
+	h.created[key] = out
+	if h.order = append(h.order, key); len(h.order) > maxCreated {
+		delete(h.created, h.order[0])
+		h.order = h.order[1:]
+	}
+	return answerJSON(out)
+}
+
+// within is directory resolved inside the workspace folder root: relative to
+// root, or absolute; "" is root. atRoot is a directory that is root itself. A
+// directory that does not exist, or that a ".." or a link takes outside root,
+// is refused 422.
+func within(root, directory string) (dir string, atRoot bool, bad web.Response) {
+	base, err := workspace.Resolve(root)
+	if err != nil {
+		return "", false, invalid("the workspace folder is not a folder")
+	}
+	if strings.TrimSpace(directory) == "" {
+		return base, true, nil
+	}
+	if !filepath.IsAbs(directory) {
+		directory = filepath.Join(base, directory)
+	}
+	real, err := workspace.Resolve(directory)
+	if err != nil {
+		return "", false, invalid("the directory is not a folder")
+	}
+	rel, err := filepath.Rel(base, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false, invalid("the directory is outside the workspace")
+	}
+	return real, rel == ".", nil
+}
+
+func invalid(detail string) web.Response {
+	return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: detail}
 }
 
 // open is the session page: its latest window of events through the placeholder.
-func (h handlers) open(rq *web.Request) web.Response {
+func (h *handlers) open(rq *web.Request) web.Response {
 	q, bad := need(h.d.Query, "session query")
 	if bad != nil {
 		return bad
@@ -264,7 +382,7 @@ func (h handlers) open(rq *web.Request) web.Response {
 
 // history is a window of the session's events: ?at= starts it at a seq,
 // ?before= ends it before one, ?around= centres it on one; ?limit= sizes it.
-func (h handlers) history(rq *web.Request) web.Response {
+func (h *handlers) history(rq *web.Request) web.Response {
 	q, bad := need(h.d.Query, "session query")
 	if bad != nil {
 		return bad
@@ -292,7 +410,12 @@ func (h handlers) history(rq *web.Request) web.Response {
 		case "at":
 			from = event.Seq(n)
 		case "before":
+			// The window ends just before n: never n itself or after it.
 			from = back(event.Seq(n), int(limit))
+			limit = min(limit, n-int64(from))
+			if limit == 0 {
+				return web.View(ui.EventsPlaceholder(), ui.EventMarks{Session: string(sessionOf(rq))})
+			}
 		case "around":
 			from = back(event.Seq(n), int(limit)/2)
 		}
@@ -311,7 +434,7 @@ func back(seq event.Seq, n int) event.Seq {
 	return seq - event.Seq(n)
 }
 
-func (h handlers) window(rq *web.Request, q *query.Service, id session.ID, from event.Seq, limit int) web.Response {
+func (h *handlers) window(rq *web.Request, q *query.Service, id session.ID, from event.Seq, limit int) web.Response {
 	o, err := q.Observe(rq.Context(), id, query.Window{From: from, Limit: limit})
 	if err != nil {
 		return h.fail(rq, err)
@@ -332,7 +455,7 @@ type receiptJSON struct {
 }
 
 // prompt sends text to the session, or with continue=1 continues its last turn.
-func (h handlers) prompt(rq *web.Request) web.Response {
+func (h *handlers) prompt(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
 		return bad
@@ -353,7 +476,7 @@ func (h handlers) prompt(rq *web.Request) web.Response {
 }
 
 // live is the session's live agent; activation put it there.
-func (h handlers) live(rq *web.Request) (agent.Agent, web.Response) {
+func (h *handlers) live(rq *web.Request) (agent.Agent, web.Response) {
 	reg, bad := need(h.d.Agents, "agent registry")
 	if bad != nil {
 		return nil, bad
@@ -366,7 +489,7 @@ func (h handlers) live(rq *web.Request) (agent.Agent, web.Response) {
 }
 
 // cancel ends the running turn; waiting input stays queued.
-func (h handlers) cancel(rq *web.Request) web.Response {
+func (h *handlers) cancel(rq *web.Request) web.Response {
 	a, bad := h.live(rq)
 	if bad != nil {
 		return bad
@@ -377,29 +500,51 @@ func (h handlers) cancel(rq *web.Request) web.Response {
 	return web.NoContent()
 }
 
-func (h handlers) edit(rq *web.Request) web.Response {
-	q, bad := need(h.d.Queue, "queued-message editing")
+// edit revises a message still queued on next-turn: its text, or a move to
+// steering (next-step), or both. A message the driver has claimed, or one
+// already on next-step, is no longer queued: 409.
+func (h *handlers) edit(rq *web.Request) web.Response {
+	f := rq.Form().(*queueForm)
+	if f.Text == "" && !f.Steer {
+		return invalid("a queue edit needs text or steer")
+	}
+	a, bad := h.live(rq)
 	if bad != nil {
 		return bad
 	}
-	if err := q.Edit(rq.Context(), sessionOf(rq), rq.Param("mid"), rq.Form().(*queueForm).Text); err != nil {
-		return h.fail(rq, err)
+	to := agent.ListNextTurn
+	if f.Steer {
+		to = agent.ListNextStep
+	}
+	r, err := agent.Revise(rq.Context(), a, rq.Param("mid"), f.Text, to)
+	if err != nil {
+		return h.queueFail(rq, err)
+	}
+	return answerJSON(struct {
+		Seq uint64 `json:"seq"`
+	}{uint64(r.Seq)})
+}
+
+// withdraw takes a queued message out of the inbox before the driver claims it.
+func (h *handlers) withdraw(rq *web.Request) web.Response {
+	a, bad := h.live(rq)
+	if bad != nil {
+		return bad
+	}
+	if err := agent.Withdraw(rq.Context(), a, rq.Param("mid")); err != nil {
+		return h.queueFail(rq, err)
 	}
 	return web.NoContent()
 }
 
-func (h handlers) withdraw(rq *web.Request) web.Response {
-	q, bad := need(h.d.Queue, "queued-message editing")
-	if bad != nil {
-		return bad
+func (h *handlers) queueFail(rq *web.Request, err error) web.Response {
+	if errors.Is(err, agent.ErrNotQueued) {
+		return &web.Problem{Status: http.StatusConflict, Detail: "the message is no longer queued"}
 	}
-	if err := q.Withdraw(rq.Context(), sessionOf(rq), rq.Param("mid")); err != nil {
-		return h.fail(rq, err)
-	}
-	return web.NoContent()
+	return h.fail(rq, err)
 }
 
-func (h handlers) rename(rq *web.Request) web.Response {
+func (h *handlers) rename(rq *web.Request) web.Response {
 	ts, bad := need(h.d.Titles, "title service")
 	if bad != nil {
 		return bad
@@ -415,7 +560,7 @@ func (h handlers) rename(rq *web.Request) web.Response {
 }
 
 // model records the session's next model, among the offered ones (H-5).
-func (h handlers) model(rq *web.Request) web.Response {
+func (h *handlers) model(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
 		return bad
@@ -438,7 +583,7 @@ func (h handlers) model(rq *web.Request) web.Response {
 	}{uint64(r.Seq)})
 }
 
-func (h handlers) fork(rq *web.Request) web.Response {
+func (h *handlers) fork(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
 		return bad
@@ -455,7 +600,7 @@ func (h handlers) fork(rq *web.Request) web.Response {
 }
 
 // delete removes the session; a session whose writer is held is refused 409.
-func (h handlers) delete(rq *web.Request) web.Response {
+func (h *handlers) delete(rq *web.Request) web.Response {
 	st, bad := need(h.d.Store, "session store")
 	if bad != nil {
 		return bad
@@ -467,7 +612,7 @@ func (h handlers) delete(rq *web.Request) web.Response {
 }
 
 // upload stores each file part of the multipart body after the token.
-func (h handlers) upload(rq *web.Request) web.Response {
+func (h *handlers) upload(rq *web.Request) web.Response {
 	at, bad := need(h.d.Attachments, "attachment store")
 	if bad != nil {
 		return bad
@@ -500,7 +645,7 @@ func (h handlers) upload(rq *web.Request) web.Response {
 	return answerJSON(out)
 }
 
-func (h handlers) attachment(rq *web.Request) web.Response {
+func (h *handlers) attachment(rq *web.Request) web.Response {
 	at, bad := need(h.d.Attachments, "attachment store")
 	if bad != nil {
 		return bad
@@ -523,7 +668,7 @@ const CompletionFile = "file"
 // complete answers the completion list of {kind} for ?q=. Skills are held open
 // (H-6): an empty list with the not-available-yet notice. Files come from the
 // file source; any other kind is unknown.
-func (h handlers) complete(rq *web.Request) web.Response {
+func (h *handlers) complete(rq *web.Request) web.Response {
 	kind, prefix := rq.Param("kind"), query1(rq, "q")
 	switch kind {
 	case conversation.CompletionSkill:
@@ -576,7 +721,7 @@ func unavailable(detail string) web.Response {
 
 // fail answers err as host/conversation maps it (tech-spec §7.3); a 500 is
 // logged.
-func (h handlers) fail(rq *web.Request, err error) web.Response {
+func (h *handlers) fail(rq *web.Request, err error) web.Response {
 	p := conversation.ProblemOf(err, rq.Env().Lang)
 	if p.Status == http.StatusInternalServerError && h.d.Log != nil {
 		h.d.Log("routes/sessions: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)

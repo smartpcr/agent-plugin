@@ -1,10 +1,12 @@
 package sessions_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,8 +31,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -161,6 +166,7 @@ func TestPlaceholderDrawsNoModelText(t *testing.T) {
 		}
 	}
 }
+
 // fakeCommands answers completions as host/conversation does; nothing else.
 type fakeCommands struct{ conversation.Commands }
 
@@ -224,19 +230,22 @@ func (stubPrompt) Render(a prompt.Assembly) (string, error) { return a.Sections[
 
 const route vocab.RouteID = "r/a"
 
-// liveActivator reports the registry's agents live; Prompt resumes by itself.
-type liveActivator struct{ reg agent.Registry }
-
-func (a liveActivator) Live(_ context.Context, sid string) bool {
-	_, ok := a.reg.Get(session.ID(sid))
-	return ok
+// rig is a host on loopback whose session routes are the mounted
+// host.routes.sessions component, activator included.
+type rig struct {
+	srv  *httptest.Server
+	st   *sqlite.Store
+	reg  agent.Registry
+	tr   *model.Transport
+	cmds conversation.Commands
+	ws   *workspace.Registry
 }
-func (liveActivator) Resume(context.Context, string) error { return nil }
 
 // conversationHost is the real conversation commands over a driven registry on
-// a sqlite store in t.TempDir(), the fake model answering one turn, served by the
-// routes on a loopback listener.
-func conversationHost(t *testing.T) (*httptest.Server, *sqlite.Store, agent.Registry, *model.Transport, conversation.Commands) {
+// a sqlite store in t.TempDir(), the fake model answering turns, served by the
+// mounted routes component on a loopback listener. The store is also the home
+// database, so the component reads the same workspace registry as ws.
+func conversationHost(t *testing.T, turns ...model.Turn) *rig {
 	t.Helper()
 	st := must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
 	r := cordis.New()
@@ -254,7 +263,7 @@ func conversationHost(t *testing.T) (*httptest.Server, *sqlite.Store, agent.Regi
 	svc := session.NewService(r, st, session.Config{Folder: folds})
 	reg := agent.NewRegistry(r)
 	rt := llm.New()
-	tr := model.NewTransport(t, model.Reply("hi there"))
+	tr := model.NewTransport(t, turns...)
 	model.Register(t, rt, route, tr)
 	scopes := scope.NewTable(r)
 	var drvCtx *cordis.Context
@@ -269,27 +278,47 @@ func conversationHost(t *testing.T) (*httptest.Server, *sqlite.Store, agent.Regi
 	}
 	cmds := must(conversation.New(conversation.Options{Owner: r, Agents: reg, Sessions: svc, Store: st, Presets: presets,
 		Views: folds, Config: conversation.Config{Route: route, Models: []string{model.ModelName}}}))
-	q := query.New(st)
-	d := sessions.Deps{
-		Commands: func() (conversation.Commands, bool) { return cmds, true },
-		Query:    func() (*query.Service, bool) { return q, true },
-		Agents:   func() (agent.Registry, bool) { return reg, true },
-	}
 	var origin string
-	routes := table(t, r, d, access.Stores{Sessions: q}, func() string { return origin })
-	routes.SetActivator(liveActivator{reg})
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: access.Stores{Sessions: query.New(st)},
+		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
+	for _, provide := range []func() error{
+		func() error { _, err := web.Key.Provide(r, routes); return err },
+		func() error { _, err := conversation.Key.Provide(r, cmds); return err },
+		func() error { _, err := session.StoreKey.Provide(r, store.Store(st)); return err },
+		func() error { _, err := agent.Agents.Provide(r, reg); return err },
+		func() error { _, err := kv.DBKey.Provide(r, kv.DB(st)); return err },
+	} {
+		if err := provide(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(0, must(r.Use(sessions.Component, sessions.Config{})).Wait())
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return srv, st, reg, tr, cmds
+	return &rig{srv: srv, st: st, reg: reg, tr: tr, cmds: cmds, ws: must(workspace.Open(bg, st))}
 }
 
-// post sends a same-origin form with the owner's form token.
-func post(t *testing.T, srv *httptest.Server, path string, fields url.Values) (int, string) {
+// send sends a same-origin form with the owner's form token, url-encoded or,
+// with multi, as multipart/form-data.
+func send(t *testing.T, srv *httptest.Server, method, path string, fields url.Values, multi bool) (int, string) {
 	t.Helper()
 	fields.Set(web.TokenField, owner{}.FormToken())
-	req := must(http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(fields.Encode())))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	var body io.Reader = strings.NewReader(fields.Encode())
+	ct := "application/x-www-form-urlencoded"
+	if multi {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		for k, vs := range fields {
+			for _, v := range vs {
+				_ = mw.WriteField(k, v)
+			}
+		}
+		_ = mw.Close()
+		body, ct = &b, mw.FormDataContentType()
+	}
+	req := must(http.NewRequest(method, srv.URL+path, body))
+	req.Header.Set("Content-Type", ct)
 	req.Header.Set("Origin", srv.URL)
 	req.Header.Set("Accept", "application/json")
 	resp := must(srv.Client().Do(req))
@@ -297,12 +326,19 @@ func post(t *testing.T, srv *httptest.Server, path string, fields url.Values) (i
 	return resp.StatusCode, string(must(io.ReadAll(resp.Body)))
 }
 
-// Prompt over HTTP is idempotent (TC-05s): the same request id sent twice
-// answers the same receipt and the log holds one user message.
+func post(t *testing.T, srv *httptest.Server, path string, fields url.Values) (int, string) {
+	t.Helper()
+	return send(t, srv, http.MethodPost, path, fields, false)
+}
+
+// Prompt over HTTP is idempotent (TC-05s): the same request id sent twice, once
+// url-encoded and once as the composer's multipart form, answers the same
+// receipt and the log holds one user message.
 func TestPromptIsIdempotent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
 	defer cancel()
-	srv, st, reg, tr, cmds := conversationHost(t)
+	h := conversationHost(t, model.Reply("hi there"))
+	srv, st, reg, tr, cmds := h.srv, h.st, h.reg, h.tr, h.cmds
 	c := must(cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
 		Model: agent.ModelSelection{Route: route, Model: model.ModelName}}))
 	path := "/sessions/" + string(c.Session) + "/prompt"
@@ -311,7 +347,7 @@ func TestPromptIsIdempotent(t *testing.T) {
 	if code1 != http.StatusOK {
 		t.Fatalf("first prompt: %d %s", code1, body1)
 	}
-	code2, body2 := post(t, srv, path, form())
+	code2, body2 := send(t, srv, http.MethodPost, path, form(), true)
 	if code2 != http.StatusOK {
 		t.Fatalf("second prompt: %d %s", code2, body2)
 	}
