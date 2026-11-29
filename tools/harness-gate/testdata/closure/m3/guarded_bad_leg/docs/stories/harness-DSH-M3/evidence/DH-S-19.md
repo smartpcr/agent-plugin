@@ -2,6 +2,8 @@
 
 Closure status: open
 
+Coverage: 85.0% of every touched package (go test -cover; fixture)
+
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
@@ -31,4 +33,4 @@ Closure status: open
 
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
-| The six continuation failure codes | impl.md sec. 9.1 | confirmed as is | owner | 0a1b2c3 |
+| The six continuation failure codes | impl.md sec. 9.1; m3-unconfirmed-defaults | confirmed as is | owner | 0a1b2c3 |

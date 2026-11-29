@@ -61,6 +61,10 @@ func (s Story) Ready(x *acceptance.Index, stage string, rec *Record, built bool)
 	blockers = append(blockers, Ready(x, stage, rec, built)...)
 	if ob, ok := s.Obligations[stage]; ok {
 		blockers = append(blockers, ob.Missing(rec, built)...)
+		if built {
+			// Owed by a built record, not by an open one's shape (CheckRecords).
+			blockers = append(blockers, ob.builtExtras(rec)...)
+		}
 	}
 	return blockers
 }

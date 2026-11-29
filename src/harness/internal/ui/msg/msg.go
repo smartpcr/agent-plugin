@@ -179,10 +179,13 @@ const (
 // The kit's standard labels (Stage 3.9, DH-D-UIKIT-1), in the kit namespace.
 const (
 	KitClose       Key = "kit.close"
+	KitCancel      Key = "kit.cancel"
 	KitCopy        Key = "kit.copy"
 	KitCopied      Key = "kit.copied"
 	KitMoreActions Key = "kit.more-actions"
 	KitShowMore    Key = "kit.show-more"
+	KitFilter      Key = "kit.filter"
+	KitResults     Key = "kit.results"
 )
 
 // The notice internal/ui/render appends once when it cut model or tool text at
@@ -331,6 +334,11 @@ const (
 	KeysConflict     Key = "keys.conflict"
 	KeysInvalid      Key = "keys.invalid"
 	KeysUnknown      Key = "keys.unknown"
+
+	KeyhelpTitle   Key = "keyhelp.title"
+	KeyhelpCommand Key = "keyhelp.command"
+	KeyhelpKeys    Key = "keyhelp.keys"
+	KeyhelpUnbound Key = "keyhelp.unbound"
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
@@ -393,7 +401,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
-	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
+	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults,
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
@@ -416,6 +424,7 @@ var keys = []Key{
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
+	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

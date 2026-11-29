@@ -2,6 +2,10 @@ package closure
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -29,6 +33,44 @@ type Obligations struct {
 	ManualChecks  []ManualCheck
 	OwnerDefaults []string
 	Scenarios     []ScenarioRow
+
+	// MinCoverage, when set, is the percentage every figure of the record's "Coverage:"
+	// lines must reach (QG: every touched package); at least one figure is owed.
+	MinCoverage float64
+	// DefaultsCite, when set, is the decision the owner-defaults rows must cite
+	// (M3-DOD-5: m3-unconfirmed-defaults).
+	DefaultsCite string
+}
+
+var coveragePercent = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
+
+// builtExtras are the blockers of MinCoverage and DefaultsCite.
+func (ob Obligations) builtExtras(rec *Record) []string {
+	var out []string
+	if ob.MinCoverage > 0 {
+		var figures []string
+		for _, l := range rec.Coverage {
+			for _, m := range coveragePercent.FindAllStringSubmatch(l, -1) {
+				figures = append(figures, m[1])
+				if v, _ := strconv.ParseFloat(m[1], 64); v < ob.MinCoverage {
+					out = append(out, fmt.Sprintf("coverage %s%% is below %g%%; every touched package owes at least that (QG)", m[1], ob.MinCoverage))
+				}
+			}
+		}
+		if len(figures) == 0 {
+			out = append(out, fmt.Sprintf("no coverage recorded: a %q line with each touched package's figure (at least %g%%, QG) is owed", coveragePrefix, ob.MinCoverage))
+		}
+	}
+	if ob.DefaultsCite != "" && len(ob.OwnerDefaults) > 0 {
+		for _, r := range rec.OwnerDefaults.Rows {
+			for _, d := range ob.OwnerDefaults {
+				if normalDefault(r.Get("default")) == normalDefault(d) && !slices.ContainsFunc(slices.Collect(maps.Values(r.Cells)), func(v string) bool { return strings.Contains(v, ob.DefaultsCite) }) {
+					out = append(out, fmt.Sprintf("owner default %q does not cite %s in %s (M3-DOD-5)", d, ob.DefaultsCite, OwnerDefaultsHeading))
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Missing returns the owed rows rec does not have. With built the steps, manual
@@ -218,6 +260,8 @@ var m3Obligations = map[string]Obligations{
 		},
 		OwnerDefaults: []string{"The six continuation failure codes"},
 		Scenarios:     []ScenarioRow{{"DH-E-STORAGE-1", "Linux (WSL)", "guarded", "required"}},
+		MinCoverage:   85,
+		DefaultsCite:  "m3-unconfirmed-defaults",
 	},
 	"DH-S-20": {
 		Steps: []string{"20.1", "20.2", "20.3", "20.4", "20.5", "20.6", "20.7", "20.8", "20.9", "20.10", "20.11", "20.12", "20.13", "20.14", "20.15"},

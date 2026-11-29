@@ -23,6 +23,10 @@
 #                      Stage 2.11: guarded shared machine state scenario, gate
 #                      variant (DH-E-STORAGE-1 planning and never-skip, TC-07b)
 #                      and the entry refusal golden.
+#   manual-checks-record
+#                      Stage 2.12: DH-S-19 close protocol golden, the TC-26m
+#                      walk records (state-relative) and the live built check;
+#                      the browser preflight contract runs on every host.
 #   lab-wsl-storage1   Stage 2.11: DH-E-STORAGE-1 on the WSL lane with the
 #                      tester's Claude Code sign-in (manual: workflow_dispatch
 #                      with lab); a replay run never counts.
@@ -72,6 +76,10 @@ on:
       - tools/harness-gate/guardedrun_test.go
       - tools/harness-gate/testdata/guarded/**
       - tools/harness-gate/testdata/entry/m3/**
+      - tools/harness-gate/testdata/closure/m3/**
+      - tools/harness-gate/m3close_test.go
+      - tools/harness-gate/test/e2e/harness-DSH-M3/**
+      - docs/stories/harness-DSH-M3/evidence/**
       - .github/workflows/e2e-dh-s-19-routes-access-event-stream-and-conversation-api.yml
 
 permissions:
@@ -524,6 +532,49 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-19-guarded-shared-state-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  manual-checks-record:
+    name: DH-S-19 manual checks and stage record (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-gate/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: Manual checks and stage record scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-19-manual-checks-record-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          if grep -qE -- '^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "::error::a step was skipped, pending or undefined"; exit 1; fi
+          for s in Close_refuses_a_record_still_open Reconnect_walk_recorded Forgery_walk_recorded Built_check_over_the_live_record; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-19-manual-checks-record-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
 
