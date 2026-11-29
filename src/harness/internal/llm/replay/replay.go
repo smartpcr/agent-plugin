@@ -16,6 +16,7 @@ package replay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -53,7 +55,8 @@ const (
 // The modes. ModeReplay (the default) plays the recorded replies and checks each
 // request; ModeRefresh plays them without the check, so the runner can rewrite
 // the expected log and requests from the run (an authored script's first run, or
-// a reviewed prompt change). Record, which needs a key, is later work.
+// a reviewed prompt change). Record runs a live route instead of this
+// component (test/replay/cmd/dsh-replay record).
 const (
 	ModeReplay  = "replay"
 	ModeRefresh = "refresh"
@@ -74,6 +77,55 @@ type Config struct {
 	// Requests, when set, is a directory that receives each live request's
 	// canonical form as NNN.json in attempt order, for the runner to compare.
 	Requests string `json:"requests,omitempty"`
+}
+
+// ScenarioFile is the manifest of a scenario directory.
+const ScenarioFile = "scenario.json"
+
+// Scenario is a scenario directory's scenario.json: what a replay of the
+// directory starts and sends. It is release code because `dsh headless
+// --replay` reads it; the replay runners read it through testkit/fixture.
+type Scenario struct {
+	// Profile is the profile the run starts; "headless" is the one driver built.
+	Profile string `json:"profile"`
+	// Input is the prompt the driver sends.
+	Input string `json:"input"`
+	// Recording is "authored" (a written script, refreshed keylessly) or "live".
+	Recording string `json:"recording"`
+	// Route and Model are the recorded route and model, registered as a stub.
+	Route string `json:"route"`
+	Model string `json:"model,omitempty"`
+	// OS lists the operating systems the scenario runs on; empty is every one.
+	OS []string `json:"os,omitempty"`
+}
+
+// ReadScenario reads and checks dir/scenario.json; an unknown field is refused.
+func ReadScenario(dir string) (Scenario, error) {
+	var m Scenario
+	b, err := os.ReadFile(filepath.Join(dir, ScenarioFile))
+	if err != nil {
+		return m, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		return m, fmt.Errorf("%s: %w", dir, err)
+	}
+	switch {
+	case m.Profile != "headless":
+		return m, fmt.Errorf("%s: profile %q: only headless is driven", dir, m.Profile)
+	case m.Input == "" || m.Route == "":
+		return m, fmt.Errorf("%s: scenario.json needs input and route", dir)
+	case m.Recording != "authored" && m.Recording != "live":
+		return m, fmt.Errorf("%s: recording %q is neither authored nor live", dir, m.Recording)
+	}
+	return m, nil
+}
+
+// RunsOn reports whether the scenario runs on goos: its OS list is empty or
+// names goos.
+func (m Scenario) RunsOn(goos string) bool {
+	return len(m.OS) == 0 || slices.Contains(m.OS, goos)
 }
 
 // Turn is one recorded attempt: the digest of the request it answered and its

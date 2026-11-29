@@ -374,13 +374,6 @@ func TestHarnessJobRunsTheGateOnTwoSystems(t *testing.T) {
 	}
 }
 
-// modelKeyMarker matches a name that holds a model key or a token standing for
-// one: the variables the signed-in routes remove (probeScrubbed) and the API-key
-// names of every provider the harness has known.
-// The marker is inputs.ModelKeyName, so the committed inputs files refuse the
-// same names.
-var modelKeyMarker = inputs.ModelKeyName
-
 // modelKeyRefs is the workflow lint of harness:DSH-M2 Stage 7.1 (M2-NG-2,
 // M2-C-11): every secret reference, and every input, env name or expression that
 // names a model key, in a workflow file's non-comment text, one per line found.

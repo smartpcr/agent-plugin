@@ -254,7 +254,7 @@ The driver is one Go program with two halves:
   record` takes `--program P` (default: empty, so `llm.claude-code` runs `claude` from
   `PATH`, which is the operator's S17 form). The stage's record test builds a release
   `dsh` (no tags) and K23's `claude-standin`, and runs `dsh-replay record --program
-  <claude-standin> ...` with the stand-in playing `claudecode/testdata/tool-ran.jsonl`.
+  <claude-standin> ...` with the stand-in playing `claudecode/testdata/text.jsonl` (`tool-ran.jsonl` is the refusal case: the adapter rejects it as `llm/client-contract`).
   The layer the front inserts is therefore the same `llm.claude-code` item, unchanged,
   that S17 uses; only the program path differs. No testhook item takes part.
 - **K8** `testdata/rehearsal-replay/` is authored as a script and filled by
@@ -1337,7 +1337,7 @@ Windows (NTFS), so the Windows halves run here.
 | G3 | `dsh headless --replay` runs `rehearsal-replay` keyless and exits 0; a scenario with an extra recorded turn fails `replay/unconsumed`, a truncated one fails `replay/unscripted`, an edited `workspace.expected/` fails the workspace comparison (all exit 1); bad flags or a manifest with an unknown field exit 64 | `service:os-process` + `service:go-toolchain` + `service:filesystem` | release `dsh` built by the test with no tags, `HOME`/client homes pointed at empty temp dirs |
 | G3 | `replay.Scenario` decodes every committed `scenario.json` exactly as `fixture.Manifest` did | `golden` (the committed manifests) + `service:filesystem` | existing `fixture` tests rerun against the alias |
 | G3 | Committed `rehearsal-replay` oracles stay as committed | `golden` (the directory's own expected files) | `test/replay` runner, `replay` tag, keyless |
-| G3 | `dsh-replay record` on a release `dsh` (no tags) writes `session.jsonl`, renames only after comparison, prints the report line | `service:os-process` + `service:go-toolchain` + `service:filesystem` | the test builds release `dsh` and `claude-standin` (K23, G1); `record --program <claude-standin>` with `STANDIN_FIXTURE=claudecode/testdata/tool-ran.jsonl`; the production `llm.claude-code` item is the route, no testhook item, no live model |
+| G3 | `dsh-replay record` on a release `dsh` (no tags) writes `session.jsonl`, renames only after comparison, prints the report line | `service:os-process` + `service:go-toolchain` + `service:filesystem` | the test builds release `dsh` and `claude-standin` (K23, G1); `record --program <claude-standin>` with `STANDIN_FIXTURE=claudecode/testdata/text.jsonl`; the production `llm.claude-code` item is the route, no testhook item, no live model |
 | G3 | `ReplayCheck` turns the TOOLCHAIN-2 clause from OPEN to passed/failed with its signature `func(ctx, io.Writer, bin)` unchanged, executing only the host-matching artifact | `in-process` (`replayCheckAt` against a fake bin) + `service:go-toolchain` (rehearse test that already builds the six targets and runs the host one) | existing rehearse tests |
 | G3 | Live record on a signed-in client | out of story: S17 operator run | -- |
 | G4 | `diag.crashtest` compiled only with `testhook` | `golden` (release catalogue lacks it) + `in-process` (`go list -deps` check) | `service:go-toolchain` |

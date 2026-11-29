@@ -23,45 +23,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 )
 
-// Manifest is a scenario's scenario.json.
-type Manifest struct {
-	// Profile is the profile the run starts; "headless" is the one driver built.
-	Profile string `json:"profile"`
-	// Input is the prompt the driver sends.
-	Input string `json:"input"`
-	// Recording is "authored" (a written script, refreshed keylessly) or "live".
-	Recording string `json:"recording"`
-	// Route and Model are the recorded route and model, registered as a stub.
-	Route string `json:"route"`
-	Model string `json:"model,omitempty"`
-	// OS lists the operating systems the scenario runs on; empty is every one.
-	OS []string `json:"os,omitempty"`
-}
+// Manifest is a scenario's scenario.json: replay.Scenario, which release code
+// (`dsh headless --replay`) reads too.
+type Manifest = replay.Scenario
 
-// ReadManifest reads and checks dir/scenario.json.
-func ReadManifest(dir string) (Manifest, error) {
-	var m Manifest
-	b, err := os.ReadFile(filepath.Join(dir, "scenario.json"))
-	if err != nil {
-		return m, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
-		return m, fmt.Errorf("%s: %w", dir, err)
-	}
-	switch {
-	case m.Profile != "headless":
-		return m, fmt.Errorf("%s: profile %q: only headless is driven", dir, m.Profile)
-	case m.Input == "" || m.Route == "":
-		return m, fmt.Errorf("%s: scenario.json needs input and route", dir)
-	case m.Recording != "authored" && m.Recording != "live":
-		return m, fmt.Errorf("%s: recording %q is neither authored nor live", dir, m.Recording)
-	}
-	return m, nil
-}
+// ReadManifest reads and checks dir/scenario.json (replay.ReadScenario).
+func ReadManifest(dir string) (Manifest, error) { return replay.ReadScenario(dir) }
 
 // kind is one row of the token table: values matching re become <name:n>.
 type kind struct {

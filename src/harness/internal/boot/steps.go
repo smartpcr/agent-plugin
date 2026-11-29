@@ -2,6 +2,7 @@ package boot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,12 +16,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -306,8 +309,21 @@ func openProcesses(ctx context.Context, s *State) *subprocess.Registry {
 // launcherOps are the launcher layer's operations of the app's own words: web's
 // --bind and --port merge into host.listen, so start-up, a reload and a second
 // launch's preview compose the same address (DH-ADR-CLI-4). A bad flag fails the
-// launch with listen/flag (status 64).
+// launch with listen/flag (status 64). headless's --replay inserts the one
+// llm.replay entry over the scenario directory (K6, INV-G4); a refused --replay
+// inserts nothing and the runner reports it (status 64).
 func launcherOps(def profile.Definition, d launch.Data) ([]loader.Op, error) {
+	if def.Name == profile.Headless {
+		cfg, ok := headless.ReplayConfig(d.Words, d.Cwd, d.OS)
+		if !ok {
+			return nil, nil
+		}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return []loader.Op{profile.Insert("", loader.EntryOptions{ID: headless.ReplayEntryID, Name: replay.Name, Config: raw})}, nil
+	}
 	if def.Name != profile.Web {
 		return nil, nil
 	}

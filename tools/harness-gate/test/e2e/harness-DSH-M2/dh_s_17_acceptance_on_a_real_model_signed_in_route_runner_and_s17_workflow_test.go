@@ -29,7 +29,7 @@ const s17wStage = "DH-S-17"
 
 var (
 	// s17wKeyMarker is the model-key name pattern of the harness-gate workflow lint
-	// (scenarios_test.go modelKeyRefs): the variables the signed-in routes scrub and
+	// (scenarios_test.go modelKeyRefs, replaycheck.go modelKeyMarker): the variables the signed-in routes scrub and
 	// the API-key names of every provider the harness has known.
 	s17wKeyMarker  = regexp.MustCompile(`(?i)[a-z0-9_]*(api_key|auth_token|oauth_token|gh_token|github_token|anthropic|openai|deepseek)[a-z0-9_]*`)
 	s17wScenarioID = regexp.MustCompile(`^DH-E-[A-Z]+-[0-9]+$`)
@@ -136,17 +136,23 @@ func s17wModelKeyRefs(workflow string) []string {
 	return refs
 }
 
-// s17wLoopBody is the printed per-line loop body of function name in file path,
-// with identifier renames applied, and the source of the regexp literal assigned
-// to variable marker ("" when marker is "").
-func s17wLoopBody(path, name, marker string, renames map[string]string) (body, pattern string, err error) {
+// s17wLoopBody is the printed per-line loop body of function name, with
+// identifier renames applied, and the source of the regexp literal assigned to
+// variable marker ("" when marker is ""), each declared in one of the files
+// paths.
+func s17wLoopBody(paths []string, name, marker string, renames map[string]string) (body, pattern string, err error) {
+	path := strings.Join(paths, ", ")
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		return "", "", err
+	var decls []ast.Decl
+	for _, p := range paths {
+		f, err := parser.ParseFile(fset, p, nil, 0)
+		if err != nil {
+			return "", "", err
+		}
+		decls = append(decls, f.Decls...)
 	}
 	var fn *ast.FuncDecl
-	for _, d := range f.Decls {
+	for _, d := range decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
 			if d.Recv == nil && d.Name.Name == name {
@@ -211,11 +217,12 @@ func s17wLoopBody(path, name, marker string, renames map[string]string) (body, p
 }
 
 // s17wLintParity fails when the e2e mirror has drifted from the harness-gate
-// workflow lint (scenarios_test.go modelKeyMarker and modelKeyRefs): the
+// workflow lint (replaycheck.go modelKeyMarker, scenarios_test.go modelKeyRefs): the
 // model-key pattern must be the same source string and the per-line rule
 // (comment stripping, secret references, key names) must be the same code.
 func s17wLintParity(module string) error {
-	lintBody, lintPattern, err := s17wLoopBody(filepath.Join(module, "scenarios_test.go"), "modelKeyRefs", "modelKeyMarker",
+	lint := []string{filepath.Join(module, "scenarios_test.go"), filepath.Join(module, "replaycheck.go")}
+	lintBody, lintPattern, err := s17wLoopBody(lint, "modelKeyRefs", "modelKeyMarker",
 		map[string]string{"modelKeyMarker": "s17wKeyMarker"})
 	if err != nil {
 		return err
@@ -227,7 +234,7 @@ func s17wLintParity(module string) error {
 	if !ok {
 		return errors.New("cannot locate the e2e source file")
 	}
-	mirrorBody, _, err := s17wLoopBody(self, "s17wModelKeyRefs", "", nil)
+	mirrorBody, _, err := s17wLoopBody([]string{self}, "s17wModelKeyRefs", "", nil)
 	if err != nil {
 		return err
 	}

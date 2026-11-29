@@ -212,6 +212,16 @@ func (rt *Runtime) Routes() []vocab.RouteID {
 	return out
 }
 
+// Owner is the owner of the registration serving id; ok is false when no
+// registration serves it.
+func (rt *Runtime) Owner(id vocab.RouteID) (owner string, ok bool) {
+	e, ok := rt.lookup(id)
+	if !ok {
+		return "", false
+	}
+	return e.reg.owner, true
+}
+
 func (rt *Runtime) lookup(id vocab.RouteID) (*entry, bool) {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
