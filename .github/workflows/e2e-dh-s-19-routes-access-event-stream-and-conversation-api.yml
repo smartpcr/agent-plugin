@@ -37,6 +37,9 @@ on:
       - src/harness/internal/session/store/sqlite/**
       - src/harness/internal/storage/kv/**
       - src/harness/internal/util/herr/**
+      - src/harness/internal/llm/**
+      - src/harness/internal/tools/**
+      - src/harness/internal/testkit/**
       # The jobs run with GOWORK=off, so cordis (github.com/smartpcr/agent-plugin/src/go)
       # resolves from the pinned revision in go.mod/go.sum; a cordis change reaches these
       # jobs only through a pin bump in these two files.
