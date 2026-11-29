@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
 // Name is the component's catalogue name.
@@ -54,6 +55,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Workspaces: t.workspaces,
 		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
+		Transcript: func() (*transcript.Service, bool) { return transcript.Key.Lookup(ctx) },
 		Log:        ctx.Logger().Errorf,
 	}
 	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {

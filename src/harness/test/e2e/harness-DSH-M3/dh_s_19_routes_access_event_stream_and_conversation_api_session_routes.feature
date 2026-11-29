@@ -29,13 +29,13 @@ Feature: Session routes
     And the log holds 1 user message once the turn settles
 
   # proof: in-process; deps: none -- fake query service and recorder
-  @M3-C-1
-  Scenario: No model text before safe rendering
+  @H-8
+  Scenario: The session page draws safe text
     Given a session "s1" whose assistant message contains "<script>alert(1)</script>"
-    When "GET /sessions/s1" is recorded with the placeholder view
+    When "GET /sessions/s1" is recorded as the session page
     Then it answers 200
-    And the body contains no part of the message text
-    And the body draws the events by kind and seq
+    And the body draws no model script
+    And the body draws the user's text escaped and the nodes by seq
 
   # proof: in-process; deps: none
   @H-6
