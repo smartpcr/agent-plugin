@@ -1,0 +1,422 @@
+// Package browser is the keyless browser lane's Chromium driver (C85,
+// DH-D-WEBAPP-6) and the only importer of github.com/chromedp (architecture.md
+// sec. 3.4 rule 9, DH-ADR-PLAYWRIGHT-1): New starts headless Chromium on a fresh
+// profile over the DevTools pipe and records, for evidence, the console errors,
+// the `securitypolicyviolation` events and the request log of the page.
+// Preflight and Require gate every Chromium venue: a missing, too old or hanging
+// browser fails the run and never skips it (M3-C-15). Chromium is a provided
+// service, never a gate dependency; the gate runs only the preflight's tests,
+// against the stub browser in testdata/stubbrowser.
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/inspector"
+	cdplog "github.com/chromedp/cdproto/log"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// cspBinding is the page function the violation listener reports through.
+const cspBinding = "dshCSPViolation"
+
+// cspListener runs in every document before its own scripts and forwards each
+// securitypolicyviolation event to cspBinding.
+const cspListener = `document.addEventListener("securitypolicyviolation", (e) => {
+  window.` + cspBinding + `(JSON.stringify({
+    directive: e.effectiveDirective || e.violatedDirective,
+    blockedURI: e.blockedURI,
+    documentURI: e.documentURI,
+    sourceFile: e.sourceFile,
+    line: e.lineNumber,
+    disposition: e.disposition,
+    sample: e.sample,
+  }));
+});`
+
+// Violation is one securitypolicyviolation event.
+type Violation struct {
+	Directive   string `json:"directive"`
+	BlockedURI  string `json:"blockedURI"`
+	DocumentURI string `json:"documentURI"`
+	SourceFile  string `json:"sourceFile"`
+	Line        int64  `json:"line"`
+	Disposition string `json:"disposition"`
+	Sample      string `json:"sample"`
+}
+
+// Request is one entry of the request log.
+type Request struct {
+	Method string
+	URL    string
+	// Status is the response status; zero when no response arrived.
+	Status int64
+	// Failed is the network error text of a request that failed.
+	Failed string
+}
+
+// Evidence is what the page did, for the evidence records.
+type Evidence struct {
+	// ConsoleErrors are console.error calls, uncaught exceptions and error
+	// entries of the browser log, in order.
+	ConsoleErrors []string
+	// Violations are the securitypolicyviolation events, in order.
+	Violations []Violation
+	// Requests is the request log, in the order the requests were sent; each
+	// hop of a redirect is an entry with the status that answered it.
+	Requests []Request
+	// Faults are failures of the recording itself: a violation report that did
+	// not decode, the page crashing or detaching, the final drain failing.
+	// Evidence with a fault is incomplete; Err and Close report them.
+	Faults []string
+}
+
+// Browser is one headless Chromium with one page.
+type Browser struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	allocCancel context.CancelFunc
+	closeOnce   sync.Once
+	closeErr    error
+
+	mu      sync.Mutex
+	closing bool
+	ev      Evidence
+	byID    map[network.RequestID]int
+}
+
+// newBrowser is a Browser with no browser yet: the recorder alone.
+func newBrowser() *Browser { return &Browser{byID: map[network.RequestID]int{}} }
+
+// New starts headless Chromium (the binary Preflight resolves; call Require or
+// Preflight first) with profileDir as a fresh profile, which must be absent or
+// empty, over the DevTools pipe, and opens one page whose console errors,
+// securitypolicyviolation events and requests it records. ctx bounds the
+// browser's life; Close ends it sooner.
+//
+// Every event is recorded by one listener on the tab's read loop, in the order
+// the browser sent it, before the command that follows it returns; the
+// violations reach it as Runtime.bindingCalled events on the same loop. Close
+// drains the page before it stops the browser, so Evidence after Close holds
+// the events the page queued before Close (see Close for the drain's bound).
+func New(ctx context.Context, profileDir string) (*Browser, error) {
+	info, err := Probe{}.resolve()
+	if err != nil {
+		return nil, err
+	}
+	if err := freshProfile(profileDir); err != nil {
+		return nil, err
+	}
+	actx, acancel := chromedp.NewExecAllocator(ctx, allocatorOptions(info.Path, profileDir)...)
+	tctx, tcancel := chromedp.NewContext(actx)
+	b := newBrowser()
+	b.ctx, b.cancel, b.allocCancel = tctx, tcancel, acancel
+	// Listen starts the browser on tctx and binds the browser's life to it, so
+	// the start cannot run under context.WithTimeout: the deadline would stop
+	// the browser too. A watchdog bounds the start instead, as Preflight's is
+	// bounded (M3-C-15): past StartTimeout it stops the browser, and New fails
+	// with ReasonStartTimeout.
+	watchdog := time.AfterFunc(StartTimeout, acancel)
+	err = b.start(tctx)
+	if !watchdog.Stop() {
+		b.Close()
+		if err == nil {
+			err = context.DeadlineExceeded
+		}
+		return nil, herr.Wrap(ReasonStartTimeout, err, fmt.Sprintf("%s did not start headless within %s", info.Path, StartTimeout))
+	}
+	if err != nil {
+		b.Close()
+		return nil, fmt.Errorf("browser: start %s: %w", info.Path, err)
+	}
+	return b, nil
+}
+
+// start starts the browser on tctx, attaches the recorder and enables the
+// domains it records.
+func (b *Browser) start(tctx context.Context) error {
+	if err := chromedp.Listen(tctx, b.record); err != nil {
+		return err
+	}
+	return chromedp.Do(tctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		if _, err := cdp.Call(ctx, t, runtime.Enable, cdp.Empty{}); err != nil {
+			return err
+		}
+		if _, err := cdp.Call(ctx, t, runtime.AddBinding, runtime.AddBindingParams{Name: cspBinding}); err != nil {
+			return err
+		}
+		if _, err := cdp.Call(ctx, t, network.Enable, network.EnableParams{}); err != nil {
+			return err
+		}
+		if _, err := cdp.Call(ctx, t, cdplog.Enable, cdp.Empty{}); err != nil {
+			return err
+		}
+		_, err := cdp.Call(ctx, t, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: cspListener})
+		return err
+	}))
+}
+
+// freshProfile makes dir, which must not hold anything yet.
+func freshProfile(dir string) error {
+	if dir == "" {
+		return errors.New("browser: no profile directory")
+	}
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return os.MkdirAll(dir, 0o700)
+	case err != nil:
+		return fmt.Errorf("browser: profile: %w", err)
+	case len(entries) > 0:
+		return fmt.Errorf("browser: profile %s is not fresh: it holds %s", dir, entries[0].Name())
+	}
+	return nil
+}
+
+// record keeps one event. It runs on the tab's read loop, so it only appends
+// under the lock and never runs a command.
+func (b *Browser) record(ev any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch ev := ev.(type) {
+	case *runtime.EventConsoleAPICalled:
+		if ev.Type == runtime.ConsoleAPICalledTypeError {
+			b.ev.ConsoleErrors = append(b.ev.ConsoleErrors, "error: "+argsText(ev.Args)+stackPlace(ev.StackTrace))
+		}
+	case *runtime.EventExceptionThrown:
+		b.ev.ConsoleErrors = append(b.ev.ConsoleErrors, "exception: "+exceptionText(ev.ExceptionDetails))
+	case *cdplog.EventEntryAdded:
+		if e := ev.Entry; e != nil && e.Level == cdplog.EntryLevelError {
+			line := "error (" + string(e.Source) + "): " + e.Text
+			if e.URL != "" {
+				line += fmt.Sprintf(" at %s:%d", e.URL, e.LineNumber)
+			}
+			b.ev.ConsoleErrors = append(b.ev.ConsoleErrors, line)
+		}
+	case *runtime.EventBindingCalled:
+		if ev.Name != cspBinding {
+			return
+		}
+		var v Violation
+		if err := json.Unmarshal([]byte(ev.Payload), &v); err != nil {
+			b.faultLocked("a securitypolicyviolation report did not decode: %v (payload %q)", err, ev.Payload)
+			return
+		}
+		b.ev.Violations = append(b.ev.Violations, v)
+	case *network.EventRequestWillBeSent:
+		// A redirect reuses the request id: the response that redirected
+		// belongs to the previous hop, which keeps its own entry.
+		if i, ok := b.byID[ev.RequestID]; ok && ev.RedirectResponse != nil {
+			b.ev.Requests[i].Status = ev.RedirectResponse.Status
+		}
+		r := Request{}
+		if ev.Request != nil {
+			r.Method, r.URL = ev.Request.Method, ev.Request.URL
+		}
+		b.byID[ev.RequestID] = len(b.ev.Requests)
+		b.ev.Requests = append(b.ev.Requests, r)
+	case *network.EventResponseReceived:
+		if i, ok := b.byID[ev.RequestID]; ok && ev.Response != nil {
+			b.ev.Requests[i].Status = ev.Response.Status
+		}
+	case *network.EventLoadingFailed:
+		if i, ok := b.byID[ev.RequestID]; ok {
+			b.ev.Requests[i].Failed = ev.ErrorText
+		}
+	case *inspector.EventTargetCrashed:
+		b.faultLocked("the page crashed")
+	case *inspector.EventDetached:
+		if !b.closing {
+			b.faultLocked("the browser detached the page: %s", ev.Reason)
+		}
+	}
+}
+
+// argsText is the text of console call arguments: a string as it is, another
+// value as its description or JSON.
+func argsText(args []*runtime.RemoteObject) string {
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == nil {
+			continue
+		}
+		var s string
+		switch {
+		case a.Type == runtime.RemoteObjectTypeString && json.Unmarshal(a.Value, &s) == nil:
+		case a.Description != "":
+			s = a.Description
+		case len(a.Value) > 0:
+			s = string(a.Value)
+		case a.UnserializableValue != "":
+			s = string(a.UnserializableValue)
+		default:
+			s = string(a.Type)
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, " ")
+}
+
+// stackPlace is " at url:line" of the top frame, or "".
+func stackPlace(st *runtime.StackTrace) string {
+	if st == nil || len(st.CallFrames) == 0 || st.CallFrames[0].URL == "" {
+		return ""
+	}
+	f := st.CallFrames[0]
+	return fmt.Sprintf(" at %s:%d", f.URL, f.LineNumber)
+}
+
+// exceptionText is the error of an uncaught exception and where it was thrown.
+func exceptionText(d *runtime.ExceptionDetails) string {
+	if d == nil {
+		return "(no details)"
+	}
+	s := d.Text
+	if d.Exception != nil && d.Exception.Description != "" {
+		s += " " + d.Exception.Description
+	}
+	if d.URL != "" {
+		s += fmt.Sprintf(" at %s:%d", d.URL, d.LineNumber)
+	}
+	return s
+}
+
+// faultLocked records a failure of the recording; b.mu is held.
+func (b *Browser) faultLocked(format string, args ...any) {
+	b.ev.Faults = append(b.ev.Faults, fmt.Sprintf(format, args...))
+}
+
+// Evidence returns a copy of what was recorded so far.
+func (b *Browser) Evidence() Evidence {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return Evidence{
+		ConsoleErrors: slices.Clone(b.ev.ConsoleErrors),
+		Violations:    slices.Clone(b.ev.Violations),
+		Requests:      slices.Clone(b.ev.Requests),
+		Faults:        slices.Clone(b.ev.Faults),
+	}
+}
+
+// Err reports the recording's faults: nil when the evidence is complete.
+func (b *Browser) Err() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.ev.Faults) == 0 {
+		return nil
+	}
+	return fmt.Errorf("browser: the evidence is incomplete: %s", strings.Join(b.ev.Faults, "; "))
+}
+
+// Navigate loads url in the page and waits for its load event.
+func (b *Browser) Navigate(url string) error { return chromedp.Do(b.ctx, chromedp.Navigate(url)) }
+
+// Eval runs the JavaScript expression expr in b's page and decodes its JSON
+// result into a T; a promise is awaited.
+func Eval[T any](b *Browser, expr string) (T, error) {
+	return chromedp.Run(b.ctx, chromedp.Evaluate[T](expr, chromedp.EvalAwaitPromise))
+}
+
+// WaitVisible waits until the element matching the CSS selector sel is visible.
+func (b *Browser) WaitVisible(sel string) error {
+	return chromedp.Do(b.ctx, chromedp.WaitVisible(chromedp.CSS(sel)))
+}
+
+// Click clicks the first element matching the CSS selector sel.
+func (b *Browser) Click(sel string) error {
+	return chromedp.Do(b.ctx, chromedp.Click(chromedp.CSS(sel)))
+}
+
+// SendKeys focuses the first element matching sel and types text into it.
+func (b *Browser) SendKeys(sel, text string) error {
+	return chromedp.Do(b.ctx, chromedp.SendKeys(chromedp.CSS(sel), text))
+}
+
+// Text is the visible text of the first element matching sel.
+func (b *Browser) Text(sel string) (string, error) {
+	return chromedp.Run(b.ctx, chromedp.Text(chromedp.CSS(sel)))
+}
+
+// SetCookie sets the cookie name=value for url.
+func (b *Browser) SetCookie(url, name, value string) error {
+	_, err := chromedp.Call(b.ctx, network.SetCookie, network.SetCookieParams{Name: name, Value: value, URL: url})
+	return err
+}
+
+// drainTimeout bounds Close's drain of the page.
+const drainTimeout = 5 * time.Second
+
+// drainScript resolves after three rounds, each a MessageChannel round
+// trip followed by a 16ms timer. HTML does not order tasks across task sources,
+// so one setTimeout(0) can run before a violation task queued earlier on the
+// DOM-manipulation source, and a nested timer is clamped to 4ms. Each round
+// yields to the posted-message source and then waits past the clamp, so the
+// violation tasks a page queued before the drain, and those their handlers
+// queue in turn, run before it resolves.
+const drainScript = `(async () => {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => { ch.port1.close(); resolve(); };
+      ch.port2.postMessage(0);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+  return true;
+})()`
+
+// Close drains the page, then closes it and the browser and waits for its
+// process to end. The drain is a bounded barrier: it lets the violation tasks
+// the page queued before Close, and timers already due, run, and the listener
+// records each report before the drain's reply returns, because the bindings
+// and the reply arrive in order on the same read loop. It does not cover a
+// violation the page triggers later, such as from a timer that is not yet
+// due; a scenario that needs one waits for it before Close. Close reports a
+// failed drain or stop and the recording's faults (Err). It is idempotent.
+func (b *Browser) Close() error {
+	b.closeOnce.Do(func() {
+		var errs []error
+		if err := b.ctx.Err(); err != nil {
+			b.fault("the browser's context ended before Close (%v): the last events may be missing", err)
+		} else {
+			dctx, cancel := context.WithTimeout(b.ctx, drainTimeout)
+			_, err := chromedp.Run(dctx, chromedp.Evaluate[bool](drainScript, chromedp.EvalAwaitPromise))
+			cancel()
+			if err != nil {
+				b.fault("the final drain of the page failed: %v", err)
+			}
+		}
+		b.mu.Lock()
+		b.closing = true
+		b.mu.Unlock()
+		err := chromedp.Cancel(b.ctx)
+		b.cancel()
+		b.allocCancel()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			errs = append(errs, fmt.Errorf("browser: stop: %w", err))
+		}
+		b.closeErr = errors.Join(append(errs, b.Err())...)
+	})
+	return b.closeErr
+}
+
+// fault records a failure of the recording.
+func (b *Browser) fault(format string, args ...any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.faultLocked(format, args...)
+}

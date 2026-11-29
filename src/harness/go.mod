@@ -15,6 +15,15 @@ require (
 	// internal/util/search (DH-D-FS-3: chosen by docs/harness/libs/vscode-ripgrep.md
 	// and picomatch.md); MIT, no dependencies (RM-10), no cgo.
 	github.com/bmatcuk/doublestar/v4 v4.10.4
+	// test-only: DH-D-WEBAPP-6 keyless browser lane (C85)
+	// The DevTools protocol types chromedp v0.24.0 requires, at its pinned version;
+	// imported only by internal/testkit/browser with chromedp (archtest rule 9); MIT.
+	github.com/chromedp/cdproto v0.160.1
+	// test-only: DH-D-WEBAPP-6 keyless browser lane (C85)
+	// Drives headless Chromium over the DevTools pipe for the browser lane: chosen by
+	// docs/harness/libs/playwright.md DH-ADR-PLAYWRIGHT-1; imported only by
+	// internal/testkit/browser (archtest rule 9), never linked into dsh (M3-C-5); MIT.
+	github.com/chromedp/chromedp v0.24.0
 	// The Gherkin runner of the harness's e2e suites in test/e2e/harness-DSH (the
 	// Gherkin feature files of each story stage); MIT. Test code only: no package of dsh
 	// imports it, so it is never linked into the binary. The same version as
@@ -75,6 +84,7 @@ require (
 	github.com/cucumber/gherkin/go/v42 v42.0.0 // indirect
 	github.com/cucumber/messages/go/v34 v34.2.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/go-immutable-radix v1.3.1 // indirect
 	github.com/hashicorp/go-memdb v1.3.5 // indirect

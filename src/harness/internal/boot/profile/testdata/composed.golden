@@ -216,6 +216,10 @@
     "name": "host.stream"
   },
   {
+    "id": "dirbrowse.local",
+    "name": "dirbrowse.local"
+  },
+  {
     "id": "ui.shell",
     "name": "ui.shell"
   }
