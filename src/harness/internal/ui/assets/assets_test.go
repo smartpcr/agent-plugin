@@ -111,6 +111,18 @@ func TestStreamScriptIsPlain(t *testing.T) {
 	if regexp.MustCompile(`\b(30000|1000|2000)\b`).MatchString(s) {
 		t.Errorf("stream.js holds a delay of its own")
 	}
+	frame, err := fs.ReadFile(assets.Files(), assets.Frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"eval", "Function(", "innerHTML", "outerHTML", "document.write", "insertAdjacentHTML", "setTimeout("} {
+		if strings.Contains(string(frame), banned) {
+			t.Errorf("frame.js contains %q", banned)
+		}
+	}
+	if len(frame) > scriptCap {
+		t.Errorf("frame.js is %d bytes, over its %d cap", len(frame), scriptCap)
+	}
 }
 
 // ReconnectPlan(8) is exactly 1s, 2s, 4s, 8s, 16s, 30s, 30s, 30s, and Delays

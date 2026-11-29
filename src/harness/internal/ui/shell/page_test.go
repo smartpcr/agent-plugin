@@ -74,7 +74,7 @@ func TestPageGoldens(t *testing.T) {
 			golden.Assert(t, name, body)
 			// Only the ui/assets files may load, by src and with no body of their own.
 			scripts := regexp.MustCompile(`<script[^>]*>`).FindAllStringIndex(body, -1)
-			loaded := regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" defer></script>`).FindAllString(body, -1)
+			loaded := regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" integrity="sha384-(?:[A-Za-z0-9/]|&#43;){64}" defer></script>`).FindAllString(body, -1)
 			want := 2
 			if partial {
 				want = 0
@@ -220,6 +220,46 @@ func TestFullPageDrawsTheSelectedSideTab(t *testing.T) {
 	}
 }
 
+// failWriter refuses every write, as a response whose client has gone.
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("client gone") }
+
+// A contribution's AfterWrite runs once the full page reaches its writer, and
+// never for a page whose write fails, a partial render or a region drawn alone.
+func TestAfterWriteRunsOnlyOnceThePageIsWritten(t *testing.T) {
+	s := shell.New(shell.WithTabIDs(func() string { return "t" }))
+	var ran, queued int
+	f, err := testkit.Tree(t).Apply("nav", func(c *cordis.Context) error {
+		return errors.Join(s.Declare(c, shell.Region{Name: shell.RegionNav, Kind: shell.List}),
+			s.Contribute(c, shell.Contribution{Region: shell.RegionNav, ID: "n",
+				Render: func(_ context.Context, _ ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+					if sc.AfterWrite(func() { ran++ }) {
+						queued++
+					}
+					return mark("<p>nav</p>"), nil
+				}}))
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	p := shell.Page{Title: "T", Session: "s1", Cursor: 3, Main: mark("m")}
+	if err := s.Render(context.Background(), failWriter{}, ui.Req{Lang: "en"}, p); err == nil || ran != 0 || queued != 1 {
+		t.Fatalf("failed write: err %v, ran %d, queued %d", err, ran, queued)
+	}
+	var b strings.Builder
+	if err := s.Render(context.Background(), &b, ui.Req{Lang: "en"}, p); err != nil || ran != 1 || !strings.Contains(b.String(), "<p>nav</p>") {
+		t.Fatalf("written page: err %v, ran %d", err, ran)
+	}
+	if err := s.Render(context.Background(), &b, ui.Req{Lang: "en", Partial: true}, p); err != nil || ran != 1 {
+		t.Fatalf("partial: err %v, ran %d", err, ran)
+	}
+	s.RenderRegion(context.Background(), ui.Req{Lang: "en"}, shell.RegionNav, shell.Scope{Session: "s1", Cursor: 3}, ui.SafeHTML{})
+	if ran != 1 || queued != 2 {
+		t.Fatalf("a region drawn alone queued: ran %d, queued %d", ran, queued)
+	}
+}
+
 // A contribution that fails, panics or is a failing Wrap layer is logged once per
 // registration, however often it is drawn (ui-core.md §6.3).
 func TestContributionFailureIsLoggedOncePerRegistration(t *testing.T) {
@@ -344,7 +384,7 @@ func TestShellDrawsTheReconnectPlan(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("page lacks %s:\n%s", want, b.String())
 		}
-		if !strings.Contains(b.String(), `<script src="`+assets.URL(assets.Stream)+`" defer></script>`) {
+		if !strings.Contains(b.String(), `<script src="`+assets.URL(assets.Stream)+`" integrity="`+strings.ReplaceAll(assets.Integrity(assets.Stream), "+", "&#43;")+`" defer></script>`) {
 			t.Errorf("page does not load the stream script")
 		}
 	}
