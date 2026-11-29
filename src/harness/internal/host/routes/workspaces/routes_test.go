@@ -492,6 +492,34 @@ func TestWorkspaceRoutes(t *testing.T) {
 	}
 }
 
+// workspace.sessions-order persists a full order of a workspace's sessions,
+// answers 422 for a partial, duplicated or foreign order and leaves the order,
+// and 404 for an unknown workspace.
+func TestSessionsOrderRoute(t *testing.T) {
+	e := newEnv(t)
+	w := must(e.reg.Add(bg, e.home))
+	h := must(e.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s2", Cwd: e.home}}))
+	must(0, h.Close(bg))
+	for _, id := range []session.ID{"s1", "s2"} {
+		must(0, e.reg.Attach(bg, w.ID, id))
+	}
+	path := "/workspaces/" + w.ID + "/sessions/order"
+	if status, body := e.do(t, http.MethodPut, path, url.Values{"ids": {"s2", "s1"}}); status != http.StatusNoContent {
+		t.Fatalf("sessions order = %d %s", status, body)
+	}
+	for _, bad := range [][]string{{"s2"}, {"s2", "s2"}, {"s2", "nope"}} {
+		if status, body := e.do(t, http.MethodPut, path, url.Values{"ids": bad}); status != http.StatusUnprocessableEntity {
+			t.Fatalf("sessions order %v = %d %s, want 422", bad, status, body)
+		}
+	}
+	if got := must(e.reg.Members(bg, w.ID)); len(got) != 2 || got[0] != "s2" || got[1] != "s1" {
+		t.Fatalf("members = %v, want [s2 s1]", got)
+	}
+	if status, _ := e.do(t, http.MethodPut, "/workspaces/ws_missing/sessions/order", url.Values{"ids": {"s1"}}); status != http.StatusNotFound {
+		t.Fatalf("sessions order of an unknown workspace = %d, want 404", status)
+	}
+}
+
 // fakeBrowser records its calls and answers err when set.
 type fakeBrowser struct {
 	path, parent, name string

@@ -12,4 +12,5 @@ workspace.default POST /workspaces/default kind=action access=on() activation=0 
 workspace.list GET /workspaces kind=list access=on() activation=0 params=
 workspace.order PUT /workspaces/order kind=action access=on() activation=0 params=
 workspace.remove DELETE /workspaces/{wid} kind=action access=on(workspace:wid) activation=0 params=wid
+workspace.sessions-order PUT /workspaces/{wid}/sessions/order kind=action access=on(workspace:wid) activation=0 params=wid
 workspace.title PUT /workspaces/{wid}/title kind=action access=on(workspace:wid) activation=0 params=wid

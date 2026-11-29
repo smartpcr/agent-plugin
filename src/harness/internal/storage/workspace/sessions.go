@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -155,29 +156,93 @@ func (r *Registry) Detach(ctx context.Context, id session.ID) error {
 	return kv.Classify(err)
 }
 
-// Members is the active sessions of workspace wsID, ordered by id.
+// Members is the active sessions of workspace wsID in their set order
+// (OrderSessions); a member with no position follows the ordered ones, by id.
 func (r *Registry) Members(ctx context.Context, wsID string) ([]session.ID, error) {
 	if _, err := r.Get(ctx, wsID); err != nil {
 		return nil, err
 	}
 	var out []session.ID
 	err := r.db.ReadTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT s.id FROM workspace_sessions m JOIN sessions s ON s.uid = m.session
-			WHERE m.workspace = ? AND s.state = 'active' ORDER BY s.id`, wsID)
+		ms, err := members(ctx, tx, wsID)
+		for _, m := range ms {
+			out = append(out, m.id)
+		}
+		return err
+	})
+	return out, kv.Classify(err)
+}
+
+type member struct {
+	uid int64
+	id  session.ID
+}
+
+func members(ctx context.Context, tx *sql.Tx, wsID string) ([]member, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT s.uid, s.id FROM workspace_sessions m JOIN sessions s ON s.uid = m.session
+		LEFT JOIN workspace_session_order o ON o.session = m.session
+		WHERE m.workspace = ? AND s.state = 'active' ORDER BY o.position IS NULL, o.position, s.id`, wsID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []member
+	for rows.Next() {
+		var m member
+		if err := rows.Scan(&m.uid, &m.id); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// OrderSessions sets the order of workspace wsID's sessions to ids, which must
+// name every active member exactly once; anything else is workspace/invalid and
+// changes nothing. An unknown workspace is workspace/not-found.
+func (r *Registry) OrderSessions(ctx context.Context, wsID string, ids []session.ID) error {
+	if _, err := r.Get(ctx, wsID); err != nil {
+		return err
+	}
+	var bad string
+	err := r.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		ms, err := members(ctx, tx, wsID)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
+		uid := make(map[session.ID]int64, len(ms))
+		for _, m := range ms {
+			uid[m.id] = m.uid
+		}
+		if len(ids) != len(ms) {
+			bad = fmt.Sprintf("the order names %d sessions, workspace %s has %d", len(ids), wsID, len(ms))
+			return errAbort
+		}
+		seen := make(map[session.ID]bool, len(ids))
+		for _, id := range ids {
+			if _, ok := uid[id]; !ok {
+				bad = fmt.Sprintf("session %s is not in workspace %s", id, wsID)
+				return errAbort
+			}
+			if seen[id] {
+				bad = fmt.Sprintf("session %s is named twice", id)
+				return errAbort
+			}
+			seen[id] = true
+		}
+		for i, id := range ids {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_session_order (session, position) VALUES (?, ?)
+				ON CONFLICT (session) DO UPDATE SET position = excluded.position`, uid[id], i); err != nil {
 				return err
 			}
-			out = append(out, session.ID(id))
 		}
-		return rows.Err()
+		_, err = kv.BumpRevision(ctx, tx, Namespace)
+		return err
 	})
-	return out, kv.Classify(err)
+	if bad != "" {
+		return herr.New(ReasonInvalid, bad)
+	}
+	return kv.Classify(err)
 }
 
 // WorkspaceOf is the workspace session id is attached to; ok is false for an

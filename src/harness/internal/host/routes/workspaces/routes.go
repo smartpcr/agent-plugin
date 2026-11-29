@@ -59,6 +59,9 @@ type (
 	orderForm struct {
 		IDs []string `json:"ids" dsh:"min=1"`
 	}
+	sessionsOrderForm struct {
+		IDs []string `json:"ids" dsh:"min=1"`
+	}
 	archiveForm struct {
 		// Stop is 1 to stop the session's work and archive it.
 		Stop int `json:"stop,omitempty" dsh:"min=0,max=1"`
@@ -81,6 +84,7 @@ func Routes(d Deps) []web.Route {
 		{Name: "workspace.order", Method: http.MethodPut, Pattern: "/workspaces/order", Kind: web.Action, Access: access.On(), Form: &orderForm{}, Handle: h.order},
 		{Name: "workspace.title", Method: http.MethodPut, Pattern: "/workspaces/{wid}/title", Kind: web.Action, Access: wid, Form: &titleForm{}, Handle: h.title},
 		{Name: "workspace.remove", Method: http.MethodDelete, Pattern: "/workspaces/{wid}", Kind: web.Action, Access: wid, Handle: h.remove},
+		{Name: "workspace.sessions-order", Method: http.MethodPut, Pattern: "/workspaces/{wid}/sessions/order", Kind: web.Action, Access: wid, Form: &sessionsOrderForm{}, Handle: h.sessionsOrder},
 		{Name: "session.archive", Method: http.MethodPost, Pattern: "/sessions/{sid}/archive", Kind: web.Action, Access: sid, Form: &archiveForm{}, Handle: h.archive},
 		// An archived session resolves as unknown (access resolves only what a
 		// viewer sees), so unarchive binds sid opaquely and the registry answers
@@ -214,6 +218,24 @@ func (h handlers) order(rq *web.Request) web.Response {
 		return bad
 	}
 	if err := reg.Order(rq.Context(), rq.Form().(*orderForm).IDs); err != nil {
+		return h.fail(rq, err)
+	}
+	return web.NoContent()
+}
+
+// sessionsOrder sets the order of a workspace's sessions; ids must name every
+// session in it once.
+func (h handlers) sessionsOrder(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	raw := rq.Form().(*sessionsOrderForm).IDs
+	ids := make([]session.ID, len(raw))
+	for i, id := range raw {
+		ids[i] = session.ID(id)
+	}
+	if err := reg.OrderSessions(rq.Context(), rq.Workspace("wid"), ids); err != nil {
 		return h.fail(rq, err)
 	}
 	return web.NoContent()
