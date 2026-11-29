@@ -19,16 +19,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - src/harness/internal/ui/**
-      - src/harness/internal/host/web/**
-      - src/harness/internal/host/stream/**
-      - src/harness/internal/host/access/**
-      - src/harness/internal/host/listen/**
-      - src/harness/internal/host/routes/sessions/**
-      - src/harness/internal/archtest/**
-      - src/harness/go.mod
-      - src/harness/go.sum
-      - src/harness/test/e2e/harness-DSH-M3/**
+      # Whole module: archtest rule 2 (TC-10s) scans ./... and the page-shell
+      # goldens import session, testkit and cordis packages.
+      - src/harness/**
+      - src/go/cordis/**
       - .github/workflows/e2e-dh-s-20-ui-shell-and-design-system.yml
 
 permissions:
