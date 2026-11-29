@@ -132,7 +132,7 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   --replay src/harness/internal/testkit/scenarios/testdata/rehearsal-replay` with
   `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`
   and `DSH_HOME` at fresh empty directories and every model-key variable removed,
-  and its whole process tree (a job object on Windows, a process group elsewhere)
+  and its whole process tree (a job object on Windows, which dsh joins while still suspended, a process group elsewhere)
   killed after 2 minutes or once it exits (its output drained for at most 2
   seconds), and prints `replay of <name> passed` or fails the rehearsal; the other targets'
   binaries are never run. CI runs it in the
