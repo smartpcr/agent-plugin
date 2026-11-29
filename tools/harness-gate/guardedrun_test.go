@@ -308,3 +308,115 @@ func TestGuardedPreflightGatesStorage1(t *testing.T) {
 		t.Errorf("preflight of a STORE-2 plan: %v", err)
 	}
 }
+
+// TestGuardedScenariosFindTheDriverOnPath (E2E-G2-10): the build step's driver
+// command builds dsh-scenario-driver with the testhook,e2e tags, and the
+// scenario child's PATH starts with the driver's bin directory, then the
+// host's PATH, so a STORE template names the driver without a path.
+func TestGuardedScenariosFindTheDriverOnPath(t *testing.T) {
+	want := []string{"build", "-tags", "testhook,e2e", "-o", "/scratch/bin/dsh-scenario-driver", "./internal/testkit/scenariodriver/cmd/dsh-scenario-driver"}
+	if got := guardedDriverBuildArgs("/scratch/bin/dsh-scenario-driver"); !slices.Equal(got, want) {
+		t.Errorf("driver build go %q, want go %q", got, want)
+	}
+	root := t.TempDir()
+	mod := filepath.Join(root, "src", "harness")
+	scratch := t.TempDir()
+	driver := filepath.Join(scratch, "bin", "dsh-scenario-driver")
+	host := filepath.Join(root, "hostbin")
+	c := &Config{Root: root, Modules: []string{mod}, Go: "go", Environ: []string{"PATH=" + host, "HOME=/h"}}
+	store1 := acceptance.Scenario{ID: "DH-E-STORE-1", Test: "TestTwoProcessesShareOneHomeWithOneWriter", File: "src/harness/internal/testkit/scenarios/store_two_process_scenario_test.go"}
+	var env []string
+	g := &guardedRun{stage: "DH-S-16", lane: guarded.WSL, commit: "abcdef0123", scratch: scratch, bin: "/scratch/dsh", driver: driver,
+		plan: acceptance.Plan{Scenarios: []acceptance.Scenario{store1}},
+		goTest: func(_ context.Context, _ *Config, _ string, e, _ []string, _ io.Writer) (string, error) {
+			env = e
+			return "--- PASS: TestTwoProcessesShareOneHomeWithOneWriter (1.00s)\n", nil
+		}}
+	if err := g.scenarios(context.Background(), c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, e := range env {
+		if envKey(e) == envKey("PATH=") {
+			paths = append(paths, e)
+		}
+	}
+	wantPath := "PATH=" + filepath.Join(scratch, "bin") + string(os.PathListSeparator) + host
+	if len(paths) != 1 || paths[0] != wantPath {
+		t.Errorf("the scenario child's PATH is %q, want exactly %q", paths, wantPath)
+	}
+	if !slices.Contains(env, "DSH_BIN=/scratch/dsh") || !slices.Contains(env, "HOME=/h") {
+		t.Errorf("the scenario child lost DSH_BIN or the host environment: %q", env)
+	}
+}
+
+// The inputs gate installs the committed editor and resolves
+// DSH_SCENARIO_FS3_EDITOR on the scenario child's PATH, before any build and
+// with no editor on the lane's PATH; an editor that does not resolve still
+// fails naming service:git-and-editor.
+func TestGuardedInputsResolveTheCommittedEditorWithoutAHostInstall(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs3 := acceptance.Scenario{ID: "DH-E-FS-3", Test: "TestTwoProcessesAndAnEditorChangeOneFile", File: "src/harness/internal/testkit/scenarios/fs_two_process_scenario_test.go"}
+	for _, tc := range []struct {
+		editor  string
+		resolve bool
+	}{{"dsh-fs3-editor", true}, {"no-such-fs3-editor", false}} {
+		t.Run(tc.editor, func(t *testing.T) {
+			scratch := t.TempDir()
+			// The lane's PATH holds no editor: only the scenario bin directory can.
+			c := &Config{Root: root, Environ: []string{"PATH=" + t.TempDir(), "DSH_SCENARIO_FS3_EDITOR=" + tc.editor}}
+			g := &guardedRun{scratch: scratch, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{fs3}}}
+			var buf bytes.Buffer
+			err := g.inputs(context.Background(), c, &buf)
+			if err == nil {
+				t.Fatal("inputs passed with the other FS-3 inputs unset")
+			}
+			failed := strings.Contains(err.Error(), "service:git-and-editor")
+			if failed == tc.resolve {
+				t.Errorf("DSH_SCENARIO_FS3_EDITOR=%s: editor failure %v, want %v: %v", tc.editor, failed, !tc.resolve, err)
+			}
+			if !strings.Contains(buf.String(), filepath.Join(scratch, "bin")) {
+				t.Errorf("inputs did not install the editor into the scenario bin directory:\n%s", buf.String())
+			}
+			if g.driver = filepath.Join(scratch, "bin", driverName); tc.resolve {
+				env := g.scenarioEnv(c)
+				path := env[slices.IndexFunc(env, func(e string) bool { return envKey(e) == envKey("PATH=") })]
+				if _, err := lookPathIn(tc.editor, strings.TrimPrefix(path, "PATH=")); err != nil {
+					t.Errorf("the scenario child's PATH does not resolve the editor inputs resolved: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// The committed editor script for this OS is installed into the driver's bin
+// directory, executable, byte for byte (DSH_SCENARIO_FS3_EDITOR names it).
+func TestGuardedBuildInstallsTheEditorScript(t *testing.T) {
+	root := filepath.Join("..", "..")
+	bin := t.TempDir()
+	got, err := installEditor(root, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := editorName
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+	}
+	if got != filepath.Join(bin, name) {
+		t.Errorf("installed %s, want %s", got, filepath.Join(bin, name))
+	}
+	want, err := os.ReadFile(filepath.Join(root, "tools", "harness-gate", "inputs", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(got)
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("installed bytes differ from the committed script: %v", err)
+	}
+	if fi, err := os.Stat(got); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0) {
+		t.Errorf("the installed editor is not executable: %v %v", fi, err)
+	}
+}
