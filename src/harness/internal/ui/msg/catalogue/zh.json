@@ -149,5 +149,16 @@
   "ui.state.retry": "重试",
   "transcript.failed": "无法显示此项。",
   "transcript.earlier": "加载更早的内容",
-  "brand.home": "%s 首页"
+  "brand.home": "%s 首页",
+  "theme.menu": "外观",
+  "theme.scheme": "主题",
+  "theme.light": "浅色",
+  "theme.dark": "深色",
+  "theme.system": "跟随系统",
+  "theme.size": "文字大小",
+  "theme.font": "字体",
+  "theme.font.system": "系统",
+  "theme.font.serif": "衬线",
+  "theme.font.mono": "等宽",
+  "theme.apply": "应用"
 }

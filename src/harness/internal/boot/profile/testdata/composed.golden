@@ -234,8 +234,16 @@
     "name": "ui.shell"
   },
   {
+    "id": "ui.brand",
+    "name": "ui.brand"
+  },
+  {
     "id": "ui.prefs",
     "name": "ui.prefs"
+  },
+  {
+    "id": "ui.theme",
+    "name": "ui.theme"
   },
   {
     "id": "host.routes.sessions",

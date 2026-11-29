@@ -149,5 +149,16 @@
   "ui.state.retry": "try again",
   "transcript.failed": "Could not render this item.",
   "transcript.earlier": "Load earlier",
-  "brand.home": "%s home"
+  "brand.home": "%s home",
+  "theme.menu": "Appearance",
+  "theme.scheme": "Theme",
+  "theme.light": "Light",
+  "theme.dark": "Dark",
+  "theme.system": "System",
+  "theme.size": "Text size",
+  "theme.font": "Font",
+  "theme.font.system": "System",
+  "theme.font.serif": "Serif",
+  "theme.font.mono": "Monospace",
+  "theme.apply": "Apply"
 }

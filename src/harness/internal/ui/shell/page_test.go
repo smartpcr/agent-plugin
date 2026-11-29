@@ -369,3 +369,62 @@ func TestSetProductRefuses(t *testing.T) {
 		t.Fatal(err, f.Wait())
 	}
 }
+
+// SetLook dresses every document's <html> and color-scheme from its owner's
+// look: one owner at a time; a look that panics draws the request's Theme, one
+// that names no light or dark scheme draws as system; without one the request's
+// Theme is drawn.
+func TestSetLookDressesTheDocument(t *testing.T) {
+	root, s := testkit.Tree(t), shell.New(shell.WithTabIDs(func() string { return "t" }))
+	draw := func(theme string) string {
+		t.Helper()
+		var b strings.Builder
+		if err := s.Render(context.Background(), &b, ui.Req{Lang: "en", Dir: "ltr", Theme: theme}, shell.Page{}); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if got := draw("dark"); !strings.Contains(got, `<html lang="en" dir="ltr" data-appearance="dark">`) ||
+		!strings.Contains(got, `<meta name="color-scheme" content="dark">`) {
+		t.Errorf("without a look the page draws %q", got[:200])
+	}
+	var look shell.Look
+	panics := false
+	f, err := root.Apply("look", func(c *cordis.Context) error {
+		if s.SetLook(c, nil) == nil {
+			t.Error("a nil look was admitted")
+		}
+		if err := s.SetLook(c, func(context.Context, ui.Req) shell.Look {
+			if panics {
+				panic("boom")
+			}
+			return look
+		}); err != nil {
+			return err
+		}
+		if s.SetLook(c, func(context.Context, ui.Req) shell.Look { return shell.Look{} }) == nil {
+			t.Error("a second look was admitted")
+		}
+		return nil
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	cases := []struct {
+		look         shell.Look
+		panics       bool
+		html, scheme string
+	}{
+		{shell.Look{Scheme: "light", Size: "16", Font: "serif"}, false, `data-appearance="light" data-text-size="16" data-font="serif">`, "light"},
+		{shell.Look{Scheme: "system"}, false, `data-appearance="system">`, "light dark"},
+		{shell.Look{Scheme: "sepia"}, false, `data-appearance="system">`, "light dark"},
+		{shell.Look{Scheme: "dark"}, true, `data-appearance="light">`, "light"},
+	}
+	for _, c := range cases {
+		look, panics = c.look, c.panics
+		got := draw("light")
+		if !strings.Contains(got, `<html lang="en" dir="ltr" `+c.html) || !strings.Contains(got, `<meta name="color-scheme" content="`+c.scheme+`">`) {
+			t.Errorf("look %+v (panics %v) draws %q", c.look, c.panics, got[:200])
+		}
+	}
+}
