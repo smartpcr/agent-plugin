@@ -191,6 +191,41 @@ const (
 	RenderTruncated Key = "render.truncated"
 )
 
+// The component inventory's fragment (Stage 3.5, C69): its headings, columns,
+// entry kinds, empty state, and the plugin section held open until EXT-4 (H-9).
+const (
+	InventoryTitle                  Key = "inventory.title"
+	InventoryComponents             Key = "inventory.components"
+	InventoryColumnComponent        Key = "inventory.column.component"
+	InventoryColumnKind             Key = "inventory.column.kind"
+	InventoryColumnName             Key = "inventory.column.name"
+	InventoryColumnBundle           Key = "inventory.column.bundle"
+	InventoryKindComponent          Key = "inventory.kind.component"
+	InventoryKindRoute              Key = "inventory.kind.route"
+	InventoryKindRegion             Key = "inventory.kind.region"
+	InventoryKindSource             Key = "inventory.kind.source"
+	InventoryKindIsland             Key = "inventory.kind.island"
+	InventoryKindContribution       Key = "inventory.kind.contribution"
+	InventoryEmpty                  Key = "inventory.empty"
+	InventoryPlugins                Key = "inventory.plugins"
+	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
+)
+
+// The connection indicator #ui-state (Stage 3.3): its name, each state's label
+// and the stalled state's button.
+const (
+	StateLabel        Key = "ui.state.label"
+	StateConnecting   Key = "ui.state.connecting"
+	StateLive         Key = "ui.state.live"
+	StateReconnecting Key = "ui.state.reconnecting"
+	StateStalled      Key = "ui.state.stalled"
+	StateParked       Key = "ui.state.parked"
+	StateReset        Key = "ui.state.reset"
+	StateOffline      Key = "ui.state.offline"
+	StateStopped      Key = "ui.state.stopped"
+	StateRetry        Key = "ui.state.retry"
+)
+
 // The transcript's own text (Stage 4.3, C79): the row of a node that could not
 // be drawn and the control that loads earlier nodes.
 const (
@@ -227,6 +262,11 @@ var keys = []Key{
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
 	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
 	RenderTruncated,
+	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
+	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
+	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
+	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
+	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier,
 }
 
