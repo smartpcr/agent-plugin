@@ -293,6 +293,43 @@ value has the shape of the reader that consumes it:
 `need`), `TestInputsFilesNameNoModelKey` (the `modelKeyRefs` lint over
 `inputs/**`) and `TestInputsGitHubEnvKeepsRunnerOverrides` keep them so.
 
+`TestS17InputsValueShapes` (`s17shapes_test.go`) derives each name's reader kind
+from the scenario sources with `go/ast`. A value read by `need` follows assignments
+and parameters of package functions, up to four calls deep. A value that reaches
+`shell`, `startShell` or `exec.Command` is a `template`. A value that reaches an
+`os` open or stat is a `path`. A `_MODEL`, `_ROUTE` or `_EFFORT` name is an
+`ident`, and `layerInput` and `writeLayer` readers are layer kinds. Only the
+template argument of `expand` counts, and only the base argument of a
+`Join`/`...Path` call, so `{profile}` names and joined names stay `text`. Layer
+values are decoded by the real `profile.ParseLayer` through
+`go -C src/harness run ./internal/testkit/layercheck` (JSON `[{name,text}]` on
+stdin). Templates parse as shell, and every `dsh` command path in a template must
+exist in `internal/cli/tree.go`. A name read by two kinds, a name no scenario
+reads, and a value of the wrong shape fail the test. The fixtures cover a path
+given to a layer-text reader, YAML given to a layer-file reader, a template naming
+`dsh serve`, an unread name and a conflicting pair of readers.
+
+Some committed values wait for code that is not built:
+
+- `TOOLCHAIN1_RECORD`/`_REPLAY` run `dsh-replay`, and `TOOLCHAIN1_DIR` names
+  `src/harness/test/replay/testdata/toolchain-1`. Both are built by G3 (stage
+  toolchain record and replay), and the test logs them as pending until G3 merges.
+- `LOADER_START`/`_INSPECT`/`_DISABLE`/`_STOP` and `AGENT3_LOG` exit 2 with a
+  message naming the missing driver. DH-E-LOADER-1 needs a probe build whose
+  entries print `<id> pid=<pid> starts=<n> config=<json>`, plus serve, stop and
+  config-disable commands. DH-E-AGENT-3 needs an offline session-events command.
+  The dsh CLI has none of these, and no stage of this story builds them.
+
+`TestWorkflowsLint` (`workflow_lint_test.go`) lints every `.github/workflows/*.yml`
+with `github.com/rhysd/actionlint` (pinned in `go.mod`; self-hosted labels in
+`.github/actionlint.yaml`). It also parses every bash or sh `run:` script with
+`mvdan.cc/sh/v3`, with `${{ }}` replaced. When `shellcheck` is on `PATH`, actionlint
+runs it. `pwsh` steps are parsed by PowerShell's own parser when `pwsh` is on
+`PATH`; otherwise the test logs each one as skipped. Errors name the workflow, job,
+step and line. Fixtures in `testdata/workflowlint/` cover an unknown runner label,
+a bad `needs` and an unterminated `if`. To run the CLI by hand:
+`go -C tools/harness-gate tool actionlint -config-file ../../.github/actionlint.yaml ../../.github/workflows/*.yml`.
+
 ## Story entry (`harness-gate entry`)
 
 M2-DEC-1, as amended by M1 gap-closure step 12.1.9 (harness:DSH-M2

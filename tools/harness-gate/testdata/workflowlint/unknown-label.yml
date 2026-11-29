@@ -1,0 +1,8 @@
+# TestWorkflowsLint fixture: a runner label no .github/actionlint.yaml entry declares.
+name: unknown-label
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: [self-hosted, linux, dsh-no-such-label]
+    steps:
+      - run: echo ok

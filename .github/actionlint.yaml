@@ -1,0 +1,15 @@
+# actionlint configuration of TestWorkflowsLint (tools/harness-gate/workflow_lint_test.go,
+# harness:DSH-M2-GAPS G10/K21). Every custom label a self-hosted runner of this
+# repository carries is declared here, so a label not listed is a lint error.
+self-hosted-runner:
+  labels:
+    - wsl
+    - bwrap
+    - claude-code
+    - dsh-e1
+    - dsh-signed-in-claude
+    - dsh-signed-in-copilot
+    - dsh-wsl
+    - dsh-e2-controller
+    - dsh-windows-host
+    - dsh-hypervisor

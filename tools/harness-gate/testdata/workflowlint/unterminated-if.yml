@@ -1,0 +1,12 @@
+# TestWorkflowsLint fixture: a bash run script whose if is never closed.
+name: unterminated-if
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Broken script
+        shell: bash
+        run: |
+          if [ -n "${{ github.ref }}" ]; then
+            echo open
