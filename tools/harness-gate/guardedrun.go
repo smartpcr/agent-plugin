@@ -64,7 +64,8 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 2
 	}
 	story = strings.TrimSpace(story)
-	if _, known := closure.Stories[story]; !known {
+	s, known := closure.Stories[story]
+	if !known {
 		fmt.Fprintf(stderr, "harness-gate guarded: unknown story %q\n", story)
 		return 2
 	}
@@ -76,6 +77,12 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	stage = strings.TrimSpace(stage)
 	if _, ok := acceptance.StageNumber(stage); !ok {
 		fmt.Fprintf(stderr, "harness-gate guarded: --stage %q is not a stage ID (DH-S-n)\n", stage)
+		return 2
+	}
+	// The entry gate checks --story and the scenarios recorded are --stage's, so a
+	// stage of another story would record its evidence against the wrong story.
+	if built, known := s.Built(stage); !known || !built {
+		fmt.Fprintf(stderr, "harness-gate guarded: --stage %q is not a build stage of %s (%s)\n", stage, story, strings.Join(s.BuildStages, ", "))
 		return 2
 	}
 	if evidence == "" {
