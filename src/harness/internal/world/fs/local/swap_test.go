@@ -70,6 +70,8 @@ func wantSame(t *testing.T, what string, got, err error) {
 }
 
 // E2E-G9-01: errno 32 and a re-resolution that finds the path changed.
+//
+//dsh:test DH-T-FS-10
 func TestClassifyWithMapsSwappedPathsIntoTheAllowedSet(t *testing.T) {
 	was := idOf(1, 2)
 	cases := []struct {
@@ -104,6 +106,8 @@ func TestClassifyWithMapsSwappedPathsIntoTheAllowedSet(t *testing.T) {
 
 // E2E-G9-02: a stable side, a plain errno 5 and an unrecorded attempt keep
 // mapErr's result exactly (INV-G6).
+//
+//dsh:test DH-T-FS-10
 func TestClassifyWithKeepsTheCodeOfStableOrUnrecordedPaths(t *testing.T) {
 	was := idOf(1, 2)
 	never := func(side) (ident, error) {
@@ -157,6 +161,8 @@ func TestClassifyWithKeepsTheCodeOfStableOrUnrecordedPaths(t *testing.T) {
 
 // The create case: a target that did not exist is stable while it is still
 // absent, and swapped once something is there.
+//
+//dsh:test DH-T-FS-10
 func TestClassifyWithCreateCase(t *testing.T) {
 	was := ident{parent: objectID{volume: 7, file: [16]byte{1}}, parentExists: true}
 	got := classifyWith(errSharing, "/w/sub/f", recWith(targetSide(was)), answers(t, map[string]answer{"target": {id: was}}))
@@ -174,6 +180,8 @@ func TestClassifyWithCreateCase(t *testing.T) {
 }
 
 // E2E-G9-03: errno 5 is transient only with a recorded reparse side.
+//
+//dsh:test DH-T-FS-10
 func TestClassifyWithErrno5NeedsARecordedReparseSide(t *testing.T) {
 	link := idOf(1, 2)
 	link.reparse = true
@@ -194,6 +202,8 @@ func TestClassifyWithErrno5NeedsARecordedReparseSide(t *testing.T) {
 
 // Both sides of a move: each is measured on its own; the first rule 1-3 hit
 // decides, otherwise any swapped side gives fs/not-found.
+//
+//dsh:test DH-T-FS-10
 func TestClassifyWithMoveSides(t *testing.T) {
 	src := side{role: "source", path: "/w/sub/file", dir: "/w", name: "sub/file", id: idOf(1, 2)}
 	dst := side{role: "destination", path: "/w/other", dir: "/w", name: "other", id: ident{parent: objectID{file: [16]byte{4}}, parentExists: true}}
@@ -226,6 +236,8 @@ func TestClassifyWithMoveSides(t *testing.T) {
 
 // capture fills one side per role, a later capture of a role replacing the
 // earlier one, and reset clears the sides but keeps the pin.
+//
+//dsh:test DH-T-FS-10
 func TestAttemptRecCaptureAndReset(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
@@ -259,6 +271,8 @@ func TestAttemptRecCaptureAndReset(t *testing.T) {
 }
 
 // E2E-G9-08: isSwapTransient is false for every error off Windows.
+//
+//dsh:test DH-T-FS-10
 func TestIsSwapTransientOnlyOnWindows(t *testing.T) {
 	link := idOf(1, 2)
 	link.reparse = true
@@ -288,6 +302,8 @@ func setClassify(f func(error, string, *attemptRec) error) (restore func()) {
 // answer is classified with the last attempt's record: fs/not-found for a
 // swapped identity, mapErr's code for a stable one, never the bare old
 // mapping regardless.
+//
+//dsh:test DH-T-FS-10
 func TestMutateClassifiesExhaustedChanges(t *testing.T) {
 	was := idOf(1, 2)
 	for _, tc := range []struct {
