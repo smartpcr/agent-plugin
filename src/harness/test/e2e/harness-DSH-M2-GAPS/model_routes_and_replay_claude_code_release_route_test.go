@@ -439,6 +439,8 @@ func (w *ccrWorld) parseRefusesTheFlag(words, flag string) error {
 
 var (
 	ccrUnconfinedLiteral = regexp.MustCompile(`UnconfinedHelpers\s*:`)
+	ccrUnconfinedAssign  = regexp.MustCompile(`\.UnconfinedHelpers\s*=[^=]`)
+	ccrPolicyDir         = "internal/world/sandbox/policy/"
 	ccrResolverCall      = regexp.MustCompile(`HelperResolver\(([^)]*)\)`)
 )
 
@@ -475,13 +477,14 @@ func (w *ccrWorld) enumerate() error {
 			if err != nil {
 				return err
 			}
-			slash := filepath.ToSlash(p)
-			i := strings.Index(slash, "/internal/")
-			if i < 0 {
-				continue
+			r, err := filepath.Rel(w.mod, p)
+			if err != nil {
+				return err
 			}
-			rel := slash[i+1:]
-			if ccrUnconfinedLiteral.Match(src) {
+			rel := filepath.ToSlash(r)
+			// policy.New copies its own Config field; every other assignment counts.
+			assigns := !strings.HasPrefix(rel, ccrPolicyDir) && ccrUnconfinedAssign.Match(src)
+			if ccrUnconfinedLiteral.Match(src) || assigns {
 				w.literals = append(w.literals, rel)
 			}
 			for _, m := range ccrResolverCall.FindAllSubmatch(src, -1) {
