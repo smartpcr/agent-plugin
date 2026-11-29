@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
 	dirlocal "github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"

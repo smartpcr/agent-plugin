@@ -33,6 +33,9 @@
       name: host.access
     - id: host.stream
       name: host.stream
+    # The conversation commands (C61): create, prompt, continue and fork.
+    - id: host.conversation
+      name: host.conversation
     # The host's directory browser (DH-D-HOST-8): the user's home, the
     # registered workspaces and any configured roots.
     - id: dirbrowse.local
