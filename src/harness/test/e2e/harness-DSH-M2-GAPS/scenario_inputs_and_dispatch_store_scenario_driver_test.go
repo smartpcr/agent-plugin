@@ -343,21 +343,15 @@ type ssdWorld struct {
 	lastOut   string
 
 	// templates
-	stub     string
-	tm       map[string]string
-	ran      map[string]bool
-	done     map[string]ssdRun
+	stub string
+	tm   map[string]string
+	ran  map[string]bool
+	// passed holds, per template, the documented line a run exited 0 with
+	// (a serve's line is its state file's address).
+	passed   map[string]string
 	ws       string
 	record   string
 	listDeps string
-}
-
-// ssdRun is what one template run left behind: the file its bare argv[0]
-// resolved to through the PATH it ran with, and the documented line it printed
-// (empty for serve templates, whose readiness spawn already awaited).
-type ssdRun struct {
-	resolved, line string
-	served         bool
 }
 
 type ssdCase struct {
@@ -373,7 +367,7 @@ type ssdServe struct {
 }
 
 func newSsdWorld() *ssdWorld {
-	return &ssdWorld{derived: map[string][]string{}, loaded: map[string]ssdProbeResult{}, ran: map[string]bool{}, done: map[string]ssdRun{}}
+	return &ssdWorld{derived: map[string][]string{}, loaded: map[string]ssdProbeResult{}, ran: map[string]bool{}, passed: map[string]string{}}
 }
 
 func (w *ssdWorld) init() error {
@@ -1359,34 +1353,6 @@ func (w *ssdWorld) shellEnv() []string {
 	}
 }
 
-// resolve finds the first file named argv0 along the PATH in env, the way the
-// shell the template runs under does.
-func ssdResolve(env []string, argv0 string) string {
-	names := []string{argv0}
-	if runtime.GOOS == "windows" {
-		names = []string{argv0 + ".exe", argv0}
-	}
-	for _, kv := range env {
-		p, ok := strings.CutPrefix(kv, "PATH=")
-		if !ok {
-			continue
-		}
-		for _, dir := range filepath.SplitList(p) {
-			for _, n := range names {
-				if fi, err := os.Stat(filepath.Join(dir, n)); err == nil && fi.Mode().IsRegular() {
-					return filepath.Join(dir, n)
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func (w *ssdWorld) record1(name, line, out string, served bool) {
-	argv0, _, _ := strings.Cut(line, " ")
-	w.done[name] = ssdRun{resolved: ssdResolve(w.shellEnv(), argv0), line: out, served: served}
-}
-
 func (w *ssdWorld) step(name string, vars map[string]string, want string) (string, error) {
 	line, err := w.expand(name, vars)
 	if err != nil {
@@ -1407,11 +1373,11 @@ func (w *ssdWorld) step(name string, vars map[string]string, want string) (strin
 	if rerr != nil || h.Process.ExitCode() != 0 {
 		return out, fmt.Errorf("%s: %s: %v exit %d\n%s", name, line, rerr, h.Process.ExitCode(), out)
 	}
-	m := regexp.MustCompile(`(?m)^` + want + `.*$`).FindString(out)
-	if m == "" {
+	got := regexp.MustCompile(`(?m)^` + want).FindString(out)
+	if got == "" {
 		return out, fmt.Errorf("%s printed %q, want a line %s", name, out, want)
 	}
-	w.record1(name, line, strings.TrimRight(m, "\r"), false)
+	w.passed[name] = got
 	return out, nil
 }
 
@@ -1428,7 +1394,7 @@ func (w *ssdWorld) serveTemplate(name, proc string, vars map[string]string) (*la
 	if err != nil {
 		return nil, err
 	}
-	w.record1(name, line, "", true)
+	w.passed[name] = "addr=" + w.state.Addr
 	return h, nil
 }
 
@@ -1600,19 +1566,44 @@ func (w *ssdWorld) theDriverIsFoundWithoutAPath() error {
 	if len(w.ran) == 0 {
 		return errors.New("no template ran")
 	}
+	// The shell resolves the bare name over the PATH the templates ran with;
+	// its first hit must be the built driver, not a stand-in or a stray copy.
+	var path string
+	for _, kv := range w.shellEnv() {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	exe := "dsh-scenario-driver"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	want, err := os.Stat(ssdDriver)
+	if err != nil {
+		return err
+	}
+	var hit string
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(dir, exe)); err == nil && !fi.IsDir() {
+			hit = filepath.Join(dir, exe)
+			if !os.SameFile(fi, want) {
+				return fmt.Errorf("the templates' PATH resolves %s to %s, not the built driver %s", exe, hit, ssdDriver)
+			}
+			break
+		}
+	}
+	if hit == "" {
+		return fmt.Errorf("%s is not on the templates' PATH %s", exe, path)
+	}
+	if filepath.Dir(hit) != filepath.Dir(ssdDriver) {
+		return fmt.Errorf("the templates' PATH resolves %s in %s, want %s", exe, filepath.Dir(hit), filepath.Dir(ssdDriver))
+	}
 	for name := range w.ran {
-		r, ok := w.done[name]
-		if !ok {
+		if w.passed[name] == "" {
 			return fmt.Errorf("%s ran but never exited 0 with its documented line", name)
-		}
-		if r.resolved == "" {
-			return fmt.Errorf("%s: its bare argv[0] does not resolve through the PATH it ran with", name)
-		}
-		if filepath.Dir(r.resolved) != filepath.Dir(ssdDriver) {
-			return fmt.Errorf("%s resolved its driver to %s, want the built driver in %s", name, r.resolved, filepath.Dir(ssdDriver))
-		}
-		if r.line == "" && !r.served {
-			return fmt.Errorf("%s recorded no documented line", name)
 		}
 	}
 	return nil
