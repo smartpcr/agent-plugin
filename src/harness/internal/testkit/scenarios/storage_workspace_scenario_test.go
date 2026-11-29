@@ -48,9 +48,10 @@ var (
 	// storageTokenParam is a token query parameter: the launch link's one-time
 	// credential, which no log line or failure message may carry.
 	storageTokenParam = regexp.MustCompile(`([?&])token=[^&#\s"'<>]*`)
-	// storageActivity is one "provider: detail" of the 409 problem's detail
-	// (routes/workspaces: msg.WorkspacesSessionWorking over ActiveError's activity).
-	storageActivity = regexp.MustCompile(`([^\s:;()]+): ([^;\n]*\S)`)
+	// storageLeaseActivity is the lease provider's activity in the 409 problem's
+	// detail (routes/workspaces: msg.WorkspacesSessionWorking over ActiveError's
+	// activity; storage/workspace.LeaseProvider), naming the holder's pid.
+	storageLeaseActivity = regexp.MustCompile(`\blease: held by process (\d+) \(`)
 	// storageRunLine is dsh headless's first diagnostic line, naming its session.
 	storageRunLine = regexp.MustCompile(`(?m)^dsh headless: run (\S+) on route `)
 	// storageFormToken is the form token the signed-in page carries in its
@@ -718,10 +719,14 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 		if code != http.StatusConflict {
 			t.Fatalf("(3) archiving the session B works answered %d, want 409: %s", code, body)
 		}
-		// B's activity is whatever a provider in A sees of another process -- its
-		// lease, an agent -- so the refusal names some provider's activity.
-		if storageActivity.FindStringSubmatch(problem.Detail) == nil {
-			t.Fatalf("(3) the refusal does not name B's activity: %s", body)
+		// B's turn runs in B, so all A can see of it is B's lease on the session:
+		// the refusal must name that lease and B as its holder, not merely be a 409.
+		want, named := fmt.Sprint(b.Process.Pid()), false
+		for _, m := range storageLeaseActivity.FindAllStringSubmatch(problem.Detail, -1) {
+			named = named || m[1] == want
+		}
+		if !named {
+			t.Fatalf("(3) the refusal does not name B's lease (held by process %s): %s", want, body)
 		}
 		if f := storageFlags(t, root, sid); f.Archive.Hidden() {
 			t.Fatalf("(3) a refused archive left the session hidden: %+v", f)
