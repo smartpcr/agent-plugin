@@ -101,7 +101,8 @@ type Deps struct {
 	// Transcript draws the session page and its history; without it (nil, or a
 	// lookup that finds nothing) the routes keep one over Query in memory.
 	Transcript func() (*transcript.Service, bool)
-	// Log reports a failure answered 500.
+	// Log reports a failure answered 500, and what the routes' own transcript
+	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
 }
 
@@ -145,8 +146,13 @@ type (
 )
 
 // Routes are C62's declarations over d.
-func Routes(d Deps) []web.Route {
-	h := &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}, local: transcript.New(transcript.Options{Query: d.Query})}
+func Routes(d Deps) []web.Route { return newHandlers(d).routes() }
+
+func newHandlers(d Deps) *handlers {
+	return &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}, local: transcript.New(transcript.Options{Query: d.Query, Warn: d.Log})}
+}
+
+func (h *handlers) routes() []web.Route {
 	sid := access.On(access.Session("sid"))
 	msg := access.On(access.Session("sid"), access.Opaque("mid"))
 	routes := []web.Route{

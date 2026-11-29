@@ -3,6 +3,7 @@ package transcript
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -217,5 +218,89 @@ func TestBodyAsOfCut(t *testing.T) {
 	}
 	if _, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0); err == nil {
 		t.Error("a body before the node's start")
+	}
+}
+
+// A rebuild landing between a read's fold and the read itself (another writer
+// of the projection, folding with other definitions, resets it) is not served:
+// the read sees the cut name other definitions and folds and reads again, so
+// the page is whole and its cursor the head, on both backends.
+func TestRebuildBetweenFoldAndRead(t *testing.T) {
+	for _, onDB := range []bool{false, true} {
+		r := record(t)
+		r.turns(t)
+		var s *Service
+		var b backend
+		if onDB {
+			s, b = r.svc(r.st), dbBackend{r.st}
+		} else {
+			s = r.svc(nil)
+			b = s.mem
+		}
+		want := ok(s.Page(bg, ui.Req{}, "s1"))
+		resets := 0
+		s.beforeRead = func(sid string) {
+			if resets > 0 {
+				return
+			}
+			resets++
+			at, _ := rows(t, b, sid)
+			if err := b.reset(bg, sid, at, `"other"@0`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, read := range map[string]func() string{
+			"page":    func() string { return ok(s.Page(bg, ui.Req{}, "s1")).Main.String() },
+			"history": func() string { return ok(s.History(bg, ui.Req{}, "s1", Window{Mode: At, Limit: 10})).String() },
+		} {
+			resets = 0
+			got := read()
+			if resets != 1 {
+				t.Fatalf("db=%v %s: hook ran %d times", onDB, name, resets)
+			}
+			if n := len(ids(got)); n != 5 {
+				t.Errorf("db=%v %s: %d nodes after a concurrent rebuild:\n%s", onDB, name, n, got)
+			}
+			if name == "page" && got != want.Main.String() {
+				t.Errorf("db=%v: page after a concurrent rebuild\n%s\nwant\n%s", onDB, got, want.Main)
+			}
+		}
+		resets = 0
+		if at, rs := rows(t, b, "s1"); at.Next != want.Cursor || len(rs) != 5 {
+			t.Errorf("db=%v: projection left at %+v with %d rows", onDB, at, len(rs))
+		}
+	}
+}
+
+// A kind registered while a page is between its fold and its read neither
+// empties that page nor is lost: the concurrent page waits for the session
+// and draws the new kind over the whole history.
+func TestRegistrationDuringRead(t *testing.T) {
+	r := record(t)
+	r.turns(t)
+	s := r.svc(r.st)
+	other := make(chan string, 1)
+	s.beforeRead = func(string) {
+		s.beforeRead = nil
+		ok(s.Define(echo()))
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			p, err := s.Page(bg, ui.Req{}, "s1")
+			if err != nil {
+				other <- err.Error()
+				return
+			}
+			other <- p.Main.String()
+		}()
+		<-started
+		time.Sleep(20 * time.Millisecond)
+	}
+	first := ok(s.Page(bg, ui.Req{}, "s1"))
+	if first.Cursor != 6 || len(ids(first.Main.String())) != 5 {
+		t.Errorf("page during a registration: cursor %d\n%s", first.Cursor, first.Main)
+	}
+	if h := <-other; len(ids(h)) != 7 || !strings.Contains(h, `id="t-echo_3a1"`) {
+		t.Errorf("concurrent page after the registration:\n%s", h)
 	}
 }

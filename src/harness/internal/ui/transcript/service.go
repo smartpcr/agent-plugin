@@ -47,6 +47,8 @@ type Service struct {
 	// locks serializes the fold of one session in this process; commit's mark
 	// check covers another process folding the same session.
 	locks sync.Map // session id -> *sync.Mutex
+	// beforeRead, when set (tests only), runs between a fold and its read.
+	beforeRead func(sid string)
 }
 
 var _ stream.Renderer = (*Service)(nil)
@@ -94,50 +96,87 @@ func (s *Service) warn(err error) {
 // maxMoves is how often a fold retries after another writer moved the mark.
 const maxMoves = 8
 
-// catchUp folds sid's log into the projection up to target (exclusive). A
-// projection folded with other node definitions (a kind registered, removed
-// or given a new Version since) is dropped and folded again from the start.
-func (s *Service) catchUp(ctx context.Context, q *query.Service, b backend, sid string, target event.Seq) error {
+// settled folds sid up to target (exclusive), then calls read with one cut of
+// the projection and its mark. The session's lock is held from the fold to
+// the end of read, so no fold or rebuild of this Service lands in between;
+// a rebuild by another writer of the same storage.db (another process) is
+// seen in the cut, which then names other definitions or an earlier fold
+// position, and the fold and read are done again.
+func (s *Service) settled(ctx context.Context, q *query.Service, b backend, sid string, target event.Seq, read func(c cut, at mark) error) error {
 	mu := s.lock(sid)
 	mu.Lock()
 	defer mu.Unlock()
+	for tries := 0; ; tries++ {
+		defs, reached, err := s.catchUp(ctx, q, b, sid, target)
+		if err != nil {
+			return err
+		}
+		if s.beforeRead != nil {
+			s.beforeRead(sid)
+		}
+		stale := false
+		if err := b.view(ctx, sid, func(c cut) error {
+			at, err := c.mark()
+			if err != nil {
+				return err
+			}
+			if at.Defs != defs || at.Next < reached {
+				stale = true
+				return nil
+			}
+			return read(c, at)
+		}); err != nil || !stale {
+			return err
+		}
+		if tries >= maxMoves {
+			return errMoved
+		}
+	}
+}
+
+// catchUp folds sid's log into the projection up to target (exclusive), with
+// the session's lock held, and reports the definitions folded with and the
+// fold position reached. A projection folded with other node definitions (a
+// kind registered, removed or given a new Version since) is dropped and
+// folded again from the start.
+func (s *Service) catchUp(ctx context.Context, q *query.Service, b backend, sid string, target event.Seq) (string, event.Seq, error) {
 	defs := s.reg.signature()
 	for moves := 0; ; {
 		var at mark
 		if err := b.view(ctx, sid, func(c cut) (err error) { at, err = c.mark(); return err }); err != nil {
-			return err
+			return "", 0, err
 		}
 		if at.Defs != defs {
 			if err := b.reset(ctx, sid, at, defs); errors.Is(err, errMoved) {
 				if moves++; moves > maxMoves {
-					return err
+					return "", 0, err
 				}
 			} else if err != nil {
-				return err
+				return "", 0, err
 			}
 			continue
 		}
 		if at.Next >= target {
-			return nil
+			return defs, at.Next, nil
 		}
 		o, err := q.Observe(ctx, session.ID(sid), query.Window{From: at.Next, Limit: int(min(target-at.Next, query.MaxWindow))})
 		if err != nil {
-			return err
+			return "", 0, err
 		}
 		if len(o.Events) == 0 || o.Next <= at.Next {
-			return nil
+			return defs, at.Next, nil
 		}
 		rows, to, err := s.foldBatch(ctx, b, sid, at, o.Events)
 		if err != nil {
-			return err
+			return "", 0, err
 		}
 		to.Next = o.Next
 		if err := b.commit(ctx, sid, at, to, rows); errors.Is(err, errMoved) {
 			if moves++; moves > maxMoves {
-				return err
+				return "", 0, err
 			}
 		} else if err != nil {
-			return err
+			return "", 0, err
 		}
 	}
 }
@@ -291,17 +330,11 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 		return Page{}, err
 	}
 	b := s.backend()
-	if err := s.catchUp(ctx, q, b, string(sid), head); err != nil {
-		return Page{}, err
-	}
 	var at mark
 	var rows []Row
 	var more bool
-	err = b.view(ctx, string(sid), func(c cut) error {
-		var err error
-		if at, err = c.mark(); err != nil {
-			return err
-		}
+	err = s.settled(ctx, q, b, string(sid), head, func(c cut, m mark) error {
+		at = m
 		msgs, turns := 0, map[int]bool{}
 		if err := c.desc(at.Next, whole(func(r Row) bool {
 			rows = append(rows, r)
@@ -378,13 +411,10 @@ func (s *Service) History(ctx context.Context, env ui.Req, sid session.ID, w Win
 		return ui.SafeHTML{}, err
 	}
 	b := s.backend()
-	if err := s.catchUp(ctx, q, b, string(sid), head); err != nil {
-		return ui.SafeHTML{}, err
-	}
 	limit := max(w.Limit, 1)
 	var rows []Row
 	var more bool
-	err = b.view(ctx, string(sid), func(c cut) error {
+	err = s.settled(ctx, q, b, string(sid), head, func(c cut, _ mark) error {
 		take := func(dst *[]Row, n int) func(Row) bool {
 			return whole(func(r Row) bool { *dst = append(*dst, r); return len(*dst) < n })
 		}
@@ -471,21 +501,31 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 		return broken(err)
 	}
 	b := s.backend()
-	if err := s.catchUp(ctx, q, b, sid, n+1); err != nil {
-		return broken(err)
-	}
-	ms, err := s.reg.matches(ev)
+	ms, merr := s.reg.matches(ev)
 	slices.SortFunc(ms, func(a, b match) int { return cmp.Compare(a.key, b.key) })
-	if err != nil {
+	if merr != nil {
 		ms = []match{{key: failedKey(n), role: Start}}
 	}
-	var out []ui.SafeHTML
-	for _, m := range ms {
-		var r Row
-		var ok bool
-		if err := b.view(ctx, sid, func(c cut) (err error) { r, ok, err = c.get(m.key); return err }); err != nil {
-			return broken(err)
+	type found struct {
+		r  Row
+		ok bool
+	}
+	got := make([]found, len(ms))
+	if err := s.settled(ctx, q, b, sid, n+1, func(c cut, _ mark) error {
+		for i, m := range ms {
+			r, ok, err := c.get(m.key)
+			if err != nil {
+				return err
+			}
+			got[i] = found{r, ok}
 		}
+		return nil
+	}); err != nil {
+		return broken(err)
+	}
+	var out []ui.SafeHTML
+	for i, m := range ms {
+		r, ok := got[i].r, got[i].ok
 		// A start draws its node's first element; an update replaces it. A
 		// match the fold did not take (an update before its start, a second
 		// start) draws nothing.
@@ -517,12 +557,9 @@ func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKe
 		return ui.SafeHTML{}, err
 	}
 	b := s.backend()
-	if err := s.catchUp(ctx, q, b, string(sid), at); err != nil {
-		return ui.SafeHTML{}, err
-	}
 	var r Row
 	var ok bool
-	if err := b.view(ctx, string(sid), func(c cut) (err error) { r, ok, err = c.get(k); return err }); err != nil {
+	if err := s.settled(ctx, q, b, string(sid), at, func(c cut, _ mark) (err error) { r, ok, err = c.get(k); return err }); err != nil {
 		return ui.SafeHTML{}, err
 	}
 	d, found := s.reg.def(r.Kind)
