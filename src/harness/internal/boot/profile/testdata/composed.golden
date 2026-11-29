@@ -242,8 +242,16 @@
     "name": "ui.prefs"
   },
   {
+    "id": "ui.keys",
+    "name": "ui.keys"
+  },
+  {
     "id": "ui.nav",
     "name": "ui.nav"
+  },
+  {
+    "id": "ui.theme",
+    "name": "ui.theme"
   },
   {
     "id": "host.routes.sessions",
