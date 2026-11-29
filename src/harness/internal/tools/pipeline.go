@@ -379,6 +379,13 @@ type Content struct {
 	Spill *event.Spill `json:"spill,omitempty"`
 }
 
+// ModelTexter is a body value that writes its own model-facing text instead of
+// its JSON encoding. The value is still the call's structured result
+// (Result.Value) and is validated against the output schema as it is.
+type ModelTexter interface {
+	ModelText() (string, error)
+}
+
 // PostKind is a shaper's closed answer.
 type PostKind string
 

@@ -1,16 +1,1 @@
-<!doctype html>
-<html lang="zh" dir="ltr" data-appearance="system">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>会话 · dsh</title><meta name="htmx-config" content="{&#34;allowEval&#34;:false,&#34;allowScriptTags&#34;:false,&#34;includeIndicatorStyles&#34;:false}"><script src="/assets/cd460a9dea440392-htmx.min.js" integrity="sha384-L7F2FKMw1JyC0UAkJGDfKyRfpeSR1Ca6u&#43;jnMxZg6khe75P39hFEuHEc8ouU1idz" defer></script><script src="/assets/e7ed50527f914dd8-stream.js" integrity="sha384-mc9VhvENaJQ9RaKydLHNMVaJqrl3enwA9gkAgsFzM9goE3Vs4sYZ8h7veGvRlInT" defer></script></head>
-<body hx-headers="{&#34;X-DSH-Token&#34;:&#34;form-p1&#34;,&#34;X-Dsh-Tab&#34;:&#34;tab-golden&#34;}">
-<a class="skip" href="#main">跳到正文</a>
-<div id="notices" role="region" aria-label="通知"><div id="shell-notices"></div></div>
-<nav id="nav" aria-label="导航"></nav>
-<header id="header"><h1>会话</h1><div id="shell-header"></div></header>
-<main id="main"><section class="sessions"><ol></ol></section></main>
-<aside id="aside" aria-label="侧边栏"></aside>
-<div id="dialogs"></div>
-<div id="announce" role="status" aria-live="polite"></div>
-<div id="ui-state" role="status" aria-live="polite" aria-label="连接状态" data-state="connecting" data-epoch="0" data-reconnect-delays="1000 2000 4000 8000 16000 30000 30000 30000" data-reconnect-give-up="8" hidden><span class="ui-state-label" data-ui-state="connecting">正在连接</span><span class="ui-state-label" data-ui-state="live" hidden>实时</span><span class="ui-state-label" data-ui-state="reconnecting" hidden>正在重新连接</span><span class="ui-state-label" data-ui-state="stalled" hidden>未连接，请重新加载</span><span class="ui-state-label" data-ui-state="parked" hidden>已暂停，回到此标签页时继续</span><span class="ui-state-label" data-ui-state="reset" hidden>正在同步</span><span class="ui-state-label" data-ui-state="offline" hidden>离线，等待网络恢复</span><span class="ui-state-label" data-ui-state="stopped" hidden>已停止</span><button type="button" class="ui-state-retry" data-ui-retry hidden>重试</button></div>
-<div id="ui-keys" hidden></div>
-</body>
-</html>
+REGENERATE

@@ -35,6 +35,7 @@ storage.db              A07   -                        storage.db               
 tools.prompt            A03   prompt.Config            tools.prompt                                     -     all
 tools.registry          A03   -                        tools                                            -     all
 ui.brand                C1    brand.Config             ui.brand                                         -     all
+ui.nav                  C1    -                        -                                                -     all
 ui.prefs                C1    -                        ui.prefs                                         -     all
 ui.shell                C1    -                        ui.shell                                         -     all
 ui.theme                C1    theme.Config             -                                                -     all
