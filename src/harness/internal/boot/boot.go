@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -139,6 +140,8 @@ type State struct {
 	// profile reloads (DH-D-BOOT-7).
 	Config     *config.Service
 	stopReload func(budget time.Duration)
+	// reloads is Config for the goroutines that read it after Ready (layerOwner).
+	reloads atomic.Pointer[config.Service]
 }
 
 // OnRelease registers a function Run calls when it returns, last registered first.

@@ -65,6 +65,11 @@ type Service struct {
 	// live fibers holding each shared realm key; a key is dropped at zero
 	realmUsers map[string]int
 	current    []EntryOptions
+	// provenance is the Index of the composition ApplyLayers last published (current);
+	// staged holds the next one's until its reconciliation publishes it (apply guards
+	// staged)
+	provenance *Index
+	staged     *Index
 	// entries committed at runtime while an Apply runs; their config wins over it
 	committed map[string]bool
 	// closed once the fiber that owns the loader has unloaded
@@ -239,6 +244,17 @@ func (s *Service) Apply(desired []EntryOptions) error {
 	return s.reconcileLocked(cloneAll(desired), nil, nil)
 }
 
+// Provenance is the Index of the composition ApplyLayers last handed the running
+// tree: which layer supplied each entry of the tree being reconciled or settled. It
+// is published with that tree, under the same lock, so it never names a
+// composition still waiting for the loader; an edit made at runtime keeps it. nil
+// before the first ApplyLayers.
+func (s *Service) Provenance() *Index {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.provenance
+}
+
 // ApplyLayers composes layers (Compose) and applies the tree. An anonymous entry
 // keeps the id it had in the running tree, so only the entries that changed restart.
 // It is how a nested loader (New) is changed; a loader driven by a layer source
@@ -249,11 +265,12 @@ func (s *Service) ApplyLayers(layers []Layer) error {
 			return err
 		}
 	}
-	tree, _, issues := Compose(layers)
+	tree, index, issues := Compose(layers)
 	for _, issue := range issues {
 		s.ctx.Logger().Warnf("%s", issue.Error())
 	}
 	s.apply.Lock()
+	s.staged = index
 	assignStableIDs(tree, "", s.Snapshot())
 	return s.reconcileLocked(tree, nil, issues)
 }
@@ -287,6 +304,8 @@ func (s *Service) reconcileHeld(tree []EntryOptions, extra []LifecycleEvent, iss
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
+	staged := s.staged
+	s.staged = nil
 	if closed {
 		s.apply.Unlock()
 		return nil, ErrClosed
@@ -300,6 +319,9 @@ func (s *Service) reconcileHeld(tree []EntryOptions, extra []LifecycleEvent, iss
 	// reconciled is recorded in the tree that will be persisted.
 	s.mu.Lock()
 	s.current = tree
+	if staged != nil {
+		s.provenance = staged
+	}
 	s.committed = map[string]bool{}
 	var removed []*Entry
 	for id, entry := range s.entries {

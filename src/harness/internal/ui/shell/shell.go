@@ -10,6 +10,7 @@ package shell
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -21,13 +22,16 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 )
 
 // Page is one document the shell lays out.
@@ -92,6 +96,11 @@ type Scope struct {
 // contributions, by phase then ascending Priority, whose Match accepts the scope;
 // a Keyed region shows the one whose Key is the scope's. Render draws it; inner
 // is what a Wrap contribution wraps, and a nil Render passes inner through.
+//
+// A One region has one writer (architecture.md rule 5): only the component that
+// declared it (its fiber or a fiber below it) contributes to it, through phases
+// and priorities; any other component's Contribute fails, naming the region and
+// its owner, so the load fails.
 type Contribution struct {
 	Region, ID string
 	Order      int
@@ -109,6 +118,14 @@ type Shell interface {
 	Contribute(owner *cordis.Context, c Contribution) error
 	// Epoch increases whenever the set of regions or contributions changes.
 	Epoch() uint64
+	// Changed is closed when Epoch next increases.
+	Changed() <-chan struct{}
+	// Regions are the declared regions with the fiber that declared each, sorted
+	// by name (host.inventory).
+	Regions() []Declared
+	// Contributions are the placed contributions with the fiber that placed each,
+	// sorted by region then id (host.inventory lists each under its component).
+	Contributions() []Placed
 	// RenderRegion draws region name for s; inner is the owner's content a Wrap
 	// region nests its contributions around. An undeclared region draws nothing.
 	// A contribution that fails draws a short notice in its place (a failing Wrap
@@ -119,14 +136,29 @@ type Shell interface {
 	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
 }
 
+// Declared is one declared region and the fiber whose effect declared it.
+type Declared struct {
+	Region
+	Owner *cordis.Fiber
+}
+
+// Placed is one placed contribution and the fiber whose effect placed it.
+type Placed struct {
+	Contribution
+	Owner *cordis.Fiber
+}
+
 type shell struct {
 	mu      sync.Mutex
 	regions map[string]Region
-	placed  map[string]*placed // region name -> the declared instance's contributions
+	owners  map[string]*cordis.Fiber // region name -> the fiber that declared it
+	placed  map[string]*placed       // region name -> the declared instance's contributions
 	epoch   atomic.Uint64
+	changed chan struct{} // closed and replaced at each epoch bump, under mu
 	seq     uint64
 	tabID   func() string
 	log     func(format string, args ...any)
+	giveUp  int
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -136,6 +168,7 @@ type placed struct{ items map[string]item }
 type item struct {
 	Contribution
 	seq    uint64
+	owner  *cordis.Fiber
 	logged *atomic.Bool // the first failure of this registration has been logged
 }
 
@@ -150,10 +183,15 @@ func WithTabIDs(next func() string) Option { return func(s *shell) { s.tabID = n
 // by default it is dropped. Component logs to its fiber's logger.
 func WithLog(log func(format string, args ...any)) Option { return func(s *shell) { s.log = log } }
 
+// WithReconnectGiveUp sets how many reconnects the stream script makes before it
+// shows stalled (web.Config.ReconnectGiveUp, architecture.md F5); by default
+// web.DefaultReconnectGiveUp. Component takes the route table's.
+func WithReconnectGiveUp(n int) Option { return func(s *shell) { s.giveUp = n } }
+
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID,
-		log: func(string, ...any) {}}
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{},
+		tabID: newTabID, log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
 	}
@@ -176,30 +214,48 @@ func (s *shell) Declare(owner *cordis.Context, r Region) error {
 		if _, ok := s.regions[r.Name]; ok {
 			return nil, fmt.Errorf("shell: region %q is already declared", r.Name)
 		}
-		s.regions[r.Name], s.placed[r.Name] = r, &placed{items: map[string]item{}}
-		s.epoch.Add(1)
+		s.regions[r.Name], s.placed[r.Name], s.owners[r.Name] = r, &placed{items: map[string]item{}}, owner.Fiber()
+		s.bumpLocked()
 		return func() error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			delete(s.regions, r.Name)
 			delete(s.placed, r.Name)
-			s.epoch.Add(1)
+			delete(s.owners, r.Name)
+			s.bumpLocked()
 			return nil
 		}, nil
 	})
 	return err
 }
 
-func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
-	if c.ID == "" {
-		return errors.New("shell: a contribution needs an id")
+func (s *shell) Regions() []Declared {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Declared, 0, len(s.regions))
+	for name, r := range s.regions {
+		out = append(out, Declared{Region: r, Owner: s.owners[name]})
 	}
+	slices.SortFunc(out, func(a, b Declared) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 	_, err := owner.Effect("contribution "+c.Region+"/"+c.ID, func() (cordis.Disposer, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		in, ok := s.placed[c.Region]
 		if !ok {
 			return nil, fmt.Errorf("shell: region %q is not declared", c.Region)
+		}
+		// Ownership comes first: every refused second writer of a One region is
+		// told the region and its owner, whatever else is wrong with its entry.
+		if r, by := s.regions[c.Region], owner.Fiber(); r.Kind == One && !within(by, s.owners[c.Region]) {
+			return nil, fmt.Errorf("shell: region %q is kind One and owned by %q: %q cannot contribute %q to it (one writer per region)",
+				c.Region, s.owners[c.Region].Name(), by.Name(), c.ID)
+		}
+		if c.ID == "" {
+			return nil, errors.New("shell: a contribution needs an id")
 		}
 		if _, ok := in.items[c.ID]; ok {
 			return nil, fmt.Errorf("shell: region %q already holds %q", c.Region, c.ID)
@@ -208,8 +264,8 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 			return nil, err
 		}
 		s.seq++
-		in.items[c.ID] = item{Contribution: c, seq: s.seq, logged: new(atomic.Bool)}
-		s.epoch.Add(1)
+		in.items[c.ID] = item{Contribution: c, seq: s.seq, owner: owner.Fiber(), logged: new(atomic.Bool)}
+		s.bumpLocked()
 		// The disposer is bound to the region instance this contribution joined
 		// (the instance captured as in), never to whatever region holds the name at
 		// disposal: a region unloaded and redeclared is a new instance whose
@@ -219,7 +275,7 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 			defer s.mu.Unlock()
 			delete(in.items, c.ID)
 			if s.placed[c.Region] == in {
-				s.epoch.Add(1)
+				s.bumpLocked()
 			}
 			return nil
 		}, nil
@@ -228,6 +284,49 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 }
 
 func (s *shell) Epoch() uint64 { return s.epoch.Load() }
+
+func (s *shell) Contributions() []Placed {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Placed
+	for _, in := range s.placed {
+		for _, it := range in.items {
+			out = append(out, Placed{Contribution: it.Contribution, Owner: it.owner})
+		}
+	}
+	slices.SortFunc(out, func(a, b Placed) int {
+		return cmp.Or(strings.Compare(a.Region, b.Region), strings.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// within reports whether f is owner or a fiber loaded below it.
+func within(f, owner *cordis.Fiber) bool {
+	for f != nil {
+		if f == owner {
+			return true
+		}
+		p := f.Parent()
+		if p == nil || p.Fiber() == f {
+			return false
+		}
+		f = p.Fiber()
+	}
+	return false
+}
+
+func (s *shell) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+// bumpLocked increases the epoch and wakes every Changed waiter; s.mu is held.
+func (s *shell) bumpLocked() {
+	s.epoch.Add(1)
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
 
 // admits refuses a contribution the region cannot hold.
 func (r Region) admits(c Contribution) error {
@@ -332,24 +431,29 @@ type layout struct {
 	Env                               ui.Req
 	Page                              Page
 	Headers                           string
-	Epoch                             uint64
+	HTMX, HTMXConfig, Stream          string
+	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
 }
+
+// htmxConfig is the htmx configuration the page carries: no eval, no script in
+// swapped content, and no indicator style element (an inline style).
+const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}`
 
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
 	`{{define "shell.page"}}<!doctype html>
 <html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title>{{.Head.HTML}}</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title><meta name="htmx-config" content="{{.HTMXConfig}}"><script src="{{.HTMX}}" defer></script><script src="{{.Stream}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
-<div id="notices" role="region" aria-label="{{t "shell.notices"}}">{{.Notices.HTML}}</div>
+<div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
 <nav id="nav" aria-label="{{t "shell.nav"}}">{{.Nav.HTML}}</nav>
-<header id="header"><h1>{{.Page.Title}}</h1>{{.Header.HTML}}</header>
+<header id="header"><h1>{{.Page.Title}}</h1><div id="shell-header">{{.Header.HTML}}</div></header>
 <main id="main">{{.Page.Main.HTML}}</main>
 <aside id="aside" aria-label="{{t "shell.aside"}}">{{.Aside.HTML}}</aside>
 <div id="dialogs"></div>
 <div id="announce" role="status" aria-live="polite"></div>
-<div id="ui-state" hidden data-epoch="{{.Epoch}}"></div>
+{{.State.HTML}}
 <div id="ui-keys" hidden></div>
 </body>
 </html>
@@ -362,7 +466,9 @@ var (
 
 // Render writes p for rq. A full document carries the tab id (rq.Tab, else a new
 // one) and the form token in the body's hx-headers, so every htmx request names
-// its tab; it holds no script.
+// its tab. It holds no inline script: the head loads htmx and the stream script
+// from ui/assets, and #ui-state carries the reconnect plan, hidden until the
+// stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
 		_, err := io.WriteString(w, p.Main.String())
@@ -377,9 +483,16 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	}
 	sc := Scope{Session: p.Session}
 	aside := Scope{Session: p.Session, Key: rq.Side}
+	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
+	ind.Hidden = true
+	state, err := ind.HTML(rq)
+	if err != nil {
+		return err
+	}
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Page: p, Headers: string(headers), Epoch: s.Epoch(),
+		Env: rq, Page: p, Headers: string(headers), State: state,
+		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		Head:    s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
 		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
 		Nav:     s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
@@ -403,8 +516,9 @@ var landmarks = []Region{
 }
 
 // Component is ui.shell: it provides the shell under Key, declares the regions
-// the layout draws, and installs the layout every Page route's full navigation is
-// drawn through on the route table.
+// the layout draws, registers its stream topic (Source) on the hub, and installs
+// the layout every Page route's full navigation is drawn through on the route
+// table.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
@@ -413,11 +527,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := access.Key.Get(ctx); err != nil {
 		return err
 	}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
 	if err := ui.Check(); err != nil {
 		return err
 	}
+	if err := assets.Check(); err != nil {
+		return err
+	}
 	log := ctx.Logger()
-	s := New(WithLog(log.Warnf))
+	cfg := routes.Config()
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}
@@ -426,9 +548,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return err
 		}
 	}
+	if err := hub.Register(ctx, Source(s)); err != nil {
+		return err
+	}
 	_, err = ctx.Effect("layout", func() (cordis.Disposer, error) {
 		routes.SetLayout(s.Render)
 		return func() error { routes.SetLayout(nil); return nil }, nil
 	})
 	return err
-}, cordis.WithInject(web.Key.Name(), access.Key.Name()))
+}, cordis.WithInject(web.Key.Name(), access.Key.Name(), stream.Key.Name()))

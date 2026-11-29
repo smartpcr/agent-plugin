@@ -7,6 +7,8 @@ import (
 	"html/template"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,12 +16,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -68,8 +72,15 @@ func TestPageGoldens(t *testing.T) {
 				t.Fatalf("%s: %d %s", name, rec.Code, body)
 			}
 			golden.Assert(t, name, body)
-			if strings.Contains(body, "<script") || strings.Contains(body, "<style") {
-				t.Errorf("%s holds inline script or style", name)
+			// Only the ui/assets files may load, by src and with no body of their own.
+			scripts := regexp.MustCompile(`<script[^>]*>`).FindAllStringIndex(body, -1)
+			loaded := regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" defer></script>`).FindAllString(body, -1)
+			want := 2
+			if partial {
+				want = 0
+			}
+			if strings.Contains(body, "<style") || len(scripts) != want || len(loaded) != want {
+				t.Errorf("%s holds inline script or style (%d script elements, %d loaded from ui/assets)", name, len(scripts), len(loaded))
 			}
 			for _, id := range landmarks {
 				want := 1
@@ -265,11 +276,15 @@ func TestComponentChecksViewsAndInstallsTheLayout(t *testing.T) {
 	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q},
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
 	root := testkit.Tree(t)
+	hub := stream.New()
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
 		if _, err := web.Key.Provide(ctx, routes); err != nil {
 			return err
 		}
 		if _, err := access.Key.Provide(ctx, access.NewService(ctx)); err != nil {
+			return err
+		}
+		if _, err := stream.Key.Provide(ctx, hub); err != nil {
 			return err
 		}
 		_, err := routes.Handle(ctx, sessions.Routes(sessions.Deps{Query: func() (*query.Service, bool) { return q, true }})...)
@@ -290,9 +305,12 @@ func TestComponentChecksViewsAndInstallsTheLayout(t *testing.T) {
 	if !strings.HasPrefix(home(), "<!doctype html>") {
 		t.Fatalf("the layout is not installed: %q", home())
 	}
+	if !slices.Contains(hub.Topics(), stream.EventShell) {
+		t.Fatalf("the shell topic is not registered: %v", hub.Topics())
+	}
 	sf.Dispose()
-	if strings.Contains(home(), "<!doctype html>") {
-		t.Fatalf("unloading left the layout installed")
+	if strings.Contains(home(), "<!doctype html>") || slices.Contains(hub.Topics(), stream.EventShell) {
+		t.Fatalf("unloading left the layout installed or the shell topic registered")
 	}
 	ui.Register[int]("shell.test.missing", ui.Template("shell.test.other"))
 	bf, err := root.Use(shell.Component, cordis.None{})
@@ -301,5 +319,33 @@ func TestComponentChecksViewsAndInstallsTheLayout(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "shell.test.missing") {
 		t.Fatalf("a view without its template loaded: %v", err)
+	}
+}
+
+// With web.Config.ReconnectGiveUp at 8 the shell draws assets.ReconnectPlan(8)
+// into #ui-state in order, and the give-up count beside it; another limit draws
+// its own plan (F5).
+//
+//dsh:test DH-T-UICORE-8
+func TestShellDrawsTheReconnectPlan(t *testing.T) {
+	for _, c := range []struct {
+		opts         []shell.Option
+		delays, give string
+	}{
+		{nil, "1000 2000 4000 8000 16000 30000 30000 30000", "8"},
+		{[]shell.Option{shell.WithReconnectGiveUp(web.Config{}.WithDefaults().ReconnectGiveUp)}, "1000 2000 4000 8000 16000 30000 30000 30000", "8"},
+		{[]shell.Option{shell.WithReconnectGiveUp(3)}, "1000 2000 4000", "3"},
+	} {
+		var b strings.Builder
+		if err := shell.New(c.opts...).Render(context.Background(), &b, ui.Req{Lang: "en"}, shell.Page{}); err != nil {
+			t.Fatal(err)
+		}
+		want := `data-reconnect-delays="` + c.delays + `" data-reconnect-give-up="` + c.give + `"`
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("page lacks %s:\n%s", want, b.String())
+		}
+		if !strings.Contains(b.String(), `<script src="`+assets.URL(assets.Stream)+`" defer></script>`) {
+			t.Errorf("page does not load the stream script")
+		}
 	}
 }

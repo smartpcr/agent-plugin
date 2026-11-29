@@ -7,6 +7,17 @@
 #   ui-root-contract   Stage 3.2: UI root contract and page shell -- ui.Render
 #                      writes nothing on error, the no-script page goldens and
 #                      archtest rule 2 (DH-T-UICORE-1..-13, TC-08a, TC-08g, TC-10s).
+#   component-inventory Stage 3.5: host.inventory follows the composition and
+#                      holds plugin rows open (C69; TC-14a, H-9).
+#   asset-tree-stream  Stage 3.3: asset tree, stream script and connection state --
+#                      the embed.FS manifest (TC-14a), the reconnect plan (F5), the
+#                      #ui-state goldens (TC-08g) and the stream script reaching
+#                      stalled in headless Chrome (F5; DH-E-UICORE-2 step 7). The
+#                      browser is DSH_BROWSER (repo variable) when set, else the
+#                      hosted runner's preinstalled Chrome; a missing one fails.
+#   contribution-points Stage 3.6: a second writer of a One region fails at load,
+#                      and a feature's #nav item leaves with it (Epoch, render and
+#                      one stream replacement; DH-T-UICORE, TC-08a).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -23,6 +34,7 @@ on:
       # goldens import session, testkit and cordis packages.
       - src/harness/**
       - src/go/cordis/**
+      - src/go/loader/**
       - .github/workflows/e2e-dh-s-20-ui-shell-and-design-system.yml
 
 permissions:
@@ -106,5 +118,127 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-ui-root-contract-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  component-inventory:
+    name: DH-S-20 component inventory (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Component inventory (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-component-inventory-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_component_inventory$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Inventory_follows_composition Plugin_rows_held_open; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_component_inventory/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-component-inventory-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  asset-tree-stream:
+    name: DH-S-20 asset tree, stream script and connection state (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+      # Empty: browser.Preflight uses the runner's preinstalled Chrome.
+      DSH_BROWSER: ${{ vars.DSH_BROWSER }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Asset tree, stream script and connection state (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-asset-tree-stream-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_asset_tree_stream_script_and_connection_state$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Manifest_covers_the_tree Reconnect_gives_up_after_the_limit Exhausted_retries_reach_stalled_in_a_browser Connection_states_rendered_without_script; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_asset_tree_stream_script_and_connection_state/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-asset-tree-stream-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  contribution-points:
+    name: DH-S-20 contribution points (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Contribution points (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-contribution-points-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_contribution_points$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Second_writer_for_a_One_region_fails_at_load "A_feature's_UI_leaves_with_it"; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_contribution_points/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-contribution-points-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn

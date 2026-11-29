@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -205,6 +206,11 @@ func (Real) Tree(ctx context.Context, s *State) error {
 		if _, err := launch.StdioKey.Provide(root, *o); err != nil {
 			return err
 		}
+	}
+	// The layer that supplied each composed entry, which host.inventory names as
+	// its bundle; it follows every reload (layerOwner).
+	if _, err := inventory.LayersKey.Provide(root, s.layerOwner); err != nil {
+		return err
 	}
 	fiber, err := root.Use(loader.Component, loader.Options{Resolver: cat, Evaluator: ev})
 	if err != nil {
