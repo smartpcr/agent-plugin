@@ -6,9 +6,11 @@
 //
 // A dialog is a <dialog data-modal>, swapped into #dialogs or drawn in a page
 // its opener links to. It is drawn open, so without script it is an ordinary
-// part of the page whose close control is a link back; with script C1's focus
-// module re-opens it as a modal, where the browser traps focus, Escape closes
-// the top-most dialog and focus returns to the opener.
+// part of the page whose close control is a link back; with script the
+// k-dialog island around it (assets/files/kit/dialog.js, registered by
+// ui/menu) re-opens it as a modal, where the browser traps focus, Escape closes
+// the top-most dialog and focus returns to the opener. A tooltip sits in a
+// k-tip island that shows it on focus and hover and hides it on Escape.
 package frame
 
 import (

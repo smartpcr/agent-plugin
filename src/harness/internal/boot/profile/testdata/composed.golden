@@ -246,12 +246,20 @@
     "name": "ui.keys"
   },
   {
-    "id": "ui.theme",
-    "name": "ui.theme"
+    "id": "ui.keyhelp",
+    "name": "ui.keyhelp"
+  },
+  {
+    "id": "ui.menu",
+    "name": "ui.menu"
   },
   {
     "id": "ui.nav",
     "name": "ui.nav"
+  },
+  {
+    "id": "ui.theme",
+    "name": "ui.theme"
   },
   {
     "id": "host.routes.sessions",

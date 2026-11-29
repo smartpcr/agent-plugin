@@ -64,6 +64,14 @@
     # principal's keymap in ui.prefs, and the shortcut table in #ui-keys.
     - id: ui.keys
       name: ui.keys
+    # The shortcut help (C72, DH-D-UIKIT-8): GET /ui/shortcuts, a dialog over
+    # ui.keys' commands and their default chords.
+    - id: ui.keyhelp
+      name: ui.keyhelp
+    # The kit's keyboard islands (C72, DH-D-UIKIT-4): k-dialog, k-menu, k-tabs,
+    # k-tip and k-combobox in the page's import map.
+    - id: ui.menu
+      name: ui.menu
     # The live session list (C82, DH-D-UISIDE-1): the sessions in shell.nav over
     # the reading records on storage.db, redrawn on the nav stream topic.
     - id: ui.nav

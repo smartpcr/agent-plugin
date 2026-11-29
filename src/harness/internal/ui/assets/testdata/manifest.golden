@@ -5,5 +5,10 @@ htmx/htmx.min.js	cd460a9dea4403923c6bbd47fe690ade53df278ea3c230bdaab5914186965ff
 htmx/LICENSE	d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38	642	2.0.11	0BSD	/assets/d3d2456f76414f24-LICENSE	https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE
 icons/artwork.svg	066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df	364	1	MIT	/assets/066b618518842e5f-artwork.svg	dsh: drawn for this project
 icons/glyphs.svg	bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a	1130	1	MIT	/assets/bb386f4c1b27e205-glyphs.svg	dsh: drawn for this project
-stream.js	e7ed50527f914dd80c3310bf4de1f22a1a822909918503d0d8a95e325a3a57c5	16380	3	MIT	/assets/e7ed50527f914dd8-stream.js	dsh
-style.css	50b145ba934e66537528ec5005dab2972ba2253487103ce195b55b2d88e08094	13981	1	MIT	/assets/50b145ba934e6653-style.css	dsh
+kit/combobox.js	597e8ede6a088a7aa2a772303e938a09efc496fe54ece126b9393029f3afa395	3090	1	MIT	/assets/597e8ede6a088a7a-combobox.js	dsh
+kit/dialog.js	7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429	2019	1	MIT	/assets/7d6fa9fcdb1266a9-dialog.js	dsh
+kit/menu.js	59695f7a2bf792ddfbe6da0fb1d3039ae79199899087be9bb6ab9a98cff101cb	2843	1	MIT	/assets/59695f7a2bf792dd-menu.js	dsh
+kit/tabs.js	8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73	1929	1	MIT	/assets/8c38078b7af39453-tabs.js	dsh
+kit/tip.js	1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1	1932	1	MIT	/assets/1704ade807691d55-tip.js	dsh
+stream.js	eae040bb10efc7a63b9da7c856a633c58205e207646fa9f779f66a9263becde6	16362	4	MIT	/assets/eae040bb10efc7a6-stream.js	dsh
+style.css	ff7d88931f6a8e66cab3d3610fcfb2399bfc310f0a131aecc7c76de7de2bfab3	15533	2	MIT	/assets/ff7d88931f6a8e66-style.css	dsh

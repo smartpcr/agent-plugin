@@ -84,7 +84,7 @@ func TestDialogAndTooltip(t *testing.T) {
 	if err := frame.Views.Tooltip.Render(&w, ui.Req{Lang: "en"}, frame.Tooltip{ID: "tip", Text: kit.Verbatim("<b>")}); err != nil {
 		t.Fatal(err)
 	}
-	if want := `<span class="k-tip" id="tip" role="tooltip" popover="manual">&lt;b&gt;</span>`; w.String() != want {
+	if want := `<k-tip data-island><span class="k-tip" id="tip" role="tooltip" popover="manual">&lt;b&gt;</span></k-tip>`; w.String() != want {
 		t.Errorf("tooltip = %s, want %s", w.String(), want)
 	}
 }

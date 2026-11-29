@@ -140,6 +140,17 @@ func asideWidth(stored, frame int) int {
 	return min(max(w, AsideMin), int(AsideMaxShare*float64(frame)))
 }
 
+// AsideFrom is the narrowest frame width at which a side panel at its default
+// width opens beside a navigation column nav px wide; the stylesheet keeps the
+// panel closed below it (TestStylesheetFollowsDock).
+func AsideFrom(nav int) int {
+	f := nav + CentreMin + AsideMin
+	for f-nav-asideWidth(0, f) < CentreMin {
+		f++
+	}
+	return f
+}
+
 // Op is what an intent does.
 type Op string
 

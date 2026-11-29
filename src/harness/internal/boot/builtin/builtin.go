@@ -42,7 +42,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -112,7 +114,7 @@ func Storage() []catalog.Item {
 
 // UI is the ui family's items: the page shell, the product brand (mark, title and
 // favicons), the stored view state, the live session list, the keyboard
-// commands and the appearance (stylesheet, scheme, text size and font).
+// commands and their shortcut help, the kit's keyboard islands and the appearance (stylesheet, scheme, text size and font).
 func UI() []catalog.Item {
 	return []catalog.Item{
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
@@ -120,6 +122,8 @@ func UI() []catalog.Item {
 		{Name: prefs.Name, Component: prefs.Component, Provides: []string{prefs.Key.Name()}},
 		{Name: nav.Name, Component: nav.Component},
 		{Name: keys.Name, Component: keys.Component, Provides: []string{keys.Key.Name()}},
+		{Name: keyhelp.Name, Component: keyhelp.Component},
+		{Name: menu.Name, Component: menu.Component},
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
 	}
 }
