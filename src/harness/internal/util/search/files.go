@@ -43,7 +43,22 @@ type Searcher interface {
 }
 
 // Local is the in-process Searcher. Workers sizes Grep's pool; 0 is GOMAXPROCS.
-type Local struct{ Workers int }
+type Local struct {
+	Workers int
+	// noReadAhead selects the reference walk, which lists each directory only
+	// when it enters it; the tests compare the default walk against it.
+	noReadAhead bool
+}
+
+// defaultReadAhead is how many subdirectory listings a walk runs ahead.
+const defaultReadAhead = 8
+
+func (l Local) readAhead() int {
+	if l.noReadAhead {
+		return defaultReadAhead
+	}
+	return defaultReadAhead
+}
 
 var _ Searcher = Local{}
 
@@ -62,19 +77,20 @@ func List(ctx context.Context, q FilesQuery) ([]string, Summary, error) {
 // Files emits the paths (from the Source's root) of the files q selects, in the
 // order q.Order names. Offset skips that many paths first; MaxMatches bounds the
 // paths emitted after it.
-func (Local) Files(ctx context.Context, q FilesQuery, emit func(path string) bool) (Summary, error) {
+func (l Local) Files(ctx context.Context, q FilesQuery, emit func(path string) bool) (Summary, error) {
 	var sum Summary
 	g, err := newGlob("glob", q.Pattern)
 	if err != nil {
 		return sum, err
 	}
+	defer releaseHandles(q.From)
 	root := clean(q.Root)
 	maxOut := max(q.Limits.MaxMatches, 0)
 	skip := max(q.Offset, 0)
 	w := &walker{ctx: ctx, src: q.From, sum: &sum, opt: walkOptions{
 		hidden: q.Hidden, noIgnore: q.NoIgnore, exclude: q.Exclude,
 		maxFiles: pick(q.Limits.MaxFiles, DefaultMaxFiles),
-		enter:    g.mayContain(root),
+		enter:    g.mayContain(root), readAhead: l.readAhead(),
 	}}
 	// out releases one path in final order, applying Offset and MaxMatches.
 	out := func(p string) bool {

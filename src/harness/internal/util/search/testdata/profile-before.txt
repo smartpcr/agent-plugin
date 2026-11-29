@@ -1,0 +1,36 @@
+# CPU profile, top 20, of the code before K17 (os.Root source, readAhead 0) on the
+# generated deepseek-harness tree (K18) in %TEMP% on NTFS, Windows 11, 32 logical
+# CPUs, Microsoft Defender real-time protection on. One search per DH-S-18 probe
+# pattern, first 250 matches: TODO 24.6 s, return nil 29.7 s, license 4.5 s,
+# (foo|bar|baz)\w*\( 7.0 s. os.Root's Open (os.openat, Openat and rootOpenDir
+# for the ancestors) is 97% of the samples and listing (ReadDir) 1%: open
+# dominates, so K17a is built.
+#
+File: ref.test.exe
+Type: cpu
+Time: 2026-11-29 04:15:41 PST
+Duration: 65.91s, Total samples = 1615.58s (2451.29%)
+Showing nodes accounting for 1603.18s, 99.23% of 1615.58s total
+Dropped 453 nodes (cum <= 8.08s)
+Showing top 20 nodes out of 29
+      flat  flat%   sum%        cum   cum%
+  1589.59s 98.39% 98.39%   1589.87s 98.41%  runtime.cgocall
+    13.20s  0.82% 99.21%     13.20s  0.82%  runtime.semasleep
+     0.08s 0.005% 99.21%   1577.88s 97.67%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*scanner).scanFile
+     0.05s 0.0031% 99.22%     14.35s  0.89%  runtime.lock2
+     0.04s 0.0025% 99.22%   1564.39s 96.83%  internal/syscall/windows.Openat
+     0.04s 0.0025% 99.22%   1564.43s 96.83%  os.openat
+     0.04s 0.0025% 99.22%     17.14s  1.06%  runtime.systemstack
+     0.03s 0.0019% 99.23%    198.19s 12.27%  os.rootOpenDir
+     0.03s 0.0019% 99.23%     23.06s  1.43%  syscall.CloseHandle
+     0.03s 0.0019% 99.23%   1589.90s 98.41%  syscall.syscalln
+     0.02s 0.0012% 99.23%   1586.31s 98.19%  os.doInRoot[go.shape.uintptr]
+     0.02s 0.0012% 99.23%     14.37s  0.89%  runtime.lock
+     0.01s 0.00062% 99.23%   1571.13s 97.25%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*rootSource).Open
+         0     0% 99.23%     16.23s  1.00%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*ahead).next
+         0     0% 99.23%     16.23s  1.00%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*rootSource).ReadDir
+         0     0% 99.23%   1577.88s 97.67%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*scanner).scan (inline)
+         0     0% 99.23%     16.56s  1.03%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*walker).dir
+         0     0% 99.23%     16.56s  1.03%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.(*walker).walk
+         0     0% 99.23%   1577.89s 97.67%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.Local.Grep.func1
+         0     0% 99.23%     16.56s  1.03%  github.com/smartpcr/agent-plugin/src/harness/internal/util/search.Local.Grep.func2
