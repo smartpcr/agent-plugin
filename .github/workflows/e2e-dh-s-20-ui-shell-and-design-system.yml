@@ -37,6 +37,11 @@
 #                      400 px from 1024 to 1920 px and swap instead of squeezing
 #                      below 768 px (dock.Intent.Apply, TC-09a), and the confirm
 #                      dialog equals ui/frame/testdata/dialog.golden (TC-08g).
+#   gallery-walk-and-stage-record Stage 3.14: /gallery walked by Tab in en, zh,
+#                      light and dark in headless Chrome (DSH_BROWSER when set),
+#                      the DH-S-20 record's per-browser rows (TC-26m, M3-C-7), and
+#                      harness-gate ready --stage DH-S-20 --built over the live
+#                      record and fixtures (golden; builds tools/harness-gate).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -54,6 +59,10 @@ on:
       - src/harness/**
       - src/go/cordis/**
       - src/go/loader/**
+      # Stage 3.14's built check reads the gate, the M3 record and the index.
+      - tools/harness-gate/**
+      - docs/stories/harness-DSH-M3/**
+      - test/harness/acceptance-index.yaml
       - .github/workflows/e2e-dh-s-20-ui-shell-and-design-system.yml
 
 permissions:
@@ -500,5 +509,46 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-gallery-and-golden-pins-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  gallery-walk-and-stage-record:
+    name: DH-S-20 gallery walk and stage record (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+      DSH_BROWSER: ${{ vars.DSH_BROWSER }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Gallery walk and stage record (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-gallery-walk-and-stage-record-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_dh_s_20_gallery_walk_and_stage_record$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Gallery_walk_recorded_per_browser Built_check_over_the_live_record; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_dh_s_20_gallery_walk_and_stage_record/$s (" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-gallery-walk-and-stage-record-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
