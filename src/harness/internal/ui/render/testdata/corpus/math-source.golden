@@ -3,5 +3,5 @@
 \href{javascript:alert(2)}{\text{click}} &lt; x &gt; &amp; y
 $$</code></pre>
 <pre class="math-display"><code>\[ \style{color:red}{a} \]</code></pre>
-<p>A price of <code class="math-inline">$5 and $</code>6 stays prose only if unpaired.</p>
+<p>A price of $5 and $6 stays prose only if unpaired.</p>
 </div>
