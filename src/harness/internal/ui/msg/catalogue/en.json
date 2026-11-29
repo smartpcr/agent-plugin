@@ -168,5 +168,15 @@
   "toolcard.truncated": "The tool's output was cut before it was logged; this is not all of it.",
   "toolcard.returned-later.ok": "Returned later: succeeded.",
   "toolcard.returned-later.failed": "Returned later: failed.",
-  "brand.home": "%s home"
+  "brand.home": "%s home",
+  "nav.label": "Sessions",
+  "nav.ungrouped": "Other sessions",
+  "nav.untitled": "Untitled session",
+  "nav.new-session": "New session",
+  "nav.status.pending": "waiting for you",
+  "nav.status.running": "running",
+  "nav.status.unread": "unread",
+  "nav.empty": "No workspaces yet",
+  "nav.group-empty": "No sessions yet",
+  "nav.truncated": "Some sessions are not shown"
 }
