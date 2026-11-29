@@ -151,5 +151,8 @@
   "transcript.earlier": "加载更早的内容",
   "brand.home": "%s 首页",
   "keys.nav.focus": "转到导航",
-  "keys.composer.send": "发送消息"
+  "keys.composer.send": "发送消息",
+  "keys.conflict": "快捷键 %s 已被 %s（%s）占用",
+  "keys.invalid": "快捷键 %s 无效",
+  "keys.unknown": "没有命令 %s"
 }

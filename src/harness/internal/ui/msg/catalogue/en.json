@@ -151,5 +151,8 @@
   "transcript.earlier": "Load earlier",
   "brand.home": "%s home",
   "keys.nav.focus": "Go to the navigation",
-  "keys.composer.send": "Send the message"
+  "keys.composer.send": "Send the message",
+  "keys.conflict": "the shortcut %s is taken by %s (%s)",
+  "keys.invalid": "the shortcut %s is not valid",
+  "keys.unknown": "there is no command %s"
 }

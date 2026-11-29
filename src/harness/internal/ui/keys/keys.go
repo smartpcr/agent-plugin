@@ -9,8 +9,8 @@
 // chord another command of its scope holds is refused with that command named.
 // Commands of different scopes ("global", "composer") may share one; the script
 // picks the scope of the focused element first. Rebinding is a form action
-// (RebindForm); a change redraws #ui-keys of every open page through the shell
-// source.
+// (RebindForm, served as the keys.rebind route); a change redraws #ui-keys of
+// every open page through the shell source.
 package keys
 
 import (
@@ -236,44 +236,51 @@ func (r *Registry) Commands() []Command {
 func held(scope string, c Chord) string { return scope + "\x00" + string(c) }
 
 // resolve is who's bindings, sorted by id, and the command holding each chord
-// of each scope. Rebindings are applied onto the defaults, in id order, pass
-// after pass, each once its chord is free (a rebinding moving another command
-// away frees that command's default), until a pass applies none; one whose chord
-// stays held (a command registered after the rebinding was stored took it) is
-// skipped, so a scope never has a chord twice.
+// of each scope. A rebound command never holds its default, so the commands are
+// placed in two phases with no ordering between rebindings: first every command
+// without a rebinding takes its default (registration keeps those apart), then
+// every rebound command, in id order, takes its stored chord. Swaps and cycles
+// of rebindings ("A to B's chord, B to A's") therefore resolve as stored. A
+// stored chord that is held anyway (a command registered after the rebinding
+// was stored has it as its default, or the stored keymap names one chord twice)
+// is skipped: that command falls back to its default when that is free, else is
+// unbound, so a scope never has a chord twice.
 func (r *Registry) resolve(ctx context.Context, who access.Principal) ([]Binding, map[string]string) {
 	cmds := r.Commands()
 	km := r.keymap.Get(ctx, who)
 	out := make([]Binding, len(cmds))
 	holder := map[string]string{}
-	var pending []int
+	var rebound []int
 	for i, c := range cmds {
-		out[i] = Binding{ID: c.ID, Scope: c.Scope, Chord: c.Default, Default: c.Default}
+		out[i] = Binding{ID: c.ID, Scope: c.Scope, Default: c.Default}
+		if want, ok := km[c.ID]; ok && want != c.Default {
+			rebound = append(rebound, i)
+			continue
+		}
 		if c.Default != "" {
+			out[i].Chord = c.Default
 			holder[held(c.Scope, c.Default)] = c.ID
 		}
-		if want, ok := km[c.ID]; ok && want != c.Default {
-			pending = append(pending, i)
+	}
+	take := func(b *Binding, c Chord) bool {
+		if c == "" {
+			return true
+		}
+		if _, taken := holder[held(b.Scope, c)]; taken {
+			return false
+		}
+		b.Chord = c
+		holder[held(b.Scope, c)] = b.ID
+		return true
+	}
+	var skipped []int
+	for _, i := range rebound {
+		if !take(&out[i], km[out[i].ID]) {
+			skipped = append(skipped, i)
 		}
 	}
-	for applied := true; applied && len(pending) > 0; {
-		applied = false
-		rest := pending[:0]
-		for _, i := range pending {
-			b := &out[i]
-			want := km[b.ID]
-			if id, taken := holder[held(b.Scope, want)]; taken && id != b.ID {
-				rest = append(rest, i)
-				continue
-			}
-			if b.Chord != "" {
-				delete(holder, held(b.Scope, b.Chord))
-			}
-			b.Chord = want
-			holder[held(b.Scope, want)] = b.ID
-			applied = true
-		}
-		pending = rest
+	for _, i := range skipped {
+		take(&out[i], out[i].Default)
 	}
 	return out, holder
 }
@@ -297,7 +304,9 @@ func (r *Registry) Rebind(ctx context.Context, who access.Principal, id, chord s
 	return r.store(ctx, who, id, c, false)
 }
 
-// Reset returns command id to its default for who.
+// Reset returns command id to its default for who. While another command of the
+// scope holds that default for who (it was rebound onto it), the reset is a
+// *ConflictError naming that command and the stored keymap is unchanged.
 func (r *Registry) Reset(ctx context.Context, who access.Principal, id string) error {
 	return r.store(ctx, who, id, "", true)
 }
@@ -319,7 +328,7 @@ func (r *Registry) store(ctx context.Context, who access.Principal, id string, c
 	if reset {
 		c = def
 	}
-	if !reset && c != "" {
+	if c != "" {
 		_, holder := r.resolve(ctx, who)
 		if owner, taken := holder[held(scope, c)]; taken && owner != id {
 			return &ConflictError{Command: id, Owner: owner, Scope: scope, Chord: c}

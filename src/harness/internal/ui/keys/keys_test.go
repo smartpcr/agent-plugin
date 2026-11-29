@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"html"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -207,6 +210,96 @@ func TestKeymapPerPrincipal(t *testing.T) {
 	}
 }
 
+// Rebindings that swap or rotate chords of one scope resolve as stored, however
+// they were reached: each request passes the holder check, and every later read
+// (Bindings, the JSON) shows the stored chords, not the defaults.
+func TestSwapsAndCyclesResolveAsStored(t *testing.T) {
+	who := access.OwnerPrincipal()
+	t.Run("swap", func(t *testing.T) {
+		r, km := registry(t,
+			keys.Command{ID: "nav.focus", Label: msg.KeysNavFocus, Default: "Ctrl+K", Scope: keys.ScopeGlobal},
+			keys.Command{ID: "composer.send", Label: msg.KeysComposerSend, Default: "Ctrl+Enter", Scope: keys.ScopeGlobal})
+		for _, s := range [][2]string{{"nav.focus", "Ctrl+J"}, {"composer.send", "Ctrl+K"}, {"nav.focus", "Ctrl+Enter"}} {
+			if err := r.Rebind(bg, who, s[0], s[1]); err != nil {
+				t.Fatalf("Rebind(%s, %s) = %v", s[0], s[1], err)
+			}
+		}
+		for range 2 {
+			if a, b := chordOf(t, r, who, "nav.focus"), chordOf(t, r, who, "composer.send"); a != "Ctrl+Enter" || b != "Ctrl+K" {
+				t.Fatalf("nav.focus = %s, composer.send = %s; want the swap Ctrl+Enter, Ctrl+K", a, b)
+			}
+		}
+		raw, err := r.JSON(bg, who)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`"id":"nav.focus","scope":"global","chord":"Ctrl+Enter"`, `"id":"composer.send","scope":"global","chord":"Ctrl+K"`} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("JSON = %s, want %s", raw, want)
+			}
+		}
+		if stored := km.Get(bg, who); len(stored) != 2 || stored["nav.focus"] != "Ctrl+Enter" || stored["composer.send"] != "Ctrl+K" {
+			t.Errorf("stored keymap = %v, want both rebindings", stored)
+		}
+		if err := r.Rebind(bg, who, "composer.send", "Ctrl+J"); err != nil {
+			t.Errorf("Ctrl+J, free after the swap = %v, want accepted", err)
+		}
+	})
+	t.Run("rotation of three", func(t *testing.T) {
+		r, _ := registry(t,
+			keys.Command{ID: "nav.a", Label: msg.KeysNavFocus, Default: "Ctrl+K", Scope: keys.ScopeGlobal},
+			keys.Command{ID: "nav.b", Label: msg.KeysNavFocus, Default: "Ctrl+Enter", Scope: keys.ScopeGlobal},
+			keys.Command{ID: "nav.c", Label: msg.KeysNavFocus, Default: "Ctrl+L", Scope: keys.ScopeGlobal})
+		for _, s := range [][2]string{{"nav.a", "Ctrl+J"}, {"nav.c", "Ctrl+K"}, {"nav.b", "Ctrl+L"}, {"nav.a", "Ctrl+Enter"}} {
+			if err := r.Rebind(bg, who, s[0], s[1]); err != nil {
+				t.Fatalf("Rebind(%s, %s) = %v", s[0], s[1], err)
+			}
+		}
+		for id, want := range map[string]keys.Chord{"nav.a": "Ctrl+Enter", "nav.b": "Ctrl+L", "nav.c": "Ctrl+K"} {
+			if got := chordOf(t, r, who, id); got != want {
+				t.Errorf("%s = %s, want %s", id, got, want)
+			}
+		}
+	})
+}
+
+// Resetting a command whose default another command of the scope was rebound
+// onto is refused naming that command, by Reset and by the form's empty chord,
+// and the stored keymap is unchanged; once the holder moves off, it succeeds.
+func TestResetOntoAHeldDefaultRefused(t *testing.T) {
+	who := access.OwnerPrincipal()
+	r, km := registry(t,
+		keys.Command{ID: "nav.focus", Label: msg.KeysNavFocus, Default: "Ctrl+K", Scope: keys.ScopeGlobal},
+		keys.Command{ID: "composer.send", Label: msg.KeysComposerSend, Default: "Ctrl+Enter", Scope: keys.ScopeGlobal})
+	for _, s := range [][2]string{{"nav.focus", "Ctrl+J"}, {"composer.send", "Ctrl+K"}} {
+		if err := r.Rebind(bg, who, s[0], s[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ce *keys.ConflictError
+	if err := r.Reset(bg, who, "nav.focus"); !errors.As(err, &ce) || ce.Owner != "composer.send" || ce.Chord != "Ctrl+K" {
+		t.Errorf("Reset(nav.focus) = %v, want a conflict naming composer.send", err)
+	}
+	if err := r.RebindForm(bg, who, url.Values{keys.FieldCommand: {"nav.focus"}, keys.FieldChord: {""}}); !errors.As(err, &ce) || ce.Owner != "composer.send" {
+		t.Errorf("the empty-chord form = %v, want a conflict naming composer.send", err)
+	}
+	if stored := km.Get(bg, who); len(stored) != 2 || stored["nav.focus"] != "Ctrl+J" || stored["composer.send"] != "Ctrl+K" {
+		t.Errorf("stored keymap = %v after the refused resets, want both rebindings", stored)
+	}
+	if a, b := chordOf(t, r, who, "nav.focus"), chordOf(t, r, who, "composer.send"); a != "Ctrl+J" || b != "Ctrl+K" {
+		t.Errorf("nav.focus = %s, composer.send = %s; want Ctrl+J, Ctrl+K", a, b)
+	}
+	if err := r.Reset(bg, who, "composer.send"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reset(bg, who, "nav.focus"); err != nil {
+		t.Errorf("Reset(nav.focus) once Ctrl+K is free = %v, want accepted", err)
+	}
+	if stored := km.Get(bg, who); len(stored) != 0 {
+		t.Errorf("stored keymap = %v, want empty", stored)
+	}
+}
+
 // A stored rebinding whose chord a later command of the scope takes by default
 // is skipped: the scope never has one chord twice.
 func TestStaleRebindingIsSkipped(t *testing.T) {
@@ -257,14 +350,36 @@ func pageKeys(t *testing.T, page string) string {
 	return html.UnescapeString(inner)
 }
 
-// The default registry, composed as ui.keys over ui.prefs and ui.shell, fills
-// the page's #ui-keys with the table pinned in keys.golden; a rebinding redraws
-// the shell and changes only the principal's table.
-//
-//dsh:test DH-T-UICORE-10
-func TestKeymapJSONPinned(t *testing.T) {
+// mounted is ui.keys composed over ui.prefs, ui.shell and a host.web table whose
+// every request comes from the peer its X-Peer header names (peers).
+type mounted struct {
+	sh     shell.Shell
+	routes *web.Routes
+	reg    *keys.Registry
+}
+
+// peer is a signed-in listener peer with a form token.
+type peer struct{ p access.Principal }
+
+func (p peer) ID() string                  { return p.p.Kind + ":" + p.p.ID }
+func (p peer) Principal() access.Principal { return p.p }
+func (peer) Context() context.Context      { return bg }
+func (p peer) FormToken() string           { return "form-" + p.ID() }
+
+var peers = map[string]peer{"owner": {access.OwnerPrincipal()}, "guest": {access.Principal{Kind: "guest", ID: "g1"}}}
+
+func mount(t *testing.T) mounted {
+	t.Helper()
 	root, sh := testkit.Tree(t), shell.New(shell.WithTabIDs(func() string { return "tab" }))
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return "http://dsh.test" },
+		Peer: func(req *http.Request) (listen.Peer, bool) {
+			p, ok := peers[req.Header.Get("X-Peer")]
+			return p, ok
+		}})
 	if _, err := shell.Key.Provide(root, sh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := web.Key.Provide(root, routes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := prefs.Key.Provide(root, prefs.NewMemory(prefs.OnChange(func(string) { sh.Refresh() }))); err != nil {
@@ -281,6 +396,17 @@ func TestKeymapJSONPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return mounted{sh: sh, routes: routes, reg: r}
+}
+
+// The default registry, composed as ui.keys over ui.prefs and ui.shell, fills
+// the page's #ui-keys with the table pinned in keys.golden; a rebinding redraws
+// the shell and changes only the principal's table.
+//
+//dsh:test DH-T-UICORE-10
+func TestKeymapJSONPinned(t *testing.T) {
+	m := mount(t)
+	sh, r := m.sh, m.reg
 	owner := access.OwnerPrincipal()
 	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: owner.Kind, ID: owner.ID}}
 	render := func() string {
