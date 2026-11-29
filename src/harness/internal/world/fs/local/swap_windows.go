@@ -20,10 +20,9 @@ func classify(err error, what string, rec *attemptRec) error {
 	return classifyWith(err, what, rec, func(s side) (ident, error) { return reresolve(rec.pin, s) })
 }
 
-// reresolve resolves s.path again and reads its identity the way capture did:
-// under s.dir, the write root the attempt captured under, and with the
-// final-link rule the attempt resolved with (s.follow), so a Write target
-// swapped for a link that leaves the root is fenced. The pinned policy is
+// reresolve resolves s.path again the way the attempt did (following the final
+// link only if s.follow) and reads its identity the way capture did: under
+// s.dir, the write root the attempt captured under. The pinned policy is
 // consulted only as the sandbox check; which root rootFor picks is ignored.
 func reresolve(pin *pinned, s side) (ident, error) {
 	q, err := resolve(s.path, !s.follow)
