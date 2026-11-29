@@ -66,6 +66,14 @@
 #                   with no row stored; the chooser in en and zh without script
 #                   against the committed dirpick chooser.golden (TC-06s, TC-08g).
 #                   Runs under -race.
+#   assembled-web-product Stage 4.12: assembled web product -- the shipped web
+#                   profile composed from its bundle layers equals the web section
+#                   of the committed composed.golden and the C69 inventory of the
+#                   web host booted on a temp home lists exactly that composition
+#                   (TC-14g, TC-14a); this checkout's dsh built into a temp dir
+#                   and run as `dsh web --port 0 --no-open` on a temp home prints
+#                   its link only after readiness, and an immediate GET through it
+#                   is the shell page (TC-14s). No browser. Runs under -race.
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
@@ -485,5 +493,46 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-directory-chooser-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  assembled-web-product:
+    name: DH-S-21 assembled web product (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Assembled web product (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-assembled-web-product-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Composition_equals_inventory URL_only_after_readiness; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '2 scenarios (2 passed)' || { echo "::error::expected exactly 2 passing scenarios"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-assembled-web-product-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn

@@ -46,6 +46,13 @@
 #                   across a reopen), notes.txt refused 404/422 with no row
 #                   stored, and the chooser in en and zh against the committed
 #                   chooser.golden (TC-06s, TC-08g). Runs under -race.
+#   assembled_web_product Stage 4.12: assembled web product -- the web profile's
+#                   composition equals the committed composed.golden and the C69
+#                   inventory of the booted web host (TC-14g, TC-14a); this
+#                   checkout's dsh built into a temp dir and run as
+#                   `dsh web --port 0 --no-open` on a temp home prints its link
+#                   only after readiness, and an immediate GET through it is the
+#                   shell page (TC-14s). No browser. Runs under -race.
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the
@@ -421,3 +428,40 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-directory-chooser-$(image)
+
+  - job: assembled_web_product
+    displayName: DH-S-21 assembled web product
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-assembled-web-product.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Composition_equals_inventory URL_only_after_readiness; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '2 scenarios (2 passed)' || { echo "expected exactly 2 passing scenarios"; exit 1; }
+        displayName: Assembled web product (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-assembled-web-product-$(image)
