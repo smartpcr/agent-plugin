@@ -240,5 +240,18 @@
   "composer.unsaved": "Not saved; kept in this tab, retrying.",
   "composer.attachments": "Attachments",
   "keys.composer.submit": "Send the message (Enter)",
-  "keys.composer.newline": "Start a new line"
+  "keys.composer.newline": "Start a new line",
+  "dirpick.title": "Add a workspace",
+  "dirpick.crumbs": "Location",
+  "dirpick.roots": "All locations",
+  "dirpick.path": "Folder path",
+  "dirpick.go": "Open",
+  "dirpick.folders": "Folders",
+  "dirpick.parent": "Up one level",
+  "dirpick.empty": "This folder has no folders.",
+  "dirpick.more": "More folders",
+  "dirpick.add": "Add this folder as a workspace",
+  "dirpick.name": "New folder name",
+  "dirpick.create": "Create folder",
+  "dirpick.open": "Add a workspace"
 }

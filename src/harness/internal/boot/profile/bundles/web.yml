@@ -76,6 +76,11 @@
     # the reading records on storage.db, redrawn on the nav stream topic.
     - id: ui.nav
       name: ui.nav
+    # The directory chooser (C83, DH-D-UISIDE-8): GET /directories/choose over
+    # dirbrowse.local, adding the chosen folder with workspace.add, and its
+    # <dsh-dirpick> island.
+    - id: ui.dirpick
+      name: ui.dirpick
     # The appearance (C73, DH-D-UIKIT-2/3): the one stylesheet in shell.head, and
     # the light, dark or system scheme, text size and font per principal, set
     # from the header menu; with no choice a page follows the system.
