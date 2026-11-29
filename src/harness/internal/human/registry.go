@@ -230,6 +230,14 @@ func (r *registry) Answer(_ context.Context, by Actor, id ID, a Answer) error {
 
 func (r *registry) isSettled(id ID) bool { _, ok := r.settled[id]; return ok }
 
+// Settled reports whether item id has settled: a carrier tells a late answer
+// (interaction/settled) from an unknown id without answering it.
+func (r *registry) Settled(id ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.isSettled(id)
+}
+
 func (r *registry) list(match func(*item) bool) []Item {
 	r.mu.Lock()
 	var xs []*item
