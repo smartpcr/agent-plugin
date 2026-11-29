@@ -508,8 +508,16 @@ func (s *dcaState) crumbLinks(first, last string) error {
 	}
 	for _, lang := range s.langs {
 		page := s.pages[lang]
-		nav := page[strings.Index(page, `<nav class="dirpick-crumbs"`):]
-		nav = nav[:strings.Index(nav, "</nav>")]
+		start := strings.Index(page, `<nav class="dirpick-crumbs"`)
+		if start < 0 {
+			return fmt.Errorf("%s: no breadcrumb <nav class=\"dirpick-crumbs\"> in page: %s", lang, page)
+		}
+		nav := page[start:]
+		end := strings.Index(nav, "</nav>")
+		if end < 0 {
+			return fmt.Errorf("%s: breadcrumb <nav> is not closed: %s", lang, nav)
+		}
+		nav = nav[:end]
 		for _, cr := range crumbs {
 			link := `<a href="` + html.EscapeString(c.Href(cr.Path)) + `"`
 			if cr.Current {
