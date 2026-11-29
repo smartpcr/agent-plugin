@@ -438,7 +438,7 @@ func readForm(ctx context.Context, stop func(), req *http.Request) (url.Values, 
 	case "multipart/form-data":
 		return multipartFields(b, params["boundary"])
 	default:
-		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Detail: "an action's body is a url-encoded or multipart form"}
+		return nil, &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgFormNotURLEncoded}
 	}
 	values, err := url.ParseQuery(string(b))
 	if err != nil {
@@ -685,7 +685,7 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 				return p
 			}
 		}
-		return &Problem{Status: http.StatusServiceUnavailable, Detail: "the session could not be resumed", RetryAfter: 5}
+		return &Problem{Status: http.StatusServiceUnavailable, Key: msgSessionResumeFailed, RetryAfter: 5}
 	}
 	return nil
 }
