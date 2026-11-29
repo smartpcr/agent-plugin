@@ -27,7 +27,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -139,6 +141,10 @@ func pages(t *testing.T) []string {
 	use(shell.Component, cordis.None{})
 	use(theme.Component, theme.Config{})
 	use(brand.Component, brand.Config{})
+	// The keyboard commands and the kit's keyboard islands, which the web
+	// profile mounts: their modules are in the page's import map.
+	use(keys.Component, cordis.None{})
+	use(menu.Component, cordis.None{})
 	apply("island", func(ctx *cordis.Context) error {
 		s, err := shell.Key.Get(ctx)
 		if err != nil {

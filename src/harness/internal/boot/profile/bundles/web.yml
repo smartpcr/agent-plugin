@@ -3,8 +3,9 @@
 # admission over the home database, the static assets, the route table, the
 # runtime record and control endpoint, access, the stream hub, the directory
 # browser, the page shell, the product mark, the stored view state, the keyboard
-# commands, the session list, the appearance, the session routes, the workspace
-# routes and the component inventory.
+# commands, the session list, the appearance, the composer, the transcript and
+# its tool cards, the interaction plane and its approvals and questions, the
+# session routes, the workspace routes and the component inventory.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
@@ -86,6 +87,35 @@
     # from the header menu; with no choice a page follows the system.
     - id: ui.theme
       name: ui.theme
+    # The message composer (C77, DH-D-UICHAT-1): the draft store the session
+    # routes read, the composer routes and the <dsh-composer> island.
+    - id: ui.composer
+      name: ui.composer
+    # The transcript (C79, DH-D-UICONV-1/3): each session's messages drawn from its
+    # log over host.stream, paged by turns.
+    - id: ui.transcript
+      name: ui.transcript
+    # The tool cards (C80, DH-D-UICONV-4): each tool call's card in the
+    # transcript, with honest running, done, failed and refused states.
+    - id: ui.toolcard
+      name: ui.toolcard
+    # The interaction plane of the web profile (interaction-credentials.md §6.1):
+    # the interaction registry and the approval service over it, which in the
+    # cli and sdk profiles their carriers own. The default policy stays ask, and
+    # a request nobody answers settles unavailable.
+    - id: human.interactions
+      name: human.interactions
+    - id: human.approval
+      name: human.approval
+    # The approvals and questions in the page (C81, DH-D-UICONV-6): the "ui"
+    # answerer and its stream source, the grant notices in the transcript, and
+    # question.read and question.reply.
+    - id: ui.interaction
+      name: ui.interaction
+    - id: ui.interaction.grants
+      name: ui.interaction.grants
+    - id: ui.interaction.questions
+      name: ui.interaction.questions
     # The session routes (C62): the home page, the session list, open, history,
     # prompt, cancel, queue, rename, model, fork, delete, uploads, attachments and
     # completions. session.follow stays with host.stream.
