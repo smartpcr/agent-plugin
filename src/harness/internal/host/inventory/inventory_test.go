@@ -205,6 +205,48 @@ func TestPageDrawsTheListing(t *testing.T) {
 	}
 }
 
+// The listing agrees with the shell: every placed contribution is a row under
+// the component that placed it, also when that component did not declare the
+// region, and the row leaves with the component.
+func TestContributionsAreListedUnderTheirComponent(t *testing.T) {
+	root := testkit.Tree(t)
+	s := shell.New()
+	if err := provide(root, shell.Key, s); err != nil {
+		t.Fatal(err)
+	}
+	load(t, root, "owner", func(c *cordis.Context) error {
+		if err := s.Declare(c, shell.Region{Name: "panel", Kind: shell.List}); err != nil {
+			return err
+		}
+		return s.Contribute(c, shell.Contribution{Region: "panel", ID: "own"})
+	})
+	feature := load(t, root, "feature", func(c *cordis.Context) error {
+		return s.Contribute(c, shell.Contribution{Region: "panel", ID: "item"})
+	})
+	inv := inventory.New(root)
+	list := inv.List()
+	want := []inventory.Entry{
+		{Component: "feature", Kind: inventory.KindComponent, Name: "feature"},
+		{Component: "feature", Kind: inventory.KindContribution, Name: "panel/item"},
+		{Component: "owner", Kind: inventory.KindComponent, Name: "owner"},
+		{Component: "owner", Kind: inventory.KindRegion, Name: "panel"},
+		{Component: "owner", Kind: inventory.KindContribution, Name: "panel/own"},
+	}
+	if !slices.Equal(list, want) {
+		t.Fatalf("listing = %v, want %v", list, want)
+	}
+	for _, c := range s.Contributions() {
+		e := inventory.Entry{Component: c.Owner.Name(), Kind: inventory.KindContribution, Name: c.Region + "/" + c.ID}
+		if !slices.Contains(list, e) {
+			t.Errorf("contribution %s/%s has no row %v", c.Region, c.ID, e)
+		}
+	}
+	feature.Dispose()
+	if got := inv.List(); !slices.Equal(got, want[2:]) {
+		t.Errorf("after the feature unloaded the listing = %v, want %v", got, want[2:])
+	}
+}
+
 // contribute is a component body registering name's route, region and source.
 func contribute(routes *web.Routes, s shell.Shell, hub stream.Hub, name string) func(*cordis.Context) error {
 	ok := func(*web.Request) web.Response { return web.Bytes("text/plain", strings.NewReader("ok")) }
