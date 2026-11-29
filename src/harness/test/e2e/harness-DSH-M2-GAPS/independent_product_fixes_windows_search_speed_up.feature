@@ -14,11 +14,13 @@ Feature: Windows search speed-up
 
   Scenario: results identical to the reference path
     Given the generated deepseek-harness tree in a temp dir
-    And the existing search contract cases written to a temp dir
-    When the changed source and walker and the os.Root reference both search each probe pattern at limits 1, 250 and unlimited
-    And the changed source and walker and the os.Root reference both run every contract case
+    When the changed source and walker and a read-ahead-0 os.Root reference both search each probe pattern at limits 1, 250 and unlimited
+    And the changed source and walker and the read-ahead-0 os.Root reference both list the tree
     Then files, lines and order are equal between the changed path and the reference
     And the reference output hashes match the committed reference hashes
+    And the reference walk listed one directory at a time, each only when it entered it
+    When the existing search contract cases run against the in-package reference Local with read-ahead 0
+    Then every contract case gives the reference's files, lines and order through the changed source and walker
 
   Scenario: generator is deterministic
     Given the committed tree shape and seed
@@ -35,6 +37,7 @@ Feature: Windows search speed-up
     When the walker lists it again and is cancelled after 20 files
     Then the search ends as aborted
     And no file is handed on after the cancel
+    And no listing is consumed after the cancel
     And no more listings begin after the cancel than the 8 in flight
     And the walk did not list the whole tree
     And every fake handle is released
