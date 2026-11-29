@@ -125,7 +125,7 @@ func TestOnRuleResourcesAndMissingResolver(t *testing.T) {
 	svc := &counting{Service: access.NewService(nil)}
 	var logged atomic.Value
 	routes := web.New(web.Config{}, web.Options{Access: svc,
-		Log: func(f string, a ...any) { logged.Store(fmt.Sprintf(f, a...)) },
+		Log:  func(f string, a ...any) { logged.Store(fmt.Sprintf(f, a...)) },
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer("p1"), true }})
 	r := root(t)
 	opaque := web.Route{Name: "test.opaque", Method: http.MethodGet, Pattern: "/m/{mid}", Kind: web.Page,

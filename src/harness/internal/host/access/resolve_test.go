@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -20,6 +21,7 @@ import (
 )
 
 type stored struct {
+	st  *sqlite.Store
 	q   *query.Service
 	ws  *workspace.Registry
 	ids map[string]string // session id -> workspace id
@@ -52,7 +54,7 @@ func storedSessions(t *testing.T) stored {
 		t.Fatal(err)
 	}
 	svc := session.NewService(root, st, session.Config{Folder: reg})
-	out := stored{ws: ws, ids: map[string]string{}}
+	out := stored{st: st, ws: ws, ids: map[string]string{}}
 	for name, sids := range map[string][]string{"alpha": {"s1", "s2"}, "beta": {"s3"}} {
 		dir := filepath.Join(home, name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -159,5 +161,36 @@ func TestStoresResolve(t *testing.T) {
 	}
 	if _, err := access.Resolve(ctx, nil, access.On(access.Workspace("wid")), value); !errors.Is(err, access.ErrNoResolver) {
 		t.Fatalf("nil resolver: %v", err)
+	}
+}
+
+// A session the caller may not see resolves as an unknown one, before any
+// decision: archived, in a workspace the caller is not limited to, or deleted.
+func TestStoresResolveHidesWhatTheCallerMayNotSee(t *testing.T) {
+	s := storedSessions(t)
+	ctx := context.Background()
+	rule := access.On(access.Session("sid"))
+	resolve := func(q *query.Service, id string) error {
+		_, err := access.Resolve(ctx, access.Stores{Sessions: q, Workspaces: s.ws}, rule, func(string) string { return id })
+		return err
+	}
+	if err := s.ws.SetArchive(ctx, "s2", workspace.ArchiveArchived); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(s.q, "s2"); !errors.Is(err, access.ErrUnknown) {
+		t.Errorf("archived session: %v, want ErrUnknown", err)
+	}
+	limited := query.New(s.st, query.WithWorkspaces(s.ws), query.WithCaller(query.Caller{Projects: []string{s.ids["s1"]}}))
+	if err := resolve(limited, "s3"); !errors.Is(err, access.ErrUnknown) {
+		t.Errorf("session of another workspace: %v, want ErrUnknown", err)
+	}
+	if err := resolve(limited, "s1"); err != nil {
+		t.Errorf("session of the caller's workspace: %v", err)
+	}
+	if err := s.st.Delete(ctx, "s1", store.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(s.q, "s1"); !errors.Is(err, access.ErrUnknown) {
+		t.Errorf("deleted session: %v, want ErrUnknown", err)
 	}
 }

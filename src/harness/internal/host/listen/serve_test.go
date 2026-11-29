@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -401,7 +402,7 @@ func TestCompressionOptIn(t *testing.T) {
 		for _, use := range []struct {
 			c   *cordis.Component
 			cfg any
-		}{{web.Component, web.Config{}}, {assets.Component, cordis.None{}}} {
+		}{{access.Component, cordis.None{}}, {web.Component, web.Config{}}, {assets.Component, cordis.None{}}} {
 			f, err := r.Use(use.c, use.cfg)
 			if err != nil || f.Wait() != nil {
 				t.Fatal(err, f.Wait())

@@ -280,32 +280,37 @@ func notFound(id session.ID) error {
 }
 
 // WorkspaceOf is the workspace session id belongs to, "" for none; a session
-// the caller may not see is notFound.
+// the caller may not see is notFound. The workspace is the one the visibility
+// check read, so a concurrent move cannot answer one it did not check.
 func (s *Service) WorkspaceOf(ctx context.Context, id session.ID) (string, error) {
-	if _, err := s.check(ctx, id); err != nil {
-		return "", err
-	}
-	ws, _, err := s.access(ctx, id)
+	_, ws, err := s.visible(ctx, id)
 	return ws, err
 }
 
 // check is session id's summary when the caller may see it, notFound otherwise.
 func (s *Service) check(ctx context.Context, id session.ID) (store.Summary, error) {
+	sum, _, err := s.visible(ctx, id)
+	return sum, err
+}
+
+// visible is check with the workspace its one read of the membership and flags
+// decided on.
+func (s *Service) visible(ctx context.Context, id session.ID) (store.Summary, string, error) {
 	sum, err := s.st.Stat(ctx, string(id))
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
-		return store.Summary{}, notFound(id)
+		return store.Summary{}, "", notFound(id)
 	}
 	if err != nil {
-		return store.Summary{}, err
+		return store.Summary{}, "", err
 	}
 	ws, f, err := s.access(ctx, id)
 	if err != nil {
-		return store.Summary{}, err
+		return store.Summary{}, "", err
 	}
 	if !s.caller.Sees(ws, f) {
-		return store.Summary{}, notFound(id)
+		return store.Summary{}, "", notFound(id)
 	}
-	return sum, nil
+	return sum, ws, nil
 }
 
 // summary is the session's list summary at Stored freshness against the head

@@ -2,6 +2,7 @@ package web
 
 import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 )
 
@@ -20,17 +21,23 @@ var Key = cordis.NewServiceKey[*Routes]("host.web")
 // request context. The listener's own refusals and the launch exchange's security
 // headers come from the table, so only host/web writes them (rule 3). It
 // provides the table under Key. Unloading it removes the mount, and every component
-// that registered routes depends on Key, so its routes leave first.
+// that registered routes depends on Key, so its routes leave first. Every request is
+// decided by the host.access service the tree provides (C58 depends on C59), so a
+// kind or policy registered on access.Key is the one the mounted table filters by.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	l, err := listen.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
-	routes := New(cfg, Options{Log: ctx.Logger().Errorf, Origin: l.Origin})
+	acc, err := access.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	routes := New(cfg, Options{Log: ctx.Logger().Errorf, Origin: l.Origin, Access: acc})
 	if err := l.Mount(ctx, listen.Mount{Prefix: Prefix, Classify: routes.Classify, Stream: routes.Streams,
 		UncompressedFor: routes.Uncompressed, Headers: routes.Headers, Refuse: routes.Refuse, Serve: routes}); err != nil {
 		return err
 	}
 	_, err = Key.Provide(ctx, routes)
 	return err
-}, cordis.WithInject(listen.Key.Name()))
+}, cordis.WithInject(listen.Key.Name(), access.Key.Name()))
