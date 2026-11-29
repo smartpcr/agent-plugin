@@ -1,13 +1,13 @@
-{"Session":"s1","NodeKey":"turn:1","Kind":"turn","Seq":1,"Last":18,"Turn":1}
-{"Session":"s1","NodeKey":"system:5","Kind":"system","Seq":5,"Last":5,"Turn":1}
-{"Session":"s1","NodeKey":"user:6","Kind":"user","Seq":6,"Last":6,"Turn":1}
-{"Session":"s1","NodeKey":"tool:call-1","Kind":"tool","Seq":9,"Last":12,"Turn":1}
-{"Session":"s1","NodeKey":"approval:apr-1","Kind":"approval","Seq":10,"Last":11,"Turn":1}
-{"Session":"s1","NodeKey":"assistant:16","Kind":"assistant","Seq":16,"Last":16,"Turn":1}
-{"Session":"s1","NodeKey":"turn:2","Kind":"turn","Seq":19,"Last":38,"Turn":2}
-{"Session":"s1","NodeKey":"system:23","Kind":"system","Seq":23,"Last":23,"Turn":2}
-{"Session":"s1","NodeKey":"user:24","Kind":"user","Seq":24,"Last":24,"Turn":2}
-{"Session":"s1","NodeKey":"reasoning:26","Kind":"reasoning","Seq":26,"Last":26,"Turn":2}
-{"Session":"s1","NodeKey":"tool:call-2","Kind":"tool","Seq":27,"Last":30,"Turn":2}
-{"Session":"s1","NodeKey":"tool:call-3","Kind":"tool","Seq":28,"Last":31,"Turn":2}
-{"Session":"s1","NodeKey":"assistant:35","Kind":"assistant","Seq":35,"Last":35,"Turn":2}
+{"Session":"s-chat","NodeKey":"turn:1","Kind":"turn","Seq":1,"Last":18,"Turn":1,"Body":{"Turn":1,"Reason":"completed"}}
+{"Session":"s-chat","NodeKey":"system:5","Kind":"system","Seq":5,"Last":5,"Turn":1,"Body":"system/message"}
+{"Session":"s-chat","NodeKey":"user:6","Kind":"user","Seq":6,"Last":6,"Turn":1,"Body":{"text":"read a.go"}}
+{"Session":"s-chat","NodeKey":"assistant:8","Kind":"assistant","Seq":8,"Last":8,"Turn":1,"Body":{"text":""}}
+{"Session":"s-chat","NodeKey":"tool:call-1","Kind":"tool","Seq":9,"Last":12,"Turn":1,"Body":"tool/result"}
+{"Session":"s-chat","NodeKey":"approval:call-1","Kind":"approval","Seq":10,"Last":11,"Turn":1,"Body":"approval/decided"}
+{"Session":"s-chat","NodeKey":"assistant:16","Kind":"assistant","Seq":16,"Last":16,"Turn":1,"Body":{"text":"a.go is read."}}
+{"Session":"s-chat","NodeKey":"turn:2","Kind":"turn","Seq":20,"Last":35,"Turn":2,"Body":{"Turn":2,"Reason":"completed"}}
+{"Session":"s-chat","NodeKey":"user:24","Kind":"user","Seq":24,"Last":24,"Turn":2,"Body":{"text":"read b.go and c.go"}}
+{"Session":"s-chat","NodeKey":"assistant:25","Kind":"assistant","Seq":25,"Last":25,"Turn":2,"Body":{"text":"Reading both files."}}
+{"Session":"s-chat","NodeKey":"tool:call-2","Kind":"tool","Seq":26,"Last":27,"Turn":2,"Body":"tool/result"}
+{"Session":"s-chat","NodeKey":"tool:call-3","Kind":"tool","Seq":28,"Last":29,"Turn":2,"Body":"tool/result"}
+{"Session":"s-chat","NodeKey":"assistant:33","Kind":"assistant","Seq":33,"Last":33,"Turn":2,"Body":{"text":"Both are read."}}

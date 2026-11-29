@@ -360,6 +360,22 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 	return Page{Main: main, Cursor: at.Next}, err
 }
 
+// Rows folds sid up to before (exclusive) and returns every node of the
+// projection in (seq, node key) order: the input of the chat row planner
+// (C78). A fold only moves forward, so a projection an earlier call folded
+// further is returned as it stands.
+func (s *Service) Rows(ctx context.Context, sid session.ID, before event.Seq) ([]Row, error) {
+	q, err := s.query()
+	if err != nil {
+		return nil, err
+	}
+	var rows []Row
+	err = s.settled(ctx, q, s.backend(), string(sid), before, func(c cut, _ mark) error {
+		return c.asc(0, func(r Row) bool { rows = append(rows, r); return true })
+	})
+	return rows, err
+}
+
 // whole is each until it stops, then every further row at the seq where it
 // stopped: a window never splits the nodes sharing a start seq, so the next
 // window's strict cursor skips none of them.

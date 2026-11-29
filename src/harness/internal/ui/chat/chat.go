@@ -7,9 +7,12 @@
 // it joins. Answers stay visible; tool work, reasoning and approvals fold into
 // one group per turn; a hidden node still has its row, so it keeps a place.
 //
-// A node's row depends only on that node and the preferences, never on the
-// nodes around it, so Plan is Step over each node: a node streamed in at the
-// tail adds one row and never moves or changes an earlier one.
+// A node's row at insert is Step: it depends only on that node and the
+// preferences, so a node streamed in at the tail adds one row and never moves
+// or changes an earlier one. The one later change is the fold at turn end
+// under the final-answer preference: when a turn ends, its replies but the
+// last join the turn's group. It changes groups only, never a row's Pos, and
+// a tail insert never triggers it (ui-chat.md §6.1, DH-ADR-UICHAT-8).
 package chat
 
 import (
@@ -52,7 +55,8 @@ type FoldedReplies string
 const (
 	// AllReplies keeps every reply outside the group (the default).
 	AllReplies FoldedReplies = "all"
-	// FinalReplies lets replies join their turn's group too.
+	// FinalReplies shows the final answer only: once a turn ends, its replies
+	// but the last join the turn's group.
 	FinalReplies FoldedReplies = "final"
 )
 
@@ -79,10 +83,9 @@ type Row struct {
 // Group is the name of turn's process group.
 func Group(turn int) string { return "work-" + strconv.Itoa(turn) }
 
-// Step is n's row under p.
+// Step is n's row under p as it is inserted, its turn still open.
 func Step(n transcript.Row, p Prefs) Row {
 	r := Row{Seq: n.Seq, Turn: n.Turn, Kind: n.Kind}
-	folds := p.WorkDetails != Verbose
 	switch n.Kind {
 	case transcript.KindTurn:
 		r.Pos = TurnLevel
@@ -92,26 +95,47 @@ func Step(n transcript.Row, p Prefs) Row {
 		r.Pos, r.Hidden = Input, true
 	case transcript.KindAssistant:
 		r.Pos = Reply
-		if folds && p.FoldedReplies == FinalReplies {
-			r.Group = Group(n.Turn)
+		if transcript.Text(n) == "" {
+			// A message that only asks for tool calls says nothing: it is
+			// the turn's work, not an answer.
+			r.Pos = Process
 		}
 	default:
 		// Tool calls, reasoning, approvals and any kind registered later are
 		// the turn's work, so an unknown kind never hides an answer.
 		r.Pos = Process
-		if folds {
-			r.Group = Group(n.Turn)
-		}
+	}
+	if r.Pos == Process && p.WorkDetails != Verbose {
+		r.Group = Group(n.Turn)
 	}
 	return r
 }
 
 // Plan is one row per node, in the nodes' order: the same nodes and
-// preferences always give the same rows.
+// preferences always give the same rows. Under folded work with the final
+// answer only, each ended turn's replies but its last join its group.
 func Plan(nodes []transcript.Row, p Prefs) []Row {
 	rows := make([]Row, 0, len(nodes))
 	for _, n := range nodes {
 		rows = append(rows, Step(n, p))
+	}
+	if p.WorkDetails == Verbose || p.FoldedReplies != FinalReplies {
+		return rows
+	}
+	ended := map[int]bool{}
+	final := map[int]int{} // turn -> index of its last reply
+	for i, n := range nodes {
+		if transcript.Ended(n) {
+			ended[n.Turn] = true
+		}
+		if rows[i].Pos == Reply {
+			final[n.Turn] = i
+		}
+	}
+	for i := range rows {
+		if r := &rows[i]; r.Pos == Reply && ended[r.Turn] && final[r.Turn] != i {
+			r.Group = Group(r.Turn)
+		}
 	}
 	return rows
 }
