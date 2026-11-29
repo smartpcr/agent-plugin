@@ -1,0 +1,9 @@
+<section id="transcript" class="transcript" data-session="s1"><article id="t-turn_3a1" class="t-node" data-kind="turn" data-seq="0" data-turn="1"><div class="t-turn" data-turn="1" data-reason="completed"></div></article>
+<article id="t-user_3a1" class="t-node" data-kind="user" data-seq="1" data-turn="1"><div class="t-user">**hi** &lt;script&gt;x&lt;/script&gt;</div></article>
+<article id="t-assistant_3a2" class="t-node" data-kind="assistant" data-seq="2" data-turn="1"><div class="t-assistant"><div class="sanitized" hx-disable=""><h1>Reply</h1>
+<p>Some <em>markdown</em>.</p>
+<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>
+</div></div></article>
+<article id="t-turn_3a2" class="t-node" data-kind="turn" data-seq="4" data-turn="2"><div class="t-turn" data-turn="2"></div></article>
+<article id="t-user_3a5" class="t-node" data-kind="user" data-seq="5" data-turn="2"><div class="t-user">again</div></article>
+</section>

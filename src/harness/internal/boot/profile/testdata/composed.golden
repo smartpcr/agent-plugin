@@ -234,6 +234,10 @@
     "name": "ui.shell"
   },
   {
+    "id": "ui.prefs",
+    "name": "ui.prefs"
+  },
+  {
     "id": "host.routes.sessions",
     "name": "host.routes.sessions"
   },

@@ -175,6 +175,9 @@ var codes = map[herr.Reason]int{
 	"storage/record-version": Config,
 	"storage/undecodable":    Failed,
 
+	"ui/pref-invalid": Invalid,
+	"ui/pref-unknown": Invalid,
+
 	"workspace/archive-conflict":   Busy,
 	"workspace/attached-elsewhere": Busy,
 	"workspace/exists":             Busy,

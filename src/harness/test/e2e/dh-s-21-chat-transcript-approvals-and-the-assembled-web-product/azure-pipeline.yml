@@ -6,6 +6,11 @@
 #                   TC-11g hostile corpus against its committed goldens, archtest
 #                   rule 1 over packages the go tool loads, and the 4 MiB
 #                   MaxBytes bound (TC-11g, TC-10s).
+#   transcript_nodes Stage 4.3: transcript nodes and projection -- page and
+#                   stream agree against the committed transcript golden, the
+#                   projection persists across a close and reopen of an embedded
+#                   SQLite storage.db, and user text stays plain (TC-12g, TC-13s,
+#                   TC-11g/H-8).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the
@@ -56,3 +61,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-safe-rendering-$(image)
+
+  - job: transcript_nodes
+    displayName: DH-S-21 transcript nodes and projection
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_transcript_nodes_and_projection$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-transcript-nodes.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Page_and_stream_agree Projection_persists_and_reopens User_text_stays_plain; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_transcript_nodes_and_projection/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Transcript nodes and projection (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-transcript-nodes-$(image)
