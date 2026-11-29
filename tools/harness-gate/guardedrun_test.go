@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"debug/buildinfo"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -173,5 +174,53 @@ func TestGuardedEntryGateReadsStory(t *testing.T) {
 		if gate.Name != "entry" || err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(w.String(), tc.out) {
 			t.Errorf("%s: gate %q: %v\n%s\nwant an entry refusal naming %q", tc.story, gate.Name, err, w.String(), tc.want)
 		}
+	}
+}
+
+// TestGuardedM3RefusesBeforeEntry: the guarded DH-S-19 batch of harness:DSH-M3 on
+// the WSL lane starts with the entry gate, so over the records-only tree whose M2
+// is open its first gate refuses naming DH-S-17 and "M2 reached", with the output
+// of testdata/guarded/m3_refused.golden, before require, inputs, build or
+// scenarios run (RunEvidence stops at the first failing gate); over the tree whose
+// M2 is closed the same gate passes, so the refusal is the entry check and not a
+// configuration failure (NewConfig is never called).
+func TestGuardedM3RefusesBeforeEntry(t *testing.T) {
+	run := &guardedRun{story: "harness:DSH-M3", stage: "DH-S-19", lane: guarded.WSL}
+	gs := run.gates(&Config{Root: m3EntryTree(t, "m2_open")})
+	var names []string
+	for _, g := range gs {
+		names = append(names, g.Name)
+	}
+	if !slices.Equal(names, []string{"entry", "require", "inputs", "build", "scenarios"}) {
+		t.Fatalf("gates %q, want entry first", names)
+	}
+	var buf bytes.Buffer
+	err := gs[0].Run(context.Background(), &buf)
+	if err == nil || !strings.Contains(err.Error(), "DH-S-17") || !strings.Contains(err.Error()+buf.String(), "M2 reached") {
+		t.Errorf("entry over m2_open: %v, want a refusal naming DH-S-17 and M2 reached", err)
+	}
+	golden := filepath.Join("testdata", "guarded", "m3_refused.golden")
+	if *updateGolden {
+		if os.Getenv("CI") != "" {
+			t.Fatal("-update is refused under CI: regenerate the golden locally and review the diff")
+		}
+		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (run with -update locally to create it): %v", err)
+	}
+	if norm := strings.ReplaceAll(string(want), "\r\n", "\n"); norm != buf.String() {
+		t.Errorf("entry output differs from %s\n--- got\n%s--- want\n%s", golden, buf.String(), norm)
+	}
+
+	ok := run.gates(&Config{Root: m3EntryTree(t, "m2_closed")})[0]
+	if err := ok.Run(context.Background(), io.Discard); err != nil {
+		t.Errorf("entry over m2_closed: %v, want nil", err)
 	}
 }

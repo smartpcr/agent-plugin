@@ -141,7 +141,7 @@ pattern (a missing input fails the scenario naming the variable; it never skips)
 | `DSH_SCENARIO_PREFLIGHT_LAYER`, `DSH_SCENARIO_PREFLIGHT_PROMPT` | signed-in preflight (existing) | Phases 3, 7, 9 | Required |
 | `DSH_SCENARIO_WEB_ARGS` | extra `dsh web` arguments (existing, `host_web_test.go`) | web-host scenarios | Defaults to `--port 0 --no-open` |
 | `DSH_TEST_RECONNECT_SCALE` | float (new, test builds only) | Phase 6, Phase 8 (UICORE-2 step 7) | 1.0; release builds ignore it |
-| `DSH_SCENARIO_STORAGE1_WEB`, `_ADD`, `_LIST`, `_CREATE`, `_RUN`, `_PROMPT`, `_ARCHIVE`, `_ARCHIVE_STOP`, `_UNARCHIVE`, `_STOP`, `_REQUESTS` | command templates (existing) | DH-E-STORAGE-1 | Exported by `harness-gate guarded`; unset fails naming the variable |
+| `DSH_SCENARIO_STORAGE1_LAYER`, `_LONG_PROMPT`, `_LIST` | layer template over `{workspace}`, `{route}`, `{model}`; long task; command template over `{home}`, `{bin}` printing `workspace=<id>` lines (plan Stage 2.11: the scenario drives A's C64 routes over HTTP and runs B as `dsh headless` itself, replacing the `_WEB`, `_ADD`, `_CREATE`, `_RUN`, `_PROMPT`, `_ARCHIVE`, `_ARCHIVE_STOP`, `_UNARCHIVE`, `_STOP`, `_REQUESTS` templates) | DH-E-STORAGE-1 | Exported by `harness-gate guarded` with `DSH_SCENARIO_WEB_ARGS` and `DSH_SCENARIO_CLAUDE_CODE_MODEL`; unset fails naming the variable |
 | `DSH_SCENARIO_HUMAN2_*` (`_SDK`, `_WEB`, `_HEADLESS`, `_TERMINAL`) | command templates over `{home}` (new, plan Stage 4.14) | DH-E-HUMAN-2 | Required |
 | `DSH_SCENARIO_BOOT2_START`, `_HOOK`, `_HOLD`, `_KILL`, `_INSPECT`, `_REJECTION`, `_PROFILE` | templates and profile (existing) | DH-E-BOOT-2 | Required; `_PROFILE=web` for M3 |
 | `DSH_SCENARIO_HOST1_DRIVER`, `_BROWSERS`, `_DEFAULT`, `_ALIAS`, `_NO_OPEN` | driver, browser list, alias name (existing) | DH-E-HOST-1 | Required |
@@ -727,8 +727,8 @@ Runs only after `harness-gate entry --story harness:DSH-M3` exits 0 (M3-DEC-1).
   @venue:guarded @evidence:real-model @platform:linux-wsl
   Given a fresh temporary home on a local ext4 disk under WSL
   And the built dsh binary from DSH_BIN
-  And process A started as a web host through DSH_SCENARIO_STORAGE1_WEB
-  And process B started as a command-line run on the same home through DSH_SCENARIO_STORAGE1_RUN
+  And process A started as a web host (dsh web, DSH_SCENARIO_WEB_ARGS)
+  And process B started as a command-line run on the same home (dsh headless through testkit/launcher)
   And [binding] the signed-in Claude Code route instead of a model API key
   And a session in B running a turn with a long shell command
   And the controller drives A over HTTP on loopback and B through its standard input

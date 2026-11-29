@@ -179,7 +179,7 @@ func guardedEntry(root, story string, w io.Writer) error {
 		for _, u := range unmet {
 			fmt.Fprintf(w, "entry: blocker: %s\n", u)
 		}
-		return fmt.Errorf("%s: %s is not closed (%s); no scenario may start, %d blockers", e.Story, e.Prior, entryDecisions[e.Story], len(unmet))
+		return fmt.Errorf("%s: %s is not closed (%s); no scenario may start, %d blockers: %s", e.Story, e.Prior, entryDecisions[e.Story], len(unmet), strings.Join(unmet, "; "))
 	}
 	fmt.Fprintf(w, "entry: %s: %s is closed: %s\n", e.Story, e.Prior, e.Summary())
 	return nil
