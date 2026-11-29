@@ -106,7 +106,9 @@ func TestStaleVersionIsRefusedAndKeepsTheNewerBytes(t *testing.T) {
 
 // TestFenceHoldsThroughASwappedLink swaps R/sub between a real directory and a
 // link to the outside directory O while the seam writes R/sub/f: nothing may ever
-// land in O, and a refused write is fs/sandbox-denied.
+// land in O, and a refused write is one of the FS-1 allowed codes
+// (fs/sandbox-denied, fs/not-found, fs/not-directory), never fs/io or
+// fs/permission-denied.
 //
 //dsh:test DH-T-FS-10
 func TestFenceHoldsThroughASwappedLink(t *testing.T) {
@@ -177,10 +179,14 @@ func TestFenceHoldsThroughASwappedLink(t *testing.T) {
 		switch code := herr.Kind(err); {
 		case err == nil:
 			counts["written"]++
-		case code == fs.CodeSandboxDenied:
-			counts["sandbox-denied"]++
+		case code == fs.CodeSandboxDenied, code == fs.CodeNotFound, code == fs.CodeNotDirectory:
+			// The FS-1 allowed set: a swap caught mid-way may leave R/sub
+			// missing or not a directory for an instant (filesystem.md
+			// "Windows swap mapping").
+			counts[string(code)]++
 		default:
-			t.Errorf("write %d: %v (code %q), want success or %q", i, err, code, fs.CodeSandboxDenied)
+			t.Errorf("write %d: %v (code %q), want success or one of %q, %q, %q (never %q or %q)", i, err, code,
+				fs.CodeSandboxDenied, fs.CodeNotFound, fs.CodeNotDirectory, fs.CodeIO, fs.CodePermission)
 		}
 		if leaked(t, o) {
 			t.Fatalf("write %d: a file appeared under the outside directory O", i)
