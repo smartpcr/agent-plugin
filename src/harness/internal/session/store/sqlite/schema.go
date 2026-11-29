@@ -223,6 +223,18 @@ INSERT INTO hosts_l7 (instance, pid, kind, started_at) SELECT instance, pid, kin
 DROP TABLE hosts;
 ALTER TABLE hosts_l7 RENAME TO hosts;
 `,
+	// 8: workspace_session_order (C64 workspace.sessions-order): the position a
+	// workspace's member sessions are shown in, set by OrderSessions. It goes with
+	// the membership row, so a detach or a session delete drops it. Additive: no
+	// existing row changes, and a member with no row sorts after the ordered ones
+	// by id, as before this layout. IF NOT EXISTS keeps the step idempotent on a
+	// home whose layout number was lowered by hand.
+	`
+CREATE TABLE IF NOT EXISTS workspace_session_order (
+	session  INTEGER PRIMARY KEY REFERENCES workspace_sessions (session) ON DELETE CASCADE,
+	position INTEGER NOT NULL CHECK (position >= 0)
+) STRICT;
+`,
 }
 
 // layoutBinaryVersion is the first layout whose hosts rows carry

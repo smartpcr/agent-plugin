@@ -226,6 +226,10 @@
   {
     "id": "ui.shell",
     "name": "ui.shell"
+  },
+  {
+    "id": "host.routes.workspaces",
+    "name": "host.routes.workspaces"
   }
 ]
 # headless

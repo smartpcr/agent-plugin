@@ -20,6 +20,7 @@ import (
 	dirlocal "github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -67,7 +68,7 @@ func Util() []catalog.Item {
 
 // Host is the host family's items: the sharing gate, and the host plane the web
 // profile mounts (the listener, admission, assets, the route table, the runtime
-// record, access, the stream hub and the conversation commands).
+// record, access, the stream hub and the workspace routes).
 func Host() []catalog.Item {
 	return []catalog.Item{
 		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config]()},
@@ -78,7 +79,7 @@ func Host() []catalog.Item {
 		{Name: hostlaunch.Name, Component: hostlaunch.Component, Config: reflect.TypeFor[hostlaunch.Config](), Provides: []string{hostlaunch.Key.Name()}},
 		{Name: access.Name, Component: access.Component, Provides: []string{access.Key.Name()}},
 		{Name: stream.Name, Component: stream.Component, Provides: []string{stream.Key.Name()}},
-		{Name: conversation.Name, Component: conversation.Component, Config: reflect.TypeFor[conversation.Config](), Provides: []string{conversation.Key.Name()}},
+		{Name: workspaces.Name, Component: workspaces.Component, Config: reflect.TypeFor[workspaces.Config]()},
 	}
 }
 

@@ -95,6 +95,7 @@ var Rules = []Rule{
 	{HarnessModule, "only internal/world/fs/ops imports internal/world/sandbox/policy: every tool reaches the fence through ops (INV-1, DH-T-FS-26)", importedOnlyBy(SandboxPolicyPackage, FSOpsPackage)},
 	{HarnessModule, "internal/session/workdir and internal/world/sandbox/policy import the world/fs contract, never world/fs/local or world/fs/ops: no inverted import across cycle C-3 (R-06, DH-T-FS-26)", allOf(belowImportsNoneUnder(WorkdirPackage, FSLocalPackage, FSOpsPackage), belowImportsNoneUnder(SandboxPolicyPackage, FSLocalPackage, FSOpsPackage))},
 	{HarnessModule, "no non-test package but another fake imports fstest, sandboxtest or workdirtest (TC-01a)", importedOnlyAmong(FstestPackage, SandboxtestPackage, WorkdirtestPackage)},
+	{HarnessModule, "rule 7: internal/host/routes/sessions and internal/host/routes/workspaces do not import each other: each route package owns its routes (architecture.md §3.4, C64)", allOf(belowImportsNoneUnder(RoutesSessionsPackage, RoutesWorkspacesPackage), belowImportsNoneUnder(RoutesWorkspacesPackage, RoutesSessionsPackage))},
 	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporterWithTests(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
 	{HarnessModule, "rule 6: internal/host/stream imports internal/ui and depends on no internal/ui/<feature> package, and internal/ui does not depend on internal/host/stream: the stream draws through stream.Renderer only (C60, C67)", allOf(mustImport(StreamPackage, UIPackage), dependsOnNoneBelow(StreamPackage, UIPackage), dependsOnNone(UIPackage, StreamPackage))},
 }
@@ -143,6 +144,10 @@ const (
 	StreamPackage         = HarnessModule + "/internal/host/stream"
 	ContextPackage        = HarnessModule + "/internal/context"
 	ExecPackage           = "os/exec"
+
+	RoutesPackage           = HarnessModule + "/internal/host/routes"
+	RoutesSessionsPackage   = RoutesPackage + "/sessions"
+	RoutesWorkspacesPackage = RoutesPackage + "/workspaces"
 
 	FSPackage            = HarnessModule + "/internal/world/fs"
 	FSLocalPackage       = FSPackage + "/local"

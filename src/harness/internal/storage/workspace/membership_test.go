@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
@@ -223,4 +224,101 @@ func (l *lockable) ReadTx(ctx context.Context, fn func(tx *sql.Tx) error) error 
 		return busyDB{}.ReadTx(ctx, fn)
 	}
 	return l.Store.ReadTx(ctx, fn)
+}
+
+// OrderSessions persists a full order of a workspace's sessions across a
+// reopen, refuses a partial, duplicated or foreign order without changing the
+// order or the revision, refuses an unknown workspace, and a detached session
+// leaves the order with its membership.
+func TestOrderSessions(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "dsh.db")
+	db := openDB(t, path)
+	reg := must(workspace.Open(bg, db))
+	a := mkdir(t, filepath.Join(home, "a"))
+	b := mkdir(t, filepath.Join(home, "b"))
+	wa, wb := must(reg.Add(bg, a)), must(reg.Add(bg, b))
+	for _, id := range []session.ID{"s1", "s2", "s3"} {
+		newSession(t, db, string(id), a)
+		if err := reg.Attach(bg, wa.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newSession(t, db, "other", b)
+	if err := reg.Attach(bg, wb.ID, "other"); err != nil {
+		t.Fatal(err)
+	}
+	same := func(got, want []session.ID) bool {
+		return strings.Join(sids(got), ",") == strings.Join(sids(want), ",")
+	}
+
+	if got := must(reg.Members(bg, wa.ID)); !same(got, []session.ID{"s1", "s2", "s3"}) {
+		t.Fatalf("unordered members = %v, want id order", got)
+	}
+	before := must(reg.Revision(bg))
+	want := []session.ID{"s3", "s1", "s2"}
+	if err := reg.OrderSessions(bg, wa.ID, want); err != nil {
+		t.Fatal(err)
+	}
+	if rev := must(reg.Revision(bg)); rev != before+1 {
+		t.Fatalf("OrderSessions moved the revision %d -> %d, want one step", before, rev)
+	}
+	if got := must(reg.Members(bg, wa.ID)); !same(got, want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
+
+	rev := must(reg.Revision(bg))
+	for _, bad := range [][]session.ID{
+		{"s3", "s1"},
+		{"s3", "s1", "s1"},
+		{"s3", "s1", "other"},
+		{"s3", "s1", "nope"},
+		{"s1", "s2", "s3", "s3"},
+	} {
+		if err := reg.OrderSessions(bg, wa.ID, bad); !errors.Is(err, workspace.ErrInvalid) {
+			t.Fatalf("OrderSessions(%v) = %v, want %s", bad, err, workspace.ReasonInvalid)
+		}
+		if got := must(reg.Members(bg, wa.ID)); !same(got, want) {
+			t.Fatalf("after the refused %v members = %v, want %v", bad, got, want)
+		}
+	}
+	if err := reg.OrderSessions(bg, "ws_missing", nil); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("OrderSessions of an unknown workspace = %v", err)
+	}
+	if got := must(reg.Revision(bg)); got != rev {
+		t.Fatalf("refused orders moved the revision %d -> %d", rev, got)
+	}
+
+	if err := db.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	db = openDB(t, path)
+	reg = must(workspace.Open(bg, db))
+	if got := must(reg.Members(bg, wa.ID)); !same(got, want) {
+		t.Fatalf("members after reopen = %v, want %v", got, want)
+	}
+
+	if err := reg.Detach(bg, "s3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Attach(bg, wa.ID, "s3"); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(reg.Members(bg, wa.ID)); !same(got, []session.ID{"s1", "s2", "s3"}) {
+		t.Fatalf("after a detach and re-attach members = %v, want s3 unordered last", got)
+	}
+	var rows int
+	if err := db.ReadTx(bg, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(bg, `SELECT count(*) FROM workspace_session_order`).Scan(&rows)
+	}); err != nil || rows != 2 {
+		t.Fatalf("order rows = %d %v, want 2 once s3 detached", rows, err)
+	}
+}
+
+func sids(ids []session.ID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out
 }
