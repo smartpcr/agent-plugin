@@ -633,6 +633,7 @@ func TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_too
 			Format:   "pretty",
 			Paths:    []string{"dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_tool_cards_with_honest_states.feature"},
 			TestingT: t,
+			Strict:   true,
 		},
 	}
 	if suite.Run() != 0 {
