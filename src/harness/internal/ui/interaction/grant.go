@@ -54,12 +54,22 @@ func FoldGrant(f GrantFacts, ev event.Event) (GrantFacts, error) {
 	return f, nil
 }
 
+// endLabels say why a grant ended; an unknown reason is shown as it is.
+var endLabels = map[string]msg.Key{
+	approval.EndRevoked: msg.GrantEndRevoked, approval.EndSessionEnded: msg.GrantEndSessionEnded,
+	approval.EndHostStopped: msg.GrantEndHostStopped, approval.EndPolicyChanged: msg.GrantEndPolicyChanged,
+}
+
 // Notice is f drawn as its transcript row.
 func Notice(env ui.Req, f GrantFacts) (ui.SafeHTML, error) {
 	label := ScopeLabel(f.Subject)
 	d := noticeData{ID: f.ID, State: "live", Text: kit.Msg(msg.GrantCreated, label)}
 	if f.Ended {
-		d.State, d.Text = "ended", kit.Msg(msg.GrantEnded, label, f.Reason)
+		why := f.Reason
+		if k, ok := endLabels[why]; ok {
+			why = env.T(k)
+		}
+		d.State, d.Text = "ended", kit.Msg(msg.GrantEnded, label, why)
 	}
 	return noticeView.HTML(env, d)
 }
