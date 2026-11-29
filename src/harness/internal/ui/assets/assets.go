@@ -63,6 +63,15 @@ const (
 	HTMX        = "htmx/htmx.min.js"
 	HTMXLicence = "htmx/LICENSE"
 	Stream      = "stream.js"
+	// Glyphs is the sprite of the kit's product glyphs (C74, DH-ADR-UIKIT-6),
+	// one <symbol> per glyph and weight, drawn with <use> at its address.
+	Glyphs = "icons/glyphs.svg"
+	// Artwork is the sprite of artwork symbols, the brand mark among them.
+	Artwork = "icons/artwork.svg"
+	// Favicon and FaviconDark are the favicon set: the neutral mark on a dark
+	// tile, and on a light one for a dark browser scheme.
+	Favicon     = "brand/favicon.svg"
+	FaviconDark = "brand/favicon-dark.svg"
 	// Frame is the framed island loader a Frame route's document loads.
 	Frame = "frame.js"
 )
@@ -84,6 +93,8 @@ var manifest = []Row{
 	{Path: HTMXLicence, Hash: "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38", Bytes: 642,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE",
 		Version: HTMXVersion, Licence: "0BSD"},
+	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "e7ed50527f914dd80c3310bf4de1f22a1a822909918503d0d8a95e325a3a57c5", Bytes: 16380, Source: "dsh", Version: "3", Licence: "MIT"},
 	{Path: Frame, Hash: "c8bee8ccf043eaf181094cbca13f7cd746761736a60c136b5b130aeedfa52d10", Bytes: 1946, Source: "dsh", Version: "1", Licence: "MIT"},
 }
