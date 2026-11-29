@@ -616,25 +616,39 @@ path text afterwards.
    never transient.
 
 **The second resolution and its four rules.** For each recorded side, in `sides` order,
-`classify` re-runs `resolve(side.path, true)` once to get the canonical path `q`, then
-`dir2 := rec.pin.rootFor(q)`, `root2 := openRoot(dir2)`, `name2 := rel(dir2, q)` and
-`identIn(root2, name2)`. That is exactly the capture call shape (write-root handle plus
-relative name, parent = `filepath.Dir(name2)` under it), so both passes measure the
-same parent boundary: for an unchanged `sub/deeper/file`, both read the ID of
-`sub/deeper`, never the write root on one pass and `sub/deeper` on the other.
+`classify` re-runs `resolve(side.path, true)` once to get the canonical path `q`.
+**Root selection is not recomputed for the comparison.** `rootFor` picks the
+*deepest* write root containing its arguments (`mutate.go:96-125`), and `moveAt` calls
+it with both names (`c.rootOf(sp, dp)`, `mutate.go:578`). With write roots `W` and
+`W/sub`, moving `W/sub/file` to `W/other` captures both sides under `W`, while
+`rootFor(W/sub/file)` alone would choose `W/sub`: a different, equivalent
+root-relative form of the same unchanged object. So the root is used only as a sandbox
+check, and the measurement reuses the root the attempt captured under:
 
-1. The path now leaves the root: `isEscape`, or `rec.pin.fence` refuses `q`, or
-   `rec.pin.rootFor` finds no pinned write root for it. Return `fs/sandbox-denied`.
+- **Sandbox check (rule 1 input):** `rec.pin.fence` admits `q` and
+  `rec.pin.rootFor(q)` finds *some* pinned write root. Which root it finds is ignored.
+- **Measurement:** `fs.Within(side.dir, q)` must hold (otherwise the side is swapped:
+  a link now redirects it out of the root the call worked under). Then
+  `root2 := openRoot(side.dir)` (an `errRelinked` here is rule 1), `name2 := rel(side.dir,
+  q)` and `identIn(root2, name2)`. That is exactly the capture call shape, on the same
+  write root: same handle base, same parent boundary `filepath.Dir(name2)`. For an
+  unchanged `sub/deeper/file` both passes read `sub/deeper`; for the overlapping-roots
+  move above both passes read `W/sub` as the source parent, under `W`.
+
+1. The path now leaves the root: `isEscape`, the fence refuses `q`, `rec.pin.rootFor(q)`
+   finds no pinned write root, or `openRoot(side.dir)` returns `errRelinked`. Return
+   `fs/sandbox-denied`.
 2. A component is missing: return `fs/not-found`.
 3. A parent is not a directory: return `fs/not-directory`.
 4. It resolves.
-   - **Stable side:** `dir2 == side.dir`, `name2 == side.name` (compared
-     case-insensitively, as `rel` does), the parent state is unchanged (same `parent`
-     ID, or still absent where `parentExists` was false), and either the target existed
-     with the same ID or it is still absent where `exists` was false.
-   - **Swapped side:** a different write root or relative name (a link above the
-     target now redirects it), the parent ID changed, a parent or target appeared where
-     none was recorded, or the target ID changed.
+   - **Stable side:** `q` equals `side.path` (compared as `key` compares paths,
+     case-insensitively on Windows), the parent state is unchanged (same `parent` ID, or
+     still absent where `parentExists` was false), and either the target existed with
+     the same ID or it is still absent where `exists` was false. The identity of the
+     object is what is compared; the root-relative spelling is not.
+   - **Swapped side:** `q` differs from `side.path` or is no longer within `side.dir`
+     (a link above the target now redirects it), the parent ID changed, a parent or
+     target appeared where none was recorded, or the target ID changed.
 
 The first side that hits rule 1, 2 or 3 decides the result. Otherwise, if any side is
 swapped, the result is `fs/not-found`, because the object the call addressed is no
@@ -653,6 +667,14 @@ Tests:
   It expects `fs/not-found`; with a stable identity it expects the `mapErr` result.
 - **Real `identIn`.** A Windows-only test drives the real `identIn` on an NTFS temp
   directory.
+- **Stable move under overlapping roots.** `TestClassifyMoveOverlappingRootsStable`
+  pins write roots `W` and `W/sub`, creates `W/sub/file`, and drives `moveAt(W/sub/file,
+  W/other)` with an injected `ERROR_SHARING_VIOLATION` on the rename and no swap. Both
+  sides are captured under `W`; re-resolution measures under `W` too, so the result is
+  the original `mapErr` code (`fs/io`), not `fs/not-found`. It runs in-process through
+  `classifyWith` on every OS and once more on NTFS with the real `capture`/`identIn`. A
+  twin replaces `W/sub` with a junction after capture and expects `fs/not-found` (or
+  `fs/sandbox-denied` when the junction leaves every root).
 - **Nested stable path (real).** `TestClassifyNestedStablePathKeepsCode` (Windows,
   NTFS temp write root) creates `sub/deeper/file`, captures the side through the real
   `capture`, injects `ERROR_SHARING_VIOLATION` as the attempt's error, and runs the real
@@ -912,8 +934,8 @@ is the scenario directory's base name.
 | 32, 303, 1920, 1921, 4390, or 5 on a captured reparse point | path now leaves the root | `fs/sandbox-denied` |
 | same | a component is missing | `fs/not-found` |
 | same | a parent is not a directory | `fs/not-directory` |
-| same | same write root and relative name, same immediate-parent ID (or parent still absent), and the same target ID (or still no target, create case) | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
-| same | a different write root or relative name, a different parent ID, a parent or target where none was, or a different target ID | `fs/not-found` |
+| same | the same canonical path, measured under the captured write root `side.dir`, with the same immediate-parent ID (or parent still absent) and the same target ID (or still no target, create case); which write root `rootFor` would pick now is not compared | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
+| same | a different canonical path or one no longer within `side.dir`, a different parent ID, a parent or target where none was, or a different target ID | `fs/not-found` |
 | same, but no side was recorded for the attempt | -- (not re-resolved) | the unchanged mapping |
 | 5 where no recorded side is a reparse point | -- (not transient) | the unchanged mapping |
 
@@ -1229,13 +1251,13 @@ fs.ops.Write(p) -> c := pin(pol) -> mutate(ctx, p, c, attempt)
   -> rooted(): busy -> changed{err} -> retry (budget 64, as today)
   ... budget spent, or an error that is not `changed`:
   -> classify(err, p, rec): isSwapTransient(err, rec) && some side recorded
-     -> per side: q = resolve(side.path); dir2 = rec.pin.rootFor(q);
-        identIn(openRoot(dir2), rel(dir2, q))  (same boundary as the capture)
+     -> per side: q = resolve(side.path); fence(q) and rec.pin.rootFor(q) != "" (check only);
+        identIn(openRoot(side.dir), rel(side.dir, q))  (captured root, same boundary)
        -> now escapes                          -> fs/sandbox-denied
        -> component missing                    -> fs/not-found
        -> parent not a directory               -> fs/not-directory
-       -> same root, name, parent ID, target   -> mapErr(err, p) unchanged (stable path)
-       -> root, name, parent or target differs -> fs/not-found (swapped)
+       -> same path, parent ID, target ID      -> mapErr(err, p) unchanged (stable path)
+       -> path, parent or target differs       -> fs/not-found (swapped)
 ```
 A move captures `source` and `destination` sides in the same attempt and classifies
 each.
@@ -1266,7 +1288,7 @@ In this story only the static proofs of this flow run (`TestS17JobIsKeylessAndSe
 | INV-G4 | `--replay` never reaches a live route: the inserted layer names only `llm.replay` | `headless` unit test |
 | INV-G9 | Every committed inputs file decodes to the same bytes under `inputs.Load`, `set -a; . FILE` and the `win.ps1` parser | `TestInputsEncodingRoundTrips` |
 | INV-G5 | The changed source and walker return the same files, lines and order as the current code path (`os.Root` source, no read-ahead) for every pattern and limit | differential test over the generated corpus and the existing search contract tests |
-| INV-G6 | The swap classifier never rewrites an error when re-resolution finds the same parent ID and the same target state (same target ID, or still absent for a create) as the attempt recorded (stable path), and never rewrites when no identity was recorded | `fs/local` unit tests through `classifyWith` with an injected error and unchanged identities |
+| INV-G6 | The swap classifier never rewrites an error when re-resolution, measured under the write root the attempt captured under (never a freshly chosen one), finds the same canonical path, the same parent ID and the same target state (same target ID, or still absent for a create) as the attempt recorded (stable path), and never rewrites when no identity was recorded | `fs/local` unit tests through `classifyWith` with an injected error and unchanged identities, including `TestClassifyMoveOverlappingRootsStable` |
 | INV-G7 | No committed inputs file contains a credential or model-key name | `modelKeyRefs` over `tools/harness-gate/inputs/*.env` |
 | INV-G8 | No stage writes under `docs/stories/harness-DSH-M2/evidence/` or changes built-through | review checklist; trace gate unchanged |
 
@@ -1335,7 +1357,7 @@ Windows (NTFS), so the Windows halves run here.
 | G8 | Changed source and walker output identical to the current code path (`os.Root` source, no read-ahead) over the generated corpus and the existing contract cases | `golden` (reference output hash per pattern, committed) + `service:filesystem` | generated corpus written to `t.TempDir()` |
 | G8 | First 250 matches within 3 s on the generated 22,247-file tree | `service:filesystem` (`TestBudgetDirSourceFirstMatches`, run by the existing `budget` gate uninstrumented) | the gate host's filesystem: this worktree's host is Windows/NTFS, so the budget is proven here. Linux no-regression is the same test comparing ns/op with the committed Linux baseline whenever the gate runs on Linux; that comparison is non-blocking for this stage |
 | G8 | Generator is deterministic | `golden` (tree hash for the committed shape and seed) + `service:filesystem` | the generator writes the tree to `t.TempDir()`, the test hashes it |
-| G9 | Swap-transient errors map into the allowed set by the four rules of sec. 3.2.9, on both terminal branches: the default branch and the exhausted `changed` budget (`TestMutateClassifiesExhaustedChanges`: 64 `changed{Errno(32)}` then classified, not `fs/io`); each `moveAt` side (`source`, `destination`) is classified against its own record and the pinned `rootFor`; errno 5 is transient only with a recorded `reparse` side; same-identity re-resolution keeps the original code; no recorded side keeps the original code; non-Windows unchanged | `in-process` (`classifyWith` with injected errors and identities, all OSes via the build-tag split) | none |
+| G9 | Swap-transient errors map into the allowed set by the four rules of sec. 3.2.9, on both terminal branches: the default branch and the exhausted `changed` budget (`TestMutateClassifiesExhaustedChanges`: 64 `changed{Errno(32)}` then classified, not `fs/io`); each `moveAt` side (`source`, `destination`) is classified against its own record, measured under the move's captured common root (a stable move of `W/sub/file` to `W/other` with write roots `W` and `W/sub` keeps the original code, `TestClassifyMoveOverlappingRootsStable`), with `rec.pin.rootFor` used only as the sandbox check; errno 5 is transient only with a recorded `reparse` side; same-identity re-resolution keeps the original code; no recorded side keeps the original code; non-Windows unchanged | `in-process` (`classifyWith` with injected errors and identities, all OSes via the build-tag split) | none |
 | G9 | `identIn` returns stable parent and target IDs and the `reparse` flag for an unchanged path, a different ID after a swap, and `exists=false` for a missing target; for a nested `sub/deeper/file` the capture and the re-resolution read the same `sub/deeper` parent and an unswapped path keeps the original code (`TestClassifyNestedStablePathKeepsCode`), while a junction swap of `sub` gives `fs/not-found` | `service:filesystem` on this Windows host | the gate host's NTFS temp dir; compiled elsewhere by `vet` |
 | G9 | Real link-swap loop on NTFS | `service:filesystem` on this Windows host (existing `fs/local` swap stress test, extended to assert codes) | the gate host's NTFS temp dir; the FS-1 scenario run itself is out of story |
 | G10 | `s17` job equals `s17_job.golden`; dispatch-only; keyless; the workflow lints (Actions schema, expressions, needs, runner labels, embedded shell) | `golden` + `service:filesystem` (reads `.github/workflows/*.yml`) + `service:go-toolchain` | `TestS17JobIsKeylessAndSelfHosted`, `TestS17JobIsDispatchOnly`, `TestWorkflowsLint` (actionlint and `mvdan.cc/sh` Go libraries pinned in `tools/harness-gate/go.mod`, fetched by `service:go-toolchain` through the module cache), `modelKeyRefs` |
