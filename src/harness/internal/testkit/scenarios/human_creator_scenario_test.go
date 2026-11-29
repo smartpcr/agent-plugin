@@ -3,8 +3,10 @@
 package scenarios
 
 import (
-	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,8 +72,9 @@ const human2Prompt = "dsh headless: approve "
 // removed; the home's files before removal are logged as evidence.
 //
 // Inputs (BOOT-2 pattern, shell command lines over {home}):
-// DSH_SCENARIO_HUMAN2_SDK over {home}, {events} and {control}: the SDK program;
-// it appends human2Event lines to {events}, answers allow once the file
+// DSH_SCENARIO_HUMAN2_SDK over {home}, {events}, {control}, {route} and {model}:
+// the SDK program, on the signed-in claude-code route and model
+// DSH_SCENARIO_CLAUDE_CODE_MODEL; it appends human2Event lines to {events}, answers allow once the file
 // {control}/allow exists, then prompts again and, once {control}/stop exists,
 // stops replying and cancels the turn, and exits;
 // DSH_SCENARIO_HUMAN2_WEB over {browser}, {page}, {session} and {interaction}:
@@ -82,20 +85,40 @@ const human2Prompt = "dsh headless: approve "
 // DSH_SCENARIO_HUMAN2_TERMINAL over {cmd}: runs {cmd} in a real terminal (on
 // the WSL lane `script -qec {cmd} /dev/null`); DSH_SCENARIO_HUMAN2_LOG over
 // {home} and {session}: prints the session's human2Log; DSH_SCENARIO_HUMAN2_BOUND
-// the bound for each wait (a Go duration).
+// the bound for each wait (a Go duration). The committed templates are
+// tools/harness-gate/inputs/guarded-dh-s-21.env.
+//
+// A setup failure (an unset input, the browser preflight, the build) records
+// every leg as not run with the diagnostic, and a leg counts only when its body
+// returned: a leg that failed, skipped or was filtered out by -run names itself
+// and every later leg as not run (human2RunLegs).
 //
 //dsh:scenario DH-E-HUMAN-2
 func TestOnlyTheCreatorAnswersAndNobodyMeansNo(t *testing.T) {
-	sdkT := need(t, "DSH_SCENARIO_HUMAN2_SDK", "the SDK program over {home}, {events} and {control}")
+	started := false
+	defer func() {
+		if !started && t.Failed() {
+			human2NotRun(t, "setup failed before leg 1 (see the test log)")
+		}
+	}()
+	human2Unset(t, "DSH_SCENARIO_HUMAN2_SDK", "DSH_SCENARIO_HUMAN2_WEB", "DSH_SCENARIO_HUMAN2_HEADLESS",
+		"DSH_SCENARIO_HUMAN2_TERMINAL", "DSH_SCENARIO_HUMAN2_LOG", "DSH_SCENARIO_HUMAN2_BOUND", "DSH_SCENARIO_CLAUDE_CODE_MODEL")
+	sdkT := need(t, "DSH_SCENARIO_HUMAN2_SDK", "the SDK program over {home}, {events}, {control}, {route} and {model}")
 	webT := need(t, "DSH_SCENARIO_HUMAN2_WEB", "a browser driver that answers {interaction} of {session} on {page}")
 	headlessT := need(t, "DSH_SCENARIO_HUMAN2_HEADLESS", "a dsh headless {json} turn of {session} on {home}")
 	terminalT := need(t, "DSH_SCENARIO_HUMAN2_TERMINAL", "a command line that runs {cmd} in a real terminal")
 	logT := need(t, "DSH_SCENARIO_HUMAN2_LOG", "a command that prints {session}'s approval decisions and ran tool bodies")
 	bound, err := time.ParseDuration(need(t, "DSH_SCENARIO_HUMAN2_BOUND", "the bound for each wait, a Go duration"))
 	if err != nil {
+		human2NotRun(t, "setup: DSH_SCENARIO_HUMAN2_BOUND: "+err.Error())
 		t.Fatalf("DSH_SCENARIO_HUMAN2_BOUND: %v", err)
 	}
-	info := browser.Require(t)
+	model := claudeCodeRoute.model(t)
+	info, err := browser.Preflight(t.Context())
+	if err != nil {
+		human2NotRun(t, "setup: browser preflight: "+err.Error())
+		t.Fatalf("browser preflight: %v", err)
+	}
 	bin := dshBinary(t)
 	home := filepath.Join(t.TempDir(), "home")
 	events := filepath.Join(t.TempDir(), "events.jsonl")
@@ -104,15 +127,68 @@ func TestOnlyTheCreatorAnswersAndNobodyMeansNo(t *testing.T) {
 		webT: webT, headlessT: headlessT, terminalT: terminalT, logT: logT, browser: info.Path}
 	t.Cleanup(func() { human2Evidence(t, home) })
 
-	sdk := startShell(t, expand(sdkT, map[string]string{"home": home, "events": events, "control": control}))
+	sdk := startShell(t, expand(sdkT, map[string]string{"home": home, "events": events, "control": control, "route": claudeCodeRoute.ID, "model": model}))
 	h.sdk = sdk
-	legs := []func(*testing.T){h.sdkAllow, h.cancelled, h.unavailable, h.cliDeny}
-	for i, leg := range legs {
-		if !t.Run(strings.ReplaceAll(human2Legs[i], " ", "_"), leg) {
-			scenario.Cause(t, "not run ("+strings.Join(human2Legs[i:], ", ")+": "+human2Legs[i]+" failed)")
-			return
+	started = true
+	if reason := human2RunLegs(t.Run, []func(*testing.T){h.sdkAllow, h.cancelled, h.unavailable, h.cliDeny}); reason != "" {
+		scenario.Cause(t, reason)
+		t.Error(reason)
+	}
+}
+
+// human2NotRun records every leg as not run because of why.
+func human2NotRun(t *testing.T, why string) {
+	scenario.Cause(t, human2NotRunReason(why))
+}
+
+// human2NotRunReason is the row reason naming every leg as not run because of why.
+func human2NotRunReason(why string) string {
+	return "not run (" + strings.Join(human2Legs, ", ") + ": " + why + ")"
+}
+
+// human2Unset records every leg as not run, naming the first unset input, so
+// the row of a run missing an input reads not run, with need's diagnostic.
+func human2Unset(t *testing.T, names ...string) {
+	if why := human2Missing(os.Getenv, names); why != "" {
+		human2NotRun(t, why)
+	}
+}
+
+// human2Missing is "setup: NAME is not set" for the first of names getenv has
+// blank, "" when all are set.
+func human2Missing(getenv func(string) string, names []string) string {
+	for _, n := range names {
+		if strings.TrimSpace(getenv(n)) == "" {
+			return "setup: " + n + " is not set"
 		}
 	}
+	return ""
+}
+
+// human2RunLegs runs legs in order through run (t.Run) and returns "" only when
+// every leg's body returned without failing or skipping. Otherwise it returns
+// the not-run reason naming the leg and every later one: run reporting false
+// is "failed"; a leg whose body did not complete (t.Skip, or run returning true
+// without calling it, as a -run filter does) is "not run".
+func human2RunLegs(run func(string, func(*testing.T)) bool, legs []func(*testing.T)) string {
+	for i, leg := range legs {
+		done := false
+		ok := run(strings.ReplaceAll(human2Legs[i], " ", "_"), func(t *testing.T) {
+			leg(t)
+			done = !t.Failed() && !t.Skipped()
+		})
+		why := ""
+		switch {
+		case !ok:
+			why = "failed"
+		case !done:
+			why = "not run"
+		default:
+			continue
+		}
+		return "not run (" + strings.Join(human2Legs[i:], ", ") + ": " + human2Legs[i] + " " + why + ")"
+	}
+	return ""
 }
 
 // human2 is the state the legs share.
@@ -124,22 +200,41 @@ type human2 struct {
 	session                             string
 }
 
-// read is the events file's lines so far.
-func (h *human2) read() []human2Event {
-	f, err := os.Open(h.events)
-	if err != nil {
+// read is the events file's whole lines so far: none before the SDK program
+// writes it, and an unterminated last line (an append in progress) is left
+// for the next read. Any other read error or a line that is not an event fails t.
+func (h *human2) read(t *testing.T) []human2Event {
+	t.Helper()
+	data, err := os.ReadFile(h.events)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	defer f.Close()
-	var out []human2Event
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var e human2Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil {
-			out = append(out, e)
-		}
+	if err != nil {
+		t.Fatalf("read the SDK program's events file: %v", err)
+	}
+	out, err := parseHuman2Events(data)
+	if err != nil {
+		t.Fatalf("the SDK program's events file %s: %v", h.events, err)
 	}
 	return out
+}
+
+// parseHuman2Events decodes the complete lines of data, each a human2Event
+// naming its event; the text after the last newline is not yet a line.
+func parseHuman2Events(data []byte) ([]human2Event, error) {
+	lines := strings.Split(string(data), "\n")
+	var out []human2Event
+	for i, l := range lines[:len(lines)-1] {
+		var e human2Event
+		if err := json.Unmarshal([]byte(l), &e); err != nil {
+			return nil, fmt.Errorf("line %d %q: %v", i+1, l, err)
+		}
+		if e.Event == "" {
+			return nil, fmt.Errorf("line %d %q names no event", i+1, l)
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // await waits for the n-th (1-based) event of kind and returns it.
@@ -148,7 +243,7 @@ func (h *human2) await(t *testing.T, kind string, n int) human2Event {
 	var got human2Event
 	waitUntil(t, h.bound, "the SDK program's "+kind+" event", func() bool {
 		seen := 0
-		for _, e := range h.read() {
+		for _, e := range h.read(t) {
 			if e.Event == kind {
 				if seen++; seen == n {
 					got = e

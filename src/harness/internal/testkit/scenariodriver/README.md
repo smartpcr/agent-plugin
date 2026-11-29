@@ -70,6 +70,14 @@ STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
 (`spill/`). It appends the matching image-part and spilled tool/result events
 through the SQLite writer.
 
+## HUMAN-2 verbs (DH-E-HUMAN-2, `tools/harness-gate/inputs/guarded-dh-s-21.env`)
+
+| Verb | Flags | Does |
+|---|---|---|
+| `human2-sdk` | `--home`, `--events`, `--control`, `--route`, `--model`, `--bin` (default `$DSH_BIN`), `--permission` (default `read-only`), `--text` | Starts `dsh --profile sdk` on the home (creating it) and creates a session in its own working directory whose writes ask. Turn 1 runs; the turn's first approval is answered `allowed-once` once `<control>/allow` exists. Turn 2 is queued; its approvals get no reply. Once `<control>/stop` exists, turn 2 is cancelled and the session closed. Appends one JSON line per fact to `--events`, each in a single write: `session`, an `asked` per approval (`session`, `call`, `interaction`), and a `decided` per answer it gave |
+| `human2-web` | `--page` (the `dsh web` launch link), `--interaction`, `--browser` (default `$DSH_BROWSER`) | Opens the link in headless Chromium (`testkit/browser`). From the page, it posts `interaction.answer` `allowed-once` with the page's form token. Prints `<status> <body>` and exits 1 unless the status is 2xx |
+| `human2-log` | `--home`, `--session` | Prints `{"decisions":[{call,outcome,channel}...],"ran":[call...]}` from the session's log: every `approval/decided` in order, and the calls whose `tool/result` is not an error |
+
 ## State files
 
 Everything the driver keeps sits beside the home, never inside it, in

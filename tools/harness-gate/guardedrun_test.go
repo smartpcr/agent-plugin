@@ -206,9 +206,17 @@ func TestGuardedEntryGateReadsStory(t *testing.T) {
 // of testdata/guarded/m3_refused.golden, before require, inputs, build or
 // scenarios run (RunEvidence stops at the first failing gate); over the tree whose
 // M2 is closed the same gate passes, so the refusal is the entry check and not a
-// configuration failure (NewConfig is never called).
+// configuration failure (NewConfig is never called). The DH-S-21 batch (the
+// HUMAN-2 and BOOT-2 guarded run, impl.md 21.13) refuses identically, against
+// the same golden.
 func TestGuardedM3RefusesBeforeEntry(t *testing.T) {
-	run := &guardedRun{story: "harness:DSH-M3", stage: "DH-S-19", lane: guarded.WSL}
+	for _, stage := range []string{"DH-S-19", "DH-S-21"} {
+		t.Run(stage, func(t *testing.T) { guardedM3Refuses(t, stage) })
+	}
+}
+
+func guardedM3Refuses(t *testing.T, stage string) {
+	run := &guardedRun{story: "harness:DSH-M3", stage: stage, lane: guarded.WSL}
 	gs := run.gates(&Config{Root: m3EntryTree(t, "m2_open")})
 	var names []string
 	for _, g := range gs {
