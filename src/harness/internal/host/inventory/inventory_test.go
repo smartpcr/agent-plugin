@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
@@ -45,20 +46,8 @@ func TestInventoryFollowsComposition(t *testing.T) {
 		})
 		return err
 	})
-	ok := func(*web.Request) web.Response { return web.Bytes("text/plain", strings.NewReader("ok")) }
-	component := func(name string) func(*cordis.Context) error {
-		return func(c *cordis.Context) error {
-			if _, err := routes.Handle(c, web.Route{Name: name + ".show", Method: http.MethodGet, Pattern: "/" + name,
-				Kind: web.Page, Access: access.Owner(), Handle: ok}); err != nil {
-				return err
-			}
-			if err := s.Declare(c, shell.Region{Name: name + ".panel", Kind: shell.List}); err != nil {
-				return err
-			}
-			return hub.Register(c, stream.Source{Topic: name + ".events", Access: access.Owner(),
-				Open: func(stream.Subscription) error { return nil }})
-		}
-	}
+	component := func(name string) func(*cordis.Context) error { return contribute(routes, s, hub, name) }
+
 	load(t, root, "alpha", component("alpha"))
 	beta := load(t, root, "beta", component("beta"))
 	load(t, root, "gamma", component("gamma"))
@@ -100,6 +89,81 @@ func TestInventoryFollowsComposition(t *testing.T) {
 	}
 }
 
+// Under a real loader the listing names each entry by tree id and catalogue name,
+// and host.inventory loading last (after the three components settled) is not
+// reported as added by the first unload after it: that Changed holds only the
+// unloaded entry's rows.
+func TestInventoryLoadedLastReportsOnlyTheUnload(t *testing.T) {
+	root := testkit.Tree(t)
+	routes, s, hub := web.New(web.Config{}, web.Options{}), shell.New(), stream.New()
+	for _, err := range []error{provide(root, web.Key, routes), provide(root, shell.Key, s), provide(root, stream.Key, hub)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var changes []inventory.Change
+	load(t, root, "listener", func(c *cordis.Context) error {
+		_, err := inventory.Changed.On(c, func(_ *cordis.Context, ch inventory.Change) error {
+			mu.Lock()
+			defer mu.Unlock()
+			changes = append(changes, ch)
+			return nil
+		})
+		return err
+	})
+	components := loader.Components{inventory.Name: inventory.Component}
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		components["x."+name] = cordis.Define("x."+name, func(c *cordis.Context, _ cordis.None) error {
+			return contribute(routes, s, hub, name)(c)
+		})
+	}
+	fiber, err := root.Use(loader.Component, loader.Options{Resolver: components})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fiber.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	ld, err := loader.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(id, name string) loader.EntryOptions { return loader.EntryOptions{ID: id, Name: name} }
+	three := []loader.EntryOptions{entry("alpha", "x.alpha"), entry("beta", "x.beta"), entry("gamma", "x.gamma")}
+	if err := ld.Apply(three); err != nil {
+		t.Fatal(err)
+	}
+	if err := ld.Apply(append(slices.Clone(three), entry("inventory", inventory.Name))); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := inventory.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (inventory.Entry{Component: "inventory", Kind: inventory.KindComponent, Name: inventory.Name}); !slices.Contains(inv.List(), want) {
+		t.Fatalf("listing %v lacks the inventory's own row %v", inv.List(), want)
+	}
+	mu.Lock()
+	if len(changes) != 0 {
+		t.Errorf("loading host.inventory notified %v, want nothing", changes)
+	}
+	changes = nil
+	mu.Unlock()
+
+	if err := ld.Apply([]loader.EntryOptions{entry("alpha", "x.alpha"), entry("gamma", "x.gamma"), entry("inventory", inventory.Name)}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := slices.Clone(changes)
+	mu.Unlock()
+	want := rows("beta")
+	want[0].Name = "x.beta"
+	if len(got) != 1 || len(got[0].Added) != 0 || !slices.Equal(got[0].Removed, want) {
+		t.Errorf("the first unload after host.inventory loaded notified %+v, want once removing %v and adding nothing", got, want)
+	}
+}
+
 // H-9: the plugin section reads "not available yet" in every language and lists
 // no row until EXT-4 (impl.md step 34.8).
 func TestPluginRowsAreHeldOpen(t *testing.T) {
@@ -138,6 +202,22 @@ func TestPageDrawsTheListing(t *testing.T) {
 		if !strings.Contains(full.String(), want) {
 			t.Errorf("the page lacks %q: %s", want, full)
 		}
+	}
+}
+
+// contribute is a component body registering name's route, region and source.
+func contribute(routes *web.Routes, s shell.Shell, hub stream.Hub, name string) func(*cordis.Context) error {
+	ok := func(*web.Request) web.Response { return web.Bytes("text/plain", strings.NewReader("ok")) }
+	return func(c *cordis.Context) error {
+		if _, err := routes.Handle(c, web.Route{Name: name + ".show", Method: http.MethodGet, Pattern: "/" + name,
+			Kind: web.Page, Access: access.Owner(), Handle: ok}); err != nil {
+			return err
+		}
+		if err := s.Declare(c, shell.Region{Name: name + ".panel", Kind: shell.List}); err != nil {
+			return err
+		}
+		return hub.Register(c, stream.Source{Topic: name + ".events", Access: access.Owner(),
+			Open: func(stream.Subscription) error { return nil }})
 	}
 }
 

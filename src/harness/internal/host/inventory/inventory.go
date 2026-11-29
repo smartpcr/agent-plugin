@@ -124,18 +124,13 @@ func (p projection) List() []Entry {
 			out = append(out, e)
 		}
 	}
-	// row lists name under the composed entry enclosing f (the loader's entry,
-	// else f itself), with that entry's own component row.
+	// row lists name under the composed entry enclosing f, with that entry's own
+	// component row.
 	row := func(f *cordis.Fiber, kind Kind, name string) {
 		if f == nil {
 			return
 		}
-		id, component := f.Name(), f.Name()
-		if ld != nil {
-			if e := ld.EntryOf(f); e != nil {
-				id, component = e.ID(), ld.Options(e).Name
-			}
-		}
+		id, component := owner(ld, f)
 		b := bundle(id)
 		add(Entry{Component: id, Kind: KindComponent, Name: component, Bundle: b})
 		add(Entry{Component: id, Kind: kind, Name: name, Bundle: b})
@@ -164,6 +159,17 @@ func (p projection) List() []Entry {
 	}
 	slices.SortFunc(out, compare)
 	return out
+}
+
+// owner is the tree id and component name of the composed entry enclosing f: the
+// loader's entry, else f itself.
+func owner(ld *loader.Service, f *cordis.Fiber) (id, name string) {
+	if ld != nil {
+		if e := ld.EntryOf(f); e != nil {
+			return e.ID(), ld.Options(e).Name
+		}
+	}
+	return f.Name(), f.Name()
 }
 
 func compare(a, b Entry) int {

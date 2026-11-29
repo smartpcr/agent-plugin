@@ -53,7 +53,7 @@ func (s *State) startReload(ctx context.Context) {
 	}
 	svc.OnRejected(func(err error) { s.note("dsh: %v\n", err) })
 	s.Config = svc
-
+	s.reloads.Store(svc)
 	wctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -76,6 +76,21 @@ func (s *State) startReload(ctx context.Context) {
 			s.note("dsh: a reload still running at shutdown was left to finish\n")
 		}
 	}
+}
+
+// layerOwner names the layer that supplied the composed entry of tree id id
+// (inventory.LayersKey). Once the reload runs it reads the tree the reload last
+// accepted, which the running tree is applying or has applied, so an entry a
+// later layer inserts or moves is attributed to that layer; before, the start-up
+// composition's.
+func (s *State) layerOwner(id string) (string, bool) {
+	index := s.Index
+	if svc := s.reloads.Load(); svc != nil {
+		if snap := svc.Desired(); snap != nil && snap.Report != nil {
+			index = snap.Report.Index
+		}
+	}
+	return index.Owner(id, "")
 }
 
 // treeChecks are the whole-tree rules the start-up tree and every reload are

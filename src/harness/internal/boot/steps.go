@@ -208,9 +208,8 @@ func (Real) Tree(ctx context.Context, s *State) error {
 		}
 	}
 	// The layer that supplied each composed entry, which host.inventory names as
-	// its bundle.
-	index := s.Index
-	if _, err := inventory.LayersKey.Provide(root, func(id string) (string, bool) { return index.Owner(id, "") }); err != nil {
+	// its bundle; it follows every reload (layerOwner).
+	if _, err := inventory.LayersKey.Provide(root, s.layerOwner); err != nil {
 		return err
 	}
 	fiber, err := root.Use(loader.Component, loader.Options{Resolver: cat, Evaluator: ev})
