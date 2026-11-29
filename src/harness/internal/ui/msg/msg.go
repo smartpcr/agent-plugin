@@ -238,6 +238,22 @@ const (
 	BrandHome Key = "brand.home"
 )
 
+// The live session list #nav-list (Stage 4.9, C82): its name, the ungrouped
+// group, a row with no prompt yet, the new-session button, each row status, and
+// the empty and truncated states.
+const (
+	NavLabel         Key = "nav.label"
+	NavUngrouped     Key = "nav.ungrouped"
+	NavUntitled      Key = "nav.untitled"
+	NavNewSession    Key = "nav.new-session"
+	NavStatusPending Key = "nav.status.pending"
+	NavStatusRunning Key = "nav.status.running"
+	NavStatusUnread  Key = "nav.status.unread"
+	NavEmpty         Key = "nav.empty"
+	NavGroupEmpty    Key = "nav.group-empty"
+	NavTruncated     Key = "nav.truncated"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -274,6 +290,8 @@ var keys = []Key{
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier,
 	BrandHome,
+	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
+	NavEmpty, NavGroupEmpty, NavTruncated,
 }
 
 // Keys are the typed keys, in declaration order.

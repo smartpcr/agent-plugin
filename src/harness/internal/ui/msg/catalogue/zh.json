@@ -147,7 +147,14 @@
   "ui.state.offline": "离线，等待网络恢复",
   "ui.state.stopped": "已停止",
   "ui.state.retry": "重试",
-  "transcript.failed": "无法显示此项。",
-  "transcript.earlier": "加载更早的内容",
-  "brand.home": "%s 首页"
+  "nav.label": "会话",
+  "nav.ungrouped": "其他会话",
+  "nav.untitled": "未命名会话",
+  "nav.new-session": "新建会话",
+  "nav.status.pending": "等待你处理",
+  "nav.status.running": "运行中",
+  "nav.status.unread": "未读",
+  "nav.empty": "还没有工作区",
+  "nav.group-empty": "还没有会话",
+  "nav.truncated": "部分会话未显示"
 }

@@ -147,7 +147,14 @@
   "ui.state.offline": "offline, waiting for the network",
   "ui.state.stopped": "stopped",
   "ui.state.retry": "try again",
-  "transcript.failed": "Could not render this item.",
-  "transcript.earlier": "Load earlier",
-  "brand.home": "%s home"
+  "nav.label": "Sessions",
+  "nav.ungrouped": "Other sessions",
+  "nav.untitled": "Untitled session",
+  "nav.new-session": "New session",
+  "nav.status.pending": "waiting for you",
+  "nav.status.running": "running",
+  "nav.status.unread": "unread",
+  "nav.empty": "No workspaces yet",
+  "nav.group-empty": "No sessions yet",
+  "nav.truncated": "Some sessions are not shown"
 }

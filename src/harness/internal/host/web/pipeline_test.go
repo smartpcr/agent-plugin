@@ -1014,3 +1014,45 @@ func TestPageLayout(t *testing.T) {
 		t.Errorf("layout removed: %q", rec.Body)
 	}
 }
+
+// unflushable is a response whose body write succeeds and whose flush to the
+// connection fails, as a browser gone before the page reached it.
+type unflushable struct{ *httptest.ResponseRecorder }
+
+func (unflushable) FlushError() error { return errors.New("browser gone") }
+
+// A layout's web.AfterDelivery hooks run once its page response is written and
+// flushed, and never when the flush fails or the layout fails; outside a
+// layout nothing is queued.
+func TestAfterDeliveryWaitsForTheResponse(t *testing.T) {
+	if web.AfterDelivery(context.Background(), func() {}) {
+		t.Fatal("AfterDelivery queued outside a layout")
+	}
+	routes, r, _ := table(t, web.Config{})
+	page := route("test.page", http.MethodGet, "/page", web.Page)
+	page.Handle = func(*web.Request) web.Response { return web.PageView(mainView, "x", ui.Page{Title: "T"}) }
+	register(t, r, routes, page)
+	var delivered atomic.Int32
+	var failLayout atomic.Bool
+	routes.SetLayout(func(ctx context.Context, w io.Writer, _ ui.Req, p ui.Page) error {
+		if !web.AfterDelivery(ctx, func() { delivered.Add(1) }) {
+			return errors.New("a layout's context takes no hook")
+		}
+		if failLayout.Load() {
+			return errors.New("layout failed")
+		}
+		_, err := fmt.Fprint(w, p.Main)
+		return err
+	})
+	req := func() *http.Request { return httptest.NewRequest(http.MethodGet, "/page", nil) }
+	routes.ServeHTTP(unflushable{httptest.NewRecorder()}, req())
+	failLayout.Store(true)
+	routes.ServeHTTP(httptest.NewRecorder(), req())
+	if n := delivered.Load(); n != 0 {
+		t.Fatalf("%d hooks ran for pages never delivered", n)
+	}
+	failLayout.Store(false)
+	if rec := serve(routes, req()); rec.Code != 200 || delivered.Load() != 1 {
+		t.Fatalf("a delivered page (%d) ran %d hooks, want 1", rec.Code, delivered.Load())
+	}
+}
