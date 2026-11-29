@@ -66,6 +66,25 @@ func (rcpPeer) Principal() access.Principal { return access.OwnerPrincipal() }
 func (rcpPeer) Context() context.Context    { return context.Background() }
 func (p rcpPeer) FormToken() string         { return "form-" + string(p) }
 
+// rcpGuest is an admitted peer whose principal is not the owner, so an Owner
+// route's access decision denies it.
+type rcpGuest string
+
+func (g rcpGuest) ID() string { return string(g) }
+func (g rcpGuest) Principal() access.Principal {
+	return access.Principal{Kind: "guest", ID: string(g)}
+}
+func (rcpGuest) Context() context.Context { return context.Background() }
+func (g rcpGuest) FormToken() string      { return "form-" + string(g) }
+
+// rcpPeerHeader selects the in-process peer of one request: absent is owner p1,
+// rcpAsGuest the non-owner guest g1, rcpAsNobody no peer at all.
+const (
+	rcpPeerHeader = "X-Rcp-Peer"
+	rcpAsGuest    = "guest"
+	rcpAsNobody   = "nobody"
+)
+
 type rcpAnswer struct {
 	status  int
 	header  http.Header
@@ -85,6 +104,10 @@ type rcpState struct {
 	calls  atomic.Int32
 
 	answers []rcpAnswer
+	// forged requests the access rule would also deny, and the guest's own-token
+	// control that proves it does
+	deniable []rcpAnswer
+	control  rcpAnswer
 
 	// loopback host
 	origin string
@@ -164,11 +187,20 @@ func (s *rcpState) handle(name string, decls ...web.Route) error {
 
 func rcpOK(*web.Request) web.Response { return web.Bytes("text/plain", strings.NewReader("ok")) }
 
-// inProcess is a table whose every request comes from peer p1 at rcpOrigin.
+// inProcess is a table at rcpOrigin whose requests come from owner peer p1 unless
+// rcpPeerHeader names the guest g1 or no peer.
 func (s *rcpState) inProcess() {
 	s.routes = web.New(web.Config{}, web.Options{
 		Origin: func() string { return rcpOrigin },
-		Peer:   func(*http.Request) (listen.Peer, bool) { return rcpPeer("p1"), true },
+		Peer: func(req *http.Request) (listen.Peer, bool) {
+			switch req.Header.Get(rcpPeerHeader) {
+			case rcpAsGuest:
+				return rcpGuest("g1"), true
+			case rcpAsNobody:
+				return nil, false
+			}
+			return rcpPeer("p1"), true
+		},
 	})
 }
 
@@ -292,6 +324,19 @@ func (s *rcpState) whenForgedPosts() error {
 		rec := rcpRecord(s.routes, req)
 		s.answers = append(s.answers, rcpDecode(rec.Code, rec.Header(), rec.Body.Bytes()))
 	}
+	// The same forgeries from principals the Owner rule denies: a pipeline that
+	// decided access first would answer access/denied, not web/forgery.
+	as := func(who string, req *http.Request) *http.Request { req.Header.Set(rcpPeerHeader, who); return req }
+	guestOwn := rcpGuest("g1").FormToken()
+	for _, req := range []*http.Request{
+		as(rcpAsGuest, rcpPost(nil)), as(rcpAsGuest, rcpPost(&other)),
+		as(rcpAsNobody, rcpPost(nil)), as(rcpAsNobody, rcpPost(&other)),
+	} {
+		rec := rcpRecord(s.routes, req)
+		s.deniable = append(s.deniable, rcpDecode(rec.Code, rec.Header(), rec.Body.Bytes()))
+	}
+	rec := rcpRecord(s.routes, as(rcpAsGuest, rcpPost(&guestOwn)))
+	s.control = rcpDecode(rec.Code, rec.Header(), rec.Body.Bytes())
 	return nil
 }
 
@@ -302,6 +347,21 @@ func (s *rcpState) thenBothForgery(code string) error {
 	for i, a := range s.answers {
 		if err := a.check(http.StatusForbidden, code); err != nil {
 			return fmt.Errorf("request %d: %w", i+1, err)
+		}
+	}
+	// The guest's well-formed POST proves the Owner rule denies it ...
+	if err := s.control.check(http.StatusForbidden, web.CodeDenied); err != nil {
+		return fmt.Errorf("guest with its own token: %w", err)
+	}
+	// ... so a forgery from the guest or from no peer answering code shows the
+	// forgery check ran before the access decision (DH-T-API-2).
+	who := []string{"guest without _token", "guest with another peer's token", "no peer without _token", "no peer with a token"}
+	if len(s.deniable) != len(who) {
+		return fmt.Errorf("%d deniable answers, want %d", len(s.deniable), len(who))
+	}
+	for i, a := range s.deniable {
+		if err := a.check(http.StatusForbidden, code); err != nil {
+			return fmt.Errorf("%s: %w", who[i], err)
 		}
 	}
 	return nil
