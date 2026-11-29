@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -135,14 +137,43 @@ func (h *hub) Recheck(p *access.Principal) {
 // own rule (api.md §6.2: a stream lives until its principal loses the rule),
 // which closes its journal and stops its live tail. Otherwise it drops every
 // subscription and attaches again what the principal may still see, so each
-// source re-sends its baseline; on the writer.
+// source re-sends its baseline; on the writer. A region the browser shows whose
+// writer was dropped and that no re-attached source drew again is cleared, so
+// content the principal may no longer see does not stay on screen as current.
 func (c *Connection) recheck() {
 	if rq := c.rq; !rq.Access.IsZero() && !c.h.allows(c.ctx, rq.Access, rq.Principal, rq.Action, rq.Resources) {
 		c.cancel(ErrRevoked)
 		return
 	}
+	c.mu.Lock()
+	shown := make(map[string]string, len(c.slots))
+	for region, sl := range c.slots {
+		shown[region] = sl.owner.topic
+	}
+	c.mu.Unlock()
 	for _, sub := range slices.Clone(c.subs) {
 		c.remove(sub)
 	}
 	c.attachAll()
+	c.mu.Lock()
+	var gone []string
+	for region := range shown {
+		if c.slots[region] == nil {
+			gone = append(gone, region)
+		}
+	}
+	c.mu.Unlock()
+	slices.Sort(gone)
+	for _, region := range gone {
+		if !c.write(stateEvent(shown[region]), "", clearedRegion(region)) {
+			c.cancel(nil)
+			return
+		}
+	}
+}
+
+// clearedRegion empties a region whose source the principal may no longer see.
+func clearedRegion(region string) string {
+	return fmt.Sprintf(`<div id="%s" hx-swap-oob="true" data-revoked="true"></div>`,
+		html.EscapeString(strings.TrimPrefix(region, "#")))
 }
