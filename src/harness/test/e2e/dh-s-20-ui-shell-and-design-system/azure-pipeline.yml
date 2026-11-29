@@ -27,6 +27,10 @@
 #   islands_and_import_map Stage 3.4: the import map and the CSP agree, equal to
 #                      host/web/testdata/csp.golden (TC-02g), and an unloaded
 #                      island's hash and fallback leave with it (TC-08a).
+#   keyboard_commands_and_keymap Stage 3.8: a chord another command of the
+#                      scope holds is refused naming it, accepted in another
+#                      scope (TC-09a), and #ui-keys equals
+#                      ui/keys/testdata/keys.golden (TC-08g).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (the embed.FS catalogue, an in-process
@@ -330,3 +334,40 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-islands-and-import-map-$(image)
+
+  - job: keyboard_commands_and_keymap
+    displayName: DH-S-20 keyboard commands and keymap
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-keyboard-commands-and-keymap.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          # The outline's two rows (same scope, different scope) are the bare name and #01.
+          for s in 'Conflicting_chord_refused ' 'Conflicting_chord_refused#01 ' 'Keymap_JSON_pinned '; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Keyboard commands and keymap (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-keyboard-commands-and-keymap-$(image)
