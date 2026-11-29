@@ -25,12 +25,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -329,9 +329,11 @@ func (s *eaaState) everyFileReferenced() error {
 	return nil
 }
 
-// noExternalURL strips, by its own pattern, each xmlns or xmlns:prefix
-// declaration of one of the table's namespaces, then requires no body to hold
-// secure or plain; the table must be exactly product.NamespaceURIs.
+// noExternalURL tokenizes each embedded body: an .svg as XML, where only the
+// value of a real namespace attribute (xmlns, or xmlns:prefix) that is one of
+// the table's namespaces may hold plain; any other attribute, text, comment,
+// processing instruction or directive, and every non-XML body, may hold
+// neither secure nor plain. The table must be exactly product.NamespaceURIs.
 func (s *eaaState) noExternalURL(secure, plain string, tbl *godog.Table) error {
 	var uris []string
 	for _, r := range tbl.Rows[1:] {
@@ -340,22 +342,57 @@ func (s *eaaState) noExternalURL(secure, plain string, tbl *godog.Table) error {
 	if !slices.Equal(uris, product.NamespaceURIs) {
 		return fmt.Errorf("product.NamespaceURIs = %q, want %q", product.NamespaceURIs, uris)
 	}
-	quoted := make([]string, len(uris))
-	for i, u := range uris {
-		quoted[i] = regexp.QuoteMeta(u)
-	}
-	decl := regexp.MustCompile(`xmlns(?::[A-Za-z_][\w.-]*)?\s*=\s*["'](?:` + strings.Join(quoted, "|") + `)["']`)
+	holds := func(v string) bool { return strings.Contains(v, secure) || strings.Contains(v, plain) }
 	files, err := s.files()
 	if err != nil {
 		return err
 	}
+	declared := 0
 	for p, body := range files {
-		rest := decl.ReplaceAllString(string(body), "")
-		for _, needle := range []string{secure, plain} {
-			if strings.Contains(rest, needle) {
-				return fmt.Errorf("%s contains %q outside a namespace declaration", p, needle)
+		if !holds(string(body)) {
+			continue
+		}
+		if !strings.HasSuffix(p, ".svg") {
+			return fmt.Errorf("%s, not an XML body, holds %q or %q", p, secure, plain)
+		}
+		dec := xml.NewDecoder(bytes.NewReader(body))
+		for {
+			tok, err := dec.RawToken()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %v", p, err)
+			}
+			var where string
+			switch t := tok.(type) {
+			case xml.StartElement:
+				for _, a := range t.Attr {
+					isNS := (a.Name.Space == "" && a.Name.Local == "xmlns") || a.Name.Space == "xmlns"
+					switch {
+					case !holds(a.Value):
+					case isNS && slices.Contains(uris, a.Value):
+						declared++
+					default:
+						return fmt.Errorf("%s: attribute %s:%s=%q is not an allowed namespace declaration", p, a.Name.Space, a.Name.Local, a.Value)
+					}
+				}
+			case xml.CharData:
+				where = string(t)
+			case xml.Comment:
+				where = string(t)
+			case xml.ProcInst:
+				where = string(t.Inst)
+			case xml.Directive:
+				where = string(t)
+			}
+			if holds(where) {
+				return fmt.Errorf("%s: %q holds an external URL outside a namespace declaration", p, where)
 			}
 		}
+	}
+	if declared == 0 {
+		return errors.New("no namespace declaration was found, so the allowance is unexercised")
 	}
 	return nil
 }
@@ -363,7 +400,13 @@ func (s *eaaState) noExternalURL(secure, plain string, tbl *godog.Table) error {
 // auditEdited copies the tree with attrs added to name's root element, after
 // its "<svg", recomputes name's manifest row, points the pages at its new
 // address and runs product.Audit over the copy.
-func (s *eaaState) auditEdited(name, attrs string) error {
+func (s *eaaState) auditEdited(name, attrs string) error { return s.auditCopy(name, attrs, false) }
+
+// auditInside is auditEdited with markup added just inside name's root, after
+// its start tag's ">".
+func (s *eaaState) auditInside(name, markup string) error { return s.auditCopy(name, markup, true) }
+
+func (s *eaaState) auditCopy(name, attrs string, inside bool) error {
 	files, err := s.files()
 	if err != nil {
 		return err
@@ -372,7 +415,11 @@ func (s *eaaState) auditEdited(name, attrs string) error {
 	if !ok || !bytes.HasPrefix(body, []byte("<svg")) {
 		return fmt.Errorf("%s is not an embedded file whose body starts with <svg", name)
 	}
-	edited := append([]byte("<svg"+attrs), body[len("<svg"):]...)
+	at := len("<svg")
+	if inside {
+		at = bytes.IndexByte(body, '>') + 1
+	}
+	edited := append(append(append([]byte(nil), body[:at]...), attrs...), body[at:]...)
 	copied := fstest.MapFS{}
 	for p, b := range files {
 		copied[p] = &fstest.MapFile{Data: b}
@@ -638,6 +685,7 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the audit fails with the over-budget error alone$`, s.failsOverBudgetAlone)
 	ctx.Step("^a copy of the tree whose \"([^\"]*)\" root also declares `([^`]*)` is audited$", s.auditEdited)
 	ctx.Step(`^the audit fails naming "([^"]*)" alone$`, s.failsNamingAlone)
+	ctx.Step("^a copy of the tree whose \"([^\"]*)\" root also holds `([^`]*)` is audited$", s.auditInside)
 
 	ctx.Step(`^a fixture embed\.FS holding "([^"]*)" and an unreferenced "([^"]*)", each with a manifest row$`, s.strayFixture)
 	ctx.Step(`^a page that loads only "([^"]*)"$`, s.pageLoadsOnly)

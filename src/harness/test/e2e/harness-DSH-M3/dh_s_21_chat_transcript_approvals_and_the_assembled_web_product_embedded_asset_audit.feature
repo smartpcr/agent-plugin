@@ -33,6 +33,12 @@ Feature: Embedded asset audit (Stage 4.11, C84 ui/product, TC-14a)
     Then the audit fails naming "icons/glyphs.svg names an external URL" alone
     When a copy of the tree whose "icons/glyphs.svg" root also declares ` xmlns:s="https://www.w3.org/2000/svg"` is audited
     Then the audit fails naming "icons/glyphs.svg names an external URL" alone
+    When a copy of the tree whose "icons/glyphs.svg" root also declares ` data-xmlns="http://www.w3.org/2000/svg"` is audited
+    Then the audit fails naming "icons/glyphs.svg names an external URL" alone
+    When a copy of the tree whose "icons/glyphs.svg" root also holds `<!-- xmlns="http://www.w3.org/2000/svg" -->` is audited
+    Then the audit fails naming "icons/glyphs.svg names an external URL" alone
+    When a copy of the tree whose "icons/glyphs.svg" root also holds `<text>xmlns:h="http://www.w3.org/1999/xhtml"</text>` is audited
+    Then the audit fails naming "icons/glyphs.svg names an external URL" alone
 
   Scenario: Stray asset fails
     Given a fixture embed.FS holding "page.js" and an unreferenced "extra.js", each with a manifest row
