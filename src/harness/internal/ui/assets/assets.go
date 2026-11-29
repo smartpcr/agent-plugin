@@ -87,6 +87,7 @@ const HTMXVersion = "2.0.11"
 var manifest = []Row{
 	{Path: FaviconDark, Hash: "7edb73c8f7756e8642894a4c8d41991ee1f08bd819c552ec29a0c2ff6f3fa5c1", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Favicon, Hash: "758d7365aca0dfeb09b14fbe86114b36ffacf1af59a403502bcd50e9ec7d5b3a", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Frame, Hash: "c8bee8ccf043eaf181094cbca13f7cd746761736a60c136b5b130aeedfa52d10", Bytes: 1946, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: HTMX, Hash: "cd460a9dea4403923c6bbd47fe690ade53df278ea3c230bdaab5914186965ff4", Bytes: 52183,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz dist/htmx.min.js, allowEval default set to false",
 		Version: HTMXVersion, Licence: "0BSD"},
@@ -96,7 +97,6 @@ var manifest = []Row{
 	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "e7ed50527f914dd80c3310bf4de1f22a1a822909918503d0d8a95e325a3a57c5", Bytes: 16380, Source: "dsh", Version: "3", Licence: "MIT"},
-	{Path: Frame, Hash: "c8bee8ccf043eaf181094cbca13f7cd746761736a60c136b5b130aeedfa52d10", Bytes: 1946, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.
