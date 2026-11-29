@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -465,13 +467,20 @@ func TestM3S20ReadyNamesEachBlocker(t *testing.T) {
 			if b := conditionLines(stdout); code != 1 || len(b) != 1 || !strings.Contains(b[0], tc.want) {
 				t.Errorf("exit %d, want 1 with one blocker naming %q\n%s", code, tc.want, stdout)
 			}
+			assertM3S20ReadyAgrees(t, root)
 		})
 	}
+	t.Run("intact", func(t *testing.T) {
+		if code, stdout := assertM3S20ReadyAgrees(t, m3EnteredTree(t, "ready_s20")); code != 0 {
+			t.Errorf("ready_s20 intact: exit %d, want 0\n%s", code, stdout)
+		}
+	})
 	t.Run("DH-S-19 record absent", func(t *testing.T) {
 		root := m3EnteredTree(t, "ready_s20")
 		if err := os.Remove(filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-19.md")); err != nil {
 			t.Fatal(err)
 		}
+		assertM3S20ReadyAgrees(t, root)
 		for _, sub := range []string{"ready", "close"} {
 			code, stdout, _ := m3S20Cmd(t, root, sub)
 			if code != 1 || !m3Contains(stdout, []string{"DH-S-19 is not built", "no evidence record docs/stories/harness-DSH-M3/evidence/DH-S-19.md"}) {
@@ -490,6 +499,7 @@ func TestM3S20ReadyNamesEachBlocker(t *testing.T) {
 				t.Errorf("%s: exit %d, want 1 naming M3-DEC-1\n%s", sub, code, stdout)
 			}
 		}
+		assertM3S20ReadyAgrees(t, root)
 	})
 }
 
@@ -523,7 +533,7 @@ func TestM3ReadyBuiltLiveRecordS20(t *testing.T) {
 		}
 		return
 	}
-	if code != 0 {
+	if code, _ = assertM3S20ReadyAgrees(t, root); code != 0 {
 		return
 	}
 	src, err := os.ReadFile(filepath.Join(evDir, "DH-S-20.md"))
@@ -533,6 +543,165 @@ func TestM3ReadyBuiltLiveRecordS20(t *testing.T) {
 	for _, u := range m3S20RecordOracle(strings.ReplaceAll(string(src), "\r\n", "\n")) {
 		t.Errorf("ready exits 0 but the live DH-S-20 record leaves %s unmet", u)
 	}
+}
+
+// assertM3S20ReadyAgrees runs `ready --story harness:DSH-M3 --stage DH-S-20 --built`
+// on root and checks it against the files under root without the closure package:
+// no M3 record, exit 1 naming the DH-S-20 record; records while the M3 entry is unmet,
+// exit 1 naming M3-DEC-1; otherwise exit 0 if and only if m3S20GateOracle finds every
+// condition met, with each unmet condition named by a blocker. It returns the exit
+// code and stdout.
+func assertM3S20ReadyAgrees(t *testing.T, root string) (int, string) {
+	t.Helper()
+	code, stdout, stderr := m3S20Cmd(t, root, "ready")
+	if code == 2 {
+		t.Fatalf("ready exits 2: %s", stderr)
+	}
+	blockers := conditionLines(stdout)
+	evDir := filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence")
+	if entries, _ := os.ReadDir(evDir); len(entries) > 0 {
+		if entryCode, _, _ := runClosureGate(t, "entry", "--story", "harness:DSH-M3", "--root", root); entryCode != 0 {
+			if code != 1 || !slices.ContainsFunc(blockers, func(l string) bool { return strings.HasPrefix(l, "records may not precede entry (M3-DEC-1)") }) {
+				t.Errorf("M3 records exist while the M3 entry exits %d: ready exit %d, want 1 naming M3-DEC-1\n%s", entryCode, code, stdout)
+			}
+			return code, stdout
+		}
+	}
+	read := func(stage string) (string, bool) {
+		b, err := os.ReadFile(filepath.Join(evDir, stage+".md"))
+		return strings.ReplaceAll(string(b), "\r\n", "\n"), err == nil
+	}
+	s20, ok := read("DH-S-20")
+	if !ok {
+		if code != 1 || !strings.Contains(stdout, "no evidence record docs/stories/harness-DSH-M3/evidence/DH-S-20.md") {
+			t.Errorf("no DH-S-20 record: ready exit %d, want 1 naming the record\n%s", code, stdout)
+		}
+		return code, stdout
+	}
+	s19, s19ok := read("DH-S-19")
+	unmet := m3S20GateOracle(s20, s19, s19ok)
+	for _, u := range unmet {
+		if !slices.ContainsFunc(blockers, u.match) {
+			t.Errorf("the oracle finds %s unmet; no ready blocker names it\n%s", u.what, stdout)
+		}
+	}
+	if (code == 0) == (len(unmet) > 0) {
+		t.Errorf("ready exits %d but the oracle finds %d condition(s) unmet %v\n%s", code, len(unmet), unmet, stdout)
+	}
+	return code, stdout
+}
+
+// m3S20Defaults are the impl.md sec. 9.1 owner defaults DH-S-20 confirms.
+var m3S20Defaults = []string{"On-screen name `dsh` with a neutral mark", "Phones best effort", "F-5 import-map hash sources"}
+
+// m3S20GateOracle reads a DH-S-20 record with Stage 3.14's conditions: steps
+// 20.1..20.15 each with a commit SHA; the 20.15 gallery walk in the register with
+// seen, operator, commit SHA and label manual; the three owner defaults confirmed by
+// someone, each citing m3-unconfirmed-defaults (M3-DOD-5); a coverage figure, every
+// one at least 85% (QG); no guarded scenario row unpassed; and DH-S-19 built (its
+// record present and m3S19Oracle's gate conditions, coverage and citation met;
+// tech-spec sec. 3.1 table (b)).
+func m3S20GateOracle(s20, s19 string, s19ok bool) []m3Condition {
+	var out []m3Condition
+	add := func(what string, match func(string) bool) { out = append(out, m3Condition{what, true, match}) }
+	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ")) }
+
+	steps := m3Table(s20, "## Steps")
+	for i := 1; i <= 15; i++ {
+		s := fmt.Sprintf("20.%d", i)
+		j := slices.IndexFunc(steps, func(r map[string]string) bool { return r["step"] == s })
+		if j < 0 || !oracleSHA.MatchString(steps[j]["commit"]) {
+			add("step "+s+" with a commit SHA", func(l string) bool {
+				return strings.HasPrefix(l, "step "+s+" ") || strings.HasPrefix(l, "step "+s+":") || strings.Contains(l, "## Steps")
+			})
+		}
+	}
+
+	const check = "the gallery in a Chromium-family browser, Firefox and Safari: each widget by keyboard alone, language and scheme switched, what was seen per browser"
+	manual := m3Table(s20, "## Manual checks register")
+	j := slices.IndexFunc(manual, func(r map[string]string) bool { return r["step"] == "20.15" && norm(r["check"]) == norm(check) })
+	if j < 0 || manual[j]["seen"] == "" || manual[j]["operator"] == "" || !oracleSHA.MatchString(manual[j]["commit"]) || manual[j]["label"] != "manual" {
+		add("the 20.15 gallery walk recorded", func(l string) bool { return strings.Contains(l, check) || strings.Contains(l, "## Manual checks register") })
+	}
+
+	for _, c := range m3DefaultsCited(s20, m3S20Defaults, true) {
+		add(c.what, c.match)
+	}
+	for _, c := range m3CoverageFloor(s20) {
+		add(c.what, c.match)
+	}
+
+	for _, r := range m3Table(s20, "## Scenarios") {
+		if strings.EqualFold(r["venue"], "guarded") && r["result"] != "passed" {
+			id := r["scenario"]
+			add("guarded row "+id+" passed", func(l string) bool { return strings.Contains(l, id) })
+		}
+	}
+
+	s19Built := s19ok
+	if s19ok {
+		for _, u := range m3S19Oracle(s19) {
+			s19Built = s19Built && !u.gate
+		}
+		s19Built = s19Built && len(m3DefaultsCited(s19, []string{"The six continuation failure codes"}, false)) == 0 && len(m3CoverageFloor(s19)) == 0
+	}
+	if !s19Built {
+		add("DH-S-19 built", func(l string) bool { return strings.HasPrefix(l, "DH-S-19 is not built") })
+	}
+	return out
+}
+
+// m3DefaultsCited are the unmet owner-default conditions of src's "## Owner defaults"
+// table: each of defaults present and, with confirm, confirmed by someone; each
+// present row citing m3-unconfirmed-defaults in some cell (M3-DOD-5).
+func m3DefaultsCited(src string, defaults []string, confirm bool) []m3Condition {
+	var out []m3Condition
+	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ")) }
+	rows := m3Table(src, "## Owner defaults")
+	for _, d := range defaults {
+		i := slices.IndexFunc(rows, func(r map[string]string) bool { return norm(r["default"]) == norm(d) })
+		if i < 0 || confirm && (rows[i]["confirmed"] == "" || rows[i]["by"] == "") {
+			out = append(out, m3Condition{"owner default " + d + " confirmed", true, func(l string) bool {
+				return strings.Contains(norm(l), norm(d)) || strings.Contains(l, "## Owner defaults")
+			}})
+			continue
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(rows[i])), func(v string) bool { return strings.Contains(v, "m3-unconfirmed-defaults") }) {
+			out = append(out, m3Condition{"owner default " + d + " citing m3-unconfirmed-defaults", true, func(l string) bool {
+				return strings.Contains(norm(l), norm(d)) && strings.Contains(l, "does not cite m3-unconfirmed-defaults")
+			}})
+		}
+	}
+	return out
+}
+
+// m3CoverageFloor are the unmet coverage conditions of src (QG): at least one figure
+// on a "Coverage:" line outside code fences and tables, every figure at least 85%.
+func m3CoverageFloor(src string) []m3Condition {
+	var out []m3Condition
+	figures, inFence := 0, false
+	for _, l := range strings.Split(src, "\n") {
+		tl := strings.TrimSpace(l)
+		if strings.HasPrefix(tl, "```") {
+			inFence = !inFence
+			continue
+		}
+		v, ok := strings.CutPrefix(tl, "Coverage:")
+		if inFence || !ok {
+			continue
+		}
+		for _, m := range regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`).FindAllStringSubmatch(v, -1) {
+			figures++
+			if f, _ := strconv.ParseFloat(m[1], 64); f < 85 {
+				fig := m[1]
+				out = append(out, m3Condition{"coverage " + fig + "% at least 85%", true, func(l string) bool { return strings.HasPrefix(l, "coverage "+fig+"% is below") }})
+			}
+		}
+	}
+	if figures == 0 {
+		out = append(out, m3Condition{"a coverage figure recorded", true, func(l string) bool { return strings.HasPrefix(l, "no coverage recorded") }})
+	}
+	return out
 }
 
 // The record oracle over ready_s20 and over damaged copies of it, so the live check
@@ -549,6 +718,8 @@ func TestM3S20RecordOracleOverFixture(t *testing.T) {
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"chromium passed", "| 131.0.6778.85 | `manual` |", "| 131.0.6778.85 | passed |", "Chromium"},
 		{"chromium without version", "| 131.0.6778.85 |", "|  |", "Chromium"},
+		{"chromium seen cleared", "| every widget operated by keyboard alone in en, zh, light and dark |", "|  |", "Chromium"},
+		{"firefox seen cleared", "| the written checklist walked |", "|  |", "Firefox"},
 		{"firefox row absent", "| Firefox | 133.0 | `manual` | the written checklist walked |\n", "", "Firefox"},
 		{"safari without reason", "| no macOS machine (macos-return-stage) |", "|  |", "Safari"},
 		{"safari passed", "| Safari |  | `not run` |", "| Safari |  | passed |", "Safari"},
@@ -579,11 +750,11 @@ func m3S20RecordOracle(src string) []string {
 		}
 		return walk[i]
 	}
-	if r := row("chrom"); r == nil || r["label"] != "manual" || r["version"] == "" {
-		out = append(out, "a Chromium manual row with the browser's name and version")
+	if r := row("chrom"); r == nil || r["label"] != "manual" || r["version"] == "" || r["seen"] == "" {
+		out = append(out, "a Chromium manual row with the browser's name, version and what was seen")
 	}
-	if r := row("firefox"); r == nil || r["label"] != "manual" {
-		out = append(out, "a Firefox manual row")
+	if r := row("firefox"); r == nil || r["label"] != "manual" || r["seen"] == "" {
+		out = append(out, "a Firefox manual row with what was seen")
 	}
 	if r := row("safari"); r == nil || r["label"] != "not run" || r["seen"] == "" {
 		out = append(out, "a Safari not run row with its reason")
