@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -145,7 +146,7 @@ func TestComponentMountsEmbeddedFiles(t *testing.T) {
 	for _, use := range []struct {
 		c   *cordis.Component
 		cfg any
-	}{{listen.Component, listen.Config{Port: new(uint16(0))}}, {web.Component, web.Config{}}, {assets.Component, cordis.None{}}} {
+	}{{listen.Component, listen.Config{Port: new(uint16(0))}}, {access.Component, cordis.None{}}, {web.Component, web.Config{}}, {assets.Component, cordis.None{}}} {
 		f, err := r.Use(use.c, use.cfg)
 		if err != nil {
 			t.Fatal(err)

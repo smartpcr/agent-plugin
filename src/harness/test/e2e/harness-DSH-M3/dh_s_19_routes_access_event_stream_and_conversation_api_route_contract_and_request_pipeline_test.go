@@ -396,6 +396,9 @@ func (s *rcpState) listenWeb(authn func() error) error {
 	if err := s.use(listen.Component, listen.Config{Port: new(uint16(0))}); err != nil {
 		return fmt.Errorf("loopback listener: %w", err)
 	}
+	if err := s.use(access.Component, cordis.None{}); err != nil {
+		return err
+	}
 	if err := s.use(web.Component, web.Config{UnloadGrace: 3 * time.Second}); err != nil {
 		return err
 	}
@@ -749,6 +752,9 @@ func (s *rcpState) hashedAssets() error {
 	}
 	if err := use(listen.Component, listen.Config{Port: new(uint16(0))}); err != nil {
 		return fmt.Errorf("second loopback listener: %w", err)
+	}
+	if err := use(access.Component, cordis.None{}); err != nil {
+		return err
 	}
 	if err := use(web.Component, web.Config{}); err != nil {
 		return err

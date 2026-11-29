@@ -93,6 +93,7 @@ func newHost(t *testing.T) *host {
 		t.Fatal(err)
 	}
 	use(t, r, listen.Component, listen.Config{Port: new(uint16(0))})
+	use(t, r, access.Component, cordis.None{})
 	use(t, r, web.Component, web.Config{})
 	use(t, r, auth.Component, auth.Config{})
 	apply(t, r, "mount api", func(ctx *cordis.Context) (err error) {

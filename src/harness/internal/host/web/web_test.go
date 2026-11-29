@@ -181,6 +181,9 @@ func host(t *testing.T, r *cordis.Context, pause ...func()) (*web.Routes, string
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if af, err := r.Use(access.Component, cordis.None{}); err != nil || af.Wait() != nil {
+		t.Fatalf("load host.access: %v", err)
+	}
 	wf, err := r.Use(web.Component, web.Config{UnloadGrace: 3 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -643,5 +646,32 @@ func TestListenerRefusalsCarryTheHeaderSet(t *testing.T) {
 				t.Errorf("%s: no %s", tc.path, h)
 			}
 		}
+	}
+}
+
+// The mounted table decides with the host.access service the tree provides: a
+// kind registered through access.Key is one the mounted request's filter knows
+// (C58 depends on C59; no second, private service).
+func TestMountedTableUsesTheProvidedAccessService(t *testing.T) {
+	r := root(t)
+	routes, origin := host(t, r)
+	notes := web.Route{Name: "note.list", Method: http.MethodGet, Pattern: "/notes", Kind: web.Fragment,
+		Access: access.On(), Handle: func(rq *web.Request) web.Response {
+			return web.Bytes("text/plain", strings.NewReader(fmt.Sprint(rq.Filter("note").Allows("n1"))))
+		}}
+	register(t, r, routes, notes)
+	c := client(t)
+	if code, body := status(t, c, origin+"/notes"); code != http.StatusOK || body != "false" {
+		t.Fatalf("before RegisterKind: %d %q, want 200 false", code, body)
+	}
+	svc, err := access.Key.Get(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RegisterKind(access.Kind{Name: "note"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := status(t, c, origin+"/notes"); code != http.StatusOK || body != "true" {
+		t.Fatalf("after RegisterKind on access.Key: %d %q, want 200 true", code, body)
 	}
 }

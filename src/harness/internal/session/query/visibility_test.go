@@ -419,3 +419,43 @@ func TestListPagesAreBounded(t *testing.T) {
 		}
 	}
 }
+
+// archiveAfterFirst answers its first Flags read visible and every later one
+// archived: an archive landing between two reads of one lookup.
+type archiveAfterFirst struct {
+	workspace.Marks
+	reads atomic.Int32
+}
+
+func (m *archiveAfterFirst) Flags(context.Context, session.ID) (workspace.Flags, error) {
+	if m.reads.Add(1) == 1 {
+		return workspace.Flags{}, nil
+	}
+	return workspace.Flags{Archive: workspace.ArchiveArchived}, nil
+}
+
+// WorkspaceOf answers from the one membership and flags read it checked
+// visibility on: an archive after that read cannot change what it decided, and
+// the next lookup sees it; a hidden or deleted session is not-found as a missing one.
+func TestWorkspaceOfDecidesOnOneRead(t *testing.T) {
+	e := newEnv(t)
+	e.create(t, "s1", 1)
+	marks := &archiveAfterFirst{}
+	q := query.New(e.st, query.WithMarks(marks))
+	lookup := func(id session.ID) error { _, err := q.WorkspaceOf(bg, id); return err }
+	missing := lookup("missing")
+	if ws, err := q.WorkspaceOf(bg, "s1"); err != nil || ws != "" {
+		t.Fatalf("first lookup: %q, %v", ws, err)
+	}
+	if n := marks.reads.Load(); n != 1 {
+		t.Fatalf("one lookup read the flags %d times, want once", n)
+	}
+	sameAsMissing(t, "WorkspaceOf", "s1", lookup("s1"), missing)
+	if ws, err := query.New(e.st, query.WithMarks(marks), query.WithCaller(query.Operator())).WorkspaceOf(bg, "s1"); err != nil || ws != "" {
+		t.Fatalf("operator lookup of an archived session: %q, %v", ws, err)
+	}
+	if err := e.st.Delete(bg, "s1", store.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	sameAsMissing(t, "WorkspaceOf", "s1", lookup("s1"), missing)
+}

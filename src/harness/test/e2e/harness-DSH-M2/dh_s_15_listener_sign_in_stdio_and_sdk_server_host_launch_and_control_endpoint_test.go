@@ -22,6 +22,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -104,6 +105,9 @@ func hlceBoot(layout home.Layout, name string) (*hlceTree, error) {
 			return t, fmt.Errorf("load host.listen: %w", err)
 		}
 		// host.auth registers its actions in the host.web table.
+		if _, err := t.keep(t.root.Use(access.Component, cordis.None{})); err != nil {
+			return t, fmt.Errorf("load host.access: %w", err)
+		}
 		if _, err := t.keep(t.root.Use(web.Component, web.Config{})); err != nil {
 			return t, fmt.Errorf("load host.web: %w", err)
 		}
