@@ -185,6 +185,10 @@
   "grant.strip": "Allowed for this session",
   "grant.none": "Nothing is allowed for this session.",
   "grant.revoke": "Revoke",
+  "grant.end.revoked": "revoked",
+  "grant.end.session-ended": "the session ended",
+  "grant.end.host-stopped": "the host stopped",
+  "grant.end.policy-changed": "the policy changed",
   "nav.label": "Sessions",
   "nav.ungrouped": "Other sessions",
   "nav.untitled": "Untitled session",
@@ -210,5 +214,16 @@
   "theme.font.system": "System",
   "theme.font.serif": "Serif",
   "theme.font.mono": "Monospace",
-  "theme.apply": "Apply"
+  "theme.apply": "Apply",
+  "composer.label": "Composer",
+  "composer.message": "Message",
+  "composer.send": "Send",
+  "composer.continue": "Continue",
+  "composer.cancel": "Stop",
+  "composer.waiting": "Waiting for the reply to:",
+  "composer.stale": "Saved in another tab: ",
+  "composer.unsaved": "Not saved; kept in this tab, retrying.",
+  "composer.attachments": "Attachments",
+  "keys.composer.submit": "Send the message (Enter)",
+  "keys.composer.newline": "Start a new line"
 }
