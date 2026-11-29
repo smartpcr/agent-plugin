@@ -36,9 +36,10 @@ func ok[T any](v T, err error) T {
 // recorded is a session s1 on a sqlite store in a temp home: two turns, the
 // first with a user message and a markdown reply carrying script.
 type recorded struct {
-	st *sqlite.Store
-	h  session.Handle
-	q  *query.Service
+	st    *sqlite.Store
+	h     session.Handle
+	q     *query.Service
+	warns []string
 }
 
 func record(t *testing.T) *recorded {
@@ -84,12 +85,21 @@ func (r *recorded) turns(t *testing.T) {
 	r.user(t, "u2", "again")
 }
 
-func (r *recorded) svc(db kv.DB) *Service {
-	o := Options{Query: func() (*query.Service, bool) { return r.q, true }}
+// svc is a Service over r's log, on db when given, with defs defined too; its
+// warnings are kept in r.warns.
+func (r *recorded) svc(db kv.DB, defs ...NodeDef) *Service {
+	o := Options{
+		Query: func() (*query.Service, bool) { return r.q, true },
+		Warn:  func(format string, args ...any) { r.warns = append(r.warns, fmt.Sprintf(format, args...)) },
+	}
 	if db != nil {
 		o.DB = func() (kv.DB, bool) { return db, true }
 	}
-	return New(o)
+	s := New(o)
+	for _, d := range defs {
+		ok(s.Define(d))
+	}
+	return s
 }
 
 // dom is the htmx swap model the stream drives: the page's markup, with each
@@ -184,22 +194,24 @@ func (d *dom) render(t *testing.T, id string) string {
 	return b.String()
 }
 
-// Page and stream agree (TC-12g): the page drawn before the session's events,
-// with every event's fragments swapped in, is the page drawn after them.
-func TestPageAndStreamAgree(t *testing.T) {
+// agree records script after drawing the empty page, swaps every event's
+// fragments into that page and checks it against the page drawn after the
+// script, both with defs defined; it returns the #transcript markup.
+func agree(t *testing.T, script func(*recorded, *testing.T), defs ...NodeDef) string {
+	t.Helper()
 	r := record(t)
-	live := r.svc(nil)
+	live := r.svc(nil, defs...)
 	first := ok(live.Page(bg, ui.Req{}, "s1"))
 	if first.Cursor != 0 {
 		t.Fatalf("empty session cursor %d", first.Cursor)
 	}
 	streamed := newDOM(t, first.Main)
-	r.turns(t)
+	script(r, t)
 	obs := ok(r.q.Observe(bg, "s1", query.Window{}))
 	for _, rec := range obs.Events {
 		streamed.swap(t, live.Events(ui.Req{}, []stream.Event{{Name: "session", ID: fmt.Sprintf("s1:%d", rec.Seq), Record: rec}}))
 	}
-	final := ok(r.svc(nil).Page(bg, ui.Req{}, "s1"))
+	final := ok(r.svc(nil, defs...).Page(bg, ui.Req{}, "s1"))
 	paged := newDOM(t, final.Main)
 	got := paged.render(t, "transcript")
 	if s := streamed.render(t, "transcript"); s != got {
@@ -211,6 +223,13 @@ func TestPageAndStreamAgree(t *testing.T) {
 			t.Errorf("%s cursor %s, want %s", name, c, want)
 		}
 	}
+	return got
+}
+
+// Page and stream agree (TC-12g): the page drawn before the session's events,
+// with every event's fragments swapped in, is the page drawn after them.
+func TestPageAndStreamAgree(t *testing.T) {
+	got := agree(t, (*recorded).turns)
 	golden.Assert(t, "transcript", strings.ReplaceAll(got, "</article>", "</article>\n"))
 }
 

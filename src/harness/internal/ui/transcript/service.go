@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,9 @@ type Options struct {
 	// Page bounds the first page: at least PageMinMessages across PageMinTurns
 	// turns, at most PageMaxMessages; unset fields take their defaults.
 	Page conversation.Config
+	// Warn reports what the projection could not fold or draw (a failed fold
+	// with its cause, an update before its start); nil drops the reports.
+	Warn func(format string, args ...any)
 }
 
 // ErrUnavailable is a call made while the session query is not loaded.
@@ -81,18 +85,37 @@ func (s *Service) lock(sid string) *sync.Mutex {
 	return mu.(*sync.Mutex)
 }
 
+func (s *Service) warn(err error) {
+	if s.o.Warn != nil && err != nil {
+		s.o.Warn("%v", err)
+	}
+}
+
 // maxMoves is how often a fold retries after another writer moved the mark.
 const maxMoves = 8
 
-// catchUp folds sid's log into the projection up to target (exclusive).
+// catchUp folds sid's log into the projection up to target (exclusive). A
+// projection folded with other node definitions (a kind registered, removed
+// or given a new Version since) is dropped and folded again from the start.
 func (s *Service) catchUp(ctx context.Context, q *query.Service, b backend, sid string, target event.Seq) error {
 	mu := s.lock(sid)
 	mu.Lock()
 	defer mu.Unlock()
+	defs := s.reg.signature()
 	for moves := 0; ; {
 		var at mark
 		if err := b.view(ctx, sid, func(c cut) (err error) { at, err = c.mark(); return err }); err != nil {
 			return err
+		}
+		if at.Defs != defs {
+			if err := b.reset(ctx, sid, at, defs); errors.Is(err, errMoved) {
+				if moves++; moves > maxMoves {
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
+			continue
 		}
 		if at.Next >= target {
 			return nil
@@ -175,15 +198,25 @@ func (s *Service) foldBatch(ctx context.Context, b backend, sid string, at mark,
 			}
 		}
 		if st.err != nil {
-			put(Row{Session: sid, NodeKey: failedKey(ev.Seq()), Kind: failedKind, Seq: ev.Seq(), Last: ev.Seq(), Turn: turn, Body: failedState(ev)})
+			s.warn(fmt.Errorf("%w (seq %d of %s)", st.err, ev.Seq(), sid))
+			put(Row{Session: sid, NodeKey: failedKey(ev.Seq()), Kind: failedKind, Seq: ev.Seq(), Last: ev.Seq(), Turn: turn, Body: failedState(ev, st.err)})
 			continue
 		}
 		for _, m := range st.ms {
 			r, ok := pending[m.key]
+			if err := lifecycle(m, ok); err != nil {
+				s.warn(fmt.Errorf("%w (seq %d of %s)", err, ev.Seq(), sid))
+				continue
+			}
 			if !ok {
 				r = Row{Session: sid, NodeKey: m.key, Kind: m.def.Kind, Seq: ev.Seq(), Turn: turn}
 			}
-			r.Body, r.Last = fold(m.def, r.Body, ev), ev.Seq()
+			var cause error
+			r.Body, cause = fold(m.def, r.Body, ev)
+			r.Last = ev.Seq()
+			if cause != nil {
+				s.warn(fmt.Errorf("%w (session %s)", cause, sid))
+			}
 			put(r)
 		}
 	}
@@ -191,7 +224,7 @@ func (s *Service) foldBatch(ctx context.Context, b backend, sid string, at mark,
 	for _, k := range order {
 		rows = append(rows, pending[k])
 	}
-	return rows, mark{Turn: turn}, nil
+	return rows, mark{Turn: turn, Defs: at.Defs}, nil
 }
 
 func failedKey(seq event.Seq) NodeKey { return NodeKey(fmt.Sprintf("%s:%d", failedKind, seq)) }
@@ -207,6 +240,7 @@ func (s *Service) stateAt(ctx context.Context, q *query.Service, r Row, n event.
 		return r.Body, nil
 	}
 	var st State
+	started := false
 	for from := r.Seq; from <= n; {
 		o, err := q.Observe(ctx, session.ID(r.Session), query.Window{From: from, Limit: int(min(n+1-from, query.MaxWindow))})
 		if err != nil {
@@ -218,9 +252,12 @@ func (s *Service) stateAt(ctx context.Context, q *query.Service, r Row, n event.
 			}
 			ev := event.Of(rec)
 			ms, _ := s.reg.matches(ev)
-			if slices.ContainsFunc(ms, func(m match) bool { return m.key == r.NodeKey }) {
-				st = fold(d, st, ev)
+			i := slices.IndexFunc(ms, func(m match) bool { return m.key == r.NodeKey })
+			if i < 0 || lifecycle(ms[i], started) != nil {
+				continue
 			}
+			st, _ = fold(d, st, ev)
+			started = true
 		}
 		if len(o.Events) == 0 || o.Next <= from {
 			break
@@ -266,14 +303,14 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 			return err
 		}
 		msgs, turns := 0, map[int]bool{}
-		if err := c.desc(at.Next, func(r Row) bool {
+		if err := c.desc(at.Next, whole(func(r Row) bool {
 			rows = append(rows, r)
 			turns[r.Turn] = true
 			if isMessage(r.Kind) {
 				msgs++
 			}
 			return msgs < s.page.PageMaxMessages && (msgs < s.page.PageMinMessages || len(turns) < s.page.PageMinTurns)
-		}); err != nil || len(rows) == 0 {
+		})); err != nil || len(rows) == 0 {
 			return err
 		}
 		return c.desc(rows[len(rows)-1].Seq, func(Row) bool { more = true; return false })
@@ -288,6 +325,26 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 	}
 	main, err := pageView.HTML(env, data)
 	return Page{Main: main, Cursor: at.Next}, err
+}
+
+// whole is each until it stops, then every further row at the seq where it
+// stopped: a window never splits the nodes sharing a start seq, so the next
+// window's strict cursor skips none of them.
+func whole(each func(Row) bool) func(Row) bool {
+	stopped, at := false, event.Seq(0)
+	return func(r Row) bool {
+		if stopped {
+			if r.Seq != at {
+				return false
+			}
+			each(r)
+			return true
+		}
+		if !each(r) {
+			stopped, at = true, r.Seq
+		}
+		return true
+	}
 }
 
 // WindowMode is how a History window is chosen.
@@ -329,7 +386,7 @@ func (s *Service) History(ctx context.Context, env ui.Req, sid session.ID, w Win
 	var more bool
 	err = b.view(ctx, string(sid), func(c cut) error {
 		take := func(dst *[]Row, n int) func(Row) bool {
-			return func(r Row) bool { *dst = append(*dst, r); return len(*dst) < n }
+			return whole(func(r Row) bool { *dst = append(*dst, r); return len(*dst) < n })
 		}
 		var older, newer []Row
 		switch w.Mode {
@@ -346,8 +403,10 @@ func (s *Service) History(ctx context.Context, env ui.Req, sid session.ID, w Win
 					return err
 				}
 			}
-			if err := c.asc(w.Seq, take(&newer, limit-len(older))); err != nil {
-				return err
+			if n := limit - len(older); n > 0 {
+				if err := c.asc(w.Seq, take(&newer, n)); err != nil {
+					return err
+				}
 			}
 		default:
 			if err := c.asc(w.Seq, take(&newer, limit)); err != nil {
@@ -402,38 +461,39 @@ func sessionOf(e stream.Event) string {
 // fragment is the fragments of one record of sid.
 func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event.Event) []ui.SafeHTML {
 	n := ev.Seq()
-	broken := func() []ui.SafeHTML {
-		r := Row{Session: sid, NodeKey: failedKey(n), Kind: failedKind, Seq: n, Last: n, Body: failedState(ev)}
+	broken := func(err error) []ui.SafeHTML {
+		s.warn(fmt.Errorf("transcript: seq %d of %s not drawn: %w", n, sid, err))
+		r := Row{Session: sid, NodeKey: failedKey(n), Kind: failedKind, Seq: n, Last: n, Body: failedState(ev, err)}
 		return []ui.SafeHTML{must(appendView.HTML(env, s.node(env, r, false)))}
 	}
 	q, err := s.query()
 	if err != nil {
-		return broken()
+		return broken(err)
 	}
 	b := s.backend()
 	if err := s.catchUp(ctx, q, b, sid, n+1); err != nil {
-		return broken()
+		return broken(err)
 	}
 	ms, err := s.reg.matches(ev)
-	keys := make([]NodeKey, 0, len(ms))
-	for _, m := range ms {
-		keys = append(keys, m.key)
-	}
+	slices.SortFunc(ms, func(a, b match) int { return cmp.Compare(a.key, b.key) })
 	if err != nil {
-		keys = []NodeKey{failedKey(n)}
+		ms = []match{{key: failedKey(n), role: Start}}
 	}
 	var out []ui.SafeHTML
-	for _, k := range keys {
+	for _, m := range ms {
 		var r Row
 		var ok bool
-		if err := b.view(ctx, sid, func(c cut) (err error) { r, ok, err = c.get(k); return err }); err != nil {
-			return broken()
+		if err := b.view(ctx, sid, func(c cut) (err error) { r, ok, err = c.get(m.key); return err }); err != nil {
+			return broken(err)
 		}
-		if !ok || r.Seq > n {
+		// A start draws its node's first element; an update replaces it. A
+		// match the fold did not take (an update before its start, a second
+		// start) draws nothing.
+		if !ok || r.Seq > n || (m.role == Start) != (r.Seq == n) {
 			continue
 		}
 		if r.Body, err = s.stateAt(ctx, q, r, n); err != nil {
-			return broken()
+			return broken(err)
 		}
 		r.Last = min(r.Last, n)
 		if r.Seq == n {
@@ -448,18 +508,35 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 // Live is the in-flight attempt's frame; the live element is a later step.
 func (s *Service) Live(ui.Req, session.ID, stream.LiveTail) ui.SafeHTML { return ui.SafeHTML{} }
 
-// Body is one lazy part of node k of sid, from its definition's Body.
-func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKey, part string) (ui.SafeHTML, error) {
+// Body is one lazy part of node k of sid as of at, the requesting page's cut
+// (its Cursor): evidence at or after at is ignored, and the projection is
+// folded up to at first, so a body needs no page drawn before it.
+func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKey, part string, at event.Seq) (ui.SafeHTML, error) {
+	q, err := s.query()
+	if err != nil {
+		return ui.SafeHTML{}, err
+	}
+	b := s.backend()
+	if err := s.catchUp(ctx, q, b, string(sid), at); err != nil {
+		return ui.SafeHTML{}, err
+	}
 	var r Row
 	var ok bool
-	if err := s.backend().view(ctx, string(sid), func(c cut) (err error) { r, ok, err = c.get(k); return err }); err != nil {
+	if err := b.view(ctx, string(sid), func(c cut) (err error) { r, ok, err = c.get(k); return err }); err != nil {
 		return ui.SafeHTML{}, err
 	}
 	d, found := s.reg.def(r.Kind)
-	if !ok || !found || d.Body == nil {
-		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s has no part %q", k, sid, part)
+	if !ok || r.Seq >= at || !found || d.Body == nil {
+		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s has no part %q at %d", k, sid, part, at)
 	}
-	return d.Body(r.Body, part, env)
+	st, err := s.stateAt(ctx, q, r, at-1)
+	if err != nil {
+		return ui.SafeHTML{}, err
+	}
+	if f, bad := isFailed(st); bad {
+		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s failed at %s seq %d", k, sid, f.Failed, f.Seq)
+	}
+	return d.Body(st, part, env)
 }
 
 // must is h, or the error drawn as nothing: the views' data is the package's

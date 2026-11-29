@@ -24,6 +24,8 @@ const (
 
 type (
 	nodeData struct {
+		// ID is the element id, from the node key (domID).
+		ID        string
 		Kind      string
 		Seq, Turn int64
 		Shell     ui.SafeHTML
@@ -65,7 +67,7 @@ type (
 )
 
 var views = template.Must(kit.Template("transcript").Parse(
-	`{{define "transcript/node"}}<article id="t-{{.Seq}}" class="t-node{{if .Failed}} t-failed{{end}}" data-kind="{{.Kind}}" data-seq="{{.Seq}}" data-turn="{{.Turn}}"{{if .Failed}} data-type="{{.Failed}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+	`{{define "transcript/node"}}<article id="{{.ID}}" class="t-node{{if .Failed}} t-failed{{end}}" data-kind="{{.Kind}}" data-seq="{{.Seq}}" data-turn="{{.Turn}}"{{if .Failed}} data-type="{{.Failed}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>` +
 		`{{if .Failed}}<p class="t-failed-text">{{t "transcript.failed"}}</p>{{else}}{{.Shell.HTML}}{{end}}</article>{{end}}` +
 		`{{define "transcript/append"}}<div hx-swap-oob="beforeend:#transcript">{{template "transcript/node" .}}</div>{{end}}` +
 		`{{define "transcript/cursor"}}<div id="stream-cursor" hidden data-after="{{.After}}"{{if .OOB}} hx-swap-oob="true"{{end}}></div>{{end}}` +
@@ -104,10 +106,26 @@ func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
 	return out
 }
 
+// domID is node key k as an element id: "t-" and k with every byte but
+// [A-Za-z0-9-] written "_xx" in hex, so distinct keys have distinct ids.
+func domID(k NodeKey) string {
+	var b strings.Builder
+	b.WriteString("t-")
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "_%02x", c)
+		}
+	}
+	return b.String()
+}
+
 // node is r drawn by its definition; a failed fold, a kind no longer
 // registered or a View that panics is the one "could not render" row.
 func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
-	n = nodeData{Kind: r.Kind, Seq: int64(r.Seq), Turn: int64(r.Turn), OOB: oob}
+	n = nodeData{ID: domID(r.NodeKey), Kind: r.Kind, Seq: int64(r.Seq), Turn: int64(r.Turn), OOB: oob}
 	if f, ok := isFailed(r.Body); ok {
 		n.Failed = f.Failed
 		return n
@@ -119,6 +137,7 @@ func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
 	}
 	defer func() {
 		if p := recover(); p != nil {
+			s.warn(fmt.Errorf("transcript: %s view of %s: %v", r.Kind, r.NodeKey, p))
 			n.Shell, n.Failed = ui.SafeHTML{}, r.Kind
 		}
 	}()

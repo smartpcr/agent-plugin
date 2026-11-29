@@ -35,7 +35,7 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 // hub's renderer as an effect, so unloading it uninstalls it.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
-	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page()})
+	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf})
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

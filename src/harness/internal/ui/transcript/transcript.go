@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -61,13 +63,18 @@ type NodeKey string
 type NodeDef struct {
 	// Kind is unique; the namespace of the definition's ids.
 	Kind string
+	// Version names the definition's behaviour: a change of any registered
+	// kind or version folds the projection again from the session's start.
+	Version int
 	// Types are the event types offered to Match; required, no catch-all.
 	Types []string
 	Place Place
 	// Match reads this event only: the node's id, the event's role, whether
 	// the definition claims the event exclusively, and whether it matched.
 	Match func(ev event.Event) (id string, role Role, claim, ok bool)
-	// Fold is pure: evidence in seq order, the start first (prev nil).
+	// Fold is pure: evidence in seq order, the start first (prev nil). An
+	// Update before its node's Start, or a second Start, is not folded and is
+	// reported to Options.Warn.
 	Fold func(prev State, ev event.Event) State
 	// View draws a state; no I/O.
 	View func(s State, env ui.Req) Node
@@ -121,6 +128,19 @@ func (r *registry) def(kind string) (NodeDef, bool) {
 	defer r.mu.RUnlock()
 	d, ok := r.kinds[kind]
 	return d, ok
+}
+
+// signature names the registered kinds and versions; the projection records
+// the signature it was folded with and refolds when it differs.
+func (r *registry) signature() string {
+	r.mu.RLock()
+	parts := make([]string, 0, len(r.kinds))
+	for k, d := range r.kinds {
+		parts = append(parts, strconv.Quote(k)+"@"+strconv.Itoa(d.Version))
+	}
+	r.mu.RUnlock()
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
 }
 
 // match is one definition's match of an event.
@@ -179,14 +199,20 @@ func safeMatch(d NodeDef, ev event.Event) (id string, role Role, claim, ok bool,
 }
 
 // failed is the state of a node whose fold failed: the node is drawn as one
-// "could not render" row naming the event type and seq.
+// "could not render" row naming the event type and seq. Cause is kept for
+// diagnosis and never drawn.
 type failed struct {
 	Failed string    `json:"$failed"`
 	Seq    event.Seq `json:"seq"`
+	Cause  string    `json:"cause,omitempty"`
 }
 
-func failedState(ev event.Event) State {
-	b, _ := json.Marshal(failed{Failed: ev.Type(), Seq: ev.Seq()})
+func failedState(ev event.Event, cause error) State {
+	f := failed{Failed: ev.Type(), Seq: ev.Seq()}
+	if cause != nil {
+		f.Cause = cause.Error()
+	}
+	b, _ := json.Marshal(f)
 	return b
 }
 
@@ -200,21 +226,35 @@ func isFailed(s State) (failed, bool) {
 }
 
 // fold is d.Fold of prev and ev; a panic or a state that is not JSON is a
-// failed state, which later evidence does not change.
-func fold(d NodeDef, prev State, ev event.Event) (s State) {
+// failed state, which later evidence does not change, and its cause.
+func fold(d NodeDef, prev State, ev event.Event) (s State, cause error) {
 	if _, ok := isFailed(prev); ok {
-		return prev
+		return prev, nil
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			s = failedState(ev)
+			cause = fmt.Errorf("transcript: %s fold of %s at seq %d: %v", d.Kind, ev.Type(), ev.Seq(), p)
+			s = failedState(ev, cause)
 		}
 	}()
 	s = d.Fold(prev, ev)
 	if !json.Valid(s) {
-		return failedState(ev)
+		cause = fmt.Errorf("transcript: %s fold of %s at seq %d: the state is not JSON", d.Kind, ev.Type(), ev.Seq())
+		return failedState(ev, cause), cause
 	}
-	return s
+	return s, nil
+}
+
+// lifecycle checks m against its node's lifecycle: a Start creates the node
+// once, an Update needs it started.
+func lifecycle(m match, started bool) error {
+	switch {
+	case m.role == Start && started:
+		return fmt.Errorf("transcript: %s starts again; not folded", m.key)
+	case m.role != Start && !started:
+		return fmt.Errorf("transcript: %s is updated before its start; not folded", m.key)
+	}
+	return nil
 }
 
 // Register adds d as an effect of owner: unloading owner removes it.

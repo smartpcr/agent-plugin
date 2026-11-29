@@ -24,13 +24,15 @@ type Row struct {
 }
 
 // mark is a session's fold position: the seq the projection has folded up to
-// (exclusive) and the turn open there.
+// (exclusive), the turn open there and the registry signature folded with.
 type mark struct {
 	Next event.Seq
 	Turn int
+	Defs string
 }
 
-// cut is one consistent read of a session's projection.
+// cut is one consistent read of a session's projection. Rows come in
+// (seq, node key) order: nodes sharing a start seq in node key order.
 type cut interface {
 	mark() (mark, error)
 	get(key NodeKey) (Row, bool, error)
@@ -47,6 +49,9 @@ type backend interface {
 	// commit writes rows and moves the mark from `from` to `to`; errMoved when
 	// the stored mark is no longer from (another writer folded first).
 	commit(ctx context.Context, sid string, from, to mark, rows []Row) error
+	// reset drops sid's rows and moves the mark from `from` to the start,
+	// folded with defs; errMoved as commit.
+	reset(ctx context.Context, sid string, from mark, defs string) error
 }
 
 var errMoved = errors.New("transcript: the projection moved")
@@ -67,7 +72,7 @@ func (b dbBackend) view(ctx context.Context, sid string, fn func(cut) error) err
 
 func (c txCut) mark() (mark, error) {
 	var m mark
-	err := c.tx.QueryRowContext(c.ctx, `SELECT next_seq, turn FROM transcript_fold WHERE session = ?`, c.sid).Scan(&m.Next, &m.Turn)
+	err := c.tx.QueryRowContext(c.ctx, `SELECT next_seq, turn, defs FROM transcript_fold WHERE session = ?`, c.sid).Scan(&m.Next, &m.Turn, &m.Defs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mark{}, nil
 	}
@@ -104,7 +109,7 @@ func (c txCut) get(key NodeKey) (Row, bool, error) {
 }
 
 func (c txCut) desc(before event.Seq, each func(Row) bool) error {
-	rows, err := c.tx.QueryContext(c.ctx, `SELECT `+rowColumns+` FROM transcript_node WHERE session = ? AND seq < ? ORDER BY seq DESC`, c.sid, int64(before))
+	rows, err := c.tx.QueryContext(c.ctx, `SELECT `+rowColumns+` FROM transcript_node WHERE session = ? AND seq < ? ORDER BY seq DESC, node_key DESC`, c.sid, int64(before))
 	if err != nil {
 		return err
 	}
@@ -112,7 +117,7 @@ func (c txCut) desc(before event.Seq, each func(Row) bool) error {
 }
 
 func (c txCut) asc(from event.Seq, each func(Row) bool) error {
-	rows, err := c.tx.QueryContext(c.ctx, `SELECT `+rowColumns+` FROM transcript_node WHERE session = ? AND seq >= ? ORDER BY seq`, c.sid, int64(from))
+	rows, err := c.tx.QueryContext(c.ctx, `SELECT `+rowColumns+` FROM transcript_node WHERE session = ? AND seq >= ? ORDER BY seq, node_key`, c.sid, int64(from))
 	if err != nil {
 		return err
 	}
@@ -135,8 +140,26 @@ ON CONFLICT (session, node_key) DO UPDATE SET kind = excluded.kind, seq = exclud
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO transcript_fold (session, next_seq, turn) VALUES (?, ?, ?)
-ON CONFLICT (session) DO UPDATE SET next_seq = excluded.next_seq, turn = excluded.turn`, sid, int64(to.Next), to.Turn)
+		_, err = tx.ExecContext(ctx, `INSERT INTO transcript_fold (session, next_seq, turn, defs) VALUES (?, ?, ?, ?)
+ON CONFLICT (session) DO UPDATE SET next_seq = excluded.next_seq, turn = excluded.turn, defs = excluded.defs`, sid, int64(to.Next), to.Turn, to.Defs)
+		return err
+	})
+}
+
+func (b dbBackend) reset(ctx context.Context, sid string, from mark, defs string) error {
+	return b.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		now, err := txCut{ctx, tx, sid}.mark()
+		if err != nil {
+			return err
+		}
+		if now != from {
+			return errMoved
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM transcript_node WHERE session = ?`, sid); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO transcript_fold (session, next_seq, turn, defs) VALUES (?, 0, 0, ?)
+ON CONFLICT (session) DO UPDATE SET next_seq = 0, turn = 0, defs = excluded.defs`, sid, defs)
 		return err
 	})
 }
@@ -178,7 +201,7 @@ func (c memCut) sorted() []Row {
 	for _, r := range c.s.rows {
 		out = append(out, r)
 	}
-	slices.SortFunc(out, func(a, b Row) int { return cmp.Compare(a.Seq, b.Seq) })
+	slices.SortFunc(out, func(a, b Row) int { return cmp.Or(cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.NodeKey, b.NodeKey)) })
 	return out
 }
 
@@ -216,5 +239,19 @@ func (b *memBackend) commit(_ context.Context, sid string, from, to mark, rows [
 		s.rows[r.NodeKey] = r
 	}
 	s.at = to
+	return nil
+}
+
+func (b *memBackend) reset(_ context.Context, sid string, from mark, defs string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[sid]
+	if s == nil {
+		s = &memSession{}
+	}
+	if s.at != from {
+		return errMoved
+	}
+	b.sessions[sid] = &memSession{at: mark{Defs: defs}, rows: map[NodeKey]Row{}}
 	return nil
 }
