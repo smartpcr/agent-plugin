@@ -16,6 +16,8 @@
 #                      TC-04a, TC-10s).
 #   conversation-commands
 #                      Stage 2.7: conversation commands (TC-05s, M3-C-10).
+#   stream-resume      Stage 2.6: stream resume, reset and restart (DH-T-API-20,
+#                      DH-T-API-21, TC-04s, TC-14g).
 #
 # Setup type compose, service-backed and self-provisioned: service:loopback-http is
 # the M2 listener tests' own 127.0.0.1:0 sockets, service:go-toolchain the runner's
@@ -44,6 +46,7 @@ on:
       - src/harness/internal/llm/**
       - src/harness/internal/tools/**
       - src/harness/internal/testkit/**
+      - src/harness/internal/boot/profile/**
       # The jobs run with GOWORK=off, so cordis (github.com/smartpcr/agent-plugin/src/go)
       # resolves from the pinned revision in go.mod/go.sum; a cordis change reaches these
       # jobs only through a pin bump in these two files.
@@ -373,5 +376,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-19-conversation-commands-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  stream-resume:
+    name: DH-S-19 stream resume reset and restart (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Stream resume reset and restart scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-19-stream-resume-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_resume_reset_and_restart$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Resume_by_Last-Event-ID_misses_nothing_and_repeats_nothing Resume_after_a_host_restart Burst_answers_429_with_Retry-After Composed_web_profile_pins_the_stream_entry; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_resume_reset_and_restart/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-19-stream-resume-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn

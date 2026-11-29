@@ -16,6 +16,8 @@
 #                      TC-04a, TC-10s).
 #   conversation_commands
 #                      Stage 2.7: conversation commands (TC-05s, M3-C-10).
+#   stream_resume      Stage 2.6: stream resume, reset and restart (DH-T-API-20,
+#                      DH-T-API-21, TC-04s, TC-14g).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
 # self-provisioned: service:loopback-http is the M2 listener tests' own
@@ -320,3 +322,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-conversation-commands-$(image)
+
+  - job: stream_resume
+    displayName: DH-S-19 stream resume reset and restart (DH-T-API-20, DH-T-API-21, TC-04s, TC-14g)
+    timeoutInMinutes: 20
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_resume_reset_and_restart$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-stream-resume.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Resume_by_Last-Event-ID_misses_nothing_and_repeats_nothing Resume_after_a_host_restart Burst_answers_429_with_Retry-After Composed_web_profile_pins_the_stream_entry; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_resume_reset_and_restart/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Stream resume reset and restart scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-stream-resume-$(image)
