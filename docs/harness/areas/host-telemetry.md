@@ -284,6 +284,18 @@ Validation is strict decoding plus: `Bind` is one address literal and not unspec
 | A listing is cancelled or a directory is unreadable | The scan stops with the request; `directory-unreadable` with the path | Nothing was created |
 | A launcher is missing or exits early | That entry is re-resolved once and dropped if nothing proves it; the route answers a typed error | No retry of the launch |
 
+### 6.4 Implementation notes
+
+- **`diag.Go(ctx, source, fn)`** (`internal/host/diag/recover.go`) runs `fn` in a new goroutine whose panic is the launch's fatal error. It reads the fatal path (`diag.Key`) and the app (`launch.AppKey`) from `ctx` on the calling goroutine. A recovered value becomes a `*diag.PanicError` holding the value and that goroutine's stack; a `runtime.Error`, such as a nil dereference or a fault under `debug.SetPanicOnFault`, is its cause through `Unwrap`. `diag.Go` passes it to `(*Path).Fatal` with `source`, which writes one owner-only report under `<home>/reports` and names it on standard error. It then gives the app the same fatal stop `boot.Run` ends in after its own recover (`launch.Fatal`, status `output.Fatal`, 70), so the tree unloads within `FatalReleaseTimeout` and the process exits non-zero. The stop runs even when an earlier error was the one reported. A `ctx` without a fatal path re-panics with the error and leaves it to the runtime's crash output. Unit tests replace the stop through the package seam `fatalStop`.
+- **Product goroutines are not migrated.** In this story only the crash component calls `diag.Go`; moving product goroutines onto it is follow-up work (R-4, TS-R-4). Until then, a panic in a product goroutine ends the process through the runtime's crash output (`run/crash.txt`) as before, with no report under `reports/`.
+- **`diag.crashtest`** (`internal/host/diag/crashtest`, `//go:build testhook`) is the test-only component of [DH-E-HOST-4](#dh-e-host-4). Only `internal/boot/builtin/testhook.go` registers it, under the catalogue family `diag`. A release build neither lists it nor depends on its package (INV-G3): a test runs `go list -tags= -deps ./cmd/dsh` and reads the release `catalog.golden` to check this.
+- Its config is `{failure: load|panic|fault, delay: <duration>}`. Decoding refuses any other `failure`, a negative `delay` or a numeric `delay` with a `cordis.ConfigError` that names the allowed values; the entry is then not active.
+  - `load` fails its construct. Boot only warns when an entry that no profile requires fails to load, so the component first reports `ErrLoad` through the injected fatal path and gives the app the fatal stop: one report, exit 70.
+  - `panic` panics in a `diag.Go` goroutine after `delay`.
+  - `fault` sets `debug.SetPanicOnFault(true)` in a `diag.Go` goroutine after `delay` and reads a page that no memory backs (a `PROT_NONE` mapping on Unix, a `MEM_RESERVE`/`PAGE_NOACCESS` reservation on Windows). The read raises a `runtime.Error` that is reported like a panic.
+  - Twelve `load` runs on one home leave `diag.MaxReports` (10) reports, because `Fatal` prunes the oldest.
+- **`DSH_SCENARIO_HOST4_LAYER`** is the headless profile layer `- insert: [{id: crash, name: diag.crashtest, config: {failure: "{failure}"}}]`, with `{failure}` set to `load`, `panic` or `fault` for each leg. The legs run on the `testhook` build of the commit under test (`go build -tags testhook ./cmd/dsh`). The built-binary tests in `crashtest/crash_test.go` drive each leg and the twelve-failure leg that way on a temp home.
+
 ## 7. Decisions
 
 <a id="dh-adr-host-1"></a>
