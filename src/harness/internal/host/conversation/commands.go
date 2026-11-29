@@ -204,30 +204,66 @@ func (c *commands) Prompt(ctx context.Context, r PromptRequest) (Receipt, error)
 
 // Continue admits an empty message with source retry: only when the last turn
 // failed with a continuable code, the agent is idle and nothing is pending. A
-// repeat of the last Continue answers its first receipt.
+// repeat of the last Continue answers its first receipt. The decision is read
+// from the fold first, so a refused or repeated Continue on a closed session
+// never resumes it.
 func (c *commands) Continue(ctx context.Context, r ContinueRequest) (Receipt, error) {
 	if r.RequestID == "" {
 		return Receipt{}, errorf(CodeInvalid, "a continue carries a request id")
+	}
+	c.contMu.Lock()
+	defer c.contMu.Unlock()
+	if err := c.rootSession(ctx, r.Session); err != nil {
+		return Receipt{}, err
+	}
+	if rc, done, err := c.decideContinue(ctx, r); done || err != nil {
+		return rc, err
 	}
 	a, err := c.live(ctx, r.Session)
 	if err != nil {
 		return Receipt{}, err
 	}
-	c.contMu.Lock()
-	defer c.contMu.Unlock()
-	cont, err := c.Continuation(ctx, r.Session)
-	if err != nil {
-		return Receipt{}, err
+	// Resuming may have changed the fold: decide again on the live agent.
+	if rc, done, err := c.decideContinue(ctx, r); done || err != nil {
+		return rc, err
 	}
-	switch {
-	case cont.LastRetry == r.RequestID:
-		return Receipt{Session: r.Session, Message: r.RequestID, Seq: cont.RetrySeq, Duplicate: true}, nil
-	case !cont.Offered():
-		return Receipt{}, errorf(CodeNotContinuable, "session %q: the last turn did not fail with a continuable code, or input is pending", r.Session)
-	case a.Status() != agent.StatusIdle:
+	if a.Status() != agent.StatusIdle {
 		return Receipt{}, errorf(CodeNotContinuable, "session %q is running a turn", r.Session)
 	}
 	return send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: r.RequestID, Source: SourceRetry, By: r.By})
+}
+
+// decideContinue reads r.Session's continuation: done with the first receipt
+// for a repeat, with ErrNotContinuable when none is offered, else not done.
+func (c *commands) decideContinue(ctx context.Context, r ContinueRequest) (Receipt, bool, error) {
+	cont, err := c.Continuation(ctx, r.Session)
+	if err != nil {
+		return Receipt{}, true, err
+	}
+	switch {
+	case cont.LastRetry == r.RequestID:
+		return Receipt{Session: r.Session, Message: r.RequestID, Seq: cont.RetrySeq, Duplicate: true}, true, nil
+	case !cont.Offered():
+		return Receipt{}, true, errorf(CodeNotContinuable, "session %q: the last turn did not fail with a continuable code, or input is pending", r.Session)
+	}
+	return Receipt{}, false, nil
+}
+
+// rootSession is ErrSubagent when id, live or stored, is a subagent's session;
+// it never resumes id.
+func (c *commands) rootSession(ctx context.Context, id session.ID) error {
+	if a, ok := c.o.Agents.Get(id); ok {
+		_, err := rootOnly(id, a.Session().Header(), a)
+		return err
+	}
+	rs, release, err := c.o.Sessions.OpenRead(ctx, id)
+	if err != nil {
+		return err
+	}
+	hdr := rs.Header()
+	release()
+	_, err = rootOnly(id, hdr, nil)
+	return err
 }
 
 func send(ctx context.Context, a agent.Agent, list agent.List, m agent.InboxMessage) (Receipt, error) {
