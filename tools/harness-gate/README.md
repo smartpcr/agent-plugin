@@ -303,17 +303,21 @@ template argument of `expand` counts, and only the base argument of a
 `Join`/`...Path` call, so `{profile}` names and joined names stay `text`. Layer
 values are decoded by the real `profile.ParseLayer` through
 `go -C src/harness run ./internal/testkit/layercheck` (JSON `[{name,text}]` on
-stdin). Templates parse as shell, and every `dsh` command path in a template must
-exist in `internal/cli/tree.go`. A name read by two kinds, a name no scenario
+stdin). Templates parse as shell, and every `dsh` command in a template must be
+a runnable command of `internal/cli/tree.go` (one with a `run` handler); stopping
+at a group such as `dsh config` is a finding. A name read by two kinds, a name no scenario
 reads, and a value of the wrong shape fail the test. The fixtures cover a path
 given to a layer-text reader, YAML given to a layer-file reader, a template naming
-`dsh serve`, an unread name and a conflicting pair of readers.
+`dsh serve`, `dsh config disable` (a group, not a command) beside a valid
+`dsh config show`, a `TOOLCHAIN1_DIR` other than the pending canonical directory,
+an unread name and a conflicting pair of readers.
 
 Some committed values wait for code that is not built:
 
 - `TOOLCHAIN1_RECORD`/`_REPLAY` run `dsh-replay`, and `TOOLCHAIN1_DIR` names
   `src/harness/test/replay/testdata/toolchain-1`. Both are built by G3 (stage
-  toolchain record and replay), and the test logs them as pending until G3 merges.
+  toolchain record and replay), and the test logs them as pending until G3 merges;
+  only that exact directory, and only while it does not exist, is pending.
 - `LOADER_START`/`_INSPECT`/`_DISABLE`/`_STOP` and `AGENT3_LOG` exit 2 with a
   message naming the missing driver. DH-E-LOADER-1 needs a probe build whose
   entries print `<id> pid=<pid> starts=<n> config=<json>`, plus serve, stop and
@@ -325,9 +329,10 @@ with `github.com/rhysd/actionlint` (pinned in `go.mod`; self-hosted labels in
 `.github/actionlint.yaml`). It also parses every bash or sh `run:` script with
 `mvdan.cc/sh/v3`, with `${{ }}` replaced. When `shellcheck` is on `PATH`, actionlint
 runs it. `pwsh` steps are parsed by PowerShell's own parser when `pwsh` is on
-`PATH`; otherwise the test logs each one as skipped. Errors name the workflow, job,
+`PATH`; otherwise the test logs each one as skipped. The parser runs from a script
+file (`pwsh -File`) and must report every script it was given. Errors name the workflow, job,
 step and line. Fixtures in `testdata/workflowlint/` cover an unknown runner label,
-a bad `needs` and an unterminated `if`. To run the CLI by hand:
+a bad `needs`, an unterminated `if`, and a valid beside an unclosed pwsh block. To run the CLI by hand:
 `go -C tools/harness-gate tool actionlint -config-file ../../.github/actionlint.yaml ../../.github/workflows/*.yml`.
 
 ## Story entry (`harness-gate entry`)

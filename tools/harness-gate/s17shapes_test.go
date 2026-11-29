@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -349,11 +352,19 @@ var templatePrograms = map[string]bool{"echo": true, "exit": true, "kill": true,
 // them merges; a template naming one is logged, not failed.
 var pendingPrograms = map[string]string{"dsh-replay": "G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay)"}
 
+// pendingPath is a path input whose directory a later gap commits: only Value,
+// and only while it does not exist, is logged instead of failed.
+type pendingPath struct{ Value, Why string }
+
 // pendingPaths are the path inputs whose directory a later gap commits.
-var pendingPaths = map[string]string{"DSH_SCENARIO_TOOLCHAIN1_DIR": "G3 commits src/harness/test/replay/testdata/toolchain-1"}
+var pendingPaths = map[string]pendingPath{"DSH_SCENARIO_TOOLCHAIN1_DIR": {
+	Value: "src/harness/test/replay/testdata/toolchain-1",
+	Why:   "G3 (stage toolchain record and replay) commits it",
+}}
 
 // dshCommands returns every "dsh ..." command path the CLI tree declares
-// (src/harness/internal/cli/tree.go, the Name of each cmdline.Spec).
+// (src/harness/internal/cli/tree.go): true for a command with a run handler,
+// false for a group that only holds children.
 func dshCommands(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, "src", "harness", "internal", "cli", "tree.go"), nil, parser.SkipObjectResolution)
@@ -362,17 +373,39 @@ func dshCommands(t *testing.T, root string) map[string]bool {
 	}
 	out := map[string]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
-		if kv, ok := n.(*ast.KeyValueExpr); ok {
-			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Name" {
-				if v, ok := strLit(kv.Value); ok && strings.HasPrefix(v, "dsh ") {
-					out[v] = true
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		name, runs := "", false
+		for _, el := range lit.Elts {
+			kv, ok := el.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			switch k, _ := kv.Key.(*ast.Ident); {
+			case k == nil:
+			case k.Name == "run":
+				runs = true
+			case k.Name == "spec":
+				if spec, ok := kv.Value.(*ast.CompositeLit); ok {
+					for _, sel := range spec.Elts {
+						if skv, ok := sel.(*ast.KeyValueExpr); ok {
+							if sk, ok := skv.Key.(*ast.Ident); ok && sk.Name == "Name" {
+								name, _ = strLit(skv.Value)
+							}
+						}
+					}
 				}
 			}
 		}
+		if strings.HasPrefix(name, "dsh ") {
+			out[name] = runs
+		}
 		return true
 	})
-	if len(out) == 0 {
-		t.Fatal("no dsh command in the CLI tree")
+	if !slices.Contains(slices.Collect(maps.Values(out)), true) {
+		t.Fatal("no runnable dsh command in the CLI tree")
 	}
 	return out
 }
@@ -403,11 +436,17 @@ func templateFindings(t *testing.T, name, value string, commands map[string]bool
 					i++
 				}
 			}
-			for ; i < len(words) && commands[path+" "+words[i]]; i++ {
+			for ; i < len(words); i++ {
+				if _, known := commands[path+" "+words[i]]; !known {
+					break
+				}
 				path += " " + words[i]
 			}
-			if path == "dsh" {
+			switch runs, known := commands[path]; {
+			case !known:
 				out = append(out, fmt.Sprintf("%s: %q names no command of the dsh CLI tree", name, strings.Join(words, " ")))
+			case !runs:
+				out = append(out, fmt.Sprintf("%s: %q stops at the group %q, which runs no command", name, strings.Join(words, " "), path))
 			}
 		case templatePrograms[prog]:
 		case pendingPrograms[prog] != "":
@@ -546,12 +585,15 @@ func (c shapeCheck) findings(entries []inputs.Entry) []string {
 				out = append(out, fmt.Sprintf("%s: %q is not an identifier", e.Name, e.Value))
 			}
 		case kindPath:
-			if _, err := os.Stat(filepath.Join(c.root, filepath.FromSlash(e.Value))); err != nil {
-				if why := pendingPaths[e.Name]; why != "" {
-					c.t.Logf("%s: %s is not committed yet: %s", e.Name, e.Value, why)
-					continue
-				}
+			_, err := os.Stat(filepath.Join(c.root, filepath.FromSlash(e.Value)))
+			switch p, pending := pendingPaths[e.Name]; {
+			case err == nil:
+			case errors.Is(err, fs.ErrNotExist) && pending && e.Value == p.Value:
+				c.t.Logf("%s: %s is not committed yet: %s", e.Name, e.Value, p.Why)
+			case errors.Is(err, fs.ErrNotExist):
 				out = append(out, fmt.Sprintf("%s: the path %q does not exist", e.Name, e.Value))
+			default:
+				out = append(out, fmt.Sprintf("%s: the path %q cannot be checked: %v", e.Name, e.Value, err))
 			}
 		case kindTemplate:
 			out = append(out, templateFindings(c.t, e.Name, e.Value, c.commands)...)
@@ -585,6 +627,9 @@ func TestS17InputsValueShapes(t *testing.T) {
 		{Name: "DSH_SCENARIO_PREFLIGHT_LAYER", Value: "tools/harness-gate/inputs/s17/sdk1-layer.yml"},
 		{Name: "DSH_SCENARIO_SDK1_LAYER", Value: "[{insert: [{id: route, name: llm.claude-code}]}]"},
 		{Name: "DSH_SCENARIO_AGENT3_LOG", Value: `dsh --home "{home}" serve`},
+		{Name: "DSH_SCENARIO_LOADER_DISABLE", Value: `dsh --home "{home}" config disable --profile {profile} probe-b`},
+		{Name: "DSH_SCENARIO_LOADER_INSPECT", Value: `dsh --home "{home}" config show --profile {profile} --format json`},
+		{Name: "DSH_SCENARIO_TOOLCHAIN1_DIR", Value: "src/harness/test/replay/testdata/not-toolchain-1"},
 		{Name: "DSH_SCENARIO_NOT_READ", Value: "x"},
 	}
 	got := strings.Join(c.findings(fixtures), "\n")
@@ -592,11 +637,16 @@ func TestS17InputsValueShapes(t *testing.T) {
 		"DSH_SCENARIO_PREFLIGHT_LAYER: \"tools/harness-gate/inputs/s17/sdk1-layer.yml\" does not decode",
 		"DSH_SCENARIO_SDK1_LAYER: \"[{insert",
 		"DSH_SCENARIO_AGENT3_LOG: \"dsh --home x serve\" names no command",
+		"DSH_SCENARIO_LOADER_DISABLE: \"dsh --home x config disable --profile x probe-b\" stops at the group \"dsh config\"",
+		"DSH_SCENARIO_TOOLCHAIN1_DIR: the path \"src/harness/test/replay/testdata/not-toolchain-1\" does not exist",
 		"DSH_SCENARIO_NOT_READ: no reader",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("fixture findings lack %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "DSH_SCENARIO_LOADER_INSPECT") {
+		t.Errorf("a runnable config subcommand is a finding:\n%s", got)
 	}
 
 	dir := t.TempDir()

@@ -151,6 +151,17 @@ func shellErrors(scripts []runScript) []string {
 	return out
 }
 
+// pwshParse parses each file argument and prints "parsed|<index>" for it and
+// "error|<index>|<message>" for each parse error; <index> is the file's base name.
+const pwshParse = `foreach ($f in $args) {
+  $i = [IO.Path]::GetFileNameWithoutExtension($f)
+  $e = $null
+  $null = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$e)
+  "parsed|$i"
+  foreach ($x in $e) { "error|$i|$($x.Message)" }
+}
+`
+
 // pwshErrors parses every pwsh or powershell script with the PowerShell parser in
 // one pwsh process and returns one finding per script that does not parse.
 func pwshErrors(t *testing.T, pwsh string, scripts []runScript) []string {
@@ -171,20 +182,38 @@ func pwshErrors(t *testing.T, pwsh string, scripts []runScript) []string {
 	if len(files) == 0 {
 		return nil
 	}
-	cmd := `foreach ($f in $args) { $e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$e); foreach ($x in $e) { "$([IO.Path]::GetFileNameWithoutExtension($f))|$($x.Message)" } }`
-	out, err := exec.Command(pwsh, append([]string{"-NoProfile", "-NonInteractive", "-Command", cmd}, files...)...).CombinedOutput()
+	// -File, not -Command: pwsh passes the words after -Command to the command text,
+	// so $args would be empty and nothing would be parsed.
+	parse := filepath.Join(dir, "parse.ps1")
+	if err := os.WriteFile(parse, []byte(pwshParse), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(pwsh, append([]string{"-NoProfile", "-NonInteractive", "-File", parse}, files...)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("pwsh parser: %v\n%s", err, out)
 	}
 	var found []string
+	parsed := map[int]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		idx, msg, ok := strings.Cut(strings.TrimSpace(line), "|")
+		tag, rest, ok := strings.Cut(strings.TrimSpace(line), "|")
 		if !ok {
 			continue
 		}
-		var n int
-		if _, err := fmt.Sscanf(idx, "%d", &n); err == nil && n < len(named) {
+		idx, msg, _ := strings.Cut(rest, "|")
+		n := -1
+		if _, err := fmt.Sscanf(idx, "%d", &n); err != nil || n < 0 || n >= len(named) {
+			continue
+		}
+		switch tag {
+		case "parsed":
+			parsed[n] = true
+		case "error":
 			found = append(found, fmt.Sprintf("%s: %s", named[n], msg))
+		}
+	}
+	for i, r := range named {
+		if !parsed[i] {
+			t.Fatalf("pwsh parser did not report %s (%s):\n%s", r, files[i], out)
 		}
 	}
 	return found
@@ -228,5 +257,13 @@ func TestWorkflowsLint(t *testing.T) {
 	got := shellErrors(runScripts(t, fixture("unterminated-if.yml")))
 	if len(got) != 1 || !strings.Contains(got[0], "unterminated-if.yml: job check, step Broken script") {
 		t.Errorf("fixture unterminated-if.yml: findings %q, want one naming the workflow, job and step", got)
+	}
+	if pwsh == "" {
+		t.Log("skipped, no pwsh on PATH: fixture pwsh-scripts.yml")
+		return
+	}
+	got = pwshErrors(t, pwsh, runScripts(t, fixture("pwsh-scripts.yml")))
+	if len(got) != 1 || !strings.Contains(got[0], "pwsh-scripts.yml: job check, step Broken pwsh") {
+		t.Errorf("fixture pwsh-scripts.yml: findings %q, want one naming the broken step only", got)
 	}
 }
