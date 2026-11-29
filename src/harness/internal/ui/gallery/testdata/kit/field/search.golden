@@ -1,0 +1,4 @@
+<!-- en -->
+<div class="k-field"><label class="k-field-label" for="gallery-search">Name</label><input class="k-input" type="search" id="gallery-search" name="query" value="" placeholder="Filter"></div>
+<!-- zh -->
+<div class="k-field"><label class="k-field-label" for="gallery-search">名称</label><input class="k-input" type="search" id="gallery-search" name="query" value="" placeholder="筛选"></div>

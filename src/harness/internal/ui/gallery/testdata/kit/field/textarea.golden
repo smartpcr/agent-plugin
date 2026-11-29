@@ -1,0 +1,6 @@
+<!-- en -->
+<div class="k-field"><label class="k-field-label" for="gallery-textarea">Name</label><textarea class="k-input" id="gallery-textarea" name="notes">line one
+line two</textarea></div>
+<!-- zh -->
+<div class="k-field"><label class="k-field-label" for="gallery-textarea">名称</label><textarea class="k-input" id="gallery-textarea" name="notes">line one
+line two</textarea></div>

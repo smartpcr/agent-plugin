@@ -64,7 +64,7 @@ fails the view, which writes nothing. Text is escaped by html/template. */ -}}
 {{- end}}{{end}}
 
 {{define "kit/list-items"}}{{range .}}<li class="k-row"{{if .ID}} id="{{.ID}}"{{end}}>
-{{- if .Href}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Text}}</a>{{else}}{{template "kit/text" .Text}}{{end -}}
+{{- if .Href}}<a{{with .LinkID}} id="{{.}}"{{end}} href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Text}}</a>{{else}}{{template "kit/text" .Text}}{{end -}}
 </li>{{end}}{{end}}
 
 {{define "kit/notice"}}{{check .}}<div class="k-notice"{{if .ID}} id="{{.ID}}"{{end}} data-tone="{{.ToneName}}" role="{{.Role}}"{{if .TitleID}} aria-labelledby="{{.TitleID}}"{{end}}>

@@ -1,0 +1,16 @@
+{{define "gallery/page" -}}
+<section class="gallery" id="gallery" aria-labelledby="gallery-title">
+<h1 id="gallery-title">{{t "gallery.title"}}</h1>
+<p>{{t "gallery.intro"}}</p>
+{{range .Groups -}}
+<section class="gallery-view" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+<h2 id="{{.ID}}-title"><code>{{.View}}</code></h2>
+{{range .States -}}
+<figure class="gallery-state" data-state="{{.Name}}"><figcaption><code>{{.Name}}</code></figcaption>
+{{.HTML.HTML}}
+</figure>
+{{end -}}
+</section>
+{{end -}}
+</section>
+{{- end}}

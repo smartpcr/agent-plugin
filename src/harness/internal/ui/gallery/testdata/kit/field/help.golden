@@ -1,0 +1,4 @@
+<!-- en -->
+<div class="k-field"><label class="k-field-label" for="gallery-help">Name</label><input class="k-input" type="text" id="gallery-help" name="name" value="" aria-describedby="gallery-help-help"><p class="k-field-help" id="gallery-help-help">Shown to everyone in the session.</p></div>
+<!-- zh -->
+<div class="k-field"><label class="k-field-label" for="gallery-help">名称</label><input class="k-input" type="text" id="gallery-help" name="name" value="" aria-describedby="gallery-help-help"><p class="k-field-help" id="gallery-help-help">会话中的所有人都能看到。</p></div>

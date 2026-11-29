@@ -1,0 +1,4 @@
+<!-- en -->
+<ul class="k-list" aria-label="Name"><li class="k-row" id="gallery-link-1"><a id="gallery-link-1-link" href="/gallery">Item 1</a></li><li class="k-row" id="gallery-link-2"><a id="gallery-link-2-link" href="/gallery" aria-current="page">Item 2</a></li></ul>
+<!-- zh -->
+<ul class="k-list" aria-label="名称"><li class="k-row" id="gallery-link-1"><a id="gallery-link-1-link" href="/gallery">条目 1</a></li><li class="k-row" id="gallery-link-2"><a id="gallery-link-2-link" href="/gallery" aria-current="page">条目 2</a></li></ul>

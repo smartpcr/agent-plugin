@@ -1,0 +1,215 @@
+<section class="gallery" id="gallery" aria-labelledby="gallery-title">
+<h1 id="gallery-title">组件库</h1>
+<p>每个控件与部件的全部状态。</p>
+<section class="gallery-view" id="gallery-frame-confirm" aria-labelledby="gallery-frame-confirm-title">
+<h2 id="gallery-frame-confirm-title"><code>frame/confirm</code></h2>
+<figure class="gallery-state" data-state="default"><figcaption><code>default</code></figcaption>
+<k-dialog data-island><dialog class="k-dialog" id="gallery-confirm" data-modal open role="alertdialog" aria-labelledby="gallery-confirm-title" aria-describedby="gallery-confirm-desc"><div class="k-dialog-head"><h2 class="k-dialog-title" id="gallery-confirm-title">删除该会话？</h2><form class="k-dialog-close" method="dialog"><button type="submit" id="gallery-confirm-close" class="k-button" data-variant="ghost" data-size="sm" aria-label="关闭"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg></button></form></div><p class="k-dialog-body" id="gallery-confirm-desc">该会话及其历史将被删除。</p><form class="k-dialog-actions" method="post" action="/gallery" data-route="gallery" hx-post="/gallery" hx-target="#main"><input type="hidden" name="_token" value="example"><a class="k-button" id="gallery-confirm-cancel" data-variant="outline" data-size="md" href="/gallery" autofocus>取消</a><button type="submit" id="gallery-confirm-ok" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">运行</span></button></form></dialog></k-dialog>
+</figure>
+<figure class="gallery-state" data-state="danger"><figcaption><code>danger</code></figcaption>
+<k-dialog data-island><dialog class="k-dialog" id="gallery-confirm-danger" data-modal open role="alertdialog" aria-labelledby="gallery-confirm-danger-title" aria-describedby="gallery-confirm-danger-desc"><div class="k-dialog-head"><h2 class="k-dialog-title" id="gallery-confirm-danger-title">删除该会话？</h2><form class="k-dialog-close" method="dialog"><button type="submit" id="gallery-confirm-danger-close" class="k-button" data-variant="ghost" data-size="sm" aria-label="关闭"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg></button></form></div><p class="k-dialog-body" id="gallery-confirm-danger-desc">该会话及其历史将被删除。</p><form class="k-dialog-actions" method="post" action="/gallery" data-route="gallery" hx-post="/gallery" hx-target="#main"><input type="hidden" name="_token" value="example"><a class="k-button" id="gallery-confirm-danger-cancel" data-variant="outline" data-size="md" href="/gallery" autofocus>取消</a><button type="submit" id="gallery-confirm-danger-ok" class="k-button" data-variant="danger" data-size="md"><span class="k-button-label">运行</span></button></form></dialog></k-dialog>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-frame-dialog" aria-labelledby="gallery-frame-dialog-title">
+<h2 id="gallery-frame-dialog-title"><code>frame/dialog</code></h2>
+<figure class="gallery-state" data-state="body"><figcaption><code>body</code></figcaption>
+<k-dialog data-island><dialog class="k-dialog" id="gallery-dialog" data-modal open aria-labelledby="gallery-dialog-title" aria-describedby="gallery-dialog-desc"><div class="k-dialog-head"><h2 class="k-dialog-title" id="gallery-dialog-title">删除该会话？</h2><form class="k-dialog-close" method="dialog"><button type="submit" id="gallery-dialog-close" class="k-button" data-variant="ghost" data-size="sm" aria-label="关闭"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg></button></form></div><p class="k-dialog-body" id="gallery-dialog-desc">该会话及其历史将被删除。</p><p class="k-dialog-actions"><a class="k-button" id="gallery-dialog-back" data-variant="outline" data-size="md" href="/gallery">关闭</a></p></dialog></k-dialog>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-frame-tooltip" aria-labelledby="gallery-frame-tooltip-title">
+<h2 id="gallery-frame-tooltip-title"><code>frame/tooltip</code></h2>
+<figure class="gallery-state" data-state="text"><figcaption><code>text</code></figcaption>
+<k-tip data-island><span class="k-tip" id="gallery-tip" role="tooltip" popover="manual">会话中的所有人都能看到。</span></k-tip>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-badge" aria-labelledby="gallery-kit-badge-title">
+<h2 id="gallery-kit-badge-title"><code>kit/badge</code></h2>
+<figure class="gallery-state" data-state="neutral"><figcaption><code>neutral</code></figcaption>
+<span class="k-badge" data-tone="neutral">名称</span>
+</figure>
+<figure class="gallery-state" data-state="info"><figcaption><code>info</code></figcaption>
+<span class="k-badge" data-tone="info">名称</span>
+</figure>
+<figure class="gallery-state" data-state="success"><figcaption><code>success</code></figcaption>
+<span class="k-badge" data-tone="success">名称</span>
+</figure>
+<figure class="gallery-state" data-state="warning"><figcaption><code>warning</code></figcaption>
+<span class="k-badge" data-tone="warning">名称</span>
+</figure>
+<figure class="gallery-state" data-state="error"><figcaption><code>error</code></figcaption>
+<span class="k-badge" data-tone="error">名称</span>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-button" aria-labelledby="gallery-kit-button-title">
+<h2 id="gallery-kit-button-title"><code>kit/button</code></h2>
+<figure class="gallery-state" data-state="primary"><figcaption><code>primary</code></figcaption>
+<button type="submit" id="gallery-button-primary" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="ghost"><figcaption><code>ghost</code></figcaption>
+<button type="submit" id="gallery-button-ghost" class="k-button" data-variant="ghost" data-size="md"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="outline"><figcaption><code>outline</code></figcaption>
+<button type="submit" id="gallery-button-outline" class="k-button" data-variant="outline" data-size="md"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="toolbar"><figcaption><code>toolbar</code></figcaption>
+<button type="submit" id="gallery-button-toolbar" class="k-button" data-variant="toolbar" data-size="md"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="danger"><figcaption><code>danger</code></figcaption>
+<button type="submit" id="gallery-button-danger" class="k-button" data-variant="danger" data-size="md"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="small"><figcaption><code>small</code></figcaption>
+<button type="submit" id="gallery-button-small" class="k-button" data-variant="primary" data-size="sm"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="icon"><figcaption><code>icon</code></figcaption>
+<button type="submit" id="gallery-button-icon" class="k-button" data-variant="ghost" data-size="md" aria-label="更多操作"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-more-regular"></use></svg></button>
+</figure>
+<figure class="gallery-state" data-state="link"><figcaption><code>link</code></figcaption>
+<a id="gallery-button-link" class="k-button" data-variant="outline" data-size="md" href="/gallery"><span class="k-button-label">运行</span></a>
+</figure>
+<figure class="gallery-state" data-state="current"><figcaption><code>current</code></figcaption>
+<a id="gallery-button-current" class="k-button" data-variant="ghost" data-size="md" aria-current="page" href="/gallery"><span class="k-button-label">运行</span></a>
+</figure>
+<figure class="gallery-state" data-state="request"><figcaption><code>request</code></figcaption>
+<form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><button type="submit" id="gallery-button-request" class="k-button" data-variant="primary" data-size="md"><span class="k-button-label">运行</span></button></form>
+</figure>
+<figure class="gallery-state" data-state="opens"><figcaption><code>opens</code></figcaption>
+<button type="button" id="gallery-button-opens" class="k-button" data-variant="primary" data-size="md" popovertarget="gallery-dialog"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="disabled"><figcaption><code>disabled</code></figcaption>
+<button type="button" id="gallery-button-disabled" class="k-button" data-variant="primary" data-size="md" aria-disabled="true" aria-describedby="gallery-button-disabled-reason"><span class="k-button-label">运行</span></button><span class="k-reason" id="gallery-button-disabled-reason">会话运行时不可用。</span>
+</figure>
+<figure class="gallery-state" data-state="busy"><figcaption><code>busy</code></figcaption>
+<button type="submit" id="gallery-button-busy" class="k-button" data-variant="primary" data-size="md" aria-busy="true"><span class="k-button-label">运行</span></button>
+</figure>
+<figure class="gallery-state" data-state="pressed"><figcaption><code>pressed</code></figcaption>
+<button type="submit" id="gallery-button-pressed" class="k-button" data-variant="toolbar" data-size="md" aria-pressed="true"><span class="k-button-label">运行</span></button>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-data" aria-labelledby="gallery-kit-data-title">
+<h2 id="gallery-kit-data-title"><code>kit/data</code></h2>
+<figure class="gallery-state" data-state="value"><figcaption><code>value</code></figcaption>
+C:\work\session.jsonl
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-field" aria-labelledby="gallery-kit-field-title">
+<h2 id="gallery-kit-field-title"><code>kit/field</code></h2>
+<figure class="gallery-state" data-state="text"><figcaption><code>text</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-text">名称</label><input class="k-input" type="text" id="gallery-text" name="name" value=""></div>
+</figure>
+<figure class="gallery-state" data-state="help"><figcaption><code>help</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-help">名称</label><input class="k-input" type="text" id="gallery-help" name="name" value="" aria-describedby="gallery-help-help"><p class="k-field-help" id="gallery-help-help">会话中的所有人都能看到。</p></div>
+</figure>
+<figure class="gallery-state" data-state="error"><figcaption><code>error</code></figcaption>
+<div class="k-field" data-invalid="true"><label class="k-field-label" for="gallery-error">名称</label><input class="k-input" type="text" id="gallery-error" name="name" value="" aria-describedby="gallery-error-help gallery-error-error" aria-invalid="true" required><p class="k-field-help" id="gallery-error-help">会话中的所有人都能看到。</p><p class="k-field-error" id="gallery-error-error">请输入名称。</p></div>
+</figure>
+<figure class="gallery-state" data-state="required"><figcaption><code>required</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-required">名称</label><input class="k-input" type="text" id="gallery-required" name="name" value="" required></div>
+</figure>
+<figure class="gallery-state" data-state="disabled"><figcaption><code>disabled</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-disabled-field">名称</label><input class="k-input" type="text" id="gallery-disabled-field" name="name" value="DeepSeek" disabled></div>
+</figure>
+<figure class="gallery-state" data-state="email"><figcaption><code>email</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-email">名称</label><input class="k-input" type="email" id="gallery-email" name="email" value=""></div>
+</figure>
+<figure class="gallery-state" data-state="number"><figcaption><code>number</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-number">名称</label><input class="k-input" type="number" id="gallery-number" name="count" value="3"></div>
+</figure>
+<figure class="gallery-state" data-state="password"><figcaption><code>password</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-password">名称</label><input class="k-input" type="password" id="gallery-password" name="secret"></div>
+</figure>
+<figure class="gallery-state" data-state="search"><figcaption><code>search</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-search">名称</label><input class="k-input" type="search" id="gallery-search" name="query" value="" placeholder="筛选"></div>
+</figure>
+<figure class="gallery-state" data-state="url"><figcaption><code>url</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-url">名称</label><input class="k-input" type="url" id="gallery-url" name="endpoint" value=""></div>
+</figure>
+<figure class="gallery-state" data-state="textarea"><figcaption><code>textarea</code></figcaption>
+<div class="k-field"><label class="k-field-label" for="gallery-textarea">名称</label><textarea class="k-input" id="gallery-textarea" name="notes">line one
+line two</textarea></div>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-icon" aria-labelledby="gallery-kit-icon-title">
+<h2 id="gallery-kit-icon-title"><code>kit/icon</code></h2>
+<figure class="gallery-state" data-state="close"><figcaption><code>close</code></figcaption>
+<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-close-regular"></use></svg>
+</figure>
+<figure class="gallery-state" data-state="copy"><figcaption><code>copy</code></figcaption>
+<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-copy-regular"></use></svg>
+</figure>
+<figure class="gallery-state" data-state="copied"><figcaption><code>copied</code></figcaption>
+<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-check-regular"></use></svg>
+</figure>
+<figure class="gallery-state" data-state="more"><figcaption><code>more</code></figcaption>
+<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-more-regular"></use></svg>
+</figure>
+<figure class="gallery-state" data-state="show-more"><figcaption><code>show-more</code></figcaption>
+<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-chevron-down-regular"></use></svg>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-list" aria-labelledby="gallery-kit-list-title">
+<h2 id="gallery-kit-list-title"><code>kit/list</code></h2>
+<figure class="gallery-state" data-state="items"><figcaption><code>items</code></figcaption>
+<ul class="k-list" aria-label="名称"><li class="k-row">条目 1</li><li class="k-row">条目 2</li></ul>
+</figure>
+<figure class="gallery-state" data-state="ordered"><figcaption><code>ordered</code></figcaption>
+<ol class="k-list" aria-label="名称"><li class="k-row">条目 1</li><li class="k-row">条目 2</li></ol>
+</figure>
+<figure class="gallery-state" data-state="links"><figcaption><code>links</code></figcaption>
+<ul class="k-list" aria-label="名称"><li class="k-row" id="gallery-link-1"><a id="gallery-link-1-link" href="/gallery">条目 1</a></li><li class="k-row" id="gallery-link-2"><a id="gallery-link-2-link" href="/gallery" aria-current="page">条目 2</a></li></ul>
+</figure>
+<figure class="gallery-state" data-state="empty"><figcaption><code>empty</code></figcaption>
+<p class="k-list-empty">暂无内容。</p>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-notice" aria-labelledby="gallery-kit-notice-title">
+<h2 id="gallery-kit-notice-title"><code>kit/notice</code></h2>
+<figure class="gallery-state" data-state="neutral"><figcaption><code>neutral</code></figcaption>
+<div class="k-notice" data-tone="neutral" role="status"><p class="k-notice-body">该会话及其历史将被删除。</p></div>
+</figure>
+<figure class="gallery-state" data-state="info"><figcaption><code>info</code></figcaption>
+<div class="k-notice" id="gallery-info" data-tone="info" role="status" aria-labelledby="gallery-info-title"><p class="k-notice-title" id="gallery-info-title">删除该会话？</p><p class="k-notice-body">该会话及其历史将被删除。</p></div>
+</figure>
+<figure class="gallery-state" data-state="success"><figcaption><code>success</code></figcaption>
+<div class="k-notice" data-tone="success" role="status"><p class="k-notice-body">该会话及其历史将被删除。</p></div>
+</figure>
+<figure class="gallery-state" data-state="warning"><figcaption><code>warning</code></figcaption>
+<div class="k-notice" data-tone="warning" role="status"><p class="k-notice-body">该会话及其历史将被删除。</p></div>
+</figure>
+<figure class="gallery-state" data-state="error"><figcaption><code>error</code></figcaption>
+<div class="k-notice" id="gallery-error-notice" data-tone="error" role="alert" aria-labelledby="gallery-error-notice-title"><p class="k-notice-title" id="gallery-error-notice-title">删除该会话？</p><p class="k-notice-body">请输入名称。</p></div>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-kit-text" aria-labelledby="gallery-kit-text-title">
+<h2 id="gallery-kit-text-title"><code>kit/text</code></h2>
+<figure class="gallery-state" data-state="message"><figcaption><code>message</code></figcaption>
+该会话及其历史将被删除。
+</figure>
+<figure class="gallery-state" data-state="verbatim"><figcaption><code>verbatim</code></figcaption>
+deepseek-chat &lt;v3&gt;
+</figure>
+</section>
+<section class="gallery-view" id="gallery-menu-menu" aria-labelledby="gallery-menu-menu-title">
+<h2 id="gallery-menu-menu-title"><code>menu/menu</code></h2>
+<figure class="gallery-state" data-state="actions"><figcaption><code>actions</code></figcaption>
+<k-menu class="k-menu" data-island><button type="button" class="k-button" id="gallery-menu-open" data-variant="ghost" data-size="md" popovertarget="gallery-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="gallery-menu">更多操作</button><div class="k-menu-pop" id="gallery-menu" popover><ul role="menu" aria-labelledby="gallery-menu-open"><li role="none"><a role="menuitem" class="k-menu-item" id="gallery-menu-link" href="/gallery">条目 1</a></li><li role="none"><form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><button type="submit" role="menuitem" class="k-menu-item" id="gallery-menu-do">条目 2</button></form></li><li role="separator"></li><li role="none"><button type="button" role="menuitem" class="k-menu-item" id="gallery-menu-blocked" aria-disabled="true" aria-describedby="gallery-menu-blocked-why">条目 3</button><span class="k-reason" id="gallery-menu-blocked-why">会话运行时不可用。</span></li></ul></div></k-menu>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-menu-picklist" aria-labelledby="gallery-menu-picklist-title">
+<h2 id="gallery-menu-picklist-title"><code>menu/picklist</code></h2>
+<figure class="gallery-state" data-state="results"><figcaption><code>results</code></figcaption>
+<k-combobox class="k-pick" data-island><form class="k-pick-filter" method="get" action="/gallery"><label class="k-field-label" id="gallery-pick-label" for="gallery-pick-q">名称</label><input type="text" class="k-input" id="gallery-pick-q" name="q" value="" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="true" aria-controls="gallery-pick-list" hx-get="/gallery" hx-trigger="input changed delay:200ms" hx-target="#gallery-pick-list" hx-select="#gallery-pick-list" hx-swap="outerHTML"><button type="submit" class="k-button" id="gallery-pick-filter" data-variant="outline" data-size="sm" data-pick-filter>筛选</button></form><form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><div role="listbox" class="k-listbox" id="gallery-pick-list" aria-labelledby="gallery-pick-label" data-results="2 个结果"><button type="submit" role="option" class="k-option" id="gallery-pick-o0" name="choice" value="deepseek-chat" aria-selected="false">DeepSeek Chat</button><button type="submit" role="option" class="k-option" id="gallery-pick-o1" name="choice" value="deepseek-reasoner" aria-selected="false">DeepSeek Reasoner</button></div></form></k-combobox>
+</figure>
+<figure class="gallery-state" data-state="empty"><figcaption><code>empty</code></figcaption>
+<k-combobox class="k-pick" data-island><form class="k-pick-filter" method="get" action="/gallery"><label class="k-field-label" id="gallery-pick-empty-label" for="gallery-pick-empty-q">名称</label><input type="text" class="k-input" id="gallery-pick-empty-q" name="q" value="" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="true" aria-controls="gallery-pick-empty-list" hx-get="/gallery" hx-trigger="input changed delay:200ms" hx-target="#gallery-pick-empty-list" hx-select="#gallery-pick-empty-list" hx-swap="outerHTML"><button type="submit" class="k-button" id="gallery-pick-empty-filter" data-variant="outline" data-size="sm" data-pick-filter>筛选</button></form><form class="k-action" method="get" action="/gallery" data-route="gallery" hx-get="/gallery" hx-target="#main"><div role="listbox" class="k-listbox" id="gallery-pick-empty-list" aria-labelledby="gallery-pick-empty-label" data-results="0 个结果"></div></form></k-combobox>
+</figure>
+</section>
+<section class="gallery-view" id="gallery-menu-tabs" aria-labelledby="gallery-menu-tabs-title">
+<h2 id="gallery-menu-tabs-title"><code>menu/tabs</code></h2>
+<figure class="gallery-state" data-state="first"><figcaption><code>first</code></figcaption>
+<k-tabs class="k-tabs" data-island><div role="tablist" class="k-tablist" id="gallery-tabs" aria-label="名称"><a role="tab" class="k-tab" id="gallery-tabs-1" href="/gallery" aria-controls="gallery-tabs-1-panel" aria-selected="true">条目 1</a><a role="tab" class="k-tab" id="gallery-tabs-2" href="/gallery" aria-controls="gallery-tabs-2-panel" aria-selected="false">条目 2</a></div><div role="tabpanel" class="k-tabpanel" id="gallery-tabs-1-panel" aria-labelledby="gallery-tabs-1"></div><div role="tabpanel" class="k-tabpanel" id="gallery-tabs-2-panel" aria-labelledby="gallery-tabs-2" hidden></div></k-tabs>
+</figure>
+<figure class="gallery-state" data-state="second"><figcaption><code>second</code></figcaption>
+<k-tabs class="k-tabs" data-island><div role="tablist" class="k-tablist" id="gallery-tabs-second" aria-label="名称"><a role="tab" class="k-tab" id="gallery-tabs-second-1" href="/gallery" aria-controls="gallery-tabs-second-1-panel" aria-selected="false">条目 1</a><a role="tab" class="k-tab" id="gallery-tabs-second-2" href="/gallery" aria-controls="gallery-tabs-second-2-panel" aria-selected="true">条目 2</a></div><div role="tabpanel" class="k-tabpanel" id="gallery-tabs-second-1-panel" aria-labelledby="gallery-tabs-second-1" hidden></div><div role="tabpanel" class="k-tabpanel" id="gallery-tabs-second-2-panel" aria-labelledby="gallery-tabs-second-2"></div></k-tabs>
+</figure>
+</section>
+</section>

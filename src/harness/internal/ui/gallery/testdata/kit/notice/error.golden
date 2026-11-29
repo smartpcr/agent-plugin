@@ -1,0 +1,4 @@
+<!-- en -->
+<div class="k-notice" id="gallery-error-notice" data-tone="error" role="alert" aria-labelledby="gallery-error-notice-title"><p class="k-notice-title" id="gallery-error-notice-title">Delete the session?</p><p class="k-notice-body">Enter a name.</p></div>
+<!-- zh -->
+<div class="k-notice" id="gallery-error-notice" data-tone="error" role="alert" aria-labelledby="gallery-error-notice-title"><p class="k-notice-title" id="gallery-error-notice-title">删除该会话？</p><p class="k-notice-body">请输入名称。</p></div>
