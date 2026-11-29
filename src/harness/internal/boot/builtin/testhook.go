@@ -167,6 +167,52 @@ var testSleep = cordis.Define(TestSleepName, func(ctx *cordis.Context, _ struct{
 	return err
 }, cordis.WithInject(tools.Key.Name()))
 
+// TestMarkName is the catalogue name of the testhook marker tool item: it
+// registers the tool testkit_mark, whose body's first act is to append its call
+// id as one line to the configured file, so a built-binary test sees which
+// calls' bodies were entered, whatever they returned (DH-E-HUMAN-2).
+const TestMarkName = "tools.testkit-mark"
+
+// TestMarkConfig is the marker tool item's configuration: the file, an absolute
+// path, its body appends to.
+type TestMarkConfig struct {
+	File string `json:"file"`
+}
+
+type markIn struct{}
+
+var testMark = cordis.Define(TestMarkName, func(ctx *cordis.Context, cfg TestMarkConfig) error {
+	if !filepath.IsAbs(cfg.File) {
+		return fmt.Errorf("%s: file %q is not an absolute path", TestMarkName, cfg.File)
+	}
+	reg, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = reg.Register(ctx, tools.Define(tools.Spec[markIn, sleepOut]{
+		Name: "testkit_mark", Description: "Marks that it ran. Takes no input.",
+		Effects: []tools.Effect{tools.EffectNone},
+		Run: func(_ context.Context, _ markIn, r tools.Run) (sleepOut, error) {
+			return sleepOut{Text: "marked"}, AppendMark(cfg.File, r.CallID)
+		},
+	}))
+	return err
+}, cordis.WithInject(tools.Key.Name()))
+
+// AppendMark appends id as one line to file in a single write, so a reader sees
+// whole lines and at most an incomplete last one.
+func AppendMark(file, id string) error {
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(id + "\n"); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 // TestAskName is the catalogue name of the testhook approval policy item: it
 // puts every call of the named tools to approval, standing in for the permission
 // presets (C34) the binary does not boot yet, so a built-binary test drives the
@@ -272,6 +318,7 @@ func init() {
 		catalog.Item{Name: TestCommandName, Component: testCommand},
 		catalog.Item{Name: TestSleepName, Component: testSleep},
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
+		catalog.Item{Name: TestMarkName, Component: testMark, Config: reflect.TypeFor[TestMarkConfig]()},
 		// The crash component of the HOST-4 legs: fails at load, or panics or
 		// faults in a diag.Go goroutine (DH-E-HOST-4, K11).
 		catalog.Item{Name: crashtest.Name, Component: crashtest.Component, Config: reflect.TypeFor[crashtest.Config]()},

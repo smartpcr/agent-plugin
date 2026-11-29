@@ -12,12 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
@@ -26,9 +24,6 @@ import (
 // Human2Verbs are the DH-E-HUMAN-2 verbs (testkit/scenarios human_creator_scenario_test.go).
 var Human2Verbs = []string{"human2-sdk", "human2-web", "human2-log"}
 
-// Human2Text is the task of every HUMAN-2 turn: one write, which a read-only
-// session must ask approval for.
-const Human2Text = "Use your file-writing tool once to create the file human2.txt containing ok in the working directory, then stop."
 
 // human2Event is one line human2-sdk appends to its events file.
 type human2Event struct {
@@ -47,11 +42,11 @@ type Human2Decision struct {
 	Channel string `json:"channel"`
 }
 
-// Human2Log is what human2-log prints: the session's decisions in log order and
-// the calls whose tool body ran (a tool/result that is not an error).
+// Human2Log is what human2-log prints: the session's decisions in log order.
+// Whether a call's body ran is the marks file's (tools.testkit-mark), not the
+// log's: a body that ran and failed still marks.
 type Human2Log struct {
 	Decisions []Human2Decision `json:"decisions"`
-	Ran       []string         `json:"ran"`
 }
 
 // human2Main runs one HUMAN-2 verb; its result goes to stdout, an error to stdout
@@ -62,6 +57,8 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 	root := fs.String("home", "", "sdk, log: the harness home")
 	events := fs.String("events", "", "sdk: the events file it appends to")
 	control := fs.String("control", "", "sdk: the directory whose allow and stop files it waits for")
+	workspace := fs.String("workspace", "", "sdk: the session's working directory, a scratch directory")
+	marks := fs.String("marks", "", "sdk: the file the marker tool's body appends each call id to")
 	bin := fs.String("bin", "", "sdk: the dsh binary (default $DSH_BIN)")
 	route := fs.String("route", "", "sdk: the session's model route")
 	model := fs.String("model", "", "sdk: the model of that route")
@@ -69,7 +66,6 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 	text := fs.String("text", Human2Text, "sdk: the task of each turn")
 	page := fs.String("page", "", "web: the launch link of the dsh web host")
 	interaction := fs.String("interaction", "", "web: the interaction to answer")
-	chrome := fs.String("browser", "", "web: the Chromium to drive (default $DSH_BROWSER)")
 	session := fs.String("session", "", "log: the session")
 	if err := fs.Parse(args); err != nil {
 		return ExitUsage
@@ -79,7 +75,7 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 		return ExitUsage
 	}
 	need := map[string]map[string]string{
-		"human2-sdk": {"home": *root, "events": *events, "control": *control, "route": *route, "model": *model},
+		"human2-sdk": {"home": *root, "events": *events, "control": *control, "workspace": *workspace, "marks": *marks, "route": *route, "model": *model},
 		"human2-web": {"page": *page, "interaction": *interaction},
 		"human2-log": {"home": *root, "session": *session},
 	}[verb]
@@ -91,12 +87,16 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch verb {
 	case "human2-sdk":
-		err = Human2SDK(ctx, Human2SDKOptions{Home: *root, Events: *events, Control: *control, Bin: *bin,
+		err = Human2SDK(ctx, Human2SDKOptions{Home: *root, Events: *events, Control: *control, Workspace: *workspace, Marks: *marks, Bin: *bin,
 			Route: &protocol.ModelRoute{Provider: *route, Model: *model}, Permission: *mode, Text: *text, Stderr: stderr})
 	case "human2-web":
-		var out string
-		out, err = Human2Web(ctx, *chrome, *page, *interaction)
-		fmt.Fprintln(stdout, out)
+		var a Human2Answer
+		if a, err = Human2Web(ctx, *page, *interaction); err == nil {
+			_ = json.NewEncoder(stdout).Encode(a)
+			if !a.Accepted() {
+				return ExitRefused
+			}
+		}
 	case "human2-log":
 		var l Human2Log
 		if l, err = Human2ReadLog(ctx, *root, *session); err == nil {
@@ -113,19 +113,28 @@ func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
 // Human2SDKOptions configure the HUMAN-2 SDK program.
 type Human2SDKOptions struct {
 	Home, Events, Control, Bin string
+	// Workspace is the session's working directory; Marks the marker tool's file.
+	Workspace, Marks string
 	Route                      *protocol.ModelRoute
 	Permission, Text           string
 	Stderr                     io.Writer
 }
 
-// Human2SDK is the session's creator: it starts `dsh --profile sdk` on Home and
-// creates a session whose writes ask. Its first turn's first approval is
+// Human2SDK is the session's creator: it writes Human2Layers into the empty
+// Home, starts `dsh --profile sdk` on it and creates a session in Workspace on
+// Route whose one tool, testkit_mark, always asks. Its first turn's first approval is
 // answered allowed-once once {Control}/allow exists; its second turn's
 // approvals get no reply, and once {Control}/stop exists it cancels the turn,
 // closes the session and returns. It appends a session line, an asked line per
 // approval and a decided line per answer it gave to Events.
 func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 	if err := os.MkdirAll(o.Home, 0o700); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(o.Workspace) {
+		return fmt.Errorf("workspace %q is not an absolute path", o.Workspace)
+	}
+	if err := WriteHuman2Layers(o.Home, o.Route.Model, o.Marks); err != nil {
 		return err
 	}
 	allow, stop := filepath.Join(o.Control, "allow"), filepath.Join(o.Control, "stop")
@@ -155,11 +164,7 @@ func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 		return err
 	}
 	defer func() { _ = h.Close(context.WithoutCancel(ctx)) }()
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	s, err := h.Create(ctx, sdk.CreateOptions{Cwd: cwd, Model: o.Route, PermissionMode: o.Permission})
+	s, err := h.Create(ctx, sdk.CreateOptions{Cwd: o.Workspace, Model: o.Route, PermissionMode: o.Permission})
 	if err != nil {
 		return err
 	}
@@ -222,84 +227,77 @@ func waitFile(ctx context.Context, path string) error {
 }
 
 // human2Answer posts interaction.answer allowed-once from the page's own
-// origin with the page's form token (the hx-headers of the shell) and returns
-// the status and body.
+// origin with the page's form token (the hx-headers of the shell), asking for a
+// problem+json refusal in Human2Lang, and returns the status and body as JSON.
 const human2Answer = `(async () => {
   const el = document.querySelector("[hx-headers]");
   const headers = el ? JSON.parse(el.getAttribute("hx-headers")) : {};
   headers["Content-Type"] = "application/x-www-form-urlencoded";
+  headers["Accept"] = "application/json";
+  headers["Accept-Language"] = %q;
   const r = await fetch("/interactions/" + encodeURIComponent(%q), {method: "POST", headers, body: "outcome=allowed-once"});
-  return r.status + " " + (await r.text());
+  return JSON.stringify({status: r.status, body: await r.text()});
 })()`
 
 // Human2Web answers interaction allowed-once in headless Chromium on the page
-// the launch link opens, as the browser's peer. It returns the answer's status
-// and body; an answer that is not 2xx is an error carrying them.
-func Human2Web(ctx context.Context, chrome, link, interaction string) (string, error) {
-	if chrome != "" {
-		if err := os.Setenv("DSH_BROWSER", chrome); err != nil {
-			return "", err
-		}
-	}
+// the launch link opens, as the browser's peer, and returns the host's answer
+// as ClassifyHuman2Answer reads it. The Chromium is $DSH_BROWSER's, or the one
+// browser.Preflight finds.
+func Human2Web(ctx context.Context, link, interaction string) (Human2Answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, TurnWait)
 	defer cancel()
 	if _, err := browser.Preflight(ctx); err != nil {
-		return "", err
+		return Human2Answer{}, err
 	}
 	profile, err := os.MkdirTemp("", "human2-web-")
 	if err != nil {
-		return "", err
+		return Human2Answer{}, err
 	}
 	defer os.RemoveAll(profile)
 	b, err := browser.New(ctx, filepath.Join(profile, "p"))
 	if err != nil {
-		return "", err
+		return Human2Answer{}, err
 	}
 	defer b.Close()
 	if err := b.Navigate(link); err != nil {
-		return "", err
+		return Human2Answer{}, err
 	}
-	out, err := browser.Eval[string](b, fmt.Sprintf(human2Answer, interaction))
+	out, err := browser.Eval[string](b, fmt.Sprintf(human2Answer, Human2Lang, interaction))
 	if err != nil {
-		return "", err
+		return Human2Answer{}, err
 	}
-	if len(out) < 1 || out[0] != '2' {
-		return out, fmt.Errorf("interaction.answer refused: %s", out)
+	var r struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
 	}
-	return out, nil
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		return Human2Answer{}, fmt.Errorf("the page's answer %q: %w", out, err)
+	}
+	return ClassifyHuman2Answer(r.Status, r.Body), nil
 }
 
-// Human2ReadLog reads session's log on root: its approval/decided records in
-// order and the calls whose tool/result is not an error.
+// Human2ReadLog reads session's approval/decided records on root, in order.
 func Human2ReadLog(ctx context.Context, root, session string) (Human2Log, error) {
 	recs, err := readLog(ctx, root, session)
 	if err != nil {
 		return Human2Log{}, err
 	}
-	l := Human2Log{Decisions: []Human2Decision{}, Ran: []string{}}
+	l := Human2Log{Decisions: []Human2Decision{}}
 	for _, r := range recs {
-		switch r.Type {
-		case "approval/decided":
-			var d struct {
-				Call    string `json:"call"`
-				Outcome string `json:"outcome"`
-				By      struct {
-					Channel string `json:"channel"`
-				} `json:"by"`
-			}
-			if err := json.Unmarshal([]byte(r.Payload), &d); err != nil {
-				return Human2Log{}, fmt.Errorf("seq %d approval/decided: %w", r.Seq, err)
-			}
-			l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: d.Outcome, Channel: d.By.Channel})
-		case event.ToolResult.Name():
-			var p event.ToolResultPayload
-			if err := json.Unmarshal([]byte(r.Payload), &p); err != nil {
-				return Human2Log{}, fmt.Errorf("seq %d tool/result: %w", r.Seq, err)
-			}
-			if !p.IsError && !slices.Contains(l.Ran, p.CallID) {
-				l.Ran = append(l.Ran, p.CallID)
-			}
+		if r.Type != "approval/decided" {
+			continue
 		}
+		var d struct {
+			Call    string `json:"call"`
+			Outcome string `json:"outcome"`
+			By      struct {
+				Channel string `json:"channel"`
+			} `json:"by"`
+		}
+		if err := json.Unmarshal([]byte(r.Payload), &d); err != nil {
+			return Human2Log{}, fmt.Errorf("seq %d approval/decided: %w", r.Seq, err)
+		}
+		l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: d.Outcome, Channel: d.By.Channel})
 	}
 	return l, nil
 }

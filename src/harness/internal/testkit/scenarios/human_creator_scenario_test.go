@@ -21,8 +21,8 @@ import (
 
 // human2Event is one line the SDK program appends to its events file: the
 // session it created ("session"), an approval the tool asked for ("asked", with
-// the call and the interaction), a decided record ("decided", with its outcome
-// and channel) and a tool body that ran ("ran").
+// the call and the interaction) and a decided record ("decided", with its
+// outcome and channel).
 type human2Event struct {
 	Event       string `json:"event"`
 	Session     string `json:"session"`
@@ -33,15 +33,26 @@ type human2Event struct {
 }
 
 // human2Log is what the log input prints for a session: every approval
-// decision in log order and the calls whose tool body ran.
+// decision in log order.
 type human2Log struct {
 	Decisions []struct {
 		Call    string `json:"call"`
 		Outcome string `json:"outcome"`
 		Channel string `json:"channel"`
 	} `json:"decisions"`
-	Ran []string `json:"ran"`
 }
+
+// human2Answer is the web input's last line: the status of the browser's
+// interaction.answer and the interaction code of its refusal, "" when the
+// refusal is not one of the host's interaction refusals.
+type human2Answer struct {
+	Status int    `json:"status"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+// human2NotYours is the code of the creator rule's refusal (human.CodeNotYours).
+const human2NotYours = "interaction/not-yours"
 
 // human2Legs are the four legs of DH-E-HUMAN-2, in the order they run.
 var human2Legs = []string{"leg 1 sdk allow", "leg 2 cancelled", "leg 3 unavailable", "leg 4 cli deny"}
@@ -72,19 +83,25 @@ const human2Prompt = "dsh headless: approve "
 // removed; the home's files before removal are logged as evidence.
 //
 // Inputs (BOOT-2 pattern, shell command lines over {home}):
-// DSH_SCENARIO_HUMAN2_SDK over {home}, {events}, {control}, {route} and {model}:
-// the SDK program, on the signed-in claude-code route and model
-// DSH_SCENARIO_CLAUDE_CODE_MODEL; it appends human2Event lines to {events}, answers allow once the file
-// {control}/allow exists, then prompts again and, once {control}/stop exists,
-// stops replying and cancels the turn, and exits;
+// DSH_SCENARIO_HUMAN2_SDK over {home}, {events}, {control}, {workspace},
+// {marks}, {route} and {model}: the SDK program; it provisions the empty home
+// with the signed-in claude-code route and model DSH_SCENARIO_CLAUDE_CODE_MODEL
+// and the one tool, whose body first appends its call id as a line to {marks}
+// and which always asks, creates the session in the scratch {workspace}, appends
+// human2Event lines to {events}, answers allow once the file {control}/allow
+// exists, then prompts again and, once {control}/stop exists, stops replying and
+// cancels the turn, and exits;
 // DSH_SCENARIO_HUMAN2_WEB over {browser}, {page}, {session} and {interaction}:
-// answers allow in Chromium and exits non-zero, printing the error, when refused;
-// DSH_SCENARIO_HUMAN2_HEADLESS over {home}, {session} and {json}: runs one turn
-// of the session that calls the tool under `dsh headless {json}`, with no
-// controlling terminal when run as is (for example under setsid);
+// answers allow in Chromium and prints a human2Answer line, exiting non-zero
+// when refused;
+// DSH_SCENARIO_HUMAN2_HEADLESS over {home}, {workspace}, {session} and {json}:
+// runs one turn of the session that calls the tool under `dsh headless {json}`
+// in {workspace}, with no controlling terminal when run as is (for example
+// under setsid);
 // DSH_SCENARIO_HUMAN2_TERMINAL over {cmd}: runs {cmd} in a real terminal (on
 // the WSL lane `script -qec {cmd} /dev/null`); DSH_SCENARIO_HUMAN2_LOG over
-// {home} and {session}: prints the session's human2Log; DSH_SCENARIO_HUMAN2_BOUND
+// {home} and {session}: prints the session's human2Log of decisions; a body ran
+// exactly when {marks} holds its call; DSH_SCENARIO_HUMAN2_BOUND
 // the bound for each wait (a Go duration). The committed templates are
 // tools/harness-gate/inputs/guarded-dh-s-21.env.
 //
@@ -103,11 +120,11 @@ func TestOnlyTheCreatorAnswersAndNobodyMeansNo(t *testing.T) {
 	}()
 	human2Unset(t, "DSH_SCENARIO_HUMAN2_SDK", "DSH_SCENARIO_HUMAN2_WEB", "DSH_SCENARIO_HUMAN2_HEADLESS",
 		"DSH_SCENARIO_HUMAN2_TERMINAL", "DSH_SCENARIO_HUMAN2_LOG", "DSH_SCENARIO_HUMAN2_BOUND", "DSH_SCENARIO_CLAUDE_CODE_MODEL")
-	sdkT := need(t, "DSH_SCENARIO_HUMAN2_SDK", "the SDK program over {home}, {events}, {control}, {route} and {model}")
+	sdkT := need(t, "DSH_SCENARIO_HUMAN2_SDK", "the SDK program over {home}, {events}, {control}, {workspace}, {marks}, {route} and {model}")
 	webT := need(t, "DSH_SCENARIO_HUMAN2_WEB", "a browser driver that answers {interaction} of {session} on {page}")
-	headlessT := need(t, "DSH_SCENARIO_HUMAN2_HEADLESS", "a dsh headless {json} turn of {session} on {home}")
+	headlessT := need(t, "DSH_SCENARIO_HUMAN2_HEADLESS", "a dsh headless {json} turn of {session} on {home} in {workspace}")
 	terminalT := need(t, "DSH_SCENARIO_HUMAN2_TERMINAL", "a command line that runs {cmd} in a real terminal")
-	logT := need(t, "DSH_SCENARIO_HUMAN2_LOG", "a command that prints {session}'s approval decisions and ran tool bodies")
+	logT := need(t, "DSH_SCENARIO_HUMAN2_LOG", "a command that prints {session}'s approval decisions")
 	bound, err := time.ParseDuration(need(t, "DSH_SCENARIO_HUMAN2_BOUND", "the bound for each wait, a Go duration"))
 	if err != nil {
 		human2NotRun(t, "setup: DSH_SCENARIO_HUMAN2_BOUND: "+err.Error())
@@ -122,12 +139,14 @@ func TestOnlyTheCreatorAnswersAndNobodyMeansNo(t *testing.T) {
 	bin := dshBinary(t)
 	home := filepath.Join(t.TempDir(), "home")
 	events := filepath.Join(t.TempDir(), "events.jsonl")
-	control := t.TempDir()
-	h := &human2{bin: bin, home: home, events: events, control: control, bound: bound,
+	control, workspace := t.TempDir(), t.TempDir()
+	marks := filepath.Join(t.TempDir(), "marks")
+	h := &human2{bin: bin, home: home, events: events, control: control, workspace: workspace, marks: marks, bound: bound,
 		webT: webT, headlessT: headlessT, terminalT: terminalT, logT: logT, browser: info.Path}
 	t.Cleanup(func() { human2Evidence(t, home) })
 
-	sdk := startShell(t, expand(sdkT, map[string]string{"home": home, "events": events, "control": control, "route": claudeCodeRoute.ID, "model": model}))
+	sdk := startShell(t, expand(sdkT, map[string]string{"home": home, "events": events, "control": control,
+		"workspace": workspace, "marks": marks, "route": claudeCodeRoute.ID, "model": model}))
 	h.sdk = sdk
 	started = true
 	if reason := human2RunLegs(t.Run, []func(*testing.T){h.sdkAllow, h.cancelled, h.unavailable, h.cliDeny}); reason != "" {
@@ -194,6 +213,7 @@ func human2RunLegs(run func(string, func(*testing.T)) bool, legs []func(*testing
 // human2 is the state the legs share.
 type human2 struct {
 	bin, home, events, control, browser string
+	workspace, marks                    string
 	webT, headlessT, terminalT, logT    string
 	bound                               time.Duration
 	sdk                                 *running
@@ -264,7 +284,53 @@ func (h *human2) signal(t *testing.T, name string) {
 	}
 }
 
-// log is the session's decisions and ran tool bodies.
+// ran is the calls whose tool body was entered: the marks file's whole lines,
+// none before the first body writes it. Any other read error fails t.
+func (h *human2) ran(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(h.marks)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the marker tool's file: %v", err)
+	}
+	return parseHuman2Marks(data)
+}
+
+// parseHuman2Marks is the complete lines of data; the text after the last
+// newline is an append in progress.
+func parseHuman2Marks(data []byte) []string {
+	lines := strings.Split(string(data), "\n")
+	return lines[:len(lines)-1]
+}
+
+// awaitRan waits, within the bound, for the marks file to hold call: the body
+// is entered after its approval/decided is durable, so its mark can trail it.
+func (h *human2) awaitRan(t *testing.T, call string) {
+	t.Helper()
+	waitUntil(t, h.bound, "the tool body's mark of call "+call, func() bool { return slices.Contains(h.ran(t), call) })
+}
+
+// neverRan fails t when the marks file holds call.
+func (h *human2) neverRan(t *testing.T, call, when string) {
+	t.Helper()
+	if ran := h.ran(t); slices.Contains(ran, call) {
+		t.Fatalf("%s the tool body of call %s ran (marks %v)", when, call, ran)
+	}
+}
+
+// parseHuman2Answer is the web input's last non-blank line as a human2Answer.
+func parseHuman2Answer(out string) (human2Answer, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var a human2Answer
+	if err := json.Unmarshal([]byte(strings.TrimSpace(lines[len(lines)-1])), &a); err != nil || a.Status == 0 {
+		return human2Answer{}, fmt.Errorf("no answer line (%v) in:\n%s", err, out)
+	}
+	return a, nil
+}
+
+// log is the session's decisions.
 func (h *human2) log(t *testing.T) human2Log {
 	t.Helper()
 	out := mustShell(t, expand(h.logT, map[string]string{"home": h.home, "session": h.session}))
@@ -298,21 +364,24 @@ func (h *human2) sdkAllow(t *testing.T) {
 	web := startDshOnTerminal(t, []string{"DSH_HOME=" + h.home}, h.bin, "--home", h.home, "--layer", writeLayer(t, s19NoOpen), "web")
 	link := web.waitFor(t, h.bound, "a printed launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
 	out, err := shell(t, expand(h.webT, map[string]string{"browser": h.browser, "page": link, "session": h.session, "interaction": asked.Interaction}))
-	if err == nil || !strings.Contains(out, "interaction/not-yours") {
-		t.Fatalf("the browser's interaction.answer was not refused as not its own (err %v):\n%s", err, out)
+	answer, perr := parseHuman2Answer(out)
+	if perr != nil || err == nil || answer.Status != 403 || answer.Code != human2NotYours {
+		t.Fatalf("the browser's interaction.answer = %+v (exit %v, %v), want refused 403 %s:\n%s", answer, err, perr, human2NotYours, out)
 	}
-	if l := h.log(t); len(l.Decisions) != 0 || slices.Contains(l.Ran, asked.Call) {
+	if l := h.log(t); len(l.Decisions) != 0 {
 		t.Fatalf("after the refused browser answer the call does not wait: %+v", l)
 	}
+	h.neverRan(t, asked.Call, "after the refused browser answer")
 	h.signal(t, "allow")
 	decided := h.await(t, "decided", 1)
 	if decided.Call != asked.Call || decided.Outcome != "allowed-once" || decided.Channel != "sdk" {
 		t.Fatalf("the SDK program's decided record = %+v, want call %s allowed-once on channel sdk", decided, asked.Call)
 	}
-	call, outcome, channel, l := h.decided(t, 0)
-	if call != asked.Call || outcome != "allowed-once" || channel != "sdk" || !slices.Contains(l.Ran, asked.Call) {
-		t.Fatalf("the log's decision = %s %s %s, ran %v; want %s allowed-once on sdk and the tool body run", call, outcome, channel, l.Ran, asked.Call)
+	call, outcome, channel, _ := h.decided(t, 0)
+	if call != asked.Call || outcome != "allowed-once" || channel != "sdk" {
+		t.Fatalf("the log's decision = %s %s %s; want %s allowed-once on sdk", call, outcome, channel, asked.Call)
 	}
+	h.awaitRan(t, asked.Call)
 	if err := terminate(t, web); err != nil {
 		t.Fatalf("stop the web host: %v", err)
 	}
@@ -322,9 +391,9 @@ func (h *human2) sdkAllow(t *testing.T) {
 func (h *human2) cancelled(t *testing.T) {
 	asked := h.await(t, "asked", 2)
 	h.signal(t, "stop")
-	call, outcome, _, l := h.decided(t, 1)
-	if call != asked.Call || outcome != "cancelled" || slices.Contains(l.Ran, asked.Call) {
-		t.Fatalf("the log's decision = %s %s, ran %v; want %s cancelled and the tool body not run", call, outcome, l.Ran, asked.Call)
+	call, outcome, _, _ := h.decided(t, 1)
+	if call != asked.Call || outcome != "cancelled" {
+		t.Fatalf("the log's decision = %s %s; want %s cancelled", call, outcome, asked.Call)
 	}
 	select {
 	case <-h.sdk.done:
@@ -332,11 +401,12 @@ func (h *human2) cancelled(t *testing.T) {
 		t.Fatalf("the SDK program did not exit within %s", h.bound)
 	}
 	h.sdk.wait(t)
+	h.neverRan(t, asked.Call, "after the SDK host exited")
 }
 
 // headless is the headless input's line, with or without --json.
 func (h *human2) headless(jsonFlag string) string {
-	return expand(h.headlessT, map[string]string{"home": h.home, "session": h.session, "json": jsonFlag})
+	return expand(h.headlessT, map[string]string{"home": h.home, "workspace": h.workspace, "session": h.session, "json": jsonFlag})
 }
 
 // unavailable is leg 3: `dsh headless --json` with its streams redirected and no
@@ -345,10 +415,11 @@ func (h *human2) unavailable(t *testing.T) {
 	before := len(h.log(t).Decisions)
 	out, err := shell(t, h.headless("--json"))
 	t.Logf("dsh headless --json (err %v):\n%s", err, out)
-	call, outcome, _, l := h.decided(t, before)
-	if outcome != "unavailable" || slices.Contains(l.Ran, call) {
-		t.Fatalf("the log's decision = %s %s, ran %v; want unavailable and the tool body not run", call, outcome, l.Ran)
+	call, outcome, _, _ := h.decided(t, before)
+	if outcome != "unavailable" {
+		t.Fatalf("the log's decision = %s %s; want unavailable", call, outcome)
 	}
+	h.neverRan(t, call, "after dsh headless --json exited")
 }
 
 // cliDeny is leg 4: `dsh headless` in a real terminal shows the prompt, which
@@ -367,10 +438,11 @@ func (h *human2) cliDeny(t *testing.T) {
 	if !term.await(h.bound) {
 		t.Fatalf("dsh headless did not exit within %s after the answer:\n%s", h.bound, term.output())
 	}
-	call, outcome, channel, l := h.decided(t, before)
-	if outcome != "rejected" || channel != "cli" || slices.Contains(l.Ran, call) {
-		t.Fatalf("the log's decision = %s %s %s, ran %v; want rejected on cli and the tool body not run", call, outcome, channel, l.Ran)
+	call, outcome, channel, _ := h.decided(t, before)
+	if outcome != "rejected" || channel != "cli" {
+		t.Fatalf("the log's decision = %s %s %s; want rejected on cli", call, outcome, channel)
 	}
+	h.neverRan(t, call, "after dsh headless exited")
 }
 
 // human2Evidence logs the scratch home's entries before its removal.

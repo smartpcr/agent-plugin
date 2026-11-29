@@ -3,8 +3,11 @@
 package scenarios
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestHuman2LegsCountOnlyCompletedBodies: DH-D-HUMAN-1 is finished only by a
@@ -66,5 +69,46 @@ func TestHuman2EventsFileIsReadStrictly(t *testing.T) {
 		if _, err := parseHuman2Events([]byte(bad)); err == nil || !strings.Contains(err.Error(), "line ") {
 			t.Errorf("%q = %v, want an error naming the line", bad, err)
 		}
+	}
+}
+
+// TestHuman2BodyMarkMayTrailTheDecision: the body is entered only after its
+// approval/decided is durable, so leg 1 waits for the call's mark on its own,
+// within the bound, rather than reading it with the decision; an append in
+// progress is not yet a mark.
+func TestHuman2BodyMarkMayTrailTheDecision(t *testing.T) {
+	h := &human2{marks: filepath.Join(t.TempDir(), "marks"), bound: 10 * time.Second}
+	if got := h.ran(t); len(got) != 0 {
+		t.Fatalf("no marks file = %v, want none", got)
+	}
+	if err := os.WriteFile(h.marks, []byte("c0\nc1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.ran(t); len(got) != 1 || got[0] != "c0" {
+		t.Fatalf("marks with an append in progress = %v, want [c0]", got)
+	}
+	later := time.AfterFunc(500*time.Millisecond, func() { _ = os.WriteFile(h.marks, []byte("c0\nc1\n"), 0o600) })
+	t.Cleanup(func() { later.Stop() })
+	start := time.Now()
+	h.awaitRan(t, "c1")
+	if time.Since(start) < 400*time.Millisecond {
+		t.Fatalf("awaitRan returned before the mark was written")
+	}
+	h.neverRan(t, "c2", "after the delayed mark")
+}
+
+// TestHuman2AnswerIsTheWebInputsLastLine: the refusal is read from the web
+// input's structured line, so a 403 without the interaction code is not taken
+// for the creator rule's refusal.
+func TestHuman2AnswerIsTheWebInputsLastLine(t *testing.T) {
+	a, err := parseHuman2Answer("chromium noise\n{\"status\":403,\"code\":\"interaction/not-yours\",\"detail\":\"x\"}\n")
+	if err != nil || a.Status != 403 || a.Code != human2NotYours {
+		t.Fatalf("answer = %+v, %v", a, err)
+	}
+	if a, err := parseHuman2Answer("{\"status\":403}\n"); err != nil || a.Code == human2NotYours {
+		t.Fatalf("a bare 403 = %+v, %v; want no not-yours code", a, err)
+	}
+	if _, err := parseHuman2Answer("error: page did not load\n"); err == nil {
+		t.Fatal("an error line was read as an answer")
 	}
 }
