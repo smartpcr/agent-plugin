@@ -19,6 +19,13 @@
 #   stream_resume      Stage 2.6: stream resume, reset and restart (DH-T-API-20,
 #                      DH-T-API-21, TC-04s, TC-14g).
 #   session_routes     Stage 2.8: session routes (M3-C-2, TC-05s, M3-C-1, H-6).
+#   guarded_shared_state
+#                      Stage 2.11: guarded shared machine state scenario, gate
+#                      variant (DH-E-STORAGE-1 planning and never-skip, TC-07b)
+#                      and the entry refusal golden.
+#   lab_wsl_storage1   Stage 2.11: DH-E-STORAGE-1 on the WSL lane pool with the
+#                      tester's Claude Code sign-in (parameter lab=true; variable
+#                      group dsh-lab-wsl-storage1); a replay run never counts.
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
 # self-provisioned: service:loopback-http is the M2 listener tests' own
@@ -30,6 +37,12 @@
 # scenario skips or is undefined (godog Strict) or does not pass.
 trigger: none
 pr: none
+
+parameters:
+  - name: lab
+    displayName: also run lab_wsl_storage1 on the WSL lane pool
+    type: boolean
+    default: false
 
 variables:
   - name: GOWORK
@@ -61,6 +74,7 @@ jobs:
           echo "commit $(Build.SourceVersion)" | tee "$log"
           go -C src/harness test -tags e2e -count=1 -v -timeout 40m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          if grep -qE -- '^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "a step was skipped, pending or undefined"; exit 1; fi
           for s in Owner_rule_and_owner_principal_are_distinct Public_needs_a_class_and_a_reason M2_host_groups_still_pass_after_the_rename; do
             grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_access_rule_contract_and_principal_rename/$s" "$log" \
               || { echo "$s did not pass"; exit 1; }
@@ -395,3 +409,81 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-session-routes-$(image)
+
+  - job: guarded_shared_state
+    displayName: DH-S-19 guarded shared machine state, gate variant (TC-07b)
+    timeoutInMinutes: 45
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-guarded-shared-state.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 40m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in STORAGE-1_is_planned_behind_the_Claude_Code_preflight_and_never_skips Web_host_and_command_line_share_machine_state_on_an_ephemeral_scratch_home Machine_state_survives_unarchive_after_B_stops_its_own_turn_on_the_archive_mark Guarded_batch_refuses_to_start_before_entry; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Guarded shared machine state scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-guarded-shared-state-$(image)
+
+  - job: lab_wsl_storage1
+    displayName: lab (WSL lane, Claude Code sign-in) DH-E-STORAGE-1
+    condition: and(succeeded(), eq('${{ parameters.lab }}', 'true'), ne(variables['Build.Reason'], 'PullRequest'))
+    timeoutInMinutes: 90
+    pool:
+      name: dsh-lab-wsl
+      demands:
+        - Agent.OS -equals Linux
+        - claude-code
+    variables:
+      - group: dsh-lab-wsl-storage1
+      - name: DSH_E2E_LAB
+        value: wsl
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario$'
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          for n in DSH_SCENARIO_STORAGE1_LAYER DSH_SCENARIO_STORAGE1_LONG_PROMPT DSH_SCENARIO_STORAGE1_LIST DSH_SCENARIO_WEB_ARGS \
+                   DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do
+            [ -n "${!n}" ] || { echo "variable $n is not set in dsh-lab-wsl-storage1"; exit 1; }
+          done
+          command -v claude
+        displayName: Inputs declared
+      - bash: |
+          set -o pipefail
+          # The log lives outside the checkout: the guarded batch needs a clean tree.
+          log="$(Agent.TempDirectory)/e2e-lab/lab.log"
+          mkdir -p "$(dirname "$log")"
+          { echo "commit $(Build.SourceVersion)"; uname -a; claude --version; } | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 80m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -qE -- '--- SKIP|lab scenario not run|^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "the lab scenario did not run in full on the lab"; exit 1; fi
+          grep -qE -- '--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario/Web_host_and_command_line_share_machine_state \(' "$log" || { echo "the guarded DH-E-STORAGE-1 lab scenario did not pass"; exit 1; }
+          grep -q 'TestWorkspaceSharedAndArchiveStopsWork passed through dsh on the WSL lane' "$log" || { echo "the live scenario did not pass"; exit 1; }
+        displayName: DH-E-STORAGE-1 lab variant (must run and pass)
+      - publish: $(Agent.TempDirectory)/e2e-lab
+        artifact: e2e-guarded-shared-state-lab-wsl
+        condition: always()
