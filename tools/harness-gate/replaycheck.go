@@ -11,13 +11,24 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/inputs"
 )
 
 // modelKeyMarker matches a name that holds a model key or a token standing for
 // one: the variables the signed-in routes remove (probeScrubbed) and the API-key
 // names of every provider the harness has known. The workflow lint
 // (modelKeyRefs) and the rehearsal's keyless replay (replayCheckAt) share it.
+// It stays a literal because the DH-S-17 e2e parity check reads it from this
+// source; init holds it to inputs.ModelKeyName so the workflow lint and the
+// committed inputs files refuse the same names.
 var modelKeyMarker = regexp.MustCompile(`(?i)[a-z0-9_]*(api_key|auth_token|oauth_token|gh_token|github_token|anthropic|openai|deepseek)[a-z0-9_]*`)
+
+func init() {
+	if modelKeyMarker.String() != inputs.ModelKeyName.String() {
+		panic(fmt.Sprintf("harness-gate: modelKeyMarker drifted from inputs.ModelKeyName:\n replaycheck: %s\n inputs:      %s", modelKeyMarker, inputs.ModelKeyName))
+	}
+}
 
 // RehearsalReplayDir is the committed keyless rehearsal scenario (K8 of
 // harness:DSH-M2-GAPS), relative to the repository root.
