@@ -143,15 +143,16 @@ func (c *commands) setup(ctx context.Context, preset string, cause agentpreset.C
 }
 
 // live is id's live agent, resuming the session once however many callers ask
-// together (MayResume). A writer another process holds is store.ErrOwned.
+// together (MayResume). A writer another process holds is store.ErrOwned. A
+// subagent's session, live or stored, is ErrSubagent: input goes to its root.
 func (c *commands) live(ctx context.Context, id session.ID) (agent.Agent, error) {
 	if a, ok := c.o.Agents.Get(id); ok {
-		return a, nil
+		return rootOnly(id, a.Session().Header(), a)
 	}
 	c.resume.Lock()
 	defer c.resume.Unlock()
 	if a, ok := c.o.Agents.Get(id); ok {
-		return a, nil
+		return rootOnly(id, a.Session().Header(), a)
 	}
 	rs, release, err := c.o.Sessions.OpenRead(ctx, id)
 	if err != nil {
@@ -159,8 +160,8 @@ func (c *commands) live(ctx context.Context, id session.ID) (agent.Agent, error)
 	}
 	hdr := rs.Header()
 	release()
-	if hdr.Origin == "subagent" {
-		return nil, errorf(CodeSubagent, "session %q is a subagent's; prompt its root %q", id, hdr.Creator)
+	if _, err := rootOnly(id, hdr, nil); err != nil {
+		return nil, err
 	}
 	h, err := c.o.Agents.Resume(c.o.Owner, agent.CreateOptions{Session: id, Setup: c.setup(ctx, "", agentpreset.CauseResume)})
 	if err != nil {
@@ -170,6 +171,14 @@ func (c *commands) live(ctx context.Context, id session.ID) (agent.Agent, error)
 	c.handles[id] = h
 	c.mu.Unlock()
 	return h.Agent(), nil
+}
+
+// rootOnly is a, or ErrSubagent when hdr is a subagent session's.
+func rootOnly(id session.ID, hdr session.Header, a agent.Agent) (agent.Agent, error) {
+	if hdr.Origin == "subagent" {
+		return nil, errorf(CodeSubagent, "session %q is a subagent's; prompt its root %q", id, hdr.Creator)
+	}
+	return a, nil
 }
 
 // Prompt admits r.Text with the request id as the message id. A repeat, racing
