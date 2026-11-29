@@ -54,6 +54,14 @@ var views = template.Must(kit.Template("composer").Parse(
 		`{{with .Draft.Attachments}}<ul class="composer-attachments" aria-label="{{t "composer.attachments"}}">{{range .}}<li data-ref="{{.Ref}}">{{if .Name}}{{.Name}}{{else}}{{.Ref}}{{end}}</li>{{end}}</ul>{{end}}` +
 		`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}"></p>` +
 		`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit composer.send"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
+		// A separate multipart form (forms do not nest): without script the
+		// browser posts the files to session.upload, which lists them on the
+		// draft and answers 303 back to the session page.
+		`<form class="composer-upload" id="composer-upload" method="post" action="{{.Path "uploads"}}" enctype="multipart/form-data" data-route="session.upload">` +
+		`<input type="hidden" name="_token" value="{{.Token}}">` +
+		`<div class="k-field"><label class="k-field-label" for="composer-file">{{t "composer.attachments"}}</label>` +
+		`<input class="k-input" type="file" id="composer-file" name="file" multiple></div>` +
+		`<button type="submit" id="composer-attach" class="k-button" data-variant="ghost" data-size="md"><span class="k-button-label">{{t "composer.attachments"}}</span></button></form>` +
 		`{{if not .Running}}<form class="composer-continue" method="post" action="{{.Path "prompt"}}" enctype="multipart/form-data" data-route="session.prompt">` +
 		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.ContinueID}}"><input type="hidden" name="continue" value="1">` +
 		`<button type="submit" id="composer-continue" class="k-button" data-variant="ghost" data-size="md"><span class="k-button-label">{{t "composer.continue"}}</span></button></form>{{end}}` +
