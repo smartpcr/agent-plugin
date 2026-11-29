@@ -12,6 +12,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,9 @@ import (
 	"time"
 
 	"github.com/cucumber/godog"
+	// The SQLite driver, registered as "sqlite", for the read-only inspection of
+	// an interrupted deletion that sqlite.OpenHome would finish (test-only).
+	_ "modernc.org/sqlite"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -48,6 +52,8 @@ const (
 	ssdProbeDir   = "zz_ssd_e2eprobe"
 	ssdStep       = 60 * time.Second
 	ssdReady      = 30 * time.Second
+	// ssdLargeEvents is scenariodriver.LargeEvents (the package is testhook-only).
+	ssdLargeEvents = 10_000
 )
 
 // ssdT is the suite's test: temp dirs, builds and launched trees hang off it.
@@ -329,7 +335,12 @@ type ssdWorld struct {
 	seeded  string
 	large   string
 	worker  int
-	lastOut string
+	// largeUID and largeLeft are the tombstoned session's row key and the event
+	// rows the killed worker left; deleteOut is the following delete's output.
+	largeUID  int64
+	largeLeft int64
+	deleteOut string
+	lastOut   string
 
 	// templates
 	stub     string
@@ -1147,39 +1158,108 @@ func (w *ssdWorld) theWorkerIsGone() error {
 	return nil
 }
 
-func (w *ssdWorld) dbOpensCleanly() error {
+// withRawDB opens dsh.db read-only through database/sql, bypassing sqlite.OpenHome:
+// OpenHome finishes every pending deletion before it returns (DH-ADR-STORE-7), so
+// it cannot observe what an interrupted deletion left, nor tell whether a later
+// delete or this check removed it. The read-only connection runs no recovery.
+func (w *ssdWorld) withRawDB(f func(ctx context.Context, db *sql.DB) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), ssdStep)
+	defer cancel()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(w.root, "dsh.db"))+"?mode=ro")
+	if err != nil {
+		return fmt.Errorf("opening dsh.db read-only: %w", err)
+	}
+	defer db.Close()
+	return f(ctx, db)
+}
+
+// largeRows reads the large session's sessions row (uid, state; found false when
+// the row is gone) and its events count, without recovery.
+func (w *ssdWorld) largeRows(ctx context.Context, db *sql.DB) (uid int64, state string, events int64, found bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT uid, state FROM sessions WHERE id = ?`, w.large).Scan(&uid, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		uid, found, err = w.largeUID, false, nil
+	} else if err != nil {
+		return 0, "", 0, false, err
+	} else {
+		found = true
+	}
+	if uid == 0 {
+		return uid, state, 0, found, nil
+	}
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE session = ?`, uid).Scan(&events)
+	return uid, state, events, found, err
+}
+
+func (w *ssdWorld) dbHoldsRemainingRows() error {
+	return w.withRawDB(func(ctx context.Context, db *sql.DB) error {
+		var ic string
+		if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&ic); err != nil {
+			return fmt.Errorf("integrity_check after the kill: %w", err)
+		}
+		if ic != "ok" {
+			return fmt.Errorf("integrity_check after the kill reports %q", ic)
+		}
+		uid, state, n, found, err := w.largeRows(ctx, db)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("session %s has no sessions row after the kill: the deletion was not interrupted", w.large)
+		}
+		if state != "deleting" {
+			return fmt.Errorf("session %s state %q after the kill, want deleting (tombstoned at the first chunk)", w.large, state)
+		}
+		if n <= 0 || n >= ssdLargeEvents {
+			return fmt.Errorf("session %s holds %d events after the kill, want 0 < n < %d (some chunks committed, some left)", w.large, n, ssdLargeEvents)
+		}
+		w.largeUID, w.largeLeft = uid, n
+		return nil
+	})
+}
+
+func (w *ssdWorld) followingDeleteRuns() error {
+	out, err := w.driver(1, "delete", "--home", w.root, "--session", w.large)
+	w.deleteOut = out
+	return err
+}
+
+func (w *ssdWorld) deleteRemovedTheRest() error {
+	// Read raw first: an OpenHome here would itself finish a deletion the delete
+	// left, hiding whether the delete removed the rows.
+	if err := w.withRawDB(func(ctx context.Context, db *sql.DB) error {
+		_, state, n, found, err := w.largeRows(ctx, db)
+		if err != nil {
+			return err
+		}
+		if found || n != 0 {
+			return fmt.Errorf("after the following delete session %s still has its row (%v, state %q) and %d of %d remaining events", w.large, found, state, n, w.largeLeft)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if sp := ssdFiles(filepath.Join(home.New(w.root).Spill(), spill.OwnerDir(w.large))); len(sp) != 0 {
+		return fmt.Errorf("spill files of the deleted session remain: %v", sp)
+	}
+	if err := w.sessionGone(w.large); err != nil {
+		return err
+	}
 	return w.withStore(func(ctx context.Context, s *sqlite.Store) error {
 		rep, err := s.Check(ctx)
 		if err != nil {
 			return err
 		}
 		if !rep.Clean() {
-			return fmt.Errorf("the store check after the kill reports damage: %v %v", rep.Integrity, rep.Problems)
+			return fmt.Errorf("the store check after the delete reports damage: %v %v", rep.Integrity, rep.Problems)
 		}
 		return nil
 	})
 }
 
-func (w *ssdWorld) followingDeleteNotFound(code string) error {
-	out, err := w.driver(1, "delete", "--home", w.root, "--session", w.large)
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(out, code) {
-		return fmt.Errorf("delete after the interrupted deletion printed %q, want %s", out, code)
-	}
-	return nil
-}
-
-func (w *ssdWorld) nextOpenRemovesTheRest() error {
-	ctx, cancel := context.WithTimeout(context.Background(), ssdStep)
-	defer cancel()
-	var last error
-	if err := procwait.Poll(ctx, func() bool { last = w.sessionGone(w.large); return last == nil }); err != nil {
-		return fmt.Errorf("the interrupted deletion did not finish: %v (last: %v)", err, last)
-	}
-	if sp := ssdFiles(filepath.Join(home.New(w.root).Spill(), spill.OwnerDir(w.large))); len(sp) != 0 {
-		return fmt.Errorf("spill files of the deleted session remain: %v", sp)
+func (w *ssdWorld) deleteReports(code string) error {
+	if !strings.Contains(w.deleteOut, code) {
+		return fmt.Errorf("the following delete printed %q, want %s", w.deleteOut, code)
 	}
 	return nil
 }
@@ -1581,9 +1661,10 @@ func InitializeScenario_scenario_inputs_and_dispatch_store_scenario_driver(ctx *
 	ctx.Step(`^"delete-begin" of that session prints "chunk=1" and "worker=<pid>"$`, w.deleteBeginPrintsChunk)
 	ctx.Step(`^"kill" terminates the worker$`, w.killTerminatesTheWorker)
 	ctx.Step(`^the worker is gone$`, w.theWorkerIsGone)
-	ctx.Step(`^dsh\.db opens cleanly$`, w.dbOpensCleanly)
-	ctx.Step(`^a following "delete" of that session exits 1 with "([^"]*)"$`, w.followingDeleteNotFound)
-	ctx.Step(`^the store's next open removes the remaining rows$`, w.nextOpenRemovesTheRest)
+	ctx.Step(`^dsh\.db, read without recovery, opens cleanly and still holds the tombstoned session's remaining rows$`, w.dbHoldsRemainingRows)
+	ctx.Step(`^a following "delete" of that session runs$`, w.followingDeleteRuns)
+	ctx.Step(`^it removes the remaining rows from dsh\.db and leaves no spill files$`, w.deleteRemovedTheRest)
+	ctx.Step(`^it reports "([^"]*)" for the already tombstoned session$`, w.deleteReports)
 
 	ctx.Step(`^the claude stand-in built with "([^"]*)" installed as "([^"]*)" in a stub directory$`, w.theStandinInstalled)
 	ctx.Step(`^a temp home whose path holds a space and shell metacharacters$`, w.aHostileTempHome)

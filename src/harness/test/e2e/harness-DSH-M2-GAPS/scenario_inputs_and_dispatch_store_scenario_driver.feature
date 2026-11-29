@@ -73,9 +73,10 @@ Feature: STORE scenario driver and the guarded DH-S-16 inputs
     When "delete-begin" of that session prints "chunk=1" and "worker=<pid>"
     And "kill" terminates the worker
     Then the worker is gone
-    And dsh.db opens cleanly
-    And a following "delete" of that session exits 1 with "session/not-found"
-    And the store's next open removes the remaining rows
+    And dsh.db, read without recovery, opens cleanly and still holds the tombstoned session's remaining rows
+    When a following "delete" of that session runs
+    Then it removes the remaining rows from dsh.db and leaves no spill files
+    And it reports "session/not-found" for the already tombstoned session
 
   Scenario: templates run through the gate host's shell
     Given dsh built with "-tags testhook" and the driver built with "-tags testhook,e2e" into a temp dir
