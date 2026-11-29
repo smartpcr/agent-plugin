@@ -50,10 +50,10 @@ Binding rules every section of this document obeys (operator pins and story scop
 | G3 TOOLCHAIN record and replay | DH-S-17.md:91; DH-S-18.md:134 | No record command; no `--replay` flag on `dsh headless`; no committed `testdata/rehearsal-replay`; `rehearse.ReplayCheck` nil; `llm.replay` not in the release catalogue | `llm.replay` release item, `dsh headless --replay <dir>`, a record/replay front for `test/replay`, two committed scenario directories, the rehearsal's `ReplayCheck` | TOOLCHAIN-1 record and replay clauses and TOOLCHAIN-2's replay clause each have a runnable path, with tests |
 | G4 HOST-4 crash component | DH-S-18.md:172 (`s18-host4-crash-component`) | No component can fail at load, panic in a goroutine or fault; goroutine panics never reach `diag.Fatal` | `diag.crashtest` behind the `testhook` build tag, plus the `diag.Go` recovery helper it uses | The component exists only in tagged builds and the load, panic, fault and twelve-failure legs drive it, with tests |
 | G5 EXEC owner and limits | DH-S-18.md:214 (`s18-exec-product-gaps`) | `shellexec/tools.Result` has no owner or limits field; `Executor.Start` builds `subprocess.Spec` without `Limits` | `owner` and `limits` objects in the bash/pwsh result; `limits` in `bash.Config` reaching `Spec.Limits` | The result reports both, covered by tests per owner rung |
-| G6 CONTEXT-2 wiring | DH-S-18.md:352-354 | `context/instructions` has no non-test importer and no catalogue item; no release route can serve an HTTP endpoint (the scenario's `startScriptedModel`), though `llm/provider/deepseek` can; `session.workdir` and its C-3 peers wait on `session.views` | `context.instructions` item, standard-preset child, `llm.deepseek` endpoint route item, catalogue golden update, the `session.views` item that lets the C-3 members mount | A release `dsh` loads `AGENTS.md` files into the model request, with tests |
-| G7 STORAGE-6 seed and cache | DH-S-18.md:355-357, questions :379-381 | No dsh path writes an attachment or a spill file; no `cache/` in `home.Layout`; `home.Check` refuses the whole home on a group-writable `spill/` | Per the answers to `s18-storage6-cache-dir`, `s18-storage6-spill-refusal` and `storage6-seed-path` | STORAGE-6 has a seed path and a `cache/` layout matching areas/storage.md, with tests |
+| G6 CONTEXT-2 wiring | DH-S-18.md:352-354 | `context/instructions` has no non-test importer and no catalogue item; no release route can serve an HTTP endpoint (the scenario's `startScriptedModel`), though `llm/provider/deepseek` can; `session.workdir` and its C-3 peers wait on `session.views` | `context.instructions` item, standard-preset child, catalogue golden update, the `session.views` item that lets the C-3 members mount (settled `context2-workdir-scope` A); keyless proof through G3's `llm.replay` `requests` dir (G6 depends on G3); the `llm.deepseek` endpoint route item (K22) only if `context2-route-item` is answered A | A release `dsh` loads `AGENTS.md` files into the model request, with tests |
+| G7 STORAGE-6 seed and cache | DH-S-18.md:355-357, questions :379-381 | No dsh path writes an attachment or a spill file; no `cache/` in `home.Layout`; `home.Check` refuses the whole home on a group-writable `spill/` | Private `cache/` and `cache/request-images/`; spill refusal scoped to the spill store and its users (`home.Check` changes); release items `storage.attachments`, `storage.spill`, `storage.spill.policy`, `fs.tools`; a committed `dsh headless --replay` seed scenario (G7 depends on G3). All four decisions settled; only the image input form waits on `storage6-image-input` | STORAGE-6 has a seed path and a `cache/` layout matching areas/storage.md, with tests |
 | G8 RIPGREP-1 Windows speed-up | DH-S-18.md:312 (`ripgrep1-windows-budget`: 3 s budget stays) | `Grep` already scans in parallel with ordered results (`grep.go:85-177`), but its walker lists directories one at a time and `DirSource` resolves every path component through `os.Root` for each listing and each open; Windows NTFS takes 5-19 s to the first 250 matches | A Windows directory-handle `DirSource`, a directory read-ahead in the existing walker (no new scheduler), and a reproducible corpus benchmark | `TestBudgetDirSourceFirstMatches` meets 3 s on NTFS on a generated 22,247-file corpus, results equal the current code path, Linux does not regress |
-| G9 FS-1 refusal codes | DH-S-18.md:284-285; DH-S-12.md:216-217 (`fs1-swap-io-codes`, unanswered) | Windows returns `fs/io` (2-5 per 1,000) and once `fs/permission-denied` during a link swap | Per the answer to `fs1-swap-io-codes` (default: a Windows re-resolve classifier in `world/fs/local`) | Windows swap refusals map into `fs/sandbox-denied`, `fs/not-found`, `fs/not-directory`, with tests |
+| G9 FS-1 refusal codes | DH-S-18.md:284-285; DH-S-12.md:216-217 (`fs1-swap-io-codes`, answered A this story) | Windows returns `fs/io` (2-5 per 1,000) and once `fs/permission-denied` during a link swap | A Windows re-resolve classifier in `world/fs/local` with per-attempt identity capture (settled `fs1-swap-io-codes` A) | Windows swap refusals map into `fs/sandbox-denied`, `fs/not-found`, `fs/not-directory`, with tests |
 | G10 s17 job and committed inputs | DH-S-17.md:187, :109, :140 | `harness-scenarios.yml` has no `s17` job although `tools/harness-gate/testdata/s17_job.golden` and `TestS17JobIsKeylessAndSelfHosted` exist; no `DSH_SCENARIO_*` S17 input is committed | The `s17` job (dispatch only, self-hosted signed-in WSL runner), `tools/harness-gate/inputs/s17.env`, and a job step that loads it into `$GITHUB_ENV` before the first preflight | The workflow lint (actionlint library plus embedded-shell parse) passes, the job is dispatch-only, the inputs file is committed and every input the job's tests `need` is read from it |
 
 ### 1.2 Out of scope
@@ -63,8 +63,7 @@ DH-S-15 step SHAs; lab provisioning (`dsh-m2-s18` environment, VMs, two-account 
 SMB share); the inherited lane test failures of DH-S-14; any M3 work; the `survivors`
 field of DH-E-EXEC-10 (G5 covers owner and limits only, as the story states); the
 Copilot route in release builds (S17's `copilot-cli` legs stay recorded either way,
-M2-DEC-4; see risk R-5); any edit to the area documents' scenario text except where an
-answer in sec. 8.2 explicitly chooses that option.
+M2-DEC-4; see risk R-5); any edit to the area documents' scenario text.
 
 ---
 
@@ -116,7 +115,7 @@ the code is compiled: `release` (no tags; every shipped and rehearsed binary), `
 | K2 | Catalogue golden and optional rows | `internal/boot/catalog/testdata/catalog.golden`, `internal/boot/profile/bundles/optional.yml` | chg | release | List every new release item; record that no shipped profile mounts K1, K5, K22 (INV-G1) | G1, G3, G6 |
 | K3 | Scenario driver | `internal/testkit/scenariodriver` (library) and `internal/testkit/scenariodriver/cmd/dsh-scenario-driver` (main) | new | `testhook,e2e` program | One long-lived `serve` per `{proc}` owning a `dsh --profile sdk` child over stdio; short-lived verbs that talk to it over loopback; store-level verbs (fork, images, large, delete, delete-begin, requests) on the home's SQLite store; STORE-6 seeding through `storage/attachments` and `storage/spill/local` in its own process | G2 |
 | K4 | Inputs package, guarded inputs file and driver build | `tools/harness-gate/inputs/inputs.go` (`inputs.Load`), `tools/harness-gate/inputs/guarded-dh-s-16.env`; `tools/harness-gate/guardedrun.go` (build step) | new, chg | tool | The one inputs encoding (sec. 4.4) and its decoder; the `DSH_SCENARIO_STORE1_*`, `STORE2_*`, `STORE6_*`, `FS3_*` templates, each a `dsh-scenario-driver` command line; the guarded build step builds K3 beside `DSH_BIN` and puts its directory first on `PATH` | G2 |
-| K5 | Replay route item `llm.replay` in release, and `replay.Scenario` | `internal/boot/builtin/builtin.go` `LLM()` (moved from `testhook.go`); `internal/llm/replay/scenario.go` (manifest type moved from `testkit/fixture`) | chg | release | Make `llm/replay` insertable by a layer in every binary, mounted by no shipped profile; give release code a `scenario.json` reader | G3 (owner); used by G7 under one option |
+| K5 | Replay route item `llm.replay` in release, and `replay.Scenario` | `internal/boot/builtin/builtin.go` `LLM()` (moved from `testhook.go`); `internal/llm/replay/scenario.go` (manifest type moved from `testkit/fixture`) | chg | release | Make `llm/replay` insertable by a layer in every binary, mounted by no shipped profile; give release code a `scenario.json` reader | G3 (owner, settled `replay-item-owner` A); G6 and G7 depend on it |
 | K6 | `dsh headless --replay <dir>` | `internal/cli/headless/args.go`, `run.go` | chg | release | Read `scenario.json` through `replay.ReadScenario`, insert an in-memory layer `{id: replay, name: llm.replay, config: {scenario, route, model}}`, seed the workspace copy, send the manifest's `input`; refuse a bad directory with `cli/usage` (64) | G3 |
 | K7 | Replay front `dsh-replay` | `test/replay/cmd/dsh-replay` (main, `replay` tag) and `test/replay` runner | new, chg | `replay` program | `record` (live route, writes `session.jsonl` into the copy, renames after comparison), `replay` (keyless), `refresh`; prints the run report, one `<name> executed` or `<name> skipped` line per scenario | G3 |
 | K8 | Committed replay directories | `src/harness/internal/testkit/scenarios/testdata/rehearsal-replay/`, `src/harness/test/replay/testdata/toolchain-1/` | new | data | The keyless rehearsal fixture (full oracle set) and the TOOLCHAIN-1 seed (manifest and workspace only) | G3 |
@@ -125,13 +124,14 @@ the code is compiled: `release` (no tags; every shipped and rehearsed binary), `
 | K11 | Crash component `diag.crashtest` | `internal/host/diag/crashtest` (package, `//go:build testhook`) and its item in `internal/boot/builtin/testhook.go` | new | testhook | On config `failure: load` fail its construct; `panic` panic in a `diag.Go` goroutine; `fault` set `debug.SetPanicOnFault(true)` and read an unmapped address in a `diag.Go` goroutine | G4 |
 | K12 | Bash result owner and limits | `internal/world/shellexec/tools/tools.go` (`Result`), `shellexec/executor.go`, `shellexec/limits.go` (`Resources`), `shellexec/bash/bash.go` and `shellexec/pwsh/pwsh.go` (`Config.Resources`) | chg | release | Copy `Process.Owner()` and `Process.Limits()` into the result; carry `Config.Resources` through `shellexec.Limits.Resources` into `subprocess.Spec.Limits` | G5 |
 | K13 | Instructions item `context.instructions` | `internal/boot/builtin/context.go` (new `Context()` set), `agentpreset/presets/standard.yml` | new, chg | release | Wrap `instructions.Start` as a preset child so each session's request pipeline carries discovered instruction files | G6 |
-| K22 | Endpoint route item `llm.deepseek` | `internal/boot/builtin/routes.go` (in `builtin.LLM()`) | new | release | Map `{baseURL, key, models, maxConcurrent}` onto `deepseek.Config` (Anthropic Messages dialect); register `deepseek-official` on `llm.RuntimeKey`; mounted by no shipped profile | G6 (per `context2-route-item`) |
-| K14 | Views item `session.views` and C-3 mount | `internal/boot/builtin/builtin.go` `Session()`, `bundles/core.yml`, `bundles/optional.yml` | new, chg | release | Provide `session/views.Key`; move `session.workdir`, `fs.local`, `fs.ops`, `sandbox.policy` (and `session.title` per `title-boot-wiring`) from optional rows to their layers | G6 (per `context2-workdir-scope`) |
-| K15 | Home cache layout | `internal/storage/home/home.go`, `private_unix.go`, `private_windows.go` | chg | release | Add `Cache()` = `<home>/cache` and `CacheRequestImages()` = `<home>/cache/request-images` to `Dirs()`; scope the privacy check per the spill answer | G7 |
-| K16 | Storage items and seed path | `internal/boot/builtin/builtin.go` `Storage()` (`storage.attachments`, `storage.spill`), `core.yml`, and the seed path chosen by `storage6-seed-path` | new, chg | release | Mount the attachment and spill stores; give `DSH_SCENARIO_STORAGE6_SEED` a dsh command that stores one of each | G7 |
+| K22 | Endpoint route item `llm.deepseek` | `internal/boot/builtin/routes.go` (in `builtin.LLM()`) | new | release | Map `{baseURL, key, models, maxConcurrent}` onto `deepseek.Config` (Anthropic Messages dialect); register `deepseek-official` on `llm.RuntimeKey`; mounted by no shipped profile; built only if open question `context2-route-item` is answered A | G6 (conditional, sec. 3.2.6) |
+| K14 | Views item `session.views` and C-3 mount | `internal/boot/builtin/builtin.go` `Session()`, `bundles/core.yml`, `bundles/optional.yml` | new, chg | release | Provide `session/views.Key`; move `session.workdir`, `fs.local`, `fs.ops`, `sandbox.policy` (and `session.title` per `title-boot-wiring`) from optional rows to their layers | G6 (settled `context2-workdir-scope` A) |
+| K15 | Home cache layout and scoped spill check | `internal/storage/home/home.go`, `private_unix.go`, `private_windows.go`; `internal/storage/spill/local/local.go` | chg | release | Add `Cache()` = `<home>/cache` and `CacheRequestImages()` = `<home>/cache/request-images` to `Dirs()`, created private; `home.Check` stops refusing the home for `spill/`, whose privacy `spill/local.New` checks (settled `s18-storage6-cache-dir` A, `s18-storage6-spill-refusal` A) | G7 |
+| K16 | Release storage and tool items, seed scenario | `internal/boot/builtin/builtin.go` `Storage()` (`storage.attachments`, `storage.spill`, `storage.spill.policy`), `World()` (`fs.tools`), `internal/cli/headless/args.go` (image input, per open question `storage6-image-input`), `src/harness/test/replay/testdata/storage6-seed/` | new, chg | release, data | Make the attachment store, spill store, spill policy and file tools mountable in a release binary (none is today; the shell tools stay testhook-only); commit the `--replay` seed scenario that stores one attachment, one spill file and one request image (settled `storage6-seed-path` A) | G7 |
+| K23 | Standalone Claude Code stand-in | `internal/testkit/claudestandin` (library extracted from `llm/provider/claudecode/standin_test.go`) and `internal/testkit/claudestandin/cmd/claude-standin` (main) | new, chg | `e2e` program | The same recorded-line player the `claudecode` tests re-execute today, as a binary a test can build and name in `llm.claude-code`'s `program`; `claudecode` tests switch to the library with no behaviour change | G1 |
 | K17 | Windows source and directory read-ahead | `internal/util/search/source_windows.go`, `source_other.go` (rename of the current `source.go` body), `walk.go` (read-ahead) | new, chg | release | Open and list relative to cached parent directory handles on Windows; prefetch the next subdirectories' listings while the walker keeps its sorted order; the scan scheduler in `grep.go` is untouched | G8 |
 | K18 | Corpus generator and budget | `internal/testkit/corpus/tree.go` (generator), `internal/util/search/budget_test.go` (`TestBudgetDirSourceFirstMatches`), `internal/testkit/corpus/testdata/deepseek-harness.shape.json` | new | release (test code) | Deterministically generate the 22,247-file tree from a committed shape manifest into a temp directory; time first-250 searches against the 3 s budget | G8 |
-| K19 | Windows swap classifier | `internal/world/fs/local/swap_windows.go`, `swap_other.go`, `local.go` (`mapErr`) | new, chg | release | After a Windows error typical of a concurrent link swap, re-resolve the path once through the fence and return the fence's answer (per `fs1-swap-io-codes`) | G9 |
+| K19 | Windows swap classifier | `internal/world/fs/local/swap_windows.go`, `swap_other.go`, `ident_windows.go`, `ident_other.go` (new identity capture), `mutate.go` (`mutate`, `writeAt`, `deleteAt`, `moveAt` carry an attempt record), `local.go` (`mapErr` unchanged) | new, chg | release | Record the identity of the parent directory and target at each mutation attempt; after a Windows error typical of a concurrent link swap, re-resolve the path once and classify by the four rules of sec. 3.2.9 (settled `fs1-swap-io-codes` A) | G9 |
 | K20 | `s17` job | `.github/workflows/harness-scenarios.yml`, `tools/harness-gate/testdata/s17_job.golden` (one step added) | chg | CI | The job of `testdata/s17_job.golden`, dispatch only, on `[self-hosted, linux, dsh-e1, dsh-signed-in-claude, dsh-signed-in-copilot]`, with the inputs step after `Entry` | G10 |
 | K21 | S17 inputs file, loader subcommand, workflow lint | `tools/harness-gate/inputs/s17.env`, `tools/harness-gate/inputscmd.go` (`harness-gate inputs --github-env`), `tools/harness-gate/workflow_lint_test.go` | new | tool | Commit every S17 input; write them to `$GITHUB_ENV` before the first reader, runner environment winning; lint every workflow with the actionlint library and a shell parse of each `run:` | G10 |
 
@@ -156,6 +156,14 @@ the code is compiled: `release` (no tags; every shipped and rehearsed binary), `
 - "Select" means: a layer inserts `{id: claude, name: llm.claude-code, config: {...}}`,
   the runtime lists route `claude-code`, and `dsh headless --model claude-code/<model>`
   (or the SDK's `session/model/set`) binds a session to it.
+- **K23 makes the route testable as a release item.** The `claudecode` tests' stand-in
+  is a re-execution of the test binary (`standin_test.go`, `STANDIN_ROLE=claude`), which
+  no other package can launch. G1 moves its player into `internal/testkit/claudestandin`
+  and adds `cmd/claude-standin`, built by tests with `go build -tags e2e`. The release
+  item is then exercised exactly as shipped, with `config: {program: <abs path of
+  claude-standin>}` and the `STANDIN_*` settings in `config.env`; the testhook item
+  `llm.testkit-claude-code` is not involved. The `claudecode` package tests keep their
+  fixtures (`testdata/*.jsonl`) and assertions, now driving the library.
 
 #### 3.2.2 G2 -- the scenario driver (K3, K4)
 
@@ -227,12 +235,14 @@ The driver is one Go program with two halves:
   The **request** oracle (`requests.expected/`) is not checked by `--replay`: committed
   recordings hold normalised typed tokens instead of request digests (`replay.go:151-152`),
   and normalisation lives in `testkit/fixture`; the request check stays with the
-  `replay`-tagged runner in `test/replay`, which runs the same directory. The answer to
-  `toolchain2-replay-form` may drop K6 (option B); K5 and K8 stay either way.
+  `replay`-tagged runner in `test/replay`, which runs the same directory. K6 is the
+  settled form of TOOLCHAIN-2's replay clause (`toolchain2-replay-form` A); there is no
+  layer-only alternative to build.
 - **K7** gives `test/replay` the `record` mode areas/util-test-support.md specifies
   ("needs a key" there; here, the signed-in route of G1 instead, DH-D-LLM-12): run the
   built dsh on a copy of the scenario directory with a layer inserting `llm.claude-code`
-  (`{route}`, `{model}`), export the session, normalise, write `session.jsonl`,
+  (`{route}`, `{model}`, and an optional `{program}`), export the session, normalise,
+  write `session.jsonl`,
   `log.expected.jsonl`, `requests.expected/` and, for a file-changing scenario, compare
   `workspace.expected/`; write to a temporary directory and rename only after the
   comparison. `replay` and `refresh` are the existing runner modes behind the same front.
@@ -240,6 +250,13 @@ The driver is one Go program with two halves:
   `TestTemplatesRunTheFront`:
   `DSH_SCENARIO_TOOLCHAIN1_RECORD = dsh-replay record --bin {bin} --scenario {scenario} --home {home} --workspace {workspace} --route {route} --model {model}` and
   `DSH_SCENARIO_TOOLCHAIN1_REPLAY = dsh-replay replay --bin {bin} --scenario {scenario} --home {home} --workspace {workspace}`.
+- **Record is proven on the production path, with a stand-in client.** `dsh-replay
+  record` takes `--program P` (default: empty, so `llm.claude-code` runs `claude` from
+  `PATH`, which is the operator's S17 form). The stage's record test builds a release
+  `dsh` (no tags) and K23's `claude-standin`, and runs `dsh-replay record --program
+  <claude-standin> ...` with the stand-in playing `claudecode/testdata/tool-ran.jsonl`.
+  The layer the front inserts is therefore the same `llm.claude-code` item, unchanged,
+  that S17 uses; only the program path differs. No testhook item takes part.
 - **K8** `testdata/rehearsal-replay/` is authored as a script and filled by
   `DSH_REPLAY_REFRESH=1` from a keyless replay (no live model ever); `toolchain-1/` holds
   only `scenario.json` and `workspace/`, because TOOLCHAIN-1's record step must write the
@@ -275,8 +292,8 @@ The driver is one Go program with two halves:
   list it (INV-G3). The twelve-failure leg needs no new code: twelve runs of `load` leave
   `MaxReports = 10` reports.
 - `DSH_SCENARIO_HOST4_LAYER` becomes `- insert: [{id: crash, name: diag.crashtest,
-  config: {failure: "{failure}"}}]`; the binary those legs need is per the answer to
-  `host4-crash-boundary`.
+  config: {failure: "{failure}"}}]`; those legs run on the testhook build of the same
+  commit (settled `host4-crash-boundary` A).
 
 #### 3.2.5 G5 -- owner and limits in the result (K12)
 
@@ -299,8 +316,10 @@ The driver is one Go program with two halves:
   4. `Executor.Start` (`executor.go:156-165`) adds `Limits: e.limits.Resources.Spec()` to
      the `subprocess.Spec` it already builds; `Resources.Spec()` returns
      `subprocess.Limits{MemoryBytes, Processes}`.
-  There is no tool-input field (default of `exec-limits-source`).
-- The owner kind vocabulary in the result is per the answer to `exec-owner-vocabulary`.
+  There is no tool-input field (settled `exec-limits-source` A: `bash.Config` and
+  `pwsh.Config` only).
+- The owner kinds are the area-doc names `job-object`, `cgroup`, `process-group`
+  (settled `exec-owner-vocabulary` A).
 
 #### 3.2.6 G6 -- instruction files in the release build (K13, K14)
 
@@ -313,41 +332,75 @@ The driver is one Go program with two halves:
   which lets `session.workdir`, `fs.local`, `fs.ops`, `sandbox.policy` (and, by
   `title-boot-wiring`, `session.title`) leave `optional.yml` for `core.yml` and
   `base.yml`. This is the "session working directory" blocker of DH-S-18.md:354 and is
-  in G6 only if `context2-workdir-scope` says so.
-- **The CONTEXT-2 route needs an HTTP endpoint route, not `llm.replay`.**
+  in G6 (settled `context2-workdir-scope` A).
+- **G6 depends on G3 (settled `replay-item-owner` A).** G6's done criterion, "a release
+  dsh loads instruction files", is proven keyless on G3's release `llm.replay` item. The
+  test builds a release `dsh` (no tags), inserts `{id: replay, name: llm.replay, config:
+  {scenario: <dir>, requests: <tmp>/requests}}` and runs two scripted turns. Between
+  them it edits `AGENTS.md`. `llm.replay` writes each request it is given to
+  `<requests>/NNN.json` (`replay.go:74-76,159-160`), and the test asserts that `000.json`
+  carries the first `<instructions>` text and `001.json` the edited one. The stage
+  therefore lands after G3 and rebases on G3's catalogue rows.
+- **The CONTEXT-2 scenario's endpoint route is a separate, open question.**
   `TestInstructionFilesFollowTheSession` starts `startScriptedModel` (a loopback
   Anthropic Messages server, `POST /v1/messages`, `scripted_model_test.go:17-39,101`) and
   needs `DSH_SCENARIO_CONTEXT2_LAYER` "registering DSH_SCENARIO_CONTEXT2_ROUTE on
   {endpoint} with a scenario-local key". `llm.replay` answers attempts in process and
-  never sends HTTP, so it cannot serve. The release-capable provider that speaks that
+  never sends HTTP, so it cannot be that route. The release-capable provider for that
   dialect with a base-URL override already exists: `llm/provider/deepseek`
   (`RouteID = "deepseek-official"`, `Config{BaseURL, Key secret.Ref, Secrets, Transport,
-  MaxConcurrent, Retry}`, Anthropic-compatible, `deepseek.go:32-76`). No catalogue item
-  wires it. Under the default answer of `context2-route-item`, G6 adds **K22
-  `llm.deepseek`**, a release item that maps `{baseURL, key, models, maxConcurrent}`
-  onto `deepseek.Config`, takes `Secrets` from `human.secrets` and the transport from
-  `util.egress`, and registers on `llm.RuntimeKey`. Like K1 it is unmounted by every
-  shipped profile (one `optional.yml` row, INV-G1). The CONTEXT-2 layer then reads
+  MaxConcurrent, Retry}`, `deepseek.go:32-76`), but no catalogue item wires it. Whether
+  G6 adds that item (**K22 `llm.deepseek`**) is open question `context2-route-item`, and
+  K22 is not built until it is answered. Under answer A, K22 maps `{baseURL, key, models,
+  maxConcurrent}` onto `deepseek.Config` (`Secrets` from `human.secrets`, transport from
+  `util.egress`), is unmounted by every shipped profile (INV-G1), and gets its own test
+  against the test's own loopback server. The CONTEXT-2 layer would then read
   `- insert: [{id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key:
-  "secret://scenario/context2"}}]`, with the scenario-local key stored in the scratch
-  home's secret store. The scenario test is not changed and is not run as evidence; the
-  stage's own test drives the same layer against its own loopback server. G6 therefore
-  does **not** depend on G3.
+  "secret://scenario/context2"}}]`. The scenario test is not changed and is not run as
+  evidence (M2-DEC-1). K22 does not change the G6-to-G3 dependency: the instruction proof
+  above uses `llm.replay` either way.
 
 #### 3.2.7 G7 -- STORAGE-6 (K15, K16)
 
-- **K15** adds `cache/` and `cache/request-images/` to `Dirs()`; `Ensure` creates them
-  private like the others (default answer A of `s18-storage6-cache-dir`).
-- Under answer A of `s18-storage6-spill-refusal`, `Check` keeps refusing the home for
-  every directory except `spill/`, whose privacy is checked by `spill/local.New` instead:
-  a group-writable `spill/` refuses the spill store (`spill/not-private`) and only the
-  components that inject it, while `dsh status` exits 0. Under answer B nothing changes in
-  `home` and the stage only documents the boot refusal.
-- **K16** mounts `storage.attachments` and `storage.spill` in `core.yml` (core.yml's own
-  comment lists "attachments, spill store and policy" as owed) and builds the seed path
-  `storage6-seed-path` selects.
-- Under option A of `storage6-seed-path`, the seed uses K5's replay route, so G7 depends
-  on G3 (stated in that question).
+All four of G7's decisions are settled: `s18-storage6-cache-dir` A,
+`s18-storage6-spill-refusal` A, `storage6-seed-path` A, and `replay-item-owner` A.
+**G7 depends on G3** for the release `llm.replay` and `--replay`.
+
+- **K15 cache layout.** `cache/` and `cache/request-images/` join `Dirs()`; `Ensure`
+  creates them private (0700 directories; owner-only ACL on Windows) like the others.
+- **K15 scoped spill refusal.** `home.Check` no longer refuses the whole home for a
+  group-writable `spill/`. That one directory is checked by `spill/local.New`, which
+  returns `spill/not-private`, so only the `storage.spill` item fails to construct. The
+  components that inject `spill.Store` (`storage.spill.policy`, `fs.tools`, the
+  shell executors) then fail as unsatisfied dependencies of that item. Every other
+  directory keeps the whole-home refusal, and `dsh status` exits 0 with the spill line
+  marked refused.
+- **K16 release wiring the seed needs.** Today the release catalogue has none of the
+  pieces: no attachment store, no spill store, no spill policy, no file tools, and the
+  shell tools and executors (`shellexec.testkit-shells`, `testhook.go:231-261`) are
+  testhook-only. G7 does not move the shells to release. Instead it adds four release
+  items, all mounted by no shipped profile (one `optional.yml` row each), so the default
+  profiles are unchanged:
+
+  | Item | Wraps | Provides |
+  |---|---|---|
+  | `storage.spill` | `spill/local.New(home.Layout, Config)` | `spill.Store` |
+  | `storage.spill.policy` | `spill/policy.Mount` | the over-budget result spiller of every tool |
+  | `storage.attachments` | `attachments.New(blob.Store, Config)` | the attachment store; request images copied to `cache/request-images/` when a request is built |
+  | `fs.tools` | `world/fs/tools.Mount(ctx, svc, ops, spill.Store, Config)` | `read` and the other file tools; `read` saves an over-limit file through `spill.Save` (`read.go:162`) |
+
+- **K16 seed scenario `test/replay/testdata/storage6-seed/`.** Its manifest names
+  route `replay`. Its committed `layer.yml` inserts the four items above and is passed
+  with the existing global `--layer` flag beside `--replay`, so K6 is not changed by G7.
+  The
+  workspace holds `big.txt` (larger than `fs.tools`' read limit) and `pixel.png`. The
+  scripted turn calls `read big.txt`: the result is spilled, which creates one spill
+  file and one `tool/result` event citing it. The image enters as an attachment of the
+  input; **how the input carries it is open question `storage6-image-input`**, because
+  `dsh headless` has no image input today. The recommended answer adds `--attach FILE`,
+  honoured with `--replay` and without it. Until that question is answered, the spill
+  and cache legs are built and the image leg waits. `DSH_SCENARIO_STORAGE6_SEED` is
+  `'dsh --home {home} --layer <root>/src/harness/test/replay/testdata/storage6-seed/layer.yml headless --replay <root>/src/harness/test/replay/testdata/storage6-seed'`.
 
 #### 3.2.8 G8 -- search speed-up (K17, K18)
 
@@ -403,33 +456,76 @@ The driver is one Go program with two halves:
 
 #### 3.2.9 G9 -- swap classifier (K19)
 
-Default (answer A of `fs1-swap-io-codes`): in `mapErr`, before the `ErrPermission` and
-`fs/io` branches, `isSwapTransient(err)` (Windows only: `ERROR_SHARING_VIOLATION` 32,
-`ERROR_ACCESS_DENIED` 5 on a reparse point, `ERROR_DELETE_PENDING` 303,
-`ERROR_CANT_ACCESS_FILE` 1920, `ERROR_CANT_RESOLVE_FILENAME` 1921,
-`ERROR_NOT_A_REPARSE_POINT` 4390; always false elsewhere) triggers one re-resolution of
-`p` through the same `resolve.go` fence. The classifier needs the **identity** of the
-object the failed call addressed. The first resolution already records it as the
-volume serial number plus the 128-bit file ID of the final resolved component
-(`GetFileInformationByHandleEx(FileIdInfo)` on the handle the fence holds). The second
-resolution decides by exactly these four rules, in order:
+Settled answer A of `fs1-swap-io-codes`: map in the product by re-resolving the path.
+FS-1 accepts `fs/sandbox-denied`, `fs/not-found` and `fs/not-directory`
+(`fs_fence_scenario_test.go:58-61,165-173`).
 
-1. The second resolution is refused because the path now leaves the root: return
-   `fs/sandbox-denied`.
-2. It fails on a missing component: return `fs/not-found`.
-3. It fails on a parent that is not a directory: return `fs/not-directory`.
-4. It succeeds:
-   - same volume and file ID as the first resolution (a **stable path**): return the
-     original error through the unchanged `mapErr` branches (`fs/permission-denied`
-     for `ErrPermission`, otherwise `fs/io`). A genuine permission or I/O error on a
-     path nobody swapped is never rewritten (INV-G6).
-   - a different volume or file ID (the path was **swapped** between the call and the
-     check): return `fs/not-found`, because the object the call addressed is no
-     longer at that path.
+**What exists today, and what does not.**
 
-No other outcome exists. The success-with-same-identity case is the only one that
-reaches the original mapping, which is why stable-path preservation and the swap
-rewrite cannot conflict.
+- `resolve(p, noFollowFinal)` (`resolve.go:64`) walks `p` with `os.Lstat` and returns a
+  canonical path string. It keeps no handle and records no file identity.
+- Every mutation runs in the retry loop `mutate(ctx, what, attempt)` (`mutate.go:238`).
+  Its `default` branch returns `mapErr(err, what)` (`local.go:239`), which sees only the
+  error and the path text.
+- Each attempt of `writeAt` / `deleteAt` / `moveAt` opens the parent directory with
+  `openRoot(dir)` (`mutate.go:142`, an `*os.Root`) and acts on the final name relative
+  to it.
+
+So the identity the classifier compares does not exist yet. G9 adds it, and `mapErr`
+itself is not changed.
+
+**New capture and context flow.**
+
+1. `ident_windows.go` adds `type objectID struct{ volume uint64; file [16]byte }` and
+   `func identIn(root *os.Root, name string) (parent objectID, target objectID, exists
+   bool, err error)`:
+   - The parent identity is read from `root.Open(".")` with
+     `GetFileInformationByHandleEx(FileIdInfo)` on its handle.
+   - The target identity is read by opening `name` relative to that directory handle
+     (`NtCreateFile` with `RootDirectory`, `FILE_READ_ATTRIBUTES` only, so the open
+     does not conflict with any share mode, plus `FILE_OPEN_REPARSE_POINT`, so a link
+     is identified as itself and not followed). The handle is closed at once.
+   - A missing target gives `exists = false` and a zero `target`; this is the create
+     case.
+   - `ident_other.go` returns zero values and `nil`; nothing calls it off Windows.
+2. `mutate` becomes `mutate(ctx, what string, attempt func(*attemptRec) error)`.
+   `attemptRec{dir, name string; parent, target objectID; exists, recorded bool}` is
+   reset at each attempt.
+   - `writeAt`, `deleteAt` and `moveAt` (for the source and the destination) call
+     `rec.capture(root, dir, name)` right after `openRoot(dir)` succeeds and before the
+     call that can fail.
+   - On Windows, `capture` runs `identIn`; a capture failure leaves `recorded = false`.
+3. The `default` branch becomes `return classify(err, what, rec)`:
+   - `classify` returns `mapErr(err, what)` unchanged when `!isSwapTransient(err)`, when
+     `!rec.recorded`, or off Windows.
+   - `isSwapTransient(err)` is true for `ERROR_SHARING_VIOLATION` 32,
+     `ERROR_DELETE_PENDING` 303, `ERROR_CANT_ACCESS_FILE` 1920,
+     `ERROR_CANT_RESOLVE_FILENAME` 1921 and `ERROR_NOT_A_REPARSE_POINT` 4390. It is also
+     true for `ERROR_ACCESS_DENIED` 5 when the target was captured as a reparse point.
+     It is false on every other system.
+
+**The second resolution and its four rules, in order.** `classify` re-runs
+`resolve(join(rec.dir, rec.name), true)`, then `openRoot` and `identIn` once:
+
+1. The path now leaves the root (`isEscape`, or a canonical result outside the pinned
+   write root, `(*pinned).rootFor`): return `fs/sandbox-denied`.
+2. A component is missing: return `fs/not-found`.
+3. A parent is not a directory: return `fs/not-directory`.
+4. It resolves.
+   - **Stable path:** the parent ID is unchanged, and either the target existed with
+     the same ID or the target is still absent in the create case. Return the original
+     error through `mapErr`, unchanged (`fs/permission-denied` for `ErrPermission`,
+     otherwise `fs/io`). A genuine error on a path nobody swapped is never rewritten
+     (INV-G6).
+   - **Swapped:** the parent ID changed, or the target's ID changed, or a target appeared
+     where the create case recorded none. Return `fs/not-found`: the object the call
+     addressed is no longer at that path.
+
+The re-resolution runs once per failing attempt and adds no retry; the `relinked` and
+`changed` branches of `mutate` are untouched. Unit tests inject the error and the two
+`attemptRec`/re-resolution results through an unexported seam (`classifyWith`), so all
+four rules and the create case run on every OS. A Windows-only test drives the real
+`identIn` on an NTFS temp directory.
 
 #### 3.2.10 G10 -- `s17` job and inputs (K20, K21)
 
@@ -461,8 +557,32 @@ rewrite cannot conflict.
 
   and nothing else; there are no credentials to exclude.
   `DSH_SCENARIO_CLAUDE_CODE_MODEL` and `DSH_SCENARIO_COPILOT_CLI_MODEL` are set to a
-  default the runner may override. Layer, prompt and task values point at committed
-  files under `src/harness/internal/testkit/scenarios/testdata/s17/`.
+  default the runner may override.
+- **Each value has the shape its reader consumes; no value is a file path unless its
+  reader opens a path.** `need(t, name, ...)` returns the environment value as text, and
+  the readers use it directly. For example, `signedin_routes_test.go:176-182` expands
+  `PREFLIGHT_LAYER` over `{route}` and passes the result to dsh as layer text, and sends
+  `PREFLIGHT_PROMPT` as the prompt itself. The shapes are pinned by input suffix:
+
+  | Suffix | Shape | Example (single-quoted per sec. 4.4) |
+  |---|---|---|
+  | `_LAYER` | one-line YAML flow sequence, a profile layer, `{placeholders}` allowed | `'[{insert: [{id: r, name: "llm.{route}", config: {}}]}]'` |
+  | `_PROMPT`, `_TASK` | the prompt text itself, one line | `'Reply with the word ready and use no tool.'` |
+  | `_MODEL`, `_ROUTE`, `_EFFORT` | a bare identifier | `'claude-sonnet-4-5'` |
+  | `_REPOS`, `_DIR`, `_FILE` | a path relative to the repository root, which the reader opens | `'src/harness/test/replay/testdata/toolchain-1'` |
+  | other (`_RECORD`, `_REPLAY`, ...) | a command template | `'dsh-replay replay --bin {bin} ...'` |
+
+  YAML flow style lets a layer fit on one line and needs no single quote, so it fits the
+  sec. 4.4 grammar. `TestS17InputsValueShapes` checks every entry of `s17.env` against
+  its reader:
+  - each `_LAYER` value, after substituting every placeholder with a dummy, is decoded
+    by the real layer decoder (`boot/profile`) and must yield at least one item;
+  - each `_PROMPT` / `_TASK` value is non-empty text that names no existing file;
+  - each `_REPOS` / `_DIR` / `_FILE` value exists in the checkout;
+  - an entry with an unclassified suffix fails the test, so a new input cannot slip
+    through with an unchecked shape.
+
+  This catches a path given where text is expected, which a name-coverage check cannot.
 - Ordering is covered statically: `TestS17InputsLoadBeforeFirstReader` parses the job
   and asserts that the inputs step's index is lower than the index of every step whose
   `run:` invokes `go test` or `harness-gate scenarios`, and that the file covers every
@@ -475,23 +595,24 @@ rewrite cannot conflict.
 
 | Shared seam | Owner gap | Users | Dependency stated |
 |---|---|---|---|
-| `llm.claude-code` release item (K1) | G1 | G3 record mode | G3 depends on G1 |
-| `llm.replay` release item (K5) and `replay.Scenario` | G3 | G7 (seed, option A of `storage6-seed-path`) | G7 depends on G3 only under that option (question `replay-item-owner`) |
-| `llm.deepseek` release item (K22) | G6 | -- | none |
+| `llm.claude-code` release item (K1) and stand-in K23 | G1 | G3 record mode and its test | G3 depends on G1 |
+| `llm.replay` release item (K5), `replay.Scenario`, `--replay` (K6) | G3 (settled `replay-item-owner` A) | G6 (keyless instruction proof through `requests`), G7 (seed scenario) | **G6 depends on G3; G7 depends on G3** |
+| `llm.deepseek` release item (K22) | G6, only if `context2-route-item` is answered A | -- | none beyond G6's dependency on G3 |
 | Catalogue golden (K2) | each gap edits its own rows | G1, G3, G4 (testhook golden only), G6, G7 | none: each change adds disjoint rows; a later stage rebases |
 | `tools/harness-gate/inputs` package and file encoding (K4) | G2 (first user: `guarded-dh-s-16.env`) | G10 (`s17.env`, `harness-gate inputs --github-env`) | **G10 depends on G2** |
 | `testhook.go` | G4 adds `diag.crashtest`; G3 removes `llm.replay` from it | -- | none: disjoint hunks |
 | STORE-6 seeding | G2 (driver writes through `storage/attachments` and `storage/spill/local` directly) | -- | none: G2 does not need G7's product wiring |
 
-The full dependency list: G3 depends on G1; G10 depends on G2; G7 depends on G3 only
-under option A of `storage6-seed-path`. G4, G5, G6, G8 and G9 are independent.
+The full dependency list: G3 depends on G1; G6 depends on G3; G7 depends on G3; G10
+depends on G2. G2, G4, G5, G8 and G9 are independent. A valid stage order is G1, G2, G3,
+then G4 to G10 in any order that keeps G6 and G7 after G3 and G10 after G2.
 
 ### 3.4 Boundaries that are rules
 
 1. No new spawn path: K1, K3's child start and K7 go through `world/subprocess` (or the
    SDK launcher, which does), M2-C-9; the `onespawn` analyzer stays green.
-2. No release code imports `internal/testkit/...`. K3 and K11 are the only new
-   testkit/testhook code, and both are reached only through tags (`archtest`, the
+2. No release code imports `internal/testkit/...`. K3, K11 and K23 are the only new
+   testkit/testhook code, and all three are reached only through tags (`archtest`, the
    `scenarioimport` analyzer). The manifest reader `--replay` needs is therefore
    release code (`replay.Scenario` in `llm/replay`), and `testkit/fixture` imports it,
    never the reverse.
@@ -515,7 +636,7 @@ wire or file contract. Exact validation rules and error codes are the tech-spec'
 | `routes.ClaudeCodeConfig` (K1) | `Program string` `program` (empty: `claude` on the child's PATH); `Models []string` `models` (empty: the client's own list through `Listing`); `TempDir string` `tempDir`; `Env map[string]string` `env` (names refused if they are stored secret names); `MaxConcurrent int` `maxConcurrent` | No `Sandbox` field: the exemption is compiled in (INV-G2) |
 | `replay.Config` (K5, existing, `replay.go`) | `Scenario string` `scenario` (required), `Mode string` `mode` (`replay` default, or `refresh`), `Route string` `route`, `Model string` `model`, `Requests string` `requests` | **Unchanged**; only its catalogue item moves to release. `--replay` sets `scenario`, `route`, `model` and leaves `mode` and `requests` empty. The `{locks}` placeholder of `DSH_SCENARIO_FS3_LAYER` configures `fs.local`'s lock directory in the same layer, not `llm.replay` |
 | `replay.Scenario` (K5, moved from `fixture.Manifest`) | `Profile` `profile`, `Input` `input`, `Recording` `recording` (`authored` or `live`), `Route` `route`, `Model` `model`, `OS` `os` | **Unchanged JSON schema**, unknown fields still refused; `fixture.Manifest` becomes an alias |
-| `routes.DeepSeekConfig` (K22) | `BaseURL string` `baseURL` (empty: `deepseek.BaseURL`); `Key string` `key` (a `secret://` reference; empty: `deepseek.KeyRef`); `MaxConcurrent int` `maxConcurrent` | The key is resolved from `human.secrets` on every attempt; the transport is `transport.New` under a model-request permit for the base-URL host |
+| `routes.DeepSeekConfig` (K22; built only if `context2-route-item` is answered A) | `BaseURL string` `baseURL` (empty: `deepseek.BaseURL`); `Key string` `key` (a `secret://` reference; empty: `deepseek.KeyRef`); `MaxConcurrent int` `maxConcurrent` | The key is resolved from `human.secrets` on every attempt; the transport is `transport.New` under a model-request permit for the base-URL host |
 | `crashtest.Config` (K11) | `Failure string` `failure` (`load`, `panic`, `fault`); `Delay time.Duration` `delay` (default 0) | Unknown failure refused at decode |
 | `instructions.Config` (K13, existing, `discover.go:19`) | `MaxBytes` `maxBytes`, `MaxSourceBytes` `maxSourceBytes`, `MaxTotalSourceBytes` `maxTotalSourceBytes`, `Candidates` `candidates` (default `AGENTS.md`, `CLAUDE.md`), `LocalCandidates` `localCandidates`, plus the user chain homes (`$DSH_HOME/AGENTS.md`, `$AGENTS_HOME/AGENTS.md`) | `instructions.Default()`; zero fields take the defaults |
 | `shellexec.Resources` (K12) | `MemoryBytes int64` `memoryBytes`; `Processes int` `processes` | Field `Resources` of `bash.Config`, `pwsh.Config` and `shellexec.Limits`; zero means no limit; `Spec()` maps onto `subprocess.Limits` |
@@ -621,15 +742,20 @@ is the scenario directory's base name.
     request-images/         (new; files 0600)
 ```
 
-### 4.7 Windows swap mapping (K19, default answer)
+### 4.7 Windows swap mapping (K19, settled `fs1-swap-io-codes` A)
 
 | Windows error during a call | Re-resolution finds | Code returned |
 |---|---|---|
-| 32, 303, 1920, 1921, 4390, or 5 on a reparse point | path now leaves the root | `fs/sandbox-denied` |
+| 32, 303, 1920, 1921, 4390, or 5 on a captured reparse point | path now leaves the root | `fs/sandbox-denied` |
 | same | a component is missing | `fs/not-found` |
 | same | a parent is not a directory | `fs/not-directory` |
-| same | same object as before the call | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
-| same | a different object than the call addressed | `fs/not-found` |
+| same | same parent ID, and the same target ID (or still no target, create case) | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
+| same | a different parent ID, a different target ID, or a target where none was | `fs/not-found` |
+| same, but no identity was recorded for the attempt | -- (not re-resolved) | the unchanged mapping |
+
+`attemptRec` (per mutation attempt, in memory only): `dir`, `name`, `parent objectID`,
+`target objectID`, `exists bool`, `recorded bool`; `objectID{volume uint64; file
+[16]byte}` is the `FILE_ID_INFO` of the handle.
 
 ### 4.8 Search corpus shape (K18)
 
@@ -665,9 +791,12 @@ func ReadScenario(dir string) (Scenario, error)
 type walkOptions struct { /* existing fields */ readAhead int } // 0 in the reference walk
 // source_windows.go: DirSource keeps its exported methods; adds an unexported handle cache.
 
-// internal/world/fs/local (K19)
-func isSwapTransient(err error) bool // false on every non-Windows system
-type objectID struct { volume uint64; file [16]byte } // identity of a resolved component
+// internal/world/fs/local (K19); mapErr(err, p) keeps its signature and body
+func isSwapTransient(err error, rec *attemptRec) bool // false on every non-Windows system
+type objectID struct { volume uint64; file [16]byte } // FILE_ID_INFO of a handle
+func identIn(root *os.Root, name string) (parent, target objectID, exists bool, err error)
+func mutate(ctx context.Context, what string, attempt func(*attemptRec) error) error
+func classify(err error, what string, rec *attemptRec) error // default branch of mutate
 
 // internal/storage/home (K15)
 func (l Layout) Cache() string
@@ -687,7 +816,9 @@ func replayCheckAt(root string) func(ctx context.Context, w io.Writer, bin strin
 | Command | Exit codes | Gap |
 |---|---|---|
 | `dsh headless --replay <dir> [--json]` | 0 ran to the end of the script (and workspace matched `workspace.expected/` when present); 1 `replay/unscripted`, `replay/unconsumed`, a workspace difference or a run failure; 64 bad directory, manifest or flag combination | G3 (K6) |
-| `dsh-replay record\|replay\|refresh --bin B --scenario S --home H --workspace W [--route R --model M]` | 0, 1 comparison failed, 2 usage | G3 (K7) |
+| `dsh-replay record\|replay\|refresh --bin B --scenario S --home H --workspace W [--route R --model M] [--program P]` | 0, 1 comparison failed, 2 usage | G3 (K7); `--program` sets `llm.claude-code`'s `program` (record only) |
+| `claude-standin` (env `STANDIN_FIXTURE`, `STANDIN_RECORD`, ...; the existing stand-in contract) | as the recorded fixture says | G1 (K23), test builds only |
+| `dsh headless --attach FILE` (repeatable) | 64 on an unreadable or non-image file | G7 (K16), only if `storage6-image-input` is answered A |
 | `dsh-scenario-driver serve\|pid\|create\|resume\|begin\|prompt\|close\|fork\|images\|large\|delete\|delete-begin\|requests\|kill --home H --proc P [--session S] ...` | 0, 1 product refusal, 2 usage | G2 (K3) |
 | `go run ./internal/testkit/corpus/cmd/gentree -shape F -out DIR` | 0, 2 | G8 (K18) |
 | `harness-gate inputs --file FILE [--github-env]` | 0; 2 on an unreadable or invalid inputs file. Without `--github-env` it prints the decoded names (no values) | G10 (K21), on G2's `inputs` package |
@@ -699,12 +830,18 @@ func replayCheckAt(root string) func(ctx context.Context, w io.Writer, bin strin
 # G1: select the Claude Code route in a release build
 - insert:
   - {id: claude, name: llm.claude-code, config: {models: ["{model}"]}}
-# G3 (and G7 under seed option A): the keyless scripted route
+# G3 (used by G6 and G7): the keyless scripted route; G6's test also sets `requests`
 - insert:
-  - {id: replay, name: llm.replay, config: {scenario: "{scenario}", route: "{route}", model: "{model}"}}
-# G6: CONTEXT2_LAYER -- the scripted Anthropic Messages endpoint the test starts
+  - {id: replay, name: llm.replay, config: {scenario: "{scenario}", route: "{route}", model: "{model}", requests: "{requests}"}}
+# G6, only under `context2-route-item` A: the CONTEXT-2 scripted Anthropic Messages endpoint
 - insert:
   - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/context2"}}
+# G7: storage6-seed/layer.yml
+- insert:
+  - {id: spill, name: storage.spill}
+  - {id: spillpolicy, name: storage.spill.policy}
+  - {id: attach, name: storage.attachments}
+  - {id: fstools, name: fs.tools}
 # G4: testhook build only
 - insert:
   - {id: crash, name: diag.crashtest, config: {failure: "{failure}"}}
@@ -772,26 +909,36 @@ operator        dsh (release)        boot/profile        llm.claude-code       s
 ### 6.2 G2 -- STORE-6 deletion through the driver
 
 ```
-scenario test     sh/cmd      dsh-scenario-driver (serve a)     dsh --profile sdk    store (sqlite)
-   | START a        |                 |                             |                   |
-   |--------------->|---------------->| sdk.Start(child) ---------->|                   |
-   | CREATE a       |                 |                             |                   |
-   |--------------->| driver create ->| (loopback) prompt + images  |-- turn, spill --->|
-   |<-------- session=<id> -----------|                             |                   |
-   | FORK           | driver fork ----------------------------------------------------->| Fork(id)
-   | IMAGES         | driver images --------------------------------------------------->| list blob paths
-   | CLOSE, DELETE  | driver delete ---------------------------------------------------->| Delete(id)
-   | DELETE_BEGIN   | driver delete-begin (worker) --- chunk=1 ------------------------->| WithDeleteChunk
-   | KILL           | driver kill (worker pid) -> hard kill                              |
-   | (test) check no rows, no blobs, no spill files remain after restart -------------->|
+scenario test   sh/cmd         dsh-scenario-driver              dsh --profile sdk     home on disk
+                               (serve a | verb process)         (child of serve)      (dsh.db, blobs/, spill/)
+   | START a      |                 |                                |                     |
+   |------------->| driver serve -->| sdk.Start(child) ------------->| opens store         |
+   | CREATE a     |                 |                                |                     |
+   |------------->| driver create ->| (loopback) prompt "hello" ---->| text turn           |
+   |              |                 |   (llm.replay script, no tool) |-- session + events ->|
+   |              |                 | (loopback) close ------------->| releases session    |
+   |              |                 | verb process, own store handle:                      |
+   |              |                 |   attachments.New(blobs).Save x2 ------------------->| blobs/v1/names/...
+   |              |                 |   spill/local.New(layout).Create x1 ---------------->| spill/<id>
+   |              |                 |   sqlite writer: image-part + spilled tool/result -->| events rows
+   |<-- session=<id> ---------------|                                |                     |
+   | FORK         | driver fork ---------------------------------------------------------->| Fork(id)
+   | IMAGES       | driver images -------------------------------------------------------->| list blob paths
+   | DELETE       | driver delete (session already closed) ------------------------------->| Delete(id)
+   | DELETE_BEGIN | driver delete-begin (worker) --- chunk=1 ----------------------------->| WithDeleteChunk
+   | KILL         | driver kill (worker pid) -> hard kill                                 |
+   | (test) check no rows, no blobs, no spill files remain after restart ---------------->|
 ```
+No model turn creates an image or a spill file: the only turn is plain text, and the
+attachment, spill and event writes are the driver's own (sec. 3.2.2).
 
 ### 6.3 G3 -- TOOLCHAIN-1 record then keyless replay
 
 ```
-scenario test        dsh-replay           dsh (release)             claude (signed in)
-  | copy toolchain-1 to {scenario}            |                          |
+scenario test        dsh-replay           dsh (release)             claude (signed in, S17)
+  | copy toolchain-1 to {scenario}            |                     or claude-standin (stage test)
   | RECORD ---------->| layer llm.claude-code |                          |
+  |                   |   {program: P or ""}  |                          |
   |                   |---------------------->| turn ------------------->|
   |                   |<-- export ------------|                          |
   |                   | normalise, write session.jsonl, oracles (tmp, rename)
@@ -800,12 +947,16 @@ scenario test        dsh-replay           dsh (release)             claude (sign
   | REPLAY ---------->| layer llm.replay ---->| turn (scripted) -- no network
   |<- "<name> executed" and workspace == workspace.expected
 ```
+The stage test runs this flow with `--program <claude-standin>` (K23) on a release
+`dsh`; the signed-in column is the operator's later S17 run.
 
-TOOLCHAIN-2 replay clause: `harness-gate rehearse` -> `(*Config).replay` picks the one
-artifact matching the host GOOS/GOARCH (the other cross-compiled targets are built, not
-executed) -> `ReplayCheck(ctx, w, bin)` = `replayCheckAt(<root>/src/harness/test/replay/rehearsal-replay)`
--> `bin headless --replay <dir>` (signed-out environment) -> exit 0 -> clause `passed`;
-exit 1 -> `failed` with the reason line.
+TOOLCHAIN-2 replay clause: `harness-gate rehearse --root R` -> `runRehearse` (`main.go:237`; G3 adds the assignment) sets
+`ReplayCheck = replayCheckAt(R)` (the repository root) -> `(*Config).replay` picks the
+one artifact matching the host GOOS/GOARCH (the other cross-compiled targets are built,
+not executed) -> `ReplayCheck(ctx, w, bin)` runs `bin headless --replay
+R/src/harness/internal/testkit/scenarios/testdata/rehearsal-replay` (K8, committed by G3;
+the same path as `toolchain_rehearsal_scenario_test.go:29`) in a signed-out environment
+-> exit 0 -> clause `passed`; exit 1 -> `failed` with the reason line.
 
 ### 6.4 G4 -- HOST-4 panic leg
 
@@ -834,25 +985,34 @@ model -> tools.bash(cmd) -> Executor.Start(Spec{..., Limits: e.limits.Resources.
 ### 6.6 G6 -- instruction files reach the request
 
 ```
+G6 stage test (release dsh, keyless):
 session start -> context.instructions (preset child) -> instructions.Start(owner, opts)
   -> Discover(user chain, then workdir root .. cwd; Config.Candidates AGENTS.md, CLAUDE.md)
-  -> request.Pipeline contributor: "<instructions>\n" ... -> llm.deepseek (baseURL {endpoint})
-  -> POST {endpoint}/v1/messages -> the test's own loopback Anthropic Messages server
-     (startScriptedModel), which records the request body the test asserts on
-file edited -> watch event -> Reconciler re-reads -> next request carries the new text
+  -> request.Pipeline contributor: "<instructions>\n" ...
+  -> llm.replay (G3; config.requests = <tmp>/requests) -> writes 000.json, answers turn 1
+test edits AGENTS.md -> watch event -> Reconciler re-reads
+  -> turn 2 request carries the new text -> llm.replay writes 001.json
+test asserts 000.json has the first text and 001.json the edited text
 ```
-In this story the flow is proven by G6's own test against its own loopback server; the
-CONTEXT-2 scenario itself is not run (M2-DEC-1).
+CONTEXT-2 (operator, later; only if `context2-route-item` is answered A): the same
+pipeline, with `llm.deepseek` (baseURL `{endpoint}`) sending `POST {endpoint}/v1/messages`
+to the scenario's `startScriptedModel`. That scenario is not run in this story (M2-DEC-1).
 
-### 6.7 G7 -- STORAGE-6 seed (default option A)
+### 6.7 G7 -- STORAGE-6 seed (settled `storage6-seed-path` A)
 
 ```
-operator -> dsh headless --replay storage6-seed/ (llm.replay: turn attaches an image, runs bash with large output)
-  -> storage.attachments.SaveFile -> blobs/v1/names/...
-  -> storage.spill.Create -> spill/<id>
-  -> request image copy -> cache/request-images/<hash>
-scenario then checks modes / ACLs of each directory and file
+DSH_SCENARIO_STORAGE6_SEED:
+dsh --home H --layer storage6-seed/layer.yml headless --replay storage6-seed/ [--attach pixel.png]
+  boot: storage.spill (spill/local.New: spill/ private? else spill/not-private, only it fails)
+        storage.spill.policy, storage.attachments, fs.tools, llm.replay (G3)
+  input (+ image, per storage6-image-input) -> storage.attachments.Save -> blobs/v1/names/...
+  request built -> image copied -> cache/request-images/<hash> (0600)
+  scripted turn: tool call read(big.txt) -> fs.tools read over limit
+       -> spill.Save -> spill/<id> ; tool/result event cites spill:<id>
+  scripted final text -> exit 0
+scenario then checks modes / ACLs of each directory and file (operator, later)
 ```
+No bash tool and no shell executor is involved; the shell items stay testhook-only.
 
 ### 6.8 G8 -- first-250 search: existing pipeline, faster source and walker
 
@@ -872,14 +1032,16 @@ cancellation are `grep.go` as it is today.
 ### 6.9 G9 -- link swap during a write (Windows)
 
 ```
-fs.ops.Write(p) -> resolve(p) ok, records id0 = (volume serial, 128-bit file ID)
+fs.ops.Write(p) -> mutate(attempt): openRoot(dir) -> rec.capture: identIn(root, name)
+       records parent ID, target ID (or exists=false for a create)
   -> CreateFile -> ERROR_SHARING_VIOLATION (swap in progress)
-  -> mapErr: isSwapTransient -> resolve(p) again
-       -> now escapes              -> fs/sandbox-denied
-       -> component missing        -> fs/not-found
-       -> parent not a directory   -> fs/not-directory
-       -> resolves, id == id0      -> unchanged mapping (stable path)
-       -> resolves, id != id0      -> fs/not-found (swapped)
+  -> mutate default branch: classify(err, p, rec): isSwapTransient && rec.recorded
+     -> resolve(dir/name) again, openRoot, identIn
+       -> now escapes                          -> fs/sandbox-denied
+       -> component missing                    -> fs/not-found
+       -> parent not a directory               -> fs/not-directory
+       -> same parent ID and same target state -> mapErr(err, p) unchanged (stable path)
+       -> parent or target identity differs    -> fs/not-found (swapped)
 ```
 
 ### 6.10 G10 -- dispatched S17 run (operator, later)
@@ -902,13 +1064,13 @@ In this story only the static proofs of this flow run (`TestS17JobIsKeylessAndSe
 
 | Id | Invariant | Checked by |
 |---|---|---|
-| INV-G1 | No shipped profile or preset mounts `llm.claude-code`, `llm.replay` or `llm.deepseek`; a default `dsh` sends nothing off the machine | `profile.Coverage` and a test resolving every shipped profile |
+| INV-G1 | No shipped profile or preset mounts `llm.claude-code`, `llm.replay`, `llm.deepseek` (if built), `storage.attachments`, `storage.spill`, `storage.spill.policy` or `fs.tools`; a default `dsh` sends nothing off the machine | `profile.Coverage` and a test resolving every shipped profile |
 | INV-G2 | `claudecode.RouteID` is the only unconfined helper kind compiled into a release item | test over the release catalogue's resolvers; policy-text gate |
 | INV-G3 | `diag.crashtest` and `dsh-scenario-driver` are absent from a build without `testhook` | release catalogue golden; `go list -deps` test on `cmd/dsh` |
 | INV-G4 | `--replay` never reaches a live route: the inserted layer names only `llm.replay` | `headless` unit test |
 | INV-G9 | Every committed inputs file decodes to the same bytes under `inputs.Load`, `set -a; . FILE` and the `win.ps1` parser | `TestInputsEncodingRoundTrips` |
 | INV-G5 | The changed source and walker return the same files, lines and order as the current code path (`os.Root` source, no read-ahead) for every pattern and limit | differential test over the generated corpus and the existing search contract tests |
-| INV-G6 | The swap classifier never rewrites an error when re-resolution succeeds with the same volume and file ID as the failed call (stable path) | `fs/local` unit tests with an injected error and an unchanged identity |
+| INV-G6 | The swap classifier never rewrites an error when re-resolution finds the same parent ID and the same target state (same target ID, or still absent for a create) as the attempt recorded (stable path), and never rewrites when no identity was recorded | `fs/local` unit tests through `classifyWith` with an injected error and unchanged identities |
 | INV-G7 | No committed inputs file contains a credential or model-key name | `modelKeyRefs` over `tools/harness-gate/inputs/*.env` |
 | INV-G8 | No stage writes under `docs/stories/harness-DSH-M2/evidence/` or changes built-through | review checklist; trace gate unchanged |
 
@@ -945,18 +1107,19 @@ Windows (NTFS), so the Windows halves run here.
 | Area | Criterion | Proof strategy | Dependency and how the gate provides it |
 |---|---|---|---|
 | G1 | Release catalogue lists `llm.claude-code`; testhook-only items absent | `golden` (`catalog.golden`, regenerated with `-update` and reviewed) | none beyond `go test` |
-| G1 | Layer inserting `llm.claude-code` registers route `claude-code`; a turn is answered through the stand-in client; only `claude-code` is unconfined | `in-process` plus `service:os-process` | stand-in `claude` built by the test from `testkit` (existing `claudecode` tests' stand-in); no signed-in client |
+| G1 | Layer inserting `llm.claude-code` registers route `claude-code`; a turn is answered through the stand-in client; only `claude-code` is unconfined | `in-process` plus `service:os-process` + `service:go-toolchain` | `claude-standin` (K23) built by the test; the layer sets `config.program` to its path; no signed-in client |
 | G1 | No shipped profile mounts it | `in-process` | profile resolution over the embedded bundles |
-| G2 | Every STORE-1, STORE-2, STORE-6 and FS-3 input the scenario tests read has a template in `guarded-dh-s-16.env`, and each template's first word is `dsh-scenario-driver` (or, for `FS3_EDITOR`, a committed editor script) | `in-process` | `guarded.Inputs` over the scenario sources plus `inputs.Load` (K4, G2's own package; no other gap's code) |
+| G2 | Every STORE-1, STORE-2, STORE-6 and FS-3 input the scenario tests read has a template in `guarded-dh-s-16.env`, and each template's first word is `dsh-scenario-driver` (or, for `FS3_EDITOR`, a committed editor script) | `service:filesystem` (reads the scenario sources and the committed env file) | `guarded.Inputs` over the scenario sources plus `inputs.Load` (K4, G2's own package; no other gap's code) |
 | G2 | The driver's verbs work: serve/pid/create/resume/fork/images/large/delete/delete-begin/kill against a real `dsh --profile sdk` on a temp home with `llm.replay`; STORE-6 seeding writes one attachment and one spill file through the driver's own `storage/attachments` / `storage/spill/local` wiring | `service:os-process` + `service:sqlite` + `service:loopback-http` + `service:go-toolchain` | the test builds `dsh` (`-tags testhook`) and the driver (`-tags testhook,e2e`) into a temp dir; no G7 code |
 | G2 | Templates expand and run through the gate host's shell (`cmd /C` here; `sh -c` on a Linux host) | `service:os-process` | the gate host's own shell; the other shell's half is compiled by the gate and runs later on a lane, non-blocking |
-| G2 | `guarded-dh-s-16.env` and the encoding fixture decode identically under `inputs.Load`, `sh` and the `win.ps1` parser | `in-process` + `service:os-process` | `TestInputsEncodingRoundTrips`; `sh`/`pwsh` comparisons run when on PATH, else reported skipped by name; the grammar check always runs |
+| G2 | `inputs` grammar: quoting, escapes and rejection of unquoted values | `in-process` (pure decoder over byte strings) | none |
+| G2 | `guarded-dh-s-16.env` and the encoding fixture decode identically under `inputs.Load`, `sh` and the `win.ps1` parser | `service:filesystem` + `service:os-process` | `TestInputsEncodingRoundTrips`; `sh`/`pwsh` comparisons run when on PATH, else reported skipped by name; the grammar check always runs |
 | G2 | STORE-2 legs (signed-in `claude-code`) | out of story: operator guarded run | -- |
 | G3 | `llm.replay` in release catalogue; not mounted by shipped profiles | `golden` + `in-process` | catalogue golden |
 | G3 | `dsh headless --replay` runs `rehearsal-replay` keyless and exits 0; a scenario with an extra recorded turn fails `replay/unconsumed`, a truncated one fails `replay/unscripted`, an edited `workspace.expected/` fails the workspace comparison (all exit 1); bad flags or a manifest with an unknown field exit 64 | `service:os-process` + `service:go-toolchain` + `service:filesystem` | release `dsh` built by the test with no tags, `HOME`/client homes pointed at empty temp dirs |
-| G3 | `replay.Scenario` decodes every committed `scenario.json` exactly as `fixture.Manifest` did | `golden` (the committed manifests) + `in-process` | existing `fixture` tests rerun against the alias |
+| G3 | `replay.Scenario` decodes every committed `scenario.json` exactly as `fixture.Manifest` did | `golden` (the committed manifests) + `service:filesystem` | existing `fixture` tests rerun against the alias |
 | G3 | Committed `rehearsal-replay` oracles stay as committed | `golden` (the directory's own expected files) | `test/replay` runner, `replay` tag, keyless |
-| G3 | `dsh-replay record` writes `session.jsonl`, renames only after comparison, prints the report line | `service:os-process` | record against the testhook stand-in route (`llm.testkit-route`), not a live model |
+| G3 | `dsh-replay record` on a release `dsh` (no tags) writes `session.jsonl`, renames only after comparison, prints the report line | `service:os-process` + `service:go-toolchain` + `service:filesystem` | the test builds release `dsh` and `claude-standin` (K23, G1); `record --program <claude-standin>` with `STANDIN_FIXTURE=claudecode/testdata/tool-ran.jsonl`; the production `llm.claude-code` item is the route, no testhook item, no live model |
 | G3 | `ReplayCheck` turns the TOOLCHAIN-2 clause from OPEN to passed/failed with its signature `func(ctx, io.Writer, bin)` unchanged, executing only the host-matching artifact | `in-process` (`replayCheckAt` against a fake bin) + `service:go-toolchain` (rehearse test that already builds the six targets and runs the host one) | existing rehearse tests |
 | G3 | Live record on a signed-in client | out of story: S17 operator run | -- |
 | G4 | `diag.crashtest` compiled only with `testhook` | `golden` (release catalogue lacks it) + `in-process` (`go list -deps` check) | `service:go-toolchain` |
@@ -964,18 +1127,23 @@ Windows (NTFS), so the Windows halves run here.
 | G4 | Twelve load failures keep ten reports | `service:os-process` | twelve runs of the built binary on one temp home |
 | G5 | Result carries `owner` and `limits`; text has `owner:` and `limits:` lines; `Config.Resources` reaches `subprocess.Spec.Limits` | `in-process` | executor tests with the existing fake process, asserting the `Spec` the fake receives |
 | G5 | Real owner rung and limit state on the gate host's OS (job object on this Windows host; control group or process group on a Linux host) | `service:os-process` | the gate host's own OS; when the host has no delegated control group the expected state is `unavailable` / rung `process-group`, asserted, not skipped; the other OS's run happens later on a lane, non-blocking |
-| G6 | Catalogue and standard preset include `context.instructions` and `llm.deepseek`; `session.views` item present | `golden` + `in-process` | catalogue golden, preset tests |
-| G6 | A release `dsh` with an `AGENTS.md` in the workdir sends `<instructions>` content in the request; an edit is seen on the next request | `service:os-process` + `service:filesystem` + `service:go-toolchain` + `service:loopback-http` | release `dsh` with an `llm.deepseek` layer whose `baseURL` is the test's own loopback Anthropic Messages server, which records each request body; key from a temp `human.secrets` store |
-| G7 | `cache/` and `cache/request-images/` created private; spill privacy per answer | `in-process` + `service:filesystem` | temp home; on this Windows host the owner-only ACL is asserted; POSIX modes are asserted on a Linux host and run later on a lane, non-blocking |
-| G7 | Seed path stores one attachment, one spill file and one request image | `service:os-process` + `service:sqlite` | release `dsh` built by the test |
-| G8 | Changed source and walker output identical to the current code path (`os.Root` source, no read-ahead) over the generated corpus and the existing contract cases | `golden` (reference output hash per pattern, committed) + `in-process` | generated corpus in a temp dir |
+| G6 | Release catalogue lists `context.instructions`, `session.views` and (from G3) `llm.replay`; the standard preset gains `context.instructions` as a child and mounts no model item | `golden` (catalogue) + `in-process` (preset resolution) | catalogue golden, preset tests; INV-G1 test |
+| G6 | Only if `context2-route-item` is answered A: the catalogue lists `llm.deepseek`, an explicit `--layer` inserting it registers its route, and no shipped profile or preset mounts it | `golden` + `in-process` | catalogue golden; layer registration test; INV-G1 test |
+| G6 | A release `dsh` with an `AGENTS.md` in the workdir sends `<instructions>` content in the request; an edit is seen on the next request | `service:os-process` + `service:filesystem` + `service:go-toolchain` | release `dsh` with an `llm.replay` layer (G3) whose `requests` directory is a temp dir; the test asserts `000.json` and `001.json`; keyless, no network |
+| G7 | `cache/` and `cache/request-images/` created private by `home.Ensure` | `service:filesystem` | temp home; on this Windows host the owner-only ACL is asserted; POSIX modes are asserted on a Linux host and run later on a lane, non-blocking |
+| G7 | Scoped spill refusal: a group-writable `spill/` fails only `storage.spill` (and items needing it) with `spill/not-private`; `home.Check` no longer refuses the whole home for it; other items and a session without spill still start | `service:filesystem` + `in-process` (boot with a stub catalogue) | temp home with a widened `spill/` |
+| G7 | Seed path (`--layer storage6-seed/layer.yml headless --replay storage6-seed`) stores one spill file through `fs.tools` `read` and one attachment; the image leg asserts one request image | `service:os-process` + `service:sqlite` + `service:filesystem` + `service:go-toolchain` | release `dsh` built by the test; the image leg is built only after `storage6-image-input` is answered |
+| G8 | Source and walker equivalence logic (merge of read-ahead listings, handle-cache eviction) | `in-process` (fake `DirSource` in memory) | none |
+| G8 | Changed source and walker output identical to the current code path (`os.Root` source, no read-ahead) over the generated corpus and the existing contract cases | `golden` (reference output hash per pattern, committed) + `service:filesystem` | generated corpus written to `t.TempDir()` |
 | G8 | First 250 matches within 3 s on the generated 22,247-file tree | `service:filesystem` (`TestBudgetDirSourceFirstMatches`, run by the existing `budget` gate uninstrumented) | the gate host's filesystem: this worktree's host is Windows/NTFS, so the budget is proven here. Linux no-regression is the same test comparing ns/op with the committed Linux baseline whenever the gate runs on Linux; that comparison is non-blocking for this stage |
-| G8 | Generator is deterministic | `golden` (tree hash for the committed shape and seed) | none |
-| G9 | Swap-transient errors on Windows map into the allowed set by the four rules of sec. 3.2.9; same-identity re-resolution keeps the original code; non-Windows unchanged | `in-process` (injected errors and identities, all OSes via the build-tag split) | none |
+| G8 | Generator is deterministic | `golden` (tree hash for the committed shape and seed) + `service:filesystem` | the generator writes the tree to `t.TempDir()`, the test hashes it |
+| G9 | Swap-transient errors map into the allowed set by the four rules of sec. 3.2.9; same-identity re-resolution keeps the original code; no recorded identity keeps the original code; non-Windows unchanged | `in-process` (`classifyWith` with injected errors and identities, all OSes via the build-tag split) | none |
+| G9 | `identIn` returns stable parent and target IDs for an unchanged path, a different ID after a swap, and `exists=false` for a missing target | `service:filesystem` on this Windows host | the gate host's NTFS temp dir; compiled elsewhere by `vet` |
 | G9 | Real link-swap loop on NTFS | `service:filesystem` on this Windows host (existing `fs/local` swap stress test, extended to assert codes) | the gate host's NTFS temp dir; the FS-1 scenario run itself is out of story |
-| G10 | `s17` job equals `s17_job.golden`; dispatch-only; keyless; the workflow lints (Actions schema, expressions, needs, runner labels, embedded shell) | `golden` + `in-process` | `TestS17JobIsKeylessAndSelfHosted`, `TestS17JobIsDispatchOnly`, `TestWorkflowsLint` (actionlint and `mvdan.cc/sh` Go libraries pinned in `tools/harness-gate/go.mod`, fetched by `service:go-toolchain` through the module cache), `modelKeyRefs` |
-| G10 | `s17.env` holds every input the preflight steps and `require --stage DH-S-17 --inputs` need, no extras, no credentials; the inputs step precedes every reader | `in-process` | `TestS17InputsLoadBeforeFirstReader` over `guarded.Inputs` and `variants.InputsFor` |
-| G10 | `harness-gate inputs --github-env` writes `NAME<<DELIM` entries and keeps runner-set names | `in-process` | unit test on a temp `GITHUB_ENV` file |
+| G10 | `s17` job equals `s17_job.golden`; dispatch-only; keyless; the workflow lints (Actions schema, expressions, needs, runner labels, embedded shell) | `golden` + `service:filesystem` (reads `.github/workflows/*.yml`) + `service:go-toolchain` | `TestS17JobIsKeylessAndSelfHosted`, `TestS17JobIsDispatchOnly`, `TestWorkflowsLint` (actionlint and `mvdan.cc/sh` Go libraries pinned in `tools/harness-gate/go.mod`, fetched by `service:go-toolchain` through the module cache), `modelKeyRefs` |
+| G10 | `s17.env` holds every input the preflight steps and `require --stage DH-S-17 --inputs` need, no extras, no credentials; the inputs step precedes every reader | `service:filesystem` (reads `s17.env`, the workflow and the scenario sources) | `TestS17InputsLoadBeforeFirstReader` over `guarded.Inputs` and `variants.InputsFor` |
+| G10 | Each `s17.env` value has the shape its reader consumes (sec. 3.2.10 table: `_LAYER` parses as YAML after `{route}` expansion, `_PROMPT`/`_TASK` are non-empty text and not a path, identifiers match their pattern, path values exist in the repository) | `service:filesystem` | `TestS17InputsValueShapes` |
+| G10 | `harness-gate inputs --github-env` writes `NAME<<DELIM` entries and keeps runner-set names | `in-process` (encoder over a buffer) + `service:filesystem` (a temp `GITHUB_ENV` file) | unit tests |
 | G10 | The job's real run | out of story: operator dispatch on the signed-in runner | -- |
 
 Downstream documents (implementation-plan, e2e-scenarios) must keep these strategies:
@@ -991,39 +1159,49 @@ no row may be re-planned as a live service, a lane invocation or a lab step.
 |---|---|---|
 | R-1 | G1 puts an unconfined helper exemption into release code | Compiled-in only for `claudecode.RouteID`; INV-G1 keeps it unmounted by default; policy-text gate unaffected because no policy text changes |
 | R-2 | Moving `llm.replay` to release (G3) widens the release surface | It reads only a scenario directory the operator names and contacts nothing; unmounted by default (INV-G1) |
-| R-3 | The driver reaches the store directly, bypassing the host for fork and delete | Store-level leases and `session/owned` still apply; question `store-driver-channel` offers the SDK-method alternative |
+| R-3 | The driver reaches the store directly, bypassing the host for fork and delete | Store-level leases and `session/owned` still apply; the driver is test-only (`testhook,e2e`); settled `store-driver-channel` A |
 | R-4 | `diag.Go` adopted only by the crash component | Product goroutines keep crashing to `run/crash.txt`; adoption is follow-up work, recorded in the area doc |
 | R-5 | S17 also needs a Copilot route in release | Not one of the ten gaps; S17's `copilot-cli` legs stay recorded per M2-DEC-4 |
 | R-6 | The K17b read-ahead and the K17a handle cache raise memory and handle use on huge trees | Read-ahead bounded at `R=8` listings and the handle cache at a fixed LRU size, both released on walk cancel; `TestBudget` memory-limited rerun (`corpus.MemoryLimit`) |
 | R-7 | The Windows classifier hides a real permission bug | It rewrites only when re-resolution fails or finds a different volume/file ID (INV-G6) |
 | R-8 | New tool-module dependencies (actionlint, `mvdan.cc/sh`) for the workflow lint | Pinned under the tools module's existing policy; question `workflow-lint-tool` |
+| R-9 | G7 adds four release items (`storage.attachments`, `storage.spill`, `storage.spill.policy`, `fs.tools`) and G6 adds `context.instructions` to the standard preset, widening the release surface | The four items are mounted by no shipped profile (INV-G1); `context.instructions` reads only files under the user chain and the workdir; each addition is a separately revertible row (sec. 8.4) |
 
-### 8.2 Open questions (structured in the Iteration Summary)
+### 8.2 Decisions: settled and open
 
-| Id | Gap | Default the stage builds to if answered so |
+**Settled by operator answer (iteration 3). These are contracts; no stage offers an
+alternative branch.**
+
+| Id | Gap | Settled contract |
 |---|---|---|
-| `toolchain2-replay-form` | G3 | A: `--replay` flag inserting an `llm.replay` layer (K6 built); B: layer-only per the recorded `s18-rehearsal-replay` answer (K6 dropped, `ReplayCheck` runs the layer); C: both |
-| `replay-item-owner` | G3, G7 | A: G3 owns the release `llm.replay`; only G7 (seed option A) depends on G3. G6 no longer uses it |
-| `context2-route-item` | G6 | A: release `llm.deepseek` item with configurable `baseURL`/`key` (K22); B: a generic Anthropic-compatible endpoint item; C: adapt the CONTEXT-2 test to `llm.replay` (scenario change, M2 owner decision) |
-| `workflow-lint-tool` | G10 | A: pin actionlint and `mvdan.cc/sh` in the tools module; B: actionlint only, embedded shell checked by shellcheck when present |
-| `host4-crash-boundary` | G4 | A: `testhook` tag; HOST-4 legs run on the testhook build of the same commit |
-| `exec-owner-vocabulary` | G5 | A: result uses the area-doc names (`job-object`, `cgroup`, `process-group`) |
-| `exec-limits-source` | G5 | A: limits come from `bash.Config` only |
-| `store-driver-channel` | G2 | A: SDK stdio plus direct store verbs |
-| `context2-workdir-scope` | G6 | A: G6 includes `session.views` and the C-3 mount |
-| `s18-storage6-cache-dir` | G7 | A: create `cache/` private now |
-| `s18-storage6-spill-refusal` | G7 | A: per-component refusal |
-| `storage6-seed-path` | G7 | A: a committed `--replay` seed scenario |
-| `fs1-swap-io-codes` | G9 | A: map in the product by re-resolution |
+| `toolchain2-replay-form` | G3 | `dsh headless --replay <dir>` (K6) inserts an `llm.replay` layer; `ReplayCheck` runs it |
+| `replay-item-owner` | G3, G6, G7 | G3 moves `llm.replay` into the release catalogue; G6 and G7 depend on G3 |
+| `host4-crash-boundary` | G4 | `diag.crashtest` behind `testhook`; HOST-4 legs run on the testhook build of the same commit |
+| `exec-owner-vocabulary` | G5 | `owner.kind` is `job-object`, `cgroup` or `process-group` |
+| `exec-limits-source` | G5 | limits come from `bash.Config` only (operator configuration) |
+| `store-driver-channel` | G2 | SDK stdio for turns plus direct store operations in the driver |
+| `context2-workdir-scope` | G6 | G6 also boots `session.views` and mounts `session.workdir`, `fs.local`, `fs.ops`, `sandbox.policy` |
+| `s18-storage6-cache-dir` | G7 | `home.Ensure` creates `cache/` and `cache/request-images/` private now |
+| `s18-storage6-spill-refusal` | G7 | a group-writable `spill/` fails only the spill store and items needing it; `home.Check` changes |
+| `storage6-seed-path` | G7 | a committed `dsh headless --replay` seed scenario under `test/replay/testdata/storage6-seed/` |
+| `fs1-swap-io-codes` | G9 | the product maps Windows swap errors by re-resolving the path (sec. 3.2.9) |
+
+**Open (structured in the Iteration Summary). The affected part is not built until
+answered; the rest of the stage proceeds.**
+
+| Id | Gap | What waits on it |
+|---|---|---|
+| `context2-route-item` | G6 | K22 only (the CONTEXT-2 scenario's route). G6's keyless proof uses `llm.replay` and does not wait |
+| `workflow-lint-tool` | G10 | the embedded-shell half of `TestWorkflowsLint` |
+| `storage6-image-input` | G7 | the request-image leg of the seed scenario (attachment input form) |
 
 ### 8.3 Inconsistencies noticed
 
-1. The recorded answer `s18-rehearsal-replay` (DH-S-18) says "retarget replay subtest to the
-   layer-based replay route (llm.replay) with a committed fixture", while this story asks
-   for a `--replay` flag. Both need `llm.replay` in release; question
-   `toolchain2-replay-form` settles the flag.
-2. DH-S-18 runs S18 rows on rehearsal (release) binaries, but the story requires the
-   HOST-4 crash component behind a test-only boundary. Question `host4-crash-boundary`.
+1. Resolved: the recorded `s18-rehearsal-replay` answer (layer-based replay) and this
+   story's `--replay` flag agree after `toolchain2-replay-form` A: the flag inserts the
+   layer.
+2. Resolved: S18 rows run on rehearsal binaries, but HOST-4's crash legs run on the
+   testhook build of the same commit (`host4-crash-boundary` A).
 3. `testdata/s17_job.golden` predates the inputs file; G10 updates it by one step
    (`Load the committed S17 inputs`, after `Entry`).
 4. `guardedrun.go:276-279` builds with `-tags testhook` for `llm.replay`; after G3 that
@@ -1031,5 +1209,24 @@ no row may be re-planned as a live service, a lane invocation or a lab step.
    and `diag.crashtest`. The comment is updated by G3, not the build arguments.
 5. Sibling docs did not exist at the time of writing; nothing to reconcile yet.
 6. The story brief says "no gap depends on another unless stated". This document states
-   three dependencies: G3 on G1, G10 on G2 (the shared `inputs` package), and G7 on G3
-   under seed option A only. Downstream stage ordering must honor them.
+   four dependencies: G3 on G1, G6 on G3, G7 on G3 (all through `replay-item-owner` and
+   the record route), and G10 on G2 (the shared `inputs` package). Downstream stage
+   ordering must honor them.
+
+### 8.4 Rollback and compatibility
+
+Every stage lands as one commit (or one squash) that a plain `git revert` undoes. No
+stage migrates stored data, so no rollback needs a data step.
+
+| Gap | What changes | Compatibility while shipped | Rollback |
+|---|---|---|---|
+| G1 | release `llm.claude-code` item, catalogue row, K23 stand-in | additive: unmounted by default; existing layers that named it under `testhook` keep working | revert the commit; regenerate `catalog.golden`; the `claudecode` tests keep their fixtures because K23 reads the same `testdata/*.jsonl` |
+| G2 | test-only driver, `inputs` package, `guarded-dh-s-16.env` | test-only binary (`testhook,e2e`); the env file is data | revert; the guarded STORE rows return to OPEN, which is their state today |
+| G3 | `llm.replay` moved to release, `--replay`, `dsh-replay`, `replay.Scenario` | `fixture.Manifest` stays as a type alias, so old callers compile; committed replay directories are data only; `testhook.go` keeps building | revert; `llm.replay` returns to `testhook.go`; G6 and G7 must be reverted first (they depend on it) |
+| G4 | `diag.crashtest` (testhook), `diag.Go` | release binaries unchanged (INV-G3) | revert |
+| G5 | `Resources` field on `bash.Config`; `owner`/`limits` result fields | additive JSON fields: readers that ignore unknown fields are unaffected; an absent `Resources` means no limits, as today | revert; the result loses the two fields |
+| G6 | `context.instructions` preset child, `session.views` and workdir items, optional K22 | an existing home and config keep working; a workdir without `AGENTS.md` produces no `<instructions>` block | remove the preset child row (one-line edit) to disable without reverting the code; full revert regenerates the golden |
+| G7 | `cache/` dirs, scoped spill check, four release items, seed scenario | an older binary ignores `cache/`; a newer binary on an older home creates it in `Ensure`; the scoped check refuses less than today, never more | revert restores the whole-home `home.Check` refusal; leftover `cache/` dirs are harmless and private |
+| G8 | Windows `DirSource`, walker read-ahead | output identical to today (INV-G5); `os.Root` path stays reachable | `source_windows.go` sits behind a build tag: deleting it (or reverting) restores the reference source; read-ahead `R=0` disables K17b |
+| G9 | `identIn`, `attemptRec`, `classify` | `mapErr` keeps its signature and body; with no recorded identity `classify` returns `mapErr`'s result | revert, or make `classify` return `mapErr(err, p)` unconditionally |
+| G10 | `s17` job, `s17.env`, `inputs --github-env`, workflow lint | dispatch-only job: no push or PR run changes | revert; the job and golden go together |
