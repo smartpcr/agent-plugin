@@ -6,6 +6,8 @@
 #                      (TC-03a, M3-C-13, TC-01s).
 #   streamframe-notice Stage 2.4: agent.StreamFrame notice (C65).
 #   host-dirbrowse     Stage 2.9: host directory browser (TC-06a, TC-06s).
+#   route-pipeline     Stage 2.2: route contract and request pipeline (TC-01a,
+#                      TC-02a, TC-02s, TC-02g, TC-01s, TC-10s).
 #
 # Setup type compose, service-backed and self-provisioned: service:loopback-http is
 # the M2 listener tests' own 127.0.0.1:0 sockets, service:go-toolchain the runner's
@@ -23,6 +25,16 @@ on:
     paths:
       - src/harness/internal/host/**
       - src/harness/internal/agent/**
+      - src/harness/internal/archtest/**
+      - src/harness/internal/ui/**
+      - src/harness/internal/session/store/sqlite/**
+      - src/harness/internal/storage/kv/**
+      - src/harness/internal/util/herr/**
+      # The jobs run with GOWORK=off, so cordis (github.com/smartpcr/agent-plugin/src/go)
+      # resolves from the pinned revision in go.mod/go.sum; a cordis change reaches these
+      # jobs only through a pin bump in these two files.
+      - src/harness/go.mod
+      - src/harness/go.sum
       - src/harness/test/e2e/harness-DSH-M3/**
       - .github/workflows/e2e-dh-s-19-routes-access-event-stream-and-conversation-api.yml
 
@@ -147,5 +159,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-19-host-dirbrowse-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  route-pipeline:
+    name: DH-S-19 route contract and request pipeline (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Route contract and request pipeline scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-19-route-pipeline-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_route_contract_and_request_pipeline$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in A_route_with_no_rule_cannot_register Forgery_refused_before_access_and_handler Cross-origin_form_and_oversize_body_on_a_socket Header_set_and_CSP_pinned M2_groups_answer_after_migration Only_host/web_writes_security_headers; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_route_contract_and_request_pipeline/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-19-route-pipeline-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
