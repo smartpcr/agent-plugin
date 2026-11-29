@@ -85,7 +85,9 @@ func (s *State) startReload(ctx context.Context) {
 // reconciling or settled, whichever order applications reach it in, and a change
 // only accepted or queued attributes nothing early; before any, the start-up
 // composition's. A loader without Provenance (the revision the go.mod pins for a
-// GOWORK=off build) falls back to inferring it (config.Service.Applied).
+// GOWORK=off build) is read through its running tree instead: each entry there
+// keeps the layer-file position it was decoded from (config.Service.Owner), which
+// no application order can confuse.
 func (s *State) layerOwner(id string) (string, bool) {
 	if p, ok := any(s.Service).(provenanced); ok && s.Service != nil {
 		if index := p.Provenance(); index != nil {
@@ -93,13 +95,10 @@ func (s *State) layerOwner(id string) (string, bool) {
 		}
 		return s.Index.Owner(id, "")
 	}
-	index := s.Index
 	if svc := s.reloads.Load(); svc != nil {
-		if snap := svc.Applied(); snap != nil && snap.Report != nil {
-			index = snap.Report.Index
-		}
+		return svc.Owner(id)
 	}
-	return index.Owner(id, "")
+	return s.Index.Owner(id, "")
 }
 
 // provenanced is a loader that records the provenance of the composition it runs.

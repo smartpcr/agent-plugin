@@ -1245,6 +1245,47 @@ func TestAppliedDoesNotTakeAQueuedOwnershipMoveOfTheSameTree(t *testing.T) {
 	}
 }
 
+// Owner reads who supplied an entry from the tree the loader runs, not from which
+// application the service registered or infers is holding the loader: here the
+// loader reconciles, in either order, compositions the service's own record
+// disagrees with, and the owner follows the loader each time.
+func TestOwnerFollowsTheTreeTheLoaderReconciles(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	ldr, cs := boot(t, h, p)
+	owner := func(snap *config.Snapshot) string {
+		label, _ := snap.Report.Index.Owner("other", "")
+		return label
+	}
+	base := cs.Current()
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: other\n  remove: true\n- insert:\n    - id: other\n      name: x.probe\n      config:\n        port: 1\n")
+	if err := cs.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	moved := cs.Current()
+	if owner(base) != profile.ProfileLabel || owner(moved) != profile.UserLabel {
+		t.Fatalf("scenario needs other moved from %q to %q, got %q then %q", profile.ProfileLabel, profile.UserLabel, owner(base), owner(moved))
+	}
+	if a, b := mustJSON(t, base.Report.Tree), mustJSON(t, moved.Report.Tree); a != b {
+		t.Fatalf("the move changes the tree; the scenario needs the same tree:\n%s\n%s", a, b)
+	}
+	for _, step := range []struct {
+		layers []loader.Layer
+		want   string
+	}{
+		{moved.Layers, profile.UserLabel},
+		{base.Layers, profile.ProfileLabel},
+		{moved.Layers, profile.UserLabel},
+	} {
+		if err := ldr.ApplyLayers(step.layers); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := cs.Owner("other"); !ok || got != step.want {
+			t.Errorf("loader running the composition giving other to %q (service records %q): Owner = %q, %v",
+				step.want, owner(cs.Applied()), got, ok)
+		}
+	}
+}
+
 // A listener told of a reload may make a valid edit of its own: the nested edit is
 // applied (not dropped or reported early) and the outer reload returns once the
 // newer tree has settled.
