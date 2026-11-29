@@ -176,10 +176,12 @@ func (a *Archiver) list() []ActivityProvider {
 // Report removes the mark and refuses: *ActiveError (workspace/session-active)
 // or the Report error; with none the mark is confirmed, and a confirm that
 // fails (a cancelled ctx, a failed write) removes the mark too. With Stop the
-// mark is confirmed first and then every provider is asked to stop with cause
-// hidden; the archive stands even when a provider fails, and the failures are
-// returned. Only the confirmed mark clears the pin, so a refused or failed
-// archive leaves the session pinned as it was.
+// work is stopped first: under the pending mark (so no new step starts) every
+// provider is asked to stop with cause hidden, and only then is the mark
+// confirmed. A ctx already ended stops nothing and removes the mark; once a stop
+// has been asked the confirm no longer heeds ctx. The archive stands even when a
+// provider fails, and the failures are returned. Only the confirmed mark clears
+// the pin, so a refused or failed archive leaves the session pinned as it was.
 // Every change after the first is conditional on this operation still holding
 // the pending mark, so an overlapping archive or hide (in any process) is never
 // undone by this one's rollback; a mark unarchived before the confirm is
@@ -197,7 +199,7 @@ func (a *Archiver) Archive(ctx context.Context, id session.ID, o ArchiveOptions)
 	providers := a.list()
 	if o.Stop {
 		if !archived {
-			if err := a.confirm(ctx, id, owner); err != nil {
+			if err := ctx.Err(); err != nil {
 				return errors.Join(err, a.rollback(ctx, id, owner))
 			}
 		}
@@ -205,6 +207,11 @@ func (a *Archiver) Archive(ctx context.Context, id session.ID, o ArchiveOptions)
 		for _, p := range providers {
 			if err := p.Stop(ctx, id, agent.StopHidden); err != nil {
 				errs = append(errs, fmt.Errorf("%s: stopping session %s: %w", p.Name(), id, err))
+			}
+		}
+		if !archived {
+			if err := a.confirm(context.WithoutCancel(ctx), id, owner); err != nil {
+				errs = append(errs, err, a.rollback(ctx, id, owner))
 			}
 		}
 		return errors.Join(errs...)

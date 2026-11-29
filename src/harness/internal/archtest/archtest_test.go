@@ -180,6 +180,45 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 	}
 }
 
+// TestStreamImportsOnlyTheRootUIContract is rule 6 over the real module: host/stream
+// imports internal/ui, so the rule guards an edge that exists, and its import graph
+// holds no internal/ui/<feature> package (TC-10s).
+func TestStreamImportsOnlyTheRootUIContract(t *testing.T) {
+	all := goList(t, HarnessModule)
+	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == StreamPackage })
+	if i < 0 || !slices.Contains(all[i].Imports, UIPackage) {
+		t.Fatalf("%s does not import %s; rule 6 guards nothing", StreamPackage, UIPackage)
+	}
+	for _, r := range Rules {
+		if strings.HasPrefix(r.Name, "rule 6:") {
+			for _, v := range r.Check(all) {
+				t.Error(v)
+			}
+			return
+		}
+	}
+	t.Fatal("Rules has no rule 6")
+}
+
+// TestSeededTreeFailsRule6 loads the committed testdata/stream module, where
+// internal/host/stream imports internal/ui/shell beside internal/ui, and runs every
+// harness rule over it: exactly that edge fails, and the root contract import
+// passes (TC-10s).
+func TestSeededTreeFailsRule6(t *testing.T) {
+	pkgs := goListDir(t, filepath.Join("testdata", "stream"), "GOWORK=off")
+	var got []string
+	for _, r := range Rules {
+		if r.Module == HarnessModule {
+			got = append(got, r.Check(pkgs)...)
+		}
+	}
+	shell := UIPackage + "/shell"
+	want := []string{StreamPackage + " depends on " + shell + " through " + StreamPackage + " -> " + shell}
+	if !slices.Equal(got, want) {
+		t.Fatalf("violations over testdata/stream:\n got  %q\n want %q", got, want)
+	}
+}
+
 func TestParse(t *testing.T) {
 	pkgs, err := Parse(strings.NewReader(`{"ImportPath":"fmt","Standard":true}
 {"ImportPath":"` + SDKModule + `/jsonrpc","Name":"jsonrpc","GoFiles":["a.go"],"Module":{"Path":"` + SDKModule + `"}}`))
@@ -323,6 +362,27 @@ func TestRulesCatchViolations(t *testing.T) {
 			imports(pkg(FSLocalPackage, "local", false, "a.go"), SandboxPolicyPackage+"/text", FstestPackage),
 			imports(pkg(ToolsPackage+"/shell", "shell", false, "a.go"), WorkdirtestPackage, SandboxtestPackage),
 		}, 8},
+		{"the stream draws through the root UI contract", HarnessModule, []Package{
+			imports(pkg(StreamPackage, "stream", false, "a.go"), UIPackage, HarnessModule+"/internal/host/web"),
+			imports(pkg(HarnessModule+"/internal/host/web", "web", false, "a.go"), UIPackage),
+			pkg(UIPackage, "ui", false, "a.go"),
+			imports(pkg(UIPackage+"/shell", "shell", false, "a.go"), UIPackage, HarnessModule+"/internal/host/web"),
+		}, 0},
+		{"the stream reaches a feature package or the root contract reaches the stream", HarnessModule, []Package{
+			imports(pkg(StreamPackage, "stream", false, "a.go"), HarnessModule+"/internal/host/web"),
+			imports(pkg(HarnessModule+"/internal/host/web", "web", false, "a.go"), UIPackage+"/transcript/live"),
+			imports(pkg(UIPackage+"/transcript/live", "live", false, "a.go")),
+			imports(pkg(UIPackage, "ui", false, "a.go"), HarnessModule+"/internal/host/stream/fake", StreamPackage),
+			imports(pkg(HarnessModule+"/internal/host/stream/fake", "fake", false, "a.go"), StreamPackage),
+		}, 4},
+		{"the route packages apart", HarnessModule, []Package{
+			imports(pkg(RoutesSessionsPackage, "sessions", false, "a.go"), RoutesPackage, HarnessModule+"/internal/host/web"),
+			imports(pkg(RoutesWorkspacesPackage, "workspaces", false, "a.go"), RoutesPackage, HarnessModule+"/internal/host/routes/sessionsx"),
+		}, 0},
+		{"rule 7: the route packages import each other", HarnessModule, []Package{
+			imports(pkg(RoutesSessionsPackage, "sessions", false, "a.go"), RoutesWorkspacesPackage),
+			imports(pkg(RoutesWorkspacesPackage+"/views", "views", false, "a.go"), RoutesSessionsPackage+"/fold"),
+		}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := check(tc.module, tc.pkgs...); len(got) != tc.bad {
