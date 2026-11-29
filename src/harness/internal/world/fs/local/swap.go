@@ -138,10 +138,9 @@ func classifyWith(err error, what string, rec *attemptRec, reresolve func(side) 
 		case fs.CodeSandboxDenied, fs.CodeNotFound, fs.CodeNotDirectory:
 			return swapRefusal(code, err, what, s)
 		}
-		if swapErrno(rerr, rec) || busy(rerr) {
-			// Still changing as it is measured: not the object the call addressed.
-			swapped = true
-		}
+		// Any other failure (a sharing violation or access denial while
+		// re-opening, ...) observes no change: an unchanged object held by
+		// another process fails the same way, so it proves no swap (INV-G6).
 	}
 	if !recorded || !swapped {
 		return mapErr(err, what)

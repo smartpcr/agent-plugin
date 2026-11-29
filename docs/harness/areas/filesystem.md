@@ -301,6 +301,7 @@ Both terminal results of the mutation retry loop (any other failure, and the las
 | same | a parent is not a directory | `fs/not-directory` |
 | same | the same canonical path, measured under the captured write root, with the same immediate-parent ID (or parent still absent) and the same target ID (or still no target, the create case); which write root would be picked now is not compared | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
 | same | a different canonical path or one no longer within the captured write root, a different parent ID, a parent or target where none was, or a different target ID | `fs/not-found` |
+| same | the side cannot be measured (re-opening it fails with a sharing violation, an access denial or any other error that shows no change) | the unchanged mapping |
 | same, but no side was recorded for the attempt | -- (not re-resolved) | the unchanged mapping |
 | 5 where no recorded side is a reparse point | -- (not transient) | the unchanged mapping |
 

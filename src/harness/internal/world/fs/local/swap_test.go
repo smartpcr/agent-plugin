@@ -85,7 +85,6 @@ func TestClassifyWithMapsSwappedPathsIntoTheAllowedSet(t *testing.T) {
 		{"the target ID changed", answer{id: idOf(1, 3)}, fs.CodeNotFound},
 		{"the parent ID changed", answer{id: idOf(9, 2)}, fs.CodeNotFound},
 		{"the canonical path changed", answer{err: errSwapped}, fs.CodeNotFound},
-		{"still changing while measured", answer{err: errPending}, fs.CodeNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,6 +114,20 @@ func TestClassifyWithKeepsTheCodeOfStableOrUnrecordedPaths(t *testing.T) {
 	for _, e := range []syscall.Errno{32, 303, 1920, 1921, 4390} {
 		got := classifyWith(e, "/w/sub/f", recWith(targetSide(was)), answers(t, map[string]answer{"target": {id: was}}))
 		wantSame(t, "stable path, errno "+e.Error(), got, e)
+	}
+
+	// A re-resolution that cannot measure the side (the unchanged object is
+	// held by another process, or re-opening it is denied) proves no swap.
+	for name, rerr := range map[string]error{
+		"sharing violation":         errSharing,
+		"pending delete":            errPending,
+		"coded busy (fs/io)":        changed{mapErr(errSharing, "/w/sub")},
+		"non-reparse access denied": errAccessDenied,
+		"wrapped access denied":     &os.PathError{Op: "open", Path: "sub", Err: errAccessDenied},
+		"coded permission-denied":   mapErr(errAccessDenied, "/w/sub"),
+	} {
+		got := classifyWith(errSharing, "/w/sub/f", recWith(targetSide(was)), answers(t, map[string]answer{"target": {err: rerr}}))
+		wantSame(t, "re-resolution "+name, got, errSharing)
 	}
 
 	// Errno 5 on an ordinary file is a denial, not a swap: never re-resolved.
