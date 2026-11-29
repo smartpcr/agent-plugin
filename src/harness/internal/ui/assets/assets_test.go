@@ -1,6 +1,7 @@
 package assets_test
 
 import (
+	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
@@ -62,6 +63,17 @@ func TestManifestCoversTheTree(t *testing.T) {
 	if r := byPath[assets.HTMX]; r.Version != "2.0.11" || r.Licence != "0BSD" {
 		t.Errorf("htmx row %+v, want version 2.0.11 under 0BSD", r)
 	}
+}
+
+// The manifest is pinned as a golden, one line per row with its served name, so
+// a changed file shows as a reviewed diff of its row (ui.theme's stylesheet
+// among them).
+func TestManifestGolden(t *testing.T) {
+	var b strings.Builder
+	for _, r := range assets.Manifest() {
+		fmt.Fprintf(&b, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", r.Path, r.Hash, r.Bytes, r.Version, r.Licence, assets.URL(r.Path), r.Source)
+	}
+	golden.Assert(t, "manifest", []byte(b.String()))
 }
 
 // The vendored htmx is 2.0.11 with eval off by default.

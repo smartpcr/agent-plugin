@@ -6,13 +6,10 @@
 // one of eight states: connecting, live, reconnecting, stalled, parked, reset,
 // offline, stopped.
 //
-// It holds no schedule of its own: the delay before each reconnect and how many
-// it makes are the shell's data-reconnect-delays and data-reconnect-give-up,
-// computed in Go (assets.ReconnectPlan). Once they are spent the state is
-// stalled and nothing is requested until "try again", which makes exactly one
-// attempt. The plan counts consecutive attempts that delivered no event; the
-// first event of a stream starts it over. No code is made from strings, no HTML
-// is written as a string, and there is no build step (NG-M3-1).
+// Its reconnect plan is the shell's data-reconnect-delays and -give-up
+// (assets.ReconnectPlan), counting attempts that delivered no event; once spent
+// it is stalled until "try again" makes one attempt. No code or HTML is made
+// from strings; no build step (NG-M3-1).
 (() => {
   'use strict';
 
@@ -212,11 +209,10 @@
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
   }
 
-  // refused is 1 when the timing entry e is of a refused stream request, else 0.
-  // Where the browser gives the status it is a 429 or 503; Chromium reports 0
-  // for a request EventSource failed, and there one that the server answered
-  // (responseStart) without the stream opening is taken as refused, while a
-  // network failure has no response.
+  // refused is 1 when timing entry e is of a refused stream request (429, 503),
+  // else 0. Chromium reports status 0 when EventSource failed: then a request
+  // answered (responseStart) without opening is refused; a network failure has
+  // no response.
   function refused(e) {
     if (e.responseStatus) {
       return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
