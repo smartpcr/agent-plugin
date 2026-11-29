@@ -336,8 +336,14 @@ The driver is one Go program with two halves:
 - **G6 depends on G3 (settled `replay-item-owner` A).** G6's done criterion, "a release
   dsh loads instruction files", is proven keyless on G3's release `llm.replay` item. The
   test builds a release `dsh` (no tags), inserts `{id: replay, name: llm.replay, config:
-  {scenario: <dir>, requests: <tmp>/requests}}` and runs two scripted turns. Between
-  them it edits `AGENTS.md`. `llm.replay` writes each request it is given to
+  {scenario: <dir>, requests: <tmp>/requests}}` and runs two scripted turns. Its test
+  layer also merges `preset.standard` children `{shellexec.tools: null, fs.tools: null}`
+  (the null-merge form of `bundles/headless.yml:29-34`): in a release catalogue both
+  children are unknown when G6 lands (G7 later moves `fs.tools` to release), and a
+  preset with a child issue installs as `Broken` with no scope (`registry.go:213-243`,
+  sec. 3.2.7), which would leave `context.instructions` unmounted. With the override
+  `standard` resolves to `persona` and `context.instructions`, and the test first
+  asserts the revision is usable. Between the turns it edits `AGENTS.md`. `llm.replay` writes each request it is given to
   `<requests>/NNN.json` (`replay.go:74-76,159-160`), and the test asserts that `000.json`
   carries the first `<instructions>` text and `001.json` the edited one. The stage
   therefore lands after G3 and rebases on G3's catalogue rows.
@@ -396,11 +402,34 @@ topology G6 makes bootable.
   - `fs.tools`: **no** `optional.yml` row. The shipped `standard` preset already
     declares it as a child (`agentpreset/presets/standard.yml:20-22`, `applyPatch:
     true`), so registering it in release makes that declared child resolve; it is
-    covered as preset-mounted. This is the intended shipped behavior of the standard
-    preset (DH-D-BUNDLE-5), not a new default: the preset text does not change. The
-    third child, `shellexec.tools`, stays testhook-only and keeps the unknown-child
-    `Issue` that `agentpreset.checkChild` (`declaration.go:278`) reports for it in a
-    release build today; G7 neither adds nor removes that issue.
+    covered as preset-mounted. The preset text does not change.
+  - **The release `standard` preset is broken today, and stays broken by default.**
+    `agentpreset.checkChild` (`declaration.go:278`) reports an issue for the unknown
+    `shellexec.tools` child in a release catalogue (and, before G7, for `fs.tools`).
+    `Registry.syncLocked` (`registry.go:213-243`) installs only declarations with no
+    issue as usable revisions; one with an issue is listed `Broken` and gets no scope.
+    So a release session on the shipped `standard` preset mounts no child at all.
+    Registering `fs.tools` removes one of the two issues but not the other, so
+    **no release proof may rely on the shipped `standard` preset as it is**. Making the
+    shell tools release-capable, or editing the shipped preset, is a shipped-default
+    change outside this story (R-10); G7 does neither.
+  - **Seed-local preset override.** The seed's committed `layer.yml` therefore removes
+    the unavailable child for the seed run only, with the same merge-a-null form
+    `bundles/headless.yml:29-34` already uses for `tool.ask-user`:
+    ```yaml
+    - id: preset.standard
+      name: agent.preset
+      merge:
+        children:
+          shellexec.tools: null
+    ```
+    A nil child is skipped by the child check (`declaration.go:224-229`) and deleted
+    from the resolved set (`declaration.go:252-255`), so `standard` resolves with
+    `persona` and `fs.tools` and installs as a usable revision. `--layer` overlays
+    compose after every bundle layer (`profile.go:7-8`), so the merge reaches the
+    declaration the presets bundle built. Only a launch passing this layer sees the
+    change: no bundle, preset file or `optional.yml` row changes, and a default `dsh`
+    behaves as before.
   - `fstools.Item()` moves from `boot/builtin/testhook.go:268` into `World()` in
     `builtin.go`, so testhook builds keep it (the testhook catalogue extends the
     release one) and it is not registered twice.
@@ -410,7 +439,7 @@ topology G6 makes bootable.
     and the component passes `store, _ := spill.Key.Lookup(ctx)` (`cordis/keys.go:48`).
     With no `storage.spill` mounted (every shipped profile), `store` is nil and `read`
     behaves exactly as today; `WithInject` is unchanged, so `fs.tools` gains no hard
-    dependency and the standard preset mounts it without the spill item.
+    dependency and a usable `standard` revision mounts it without the spill item.
 
   | Item | Wraps | Provides |
   |---|---|---|
@@ -421,10 +450,14 @@ topology G6 makes bootable.
 
 - **K16 seed scenario `test/replay/testdata/storage6-seed/`.** Its manifest names
   route `replay`. Its committed `layer.yml` inserts the three storage items above at top
-  level and is passed with the existing global `--layer` flag beside `--replay`, so K6
-  is not changed by G7. `fs.tools` is not inserted by the layer: the seed agent uses the
-  `standard` preset, whose `fs.tools` child mounts inside the agent scope after the
-  top-level items, so its `spill.Key.Lookup` finds `storage.spill`.
+  level, carries the `preset.standard` merge above, and is passed with the existing
+  global `--layer` flag beside `--replay`, so K6 is not changed by G7. `fs.tools` is not
+  inserted by the layer: the seed agent uses the overridden `standard` preset, whose
+  `fs.tools` child mounts inside the agent scope after the top-level items, so its
+  `spill.Key.Lookup` finds `storage.spill`. G7's acceptance test asserts, before any
+  spill check, that the run's `standard` revision is usable (not `Broken`) and that the
+  agent's tool list contains `read`, so a broken preset fails loudly instead of
+  producing a run with no tool call.
   The
   workspace holds `big.txt` (larger than `fs.tools`' read limit) and `pixel.png`. The
   scripted turn calls `read big.txt`: the result is spilled, which creates one spill
@@ -513,9 +546,19 @@ path text afterwards.
 
 1. `ident_windows.go` adds `type objectID struct{ volume uint64; file [16]byte }` and
    `func identIn(root *os.Root, name string) (id ident, err error)`, where
-   `ident{parent, target objectID; exists, reparse bool}`:
-   - `parent` is read from `root.Open(".")` with `GetFileInformationByHandleEx(FileIdInfo)`.
-   - `target` is read by opening `name` relative to that directory handle (`NtCreateFile`
+   `ident{parent, target objectID; parentExists, exists, reparse bool}`. `root` is
+   always the handle `openRoot(dir)` returned for the pinned **write root** `dir`
+   (`c.rootFor(p)`), and `name` is `rel(dir, p)`, which may hold subdirectories
+   (`sub/deeper/file`). The parent boundary is therefore defined once, the same on
+   both passes: **the immediate parent of the target, `filepath.Dir(name)`, opened
+   relative to the write-root handle**, never the write root itself (unless `name`
+   has no directory part, when the two coincide):
+   - `parent` is read from `root.OpenRoot(filepath.Dir(name))` (`"."` when `name` has
+     no directory part; the open goes through `os.Root`, so it cannot leave the write
+     root) with `GetFileInformationByHandleEx(FileIdInfo)`. A missing intermediate
+     directory (a write whose `mkdirAll` has not run yet) gives `parentExists = false`,
+     a zero `parent`, and no target lookup.
+   - `target` is read by opening `filepath.Base(name)` relative to that parent handle (`NtCreateFile`
      with `RootDirectory`, `FILE_READ_ATTRIBUTES` only, so the open conflicts with no
      share mode, plus `FILE_OPEN_REPARSE_POINT`, so a link is identified as itself).
      On that same handle `GetFileInformationByHandleEx(FileAttributeTagInfo)` sets
@@ -531,14 +574,20 @@ path text afterwards.
    | Field | Set by | Used for |
    |---|---|---|
    | `pin *pinned` | `mutate`, once per call (the policy pinned when the call started) | rule 1: `pin.fence` and `pin.rootFor` on the re-resolved path, never a freshly read policy |
-   | `sides [2]side` | `capture` | `side{role string; dir, name string; id ident; recorded bool}`; `role` is `target`, or `source` / `destination` for a move |
+   | `sides [2]side` | `capture` | `side{role string; path, dir, name string; id ident; recorded bool}`; `path` is the canonical path `p` the call addressed, `dir` its pinned write root, `name` = `rel(dir, p)`; `role` is `target`, or `source` / `destination` for a move |
    | `n int` | `capture` | number of sides captured (1 for write and delete, 2 for move) |
 
-   - `writeAt` and `deleteAt` call `rec.capture("target", root, dir, name)` right after
-     `openRoot(dir)` succeeds and before the call that can fail.
-   - `moveAt` captures twice: `source` after it opens the source parent, and
-     `destination` after it opens the destination parent, so a swap on either side is
-     classified against that side's own identity.
+   - `writeAt` and `deleteAt` call `rec.capture("target", root, p, dir, name)` right
+     after `openRoot(dir)` succeeds and before the call that can fail. `writeAt` calls
+     it again after `mkdirAll(root, d)` (`mutate.go:393-397`), so the side the staged
+     rename can fail on records the parent that now exists; the later capture replaces
+     the earlier one for that side.
+   - `moveAt` (`mutate.go:577-630`) opens one write root for both names
+     (`c.rootOf(sp, dp)`, then `openRoot(dir)`), so it captures twice on that same
+     handle right after `openRoot`: `capture("source", root, sp, dir, sname)` and
+     `capture("destination", root, dp, dir, dname)`, and re-captures `destination`
+     after its `mkdirAll`. Each side's parent is `filepath.Dir` of its own relative
+     name, so a swap on either side is classified against that side's own identity.
    - On Windows `capture` runs `identIn`. A capture failure leaves that side's
      `recorded = false`. Off Windows `capture` does nothing.
 3. **Both terminal branches classify.** Today a Windows swap error ends in one of two
@@ -567,19 +616,25 @@ path text afterwards.
    never transient.
 
 **The second resolution and its four rules.** For each recorded side, in `sides` order,
-`classify` re-runs `resolve(join(side.dir, side.name), true)` once, then `openRoot` of
-the resolved parent and `identIn`:
+`classify` re-runs `resolve(side.path, true)` once to get the canonical path `q`, then
+`dir2 := rec.pin.rootFor(q)`, `root2 := openRoot(dir2)`, `name2 := rel(dir2, q)` and
+`identIn(root2, name2)`. That is exactly the capture call shape (write-root handle plus
+relative name, parent = `filepath.Dir(name2)` under it), so both passes measure the
+same parent boundary: for an unchanged `sub/deeper/file`, both read the ID of
+`sub/deeper`, never the write root on one pass and `sub/deeper` on the other.
 
-1. The path now leaves the root: `isEscape`, or `rec.pin.fence` refuses the canonical
-   result, or `rec.pin.rootFor` finds no pinned write root for it. Return
-   `fs/sandbox-denied`.
+1. The path now leaves the root: `isEscape`, or `rec.pin.fence` refuses `q`, or
+   `rec.pin.rootFor` finds no pinned write root for it. Return `fs/sandbox-denied`.
 2. A component is missing: return `fs/not-found`.
 3. A parent is not a directory: return `fs/not-directory`.
 4. It resolves.
-   - **Stable side:** the parent ID is unchanged, and either the target existed with the
-     same ID or it is still absent where `exists` was false.
-   - **Swapped side:** the parent ID changed, the target ID changed, or a target appeared
-     where none was recorded.
+   - **Stable side:** `dir2 == side.dir`, `name2 == side.name` (compared
+     case-insensitively, as `rel` does), the parent state is unchanged (same `parent`
+     ID, or still absent where `parentExists` was false), and either the target existed
+     with the same ID or it is still absent where `exists` was false.
+   - **Swapped side:** a different write root or relative name (a link above the
+     target now redirects it), the parent ID changed, a parent or target appeared where
+     none was recorded, or the target ID changed.
 
 The first side that hits rule 1, 2 or 3 decides the result. Otherwise, if any side is
 swapped, the result is `fs/not-found`, because the object the call addressed is no
@@ -598,6 +653,14 @@ Tests:
   It expects `fs/not-found`; with a stable identity it expects the `mapErr` result.
 - **Real `identIn`.** A Windows-only test drives the real `identIn` on an NTFS temp
   directory.
+- **Nested stable path (real).** `TestClassifyNestedStablePathKeepsCode` (Windows,
+  NTFS temp write root) creates `sub/deeper/file`, captures the side through the real
+  `capture`, injects `ERROR_SHARING_VIOLATION` as the attempt's error, and runs the real
+  `classify` with no swap: re-resolution reads the same `sub/deeper` parent ID and the
+  same target ID, so the result is the original `mapErr` code (`fs/io`), not
+  `fs/not-found`. A twin swaps `sub` for a junction between capture and classify and
+  expects `fs/not-found` (or `fs/sandbox-denied` when the junction leaves the root).
+
 #### 3.2.10 G10 -- `s17` job and inputs (K20, K21)
 
 - **Inputs are loaded before the first step that reads one.** The golden's two
@@ -679,7 +742,9 @@ Tests:
     an unchecked shape.
 
   This catches both directions of the original defect: a path given to a `need` layer
-  reader, and YAML text given to `layerInput`.- Ordering is covered statically: `TestS17InputsLoadBeforeFirstReader` parses the job
+  reader, and YAML text given to `layerInput`.
+
+- Ordering is covered statically: `TestS17InputsLoadBeforeFirstReader` parses the job
   and asserts that the inputs step's index is lower than the index of every step whose
   `run:` invokes `go test` or `harness-gate scenarios`, and that the file covers every
   name those steps' tests `need`. The test derives those names with `guarded.Inputs`
@@ -847,8 +912,8 @@ is the scenario directory's base name.
 | 32, 303, 1920, 1921, 4390, or 5 on a captured reparse point | path now leaves the root | `fs/sandbox-denied` |
 | same | a component is missing | `fs/not-found` |
 | same | a parent is not a directory | `fs/not-directory` |
-| same | same parent ID, and the same target ID (or still no target, create case) | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
-| same | a different parent ID, a different target ID, or a target where none was | `fs/not-found` |
+| same | same write root and relative name, same immediate-parent ID (or parent still absent), and the same target ID (or still no target, create case) | the unchanged mapping (`fs/permission-denied` or `fs/io`) |
+| same | a different write root or relative name, a different parent ID, a parent or target where none was, or a different target ID | `fs/not-found` |
 | same, but no side was recorded for the attempt | -- (not re-resolved) | the unchanged mapping |
 | 5 where no recorded side is a reparse point | -- (not transient) | the unchanged mapping |
 
@@ -859,8 +924,11 @@ The table applies to both terminal results of `mutate`: the `default` branch and
 Per-attempt context (in memory only, reset each attempt):
 - `attemptRec{pin *pinned; sides [2]side; n int}`, where `pin` is the policy pinned
   when the call started.
-- `side{role, dir, name string; id ident; recorded bool}`.
-- `ident{parent, target objectID; exists, reparse bool}`.
+- `side{role, path, dir, name string; id ident; recorded bool}`: `dir` is the pinned
+  write root, `name` the relative name under it (may contain subdirectories).
+- `ident{parent, target objectID; parentExists, exists, reparse bool}`: `parent` is the
+  immediate parent `filepath.Dir(name)` opened under the write-root handle, on capture
+  and on re-resolution alike.
 - `objectID{volume uint64; file [16]byte}` is the `FILE_ID_INFO` of a handle;
   `reparse` comes from `FILE_ATTRIBUTE_TAG_INFO` on the same handle.
 
@@ -901,9 +969,10 @@ type walkOptions struct { /* existing fields */ readAhead int } // 0 in the refe
 // internal/world/fs/local (K19); mapErr(err, p) keeps its signature and body
 func isSwapTransient(err error, rec *attemptRec) bool // false on every non-Windows system
 type objectID struct { volume uint64; file [16]byte } // FILE_ID_INFO of a handle
-type ident struct { parent, target objectID; exists, reparse bool }
+type ident struct { parent, target objectID; parentExists, exists, reparse bool }
+// root: the write-root handle from openRoot(dir); name: rel(dir, p); parent = filepath.Dir(name) under root
 func identIn(root *os.Root, name string) (ident, error)
-func (r *attemptRec) capture(role string, root *os.Root, dir, name string)
+func (r *attemptRec) capture(role string, root *os.Root, path, dir, name string)
 func mutate(ctx context.Context, what string, c *pinned, attempt func(*attemptRec) error) error
 func classify(err error, what string, rec *attemptRec) error // default and exhausted-changed branches
 func classifyWith(err error, what string, rec *attemptRec, reresolve func(side) (ident, error)) error // test seam
@@ -952,6 +1021,13 @@ func replayCheckAt(root string) func(ctx context.Context, w io.Writer, bin strin
   - {id: spillpolicy, name: storage.spill.policy}
   - {id: attach, name: storage.attachments}
   # fs.tools is not inserted: it is the seed agent's `standard` preset child (sec. 3.2.7)
+# G7 (same file): seed-local removal of the testhook-only shell child, so `standard`
+# resolves in a release build; shipped bundles and presets are unchanged
+- id: preset.standard
+  name: agent.preset
+  merge:
+    children:
+      shellexec.tools: null
 # G4: testhook build only
 - insert:
   - {id: crash, name: diag.crashtest, config: {failure: "{failure}"}}
@@ -1116,7 +1192,8 @@ dsh --home H --layer storage6-seed/layer.yml headless --replay storage6-seed/ [-
   boot: storage.spill (spill/local.New: spill/ private? else spill/not-private, only it fails)
         storage.spill.policy, storage.attachments (layer), llm.replay (G3)
         on G6's bootable session.views -> session.workdir, fs.local, fs.ops, sandbox.policy
-  agent (standard preset) -> fs.tools child: spill.Key.Lookup finds storage.spill
+  agent (standard preset, shellexec.tools nulled by the seed layer -> usable revision)
+        -> fs.tools child: spill.Key.Lookup finds storage.spill
   input (+ image, per storage6-image-input) -> storage.attachments.Save -> blobs/v1/names/...
   request built -> image copied -> cache/request-images/<hash> (0600)
   scripted turn: tool call read(big.txt) -> fs.tools read over limit
@@ -1145,18 +1222,20 @@ cancellation are `grep.go` as it is today.
 
 ```
 fs.ops.Write(p) -> c := pin(pol) -> mutate(ctx, p, c, attempt)
-  attempt k: rec reset {pin: c} -> openRoot(dir) -> rec.capture("target", root, dir, name)
-       identIn records parent ID, target ID, reparse flag (or exists=false for a create)
+  attempt k: rec reset {pin: c} -> openRoot(dir) -> rec.capture("target", root, p, dir, name)
+       identIn(root, name): parent = Dir(name) under the write root; records parent ID,
+       target ID, reparse flag (or exists=false for a create); re-captured after mkdirAll
   -> CreateFile -> ERROR_SHARING_VIOLATION (swap in progress)
   -> rooted(): busy -> changed{err} -> retry (budget 64, as today)
   ... budget spent, or an error that is not `changed`:
   -> classify(err, p, rec): isSwapTransient(err, rec) && some side recorded
-     -> per side: resolve(dir/name) again, openRoot, identIn; fence with rec.pin
+     -> per side: q = resolve(side.path); dir2 = rec.pin.rootFor(q);
+        identIn(openRoot(dir2), rel(dir2, q))  (same boundary as the capture)
        -> now escapes                          -> fs/sandbox-denied
        -> component missing                    -> fs/not-found
        -> parent not a directory               -> fs/not-directory
-       -> same parent ID and same target state -> mapErr(err, p) unchanged (stable path)
-       -> parent or target identity differs    -> fs/not-found (swapped)
+       -> same root, name, parent ID, target   -> mapErr(err, p) unchanged (stable path)
+       -> root, name, parent or target differs -> fs/not-found (swapped)
 ```
 A move captures `source` and `destination` sides in the same attempt and classifies
 each.
@@ -1246,18 +1325,18 @@ Windows (NTFS), so the Windows halves run here.
 | G5 | Real owner rung and limit state on the gate host's OS (job object on this Windows host; control group or process group on a Linux host) | `service:os-process` | the gate host's own OS; when the host has no delegated control group the expected state is `unavailable` / rung `process-group`, asserted, not skipped; the other OS's run happens later on a lane, non-blocking |
 | G6 | Release catalogue lists `context.instructions`, `session.views` and (from G3) `llm.replay`; the standard preset gains `context.instructions` as a child and mounts no model item | `golden` (catalogue) + `in-process` (preset resolution) | catalogue golden, preset tests; INV-G1 test |
 | G6 | Only if `context2-route-item` is answered A: the catalogue lists `llm.deepseek`, an explicit `--layer` inserting it registers its route, and no shipped profile or preset mounts it | `golden` + `in-process` | catalogue golden; layer registration test; INV-G1 test |
-| G6 | A release `dsh` with an `AGENTS.md` in the workdir sends `<instructions>` content in the request; an edit is seen on the next request | `service:os-process` + `service:filesystem` + `service:go-toolchain` | release `dsh` with an `llm.replay` layer (G3) whose `requests` directory is a temp dir; the test asserts `000.json` and `001.json`; keyless, no network |
+| G6 | A release `dsh` with an `AGENTS.md` in the workdir sends `<instructions>` content in the request; an edit is seen on the next request | `service:os-process` + `service:filesystem` + `service:go-toolchain` | release `dsh` with an `llm.replay` layer (G3) whose `requests` directory is a temp dir, plus the test-local `preset.standard` null merge of `shellexec.tools` and `fs.tools` (sec. 3.2.6); the test asserts the `standard` revision is usable, then `000.json` and `001.json`; keyless, no network |
 | G7 | `cache/` and `cache/request-images/` created private by `home.Ensure` | `service:filesystem` | temp home; on this Windows host the owner-only ACL is asserted; POSIX modes are asserted on a Linux host and run later on a lane, non-blocking |
 | G7 | Scoped spill refusal: a group-writable `spill/` fails only `storage.spill` (and items needing it) with `spill/not-private`; `home.Check` no longer refuses the whole home for it; other items and a session without spill still start | `service:filesystem` + `in-process` (boot with a stub catalogue) | temp home with a widened `spill/` |
-| G7 | Seed path (`--layer storage6-seed/layer.yml headless --replay storage6-seed`, run on a binary built from a tree with G6's bootable workdir) stores one spill file through the standard preset's `fs.tools` `read` and one attachment; the image leg asserts one request image | `service:os-process` + `service:sqlite` + `service:filesystem` + `service:go-toolchain` | release `dsh` built by the test; the image leg is built only after `storage6-image-input` is answered |
-| G7 | Release standard preset: `persona` and `fs.tools` children resolve against the release catalogue, `shellexec.tools` keeps its existing unknown-child issue and no other issue appears; `CheckCoverage` passes with `fs.tools` preset-mounted and no `optional.yml` row for it, and with one row each for the three storage items | `in-process` (embedded presets and `optional.yml` against `builtin` release catalogue) | `TestReleaseStandardPresetChildren`, existing coverage test |
+| G7 | Seed path (`--layer storage6-seed/layer.yml headless --replay storage6-seed`, run on a binary built from a tree with G6's bootable workdir): the run's `standard` revision is usable, not `Broken` (the layer nulls `shellexec.tools`), the agent's tool list holds `read`, the scripted `read big.txt` executes and stores one spill file cited by one `tool/result` event, and one attachment is stored; the image leg asserts one request image | `service:os-process` + `service:sqlite` + `service:filesystem` + `service:go-toolchain` | release `dsh` built by the test; the image leg is built only after `storage6-image-input` is answered |
+| G7 | Release preset resolution: against the release catalogue, the shipped `standard` resolves `persona` and `fs.tools` with exactly one issue (`children.shellexec.tools`, unknown component) and is `Broken`, i.e. shipped defaults unchanged; the same set with the seed `layer.yml` merge applied resolves with no issue and installs as usable; `CheckCoverage` passes with `fs.tools` preset-mounted and no `optional.yml` row for it, and with one row each for the three storage items | `in-process` (embedded presets, the committed seed layer and `optional.yml` against the `builtin` release catalogue, through `resolveAll`/`Registry`) | `TestReleaseStandardPresetChildren`, `TestStorage6SeedLayerMakesStandardUsable`, existing coverage test |
 | G7 | `fs.tools` with no `spill.Key` provider mounts and `read` over limit returns today's no-reference footer; with `storage.spill` mounted first, the footer cites a spill file | `in-process` + `service:filesystem` (temp home and workspace) | `fs/tools` component tests |
 | G8 | Source and walker equivalence logic (merge of read-ahead listings, handle-cache eviction) | `in-process` (fake `DirSource` in memory) | none |
 | G8 | Changed source and walker output identical to the current code path (`os.Root` source, no read-ahead) over the generated corpus and the existing contract cases | `golden` (reference output hash per pattern, committed) + `service:filesystem` | generated corpus written to `t.TempDir()` |
 | G8 | First 250 matches within 3 s on the generated 22,247-file tree | `service:filesystem` (`TestBudgetDirSourceFirstMatches`, run by the existing `budget` gate uninstrumented) | the gate host's filesystem: this worktree's host is Windows/NTFS, so the budget is proven here. Linux no-regression is the same test comparing ns/op with the committed Linux baseline whenever the gate runs on Linux; that comparison is non-blocking for this stage |
 | G8 | Generator is deterministic | `golden` (tree hash for the committed shape and seed) + `service:filesystem` | the generator writes the tree to `t.TempDir()`, the test hashes it |
 | G9 | Swap-transient errors map into the allowed set by the four rules of sec. 3.2.9, on both terminal branches: the default branch and the exhausted `changed` budget (`TestMutateClassifiesExhaustedChanges`: 64 `changed{Errno(32)}` then classified, not `fs/io`); each `moveAt` side (`source`, `destination`) is classified against its own record and the pinned `rootFor`; errno 5 is transient only with a recorded `reparse` side; same-identity re-resolution keeps the original code; no recorded side keeps the original code; non-Windows unchanged | `in-process` (`classifyWith` with injected errors and identities, all OSes via the build-tag split) | none |
-| G9 | `identIn` returns stable parent and target IDs and the `reparse` flag for an unchanged path, a different ID after a swap, and `exists=false` for a missing target | `service:filesystem` on this Windows host | the gate host's NTFS temp dir; compiled elsewhere by `vet` |
+| G9 | `identIn` returns stable parent and target IDs and the `reparse` flag for an unchanged path, a different ID after a swap, and `exists=false` for a missing target; for a nested `sub/deeper/file` the capture and the re-resolution read the same `sub/deeper` parent and an unswapped path keeps the original code (`TestClassifyNestedStablePathKeepsCode`), while a junction swap of `sub` gives `fs/not-found` | `service:filesystem` on this Windows host | the gate host's NTFS temp dir; compiled elsewhere by `vet` |
 | G9 | Real link-swap loop on NTFS | `service:filesystem` on this Windows host (existing `fs/local` swap stress test, extended to assert codes) | the gate host's NTFS temp dir; the FS-1 scenario run itself is out of story |
 | G10 | `s17` job equals `s17_job.golden`; dispatch-only; keyless; the workflow lints (Actions schema, expressions, needs, runner labels, embedded shell) | `golden` + `service:filesystem` (reads `.github/workflows/*.yml`) + `service:go-toolchain` | `TestS17JobIsKeylessAndSelfHosted`, `TestS17JobIsDispatchOnly`, `TestWorkflowsLint` (actionlint and `mvdan.cc/sh` Go libraries pinned in `tools/harness-gate/go.mod`, fetched by `service:go-toolchain` through the module cache), `modelKeyRefs` |
 | G10 | `s17.env` holds every input the preflight steps and `require --stage DH-S-17 --inputs` need, no extras, no credentials; the inputs step precedes every reader | `service:filesystem` (reads `s17.env`, the workflow and the scenario sources) | `TestS17InputsLoadBeforeFirstReader` over `guarded.Inputs` and `variants.InputsFor` |
@@ -1285,6 +1364,7 @@ no row may be re-planned as a live service, a lane invocation or a lab step.
 | R-7 | The Windows classifier hides a real permission bug | It rewrites only when re-resolution fails or finds a different volume/file ID (INV-G6) |
 | R-8 | New tool-module dependencies (actionlint, `mvdan.cc/sh`) for the workflow lint | Pinned under the tools module's existing policy; question `workflow-lint-tool` |
 | R-9 | G7 adds three release storage items and moves `fs.tools` to release; G6 adds `context.instructions` to the standard preset, widening the release surface | The three storage items are mounted by no shipped profile (INV-G1); `fs.tools` was already declared by the standard preset and is local-only, and without `storage.spill` its `read` is today's; `context.instructions` reads only files under the user chain and the workdir; each addition is a separately revertible row (sec. 8.4) |
+| R-10 | The shipped `standard` preset is `Broken` in a release build (its `shellexec.tools` child is testhook-only, `registry.go:213-243`), so a default release session mounts none of its children, including G6's `context.instructions` and G7's `fs.tools` | Pre-existing and not one of the ten gaps; G6 and G7 proofs use a test- or seed-local `preset.standard` null merge and assert the revision is usable; `TestReleaseStandardPresetChildren` pins today's single issue so any change is visible. Making the shell tools release-capable is follow-up work for the owner |
 
 ### 8.2 Decisions: settled and open
 
