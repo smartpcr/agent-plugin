@@ -479,6 +479,7 @@ type iasgWorld struct {
 
 	// Loopback scenarios.
 	path, dir string
+	root      string
 	h         *iasgHost
 	tabs      []iasgTab
 	iid       string
@@ -601,7 +602,8 @@ func (w *iasgWorld) aLoopbackHost(sid string) error {
 		return err
 	}
 	w.path = filepath.Join(home, "dsh.db")
-	w.dir = filepath.Join(iasgOuterT.TempDir(), "w", "a")
+	w.root = iasgOuterT.TempDir()
+	w.dir = filepath.Join(w.root, "w", "a")
 	if err := os.MkdirAll(w.dir, 0o755); err != nil {
 		return err
 	}
@@ -699,10 +701,25 @@ func (w *iasgWorld) theWriteIsAllowedOnce() error {
 	return nil
 }
 
+// workDir resolves a feature path such as "/w/a" under the scenario's temp
+// root and requires it to be the host's work directory, so the Gherkin path
+// and the directory the host writes under cannot drift apart.
+func (w *iasgWorld) workDir(path string) (string, error) {
+	dir := filepath.Join(w.root, filepath.FromSlash(path))
+	if dir != w.dir {
+		return "", fmt.Errorf("feature path %q resolves to %s, but the host's work directory is %s", path, dir, w.dir)
+	}
+	return dir, nil
+}
+
 // allowForSessionGranted prompts sid, answers its pending write "Allow for
 // this session" and waits for the strip to list the grant and the transcript
 // to draw its grant/created notice.
-func (w *iasgWorld) allowForSessionGranted(_ string, sid string) error {
+func (w *iasgWorld) allowForSessionGranted(path, sid string) error {
+	dir, err := w.workDir(path)
+	if err != nil {
+		return err
+	}
 	live, err := w.h.tab("/sessions/" + sid + "/live")
 	if err != nil {
 		return err
@@ -717,8 +734,8 @@ func (w *iasgWorld) allowForSessionGranted(_ string, sid string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(got[0], w.dir) {
-		return fmt.Errorf("the session option is not scoped to %s: %s", w.dir, got[0])
+	if !strings.Contains(got[0], dir) {
+		return fmt.Errorf("the session option is not scoped to %s: %s", dir, got[0])
 	}
 	iid := iasgIIDAttr.FindStringSubmatch(got[0])[1]
 	status, body, err := w.h.do(http.MethodPost, "/interactions/"+url.PathEscape(iid), url.Values{"outcome": {string(human.OutcomeAllowedSession)}})
@@ -786,7 +803,11 @@ func (w *iasgWorld) grantsListNoGrant() error {
 	return nil
 }
 
-func (w *iasgWorld) theNextWriteAsksAgain(_ string, sid string) error {
+func (w *iasgWorld) theNextWriteAsksAgain(path, sid string) error {
+	dir, err := w.workDir(path)
+	if err != nil {
+		return err
+	}
 	live, err := w.h.tab("/sessions/" + sid + "/live")
 	if err != nil {
 		return err
@@ -798,7 +819,7 @@ func (w *iasgWorld) theNextWriteAsksAgain(_ string, sid string) error {
 	}
 	select {
 	case d := <-w.h.decided:
-		return fmt.Errorf("the write under %s was decided without asking: %+v", w.dir, d)
+		return fmt.Errorf("the write under %s was decided without asking: %+v", dir, d)
 	default:
 	}
 	return nil
