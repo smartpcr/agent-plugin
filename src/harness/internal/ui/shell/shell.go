@@ -146,7 +146,7 @@ type Shell interface {
 	// AddIsland registers an island as effects of owner (island.go).
 	AddIsland(owner *cordis.Context, is Island) error
 	// Islands are the registered islands, sorted by tag (host.inventory).
-	Islands() []Placed
+	Islands() []PlacedIsland
 	// RenderIsland draws a registered island with its fallback; nothing otherwise.
 	RenderIsland(ctx context.Context, rq ui.Req, tag string, s Scope) ui.SafeHTML
 }
@@ -168,7 +168,7 @@ type shell struct {
 	regions map[string]Region
 	owners  map[string]*cordis.Fiber // region name -> the fiber that declared it
 	placed  map[string]*placed       // region name -> the declared instance's contributions
-	islands map[string]*Placed       // tag -> the registered island
+	islands map[string]*PlacedIsland // tag -> the registered island
 	routes  *web.Routes
 	epoch   atomic.Uint64
 	changed chan struct{} // closed and replaced at each epoch bump, under mu
@@ -212,7 +212,7 @@ func WithRoutes(r *web.Routes) Option { return func(s *shell) { s.routes = r } }
 
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*Placed{},
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*PlacedIsland{},
 		tabID: newTabID, log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
