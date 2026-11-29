@@ -97,6 +97,8 @@ type Subscription interface {
 	Env() ui.Req
 	// Key is the interest's key; "" for the stream's always-on subscription.
 	Key() string
+	// Session is the session a session stream shows; "" on any other stream.
+	Session() session.ID
 	// Replace sets region's next value: the latest wins and render runs when it is
 	// written. A region has one writer: the first subscription to replace it on a
 	// stream owns it, and another's Replace is dropped.

@@ -331,6 +331,13 @@ func Eval[T any](b *Browser, expr string) (T, error) {
 	return chromedp.Run(b.ctx, chromedp.Evaluate[T](expr, chromedp.EvalAwaitPromise))
 }
 
+// BeforeEachDocument runs the JavaScript source js in every document b loads
+// from now on, before any of the document's own scripts.
+func (b *Browser) BeforeEachDocument(js string) error {
+	_, err := chromedp.Call(b.ctx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: js})
+	return err
+}
+
 // WaitVisible waits until the element matching the CSS selector sel is visible.
 func (b *Browser) WaitVisible(sel string) error {
 	return chromedp.Do(b.ctx, chromedp.WaitVisible(chromedp.CSS(sel)))

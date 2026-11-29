@@ -135,5 +135,15 @@
   "inventory.kind.island": "交互组件",
   "inventory.empty": "尚未组合任何内容。主机一片安静。",
   "inventory.plugins": "插件",
-  "inventory.plugins.not-available-yet": "插件暂不可用。"
+  "inventory.plugins.not-available-yet": "插件暂不可用。",
+  "ui.state.label": "连接状态",
+  "ui.state.connecting": "正在连接",
+  "ui.state.live": "实时",
+  "ui.state.reconnecting": "正在重新连接",
+  "ui.state.stalled": "未连接，请重新加载",
+  "ui.state.parked": "已暂停，回到此标签页时继续",
+  "ui.state.reset": "正在同步",
+  "ui.state.offline": "离线，等待网络恢复",
+  "ui.state.stopped": "已停止",
+  "ui.state.retry": "重试"
 }

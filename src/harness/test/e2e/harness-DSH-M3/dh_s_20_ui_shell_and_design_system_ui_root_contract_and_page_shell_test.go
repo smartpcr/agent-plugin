@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -247,8 +248,12 @@ func (s *rpsState) everyLandmarkOnce() error {
 	return nil
 }
 
+// rpsLoaded is a script element that loads a ui/assets file by src with no body
+// of its own (Stage 3.3); any other script element is inline.
+var rpsLoaded = regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" defer></script>`)
+
 func (s *rpsState) noInlineScript() error {
-	lower := strings.ToLower(s.body)
+	lower := rpsLoaded.ReplaceAllString(strings.ToLower(s.body), "")
 	for _, bad := range []string{"<script", "<style", " onclick=", " onload=", "javascript:", " style="} {
 		if strings.Contains(lower, bad) {
 			return fmt.Errorf("GET / (%s) holds inline %q", s.lang, bad)

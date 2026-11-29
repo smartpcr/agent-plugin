@@ -210,6 +210,21 @@ const (
 	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
 )
 
+// The connection indicator #ui-state (Stage 3.3): its name, each state's label
+// and the stalled state's button.
+const (
+	StateLabel        Key = "ui.state.label"
+	StateConnecting   Key = "ui.state.connecting"
+	StateLive         Key = "ui.state.live"
+	StateReconnecting Key = "ui.state.reconnecting"
+	StateStalled      Key = "ui.state.stalled"
+	StateParked       Key = "ui.state.parked"
+	StateReset        Key = "ui.state.reset"
+	StateOffline      Key = "ui.state.offline"
+	StateStopped      Key = "ui.state.stopped"
+	StateRetry        Key = "ui.state.retry"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -242,6 +257,8 @@ var keys = []Key{
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
 	InventoryKindIsland, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
+	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
+	StateOffline, StateStopped, StateRetry,
 }
 
 // Keys are the typed keys, in declaration order.

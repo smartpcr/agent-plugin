@@ -683,6 +683,7 @@ func (s *subscription) Context() context.Context    { return s.ctx }
 func (s *subscription) Principal() access.Principal { return s.c.rq.Principal }
 func (s *subscription) Env() ui.Req                 { return s.c.rq.Env }
 func (s *subscription) Key() string                 { return s.key }
+func (s *subscription) Session() session.ID         { return s.c.rq.Session }
 
 func (s *subscription) Replace(region string, render func() (ui.SafeHTML, error)) {
 	if region == "" || render == nil || s.ctx.Err() != nil {
