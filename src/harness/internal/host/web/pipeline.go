@@ -460,6 +460,43 @@ func (r *Routes) handle(rq *Request, e *entry) (resp Response) {
 	return resp
 }
 
+// contentWriter holds back the refusals http.ServeContent writes itself (412 on
+// a failed If-Match or If-Unmodified-Since, 416 on an unsatisfiable range, 500
+// on a seek failure) so reply renders them as a Problem; its headers, such as
+// the 416's Content-Range, stay. Any other answer passes through.
+type contentWriter struct {
+	http.ResponseWriter
+	refused int
+}
+
+func (c *contentWriter) WriteHeader(status int) {
+	if status >= http.StatusBadRequest {
+		c.refused = status
+		return
+	}
+	c.ResponseWriter.WriteHeader(status)
+}
+
+func (c *contentWriter) Write(b []byte) (int, error) {
+	if c.refused != 0 {
+		return len(b), nil
+	}
+	return c.ResponseWriter.Write(b)
+}
+
+func (c *contentWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+// contentProblem is the Problem of a status http.ServeContent refused with.
+func contentProblem(status int, requestID string) *Problem {
+	switch status {
+	case http.StatusPreconditionFailed:
+		return &Problem{Status: status, Detail: "a precondition of the request does not hold", RequestID: requestID}
+	case http.StatusRequestedRangeNotSatisfiable:
+		return &Problem{Status: status, Detail: "the requested range cannot be satisfied", RequestID: requestID}
+	}
+	return &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: requestID}
+}
+
 // reply writes resp. rqs carries the Request when the pipeline built one.
 func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp Response, rqs ...*Request) {
 	var rq *Request
@@ -515,9 +552,14 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			h.Set("ETag", v.etag)
 		}
 		if rs, ok := v.body.(io.ReadSeeker); ok {
-			http.ServeContent(w, req, "", time.Time{}, rs)
+			cw := &contentWriter{ResponseWriter: w}
+			http.ServeContent(cw, req, "", time.Time{}, rs)
 			if c, ok := v.body.(io.Closer); ok {
 				_ = c.Close()
+			}
+			if cw.refused != 0 {
+				h.Del("Content-Length")
+				writeProblem(w, req, contentProblem(cw.refused, rq.requestID))
 			}
 			return
 		}

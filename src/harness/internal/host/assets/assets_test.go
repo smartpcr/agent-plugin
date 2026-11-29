@@ -1,6 +1,7 @@
 package assets_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,6 +73,40 @@ func TestServesFilesWithTypesAndCaching(t *testing.T) {
 	}
 	if rec := serve("GET", "/blob.unknownext", nil); rec.Header().Get("Content-Type") != "application/octet-stream" {
 		t.Errorf("unknown extension type %q", rec.Header().Get("Content-Type"))
+	}
+	if rec := serve("GET", "/app.css", http.Header{"Range": {"bytes=1-2"}}); rec.Code != http.StatusPartialContent || rec.Body.String() != "od" {
+		t.Errorf("satisfiable range = %d %q, want 206 \"od\"", rec.Code, rec.Body.String())
+	}
+}
+
+// A range past the end of an asset, or an If-Match it does not satisfy, is a
+// Problem: problem+json for a JSON client, a notice for htmx.
+//
+//dsh:test DH-T-HOST-6
+func TestAssetRefusalsAreProblems(t *testing.T) {
+	routes := table(t)
+	for _, c := range []struct {
+		header http.Header
+		status int
+	}{
+		{http.Header{"Range": {"bytes=100-200"}}, http.StatusRequestedRangeNotSatisfiable},
+		{http.Header{"If-Match": {`"b0"`}}, http.StatusPreconditionFailed},
+	} {
+		js := c.header.Clone()
+		js.Set("Accept", "application/json")
+		rec := serve(routes, "GET", "/app.css", js)
+		var p web.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != c.status ||
+			rec.Header().Get("Content-Type") != web.MediaProblem || p.Status != c.status ||
+			p.RequestID == "" || p.RequestID != rec.Header().Get(web.HeaderRequestID) {
+			t.Errorf("%v json = %d %v %q (%v)", c.header, rec.Code, rec.Header(), rec.Body.String(), err)
+		}
+		hx := c.header.Clone()
+		hx.Set("HX-Request", "true")
+		rec = serve(routes, "GET", "/app.css", hx)
+		if rec.Code != c.status || rec.Header().Get("HX-Retarget") != web.Notices || !strings.Contains(rec.Body.String(), "notice-error") {
+			t.Errorf("%v htmx = %d %v %q", c.header, rec.Code, rec.Header(), rec.Body.String())
+		}
 	}
 }
 

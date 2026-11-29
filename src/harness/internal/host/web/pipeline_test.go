@@ -671,3 +671,75 @@ func TestUploadBodyStallsOrFails(t *testing.T) {
 		t.Errorf("failing body: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// badSeeker is a download body whose Seek fails.
+type badSeeker struct{ io.Reader }
+
+func (badSeeker) Seek(int64, int) (int64, error) { return 0, errors.New("disk gone") }
+
+// The refusals http.ServeContent writes for a seekable Bytes body (an
+// unsatisfiable range, a failed If-Match, a failing seek) are Problems for JSON,
+// htmx and navigation clients; ranges and conditionals that succeed still do.
+//
+//dsh:test DH-T-API-2
+func TestDownloadRefusalsAreProblems(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	dl := route("test.download", http.MethodGet, "/download", web.Download)
+	dl.Handle = func(*web.Request) web.Response {
+		return web.Bytes("text/plain", strings.NewReader("0123456789"), web.ETag(`"v1"`))
+	}
+	broken := route("test.broken", http.MethodGet, "/broken", web.Download)
+	broken.Handle = func(*web.Request) web.Response {
+		return web.Bytes("text/plain", badSeeker{strings.NewReader("x")})
+	}
+	register(t, r, routes, dl, broken)
+	get := func(path string, header ...string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		return req
+	}
+
+	for _, c := range []struct {
+		name   string
+		req    *http.Request
+		status int
+		code   string
+	}{
+		{"range", get("/download", "Range", "bytes=50-60"), http.StatusRequestedRangeNotSatisfiable, ""},
+		{"if-match", get("/download", "If-Match", `"v0"`), http.StatusPreconditionFailed, ""},
+		{"seek", get("/broken"), http.StatusInternalServerError, web.CodeInternal},
+	} {
+		rec := serve(routes, jsonReq(c.req.Clone(c.req.Context())))
+		if p := problem(t, rec); rec.Code != c.status || p.Status != c.status || p.Code != c.code {
+			t.Errorf("%s json = %d %+v, want %d %q", c.name, rec.Code, p, c.status, c.code)
+		}
+		if c.name == "range" && rec.Header().Get("Content-Range") != "bytes */10" {
+			t.Errorf("range Content-Range %q, want bytes */10", rec.Header().Get("Content-Range"))
+		}
+		htmx := c.req.Clone(c.req.Context())
+		htmx.Header.Set("HX-Request", "true")
+		rec = serve(routes, htmx)
+		if rec.Code != c.status || rec.Header().Get("HX-Retarget") != web.Notices ||
+			!strings.Contains(rec.Body.String(), `class="notice notice-error"`) {
+			t.Errorf("%s htmx = %d %v %q", c.name, rec.Code, rec.Header(), rec.Body)
+		}
+		rec = serve(routes, c.req.Clone(c.req.Context()))
+		if rec.Code != c.status || !strings.HasPrefix(rec.Body.String(), "<!doctype html>") ||
+			rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Errorf("%s page = %d %v %q", c.name, rec.Code, rec.Header(), rec.Body)
+		}
+	}
+
+	if rec := serve(routes, get("/download", "Range", "bytes=2-4")); rec.Code != http.StatusPartialContent ||
+		rec.Body.String() != "234" || rec.Header().Get("Content-Range") != "bytes 2-4/10" {
+		t.Errorf("satisfiable range = %d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+	if rec := serve(routes, get("/download", "If-None-Match", `"v1"`)); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Errorf("matching If-None-Match = %d %q", rec.Code, rec.Body)
+	}
+	if rec := serve(routes, get("/download", "If-Match", `"v1"`)); rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Errorf("matching If-Match = %d %q", rec.Code, rec.Body)
+	}
+}

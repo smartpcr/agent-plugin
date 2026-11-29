@@ -146,9 +146,11 @@ var codeStatus = map[string][]int{
 }
 
 // bareStatus are the statuses a Problem may carry with no code: admission's 401
-// and 403, a miss or a wrong method, a conflict, the limits, the retryable statuses and a fault.
+// and 403, a miss or a wrong method, a conflict, a download's failed precondition
+// or unsatisfiable range, the limits, the retryable statuses and a fault.
 var bareStatus = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
-	http.StatusMethodNotAllowed, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity,
+	http.StatusMethodNotAllowed, http.StatusConflict, http.StatusPreconditionFailed, http.StatusRequestedRangeNotSatisfiable,
+	http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity,
 	http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable}
 
 // valid reports whether p's code and status are a pair the architecture lists, and
