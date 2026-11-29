@@ -11,6 +11,7 @@
 package stream
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -107,12 +108,22 @@ type Subscription interface {
 	Notify(ev Event)
 }
 
+// Registered is one registered source's topic and the fiber whose effect
+// registered it.
+type Registered struct {
+	Topic string
+	Owner *cordis.Fiber
+}
+
 // Hub is the stream hub.
 type Hub interface {
 	// Register adds s as an effect of owner; a topic is registered once.
 	Register(owner *cordis.Context, s Source) error
 	// Topics are the registered topics, sorted.
 	Topics() []string
+	// Sources are the registered topics with the fiber that registered each,
+	// sorted by topic (host.inventory).
+	Sources() []Registered
 	// SetRenderer installs the renderer of journal events and the live tail; nil
 	// removes it, and every journal event is then the hub's placeholder.
 	SetRenderer(r Renderer)
@@ -149,6 +160,7 @@ type hub struct {
 
 	mu       sync.Mutex
 	sources  map[string]*Source
+	owners   map[*Source]*cordis.Fiber // each registered source's owner (host.inventory)
 	tabs     map[string]*Tab
 	conns    map[*Connection]struct{}
 	renderer Renderer
@@ -177,7 +189,8 @@ func New(opts ...Options) Hub {
 	if o.Log == nil {
 		o.Log = func(string, ...any) {}
 	}
-	return &hub{opts: o, cfg: o.Config.WithDefaults(), sources: map[string]*Source{}, tabs: map[string]*Tab{},
+	return &hub{opts: o, cfg: o.Config.WithDefaults(), sources: map[string]*Source{}, owners: map[*Source]*cordis.Fiber{},
+		tabs:  map[string]*Tab{},
 		conns: map[*Connection]struct{}{}, logged: map[string]bool{}, live: map[session.ID]*attempt{},
 		opens: map[string][]time.Time{}}
 }
@@ -200,6 +213,7 @@ func (h *hub) Register(owner *cordis.Context, s Source) error {
 			return nil, fmt.Errorf("stream: topic %q is already registered", s.Topic)
 		}
 		h.sources[s.Topic] = src
+		h.owners[src] = owner.Fiber()
 		// Posted under the lock, so each stream sees registrations and disposals in
 		// order: an open stream attaches the new source, and a disposal detaches
 		// every subscription of it and frees the regions it wrote.
@@ -212,6 +226,7 @@ func (h *hub) Register(owner *cordis.Context, s Source) error {
 			if h.sources[s.Topic] == src {
 				delete(h.sources, s.Topic)
 			}
+			delete(h.owners, src)
 			for c := range h.conns {
 				c.post(func() { c.detachSource(src) })
 			}
@@ -219,6 +234,17 @@ func (h *hub) Register(owner *cordis.Context, s Source) error {
 		}, nil
 	})
 	return err
+}
+
+func (h *hub) Sources() []Registered {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]Registered, 0, len(h.sources))
+	for t, s := range h.sources {
+		out = append(out, Registered{Topic: t, Owner: h.owners[s]})
+	}
+	slices.SortFunc(out, func(a, b Registered) int { return cmp.Compare(a.Topic, b.Topic) })
+	return out
 }
 
 func (h *hub) Topics() []string {

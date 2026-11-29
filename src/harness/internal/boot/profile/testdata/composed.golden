@@ -240,6 +240,10 @@
   {
     "id": "host.routes.workspaces",
     "name": "host.routes.workspaces"
+  },
+  {
+    "id": "host.inventory",
+    "name": "host.inventory"
   }
 ]
 # headless

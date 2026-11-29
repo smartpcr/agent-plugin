@@ -143,6 +143,7 @@ type Service struct {
 	current  *Snapshot                 // applied by the running tree and settled
 	desired  *Snapshot                 // accepted: validated and on disk
 	seq      uint64                    // the accept order of snapshots
+	starts   uint64                    // the start order of applications
 	apps     map[uint64][]*application // in flight, per goroutine, innermost last
 	settled  []*application            // complete, not yet resolved into Current
 	rejected string
@@ -238,6 +239,142 @@ func (s *Service) Desired() *Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.desired
+}
+
+// Applied is the snapshot whose composed tree the running tree holds, told apart
+// by what the loader has done, not by the tree's shape alone: two snapshots may
+// compose the same entries while different layers supply them. It is the newest
+// snapshot the loader has told of as settled (Current, or a complete application
+// not yet resolved) whose tree the loader holds; failing that, the application
+// started first among those still in flight whose tree the loader holds, which is
+// the one holding the loader, the loader reconciling in the order applications
+// reach it. A snapshot only accepted, or queued behind another application, is
+// therefore never Applied, so who supplied a live entry (Report.Index) is read
+// from the composition that put it there. Current when none matches (a runtime
+// edit).
+func (s *Service) Applied() *Snapshot {
+	if s.opts.Loader == nil {
+		return s.Current()
+	}
+	running := s.opts.Loader.Snapshot()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var told *Snapshot
+	if composes(running, s.current.Report.Tree) {
+		told = s.current
+	}
+	var first *application
+	consider := func(app *application) {
+		switch {
+		case !composes(running, app.snap.Report.Tree):
+		case app.complete:
+			if told == nil || app.snap.seq > told.seq {
+				told = app.snap
+			}
+		case first == nil || app.started < first.started:
+			first = app
+		}
+	}
+	for _, stack := range s.apps {
+		for _, app := range stack {
+			consider(app)
+		}
+	}
+	for _, app := range s.settled {
+		consider(app)
+	}
+	switch {
+	case told != nil:
+		return told
+	case first != nil:
+		return first.snap
+	}
+	return s.current
+}
+
+// Owner names the layer that supplied the entry of tree id id in the tree the
+// loader is running, read from that tree itself rather than from which
+// application is thought to hold the loader: an entry decoded from a layer file
+// keeps the position it was decoded from (an override or merge by a later layer
+// leaves it), and the one layer whose insert, in any snapshot this service holds,
+// carries an entry at that position inserted it. That holds whichever order
+// applications reach the loader in. An entry with no position (built in code), or
+// whose position no held layer inserts unambiguously, falls back to Applied.
+func (s *Service) Owner(id string) (string, bool) {
+	if s.opts.Loader != nil {
+		if pos, ok := positionOf(s.opts.Loader.Snapshot(), "", id); ok && pos.IsValid() {
+			if label, ok := s.inserter(pos); ok {
+				return label, true
+			}
+		}
+	}
+	if snap := s.Applied(); snap != nil && snap.Report != nil && snap.Report.Index != nil {
+		return snap.Report.Index.Owner(id, "")
+	}
+	return "", false
+}
+
+// inserter is the label of the one layer whose insert carries an entry decoded at
+// pos, among the snapshots held: Current, Desired and every application.
+func (s *Service) inserter(pos loader.Position) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	labels := map[string]bool{}
+	var walk func(label string, entries []loader.EntryOptions)
+	walk = func(label string, entries []loader.EntryOptions) {
+		for _, e := range entries {
+			if e.Position() == pos {
+				labels[label] = true
+			}
+			walk(label, e.Children)
+		}
+	}
+	scan := func(snap *Snapshot) {
+		if snap == nil {
+			return
+		}
+		for _, layer := range snap.Layers {
+			for _, op := range layer.Ops {
+				if op.Kind == loader.OpInsert {
+					walk(layer.Label, op.Entries)
+				}
+			}
+		}
+	}
+	scan(s.current)
+	scan(s.desired)
+	for _, stack := range s.apps {
+		for _, app := range stack {
+			scan(app.snap)
+		}
+	}
+	for _, app := range s.settled {
+		scan(app.snap)
+	}
+	if len(labels) != 1 {
+		return "", false
+	}
+	for label := range labels {
+		return label, true
+	}
+	return "", false
+}
+
+// positionOf is the decoded position of the entry of tree id id in tree.
+func positionOf(tree []loader.EntryOptions, parent, id string) (loader.Position, bool) {
+	for _, e := range tree {
+		treeID := e.ID
+		if parent != "" {
+			treeID = parent + loader.Separator + e.ID
+		}
+		if treeID == id {
+			return e.Position(), true
+		}
+		if strings.HasPrefix(id, treeID+loader.Separator) {
+			return positionOf(e.Children, treeID, id)
+		}
+	}
+	return loader.Position{}, false
 }
 
 // Pending reports whether an accepted snapshot is not yet effective.
@@ -463,13 +600,15 @@ func (s *Service) settle() error {
 // told of its settled reconciliation or ApplyLayers returned.
 type application struct {
 	snap     *Snapshot
+	started  uint64 // the start order of applications
 	complete bool
 }
 
 // startLocked registers an application of the desired snapshot on goroutine g;
 // s.mu is held.
 func (s *Service) startLocked(g uint64) *application {
-	app := &application{snap: s.desired}
+	s.starts++
+	app := &application{snap: s.desired, started: s.starts}
 	s.apps[g] = append(s.apps[g], app)
 	return app
 }
