@@ -176,7 +176,7 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		// The rest of the body is read under the handler's deadline and the
 		// route's lifetime: 413 past the limit replaces any answer; a failed or
 		// unfinished body replaces a success, never a refusal the handler chose.
-		if p := rq.body.overflow(rq.ctx, w); p != nil {
+		if p := rq.body.overflow(rq.ctx, r.stopRead(w, rq)); p != nil {
 			if _, refused := resp.(*Problem); !refused || p.Status == http.StatusRequestEntityTooLarge {
 				resp = p
 			}
@@ -209,7 +209,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 	switch e.route.Kind {
 	case Action:
 		var p *Problem
-		if values, p = readForm(rq.ctx, w, req); p != nil {
+		if values, p = readForm(rq.ctx, r.stopRead(w, rq), req); p != nil {
 			return p
 		}
 		token = values.Get(TokenField)
@@ -220,7 +220,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 		}
 		rq.multipart = mr
 		if token = req.Header.Get(HeaderToken); token == "" {
-			if token, err = readAside(rq.ctx, w, func() (string, error) { return firstToken(mr) }); err != nil {
+			if token, err = readAside(rq.ctx, r.stopRead(w, rq), func() (string, error) { return firstToken(mr) }); err != nil {
 				return bodyProblem(err)
 			}
 		}
@@ -307,11 +307,11 @@ func tooLarge() *Problem {
 // readForm reads an Action's whole body, for every method (Request.ParseForm reads
 // none for DELETE): an empty body, or one of application/x-www-form-urlencoded.
 // The body is read until ctx ends, as readAside does.
-func readForm(ctx context.Context, w http.ResponseWriter, req *http.Request) (url.Values, *Problem) {
+func readForm(ctx context.Context, stop func(), req *http.Request) (url.Values, *Problem) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return url.Values{}, nil
 	}
-	b, err := readAside(ctx, w, func() ([]byte, error) { return io.ReadAll(req.Body) })
+	b, err := readAside(ctx, stop, func() ([]byte, error) { return io.ReadAll(req.Body) })
 	if err != nil {
 		return nil, bodyProblem(err)
 	}
@@ -328,12 +328,30 @@ func readForm(ctx context.Context, w http.ResponseWriter, req *http.Request) (ur
 	return values, nil
 }
 
+// stopRead returns the stop of readAside and overflow for rq: it sets the
+// connection's read deadline to now, which ends a pending body read on a real
+// connection. When the writer cannot set it (http.ErrNotSupported, a wrapped
+// writer without Unwrap, some HTTP/2 streams) or setting it fails, the failure is
+// logged and the body is closed instead, so the reading goroutine is released.
+// The close runs aside: an HTTP/1 body's Close waits for a pending Read.
+func (r *Routes) stopRead(w http.ResponseWriter, rq *Request) func() {
+	return func() {
+		err := http.NewResponseController(w).SetReadDeadline(time.Now())
+		if err == nil {
+			return
+		}
+		r.opts.Log("web: route %q (request %s): ending the body read: %v; closing the body", rq.route.Name, rq.requestID, err)
+		if body := rq.http.Body; body != nil {
+			go func() { _ = body.Close() }()
+		}
+	}
+}
+
 // readAside runs read, a read of the request body, aside until ctx ends (the
-// handler deadline, or the route unloading). When ctx ends first, the
-// connection's read deadline is set to now, which ends the read on a real
-// connection, and the error wraps the cause; the server closes the body once the
-// answer is written.
-func readAside[T any](ctx context.Context, w http.ResponseWriter, read func() (T, error)) (T, error) {
+// handler deadline, or the route unloading). When ctx ends first, stop ends the
+// read (see stopRead) and the error wraps the cause; the server closes the body
+// once the answer is written.
+func readAside[T any](ctx context.Context, stop func(), read func() (T, error)) (T, error) {
 	type result struct {
 		v   T
 		err error
@@ -347,7 +365,7 @@ func readAside[T any](ctx context.Context, w http.ResponseWriter, read func() (T
 	case res := <-done:
 		return res.v, res.err
 	case <-ctx.Done():
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		stop()
 		var zero T
 		return zero, fmt.Errorf("the request body did not arrive in time: %w", context.Cause(ctx))
 	}
@@ -374,9 +392,9 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 // not arrive before ctx ended; nil otherwise. b may be nil.
 //
 // The read runs aside so a stalled client cannot hold the answer: when ctx ends
-// first, the connection's read deadline is set to now, which ends the read on a
-// real connection; the server closes the body once the answer is written.
-func (b *bodyReader) overflow(ctx context.Context, w http.ResponseWriter) *Problem {
+// first, stop ends the read (see stopRead); the server closes the body once the
+// answer is written.
+func (b *bodyReader) overflow(ctx context.Context, stop func()) *Problem {
 	if b == nil {
 		return nil
 	}
@@ -389,7 +407,7 @@ func (b *bodyReader) overflow(ctx context.Context, w http.ResponseWriter) *Probl
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		stop()
 		err = fmt.Errorf("the request body did not arrive in time: %w", context.Cause(ctx))
 	}
 	if b.over.Load() {
