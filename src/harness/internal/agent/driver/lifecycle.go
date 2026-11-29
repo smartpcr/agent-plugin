@@ -209,6 +209,9 @@ func (in *instance) ScopeKey() scope.Key          { return in.sc.Key() }
 // (agentpreset.Target), before the agent goes live.
 func (in *instance) OwnScope() *scope.Scope { return in.sc }
 
+// Inbox is the agent's inbox (agent.InboxOf).
+func (in *instance) Inbox() *agent.Inbox { return in.inbox }
+
 // OpenReport is what a resume's open closed; zero for a created agent.
 func (in *instance) OpenReport() session.OpenReport { return in.report }
 

@@ -282,15 +282,26 @@ const (
 	InteractionReason       Key = "interaction.reason"
 	InteractionMode         Key = "interaction.mode"
 	InteractionScope        Key = "interaction.scope"
-	GrantCreated            Key = "grant.created"
-	GrantEnded              Key = "grant.ended"
-	GrantStrip              Key = "grant.strip"
-	GrantNone               Key = "grant.none"
-	GrantRevoke             Key = "grant.revoke"
-	GrantEndRevoked         Key = "grant.end.revoked"
-	GrantEndSessionEnded    Key = "grant.end.session-ended"
-	GrantEndHostStopped     Key = "grant.end.host-stopped"
-	GrantEndPolicyChanged   Key = "grant.end.policy-changed"
+	// The late question card (Stage 4.8, C81): its state notes (pending; the
+	// answer, taking its text; a close with none, taking why) and the refusals
+	// of question.read and question.reply.
+	QuestionPending       Key = "question.pending"
+	QuestionAnsweredAs    Key = "question.answered"
+	QuestionClosed        Key = "question.closed"
+	QuestionUnknown       Key = "question.unknown"
+	QuestionReplyQueued   Key = "question.reply-queued"
+	QuestionInvalid       Key = "question.invalid"
+	QuestionNoService     Key = "question.no-service"
+	QuestionUnread        Key = "question.unread"
+	GrantCreated          Key = "grant.created"
+	GrantEnded            Key = "grant.ended"
+	GrantStrip            Key = "grant.strip"
+	GrantNone             Key = "grant.none"
+	GrantRevoke           Key = "grant.revoke"
+	GrantEndRevoked       Key = "grant.end.revoked"
+	GrantEndSessionEnded  Key = "grant.end.session-ended"
+	GrantEndHostStopped   Key = "grant.end.host-stopped"
+	GrantEndPolicyChanged Key = "grant.end.policy-changed"
 )
 
 // The product mark's link in #header (Stage 3.12, C74), taking the product name.
@@ -424,6 +435,8 @@ var keys = []Key{
 	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
 	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
 	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
+	QuestionPending, QuestionAnsweredAs, QuestionClosed, QuestionUnknown, QuestionReplyQueued,
+	QuestionInvalid, QuestionNoService, QuestionUnread,
 	GrantCreated, GrantEnded, GrantStrip, GrantNone, GrantRevoke,
 	GrantEndRevoked, GrantEndSessionEnded, GrantEndHostStopped, GrantEndPolicyChanged,
 	BrandHome,
