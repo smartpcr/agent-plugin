@@ -1,0 +1,6 @@
+e2e golden for the Windows search speed-up stage (harness:DSH-M2-GAPS, stage 4.3).
+The tree corpus.WriteTree writes from the committed deepseek-harness shape
+(internal/testkit/corpus/testdata/deepseek-harness.shape.json): corpus.HashTree
+of it, its regular files and its directories below the root. It must equal
+deepseekHarnessTreeHash in internal/testkit/corpus/tree_test.go.
+048c76fae160298ec7dd47747d85daa8532b53cef329333c1151da0e4045a227 22247 3082

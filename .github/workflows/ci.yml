@@ -10,7 +10,8 @@
 #           (DH-D-TOOLCHAIN-5) on Linux; the gate output is uploaded. The gate only
 #           vets the e2e layer, so the job also runs the DH-S-20 Stage 3.8 e2e
 #           suite (keyboard commands and keymap), the Stage 3.10 suite (stylesheet
-#           tokens and appearance) and the DH-S-21 Stage 4.2 suite (plain message
+#           tokens and appearance), the Stage 3.11 suite (keyboard widgets and
+#           region layout) and the DH-S-21 Stage 4.2 suite (plain message
 #           composer). These hosted
 #           lanes are regression signals only: under decision platforms-windows-wsl
 #           (docs/stories/harness-DSH-M1/decisions.md) the evidence of record is the
@@ -217,6 +218,25 @@ jobs:
           if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
           for s in Layers_and_tokens_pinned Appearance_preference_applied 'Appearance_preference_applied#01' 'Appearance_preference_applied#02'; do
             grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_stylesheet_tokens_and_appearance/$s (" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      # This runs the DH-S-20 Stage 3.11 Gherkin suite (TC-09a dock layout via
+      # dock.Intent.Apply, TC-08g confirm dialog against ui/frame dialog.golden),
+      # the execution venue its plan Setup declares. It fails on a skipped,
+      # undefined or unpassed scenario.
+      - name: E2E DH-S-20 keyboard widgets and region layout (must run and pass)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/harness
+          log=artifacts/harness/e2e-dh-s-20-keyboard-widgets-and-region-layout-${{ runner.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          GOWORK=off go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_widgets_and_region_layout$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Dock_intents_keep_a_readable_centre Narrow_viewport_swaps_instead_of_squeezing Dialog_markup_degrades_without_script; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_widgets_and_region_layout/$s (" "$log" \
               || { echo "::error::$s did not pass"; exit 1; }
           done
       # This runs the DH-S-21 Stage 4.2 plain message composer Gherkin suite
