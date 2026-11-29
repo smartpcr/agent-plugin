@@ -133,6 +133,7 @@
   "inventory.kind.region": "区域",
   "inventory.kind.source": "流来源",
   "inventory.kind.island": "交互组件",
+  "inventory.kind.contribution": "界面贡献",
   "inventory.empty": "尚未组合任何内容。主机一片安静。",
   "inventory.plugins": "插件",
   "inventory.plugins.not-available-yet": "插件暂不可用。",
@@ -145,5 +146,8 @@
   "ui.state.reset": "正在同步",
   "ui.state.offline": "离线，等待网络恢复",
   "ui.state.stopped": "已停止",
-  "ui.state.retry": "重试"
+  "ui.state.retry": "重试",
+  "transcript.failed": "无法显示此项。",
+  "transcript.earlier": "加载更早的内容",
+  "brand.home": "%s 首页"
 }

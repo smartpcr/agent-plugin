@@ -12,6 +12,7 @@ package shell
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -97,6 +98,11 @@ type Scope struct {
 // contributions, by phase then ascending Priority, whose Match accepts the scope;
 // a Keyed region shows the one whose Key is the scope's. Render draws it; inner
 // is what a Wrap contribution wraps, and a nil Render passes inner through.
+//
+// A One region has one writer (architecture.md rule 5): only the component that
+// declared it (its fiber or a fiber below it) contributes to it, through phases
+// and priorities; any other component's Contribute fails, naming the region and
+// its owner, so the load fails.
 type Contribution struct {
 	Region, ID string
 	Order      int
@@ -119,11 +125,17 @@ type Shell interface {
 	// Regions are the declared regions with the fiber that declared each, sorted
 	// by name (host.inventory).
 	Regions() []Declared
+	// Contributions are the placed contributions with the fiber that placed each,
+	// sorted by region then id (host.inventory lists each under its component).
+	Contributions() []Placed
 	// RenderRegion draws region name for s; inner is the owner's content a Wrap
 	// region nests its contributions around. An undeclared region draws nothing.
 	// A contribution that fails draws a short notice in its place (a failing Wrap
 	// layer is skipped), so the rest of the page is complete.
 	RenderRegion(ctx context.Context, rq ui.Req, name string, s Scope, inner ui.SafeHTML) ui.SafeHTML
+	// SetProduct names the product in every page's <title> as an effect of owner,
+	// in place of the catalogue's shell.product; one owner names it at a time.
+	SetProduct(owner *cordis.Context, name string) error
 	// Render writes p for rq: the whole document, or only p.Main for a partial
 	// request. It writes nothing when it fails.
 	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
@@ -141,6 +153,12 @@ type Declared struct {
 	Owner *cordis.Fiber
 }
 
+// Placed is one placed contribution and the fiber whose effect placed it.
+type Placed struct {
+	Contribution
+	Owner *cordis.Fiber
+}
+
 type shell struct {
 	mu      sync.Mutex
 	regions map[string]Region
@@ -154,6 +172,7 @@ type shell struct {
 	tabID   func() string
 	log     func(format string, args ...any)
 	giveUp  int
+	product string // the <title>'s product name; "" draws shell.product
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -163,6 +182,7 @@ type placed struct{ items map[string]item }
 type item struct {
 	Contribution
 	seq    uint64
+	owner  *cordis.Fiber
 	logged *atomic.Bool // the first failure of this registration has been logged
 }
 
@@ -227,6 +247,29 @@ func (s *shell) Declare(owner *cordis.Context, r Region) error {
 	return err
 }
 
+func (s *shell) SetProduct(owner *cordis.Context, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("shell: a product needs a name")
+	}
+	_, err := owner.Effect("product", func() (cordis.Disposer, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.product != "" {
+			return nil, fmt.Errorf("shell: the product is already named %q", s.product)
+		}
+		s.product = name
+		s.bumpLocked()
+		return func() error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.product = ""
+			s.bumpLocked()
+			return nil
+		}, nil
+	})
+	return err
+}
+
 func (s *shell) Regions() []Declared {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,15 +282,21 @@ func (s *shell) Regions() []Declared {
 }
 
 func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
-	if c.ID == "" {
-		return errors.New("shell: a contribution needs an id")
-	}
 	_, err := owner.Effect("contribution "+c.Region+"/"+c.ID, func() (cordis.Disposer, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		in, ok := s.placed[c.Region]
 		if !ok {
 			return nil, fmt.Errorf("shell: region %q is not declared", c.Region)
+		}
+		// Ownership comes first: every refused second writer of a One region is
+		// told the region and its owner, whatever else is wrong with its entry.
+		if r, by := s.regions[c.Region], owner.Fiber(); r.Kind == One && !within(by, s.owners[c.Region]) {
+			return nil, fmt.Errorf("shell: region %q is kind One and owned by %q: %q cannot contribute %q to it (one writer per region)",
+				c.Region, s.owners[c.Region].Name(), by.Name(), c.ID)
+		}
+		if c.ID == "" {
+			return nil, errors.New("shell: a contribution needs an id")
 		}
 		if _, ok := in.items[c.ID]; ok {
 			return nil, fmt.Errorf("shell: region %q already holds %q", c.Region, c.ID)
@@ -256,7 +305,7 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 			return nil, err
 		}
 		s.seq++
-		in.items[c.ID] = item{Contribution: c, seq: s.seq, logged: new(atomic.Bool)}
+		in.items[c.ID] = item{Contribution: c, seq: s.seq, owner: owner.Fiber(), logged: new(atomic.Bool)}
 		s.bumpLocked()
 		// The disposer is bound to the region instance this contribution joined
 		// (the instance captured as in), never to whatever region holds the name at
@@ -276,6 +325,36 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 }
 
 func (s *shell) Epoch() uint64 { return s.epoch.Load() }
+
+func (s *shell) Contributions() []Placed {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Placed
+	for _, in := range s.placed {
+		for _, it := range in.items {
+			out = append(out, Placed{Contribution: it.Contribution, Owner: it.owner})
+		}
+	}
+	slices.SortFunc(out, func(a, b Placed) int {
+		return cmp.Or(strings.Compare(a.Region, b.Region), strings.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// within reports whether f is owner or a fiber loaded below it.
+func within(f, owner *cordis.Fiber) bool {
+	for f != nil {
+		if f == owner {
+			return true
+		}
+		p := f.Parent()
+		if p == nil || p.Fiber() == f {
+			return false
+		}
+		f = p.Fiber()
+	}
+	return false
+}
 
 func (s *shell) Changed() <-chan struct{} {
 	s.mu.Lock()
@@ -392,7 +471,7 @@ func (s *shell) draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui
 type layout struct {
 	Env                               ui.Req
 	Page                              Page
-	Headers                           string
+	Headers, Product                  string
 	HTMX, HTMXConfig, Stream          string
 	HTMXIntegrity, StreamIntegrity    string
 	ImportMap                         ui.SafeHTML
@@ -456,7 +535,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	}
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Page: p, Headers: string(headers), State: state,
+		Env: rq, Page: p, Headers: string(headers), Product: s.productName(), State: state,
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
 		ImportMap: web.ImportMapOf(ctx).Script(),
@@ -471,6 +550,12 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	}
 	_, err = b.WriteTo(w)
 	return err
+}
+
+func (s *shell) productName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.product
 }
 
 // landmarks are the regions Component declares, the places the layout draws.

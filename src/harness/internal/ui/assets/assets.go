@@ -4,7 +4,9 @@
 //
 // The tree is committed as it is served: htmx 2.0.11 vendored with eval off
 // (its allowEval default flipped to false, and the shell's htmx-config meta
-// turns it off again), and hand-written scripts. There is no package.json and
+// turns it off again), hand-written scripts, and the recorded sprite and
+// favicon files (C74: drawn for this project, no upstream artwork). There is no
+// package.json and
 // no generated JavaScript (rule 8, NG-M3-1). Every file has one manifest row
 // naming its source, version and licence; host.assets serves each under
 // /assets/<hash>-<name>, immutable, so a page names exactly the bytes it was
@@ -12,10 +14,14 @@
 package assets
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"strconv"
@@ -61,12 +67,17 @@ const (
 	Frame = "frame.js"
 )
 
+// Sprites are the tree's sprite files.
+var Sprites = []string{Glyphs, Artwork}
+
 // HTMXVersion is the vendored htmx release.
 const HTMXVersion = "2.0.11"
 
 // manifest is the tree's manifest, one row per file; TestManifestCoversTheTree
 // checks each row against the bytes, so an edited file must update its row.
 var manifest = []Row{
+	{Path: FaviconDark, Hash: "7edb73c8f7756e8642894a4c8d41991ee1f08bd819c552ec29a0c2ff6f3fa5c1", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Favicon, Hash: "758d7365aca0dfeb09b14fbe86114b36ffacf1af59a403502bcd50e9ec7d5b3a", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: HTMX, Hash: "cd460a9dea4403923c6bbd47fe690ade53df278ea3c230bdaab5914186965ff4", Bytes: 52183,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz dist/htmx.min.js, allowEval default set to false",
 		Version: HTMXVersion, Licence: "0BSD"},
@@ -97,6 +108,10 @@ func Integrity(p string) string {
 	}
 	panic("ui/assets: no manifest row for " + p)
 }
+
+// drawn is the source of the sprites and favicons: drawn for this project, no
+// upstream artwork carried (DH-ADR-UIKIT-7).
+const drawn = "dsh: drawn for this project"
 
 // Manifest is a copy of the tree's manifest, in path order.
 func Manifest() []Row { return append([]Row(nil), manifest...) }
@@ -150,6 +165,83 @@ func (s servedFS) Open(name string) (fs.File, error) {
 func Sum(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
+}
+
+// Symbol is the address a <use> draws symbol id of sprite p from: the sprite's
+// served URL and the id as its fragment. A full address, not a bare "#id", so
+// any same-origin document resolves it (DH-ADR-UIKIT-6).
+func Symbol(p, id string) string { return URL(p) + "#" + id }
+
+// spriteElements are the only elements a sprite may hold: shapes inside
+// symbols, nothing that runs, styles or reaches out.
+var spriteElements = map[string]bool{"svg": true, "symbol": true, "g": true, "path": true, "rect": true,
+	"circle": true, "ellipse": true, "line": true, "polyline": true, "polygon": true, "title": true}
+
+// Symbols are the ids of the <symbol> elements of the tree's sprite p, in file
+// order. It fails for a sprite with an element other than plain shapes (a script,
+// a style, a foreign object, an image), an event handler, a style or href
+// attribute, a symbol without an id, or an id used twice.
+func Symbols(p string) ([]string, error) {
+	b, err := fs.ReadFile(Files(), p)
+	if err != nil {
+		return nil, err
+	}
+	return parseSprite(p, b)
+}
+
+func parseSprite(p string, b []byte) ([]string, error) {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("ui/assets: sprite %s: "+format, append([]any{p}, args...)...)
+	}
+	dec := xml.NewDecoder(bytes.NewReader(b))
+	var ids []string
+	seen := map[string]bool{}
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fail("%v", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			name := t.Name.Local
+			if !spriteElements[name] || (name == "svg") != (depth == 1) {
+				return nil, fail("element <%s> is not allowed there", name)
+			}
+			id := ""
+			for _, a := range t.Attr {
+				switch l := strings.ToLower(a.Name.Local); {
+				case strings.HasPrefix(l, "on") || l == "style" || l == "href" || l == "class":
+					return nil, fail("<%s> has attribute %s", name, a.Name.Local)
+				case l == "id":
+					id = a.Value
+				}
+			}
+			if name != "symbol" {
+				if id != "" {
+					return nil, fail("<%s id=%q>: only a symbol has an id", name, id)
+				}
+				continue
+			}
+			if depth != 2 || id == "" || seen[id] {
+				return nil, fail("symbol %q is nested, has no id or repeats one", id)
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		case xml.EndElement:
+			depth--
+		case xml.ProcInst, xml.Directive:
+			return nil, fail("holds a processing instruction or directive")
+		}
+	}
+	if len(ids) == 0 {
+		return nil, fail("holds no symbol")
+	}
+	return ids, nil
 }
 
 // ReconnectPlan is the stream script's reconnect schedule for giveUp attempts
@@ -218,5 +310,10 @@ func Check() error {
 		}
 		return err
 	})
+	for _, p := range Sprites {
+		if _, err := Symbols(p); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(append(errs, err)...)
 }

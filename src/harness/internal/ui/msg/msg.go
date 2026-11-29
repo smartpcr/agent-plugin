@@ -205,6 +205,7 @@ const (
 	InventoryKindRegion             Key = "inventory.kind.region"
 	InventoryKindSource             Key = "inventory.kind.source"
 	InventoryKindIsland             Key = "inventory.kind.island"
+	InventoryKindContribution       Key = "inventory.kind.contribution"
 	InventoryEmpty                  Key = "inventory.empty"
 	InventoryPlugins                Key = "inventory.plugins"
 	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
@@ -223,6 +224,18 @@ const (
 	StateOffline      Key = "ui.state.offline"
 	StateStopped      Key = "ui.state.stopped"
 	StateRetry        Key = "ui.state.retry"
+)
+
+// The transcript's own text (Stage 4.3, C79): the row of a node that could not
+// be drawn and the control that loads earlier nodes.
+const (
+	TranscriptFailed  Key = "transcript.failed"
+	TranscriptEarlier Key = "transcript.earlier"
+)
+
+// The product mark's link in #header (Stage 3.12, C74), taking the product name.
+const (
+	BrandHome Key = "brand.home"
 )
 
 var keys = []Key{
@@ -256,9 +269,11 @@ var keys = []Key{
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
-	InventoryKindIsland, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
+	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
+	TranscriptFailed, TranscriptEarlier,
+	BrandHome,
 }
 
 // Keys are the typed keys, in declaration order.

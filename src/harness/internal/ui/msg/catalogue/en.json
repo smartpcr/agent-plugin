@@ -133,6 +133,7 @@
   "inventory.kind.region": "Region",
   "inventory.kind.source": "Stream source",
   "inventory.kind.island": "Island",
+  "inventory.kind.contribution": "Contribution",
   "inventory.empty": "Nothing is composed yet. The host is all quiet.",
   "inventory.plugins": "Plugins",
   "inventory.plugins.not-available-yet": "Plugins are not available yet.",
@@ -145,5 +146,8 @@
   "ui.state.reset": "catching up",
   "ui.state.offline": "offline, waiting for the network",
   "ui.state.stopped": "stopped",
-  "ui.state.retry": "try again"
+  "ui.state.retry": "try again",
+  "transcript.failed": "Could not render this item.",
+  "transcript.earlier": "Load earlier",
+  "brand.home": "%s home"
 }

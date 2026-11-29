@@ -349,3 +349,23 @@ func TestShellDrawsTheReconnectPlan(t *testing.T) {
 		}
 	}
 }
+
+// SetProduct refuses a blank name and a second owner while one names the product.
+func TestSetProductRefuses(t *testing.T) {
+	root, s := testkit.Tree(t), shell.New()
+	f, err := root.Apply("product", func(c *cordis.Context) error {
+		if s.SetProduct(c, " ") == nil {
+			t.Error("a blank product was admitted")
+		}
+		if err := s.SetProduct(c, "acme"); err != nil {
+			return err
+		}
+		if s.SetProduct(c, "other") == nil {
+			t.Error("a second product was admitted")
+		}
+		return nil
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+}
