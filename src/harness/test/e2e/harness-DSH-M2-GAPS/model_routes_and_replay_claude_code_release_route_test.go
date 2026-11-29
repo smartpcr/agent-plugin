@@ -172,7 +172,7 @@ func (w *ccrWorld) theCatalogTestRunsAgainstTheGolden() error {
 	}
 	w.printed = ccrLF(out.Bytes())
 	// The committed DH-T-BOOT-3 test, in a child go test with no build tags.
-	w.cmdOut, w.cmdCode, err = w.ccrGo([]string{ccrReleaseFlags()}, "test", "-count=1", "-run", "^TestCatalogListsComponentsByName$", "./internal/boot/catalog/")
+	w.cmdOut, w.cmdCode, err = w.ccrGo([]string{ccrReleaseFlags()}, "test", "-run", "^TestCatalogListsComponentsByName$", "./internal/boot/catalog/")
 	return err
 }
 
@@ -749,7 +749,7 @@ func (w *ccrWorld) theFixturesMatchTheGolden(golden string) error {
 
 func (w *ccrWorld) goTestRunsTheClaudecodeTests() error {
 	var err error
-	w.cmdOut, w.cmdCode, err = w.ccrGo([]string{"CGO_ENABLED=1"}, "test", "-race", "-shuffle=on", "-count=1", "-v", "./internal/llm/provider/claudecode/...")
+	w.cmdOut, w.cmdCode, err = w.ccrGo([]string{"CGO_ENABLED=1"}, "test", "-race", "-shuffle=on", "-v", "./internal/llm/provider/claudecode/...")
 	return err
 }
 
