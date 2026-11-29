@@ -17,18 +17,19 @@
 # scenario on scratch homes; DH-E-STORE-2 is recorded out of scope (impl.md 16.8
 # Linux only; TC-19s2). The record is
 # docs/stories/harness-DSH-M2/evidence/runs/guarded-win-<sha7>-<stamp>.txt. FILE
-# (outside the tree) holds KEY=VALUE lines, the DSH_SCENARIO_* inputs, set in the
-# environment of the run; blank lines and lines starting with # are ignored. So
-# one file serves both lanes, a leading `export ` is dropped and one level of
-# matching surrounding '...' or "..." quotes is stripped from the value; no $VAR
-# expansion or escape processing is done (unlike wsl.sh, which sources the file),
-# so keep values literal.
+# holds KEY=VALUE lines, the DSH_SCENARIO_* inputs, set in the environment of the
+# run, read by Read-LaneInputs of lanes/inputs.ps1 (dot-sourced below; its header
+# gives the rules: blank and # lines ignored, a leading `export ` dropped, one
+# level of matching quotes stripped, no $VAR expansion or escape processing, unlike
+# wsl.sh, which sources the file). The committed files are
+# tools/harness-gate/inputs/*.env.
 param(
     [switch] $Guarded,
     [string] $Inputs
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'inputs.ps1')
 
 function Fail([string] $Message) {
     [Console]::Error.WriteLine("win lane: preflight FAILED: $Message")
@@ -105,25 +106,8 @@ $env:GOWORK = 'off'
 
 if ($Guarded) {
     if ($Inputs) {
-        if (-not (Test-Path -LiteralPath $Inputs -PathType Leaf)) { Fail "inputs file $Inputs is not readable" }
-        foreach ($line in Get-Content -LiteralPath $Inputs) {
-            $t = $line.Trim()
-            if (-not $t -or $t.StartsWith('#')) { continue }
-            if ($t -match '^export\s+') { $t = $t -replace '^export\s+', '' }
-            $eq = $t.IndexOf('=')
-            if ($eq -lt 1) { Fail "inputs file ${Inputs}: not KEY=VALUE: $t" }
-            $key = $t.Substring(0, $eq).Trim()
-            if ($key -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { Fail "inputs file ${Inputs}: bad key: $key" }
-            $value = $t.Substring($eq + 1).Trim()
-            # Accept the same file wsl.sh sources: strip one level of matching quotes.
-            if ($value.Length -ge 2 -and ($value[0] -eq "'" -or $value[0] -eq '"') -and $value[-1] -eq $value[0]) {
-                $value = $value.Substring(1, $value.Length - 2)
-            }
-            elseif ($value.StartsWith("'") -or $value.StartsWith('"')) {
-                Fail "inputs file ${Inputs}: unmatched quote in value of $key"
-            }
-            [Environment]::SetEnvironmentVariable($key, $value, 'Process')
-        }
+        try { $pairs = @(Read-LaneInputs $Inputs) } catch { Fail $_.Exception.Message }
+        foreach ($p in $pairs) { [Environment]::SetEnvironmentVariable($p.Key, $p.Value, 'Process') }
     }
     $gruns = Join-Path $root 'docs/stories/harness-DSH-M2/evidence/runs'
     $grecord = Join-Path $gruns "guarded-win-$($sha.Substring(0, 7))-$stamp.txt"

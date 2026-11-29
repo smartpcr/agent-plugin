@@ -1,0 +1,239 @@
+package inputs
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestLoadRefusesAmbiguousLines is E2E-G2-02: every line outside the one pinned
+// form is refused with "inputs: <file>:<line>: <reason>" and no File.
+func TestLoadRefusesAmbiguousLines(t *testing.T) {
+	for _, c := range []struct {
+		fixture, content string
+		line             int
+		reason           string
+	}{
+		{"export", "export DSH_SCENARIO_X='v'", 1, "export prefix not allowed"},
+		{"spaced", "DSH_SCENARIO_X = 'v'", 1, "space around '=' not allowed"},
+		{"spacedafter", "DSH_SCENARIO_X= 'v'", 1, "space around '=' not allowed"},
+		{"unquoted", "DSH_SCENARIO_X=v", 1, "value must be single-quoted"},
+		{"dquoted", `DSH_SCENARIO_X="v"`, 1, "value must be single-quoted"},
+		{"empty", "DSH_SCENARIO_X=", 1, "value must be single-quoted"},
+		{"trailing", "DSH_SCENARIO_X='v' # note", 1, "text after closing quote"},
+		{"unterminated", "DSH_SCENARIO_X='v", 1, "unterminated single quote"},
+		{"prefix", "OTHER_PREFIX='v'", 1, "name must start with DSH_SCENARIO_"},
+		{"lower", "dsh_scenario_x='v'", 1, `bad name "dsh_scenario_x"`},
+		{"leading", "  DSH_SCENARIO_X='v'", 1, "leading space not allowed"},
+		{"noeq", "DSH_SCENARIO_X", 1, "not NAME='VALUE'"},
+		{"tab", "DSH_SCENARIO_X='a\tb'", 1, "value byte 0x09 is not printable ASCII"},
+		{"duplicate", "# header\nDSH_SCENARIO_X='a'\n\nDSH_SCENARIO_X='b'", 4, "duplicate name DSH_SCENARIO_X (first at line 2)"},
+		{"modelkey", "DSH_SCENARIO_X='$ANTHROPIC_API_KEY'", 1, "references model key name ANTHROPIC_API_KEY"},
+		{"modelkeyname", "DSH_SCENARIO_OPENAI_KEY='v'", 1, "references model key name DSH_SCENARIO_OPENAI_KEY"},
+	} {
+		t.Run(c.fixture, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), c.fixture+".env")
+			if err := os.WriteFile(path, []byte(c.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := Load(path)
+			want := "inputs: " + path + ":" + strconv.Itoa(c.line) + ": " + c.reason
+			if err == nil || err.Error() != want {
+				t.Fatalf("Load error = %v, want %q", err, want)
+			}
+			if f.Path != "" || f.Entries != nil {
+				t.Errorf("Load returned %+v with its error, want no File", f)
+			}
+		})
+	}
+}
+
+// TestLoadDecodesQuotedBytes is E2E-G2-02b: a well-formed line decodes to the
+// bytes between its quotes, with LF or CRLF line ends.
+func TestLoadDecodesQuotedBytes(t *testing.T) {
+	for _, c := range []struct {
+		name, content, eol, value string
+		line                      int
+	}{
+		{"lf", "DSH_SCENARIO_X='a b $HOME; && #'", "\n", "a b $HOME; && #", 1},
+		{"crlf", "DSH_SCENARIO_X='a b $HOME; && #'", "\r\n", "a b $HOME; && #", 1},
+		{"comment", "# comment\n\nDSH_SCENARIO_X='dsh-scenario-driver pid --home {home} --proc {proc}'", "\n", "dsh-scenario-driver pid --home {home} --proc {proc}", 3},
+		{"indented-comment", "  # comment\n\t\nDSH_SCENARIO_X=''", "\r\n", "", 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ok.env")
+			data := strings.ReplaceAll(c.content, "\n", c.eol) + c.eol
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(f.Entries) != 1 || f.Entries[0] != (Entry{Name: "DSH_SCENARIO_X", Value: c.value, Line: c.line}) {
+				t.Fatalf("Load = %+v, want one entry DSH_SCENARIO_X=%q at line %d", f.Entries, c.value, c.line)
+			}
+			if v, ok := f.Lookup("DSH_SCENARIO_X"); !ok || v != c.value {
+				t.Errorf("Lookup = %q, %v", v, ok)
+			}
+			if _, ok := f.Lookup("DSH_SCENARIO_Y"); ok {
+				t.Error("Lookup found an absent name")
+			}
+			if f.Path != path {
+				t.Errorf("Path = %q, want %q", f.Path, path)
+			}
+		})
+	}
+}
+
+func TestLoadNamesAndMissingFile(t *testing.T) {
+	f, err := Parse("x.env", []byte("DSH_SCENARIO_B='1'\nDSH_SCENARIO_A='2'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.Names(), ","); got != "DSH_SCENARIO_A,DSH_SCENARIO_B" {
+		t.Errorf("Names = %s", got)
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "absent.env")); err == nil || !strings.HasPrefix(err.Error(), "inputs: ") {
+		t.Errorf("Load of a missing file = %v, want an inputs: error", err)
+	}
+}
+
+// TestInputsEncodingRoundTrips is E2E-G2-03 and E2E-G2-04 (INV-G9): every
+// committed inputs file and the hostile-value fixture decode to the same
+// name/value bytes under inputs.Load, sh (set -a; . FILE) and the lanes/inputs.ps1
+// loop that win.ps1 dot-sources. The gate host's native decoder (powershell.exe
+// on Windows, sh elsewhere) must run; any other shell absent from PATH is
+// reported skipped by name.
+func TestInputsEncodingRoundTrips(t *testing.T) {
+	files, err := filepath.Glob("*.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, filepath.Join("testdata", "hostile.env"))
+	lib, err := filepath.Abs(filepath.Join("..", "lanes", "inputs.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoders := []struct {
+		shell  string
+		native bool
+		decode func(t *testing.T, prog, file string) map[string]string
+	}{
+		{"sh", runtime.GOOS != "windows", decodeSh},
+		{"powershell.exe", runtime.GOOS == "windows", psDecoder(lib)},
+		{"pwsh", false, psDecoder(lib)},
+	}
+	for _, d := range decoders {
+		if d.shell == "powershell.exe" && runtime.GOOS != "windows" {
+			continue
+		}
+		t.Run(d.shell, func(t *testing.T) {
+			prog, err := exec.LookPath(d.shell)
+			if err != nil {
+				if d.native {
+					t.Fatalf("%s, the gate host's native decoder, is not on PATH: %v", d.shell, err)
+				}
+				t.Skip(d.shell + " not on PATH")
+			}
+			for _, file := range files {
+				t.Run(filepath.Base(file), func(t *testing.T) {
+					f, err := Load(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					abs, err := filepath.Abs(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := d.decode(t, prog, abs)
+					for _, e := range f.Entries {
+						if v, ok := got[e.Name]; !ok || v != e.Value {
+							t.Errorf("%s decodes %s to %q (set %v), inputs.Load to %q", d.shell, e.Name, v, ok, e.Value)
+						}
+					}
+					if len(got) != len(f.Entries) {
+						t.Errorf("%s decodes %d names, inputs.Load %d: %q", d.shell, len(got), len(f.Entries), got)
+					}
+				})
+			}
+		})
+	}
+}
+
+// decodeSh sources file in a fresh sh with only PATH set and returns the
+// DSH_SCENARIO_* variables it then exports.
+func decodeSh(t *testing.T, sh, file string) map[string]string {
+	t.Helper()
+	cmd := exec.Command(sh, "-c", `set -a; . "$1"; env -0`, "sh", filepath.ToSlash(file))
+	cmd.Env = minimalEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("sh: %v: %s", err, stderrOf(err))
+	}
+	got := map[string]string{}
+	for _, kv := range bytes.Split(out, []byte{0}) {
+		if name, value, ok := strings.Cut(string(kv), "="); ok && strings.HasPrefix(name, Prefix) {
+			got[name] = value
+		}
+	}
+	return got
+}
+
+// psDecoder runs the Read-LaneInputs loop of lanes/inputs.ps1 under the
+// PowerShell prog and returns the pairs it reads.
+func psDecoder(lib string) func(t *testing.T, prog, file string) map[string]string {
+	return func(t *testing.T, prog, file string) map[string]string {
+		t.Helper()
+		script := filepath.Join(t.TempDir(), "decode.ps1")
+		body := "param([string] $Lib, [string] $File)\n" +
+			"Set-StrictMode -Version Latest\n$ErrorActionPreference = 'Stop'\n. $Lib\n" +
+			"foreach ($p in @(Read-LaneInputs $File)) { [Console]::Out.Write($p.Key + '=' + $p.Value + [char]0) }\n"
+		if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(prog, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+			"-File", script, "-Lib", lib, "-File", file)
+		cmd.Env = minimalEnv()
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", prog, err, stderrOf(err))
+		}
+		got := map[string]string{}
+		for _, kv := range bytes.Split(out, []byte{0}) {
+			if name, value, ok := strings.Cut(string(kv), "="); ok {
+				if _, dup := got[name]; dup {
+					t.Errorf("Read-LaneInputs returned %s twice", name)
+				}
+				got[name] = value
+			}
+		}
+		return got
+	}
+}
+
+// minimalEnv is the environment of a decoder child: enough to start a shell,
+// and no DSH_SCENARIO_* variable of the test's own environment.
+func minimalEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "PSMODULEPATH":
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+func stderrOf(err error) string {
+	if ee, ok := err.(*exec.ExitError); ok {
+		return string(ee.Stderr)
+	}
+	return ""
+}
