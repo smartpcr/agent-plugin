@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 )
@@ -14,7 +15,9 @@ import (
 func TestSourcesAreEffectsOfTheirOwner(t *testing.T) {
 	root, hub := testkit.Tree(t), stream.New()
 	register := func(name, topic string) (*cordis.Fiber, error) {
-		f, err := root.Apply(name, func(c *cordis.Context) error { return hub.Register(c, stream.Source{Topic: topic}) })
+		f, err := root.Apply(name, func(c *cordis.Context) error {
+			return hub.Register(c, stream.Source{Topic: topic, Access: access.Owner()})
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
