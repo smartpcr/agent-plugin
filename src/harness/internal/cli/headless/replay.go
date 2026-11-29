@@ -17,8 +17,9 @@ const ReplayEntryID = "replay"
 
 // ReplayConfig is the configuration of the one llm.replay entry `dsh headless
 // --replay <dir>` inserts in the launcher layer (K6, INV-G4): the scenario
-// directory, absolute against cwd, and the manifest's route and model; mode and
-// requests are left empty. ok is false when words name no replay or a replay the
+// directory, absolute against cwd, the manifest's route and model, and the mode
+// and requests directory of --replay-mode and --replay-requests (empty when
+// unset). ok is false when words name no replay or a replay the
 // runner refuses: the launch then inserts nothing and the runner reports the
 // usage error before any route is used.
 func ReplayConfig(words []string, cwd, goos string) (cfg replay.Config, ok bool) {
@@ -30,16 +31,25 @@ func ReplayConfig(words []string, cwd, goos string) (cfg replay.Config, ok bool)
 	if err != nil {
 		return replay.Config{}, false
 	}
-	return replay.Config{Scenario: dir, Route: m.Route, Model: m.Model}, true
+	cfg = replay.Config{Scenario: dir, Route: m.Route, Model: m.Model, Mode: args.ReplayMode}
+	if args.ReplayRequests != "" {
+		cfg.Requests = absAgainst(args.ReplayRequests, cwd)
+	}
+	return cfg, true
+}
+
+// absAgainst is p made absolute against cwd and cleaned.
+func absAgainst(p, cwd string) string {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p)
 }
 
 // readReplay resolves dir against cwd and reads its manifest, refusing one the
 // host cannot run; every refusal is a usage error (status 64).
 func readReplay(dir, cwd, goos string) (string, replay.Scenario, error) {
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(cwd, dir)
-	}
-	dir = filepath.Clean(dir)
+	dir = absAgainst(dir, cwd)
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return "", replay.Scenario{}, output.Usagef("--replay %s is not a scenario directory", dir)
 	}
@@ -70,13 +80,22 @@ type replayRun struct {
 	script int
 }
 
-// startReplay reads the scenario of dir and copies its workspace/ to a fresh
-// directory under the run's temporary directory. A bad directory or manifest is
-// a usage error; a failed copy is a run failure.
-func (r *runner) startReplay(dir string) (*replayRun, int, error) {
-	dir, m, err := readReplay(dir, r.data.Cwd, r.data.OS)
+// startReplay reads the scenario of args.Replay and copies its workspace/ to
+// args.ReplayWorkspace, or to a fresh directory under the run's temporary
+// directory when that is unset. A bad directory or manifest, and a
+// --replay-workspace that is not absent or empty, is a usage error; a failed
+// copy is a run failure.
+func (r *runner) startReplay(args Args) (*replayRun, int, error) {
+	dir, m, err := readReplay(args.Replay, r.data.Cwd, r.data.OS)
 	if err != nil {
 		return nil, output.Usage, err
+	}
+	var ws string
+	if args.ReplayWorkspace != "" {
+		ws = absAgainst(args.ReplayWorkspace, r.data.Cwd)
+		if entries, err := os.ReadDir(ws); err == nil && len(entries) > 0 {
+			return nil, output.Usage, output.Usagef("--replay-workspace %s is not empty", ws)
+		}
 	}
 	sf, err := os.Open(filepath.Join(dir, replay.SessionFile))
 	if err != nil {
@@ -87,11 +106,13 @@ func (r *runner) startReplay(dir string) (*replayRun, int, error) {
 	if err != nil {
 		return nil, output.Failed, err
 	}
-	tmp, err := os.MkdirTemp("", "dsh-replay-")
-	if err != nil {
-		return nil, output.Failed, fmt.Errorf("replay: %w", err)
+	rp := &replayRun{dir: dir, scenario: m, workspace: ws, script: len(turns)}
+	if ws == "" {
+		if rp.tmp, err = os.MkdirTemp("", "dsh-replay-"); err != nil {
+			return nil, output.Failed, fmt.Errorf("replay: %w", err)
+		}
+		rp.workspace = filepath.Join(rp.tmp, replay.WorkspaceDir)
 	}
-	rp := &replayRun{dir: dir, scenario: m, tmp: tmp, workspace: filepath.Join(tmp, replay.WorkspaceDir), script: len(turns)}
 	if err := replay.CopyTree(filepath.Join(dir, replay.WorkspaceDir), rp.workspace); err != nil {
 		return nil, output.Failed, errors.Join(fmt.Errorf("replay: copy the workspace: %w", err), rp.close())
 	}
@@ -136,5 +157,10 @@ func (rp *replayRun) compare(played int) error {
 	return nil
 }
 
-// close removes the workspace copy.
-func (rp *replayRun) close() error { return os.RemoveAll(rp.tmp) }
+// close removes the temporary workspace copy; a --replay-workspace is kept.
+func (rp *replayRun) close() error {
+	if rp.tmp == "" {
+		return nil
+	}
+	return os.RemoveAll(rp.tmp)
+}

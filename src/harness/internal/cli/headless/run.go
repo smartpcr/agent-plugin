@@ -106,7 +106,7 @@ func (r *runner) once(ctx context.Context) int {
 	var rp *replayRun
 	if args.Replay != "" {
 		var status int
-		if rp, status, err = r.startReplay(args.Replay); rp == nil {
+		if rp, status, err = r.startReplay(args); rp == nil {
 			return r.fail(err, status)
 		}
 		defer func() { _ = rp.close() }()

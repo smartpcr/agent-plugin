@@ -48,6 +48,10 @@ func TestParseReplay(t *testing.T) {
 		{"--replay", "dir", "-"},
 		{"--replay="},
 		{"--replay"},
+		{"--replay", "dir", "--replay-mode", "live"},
+		{"--replay", "dir", "--replay-requests="},
+		{"--replay-mode", "refresh", "a", "task"},
+		{"--replay-workspace", "ws", "a", "task"},
 	} {
 		if _, err := Parse(words); !output.IsUsage(err) {
 			t.Errorf("Parse(%q): %v, want a cli/usage error", words, err)
@@ -94,6 +98,35 @@ func TestReplayConfigNamesTheScenario(t *testing.T) {
 	if _, ok := ReplayConfig([]string{"a", "task"}, dir, runtime.GOOS); ok {
 		t.Fatal("ReplayConfig inserted an entry for a run without --replay")
 	}
+	cfg, ok = ReplayConfig([]string{"--replay", dir, "--replay-mode", "refresh", "--replay-requests", "reqs"}, filepath.Dir(dir), runtime.GOOS)
+	if !ok || cfg.Mode != "refresh" || cfg.Requests != filepath.Join(filepath.Dir(dir), "reqs") {
+		t.Fatalf("ReplayConfig with the front's options: %+v, %v", cfg, ok)
+	}
+}
+
+// The front's --replay-workspace is the session's workspace: it must be absent
+// or empty, is filled with a copy of workspace/ and is kept after the run.
+func TestReplayWorkspaceOption(t *testing.T) {
+	dir := seed(t, goodManifest)
+	if err := os.WriteFile(filepath.Join(dir, "workspace", "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &runner{}
+	r.data.Cwd, r.data.OS = t.TempDir(), runtime.GOOS
+	ws := filepath.Join(t.TempDir(), "ws")
+	rp, status, err := r.startReplay(Args{Replay: dir, ReplayWorkspace: ws})
+	if err != nil || status != output.OK || rp.workspace != ws {
+		t.Fatalf("startReplay: %+v, %v (%d)", rp, err, status)
+	}
+	if err := rp.close(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ws, "a.txt")); err != nil || string(b) != "a\n" {
+		t.Fatalf("the kept workspace: %q, %v", b, err)
+	}
+	if _, status, err := r.startReplay(Args{Replay: dir, ReplayWorkspace: ws}); status != output.Usage || !output.IsUsage(err) {
+		t.Fatalf("startReplay into a non-empty workspace: %v (%d), want a cli/usage error", err, status)
+	}
 }
 
 // INV-G4: a --replay run fails closed unless llm.replay serves its route.
@@ -135,7 +168,7 @@ func TestReplayWorkspaceCopyAndCompare(t *testing.T) {
 	}
 	r := &runner{}
 	r.data.Cwd, r.data.OS = t.TempDir(), runtime.GOOS
-	rp, status, err := r.startReplay(dir)
+	rp, status, err := r.startReplay(Args{Replay: dir})
 	if err != nil || status != output.OK {
 		t.Fatalf("startReplay: %v (%d)", err, status)
 	}

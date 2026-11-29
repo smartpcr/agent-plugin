@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeDsh writes a stand-in for the host's dsh that prints its arguments and
@@ -86,4 +87,58 @@ func lineOf(text, prefix string) string {
 		}
 	}
 	return ""
+}
+
+// TestReplayCheckStopsTheTree: the replay run is bounded with its whole process
+// tree. A dsh that hangs past replayWithin fails, and one that exits 0 at once
+// passes, each well before the descendant it leaves holding its output for a
+// minute would exit, and that descendant is killed with it.
+func TestReplayCheckStopsTheTree(t *testing.T) {
+	saved := replayWithin
+	t.Cleanup(func() { replayWithin = saved })
+	// The descendant holds the output, writes marker after about three seconds
+	// unless it was killed, and then holds the output for a minute.
+	script := func(name, marker string, hang bool) string {
+		p := filepath.Join(t.TempDir(), name)
+		var body string
+		if runtime.GOOS == "windows" {
+			p += ".cmd"
+			body = "@echo off\r\nstart /b \"\" cmd /c \"ping -n 4 127.0.0.1 >nul & echo alive>" + marker + " & ping -n 60 127.0.0.1\"\r\n"
+			if hang {
+				body += "ping -n 60 127.0.0.1 >nul\r\n"
+			}
+		} else {
+			body = "#!/bin/sh\n(sleep 3; echo alive > '" + marker + "'; sleep 60) &\n"
+			if hang {
+				body += "sleep 60\n"
+			}
+		}
+		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// The exit's deadline is past the drain, so only the drain can end its wait.
+	for name, hang := range map[string]bool{"hangs": true, "exits": false} {
+		t.Run(name, func(t *testing.T) {
+			replayWithin = 2 * time.Second
+			if !hang {
+				replayWithin = 40 * time.Second
+			}
+			var out bytes.Buffer
+			marker := filepath.Join(t.TempDir(), "alive")
+			start := time.Now()
+			err := replayCheckAt(t.TempDir())(context.Background(), &out, script("dsh-"+name, marker, hang))
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("the check returned after %s; the descendant kept it waiting", took)
+			}
+			if hang != (err != nil) {
+				t.Errorf("check of a dsh that %s = %v\n%s", name, err, out.String())
+			}
+			time.Sleep(time.Until(start.Add(6 * time.Second)))
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the descendant outlived the check")
+			}
+		})
+	}
 }

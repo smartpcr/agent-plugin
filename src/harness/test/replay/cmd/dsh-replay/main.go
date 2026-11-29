@@ -26,9 +26,14 @@
 // after every comparison passes does the copy replace S; a failure leaves S as
 // it was.
 //
-// replay runs the recording keyless (every model key blanked) with llm.replay
-// and compares the log, the requests and the workspace with the oracles; refresh
-// rewrites the oracles and the recording from such a run.
+// replay runs the recording keyless (every model key blanked) through `B
+// headless --replay S` and compares the log, the requests and the workspace with
+// the oracles; refresh rewrites the oracles and the recording from such a run.
+// Such a run fails closed: it exits non-zero, and nothing is written, when
+// llm.replay does not serve the manifest's route (no input reaches a live
+// route), when recorded replies are left unplayed (replay/unconsumed) or when
+// the workspace differs from workspace.expected/. Each run of B is bounded with
+// its whole process tree (world/subprocess).
 //
 // A run prints `<name> executed`, or `<name> skipped (<reason>)` for a scenario
 // whose os excludes the host, and exits 0; a failed scenario exits 1 and a usage
@@ -44,7 +49,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -55,6 +59,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -64,9 +69,6 @@ const (
 	exitFailed = 1
 	exitUsage  = 2
 )
-
-// runWithin bounds one run of the binary.
-const runWithin = 5 * time.Minute
 
 // providerCredentials are blanked in a keyless run even when the host does not
 // set them (as test/replay's keylessEnv does).
@@ -214,7 +216,7 @@ func record(o opts, m llmreplay.Scenario) error {
 	if err := home.Ensure(home.New(o.home)); err != nil {
 		return err
 	}
-	session, err := headless(o.bin, o.home, layer, o.workspace, m.Input, os.Environ())
+	session, err := headless(o.bin, o.workspace, os.Environ(), "--home", o.home, "--layer", layer, "headless", "--json", m.Input)
 	if err != nil {
 		return fmt.Errorf("recording: %w", err)
 	}
@@ -282,12 +284,20 @@ func refresh(o opts, m llmreplay.Scenario) error {
 }
 
 // play replays the recording at dir keyless with bin, the home at root and the
-// workspace at ws, in llm.replay's mode.
+// workspace at ws, in llm.replay's mode, through `bin --home root headless
+// --json --replay dir --replay-mode mode --replay-requests R --replay-workspace
+// ws`: the run fails closed unless llm.replay serves the manifest's route, so no
+// input reaches a live route, and fails with replay/unconsumed when it leaves
+// recorded replies unplayed (INV-G4); either failure exits non-zero and play
+// returns it before anything is written.
 func play(bin, dir, root, ws, mode string, m llmreplay.Scenario) (outcome, error) {
 	if err := home.Ensure(home.New(root)); err != nil {
 		return outcome{}, err
 	}
-	if err := freshWorkspace(dir, ws); err != nil {
+	if entries, err := os.ReadDir(ws); err == nil && len(entries) > 0 {
+		return outcome{}, fmt.Errorf("the workspace %s is not empty", ws)
+	}
+	if err := os.MkdirAll(ws, 0o700); err != nil {
 		return outcome{}, err
 	}
 	scratch, err := os.MkdirTemp("", "dsh-replay-")
@@ -299,15 +309,9 @@ func play(bin, dir, root, ws, mode string, m llmreplay.Scenario) (outcome, error
 	if err := os.Mkdir(reqs, 0o700); err != nil {
 		return outcome{}, err
 	}
-	layer, err := writeLayer(scratch, []any{map[string]any{"insert": []any{map[string]any{
-		"id": "replay", "name": "llm.replay",
-		"config": map[string]any{"scenario": dir, "mode": mode, "route": m.Route, "model": m.Model, "requests": reqs},
-	}}}})
-	if err != nil {
-		return outcome{}, err
-	}
 	env := append(os.Environ(), keylessEnv(os.Environ())...)
-	session, err := headless(bin, root, layer, ws, m.Input, env)
+	session, err := headless(bin, ws, env, "--home", root, "headless", "--json",
+		"--replay", dir, "--replay-mode", mode, "--replay-requests", reqs, "--replay-workspace", ws)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -329,23 +333,34 @@ func play(bin, dir, root, ws, mode string, m llmreplay.Scenario) (outcome, error
 	return o, nil
 }
 
-// headless runs `bin --home root --layer layer headless --json input` in ws with
-// env and returns the session of its final run/result line.
-func headless(bin, root, layer, ws, input string, env []string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), runWithin)
-	defer cancel()
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, bin, "--home", root, "--layer", layer, "headless", "--json", input)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = ws, env, &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%s headless: %w\nstdout:\n%s\nstderr:\n%s", filepath.Base(bin), err, stdout.String(), stderr.String())
+// runWithin bounds one run of the binary.
+var runWithin = 5 * time.Minute
+
+// headless runs bin with args in dir with env and returns the session of its
+// final run/result line. The run's whole process tree is owned and bounded
+// (world/subprocess): at runWithin, or once bin exits, every descendant is
+// stopped, so one holding an output stream open cannot keep the call waiting.
+func headless(bin, dir string, env []string, args ...string) (string, error) {
+	res, err := subprocess.Run(context.Background(), subprocess.Spec{
+		Argv:   append([]string{bin}, args...),
+		Dir:    dir,
+		Env:    subprocess.Env(env),
+		Batch:  subprocess.AllowChecked,
+		Launch: sandbox.Trusted("dsh-replay runs the dsh binary under test"),
+	}, subprocess.RunOptions{Timeout: runWithin})
+	stdout, stderr := string(res.Stdout.Bytes), string(res.Stderr.Bytes)
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("exit status %d", res.ExitCode)
 	}
-	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-	var res struct{ Type, Session string }
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &res); err != nil || res.Type != "run/result" || res.Session == "" {
-		return "", fmt.Errorf("the last stdout line is not a run/result (%v):\n%s", err, stdout.String())
+	if err != nil {
+		return "", fmt.Errorf("%s headless: %w\nstdout:\n%s\nstderr:\n%s", filepath.Base(bin), err, stdout, stderr)
 	}
-	return res.Session, nil
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	var out struct{ Type, Session string }
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil || out.Type != "run/result" || out.Session == "" {
+		return "", fmt.Errorf("the last stdout line is not a run/result (%v):\n%s", err, stdout)
+	}
+	return out.Session, nil
 }
 
 // export is the session's log in the home at root.

@@ -26,6 +26,11 @@ var testKits = []string{"internal/testkit/", "internal/tools/conform/", "interna
 // tree of a configuration check, never the launch's).
 var privateTrees = []string{"internal/boot", "internal/boot/config"}
 
+// entryPoints are the commands that may end their process with os.Exit: the dsh
+// binary and the replay-tagged dsh-replay front (DH-D-UTIL-7), a test command no
+// product package imports. Every other rule still applies to both.
+var entryPoints = []string{"cmd/dsh", "test/replay/cmd/dsh-replay"}
+
 // sourceFile is one non-test Go file of the module: its package directory
 // relative to the module root, its path and its syntax.
 type sourceFile struct {
@@ -83,7 +88,7 @@ func sourceViolations(files []sourceFile) []string {
 				switch {
 				case id != nil && id.Name == "loader" && x.Sel.Name == "Register":
 					bad(x, "uses loader.Register; components resolve through the catalogue")
-				case id != nil && id.Name == "os" && x.Sel.Name == "Exit" && sf.dir != "cmd/dsh":
+				case id != nil && id.Name == "os" && x.Sel.Name == "Exit" && !slices.Contains(entryPoints, sf.dir):
 					bad(x, "uses os.Exit outside cmd/dsh")
 				case id != nil && id.Name == "loader" && (x.Sel.Name == "WriteGuard" || x.Sel.Name == "LayerCodec") && sf.dir != "internal/boot/config":
 					bad(x, "uses loader."+x.Sel.Name+" (the layer write-back) outside package config")
@@ -111,7 +116,7 @@ func sourceViolations(files []sourceFile) []string {
 }
 
 // TestSourceRules is DH-T-BOOT-22 over the module's source: no call to
-// loader.Register; os.Exit only in cmd/dsh; the root tree created and disposed
+// loader.Register; os.Exit only in the entryPoints; the root tree created and disposed
 // only in package boot (config's own preflight tree aside); the loader's
 // write-back and the write guard only in package config; and every id in a
 // built-in profile's Required list exists in that profile's shipped layers.
@@ -225,14 +230,15 @@ func TestSourceRulesCatchFaults(t *testing.T) {
 		return sourceFile{dir: dir, path: dir + "/x.go", file: f}
 	}
 	for want, sf := range map[string]sourceFile{
-		"loader.Register":              src("internal/x", "loader.Register(\"a\", nil)"),
-		"os.Exit outside cmd/dsh":      src("internal/cli", "os.Exit(1)"),
-		"disposes the root tree":       src("internal/agent", "ctx.Root().Dispose()"),
-		"creates a cordis tree":        src("internal/agent", "_ = cordis.New()"),
-		"loader.WriteGuard":            src("internal/storage/settings", "var g loader.WriteGuard; _ = g"),
-		"loader.LayerCodec":            src("internal/storage/settings", "_ = c.(loader.LayerCodec)"),
-		"config.LockGuard":             src("internal/cli", "_ = config.LockGuard(nil, 0)"),
-		"EncodeLayer (the layer write": src("internal/cli", "c.EncodeLayer(nil, nil)"),
+		"loader.Register":                src("internal/x", "loader.Register(\"a\", nil)"),
+		"os.Exit outside cmd/dsh":        src("internal/cli", "os.Exit(1)"),
+		"test/replay/x.go: uses os.Exit": src("test/replay", "os.Exit(1)"),
+		"disposes the root tree":         src("internal/agent", "ctx.Root().Dispose()"),
+		"creates a cordis tree":          src("internal/agent", "_ = cordis.New()"),
+		"loader.WriteGuard":              src("internal/storage/settings", "var g loader.WriteGuard; _ = g"),
+		"loader.LayerCodec":              src("internal/storage/settings", "_ = c.(loader.LayerCodec)"),
+		"config.LockGuard":               src("internal/cli", "_ = config.LockGuard(nil, 0)"),
+		"EncodeLayer (the layer write":   src("internal/cli", "c.EncodeLayer(nil, nil)"),
 	} {
 		if p := strings.Join(sourceViolations([]sourceFile{sf}), "; "); !strings.Contains(p, want) {
 			t.Errorf("%s: violations %q, want one naming %q", sf.path, p, want)
@@ -240,6 +246,7 @@ func TestSourceRulesCatchFaults(t *testing.T) {
 	}
 	allowed := []sourceFile{
 		src("cmd/dsh", "os.Exit(0)"),
+		src("test/replay/cmd/dsh-replay", "os.Exit(1)"),
 		src("internal/boot", "root := cordis.New(); root.Dispose(); ctx.Root().Dispose()"),
 		src("internal/boot/config", "_ = cordis.New(); var g loader.WriteGuard; _ = g; c.EncodeLayer(nil, nil)"),
 	}

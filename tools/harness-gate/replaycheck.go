@@ -27,14 +27,21 @@ const RehearsalReplayDir = "src/harness/internal/testkit/scenarios/testdata/rehe
 // replay points each at a fresh empty directory.
 var replayHomes = []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "DSH_HOME"}
 
-// replayWithin bounds the rehearsal's one replay run.
-const replayWithin = 2 * time.Minute
+// replayWithin bounds the rehearsal's one replay run, its whole process tree
+// included.
+var replayWithin = 2 * time.Minute
+
+// replayDrain bounds the wait for the run's output once dsh has exited, so a
+// descendant left holding it cannot keep the check waiting; the leftovers are
+// then killed.
+const replayDrain = 2 * time.Second
 
 // replayCheckAt is the ReplayCheck of the repository at root (K9, the replay
 // clause of DH-E-TOOLCHAIN-2): it runs `bin headless --replay
 // <root>/RehearsalReplayDir` with every home at a fresh empty directory and every
 // model-key variable removed, copying the run's output to w; a non-zero exit is
-// the error.
+// the error. The run's process tree (a job object on Windows, a process group
+// elsewhere) is killed at replayWithin or ctx's end, and once dsh exits.
 func replayCheckAt(root string) func(ctx context.Context, w io.Writer, bin string) error {
 	scenario := filepath.Join(root, filepath.FromSlash(RehearsalReplayDir))
 	return func(ctx context.Context, w io.Writer, bin string) (err error) {
@@ -53,13 +60,40 @@ func replayCheckAt(root string) func(ctx context.Context, w io.Writer, bin strin
 		}
 		ctx, cancel := context.WithTimeout(ctx, replayWithin)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "headless", "--replay", scenario)
-		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = tmp, env, w, w
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("dsh headless --replay %s: %w", filepath.Base(scenario), err)
-		}
-		return nil
+		return runTree(ctx, tmp, env, w, bin, "headless", "--replay", scenario)
 	}
+}
+
+// runTree runs bin with args in dir with env, both outputs to w, and kills its
+// whole process tree when ctx ends and once bin exits, with the wait for the
+// outputs bounded by replayDrain.
+func runTree(ctx context.Context, dir string, env []string, w io.Writer, bin string, args ...string) error {
+	cmd := exec.Command(bin, args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, w, w
+	cmd.WaitDelay = replayDrain
+	ownTree(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	kill, err := holdTree(cmd)
+	if err != nil {
+		return errors.Join(err, cmd.Process.Kill(), cmd.Wait())
+	}
+	stop := context.AfterFunc(ctx, func() { _ = kill() })
+	werr := cmd.Wait()
+	stop()
+	kerr := kill()
+	name := filepath.Base(bin) + " " + strings.Join(args[:1], " ")
+	switch {
+	case ctx.Err() != nil:
+		werr = fmt.Errorf("%s: stopped with its process tree: %w", name, context.Cause(ctx))
+	case errors.Is(werr, exec.ErrWaitDelay):
+		// dsh exited 0; the descendant holding its output was killed.
+		werr = nil
+	case werr != nil:
+		werr = fmt.Errorf("%s: %w", name, werr)
+	}
+	return errors.Join(werr, kerr)
 }
 
 // keylessEnv is env without the home variables and every variable whose name
