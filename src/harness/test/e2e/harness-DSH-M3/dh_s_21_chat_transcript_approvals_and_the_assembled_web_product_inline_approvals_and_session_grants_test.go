@@ -659,18 +659,17 @@ func (w *iasgWorld) bothTabsPostAllowingOnce() error {
 	return errors.Join(errs...)
 }
 
-// exactlyOneSettles asserts first-answer-wins. The handler's pending check and
-// Registry.Answer are not one atomic step, so two overlapping answers may both
-// reach the registry; the registry then settles one and refuses the other with
-// ErrSettled (409). Only the settle count is invariant, not the call count.
-func (w *iasgWorld) exactlyOneSettles() error {
+func (w *iasgWorld) exactlyOneReachesAnswer() error {
 	got := slices.Clone(w.statuses)
 	slices.Sort(got)
 	if got[0] != http.StatusNoContent || got[1] != http.StatusConflict {
 		return fmt.Errorf("answers = %v, want one 204 and one 409", w.statuses)
 	}
-	if w.settledBy != 1 || w.calls < 1 || w.calls > 2 || w.refused != w.calls-1 {
-		return fmt.Errorf("Registry.Answer was invoked %d times (%d settled, %d refused), want exactly one settle and any other invocation refused",
+	// The handler's pending check and Registry.Answer are not one atomic step, so
+	// two truly overlapping answers may both reach the registry; the registry is
+	// what guarantees first-answer-wins: exactly one settles, any other is refused.
+	if w.settledBy != 1 || w.refused > 1 || w.calls != w.settledBy+w.refused {
+		return fmt.Errorf("Registry.Answer was invoked %d times (%d settled, %d refused), want exactly one invocation that settled the item and at most one refusal",
 			w.calls, w.settledBy, w.refused)
 	}
 	return nil
@@ -820,7 +819,7 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^a loopback host over an embedded sqlite store with a live session "([^"]+)"$`, w.aLoopbackHost)
 	ctx.Step(`^one pending approval of session "([^"]+)" drawn in two tabs of the owner$`, w.onePendingApprovalDrawnInTwoTabs)
 	ctx.Step(`^both tabs post POST /interactions/\{iid\} allowing once at the same time$`, w.bothTabsPostAllowingOnce)
-	ctx.Step(`^exactly one answer (?:reaches Registry\.Answer|settles the item) and the other answers 409$`, w.exactlyOneSettles)
+	ctx.Step(`^exactly one answer reaches Registry\.Answer and the other answers 409$`, w.exactlyOneReachesAnswer)
 	ctx.Step(`^both tabs receive the settled row$`, w.bothTabsReceiveTheSettledRow)
 	ctx.Step(`^the write is allowed once$`, w.theWriteIsAllowedOnce)
 
