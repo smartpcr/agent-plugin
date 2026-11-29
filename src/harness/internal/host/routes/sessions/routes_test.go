@@ -319,6 +319,7 @@ type rig struct {
 	tr     *model.Transport
 	cmds   conversation.Commands
 	ws     *workspace.Registry
+	root   *cordis.Context
 	close  func()
 }
 
@@ -408,7 +409,7 @@ func newRig(t *testing.T, path string, backends bool, turns ...model.Turn) *rig 
 	} {
 		must(0, must(r.Use(c.c, c.cfg)).Wait())
 	}
-	h := &rig{st: st, reg: reg, tr: tr, cmds: cmds, ws: must(workspace.Open(bg, st)), close: closeAll}
+	h := &rig{st: st, reg: reg, tr: tr, cmds: cmds, ws: must(workspace.Open(bg, st)), root: r, close: closeAll}
 	var svcAuth auth.Service
 	must(0, must(r.Apply("probe", func(ctx *cordis.Context) error {
 		l, err := listen.Key.Get(ctx)

@@ -42,6 +42,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
@@ -112,7 +113,9 @@ func Storage() []catalog.Item {
 
 // UI is the ui family's items: the page shell, the product brand (mark, title and
 // favicons), the stored view state, the live session list, the keyboard
-// commands and the appearance (stylesheet, scheme, text size and font).
+// commands, the message composer (the draft store, which is also the session
+// routes' drafts, its routes and the <dsh-composer> island) and the appearance
+// (stylesheet, scheme, text size and font).
 func UI() []catalog.Item {
 	return []catalog.Item{
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
@@ -120,6 +123,7 @@ func UI() []catalog.Item {
 		{Name: prefs.Name, Component: prefs.Component, Provides: []string{prefs.Key.Name()}},
 		{Name: nav.Name, Component: nav.Component},
 		{Name: keys.Name, Component: keys.Component, Provides: []string{keys.Key.Name()}},
+		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name()}},
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
 	}
 }

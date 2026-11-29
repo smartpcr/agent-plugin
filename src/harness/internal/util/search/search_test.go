@@ -168,31 +168,34 @@ func TestListByTime(t *testing.T) {
 	}
 }
 
-// TestIgnoreRules is the rule table: nesting, negation, directory-only, anchored,
-// "**", escapes, and .ignore over .gitignore.
+// ignoreRuleCases is the rule table: nesting, negation, directory-only,
+// anchored, "**", escapes, and .ignore over .gitignore. The differential test
+// runs it through the reference path too.
+var ignoreRuleCases = []struct {
+	name  string
+	files map[string]string
+	want  []string
+}{
+	{"anchored", map[string]string{".gitignore": "/a.txt\n", "a.txt": "", "d/a.txt": ""}, []string{"d/a.txt"}},
+	{"slash in middle anchors", map[string]string{".gitignore": "d/a.txt\n", "d/a.txt": "", "e/d/a.txt": ""}, []string{"e/d/a.txt"}},
+	{"dir only", map[string]string{".gitignore": "out/\n", "out/x": "", "f/out": ""}, []string{"f/out"}},
+	{"negation last wins", map[string]string{".gitignore": "*.txt\n!b.txt\n", "a.txt": "", "b.txt": ""}, []string{"b.txt"}},
+	{"negation then ignore", map[string]string{".gitignore": "!b.txt\n*.txt\n", "b.txt": "", "c": ""}, []string{"c"}},
+	{"deeper file wins", map[string]string{".gitignore": "*.txt\n", "d/.gitignore": "!keep.txt\n", "d/keep.txt": "", "d/x.txt": ""}, []string{"d/keep.txt"}},
+	{"ignored dir cannot be re-included", map[string]string{".gitignore": "d/\n!d/keep\n", "d/keep": "", "e": ""}, []string{"e"}},
+	{"double star", map[string]string{".gitignore": "a/**/z\n", "a/z": "", "a/b/c/z": "", "b/z": ""}, []string{"b/z"}},
+	{"inside only", map[string]string{".gitignore": "a/**\n!a/keep\n", "a/keep": "", "a/x": ""}, []string{"a/keep"}},
+	{".ignore over .gitignore", map[string]string{".gitignore": "*.log\n", ".ignore": "!app.log\n", "app.log": "", "x.log": ""}, []string{"app.log"}},
+	{"comments, blanks, escapes", map[string]string{".gitignore": "# c\n\n\\#h\n\\!bang\ntrail  \n{a,b}\n", "#h": "", "!bang": "", "trail": "", "{a,b}": "", "a": ""}, []string{"a"}},
+	{"crlf ignore file", map[string]string{".gitignore": "x\r\ny\r\n", "x": "", "y": "", "z": ""}, []string{"z"}},
+	{"bad pattern skipped", map[string]string{".gitignore": "[\nb\n", "[": "", "b": ""}, []string{"["}},
+}
+
+// TestIgnoreRules checks each ignoreRuleCases listing.
 //
 //dsh:test DH-T-RIPGREP-7
 func TestIgnoreRules(t *testing.T) {
-	cases := []struct {
-		name  string
-		files map[string]string
-		want  []string
-	}{
-		{"anchored", map[string]string{".gitignore": "/a.txt\n", "a.txt": "", "d/a.txt": ""}, []string{"d/a.txt"}},
-		{"slash in middle anchors", map[string]string{".gitignore": "d/a.txt\n", "d/a.txt": "", "e/d/a.txt": ""}, []string{"e/d/a.txt"}},
-		{"dir only", map[string]string{".gitignore": "out/\n", "out/x": "", "f/out": ""}, []string{"f/out"}},
-		{"negation last wins", map[string]string{".gitignore": "*.txt\n!b.txt\n", "a.txt": "", "b.txt": ""}, []string{"b.txt"}},
-		{"negation then ignore", map[string]string{".gitignore": "!b.txt\n*.txt\n", "b.txt": "", "c": ""}, []string{"c"}},
-		{"deeper file wins", map[string]string{".gitignore": "*.txt\n", "d/.gitignore": "!keep.txt\n", "d/keep.txt": "", "d/x.txt": ""}, []string{"d/keep.txt"}},
-		{"ignored dir cannot be re-included", map[string]string{".gitignore": "d/\n!d/keep\n", "d/keep": "", "e": ""}, []string{"e"}},
-		{"double star", map[string]string{".gitignore": "a/**/z\n", "a/z": "", "a/b/c/z": "", "b/z": ""}, []string{"b/z"}},
-		{"inside only", map[string]string{".gitignore": "a/**\n!a/keep\n", "a/keep": "", "a/x": ""}, []string{"a/keep"}},
-		{".ignore over .gitignore", map[string]string{".gitignore": "*.log\n", ".ignore": "!app.log\n", "app.log": "", "x.log": ""}, []string{"app.log"}},
-		{"comments, blanks, escapes", map[string]string{".gitignore": "# c\n\n\\#h\n\\!bang\ntrail  \n{a,b}\n", "#h": "", "!bang": "", "trail": "", "{a,b}": "", "a": ""}, []string{"a"}},
-		{"crlf ignore file", map[string]string{".gitignore": "x\r\ny\r\n", "x": "", "y": "", "z": ""}, []string{"z"}},
-		{"bad pattern skipped", map[string]string{".gitignore": "[\nb\n", "[": "", "b": ""}, []string{"["}},
-	}
-	for _, c := range cases {
+	for _, c := range ignoreRuleCases {
 		src := tree(t, c.files)
 		got, _, err := List(context.Background(), FilesQuery{From: src})
 		if err != nil {

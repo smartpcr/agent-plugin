@@ -8,13 +8,13 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/inputs"
 )
 
 // TestAuthoredScenariosAreIndexedAndCompileButDoNotRun: on the repository, the
@@ -377,7 +377,9 @@ func TestHarnessJobRunsTheGateOnTwoSystems(t *testing.T) {
 // modelKeyMarker matches a name that holds a model key or a token standing for
 // one: the variables the signed-in routes remove (probeScrubbed) and the API-key
 // names of every provider the harness has known.
-var modelKeyMarker = regexp.MustCompile(`(?i)[a-z0-9_]*(api_key|auth_token|oauth_token|gh_token|github_token|anthropic|openai|deepseek)[a-z0-9_]*`)
+// The marker is inputs.ModelKeyName, so the committed inputs files refuse the
+// same names.
+var modelKeyMarker = inputs.ModelKeyName
 
 // modelKeyRefs is the workflow lint of harness:DSH-M2 Stage 7.1 (M2-NG-2,
 // M2-C-11): every secret reference, and every input, env name or expression that
