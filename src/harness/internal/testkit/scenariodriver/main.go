@@ -174,7 +174,10 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, route, model
 	case "delete-worker":
 		return nil, DeleteWorker(ctx, root, session)
 	case "requests":
-		return Requests(ctx, root, session)
+		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
+			return nil, err
+		}
+		return Requests(root, proc)
 	}
 	return nil, Usagef("no verb %q (verbs: %s)", verb, strings.Join(Verbs, ", "))
 }

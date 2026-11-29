@@ -4,6 +4,7 @@ package scenariodriver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,8 +13,11 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -347,7 +351,7 @@ func progressPath(root, id string) string {
 
 // DeleteBegin starts a delete worker (this program's delete-worker verb,
 // detached so it outlives this command) and returns once the worker reports its
-// first committed chunk. The worker then holds the deletion where it is until
+// first committed chunk. The worker then keeps deleting, chunk by chunk, until
 // kill ends it.
 func DeleteBegin(ctx context.Context, root, id string) (Progress, error) {
 	self, err := os.Executable()
@@ -394,72 +398,86 @@ func DeleteBegin(ctx context.Context, root, id string) (Progress, error) {
 	return p, err
 }
 
-// DeleteWorker deletes id in chunks of WorkerChunk and, after the first
-// committed chunk, writes the progress file and blocks until it is killed.
+// ChunkPace is how long the delete worker waits after each committed chunk
+// before it deletes the next: LargeEvents/WorkerChunk chunks take about
+// 100 x ChunkPace, so a kill sent after delete-begin returns lands mid-delete.
+const ChunkPace = 250 * time.Millisecond
+
+// DeleteWorker deletes id in chunks of WorkerChunk and keeps deleting until it
+// is killed or the deletion finishes. After every committed chunk it rewrites
+// the progress file (delete-begin returns on the first) and waits ChunkPace.
 func DeleteWorker(ctx context.Context, root, id string) error {
-	reported := make(chan error, 1)
+	var werr error
 	restore := sqlite.E2ESetAfterDeleteChunk(func(sid string, deleted int64) {
-		if sid != id {
+		if sid != id || werr != nil {
 			return
 		}
+		werr = writeJSON(progressPath(root, id), Progress{Session: id, Pid: os.Getpid(), Deleted: deleted})
+		t := time.NewTimer(ChunkPace)
+		defer t.Stop()
 		select {
-		case reported <- writeJSON(progressPath(root, id), Progress{Session: id, Pid: os.Getpid(), Deleted: deleted}):
-		default:
+		case <-t.C:
+		case <-ctx.Done():
 		}
-		<-ctx.Done()
 	})
 	defer restore()
-	done := make(chan error, 1)
-	go func() { done <- Delete(ctx, root, id, sqlite.WithDeleteChunk(WorkerChunk)) }()
-	select {
-	case err := <-done:
-		if err == nil {
-			err = errors.New("the deletion finished in one chunk; nothing was left to interrupt")
-		}
-		return err
-	case err := <-reported:
-		if err != nil {
-			return err
-		}
-		<-ctx.Done()
-		return ctx.Err()
+	err := Delete(ctx, root, id, sqlite.WithDeleteChunk(WorkerChunk))
+	if werr != nil {
+		return werr
 	}
+	if err == nil {
+		// Finished before any kill: the record names a worker that is gone.
+		return os.Remove(progressPath(root, id))
+	}
+	return err
 }
 
-// Requests are the model requests of session id rebuilt from its log, one JSON
-// document each: for every assistant record, the conversation records before it
-// (user messages, tool calls and results, earlier replies), which is what the
-// request sent for that step carried.
-func Requests(ctx context.Context, root, id string) ([]string, error) {
-	recs, err := readLog(ctx, root, id)
+// requestsDir is where serve --replay's llm.replay item writes the body of each
+// model request proc's host sends, one NNN.json file a request, numbered in the
+// order sent.
+func requestsDir(root, proc string) string {
+	return filepath.Join(StateDir(root), proc+".replay", "requests")
+}
+
+// Requests are the model request bodies proc's host actually sent, in the order
+// sent, one compact JSON document each: the captures llm.replay wrote. Every
+// session of proc shares the route, so they are the requests of the one session
+// a STORE scenario drives on it. A route with no capture (serve without
+// --replay) is refused as driver/no-capture rather than answered from the log.
+func Requests(root, proc string) ([]string, error) {
+	dir := requestsDir(root, proc)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, Refusef("driver/no-capture", "proc %s records no model requests (%s is absent; serve it with --replay)", proc, dir)
+	}
 	if err != nil {
 		return nil, err
 	}
-	type item struct {
-		Seq     event.Seq       `json:"seq"`
-		Type    string          `json:"type"`
-		Payload json.RawMessage `json:"payload"`
+	type capture struct {
+		n    int
+		name string
 	}
-	var convo []item
-	var out []string
-	for _, r := range recs {
-		switch r.Type {
-		case "assistant/message", "assistant/attempt":
-			line, err := json.Marshal(struct {
-				Seq      event.Seq `json:"seq"`
-				Type     string    `json:"type"`
-				Messages []item    `json:"messages"`
-			}{r.Seq, r.Type, convo})
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, string(line))
-			if r.Type == "assistant/message" {
-				convo = append(convo, item{r.Seq, r.Type, json.RawMessage(r.Payload)})
-			}
-		case "user/message", "tool/call", "tool/result":
-			convo = append(convo, item{r.Seq, r.Type, json.RawMessage(r.Payload)})
+	var caps []capture
+	for _, e := range entries {
+		num, ok := strings.CutSuffix(e.Name(), ".json")
+		n, err := strconv.Atoi(num)
+		if !ok || err != nil || !e.Type().IsRegular() {
+			continue
 		}
+		caps = append(caps, capture{n, e.Name()})
+	}
+	slices.SortFunc(caps, func(a, b capture) int { return cmp.Compare(a.n, b.n) })
+	out := make([]string, 0, len(caps))
+	for _, c := range caps {
+		data, err := os.ReadFile(filepath.Join(dir, c.name))
+		if err != nil {
+			return nil, err
+		}
+		var line bytes.Buffer
+		if err := json.Compact(&line, data); err != nil {
+			return nil, fmt.Errorf("request capture %s: %w", c.name, err)
+		}
+		out = append(out, line.String())
 	}
 	return out, nil
 }

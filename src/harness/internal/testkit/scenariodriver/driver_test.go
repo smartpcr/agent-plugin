@@ -5,11 +5,15 @@ package scenariodriver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,9 +23,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
 const driverPkg = "./internal/testkit/scenariodriver/cmd/dsh-scenario-driver"
@@ -198,12 +206,25 @@ func TestInterruptedChunkedDeleteFinishesOnReopen(t *testing.T) {
 	if wm == nil {
 		t.Fatalf("delete-begin printed no worker=<pid>: %q", out)
 	}
+	wait, cancel := context.WithTimeout(ctx, stepWithin)
+	defer cancel()
+	first := progressOf(t, root, large)
+	// The worker keeps deleting after delete-begin returns: its progress moves.
+	procwait.Until(wait, t, func() bool { return progressOf(t, root, large).Deleted > first.Deleted })
 	kout := runDriver(t, ExitOK, drv, "kill", "--home", root, "--proc", "host")
 	if !strings.Contains(kout, "worker="+wm[1]) {
 		t.Fatalf("kill did not kill worker %s: %q", wm[1], kout)
 	}
-	wait, cancel := context.WithTimeout(ctx, stepWithin)
-	defer cancel()
+	pid, _ := strconv.Atoi(wm[1])
+	procwait.Until(wait, t, func() bool { return subprocesstest.Exited(pid) })
+	if _, err := os.Stat(progressPath(root, large)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the killed worker's record remains: %v", err)
+	}
+	// The session is tombstoned at the first chunk: a later delete finds no
+	// session; the store's next open (below) finishes the deletion.
+	if dout := runDriver(t, ExitRefused, drv, "delete", "--home", root, "--session", large); !strings.Contains(dout, "session/not-found") {
+		t.Fatalf("delete after the interrupted deletion printed %q, want session/not-found", dout)
+	}
 	var rep struct {
 		deleting []string
 		clean    bool
@@ -294,22 +315,42 @@ func TestServeDrivesARealDshAndRefusesAHeldDelete(t *testing.T) {
 	if serve.Await(0) {
 		t.Fatal("serve exited after close; it serves until its child exits")
 	}
-	reqs := runDriver(t, ExitOK, drv, "requests", "--home", root, "--session", id)
-	if lines := strings.Count(strings.TrimSpace(reqs), "\n") + 1; lines < 3 || !strings.Contains(reqs, "first prompt") || !strings.Contains(reqs, "queued prompt") {
-		recs, _ := readLog(t.Context(), root, id)
-		var types []string
-		for _, r := range recs {
-			types = append(types, r.Type)
-			if r.Type == "turn/end" {
-				types = append(types, string(r.Payload))
-			}
-		}
-		t.Fatalf("requests printed %d lines without both prompts (create printed %q; log %v):\n%s", lines, out, types, reqs)
+	// requests prints the bodies the route captured, in the order sent.
+	reqs := strings.Split(strings.TrimSpace(verb(ExitOK, "requests", "--session", id)), "\n")
+	caps, err := os.ReadDir(requestsDir(root, "p1"))
+	if err != nil || len(caps) != len(reqs) || len(reqs) < 2 {
+		t.Fatalf("requests printed %d lines, the capture holds %d files (%v)", len(reqs), len(caps), err)
 	}
+	for i, c := range caps {
+		data, err := os.ReadFile(filepath.Join(requestsDir(root, "p1"), c.Name()))
+		var want bytes.Buffer
+		if err != nil || json.Compact(&want, data) != nil || reqs[i] != want.String() {
+			t.Fatalf("request %d is not the capture %s (%v):\n%s", i, c.Name(), err, reqs[i])
+		}
+	}
+	firstAt := slices.IndexFunc(reqs, func(r string) bool { return strings.Contains(r, "first prompt") })
+	queuedAt := slices.IndexFunc(reqs, func(r string) bool { return strings.Contains(r, "queued prompt") })
+	if firstAt < 0 || queuedAt <= firstAt || strings.Contains(reqs[firstAt], "queued prompt") {
+		t.Fatalf("the first request carrying the queued prompt (%d) does not follow the first prompt's (%d):\n%s", queuedAt, firstAt, strings.Join(reqs, "\n"))
+	}
+	runDriver(t, ExitRefused, drv, "requests", "--home", root, "--proc", "nocapture", "--session", id)
 	runDriver(t, ExitOK, drv, "delete", "--home", root, "--session", id)
 	if _, err := readLog(t.Context(), root, id); err == nil {
 		t.Fatal("the released session survived its delete")
 	}
+
+	// E2E-G2-07 through the host: create --seed runs a turn, releases the
+	// session and seeds it, so images lists the two seeded objects.
+	sout := verb(ExitOK, "create", "--seed", "--text", "seeded prompt")
+	sid := regexp.MustCompile(`(?m)^session=(\S+)\s*$`).FindStringSubmatch(sout)
+	if sid == nil {
+		t.Fatalf("create --seed printed %q", sout)
+	}
+	if iout := runDriver(t, ExitOK, drv, "images", "--home", root, "--session", sid[1]); strings.Count(iout, "image=") != 2 {
+		t.Fatalf("images of the seeded session printed %q, want two image= lines", iout)
+	}
+	verb(ExitOK, "resume", "--session", sid[1])
+	verb(ExitOK, "close", "--session", sid[1])
 }
 
 // runDriver runs the built driver once and checks its exit status.
@@ -324,4 +365,152 @@ func runDriver(t *testing.T, code int, drv string, args ...string) string {
 		t.Fatalf("%v: exit %d, want %d\n%s", args, got, code, out)
 	}
 	return out
+}
+
+// progressOf reads the delete worker's progress record of id; absent or
+// unreadable is the zero Progress.
+func progressOf(t *testing.T, root, id string) Progress {
+	t.Helper()
+	var p Progress
+	data, err := os.ReadFile(progressPath(root, id))
+	if err == nil {
+		_ = json.Unmarshal(data, &p)
+	}
+	return p
+}
+
+// Kill is idempotent only where it is confirmed: a record of a pid with no
+// process is removed, an unreadable record is an error and is kept.
+func TestKillRemovesADeadWorkersRecordAndKeepsAnUnreadableOne(t *testing.T) {
+	root := newHome(t)
+	h, err := launcher.Run(t, stepWithin, launcher.Program{Argv: []string{dshbin.Program(t, driverPkg, "testhook", "e2e")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := h.Process.Pid()
+	if !subprocesstest.Exited(dead) {
+		t.Fatalf("pid %d still runs after its exit", dead)
+	}
+	if err := home.EnsurePrivateDir(StateDir(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(progressPath(root, "gone"), Progress{Session: "gone", Pid: dead}); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := Kill(root, "host")
+	if err != nil || strings.Contains(strings.Join(lines, " "), "worker=") {
+		t.Fatalf("kill of a dead worker's record: %v %v", lines, err)
+	}
+	if _, err := os.Stat(progressPath(root, "gone")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the dead worker's record remains: %v", err)
+	}
+	if err := os.WriteFile(progressPath(root, "torn"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := Main([]string{"kill", "--home", root, "--proc", "host"}, &out, &out); code == ExitOK {
+		t.Fatalf("kill with an unreadable worker record exited 0: %s", out.String())
+	}
+	if _, err := os.Stat(progressPath(root, "torn")); err != nil {
+		t.Fatalf("the unreadable record was removed: %v", err)
+	}
+}
+
+// A STORE template line expanded the way the scenarios expand it ({home} with a
+// space and shell metacharacters) runs through the platform shell and reaches
+// the driver on PATH with the home intact.
+func TestExpandedTemplateRunsThroughTheHostShell(t *testing.T) {
+	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
+	root := filepath.Join(t.TempDir(), "a home & (x)")
+	if err := home.Ensure(home.New(root)); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.ReplaceAll(`dsh-scenario-driver large --home "{home}"`, "{home}", root)
+	env := subprocess.Env(os.Environ())
+	// The platform shell as the scenarios run it (realenv_test.go shellArgv):
+	// sh -c, or cmd /d /c on a batch file holding the line.
+	argv := []string{"sh", "-c", line}
+	if runtime.GOOS == "windows" {
+		bat := filepath.Join(t.TempDir(), "line.cmd")
+		if err := os.WriteFile(bat, []byte("@echo off\r\n"+line+"\r\n@exit /b %errorlevel%\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		argv = []string{"cmd", "/d", "/c", bat}
+	}
+	sh, err := subprocess.Lookup(argv[0], env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv[0] = sh
+	path := "PATH=" + filepath.Dir(drv) + string(os.PathListSeparator) + os.Getenv("PATH")
+	h, err := launcher.Run(t, stepWithin, launcher.Program{Argv: argv, Env: []string{path}})
+	out := h.Stdout.String() + h.Stderr.String()
+	if err != nil || h.Process.ExitCode() != ExitOK {
+		t.Fatalf("%s: %v exit %d\n%s", line, err, h.Process.ExitCode(), out)
+	}
+	m := regexp.MustCompile(`(?m)^session=(\S+)\s*$`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("%s printed %q", line, out)
+	}
+	if _, err := readLog(t.Context(), root, m[1]); err != nil {
+		t.Fatalf("the session is not in the home the template named: %v", err)
+	}
+}
+
+// INV-G3 (E2E-G2-11): the release dsh does not link the driver.
+func TestReleaseDshDoesNotLinkTheDriver(t *testing.T) {
+	mod, err := dshbin.ModuleDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := subprocess.Env(os.Environ())
+	gobin, err := subprocess.Lookup("go", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out testkit.Buffer
+	p, err := subprocess.Start(t.Context(), subprocess.Spec{
+		Argv: []string{gobin, "list", "-deps", "-tags=", "./cmd/dsh"}, Dir: mod, Env: env,
+		Stdout: &out, Stderr: &out, Launch: sandbox.Trusted("INV-G3: go list of the release dsh"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Wait(); err != nil || p.ExitCode() != 0 {
+		t.Fatalf("go list: %v exit %d\n%s", err, p.ExitCode(), out.String())
+	}
+	deps := out.String()
+	if !strings.Contains(deps, "/internal/session/store") {
+		t.Fatalf("go list printed no dsh dependencies:\n%s", deps)
+	}
+	if strings.Contains(deps, "testkit/scenariodriver") {
+		t.Fatal("the release dsh links internal/testkit/scenariodriver (INV-G3)")
+	}
+}
+
+// Cancelling serve ends it and its child even while the SDK stays connected.
+func TestServeCancellationStopsTheChild(t *testing.T) {
+	dsh := dshbin.Path(t, "testhook")
+	root := newHome(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var st State
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeOptions{Home: root, Proc: "c1", Bin: dsh, Replay: 1, Stderr: io.Discard, Ready: func(s State) { st = s; cancel() }})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(stepWithin):
+		t.Fatal("serve did not return within 60s of its cancellation")
+	}
+	if st.DshPid == 0 || !subprocesstest.Exited(st.DshPid) {
+		t.Fatalf("the dsh child %d outlived serve", st.DshPid)
+	}
+	if _, err := ReadState(root, "c1"); err == nil {
+		t.Fatal("the state file outlived serve")
+	}
 }

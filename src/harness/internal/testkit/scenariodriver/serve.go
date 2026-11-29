@@ -175,10 +175,14 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	select {
 	case <-proc.Exited():
 	case <-h.Done():
-		<-proc.Exited()
+		// The SDK connection is gone but the child may live on: give it StopWait
+		// to exit on its own (or ctx to end), then kill it.
+		stopChild(ctx, proc)
 	case <-ctx.Done():
-		_ = h.Close(context.WithoutCancel(ctx))
-		<-proc.Exited()
+		closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), StopWait)
+		_ = h.Close(closeCtx)
+		cancelClose()
+		stopChild(context.Background(), proc)
 	}
 	_ = hs.Close()
 	_ = proc.Wait()
@@ -186,6 +190,25 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	// serve for the same proc overwrites it.
 	_ = os.Remove(StatePath(root, o.Proc))
 	return nil
+}
+
+// StopWait bounds how long serve waits for its child to exit once the SDK
+// connection is gone or serve is cancelled, before it kills the child.
+const StopWait = 5 * time.Second
+
+// stopChild waits up to StopWait (or until ctx ends) for proc to exit, then
+// kills it and waits for the exit.
+func stopChild(ctx context.Context, proc *subprocess.Process) {
+	t := time.NewTimer(StopWait)
+	defer t.Stop()
+	select {
+	case <-proc.Exited():
+		return
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	_ = proc.Kill()
+	<-proc.Exited()
 }
 
 func resolveBin(bin string, env subprocess.Env) (string, error) {
@@ -335,7 +358,6 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 	case "close":
 		s.mu.Lock()
 		ses := s.sessions[c.Session]
-		delete(s.sessions, c.Session)
 		s.mu.Unlock()
 		if ses == nil {
 			return nil, Refusef("driver/not-held", "proc %s does not hold session %s", s.state.Proc, c.Session)
@@ -345,8 +367,14 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 			return nil, err
 		}
 		if err := ses.Close(ctx); err != nil {
+			// The host may still hold the lease: keep the session so close can be retried.
 			return nil, err
 		}
+		s.mu.Lock()
+		if s.sessions[c.Session] == ses {
+			delete(s.sessions, c.Session)
+		}
+		s.mu.Unlock()
 		return []string{"closed=" + c.Session}, nil
 	}
 	return nil, Usagef("serve has no verb %q", c.Verb)

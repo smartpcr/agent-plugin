@@ -33,7 +33,7 @@ dsh-scenario-driver <verb> --home <home> [flags]
 | `begin` | `--proc`, `--session`, `--text` | `session=`, `message=`, `turn-start-seq=` once the turn is recorded |
 | `prompt` | `--proc`, `--session` (empty creates a session), `--text` | `session=`, `message=` |
 | `close` | `--proc`, `--session` | nothing |
-| `kill` | `--proc` | `worker=<pid>` for each delete worker, then `killed=<pid>`, or `killed=none` when no serve is running |
+| `kill` | `--proc` | `worker=<pid>` for each delete worker, then `killed=<pid>`, or `killed=none` when no serve is running or its dsh is gone; a worker record is removed only once its process is confirmed gone, and an unreadable record or a failed kill exits 1 |
 
 `serve` starts `<bin> --home <home> [--layer L]... --profile sdk` as its child
 over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
@@ -55,8 +55,8 @@ over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
 | `images` | `--session` | `image=<absolute blob path>` per stored image |
 | `large` | | `session=<id>`; 10,000 events, the first tool result spilled |
 | `delete` | `--session` | `deleted=<id>`; refused `session/owned` while a host holds the session |
-| `delete-begin` | `--session` | `chunk=1`, `worker=<pid>`, `deleted=<n>`; the worker deletes in chunks of 100, stops after the first committed chunk and waits to be killed |
-| `requests` | `--session` | one JSON document per model request, in order |
+| `delete-begin` | `--session` | `chunk=1`, `worker=<pid>`, `deleted=<n>`; the worker deletes in chunks of 100, returns after the first committed chunk, and keeps deleting (one chunk every 250 ms, rewriting its progress record) until it is killed or the deletion finishes |
+| `requests` | `--proc` | the body of every model request the proc's route sent, in send order, one compact JSON document a line, read from the llm.replay capture `{home}.driver/{proc}.replay/requests/NNN.json`; refused `driver/no-capture` when the proc was not served with `--replay` |
 
 STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
 (`spill/`). It appends the matching image-part and spilled tool/result events

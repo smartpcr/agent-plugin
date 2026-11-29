@@ -6,11 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 // Send runs one session verb on the serve of proc.
@@ -60,45 +64,66 @@ func sendTo(ctx context.Context, st State, token string, c Call) ([]string, erro
 }
 
 // Kill hard-kills the dsh child of proc (TerminateProcess on Windows, SIGKILL
-// on POSIX: no clean stop) and every delete worker of the home. It is
-// idempotent: no serve, or a process already gone, is success. It returns what
-// it killed.
+// on POSIX: no clean stop) and every delete worker of the home, through
+// subprocess.KillPid. It is idempotent only where that is confirmed: no serve
+// state, or a recorded pid with no process, is success. A worker record is
+// removed only once its process is confirmed gone; an unreadable record or a
+// failed kill is returned. It returns what it killed.
 func Kill(root, proc string) ([]string, error) {
 	if err := CheckProc(proc); err != nil {
 		return nil, err
 	}
 	var killed []string
-	workers, _ := filepath.Glob(filepath.Join(StateDir(root), "delete-*.json"))
+	workers, err := filepath.Glob(filepath.Join(StateDir(root), "delete-*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
 	for _, path := range workers {
-		var p Progress
-		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &p) == nil && p.Pid > 0 {
-			if hardKill(p.Pid) {
-				killed = append(killed, fmt.Sprintf("worker=%d", p.Pid))
-			}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
-		_ = os.Remove(path)
+		var p Progress
+		if err == nil {
+			err = json.Unmarshal(data, &p)
+		}
+		if err == nil && p.Pid <= 0 {
+			err = fmt.Errorf("names no pid")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("delete worker record %s: %w", path, err))
+			continue
+		}
+		was, err := subprocess.KillPid(p.Pid)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if was {
+			killed = append(killed, fmt.Sprintf("worker=%d", p.Pid))
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	st, err := ReadState(root, proc)
-	if err != nil {
-		if _, ok := err.(*Refusal); ok {
-			return append(killed, "killed=none"), nil
-		}
-		return killed, err
-	}
-	if hardKill(st.DshPid) {
-		killed = append(killed, fmt.Sprintf("killed=%d", st.DshPid))
-	} else {
+	var refusal *Refusal
+	switch {
+	case errors.As(err, &refusal) && refusal.Code == "driver/no-serve":
 		killed = append(killed, "killed=none")
+	case err != nil:
+		errs = append(errs, err)
+	default:
+		was, err := subprocess.KillPid(st.DshPid)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case was:
+			killed = append(killed, fmt.Sprintf("killed=%d", st.DshPid))
+		default:
+			killed = append(killed, "killed=none")
+		}
 	}
-	return killed, nil
-}
-
-// hardKill kills pid without a clean stop and reports whether it was there.
-func hardKill(pid int) bool {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	defer p.Release()
-	return p.Kill() == nil
+	return killed, errors.Join(errs...)
 }
