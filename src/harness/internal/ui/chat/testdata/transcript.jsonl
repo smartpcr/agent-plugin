@@ -1,0 +1,13 @@
+{"Session":"s1","NodeKey":"turn:1","Kind":"turn","Seq":1,"Last":18,"Turn":1}
+{"Session":"s1","NodeKey":"system:5","Kind":"system","Seq":5,"Last":5,"Turn":1}
+{"Session":"s1","NodeKey":"user:6","Kind":"user","Seq":6,"Last":6,"Turn":1}
+{"Session":"s1","NodeKey":"tool:call-1","Kind":"tool","Seq":9,"Last":12,"Turn":1}
+{"Session":"s1","NodeKey":"approval:apr-1","Kind":"approval","Seq":10,"Last":11,"Turn":1}
+{"Session":"s1","NodeKey":"assistant:16","Kind":"assistant","Seq":16,"Last":16,"Turn":1}
+{"Session":"s1","NodeKey":"turn:2","Kind":"turn","Seq":19,"Last":38,"Turn":2}
+{"Session":"s1","NodeKey":"system:23","Kind":"system","Seq":23,"Last":23,"Turn":2}
+{"Session":"s1","NodeKey":"user:24","Kind":"user","Seq":24,"Last":24,"Turn":2}
+{"Session":"s1","NodeKey":"reasoning:26","Kind":"reasoning","Seq":26,"Last":26,"Turn":2}
+{"Session":"s1","NodeKey":"tool:call-2","Kind":"tool","Seq":27,"Last":30,"Turn":2}
+{"Session":"s1","NodeKey":"tool:call-3","Kind":"tool","Seq":28,"Last":31,"Turn":2}
+{"Session":"s1","NodeKey":"assistant:35","Kind":"assistant","Seq":35,"Last":35,"Turn":2}
