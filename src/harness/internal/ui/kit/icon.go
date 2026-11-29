@@ -8,8 +8,9 @@ import (
 
 // Icon is a symbol of the glyph sprite (ui/assets Glyphs, DH-D-UIKIT-9), named
 // in upstream's glyph and weight form; the zero value draws none. It is drawn
-// decorative, hidden from assistive technology: the control around it carries
-// the name.
+// 16 by 16 CSS pixels (width and height on the <svg>, bounded without a
+// stylesheet) and decorative, hidden from assistive technology: the control
+// around it carries the name.
 type Icon string
 
 // The kit's icons, one per standard label of the kit namespace.

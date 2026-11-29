@@ -198,6 +198,27 @@ func TestComponentContributes(t *testing.T) {
 		}
 	}
 
+	// The whole page follows the configured name: <title> and #header, in en and zh.
+	title := func(lang string) string {
+		var w strings.Builder
+		if err := s.Render(context.Background(), &w, ui.Req{Lang: lang, Tab: "t"}, shell.Page{Title: "T"}); err != nil {
+			t.Fatal(err)
+		}
+		return w.String()
+	}
+	for lang, home := range map[string]string{"en": "acme home", "zh": "acme 首页"} {
+		page := title(lang)
+		for _, want := range []string{"<title>T · acme</title>", `aria-label="` + home + `"`, `<span class="brand-name">acme</span>`,
+			`<svg class="brand-mark" width="24" height="24"`} {
+			if !strings.Contains(page, want) {
+				t.Errorf("%s page lacks %s:\n%s", lang, want, page)
+			}
+		}
+		if strings.Contains(page, "<title>T · dsh</title>") {
+			t.Errorf("%s page still titles dsh", lang)
+		}
+	}
+
 	bad, err := root.Apply("bad", func(c *cordis.Context) error {
 		u, err := c.Use(brand.Component, brand.Config{Mark: "missing"})
 		if err != nil {
@@ -207,5 +228,11 @@ func TestComponentContributes(t *testing.T) {
 	})
 	if err == nil && bad.Wait() == nil {
 		t.Error("a mark the sprite lacks was admitted")
+	}
+
+	// Unloading ui.brand gives the title back to the catalogue's product name.
+	b.Dispose()
+	if page := title("en"); !strings.Contains(page, "<title>T · dsh</title>") {
+		t.Errorf("after unload the title is not dsh:\n%s", page)
 	}
 }

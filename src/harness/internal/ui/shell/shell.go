@@ -122,6 +122,9 @@ type Shell interface {
 	// A contribution that fails draws a short notice in its place (a failing Wrap
 	// layer is skipped), so the rest of the page is complete.
 	RenderRegion(ctx context.Context, rq ui.Req, name string, s Scope, inner ui.SafeHTML) ui.SafeHTML
+	// SetProduct names the product in every page's <title> as an effect of owner,
+	// in place of the catalogue's shell.product; one owner names it at a time.
+	SetProduct(owner *cordis.Context, name string) error
 	// Render writes p for rq: the whole document, or only p.Main for a partial
 	// request. It writes nothing when it fails.
 	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
@@ -144,6 +147,7 @@ type shell struct {
 	tabID   func() string
 	log     func(format string, args ...any)
 	giveUp  int
+	product string // the <title>'s product name; "" draws shell.product
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -206,6 +210,29 @@ func (s *shell) Declare(owner *cordis.Context, r Region) error {
 			delete(s.regions, r.Name)
 			delete(s.placed, r.Name)
 			delete(s.owners, r.Name)
+			s.bumpLocked()
+			return nil
+		}, nil
+	})
+	return err
+}
+
+func (s *shell) SetProduct(owner *cordis.Context, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("shell: a product needs a name")
+	}
+	_, err := owner.Effect("product", func() (cordis.Disposer, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.product != "" {
+			return nil, fmt.Errorf("shell: the product is already named %q", s.product)
+		}
+		s.product = name
+		s.bumpLocked()
+		return func() error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.product = ""
 			s.bumpLocked()
 			return nil
 		}, nil
@@ -378,7 +405,7 @@ func (s *shell) draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui
 type layout struct {
 	Env                               ui.Req
 	Page                              Page
-	Headers                           string
+	Headers, Product                  string
 	HTMX, HTMXConfig, Stream          string
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
@@ -391,7 +418,7 @@ const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicator
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
 	`{{define "shell.page"}}<!doctype html>
 <html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title><meta name="htmx-config" content="{{.HTMXConfig}}"><script src="{{.HTMX}}" defer></script><script src="{{.Stream}}" defer></script>{{.Head.HTML}}</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}"><script src="{{.HTMX}}" defer></script><script src="{{.Stream}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
@@ -439,7 +466,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	}
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Page: p, Headers: string(headers), State: state,
+		Env: rq, Page: p, Headers: string(headers), Product: s.productName(), State: state,
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		Head:    s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
 		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
@@ -452,6 +479,12 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	}
 	_, err = b.WriteTo(w)
 	return err
+}
+
+func (s *shell) productName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.product
 }
 
 // landmarks are the regions Component declares, the places the layout draws.

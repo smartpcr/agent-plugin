@@ -36,6 +36,10 @@ const (
 	DefaultMark = "mark-default"
 )
 
+// MarkSize is the header mark's drawn width and height in CSS pixels, so the
+// <svg> has a bounded viewport without a stylesheet.
+const MarkSize = 24
+
 // MaxName bounds the displayed name, in characters.
 const MaxName = 40
 
@@ -108,11 +112,12 @@ type header struct {
 	Identity
 	Home    string
 	HomeKey msg.Key
+	Size    int
 }
 
 var views = template.Must(ui.Template("brand").Parse(
 	`{{define "brand.header"}}<a class="brand" href="{{.Home}}" aria-label="{{t .HomeKey .Name}}">` +
-		`<svg class="brand-mark" aria-hidden="true" focusable="false"><use href="{{.MarkHref}}"></use></svg>` +
+		`<svg class="brand-mark" width="{{.Size}}" height="{{.Size}}" aria-hidden="true" focusable="false"><use href="{{.MarkHref}}"></use></svg>` +
 		`<span class="brand-name">{{.Name}}</span></a>{{end}}` +
 		`{{define "brand.head"}}{{range .}}<link rel="icon" type="image/svg+xml" href="{{.Href}}"{{with .Media}} media="{{.}}"{{end}}>{{end}}{{end}}`))
 
@@ -126,14 +131,15 @@ func Header(rq ui.Req, id Identity) (ui.SafeHTML, error) {
 	if err := id.Validate(); err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return headerView.HTML(rq, header{Identity: id, Home: Home, HomeKey: msg.BrandHome})
+	return headerView.HTML(rq, header{Identity: id, Home: Home, HomeKey: msg.BrandHome, Size: MarkSize})
 }
 
 // Head draws the favicon set's links.
 func Head(rq ui.Req) (ui.SafeHTML, error) { return headView.HTML(rq, Favicons()) }
 
-// Component provides the identity its Config names and places the mark and name
-// in the shell's #header and the favicon set in its <head>.
+// Component provides the identity its Config names, names the product in every
+// page's <title>, and places the mark and name in the shell's #header and the
+// favicon set in its <head>.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	id, err := New(cfg)
 	if err != nil {
@@ -144,6 +150,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	if _, err := Key.Provide(ctx, id); err != nil {
+		return err
+	}
+	if err := s.SetProduct(ctx, id.Name); err != nil {
 		return err
 	}
 	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionHead, ID: "brand.favicons",

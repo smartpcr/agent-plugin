@@ -74,7 +74,7 @@ func TestButtonNeedsAccessibleName(t *testing.T) {
 	// Its icon is a decorative <use> of the glyph sprite.
 	b.Icon = IconMore
 	h, err = Views.Button.HTML(en, b)
-	want := `<svg class="k-icon" aria-hidden="true" focusable="false"><use href="` + IconMore.Href() + `"></use></svg>`
+	want := `<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="` + IconMore.Href() + `"></use></svg>`
 	if err != nil || !strings.Contains(h.String(), want) || !strings.HasSuffix(IconMore.Href(), "#dsh-icon-more-regular") {
 		t.Fatalf("icon button: %q, %v; want %s", h, err, want)
 	}
