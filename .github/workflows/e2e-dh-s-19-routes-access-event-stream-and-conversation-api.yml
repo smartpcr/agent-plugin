@@ -18,6 +18,7 @@
 #                      Stage 2.7: conversation commands (TC-05s, M3-C-10).
 #   stream-resume      Stage 2.6: stream resume, reset and restart (DH-T-API-20,
 #                      DH-T-API-21, TC-04s, TC-14g).
+#   session-routes     Stage 2.8: session routes (M3-C-2, TC-05s, M3-C-1, H-6).
 #
 # Setup type compose, service-backed and self-provisioned: service:loopback-http is
 # the M2 listener tests' own 127.0.0.1:0 sockets, service:go-toolchain the runner's
@@ -416,5 +417,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-19-stream-resume-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  session-routes:
+    name: DH-S-19 session routes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Session routes scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-19-session-routes-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_session_routes$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Session_route_table_pinned Prompt_over_HTTP_is_idempotent No_model_text_before_safe_rendering Skill_completions_held_open; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_session_routes/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-19-session-routes-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
