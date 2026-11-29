@@ -14,6 +14,8 @@
 #                      (TC-13s, TC-13a, TC-10s).
 #   stream_hub         Stage 2.5: stream hub tabs and interests (DH-T-API-14..19,
 #                      TC-04a, TC-10s).
+#   conversation_commands
+#                      Stage 2.7: conversation commands (TC-05s, M3-C-10).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
 # self-provisioned: service:loopback-http is the M2 listener tests' own
@@ -282,3 +284,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-stream-hub-$(image)
+
+  - job: conversation_commands
+    displayName: DH-S-19 conversation commands (TC-05s, M3-C-10)
+    timeoutInMinutes: 20
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_conversation_commands$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-conversation-commands.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Concurrent_duplicate_prompts_give_one_message Duplicate_after_store_reopen Blank_session_reused_under_lease Fork_and_continue Failure_codes_map_to_Problems; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_conversation_commands/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Conversation commands scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-conversation-commands-$(image)
