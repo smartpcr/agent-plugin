@@ -156,11 +156,15 @@ func servedName(r Row) string {
 func URL(p string) string {
 	for _, r := range manifest {
 		if r.Path == p {
-			return Mount + servedName(r)
+			return r.URL()
 		}
 	}
 	panic("ui/assets: no manifest row for " + p)
 }
+
+// URL is the path a page loads r's file from: Mount, then the row's served
+// name, "<hash>-<base>".
+func (r Row) URL() string { return Mount + servedName(r) }
 
 // Served is the tree under its served names, flat: "<hash>-<base>" opens the
 // manifest row's file; any other name does not exist.
