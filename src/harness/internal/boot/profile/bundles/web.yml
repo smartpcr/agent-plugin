@@ -51,6 +51,14 @@
       name: dirbrowse.local
     - id: ui.shell
       name: ui.shell
+    # The product's name and mark in #header, and the favicon set (C74): dsh and
+    # the neutral mark-default (m3-unconfirmed-defaults).
+    - id: ui.brand
+      name: ui.brand
+    # The stored view state (C70, DH-D-UICORE-5): preferences per principal in
+    # the home database's ui-prefs namespace; a change redraws through the shell.
+    - id: ui.prefs
+      name: ui.prefs
     # The live session list (C82, DH-D-UISIDE-1): #nav's workspaces and sessions,
     # each row's status, "new session", and the reading records on storage.db.
     - id: ui.nav
