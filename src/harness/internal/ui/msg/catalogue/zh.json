@@ -117,6 +117,7 @@
   "sessions.title.home": "会话",
   "sessions.title.session": "会话 %s",
   "kit.close": "关闭",
+  "kit.cancel": "取消",
   "kit.copy": "复制",
   "kit.copied": "已复制",
   "kit.more-actions": "更多操作",

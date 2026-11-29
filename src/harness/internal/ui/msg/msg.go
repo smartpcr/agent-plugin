@@ -179,6 +179,7 @@ const (
 // The kit's standard labels (Stage 3.9, DH-D-UIKIT-1), in the kit namespace.
 const (
 	KitClose       Key = "kit.close"
+	KitCancel      Key = "kit.cancel"
 	KitCopy        Key = "kit.copy"
 	KitCopied      Key = "kit.copied"
 	KitMoreActions Key = "kit.more-actions"
@@ -334,7 +335,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
-	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
+	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore,
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,

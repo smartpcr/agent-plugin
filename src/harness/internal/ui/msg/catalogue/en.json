@@ -114,6 +114,7 @@
   "sessions.title.home": "Sessions",
   "sessions.title.session": "Session %s",
   "kit.close": "Close",
+  "kit.cancel": "Cancel",
   "kit.copy": "Copy",
   "kit.copied": "Copied",
   "kit.more-actions": "More actions",
