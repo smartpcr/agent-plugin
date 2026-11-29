@@ -20,10 +20,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 // webReadyLine is the launch's readiness report (boot's audit), written before
@@ -46,6 +53,7 @@ func TestE2E_WebProductPrintsURLOnlyWhenReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := temphome.New(tchShortT{t}).Root()
+	wpSeedUserMessage(t, root, wpSession, wpUserText)
 	h := launcher.Spawn(t, launcher.Program{
 		Argv: []string{self, "--home", root, "web", "--port", "0", "--no-open"},
 		Env:  []string{tchTerminalEnv + "=" + bin, "DSH_HOME=" + root},
@@ -98,5 +106,69 @@ func TestE2E_WebProductPrintsURLOnlyWhenReady(t *testing.T) {
 	at := strings.Index(out, link)
 	if ready < 0 || ready > at {
 		t.Errorf("the host log does not show readiness (%q) before the URL line:\n%s", webReadyLine, out)
+	}
+
+	// Tech-spec sec. 4.6: the assembled pages draw the held-open parts with the
+	// "not available yet" key, never silently absent. H-22 (General settings)
+	// is noted in the header's appearance menu on every page; H-8 (chips and
+	// masked credentials) under each user message, its text still drawn.
+	en := msg.Table("en")
+	general := `data-held-open="H-22">` + en[msg.ThemeGeneralNotAvailableYet] + `</p>`
+	if !strings.Contains(string(body), general) {
+		t.Errorf("GET / does not mark H-22 (%s):\n%s", general, body)
+	}
+	resp, err = client.Get(strings.TrimSuffix(resp.Request.URL.String(), "/") + "/sessions/" + wpSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /sessions/%s answered %d:\n%s", wpSession, resp.StatusCode, page)
+	}
+	chips := `<div class="t-user">` + wpUserText + `</div><p class="not-available-yet" data-held-open="H-8">` +
+		en[msg.TranscriptChipsNotAvailableYet] + `</p>`
+	for _, want := range []string{chips, general} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("the session page does not draw %s:\n%s", want, page)
+		}
+	}
+}
+
+// The session the readiness test seeds before dsh starts: one user message.
+const (
+	wpSession  = "wp-held-open"
+	wpUserText = "list the sources"
+)
+
+// wpSeedUserMessage writes session sid holding one user message text to the
+// storage.db of the home at root, and closes it before dsh opens the home.
+func wpSeedUserMessage(t *testing.T, root, sid, text string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := sqlite.OpenHome(ctx, home.New(root))
+	if err != nil {
+		t.Fatalf("open storage.db: %v", err)
+	}
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	defer r.Dispose()
+	h, err := session.NewService(r, st, session.Config{}).Create(ctx, nil,
+		session.CreateOptions{Header: session.Header{ID: sid, Cwd: t.TempDir()}})
+	if err != nil {
+		t.Fatalf("create %s: %v", sid, err)
+	}
+	user := tchMust(vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock(text)))
+	if _, err := h.Append(ctx, tchMust(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user}))); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if err := h.Close(ctx); err != nil {
+		t.Fatalf("close %s: %v", sid, err)
+	}
+	if err := st.Close(ctx); err != nil {
+		t.Fatalf("close storage.db: %v", err)
 	}
 }

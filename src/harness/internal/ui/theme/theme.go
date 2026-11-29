@@ -10,7 +10,8 @@
 // The appearance (light, dark or system), text size and font are preferences
 // (ui.prefs, Pref[T]), one value per principal. They are set from the header's
 // appearance menu (and the gallery, Stage 3.13); the General settings section
-// waits for step 43.2 (H-22). The shell draws them on every document's <html>
+// waits for step 43.2 (H-22), which the menu says with the "not available yet"
+// notice. The shell draws them on every document's <html>
 // as data-appearance, data-text-size and data-font, with the color-scheme the
 // appearance declares.
 package theme
@@ -219,7 +220,8 @@ var views = template.Must(ui.Template("theme").Parse(
 		`<fieldset><legend>{{t "theme.scheme"}}</legend>{{range .Schemes}}<span><input type="radio" id="{{.ID}}" name="appearance" value="{{.Value}}"{{if .Checked}} checked{{end}}><label for="{{.ID}}">{{t .Key}}</label></span>{{end}}</fieldset>` +
 		`<label for="theme-size">{{t "theme.size"}}</label><select id="theme-size" name="size">{{range .Sizes}}<option value="{{.}}"{{if eq . $.Size}} selected{{end}}>{{.}}</option>{{end}}</select>` +
 		`<label for="theme-font">{{t "theme.font"}}</label><select id="theme-font" name="font">{{range .Fonts}}<option value="{{.Value}}"{{if .Checked}} selected{{end}}>{{t .Key}}</option>{{end}}</select>` +
-		`<button type="submit" id="theme-apply" class="k-button" data-variant="primary" data-size="sm">{{t "theme.apply"}}</button></form></details>{{end}}`))
+		`<button type="submit" id="theme-apply" class="k-button" data-variant="primary" data-size="sm">{{t "theme.apply"}}</button></form>` +
+		`<p class="not-available-yet" id="theme-general" data-held-open="H-22">{{t "theme.general.not-available-yet"}}</p></details>{{end}}`))
 
 var (
 	headView = ui.Register[string]("theme.head", views)

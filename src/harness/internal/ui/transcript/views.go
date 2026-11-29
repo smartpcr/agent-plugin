@@ -82,7 +82,9 @@ var views = template.Must(kit.Template("transcript").Parse(
 		`{{define "transcript/page"}}{{template "transcript/earlier" .Earlier}}<section id="transcript" class="transcript" data-session="{{.Session}}">{{range .Nodes}}{{template "transcript/node" .}}{{end}}</section><div id="transcript-live" class="transcript-live"></div>{{template "transcript/cursor" .Cursor}}{{end}}` +
 		`{{define "transcript/live"}}<div id="transcript-live" class="transcript-live" hx-swap-oob="true">{{if .Reasoning.Value}}<div class="t-live-reasoning">{{template "kit/data" .Reasoning}}</div>{{end}}{{if .Shown}}<div class="t-assistant t-live">{{.Text.HTML}}</div>{{end}}</div>{{end}}` +
 		`{{define "transcript/history"}}<div class="transcript-history" data-session="{{.Session}}"{{if .More}} data-more="true"{{end}}>{{range .Nodes}}{{template "transcript/node" .}}{{end}}</div>{{if .Replace}}{{template "transcript/earlier" .Earlier}}{{end}}{{end}}` +
-		`{{define "transcript/user"}}<div class="t-user">{{template "kit/data" .Text}}</div>{{end}}` +
+		// H-8: chips and masked credentials wait for step 41.10; the text is drawn
+		// plain and the held-open part says so (tech-spec sec. 4.6).
+		`{{define "transcript/user"}}<div class="t-user">{{template "kit/data" .Text}}</div><p class="not-available-yet" data-held-open="H-8">{{t "transcript.chips.not-available-yet"}}</p>{{end}}` +
 		`{{define "transcript/assistant"}}<div class="t-assistant">{{.Body.HTML}}</div>{{end}}` +
 		`{{define "transcript/main"}}{{.Body.HTML}}{{end}}` +
 		`{{define "transcript/turn"}}<div class="t-turn" data-turn="{{.Turn}}"{{with .Reason}} data-reason="{{.}}"{{end}}></div>{{end}}`))

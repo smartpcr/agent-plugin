@@ -230,10 +230,12 @@ const (
 )
 
 // The transcript's own text (Stage 4.3, C79): the row of a node that could not
-// be drawn and the control that loads earlier nodes.
+// be drawn, the control that loads earlier nodes, and the notice under a user
+// message that its chips and masked credentials wait for step 41.10 (H-8).
 const (
-	TranscriptFailed  Key = "transcript.failed"
-	TranscriptEarlier Key = "transcript.earlier"
+	TranscriptFailed               Key = "transcript.failed"
+	TranscriptEarlier              Key = "transcript.earlier"
+	TranscriptChipsNotAvailableYet Key = "transcript.chips.not-available-yet"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -342,19 +344,21 @@ const (
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
-// the text size and font choices and the button that applies them.
+// the text size and font choices, the button that applies them, and the notice
+// that the General settings section waits for step 43.2 (H-22).
 const (
-	ThemeMenu       Key = "theme.menu"
-	ThemeScheme     Key = "theme.scheme"
-	ThemeLight      Key = "theme.light"
-	ThemeDark       Key = "theme.dark"
-	ThemeSystem     Key = "theme.system"
-	ThemeSize       Key = "theme.size"
-	ThemeFont       Key = "theme.font"
-	ThemeFontSystem Key = "theme.font.system"
-	ThemeFontSerif  Key = "theme.font.serif"
-	ThemeFontMono   Key = "theme.font.mono"
-	ThemeApply      Key = "theme.apply"
+	ThemeGeneralNotAvailableYet Key = "theme.general.not-available-yet"
+	ThemeMenu                   Key = "theme.menu"
+	ThemeScheme                 Key = "theme.scheme"
+	ThemeLight                  Key = "theme.light"
+	ThemeDark                   Key = "theme.dark"
+	ThemeSystem                 Key = "theme.system"
+	ThemeSize                   Key = "theme.size"
+	ThemeFont                   Key = "theme.font"
+	ThemeFontSystem             Key = "theme.font.system"
+	ThemeFontSerif              Key = "theme.font.serif"
+	ThemeFontMono               Key = "theme.font.mono"
+	ThemeApply                  Key = "theme.apply"
 )
 
 // The composer (Stage 4.2, C77): its region and field labels, the send,
@@ -427,7 +431,7 @@ var keys = []Key{
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
-	TranscriptFailed, TranscriptEarlier,
+	TranscriptFailed, TranscriptEarlier, TranscriptChipsNotAvailableYet,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
@@ -445,7 +449,7 @@ var keys = []Key{
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
-	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
+	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,

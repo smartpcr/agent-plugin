@@ -26,6 +26,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 )
 
 // composedGolden is the committed composition of every shipped profile, which
@@ -160,8 +162,11 @@ func TestCompositionEqualsInventory(t *testing.T) {
 // Tech-spec sec. 4.6: what M3 builds but holds open is visibly disabled with
 // the "not available yet" catalogue key, never silently absent. H-5 (a model
 // another provider serves) and H-6 (skill completions) are drawn with the
-// conversation key, H-9 (the inventory's plugin rows) with the inventory's; the
-// booted product draws H-9 in TestCompositionEqualsInventory.
+// conversation key, H-9 (the inventory's plugin rows) with the inventory's, H-22
+// (General settings) in the appearance menu; the booted product draws H-9 in
+// TestCompositionEqualsInventory, H-8 (chips in user text) is the transcript's
+// TestUserTextMarksChipsNotAvailableYet, and TC-14s reads H-8 and H-22 on the
+// real product's pages.
 //
 //dsh:test DH-T-WEBAPP-1
 func TestHeldOpenPartsReadNotAvailableYet(t *testing.T) {
@@ -184,6 +189,22 @@ func TestHeldOpenPartsReadNotAvailableYet(t *testing.T) {
 	}
 	if model.Status != http.StatusUnprocessableEntity {
 		t.Errorf("H-5 answers %d, want 422 with the notice", model.Status)
+	}
+	// H-22: the General settings section waits for step 43.2; the appearance
+	// menu every page's header carries says so in every language.
+	p, err := theme.Define(prefs.NewMemory(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range ui.Langs {
+		menu, err := p.Menu(context.Background(), ui.Req{Lang: lang})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := msg.Table(lang)[msg.ThemeGeneralNotAvailableYet]
+		if text == "" || !strings.Contains(menu.String(), `data-held-open="H-22">`+text+`</p>`) {
+			t.Errorf("%s: the appearance menu does not mark H-22 (%q):\n%s", lang, text, menu)
+		}
 	}
 }
 
