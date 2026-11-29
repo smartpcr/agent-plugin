@@ -175,6 +175,15 @@ const (
 	SessionsTitleSession Key = "sessions.title.session"
 )
 
+// The kit's standard labels (Stage 3.9, DH-D-UIKIT-1), in the kit namespace.
+const (
+	KitClose       Key = "kit.close"
+	KitCopy        Key = "kit.copy"
+	KitCopied      Key = "kit.copied"
+	KitMoreActions Key = "kit.more-actions"
+	KitShowMore    Key = "kit.show-more"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -202,6 +211,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
+	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
 }
 
 // Keys are the typed keys, in declaration order.
@@ -239,6 +249,17 @@ func init() { ui.SetCatalogue(lookup) }
 func lookup(lang string, key Key) (string, bool) {
 	s, ok := tables[lang][key]
 	return s, ok && s != ""
+}
+
+// Has reports whether key has non-empty text in every language of ui.Langs: a
+// kit partial's label key must (DH-D-UIKIT-1).
+func Has(key Key) bool {
+	for _, lang := range ui.Langs {
+		if _, ok := lookup(lang, key); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // Table is a copy of the catalogue of lang; nil for a language it lacks.
