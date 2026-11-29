@@ -5,8 +5,10 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,10 +62,11 @@ type s19State struct {
 	ready   *s19Run
 	closes  []*s19Run
 
-	liveSrc    string
-	liveExists bool
-	liveReady  *s19Run
-	manual     []map[string]string
+	liveSrc      string
+	liveExists   bool
+	liveReady    *s19Run
+	liveBlockers []string
+	walk         *s19Walk
 }
 
 func (s *s19State) init() error {
@@ -373,7 +376,9 @@ func s19Oracle(src string) []s19Condition {
 			return strings.Contains(l, s19OwnerDefault) || strings.Contains(l, "## Owner defaults")
 		})
 	}
-	if !strings.Contains(s19Section(src, "## Owner defaults"), "m3-unconfirmed-defaults") {
+	if !slices.ContainsFunc(defaults, func(r map[string]string) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(r)), func(v string) bool { return strings.Contains(v, "m3-unconfirmed-defaults") })
+	}) {
 		out = append(out, s19Condition{"the owner-defaults row citing m3-unconfirmed-defaults (M3-DOD-5)", false, nil})
 	}
 	if !s19Coverage.MatchString(src) {
@@ -545,44 +550,180 @@ func (s *s19State) fixturesUnchanged() error {
 
 // ---- Manual walks ----
 
+// s19Walk is the report TestS19ManualWalks (src/harness internal/testkit/scenarios,
+// build tag scenario) writes to DSH_S19_WALK_OUT after walking TC-26m against the real
+// dsh web binary, signed in on a scratch home, with a real Chromium (browser.Require).
+type s19Walk struct {
+	Browser string `json:"browser"`
+	Session string `json:"session"`
+	Cuts    []struct {
+		Client string   `json:"client"`
+		Before []string `json:"before"`
+		After  []string `json:"after"`
+	} `json:"cuts"`
+	Refusals []struct {
+		Request string `json:"request"`
+		Client  string `json:"client"`
+		Status  int    `json:"status"`
+		Code    string `json:"code"`
+	} `json:"refusals"`
+}
+
 var (
-	s19PreflightOnce sync.Once
-	s19PreflightErr  error
+	s19WalkOnce sync.Once
+	s19WalkRep  *s19Walk
+	s19WalkErr  error
 )
 
-// walkHost runs the service:chromium preflight contract of src/harness's
-// internal/testkit/browser: on a gate host (DSH_BROWSER unset) that a missing or
-// broken browser fails the run with browser/unavailable and never skips; on a lane
-// machine (DSH_BROWSER set) also the real-browser driver test behind browser.Preflight,
-// which must pass.
+// walkHost runs the walks once per process: the browser preflight's never-skip tests
+// and TestS19ManualWalks, which fails (never skips) when no Chromium is found. Any
+// non-pass, a skip, or a missing report fails the scenario.
 func (s *s19State) walkHost() error {
-	s19PreflightOnce.Do(func() {
-		tests := []string{"TestRequireFailsAndNeverSkipsWithoutABrowser", "TestPreflightUnavailable"}
-		args := []string{"-C", filepath.Join(s.repo, "src", "harness"), "test", "-v"}
-		if os.Getenv("DSH_BROWSER") != "" {
-			tests = append(tests, "TestDriverRecordsAPageAgainstARealBrowser")
-			args = append(args, "-tags", "scenario")
-		}
-		args = append(args, "-run", "^("+strings.Join(tests, "|")+")$", "./internal/testkit/browser")
-		cmd := exec.Command("go", args...)
-		cmd.Env = m3rEnv()
-		out, err := cmd.CombinedOutput()
+	s19WalkOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "s19-walk-")
 		if err != nil {
-			s19PreflightErr = fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+			s19WalkErr = err
 			return
 		}
-		if bytes.Contains(out, []byte("--- SKIP")) {
-			s19PreflightErr = fmt.Errorf("the browser preflight tests skipped\n%s", out)
-			return
+		defer os.RemoveAll(dir)
+		out := filepath.Join(dir, "walk.json")
+		pkgs := map[string][]string{
+			"./internal/testkit/browser":   {"TestRequireFailsAndNeverSkipsWithoutABrowser", "TestPreflightUnavailable"},
+			"./internal/testkit/scenarios": {"TestS19ManualWalks"},
 		}
-		for _, n := range tests {
-			if !bytes.Contains(out, []byte("--- PASS: "+n+" ")) {
-				s19PreflightErr = fmt.Errorf("%s did not pass\n%s", n, out)
+		for _, pkg := range []string{"./internal/testkit/browser", "./internal/testkit/scenarios"} {
+			args := []string{"-C", filepath.Join(s.repo, "src", "harness"), "test", "-tags", "scenario", "-v",
+				"-run", "^(" + strings.Join(pkgs[pkg], "|") + ")$", pkg}
+			cmd := exec.Command("go", args...)
+			// src/harness resolves through the repository's go.work, as its own lanes do.
+			cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
+				return strings.HasPrefix(strings.ToUpper(kv), "GOWORK=")
+			}), "DSH_S19_WALK_OUT="+out)
+			got, err := cmd.CombinedOutput()
+			if err != nil {
+				s19WalkErr = fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, got)
 				return
 			}
+			if bytes.Contains(got, []byte("--- SKIP")) {
+				s19WalkErr = fmt.Errorf("go %s skipped a required walk test\n%s", strings.Join(args, " "), got)
+				return
+			}
+			for _, n := range pkgs[pkg] {
+				if !bytes.Contains(got, []byte("--- PASS: "+n+" ")) {
+					s19WalkErr = fmt.Errorf("%s did not pass\n%s", n, got)
+					return
+				}
+			}
 		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			s19WalkErr = fmt.Errorf("TestS19ManualWalks passed but wrote no report: %v", err)
+			return
+		}
+		rep := &s19Walk{}
+		if err := json.Unmarshal(b, rep); err != nil {
+			s19WalkErr = fmt.Errorf("walk report: %v\n%s", err, b)
+			return
+		}
+		if rep.Browser == "" || rep.Session == "" {
+			s19WalkErr = fmt.Errorf("walk report names no browser or session\n%s", b)
+			return
+		}
+		s19WalkRep = rep
 	})
-	return s19PreflightErr
+	s.walk = s19WalkRep
+	return s19WalkErr
+}
+
+// walkReconnect checks the walk cut the stream over plain HTTP and inside Chromium,
+// each with event ids on both sides of the cut, all of the walked session.
+func (s *s19State) walkReconnect() error {
+	if s.walk == nil {
+		return errors.New("no walk report")
+	}
+	clients := map[string]bool{}
+	for _, c := range s.walk.Cuts {
+		if len(c.Before) == 0 || len(c.After) == 0 {
+			return fmt.Errorf("%s cut has no event id before or after the cut", c.Client)
+		}
+		for _, id := range append(slices.Clone(c.Before), c.After...) {
+			if !strings.HasPrefix(id, s.walk.Session+":") {
+				return fmt.Errorf("%s cut: event %q is not of session %s", c.Client, id, s.walk.Session)
+			}
+		}
+		clients[c.Client] = true
+	}
+	if !clients["http"] || !clients["Chromium"] {
+		return fmt.Errorf("walk cut the stream for %v, want http and Chromium", clients)
+	}
+	return nil
+}
+
+// walkForgery checks the walk made two refused state-changing requests, one from
+// Chromium without the form token and one with a foreign Origin.
+func (s *s19State) walkForgery() error {
+	if s.walk == nil {
+		return errors.New("no walk report")
+	}
+	var token, origin bool
+	for _, r := range s.walk.Refusals {
+		if r.Status != 403 || r.Code != "web/forgery" {
+			return fmt.Errorf("%s (%s): %d %s, want 403 web/forgery", r.Request, r.Client, r.Status, r.Code)
+		}
+		token = token || r.Client == "Chromium" && strings.Contains(r.Request, "without the form token")
+		origin = origin || strings.Contains(r.Request, "with Origin ")
+	}
+	if !token || !origin {
+		return fmt.Errorf("walk refusals %+v: want one without the form token from Chromium and one with a foreign Origin", s.walk.Refusals)
+	}
+	return nil
+}
+
+const s19OriginCheck = "a state-changing request with a foreign Origin: the refusal"
+
+// s19ReconnectSeen renders the walk's cuts as a 19.3 Seen cell.
+func (w *s19Walk) reconnectSeen() string {
+	var parts []string
+	for _, c := range w.Cuts {
+		parts = append(parts, fmt.Sprintf("%s before cut: %s; after cut: %s", c.Client, strings.Join(c.Before, " "), strings.Join(c.After, " ")))
+	}
+	return "walked in Chrome " + w.Browser + "; " + strings.Join(parts, "; ")
+}
+
+// forgeryRows renders the walk's refusals as 19.2 register rows.
+func (w *s19Walk) forgeryRows() string {
+	var rows []string
+	for _, r := range w.Refusals {
+		check := s19ForgeryCheck
+		if strings.Contains(r.Request, "with Origin ") {
+			check = s19OriginCheck
+		}
+		rows = append(rows, s19Row(s19ForgeryStep, check, fmt.Sprintf("%s (%s): %d %s", r.Request, r.Client, r.Status, r.Code)))
+	}
+	return strings.Join(rows, "\n")
+}
+
+// walkRecorded writes the walk's rows into a ready_open copy in place of the open
+// row, then requires the verdict to pass and ready --built to agree (exit 0).
+func (s *s19State) walkRecorded(step string) func() error {
+	return func() error {
+		if s.walk == nil {
+			return errors.New("no walk report")
+		}
+		open := s19Row(step, s19ReconnectCheck, "seen as described")
+		rows, verdict := s19Row(step, s19ReconnectCheck, s.walk.reconnectSeen()), s19ReconnectVerdict
+		if step == s19ForgeryStep {
+			open, rows, verdict = s19Row(step, s19ForgeryCheck, "seen as described"), s.walk.forgeryRows(), s19ForgeryVerdict
+		}
+		return s.liveCase("walk "+step, func(root string) error { return s19Edit(root, open, rows) }, verdict, "", 0)
+	}
+}
+
+func (s *s19State) forgeryRecorded(code string) error {
+	if code != "web/forgery" {
+		return fmt.Errorf("forgery code %q, want web/forgery", code)
+	}
+	return s.walkRecorded(s19ForgeryStep)()
 }
 
 func (s *s19State) givenLiveRecord(rel string) error {
@@ -608,54 +749,30 @@ func (s *s19State) givenLiveRecordAndIndex(rel string) error {
 	return s.givenLiveRecord(rel)
 }
 
-func (s *s19State) readManualCheck(n int) error {
-	if n != 1 && n != 2 {
-		return fmt.Errorf("DH-S-19 has manual checks 1 and 2, not %d", n)
-	}
-	s.manual = s19Register(s.liveSrc)
-	run, _, err := s.s19ReadyAgrees(s.repo)
-	if err != nil {
-		return err
-	}
-	s.liveReady = run
-	return nil
-}
-
-// whileUnrecorded: when the live record does not hold the check (or holds no record),
-// ready --built must refuse naming the record, the M3 entry or the check itself; an
-// unrecorded walk is open, never a pass.
-func (s *s19State) whileUnrecorded(step string) error {
+// liveRow judges the live record's row for step: present, it must pass the same
+// verdict as the walk's rows; absent (or no record), ready --built must refuse naming
+// the record, the M3 entry or the check, so an unrecorded walk is open, never a pass.
+func (s *s19State) liveRow(step string) error {
 	check, verdict := s19ReconnectCheck, s19ReconnectVerdict
 	if step == s19ForgeryStep {
 		check, verdict = s19ForgeryCheck, s19ForgeryVerdict
 	}
-	if err := verdict(s.manual); !errors.Is(err, errS19Unrecorded) {
+	r, _, err := s.s19ReadyAgrees(s.repo)
+	if err != nil {
+		return err
+	}
+	if err := verdict(s19Register(s.liveSrc)); !errors.Is(err, errS19Unrecorded) {
+		if err != nil {
+			return fmt.Errorf("%s: %v", s19LiveRecord, err)
+		}
 		return nil
 	}
-	r := s.liveReady
 	named := s19Names(r.stdout, func(l string) bool {
 		return strings.Contains(l, check) || strings.Contains(l, "## Manual checks register") ||
 			strings.Contains(l, "M3-DEC-1") || strings.Contains(l, "no evidence record "+s19LiveRecord)
 	})
 	if r.code != 1 || !named {
 		return fmt.Errorf("manual check of step %s is unrecorded but ready exits %d without naming it\n%s", step, r.code, r.stdout)
-	}
-	return nil
-}
-
-func (s *s19State) reconnectRecorded() error {
-	if err := s19ReconnectVerdict(s.manual); err != nil && !errors.Is(err, errS19Unrecorded) {
-		return fmt.Errorf("%s: %v", s19LiveRecord, err)
-	}
-	return nil
-}
-
-func (s *s19State) forgeryRecorded(code string) error {
-	if code != "web/forgery" {
-		return fmt.Errorf("forgery code %q, want web/forgery", code)
-	}
-	if err := s19ForgeryVerdict(s.manual); err != nil && !errors.Is(err, errS19Unrecorded) {
-		return fmt.Errorf("%s: %v", s19LiveRecord, err)
 	}
 	return nil
 }
@@ -758,63 +875,140 @@ func (s *s19State) readyOnRepo(cmdline string) error {
 	return nil
 }
 
+// s19Accept is the stage's --built acceptance verdict over root: ready --built exits 0
+// AND the record states coverage AND its owner-defaults row cites
+// m3-unconfirmed-defaults. The gate does not read the last two (closure/obligations.go
+// has no such obligation), so this oracle owns them and names each as a blocker;
+// blockers also carries every gate blocker line.
+func (s *s19State) s19Accept(root string) (*s19Run, []string, error) {
+	run, unmet, err := s.s19ReadyAgrees(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	blockers := s19Blockers(run.stdout)
+	for _, u := range unmet {
+		if !u.gate {
+			blockers = append(blockers, u.what)
+		}
+	}
+	if run.code != 0 && len(blockers) == 0 {
+		return run, nil, fmt.Errorf("ready exits %d naming no blocker\n%s", run.code, run.stdout)
+	}
+	return run, blockers, nil
+}
+
 func (s *s19State) readyIffOracle() error {
-	run, _, err := s.s19ReadyAgrees(s.repo)
+	run, blockers, err := s.s19Accept(s.repo)
 	if err != nil {
 		return err
 	}
-	s.liveReady = run
+	s.liveReady, s.liveBlockers = run, blockers
 	return nil
 }
 
+// whenZeroObligations: the live record is accepted only when ready exits 0 and the
+// record states coverage and cites cite; a ready exit 0 without them is a failure.
 func (s *s19State) whenZeroObligations(cite string) error {
 	if s.liveReady.code != 0 {
+		if len(s.liveBlockers) == 0 {
+			return errors.New("the live record is refused but no blocker is named")
+		}
 		return nil
 	}
+	var miss []string
 	if !s19Coverage.MatchString(s.liveSrc) {
-		return errors.New("ready exits 0 but the live record states no coverage figure")
+		miss = append(miss, "coverage of the touched packages")
 	}
 	if !strings.Contains(s19Section(s.liveSrc, "## Owner defaults"), cite) {
-		return fmt.Errorf("ready exits 0 but the owner-defaults section does not cite %s (M3-DOD-5)", cite)
+		miss = append(miss, "the owner-defaults row citing "+cite)
+	}
+	if len(miss) > 0 {
+		return fmt.Errorf("ready --built exits 0 over the live record, but the stage is not accepted; blockers: %s", strings.Join(miss, "; "))
 	}
 	return nil
+}
+
+const (
+	s19CoverageLine = "Coverage: 85.0% of the touched packages (go test -cover, Stage 2.12 QG).\n"
+	s19DefaultsRow  = "| The six continuation failure codes | impl.md sec. 9.1 | confirmed as is | owner | 0a1b2c3 |"
+	s19DefaultsCite = "| The six continuation failure codes | impl.md sec. 9.1; m3-unconfirmed-defaults | confirmed as is | owner | 0a1b2c3 |"
+)
+
+// s19Complete adds the two acceptance conditions the ready_open fixture lacks:
+// a coverage figure and the m3-unconfirmed-defaults citation.
+func s19Complete(root string) error {
+	if err := s19Edit(root, "Closure status: open\n", "Closure status: open\n\n"+s19CoverageLine); err != nil {
+		return err
+	}
+	return s19Edit(root, s19DefaultsRow, s19DefaultsCite)
+}
+
+func s19Has(blockers []string, want string) bool {
+	return slices.ContainsFunc(blockers, func(b string) bool { return strings.Contains(b, want) })
 }
 
 func (s *s19State) builtLive() error {
+	const cov, cite = "coverage of the touched packages", "citing m3-unconfirmed-defaults"
+	// Intact ready_open: the gate's ready exits 0, but coverage and the citation are
+	// absent, so the stage is refused naming both.
 	root, err := s.s19Entered("testdata/closure/m3/ready_open")
 	if err != nil {
 		return err
 	}
-	if run, _, err := s.s19ReadyAgrees(root); err != nil {
+	run, blockers, err := s.s19Accept(root)
+	if err != nil {
 		return err
-	} else if run.code != 0 {
-		return fmt.Errorf("ready over the intact ready_open exits %d, want 0\n%s", run.code, run.stdout)
 	}
+	if run.code != 0 || !s19Has(blockers, cov) || !s19Has(blockers, cite) {
+		return fmt.Errorf("intact ready_open: ready exit %d, blockers %q; want exit 0 and refused naming %s and %s", run.code, blockers, cov, cite)
+	}
+	// Completed: every condition holds, accepted with no blocker.
+	if root, err = s.s19Entered("testdata/closure/m3/ready_open"); err != nil {
+		return err
+	}
+	if err := s19Complete(root); err != nil {
+		return err
+	}
+	if run, blockers, err = s.s19Accept(root); err != nil {
+		return err
+	} else if run.code != 0 || len(blockers) != 0 {
+		return fmt.Errorf("completed ready_open: ready exit %d, blockers %q; want accepted\n%s", run.code, blockers, run.stdout)
+	}
+	// Each condition broken alone on the completed record is refused naming it.
 	for _, c := range []struct{ name, old, new, want string }{
 		{"step without commit", "| 19.4 |  | 0a1b2c3 |", "| 19.4 |  |  |", "step 19.4"},
 		{"storage replay", "| real-model | scratch home |", "| replay | scratch home |", "DH-E-STORAGE-1"},
 		{"storage not run", "| 0a1b2c3 | passed | run-dh-e-storage-1.txt |", "|  | not run (later) |  |", "DH-E-STORAGE-1"},
 		{"manual check unseen", "| seen as described | operator | 0a1b2c3 | `manual` |\n| 19.2", "|  | operator | 0a1b2c3 | `manual` |\n| 19.2", "the event stream opened"},
 		{"owner default unconfirmed", "| confirmed as is | owner |", "|  | owner |", s19OwnerDefault},
+		{"coverage missing", s19CoverageLine, "", cov},
+		{"defaults citation missing", "; m3-unconfirmed-defaults |", " |", cite},
 	} {
 		root, err := s.s19Entered("testdata/closure/m3/ready_open")
 		if err != nil {
 			return err
 		}
+		if err := s19Complete(root); err != nil {
+			return err
+		}
 		if err := s19Edit(root, c.old, c.new); err != nil {
 			return fmt.Errorf("%s: %v", c.name, err)
 		}
-		run, _, err := s.s19ReadyAgrees(root)
+		run, blockers, err := s.s19Accept(root)
 		if err != nil {
 			return fmt.Errorf("%s: %v", c.name, err)
 		}
-		if run.code != 1 || !strings.Contains(run.stdout, c.want) {
-			return fmt.Errorf("%s: ready exits %d, want 1 naming %q\n%s", c.name, run.code, c.want, run.stdout)
+		if !s19Has(blockers, c.want) {
+			return fmt.Errorf("%s: ready exit %d, blockers %q; want refused naming %q", c.name, run.code, blockers, c.want)
+		}
+		for _, other := range []string{cov, cite} {
+			if other != c.want && s19Has(blockers, other) {
+				return fmt.Errorf("%s: blockers %q also name %q, which holds", c.name, blockers, other)
+			}
 		}
 	}
 	return nil
 }
-
 func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record(ctx *godog.ScenarioContext) {
 	s := &s19State{}
 	ctx.Before(func(c context.Context, _ *godog.Scenario) (context.Context, error) {
@@ -836,20 +1030,21 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^close exits 0 reporting "([^"]*)"$`, s.closeZero)
 	ctx.Step(`^the committed fixture tree is unchanged$`, s.fixturesUnchanged)
 
-	ctx.Step(`^the S19 walk host: browser\.Preflight passes with DSH_BROWSER on a lane machine and fails, never skips, without it$`, s.walkHost)
+	ctx.Step(`^the S19 walk host: a real Chromium found by browser\.Require \(DSH_BROWSER or the installed Chrome\) and the real dsh web signed in on a scratch home; no browser fails the run, never skips$`, s.walkHost)
 	ctx.Step(`^the committed live record "([^"]*)"$`, s.givenLiveRecord)
-	ctx.Step(`^the operator's manual check (\d+) is read from the live record$`, s.readManualCheck)
-	ctx.Step(`^while it is unrecorded, ready --built names the (19\.\d) manual check as a blocker$`, s.whileUnrecorded)
-	ctx.Step(`^once recorded, the 19\.3 row is labelled manual and its event ids before and after the cut are contiguous and without repeats$`, s.reconnectRecorded)
+	ctx.Step(`^manual check 1 is walked: the session event stream is cut and resumed with Last-Event-ID over HTTP and inside Chromium$`, s.walkReconnect)
+	ctx.Step(`^manual check 2 is walked: a prompt POST from Chromium without the form token and one with a foreign Origin$`, s.walkForgery)
+	ctx.Step(`^the walk's 19\.3 manual row, written into the record, holds the event ids before and after each cut, contiguous and without repeats, and ready --built accepts it$`, s.walkRecorded(s19ReconnectStep))
+	ctx.Step(`^the walk's two 19\.2 manual rows, written into the record, each show status 403 and code "([^"]*)", and ready --built accepts them$`, s.forgeryRecorded)
+	ctx.Step(`^the live record's (19\.\d) row passes the same verdict when present, and while absent ready --built names it as a blocker$`, s.liveRow)
 	ctx.Step(`^the reconnect check is live: over ready_open a contiguous row passes, a gap or a repeat is refused, and a missing row is a ready blocker$`, s.reconnectLive)
-	ctx.Step(`^once recorded, the record holds two 19\.2 manual rows each showing status 403 and code "([^"]*)"$`, s.forgeryRecorded)
 	ctx.Step(`^the forgery check is live: over ready_open two refusal rows pass, one row or a row without the code is refused, and a missing row is a ready blocker$`, s.forgeryLive)
 
 	ctx.Step(`^the committed live record "([^"]*)" and the acceptance index$`, s.givenLiveRecordAndIndex)
 	ctx.Step(`^"([^"]*)" runs on the repository$`, s.readyOnRepo)
-	ctx.Step(`^it exits 0 if and only if the stage oracle finds every condition met, and otherwise names each blocker$`, s.readyIffOracle)
-	ctx.Step(`^when it exits 0 the record states coverage and its owner-defaults section cites "([^"]*)"$`, s.whenZeroObligations)
-	ctx.Step(`^the built check is live over ready_open: each broken condition is named by a blocker$`, s.builtLive)
+	ctx.Step(`^ready exits 0 if and only if the stage oracle finds every gate condition met, and otherwise names each blocker$`, s.readyIffOracle)
+	ctx.Step(`^the stage is accepted only if ready exits 0 and the record also states coverage and its owner-defaults row cites "([^"]*)"$`, s.whenZeroObligations)
+	ctx.Step(`^the built check is live over ready_open: intact it is refused for coverage and the citation, completed it is accepted, and each condition broken alone is named by a blocker$`, s.builtLive)
 }
 
 func TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record(t *testing.T) {
