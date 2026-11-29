@@ -163,5 +163,10 @@
   "toolcard.lines-cut": "%d more lines not shown.",
   "toolcard.outcome-unknown.hint": "The tool may still be running or may have taken effect; verify before repeating it.",
   "toolcard.waiting-approval.hint": "The request is waiting for an answer in the approvals area.",
+  "toolcard.decision.allowed-once": "allowed once",
+  "toolcard.decision.allowed-by-grant": "allowed by session grant",
+  "toolcard.truncated": "The tool's output was cut before it was logged; this is not all of it.",
+  "toolcard.returned-later.ok": "Returned later: succeeded.",
+  "toolcard.returned-later.failed": "Returned later: failed.",
   "brand.home": "%s home"
 }

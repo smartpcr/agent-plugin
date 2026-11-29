@@ -234,8 +234,9 @@ const (
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
-// the arguments and output disclosures, the cut-lines note and the warnings of
-// a call whose outcome the harness does not know.
+// the arguments and output disclosures, the cut-lines note, the approval
+// decision that let a call run, the logged-truncation note and the warnings of
+// a call whose outcome the harness does not know, and its late return.
 const (
 	ToolcardPreparing       Key = "toolcard.state.preparing"
 	ToolcardWaitingApproval Key = "toolcard.state.waiting-approval"
@@ -251,6 +252,11 @@ const (
 	ToolcardLinesCut        Key = "toolcard.lines-cut"
 	ToolcardUnknownHint     Key = "toolcard.outcome-unknown.hint"
 	ToolcardWaitingHint     Key = "toolcard.waiting-approval.hint"
+	ToolcardAllowedOnce     Key = "toolcard.decision.allowed-once"
+	ToolcardAllowedByGrant  Key = "toolcard.decision.allowed-by-grant"
+	ToolcardTruncated       Key = "toolcard.truncated"
+	ToolcardReturnedLater   Key = "toolcard.returned-later.ok"
+	ToolcardReturnedFailed  Key = "toolcard.returned-later.failed"
 )
 
 // The product mark's link in #header (Stage 3.12, C74), taking the product name.
@@ -296,6 +302,7 @@ var keys = []Key{
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
+	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
 	BrandHome,
 }
 

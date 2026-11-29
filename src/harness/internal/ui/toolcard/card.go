@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
@@ -43,9 +44,13 @@ type (
 		HasArgs bool
 	}
 	resultData struct {
-		State State
-		Code  kit.Data
-		By    kit.Data
+		State      State
+		Code       kit.Data
+		By         kit.Data
+		Decided    kit.Text
+		HasDecided bool
+		Late       kit.Text
+		HasLate    bool
 	}
 	bodyData struct {
 		Out       ui.SafeHTML
@@ -64,10 +69,14 @@ var views = template.Must(kit.Template("toolcard").Parse(
 		`{{if .HasArgs}}<details class="tc-args"><summary>{{t "toolcard.arguments"}}</summary>{{.Args.HTML}}</details>{{end}}{{end}}` +
 		`{{define "toolcard/result"}}{{if eq .State "waiting-approval"}}<p class="tc-hint">{{t "toolcard.waiting-approval.hint"}}</p>` +
 		`{{else if eq .State "outcome-unknown"}}<p class="tc-warning" role="note">{{t "toolcard.outcome-unknown.hint"}}</p>{{end}}` +
-		`{{if .Code.Value}}<p class="tc-code"><code>{{template "kit/data" .Code}}</code>{{if .By.Value}} <span class="tc-by">{{template "kit/data" .By}}</span>{{end}}</p>{{end}}{{end}}` +
-		`{{define "toolcard/body"}}<details class="tc-output"{{if .Truncated}} data-truncated="true"{{end}}><summary>{{t "toolcard.output"}}</summary>{{.Out.HTML}}` +
+		`{{if .Code.Value}}<p class="tc-code"><code>{{template "kit/data" .Code}}</code>{{if .By.Value}} <span class="tc-by">{{template "kit/data" .By}}</span>{{end}}</p>{{end}}` +
+		`{{if .HasDecided}}<p class="tc-decision">{{template "kit/text" .Decided}}</p>{{end}}` +
+		`{{if .HasLate}}<p class="tc-late" role="note">{{template "kit/text" .Late}}</p>{{end}}{{end}}` +
+		`{{define "toolcard/body"}}{{if .Truncated}}<p class="tc-truncated" role="note">{{t "toolcard.truncated"}}</p>{{end}}` +
+		`<details class="tc-output"{{if .Truncated}} data-truncated="true"{{end}}><summary>{{t "toolcard.output"}}</summary>{{.Out.HTML}}` +
 		`{{if .HasCut}}<p class="tc-cut">{{template "kit/text" .Cut}}</p>{{end}}</details>{{end}}` +
-		`{{define "toolcard/card"}}<div class="tc" data-call="{{.Facts.Call}}" data-state="{{.Facts.State}}"{{with .Facts.Parent}} data-parent="{{.}}"{{end}}>` +
+		`{{define "toolcard/card"}}<div class="tc" data-call="{{.Facts.Call}}" data-state="{{.Facts.State}}"{{with .Facts.Parent}} data-parent="{{.}}"{{end}}` +
+		`{{with .Facts.Decision}} data-decision="{{.}}"{{end}}{{with .Facts.Late}} data-late="{{if .OK}}ok{{else}}failed{{end}}"{{end}}>` +
 		`{{.Card.Call.HTML}}{{.Card.Result.HTML}}{{.Card.Body.HTML}}</div>{{end}}`))
 
 var (
@@ -89,6 +98,11 @@ var (
 		Preparing: kit.ToneNeutral, WaitingApproval: kit.ToneWarning, Running: kit.ToneInfo,
 		Finished: kit.ToneSuccess, Failed: kit.ToneError, Denied: kit.ToneError,
 		Cancelled: kit.ToneNeutral, NotStarted: kit.ToneNeutral, OutcomeUnknown: kit.ToneWarning,
+	}
+	// decisions are the approval outcomes that let a call run, as the card
+	// says them; a refusal is already the card's state and its result's code.
+	decisions = map[approval.Outcome]msg.Key{
+		approval.OutcomeAllowedOnce: msg.ToolcardAllowedOnce, approval.OutcomeAllowedByGrant: msg.ToolcardAllowedByGrant,
 	}
 )
 
@@ -116,6 +130,15 @@ func Draw(env ui.Req, f Facts) (Card, error) {
 	rd := resultData{State: f.State}
 	if r := f.Result; r != nil {
 		rd.Code, rd.By = kit.Data{Value: r.Code}, kit.Data{Value: r.By}
+	}
+	if k, ok := decisions[f.Decision]; ok {
+		rd.Decided, rd.HasDecided = kit.Msg(k), true
+	}
+	if l := f.Late; l != nil {
+		rd.Late, rd.HasLate = kit.Msg(msg.ToolcardReturnedFailed), true
+		if l.OK {
+			rd.Late = kit.Msg(msg.ToolcardReturnedLater)
+		}
 	}
 	if c.Result, err = resultView.HTML(env, rd); err != nil {
 		return Card{}, err

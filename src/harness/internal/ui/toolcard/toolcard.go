@@ -52,18 +52,28 @@ func (s State) Settled() bool {
 }
 
 // Facts is what the journal says about one call: its id, the call it is nested
-// under, the tool's name and argument JSON, its state, its result once logged,
+// under, the tool's name and argument JSON, its state, the approval decision
+// that moved it, its result once logged, a late return after outcome-unknown,
 // and the session's working directory and the user's home, which shorten the
 // paths a card shows.
 type Facts struct {
-	Call   string  `json:"call"`
-	Parent string  `json:"parent,omitempty"`
-	Name   string  `json:"name,omitempty"`
-	Args   string  `json:"args,omitempty"`
-	State  State   `json:"state"`
-	Result *Result `json:"result,omitempty"`
-	Cwd    string  `json:"cwd,omitempty"`
-	Home   string  `json:"home,omitempty"`
+	Call     string           `json:"call"`
+	Parent   string           `json:"parent,omitempty"`
+	Name     string           `json:"name,omitempty"`
+	Args     string           `json:"args,omitempty"`
+	State    State            `json:"state"`
+	Decision approval.Outcome `json:"decision,omitempty"`
+	Result   *Result          `json:"result,omitempty"`
+	Late     *Late            `json:"late,omitempty"`
+	Cwd      string           `json:"cwd,omitempty"`
+	Home     string           `json:"home,omitempty"`
+}
+
+// Late is a logged tool/late-return: a detached body returned after its call
+// was answered outcome-unknown, with or without an error. It adds to the card
+// and never changes its state: the model was told the outcome is unknown.
+type Late struct {
+	OK bool `json:"ok"`
 }
 
 // Result is a call's logged tool/result: its code (empty on success), who
@@ -76,7 +86,7 @@ type Result struct {
 }
 
 // Types are the event types the fold reads.
-var Types = []string{event.ToolCall.Name(), approval.AskedType.Name(), approval.DecidedType.Name(), event.ToolResult.Name()}
+var Types = []string{event.ToolCall.Name(), approval.AskedType.Name(), approval.DecidedType.Name(), event.ToolResult.Name(), tools.LateReturnType.Name()}
 
 // meta is the part of a tool/result's message source the card reads: the
 // pipeline's result meta, or a closer's {code, cause}.
@@ -109,6 +119,9 @@ func Call(ev event.Event) (id string, start, ok bool) {
 		}
 		m, kind := metaOf(p.Message)
 		return p.CallID, uncalled(m, kind), true
+	case tools.LateReturnType.Name():
+		l, err := tools.LateReturnType.As(ev)
+		return l.CallID, false, err == nil && l.CallID != ""
 	}
 	return "", false, false
 }
@@ -122,8 +135,10 @@ func uncalled(m meta, sourceKind string) bool {
 // Fold is f with ev applied; prev is the zero Facts for the event that starts
 // the card. It is pure: the same evidence in the same order is the same Facts.
 // Approval evidence moves a card only forward (asked from preparing, decided
-// from waiting-approval); the call's one tool/result is kept, and a final
-// state, whether a decision or the result set it, does not move again.
+// from waiting-approval, which also records the decision); the call's one
+// tool/result is kept, a late return is noted once and never moves the state,
+// and a final state, whether a decision or the result set it, does not move
+// again.
 func Fold(f Facts, ev event.Event) (Facts, error) {
 	switch ev.Type() {
 	case event.ToolCall.Name():
@@ -155,7 +170,7 @@ func Fold(f Facts, ev event.Event) (Facts, error) {
 			return f, err
 		}
 		if f.State == WaitingApproval {
-			f.State = decided(d.Outcome)
+			f.State, f.Decision = decided(d.Outcome), d.Outcome
 		}
 	case event.ToolResult.Name():
 		p, err := event.ToolResult.As(ev)
@@ -177,6 +192,14 @@ func Fold(f Facts, ev event.Event) (Facts, error) {
 			f.State = settled(code, p.IsError)
 		}
 		f.Result = &Result{Code: code, By: m.By, Text: resultText(p.Message), Truncated: m.Truncated}
+	case tools.LateReturnType.Name():
+		l, err := tools.LateReturnType.As(ev)
+		if err != nil {
+			return f, err
+		}
+		if f.Late == nil {
+			f.Late = &Late{OK: l.OK}
+		}
 	default:
 		return f, fmt.Errorf("toolcard: %s is not tool card evidence", ev.Type())
 	}

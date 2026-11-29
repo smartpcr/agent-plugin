@@ -3,6 +3,7 @@ package toolcard
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"strings"
 	"testing"
 
@@ -16,7 +17,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -56,6 +59,11 @@ func resultDraft(isError bool, meta, text string) event.Draft {
 func closerDraft(started bool) event.Draft {
 	ds := must(surface.Closers(surface.Brackets{Calls: []surface.Call{{ID: "c1", Name: "shell", Started: started}}}, surface.CauseInterrupted, 9))
 	return ds[0]
+}
+
+// lateDraft is c1's tool/late-return, as tools/core's deadline writes it.
+func lateDraft(ok bool) event.Draft {
+	return must(tools.LateReturnType.Draft(tools.LateReturn{CallID: "c1", Tool: "shell", OK: ok}))
 }
 
 // events stamps drafts as records 1, 2, ...
@@ -180,6 +188,46 @@ func TestClosersSettleAsTheLogSays(t *testing.T) {
 	}
 }
 
+// A late return adds "returned later" with success or failure to an
+// outcome-unknown card and leaves it outcome-unknown: the model was answered
+// that the outcome is unknown, and the log still says so.
+func TestLateReturnKeepsOutcomeUnknown(t *testing.T) {
+	en := ui.Req{Lang: "en"}
+	for _, ok := range []bool{true, false} {
+		f := fold(t, events(callDraft(), closerDraft(true), lateDraft(ok), lateDraft(!ok)))
+		if f.State != OutcomeUnknown || f.Late == nil || f.Late.OK != ok || f.Result.Code != "tools/outcome-unknown" {
+			t.Fatalf("late return ok=%v folds to %+v", ok, f)
+		}
+		want, attr := en.T(msg.ToolcardReturnedFailed), `data-late="failed"`
+		if ok {
+			want, attr = en.T(msg.ToolcardReturnedLater), `data-late="ok"`
+		}
+		h := must(HTML(en, f)).String()
+		if !strings.Contains(h, want) || !strings.Contains(h, attr) || !strings.Contains(h, `data-state="outcome-unknown"`) || !strings.Contains(h, en.T(msg.ToolcardUnknownHint)) {
+			t.Errorf("late return ok=%v drawn as:\n%s", ok, h)
+		}
+	}
+	if h := must(HTML(en, fold(t, histories[OutcomeUnknown]()))).String(); strings.Contains(h, "tc-late") {
+		t.Errorf("an outcome-unknown card with no late return says it returned:\n%s", h)
+	}
+}
+
+// The approval decision that let a call run is on its card: a session grant
+// reads "allowed by session grant", a one-time answer "allowed once".
+func TestCardSaysWhatAllowedIt(t *testing.T) {
+	en := ui.Req{Lang: "en"}
+	for o, k := range map[approval.Outcome]msg.Key{approval.OutcomeAllowedByGrant: msg.ToolcardAllowedByGrant, approval.OutcomeAllowedOnce: msg.ToolcardAllowedOnce} {
+		f := fold(t, events(callDraft(), askedDraft(), decidedDraft(o), resultDraft(false, `{"stage":"shape"}`, "ok")))
+		h := must(HTML(en, f)).String()
+		if f.State != Finished || f.Decision != o || !strings.Contains(h, `data-decision="`+string(o)+`"`) || !strings.Contains(h, en.T(k)) {
+			t.Errorf("decided %s: %+v drawn as:\n%s", o, f, h)
+		}
+	}
+	if h := must(HTML(en, fold(t, histories[Finished]()))).String(); strings.Contains(h, "tc-decision") || strings.Contains(h, "data-decision") {
+		t.Errorf("a call no approval decided names a decision:\n%s", h)
+	}
+}
+
 // Output is bounded and folded: a result past OutputHeadLines lines shows its
 // head inside a closed disclosure and says how many lines are not shown;
 // markup in arguments and output is text.
@@ -206,6 +254,37 @@ func TestOutputIsBoundedAndFolded(t *testing.T) {
 	}
 	if _, err := Draw(ui.Req{}, Facts{Call: "c1", State: "queued"}); err == nil {
 		t.Error("a state outside the nine drew")
+	}
+}
+
+// A result the pipeline cut before logging says so in words, outside the
+// folded output, even when the pipeline's own marker lies past the shown head:
+// incomplete logged output is not confused with the card's presentation cut.
+func TestLoggedTruncationIsSaid(t *testing.T) {
+	en := ui.Req{Lang: "en"}
+	var b strings.Builder
+	for i := range OutputHeadLines + 3 {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	b.WriteString("[output truncated by the pipeline]\n")
+	m := `{"code":"tools/failed","stage":"body","truncated":true}`
+	f := fold(t, events(callDraft(), resultDraft(true, m, b.String())))
+	if !f.Result.Truncated {
+		t.Fatalf("the pipeline's truncated flag was not folded: %+v", f.Result)
+	}
+	body := must(Draw(en, f)).Body.String()
+	note := `<p class="tc-truncated" role="note">` + html.EscapeString(en.T(msg.ToolcardTruncated)) + `</p>`
+	switch {
+	case strings.Contains(body, "output truncated by the pipeline"):
+		t.Fatalf("the marker was expected past the head: %q", body)
+	case !strings.HasPrefix(body, note):
+		t.Errorf("no visible truncation notice before the folded output: %.300q", body)
+	case !strings.Contains(body, "4 more lines not shown."):
+		t.Errorf("the presentation cut is not said apart from the truncation: ...%q", body[max(0, len(body)-200):])
+	}
+	f.Result.Truncated = false
+	if body := must(Draw(en, f)).Body.String(); strings.Contains(body, "tc-truncated") {
+		t.Errorf("an untruncated result says it was truncated: %.300q", body)
 	}
 }
 

@@ -163,5 +163,10 @@
   "toolcard.lines-cut": "还有 %d 行未显示。",
   "toolcard.outcome-unknown.hint": "该工具可能仍在运行，也可能已经生效；重复执行前请先核实。",
   "toolcard.waiting-approval.hint": "该请求正在批准区域中等待答复。",
+  "toolcard.decision.allowed-once": "已允许一次",
+  "toolcard.decision.allowed-by-grant": "已由会话授权允许",
+  "toolcard.truncated": "该工具的输出在记录前已被截断；这里显示的并非全部。",
+  "toolcard.returned-later.ok": "稍后返回：成功。",
+  "toolcard.returned-later.failed": "稍后返回：失败。",
   "brand.home": "%s 首页"
 }

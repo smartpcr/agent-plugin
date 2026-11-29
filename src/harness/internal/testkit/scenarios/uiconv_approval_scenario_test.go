@@ -3,13 +3,17 @@
 package scenarios
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 // uiconv4Report is what DSH_SCENARIO_UICONV4_UI writes for one phase: per
@@ -21,8 +25,10 @@ type uiconv4Report struct {
 	GrantLabel string   `json:"grantLabel"`
 	StripA     []string `json:"stripA"`
 	StripB     []string `json:"stripB"`
-	// Step 4: whether the third write prompted, and its card's decision text.
+	// Step 4: whether the third write prompted, and its tool card's decision:
+	// the card's data-decision and its decision text, in English.
 	ThirdPrompted bool   `json:"thirdPrompted"`
+	ThirdOutcome  string `json:"thirdOutcome"`
 	ThirdDecision string `json:"thirdDecision"`
 	// Step 5: the strips after B revoked, and whether the fourth write prompted.
 	RevokedStripA []string `json:"revokedStripA"`
@@ -80,9 +86,9 @@ type uiconv4Report struct {
 // Inputs: DSH_SCENARIO_UICONV4_SEED, a command over {origin}, {dir} (the
 // directory outside the write roots) and {out} that replays the turn and
 // writes {"session":""} to {out}; DSH_SCENARIO_UICONV4_UI, a command over
-// {origin}, {session}, {dir}, {phase} and {out} that drives both browsers
-// through the phase's steps, leaving the fourth and fifth prompts unanswered,
-// and writes a uiconv4Report to {out}.
+// {origin}, {session}, {dir}, {phase} and {out} that drives both browsers, in
+// English, through the phase's steps, leaving the fourth and fifth prompts
+// unanswered, and writes a uiconv4Report to {out}.
 //
 //dsh:scenario DH-E-UICONV-4
 func TestTwoBrowsersOneApproval(t *testing.T) {
@@ -112,17 +118,8 @@ func TestTwoBrowsersOneApproval(t *testing.T) {
 		if n := countFiles(t, dir); n != 3 {
 			t.Errorf("%d files written before the restart, want 3 (one per allowed write)", n)
 		}
-		switch {
-		case before.SecondAnswerSettledBy == "":
-			t.Error("step 2: B's card does not say who answered")
-		case before.GrantLabel == "" || !containsPath(before.GrantLabel, dir):
-			t.Errorf("step 3: the grant label %q does not name %s", before.GrantLabel, dir)
-		case len(before.StripA) != 1 || len(before.StripB) != 1:
-			t.Errorf("step 3: strips A %q B %q, want the one grant in each", before.StripA, before.StripB)
-		case before.ThirdPrompted || before.ThirdDecision == "":
-			t.Errorf("step 4: prompted %v, decision %q", before.ThirdPrompted, before.ThirdDecision)
-		case len(before.RevokedStripA) != 0 || len(before.RevokedStripB) != 0 || !before.FourthPrompt:
-			t.Errorf("step 5: strips A %q B %q, fourth prompted %v", before.RevokedStripA, before.RevokedStripB, before.FourthPrompt)
+		for _, miss := range uiconv4Before(before, dir) {
+			t.Error(miss)
 		}
 
 		stop()
@@ -147,6 +144,30 @@ func TestTwoBrowsersOneApproval(t *testing.T) {
 			t.Errorf("the log holds %d asked calls, %d grant/created, %d grant/ended", len(after.Asked), after.Created, after.Ended)
 		}
 	})
+}
+
+// uiconv4Before names every way the before-restart report breaks steps 2 to 5
+// of DH-E-UICONV-4's Then; the third write must have run on the session grant,
+// so a denied or once-allowed third write fails, whatever else it shows.
+func uiconv4Before(r uiconv4Report, dir string) []string {
+	var miss []string
+	if r.SecondAnswerSettledBy == "" {
+		miss = append(miss, "step 2: B's card does not say who answered")
+	}
+	if !containsPath(r.GrantLabel, dir) {
+		miss = append(miss, fmt.Sprintf("step 3: the grant label %q does not name %s", r.GrantLabel, dir))
+	}
+	if len(r.StripA) != 1 || len(r.StripB) != 1 {
+		miss = append(miss, fmt.Sprintf("step 3: strips A %q B %q, want the one grant in each", r.StripA, r.StripB))
+	}
+	byGrant := ui.Req{Lang: "en"}.T(msg.ToolcardAllowedByGrant)
+	if r.ThirdPrompted || r.ThirdOutcome != string(approval.OutcomeAllowedByGrant) || !strings.Contains(r.ThirdDecision, byGrant) {
+		miss = append(miss, fmt.Sprintf("step 4: prompted %v, decision %q %q, want no prompt and %q (%s)", r.ThirdPrompted, r.ThirdOutcome, r.ThirdDecision, byGrant, approval.OutcomeAllowedByGrant))
+	}
+	if len(r.RevokedStripA) != 0 || len(r.RevokedStripB) != 0 || !r.FourthPrompt {
+		miss = append(miss, fmt.Sprintf("step 5: strips A %q B %q, fourth prompted %v", r.RevokedStripA, r.RevokedStripB, r.FourthPrompt))
+	}
+	return miss
 }
 
 // startWeb starts the built dsh web on s's home and returns its origin and a
