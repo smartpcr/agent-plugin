@@ -39,15 +39,16 @@ const downloadPolicy = "sandbox; default-src 'none'"
 // registered, of the import map naming them. One source, composed at the swap,
 // never per response, so a page's import map and its CSP cannot disagree.
 func composePolicy(scripts []*script) (string, ui.ImportMap) {
-	m := ui.ImportMap{Imports: map[string]string{}, Integrity: map[string]string{}}
+	imports, integrity := map[string]string{}, map[string]string{}
 	var hashes []string
 	for _, s := range scripts {
 		hashes = append(hashes, "'"+s.Integrity+"'")
 		if s.Specifier != "" {
-			m.Imports[s.Specifier] = s.URL
-			m.Integrity[s.URL] = s.Integrity
+			imports[s.Specifier] = s.URL
+			integrity[s.URL] = s.Integrity
 		}
 	}
+	m := ui.NewImportMap(imports, integrity)
 	if !m.Empty() {
 		hashes = append(hashes, "'"+m.Hash()+"'")
 	}

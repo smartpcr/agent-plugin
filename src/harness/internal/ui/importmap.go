@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"maps"
 	"regexp"
 	"strings"
 )
@@ -22,32 +23,57 @@ func Integrity(b []byte) string {
 // specifier (an island's tag) imports and the integrity of each module URL.
 // host/web composes it at the table swap from the same scripts whose hashes it
 // joins to the CSP, and the page layout draws Script from that table, so the two
-// cannot disagree.
+// cannot disagree. It is immutable: NewImportMap copies its maps and fixes Text,
+// and the accessors return copies, so no holder of a table generation's map can
+// change what that generation draws or the hash its policy admits.
 type ImportMap struct {
-	Imports   map[string]string `json:"imports"`
-	Integrity map[string]string `json:"integrity"`
+	imports, integrity map[string]string
+	text               string
 }
 
-// Empty reports whether m imports nothing; an empty map is not drawn.
-func (m ImportMap) Empty() bool { return len(m.Imports) == 0 }
+// emptyImportMap is the Text of the zero ImportMap.
+const emptyImportMap = `{"imports":{},"integrity":{}}`
 
-// Text is the body of m's <script type="importmap"> element: JSON with its keys
-// sorted and <, > and & escaped, so it is the same bytes on every call and can
-// never end the element.
-func (m ImportMap) Text() string {
-	out := ImportMap{Imports: map[string]string{}, Integrity: map[string]string{}}
-	for k, v := range m.Imports {
-		out.Imports[k] = v
-	}
-	for k, v := range m.Integrity {
-		out.Integrity[k] = v
-	}
-	b, err := json.Marshal(out)
+// NewImportMap is the import map of imports (specifier to URL) and integrity (URL
+// to sha384 integrity), both copied.
+func NewImportMap(imports, integrity map[string]string) ImportMap {
+	m := ImportMap{imports: maps.Clone(imports), integrity: maps.Clone(integrity)}
+	b, err := json.Marshal(struct {
+		Imports   map[string]string `json:"imports"`
+		Integrity map[string]string `json:"integrity"`
+	}{nonNil(m.imports), nonNil(m.integrity)})
 	if err != nil {
 		// Unreachable: maps of strings always marshal.
 		panic("ui: import map: " + err.Error())
 	}
-	return string(b)
+	m.text = string(b)
+	return m
+}
+
+func nonNil(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// Imports is a copy of m's specifier-to-URL map.
+func (m ImportMap) Imports() map[string]string { return nonNil(maps.Clone(m.imports)) }
+
+// Integrity is a copy of m's URL-to-integrity map.
+func (m ImportMap) Integrity() map[string]string { return nonNil(maps.Clone(m.integrity)) }
+
+// Empty reports whether m imports nothing; an empty map is not drawn.
+func (m ImportMap) Empty() bool { return len(m.imports) == 0 }
+
+// Text is the body of m's <script type="importmap"> element: JSON with its keys
+// sorted and <, > and & escaped, fixed when m was made, so it is the same bytes
+// on every call and can never end the element.
+func (m ImportMap) Text() string {
+	if m.text == "" {
+		return emptyImportMap
+	}
+	return m.text
 }
 
 // Hash is the integrity of Text, the CSP hash source that admits the inline

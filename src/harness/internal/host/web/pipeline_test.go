@@ -503,14 +503,14 @@ func TestHeaderSetGolden(t *testing.T) {
 	m := routes.ImportMap()
 	want := []string{"'" + m.Hash() + "'"}
 	for _, is := range islands {
-		if m.Imports[is.Tag] != is.Module.URL || m.Integrity[is.Module.URL] != is.Module.Integrity ||
+		if m.Imports()[is.Tag] != is.Module.URL || m.Integrity()[is.Module.URL] != is.Module.Integrity ||
 			!strings.HasPrefix(is.Module.Integrity, "sha384-") {
 			t.Errorf("import map %s lacks %s at %s with %s", m.Text(), is.Tag, is.Module.URL, is.Module.Integrity)
 		}
 		want = append(want, "'"+is.Module.Integrity+"'")
 	}
-	if len(m.Imports) != len(islands) {
-		t.Errorf("import map %s lists %d modules, want %d", m.Text(), len(m.Imports), len(islands))
+	if len(m.Imports()) != len(islands) {
+		t.Errorf("import map %s lists %d modules, want %d", m.Text(), len(m.Imports()), len(islands))
 	}
 	for _, p := range shell.PageScripts() {
 		want = append(want, "'"+p.Integrity+"'")

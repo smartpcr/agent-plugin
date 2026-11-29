@@ -57,6 +57,8 @@ const (
 	HTMX        = "htmx/htmx.min.js"
 	HTMXLicence = "htmx/LICENSE"
 	Stream      = "stream.js"
+	// Frame is the framed island loader a Frame route's document loads.
+	Frame = "frame.js"
 )
 
 // HTMXVersion is the vendored htmx release.
@@ -71,7 +73,8 @@ var manifest = []Row{
 	{Path: HTMXLicence, Hash: "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38", Bytes: 642,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE",
 		Version: HTMXVersion, Licence: "0BSD"},
-	{Path: Stream, Hash: "4769caa40f896068ed7df9f3ad28cd3bcb134e97528e52db30e6ec26810d6d5f", Bytes: 15306, Source: "dsh", Version: "2", Licence: "MIT"},
+	{Path: Stream, Hash: "56f75af52394cb8fe9d3ec147d7159f1a65e4a60d27bb42c6a56b63e89b68ec4", Bytes: 15872, Source: "dsh", Version: "3", Licence: "MIT"},
+	{Path: Frame, Hash: "8f15f4e61ab24ad8446b0411d9e53087bd5997ba1191ca967a8d07386abd16b5", Bytes: 1105, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

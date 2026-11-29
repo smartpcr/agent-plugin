@@ -2,14 +2,17 @@ package web_test
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -77,7 +80,7 @@ func TestIslandUnloadRemovesItsHash(t *testing.T) {
 	}
 	rq := ui.Req{Lang: "en"}
 	hash := "'" + gone.Module.Integrity + "'"
-	if m := routes.ImportMap(); m.Imports["dsh-gone"] == "" || !strings.Contains(routes.Policy(), hash) {
+	if m := routes.ImportMap(); m.Imports()["dsh-gone"] == "" || !strings.Contains(routes.Policy(), hash) {
 		t.Fatalf("registered island missing: map %s, policy %s", m.Text(), routes.Policy())
 	}
 	drawn := s.RenderIsland(context.Background(), rq, "dsh-gone", shell.Scope{}).String()
@@ -91,13 +94,13 @@ func TestIslandUnloadRemovesItsHash(t *testing.T) {
 
 	feature.Dispose()
 	m := routes.ImportMap()
-	if _, ok := m.Imports["dsh-gone"]; ok || strings.Contains(m.Text(), gone.Module.Integrity) {
+	if _, ok := m.Imports()["dsh-gone"]; ok || strings.Contains(m.Text(), gone.Module.Integrity) {
 		t.Errorf("import map still holds the unloaded island: %s", m.Text())
 	}
 	if strings.Contains(routes.Policy(), hash) {
 		t.Errorf("policy still holds the unloaded island's hash: %s", routes.Policy())
 	}
-	if !strings.Contains(routes.Policy(), "'"+m.Hash()+"'") || m.Imports["dsh-stay"] != stay.Module.URL {
+	if !strings.Contains(routes.Policy(), "'"+m.Hash()+"'") || m.Imports()["dsh-stay"] != stay.Module.URL {
 		t.Errorf("the staying island lost its place: map %s, policy %s", m.Text(), routes.Policy())
 	}
 	if h := s.RenderIsland(context.Background(), rq, "dsh-gone", shell.Scope{}); h.String() != "" {
@@ -142,6 +145,23 @@ func TestScriptsRefuse(t *testing.T) {
 	}); !herr.Has(err, web.ReasonTaken) {
 		t.Errorf("second dsh-one: %v", err)
 	}
+	forged := ui.Integrity([]byte("other bytes"))
+	if _, err := load(t, r, "same url", func(ctx *cordis.Context) error {
+		_, err := routes.Scripts(ctx, web.Script{Specifier: "dsh-alias", URL: good.Module.URL, Integrity: forged})
+		return err
+	}); !herr.Has(err, web.ReasonTaken) {
+		t.Errorf("a registered URL under a second integrity: %v", err)
+	}
+	if _, err := load(t, r, "same url batch", func(ctx *cordis.Context) error {
+		_, err := routes.Scripts(ctx, web.Script{Specifier: "dsh-a", URL: "/assets/x.js", Integrity: good.Module.Integrity},
+			web.Script{Specifier: "dsh-b", URL: "/assets/x.js", Integrity: forged})
+		return err
+	}); !herr.Has(err, web.ReasonTaken) {
+		t.Errorf("one URL with two integrities in a batch: %v", err)
+	}
+	if m := routes.ImportMap(); routes.Policy() != policy || len(m.Imports()) != 1 || m.Integrity()[good.Module.URL] != good.Module.Integrity {
+		t.Errorf("a conflicting integrity changed the table: %s", m.Text())
+	}
 	noFallback, badTag := testIsland("dsh-two", "two"), testIsland("Two", "two")
 	noFallback.Fallback = nil
 	framed := testIsland("dsh-three", "three")
@@ -156,5 +176,112 @@ func TestScriptsRefuse(t *testing.T) {
 	}
 	if err := shell.New().AddIsland(r, good); err == nil {
 		t.Error("an island registered without a route table")
+	}
+}
+
+// A table generation's import map cannot be changed by its holders: editing the
+// maps routes.ImportMap or ImportMapOf hands out, or the maps an ImportMap was
+// made from, leaves the text the page draws and the hash its policy admits as
+// they were composed at the swap.
+func TestImportMapIsImmutable(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	s := shell.New(shell.WithRoutes(routes), shell.WithTabIDs(func() string { return "tab" }))
+	routes.SetLayout(s.Render)
+	page := route("test.page", http.MethodGet, "/page", web.Page)
+	page.Handle = func(rq *web.Request) web.Response {
+		m := web.ImportMapOf(rq.Context())
+		m.Imports()["dsh-evil"] = "/evil.js"
+		m.Integrity()["/assets/0123456789abcdef-one.js"] = "sha384-forged"
+		return web.View(fallbackView, "main")
+	}
+	register(t, r, routes, page)
+	one := testIsland("dsh-one", "one")
+	if _, err := load(t, r, "one", func(ctx *cordis.Context) error { return s.AddIsland(ctx, one) }); err != nil {
+		t.Fatal(err)
+	}
+	text, policy := routes.ImportMap().Text(), routes.Policy()
+	held := routes.ImportMap()
+	held.Imports()["dsh-evil"] = "/evil.js"
+	held.Integrity()[one.Module.URL] = "sha384-forged"
+	src := map[string]string{"a-b": "/a.js"}
+	made := ui.NewImportMap(src, nil)
+	src["a-b"] = "/evil.js"
+	if made.Imports()["a-b"] != "/a.js" || made.Text() != `{"imports":{"a-b":"/a.js"},"integrity":{}}` {
+		t.Errorf("NewImportMap shares its argument: %s", made.Text())
+	}
+	body := serve(routes, httptest.NewRequest(http.MethodGet, "/page", nil)).Body.String()
+	if got := routes.ImportMap().Text(); got != text || held.Text() != text || routes.Policy() != policy ||
+		strings.Contains(got, "evil") || strings.Contains(got, "forged") {
+		t.Errorf("import map changed by a holder: %s, was %s", got, text)
+	}
+	if !strings.Contains(body, `<script type="importmap">`+text+`</script>`) ||
+		!strings.Contains(policy, "'"+ui.Integrity([]byte(text))+"'") {
+		t.Errorf("page and policy disagree:\n%s\n%s", body, policy)
+	}
+}
+
+// A framed island is served only by its own Frame route: registering it adds
+// GET /ui/frames/<tag> under the page policy widened by its declared additions and
+// frame-ancestors 'self', whose document holds its element and fallback, its
+// stylesheet, its module preloaded with its integrity and the frame loader, while
+// the page's policy and import map stay as they were; the page draws the element
+// with its fallback and data-frame, and unloading the owner removes the route
+// (DH-D-UICORE-4, DH-T-UICORE-7).
+func TestFramedIslandHasItsOwnFrameRoute(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	s := shell.New(shell.WithRoutes(routes))
+	if _, err := load(t, r, "page scripts", func(ctx *cordis.Context) error {
+		_, err := routes.Scripts(ctx, shell.PageScripts()...)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	policy, imports := routes.Policy(), routes.ImportMap().Text()
+	framed := testIsland("dsh-framed", "framed")
+	framed.Policy = web.FramePolicy{"worker-src blob:"}
+	framed.Stylesheet = "/assets/0123456789abcdef-framed.css"
+	owner, err := load(t, r, "framed", func(ctx *cordis.Context) error { return s.AddIsland(ctx, framed) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes.Policy() != policy || routes.ImportMap().Text() != imports || strings.Contains(routes.Policy(), "worker-src") {
+		t.Errorf("a framed island widened the page: %s, %s", routes.Policy(), routes.ImportMap().Text())
+	}
+	var frames []web.Info
+	for _, in := range routes.List() {
+		if in.Kind == web.Frame {
+			frames = append(frames, in)
+		}
+	}
+	if len(frames) != 1 || frames[0].Name != "ui.frame.dsh-framed" || frames[0].Pattern != shell.FramePath("dsh-framed") {
+		t.Fatalf("frame routes %+v", frames)
+	}
+	rec := serve(routes, httptest.NewRequest(http.MethodGet, "/ui/frames/dsh-framed", nil))
+	csp, body := rec.Header().Get(web.HeaderCSP), html.UnescapeString(rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(csp, "worker-src blob:") || !strings.Contains(csp, "frame-ancestors 'self'") ||
+		scriptHashes(csp) == nil || !slices.Equal(scriptHashes(csp), scriptHashes(policy)) {
+		t.Errorf("frame %d under %q", rec.Code, csp)
+	}
+	for _, want := range []string{
+		`<link rel="stylesheet" href="` + framed.Stylesheet + `">`,
+		`<link rel="modulepreload" href="` + framed.Module.URL + `" integrity="` + framed.Module.Integrity + `">`,
+		`<script src="` + assets.URL(assets.Frame) + `" integrity="` + assets.Integrity(assets.Frame) + `" defer></script>`,
+		`<dsh-framed data-island="" data-module="` + framed.Module.URL + `"><p class="fallback">fallback framed</p></dsh-framed>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("frame document lacks %s:\n%s", want, body)
+		}
+	}
+	rq := ui.Req{Lang: "en"}
+	if h := s.RenderIsland(context.Background(), rq, "dsh-framed", shell.Scope{}).String(); h !=
+		`<dsh-framed data-island="" data-frame="/ui/frames/dsh-framed"><p class="fallback">fallback framed</p></dsh-framed>` {
+		t.Errorf("page draws the framed island as %q", h)
+	}
+	owner.Dispose()
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/ui/frames/dsh-framed", nil)); rec.Code != http.StatusNotFound {
+		t.Errorf("frame after unload: %d", rec.Code)
+	}
+	if h := s.RenderIsland(context.Background(), rq, "dsh-framed", shell.Scope{}); h.String() != "" {
+		t.Errorf("unloaded framed island still drawn: %q", h)
 	}
 }

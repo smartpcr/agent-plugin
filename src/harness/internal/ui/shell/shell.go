@@ -460,11 +460,11 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
 		ImportMap: web.ImportMapOf(ctx).Script(),
-		Head:    s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
-		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
-		Nav:     s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
-		Header:  s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
-		Aside:   s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
+		Head:      s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
+		Notices:   s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
+		Nav:       s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
+		Header:    s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
+		Aside:     s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
 	})
 	if err != nil {
 		return err

@@ -65,6 +65,7 @@ func (r *Routes) Scripts(owner *cordis.Context, list ...Script) (*cordis.EffectH
 		return nil, herr.New(ReasonInvalid, "no script to register")
 	}
 	specs := map[string]bool{}
+	urls := map[string]string{}
 	label := make([]string, 0, len(list))
 	for _, s := range list {
 		if err := s.check(); err != nil {
@@ -76,6 +77,10 @@ func (r *Routes) Scripts(owner *cordis.Context, list ...Script) (*cordis.EffectH
 			}
 			specs[s.Specifier] = true
 		}
+		if v, ok := urls[s.URL]; ok && v != s.Integrity {
+			return nil, herr.Newf(ReasonTaken, "script %s is declared with integrity %s and %s", s.URL, v, s.Integrity)
+		}
+		urls[s.URL] = s.Integrity
 		label = append(label, s.URL)
 	}
 	return owner.Effect("web scripts "+strings.Join(label, ","), func() (cordis.Disposer, error) {
@@ -83,8 +88,16 @@ func (r *Routes) Scripts(owner *cordis.Context, list ...Script) (*cordis.EffectH
 		if err := r.swapScripts(func(cur []*script) ([]*script, error) {
 			next := slices.Clone(cur)
 			for _, s := range list {
-				if s.Specifier != "" && slices.ContainsFunc(cur, func(c *script) bool { return c.Specifier == s.Specifier }) {
-					return nil, herr.Newf(ReasonTaken, "module %q is already registered", s.Specifier)
+				for _, c := range cur {
+					switch {
+					case s.Specifier != "" && c.Specifier == s.Specifier:
+						return nil, herr.Newf(ReasonTaken, "module %q is already registered", s.Specifier)
+					case c.URL == s.URL && c.Integrity != s.Integrity:
+						// One URL has one integrity: the import map keys integrity
+						// by URL, so a second value would leave the CSP and the map
+						// naming different bytes.
+						return nil, herr.Newf(ReasonTaken, "script %s is already registered with integrity %s", s.URL, c.Integrity)
+					}
 				}
 				next = append(next, &script{Script: s, owner: id})
 			}
@@ -117,7 +130,8 @@ func (r *Routes) swapScripts(edit func([]*script) ([]*script, error)) error {
 	return nil
 }
 
-// ImportMap is the import map of the current table, composed with Policy.
+// ImportMap is the import map of the current table, composed with Policy. It is
+// immutable (ui.ImportMap), so its holder cannot change what the table draws.
 func (r *Routes) ImportMap() ui.ImportMap { return r.table.Load().importMap }
 
 // generationKey carries the table generation a request is dispatched over.

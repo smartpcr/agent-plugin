@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
@@ -25,10 +28,13 @@ func AssetModule(p string) Module { return Module{URL: assets.URL(p), Integrity:
 // Island is a small browser widget (DH-D-UICORE-4, C68): a custom element Tag
 // whose class is the default export of Module, loaded only when the element is
 // shown. Stylesheet is a local URL the loader adds with it, "" for none. Policy
-// is a framed island's additions to the page policy (its Frame route declares the
-// same); empty for an island drawn in the page. Fallback is the server-rendered
-// content the element holds, so the page works without the module (M3-C-4); it is
-// required.
+// is a framed island's additions to the page policy, entries of A19's closed list;
+// empty for an island drawn in the page. A framed island is served only by its
+// own Frame route, GET /ui/frames/<tag> (ui.frame.<tag>), whose document carries
+// the policy with the module, the stylesheet and the frame loader; its module
+// never joins the page's import map or policy, so the page's policy is not
+// widened. Fallback is the server-rendered content the element holds, so the
+// page works without the module (M3-C-4); it is required.
 type Island struct {
 	Tag        string
 	Module     Module
@@ -74,8 +80,15 @@ func (is Island) check() error {
 	return errors.Join(errs...)
 }
 
-// AddIsland registers is as effects of owner: its module joins the route table's
-// import map and page policy in one swap, then the shell draws it. Unloading owner
+// framed reports whether is runs in a frame of its own.
+func (is Island) framed() bool { return len(is.Policy) > 0 }
+
+// FramePath is the path of the Frame route of the framed island tag.
+func FramePath(tag string) string { return "/ui/frames/" + tag }
+
+// AddIsland registers is as effects of owner: an unframed island's module joins
+// the route table's import map and page policy in one swap, a framed island's
+// Frame route is added with its policy, then the shell draws it. Unloading owner
 // removes both, so the next page has neither its hash nor its fallback (F8).
 func (s *shell) AddIsland(owner *cordis.Context, is Island) error {
 	if err := is.check(); err != nil {
@@ -90,11 +103,20 @@ func (s *shell) AddIsland(owner *cordis.Context, is Island) error {
 	if taken {
 		return fmt.Errorf("shell: island %q is already registered", is.Tag)
 	}
-	mod, err := s.routes.Scripts(owner, web.Script{Specifier: is.Tag, URL: is.Module.URL, Integrity: is.Module.Integrity})
+	is.Policy = slices.Clone(is.Policy)
+	var mod *cordis.EffectHandle
+	var err error
+	if is.framed() {
+		mod, err = s.routes.Handle(owner, web.Route{
+			Name: "ui.frame." + is.Tag, Method: http.MethodGet, Pattern: FramePath(is.Tag),
+			Access: access.Admitted(), Kind: web.Frame, Policy: is.Policy, Handle: s.frame(is.Tag),
+		})
+	} else {
+		mod, err = s.routes.Scripts(owner, web.Script{Specifier: is.Tag, URL: is.Module.URL, Integrity: is.Module.Integrity})
+	}
 	if err != nil {
 		return err
 	}
-	is.Policy = slices.Clone(is.Policy)
 	_, err = owner.Effect("island "+is.Tag, func() (cordis.Disposer, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -132,37 +154,85 @@ func (s *shell) Islands() []Placed {
 }
 
 // RenderIsland draws island tag for sc: the custom element holding its fallback,
-// marked data-island for the loader. An island not registered draws nothing; a
-// fallback that fails or panics draws the unavailable notice inside the element.
-func (s *shell) RenderIsland(ctx context.Context, rq ui.Req, tag string, sc Scope) (out ui.SafeHTML) {
+// marked data-island for the loader, and for a framed island data-frame naming
+// its Frame route, which the loader mounts as an iframe when it is shown. An
+// island not registered draws nothing; a fallback that fails or panics draws the
+// unavailable notice inside the element.
+func (s *shell) RenderIsland(ctx context.Context, rq ui.Req, tag string, sc Scope) ui.SafeHTML {
 	s.mu.Lock()
 	p, ok := s.islands[tag]
 	s.mu.Unlock()
 	if !ok {
 		return ui.SafeHTML{}
 	}
+	attrs := []ui.Attr{{Name: "data-island", Value: ""}}
+	switch {
+	case p.framed():
+		attrs = append(attrs, ui.Attr{Name: "data-frame", Value: FramePath(tag)})
+	case p.Stylesheet != "":
+		attrs = append(attrs, ui.Attr{Name: "data-stylesheet", Value: p.Stylesheet})
+	}
+	return s.element(ctx, rq, p, sc, attrs)
+}
+
+// element is p's custom element with attrs around its fallback for sc.
+func (s *shell) element(ctx context.Context, rq ui.Req, p *Placed, sc Scope, attrs []ui.Attr) ui.SafeHTML {
 	fallback := func() (h ui.SafeHTML) {
 		defer func() {
 			if v := recover(); v != nil {
-				s.log("shell: island %q fallback panicked: %v", tag, v)
-				h, _ = unavailableView.HTML(rq, tag)
+				s.log("shell: island %q fallback panicked: %v", p.Tag, v)
+				h, _ = unavailableView.HTML(rq, p.Tag)
 			}
 		}()
 		h, err := p.Fallback(ctx, rq, sc)
 		if err != nil {
-			s.log("shell: island %q fallback failed: %v", tag, err)
-			h, _ = unavailableView.HTML(rq, tag)
+			s.log("shell: island %q fallback failed: %v", p.Tag, err)
+			h, _ = unavailableView.HTML(rq, p.Tag)
 		}
 		return h
 	}()
-	attrs := []ui.Attr{{Name: "data-island", Value: ""}}
-	if p.Stylesheet != "" {
-		attrs = append(attrs, ui.Attr{Name: "data-stylesheet", Value: p.Stylesheet})
-	}
-	h, err := ui.CustomElement(tag, attrs, fallback)
+	h, err := ui.CustomElement(p.Tag, attrs, fallback)
 	if err != nil {
 		// Unreachable: AddIsland checked the tag.
 		return fallback
 	}
 	return h
+}
+
+// frameDoc is the data of a framed island's document.
+type frameDoc struct {
+	Env                     ui.Req
+	Tag, Stylesheet         string
+	Module, Integrity       string
+	Loader, LoaderIntegrity string
+	Element                 ui.SafeHTML
+}
+
+var frameView = ui.Register[frameDoc]("shell.frame", template.Must(ui.Template("shell.frame").Parse(
+	`{{define "shell.frame"}}<!doctype html>
+<html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
+<head><meta charset="utf-8"><title>{{.Tag}}</title>{{with .Stylesheet}}<link rel="stylesheet" href="{{.}}">{{end}}<link rel="modulepreload" href="{{.Module}}" integrity="{{.Integrity}}"><script src="{{.Loader}}" integrity="{{.LoaderIntegrity}}" defer></script></head>
+<body>{{.Element.HTML}}</body>
+</html>
+{{end}}`)))
+
+// frame is the handler of tag's Frame route: a minimal document holding the
+// island's element and fallback, its stylesheet, its module preloaded with its
+// integrity and the frame loader, served under the route's frame policy. The
+// element carries data-module, which the frame loader imports.
+func (s *shell) frame(tag string) func(*web.Request) web.Response {
+	return func(rq *web.Request) web.Response {
+		s.mu.Lock()
+		p, ok := s.islands[tag]
+		s.mu.Unlock()
+		if !ok {
+			return web.View(unavailableView, tag)
+		}
+		env := rq.Env()
+		el := s.element(rq.Context(), env, p, Scope{}, []ui.Attr{{Name: "data-island", Value: ""}, {Name: "data-module", Value: p.Module.URL}})
+		return web.View(frameView, frameDoc{
+			Env: env, Tag: tag, Stylesheet: p.Stylesheet, Module: p.Module.URL, Integrity: p.Module.Integrity,
+			Loader: assets.URL(assets.Frame), LoaderIntegrity: assets.Integrity(assets.Frame), Element: el,
+		})
+	}
 }

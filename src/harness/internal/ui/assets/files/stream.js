@@ -415,7 +415,10 @@
 // element is shown: an IntersectionObserver waits for it to enter the viewport,
 // then the loader adds its stylesheet and imports the module by the element's
 // tag, a bare specifier the page's import map resolves to a hashed URL with its
-// sha384 integrity. The module's default export is the element's class.
+// sha384 integrity. The module's default export is the element's class. A
+// failed import leaves the fallback and keeps the element watched, so the import
+// is retried when the element next appears. A framed island (data-frame) is
+// mounted instead as an iframe of its own Frame route, under its frame policy.
 (() => {
   'use strict';
 
@@ -424,10 +427,21 @@
   }
   const loading = new Map();
   const seen = new WeakSet();
+  // show starts el and reports whether it needs watching no more.
   const show = (el) => {
     const tag = el.localName;
-    if (customElements.get(tag) || loading.has(tag)) {
-      return;
+    if (el.dataset.frame) {
+      const f = document.createElement('iframe');
+      f.src = el.dataset.frame;
+      f.title = tag;
+      el.replaceChildren(f);
+      return true;
+    }
+    if (customElements.get(tag)) {
+      return true;
+    }
+    if (loading.has(tag)) {
+      return false;
     }
     const css = el.dataset.stylesheet;
     if (css && !document.querySelector('link[data-island-style="' + tag + '"]')) {
@@ -442,16 +456,17 @@
         customElements.define(tag, m.default);
       }
     }).catch(() => {
-      // The fallback stays; a later sighting tries again.
+      // The fallback stays; the next sighting tries again.
       loading.delete(tag);
+      seen.delete(el);
     }));
+    return false;
   };
   const watch = typeof window.IntersectionObserver === 'function'
     ? new IntersectionObserver((entries) => {
       for (const e of entries) {
-        if (e.isIntersecting) {
+        if (e.isIntersecting && show(e.target)) {
           watch.unobserve(e.target);
-          show(e.target);
         }
       }
     })
