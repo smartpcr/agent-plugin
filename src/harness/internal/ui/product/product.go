@@ -137,7 +137,8 @@ var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.
 //     a page loads nothing from another origin, another local path, or under
 //     Mount by a name no row has;
 //   - each vendored file (a row whose source is not this project's) has a
-//     licence file beside it, which the manifest so references;
+//     licence file beside it whose row matches its embedded bytes and names
+//     the same licence as the vendored row;
 //   - each file is referenced by a page or, as a licence, by the manifest;
 //   - no file is a source map or names one, and no body names an http:// or
 //     https:// address other than an XML namespace;
@@ -214,7 +215,16 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 			fail("vendored %s has no licence file beside it", r.Path)
 			continue
 		}
-		referenced[rows[i].Path] = true
+		l := rows[i]
+		if b, ok := files[l.Path]; !ok || l.Hash != assets.Sum(b) || l.Bytes != int64(len(b)) {
+			fail("vendored %s's licence file %s does not match its manifest row", r.Path, l.Path)
+			continue
+		}
+		if l.Licence != r.Licence {
+			fail("vendored %s names licence %q but its licence file %s names %q", r.Path, r.Licence, l.Path, l.Licence)
+			continue
+		}
+		referenced[l.Path] = true
 	}
 
 	for _, p := range order {
