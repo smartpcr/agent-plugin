@@ -75,12 +75,12 @@ type Store struct {
 	mu       sync.Mutex
 	mem      map[string]json.RawMessage // the memory store's rows
 	declared map[string]*decl           // name -> its current declaration
-	logged   map[string]bool            // row and value already reported
+	logged   map[string]string          // row -> the last bad value reported for it
 }
 
 func newStore(opts []Option) *Store {
 	s := &Store{log: func(string, ...any) {}, onChange: func(string) {}, cancel: func() {},
-		declared: map[string]*decl{}, logged: map[string]bool{}}
+		declared: map[string]*decl{}, logged: map[string]string{}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -97,6 +97,7 @@ func Open(ctx context.Context, db kv.DB, opts ...Option) (*Store, error) {
 	}
 	s.ns = ns
 	s.cancel = ns.Subscribe(func(c kv.Change) {
+		s.unreport(c.Key)
 		if name, ok := nameOf(c.Key); ok {
 			s.changed(name)
 		}
@@ -175,10 +176,15 @@ func (s *Store) get(row string) (json.RawMessage, bool, error) {
 
 func (s *Store) put(ctx context.Context, row string, raw json.RawMessage) error {
 	if s.ns != nil {
-		return s.ns.Update(ctx, func(tx *kv.Txn[json.RawMessage]) error { return tx.Put(row, raw) })
+		err := s.ns.Update(ctx, func(tx *kv.Txn[json.RawMessage]) error { return tx.Put(row, raw) })
+		if err == nil {
+			s.unreport(row)
+		}
+		return err
 	}
 	s.mu.Lock()
 	s.mem[row] = raw
+	delete(s.logged, row)
 	s.mu.Unlock()
 	if name, ok := nameOf(row); ok {
 		s.changed(name)
@@ -187,15 +193,24 @@ func (s *Store) put(ctx context.Context, row string, raw json.RawMessage) error 
 }
 
 // report logs once per row and value that a stored value reads as its default.
+// Only the last bad value of each row is remembered, and a rewrite of the row
+// drops it, so the record stays bounded by the number of rows.
 func (s *Store) report(row string, raw json.RawMessage, typ string, err error) {
-	k := row + "\x00" + string(raw)
 	s.mu.Lock()
-	seen := s.logged[k]
-	s.logged[k] = true
+	last, had := s.logged[row]
+	seen := had && last == string(raw)
+	s.logged[row] = string(raw)
 	s.mu.Unlock()
 	if !seen {
 		s.log("ui.prefs: %s: the stored value %s is not a valid %s (%v): using the default", row, raw, typ, err)
 	}
+}
+
+// unreport forgets the bad value reported for row, which was rewritten.
+func (s *Store) unreport(row string) {
+	s.mu.Lock()
+	delete(s.logged, row)
+	s.mu.Unlock()
 }
 
 // decl is one declaration of a name; a name declared again is a new decl, so a
