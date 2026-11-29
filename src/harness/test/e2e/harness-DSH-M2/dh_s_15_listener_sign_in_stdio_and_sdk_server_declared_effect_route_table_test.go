@@ -34,9 +34,23 @@ func (p drtPeer) FormToken() string           { return "" }
 
 var drtWildcard = regexp.MustCompile(`\{([^{}]*)\}`)
 
-// drtRoute declares name as "METHOD PATTERN" with effect, its Params being the
-// pattern's wildcards.
-func drtRoute(name, request string, effect web.Effect, serve http.Handler) (web.Route, error) {
+// drtKind maps an M2 effect onto the M3 kind: read is a Page, change an Action,
+// stream a Stream. No effect is a route with no access rule and no kind, which
+// registration refuses as undeclared.
+func drtKind(effect string) web.Kind {
+	switch effect {
+	case "read":
+		return web.Page
+	case "change":
+		return web.Action
+	}
+	return web.Kind(effect)
+}
+
+// drtRoute declares name as "METHOD PATTERN" with kind, the pattern's wildcards
+// named as opaque parameters of an On rule (an owner rule without wildcards). The
+// empty kind declares no rule either.
+func drtRoute(name, request string, kind web.Kind, handle func(*web.Request) web.Response) (web.Route, error) {
 	method, pattern, ok := strings.Cut(request, " ")
 	if !ok {
 		return web.Route{}, fmt.Errorf("route %q: want METHOD PATTERN", request)
@@ -47,10 +61,21 @@ func drtRoute(name, request string, effect web.Effect, serve http.Handler) (web.
 			params = append(params, p)
 		}
 	}
-	if serve == nil {
-		serve = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, name) })
+	if handle == nil {
+		handle = func(*web.Request) web.Response { return web.Bytes("text/plain", strings.NewReader(name)) }
 	}
-	return web.Route{Name: name, Method: method, Pattern: pattern, Effect: effect, Params: params, Serve: serve}, nil
+	rule := access.Owner()
+	if len(params) > 0 {
+		from := make([]access.From, 0, len(params))
+		for _, p := range params {
+			from = append(from, access.Opaque(p))
+		}
+		rule = access.On(from...)
+	}
+	if kind == "" {
+		rule = access.Rule{}
+	}
+	return web.Route{Name: name, Method: method, Pattern: pattern, Access: rule, Kind: kind, Handle: handle}, nil
 }
 
 type drtState struct {
@@ -104,7 +129,7 @@ func (s *drtState) close() {
 
 func (s *drtState) emptyTable() error {
 	s.newRoot()
-	s.routes = web.New(web.Config{}, nil)
+	s.routes = web.New(web.Config{}, web.Options{})
 	if got := s.routes.List(); len(got) != 0 {
 		return fmt.Errorf("new table lists %v, want none", got)
 	}
@@ -120,7 +145,7 @@ func (s *drtState) register(decls ...web.Route) (*cordis.Fiber, error) {
 }
 
 func (s *drtState) registered(name, request, effect string) error {
-	r, err := drtRoute(name, request, web.Effect(effect), nil)
+	r, err := drtRoute(name, request, drtKind(effect), nil)
 	if err != nil {
 		return err
 	}
@@ -132,7 +157,7 @@ func (s *drtState) registered(name, request, effect string) error {
 }
 
 func (s *drtState) registersMixed(n1, r1, e1, n2, r2 string) error {
-	a, err := drtRoute(n1, r1, web.Effect(e1), nil)
+	a, err := drtRoute(n1, r1, drtKind(e1), nil)
 	if err != nil {
 		return err
 	}
@@ -223,22 +248,30 @@ func (s *drtState) loadHost(bind string) error {
 
 func (s *drtState) registeredSlow(name, request, effect string) error {
 	s.started, s.cause = make(chan struct{}), make(chan error, 1)
-	slow := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		s.pathID.Store(req.PathValue("id"))
-		if p, ok := listen.PeerFrom(req.Context()); ok && p != nil {
+	// The slow route answers its status before its handler ends, which in M3 only a
+	// Stream route does (Hijack); the M2 "read" effect is kept in the feature.
+	slow := func(rq *web.Request) web.Response {
+		s.pathID.Store(rq.Param("id"))
+		if p := rq.Peer(); p != nil {
 			s.peerID.Store(p.ID())
 		}
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		close(s.started)
-		select {
-		case <-req.Context().Done():
-			s.cause <- context.Cause(req.Context())
-		case <-time.After(10 * time.Second):
-			s.cause <- errors.New("not cancelled")
-		}
-	})
-	r, err := drtRoute(name, request, web.Effect(effect), slow)
+		return web.Hijack(func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			close(s.started)
+			select {
+			case <-rq.Context().Done():
+				s.cause <- context.Cause(rq.Context())
+			case <-time.After(10 * time.Second):
+				s.cause <- errors.New("not cancelled")
+			}
+		})
+	}
+	kind := drtKind(effect)
+	if kind == web.Page {
+		kind = web.Stream
+	}
+	r, err := drtRoute(name, request, kind, slow)
 	if err != nil {
 		return err
 	}

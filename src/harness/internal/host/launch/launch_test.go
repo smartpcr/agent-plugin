@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
@@ -115,6 +116,7 @@ func listening(t *testing.T, runDir string, term *syncBuf, op *opener) (*cordis.
 		t.Fatal(err)
 	}
 	use(t, r, listen.Component, listen.Config{Port: new(uint16(0))})
+	use(t, r, web.Component, web.Config{})
 	use(t, r, auth.Component, auth.Config{})
 	f := use(t, r, launch.Component, launch.Config{RunDir: runDir, Profile: "web", Version: "test"})
 	return r, f
