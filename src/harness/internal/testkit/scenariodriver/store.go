@@ -439,17 +439,40 @@ func requestsDir(root, proc string) string {
 	return filepath.Join(StateDir(root), proc+".replay", "requests")
 }
 
-// Requests are the model request bodies proc's host actually sent, in the order
-// sent, one compact JSON document each: the captures llm.replay wrote. Every
-// session of proc shares the route, so they are the requests of the one session
-// a STORE scenario drives on it. A route with no capture (serve without
-// --replay) is refused as driver/no-capture rather than answered from the log.
-func Requests(root, proc string) ([]string, error) {
-	dir := requestsDir(root, proc)
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, Refusef("driver/no-capture", "proc %s records no model requests (%s is absent; serve it with --replay)", proc, dir)
+// Requests are the model requests proc's host actually sent, in the order
+// sent, one compact JSON document each, read from the capture of proc's serve:
+//   - serve --insert llm.testkit-claude-code: the ClaudeRequest records of the
+//     recording proxy, every request since the first serve of proc (a restarted
+//     serve appends). With session set, only the requests whose client session id
+//     session's log records as one of its attempts, so another session's
+//     requests are left out; an attempt the host died during, which the log
+//     never records, is listed only without session.
+//   - serve --replay: the bodies llm.replay wrote. They carry no session, so
+//     session does not filter them: every session of proc shares that route.
+//
+// A proc with neither capture is refused as driver/no-capture rather than
+// answered from the log.
+func Requests(ctx context.Context, root, proc, session string) ([]string, error) {
+	if lines, err := captures(claudeRequestsDir(root, proc)); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil || session == "" {
+			return lines, err
+		}
+		sids, err := clientSessions(ctx, root, session)
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(lines, func(l string) bool { return !sids[claudeSessionOf(l)] }), nil
 	}
+	lines, err := captures(requestsDir(root, proc))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, Refusef("driver/no-capture", "proc %s records no model requests (serve it with --replay or --insert %s)", proc, ClaudeCodeItem)
+	}
+	return lines, err
+}
+
+// captures are the NNN.json documents of dir in numeric order, compacted.
+func captures(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}

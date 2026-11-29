@@ -38,6 +38,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "usage: dsh-scenario-driver <%s> [flags]\n", strings.Join(Verbs, "|"))
 		return ExitUsage
 	}
+	if isClaudeProxy(args) {
+		return claudeProxy(args, os.Stdin, stderr)
+	}
 	verb := args[0]
 	if verb == "fs3-edit" {
 		return editMain(args[1:], stderr)
@@ -150,7 +153,7 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
 		}
-		return Requests(root, proc)
+		return Requests(ctx, root, proc, session)
 	}
 	if err := needs(verb, map[string]string{"session": session}); err != nil {
 		return nil, err

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -471,7 +472,7 @@ var placeholder = regexp.MustCompile(`\{[a-z]+\}`)
 // placeholders expanded the way the scenarios expand them ({home} with a space
 // and shell metacharacters), runs through the platform shell with the driver
 // directory first on PATH, finds the driver by name and exits 0 with its
-// documented lines. STORE2_START alone is not run: it needs a signed-in claude.
+// documented lines. STORE2_START, which needs claude, runs in the next test over a stand-in.
 func TestCommittedTemplatesRunThroughTheHostShell(t *testing.T) {
 	dsh := dshbin.Path(t, "testhook")
 	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
@@ -583,6 +584,178 @@ func TestCommittedTemplatesRunThroughTheHostShell(t *testing.T) {
 			t.Errorf("%s was not run", name)
 		}
 	}
+}
+
+// E2E-G2-09d, DH-E-STORE-2's request capture: the committed STORE2 templates
+// start the claude-code route with the driver's recording proxy as its client,
+// over a sign-in-free stand-in installed as claude on PATH. REQUEST lists each
+// session's requests alone, in the order sent, across a kill, restart and
+// resume, and each is what the client itself received (the stand-in's record).
+func TestStore2TemplatesCaptureEachSessionsClaudeRequestsAcrossARestart(t *testing.T) {
+	dsh := dshbin.Path(t, "testhook")
+	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
+	standin := dshbin.Program(t, "./internal/testkit/claudestandin/cmd/claude-standin", "e2e")
+	mod, err := dshbin.ModuleDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, record := t.TempDir(), t.TempDir()
+	data, err := os.ReadFile(standin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "claude"+filepath.Ext(standin)), data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, ws := filepath.Join(dir, "home"), filepath.Join(dir, "workspace")
+	if err := home.Ensure(home.New(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tm, _ := committedTemplates(t)
+	sep := string(os.PathListSeparator)
+	env := []string{"PATH=" + bin + sep + filepath.Dir(drv) + sep + os.Getenv("PATH"), "DSH_BIN=" + dsh,
+		"STANDIN_FIXTURE=" + filepath.Join(mod, "internal", "llm", "provider", "claudecode", "testdata", "text.jsonl"),
+		"STANDIN_RECORD=" + record}
+	shellEnv := subprocess.Env(os.Environ())
+	line := func(name, session, prompt string) []string {
+		t.Helper()
+		v := tm[name]
+		for k, x := range map[string]string{"home": root, "workspace": ws, "session": session, "prompt": prompt, "route": "claude-code", "model": "sonnet"} {
+			v = strings.ReplaceAll(v, "{"+k+"}", x)
+		}
+		if v == "" || placeholder.MatchString(v) {
+			t.Fatalf("%s expands to %q", name, v)
+		}
+		return shellArgv(t, v, shellEnv)
+	}
+	step := func(name, session, prompt string) string {
+		t.Helper()
+		h, err := launcher.Run(t, stepWithin, launcher.Program{Argv: line(name, session, prompt), Env: env})
+		out := h.Stdout.String() + h.Stderr.String()
+		if err != nil || h.Process.ExitCode() != ExitOK {
+			t.Fatalf("%s: %v exit %d\n%s", name, err, h.Process.ExitCode(), out)
+		}
+		return out
+	}
+	var host *launcher.Host
+	start := func() {
+		t.Helper()
+		_ = os.Remove(StatePath(root, "host"))
+		host = launcher.Spawn(t, launcher.Program{Argv: line("DSH_SCENARIO_STORE2_START", "", ""), Env: env})
+		wait, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		procwait.Until(wait, t, func() bool { _, err := ReadState(root, "host"); return err == nil })
+	}
+	kill := func() {
+		t.Helper()
+		step("DSH_SCENARIO_STORE2_KILL", "", "")
+		if !host.Await(30 * time.Second) {
+			t.Fatalf("the host did not exit after the kill; stderr:\n%s", host.Stderr.String())
+		}
+	}
+	t.Cleanup(func() {
+		if t.Failed() && host != nil {
+			t.Logf("serve stderr:\n%s", host.Stderr.String())
+		}
+	})
+	// requests waits for session's n-th request (the host's state: polled).
+	requests := func(session string, n int) []ClaudeRequest {
+		t.Helper()
+		var lines []string
+		wait, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		if err := procwait.Poll(wait, func() bool {
+			lines = nonEmpty(step("DSH_SCENARIO_STORE2_REQUEST", session, ""))
+			return len(lines) >= n
+		}); err != nil {
+			var types []string
+			recs, lerr := readLog(t.Context(), root, session)
+			for _, r := range recs {
+				types = append(types, r.Type+" "+r.Payload)
+			}
+			t.Fatalf("%s: %d of %d requests: %v\nlog %v (%v)\ncaptures %v", session, len(lines), n, err, types, lerr, files(t, claudeRequestsDir(root, "host")))
+		}
+		out := make([]ClaudeRequest, len(lines))
+		for i, l := range lines {
+			if err := json.Unmarshal([]byte(l), &out[i]); err != nil || out[i].SessionID == "" {
+				t.Fatalf("request line %d of %s is no ClaudeRequest (%v): %s", i, session, err, l)
+			}
+		}
+		if len(out) != n {
+			t.Fatalf("%s has %d requests, want %d", session, len(out), n)
+		}
+		return out
+	}
+	// seen checks r is the run the stand-in last received.
+	seen := func(r ClaudeRequest) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(record, "seen.json"))
+		var s struct {
+			Args  []string
+			Stdin string
+		}
+		if err != nil || json.Unmarshal(raw, &s) != nil || !slices.Equal(s.Args, r.Args) || s.Stdin != r.Stdin {
+			t.Fatalf("the capture is not what the client received (%v):\ncaptured %q %q\nreceived %s", err, r.Args, r.Stdin, raw)
+		}
+	}
+	sessionOf := func(out string) string {
+		t.Helper()
+		m := regexp.MustCompile(`(?m)^session=(\S+)\s*$`).FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("prompt printed %q, want session=<id>", out)
+		}
+		return m[1]
+	}
+
+	start()
+	a := sessionOf(step("DSH_SCENARIO_STORE2_PROMPT", "", "alpha one"))
+	a1 := requests(a, 1)[0]
+	b := sessionOf(step("DSH_SCENARIO_STORE2_PROMPT", "", "beta one"))
+	b1 := requests(b, 1)[0]
+	seen(b1)
+	if !strings.Contains(a1.Stdin, "alpha one") || strings.Contains(a1.Stdin, "beta one") || !strings.Contains(b1.Stdin, "beta one") || strings.Contains(b1.Stdin, "alpha one") {
+		t.Fatalf("a request carries the other session's prompt:\n%s: %q\n%s: %q", a, a1.Stdin, b, b1.Stdin)
+	}
+	if a1.Files[claudecode.SystemFile] == "" {
+		t.Errorf("the capture lacks the attempt's system prompt file: %v", a1.Files)
+	}
+	kill()
+
+	start()
+	step("DSH_SCENARIO_STORE2_RESUME", a, "")
+	step("DSH_SCENARIO_STORE2_PROMPT", a, "alpha two")
+	ra := requests(a, 2)
+	seen(ra[1])
+	if ra[0].SessionID != a1.SessionID || ra[1].SessionID == a1.SessionID || !strings.Contains(ra[1].Stdin, "alpha one") || !strings.Contains(ra[1].Stdin, "alpha two") {
+		t.Fatalf("the resumed session's second request does not follow its first:\n%q\n%q", ra[0].Stdin, ra[1].Stdin)
+	}
+	if rb := requests(b, 1); rb[0].SessionID != b1.SessionID {
+		t.Fatalf("%s's requests changed after %s resumed: %v", b, a, rb)
+	}
+	all := nonEmpty(runDriver(t, ExitOK, drv, "requests", "--home", root, "--proc", "host"))
+	var order []string
+	for _, l := range all {
+		order = append(order, claudeSessionOf(l))
+	}
+	if want := []string{a1.SessionID, b1.SessionID, ra[1].SessionID}; !slices.Equal(order, want) {
+		t.Fatalf("the proc's requests are in the order %v, want %v", order, want)
+	}
+	kill()
+}
+
+// nonEmpty are out's lines that hold more than space.
+func nonEmpty(out string) []string {
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
 }
 
 // DH-E-FS-3's editor: the committed script, installed on PATH beside the driver

@@ -233,22 +233,6 @@ func resolveBin(bin string, env subprocess.Env) (string, error) {
 	return subprocess.Lookup(bin, env)
 }
 
-// writeClaudeLayer writes {home}.driver/{proc}.claude.yml, inserting
-// llm.testkit-claude-code over the claude program on PATH.
-func writeClaudeLayer(root, proc string, env subprocess.Env) (string, error) {
-	claude, err := subprocess.Lookup("claude", env)
-	if err != nil {
-		return "", Refusef("driver/no-claude", "--insert "+ClaudeCodeItem+" needs claude on PATH: %v", err)
-	}
-	quoted, _ := json.Marshal(claude)
-	text := "- insert:\n    - id: claude\n      name: " + ClaudeCodeItem + "\n      config:\n        program: " + string(quoted) + "\n"
-	path := filepath.Join(StateDir(root), proc+".claude.yml")
-	if err := writeFile(path, []byte(text)); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
 func writeFile(path string, data []byte) error {
 	if err := home.EnsurePrivateDir(filepath.Dir(path)); err != nil {
 		return err

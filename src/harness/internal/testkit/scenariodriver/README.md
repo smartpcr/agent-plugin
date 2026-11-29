@@ -42,8 +42,15 @@ over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
   and its layer. When `--route` is not given, it also selects that route
   (`drv`/`replay`).
 - `--insert llm.testkit-claude-code` writes a layer for the Claude Code route
-  item, using the `claude` it finds on PATH. No committed file names a host
-  path.
+  item. Its client is the driver itself, acting as a recording proxy: started by
+  the route with `SCENARIODRIVER_CLAUDE_PROGRAM` (the `claude` found on PATH,
+  a `.cmd` shim included) and `SCENARIODRIVER_CLAUDE_RECORD` in its env, it writes
+  each request (argv, stdin, the attempt's `system.txt`/`tools.json`, the
+  `--session-id`) to `{home}.driver/{proc}.claude/requests/NNNNNN.json`. Each file
+  is written aside and then linked, so it is complete and numbered in send order.
+  Then it runs the real `claude` through world/subprocess with the same
+  arguments and input. `--version` is forwarded but not recorded. A restarted
+  serve appends to the same directory. No committed file names a host path.
 - `create --seed` runs the turn, closes the session, then adds the STORE-6
   artefacts (see below).
 
@@ -56,7 +63,7 @@ over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
 | `large` | | `session=<id>`; 10,000 events, the first tool result spilled |
 | `delete` | `--session` | `deleted=<id>`; refused `session/owned` while a host holds the session |
 | `delete-begin` | `--session` | `chunk=1`, `worker=<pid>`, `deleted=<n>`; the worker deletes in chunks of 100, returns after the first committed chunk, and keeps deleting (one chunk every 250 ms, rewriting its progress record) until it is killed or the deletion finishes |
-| `requests` | `--proc` (no `--session`: a proc's capture is one host's, and the STORE-2 host serves one session) | the body of every model request the proc's route sent, in send order, one compact JSON document a line, read from the llm.replay capture `{home}.driver/{proc}.replay/requests/NNN.json`; refused `driver/no-capture` when the proc was not served with `--replay` |
+| `requests` | `--proc`, optional `--session` | every model request the proc's route sent, in send order, one compact JSON document a line. For `--insert llm.testkit-claude-code` these are the proxy's records; `--session` keeps those whose `--session-id` the session's log records in an attempt (`client.session_id`), so an attempt the host died during appears only without `--session`. For `--replay` they are the llm.replay bodies `{home}.driver/{proc}.replay/requests/NNN.json`, which `--session` does not filter. Refused `driver/no-capture` when the proc has neither capture. |
 | `fs3-edit` | `<file> <log> <stop>` (positional, no `--home`) | nothing; the DH-E-FS-3 editor: every 5 ms until `<stop>` exists it reads `<file>`, writes it to a temporary file beside it and renames that over it, logging each landed save as `<start> <end> <sha256 of what it read>` (RFC 3339, UTC). The committed `tools/harness-gate/inputs/dsh-fs3-editor` (sh) and `dsh-fs3-editor.cmd` run it; the guarded build installs the one for its OS beside the driver, so `DSH_SCENARIO_FS3_EDITOR='dsh-fs3-editor'` finds it on PATH |
 
 STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
@@ -72,7 +79,7 @@ Everything the driver keeps sits beside the home, never inside it, in
   (`127.0.0.1:<port>`), `token`, `home`, `startedAt`. Every loopback call must
   carry the token in `X-Dsh-Driver-Token`; a call without it gets 403. The file
   is removed when the serve ends.
-- `<proc>.replay/`, `<proc>.claude.yml`: the layers `serve` writes.
+- `<proc>.replay/`, `<proc>.claude.yml`: the layers `serve` writes; `<proc>.claude/requests/`: the proxy's records.
 - `delete-<session>.json` and `.log`: the progress file and log of a
   `delete-begin` worker. `kill` removes them.
 
