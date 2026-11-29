@@ -54,8 +54,9 @@ type (
 		OOB     bool
 	}
 	rowData struct {
-		Pending *pendingData
-		Settled *settledData
+		Pending  *pendingData
+		Settled  *settledData
+		Question *questionData
 	}
 	listData struct {
 		Rows []rowData
@@ -94,7 +95,25 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`{{define "interaction/settled"}}{{if .Append}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "interaction/row" .}}</div>` +
 		`{{else}}{{template "interaction/row" .}}{{end}}{{end}}` +
 		`{{define "interaction/list"}}<div id="` + Container + `" hx-swap-oob="true" class="interactions">` +
-		`{{range .Rows}}{{if .Pending}}{{template "interaction/form" .Pending}}{{else}}{{template "interaction/row" .Settled}}{{end}}{{end}}</div>{{end}}` +
+		`{{range .Rows}}{{if .Pending}}{{template "interaction/form" .Pending}}{{else if .Question}}{{template "question/card" .Question}}` +
+		`{{else}}{{template "interaction/row" .Settled}}{{end}}{{end}}</div>{{end}}` +
+		`{{define "question/card"}}<section id="{{.Region}}"{{if .OOB}} hx-swap-oob="true"{{end}} class="ia ia-question" data-iid="{{.ID}}" data-call="{{.Call}}" data-state="{{.State}}"` +
+		`{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}} aria-labelledby="{{.Region}}-title">` +
+		`<h3 id="{{.Region}}-title">{{template "kit/text" .Title}}</h3>` +
+		`{{if .HasNote}}<p role="status">{{template "kit/text" .Note}}</p>{{end}}` +
+		`{{if .Action}}<form method="post" action="{{.Action}}" hx-post="{{.Action}}"` +
+		`{{if .Live}} hx-swap="none"{{else}} hx-target="#{{.Region}}" hx-swap="outerHTML"{{end}}>` +
+		`<input type="hidden" name="` + web.TokenField + `" value="{{.Token}}">` +
+		`{{if .RequestID}}<input type="hidden" name="requestId" value="{{.RequestID}}">{{end}}` +
+		`<input type="text" id="{{.Region}}-text" name="text" aria-labelledby="{{.Region}}-title"{{if .Choices}} list="{{.Region}}-choices"{{end}} autofocus required>` +
+		`{{if .Choices}}<datalist id="{{.Region}}-choices">{{range .Choices}}<option value="{{.}}">{{end}}</datalist>{{end}}` +
+		`<button type="submit" id="{{.Region}}-answered"{{if .Live}} name="outcome" value="answered"{{end}} data-default="true">{{t "interaction.answer"}}</button>` +
+		`{{if .Live}}<button type="submit" id="{{.Region}}-denied" name="outcome" value="denied" formnovalidate>{{t "interaction.deny"}}</button>{{end}}` +
+		`</form>{{end}}</section>{{end}}` +
+		`{{define "question/late"}}{{if .Append}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "question/card" .}}</div>` +
+		`{{else}}{{template "question/card" .}}{{end}}{{end}}` +
+		`{{define "question/unread"}}<div hx-swap-oob="beforeend:` + web.Notices + `"><div class="notice notice-error" role="alert" data-code="question/unread">` +
+		`{{t "question.unread"}}</div></div>{{end}}` +
 		`{{define "interaction/grant"}}<p class="grant-notice" data-grant="{{.ID}}" data-state="{{.State}}">{{template "kit/text" .Text}}</p>{{end}}` +
 		`{{define "interaction/strip"}}<section id="` + StripID + `" hx-swap-oob="true" class="grant-strip" aria-labelledby="` + StripID + `-title">` +
 		`<h3 id="` + StripID + `-title">{{t "grant.strip"}}</h3>` +
@@ -108,6 +127,7 @@ var (
 	listView    = ui.Register[listData]("interaction/list", views)
 	noticeView  = ui.Register[noticeData]("interaction/grant", views)
 	stripView   = ui.Register[stripData]("interaction/strip", views)
+	unreadView  = ui.Register[struct{}]("question/unread", views)
 )
 
 var outcomeLabels = map[human.Outcome]msg.Key{
@@ -137,9 +157,13 @@ func Region(id human.ID) string {
 }
 
 // Pending is it drawn as its answer form, appended to #interactions, with its
-// default option focused; a question focuses, and requires, its text input
-// instead, so Enter cannot submit an empty answer (Deny skips validation).
+// default option focused; a question is drawn as its open card (QuestionCard),
+// which focuses, and requires, its text input instead, so Enter cannot submit
+// an empty answer (Deny skips validation).
 func Pending(env ui.Req, it Item) (ui.SafeHTML, error) {
+	if it.Kind == human.KindQuestion {
+		return lateCard(env, questionItem(it, QuestionOpen), true)
+	}
 	return pendingView.HTML(env, pendingOf(env, it))
 }
 
@@ -165,10 +189,13 @@ func pendingOf(env ui.Req, it Item) pendingData {
 }
 
 // Row is one item of the interaction region: pending, or settled for Why.
+// Question, when set, is the question the row draws as its card, in the state
+// the questions fold gives it.
 type Row struct {
-	Item    Item
-	Settled bool
-	Why     human.Reason
+	Item     Item
+	Settled  bool
+	Why      human.Reason
+	Question *QuestionItem
 }
 
 // List is the whole interaction region: #interactions replaced with rows, each
@@ -178,9 +205,18 @@ type Row struct {
 func List(env ui.Req, rows []Row) (ui.SafeHTML, error) {
 	var d listData
 	for _, r := range rows {
-		if r.Settled {
+		if r.Question != nil {
+			c := questionOf(env, *r.Question, false)
+			d.Rows = append(d.Rows, rowData{Question: &c})
+		} else if q, ok := lateQuestion(r.Item, r.Why); ok && r.Settled {
+			c := questionOf(env, q, false)
+			d.Rows = append(d.Rows, rowData{Question: &c})
+		} else if r.Settled {
 			s := settledOf(env, r.Item.ID, r.Why, false, false)
 			d.Rows = append(d.Rows, rowData{Settled: &s})
+		} else if r.Item.Kind == human.KindQuestion {
+			c := questionOf(env, questionItem(r.Item, QuestionOpen), false)
+			d.Rows = append(d.Rows, rowData{Question: &c})
 		} else {
 			p := pendingOf(env, r.Item)
 			d.Rows = append(d.Rows, rowData{Pending: &p})
