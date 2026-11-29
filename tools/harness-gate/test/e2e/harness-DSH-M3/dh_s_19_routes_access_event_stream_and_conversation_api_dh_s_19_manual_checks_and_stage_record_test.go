@@ -617,10 +617,12 @@ func (s *s19State) walkHost() error {
 			args := []string{"-C", filepath.Join(s.repo, "src", "harness"), "test", "-tags", "scenario", "-v",
 				"-run", "^(" + strings.Join(pkgs[pkg], "|") + ")$", pkg}
 			cmd := exec.Command("go", args...)
-			// src/harness resolves through the repository's go.work, as its own lanes do.
+			// GOWORK=off, as the workflow's lanes run: src/harness resolves cordis
+			// (src/go) from the pinned revision in its go.mod/go.sum (DH-ADR-26), so
+			// the walk proves the dsh the pin builds, not one built against local src/go.
 			cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
 				return strings.HasPrefix(strings.ToUpper(kv), "GOWORK=")
-			}), "DSH_S19_WALK_OUT="+out)
+			}), "GOWORK=off", "DSH_S19_WALK_OUT="+out)
 			got, err := cmd.CombinedOutput()
 			if err != nil {
 				s19WalkErr = fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, got)
