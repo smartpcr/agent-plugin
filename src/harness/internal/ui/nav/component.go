@@ -10,7 +10,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	sviews "github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
@@ -69,6 +72,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return out
 		},
 		Reads: reads,
+		Title: t.title,
 		Log:   ctx.Logger().Warnf,
 	})
 	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionNav, ID: ContributionID, Render: n.Render}); err != nil {
@@ -112,4 +116,34 @@ func (t *tree) sessions() (Lister, bool) {
 		t.reg = reg
 	}
 	return query.New(st, query.WithWorkspaces(t.reg)), true
+}
+
+// titleFold reads the title fold's stored rows; its config shapes only the
+// fallback a row already holds.
+var titleFold = title.TitleFold(title.Config{})
+
+// title is sid's title: the title service's for a session it has attached,
+// else the title fold's stored row at head, so a rename shows while the session
+// is live and after it closes.
+func (t *tree) title(ctx context.Context, sid session.ID, head event.Seq) (string, bool) {
+	if ts, ok := title.Key.Lookup(t.ctx); ok && ts != nil {
+		if v, err := ts.Get(ctx, sid); err == nil {
+			return v.Text, v.Text != ""
+		}
+	}
+	st, ok := session.StoreKey.Lookup(t.ctx)
+	if !ok || st == nil || head == 0 {
+		return "", false
+	}
+	r, err := st.OpenRead(ctx, string(sid))
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = r.Close(ctx) }()
+	cps, err := r.Checkpoints(ctx)
+	if err != nil {
+		return "", false
+	}
+	v, _ := sviews.StoredState(titleFold, r.Header(), cps, head)
+	return v.Text, v.Text != ""
 }

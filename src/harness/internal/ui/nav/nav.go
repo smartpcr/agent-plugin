@@ -56,7 +56,11 @@ type Deps struct {
 	Running func(session.ID) bool
 	// Pending is every session with an interaction waiting for the person.
 	Pending func() []session.ID
-	Reads   Reads
+	// Title is a session's persisted title (session/title, or the title fold's
+	// fallback), false when it has none; the row falls back to the list
+	// summary's preview, then to "Untitled session".
+	Title func(ctx context.Context, sid session.ID, head event.Seq) (string, bool)
+	Reads Reads
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -147,6 +151,11 @@ func (n *Nav) facts(ctx context.Context) (snapshot, error) {
 				continue
 			}
 			r := rowFacts{ID: e.ID, Workspace: gf.Workspace, Title: e.Summary.Preview, Head: e.Events, Pending: pending[e.ID]}
+			if n.d.Title != nil {
+				if t, ok := n.d.Title(ctx, e.ID, e.Events); ok && t != "" {
+					r.Title = t
+				}
+			}
 			if n.d.Running != nil {
 				r.Running = n.d.Running(e.ID)
 			}
@@ -253,8 +262,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, s snapsh
 				continue
 			}
 			f := Facts{Pending: r.Pending, Running: r.Running}
-			if n.d.Reads != nil && r.ID != current {
-				// The session the page shows is being read.
+			if n.d.Reads != nil {
 				f.Unread = n.d.Reads.Unread(who, r.ID, r.Head)
 			}
 			rv := rowView{ID: elemID("sess", string(r.ID)), Session: r.ID, Href: "/sessions/" + url.PathEscape(string(r.ID)),
@@ -274,11 +282,21 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, s snapsh
 }
 
 // Render is the list's shell contribution to shell.nav, read now and drawn for
-// rq with the page's session current.
+// rq with the page's session current. Drawn into a full session page (the
+// scope carries the page's Cursor), it first records the session read through
+// the last record the page drew, so a page that never opens its stream is read
+// too; a stream's redraw has no cursor and records nothing.
 func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+	sid := session.ID(sc.Session)
+	if sid != "" && sc.Cursor > 0 && n.d.Reads != nil {
+		who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
+		if err := n.d.Reads.Opened(ctx, who, sid, event.Seq(sc.Cursor-1)); err != nil {
+			n.d.Log("ui/nav: record %s read: %v", sid, err)
+		}
+	}
 	s, err := n.facts(ctx)
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return views.List.HTML(rq, n.model(ctx, rq, session.ID(sc.Session), s))
+	return views.List.HTML(rq, n.model(ctx, rq, sid, s))
 }

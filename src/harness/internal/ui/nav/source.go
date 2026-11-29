@@ -8,7 +8,6 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
@@ -81,7 +80,8 @@ func (n *Nav) Watch(ctx context.Context) {
 // subscription follows the list from the composition the shell drew on its
 // open: a change of a row's status or the current session redraws that row
 // (#sess-…), any other change the whole #nav-list. A session stream records the
-// session read through its last record when it opens and as records arrive.
+// session read through the last journal record it wrote to the browser, never
+// past it: a record the stream has not delivered leaves the session Unread.
 func (n *Nav) Source() stream.Source {
 	return stream.Source{Topic: Topic, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
@@ -103,44 +103,61 @@ func (n *Nav) follow(sub stream.Subscription) {
 	if err != nil {
 		n.d.Log("ui/nav: read the session list: %v", err)
 	}
-	read := n.markRead(ctx, who, sid, s, 0)
 	last := n.model(ctx, rq, sid, s)
+	// The delivered cursor raises no event: a session stream looks at it every
+	// Interval as well as on every change.
+	var tick <-chan time.Time
+	if sid != "" && n.d.Reads != nil {
+		t := time.NewTicker(n.d.Interval)
+		defer t.Stop()
+		tick = t.C
+	}
+	var read readMark
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-tick:
+			// A record newly read raises the reading store's change, which wakes
+			// this loop through changed to redraw.
+			read = n.markRead(ctx, who, sub, read)
+			continue
 		case <-changed:
 		}
 		changed = n.changed()
+		read = n.markRead(ctx, who, sub, read)
 		if s, err = n.current(ctx); err != nil {
 			continue
 		}
-		read = n.markRead(ctx, who, sid, s, read)
 		next := n.model(ctx, rq, sid, s)
 		n.push(sub, last, next)
 		last = next
 	}
 }
 
-// markRead records sid read through its last record when s holds records past
-// marked, the head last recorded (0 for none); it is the head now recorded.
-func (n *Nav) markRead(ctx context.Context, who string, sid session.ID, s snapshot, marked event.Seq) event.Seq {
+// readMark is the seq a stream last recorded read; ok is false before it
+// recorded one.
+type readMark struct {
+	seq event.Seq
+	ok  bool
+}
+
+// markRead records sub's session read through the last record sub delivered
+// when it is past m; it is the mark now recorded.
+func (n *Nav) markRead(ctx context.Context, who string, sub stream.Subscription, m readMark) readMark {
+	sid := sub.Session()
 	if sid == "" || n.d.Reads == nil {
-		return marked
+		return m
 	}
-	for _, g := range s.Groups {
-		for _, r := range g.Rows {
-			if r.ID != sid || r.Head <= marked {
-				continue
-			}
-			if err := n.d.Reads.Opened(ctx, who, sid, r.Head-1); err != nil {
-				n.d.Log("ui/nav: record %s read: %v", sid, err)
-				return marked
-			}
-			return r.Head
-		}
+	seq, ok := sub.Delivered()
+	if !ok || (m.ok && seq <= m.seq) {
+		return m
 	}
-	return marked
+	if err := n.d.Reads.Opened(ctx, who, sid, seq); err != nil {
+		n.d.Log("ui/nav: record %s read: %v", sid, err)
+		return m
+	}
+	return readMark{seq, true}
 }
 
 // push replaces what changed from last to next on sub: the rows whose mark

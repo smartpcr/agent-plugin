@@ -85,9 +85,12 @@ type Region struct {
 }
 
 // Scope is what a region is drawn for: the session the page shows, a Keyed
-// region's key, and the owner's typed value for this place.
+// region's key, and the owner's typed value for this place. Cursor is the
+// page's Cursor (the next seq past the records it drew) when the region is
+// drawn into a full session page; a stream's redraw leaves it 0.
 type Scope struct {
 	Session, Key string
+	Cursor       uint64
 	Data         any
 }
 
@@ -481,8 +484,8 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	if err != nil {
 		return err
 	}
-	sc := Scope{Session: p.Session}
-	aside := Scope{Session: p.Session, Key: rq.Side}
+	sc := Scope{Session: p.Session, Cursor: p.Cursor}
+	aside := Scope{Session: p.Session, Key: rq.Side, Cursor: p.Cursor}
 	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
 	ind.Hidden = true
 	state, err := ind.HTML(rq)

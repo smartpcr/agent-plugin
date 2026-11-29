@@ -237,14 +237,31 @@ func TestListFollowsTheStream(t *testing.T) {
 		t.Fatal(err, f.Wait())
 	}
 	w := &wire{}
+	j := journal{make(chan event.Record)}
 	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(access.OwnerPrincipal()).ID(),
-		Kind: stream.KindSession, Session: "b3", Journal: journal{make(chan event.Record)},
+		Kind: stream.KindSession, Session: "b3", Journal: j,
 		Principal: access.OwnerPrincipal(), Env: ui.Req{Lang: "en"}, Writer: w})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
+	// Opening the stream delivers no record, so it reads none.
+	time.Sleep(50 * time.Millisecond)
+	if s, ok := r.get(owner, "b3"); ok {
+		t.Fatalf("b3 read at %d before a record was delivered", s)
+	}
+	j.ch <- event.Record{Seq: 4}
 	waitFor(t, "b3 read", func() bool { s, ok := r.get(owner, "b3"); return ok && s == 4 })
+
+	// A record the stream has not delivered leaves the current session Unread.
+	l.mu.Lock()
+	l.listing.Groups[1].Sessions[2].Events = 6
+	l.mu.Unlock()
+	unread := `<li class="k-row nav-row" id="sess-b3" data-status="unread" hx-swap-oob="true">`
+	waitFor(t, "b3 unread", func() bool { return strings.Contains(w.String(), unread) })
+	if s, _ := r.get(owner, "b3"); s != 4 {
+		t.Fatalf("b3 read at %d, past the record delivered", s)
+	}
 
 	l.mu.Lock()
 	l.running["b1"] = true
