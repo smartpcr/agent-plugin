@@ -15,6 +15,7 @@ import (
 	"html/template"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -71,6 +72,10 @@ func New(cfg Config) (Identity, error) {
 	return id, id.Validate()
 }
 
+// artworkSymbols is the artwork sprite's symbol set, read and parsed once: the
+// sprite is embedded, so it cannot change while the process runs.
+var artworkSymbols = sync.OnceValues(func() ([]string, error) { return assets.Symbols(assets.Artwork) })
+
 // Validate refuses a blank or over-long name, one with a control character,
 // and a mark the artwork sprite lacks.
 func (id Identity) Validate() error {
@@ -82,7 +87,7 @@ func (id Identity) Validate() error {
 	case strings.ContainsFunc(id.Name, unicode.IsControl):
 		return fmt.Errorf("brand: the name %q has a control character", id.Name)
 	}
-	marks, err := assets.Symbols(assets.Artwork)
+	marks, err := artworkSymbols()
 	if err != nil {
 		return err
 	}
