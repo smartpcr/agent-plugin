@@ -90,16 +90,48 @@ func (c *Coalescer) Flush(now time.Time) (tail LiveTail, wait time.Duration, ok 
 	return tail, 0, true
 }
 
+// The hub's copy of an attempt is bounded: an attempt that sends no frame for
+// liveIdle is taken as ended (its agent crashed, was cancelled or unloaded
+// without an End frame) and dropped, and an attempt keeps at most liveKeep
+// frames, its Start frame and the latest ones.
+const (
+	liveIdle = 2 * time.Minute
+	liveKeep = 1024
+)
+
 // attempt is the hub's copy of a session's in-flight attempt, the baseline of a
 // stream that connects meanwhile.
 type attempt struct {
 	key    attemptKey
 	frames []agent.StreamFrame
+	// last is when the attempt's latest frame arrived.
+	last time.Time
+}
+
+// older reports whether a names an attempt before b.
+func (a attemptKey) older(b attemptKey) bool {
+	if a.turn != b.turn {
+		return a.turn < b.turn
+	}
+	if a.step != b.step {
+		return a.step < b.step
+	}
+	return a.attempt < b.attempt
+}
+
+// sweepLiveLocked drops the attempts idle for liveIdle; the hub's lock is held.
+func (h *hub) sweepLiveLocked(now time.Time) {
+	for sid, a := range h.live {
+		if now.Sub(a.last) >= liveIdle {
+			delete(h.live, sid)
+		}
+	}
 }
 
 // baseline is the state baseline of sid's live tail: the in-flight attempt so far;
 // the hub's lock is held.
 func (h *hub) baselineLocked(sid session.ID) LiveTail {
+	h.sweepLiveLocked(h.opts.Now())
 	a, ok := h.live[sid]
 	if !ok {
 		return LiveTail{Session: sid, Baseline: true}
@@ -110,12 +142,28 @@ func (h *hub) baselineLocked(sid session.ID) LiveTail {
 
 func (h *hub) Frame(f agent.StreamFrame) {
 	h.mu.Lock()
+	now := h.opts.Now()
+	h.sweepLiveLocked(now)
 	a, ok := h.live[f.Session]
+	if ok && keyOf(f).older(a.key) {
+		// A late frame of an earlier attempt: the current attempt keeps its
+		// baseline and the streams their tail.
+		h.mu.Unlock()
+		return
+	}
 	if !ok || a.key != keyOf(f) {
 		a = &attempt{key: keyOf(f)}
 		h.live[f.Session] = a
 	}
+	a.last = now
 	a.frames = append(a.frames, f)
+	if n := len(a.frames); n > liveKeep {
+		head := 0
+		if a.frames[0].Kind == agent.FrameStart {
+			head = 1
+		}
+		a.frames = slices.Delete(a.frames, head, head+n-liveKeep)
+	}
 	if f.Kind == agent.FrameEnd {
 		delete(h.live, f.Session)
 	}
