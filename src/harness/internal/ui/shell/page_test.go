@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -465,6 +466,23 @@ func TestSetLookDressesTheDocument(t *testing.T) {
 		got := draw("light")
 		if !strings.Contains(got, `<html lang="en" dir="ltr" `+c.html) || !strings.Contains(got, `<meta name="color-scheme" content="`+c.scheme+`">`) {
 			t.Errorf("look %+v (panics %v) draws %q", c.look, c.panics, got[:200])
+		}
+	}
+	// The look's dock state is the <body>'s attributes, beside the drawer's
+	// controls that k-dock upgrades and that work as links without it.
+	look, panics = shell.Look{Scheme: "light", Dock: dock.State{Prefs: dock.Prefs{NavWidth: 300, NavCollapsed: true}, MainFront: true}}, false
+	got := draw("light")
+	for _, a := range dock.Attrs(look.Dock) {
+		if !strings.Contains(got, " "+a.Name) {
+			t.Errorf("the <body> lacks dock's %s", a.Name)
+		}
+	}
+	for _, want := range []string{
+		` data-nav="rail" data-nav-width="300" data-main-front>`,
+		`<k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false">Navigation</a><a class="frame-drawer-close" href="#main">Close</a></k-dock>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a docked look lacks %q in %q", want, got)
 		}
 	}
 }

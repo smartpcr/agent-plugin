@@ -1,0 +1,153 @@
+package composer
+
+import (
+	"context"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+)
+
+// Name is the catalogue name of Component.
+const Name = "ui.composer"
+
+// Key is the draft store.
+var Key = cordis.NewServiceKey[*Store]("ui.composer")
+
+// Commands are the keymap commands the composer registers in its scope: Enter
+// sends, Shift+Enter breaks the line. Both can be rebound (Stage 3.8).
+var Commands = []keys.Command{
+	{ID: CommandSubmit, Label: msg.KeysComposerSubmit, Default: "Enter", Scope: Scope},
+	{ID: CommandNewline, Label: msg.KeysComposerNewline, Default: "Shift+Enter", Scope: Scope},
+}
+
+// Component is ui.composer: it opens the draft store over the home database,
+// provides it under Key and, as the session routes' drafts, under
+// sessions.DraftsKey, registers Commands on ui.keys, composer.view,
+// composer.draft and composer.module on host.web, and the island <dsh-composer>
+// on ui.shell. A running turn is read from the live agents.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+	db, err := kv.DBKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	reg, err := keys.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	sh, err := shell.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	s, err := Open(ctx.Lifetime(), db)
+	if err != nil {
+		return err
+	}
+	for _, c := range Commands {
+		if err := reg.Register(ctx, c); err != nil {
+			return err
+		}
+	}
+	status := func(c context.Context, id session.ID) (bool, string) {
+		agents, ok := agent.Agents.Lookup(ctx)
+		if !ok || agents == nil {
+			return false, ""
+		}
+		return Running(c, agents, id)
+	}
+	if _, err := routes.Handle(ctx, Routes(s, status, sh, ctx.Logger().Errorf)...); err != nil {
+		return err
+	}
+	if err := sh.AddIsland(ctx, Island()); err != nil {
+		return err
+	}
+	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {
+		return err
+	}
+	_, err = Key.Provide(ctx, s)
+	return err
+}, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), keys.Key.Name(), shell.Key.Name()))
+
+// Hook is s as the session routes' drafts.
+type Hook struct{ S *Store }
+
+// Sent clears the draft that carried requestID at revision rev (Store.Clear).
+func (h Hook) Sent(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) error {
+	_, err := h.S.Clear(ctx, who, id, requestID, rev)
+	return err
+}
+
+// Attached lists the uploaded file on the draft.
+func (h Hook) Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error {
+	_, err := h.S.Attach(ctx, who, id, Attachment{Ref: ref, Name: name})
+	return err
+}
+
+// waitingWindow is the page size Running reads the log in, backwards from its
+// end, for the message a turn answers.
+const waitingWindow = 64
+
+// Running reports whether the live agent of id runs a turn, and then the text
+// of the latest user message of its session.
+func Running(ctx context.Context, agents agent.Registry, id session.ID) (bool, string) {
+	a, ok := agents.Get(id)
+	if !ok || a.Status() != agent.StatusRunning {
+		return false, ""
+	}
+	return true, waitingText(ctx, a.Session())
+}
+
+// waitingText is the text of the latest user message of rs. It reads rs a
+// page of waitingWindow events at a time, backwards from its end, so a turn of
+// any length keeps the message it answers; "" for none or a failed read.
+func waitingText(ctx context.Context, rs session.ReadSession) string {
+	for end := rs.Len(); end > 0; {
+		from := session.Offset(0)
+		if end > waitingWindow {
+			from = end - waitingWindow
+		}
+		evs, err := rs.Read(ctx, from, int(end-from))
+		if err != nil {
+			return ""
+		}
+		for i := len(evs) - 1; i >= 0; i-- {
+			if t, ok := userText(evs[i]); ok {
+				return t
+			}
+		}
+		end = from
+	}
+	return ""
+}
+
+// userText is the shown text of a user message event.
+func userText(ev event.Event) (string, bool) {
+	if ev.Type() != event.UserMessage.Name() {
+		return "", false
+	}
+	p, err := event.UserMessage.As(ev)
+	if err != nil {
+		return "", false
+	}
+	if p.Display != "" {
+		return p.Display, true
+	}
+	for _, b := range p.Message.Blocks() {
+		if b.Text != nil && b.Text.Text != "" {
+			return b.Text.Text, true
+		}
+	}
+	return "", false
+}

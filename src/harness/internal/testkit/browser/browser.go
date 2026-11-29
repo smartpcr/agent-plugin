@@ -353,6 +353,12 @@ func (b *Browser) SendKeys(sel, text string) error {
 	return chromedp.Do(b.ctx, chromedp.SendKeys(chromedp.CSS(sel), text))
 }
 
+// Press types text into whatever has focus, moving focus nowhere first; it
+// reaches an element inside an iframe, which SendKeys's focusing would reset.
+func (b *Browser) Press(text string) error {
+	return chromedp.Do(b.ctx, chromedp.KeyEvent(text))
+}
+
 // Text is the visible text of the first element matching sel.
 func (b *Browser) Text(sel string) (string, error) {
 	return chromedp.Run(b.ctx, chromedp.Text(chromedp.CSS(sel)))
