@@ -2,6 +2,7 @@ package question
 
 import (
 	"context"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -10,6 +11,11 @@ import (
 
 // Key is the question service's service key.
 var Key = cordis.NewServiceKey[*Service]("human.question")
+
+// RestoreTimeout bounds the log scan Bind runs when an agent is created, so a
+// stalled stored or live read cannot block the creation (or a reply waiting on
+// the resume) indefinitely.
+const RestoreTimeout = 30 * time.Second
 
 // Sessions finds the session of a created agent (session.Service).
 type Sessions interface {
@@ -20,13 +26,14 @@ type Sessions interface {
 // agent is created (a new or resumed incarnation) its session's log is read once
 // and Restore reopens every question the log leaves unanswered, over the
 // agent's own inbox, so a late Reply becomes one message of that incarnation; a
-// failed read fails the creation. When an agent is disposed, or a newer
-// incarnation of its session is created, the questions held for its older
-// incarnations are retired here (the log keeps them), so the next resume
-// restores them over the new incarnation's inbox. The returned handles
-// unbind.
+// failed read fails the creation. The read runs under the handler's cordis
+// lifetime, bounded by RestoreTimeout, so a dispose, shutdown or stall aborts it.
+// When an agent is disposed, or a newer incarnation of its session is created,
+// the questions held for its older incarnations are retired here (the log keeps
+// them), so the next resume restores them over the new incarnation's inbox. The
+// returned handles unbind.
 func (s *Service) Bind(root *cordis.Context, sessions Sessions) ([]*cordis.EffectHandle, error) {
-	created, err := agent.Created.On(root, func(_ *cordis.Context, n agent.CreatedNotice) error {
+	created, err := agent.Created.On(root, func(ctx *cordis.Context, n agent.CreatedNotice) error {
 		ref := n.Agent.Ref()
 		s.retire(ref.Session, ref.Incarnation)
 		inbox, ok := agent.InboxOf(n.Agent)
@@ -37,7 +44,9 @@ func (s *Service) Bind(root *cordis.Context, sessions Sessions) ([]*cordis.Effec
 		if !ok {
 			return nil
 		}
-		_, err := s.Restore(context.Background(), h, inbox)
+		rctx, cancel := context.WithTimeout(ctx.Lifetime(), RestoreTimeout)
+		defer cancel()
+		_, err := s.Restore(rctx, h, inbox)
 		return err
 	})
 	if err != nil {
