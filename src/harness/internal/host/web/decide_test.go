@@ -13,6 +13,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 // knownSessions is a fake resolver that knows the listed session ids only.
@@ -72,9 +74,15 @@ func TestNonOwnerDeniedWithNoPolicy(t *testing.T) {
 
 	share := listen.Peer(sharePeer{})
 	who.Store(&share)
-	rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/sessions/sid1", nil)))
-	if p := problem(t, rec); rec.Code != http.StatusForbidden || p.Code != web.CodeDenied || p.Detail != access.ReasonNoPolicy {
-		t.Fatalf("share principal: %d %+v, want 403 %s with reason %s", rec.Code, p, web.CodeDenied, access.ReasonNoPolicy)
+	for _, lang := range []string{"en", "zh"} {
+		req := jsonReq(httptest.NewRequest(http.MethodGet, "/sessions/sid1", nil))
+		req.Header.Set("Accept-Language", lang)
+		rec := serve(routes, req)
+		want := msg.T(ui.Req{Lang: lang}, msg.WebAccessNoPolicy, access.ReasonNoPolicy)
+		if p := problem(t, rec); rec.Code != http.StatusForbidden || p.Code != web.CodeDenied || p.Detail != want ||
+			p.Reason != access.ReasonNoPolicy {
+			t.Fatalf("share principal in %s: %d %+v, want 403 %s with %q", lang, rec.Code, p, web.CodeDenied, want)
+		}
 	}
 	if seen.Load() != nil {
 		t.Fatal("the handler ran for a denied principal")

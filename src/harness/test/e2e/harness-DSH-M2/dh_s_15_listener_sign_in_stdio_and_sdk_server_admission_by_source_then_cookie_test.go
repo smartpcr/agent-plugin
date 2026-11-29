@@ -159,7 +159,7 @@ type abscState struct {
 
 	status int
 	body   string
-	reason string // the problem detail of a refusal host/web renders, else the body
+	reason string // the problem reason of a refusal host/web renders, else the body
 	cookie []*http.Cookie
 }
 
@@ -197,8 +197,8 @@ func (s *abscState) do(c *http.Client, method, url string, cookies []*http.Cooki
 	for _, ck := range cookies {
 		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
 	}
-	// A refusal host/web renders is then a problem document whose detail is the
-	// listener's reason (tech-spec sec. 7.3).
+	// A refusal host/web renders is then a problem document that carries the
+	// listener's reason (tech-spec sec. 7.3), its detail the reason in words.
 	req.Header.Set("Accept", "application/json")
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
@@ -219,7 +219,7 @@ func (s *abscState) do(c *http.Client, method, url string, cookies []*http.Cooki
 		if err := json.Unmarshal(b, &p); err != nil {
 			return fmt.Errorf("problem document %q: %v", b, err)
 		}
-		s.reason = p.Detail
+		s.reason = p.Reason
 	}
 	return nil
 }

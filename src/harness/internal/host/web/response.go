@@ -9,7 +9,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // Response is what a handler returns: one of View, NoContent, Go, *Problem, Bytes
@@ -86,6 +90,16 @@ type Problem struct {
 	// Code is one of Codes, or empty for a status-only answer.
 	Code   string `json:"code,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// Key, when set, is the catalogue message (C66) the answer's Detail is drawn
+	// from in the request's language, formatted with Args; it replaces Detail.
+	Key  ui.MsgKey `json:"-"`
+	Args []any     `json:"-"`
+	// Issues, when set, are a form's schema issues, each explained in the request's
+	// language with its path; they are Key's parameter, in place of Args.
+	Issues schema.Issues `json:"-"`
+	// Reason is the machine reason a refusal's Detail names in words, the listener's
+	// or the access decision's, so a client compares it without reading the text.
+	Reason string `json:"reason,omitempty"`
 	// RequestID ties the answer to the log line of the request.
 	RequestID string `json:"requestId,omitempty"`
 	// RetryAfter is the Retry-After seconds of a 429 or 503; 0 sends none.
@@ -110,6 +124,108 @@ const (
 var Codes = []string{CodeBadRequest, CodeForgery, CodeInternal, CodeDenied, CodeNoPolicy,
 	CodeWriterHeld, CodeDuplicate, CodeQuestionUnknown, CodeReplyQueued, CodeQuestionInvalid}
 
+// The catalogue keys of host/web's own Problem details. ui/msg declares each as
+// a msg.Key; this package may not import it (rule 6), so it names them here.
+const (
+	msgForgeryOrigin        ui.MsgKey = "web.forgery.origin"
+	msgForgeryToken         ui.MsgKey = "web.forgery.token"
+	msgUploadNotMultipart   ui.MsgKey = "web.upload.not-multipart"
+	msgBodyUnreadable       ui.MsgKey = "web.body.unreadable"
+	msgBodyTooLarge         ui.MsgKey = "web.body.too-large"
+	msgFormNotURLEncoded    ui.MsgKey = "web.form.not-urlencoded"
+	msgFormUnparsable       ui.MsgKey = "web.form.unparsable"
+	msgFormNoFields         ui.MsgKey = "web.form.no-fields"
+	msgResourceNotFound     ui.MsgKey = "web.resource.not-found"
+	msgHandlerTimeout       ui.MsgKey = "web.handler.timeout"
+	msgSessionNotLive       ui.MsgKey = "web.session.not-live"
+	msgSessionNoResume      ui.MsgKey = "web.session.no-resume"
+	msgSessionResumeFailed  ui.MsgKey = "web.session.resume-failed"
+	msgDownloadPrecondition ui.MsgKey = "web.download.precondition"
+	msgDownloadRange        ui.MsgKey = "web.download.range"
+	msgRouteChanged         ui.MsgKey = "web.route.changed"
+	msgFormInvalid          ui.MsgKey = "web.form.invalid"
+	msgAccessNoPolicy       ui.MsgKey = "web.access.no-policy"
+	msgAccessDenied         ui.MsgKey = "web.access.denied"
+	msgRefuseSource         ui.MsgKey = "web.refuse.source"
+	msgRefuseHost           ui.MsgKey = "web.refuse.host"
+	msgRefuseUntrustedPeer  ui.MsgKey = "web.refuse.untrusted-peer"
+	msgRefuseTokenParameter ui.MsgKey = "web.refuse.token-parameter"
+	msgRefuseOrigin         ui.MsgKey = "web.refuse.origin"
+	msgRefuseUnauthorized   ui.MsgKey = "web.refuse.unauthorized"
+	msgRefuseDenied         ui.MsgKey = "web.refuse.denied"
+	msgRefuseStarting       ui.MsgKey = "web.refuse.starting"
+	msgRefuseInternal       ui.MsgKey = "web.refuse.internal"
+	msgRefuseOther          ui.MsgKey = "web.refuse.other"
+	msgProblemRequest       ui.MsgKey = "web.problem.request"
+)
+
+// accessKey is the message of a denial for its decision's reason; the reason is
+// its parameter.
+func accessKey(reason string) ui.MsgKey {
+	if reason == access.ReasonNoPolicy {
+		return msgAccessNoPolicy
+	}
+	return msgAccessDenied
+}
+
+// refuseKeys are the messages of the listener's refusals by reason; each takes
+// the reason as its parameter.
+var refuseKeys = map[herr.Reason]ui.MsgKey{
+	listen.ReasonSource:         msgRefuseSource,
+	listen.ReasonHost:           msgRefuseHost,
+	listen.ReasonUntrustedPeer:  msgRefuseUntrustedPeer,
+	listen.ReasonTokenParameter: msgRefuseTokenParameter,
+	listen.ReasonOrigin:         msgRefuseOrigin,
+	listen.ReasonUnauthorized:   msgRefuseUnauthorized,
+	listen.ReasonDenied:         msgRefuseDenied,
+	listen.ReasonStarting:       msgRefuseStarting,
+	listen.ReasonInternal:       msgRefuseInternal,
+}
+
+func refuseKey(reason herr.Reason) ui.MsgKey {
+	if k, ok := refuseKeys[reason]; ok {
+		return k
+	}
+	return msgRefuseOther
+}
+
+// statusKey is the catalogue key of a status's text on a Problem page: one per
+// status codeStatus and bareStatus list, "web.status.<code>".
+func statusKey(status int) ui.MsgKey { return ui.MsgKey("web.status." + strconv.Itoa(status)) }
+
+// text is key in lang, or fallback when no catalogue has it (a binary that does
+// not link ui/msg).
+func text(lang string, key ui.MsgKey, fallback string) string {
+	if s := (ui.Req{Lang: lang}).T(key); s != string(key) {
+		return s
+	}
+	return fallback
+}
+
+// MessageKeys are the catalogue keys host/web draws Problem details from; the
+// catalogue test checks ui/msg has each.
+func MessageKeys() []ui.MsgKey {
+	keys := []ui.MsgKey{msgForgeryOrigin, msgForgeryToken, msgUploadNotMultipart, msgBodyUnreadable,
+		msgBodyTooLarge, msgFormNotURLEncoded, msgFormUnparsable, msgFormNoFields, msgResourceNotFound,
+		msgHandlerTimeout, msgSessionNotLive, msgSessionNoResume, msgSessionResumeFailed,
+		msgDownloadPrecondition, msgDownloadRange, msgRouteChanged, msgFormInvalid, msgAccessNoPolicy,
+		msgAccessDenied, msgRefuseOther, msgProblemRequest}
+	keys = append(keys, issueKeys()...)
+	for _, k := range refuseKeys {
+		keys = append(keys, k)
+	}
+	for _, s := range bareStatus {
+		keys = append(keys, statusKey(s))
+	}
+	for _, ss := range codeStatus {
+		for _, s := range ss {
+			keys = append(keys, statusKey(s))
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
 // Notices is the element an htmx Problem fragment is swapped into.
 const Notices = "#notices"
 
@@ -120,13 +236,15 @@ const MediaProblem = "application/problem+json"
 const HeaderRequestID = "X-Request-Id"
 
 var problemPage = template.Must(template.New("problem").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{{.Status}} {{.Text}}</title></head>
+<html lang="{{.Lang}}"><head><meta charset="utf-8"><title>{{.Status}} {{.Text}}</title></head>
 <body><main id="notices">{{template "notice" .}}</main></body></html>
-{{define "notice"}}<div class="notice notice-error" role="alert" data-code="{{.Code}}" data-request-id="{{.RequestID}}"><strong>{{.Status}} {{.Text}}</strong>{{if .Detail}} <span>{{.Detail}}</span>{{end}}{{if .RequestID}} <small>request {{.RequestID}}</small>{{end}}</div>{{end}}`))
+{{define "notice"}}<div class="notice notice-error" role="alert" data-code="{{.Code}}" data-request-id="{{.RequestID}}"><strong>{{.Status}} {{.Text}}</strong>{{if .Detail}} <span>{{.Detail}}</span>{{end}}{{if .RequestID}} <small>{{.Request}} {{.RequestID}}</small>{{end}}</div>{{end}}`))
 
 type problemView struct {
 	*Problem
-	Text string
+	Text    string
+	Lang    string
+	Request string
 }
 
 // codeStatus pairs each code with the statuses it may carry (architecture.md
@@ -171,11 +289,30 @@ func (p *Problem) valid() bool {
 // retargeted into #notices for htmx, a page for a navigation. A code outside
 // Codes, a status the code does not carry, a status outside the list, or a 429 or
 // 503 without Retry-After (or Retry-After on any other) is replaced by 500
-// web/internal: no route answers outside tech-spec §7.3.
+// web/internal: no route answers outside tech-spec §7.3. A Problem with a Key
+// carries that message in the request's language as its Detail.
 func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 	if !p.valid() {
 		p = &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: p.RequestID}
 	}
+	lang := resolveLang(req)
+	if p.Key != "" {
+		q := *p
+		r := ui.Req{Lang: lang}
+		// Without a catalogue entry T answers the bare key; formatting it would
+		// print the key with %!(EXTRA ...), so keep the Detail or name the Reason.
+		if r.T(p.Key) != string(p.Key) {
+			args := p.Args
+			if len(p.Issues) > 0 {
+				args = []any{localIssues(r, p.Issues)}
+			}
+			q.Detail = r.T(p.Key, args...)
+		} else if q.Detail == "" {
+			q.Detail = p.Reason
+		}
+		p = &q
+	}
+	view := problemView{p, text(lang, statusKey(p.Status), http.StatusText(p.Status)), lang, text(lang, msgProblemRequest, "request")}
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	if p.RetryAfter > 0 {
@@ -192,12 +329,12 @@ func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 		h.Set("HX-Reswap", "beforeend")
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(p.Status)
-		_ = problemPage.ExecuteTemplate(w, "notice", problemView{p, http.StatusText(p.Status)})
+		_ = problemPage.ExecuteTemplate(w, "notice", view)
 	default:
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(p.Status)
-		_ = problemPage.Execute(w, problemView{p, http.StatusText(p.Status)})
+		_ = problemPage.Execute(w, view)
 	}
 }
 
