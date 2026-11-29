@@ -58,6 +58,12 @@ func (w *wire) Write(p []byte) (int, error) {
 
 func (w *wire) Flush() error { return nil }
 
+func (w *wire) raw() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 func (w *wire) events() []sse {
 	w.mu.Lock()
 	text := w.buf.String()

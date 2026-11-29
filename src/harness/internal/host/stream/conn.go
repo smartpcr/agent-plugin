@@ -93,7 +93,7 @@ type Connection struct {
 	ops     []func()
 	slots   map[string]*slot
 	dirty   []string
-	notices []Event
+	notices []notice
 	live    Coalescer
 	cursor  event.Seq
 	err     error
@@ -107,6 +107,13 @@ type Connection struct {
 	// already chosen to park or be replaced.
 	serial  uint64
 	closing bool
+}
+
+// notice is a waiting notice and the subscription that sent it; removing the
+// subscription drops it.
+type notice struct {
+	owner *subscription
+	ev    Event
 }
 
 // slot is one region's latest value and its one writer.
@@ -280,7 +287,7 @@ func (c *Connection) finish() {
 		c.fail(cause)
 	}
 	if parked {
-		c.write(EventPark, "", "")
+		c.writeFinal(EventPark)
 	}
 	c.cancel(nil)
 	if c.rq.Journal != nil {
@@ -309,6 +316,9 @@ func (c *Connection) drain(timer *time.Timer) bool {
 		op()
 	}
 	for {
+		if c.ctx.Err() != nil {
+			return false
+		}
 		c.mu.Lock()
 		if len(c.dirty) == 0 {
 			c.mu.Unlock()
@@ -348,7 +358,7 @@ func (c *Connection) drain(timer *time.Timer) bool {
 	}
 	c.mu.Unlock()
 	for _, n := range notices {
-		if !c.write(n.Name, "", n.Data.String()) {
+		if !c.write(n.ev.Name, "", n.ev.Data.String()) {
 			return false
 		}
 	}
@@ -404,8 +414,20 @@ func (c *Connection) writeLive(tail LiveTail) bool {
 	return c.write(EventLive, "", out.String())
 }
 
-// write frames one SSE event and flushes it.
+// write frames one SSE event and flushes it. Once the stream is cancelled, by a
+// revocation, a park or Close, nothing more is written: what was waiting is
+// dropped.
 func (c *Connection) write(name, id, data string) bool {
+	if c.ctx.Err() != nil {
+		return false
+	}
+	return c.frameOut(name, id, data)
+}
+
+// writeFinal writes the last event of a cancelled stream, the park.
+func (c *Connection) writeFinal(name string) { c.frameOut(name, "", "") }
+
+func (c *Connection) frameOut(name, id, data string) bool {
 	var b strings.Builder
 	b.WriteString("event: " + name + "\n")
 	if id != "" {
@@ -553,6 +575,7 @@ func (c *Connection) remove(sub *subscription) {
 	c.subs = slices.DeleteFunc(c.subs, func(x *subscription) bool { return x == sub })
 	c.mu.Lock()
 	sub.removed = true
+	c.notices = slices.DeleteFunc(c.notices, func(n notice) bool { return n.owner == sub })
 	for region, sl := range c.slots {
 		if sl.owner == sub {
 			delete(c.slots, region)
@@ -623,7 +646,7 @@ func (s *subscription) Notify(ev Event) {
 	c := s.c
 	c.mu.Lock()
 	if !s.removed && len(c.notices) < noticeQueue {
-		c.notices = append(c.notices, ev)
+		c.notices = append(c.notices, notice{owner: s, ev: ev})
 	}
 	c.mu.Unlock()
 	c.poke()

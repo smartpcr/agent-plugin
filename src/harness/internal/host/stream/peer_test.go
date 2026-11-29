@@ -516,11 +516,11 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 	if !errors.Is(c.Err(), stream.ErrRevoked) || !j.closed.Load() {
 		t.Fatalf("err = %v, journal closed %v; want ErrRevoked and closed", c.Err(), j.closed.Load())
 	}
-	before := w.buf.String()
+	before := w.raw()
 	j.ch <- event.Record{Seq: 2, Type: "message.user"}
 	hub.Frame(agent.StreamFrame{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Seq: 1})
 	time.Sleep(20 * time.Millisecond)
-	if after := w.buf.String(); after != before {
+	if after := w.raw(); after != before {
 		t.Errorf("wrote %q after revocation", strings.TrimPrefix(after, before))
 	}
 }
@@ -542,5 +542,83 @@ func TestLoggedFailuresAreBounded(t *testing.T) {
 	}
 	if logs.Load() != int32(n) {
 		t.Errorf("logged %d times, want %d", logs.Load(), n)
+	}
+}
+
+// Work waiting when a revocation runs (a region, a notice, a live frame and the
+// next journal record) is dropped: the stream writes nothing after it.
+func TestRevocationDropsPendingWork(t *testing.T) {
+	acc := &deciding{Service: access.NewService(nil)}
+	hub := stream.New(stream.Options{Access: acc})
+	subs := make(chan stream.Subscription, 1)
+	register(t, hub, stream.Source{Topic: "a", Access: access.Owner(), Open: func(s stream.Subscription) error {
+		subs <- s
+		return nil
+	}})
+	inside, release := make(chan struct{}), make(chan struct{})
+	hub.SetRenderer(renderer{hook: func(ev stream.Event) {
+		if ev.Record.Seq == 1 {
+			close(inside)
+			<-release
+		}
+	}})
+	j := &follower{ch: make(chan event.Record, 4)}
+	j.ch <- event.Record{Seq: 1, Type: "message.user"}
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(owner).ID(), Kind: stream.KindSession,
+		Principal: owner, Session: "s1", Journal: j, Writer: w,
+		Access: access.On(), Action: "session.read", Resources: []access.Resource{{Kind: "session", ID: "s1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	sub := <-subs
+	<-inside // the writer is drawing seq 1
+	sub.Replace("#r", func() (ui.SafeHTML, error) { t.Error("a revoked stream drew a region"); return ui.SafeHTML{}, nil })
+	sub.Notify(stream.Event{})
+	hub.Frame(agent.StreamFrame{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Seq: 1})
+	j.ch <- event.Record{Seq: 2, Type: "message.user"}
+	acc.deny.Store(true)
+	hub.Recheck(&owner)
+	close(release)
+	wait(t, c)
+	if !errors.Is(c.Err(), stream.ErrRevoked) {
+		t.Fatalf("err = %v, want ErrRevoked", c.Err())
+	}
+	raw := w.raw()
+	_, after, _ := strings.Cut(raw, "id: s1:1\n")
+	if got := names(w.events()); strings.Join(got, "|") != "session s1:1" || strings.Contains(after, "event: ") {
+		t.Errorf("wrote %q (raw %q), want nothing after seq 1", got, raw)
+	}
+}
+
+// A notice queued while its source opened is dropped when a recheck removes the
+// subscription before the first drain; the stream stays open.
+func TestRemovedSubscriptionDropsItsNotices(t *testing.T) {
+	acc := &deciding{Service: access.NewService(nil)}
+	hub := stream.New(stream.Options{Access: acc})
+	opened, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	register(t, hub, stream.Source{Topic: "a", Access: access.On(), Open: func(s stream.Subscription) error {
+		if first.CompareAndSwap(false, true) {
+			s.Notify(stream.Event{Name: "revoked-notice"})
+			close(opened)
+			<-release
+		}
+		return nil
+	}})
+	w := &wire{}
+	c := connect(t, hub, hub.NewTab(owner).ID(), newFollower(), w)
+	<-opened
+	acc.deny.Store(true)
+	hub.Recheck(&owner)
+	close(release)
+	register(t, hub, stream.Source{Topic: "b", Access: access.Owner(), Open: func(s stream.Subscription) error {
+		s.Notify(stream.Event{Name: "after"})
+		return nil
+	}})
+	eventually(t, "the later notice", func() bool { return strings.Contains(w.raw(), "event: after") })
+	if done(c) || strings.Contains(w.raw(), "revoked-notice") {
+		t.Errorf("done %v, wire %q; want open and no revoked notice", done(c), w.raw())
 	}
 }
