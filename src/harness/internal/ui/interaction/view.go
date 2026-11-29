@@ -123,12 +123,14 @@ var settledLabels = map[human.Outcome]msg.Key{
 }
 
 // Region is the element id, and the stream region, an item is drawn in. An id
-// that is not a plain token is hex-encoded.
+// that is not a plain token is hex-encoded under the distinct prefix "ia_",
+// which a plain id (always "ia-" plus the token) can never produce, so two
+// ids never share a region.
 func Region(id human.ID) string {
 	s := string(id)
 	for _, r := range s {
 		if !(r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
-			return fmt.Sprintf("ia-x%x", s)
+			return fmt.Sprintf("ia_%x", s)
 		}
 	}
 	return "ia-" + s
