@@ -137,6 +137,17 @@ func TestComposerPlainSendRedirects(t *testing.T) {
 			t.Fatalf("%s: the draft is %+v, want tab B's text under a new request id", try, got)
 		}
 	}
+	// The 303 answers the admitted send; the turn it starts is written after.
+	if err := h.tr.WaitRequests(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	live, ok := h.reg.Get(c.Session)
+	if !ok {
+		t.Fatal("the session is not live")
+	}
+	if err := agent.WaitIdle(ctx, live); err != nil {
+		t.Fatal(err)
+	}
 	if users := count(t, h.st, c.Session, event.UserMessage.Name()); users != 1 {
 		t.Fatalf("the log holds %d user messages, want 1", users)
 	}

@@ -15,8 +15,10 @@ import (
 
 // The composer's routes (ui-chat.md §6.1): the partial, the draft save and the
 // island's module. The first two are on the session, so access is the
-// session's, as session.prompt's; the module is static code any admitted peer
-// may load, as a page's other scripts.
+// session's, as session.prompt's. The module is decided on the global resource
+// (access.On()): the owner always loads it, another principal only with a
+// policy granting it composer.module (an operator role); anyone else is 403 and
+// keeps the plain form.
 const (
 	RouteView   = "composer.view"
 	RouteDraft  = "composer.draft"
@@ -48,7 +50,7 @@ func Routes(s *Store, status Status, sh shell.Shell, log func(string, ...any)) [
 	return []web.Route{
 		{Name: RouteView, Method: http.MethodGet, Pattern: "/sessions/{sid}/composer", Kind: web.Fragment, Access: sid, Handle: h.view},
 		{Name: RouteDraft, Method: http.MethodPut, Pattern: "/sessions/{sid}/draft", Kind: web.Action, Access: sid, Form: &draftForm{}, Handle: h.save},
-		{Name: RouteModule, Method: http.MethodGet, Pattern: ModulePath, Kind: web.Download, Access: access.Admitted(), Handle: serveModule},
+		{Name: RouteModule, Method: http.MethodGet, Pattern: ModulePath, Kind: web.Download, Access: access.On(), Handle: serveModule},
 	}
 }
 
