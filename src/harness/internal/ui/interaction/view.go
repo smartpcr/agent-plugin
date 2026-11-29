@@ -51,6 +51,14 @@ type (
 		Outcome string
 		Text    kit.Text
 		Append  bool
+		OOB     bool
+	}
+	rowData struct {
+		Pending *pendingData
+		Settled *settledData
+	}
+	listData struct {
+		Rows []rowData
 	}
 	noticeData struct {
 		ID    string
@@ -69,7 +77,7 @@ type (
 )
 
 var views = template.Must(kit.Template("interaction").Parse(
-	`{{define "interaction/pending"}}<div hx-swap-oob="beforeend:#` + Container + `">` +
+	`{{define "interaction/form"}}` +
 		`<section id="{{.Region}}" class="ia" data-iid="{{.ID}}" data-state="pending" aria-labelledby="{{.Region}}-title">` +
 		`<h3 id="{{.Region}}-title">{{template "kit/text" .Title}}</h3>` +
 		`{{if .Facts}}<dl>{{range .Facts}}<dt>{{t .Label}}</dt><dd data-fact="{{.Name}}">{{template "kit/data" .Value}}</dd>{{end}}</dl>{{end}}` +
@@ -78,10 +86,14 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`<input type="hidden" name="` + web.TokenField + `" value="{{.Token}}">` +
 		`{{if .Question}}<input type="text" id="{{.Region}}-text" name="text" aria-labelledby="{{.Region}}-title">{{end}}` +
 		`{{range .Options}}<button type="submit" id="{{.ID}}" name="outcome" value="{{.Outcome}}"{{if .Default}} autofocus data-default="true"{{end}}>{{template "kit/text" .Label}}</button>{{end}}` +
-		`</form></section></div>{{end}}` +
-		`{{define "interaction/settled"}}{{if .Append}}<div hx-swap-oob="beforeend:#` + Container + `">{{end}}` +
-		`<section id="{{.Region}}"{{if not .Append}} hx-swap-oob="true"{{end}} class="ia" data-iid="{{.ID}}" data-state="settled" data-outcome="{{.Outcome}}">` +
-		`<p role="status">{{template "kit/text" .Text}}</p></section>{{if .Append}}</div>{{end}}{{end}}` +
+		`</form></section>{{end}}` +
+		`{{define "interaction/pending"}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "interaction/form" .}}</div>{{end}}` +
+		`{{define "interaction/row"}}<section id="{{.Region}}"{{if .OOB}} hx-swap-oob="true"{{end}} class="ia" data-iid="{{.ID}}" data-state="settled" data-outcome="{{.Outcome}}">` +
+		`<p role="status">{{template "kit/text" .Text}}</p></section>{{end}}` +
+		`{{define "interaction/settled"}}{{if .Append}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "interaction/row" .}}</div>` +
+		`{{else}}{{template "interaction/row" .}}{{end}}{{end}}` +
+		`{{define "interaction/list"}}<div id="` + Container + `" hx-swap-oob="true" class="interactions">` +
+		`{{range .Rows}}{{if .Pending}}{{template "interaction/form" .Pending}}{{else}}{{template "interaction/row" .Settled}}{{end}}{{end}}</div>{{end}}` +
 		`{{define "interaction/grant"}}<p class="grant-notice" data-grant="{{.ID}}" data-state="{{.State}}">{{template "kit/text" .Text}}</p>{{end}}` +
 		`{{define "interaction/strip"}}<section id="` + StripID + `" hx-swap-oob="true" class="grant-strip" aria-labelledby="` + StripID + `-title">` +
 		`<h3 id="` + StripID + `-title">{{t "grant.strip"}}</h3>` +
@@ -92,6 +104,7 @@ var views = template.Must(kit.Template("interaction").Parse(
 var (
 	pendingView = ui.Register[pendingData]("interaction/pending", views)
 	settledView = ui.Register[settledData]("interaction/settled", views)
+	listView    = ui.Register[listData]("interaction/list", views)
 	noticeView  = ui.Register[noticeData]("interaction/grant", views)
 	stripView   = ui.Register[stripData]("interaction/strip", views)
 )
@@ -123,6 +136,10 @@ func Region(id human.ID) string {
 // Pending is it drawn as its answer form, appended to #interactions, with its
 // default option focused.
 func Pending(env ui.Req, it Item) (ui.SafeHTML, error) {
+	return pendingView.HTML(env, pendingOf(env, it))
+}
+
+func pendingOf(env ui.Req, it Item) pendingData {
 	region := Region(it.ID)
 	action := "/interactions/" + url.PathEscape(string(it.ID))
 	d := pendingData{Region: region, ID: string(it.ID), Action: action, Token: env.FormToken, Question: it.Kind == human.KindQuestion}
@@ -140,7 +157,32 @@ func Pending(env ui.Req, it Item) (ui.SafeHTML, error) {
 		}
 		d.Options = append(d.Options, optionData{ID: region + "-" + string(o.Outcome), Outcome: o.Outcome, Label: label, Default: o.Outcome == it.Default})
 	}
-	return pendingView.HTML(env, d)
+	return d
+}
+
+// Row is one item of the interaction region: pending, or settled for Why.
+type Row struct {
+	Item    Item
+	Settled bool
+	Why     human.Reason
+}
+
+// List is the whole interaction region: #interactions replaced with rows, each
+// a pending form or a settled row. It is a stream's baseline, so a tab that
+// reconnects drops whatever it showed before, a row drawn twice or a form of
+// an item settled meanwhile.
+func List(env ui.Req, rows []Row) (ui.SafeHTML, error) {
+	var d listData
+	for _, r := range rows {
+		if r.Settled {
+			s := settledOf(env, r.Item.ID, r.Why, false, false)
+			d.Rows = append(d.Rows, rowData{Settled: &s})
+		} else {
+			p := pendingOf(env, r.Item)
+			d.Rows = append(d.Rows, rowData{Pending: &p})
+		}
+	}
+	return listView.HTML(env, d)
 }
 
 // facts are an approval's context rows, each present only when known: the
@@ -178,11 +220,15 @@ func facts(it Item) []factData {
 // of its pending form, or, when that form never reached the tab (append), the
 // row appended to #interactions in its place.
 func Settled(env ui.Req, id human.ID, why human.Reason, appendRow bool) (ui.SafeHTML, error) {
+	return settledView.HTML(env, settledOf(env, id, why, appendRow, !appendRow))
+}
+
+func settledOf(env ui.Req, id human.ID, why human.Reason, appendRow, oob bool) settledData {
 	said := string(why)
 	if k, ok := settledLabels[human.Outcome(why)]; ok {
 		said = env.T(k)
 	}
-	return settledView.HTML(env, settledData{Region: Region(id), ID: string(id), Outcome: string(why), Text: kit.Msg(msg.InteractionSettled, said), Append: appendRow})
+	return settledData{Region: Region(id), ID: string(id), Outcome: string(why), Text: kit.Msg(msg.InteractionSettled, said), Append: appendRow, OOB: oob}
 }
 
 // Strip is the grant strip of session sid: each live grant with its revoke

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 )
 
 // keepSettled is how many settled items the answerer remembers, so a tab that
@@ -69,6 +70,33 @@ func (a *Answerer) Lookup(id human.ID) (it Item, settled bool, why human.Reason,
 	it, ok = a.items[id]
 	why, settled = a.settled[id]
 	return it, settled, why, ok
+}
+
+// rooted is the item id as drawn and whether it has settled, after noting
+// root as the session whose region lists it, so a baseline drawn once its
+// subagent is gone still lists it there.
+func (a *Answerer) rooted(id human.ID, root session.ID) (it Item, settled, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	it, ok = a.items[id]
+	if ok {
+		it.Root = root
+		a.items[id] = it
+	}
+	_, settled = a.settled[id]
+	return it, settled, ok
+}
+
+// Recent is the settled items the answerer remembers, oldest first, each as
+// drawn with why it settled.
+func (a *Answerer) Recent() []Row {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]Row, 0, len(a.order))
+	for _, id := range a.order {
+		out = append(out, Row{Item: a.items[id], Settled: true, Why: a.settled[id]})
+	}
+	return out
 }
 
 func (a *Answerer) bumpLocked() {

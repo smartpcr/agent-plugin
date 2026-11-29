@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
@@ -123,21 +124,62 @@ func TestGrantEndsWithTheIncarnation(t *testing.T) {
 }
 
 // A grant revoked from the strip (grant.revoke with the strip's X-DSH-Token)
-// ends: the transcript draws its grant/ended notice, the strip is empty again
-// and the next write under the directory asks again.
+// ends: in both tabs of the owner the strip first lists it and then is empty
+// again and the transcript draws its grant/created and grant/ended notices;
+// the next write under the directory asks again.
 func TestGrantRevokedFromTheStrip(t *testing.T) {
 	h := start(t, homeDB(t), workDir(t))
 	h.live(t, "s1")
-	live := h.tab(t, "/sessions/s1/live")
+	live, other := h.tab(t, "/sessions/s1/live"), h.tab(t, "/sessions/s1/live")
 	h.prompt(t, "s1", "r1")
+	other.await(t, asksAgain("r1")[0], asksAgain("r1")[1:]...)
 	gid, revoke := h.allowForSession(t, live, "r1")
+	listed := []string{stream.EventInteraction, `id="grants"`, `data-grant="` + gid + `"`}
+	other.awaitBoth(t, listed, []string{stream.EventSession, `data-grant="` + gid + `"`, `data-state="live"`})
 	if status := h.revoke(t, revoke); status != http.StatusNoContent {
 		t.Fatalf("revoke %s = %d", revoke, status)
 	}
-	live.awaitBoth(t, []string{stream.EventSession, `data-grant="` + gid + `"`, `data-state="ended"`},
-		[]string{stream.EventInteraction, `id="grants"`, `Nothing is allowed for this session.`})
+	for _, tb := range []tab{live, other} {
+		tb.awaitBoth(t, []string{stream.EventSession, `data-grant="` + gid + `"`, `data-state="ended"`},
+			[]string{stream.EventInteraction, `id="grants"`, `Nothing is allowed for this session.`})
+	}
 	h.prompt(t, "s1", "r2")
 	live.await(t, asksAgain("r2")[0], asksAgain("r2")[1:]...)
+}
+
+// A tab that reconnects keeps its page, so its stream's baseline replaces the
+// whole interaction region: an item still pending is drawn once, and one
+// answered while the tab was away is drawn settled in place of its form.
+func TestReconnectReconcilesTheRegion(t *testing.T) {
+	h := start(t, homeDB(t), workDir(t))
+	ref, log := h.live(t, "s1")
+	id := h.hub.NewTab(access.OwnerPrincipal()).ID()
+	tb, drop := h.open(t, "/sessions/s1/live", id)
+	answered, waiting := h.ask(ref, log, "c1", h.dir), h.ask(ref, log, "c2", h.dir)
+	iids := map[string]string{}
+	d1, d2 := tb.awaitBoth(t, asksAgain("c1"), asksAgain("c2"))
+	iids["c1"], iids["c2"] = iidAttr.FindStringSubmatch(d1)[1], iidAttr.FindStringSubmatch(d2)[1]
+	drop()
+
+	if status, body := h.do(t, http.MethodPost, "/interactions/"+url.PathEscape(iids["c1"]), url.Values{"outcome": {string(human.OutcomeAllowedOnce)}}); status != http.StatusNoContent {
+		t.Fatalf("answer = %d %s", status, body)
+	}
+	if d := <-answered; !d.Approved() {
+		t.Fatalf("decision = %+v", d)
+	}
+	tb, _ = h.open(t, "/sessions/s1/live", id)
+	s := tb.await(t, stream.EventInteraction, `<div id="interactions" hx-swap-oob="true"`)
+	for call, state := range map[string]string{"c1": "settled", "c2": "pending"} {
+		at := `data-iid="` + iids[call] + `"`
+		if n := strings.Count(s, at); n != 1 || !strings.Contains(s, at+` data-state="`+state+`"`) {
+			t.Errorf("%s drawn %d times, want once %s:\n%s", call, n, state, s)
+		}
+	}
+	if status, _ := h.do(t, http.MethodPost, "/interactions/"+url.PathEscape(iids["c2"]), url.Values{"outcome": {string(human.OutcomeDenied)}}); status != http.StatusNoContent {
+		t.Fatalf("answer c2 = %d", status)
+	}
+	<-waiting
+	tb.await(t, stream.EventInteraction, `data-iid="`+iids["c2"]+`"`, `data-state="settled"`, `hx-swap-oob="true"`)
 }
 
 // A subagent bound Via its parent asks through the parent's ui answerer: its

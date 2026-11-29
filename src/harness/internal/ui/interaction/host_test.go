@@ -355,11 +355,19 @@ type tab chan [2]string
 
 func (h *host) tab(t *testing.T, path string) tab {
 	t.Helper()
+	tb, _ := h.open(t, path, h.hub.NewTab(access.OwnerPrincipal()).ID())
+	return tb
+}
+
+// open is a stream of the tab id at path, as the page opens it again on a
+// reconnect, and the func that drops it.
+func (h *host) open(t *testing.T, path, id string) (tab, func()) {
+	t.Helper()
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	req, err := http.NewRequest(http.MethodGet, h.origin+path+sep+"tab="+h.hub.NewTab(access.OwnerPrincipal()).ID(), nil)
+	req, err := http.NewRequest(http.MethodGet, h.origin+path+sep+"tab="+id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +403,7 @@ func (h *host) tab(t *testing.T, path string) tab {
 			}
 		}
 	}()
-	return out
+	return out, func() { resp.Body.Close(); c.CloseIdleConnections() }
 }
 
 // await is the data of the tab's next event named name holding every frag.

@@ -20,13 +20,15 @@ import (
 type GrantSource func() (*approval.Grants, agent.Registry, bool)
 
 // Source is the "interaction" topic (stream.EventInteraction, a State class).
-// Each stream's always-on subscription draws every pending item of the "ui"
-// channel in reg (on a session stream only those listed in that session's
-// region: its own agent's and its subagents', by their root) when it opens and
-// as items arrive, and redraws an item it drew as the settled row
-// once it settles, whichever tab answered. A session stream also draws the
-// grant strip of the session's live incarnation and redraws it on each change
-// of the grant table.
+// Each stream's always-on subscription sends as its baseline the whole
+// #interactions region (List): the settled items the answerer remembers and
+// every pending item of the "ui" channel in reg (on a session stream only
+// those listed in that session's region: its own agent's and its subagents',
+// by their root). It then appends each item that arrives and redraws an item
+// it drew as the settled row once it settles, whichever tab answered. A
+// reconnect attaches again and so replaces the region whole. A session stream
+// also draws the grant strip of the session's live incarnation and redraws it
+// on each change of the grant table.
 func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
 	return stream.Source{Topic: stream.EventInteraction, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
@@ -49,7 +51,7 @@ func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
 					go func() { <-sub.Context().Done(); cancel() }()
 				}
 			}
-			d.items()
+			d.baseline()
 			if d.strip != nil {
 				d.strip()
 			}
@@ -107,8 +109,45 @@ func (d *drawer) root(it human.Item) session.ID {
 	return it.Session
 }
 
-func (d *drawer) items() {
+// baseline replaces the whole interaction region with what the session may
+// show now: the settled items the answerer remembers (at most keepBaseline,
+// the latest) and every pending item, each drawn once. Every attachment sends
+// it, so a reconnected tab whose page kept its region loses a row drawn twice
+// and the form of an item settled while it was away.
+func (d *drawer) baseline() {
 	sid := d.sub.Session()
+	var rows, settled []Row
+	for _, r := range d.a.Recent() {
+		if sid == "" || r.Item.Root == sid {
+			settled = append(settled, r)
+		}
+	}
+	if len(settled) > keepBaseline {
+		settled = settled[len(settled)-keepBaseline:]
+	}
+	for _, r := range settled {
+		s := &slot{settled: true}
+		s.sent.Store(true)
+		d.drawn[r.Item.ID] = s
+		rows = append(rows, r)
+	}
+	for _, it := range d.pending() {
+		s := &slot{}
+		s.sent.Store(true)
+		d.drawn[it.ID] = s
+		rows = append(rows, Row{Item: it})
+	}
+	d.sub.Replace("#"+Container, func() (ui.SafeHTML, error) { return List(d.sub.Env(), rows) })
+}
+
+// keepBaseline is the most settled rows a baseline lists.
+const keepBaseline = 20
+
+// pending is each pending item of the region the drawer has not drawn yet, as
+// drawn by the answerer, with the root that lists it noted.
+func (d *drawer) pending() []Item {
+	sid := d.sub.Session()
+	var out []Item
 	for _, it := range d.reg.PendingAll() {
 		if _, seen := d.drawn[it.ID]; seen {
 			continue
@@ -117,14 +156,20 @@ func (d *drawer) items() {
 		if sid != "" && root != sid {
 			continue
 		}
-		b, settled, _, ok := d.a.Lookup(it.ID)
+		b, settled, ok := d.a.rooted(it.ID, root)
 		if !ok || settled {
 			continue
 		}
-		b.Root = root
+		out = append(out, b)
+	}
+	return out
+}
+
+func (d *drawer) items() {
+	for _, b := range d.pending() {
 		s := &slot{}
-		d.drawn[it.ID] = s
-		d.sub.Replace("#"+Region(it.ID), func() (ui.SafeHTML, error) {
+		d.drawn[b.ID] = s
+		d.sub.Replace("#"+Region(b.ID), func() (ui.SafeHTML, error) {
 			s.sent.Store(true)
 			return Pending(d.sub.Env(), b)
 		})

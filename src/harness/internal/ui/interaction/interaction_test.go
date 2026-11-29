@@ -240,7 +240,7 @@ func (s *fakeSub) flush(t *testing.T) map[string]string {
 // Each item is drawn pending once, however often the answerer changes, and an
 // item settled before its pending form was written (the stream keeps only a
 // region's latest value) is appended settled rather than replacing an element
-// the tab never had.
+// the tab never had. The baseline is one whole replacement of the region.
 func TestPendingDrawnOnce(t *testing.T) {
 	reg, a := &pendingOnly{}, interaction.NewAnswerer()
 	item := func(id human.ID) human.Item {
@@ -256,12 +256,12 @@ func TestPendingDrawnOnce(t *testing.T) {
 	if err := interaction.Source(reg, a, nil).Open(sub); err != nil {
 		t.Fatal(err)
 	}
-	if out := sub.flush(t); !strings.Contains(out["#ia-a"], `data-state="pending"`) || !strings.Contains(out["#ia-b"], `data-state="pending"`) {
-		t.Fatalf("first draw = %v", out)
+	if out := sub.flush(t); strings.Count(out["#interactions"], `data-state="pending"`) != 2 || len(out) != 1 {
+		t.Fatalf("first draw = %v, want the region with a and b pending", out)
 	}
 	a.Withdraw("a", human.Reason(human.OutcomeDenied))
 	reg.set(item("b"))
-	sub.waitCalls(t, "#ia-a", 2)
+	sub.waitCalls(t, "#ia-a", 1)
 	_ = a.Deliver(t.Context(), item("c"))
 	reg.set(item("b"), item("c"))
 	sub.waitCalls(t, "#ia-c", 1)
@@ -277,6 +277,26 @@ func TestPendingDrawnOnce(t *testing.T) {
 	}
 	if s := out["#ia-c"]; !strings.Contains(s, `data-state="settled"`) || !strings.Contains(s, `hx-swap-oob="beforeend:#interactions"`) || strings.Contains(s, `hx-swap-oob="true"`) {
 		t.Errorf("c, settled before its form was written, is not appended settled: %s", s)
+	}
+
+	// A reconnect attaches again: its baseline replaces the region whole, with
+	// a and c settled and b pending, each once, and no row of its own.
+	again := &fakeSub{ctx: t.Context(), pending: map[string]func() (ui.SafeHTML, error){}, calls: map[string]int{}}
+	if err := interaction.Source(reg, a, nil).Open(again); err != nil {
+		t.Fatal(err)
+	}
+	out = again.flush(t)
+	s := out["#interactions"]
+	if len(out) != 1 || !strings.Contains(s, `<div id="interactions" hx-swap-oob="true"`) || strings.Count(s, "hx-swap-oob") != 1 {
+		t.Fatalf("reconnect baseline = %v, want one whole replacement of #interactions", out)
+	}
+	for id, state := range map[string]string{"a": "settled", "b": "pending", "c": "settled"} {
+		if n := strings.Count(s, `data-iid="`+id+`"`); n != 1 || !strings.Contains(s, `data-iid="`+id+`" data-state="`+state+`"`) {
+			t.Errorf("%s drawn %d times, want once %s:\n%s", id, n, state, s)
+		}
+	}
+	if err := kit.Lint(s); err != nil {
+		t.Errorf("lint: %v\n%s", err, s)
 	}
 }
 
