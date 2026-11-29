@@ -646,7 +646,7 @@ func (w *trrWorld) buildsItsLauncherLayer(words string) error {
 	}
 	outFile := filepath.Join(filepath.Dir(ov), "ops.json")
 	code, out, err := trrRun(trrGoWithin, w.mod, trrGoEnv("TRR_E2E_WORDS="+strings.Join(w.words, "\x1f"), "TRR_E2E_OUT="+outFile),
-		"go", "test", "-count=1", "-overlay", ov, "-run", "^TestE2EToolchainLauncherLayerProbe$", "./internal/boot/")
+		"go", "test", "-overlay", ov, "-run", "^TestE2EToolchainLauncherLayerProbe$", "./internal/boot/")
 	if err != nil {
 		return err
 	}
@@ -811,7 +811,7 @@ func (w *trrWorld) replaySuite() error {
 			return
 		}
 		trrSuite.code, trrSuite.out, trrSuite.err = trrRun(trrGoWithin, w.mod, trrGoEnv(),
-			"go", "test", "-tags", "replay", "-count=1", "-v", "./test/replay/...")
+			"go", "test", "-tags", "replay", "-v", "./test/replay/...")
 		if trrSuite.err == nil {
 			trrSuite.after, trrSuite.err = trrTrees(dirs...)
 		}
@@ -982,7 +982,7 @@ func (w *trrWorld) classifyAndDriverRun() error {
 	// The broken entry fails its subtest, so the child's exit is 1 by design;
 	// the results are read per subtest.
 	_, w.probeOut, err = trrRun(trrGoWithin, w.mod, trrGoEnv("TRR_E2E_ROOT="+w.seedRoot, "DSH_REPLAY_REFRESH=1"),
-		"go", "test", "-tags", "replay", "-count=1", "-v", "-overlay", ov, "-run", "^TestE2EToolchain(Classify|Driver)Probe$", "./test/replay/")
+		"go", "test", "-tags", "replay", "-v", "-overlay", ov, "-run", "^TestE2EToolchain(Classify|Driver)Probe$", "./test/replay/")
 	return err
 }
 
@@ -1105,6 +1105,13 @@ func (w *trrWorld) frontExits(code int) error { return w.theRunExits(code) }
 func (w *trrWorld) stdoutHas(s string) error {
 	if !strings.Contains(w.stdout, s) {
 		return fmt.Errorf("stdout lacks %q:\n%s", s, w.out)
+	}
+	return nil
+}
+
+func (w *trrWorld) stdoutLacks(s string) error {
+	if strings.Contains(w.stdout, s) {
+		return fmt.Errorf("stdout has %q:\n%s", s, w.out)
 	}
 	return nil
 }
@@ -1237,7 +1244,7 @@ func (w *trrWorld) configReplayRuns() error {
 		return err
 	}
 	code, out, err := trrRun(trrGoWithin, gate, trrGoEnv("TRR_E2E_OUT="+w.clauseDir, "TRR_E2E_ROOT="+w.repo, "TRR_E2E_DSH="+trrBins.dsh),
-		"go", "test", "-count=1", "-overlay", ov, "-run", "^TestE2EToolchainReplayClauseProbe$", ".")
+		"go", "test", "-overlay", ov, "-run", "^TestE2EToolchainReplayClauseProbe$", ".")
 	if err != nil {
 		return err
 	}
@@ -1389,6 +1396,7 @@ func InitializeScenario_model_routes_and_replay_toolchain_record_and_replay(ctx 
 	ctx.Step(`^"dsh-replay record --program <claude-standin>" runs on the copy$`, w.recordRuns)
 	ctx.Step(`^dsh-replay exits (\d+)$`, w.frontExits)
 	ctx.Step(`^its stdout has "([^"]*)"$`, w.stdoutHas)
+	ctx.Step(`^its stdout lacks "([^"]*)"$`, w.stdoutLacks)
 	ctx.Step(`^the copy gains session\.jsonl, log\.expected\.jsonl and requests\.expected$`, w.copyGainsOracles)
 	ctx.Step(`^"dsh-replay replay" of the recorded copy prints "([^"]*)"$`, w.replayOfRecordedPrints)
 	ctx.Step(`^the copy is unchanged$`, w.copyUnchanged)

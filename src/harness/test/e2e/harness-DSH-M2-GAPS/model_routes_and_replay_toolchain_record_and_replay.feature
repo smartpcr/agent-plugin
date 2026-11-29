@@ -8,9 +8,14 @@ Feature: Toolchain record and replay
   seams are compiled into that package with `go test -overlay`, so no file of
   the tree is added or changed.
 
-  The record scenario plays claudecode/testdata/text.jsonl: tool-ran.jsonl is
-  the client-contract violation dsh refuses, so a record over it fails by design
-  (dsh-replay's own TestTemplatesRunTheFront makes the same choice).
+  The plan's record fixture, claudecode/testdata/tool-ran.jsonl, is a client
+  that ran a tool itself: the claude-code route refuses it as
+  llm/client-contract (DH-ADR-LLM-10), so it can never yield a recording. The
+  suite runs record over tool-ran.jsonl exactly as the plan names it and asserts
+  that fail-closed outcome (exit 1, nothing written), and proves the
+  successful record path with text.jsonl, the fixture dsh-replay's own
+  TestTemplatesRunTheFront records. Which fixture the plan should name is an
+  open question for the stage owner.
 
   Scenario: keyless release replay passes
     Given a release dsh built with no tags and every home pointed at an empty temp dir
@@ -100,6 +105,15 @@ Feature: Toolchain record and replay
     Given a fresh copy of toolchain-1 whose workspace.expected the run cannot leave
     When "dsh-replay record --program <claude-standin>" runs on the copy
     Then dsh-replay exits 1
+    And the copy is unchanged
+
+  Scenario: record over the plan's tool-ran.jsonl fixture fails closed and writes nothing
+    Given a release dsh, claude-standin playing "tool-ran.jsonl" and dsh-replay
+    And a fresh copy of toolchain-1
+    When "dsh-replay record --program <claude-standin>" runs on the copy
+    Then dsh-replay exits 1
+    And the run output names "llm/client-contract"
+    And its stdout lacks "toolchain-1 executed"
     And the copy is unchanged
 
   Scenario: TOOLCHAIN-2 replay clause no longer OPEN
