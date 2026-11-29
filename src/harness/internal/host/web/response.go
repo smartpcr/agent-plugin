@@ -326,6 +326,9 @@ func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 	h.Set("Cache-Control", "no-store")
 	if p.RetryAfter > 0 {
 		h.Set("Retry-After", strconv.Itoa(p.RetryAfter))
+		// EventSource exposes no header; a same-origin script reads this one
+		// from the request's resource timing (the stream script, C68).
+		h.Set("Server-Timing", "retry-after;dur="+strconv.Itoa(p.RetryAfter*1000))
 	}
 	switch {
 	case wantsJSON(req):

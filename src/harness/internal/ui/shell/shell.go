@@ -23,9 +23,11 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
@@ -110,6 +112,8 @@ type Shell interface {
 	Contribute(owner *cordis.Context, c Contribution) error
 	// Epoch increases whenever the set of regions or contributions changes.
 	Epoch() uint64
+	// Changed is closed when Epoch next increases.
+	Changed() <-chan struct{}
 	// RenderRegion draws region name for s; inner is the owner's content a Wrap
 	// region nests its contributions around. An undeclared region draws nothing.
 	// A contribution that fails draws a short notice in its place (a failing Wrap
@@ -125,10 +129,12 @@ type shell struct {
 	regions map[string]Region
 	placed  map[string]*placed // region name -> the declared instance's contributions
 	epoch   atomic.Uint64
+	changed chan struct{} // closed and replaced at each epoch bump, under mu
 	seq     uint64
 	tabID   func() string
 	log     func(format string, args ...any)
 	giveUp  int
+	window  time.Duration
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -157,10 +163,15 @@ func WithLog(log func(format string, args ...any)) Option { return func(s *shell
 // web.DefaultReconnectGiveUp. Component takes the route table's.
 func WithReconnectGiveUp(n int) Option { return func(s *shell) { s.giveUp = n } }
 
+// WithReconnectWindow sets the longest Retry-After host.web gives a refused
+// stream (web.Config.ReconnectWindow), drawn as data-retry-after-max; by default
+// web.DefaultReconnectWindow. Component takes the route table's.
+func WithReconnectWindow(d time.Duration) Option { return func(s *shell) { s.window = d } }
+
 // New returns an empty shell.
 func New(opts ...Option) Shell {
 	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID,
-		log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp}
+		log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, window: web.DefaultReconnectWindow, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
 	}
@@ -184,13 +195,13 @@ func (s *shell) Declare(owner *cordis.Context, r Region) error {
 			return nil, fmt.Errorf("shell: region %q is already declared", r.Name)
 		}
 		s.regions[r.Name], s.placed[r.Name] = r, &placed{items: map[string]item{}}
-		s.epoch.Add(1)
+		s.bumpLocked()
 		return func() error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			delete(s.regions, r.Name)
 			delete(s.placed, r.Name)
-			s.epoch.Add(1)
+			s.bumpLocked()
 			return nil
 		}, nil
 	})
@@ -216,7 +227,7 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 		}
 		s.seq++
 		in.items[c.ID] = item{Contribution: c, seq: s.seq, logged: new(atomic.Bool)}
-		s.epoch.Add(1)
+		s.bumpLocked()
 		// The disposer is bound to the region instance this contribution joined
 		// (the instance captured as in), never to whatever region holds the name at
 		// disposal: a region unloaded and redeclared is a new instance whose
@@ -226,7 +237,7 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 			defer s.mu.Unlock()
 			delete(in.items, c.ID)
 			if s.placed[c.Region] == in {
-				s.epoch.Add(1)
+				s.bumpLocked()
 			}
 			return nil
 		}, nil
@@ -235,6 +246,19 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 }
 
 func (s *shell) Epoch() uint64 { return s.epoch.Load() }
+
+func (s *shell) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+// bumpLocked increases the epoch and wakes every Changed waiter; s.mu is held.
+func (s *shell) bumpLocked() {
+	s.epoch.Add(1)
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
 
 // admits refuses a contribution the region cannot hold.
 func (r Region) admits(c Contribution) error {
@@ -354,9 +378,9 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title><meta name="htmx-config" content="{{.HTMXConfig}}"><script src="{{.HTMX}}" defer></script><script src="{{.Stream}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
-<div id="notices" role="region" aria-label="{{t "shell.notices"}}">{{.Notices.HTML}}</div>
+<div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
 <nav id="nav" aria-label="{{t "shell.nav"}}">{{.Nav.HTML}}</nav>
-<header id="header"><h1>{{.Page.Title}}</h1>{{.Header.HTML}}</header>
+<header id="header"><h1>{{.Page.Title}}</h1><div id="shell-header">{{.Header.HTML}}</div></header>
 <main id="main">{{.Page.Main.HTML}}</main>
 <aside id="aside" aria-label="{{t "shell.aside"}}">{{.Aside.HTML}}</aside>
 <div id="dialogs"></div>
@@ -393,6 +417,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	aside := Scope{Session: p.Session, Key: rq.Side}
 	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
 	ind.Hidden = true
+	ind.RetryMax = s.window.Milliseconds()
 	state, err := ind.HTML(rq)
 	if err != nil {
 		return err
@@ -424,14 +449,19 @@ var landmarks = []Region{
 }
 
 // Component is ui.shell: it provides the shell under Key, declares the regions
-// the layout draws, and installs the layout every Page route's full navigation is
-// drawn through on the route table.
+// the layout draws, registers its stream topic (Source) on the hub, and installs
+// the layout every Page route's full navigation is drawn through on the route
+// table.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
 	if _, err := access.Key.Get(ctx); err != nil {
+		return err
+	}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
 		return err
 	}
 	if err := ui.Check(); err != nil {
@@ -441,7 +471,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	log := ctx.Logger()
-	s := New(WithLog(log.Warnf), WithReconnectGiveUp(routes.Config().ReconnectGiveUp))
+	cfg := routes.Config()
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithReconnectWindow(cfg.ReconnectWindow))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}
@@ -450,9 +481,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return err
 		}
 	}
+	if err := hub.Register(ctx, Source(s)); err != nil {
+		return err
+	}
 	_, err = ctx.Effect("layout", func() (cordis.Disposer, error) {
 		routes.SetLayout(s.Render)
 		return func() error { routes.SetLayout(nil); return nil }, nil
 	})
 	return err
-}, cordis.WithInject(web.Key.Name(), access.Key.Name()))
+}, cordis.WithInject(web.Key.Name(), access.Key.Name(), stream.Key.Name()))

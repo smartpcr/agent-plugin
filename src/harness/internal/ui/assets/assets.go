@@ -69,7 +69,7 @@ var manifest = []Row{
 	{Path: HTMXLicence, Hash: "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38", Bytes: 642,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE",
 		Version: HTMXVersion, Licence: "0BSD"},
-	{Path: Stream, Hash: "8877acc434abf26a849e3608e94ec1f3933fc033bd07b5b4cd99b8ddb15211e7", Bytes: 9114, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Stream, Hash: "07a0b6121ef0c5c0ac9632f8edc3ec1d1244d9516ae9360dd47f61fdfea3e49f", Bytes: 11503, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // Manifest is a copy of the tree's manifest, in path order.

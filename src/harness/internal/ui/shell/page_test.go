@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
@@ -274,11 +276,15 @@ func TestComponentChecksViewsAndInstallsTheLayout(t *testing.T) {
 	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q},
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
 	root := testkit.Tree(t)
+	hub := stream.New()
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
 		if _, err := web.Key.Provide(ctx, routes); err != nil {
 			return err
 		}
 		if _, err := access.Key.Provide(ctx, access.NewService(ctx)); err != nil {
+			return err
+		}
+		if _, err := stream.Key.Provide(ctx, hub); err != nil {
 			return err
 		}
 		_, err := routes.Handle(ctx, sessions.Routes(sessions.Deps{Query: func() (*query.Service, bool) { return q, true }})...)
@@ -299,9 +305,12 @@ func TestComponentChecksViewsAndInstallsTheLayout(t *testing.T) {
 	if !strings.HasPrefix(home(), "<!doctype html>") {
 		t.Fatalf("the layout is not installed: %q", home())
 	}
+	if !slices.Contains(hub.Topics(), stream.EventShell) {
+		t.Fatalf("the shell topic is not registered: %v", hub.Topics())
+	}
 	sf.Dispose()
-	if strings.Contains(home(), "<!doctype html>") {
-		t.Fatalf("unloading left the layout installed")
+	if strings.Contains(home(), "<!doctype html>") || slices.Contains(hub.Topics(), stream.EventShell) {
+		t.Fatalf("unloading left the layout installed or the shell topic registered")
 	}
 	ui.Register[int]("shell.test.missing", ui.Template("shell.test.other"))
 	bf, err := root.Use(shell.Component, cordis.None{})

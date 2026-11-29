@@ -26,10 +26,11 @@
     .filter((n) => Number.isFinite(n) && n >= 0);
   const declared = parseInt(ui.dataset.reconnectGiveUp || '', 10);
   const giveUp = Number.isFinite(declared) && declared >= 0 ? Math.min(declared, delays.length) : delays.length;
-  // Retry-After of a refused stream (429, 503) is within host.web's
-  // ReconnectWindow, below the plan's longest delay, which is waited instead:
-  // EventSource exposes no response header.
-  const longest = delays.length ? Math.max(...delays) : 0;
+  // A refused stream (429, 503) is retried no sooner than its Retry-After.
+  // EventSource exposes no header, so host.web repeats it as Server-Timing
+  // retry-after, read from the request's resource timing; until that reports,
+  // or where the browser has none, the longest host.web gives is waited.
+  const retryMax = Math.max(parseInt(ui.dataset.retryAfterMax || '', 10) || 0, 0);
   const session = body.dataset.session || '';
   const tab = tabId();
   const applied = ['session', 'live', 'interaction', 'shell', 'view', 'notice'];
@@ -40,6 +41,9 @@
   let timer = 0;
   let lastId = null;
   let state = '';
+  let attempt = null; // { href, start, entry } of the stream last requested
+  let waiting = null; // { attempt, planned, at } while a refusal's wait is unknown
+  let pendingReset = false; // #main could not be refetched; the next stream retries
 
   function tabId() {
     try {
@@ -86,6 +90,7 @@
 
   function close() {
     clearTimeout(timer);
+    waiting = null;
     if (es) {
       es.close();
       es = null;
@@ -103,17 +108,22 @@
     }
     opened = false;
     const url = streamURL();
+    attempt = { href: new URL(url, location.href).href, start: now(), entry: null };
     const src = new EventSource(url);
     es = src;
     src.onopen = () => {
       if (es === src) {
         opened = true;
-        show('live');
+        if (pendingReset) {
+          reset();
+        } else {
+          show('live');
+        }
       }
     };
     src.onerror = () => {
       if (es === src) {
-        failed(url);
+        failed();
       }
     };
     for (const name of applied) {
@@ -142,7 +152,9 @@
     if (session) {
       lastId = e.lastEventId || '';
     }
-    retries = 0;
+    if (!pendingReset) {
+      retries = 0;
+    }
   }
 
   function parse(html) {
@@ -152,7 +164,7 @@
   // failed follows one ended or refused attempt: the next delay of the plan, or
   // stalled once the plan is spent. A stream EventSource would retry by itself
   // is closed first, so every request is one this script chose to make.
-  function failed(url) {
+  function failed() {
     close();
     if (navigator.onLine === false) {
       show('offline');
@@ -162,25 +174,65 @@
       show('stalled');
       return;
     }
-    let wait = delays[retries];
-    const status = opened ? 0 : refusal(url);
-    if (status === 429 || status === 503) {
-      wait = Math.max(wait, longest);
-    }
+    const planned = delays[retries];
     retries++;
     show('reconnecting');
-    timer = setTimeout(connect, wait);
+    const told = opened ? 0 : refusal(attempt);
+    if (told < 0) {
+      waiting = { attempt, planned, at: now() };
+    }
+    timer = setTimeout(connect, Math.max(planned, told < 0 ? retryMax : told));
   }
 
-  // refusal is the status a stream request was answered with, where the
-  // browser's resource timing reports it; 0 when it does not.
-  function refusal(url) {
-    if (!window.performance || typeof performance.getEntriesByName !== 'function') {
-      return 0;
+  function now() {
+    return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
+  }
+
+  // refusal is the Retry-After, in ms, of the stream request a (0 when it
+  // carried none), or -1 while the browser has not reported one it may carry.
+  function refusal(a) {
+    let entry = a.entry;
+    if (!entry && window.performance && typeof performance.getEntriesByName === 'function') {
+      entry = performance.getEntriesByName(a.href, 'resource').filter((e) => e.startTime >= a.start).pop();
     }
-    const entries = performance.getEntriesByName(new URL(url, location.href).href);
-    const last = entries[entries.length - 1];
-    return (last && last.responseStatus) || 0;
+    return entry ? toldBy(entry) : -1;
+  }
+
+  function toldBy(entry) {
+    for (const t of entry.serverTiming || []) {
+      if (t.name === 'retry-after') {
+        return Math.max(t.duration, 0);
+      }
+    }
+    const status = entry.responseStatus;
+    return status === undefined || status === 0 || status === 429 || status === 503 ? -1 : 0;
+  }
+
+  // A stream request's timing usually reports after its error: the wait then
+  // set, the longest Retry-After, is shortened to the one the response carried.
+  function observe() {
+    if (typeof window.PerformanceObserver !== 'function') {
+      return;
+    }
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          if (!attempt || e.name !== attempt.href || e.startTime < attempt.start) {
+            continue;
+          }
+          attempt.entry = e;
+          const w = waiting;
+          const told = w && w.attempt === attempt ? toldBy(e) : -1;
+          if (told >= 0) {
+            waiting = null;
+            clearTimeout(timer);
+            timer = setTimeout(connect, Math.max(Math.max(w.planned, told) - (now() - w.at), 0));
+          }
+        }
+      }).observe({ type: 'resource' });
+    } catch (e) {
+      // no resource timing: refusals wait the longest Retry-After
+    }
   }
 
   // drafts remembers the unsent text of every field under root; the function it
@@ -240,17 +292,18 @@
   }
 
   // reset refetches #main: the stream could not resume from this page's cursor.
-  // The stream stays open; the composer keeps its unsent text.
+  // The composer keeps its unsent text. A refetch that fails leaves #main stale,
+  // so it is never shown live: the stream is dropped and counted as a failed
+  // attempt, and the next stream that opens refetches again (stalled once the
+  // plan is spent, as for any other failure).
   function reset() {
+    const src = es;
+    pendingReset = true;
     show('reset');
     const main = document.getElementById('main');
-    const done = () => {
-      if (es && state === 'reset') {
-        show(opened ? 'live' : 'connecting');
-      }
-    };
     if (!main) {
-      done();
+      pendingReset = false;
+      show('live');
       return;
     }
     fetch(location.pathname + location.search, {
@@ -263,9 +316,16 @@
           window.htmx.process(main);
         }
         keep();
-      })
-      .catch(() => {})
-      .finally(done);
+        if (es === src && state === 'reset') {
+          pendingReset = false;
+          retries = 0;
+          show('live');
+        }
+      }, () => {
+        if (es === src && state === 'reset') {
+          failed();
+        }
+      });
   }
 
   if (retry) {
@@ -308,6 +368,7 @@
     }
   });
 
+  observe();
   show('connecting');
   connect();
 })();

@@ -1,0 +1,406 @@
+//go:build scenario
+
+package shell_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	hostassets "github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+)
+
+// The stream script against a real headless Chromium (Stage 3.3; F5,
+// DH-E-UICORE-2 step 7): the page, host/assets, the host/stream hub and the
+// shell's source are the real ones, served by httptest behind faults, which
+// stands where the plan names testkit/faultserver (a model-provider fault
+// server, with no pass-through): it counts the stream requests and ends,
+// refuses or parks them, and can fail the reset's refetch of #main.
+
+// composer stands in for the session page's composer (a later stage): a field
+// the server draws in #main, so a draft must survive #main being redrawn.
+const composer = `<textarea id="composer" name="prompt"></textarea>`
+
+// spy records, before the page's scripts run, the ids of the session events
+// the page receives and each state #ui-state shows.
+const spy = `(() => {
+  const ES = window.EventSource;
+  const d = window.__dsh = { ids: [], states: [] };
+  window.EventSource = function (u) {
+    const s = new ES(u);
+    s.addEventListener('session', (e) => d.ids.push(e.lastEventId));
+    return s;
+  };
+  window.EventSource.prototype = ES.prototype;
+  document.addEventListener('DOMContentLoaded', () => {
+    const el = document.getElementById('ui-state');
+    new MutationObserver(() => {
+      if (d.states[d.states.length - 1] !== el.dataset.state) d.states.push(el.dataset.state);
+    }).observe(el, { attributes: true, attributeFilter: ['data-state'] });
+  });
+})();`
+
+// noTiming removes resource timing, so no refusal reports its Retry-After.
+const noTiming = `window.PerformanceObserver = undefined; performance.getEntriesByName = () => [];`
+
+type faults struct {
+	next    http.Handler
+	mu      sync.Mutex
+	at      []time.Time // each stream request's arrival
+	queue   []string    // the next stream requests' modes, then mode
+	mode    string      // "end", "pass", "park", "429" (with Server-Timing), "429-bare"
+	refetch int         // the status of the reset's refetch of the session page; 0 serves it
+}
+
+func (f *faults) set(mode string, queue ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode, f.queue = mode, queue
+}
+
+func (f *faults) requests() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.at)
+}
+
+func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/live") || r.URL.Path == "/events" {
+		f.mu.Lock()
+		f.at = append(f.at, time.Now())
+		mode := f.mode
+		if len(f.queue) > 0 {
+			mode, f.queue = f.queue[0], f.queue[1:]
+		}
+		f.mu.Unlock()
+		switch mode {
+		case "end", "park":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if mode == "park" {
+				_, _ = fmt.Fprint(w, "event: park\ndata: \n\n")
+			}
+			return
+		case "429", "429-bare":
+			w.Header().Set("Retry-After", "1")
+			if mode == "429" {
+				w.Header().Set("Server-Timing", "retry-after;dur=1000")
+			}
+			http.Error(w, "busy", http.StatusTooManyRequests)
+			return
+		}
+	}
+	if r.Method != http.MethodGet || r.URL.Path != "/sessions/s1" {
+		f.next.ServeHTTP(w, r)
+		return
+	}
+	f.mu.Lock()
+	refetch := f.refetch
+	f.mu.Unlock()
+	partial := r.Header.Get("HX-Request") == "true"
+	if partial && refetch != 0 {
+		http.Error(w, "down", refetch)
+		return
+	}
+	rec := httptest.NewRecorder()
+	f.next.ServeHTTP(rec, r)
+	body := rec.Body.String()
+	if i := strings.Index(body, `id="main"`); i >= 0 && !partial {
+		j := i + strings.IndexByte(body[i:], '>') + 1
+		body = body[:j] + composer + body[j:]
+	} else if partial {
+		body = composer + body
+	}
+	for k, v := range rec.Header() {
+		w.Header()[k] = v
+	}
+	w.Header().Del("Content-Length")
+	w.WriteHeader(rec.Code)
+	_, _ = w.Write([]byte(body))
+}
+
+type scenarioOwner struct{}
+
+func (scenarioOwner) ID() string                  { return "p1" }
+func (scenarioOwner) Principal() access.Principal { return access.OwnerPrincipal() }
+func (scenarioOwner) Context() context.Context    { return context.Background() }
+func (scenarioOwner) FormToken() string           { return "form-p1" }
+
+// serve is the page of session s1 (two records, so its cursor is 2) behind
+// faults, and the handle that appends to s1.
+func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
+	bg := context.Background()
+	root := testkit.Tree(t)
+	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(bg) })
+	h, err := session.NewService(root, st, session.Config{}).Create(bg, nil,
+		session.CreateOptions{Header: session.Header{ID: "s1", Cwd: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(bg) })
+	for i := 0; i < 2; i++ {
+		appendMessage(t, h, fmt.Sprint("m", i))
+	}
+	q := query.New(st)
+	var origin string
+	routes := web.New(web.Config{ReconnectGiveUp: 8, ReconnectWindow: 3 * time.Second, ReconnectBurst: 1000},
+		web.Options{Resolver: access.Stores{Sessions: q}, Origin: func() string { return origin },
+			Peer: func(*http.Request) (listen.Peer, bool) { return scenarioOwner{}, true }})
+	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
+		if _, err := web.Key.Provide(ctx, routes); err != nil {
+			return err
+		}
+		if _, err := access.Key.Provide(ctx, access.NewService(ctx)); err != nil {
+			return err
+		}
+		if _, err := session.StoreKey.Provide(ctx, st); err != nil {
+			return err
+		}
+		_, err := routes.Handle(ctx, sessions.Routes(sessions.Deps{Query: func() (*query.Service, bool) { return q, true }})...)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	for _, c := range []func() (*cordis.Fiber, error){
+		func() (*cordis.Fiber, error) { return root.Use(hostassets.Component, cordis.None{}) },
+		func() (*cordis.Fiber, error) { return root.Use(stream.Component, stream.Config{}) },
+	} {
+		if cf, err := c(); err != nil || cf.Wait() != nil {
+			t.Fatal(err, cf.Wait())
+		}
+	}
+	hub, ok := stream.Key.Lookup(root)
+	if !ok {
+		t.Fatal("no stream hub")
+	}
+	// The shell as ui.shell builds it, drawn with the table's reconnect settings.
+	cfg := routes.Config()
+	s := shell.New(shell.WithReconnectGiveUp(cfg.ReconnectGiveUp), shell.WithReconnectWindow(cfg.ReconnectWindow))
+	sf, err := root.Apply("shell", func(ctx *cordis.Context) error {
+		for _, name := range []string{shell.RegionNotices, shell.RegionNav, shell.RegionHeader} {
+			if err := s.Declare(ctx, shell.Region{Name: name, Kind: shell.List}); err != nil {
+				return err
+			}
+		}
+		return hub.Register(ctx, shell.Source(s))
+	})
+	if err != nil || sf.Wait() != nil {
+		t.Fatal(err, sf.Wait())
+	}
+	routes.SetLayout(s.Render)
+	fl := &faults{next: routes, mode: "pass"}
+	srv := httptest.NewServer(fl)
+	t.Cleanup(srv.Close)
+	origin = srv.URL
+	return srv, fl, h
+}
+
+func appendMessage(t *testing.T, h session.Handle, text string) {
+	m, err := vocab.RestoreMessage(text, vocab.RoleUser, nil, vocab.TextBlock(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Append(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// open is a fresh Chromium with the spy and the scripts before it, on s1.
+func open(t *testing.T, srv *httptest.Server, before ...string) *browser.Browser {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	for _, js := range append([]string{spy}, before...) {
+		if err := b.BeforeEachDocument(js); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
+	t.Helper()
+	v, err := browser.Eval[T](b, expr)
+	if err != nil {
+		t.Fatalf("%s: %v", expr, err)
+	}
+	return v
+}
+
+func state(t *testing.T, b *browser.Browser) string {
+	return eval[string](t, b, `document.getElementById('ui-state').dataset.state`)
+}
+
+func await(t *testing.T, what string, within time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStreamScriptInABrowser(t *testing.T) {
+	browser.Require(t)
+	t.Setenv("DSH_TEST_RECONNECT_SCALE", "0.01")
+
+	// 1 + 8 attempts, then stalled and quiet; each "try again" is one attempt,
+	// and a successful one is live from the page's cursor with the draft kept.
+	t.Run("stalled", func(t *testing.T) {
+		srv, f, h := serve(t)
+		f.set("end")
+		b := open(t, srv)
+		if err := b.SendKeys("#composer", "unsent draft"); err != nil {
+			t.Fatal(err)
+		}
+		await(t, "stalled", 10*time.Second, func() bool { return state(t, b) == "stalled" })
+		if n := len(f.requests()); n != 9 {
+			t.Fatalf("%d stream requests before stalled, want 1 + 8", n)
+		}
+		if got, err := b.Text(`#ui-state [data-ui-state="stalled"]`); err != nil || got != "not live, reload" {
+			t.Fatalf("stalled label %q, %v", got, err)
+		}
+		time.Sleep(5 * time.Second)
+		if n := len(f.requests()); n != 9 {
+			t.Fatalf("%d stream requests 5 s after stalled, want 9", n)
+		}
+		if err := b.Click("[data-ui-retry]"); err != nil {
+			t.Fatal(err)
+		}
+		await(t, "the retry", 5*time.Second, func() bool { return len(f.requests()) == 10 })
+		time.Sleep(time.Second)
+		if n, s := len(f.requests()), state(t, b); n != 10 || s != "stalled" {
+			t.Fatalf("a failed try again: %d requests, %s; want 10, stalled", n, s)
+		}
+		f.set("pass")
+		if err := b.Click("[data-ui-retry]"); err != nil {
+			t.Fatal(err)
+		}
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		appendMessage(t, h, "m2")
+		appendMessage(t, h, "m3")
+		await(t, "the new events", 5*time.Second, func() bool { return len(eval[[]string](t, b, `window.__dsh.ids`)) >= 2 })
+		if ids := eval[[]string](t, b, `window.__dsh.ids`); strings.Join(ids, " ") != "s1:2 s1:3" {
+			t.Errorf("event ids %q, want s1:2 s1:3 after the page's cursor 2", ids)
+		}
+		if n := len(f.requests()); n != 11 {
+			t.Errorf("%d stream requests, want 11", n)
+		}
+		if v := eval[string](t, b, `document.getElementById('composer').value`); v != "unsent draft" {
+			t.Errorf("composer %q after the reconnect, want the draft", v)
+		}
+	})
+
+	// A parked stream stays parked, requesting nothing, until the tab has focus.
+	t.Run("park", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.set("pass", "park")
+		b := open(t, srv)
+		await(t, "parked", 5*time.Second, func() bool { return state(t, b) == "parked" })
+		time.Sleep(time.Second)
+		if n, s := len(f.requests()), state(t, b); n != 1 || s != "parked" {
+			t.Fatalf("parked: %d requests, %s; want 1, parked", n, s)
+		}
+		eval[bool](t, b, `window.dispatchEvent(new Event('focus'))`)
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		if n := len(f.requests()); n != 2 {
+			t.Errorf("%d stream requests after focus, want 2", n)
+		}
+	})
+
+	// A reset whose refetch of #main fails is never shown live: each stream that
+	// opens refetches again, stalled once the plan is spent, and a try again
+	// after the fault refetches #main and is live, the draft kept.
+	t.Run("reset fails", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.mu.Lock()
+		f.refetch = http.StatusServiceUnavailable
+		f.mu.Unlock()
+		b := open(t, srv)
+		if err := b.SendKeys("#composer", "kept"); err != nil {
+			t.Fatal(err)
+		}
+		await(t, "stalled", 15*time.Second, func() bool { return state(t, b) == "stalled" })
+		states := eval[[]string](t, b, `window.__dsh.states`)
+		if i := slices.Index(states, "reset"); i < 0 || slices.Contains(states[i:], "live") {
+			t.Fatalf("states %q: want a reset and no live after it", states)
+		}
+		if n := len(f.requests()); n != 9 {
+			t.Errorf("%d stream requests before stalled, want 1 + 8", n)
+		}
+		f.mu.Lock()
+		f.refetch = 0
+		f.mu.Unlock()
+		if err := b.Click("[data-ui-retry]"); err != nil {
+			t.Fatal(err)
+		}
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		if v := eval[string](t, b, `document.getElementById('composer').value`); v != "kept" {
+			t.Errorf("composer %q after the reset, want the draft", v)
+		}
+	})
+
+	// A refused stream waits its Retry-After where resource timing reports it,
+	// and the longest host.web gives (the 3 s ReconnectWindow) where it does not;
+	// the plan's own first delay is 10 ms.
+	for _, c := range []struct {
+		name, mode string
+		before     []string
+		min, max   time.Duration
+	}{
+		{"retry-after reported", "429", nil, time.Second, 2500 * time.Millisecond},
+		{"retry-after not sent", "429-bare", nil, 3 * time.Second, 4500 * time.Millisecond},
+		{"no resource timing", "429", []string{noTiming}, 3 * time.Second, 4500 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, f, _ := serve(t)
+			f.set("pass", c.mode)
+			b := open(t, srv, c.before...)
+			await(t, "the second request", 10*time.Second, func() bool { return len(f.requests()) >= 2 })
+			at := f.requests()
+			if gap := at[1].Sub(at[0]); gap < c.min || gap > c.max {
+				t.Errorf("the refused stream was retried after %v, want %v to %v", gap, c.min, c.max)
+			}
+			await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		})
+	}
+}
