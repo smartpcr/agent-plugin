@@ -18,6 +18,7 @@
 #                      Stage 2.7: conversation commands (TC-05s, M3-C-10).
 #   stream_resume      Stage 2.6: stream resume, reset and restart (DH-T-API-20,
 #                      DH-T-API-21, TC-04s, TC-14g).
+#   session_routes     Stage 2.8: session routes (M3-C-2, TC-05s, M3-C-1, H-6).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
 # self-provisioned: service:loopback-http is the M2 listener tests' own
@@ -358,3 +359,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-stream-resume-$(image)
+
+  - job: session_routes
+    displayName: DH-S-19 session routes (M3-C-2, TC-05s, M3-C-1, H-6)
+    timeoutInMinutes: 20
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_session_routes$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-session-routes.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Session_route_table_pinned Prompt_over_HTTP_is_idempotent No_model_text_before_safe_rendering Skill_completions_held_open; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_session_routes/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Session routes scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-session-routes-$(image)
