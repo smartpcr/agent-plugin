@@ -4,10 +4,14 @@
 # Jobs:
 #   message_catalogue  Stage 3.1: message catalogue in English and Chinese
 #                      (DH-T-UICORE, TC-08a).
+#   ui_root_contract   Stage 3.2: UI root contract and page shell -- ui.Render
+#                      writes nothing on error, the no-script page goldens and
+#                      archtest rule 2 (DH-T-UICORE-1..-13, TC-08a, TC-08g, TC-10s).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
-# containers: the proofs are in-process (the embed.FS catalogue and an in-process
-# host/web route table on httptest recorders); architecture.md test-plan rule 6
+# containers: the proofs are in-process (the embed.FS catalogue, an in-process
+# host/web route table on httptest recorders, the committed ui/shell goldens and
+# rule 2 over packages the go tool loads); architecture.md test-plan rule 6
 # forbids docker. No secrets, no variable group; the hosted ubuntu-latest and
 # windows-latest pools suffice. Each job fails if any scenario skips or is
 # undefined (godog Strict) or does not pass.
@@ -54,3 +58,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-message-catalogue-$(image)
+
+  - job: ui_root_contract
+    displayName: DH-S-20 UI root contract and page shell
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_ui_root_contract_and_page_shell$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-ui-root-contract.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Render_writes_nothing_on_error No-script_page_is_one_complete_document SafeHTML_cannot_be_forged; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_ui_root_contract_and_page_shell/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: UI root contract and page shell (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-ui-root-contract-$(image)
