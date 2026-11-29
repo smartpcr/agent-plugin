@@ -68,7 +68,7 @@ func ParseLoaded(r io.Reader) ([]Loaded, error) {
 // dot imports and type aliases. Positions are relative to base. Only a
 // registered view, Join and FromSanitizer make trusted HTML; a subpackage of
 // internal/ui is not exempt. It also names each use of ui.FromSanitizer, called
-// or taken as a value, outside SanitizerOwner (rule 1): only the sanitizer mints
+// or taken as a value, outside SanitizerOwner (rule 1), internal/ui itself included: only the sanitizer mints
 // SafeHTML from model text. Nothing listed is an error, so a wrong root cannot pass.
 func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 	base, err := filepath.Abs(base)
@@ -79,6 +79,15 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 	for _, p := range pkgs {
 		if p.Export != "" {
 			exports[p.ImportPath] = p.Export
+		}
+	}
+	// sanitizers are the import paths whose FromSanitizer rule 1 guards: the real
+	// internal/ui and the package at UIOwner below base, so a seeded tree's own
+	// ui package is guarded the same way.
+	sanitizers := []string{uiPath}
+	for _, p := range pkgs {
+		if rel, err := filepath.Rel(base, p.Dir); err == nil && !p.DepOnly && filepath.ToSlash(rel) == UIOwner {
+			sanitizers = append(sanitizers, p.ImportPath)
 		}
 	}
 	fset := token.NewFileSet()
@@ -93,9 +102,9 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 			return nil, err
 		}
 		checked++
-		if filepath.ToSlash(rel) == UIOwner {
-			continue
-		}
+		// internal/ui may make trusted HTML, but it is not exempt from rule 1:
+		// it is type-checked for FromSanitizer uses only.
+		owner := filepath.ToSlash(rel) == UIOwner
 		files := make([]*ast.File, 0, len(p.GoFiles))
 		for _, name := range p.GoFiles {
 			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
@@ -126,6 +135,9 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 			return at.String()
 		}
 		for _, f := range files {
+			if owner {
+				break
+			}
 			ast.Inspect(f, func(n ast.Node) bool {
 				e, ok := n.(ast.Expr)
 				if !ok {
@@ -152,12 +164,15 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 		}
 		if filepath.ToSlash(rel) != SanitizerOwner {
 			for id, obj := range info.Uses {
-				if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == uiPath && fn.Name() == "FromSanitizer" {
+				if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && slices.Contains(sanitizers, fn.Pkg().Path()) && fn.Name() == "FromSanitizer" {
 					found = append(found, fmt.Sprintf("%s: ui.FromSanitizer is called only from %s", where(id.Pos()), SanitizerOwner))
 				}
 			}
 		}
 		for id, inst := range info.Instances {
+			if owner {
+				break
+			}
 			for i := 0; i < inst.TypeArgs.Len(); i++ {
 				if name, bad := guarded(inst.TypeArgs.At(i)); bad {
 					found = append(found, fmt.Sprintf("%s: %s instantiated at %s may convert to it outside %s", where(id.Pos()), id.Name, name, UIOwner))

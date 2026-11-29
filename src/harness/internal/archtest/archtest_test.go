@@ -798,8 +798,9 @@ func TestNoHTMLConversionOutsideUI(t *testing.T) {
 // compilable seeded packages of testdata/safehtml, loaded by the go tool and
 // type-checked, report exactly the lines marked "// seeded:" -- a conversion in
 // internal/ui/nav, through a renamed import, a dot import, a type alias, a
-// function value and a generic instantiation -- and nothing in internal/ui
-// itself, a new named string type, an empty SafeHTML or a test file.
+// function value and a generic instantiation -- plus a ui.FromSanitizer call in
+// internal/ui itself (rule 1 binds the owner too), and nothing else in
+// internal/ui, a new named string type, an empty SafeHTML or a test file.
 //
 //dsh:test DH-T-UICORE-1
 func TestSeededTreeFailsRule2(t *testing.T) {
@@ -829,6 +830,11 @@ func TestSeededTreeFailsRule2(t *testing.T) {
 	}
 	if !slices.ContainsFunc(found, func(f string) bool { return strings.HasPrefix(f, "internal/ui/nav/nav.go:") }) {
 		t.Errorf("the internal/ui/nav conversion is not reported:\n%s", strings.Join(found, "\n"))
+	}
+	if !slices.ContainsFunc(found, func(f string) bool {
+		return strings.HasPrefix(f, "internal/ui/sanitizer.go:") && strings.Contains(f, "FromSanitizer")
+	}) {
+		t.Errorf("a FromSanitizer call inside internal/ui is not reported:\n%s", strings.Join(found, "\n"))
 	}
 	if _, err := SafeHTMLForgeries(base, nil); err == nil {
 		t.Error("nothing loaded passed rule 2")

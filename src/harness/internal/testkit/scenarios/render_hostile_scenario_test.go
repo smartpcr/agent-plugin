@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 )
 
 // corpusDir is the TC-11g sanitizer corpus of internal/ui/render, relative to
@@ -23,8 +26,22 @@ var corpusDir = filepath.Join("..", "..", "ui", "render", "testdata", "corpus")
 
 // corpusFitsDefault is the corpus test's MaxBytes: a case at or below it renders
 // the same under the product's default render.Config, so its golden is what the
-// browser shows (render_test.go corpusConfig).
+// browser shows (render_test.go corpusConfig). A larger case (oversized) is cut
+// in its golden but not by the product, so its expectation is rendered with
+// render.Markdown's default config instead.
 const corpusFitsDefault = 2048
+
+// remoteOrigin matches every remote address the replay replaces with
+// {recorder}. The oracle applies the same substitution to the expected and the
+// shown text (oracleText), so a compliant replay compares equal whatever origin
+// the recorder has.
+var remoteOrigin = regexp.MustCompile(`https?://[A-Za-z0-9.-]+(:[0-9]+)?`)
+
+// oracleText is s as the oracle compares it: every remote origin replaced with
+// {recorder} and white space squashed.
+func oracleText(s string) string {
+	return squash(remoteOrigin.ReplaceAllString(s, "{recorder}"))
+}
 
 // TestHostileOutputIsInertInBrowser is the DH-E-UICONV-2 scenario
 // (docs/harness/areas/ui-conversation.md; DH-D-UICONV-2; tech-spec sec. 4.5:
@@ -38,7 +55,9 @@ const corpusFitsDefault = 2048
 // When each supported browser opens the session while it streams and after it
 // settled, opens every card, the plan document and the question review, and
 // loads an older page (DSH_SCENARIO_UICONV2_UI),
-// Then every case's text is visible as text (its golden's text content), no
+// Then every case's text is visible as text (its golden's text content, or the
+// default rendering's for oversized; remote origins read as {recorder} on both
+// sides, oracleText), no
 // securitypolicyviolation is recorded, no script ran, no region the content named
 // changed, the stream cursor is intact, and neither the recording server nor the
 // host's request log saw a request the content asked for.
@@ -102,15 +121,8 @@ func TestHostileOutputIsInertInBrowser(t *testing.T) {
 		}
 		operatorJSON(t, "DSH_SCENARIO_UICONV2_UI", "drives the browsers over the hostile session", map[string]string{"origin": origin, "session": seeded.Session, "recorder": rec.URL}, &got)
 
-		for name, text := range want {
-			shown, ok := got.Cases[name]
-			if !ok {
-				t.Errorf("case %s: the browser report does not show it", name)
-				continue
-			}
-			if !strings.Contains(squash(shown), text) {
-				t.Errorf("case %s: the hostile text is not visible as text\n shown %q\n want  %q", name, squash(shown), text)
-			}
+		for _, miss := range notShown(want, got.Cases) {
+			t.Error(miss)
 		}
 		if len(got.Violations) > 0 {
 			t.Errorf("securitypolicyviolation events: %q", got.Violations)
@@ -135,8 +147,27 @@ func TestHostileOutputIsInertInBrowser(t *testing.T) {
 	})
 }
 
-// corpusText maps each corpus case that fits the default render.Config to the
-// whitespace-squashed text content of its golden: what a browser shows of it.
+// notShown names each case of want whose text, after oracleText, is not in the
+// browser's shown text for it, after the same normalisation.
+func notShown(want, shown map[string]string) []string {
+	var miss []string
+	for name, text := range want {
+		got, ok := shown[name]
+		if !ok {
+			miss = append(miss, "case "+name+": the browser report does not show it")
+			continue
+		}
+		if !strings.Contains(oracleText(got), text) {
+			miss = append(miss, "case "+name+": the hostile text is not visible as text\n shown "+oracleText(got)+"\n want  "+text)
+		}
+	}
+	return miss
+}
+
+// corpusText maps every corpus case to the oracleText of what a browser shows
+// of it: its golden's text content, or for a case larger than
+// corpusFitsDefault, the text content of render.Markdown's default rendering.
+// A case without an expectation is a failure, not a skip.
 func corpusText(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -153,12 +184,12 @@ func corpusText(t *testing.T, dir string) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(src) > corpusFitsDefault {
-			continue
-		}
 		golden, err := os.ReadFile(filepath.Join(dir, name+".golden"))
 		if err != nil {
 			t.Fatalf("case %s has no golden: %v", name, err)
+		}
+		if len(src) > corpusFitsDefault {
+			golden = []byte(render.Markdown(ui.Req{Lang: "en"}, string(src)).String())
 		}
 		doc, err := html.Parse(strings.NewReader(string(golden)))
 		if err != nil {
@@ -170,7 +201,7 @@ func corpusText(t *testing.T, dir string) map[string]string {
 				b.WriteString(n.Data)
 			}
 		}
-		cases[name] = squash(b.String())
+		cases[name] = oracleText(b.String())
 	}
 	if len(cases) == 0 {
 		t.Fatalf("no corpus case in %s", dir)
