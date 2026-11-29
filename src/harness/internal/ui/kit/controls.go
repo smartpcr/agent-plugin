@@ -426,9 +426,18 @@ func (l List) Validate() error {
 		case it.Current && it.Href == "":
 			return invalid("list", "item %d is current but is no link", i)
 		}
-		ids = append(ids, it.ID)
+		ids = append(ids, it.ID, it.LinkID())
 	}
 	return uniqueIDs("list", ids...)
+}
+
+// LinkID is the id of a linked row's link, which focus returns to after a swap;
+// empty for a row with no id or no link.
+func (it Item) LinkID() string {
+	if it.ID == "" || it.Href == "" {
+		return ""
+	}
+	return it.ID + "-link"
 }
 
 // Tone is the meaning a notice or a badge conveys; drawn as data-tone.

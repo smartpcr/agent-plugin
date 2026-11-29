@@ -51,9 +51,10 @@ const LicenseFile = "LICENSE"
 // ReplayCheck is the seam of the replay half of the rehearsal (plan 19.1.2,
 // M1-G-TOOL-9; the "host-matching binary passes one keyless replay" clause of the
 // Stage 19.1 scenario and of DH-E-TOOLCHAIN-2). It runs one keyless replay against
-// bin, the binary of the host's platform extracted from its verified archive. It is
-// nil until impl.md step 16.11 builds the replay gate on the replay runner of step
-// 16.7; while nil the rehearsal reports the clause as open and never as passed.
+// bin, the binary of the host's platform extracted from its verified archive.
+// runRehearse sets it to replayCheckAt(root) (K9 of harness:DSH-M2-GAPS), which
+// replays the committed rehearsal-replay scenario; a caller of Config.Rehearse
+// that leaves it nil gets the clause reported open and never passed.
 var ReplayCheck func(ctx context.Context, w io.Writer, bin string) error
 
 // distKey matches a top-level "dist:" key, which GoReleaserConfig must not set: the

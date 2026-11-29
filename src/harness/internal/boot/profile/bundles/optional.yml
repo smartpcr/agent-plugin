@@ -64,3 +64,11 @@
     Model route over the user's installed, signed-in Claude Code client; a default
     dsh sends nothing off the machine, so only a layer the user adds inserts it
     (and selects it through cli.headless's route).
+# The keyless replay (DH-D-UTIL-7, K5 of DSH-M2-GAPS) answers every model attempt
+# from a recorded scenario directory; `dsh headless --replay <dir>` inserts it in an
+# in-memory layer, so no shipped profile or preset mounts it.
+- name: llm.replay
+  owner: A04
+  reason: >-
+    Keyless replay of a recorded session; only `dsh headless --replay` or a test
+    layer inserts it, naming the scenario directory it reads.

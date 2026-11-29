@@ -77,18 +77,31 @@ func Register[T any](name string, set *template.Template) View[T] {
 	}}
 }
 
+// Names are the registered views' names, sorted; the gallery holds every kit
+// view to an example by them (DH-D-UIKIT-10).
+func Names() []string {
+	registry.Lock()
+	defer registry.Unlock()
+	return names()
+}
+
+func names() []string {
+	out := make([]string, 0, len(registry.views))
+	for name := range registry.views {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Check reports every registered view whose template set does not define its
 // name; start-up runs it so a missing template fails before a request does.
 func Check() error {
 	registry.Lock()
 	defer registry.Unlock()
-	names := make([]string, 0, len(registry.views))
-	for name := range registry.views {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	all := names()
 	var errs []error
-	for _, name := range names {
+	for _, name := range all {
 		if registry.views[name].Lookup(name) == nil {
 			errs = append(errs, fmt.Errorf("ui: view %q has no template of that name", name))
 		}

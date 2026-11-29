@@ -403,6 +403,45 @@ func TestAdminCompositionIsOffline(t *testing.T) {
 	}
 }
 
+// TC-14g: the web profile composes to its section of composed.golden, and that
+// tree mounts no ui.gallery: the release catalogue has no such item, so no
+// product route table holds the gallery route (the testhook catalogue adds it;
+// ui/gallery's tests load it).
+func TestWebProfileHasNoGallery(t *testing.T) {
+	const gallery = "ui.gallery"
+	var def Definition
+	for _, d := range Definitions() {
+		if d.Name == Web {
+			def = d
+		}
+	}
+	layers, err := BundleLayers(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _, err := Compose(def, layers)
+	if err != nil && herr.Kind(err) != ReasonMissingRequired {
+		t.Fatalf("web: %v", err)
+	}
+	got, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := goldenSection(t, Web); string(got) != want {
+		t.Errorf("web composes to\n%s\nwant its section of composed.golden\n%s", got, want)
+	}
+	walkEntries(tree, nil, func(e loader.EntryOptions, _ []loader.EntryOptions) {
+		if e.Name == gallery || e.ID == gallery {
+			t.Errorf("web mounts %s (%s): the gallery is for dev and test builds only", e.ID, e.Name)
+		}
+	})
+	for _, it := range builtin.UI() {
+		if it.Name == gallery {
+			t.Errorf("the release UI family holds %s", gallery)
+		}
+	}
+}
+
 // goldenSection returns the composed tree of the profile name as composed.golden
 // holds it: the lines under "# <name>" up to the next profile's header, comments
 // dropped.

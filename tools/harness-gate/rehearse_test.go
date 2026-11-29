@@ -34,10 +34,13 @@ import (
 // the licence notice). Its publish half -- the vulnerability check before a publish
 // step, a second run against an existing tag, the three module tags on one commit --
 // belongs to the published release, DH-D-TOOLCHAIN-6 (DH-S-46). The replay clause of
-// the scenario is plan 19.1.2 (ReplayCheck) and is asserted open here.
+// the scenario is plan 19.1.2 (ReplayCheck): runRehearse sets it to replayCheckAt,
+// so the host's binary replays the committed rehearsal scenario keyless and passes.
 //
 //dsh:test DH-T-TOOLCHAIN-14
 func TestRehearseSnapshotSixArchives(t *testing.T) {
+	saved := ReplayCheck
+	t.Cleanup(func() { ReplayCheck = saved })
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -162,16 +165,23 @@ func TestRehearseSnapshotSixArchives(t *testing.T) {
 			}
 		}
 	}
+	hostName := "dsh-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		hostName += ".exe"
+	}
 	for _, text := range []string{
 		"goreleaser release --snapshot --clean -f " + GoReleaserConfig,
 		"rehearse: 6 archives and " + ChecksumFile,
 		"every archive verified against " + ChecksumFile,
-		"OPEN, not built",
+		"replay of " + hostName + " passed",
 		"rehearse: 6 binaries, nothing published",
 	} {
 		if !strings.Contains(stdout.String(), text) {
 			t.Errorf("output lacks %q:\n%s", text, stdout.String())
 		}
+	}
+	if strings.Contains(stdout.String(), "OPEN, not built") {
+		t.Errorf("the replay clause is still reported open:\n%s", stdout.String())
 	}
 	if after := tags(); after != tagsBefore {
 		t.Errorf("tags changed:\nbefore:\n%s\nafter:\n%s", tagsBefore, after)

@@ -22,12 +22,22 @@ type Args struct {
 	// standard input ("-" or no task word).
 	Task  string
 	Stdin bool
+	// Replay is the scenario directory of --replay: the run plays its recorded
+	// session keylessly instead of a task (replay.go).
+	Replay string
+	// ReplayMode, ReplayRequests and ReplayWorkspace are the --replay-mode,
+	// --replay-requests and --replay-workspace options of a --replay run, used by
+	// the dsh-replay front: llm.replay's mode (replay or refresh; "" is replay),
+	// the directory its requests are written to, and the directory the session
+	// works in (absent or empty; kept after the run) instead of a temporary copy.
+	ReplayMode, ReplayRequests, ReplayWorkspace string
 }
 
 // valued are the flags that take a value.
 var valued = map[string]bool{
 	"--session": true, "--agent-preset": true, "--reasoning": true, "--approval-policy": true,
-	"--permission-mode": true, "--add-dir": true, "--command": true,
+	"--permission-mode": true, "--add-dir": true, "--command": true, "--replay": true,
+	"--replay-mode": true, "--replay-requests": true, "--replay-workspace": true,
 }
 
 // Parse reads the app words. A flag's value is the next word or follows "=";
@@ -84,6 +94,25 @@ func Parse(words []string) (Args, error) {
 				return Args{}, output.Usagef(`--command is "/name input", not %q`, value)
 			}
 			a.Command = value
+		case "--replay":
+			if strings.TrimSpace(value) == "" {
+				return Args{}, output.Usagef("--replay needs a scenario directory")
+			}
+			a.Replay = value
+		case "--replay-mode":
+			if value != "replay" && value != "refresh" {
+				return Args{}, output.Usagef("--replay-mode is replay or refresh, not %q", value)
+			}
+			a.ReplayMode = value
+		case "--replay-requests", "--replay-workspace":
+			if strings.TrimSpace(value) == "" {
+				return Args{}, output.Usagef("%s needs a directory", name)
+			}
+			if name == "--replay-requests" {
+				a.ReplayRequests = value
+			} else {
+				a.ReplayWorkspace = value
+			}
 		default:
 			// --permission-mode and --add-dir need A17's preset table and A10's
 			// per-session roots, which this build's headless profile does not
@@ -95,6 +124,22 @@ func Parse(words []string) (Args, error) {
 	// is the preset of a fresh run), so the pair is refused rather than ignored.
 	if a.Session != "" && a.AgentPreset != "" {
 		return Args{}, output.Usagef("--agent-preset applies to a fresh run, not --session")
+	}
+	if a.Replay == "" && (a.ReplayMode != "" || a.ReplayRequests != "" || a.ReplayWorkspace != "") {
+		return Args{}, output.Usagef("--replay-mode, --replay-requests and --replay-workspace apply to --replay")
+	}
+	// --replay sends the scenario's own input in a fresh session: a session, a
+	// command or task words would be a second, unrecorded input.
+	if a.Replay != "" {
+		switch {
+		case a.Session != "":
+			return Args{}, output.Usagef("--replay runs a fresh session, not --session")
+		case a.Command != "":
+			return Args{}, output.Usagef("--replay sends the scenario's input, not --command")
+		case len(task) > 0:
+			return Args{}, output.Usagef("--replay sends the scenario's input: give no task words")
+		}
+		return a, nil
 	}
 	if a.Command != "" {
 		if len(task) > 0 {

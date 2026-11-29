@@ -1,0 +1,4 @@
+<!-- en -->
+<button type="button" id="gallery-button-opens" class="k-button" data-variant="primary" data-size="md" popovertarget="gallery-popover"><span class="k-button-label">Run</span></button>
+<!-- zh -->
+<button type="button" id="gallery-button-opens" class="k-button" data-variant="primary" data-size="md" popovertarget="gallery-popover"><span class="k-button-label">运行</span></button>

@@ -1,0 +1,4 @@
+<!-- en -->
+<a id="gallery-button-link" class="k-button" data-variant="outline" data-size="md" href="/gallery"><span class="k-button-label">Run</span></a>
+<!-- zh -->
+<a id="gallery-button-link" class="k-button" data-variant="outline" data-size="md" href="/gallery"><span class="k-button-label">运行</span></a>

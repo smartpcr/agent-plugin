@@ -1,0 +1,4 @@
+<!-- en -->
+<button type="submit" id="gallery-button-icon" class="k-button" data-variant="ghost" data-size="md" aria-label="More actions"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-more-regular"></use></svg></button>
+<!-- zh -->
+<button type="submit" id="gallery-button-icon" class="k-button" data-variant="ghost" data-size="md" aria-label="更多操作"><svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/assets/bb386f4c1b27e205-glyphs.svg#dsh-icon-more-regular"></use></svg></button>

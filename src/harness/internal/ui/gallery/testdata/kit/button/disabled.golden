@@ -1,0 +1,4 @@
+<!-- en -->
+<button type="button" id="gallery-button-disabled" class="k-button" data-variant="primary" data-size="md" aria-disabled="true" aria-describedby="gallery-button-disabled-reason"><span class="k-button-label">Run</span></button><span class="k-reason" id="gallery-button-disabled-reason">Not available while the session runs.</span>
+<!-- zh -->
+<button type="button" id="gallery-button-disabled" class="k-button" data-variant="primary" data-size="md" aria-disabled="true" aria-describedby="gallery-button-disabled-reason"><span class="k-button-label">运行</span></button><span class="k-reason" id="gallery-button-disabled-reason">会话运行时不可用。</span>

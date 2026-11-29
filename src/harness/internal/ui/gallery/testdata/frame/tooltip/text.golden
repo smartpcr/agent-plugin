@@ -1,0 +1,4 @@
+<!-- en -->
+<k-tip data-island><span class="k-tip" id="gallery-tip" role="tooltip" popover="manual">Shown to everyone in the session.</span></k-tip>
+<!-- zh -->
+<k-tip data-island><span class="k-tip" id="gallery-tip" role="tooltip" popover="manual">会话中的所有人都能看到。</span></k-tip>

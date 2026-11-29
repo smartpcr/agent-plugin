@@ -1,0 +1,4 @@
+<!-- en -->
+<button type="submit" id="gallery-button-small" class="k-button" data-variant="primary" data-size="sm"><span class="k-button-label">Run</span></button>
+<!-- zh -->
+<button type="submit" id="gallery-button-small" class="k-button" data-variant="primary" data-size="sm"><span class="k-button-label">运行</span></button>

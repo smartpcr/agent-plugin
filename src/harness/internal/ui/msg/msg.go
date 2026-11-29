@@ -361,6 +361,24 @@ const (
 	ThemeApply                  Key = "theme.apply"
 )
 
+// The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
+// text its examples draw, so every example shows in en and zh.
+const (
+	GalleryTitle        Key = "gallery.title"
+	GalleryIntro        Key = "gallery.intro"
+	GallerySampleAction Key = "gallery.sample.action"
+	GallerySampleLabel  Key = "gallery.sample.label"
+	GallerySampleHelp   Key = "gallery.sample.help"
+	GallerySampleError  Key = "gallery.sample.error"
+	GallerySampleReason Key = "gallery.sample.reason"
+	GallerySampleTitle  Key = "gallery.sample.title"
+	GallerySampleBody   Key = "gallery.sample.body"
+	GallerySampleItem   Key = "gallery.sample.item"
+	GallerySampleEmpty  Key = "gallery.sample.empty"
+	GalleryOpen         Key = "gallery.open"
+	GalleryDescribed    Key = "gallery.described"
+)
+
 // The composer (Stage 4.2, C77): its region and field labels, the send,
 // continue and stop buttons, the waiting line of a running turn, the attachment
 // list, the draft-save status (saved in another tab, not saved), and the labels of the Enter and Shift+Enter commands it registers.
