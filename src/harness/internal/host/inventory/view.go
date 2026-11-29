@@ -14,6 +14,8 @@ func (k Kind) Label() ui.MsgKey {
 		return msg.InventoryKindRoute
 	case KindRegion:
 		return msg.InventoryKindRegion
+	case KindContribution:
+		return msg.InventoryKindContribution
 	case KindSource:
 		return msg.InventoryKindSource
 	case KindIsland:

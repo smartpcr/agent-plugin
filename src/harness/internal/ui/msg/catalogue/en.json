@@ -133,6 +133,7 @@
   "inventory.kind.region": "Region",
   "inventory.kind.source": "Stream source",
   "inventory.kind.island": "Island",
+  "inventory.kind.contribution": "Contribution",
   "inventory.empty": "Nothing is composed yet. The host is all quiet.",
   "inventory.plugins": "Plugins",
   "inventory.plugins.not-available-yet": "Plugins are not available yet.",

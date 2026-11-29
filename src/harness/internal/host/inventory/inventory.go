@@ -1,7 +1,8 @@
 // Package inventory is host.inventory (C69, DH-D-HOST-10; docs/harness/areas/
 // host-telemetry.md §6.1, DH-ADR-HOST-11): a read-only projection of what is
 // composed in this host. List reads, on each call, the loader's entries, the
-// route table, the page shell's regions and the stream hub's sources, and names
+// route table, the page shell's regions and contributions and the stream hub's
+// sources, and names
 // for every row the entry that owns it and the layer (bundle) that supplied that
 // entry. The component keeps no copy but the last listing it published, so that
 // on every swap of the composition (a fiber settling after a load or an unload)
@@ -36,19 +37,21 @@ type Kind string
 
 // The kinds, in the order a component's rows are listed.
 const (
-	KindComponent Kind = "component"
-	KindRoute     Kind = "route"
-	KindRegion    Kind = "region"
-	KindSource    Kind = "source"
-	KindIsland    Kind = "island"
+	KindComponent    Kind = "component"
+	KindRoute        Kind = "route"
+	KindRegion       Kind = "region"
+	KindContribution Kind = "contribution"
+	KindSource       Kind = "source"
+	KindIsland       Kind = "island"
 )
 
-var kinds = []Kind{KindComponent, KindRoute, KindRegion, KindSource, KindIsland}
+var kinds = []Kind{KindComponent, KindRoute, KindRegion, KindContribution, KindSource, KindIsland}
 
 // Entry is one row of the listing. Component is the tree id of the composed
 // entry that owns the row (the owning fiber's name when no loader knows it).
 // Name is the component's catalogue name on a KindComponent row, else the route
-// name, region name, stream topic or island tag. Bundle is the label of the
+// name, region name, "region/id" of a shell contribution, stream topic or
+// island tag. Bundle is the label of the
 // layer that supplied the entry ("bundle:web"), "" when none is known.
 type Entry struct {
 	Component string
@@ -150,6 +153,9 @@ func (p projection) List() []Entry {
 	if s, ok := shell.Key.Lookup(p.ctx); ok && s != nil {
 		for _, r := range s.Regions() {
 			row(r.Owner, KindRegion, r.Name)
+		}
+		for _, c := range s.Contributions() {
+			row(c.Owner, KindContribution, c.Region+"/"+c.ID)
 		}
 	}
 	if h, ok := stream.Key.Lookup(p.ctx); ok && h != nil {

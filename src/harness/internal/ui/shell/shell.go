@@ -10,6 +10,7 @@ package shell
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -95,6 +96,11 @@ type Scope struct {
 // contributions, by phase then ascending Priority, whose Match accepts the scope;
 // a Keyed region shows the one whose Key is the scope's. Render draws it; inner
 // is what a Wrap contribution wraps, and a nil Render passes inner through.
+//
+// A One region has one writer (architecture.md rule 5): only the component that
+// declared it (its fiber or a fiber below it) contributes to it, through phases
+// and priorities; any other component's Contribute fails, naming the region and
+// its owner, so the load fails.
 type Contribution struct {
 	Region, ID string
 	Order      int
@@ -117,6 +123,9 @@ type Shell interface {
 	// Regions are the declared regions with the fiber that declared each, sorted
 	// by name (host.inventory).
 	Regions() []Declared
+	// Contributions are the placed contributions with the fiber that placed each,
+	// sorted by region then id (host.inventory lists each under its component).
+	Contributions() []Placed
 	// RenderRegion draws region name for s; inner is the owner's content a Wrap
 	// region nests its contributions around. An undeclared region draws nothing.
 	// A contribution that fails draws a short notice in its place (a failing Wrap
@@ -130,6 +139,12 @@ type Shell interface {
 // Declared is one declared region and the fiber whose effect declared it.
 type Declared struct {
 	Region
+	Owner *cordis.Fiber
+}
+
+// Placed is one placed contribution and the fiber whose effect placed it.
+type Placed struct {
+	Contribution
 	Owner *cordis.Fiber
 }
 
@@ -153,6 +168,7 @@ type placed struct{ items map[string]item }
 type item struct {
 	Contribution
 	seq    uint64
+	owner  *cordis.Fiber
 	logged *atomic.Bool // the first failure of this registration has been logged
 }
 
@@ -241,8 +257,12 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 		if err := s.regions[c.Region].admits(c); err != nil {
 			return nil, err
 		}
+		if r, by := s.regions[c.Region], owner.Fiber(); r.Kind == One && !within(by, s.owners[c.Region]) {
+			return nil, fmt.Errorf("shell: region %q is kind One and owned by %q: %q cannot contribute %q to it (one writer per region)",
+				c.Region, s.owners[c.Region].Name(), by.Name(), c.ID)
+		}
 		s.seq++
-		in.items[c.ID] = item{Contribution: c, seq: s.seq, logged: new(atomic.Bool)}
+		in.items[c.ID] = item{Contribution: c, seq: s.seq, owner: owner.Fiber(), logged: new(atomic.Bool)}
 		s.bumpLocked()
 		// The disposer is bound to the region instance this contribution joined
 		// (the instance captured as in), never to whatever region holds the name at
@@ -262,6 +282,36 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 }
 
 func (s *shell) Epoch() uint64 { return s.epoch.Load() }
+
+func (s *shell) Contributions() []Placed {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Placed
+	for _, in := range s.placed {
+		for _, it := range in.items {
+			out = append(out, Placed{Contribution: it.Contribution, Owner: it.owner})
+		}
+	}
+	slices.SortFunc(out, func(a, b Placed) int {
+		return cmp.Or(strings.Compare(a.Region, b.Region), strings.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// within reports whether f is owner or a fiber loaded below it.
+func within(f, owner *cordis.Fiber) bool {
+	for f != nil {
+		if f == owner {
+			return true
+		}
+		p := f.Parent()
+		if p == nil || p.Fiber() == f {
+			return false
+		}
+		f = p.Fiber()
+	}
+	return false
+}
 
 func (s *shell) Changed() <-chan struct{} {
 	s.mu.Lock()
