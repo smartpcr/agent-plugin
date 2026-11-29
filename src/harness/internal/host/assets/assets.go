@@ -4,7 +4,8 @@
 // Only GET and HEAD are answered. A path with a dot segment, an encoded or
 // backslash separator, a directory and a miss are 404 and never return file bytes.
 // The content type comes from the harness table (internal/util/mediatype); host/web
-// adds nosniff and the other security headers. A file whose name carries its content hash ("app.3f2a9c1b.js") is
+// adds nosniff and the other security headers. The ui/assets tree (C68) is served beside the host's own files under
+// /assets/<hash>-<name>. A file whose name carries its content hash ("app.3f2a9c1b.js", "<hash>-htmx.min.js") is
 // immutable with a long cache lifetime; any other gets the build hash as its ETag
 // and no-cache, so a matching If-None-Match is 304.
 package assets
@@ -25,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	uiassets "github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype"
 )
 
@@ -50,13 +52,36 @@ func Files() fs.FS {
 // hex digits and a dot before the extension ("app.3f2a9c1b.js").
 var hashedName = regexp.MustCompile(`^[^/]+\.([0-9a-f]{8,64})\.[a-z0-9]+$`)
 
+// prefixedName matches ui/assets' served names: 16 to 64 lowercase hex digits
+// and a dash before the file's own name ("cd460a9dea440392-htmx.min.js").
+var prefixedName = regexp.MustCompile(`^[0-9a-f]{16,64}-[^/]+$`)
+
 // hashed reports whether a base name carries a content hash. A run of decimal
 // digits alone is a date or version stamp ("report.20240101.json"), not a hash:
 // such a file may be edited in place, so it must not be cached as immutable. A
 // real hash without a letter is merely served as no-cache, which is still correct.
 func hashed(base string) bool {
+	if prefixedName.MatchString(base) {
+		return true
+	}
 	m := hashedName.FindStringSubmatch(base)
 	return m != nil && strings.ContainsAny(m[1], "abcdef")
+}
+
+// Tree is the file system the mount serves: the host's own files and, beside
+// them, the ui/assets tree under its served names.
+func Tree() fs.FS { return union{Files(), uiassets.Served()} }
+
+// union opens a name in the first file system that has it.
+type union []fs.FS
+
+func (u union) Open(name string) (fs.File, error) {
+	for _, f := range u {
+		if file, err := f.Open(name); err == nil {
+			return file, nil
+		}
+	}
+	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 }
 
 // Immutable is the Cache-Control of a content-hashed file.
@@ -151,11 +176,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	files := Files()
-	build, err := BuildHash(files)
+	if err := uiassets.Check(); err != nil {
+		return err
+	}
+	build, err := BuildHash(Files())
 	if err != nil {
 		return err
 	}
-	_, err = routes.Handle(ctx, Route(files, build))
+	_, err = routes.Handle(ctx, Route(Tree(), build))
 	return err
 }, cordis.WithInject(web.Key.Name()))
