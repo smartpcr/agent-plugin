@@ -205,3 +205,98 @@ func TestEntryIndexMissingIsACondition(t *testing.T) {
 		t.Fatalf("want 13 conditions ending in the missing index, got %d:\n%s", len(got), strings.Join(got, "\n"))
 	}
 }
+
+var m3Entry = Entries["harness:DSH-M3"]
+
+// m2ClosedInputs are the M3 entry's inputs read from the committed tree
+// testdata/entry/m3/m2_closed, where every condition is met; each case below then
+// replaces one record or the declaration in memory with a string fixture.
+func m2ClosedInputs(t *testing.T) EntryInputs {
+	t.Helper()
+	in, err := ReadEntryInputs(filepath.Join("..", "testdata", "entry", "m3", "m2_closed"), m3Entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// m2Record parses src, the committed M2 record of stage with old replaced by new.
+func m2Record(t *testing.T, stage, old, new string) *Record {
+	t.Helper()
+	path := RecordPath("harness:DSH-M2", stage)
+	src, err := os.ReadFile(filepath.Join("..", "testdata", "entry", "m3", "m2_closed", filepath.FromSlash(path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Replace(strings.ReplaceAll(string(src), "\r\n", "\n"), old, new, 1)
+	if doc == string(src) {
+		t.Fatalf("%s: %q not found", stage, old)
+	}
+	rec, err := ParseRecord(path, strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// Scenario "Entry refused while an M2 record is open" (implementation-plan Stage 1.3):
+// DH-S-17 open is named; with every status line closed, each of an open M1 record,
+// "M2 reached: no" and a DH-S-16 guarded row not run is named alone; all met is none.
+func TestM3EntryNamesEachUnmetCondition(t *testing.T) {
+	if got := m3Entry.Check(m2ClosedInputs(t)); len(got) != 0 {
+		t.Fatalf("every condition met: got %q, want none", got)
+	}
+	s17Open := m2ClosedInputs(t)
+	s17Open.Records["DH-S-17"] = m2Record(t, "DH-S-17", "Closure status: closed", "Closure status: open")
+	m1Open := m2ClosedInputs(t)
+	m1Open.Required["harness:DSH-M2"].Records["DH-S-4"] = entryRecord(t, "DH-S-4", "open")
+	reachedNo := m2ClosedInputs(t)
+	reachedNo.ClosureSource = []byte(strings.Replace(string(reachedNo.ClosureSource), "M2 reached: yes.", "M2 reached: no.", 1))
+	notRun := m2ClosedInputs(t)
+	notRun.Records["DH-S-16"] = m2Record(t, "DH-S-16", "| DH-E-FS-3 | Windows | guarded | required | scratch home | 0a1b2c3 | passed | run-dh-e-fs-3.txt |", "| DH-E-FS-3 | Windows | guarded | required |  |  | not run |  |")
+	for _, tc := range []struct {
+		name string
+		in   EntryInputs
+		want [][]string // each condition's parts, in the reported order
+	}{
+		// The status line and the milestone both name DH-S-17; the declaration's yes is
+		// not repeated while the milestone fails.
+		{"DH-S-17 open", s17Open, [][]string{{"DH-S-17: ", `"Closure status: open"`}, {"M2 refused", "DH-S-17 is not closed"}}},
+		{"an M1 record open", m1Open, [][]string{{"harness:DSH-M2 entry: DH-S-4: ", `"Closure status: open"`}}},
+		{"M2 reached: no", reachedNo, [][]string{{"closure.md:5: ", `reads "M2 reached: no"`, `want "M2 reached: yes"`}}},
+		{"a guarded row not run", notRun, [][]string{{"M2 refused", "guarded scenarios of DH-S-16", "DH-E-FS-3 [Windows]", "not run"}}},
+	} {
+		got := m3Entry.Check(tc.in)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: got %d conditions %q, want %d", tc.name, len(got), got, len(tc.want))
+			continue
+		}
+		for i, w := range tc.want {
+			if !containsAll(got[i], w...) {
+				t.Errorf("%s: condition %d = %q, want %q", tc.name, i, got[i], w)
+			}
+		}
+	}
+	low := m2ClosedInputs(t)
+	low.BuiltThrough = "DH-S-17"
+	if got := m3Entry.Check(low); len(got) != 1 || !strings.HasPrefix(got[0], "built-through in ") {
+		t.Errorf("built-through DH-S-17: got %q, want the built-through condition alone", got)
+	}
+}
+
+// The M3 entry's deliverables are the keys of m2Deliverables, each once.
+func TestM3EntryDeliverablesAreTheM2Set(t *testing.T) {
+	var keys []string
+	for id := range m2Deliverables {
+		keys = append(keys, id)
+	}
+	got := slices.Clone(m3Entry.Deliverables)
+	slices.Sort(got)
+	slices.Sort(keys)
+	if !slices.Equal(got, keys) || len(got) != 35 {
+		t.Errorf("M3 entry deliverables %q, want the 35 keys of m2Deliverables %q", m3Entry.Deliverables, keys)
+	}
+	if !slices.Equal(m3Entry.Requires, []string{"harness:DSH-M2"}) || !m3Entry.PriorMilestone || m2Entry.PriorMilestone || len(m2Entry.Requires) != 0 {
+		t.Errorf("M3 entry must require harness:DSH-M2 and the prior milestone; the M2 entry neither")
+	}
+}

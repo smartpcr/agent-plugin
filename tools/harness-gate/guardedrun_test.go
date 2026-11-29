@@ -158,12 +158,14 @@ func TestGuardedUsage(t *testing.T) {
 
 // TestGuardedEntryGateReadsStory: the first gate checks the entry condition of the
 // run's --story, needing only Config.Root; the default story refuses an empty tree
-// naming its prior story, and a story with no entry condition is refused.
+// naming its prior story, harness:DSH-M3 refuses it naming M2 (M3-DEC-1), and a story
+// with no entry condition is refused.
 func TestGuardedEntryGateReadsStory(t *testing.T) {
 	tree := t.TempDir()
 	for _, tc := range []struct{ story, want, out string }{
-		{closure.DefaultStory, "harness:DSH-M2: harness:DSH-M1 is not closed", "entry: blocker: "},
-		{"harness:DSH-M3", "story harness:DSH-M3 has no entry condition", ""},
+		{closure.DefaultStory, "harness:DSH-M2: harness:DSH-M1 is not closed (M2-DEC-1)", "entry: blocker: "},
+		{"harness:DSH-M3", "harness:DSH-M3: harness:DSH-M2 is not closed (M3-DEC-1)", "entry: blocker: harness:DSH-M2 entry: "},
+		{"harness:DSH-M9", "story harness:DSH-M9 has no entry condition", ""},
 	} {
 		gate := (&guardedRun{story: tc.story}).gates(&Config{Root: tree})[0]
 		var w bytes.Buffer

@@ -75,10 +75,14 @@
 //	                       files equal testdata/release_base.golden, no dsh
 //	                       release job, every default egress set empty
 //	                       (release.go)
-//	entry [--story s]      the first step of every guarded and acceptance run
+//	entry [--story s] [--stage DH-S-22]
+//	                       the first step of every guarded and acceptance run
 //	                       (M2-DEC-1, risk M2-R-04): the prior story's records all
 //	                       read closed, its closure record lists every deliverable
-//	                       and built-through has reached its last stage (entry.go)
+//	                       and built-through has reached its last stage; for
+//	                       harness:DSH-M3 also the M2 entry, the M2 milestone and
+//	                       "M2 reached: yes", and with --stage DH-S-22 DH-S-21 built
+//	                       and DH-S-17 closed (M3-DEC-1; entry.go)
 //	guarded --lane wsl|windows [--stage DH-S-16] [--story s] --evidence file
 //	                       the lane scripts' guarded mode (Stage 6.12, impl.md
 //	                       16.8): entry, require --stage, the lane's selection
