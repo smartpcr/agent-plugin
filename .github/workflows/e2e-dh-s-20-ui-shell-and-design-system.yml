@@ -137,7 +137,7 @@ jobs:
           mkdir -p artifacts/e2e
           log=artifacts/e2e/dh-s-20-component-inventory-${{ matrix.os }}.txt
           echo "commit ${GITHUB_SHA}" | tee "$log"
-          go -C src/harness test -tags e2e -count=1 -race -v -timeout 25m \
+          go -C src/harness test -tags e2e -race -v -timeout 25m \
             -run '^TestE2E_dh_s_20_ui_shell_and_design_system_component_inventory$' \
             ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi

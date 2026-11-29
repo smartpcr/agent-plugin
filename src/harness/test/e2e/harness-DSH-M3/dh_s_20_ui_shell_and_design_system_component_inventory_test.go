@@ -119,11 +119,21 @@ func (s *invState) base() error {
 	if _, err := stream.Key.Provide(s.root, s.hub); err != nil {
 		return err
 	}
+	// Use starts host.inventory as a child fiber that settles after its parent's
+	// body returns, so wait on the child itself before reading its service.
+	var child *cordis.Fiber
 	if _, err := s.load("inventory", func(c *cordis.Context) error {
-		_, err := c.Use(inventory.Component, cordis.None{})
+		f, err := c.Use(inventory.Component, cordis.None{})
+		child = f
 		return err
 	}); err != nil {
 		return err
+	}
+	if child == nil {
+		return errors.New("Use(host.inventory) returned no fiber")
+	}
+	if err := child.Wait(); err != nil {
+		return fmt.Errorf("host.inventory did not settle: %w", err)
 	}
 	if _, err := s.load("listener", func(c *cordis.Context) error {
 		_, err := inventory.Changed.On(c, func(_ *cordis.Context, ch inventory.Change) error {
