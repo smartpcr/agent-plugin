@@ -1,6 +1,7 @@
 package assets_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 )
 
 var files = fstest.MapFS{
@@ -21,18 +23,39 @@ var files = fstest.MapFS{
 	"blob.unknownext": {Data: []byte("??")},
 }
 
-func serve(method, target string, header http.Header) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, target, nil)
+// table is a host.web table holding only the assets route over files.
+func table(t *testing.T) *web.Routes {
+	t.Helper()
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	routes := web.New(web.Config{}, web.Options{})
+	f, err := r.Apply("assets", func(ctx *cordis.Context) error {
+		_, err := routes.Handle(ctx, assets.Route(files, "b1"))
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	t.Cleanup(f.Dispose)
+	return routes
+}
+
+func serve(routes *web.Routes, method, target string, header http.Header) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "/assets"+target, nil)
 	for k, v := range header {
 		req.Header[k] = v
 	}
 	rec := httptest.NewRecorder()
-	assets.Handler(files, "b1").ServeHTTP(rec, req)
+	routes.ServeHTTP(rec, req)
 	return rec
 }
 
 //dsh:test DH-T-HOST-6
 func TestServesFilesWithTypesAndCaching(t *testing.T) {
+	routes := table(t)
+	serve := func(method, target string, header http.Header) *httptest.ResponseRecorder {
+		return serve(routes, method, target, header)
+	}
 	rec := serve("GET", "/app.css", nil)
 	h := rec.Header()
 	if rec.Code != 200 || rec.Body.String() != "body{}" || h.Get("Content-Type") != "text/css; charset=utf-8" ||
@@ -51,10 +74,45 @@ func TestServesFilesWithTypesAndCaching(t *testing.T) {
 	if rec := serve("GET", "/blob.unknownext", nil); rec.Header().Get("Content-Type") != "application/octet-stream" {
 		t.Errorf("unknown extension type %q", rec.Header().Get("Content-Type"))
 	}
+	if rec := serve("GET", "/app.css", http.Header{"Range": {"bytes=1-2"}}); rec.Code != http.StatusPartialContent || rec.Body.String() != "od" {
+		t.Errorf("satisfiable range = %d %q, want 206 \"od\"", rec.Code, rec.Body.String())
+	}
+}
+
+// A range past the end of an asset, or an If-Match it does not satisfy, is a
+// Problem: problem+json for a JSON client, a notice for htmx.
+//
+//dsh:test DH-T-HOST-6
+func TestAssetRefusalsAreProblems(t *testing.T) {
+	routes := table(t)
+	for _, c := range []struct {
+		header http.Header
+		status int
+	}{
+		{http.Header{"Range": {"bytes=100-200"}}, http.StatusRequestedRangeNotSatisfiable},
+		{http.Header{"If-Match": {`"b0"`}}, http.StatusPreconditionFailed},
+	} {
+		js := c.header.Clone()
+		js.Set("Accept", "application/json")
+		rec := serve(routes, "GET", "/app.css", js)
+		var p web.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != c.status ||
+			rec.Header().Get("Content-Type") != web.MediaProblem || p.Status != c.status ||
+			p.RequestID == "" || p.RequestID != rec.Header().Get(web.HeaderRequestID) {
+			t.Errorf("%v json = %d %v %q (%v)", c.header, rec.Code, rec.Header(), rec.Body.String(), err)
+		}
+		hx := c.header.Clone()
+		hx.Set("HX-Request", "true")
+		rec = serve(routes, "GET", "/app.css", hx)
+		if rec.Code != c.status || rec.Header().Get("HX-Retarget") != web.Notices || !strings.Contains(rec.Body.String(), "notice-error") {
+			t.Errorf("%v htmx = %d %v %q", c.header, rec.Code, rec.Header(), rec.Body.String())
+		}
+	}
 }
 
 //dsh:test DH-T-HOST-6
 func TestNeverServesOutsideOneFile(t *testing.T) {
+	routes := table(t)
 	for _, c := range []struct {
 		method, target string
 		want           int
@@ -70,15 +128,16 @@ func TestNeverServesOutsideOneFile(t *testing.T) {
 		{"POST", "/app.css", 405},
 		{"PUT", "/app.css", 405},
 	} {
-		rec := serve(c.method, c.target, nil)
+		rec := serve(routes, c.method, c.target, nil)
 		if rec.Code != c.want || strings.Contains(rec.Body.String(), "body{}") || strings.Contains(rec.Body.String(), "<svg/>") {
 			t.Errorf("%s %s = %d %q, want %d and no file bytes", c.method, c.target, rec.Code, rec.Body.String(), c.want)
 		}
 	}
 }
 
-// host.assets mounts the embedded files at /assets/ as an anonymous mount: they
-// load through the listener with no authenticator in the tree.
+// host.assets registers the embedded files at /assets/ as a public route of the
+// host.web table: they load through the listener with no authenticator in the
+// tree, with the security headers host/web writes.
 func TestComponentMountsEmbeddedFiles(t *testing.T) {
 	r := cordis.New()
 	r.Loggers().ClearExporters()
@@ -86,7 +145,7 @@ func TestComponentMountsEmbeddedFiles(t *testing.T) {
 	for _, use := range []struct {
 		c   *cordis.Component
 		cfg any
-	}{{listen.Component, listen.Config{Port: new(uint16(0))}}, {assets.Component, cordis.None{}}} {
+	}{{listen.Component, listen.Config{Port: new(uint16(0))}}, {web.Component, web.Config{}}, {assets.Component, cordis.None{}}} {
 		f, err := r.Use(use.c, use.cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -119,7 +178,8 @@ func TestComponentMountsEmbeddedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/svg+xml" || !strings.Contains(string(b), "<svg") {
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/svg+xml" || !strings.Contains(string(b), "<svg") ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
 		t.Errorf("GET /assets/favicon.svg = %d %v", resp.StatusCode, resp.Header)
 	}
 }

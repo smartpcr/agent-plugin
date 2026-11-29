@@ -2,12 +2,14 @@ package web_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,10 +39,26 @@ func load(t *testing.T, r *cordis.Context, name string, body func(ctx *cordis.Co
 	return f, f.Wait()
 }
 
-func ok(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }
+func ok(*web.Request) web.Response { return web.Bytes("text/plain", strings.NewReader("ok")) }
 
-func route(name, method, pattern string, effect web.Effect, params ...string) web.Route {
-	return web.Route{Name: name, Method: method, Pattern: pattern, Effect: effect, Params: params, Serve: http.HandlerFunc(ok)}
+// route is an owner-only route of kind; params are opaque path parameters, named
+// by an On rule.
+func route(name, method, pattern string, kind web.Kind, params ...string) web.Route {
+	rule := access.Owner()
+	if len(params) > 0 {
+		from := make([]access.From, 0, len(params))
+		for _, p := range params {
+			from = append(from, access.Opaque(p))
+		}
+		rule = access.On(from...)
+	}
+	return web.Route{Name: name, Method: method, Pattern: pattern, Access: rule, Kind: kind, Handle: ok}
+}
+
+// withPeer is the Options of an in-process table whose every request comes from
+// peer p1.
+func withPeer() web.Options {
+	return web.Options{Peer: func(*http.Request) (listen.Peer, bool) { return peer("p1"), true }}
 }
 
 // A declaration with no effect, and every other refused declaration, fails
@@ -50,7 +68,7 @@ func route(name, method, pattern string, effect web.Effect, params ...string) we
 //dsh:test DH-T-API-1
 func TestUndeclaredRouteRefused(t *testing.T) {
 	r := root(t)
-	routes := web.New(web.Config{}, nil)
+	routes := web.New(web.Config{}, withPeer())
 	owner := func(name string, decls ...web.Route) error {
 		_, err := load(t, r, name, func(ctx *cordis.Context) error {
 			_, err := routes.Handle(ctx, decls...)
@@ -58,40 +76,67 @@ func TestUndeclaredRouteRefused(t *testing.T) {
 		})
 		return err
 	}
-	if err := owner("first", route("session.show", http.MethodGet, "/sessions/{sid}", web.Read, "sid")); err != nil {
+	if err := owner("first", route("session.show", http.MethodGet, "/sessions/{sid}", web.Page, "sid")); err != nil {
 		t.Fatal(err)
 	}
 	before := routes.List()
 
-	undeclared := route("session.prompt", http.MethodPost, "/sessions/{sid}/prompt", "", "sid")
-	err := owner("undeclared", route("home", http.MethodGet, "/", web.Read), undeclared)
+	undeclared := route("session.prompt", http.MethodPost, "/sessions/{sid}/prompt", web.Action, "sid")
+	undeclared.Access = access.Rule{}
+	err := owner("undeclared", route("home", http.MethodGet, "/", web.Page), undeclared)
 	if !herr.Has(err, web.ReasonUndeclared) {
-		t.Fatalf("undeclared effect: %v, want %s", err, web.ReasonUndeclared)
+		t.Fatalf("undeclared access: %v, want %s", err, web.ReasonUndeclared)
 	}
 	if got := routes.List(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("table changed by a refused call: %v, want %v", got, before)
 	}
 
-	noServe := route("x.no-serve", http.MethodGet, "/x", web.Read)
-	noServe.Serve = nil
+	noServe := route("x.no-serve", http.MethodGet, "/x", web.Page)
+	noServe.Handle = nil
+	noKind := route("x.no-kind", http.MethodGet, "/x", "")
+	anon, _ := access.Public(access.ClassAnonymous, "test")
+	publicParam := route("x.a", http.MethodGet, "/x/{id}", web.Page)
+	publicParam.Access = anon
+	live := route("x.a", http.MethodPost, "/x/{id}", web.Action, "id")
+	live.Activation = web.LiveOnly
+	badForm := route("x.a", http.MethodPost, "/x", web.Action)
+	badForm.Form = struct{ A string }{}
+	uploadForm := route("x.a", http.MethodPost, "/x", web.Upload)
+	uploadForm.Form = &struct{ A string }{}
+	pagePolicy := route("x.a", http.MethodGet, "/x", web.Page)
+	pagePolicy.Policy = web.FramePolicy{"worker-src blob:"}
+	framePolicy := route("x.a", http.MethodGet, "/x", web.Frame)
+	framePolicy.Policy = web.FramePolicy{"script-src 'unsafe-inline'"}
 	for _, c := range []struct {
 		name   string
 		decls  []web.Route
 		reason herr.Reason
 	}{
-		{"unknown effect", []web.Route{route("x.a", http.MethodGet, "/x", "write")}, web.ReasonInvalid},
-		{"method outside the effect", []web.Route{route("x.a", http.MethodPost, "/x", web.Read)}, web.ReasonInvalid},
-		{"GET that changes", []web.Route{route("x.a", http.MethodGet, "/x", web.Change)}, web.ReasonInvalid},
-		{"unbound path parameter", []web.Route{route("x.a", http.MethodGet, "/x/{id}", web.Read)}, web.ReasonInvalid},
-		{"parameter not in the pattern", []web.Route{route("x.a", http.MethodGet, "/x", web.Read, "id")}, web.ReasonInvalid},
-		{"bad name", []web.Route{route("X A", http.MethodGet, "/x", web.Read)}, web.ReasonInvalid},
+		{"no kind", []web.Route{noKind}, web.ReasonUndeclared},
+		{"unknown kind", []web.Route{route("x.a", http.MethodGet, "/x", "write")}, web.ReasonInvalid},
+		{"socket held open", []web.Route{route("x.a", http.MethodGet, "/x", web.Socket)}, web.ReasonInvalid},
+		{"method outside the kind", []web.Route{route("x.a", http.MethodPost, "/x", web.Page)}, web.ReasonInvalid},
+		{"GET that changes", []web.Route{route("x.a", http.MethodGet, "/x", web.Action)}, web.ReasonInvalid},
+		{"GET upload", []web.Route{route("x.a", http.MethodGet, "/x", web.Upload)}, web.ReasonInvalid},
+		{"POST download", []web.Route{route("x.a", http.MethodPost, "/x", web.Download)}, web.ReasonInvalid},
+		{"unbound path parameter", []web.Route{route("x.a", http.MethodGet, "/x/{id}", web.Page)}, web.ReasonInvalid},
+		{"path parameter of a public rule", []web.Route{publicParam}, web.ReasonInvalid},
+		{"parameter not in the pattern", []web.Route{route("x.a", http.MethodGet, "/x", web.Page, "id")}, web.ReasonInvalid},
+		{"activation without a session", []web.Route{live}, web.ReasonInvalid},
+		{"form not a struct pointer", []web.Route{badForm}, web.ReasonInvalid},
+		{"upload with a form", []web.Route{uploadForm}, web.ReasonInvalid},
+		{"policy off a frame", []web.Route{pagePolicy}, web.ReasonInvalid},
+		{"policy outside the list", []web.Route{framePolicy}, web.ReasonInvalid},
+		{"unbound path parameter", []web.Route{route("x.a", http.MethodGet, "/x/{id}", web.Page)}, web.ReasonInvalid},
+		{"parameter not in the pattern", []web.Route{route("x.a", http.MethodGet, "/x", web.Page, "id")}, web.ReasonInvalid},
+		{"bad name", []web.Route{route("X A", http.MethodGet, "/x", web.Page)}, web.ReasonInvalid},
 		{"no handler", []web.Route{noServe}, web.ReasonInvalid},
-		{"relative pattern", []web.Route{route("x.a", http.MethodGet, "x", web.Read)}, web.ReasonInvalid},
-		{"trailing slash", []web.Route{route("x.a", http.MethodGet, "/x/", web.Read)}, web.ReasonInvalid},
-		{"duplicate name", []web.Route{route("session.show", http.MethodGet, "/x", web.Read)}, web.ReasonTaken},
-		{"duplicate pattern", []web.Route{route("x.a", http.MethodGet, "/sessions/{sid}", web.Read, "sid")}, web.ReasonTaken},
-		{"duplicate in one call", []web.Route{route("x.a", http.MethodGet, "/x", web.Read), route("x.a", http.MethodGet, "/y", web.Read)}, web.ReasonTaken},
-		{"conflicting pattern", []web.Route{route("x.a", http.MethodGet, "/sessions/{id}", web.Read, "id")}, web.ReasonInvalid},
+		{"relative pattern", []web.Route{route("x.a", http.MethodGet, "x", web.Page)}, web.ReasonInvalid},
+		{"trailing slash", []web.Route{route("x.a", http.MethodGet, "/x/", web.Page)}, web.ReasonInvalid},
+		{"duplicate name", []web.Route{route("session.show", http.MethodGet, "/x", web.Page)}, web.ReasonTaken},
+		{"duplicate pattern", []web.Route{route("x.a", http.MethodGet, "/sessions/{sid}", web.Page, "sid")}, web.ReasonTaken},
+		{"duplicate in one call", []web.Route{route("x.a", http.MethodGet, "/x", web.Page), route("x.a", http.MethodGet, "/y", web.Page)}, web.ReasonTaken},
+		{"conflicting pattern", []web.Route{route("x.a", http.MethodGet, "/sessions/{id}", web.Page, "id")}, web.ReasonInvalid},
 	} {
 		if err := owner(c.name, c.decls...); !herr.Has(err, c.reason) {
 			t.Errorf("%s: %v, want %s", c.name, err, c.reason)
@@ -100,7 +145,7 @@ func TestUndeclaredRouteRefused(t *testing.T) {
 			t.Errorf("%s: table changed: %v", c.name, got)
 		}
 	}
-	if _, err := routes.Handle(nil, route("x.a", http.MethodGet, "/x", web.Read)); err == nil {
+	if _, err := routes.Handle(nil, route("x.a", http.MethodGet, "/x", web.Page)); err == nil {
 		t.Error("a registration with no owner was accepted")
 	}
 }
@@ -110,7 +155,7 @@ type peer string
 func (p peer) ID() string                { return string(p) }
 func (peer) Principal() access.Principal { return access.OwnerPrincipal() }
 func (peer) Context() context.Context    { return context.Background() }
-func (peer) FormToken() string           { return "" }
+func (p peer) FormToken() string         { return "form-" + string(p) }
 
 // host loads host.listen on 127.0.0.1:0, an admit-all fake and host.web, and
 // returns the table and the listener's origin. Each pause, if any, runs inside the
@@ -191,24 +236,27 @@ func TestCleanupCancelsInFlight(t *testing.T) {
 	routes, origin := host(t, r)
 
 	started, cause := make(chan struct{}), make(chan error, 1)
-	slow := web.Route{Name: "slow.show", Method: http.MethodGet, Pattern: "/slow/{id}", Effect: web.Read, Params: []string{"id"},
-		Serve: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.PathValue("id") != "7" {
-				t.Errorf("path value %q, want 7", req.PathValue("id"))
+	slow := web.Route{Name: "slow.show", Method: http.MethodGet, Pattern: "/slow/{id}", Kind: web.Stream,
+		Access: access.On(access.Opaque("id")),
+		Handle: func(rq *web.Request) web.Response {
+			if rq.Param("id") != "7" {
+				t.Errorf("path value %q, want 7", rq.Param("id"))
 			}
-			if _, ok := listen.PeerFrom(req.Context()); !ok {
-				t.Error("no peer in the request context")
+			if rq.Peer() == nil {
+				t.Error("no peer on the request")
 			}
-			w.WriteHeader(http.StatusOK)
-			w.(http.Flusher).Flush()
-			close(started)
-			select {
-			case <-req.Context().Done():
-				cause <- context.Cause(req.Context())
-			case <-time.After(10 * time.Second):
-				cause <- errors.New("not cancelled")
-			}
-		})}
+			return web.Hijack(func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				close(started)
+				select {
+				case <-rq.Context().Done():
+					cause <- context.Cause(rq.Context())
+				case <-time.After(10 * time.Second):
+					cause <- errors.New("not cancelled")
+				}
+			})
+		}}
 	f, err := load(t, r, "slow routes", func(ctx *cordis.Context) error {
 		k, err := web.Key.Get(ctx)
 		if err != nil {
@@ -258,7 +306,7 @@ func TestEffectHandleAndDispatch(t *testing.T) {
 	routes, origin := host(t, r)
 	var home, events *cordis.EffectHandle
 	if _, err := load(t, r, "routes", func(ctx *cordis.Context) (err error) {
-		if home, err = routes.Handle(ctx, route("home", http.MethodGet, "/", web.Read)); err != nil {
+		if home, err = routes.Handle(ctx, route("home", http.MethodGet, "/", web.Page)); err != nil {
 			return err
 		}
 		events, err = routes.Handle(ctx, route("events", http.MethodGet, "/events", web.Stream))
@@ -309,7 +357,7 @@ func TestStreamDecisionPinnedAcrossSwap(t *testing.T) {
 		}
 	})
 	read, err := load(t, r, "read route", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, route("x.read", http.MethodGet, "/x", web.Read))
+		_, err := routes.Handle(ctx, route("x.read", http.MethodGet, "/x", web.Page))
 		return err
 	})
 	if err != nil {
@@ -343,14 +391,15 @@ func TestStreamDecisionPinnedAcrossSwap(t *testing.T) {
 
 	read.Dispose()
 	if _, err := load(t, r, "stream route", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, web.Route{Name: "x.stream", Method: http.MethodGet, Pattern: "/x", Effect: web.Stream,
-			Serve: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if s, ok := listen.Streaming(req.Context()); !ok || !s {
+		_, err := routes.Handle(ctx, web.Route{Name: "x.stream", Method: http.MethodGet, Pattern: "/x", Kind: web.Stream,
+			Access: access.Owner(),
+			Handle: func(rq *web.Request) web.Response {
+				if s, ok := listen.Streaming(rq.Context()); !ok || !s {
 					t.Errorf("stream handler ran with stream decision %v, %v", s, ok)
 				}
 				ran <- struct{}{}
-				io.WriteString(w, "stream")
-			})})
+				return web.Hijack(func(w http.ResponseWriter) { io.WriteString(w, "stream") })
+			}})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -374,7 +423,7 @@ func TestStreamDecisionPinnedAcrossSwap(t *testing.T) {
 // an unrelated route keeps serving through every swap and cleanup.
 func TestConcurrentPublication(t *testing.T) {
 	r := root(t)
-	routes := web.New(web.Config{}, nil)
+	routes := web.New(web.Config{}, withPeer())
 	handle := func(name string, decls ...web.Route) (*cordis.Fiber, error) {
 		var herrs error
 		f, err := r.Apply(name, func(ctx *cordis.Context) error {
@@ -387,7 +436,7 @@ func TestConcurrentPublication(t *testing.T) {
 		f.Wait()
 		return f, herrs
 	}
-	stable, err := handle("stable", route("stable", http.MethodGet, "/stable", web.Read))
+	stable, err := handle("stable", route("stable", http.MethodGet, "/stable", web.Page))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,8 +489,8 @@ func TestConcurrentPublication(t *testing.T) {
 		wg.Go(func() {
 			for n := range rounds {
 				f, err := handle(fmt.Sprintf("batch %d/%d", i, n),
-					route(fmt.Sprintf("b%d.a", i), http.MethodGet, fmt.Sprintf("/b%d/a", i), web.Read),
-					route(fmt.Sprintf("b%d.b", i), http.MethodPost, fmt.Sprintf("/b%d/b", i), web.Change))
+					route(fmt.Sprintf("b%d.a", i), http.MethodGet, fmt.Sprintf("/b%d/a", i), web.Page),
+					route(fmt.Sprintf("b%d.b", i), http.MethodPost, fmt.Sprintf("/b%d/b", i), web.Action))
 				if err != nil {
 					t.Errorf("batch %d round %d: %v", i, n, err)
 					return
@@ -457,7 +506,7 @@ func TestConcurrentPublication(t *testing.T) {
 		for _, side := range []string{"x", "y"} {
 			wg.Go(func() {
 				f, err := handle(fmt.Sprintf("contest %d %s", k, side),
-					route(fmt.Sprintf("c%d.%s", k, side), http.MethodGet, fmt.Sprintf("/c%d", k), web.Read))
+					route(fmt.Sprintf("c%d.%s", k, side), http.MethodGet, fmt.Sprintf("/c%d", k), web.Page))
 				if err == nil {
 					won[k].Add(1)
 				} else if !herr.Has(err, web.ReasonTaken) {
@@ -492,5 +541,107 @@ func TestConcurrentPublication(t *testing.T) {
 	}
 	if got := routes.List(); len(got) != 1 || got[0].Name != "stable" {
 		t.Fatalf("table after cleanup %v, want stable alone", got)
+	}
+}
+
+// On the loopback listener, a form POST from a foreign origin is refused by the
+// listener as a 403 web/forgery Problem, and a 2 MiB body with a valid token is
+// 413; each Problem carries a request id (TC-02s).
+//
+//dsh:test DH-T-API-2
+func TestForgeryAndOversizeOnSocket(t *testing.T) {
+	r := root(t)
+	_, origin := host(t, r)
+	var calls atomic.Int32
+	act := route("test.act", http.MethodPost, "/act", web.Action)
+	act.Handle = func(*web.Request) web.Response { calls.Add(1); return web.NoContent() }
+	if _, err := load(t, r, "act routes", func(ctx *cordis.Context) error {
+		k, err := web.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = k.Handle(ctx, act)
+		return err
+	}, web.Key.Name()); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t)
+	send := func(from string, body string) (int, web.Problem) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, origin+"/act", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Origin", from)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var p web.Problem
+		if ct := resp.Header.Get("Content-Type"); ct != web.MediaProblem {
+			t.Fatalf("content type %q, want %s", ct, web.MediaProblem)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.RequestID == "" || p.RequestID != resp.Header.Get(web.HeaderRequestID) {
+			t.Errorf("request id %q, header %q", p.RequestID, resp.Header.Get(web.HeaderRequestID))
+		}
+		if resp.Header.Get("Content-Security-Policy") == "" {
+			t.Error("refusal without the security headers")
+		}
+		return resp.StatusCode, p
+	}
+	token := web.TokenField + "=form-p1"
+	if code, p := send("http://evil.example", token); code != http.StatusForbidden || p.Code != web.CodeForgery {
+		t.Errorf("foreign origin: %d %+v, want 403 %s", code, p, web.CodeForgery)
+	}
+	big := token + "&title=" + strings.Repeat("a", 2<<20)
+	if code, p := send(origin, big); code != http.StatusRequestEntityTooLarge || p.Code != web.CodeBadRequest {
+		t.Errorf("2 MiB body: %d %+v, want 413", code, p)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("handler ran %d times", n)
+	}
+}
+
+// On the loopback listener, the refusals admission makes before any route is
+// looked at -- a foreign Host, a malformed token parameter -- carry the
+// six security headers and are Problems with a request id and the listener's reason.
+//
+//dsh:test DH-T-API-2
+func TestListenerRefusalsCarryTheHeaderSet(t *testing.T) {
+	r := root(t)
+	_, origin := host(t, r)
+	c := client(t)
+	for _, tc := range []struct {
+		path, host string
+		status     int
+		reason     herr.Reason
+	}{
+		{"/", "evil.example", http.StatusForbidden, listen.ReasonHost},
+		{"/?token=a&token=b", "", http.StatusBadRequest, listen.ReasonTokenParameter},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, origin+tc.path, nil)
+		if tc.host != "" {
+			req.Host = tc.host
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p web.Problem
+		err = json.NewDecoder(resp.Body).Decode(&p)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.status || p.Detail != string(tc.reason) || p.RequestID == "" ||
+			p.RequestID != resp.Header.Get(web.HeaderRequestID) {
+			t.Errorf("%s (Host %q): %d %+v %v", tc.path, tc.host, resp.StatusCode, p, err)
+		}
+		for _, h := range web.SecurityHeaders {
+			if resp.Header.Get(h) == "" {
+				t.Errorf("%s: no %s", tc.path, h)
+			}
+		}
 	}
 }

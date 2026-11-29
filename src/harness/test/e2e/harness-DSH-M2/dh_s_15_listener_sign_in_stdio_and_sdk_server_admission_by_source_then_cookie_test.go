@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 )
@@ -76,6 +78,10 @@ func abscStart(dir string, cfg listen.Config) (*abscHost, error) {
 	cfg.ShutdownGrace = 2 * time.Second
 	if err := h.keep(h.root.Use(listen.Component, cfg)); err != nil {
 		return h, fmt.Errorf("load host.listen: %w", err)
+	}
+	// host.auth registers its actions in the host.web table.
+	if err := h.keep(h.root.Use(web.Component, web.Config{})); err != nil {
+		return h, fmt.Errorf("load host.web: %w", err)
 	}
 	if err := h.keep(h.root.Use(auth.Component, auth.Config{})); err != nil {
 		return h, fmt.Errorf("load host.auth: %w", err)
@@ -149,6 +155,7 @@ type abscState struct {
 
 	status int
 	body   string
+	reason string // the problem detail of a refusal host/web renders, else the body
 	cookie []*http.Cookie
 }
 
@@ -186,6 +193,9 @@ func (s *abscState) do(c *http.Client, method, url string, cookies []*http.Cooki
 	for _, ck := range cookies {
 		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
 	}
+	// A refusal host/web renders is then a problem document whose detail is the
+	// listener's reason (tech-spec sec. 7.3).
+	req.Header.Set("Accept", "application/json")
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
@@ -199,6 +209,14 @@ func (s *abscState) do(c *http.Client, method, url string, cookies []*http.Cooki
 		return err
 	}
 	s.status, s.body, s.cookie = resp.StatusCode, strings.TrimSpace(string(b)), resp.Cookies()
+	s.reason = s.body
+	if resp.Header.Get("Content-Type") == web.MediaProblem {
+		var p web.Problem
+		if err := json.Unmarshal(b, &p); err != nil {
+			return fmt.Errorf("problem document %q: %v", b, err)
+		}
+		s.reason = p.Detail
+	}
 	return nil
 }
 
@@ -381,13 +399,18 @@ func (s *abscState) sendWithSession(request string) error {
 }
 
 func (s *abscState) responseIs(code int, reason string) error {
-	if s.status != code || s.body != reason {
-		return fmt.Errorf("response %d %q, want %d %q", s.status, s.body, code, reason)
+	if s.status != code || s.reason != reason {
+		return fmt.Errorf("response %d %q, want %d with reason %q", s.status, s.body, code, reason)
 	}
 	return nil
 }
 
-func (s *abscState) responseBody(code int, body string) error { return s.responseIs(code, body) }
+func (s *abscState) responseBody(code int, body string) error {
+	if s.status != code || s.body != body {
+		return fmt.Errorf("response %d %q, want %d %q", s.status, s.body, code, body)
+	}
+	return nil
+}
 
 func abscReached(h *abscHost, want int) error {
 	if h == nil {

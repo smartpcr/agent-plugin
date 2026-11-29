@@ -1,0 +1,745 @@
+package web_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+const testOrigin = "http://127.0.0.1:8080"
+
+// table is an in-process table whose requests come from the peer the returned
+// pointer names (nil: no peer), with the listener origin testOrigin.
+func table(t *testing.T, cfg web.Config) (*web.Routes, *cordis.Context, *atomic.Pointer[listen.Peer]) {
+	t.Helper()
+	var who atomic.Pointer[listen.Peer]
+	p1 := listen.Peer(peer("p1"))
+	who.Store(&p1)
+	routes := web.New(cfg, web.Options{
+		Origin: func() string { return testOrigin },
+		Peer: func(*http.Request) (listen.Peer, bool) {
+			if p := who.Load(); p != nil {
+				return *p, true
+			}
+			return nil, false
+		},
+	})
+	return routes, root(t), &who
+}
+
+func register(t *testing.T, r *cordis.Context, routes *web.Routes, decls ...web.Route) {
+	t.Helper()
+	if _, err := load(t, r, "routes "+decls[0].Name, func(ctx *cordis.Context) error {
+		_, err := routes.Handle(ctx, decls...)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// post is a same-origin form POST of fields to path.
+func post(path string, fields url.Values) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", testOrigin)
+	return req
+}
+
+func serve(routes *web.Routes, req *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, req)
+	return rec
+}
+
+// problem decodes a problem+json answer.
+func problem(t *testing.T, rec *httptest.ResponseRecorder) web.Problem {
+	t.Helper()
+	if ct := rec.Header().Get("Content-Type"); ct != web.MediaProblem {
+		t.Fatalf("content type %q, want %s (body %q)", ct, web.MediaProblem, rec.Body)
+	}
+	var p web.Problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.RequestID == "" || p.RequestID != rec.Header().Get(web.HeaderRequestID) {
+		t.Errorf("problem request id %q, header %q", p.RequestID, rec.Header().Get(web.HeaderRequestID))
+	}
+	return p
+}
+
+func jsonReq(req *http.Request) *http.Request {
+	req.Header.Set("Accept", "application/json")
+	return req
+}
+
+// A route with a zero Access, and an Action on GET, are refused with an error
+// naming the route, and the table is unchanged (TC-01a).
+//
+//dsh:test DH-T-API-1
+//dsh:test DH-T-API-2
+func TestRouteWithoutRuleCannotRegister(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	register(t, r, routes, route("test.ok", http.MethodGet, "/ok", web.Page))
+	before := routes.List()
+	noAccess := web.Route{Name: "test.noaccess", Method: http.MethodGet, Pattern: "/noaccess", Kind: web.Page, Handle: ok}
+	badMethod := web.Route{Name: "test.badmethod", Method: http.MethodGet, Pattern: "/badmethod", Kind: web.Action,
+		Access: access.Owner(), Handle: ok}
+	for _, c := range []struct {
+		decl   web.Route
+		reason herr.Reason
+	}{{noAccess, web.ReasonUndeclared}, {badMethod, web.ReasonInvalid}} {
+		_, err := load(t, r, c.decl.Name, func(ctx *cordis.Context) error {
+			_, err := routes.Handle(ctx, c.decl)
+			return err
+		})
+		if !herr.Has(err, c.reason) || !strings.Contains(err.Error(), c.decl.Name) {
+			t.Errorf("%s: %v, want %s naming the route", c.decl.Name, err, c.reason)
+		}
+		if got := routes.List(); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s: table changed: %v", c.decl.Name, got)
+		}
+	}
+}
+
+// An Action without a token, with another peer's token, or from another origin is
+// 403 web/forgery before the access decision and the handler (TC-02a).
+//
+//dsh:test DH-T-API-2
+func TestForgeryRefusedBeforeAccessAndHandler(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	var calls atomic.Int32
+	act := route("test.act", http.MethodPost, "/act", web.Action)
+	act.Handle = func(*web.Request) web.Response { calls.Add(1); return web.NoContent() }
+	register(t, r, routes, act)
+
+	crossSite := post("/act", url.Values{web.TokenField: {"form-p1"}})
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	noOrigin := post("/act", url.Values{web.TokenField: {"form-p1"}})
+	noOrigin.Header.Del("Origin")
+	for name, req := range map[string]*http.Request{
+		"no token":         post("/act", nil),
+		"other peer token": post("/act", url.Values{web.TokenField: {"form-p2"}}),
+		"cross origin": func() *http.Request {
+			q := post("/act", url.Values{web.TokenField: {"form-p1"}})
+			q.Header.Set("Origin", "http://evil.example")
+			return q
+		}(),
+		"cross site":        crossSite,
+		"no origin at all":  noOrigin,
+		"empty token field": post("/act", url.Values{web.TokenField: {""}}),
+	} {
+		rec := serve(routes, jsonReq(req))
+		if p := problem(t, rec); rec.Code != http.StatusForbidden || p.Code != web.CodeForgery || p.Status != http.StatusForbidden {
+			t.Errorf("%s: %d %+v, want 403 %s", name, rec.Code, p, web.CodeForgery)
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("handler ran %d times", n)
+	}
+	if rec := serve(routes, post("/act", url.Values{web.TokenField: {"form-p1"}})); rec.Code != http.StatusNoContent || calls.Load() != 1 {
+		t.Fatalf("valid action: %d, calls %d", rec.Code, calls.Load())
+	}
+	header := httptest.NewRequest(http.MethodPost, "/act", nil)
+	header.Header.Set("Origin", testOrigin)
+	header.Header.Set(web.HeaderToken, "form-p1")
+	if rec := serve(routes, header); rec.Code != http.StatusNoContent {
+		t.Fatalf("token header: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The access stub: no peer is access/denied; a non-owner on an owner rule is
+// access/denied; a public route needs no peer.
+func TestAccessStub(t *testing.T) {
+	routes, r, who := table(t, web.Config{})
+	anon, err := access.Public(access.ClassAnonymous, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := route("test.public", http.MethodGet, "/public", web.Page)
+	pub.Access = anon
+	adm := route("test.admitted", http.MethodGet, "/admitted", web.Page)
+	adm.Access = access.Admitted()
+	register(t, r, routes, route("test.owner", http.MethodGet, "/owner", web.Page), pub, adm)
+
+	who.Store(nil)
+	if rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/owner", nil))); rec.Code != http.StatusForbidden || problem(t, rec).Code != web.CodeDenied {
+		t.Fatalf("no peer: %d %s", rec.Code, rec.Body)
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/public", nil)); rec.Code != http.StatusOK {
+		t.Fatalf("public without a peer: %d", rec.Code)
+	}
+	guest := listen.Peer(guestPeer{})
+	who.Store(&guest)
+	if rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/owner", nil))); rec.Code != http.StatusForbidden || problem(t, rec).Code != web.CodeDenied {
+		t.Fatalf("guest on an owner rule: %d %s", rec.Code, rec.Body)
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/admitted", nil)); rec.Code != http.StatusOK {
+		t.Fatalf("guest on an admitted rule: %d", rec.Code)
+	}
+}
+
+type guestPeer struct{}
+
+func (guestPeer) ID() string                  { return "g1" }
+func (guestPeer) Principal() access.Principal { return access.Principal{Kind: "guest", ID: "g1"} }
+func (guestPeer) Context() context.Context    { return context.Background() }
+func (guestPeer) FormToken() string           { return "form-g1" }
+
+type renameForm struct {
+	Title string `json:"title"`
+	Pin   bool   `json:"pin,omitempty"`
+}
+
+// The form decodes strictly into the route's Form: an unknown or missing field is
+// 422 web/bad-request; a body over MaxFormBytes is 413; a route with no Form
+// refuses fields.
+func TestStrictFormAndLimits(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	var got atomic.Pointer[renameForm]
+	rename := route("test.rename", http.MethodPost, "/rename", web.Action)
+	rename.Form = &renameForm{}
+	rename.Handle = func(rq *web.Request) web.Response {
+		got.Store(rq.Form().(*renameForm))
+		return web.Go("/done")
+	}
+	register(t, r, routes, rename, route("test.bare", http.MethodPost, "/bare", web.Action))
+
+	tok := url.Values{web.TokenField: {"form-p1"}}
+	with := func(extra url.Values) url.Values {
+		v := url.Values{}
+		for k, x := range tok {
+			v[k] = x
+		}
+		for k, x := range extra {
+			v[k] = x
+		}
+		return v
+	}
+	rec := serve(routes, post("/rename", with(url.Values{"title": {"new"}, "pin": {"true"}})))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/done" {
+		t.Fatalf("valid form: %d %v", rec.Code, rec.Header())
+	}
+	if f := got.Load(); f == nil || *f != (renameForm{Title: "new", Pin: true}) {
+		t.Fatalf("decoded %+v", f)
+	}
+	for name, v := range map[string]url.Values{
+		"unknown field": with(url.Values{"title": {"x"}, "admin": {"1"}}),
+		"missing field": with(nil),
+		"bad type":      with(url.Values{"title": {"x"}, "pin": {"maybe"}}),
+	} {
+		rec := serve(routes, jsonReq(post("/rename", v)))
+		if p := problem(t, rec); rec.Code != http.StatusUnprocessableEntity || p.Code != web.CodeBadRequest {
+			t.Errorf("%s: %d %+v, want 422 %s", name, rec.Code, p, web.CodeBadRequest)
+		}
+	}
+	if rec := serve(routes, jsonReq(post("/bare", with(url.Values{"x": {"1"}})))); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("fields on a formless route: %d", rec.Code)
+	}
+	big := with(url.Values{"title": {strings.Repeat("a", 2048)}})
+	if rec := serve(routes, jsonReq(post("/rename", big))); rec.Code != http.StatusRequestEntityTooLarge || problem(t, rec).Code != web.CodeBadRequest {
+		t.Errorf("oversize body: %d %s", rec.Code, rec.Body)
+	}
+	hx := post("/rename", with(url.Values{"title": {"y"}}))
+	hx.Header.Set("HX-Request", "true")
+	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Location") != "/done" {
+		t.Errorf("htmx Go: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// An Upload takes its token from the first multipart part and hands the rest of
+// the body to the handler.
+func TestUploadToken(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	var name atomic.Value
+	up := route("test.upload", http.MethodPost, "/upload", web.Upload)
+	up.Handle = func(rq *web.Request) web.Response {
+		part, err := rq.Multipart().NextPart()
+		if err != nil {
+			return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+		}
+		name.Store(part.FileName())
+		return web.NoContent()
+	}
+	register(t, r, routes, up)
+	body := func(token string) *http.Request {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, token)
+		fw, _ := mw.CreateFormFile("file", "a.txt")
+		fw.Write([]byte("hello"))
+		mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/upload", &b)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Origin", testOrigin)
+		return req
+	}
+	if rec := serve(routes, body("form-p2")); rec.Code != http.StatusForbidden {
+		t.Fatalf("upload with another token: %d", rec.Code)
+	}
+	if rec := serve(routes, body("form-p1")); rec.Code != http.StatusNoContent || name.Load() != "a.txt" {
+		t.Fatalf("upload: %d %v", rec.Code, name.Load())
+	}
+}
+
+type activator struct {
+	live    bool
+	resumed atomic.Int32
+}
+
+func (a *activator) Live(context.Context, string) bool { return a.live }
+func (a *activator) Resume(_ context.Context, sid string) error {
+	a.resumed.Add(1)
+	return nil
+}
+
+// LiveOnly is 409 without a live agent; MayResume resumes once, and is 503 with no
+// activator installed.
+func TestActivation(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	liveOnly := web.Route{Name: "test.live", Method: http.MethodGet, Pattern: "/s/{sid}/live", Kind: web.Fragment,
+		Access: access.On(access.Session("sid")), Activation: web.LiveOnly, Handle: ok}
+	mayResume := web.Route{Name: "test.resume", Method: http.MethodGet, Pattern: "/s/{sid}/resume", Kind: web.Fragment,
+		Access: access.On(access.Session("sid")), Activation: web.MayResume, Handle: func(rq *web.Request) web.Response {
+			if rq.Session("sid") != "s1" {
+				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+			}
+			return web.NoContent()
+		}}
+	register(t, r, routes, liveOnly, mayResume)
+	get := func(path string) int { return serve(routes, httptest.NewRequest(http.MethodGet, path, nil)).Code }
+	if c := get("/s/s1/live"); c != http.StatusConflict {
+		t.Errorf("LiveOnly with no activator: %d", c)
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/s/s1/resume", nil)); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("MayResume with no activator: %d %v", rec.Code, rec.Header())
+	}
+	a := &activator{}
+	routes.SetActivator(a)
+	if c := get("/s/s1/resume"); c != http.StatusNoContent || a.resumed.Load() != 1 {
+		t.Errorf("MayResume: %d, resumed %d", c, a.resumed.Load())
+	}
+	a.live = true
+	if c := get("/s/s1/live"); c != http.StatusOK {
+		t.Errorf("LiveOnly with a live agent: %d", c)
+	}
+}
+
+// A handler past HandlerTimeout is 503; a panic is 500 web/internal; Hijack off a
+// Stream route and a Go off the origin are 500.
+func TestHandlerFailures(t *testing.T) {
+	routes, r, _ := table(t, web.Config{HandlerTimeout: 20 * time.Millisecond})
+	slow := route("test.slow", http.MethodGet, "/slow", web.Page)
+	slow.Handle = func(rq *web.Request) web.Response { <-rq.Context().Done(); return web.NoContent() }
+	boom := route("test.boom", http.MethodGet, "/boom", web.Page)
+	boom.Handle = func(*web.Request) web.Response { panic("boom") }
+	hijack := route("test.hijack", http.MethodGet, "/hijack", web.Page)
+	hijack.Handle = func(*web.Request) web.Response { return web.Hijack(func(http.ResponseWriter) {}) }
+	away := route("test.away", http.MethodGet, "/away", web.Page)
+	away.Handle = func(*web.Request) web.Response { return web.Go("//evil.example/") }
+	badCode := route("test.code", http.MethodGet, "/code", web.Page)
+	badCode.Handle = func(*web.Request) web.Response { return &web.Problem{Status: http.StatusConflict, Code: "made/up"} }
+	register(t, r, routes, slow, boom, hijack, away, badCode)
+	for path, want := range map[string]int{"/slow": 503, "/boom": 500, "/hijack": 500, "/away": 500, "/code": 500} {
+		if rec := serve(routes, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != want {
+			t.Errorf("%s: %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+// A Problem is problem+json for a JSON client, a fragment retargeted into
+// #notices for htmx, and an escaped page for a navigation.
+func TestProblemRendering(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	deny := route("test.deny", http.MethodGet, "/deny", web.Page)
+	deny.Handle = func(*web.Request) web.Response {
+		return &web.Problem{Status: http.StatusConflict, Code: web.CodeWriterHeld, Detail: "<b>held</b>"}
+	}
+	register(t, r, routes, deny)
+
+	rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/deny", nil)))
+	if p := problem(t, rec); p.Status != 409 || p.Code != web.CodeWriterHeld || p.Detail != "<b>held</b>" {
+		t.Errorf("json: %+v", p)
+	}
+	hx := httptest.NewRequest(http.MethodGet, "/deny", nil)
+	hx.Header.Set("HX-Request", "true")
+	rec = serve(routes, hx)
+	if rec.Header().Get("HX-Retarget") != web.Notices || strings.Contains(rec.Body.String(), "<html") ||
+		!strings.Contains(rec.Body.String(), `data-code="session/writer-held"`) {
+		t.Errorf("htmx: %v %q", rec.Header(), rec.Body)
+	}
+	rec = serve(routes, httptest.NewRequest(http.MethodGet, "/deny", nil))
+	if body := rec.Body.String(); rec.Code != 409 || !strings.Contains(body, "<!doctype html>") ||
+		strings.Contains(body, "<b>held") || !strings.Contains(body, rec.Header().Get(web.HeaderRequestID)) {
+		t.Errorf("page: %d %q", rec.Code, body)
+	}
+}
+
+// The headers of a page response equal testdata/csp.golden; the policy has no
+// unsafe-inline and no nonce; a 404 carries the same security headers; a Download
+// has the sandbox policy (TC-02g, M3-C-3).
+//
+//dsh:test DH-T-API-2
+func TestHeaderSetGolden(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	dl := route("test.download", http.MethodGet, "/download", web.Download)
+	page := route("test.page", http.MethodGet, "/page", web.Page)
+	page.Handle = func(*web.Request) web.Response { return web.NoContent() }
+	register(t, r, routes, page, dl)
+	rec := serve(routes, httptest.NewRequest(http.MethodGet, "/page", nil))
+	var lines []string
+	for name, values := range rec.Header() {
+		if name == web.HeaderRequestID {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s", name, strings.Join(values, ", ")))
+	}
+	slices.Sort(lines)
+	golden.Assert(t, "csp", strings.Join(lines, "\n")+"\n")
+
+	csp := rec.Header().Get(web.HeaderCSP)
+	if csp == "" || strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "nonce-") || csp != routes.Policy() {
+		t.Errorf("page CSP %q", csp)
+	}
+	missing := serve(routes, httptest.NewRequest(http.MethodGet, "/nowhere", nil))
+	for _, h := range web.SecurityHeaders {
+		if missing.Header().Get(h) != rec.Header().Get(h) {
+			t.Errorf("404 %s = %q, want %q", h, missing.Header().Get(h), rec.Header().Get(h))
+		}
+	}
+	if got := serve(routes, httptest.NewRequest(http.MethodGet, "/download", nil)).Header().Get(web.HeaderCSP); !strings.HasPrefix(got, "sandbox") {
+		t.Errorf("download CSP %q", got)
+	}
+}
+
+// Every Action method reads its form body: DELETE and PUT accept a body token,
+// refuse unknown fields with 422, and refuse an oversize body with 413.
+func TestActionBodyOnEveryMethod(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	var got atomic.Pointer[renameForm]
+	var decls []web.Route
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		d := route("test."+strings.ToLower(m), m, "/"+strings.ToLower(m), web.Action)
+		d.Form = &renameForm{}
+		d.Handle = func(rq *web.Request) web.Response { got.Store(rq.Form().(*renameForm)); return web.NoContent() }
+		decls = append(decls, d)
+	}
+	register(t, r, routes, decls...)
+	send := func(m string, v url.Values) *httptest.ResponseRecorder {
+		req := post("/"+strings.ToLower(m), v)
+		req.Method = m
+		return serve(routes, jsonReq(req))
+	}
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		got.Store(nil)
+		rec := send(m, url.Values{web.TokenField: {"form-p1"}, "title": {m}})
+		if f := got.Load(); rec.Code != http.StatusNoContent || f == nil || f.Title != m {
+			t.Errorf("%s: %d %+v %s", m, rec.Code, f, rec.Body)
+		}
+		rec = send(m, url.Values{web.TokenField: {"form-p1"}, "title": {m}, "admin": {"1"}})
+		if rec.Code != http.StatusUnprocessableEntity || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("%s unknown field: %d", m, rec.Code)
+		}
+		rec = send(m, url.Values{web.TokenField: {"form-p1"}, "title": {strings.Repeat("a", 2048)}})
+		if rec.Code != http.StatusRequestEntityTooLarge || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("%s oversize: %d", m, rec.Code)
+		}
+		// A header token does not let a streamed oversize body skip the limit.
+		req := httptest.NewRequest(m, "/"+strings.ToLower(m), io.MultiReader(strings.NewReader("title="), strings.NewReader(strings.Repeat("a", 2048))))
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", testOrigin)
+		req.Header.Set(web.HeaderToken, "form-p1")
+		if rec := serve(routes, jsonReq(req)); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s streamed oversize with header token: %d", m, rec.Code)
+		}
+	}
+}
+
+// An Upload past MaxFormBytes is a 413 Problem with a request id, whether its
+// length is declared or streamed, even when the handler stops reading early.
+func TestUploadOversize(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	up := route("test.upload", http.MethodPost, "/upload", web.Upload)
+	up.Handle = func(rq *web.Request) web.Response {
+		part, err := rq.Multipart().NextPart()
+		if err != nil {
+			return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+		}
+		io.CopyN(io.Discard, part, 10)
+		return web.NoContent()
+	}
+	register(t, r, routes, up)
+	build := func(streamed bool) *http.Request {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, "form-p1")
+		fw, _ := mw.CreateFormFile("file", "big.bin")
+		fw.Write(bytes.Repeat([]byte("x"), 4096))
+		mw.Close()
+		var body io.Reader = &b
+		if streamed {
+			body = io.MultiReader(&b)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/upload", body)
+		if streamed {
+			req.ContentLength = -1
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Origin", testOrigin)
+		return jsonReq(req)
+	}
+	for _, streamed := range []bool{false, true} {
+		rec := serve(routes, build(streamed))
+		if rec.Code != http.StatusRequestEntityTooLarge || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("streamed=%v: %d %s", streamed, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A Problem whose code does not belong to its status, or a 503 without a retry
+// hint, is replaced by 500 web/internal.
+func TestProblemCodeMatchesStatus(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	answer := func(name string, p *web.Problem) web.Route {
+		d := route("test."+name, http.MethodGet, "/"+name, web.Page)
+		d.Handle = func(*web.Request) web.Response { return p }
+		return d
+	}
+	register(t, r, routes,
+		answer("mismatch", &web.Problem{Status: http.StatusNotFound, Code: web.CodeForgery}),
+		answer("noretry", &web.Problem{Status: http.StatusServiceUnavailable}),
+		answer("retry", &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 2}),
+		answer("held", &web.Problem{Status: http.StatusConflict, Code: web.CodeWriterHeld}))
+	for path, want := range map[string]int{"/mismatch": 500, "/noretry": 500, "/retry": 503, "/held": 409} {
+		rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, path, nil)))
+		p := problem(t, rec)
+		if rec.Code != want || (want == 500 && p.Code != web.CodeInternal) {
+			t.Errorf("%s: %d %+v, want %d", path, rec.Code, p, want)
+		}
+	}
+}
+
+// Every refusal the listener decides is a Problem with a request id and the
+// security headers, its reason in Detail: problem+json for a JSON client, a
+// #notices fragment for htmx, a page for a navigation; a 503 carries Retry-After.
+func TestRefuseRepresentation(t *testing.T) {
+	routes, _, _ := table(t, web.Config{})
+	for _, c := range []struct {
+		status int
+		reason herr.Reason
+		code   string
+	}{
+		{http.StatusForbidden, listen.ReasonOrigin, web.CodeForgery},
+		{http.StatusForbidden, listen.ReasonSource, ""},
+		{http.StatusForbidden, listen.ReasonHost, ""},
+		{http.StatusForbidden, listen.ReasonUntrustedPeer, ""},
+		{http.StatusForbidden, listen.ReasonDenied, web.CodeDenied},
+		{http.StatusBadRequest, listen.ReasonTokenParameter, ""},
+		{http.StatusUnauthorized, listen.ReasonUnauthorized, ""},
+		{http.StatusInternalServerError, listen.ReasonInternal, web.CodeInternal},
+		{http.StatusServiceUnavailable, listen.ReasonStarting, ""},
+	} {
+		rec := httptest.NewRecorder()
+		routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodGet, "/x", nil)), c.status, c.reason)
+		p := problem(t, rec)
+		if rec.Code != c.status || p.Code != c.code || p.Detail != string(c.reason) || rec.Header().Get(web.HeaderCSP) == "" {
+			t.Errorf("%s json: %d %+v %v", c.reason, rec.Code, p, rec.Header())
+		}
+		if retry := rec.Header().Get("Retry-After"); (c.status == http.StatusServiceUnavailable) != (retry != "") {
+			t.Errorf("%s: Retry-After %q", c.reason, retry)
+		}
+		hx := httptest.NewRequest(http.MethodGet, "/x", nil)
+		hx.Header.Set("HX-Request", "true")
+		rec = httptest.NewRecorder()
+		routes.Refuse(rec, hx, c.status, c.reason)
+		if rec.Code != c.status || rec.Header().Get("HX-Retarget") != web.Notices || !strings.Contains(rec.Body.String(), string(c.reason)) ||
+			!strings.Contains(rec.Body.String(), rec.Header().Get(web.HeaderRequestID)) {
+			t.Errorf("%s htmx: %d %v %q", c.reason, rec.Code, rec.Header(), rec.Body)
+		}
+		rec = httptest.NewRecorder()
+		routes.Refuse(rec, httptest.NewRequest(http.MethodGet, "/x", nil), c.status, c.reason)
+		if body := rec.Body.String(); rec.Code != c.status || !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, string(c.reason)) ||
+			!strings.Contains(body, rec.Header().Get(web.HeaderRequestID)) {
+			t.Errorf("%s page: %d %q", c.reason, rec.Code, body)
+		}
+	}
+}
+
+// A request no route takes is a 404 Problem, and a known path on another method a
+// 405 Problem with Allow; each has a request id and the security headers.
+func TestUnmatchedIsAProblem(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	register(t, r, routes, route("test.page", http.MethodGet, "/page", web.Page))
+	for _, c := range []struct {
+		method, path string
+		status       int
+	}{{http.MethodGet, "/nowhere", 404}, {http.MethodPost, "/page", 405}, {http.MethodGet, "/a/../page", 404}} {
+		rec := serve(routes, jsonReq(httptest.NewRequest(c.method, c.path, nil)))
+		if p := problem(t, rec); rec.Code != c.status || p.Status != c.status || rec.Header().Get(web.HeaderCSP) == "" {
+			t.Errorf("%s %s: %d %+v", c.method, c.path, rec.Code, p)
+		}
+		if c.status == 405 && !strings.Contains(rec.Header().Get("Allow"), http.MethodGet) {
+			t.Errorf("405 without Allow: %v", rec.Header())
+		}
+		page := serve(routes, httptest.NewRequest(c.method, c.path, nil))
+		if page.Code != c.status || !strings.Contains(page.Body.String(), "<!doctype html>") {
+			t.Errorf("%s %s page: %d %q", c.method, c.path, page.Code, page.Body)
+		}
+	}
+}
+
+// failing is a body that fails after its prefix.
+type failing struct{ r io.Reader }
+
+func (f *failing) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err == io.EOF {
+		return n, errors.New("connection reset")
+	}
+	return n, err
+}
+
+// An Upload whose unread rest stalls is answered by the handler deadline, not
+// held by the client; one whose rest fails to read is 400, not the handler's
+// success.
+func TestUploadBodyStallsOrFails(t *testing.T) {
+	routes, r, _ := table(t, web.Config{HandlerTimeout: 100 * time.Millisecond})
+	up := route("test.upload", http.MethodPost, "/upload", web.Upload)
+	up.Handle = func(rq *web.Request) web.Response {
+		part, err := rq.Multipart().NextPart()
+		if err != nil {
+			return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+		}
+		io.CopyN(io.Discard, part, 4)
+		return web.NoContent()
+	}
+	register(t, r, routes, up)
+	prefix := func() (*bytes.Buffer, string) {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField(web.TokenField, "form-p1")
+		fw, _ := mw.CreateFormFile("file", "a.bin")
+		fw.Write(bytes.Repeat([]byte("x"), 64))
+		return &b, mw.FormDataContentType()
+	}
+	request := func(body io.Reader, ct string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/upload", body)
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Origin", testOrigin)
+		return jsonReq(req)
+	}
+
+	b, ct := prefix()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go func() { pw.Write(b.Bytes()) }() // and then never more, never closed
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- serve(routes, request(pr, ct)) }()
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusBadRequest || problem(t, rec).Code != web.CodeBadRequest {
+			t.Errorf("stalled body: %d %s", rec.Code, rec.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled body held the answer past the handler deadline")
+	}
+
+	b, ct = prefix()
+	rec := serve(routes, request(&failing{r: b}, ct))
+	if rec.Code != http.StatusBadRequest || problem(t, rec).Code != web.CodeBadRequest {
+		t.Errorf("failing body: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// badSeeker is a download body whose Seek fails.
+type badSeeker struct{ io.Reader }
+
+func (badSeeker) Seek(int64, int) (int64, error) { return 0, errors.New("disk gone") }
+
+// The refusals http.ServeContent writes for a seekable Bytes body (an
+// unsatisfiable range, a failed If-Match, a failing seek) are Problems for JSON,
+// htmx and navigation clients; ranges and conditionals that succeed still do.
+//
+//dsh:test DH-T-API-2
+func TestDownloadRefusalsAreProblems(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	dl := route("test.download", http.MethodGet, "/download", web.Download)
+	dl.Handle = func(*web.Request) web.Response {
+		return web.Bytes("text/plain", strings.NewReader("0123456789"), web.ETag(`"v1"`))
+	}
+	broken := route("test.broken", http.MethodGet, "/broken", web.Download)
+	broken.Handle = func(*web.Request) web.Response {
+		return web.Bytes("text/plain", badSeeker{strings.NewReader("x")})
+	}
+	register(t, r, routes, dl, broken)
+	get := func(path string, header ...string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		return req
+	}
+
+	for _, c := range []struct {
+		name   string
+		req    *http.Request
+		status int
+		code   string
+	}{
+		{"range", get("/download", "Range", "bytes=50-60"), http.StatusRequestedRangeNotSatisfiable, ""},
+		{"if-match", get("/download", "If-Match", `"v0"`), http.StatusPreconditionFailed, ""},
+		{"seek", get("/broken"), http.StatusInternalServerError, web.CodeInternal},
+	} {
+		rec := serve(routes, jsonReq(c.req.Clone(c.req.Context())))
+		if p := problem(t, rec); rec.Code != c.status || p.Status != c.status || p.Code != c.code {
+			t.Errorf("%s json = %d %+v, want %d %q", c.name, rec.Code, p, c.status, c.code)
+		}
+		if c.name == "range" && rec.Header().Get("Content-Range") != "bytes */10" {
+			t.Errorf("range Content-Range %q, want bytes */10", rec.Header().Get("Content-Range"))
+		}
+		htmx := c.req.Clone(c.req.Context())
+		htmx.Header.Set("HX-Request", "true")
+		rec = serve(routes, htmx)
+		if rec.Code != c.status || rec.Header().Get("HX-Retarget") != web.Notices ||
+			!strings.Contains(rec.Body.String(), `class="notice notice-error"`) {
+			t.Errorf("%s htmx = %d %v %q", c.name, rec.Code, rec.Header(), rec.Body)
+		}
+		rec = serve(routes, c.req.Clone(c.req.Context()))
+		if rec.Code != c.status || !strings.HasPrefix(rec.Body.String(), "<!doctype html>") ||
+			rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Errorf("%s page = %d %v %q", c.name, rec.Code, rec.Header(), rec.Body)
+		}
+	}
+
+	if rec := serve(routes, get("/download", "Range", "bytes=2-4")); rec.Code != http.StatusPartialContent ||
+		rec.Body.String() != "234" || rec.Header().Get("Content-Range") != "bytes 2-4/10" {
+		t.Errorf("satisfiable range = %d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+	if rec := serve(routes, get("/download", "If-None-Match", `"v1"`)); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Errorf("matching If-None-Match = %d %q", rec.Code, rec.Body)
+	}
+	if rec := serve(routes, get("/download", "If-Match", `"v1"`)); rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Errorf("matching If-Match = %d %q", rec.Code, rec.Body)
+	}
+}

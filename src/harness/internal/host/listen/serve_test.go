@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 )
 
 func anon(*http.Request) listen.Class { return listen.Anonymous }
@@ -397,11 +398,16 @@ func TestCompressionOptIn(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		f, err := r.Use(assets.Component, cordis.None{})
-		if err != nil || f.Wait() != nil {
-			t.Fatal(err, f.Wait())
+		for _, use := range []struct {
+			c   *cordis.Component
+			cfg any
+		}{{web.Component, web.Config{}}, {assets.Component, cordis.None{}}} {
+			f, err := r.Use(use.c, use.cfg)
+			if err != nil || f.Wait() != nil {
+				t.Fatal(err, f.Wait())
+			}
+			t.Cleanup(f.Dispose)
 		}
-		t.Cleanup(f.Dispose)
 
 		if gz, body := gzipped(t, l.Origin(), "/page"); gz != on || body != html {
 			t.Errorf("compression %v: HTML gzip %v (body intact %v), want gzip %v", on, gz, body == html, on)

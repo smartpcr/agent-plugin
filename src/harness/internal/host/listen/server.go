@@ -360,28 +360,31 @@ func (s *Server) Mount(owner *cordis.Context, m Mount) error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.enter()
 	defer s.leave()
+	// The mount is only looked up here, so every refusal, the source checks
+	// included, is rendered by the mount that writes the security headers; the
+	// checks run in the same order, before any credential is read.
+	m := longest(*s.mounts.Load(), r.URL.Path)
 	if !fromAllowedSource(r) {
-		refuse(w, http.StatusForbidden, ReasonSource)
+		m.refuse(w, r, http.StatusForbidden, ReasonSource, string(ReasonSource))
 		return
 	}
 	if !s.hostAllowed(r.Host) {
-		refuse(w, http.StatusForbidden, ReasonHost)
+		m.refuse(w, r, http.StatusForbidden, ReasonHost, string(ReasonHost))
 		return
 	}
 	if fromUntrustedPeer(r) {
-		refuse(w, http.StatusForbidden, ReasonUntrustedPeer)
+		m.refuse(w, r, http.StatusForbidden, ReasonUntrustedPeer, string(ReasonUntrustedPeer))
 		return
 	}
 	token, bad := tokenParameter(r)
 	if bad {
-		refuse(w, http.StatusBadRequest, ReasonTokenParameter)
+		m.refuse(w, r, http.StatusBadRequest, ReasonTokenParameter, string(ReasonTokenParameter))
 		return
 	}
 	if token != "" {
-		s.exchange(w, r, token)
+		s.exchange(w, r, m, token)
 		return
 	}
-	m := longest(*s.mounts.Load(), r.URL.Path)
 	if m == nil {
 		http.NotFound(w, r)
 		return
@@ -391,16 +394,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case Required, Anonymous, Callback:
 	default:
 		// Deny, and any value that is not a class: admission fails closed.
-		http.Error(w, "forbidden", http.StatusForbidden)
+		m.refuse(w, r, http.StatusForbidden, ReasonDenied, "forbidden")
 		return
 	}
 	if class != Callback && !s.originAllowed(r) {
-		refuse(w, http.StatusForbidden, ReasonOrigin)
+		m.refuse(w, r, http.StatusForbidden, ReasonOrigin, string(ReasonOrigin))
 		return
 	}
 	stream := streams(m, r)
 	if stream && !closed(s.ready) {
-		http.Error(w, "starting", http.StatusServiceUnavailable)
+		m.refuse(w, r, http.StatusServiceUnavailable, ReasonStarting, "starting")
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), streamKey{}, stream))
@@ -408,17 +411,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		peer, ok, err := Authenticate.Bail(s.ctx, s.credentials(r, ""))
 		if err != nil {
 			s.ctx.Logger().Errorf("listen: authenticate %s: %v", m.Prefix, err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			m.refuse(w, r, http.StatusInternalServerError, ReasonInternal, "internal error")
 			return
 		}
 		if !ok || peer == nil {
-			refuse(w, http.StatusUnauthorized, ReasonUnauthorized)
+			m.refuse(w, r, http.StatusUnauthorized, ReasonUnauthorized, string(ReasonUnauthorized))
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), peerKey{}, peer))
 	}
 	var h http.Handler = m.Serve
-	if s.gzip != nil && !stream && !m.Uncompressed && r.Header.Get("Range") == "" {
+	if s.gzip != nil && !stream && !uncompressed(m, r) && r.Header.Get("Range") == "" {
 		h = s.gzip(keepNoTransform(h))
 	}
 	s.serve(&trackedWriter{ResponseWriter: w, s: s}, r, m, h)
@@ -431,23 +434,31 @@ func (s *Server) credentials(r *http.Request, token string) *Credentials {
 
 // exchange is `GET /?token=`: it passes the origin check like any other request,
 // then asks listen/exchange. An answer is a 303 to "./" that sets its cookies and
-// leaves no trace of the URL in caches or referrers; no answer is 401. The token is
-// never logged.
-func (s *Server) exchange(w http.ResponseWriter, r *http.Request, token string) {
+// leaves no trace of the URL in caches or referrers: the mount m of the path writes
+// the security headers, and with no mount or no Headers the answer is refused 503
+// rather than sent without them. No answer is 401. The token is never logged.
+func (s *Server) exchange(w http.ResponseWriter, r *http.Request, m *Mount, token string) {
 	if !s.originAllowed(r) {
-		refuse(w, http.StatusForbidden, ReasonOrigin)
+		m.refuse(w, r, http.StatusForbidden, ReasonOrigin, string(ReasonOrigin))
 		return
 	}
 	cookies, ok, err := Exchange.Bail(s.ctx, s.credentials(r, token))
 	if err != nil {
 		s.ctx.Logger().Errorf("listen: launch exchange: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		m.refuse(w, r, http.StatusInternalServerError, ReasonInternal, "internal error")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	if m != nil && m.Headers != nil {
+		m.Headers(w.Header())
+	}
 	if !ok || len(cookies) == 0 {
-		refuse(w, http.StatusUnauthorized, ReasonUnauthorized)
+		m.refuse(w, r, http.StatusUnauthorized, ReasonUnauthorized, string(ReasonUnauthorized))
+		return
+	}
+	if m == nil || m.Headers == nil {
+		s.ctx.Logger().Errorf("listen: launch exchange under %q: no mount writes its security headers", r.URL.Path)
+		http.Error(w, string(ReasonStarting), http.StatusServiceUnavailable)
 		return
 	}
 	for _, c := range cookies {
@@ -455,6 +466,16 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request, token string) 
 	}
 	w.Header().Set("Location", "./")
 	w.WriteHeader(http.StatusSeeOther)
+}
+
+// refuse answers a refusal under m: m.Refuse when set, plain otherwise. m may be
+// nil.
+func (m *Mount) refuse(w http.ResponseWriter, r *http.Request, status int, reason herr.Reason, plain string) {
+	if m != nil && m.Refuse != nil {
+		m.Refuse(w, r, status, reason)
+		return
+	}
+	http.Error(w, plain, status)
 }
 
 // serve calls the handler; a panic is a server fault, answered 500 and logged.
