@@ -138,11 +138,13 @@ type hub struct {
 	cfg  web.Config
 
 	mu       sync.Mutex
-	sources  map[string]Source
+	sources  map[string]*Source
 	tabs     map[string]*Tab
 	conns    map[*Connection]struct{}
 	renderer Renderer
 	logged   map[string]bool
+	// logOrder is logged's keys oldest first, so the set stays within logKeep.
+	logOrder []string
 	live     map[session.ID]*attempt
 	// opens are the times each tab id opened a stream within ReconnectWindow.
 	opens map[string][]time.Time
@@ -165,7 +167,7 @@ func New(opts ...Options) Hub {
 	if o.Log == nil {
 		o.Log = func(string, ...any) {}
 	}
-	return &hub{opts: o, cfg: o.Config.WithDefaults(), sources: map[string]Source{}, tabs: map[string]*Tab{},
+	return &hub{opts: o, cfg: o.Config.WithDefaults(), sources: map[string]*Source{}, tabs: map[string]*Tab{},
 		conns: map[*Connection]struct{}{}, logged: map[string]bool{}, live: map[session.ID]*attempt{},
 		opens: map[string][]time.Time{}}
 }
@@ -178,16 +180,28 @@ func (h *hub) Register(owner *cordis.Context, s Source) error {
 		return fmt.Errorf("stream: source %q has no access rule", s.Topic)
 	}
 	_, err := owner.Effect("stream source "+s.Topic, func() (cordis.Disposer, error) {
+		src := &s
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if _, ok := h.sources[s.Topic]; ok {
 			return nil, fmt.Errorf("stream: topic %q is already registered", s.Topic)
 		}
-		h.sources[s.Topic] = s
+		h.sources[s.Topic] = src
+		// Posted under the lock, so each stream sees registrations and disposals in
+		// order: an open stream attaches the new source, and a disposal detaches
+		// every subscription of it and frees the regions it wrote.
+		for c := range h.conns {
+			c.post(func() { c.attachSource(src) })
+		}
 		return func() error {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			delete(h.sources, s.Topic)
+			if h.sources[s.Topic] == src {
+				delete(h.sources, s.Topic)
+			}
+			for c := range h.conns {
+				c.post(func() { c.detachSource(src) })
+			}
 			return nil
 		}, nil
 	})
@@ -217,20 +231,32 @@ func (h *hub) currentRenderer() Renderer {
 	return h.renderer
 }
 
-// logOnce logs a failure once per key (session, seq and kind).
+// logKeep bounds the failures logOnce remembers; the oldest is forgotten first.
+const logKeep = 1024
+
+// logOnce logs a failure once per key (session, seq and kind), remembering at
+// most logKeep keys.
 func (h *hub) logOnce(key, format string, args ...any) {
 	h.mu.Lock()
 	seen := h.logged[key]
-	h.logged[key] = true
+	if !seen {
+		h.logged[key] = true
+		h.logOrder = append(h.logOrder, key)
+		if len(h.logOrder) > logKeep {
+			delete(h.logged, h.logOrder[0])
+			h.logOrder = slices.Delete(h.logOrder, 0, 1)
+		}
+	}
 	h.mu.Unlock()
 	if !seen {
 		h.opts.Log(format, args...)
 	}
 }
 
-// allows decides rule for p on topic's action: Public admits everyone, Admitted
-// every peer, Owner the owner, and On asks the access service.
-func (h *hub) allows(ctx context.Context, rule access.Rule, p access.Principal, topic string) bool {
+// allows decides rule for p on action over rs: Public admits everyone, Admitted
+// every peer, Owner the owner, and On asks the access service; the zero rule
+// admits no one.
+func (h *hub) allows(ctx context.Context, rule access.Rule, p access.Principal, action string, rs []access.Resource) bool {
 	switch rule.Kind() {
 	case access.RulePublic:
 		return true
@@ -239,7 +265,7 @@ func (h *hub) allows(ctx context.Context, rule access.Rule, p access.Principal, 
 	case access.RuleOwner:
 		return p.IsOwner()
 	case access.RuleOn:
-		return h.opts.Access.Decide(ctx, p, "stream."+topic, nil).Allowed
+		return h.opts.Access.Decide(ctx, p, action, rs).Allowed
 	}
 	return false
 }

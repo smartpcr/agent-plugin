@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
 
@@ -390,4 +393,154 @@ func TestComponentRechecksOnAccessChanged(t *testing.T) {
 	eventually(t, "attached", func() bool { return k.opens.Load() == 1 })
 	acc.Invalidate(nil)
 	eventually(t, "re-attached on access.Changed", func() bool { return k.opens.Load() == 2 && k.count("owner/") == 1 })
+}
+
+// Disposing a source's owner ends its subscriptions on an open stream and frees
+// the regions they wrote, and the topic registers again and attaches.
+func TestDisposingASourceDetachesItsSubscriptions(t *testing.T) {
+	var logs atomic.Int32
+	hub := stream.New(stream.Options{Log: func(string, ...any) { logs.Add(1) }})
+	subs := make(chan stream.Subscription, 2)
+	src := stream.Source{Topic: "a", Access: access.Owner(), Open: func(s stream.Subscription) error {
+		subs <- s
+		return nil
+	}}
+	f, err := testkit.Tree(t).Apply("owner", func(c *cordis.Context) error { return hub.Register(c, src) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	w := &wire{}
+	connect(t, hub, hub.NewTab(owner).ID(), newFollower(), w)
+	old := <-subs
+	old.Replace("#r", func() (ui.SafeHTML, error) { return ui.SafeHTML{}, nil })
+	eventually(t, "the region", func() bool { return len(w.events()) == 1 })
+
+	f.Dispose()
+	eventually(t, "the subscription to end", func() bool { return old.Context().Err() != nil })
+	old.Replace("#r", func() (ui.SafeHTML, error) { t.Error("a disposed source drew"); return ui.SafeHTML{}, nil })
+
+	register(t, hub, src)
+	var fresh stream.Subscription
+	select {
+	case fresh = <-subs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-registered source did not attach")
+	}
+	var drawn atomic.Bool
+	fresh.Replace("#r", func() (ui.SafeHTML, error) { drawn.Store(true); return ui.SafeHTML{}, nil })
+	eventually(t, "the new owner's region", drawn.Load)
+	if logs.Load() != 0 {
+		t.Errorf("logged %d complaints, want none", logs.Load())
+	}
+}
+
+// A Replace that passed its context check before its subscription was removed
+// does not bring the region back for it: the next subscription writes it.
+func TestRemovedSubscriptionCannotKeepItsRegion(t *testing.T) {
+	var stolen atomic.Int32
+	hub := stream.New(stream.Options{Log: func(f string, _ ...any) {
+		if strings.Contains(f, "replaced region") {
+			stolen.Add(1)
+		}
+	}})
+	subs := make(chan stream.Subscription, 1)
+	register(t, hub, stream.Source{Topic: "row", Access: access.Owner(), Open: func(s stream.Subscription) error {
+		if s.Key() != "" {
+			subs <- s
+		}
+		return nil
+	}})
+	tab := hub.NewTab(owner)
+	connect(t, hub, tab.ID(), newFollower(), &wire{})
+	if err := tab.Watch("row", "k"); err != nil {
+		t.Fatal(err)
+	}
+	old := <-subs
+	inside, release := make(chan struct{}), make(chan struct{})
+	reset := stream.SetReplacing(func() {
+		close(inside)
+		<-release
+	})
+	t.Cleanup(reset)
+	replaced := make(chan struct{})
+	go func() {
+		defer close(replaced)
+		old.Replace("#r", func() (ui.SafeHTML, error) { t.Error("a removed subscription drew"); return ui.SafeHTML{}, nil })
+	}()
+	<-inside
+	reset()
+	tab.Unwatch("row", "k")
+	if err := tab.Watch("row", "k"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := <-subs // attached after the removal finished on the writer
+	close(release)
+	<-replaced
+	var drawn atomic.Bool
+	fresh.Replace("#r", func() (ui.SafeHTML, error) { drawn.Store(true); return ui.SafeHTML{}, nil })
+	eventually(t, "the new subscription's region", drawn.Load)
+	if n := stolen.Load(); n != 0 {
+		t.Errorf("%d replaces were refused for a removed owner", n)
+	}
+}
+
+// A session stream whose principal loses its rule ends with ErrRevoked on
+// Recheck: the journal is closed and nothing more is written.
+func TestRevokedSessionStreamEnds(t *testing.T) {
+	acc := &deciding{Service: access.NewService(nil)}
+	hub := stream.New(stream.Options{Access: acc})
+	hub.SetRenderer(renderer{})
+	j := &follower{ch: make(chan event.Record, 4)}
+	j.ch <- event.Record{Seq: 1, Type: "message.user"}
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(owner).ID(), Kind: stream.KindSession,
+		Principal: owner, Session: "s1", Journal: j, Writer: w,
+		Access: access.On(), Action: "session.read", Resources: []access.Resource{{Kind: "session", ID: "s1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	eventually(t, "seq 1", func() bool { return c.Cursor() == 1 })
+	hub.Recheck(nil)
+	time.Sleep(10 * time.Millisecond)
+	if done(c) {
+		t.Fatal("an allowed stream ended on Recheck")
+	}
+
+	acc.deny.Store(true)
+	hub.Recheck(&owner)
+	wait(t, c)
+	if !errors.Is(c.Err(), stream.ErrRevoked) || !j.closed.Load() {
+		t.Fatalf("err = %v, journal closed %v; want ErrRevoked and closed", c.Err(), j.closed.Load())
+	}
+	before := w.buf.String()
+	j.ch <- event.Record{Seq: 2, Type: "message.user"}
+	hub.Frame(agent.StreamFrame{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Seq: 1})
+	time.Sleep(20 * time.Millisecond)
+	if after := w.buf.String(); after != before {
+		t.Errorf("wrote %q after revocation", strings.TrimPrefix(after, before))
+	}
+}
+
+// The hub remembers at most LogKeep logged failures, however many sequences fail.
+func TestLoggedFailuresAreBounded(t *testing.T) {
+	var logs atomic.Int32
+	hub := stream.New(stream.Options{Log: func(string, ...any) { logs.Add(1) }})
+	hub.SetRenderer(renderer{hook: func(stream.Event) { panic("cannot draw") }})
+	n := stream.LogKeep + 200
+	seqs := make([]event.Seq, n)
+	for i := range seqs {
+		seqs[i] = event.Seq(i + 1)
+	}
+	c := connect(t, hub, hub.NewTab(owner).ID(), newFollower(seqs...), &wire{})
+	eventually(t, "every seq", func() bool { return c.Cursor() == event.Seq(n) })
+	if got := stream.LoggedLen(hub); got != stream.LogKeep {
+		t.Errorf("remembered %d failures, want %d", got, stream.LogKeep)
+	}
+	if logs.Load() != int32(n) {
+		t.Errorf("logged %d times, want %d", logs.Load(), n)
+	}
 }

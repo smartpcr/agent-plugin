@@ -19,6 +19,9 @@ var ErrParked = errors.New("stream: parked to free a connection")
 // ErrReplaced is the error of an attention stream a newer one of its peer closed.
 var ErrReplaced = errors.New("stream: replaced by a newer attention stream")
 
+// ErrRevoked is the error of a stream whose principal lost the stream's rule.
+var ErrRevoked = errors.New("stream: access to the stream was revoked")
+
 // ErrReconnecting is the error of a tab that opened more than ReconnectBurst
 // streams within ReconnectWindow; Connect returns it as a *ReconnectError.
 var ErrReconnecting = errors.New("stream: the tab reconnects too fast")
@@ -128,9 +131,16 @@ func (h *hub) Recheck(p *access.Principal) {
 	}
 }
 
-// recheck drops every subscription and attaches again what the principal may
-// still see, so each source re-sends its baseline; on the writer.
+// recheck ends the stream with ErrRevoked when its principal lost the stream's
+// own rule (api.md §6.2: a stream lives until its principal loses the rule),
+// which closes its journal and stops its live tail. Otherwise it drops every
+// subscription and attaches again what the principal may still see, so each
+// source re-sends its baseline; on the writer.
 func (c *Connection) recheck() {
+	if rq := c.rq; !rq.Access.IsZero() && !c.h.allows(c.ctx, rq.Access, rq.Principal, rq.Action, rq.Resources) {
+		c.cancel(ErrRevoked)
+		return
+	}
 	for _, sub := range slices.Clone(c.subs) {
 		c.remove(sub)
 	}

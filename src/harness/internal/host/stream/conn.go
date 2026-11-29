@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -54,6 +55,12 @@ type Request struct {
 	Env       ui.Req
 	// Session is the session a KindSession stream shows; its live tail follows.
 	Session session.ID
+	// Access, Action and Resources are the rule the route admitted the stream
+	// by; on access.Changed the stream ends with ErrRevoked once they deny the
+	// principal. The zero Access is never re-checked.
+	Access    access.Rule
+	Action    string
+	Resources []access.Resource
 	// Journal is the session's journal after the cursor; the stream closes it.
 	Journal Follower
 	Writer  Writer
@@ -163,7 +170,8 @@ func (c *Connection) Close() {
 	<-c.done
 }
 
-// Err is why the stream stopped: nil when it was closed or its context ended.
+// Err is why the stream stopped: nil when it was closed or its context ended,
+// else ErrParked, ErrReplaced, ErrRevoked or the journal's error.
 func (c *Connection) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -268,7 +276,7 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 func (c *Connection) finish() {
 	cause := context.Cause(c.ctx)
 	parked := errors.Is(cause, ErrParked)
-	if parked || errors.Is(cause, ErrReplaced) {
+	if parked || errors.Is(cause, ErrReplaced) || errors.Is(cause, ErrRevoked) {
 		c.fail(cause)
 	}
 	if parked {
@@ -455,19 +463,40 @@ func stateEvent(topic string) string {
 func (c *Connection) attachAll() {
 	h := c.h
 	h.mu.Lock()
-	srcs := make([]Source, 0, len(h.sources))
+	srcs := make([]*Source, 0, len(h.sources))
 	for _, s := range h.sources {
 		srcs = append(srcs, s)
 	}
-	interests := slices.Clone(c.tab.interests)
 	h.mu.Unlock()
-	slices.SortFunc(srcs, func(a, b Source) int { return strings.Compare(a.Topic, b.Topic) })
+	slices.SortFunc(srcs, func(a, b *Source) int { return strings.Compare(a.Topic, b.Topic) })
 	for _, s := range srcs {
-		c.attach(s, "")
-		for _, in := range interests {
-			if in.Topic == s.Topic {
-				c.attach(s, in.Key)
-			}
+		c.attachSource(s)
+	}
+}
+
+// attachSource attaches s once with Key "" and once per interest of the tab in
+// its topic, while s is still the topic's registered source.
+func (c *Connection) attachSource(s *Source) {
+	c.h.mu.Lock()
+	current := c.h.sources[s.Topic] == s
+	interests := slices.Clone(c.tab.interests)
+	c.h.mu.Unlock()
+	if !current {
+		return
+	}
+	c.attach(s, "")
+	for _, in := range interests {
+		if in.Topic == s.Topic {
+			c.attach(s, in.Key)
+		}
+	}
+}
+
+// detachSource removes every subscription of s, when its owner disposes it.
+func (c *Connection) detachSource(s *Source) {
+	for _, sub := range slices.Clone(c.subs) {
+		if sub.src == s {
+			c.remove(sub)
 		}
 	}
 }
@@ -484,15 +513,15 @@ func (c *Connection) attachTopic(in Interest) {
 	}
 }
 
-func (c *Connection) attach(s Source, key string) {
+func (c *Connection) attach(s *Source, key string) {
 	if s.Open == nil || slices.ContainsFunc(c.subs, func(x *subscription) bool { return x.topic == s.Topic && x.key == key }) {
 		return
 	}
-	if !c.h.allows(c.ctx, s.Access, c.rq.Principal, s.Topic) {
+	if !c.h.allows(c.ctx, s.Access, c.rq.Principal, "stream."+s.Topic, nil) {
 		return
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
-	sub := &subscription{c: c, topic: s.Topic, key: key, ctx: ctx, cancel: cancel}
+	sub := &subscription{c: c, src: s, topic: s.Topic, key: key, ctx: ctx, cancel: cancel}
 	c.subs = append(c.subs, sub)
 	err := func() (err error) {
 		defer func() {
@@ -516,11 +545,14 @@ func (c *Connection) detach(in Interest) {
 	}
 }
 
-// remove ends sub and forgets the regions it wrote.
+// remove ends sub and forgets the regions it wrote. removed is set under the
+// same lock Replace takes, so a Replace racing the removal cannot bring a slot
+// back for sub.
 func (c *Connection) remove(sub *subscription) {
 	sub.cancel()
 	c.subs = slices.DeleteFunc(c.subs, func(x *subscription) bool { return x == sub })
 	c.mu.Lock()
+	sub.removed = true
 	for region, sl := range c.slots {
 		if sl.owner == sub {
 			delete(c.slots, region)
@@ -529,13 +561,20 @@ func (c *Connection) remove(sub *subscription) {
 	c.mu.Unlock()
 }
 
+// replacing, when set by a test, runs in Replace between its context check and
+// taking the stream's lock.
+var replacing atomic.Pointer[func()]
+
 // subscription is one source attached to one stream.
 type subscription struct {
 	c      *Connection
+	src    *Source
 	topic  string
 	key    string
 	ctx    context.Context
 	cancel context.CancelFunc
+	// removed is guarded by c.mu.
+	removed bool
 }
 
 func (s *subscription) Context() context.Context    { return s.ctx }
@@ -547,8 +586,15 @@ func (s *subscription) Replace(region string, render func() (ui.SafeHTML, error)
 	if region == "" || render == nil || s.ctx.Err() != nil {
 		return
 	}
+	if h := replacing.Load(); h != nil {
+		(*h)()
+	}
 	c := s.c
 	c.mu.Lock()
+	if s.removed {
+		c.mu.Unlock()
+		return
+	}
 	sl := c.slots[region]
 	if sl != nil && sl.owner != s {
 		c.mu.Unlock()
@@ -576,7 +622,7 @@ func (s *subscription) Notify(ev Event) {
 	}
 	c := s.c
 	c.mu.Lock()
-	if len(c.notices) < noticeQueue {
+	if !s.removed && len(c.notices) < noticeQueue {
 		c.notices = append(c.notices, ev)
 	}
 	c.mu.Unlock()
