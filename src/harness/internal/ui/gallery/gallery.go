@@ -105,10 +105,13 @@ var files embed.FS
 var (
 	set           = template.Must(kit.Template("gallery").ParseFS(files, "templates/*.tmpl"))
 	pageView      = ui.Register[page]("gallery/page", set)
-	exampleView   = ui.Register[ui.SafeHTML]("gallery/example", set)
+	exampleView   = ui.Register[drawn]("gallery/example", set)
 	popoverView   = ui.Register[string]("gallery/popover", set)
 	describedView = ui.Register[described]("gallery/described", set)
 )
+
+// drawn is one example's markup, already rendered by its own view.
+type drawn struct{ HTML ui.SafeHTML }
 
 // described is the control a tooltip describes.
 type described struct{ ID, Tip string }
@@ -203,7 +206,7 @@ func OverlayRoutes() []web.Route {
 				if err != nil {
 					return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 				}
-				return web.PageView(exampleView, h, ui.Page{Title: env.T(msg.GalleryTitle)})
+				return web.PageView(exampleView, drawn{HTML: h}, ui.Page{Title: env.T(msg.GalleryTitle)})
 			}})
 	}
 	return out
