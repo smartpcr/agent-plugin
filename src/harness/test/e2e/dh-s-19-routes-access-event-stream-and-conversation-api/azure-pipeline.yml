@@ -475,6 +475,7 @@ jobs:
           echo "commit $(Build.SourceVersion)" | tee "$log"
           go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          if grep -qE -- '^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "a step was skipped, pending or undefined"; exit 1; fi
           for s in Close_refuses_a_record_still_open Reconnect_walk_recorded Forgery_walk_recorded Built_check_over_the_live_record; do
             grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record/$s" "$log" \
               || { echo "$s did not pass"; exit 1; }
