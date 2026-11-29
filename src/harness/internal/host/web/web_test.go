@@ -19,6 +19,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -621,9 +623,10 @@ func TestListenerRefusalsCarryTheHeaderSet(t *testing.T) {
 		path, host string
 		status     int
 		reason     herr.Reason
+		key        msg.Key
 	}{
-		{"/", "evil.example", http.StatusForbidden, listen.ReasonHost},
-		{"/?token=a&token=b", "", http.StatusBadRequest, listen.ReasonTokenParameter},
+		{"/", "evil.example", http.StatusForbidden, listen.ReasonHost, msg.WebRefuseHost},
+		{"/?token=a&token=b", "", http.StatusBadRequest, listen.ReasonTokenParameter, msg.WebRefuseTokenParameter},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, origin+tc.path, nil)
 		if tc.host != "" {
@@ -637,7 +640,7 @@ func TestListenerRefusalsCarryTheHeaderSet(t *testing.T) {
 		var p web.Problem
 		err = json.NewDecoder(resp.Body).Decode(&p)
 		resp.Body.Close()
-		if err != nil || resp.StatusCode != tc.status || p.Detail != string(tc.reason) || p.RequestID == "" ||
+		if err != nil || resp.StatusCode != tc.status || p.Detail != msg.T(ui.Req{Lang: "en"}, tc.key, string(tc.reason)) || p.Reason != string(tc.reason) || p.RequestID == "" ||
 			p.RequestID != resp.Header.Get(web.HeaderRequestID) {
 			t.Errorf("%s (Host %q): %d %+v %v", tc.path, tc.host, resp.StatusCode, p, err)
 		}

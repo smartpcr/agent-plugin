@@ -24,12 +24,13 @@ const (
 	msgTabMissing       ui.MsgKey = "stream.tab-missing"
 	msgStoreNotLoaded   ui.MsgKey = "stream.store-not-loaded"
 	msgReconnectTooFast ui.MsgKey = "stream.reconnect-too-fast"
+	msgBadCursor        ui.MsgKey = "stream.bad-cursor"
 )
 
 // MessageKeys are the catalogue keys host/stream draws Problem details from; the
 // catalogue test checks ui/msg has each.
 func MessageKeys() []ui.MsgKey {
-	return []ui.MsgKey{msgTabMissing, msgStoreNotLoaded, msgReconnectTooFast}
+	return []ui.MsgKey{msgTabMissing, msgStoreNotLoaded, msgReconnectTooFast, msgBadCursor}
 }
 
 // CursorElement is the id of the element the page carries its journal cursor in,
@@ -104,10 +105,6 @@ func (h *hub) routes(journals func() (Journals, bool)) []web.Route {
 	return rs
 }
 
-func badRequest(detail string) *web.Problem {
-	return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: detail}
-}
-
 func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool)) func(*web.Request) web.Response {
 	cfg := h.cfg
 	return func(rq *web.Request) web.Response {
@@ -132,7 +129,7 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 			req.Session = session.ID(rq.Session("sid"))
 			after, err := cursor(rq, req.Session)
 			if err != nil {
-				return badRequest(err.Error())
+				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Key: msgBadCursor}
 			}
 			js, ok := journals()
 			if !ok || js == nil {
@@ -194,6 +191,9 @@ func lifetime(rq *web.Request) (context.Context, func()) {
 	return ctx, func() { stop(); cancel(nil) }
 }
 
+// errBadCursor is an after= that is not a seq.
+var errBadCursor = errors.New("after= is not a seq")
+
 // cursor is the last seq the client has of sid, from Last-Event-ID (which wins)
 // or after=; -1 when it sent neither. A Last-Event-ID of another session is no
 // cursor at all: the stream then resets.
@@ -216,7 +216,7 @@ func cursor(rq *web.Request, sid session.ID) (int64, error) {
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < 0 {
-		return 0, errors.New("after= is not a seq")
+		return 0, errBadCursor
 	}
 	return n, nil
 }

@@ -115,17 +115,19 @@ func (h handlers) revoke(rq *web.Request) web.Response {
 	return web.NoContent()
 }
 
-// humanStatus maps the interaction registry's and the grant table's refusals.
-func humanStatus(err error) (int, bool) {
+// humanRefusal maps the interaction registry's and the grant table's refusals.
+func humanRefusal(err error) (refusal, bool) {
 	switch {
 	case errors.Is(err, human.ErrSettled):
-		return http.StatusConflict, true
-	case errors.Is(err, human.ErrUnknown), errors.Is(err, approval.ErrGrantNotFound):
-		return http.StatusNotFound, true
+		return refusal{http.StatusConflict, msg.WorkspacesHumanSettled}, true
+	case errors.Is(err, human.ErrUnknown):
+		return refusal{http.StatusNotFound, msg.WorkspacesHumanUnknown}, true
+	case errors.Is(err, approval.ErrGrantNotFound):
+		return refusal{http.StatusNotFound, msg.WorkspacesGrantNotFound}, true
 	case errors.Is(err, human.ErrNotYours):
-		return http.StatusForbidden, true
+		return refusal{http.StatusForbidden, msg.WorkspacesHumanNotYours}, true
 	case errors.Is(err, human.ErrInvalid):
-		return http.StatusUnprocessableEntity, true
+		return refusal{http.StatusUnprocessableEntity, msg.WorkspacesHumanInvalid}, true
 	}
-	return 0, false
+	return refusal{}, false
 }

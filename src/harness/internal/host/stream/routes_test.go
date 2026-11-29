@@ -25,6 +25,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 type ownerPeer string
@@ -413,6 +415,17 @@ func TestStreamLiveness(t *testing.T) {
 	for _, bad := range []string{"/sessions/s1/live", "/sessions/s1/live?tab=" + tab + "&after=x"} {
 		if resp := get(t, h.origin+bad); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("GET %s: %d, want 400", bad, resp.StatusCode)
+		}
+	}
+	for _, lang := range []string{"en", "zh-CN"} {
+		resp := get(t, h.origin+"/sessions/s1/live?tab="+tab+"&after=x", "Accept", web.MediaProblem, "Accept-Language", lang)
+		var p web.Problem
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			t.Fatalf("after=x in %s: %v", lang, err)
+		}
+		want := msg.T(ui.Req{Lang: lang[:2]}, msg.StreamBadCursor)
+		if resp.StatusCode != http.StatusBadRequest || p.Code != web.CodeBadRequest || p.Detail != want {
+			t.Errorf("after=x in %s: %d %+v, want 400 %s %q", lang, resp.StatusCode, p, web.CodeBadRequest, want)
 		}
 	}
 }

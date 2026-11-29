@@ -37,6 +37,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 const adrOrigin = "http://127.0.0.1:8080"
@@ -235,8 +237,9 @@ func (s *adrState) thenDeniedNoPolicy() error {
 	if a.status != http.StatusForbidden || a.problem.Status != http.StatusForbidden || a.problem.Code != web.CodeDenied {
 		return fmt.Errorf("answer %d %+v, want 403 %s", a.status, a.problem, web.CodeDenied)
 	}
-	if a.problem.Detail != access.ReasonNoPolicy {
-		return fmt.Errorf("problem detail %q, want decision reason %s", a.problem.Detail, access.ReasonNoPolicy)
+	if want := msg.T(ui.Req{Lang: "en"}, msg.WebAccessNoPolicy, access.ReasonNoPolicy); a.problem.Detail != want ||
+		a.problem.Reason != access.ReasonNoPolicy {
+		return fmt.Errorf("problem detail %q, want %q naming decision reason %s", a.problem.Detail, want, access.ReasonNoPolicy)
 	}
 	if web.CodeDenied != "access/denied" || access.ReasonNoPolicy != "access/no-policy" {
 		return fmt.Errorf("codes %q/%q drifted from the contract", web.CodeDenied, access.ReasonNoPolicy)

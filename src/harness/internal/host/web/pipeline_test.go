@@ -23,6 +23,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -250,6 +252,17 @@ func TestStrictFormAndLimits(t *testing.T) {
 		rec := serve(routes, jsonReq(post("/rename", v)))
 		if p := problem(t, rec); rec.Code != http.StatusUnprocessableEntity || p.Code != web.CodeBadRequest {
 			t.Errorf("%s: %d %+v, want 422 %s", name, rec.Code, p, web.CodeBadRequest)
+		}
+	}
+	for _, lang := range []string{"en", "zh"} {
+		req := jsonReq(post("/rename", with(url.Values{"title": {"x"}, "admin": {"1"}})))
+		req.Header.Set("Accept-Language", lang)
+		rec := serve(routes, req)
+		p := problem(t, rec)
+		_, issues, _ := strings.Cut(p.Detail, msg.T(ui.Req{Lang: lang}, msg.WebFormInvalid, ""))
+		if rec.Code != http.StatusUnprocessableEntity || issues == "" || !strings.Contains(issues, "admin") ||
+			p.Detail != msg.T(ui.Req{Lang: lang}, msg.WebFormInvalid, issues) {
+			t.Errorf("unknown field in %s: %d %+v, want the catalogued form message with its issues", lang, rec.Code, p)
 		}
 	}
 	if rec := serve(routes, jsonReq(post("/bare", with(url.Values{"x": {"1"}})))); rec.Code != http.StatusUnprocessableEntity {
@@ -541,7 +554,7 @@ func TestProblemCodeMatchesStatus(t *testing.T) {
 }
 
 // Every refusal the listener decides is a Problem with a request id and the
-// security headers, its reason in Detail: problem+json for a JSON client, a
+// security headers, its reason in a Detail in the request's language: problem+json for a JSON client, a
 // #notices fragment for htmx, a page for a navigation; a 503 carries Retry-After.
 func TestRefuseRepresentation(t *testing.T) {
 	routes, _, _ := table(t, web.Config{})
@@ -549,23 +562,33 @@ func TestRefuseRepresentation(t *testing.T) {
 		status int
 		reason herr.Reason
 		code   string
+		key    msg.Key
 	}{
-		{http.StatusForbidden, listen.ReasonOrigin, web.CodeForgery},
-		{http.StatusForbidden, listen.ReasonSource, ""},
-		{http.StatusForbidden, listen.ReasonHost, ""},
-		{http.StatusForbidden, listen.ReasonUntrustedPeer, ""},
-		{http.StatusForbidden, listen.ReasonDenied, web.CodeDenied},
-		{http.StatusBadRequest, listen.ReasonTokenParameter, ""},
-		{http.StatusUnauthorized, listen.ReasonUnauthorized, ""},
-		{http.StatusInternalServerError, listen.ReasonInternal, web.CodeInternal},
-		{http.StatusServiceUnavailable, listen.ReasonStarting, ""},
+		{http.StatusForbidden, listen.ReasonOrigin, web.CodeForgery, msg.WebRefuseOrigin},
+		{http.StatusForbidden, listen.ReasonSource, "", msg.WebRefuseSource},
+		{http.StatusForbidden, listen.ReasonHost, "", msg.WebRefuseHost},
+		{http.StatusForbidden, listen.ReasonUntrustedPeer, "", msg.WebRefuseUntrustedPeer},
+		{http.StatusForbidden, listen.ReasonDenied, web.CodeDenied, msg.WebRefuseDenied},
+		{http.StatusBadRequest, listen.ReasonTokenParameter, "", msg.WebRefuseTokenParameter},
+		{http.StatusUnauthorized, listen.ReasonUnauthorized, "", msg.WebRefuseUnauthorized},
+		{http.StatusInternalServerError, listen.ReasonInternal, web.CodeInternal, msg.WebRefuseInternal},
+		{http.StatusServiceUnavailable, listen.ReasonStarting, "", msg.WebRefuseStarting},
+		{http.StatusForbidden, "auth/elsewhere", "", msg.WebRefuseOther},
 	} {
+		for _, lang := range []string{"en", "zh"} {
+			req := jsonReq(httptest.NewRequest(http.MethodGet, "/x", nil))
+			req.Header.Set("Accept-Language", lang)
+			rec := httptest.NewRecorder()
+			routes.Refuse(rec, req, c.status, c.reason)
+			p := problem(t, rec)
+			want := msg.T(ui.Req{Lang: lang}, c.key, string(c.reason))
+			if rec.Code != c.status || p.Code != c.code || p.Detail != want || p.Reason != string(c.reason) || !strings.Contains(p.Detail, string(c.reason)) ||
+				rec.Header().Get(web.HeaderCSP) == "" {
+				t.Errorf("%s json in %s: %d %+v, want detail %q", c.reason, lang, rec.Code, p, want)
+			}
+		}
 		rec := httptest.NewRecorder()
 		routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodGet, "/x", nil)), c.status, c.reason)
-		p := problem(t, rec)
-		if rec.Code != c.status || p.Code != c.code || p.Detail != string(c.reason) || rec.Header().Get(web.HeaderCSP) == "" {
-			t.Errorf("%s json: %d %+v %v", c.reason, rec.Code, p, rec.Header())
-		}
 		if retry := rec.Header().Get("Retry-After"); (c.status == http.StatusServiceUnavailable) != (retry != "") {
 			t.Errorf("%s: Retry-After %q", c.reason, retry)
 		}

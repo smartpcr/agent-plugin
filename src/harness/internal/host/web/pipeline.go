@@ -551,7 +551,7 @@ func (r *Routes) decide(rq *Request, e *entry) *Problem {
 	}
 	d := rq.access.Decide(rq.ctx, rq.peer.Principal(), e.route.Name, rs)
 	if !d.Allowed {
-		return &Problem{Status: http.StatusForbidden, Code: CodeDenied, Detail: d.Reason}
+		return &Problem{Status: http.StatusForbidden, Code: CodeDenied, Key: accessKey(d.Reason), Args: []any{d.Reason}, Reason: d.Reason}
 	}
 	rq.decision, rq.resources = d, rs
 	return nil
@@ -575,7 +575,7 @@ func (r *Routes) decode(rq *Request, e *entry, values url.Values) *Problem {
 	}
 	dst := reflect.New(reflect.TypeOf(e.route.Form).Elem()).Interface()
 	if issues := e.form.DecodeForm(fields, dst); len(issues) > 0 {
-		return &Problem{Status: http.StatusUnprocessableEntity, Code: CodeBadRequest, Detail: issues.Error()}
+		return &Problem{Status: http.StatusUnprocessableEntity, Code: CodeBadRequest, Key: msgFormInvalid, Args: []any{issues.Error()}}
 	}
 	rq.form = dst
 	return nil

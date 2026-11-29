@@ -3,6 +3,7 @@ package web_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,6 +77,51 @@ func TestLanguageChosenPerRequest(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `<html lang="zh">`) || !strings.Contains(body, msg.T(ui.Req{Lang: "zh"}, msg.WebForgeryOrigin)) {
 		t.Errorf("zh problem page: %s", body)
+	}
+}
+
+// A Problem's page and htmx fragment carry the status text and the request label
+// in the request's language, with the numeric status and the request id.
+func TestProblemPageInRequestLanguage(t *testing.T) {
+	routes, _ := envRoute(t)
+	for _, lang := range []string{"en", "zh"} {
+		status := msg.T(ui.Req{Lang: lang}, msg.WebStatus403)
+		label := msg.T(ui.Req{Lang: lang}, msg.WebProblemRequest)
+		for _, htmx := range []bool{false, true} {
+			req := withLang(post("/act", nil), lang, "")
+			req.Header.Set("Origin", "http://evil.example")
+			if htmx {
+				req.Header.Set("HX-Request", "true")
+			}
+			rec := serve(routes, req)
+			body, id := rec.Body.String(), rec.Header().Get(web.HeaderRequestID)
+			heading := "<strong>403 " + status + "</strong>"
+			if rec.Code != http.StatusForbidden || id == "" || !strings.Contains(body, heading) ||
+				!strings.Contains(body, "<small>"+label+" "+id+"</small>") ||
+				!strings.Contains(body, msg.T(ui.Req{Lang: lang}, msg.WebForgeryOrigin)) {
+				t.Errorf("%s (htmx %v): %d %s", lang, htmx, rec.Code, body)
+			}
+			if title := "<title>403 " + status + "</title>"; htmx == strings.Contains(body, title) {
+				t.Errorf("%s (htmx %v): title %q present %v", lang, htmx, title, !htmx)
+			}
+		}
+	}
+	if msg.T(ui.Req{Lang: "zh"}, msg.WebStatus403) == http.StatusText(http.StatusForbidden) {
+		t.Fatal("the zh status text is the English one")
+	}
+}
+
+// The English status texts are net/http's.
+func TestEnglishStatusTexts(t *testing.T) {
+	for _, k := range web.MessageKeys() {
+		code, ok := strings.CutPrefix(string(k), "web.status.")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(code)
+		if err != nil || msg.T(ui.Req{Lang: "en"}, k) != http.StatusText(n) {
+			t.Errorf("%s: %q, want %q", k, msg.T(ui.Req{Lang: "en"}, k), http.StatusText(n))
+		}
 	}
 }
 

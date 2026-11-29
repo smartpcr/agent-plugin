@@ -42,6 +42,37 @@ const (
 	WebDownloadPrecondition Key = "web.download.precondition"
 	WebDownloadRange        Key = "web.download.range"
 	WebRouteChanged         Key = "web.route.changed"
+	WebFormInvalid          Key = "web.form.invalid"
+	WebAccessNoPolicy       Key = "web.access.no-policy"
+	WebAccessDenied         Key = "web.access.denied"
+	WebRefuseSource         Key = "web.refuse.source"
+	WebRefuseHost           Key = "web.refuse.host"
+	WebRefuseUntrustedPeer  Key = "web.refuse.untrusted-peer"
+	WebRefuseTokenParameter Key = "web.refuse.token-parameter"
+	WebRefuseOrigin         Key = "web.refuse.origin"
+	WebRefuseUnauthorized   Key = "web.refuse.unauthorized"
+	WebRefuseDenied         Key = "web.refuse.denied"
+	WebRefuseStarting       Key = "web.refuse.starting"
+	WebRefuseInternal       Key = "web.refuse.internal"
+	WebRefuseOther          Key = "web.refuse.other"
+	WebProblemRequest       Key = "web.problem.request"
+)
+
+// The status texts of a Problem page, one per status a Problem may carry.
+const (
+	WebStatus400 Key = "web.status.400"
+	WebStatus401 Key = "web.status.401"
+	WebStatus403 Key = "web.status.403"
+	WebStatus404 Key = "web.status.404"
+	WebStatus405 Key = "web.status.405"
+	WebStatus409 Key = "web.status.409"
+	WebStatus412 Key = "web.status.412"
+	WebStatus413 Key = "web.status.413"
+	WebStatus416 Key = "web.status.416"
+	WebStatus422 Key = "web.status.422"
+	WebStatus429 Key = "web.status.429"
+	WebStatus500 Key = "web.status.500"
+	WebStatus503 Key = "web.status.503"
 )
 
 // The Problem details of host/stream (Stages 2.6..2.8), declared there as
@@ -50,6 +81,7 @@ const (
 	StreamTabMissing       Key = "stream.tab-missing"
 	StreamStoreNotLoaded   Key = "stream.store-not-loaded"
 	StreamReconnectTooFast Key = "stream.reconnect-too-fast"
+	StreamBadCursor        Key = "stream.bad-cursor"
 )
 
 // The Problem details of routes/workspaces (Stage 2.9).
@@ -68,6 +100,29 @@ const (
 	WorkspacesNoDocuments           Key = "workspaces.no-documents"
 	WorkspacesNoArchiver            Key = "workspaces.no-archiver"
 	WorkspacesNoDirectoryBrowser    Key = "workspaces.no-directory-browser"
+)
+
+// The refusals of storage/workspace, host/dirbrowse, the interaction registry
+// and the grant table, by reason; each takes the refusal's own text.
+const (
+	WorkspacesWorkspaceNotFound Key = "workspaces.refused.workspace-not-found"
+	WorkspacesNoSession         Key = "workspaces.refused.no-session"
+	WorkspacesWorkspaceExists   Key = "workspaces.refused.workspace-exists"
+	WorkspacesSessionActive     Key = "workspaces.refused.session-active"
+	WorkspacesArchiveConflict   Key = "workspaces.refused.archive-conflict"
+	WorkspacesNotADirectory     Key = "workspaces.refused.not-a-directory"
+	WorkspacesWorkspaceInvalid  Key = "workspaces.refused.workspace-invalid"
+	WorkspacesOutsideWorkspace  Key = "workspaces.refused.outside-workspace"
+	WorkspacesOutsideRoots      Key = "workspaces.refused.outside-roots"
+	WorkspacesDirectoryDenied   Key = "workspaces.refused.directory-denied"
+	WorkspacesDirectoryNotFound Key = "workspaces.refused.directory-not-found"
+	WorkspacesDirectoryExists   Key = "workspaces.refused.directory-exists"
+	WorkspacesDirectoryInvalid  Key = "workspaces.refused.directory-invalid"
+	WorkspacesHumanSettled      Key = "workspaces.refused.interaction-settled"
+	WorkspacesHumanUnknown      Key = "workspaces.refused.interaction-unknown"
+	WorkspacesGrantNotFound     Key = "workspaces.refused.grant-not-found"
+	WorkspacesHumanNotYours     Key = "workspaces.refused.interaction-not-yours"
+	WorkspacesHumanInvalid      Key = "workspaces.refused.interaction-invalid"
 )
 
 // The Problem details of host/conversation (Stage 2.10): the six continuation
@@ -93,12 +148,21 @@ var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
 	WebSessionNotLive, WebSessionNoResume, WebSessionResumeFailed, WebDownloadPrecondition, WebDownloadRange,
-	WebRouteChanged,
-	StreamTabMissing, StreamStoreNotLoaded, StreamReconnectTooFast,
+	WebRouteChanged, WebFormInvalid, WebAccessNoPolicy, WebAccessDenied, WebRefuseSource, WebRefuseHost,
+	WebRefuseUntrustedPeer, WebRefuseTokenParameter, WebRefuseOrigin, WebRefuseUnauthorized, WebRefuseDenied,
+	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest,
+	WebStatus400, WebStatus401, WebStatus403, WebStatus404, WebStatus405, WebStatus409, WebStatus412,
+	WebStatus413, WebStatus416, WebStatus422, WebStatus429, WebStatus500, WebStatus503,
+	StreamTabMissing, StreamStoreNotLoaded, StreamReconnectTooFast, StreamBadCursor,
 	WorkspacesOwnerOnly, WorkspacesNotACount, WorkspacesSessionWorking, WorkspacesDatabaseBusy,
 	WorkspacesInteractionSettled, WorkspacesNoInteraction, WorkspacesNoLiveGrants,
 	WorkspacesNoInteractionRegistry, WorkspacesNoGrantTable, WorkspacesNoLiveSessions,
 	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser,
+	WorkspacesWorkspaceNotFound, WorkspacesNoSession, WorkspacesWorkspaceExists, WorkspacesSessionActive,
+	WorkspacesArchiveConflict, WorkspacesNotADirectory, WorkspacesWorkspaceInvalid, WorkspacesOutsideWorkspace,
+	WorkspacesOutsideRoots, WorkspacesDirectoryDenied, WorkspacesDirectoryNotFound, WorkspacesDirectoryExists,
+	WorkspacesDirectoryInvalid, WorkspacesHumanSettled, WorkspacesHumanUnknown, WorkspacesGrantNotFound,
+	WorkspacesHumanNotYours, WorkspacesHumanInvalid,
 	ConversationFailureEmptyResponse, ConversationFailureRateLimit, ConversationFailureServer,
 	ConversationFailureTimeout, ConversationFailureTransport, ConversationFailureStreamClosed,
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,

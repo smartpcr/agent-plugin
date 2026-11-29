@@ -384,24 +384,32 @@ func unavailable(key msg.Key) web.Response {
 	return &web.Problem{Status: http.StatusServiceUnavailable, Key: key, RetryAfter: retryAfter}
 }
 
-// statusOf maps the reasons of storage/workspace and host/dirbrowse to statuses.
-var statusOf = map[herr.Reason]int{
-	workspace.ReasonNotFound:        http.StatusNotFound,
-	workspace.ReasonNoSession:       http.StatusNotFound,
-	workspace.ReasonExists:          http.StatusConflict,
-	workspace.ReasonActive:          http.StatusConflict,
-	workspace.ReasonArchiveConflict: http.StatusConflict,
-	workspace.ReasonNotDirectory:    http.StatusUnprocessableEntity,
-	workspace.ReasonInvalid:         http.StatusUnprocessableEntity,
-	workspace.ReasonOutside:         http.StatusUnprocessableEntity,
-	dirbrowse.ReasonOutsideRoots:    http.StatusForbidden,
-	dirbrowse.ReasonDenied:          http.StatusForbidden,
-	dirbrowse.ReasonNotFound:        http.StatusNotFound,
-	dirbrowse.ReasonExists:          http.StatusConflict,
-	dirbrowse.ReasonInvalid:         http.StatusUnprocessableEntity,
+// refusal is the status and catalogue message of a refusal.
+type refusal struct {
+	status int
+	key    msg.Key
 }
 
-// fail answers err: a refusal of the called package by its reason (an active
+// refusalOf maps the reasons of storage/workspace and host/dirbrowse to their
+// statuses and messages.
+var refusalOf = map[herr.Reason]refusal{
+	workspace.ReasonNotFound:        {http.StatusNotFound, msg.WorkspacesWorkspaceNotFound},
+	workspace.ReasonNoSession:       {http.StatusNotFound, msg.WorkspacesNoSession},
+	workspace.ReasonExists:          {http.StatusConflict, msg.WorkspacesWorkspaceExists},
+	workspace.ReasonActive:          {http.StatusConflict, msg.WorkspacesSessionActive},
+	workspace.ReasonArchiveConflict: {http.StatusConflict, msg.WorkspacesArchiveConflict},
+	workspace.ReasonNotDirectory:    {http.StatusUnprocessableEntity, msg.WorkspacesNotADirectory},
+	workspace.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesWorkspaceInvalid},
+	workspace.ReasonOutside:         {http.StatusUnprocessableEntity, msg.WorkspacesOutsideWorkspace},
+	dirbrowse.ReasonOutsideRoots:    {http.StatusForbidden, msg.WorkspacesOutsideRoots},
+	dirbrowse.ReasonDenied:          {http.StatusForbidden, msg.WorkspacesDirectoryDenied},
+	dirbrowse.ReasonNotFound:        {http.StatusNotFound, msg.WorkspacesDirectoryNotFound},
+	dirbrowse.ReasonExists:          {http.StatusConflict, msg.WorkspacesDirectoryExists},
+	dirbrowse.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesDirectoryInvalid},
+}
+
+// fail answers err: a refusal of the called package by its reason, in the
+// request's language with the refusal's own text as its parameter (an active
 // session's 409 lists its work), a busy database 503, anything else 500.
 func (h handlers) fail(rq *web.Request, err error) web.Response {
 	var active *workspace.ActiveError
@@ -412,12 +420,12 @@ func (h handlers) fail(rq *web.Request, err error) web.Response {
 		}
 		return &web.Problem{Status: http.StatusConflict, Key: msg.WorkspacesSessionWorking, Args: []any{strings.Join(work, "; ")}}
 	}
-	if status, ok := humanStatus(err); ok {
-		return &web.Problem{Status: status, Detail: err.Error()}
+	if r, ok := humanRefusal(err); ok {
+		return &web.Problem{Status: r.status, Key: r.key, Args: []any{err.Error()}}
 	}
-	for reason, status := range statusOf {
+	for reason, r := range refusalOf {
 		if herr.Has(err, reason) {
-			return &web.Problem{Status: status, Detail: err.Error()}
+			return &web.Problem{Status: r.status, Key: r.key, Args: []any{err.Error()}}
 		}
 	}
 	if errors.Is(err, kv.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
