@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh" dir="ltr" data-theme="system">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>会话 · dsh</title><meta name="htmx-config" content="{&#34;allowEval&#34;:false,&#34;allowScriptTags&#34;:false,&#34;includeIndicatorStyles&#34;:false}"><script src="/assets/cd460a9dea440392-htmx.min.js" defer></script><script src="/assets/10ac5f72659b361a-stream.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>会话 · dsh</title><meta name="htmx-config" content="{&#34;allowEval&#34;:false,&#34;allowScriptTags&#34;:false,&#34;includeIndicatorStyles&#34;:false}"><script src="/assets/cd460a9dea440392-htmx.min.js" integrity="sha384-L7F2FKMw1JyC0UAkJGDfKyRfpeSR1Ca6u&#43;jnMxZg6khe75P39hFEuHEc8ouU1idz" defer></script><script src="/assets/cd0a9da7fcdedf8e-stream.js" integrity="sha384-Q5KLjZHnL5geVO&#43;6DcDj9FOwDkCtM&#43;rvrkzc6xzIQdK2hLGxWkEr3LCzEXpZyh2W" defer></script></head>
 <body hx-headers="{&#34;X-DSH-Token&#34;:&#34;form-p1&#34;,&#34;X-Dsh-Tab&#34;:&#34;tab-golden&#34;}">
 <a class="skip" href="#main">跳到正文</a>
 <div id="notices" role="region" aria-label="通知"><div id="shell-notices"></div></div>
