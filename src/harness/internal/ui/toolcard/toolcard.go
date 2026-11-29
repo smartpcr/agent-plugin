@@ -55,9 +55,13 @@ func (s State) Settled() bool {
 
 // Facts is what the journal says about one call: its id, the call it is nested
 // under, the tool's name and argument JSON, its state, the approval decision
-// that moved it, its result once logged, a late return after outcome-unknown,
-// and the session's working directory and the user's home, which shorten the
-// paths a card shows.
+// that moved it, its result once logged, and a late return after
+// outcome-unknown.
+//
+// Cwd and Home are not journal evidence: Fold never sets them, so they are
+// empty on every card the transcript's Def folds today and Draw shows paths in
+// full. A caller that knows the session's working directory and the user's
+// home may set them before Draw to write those prefixes as "." and "~".
 type Facts struct {
 	Call     string           `json:"call"`
 	Parent   string           `json:"parent,omitempty"`
