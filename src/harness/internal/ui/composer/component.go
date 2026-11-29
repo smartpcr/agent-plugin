@@ -2,7 +2,6 @@ package composer
 
 import (
 	"context"
-	"errors"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -96,42 +95,59 @@ func (h Hook) Attached(ctx context.Context, who access.Principal, id session.ID,
 	return err
 }
 
-// waitingWindow bounds how many of the last events Running reads for the
-// message a turn answers.
+// waitingWindow is the page size Running reads the log in, backwards from its
+// end, for the message a turn answers.
 const waitingWindow = 64
 
 // Running reports whether the live agent of id runs a turn, and then the text
-// of the latest user message among its last events.
+// of the latest user message of its session.
 func Running(ctx context.Context, agents agent.Registry, id session.ID) (bool, string) {
 	a, ok := agents.Get(id)
 	if !ok || a.Status() != agent.StatusRunning {
 		return false, ""
 	}
-	rs := a.Session()
-	from := session.Offset(0)
-	if n := rs.Len(); n > waitingWindow {
-		from = n - waitingWindow
-	}
-	evs, err := rs.Read(ctx, from, waitingWindow)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		return true, ""
-	}
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Type() != event.UserMessage.Name() {
-			continue
+	return true, waitingText(ctx, a.Session())
+}
+
+// waitingText is the text of the latest user message of rs. It reads rs a
+// page of waitingWindow events at a time, backwards from its end, so a turn of
+// any length keeps the message it answers; "" for none or a failed read.
+func waitingText(ctx context.Context, rs session.ReadSession) string {
+	for end := rs.Len(); end > 0; {
+		from := session.Offset(0)
+		if end > waitingWindow {
+			from = end - waitingWindow
 		}
-		p, err := event.UserMessage.As(evs[i])
+		evs, err := rs.Read(ctx, from, int(end-from))
 		if err != nil {
-			continue
+			return ""
 		}
-		if p.Display != "" {
-			return true, p.Display
-		}
-		for _, b := range p.Message.Blocks() {
-			if b.Text != nil && b.Text.Text != "" {
-				return true, b.Text.Text
+		for i := len(evs) - 1; i >= 0; i-- {
+			if t, ok := userText(evs[i]); ok {
+				return t
 			}
 		}
+		end = from
 	}
-	return true, ""
+	return ""
+}
+
+// userText is the shown text of a user message event.
+func userText(ev event.Event) (string, bool) {
+	if ev.Type() != event.UserMessage.Name() {
+		return "", false
+	}
+	p, err := event.UserMessage.As(ev)
+	if err != nil {
+		return "", false
+	}
+	if p.Display != "" {
+		return p.Display, true
+	}
+	for _, b := range p.Message.Blocks() {
+		if b.Text != nil && b.Text.Text != "" {
+			return b.Text.Text, true
+		}
+	}
+	return "", false
 }
