@@ -67,15 +67,24 @@ type tail struct {
 	// doubt is set when a settling record that could not be named arrived while
 	// this attempt was drawn and had not ended: it cannot clear the tail, so the
 	// attempt's End does. ended is set once the attempt's End frame was drawn.
-	doubt   bool
-	ended   bool
-	touched uint64
+	doubt bool
+	ended bool
+	// flushed is set when seq was reached by a flush, not a baseline.
+	flushed bool
+	// cleared is the attempt whose settling (its record, or its End after an
+	// unnamed record when byEnd) last emptied this tail; clearedOK says one did
+	// and nothing was drawn since. Several connections of one tab share this
+	// state, so the same settling must empty the tail on each of them.
+	cleared   Attempt
+	clearedOK bool
+	byEnd     bool
+	touched   uint64
 }
 
 func (t *tail) shown() Shown { return Shown{Text: t.text.String(), Reasoning: t.thinking.String()} }
 
 func (t *tail) reset() {
-	t.active, t.seq, t.doubt, t.ended = false, -1, false, false
+	t.active, t.seq, t.doubt, t.ended, t.flushed = false, -1, false, false, false
 	t.text.Reset()
 	t.thinking.Reset()
 }
@@ -112,13 +121,25 @@ func (ts *Tails) get(k key) *tail {
 	return t
 }
 
+// clear empties t as the settling of at did, remembering it so the same
+// settling drawn by another connection of the tab empties that page too.
+func (t *tail) clear(at Attempt, byEnd bool) {
+	t.done, t.settled = at, true
+	t.reset()
+	t.cleared, t.clearedOK, t.byEnd = at, true, byEnd
+}
+
 // Apply folds one coalesced flush (or connect baseline) for tab into its tail
 // and reports what to draw. draw is false for a flush that changes nothing: a
 // stale or repeated Seq, an attempt already settled or superseded, or frames
 // that add no text. A baseline is the host's word on what is in flight: it
 // always draws, rebuilt from its frames alone, never continued by FrameSeq and
 // never dropped as stale; an empty one (an attempt ended with no record, then
-// the tab reconnected) empties the tail.
+// the tab reconnected) empties the tail. One tab may hold several connections
+// on a session, each flushing the same frames: a flush ending at the frame the
+// latest flush drew redraws the tail (each connection's own repeats are
+// dropped before it gets here), and the End that emptied the tail after an
+// unnamed record empties it again.
 func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -131,19 +152,24 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 	if (lt.Baseline && len(lt.Frames) == 0) || (t.settled && !t.done.before(at)) {
 		// Nothing in flight, or this attempt settled already: its record may
 		// have been drawn before any of its frames were flushed.
+		again := !lt.Baseline && lt.Ended && t.clearedOK && t.byEnd && t.cleared == at
 		t.reset()
-		return Shown{}, lt.Baseline || before != Shown{}
+		return Shown{}, lt.Baseline || again || before != Shown{}
+	}
+	if n := len(lt.Frames); !lt.Baseline && n > 0 && t.active && t.at == at && t.flushed && lt.Frames[n-1].Seq == t.seq {
+		return before, true
 	}
 	if lt.Baseline || !t.active || t.at != at {
 		doubt := t.active && t.at == at && t.doubt
 		t.reset()
 		t.active, t.at, t.doubt = true, at, doubt
+		t.clearedOK = false
 	}
 	for _, f := range lt.Frames {
 		if f.Seq <= t.seq {
 			continue
 		}
-		t.seq = f.Seq
+		t.seq, t.flushed = f.Seq, !lt.Baseline
 		if f.Kind == agent.FrameChunk {
 			t.text.WriteString(f.Text)
 			t.thinking.WriteString(f.Reasoning)
@@ -151,8 +177,7 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 	}
 	t.ended = t.ended || lt.Ended
 	if t.ended && t.doubt {
-		t.done, t.settled = at, true
-		t.reset()
+		t.clear(at, true)
 		return Shown{}, lt.Baseline || before != Shown{}
 	}
 	now := t.shown()
@@ -163,7 +188,8 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 // message or its failure) empties tab's tail of sid: it does when the tail
 // draws that attempt or an earlier one. Either way at and every attempt before
 // it are settled for tab, so a flush of one that arrives later draws nothing.
-// An emptied tail's position is reset.
+// An emptied tail's position is reset. The same record drawn again (by another
+// connection of the tab) reports true again while nothing was drawn since.
 func (ts *Tails) Settle(tab string, sid session.ID, at Attempt) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -171,30 +197,37 @@ func (ts *Tails) Settle(tab string, sid session.ID, at Attempt) bool {
 	if !t.settled || t.done.before(at) {
 		t.done, t.settled = at, true
 	}
-	if !t.active || at.before(t.at) {
+	if !t.active {
+		return t.clearedOK && t.cleared == at
+	}
+	if at.before(t.at) {
 		return false
 	}
-	t.reset()
+	t.clear(at, false)
 	return true
 }
 
 // Unnamed takes a settling record whose attempt could not be named, so it is
 // no journal position to trust: it empties tab's tail of sid (reporting true)
 // only when the drawn attempt has already ended, and otherwise leaves the tail
-// to that attempt's End.
+// to that attempt's End. Drawn again (by another connection of the tab) after
+// it or that End emptied the tail, it reports true again while nothing was
+// drawn since.
 func (ts *Tails) Unnamed(tab string, sid session.ID) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	t, ok := ts.tails[key{tab, sid}]
-	if !ok || !t.active {
+	if !ok {
 		return false
+	}
+	if !t.active {
+		return t.clearedOK
 	}
 	if !t.ended {
 		t.doubt = true
 		return false
 	}
-	t.done, t.settled = t.at, true
-	t.reset()
+	t.clear(t.at, false)
 	return true
 }
 
