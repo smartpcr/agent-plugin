@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,9 @@ type (
 	addForm struct {
 		Path  string `json:"path" dsh:"min=1"`
 		Adopt bool   `json:"adopt,omitempty"`
+		// Next, set by a page's form, is where a browser goes once the folder is
+		// added (Back).
+		Next string `json:"next,omitempty"`
 	}
 	titleForm struct {
 		Title string `json:"title" dsh:"min=1"`
@@ -70,6 +74,9 @@ type (
 	createForm struct {
 		Parent string `json:"parent" dsh:"min=1"`
 		Name   string `json:"name" dsh:"min=1"`
+		// Next, set by a page's form, is where a browser goes once the folder is
+		// made, with its path as ?path= (Back).
+		Next string `json:"next,omitempty"`
 	}
 )
 
@@ -178,9 +185,15 @@ func (h handlers) add(rq *web.Request) web.Response {
 		return bad
 	}
 	f := rq.Form().(*addForm)
+	if bad := badNext(f.Next); bad != nil {
+		return bad
+	}
 	w, err := reg.AddWith(rq.Context(), f.Path, workspace.AddOptions{Adopt: f.Adopt})
 	if err != nil {
 		return h.fail(rq, err)
+	}
+	if back, ok := Back(rq, f.Next, ""); ok {
+		return back
 	}
 	return answerJSON(viewOf(w))
 }
@@ -349,9 +362,15 @@ func (h handlers) create(rq *web.Request) web.Response {
 		return bad
 	}
 	f := rq.Form().(*createForm)
+	if bad := badNext(f.Next); bad != nil {
+		return bad
+	}
 	p, err := b.Create(rq.Context(), f.Parent, f.Name)
 	if err != nil {
 		return h.fail(rq, err)
+	}
+	if back, ok := Back(rq, f.Next, p); ok {
+		return back
 	}
 	return answerJSON(struct {
 		Path string `json:"path"`
@@ -367,6 +386,53 @@ func (h handlers) browser() (dirbrowse.Browser, web.Response) {
 		return nil, unavailable(msg.WorkspacesNoDirectoryBrowser)
 	}
 	return b, nil
+}
+
+// Back is a browser's way back to the page whose form carried next: when next is
+// set and rq does not ask for JSON, 303 (HX-Location for htmx) to next, with
+// path, when set, as its ?path=. web.Go refuses a next off this origin. Without
+// next the route answers JSON as before.
+func Back(rq *web.Request, next, path string) (web.Response, bool) {
+	if next == "" || wantsJSON(rq) {
+		return nil, false
+	}
+	u, err := url.Parse(next)
+	if err != nil {
+		return web.Go(next), true
+	}
+	if path != "" {
+		q := u.Query()
+		q.Set("path", path)
+		u.RawQuery = q.Encode()
+	}
+	return web.Go(u.String()), true
+}
+
+// badNext refuses, before anything changes, a next that is not a path on this
+// origin.
+func badNext(next string) web.Response {
+	if next == "" {
+		return nil
+	}
+	if u, err := url.Parse(next); err == nil && u.Scheme == "" && u.Host == "" && strings.HasPrefix(next, "/") &&
+		!strings.HasPrefix(next, "//") && !strings.HasPrefix(next, "/\\") {
+		return nil
+	}
+	return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+}
+
+// wantsJSON reports whether rq's Accept names JSON before HTML.
+func wantsJSON(rq *web.Request) bool {
+	for _, part := range strings.Split(rq.Header("Accept"), ",") {
+		media, _, _ := strings.Cut(strings.TrimSpace(part), ";")
+		switch strings.TrimSpace(media) {
+		case "application/json", web.MediaProblem:
+			return true
+		case "text/html":
+			return false
+		}
+	}
+	return false
 }
 
 func answerJSON(v any) web.Response {
@@ -406,6 +472,18 @@ var refusalOf = map[herr.Reason]refusal{
 	dirbrowse.ReasonNotFound:        {http.StatusNotFound, msg.WorkspacesDirectoryNotFound},
 	dirbrowse.ReasonExists:          {http.StatusConflict, msg.WorkspacesDirectoryExists},
 	dirbrowse.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesDirectoryInvalid},
+}
+
+// Refusal is the problem these routes answer err with when it is a refusal of
+// storage/workspace or host/dirbrowse (its status and catalogued message only),
+// for a page that draws over the same calls (ui/dirpick).
+func Refusal(err error) (*web.Problem, bool) {
+	for reason, r := range refusalOf {
+		if herr.Has(err, reason) {
+			return &web.Problem{Status: r.status, Key: r.key}, true
+		}
+	}
+	return nil, false
 }
 
 // refuse answers a refusal with its catalogued explanation only; the refusal's

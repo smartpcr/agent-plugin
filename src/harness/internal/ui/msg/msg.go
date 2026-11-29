@@ -374,6 +374,25 @@ const (
 	KeysComposerNewline Key = "keys.composer.newline"
 )
 
+// The directory chooser (Stage 4.10, C83): its title, the breadcrumbs and their
+// roots link, the typed path form, the folder list with its parent, empty and
+// more entries, the add-workspace button and the new-folder form.
+const (
+	DirpickTitle   Key = "dirpick.title"
+	DirpickCrumbs  Key = "dirpick.crumbs"
+	DirpickRoots   Key = "dirpick.roots"
+	DirpickPath    Key = "dirpick.path"
+	DirpickGo      Key = "dirpick.go"
+	DirpickFolders Key = "dirpick.folders"
+	DirpickParent  Key = "dirpick.parent"
+	DirpickEmpty   Key = "dirpick.empty"
+	DirpickMore    Key = "dirpick.more"
+	DirpickAdd     Key = "dirpick.add"
+	DirpickName    Key = "dirpick.name"
+	DirpickCreate  Key = "dirpick.create"
+	DirpickOpen    Key = "dirpick.open"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -429,6 +448,8 @@ var keys = []Key{
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
+	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
+	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 }
 
 // Keys are the typed keys, in declaration order.
