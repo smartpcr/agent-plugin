@@ -127,12 +127,16 @@ type host struct {
 	via      map[session.ID]agent.Ref
 	decided  chan approval.Decision
 	// handles are the agents live created; flushFails fails the next inbox
-	// flushes; readErr, when set, fails every stored-session read
-	// (session.Service.OpenRead) the routes make.
+	// flushes, and armRead sets readErr to errArmed at the next one; readErr,
+	// when set, fails every session read (session.Service.OpenRead, and Read
+	// of a session Get finds) the routes and streams make.
 	handles    map[session.ID]agent.Handle
 	flushFails atomic.Int32
+	armRead    atomic.Bool
 	readErr    atomic.Pointer[error]
 }
+
+var errArmed = errors.New("log unreadable after the flush")
 
 // flakyInbox is an inbox log whose flush fails while h.flushFails is above 0.
 type flakyInbox struct {
@@ -141,6 +145,9 @@ type flakyInbox struct {
 }
 
 func (f flakyInbox) Flush(ctx context.Context) (event.Offset, error) {
+	if f.h.armRead.Swap(false) {
+		f.h.readErr.Store(&errArmed)
+	}
 	if f.h.flushFails.Add(-1) >= 0 {
 		return 0, errors.New("flush failed")
 	}
@@ -148,7 +155,7 @@ func (f flakyInbox) Flush(ctx context.Context) (event.Offset, error) {
 	return f.Handle.Flush(ctx)
 }
 
-// readFaults is the sessions whose OpenRead fails with h.readErr when it is set.
+// readFaults is the sessions whose reads fail with h.readErr when it is set.
 type readFaults struct {
 	session.Service
 	h *host
@@ -159,6 +166,27 @@ func (r readFaults) OpenRead(ctx context.Context, id session.ID) (session.ReadSe
 		return nil, nil, *err
 	}
 	return r.Service.OpenRead(ctx, id)
+}
+
+func (r readFaults) Get(id session.ID) (session.Session, bool) {
+	s, ok := r.Service.Get(id)
+	if !ok {
+		return nil, false
+	}
+	return faultySession{Session: s, h: r.h}, true
+}
+
+// faultySession is a live session whose Read fails with h.readErr when it is set.
+type faultySession struct {
+	session.Session
+	h *host
+}
+
+func (f faultySession) Read(ctx context.Context, from session.Offset, limit int, opts ...session.ReadOption) ([]event.Event, error) {
+	if err := f.h.readErr.Load(); err != nil {
+		return nil, *err
+	}
+	return f.Session.Read(ctx, from, limit, opts...)
 }
 
 func start(t *testing.T, path, dir string) *host {

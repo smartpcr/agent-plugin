@@ -108,9 +108,12 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`<input type="text" id="{{.Region}}-text" name="text" aria-labelledby="{{.Region}}-title"{{if .Choices}} list="{{.Region}}-choices"{{end}} autofocus required>` +
 		`{{if .Choices}}<datalist id="{{.Region}}-choices">{{range .Choices}}<option value="{{.}}">{{end}}</datalist>{{end}}` +
 		`<button type="submit" id="{{.Region}}-answered"{{if .Live}} name="outcome" value="answered"{{end}} data-default="true">{{t "interaction.answer"}}</button>` +
+		`{{if .Live}}<button type="submit" id="{{.Region}}-denied" name="outcome" value="denied" formnovalidate>{{t "interaction.deny"}}</button>{{end}}` +
 		`</form>{{end}}</section>{{end}}` +
 		`{{define "question/late"}}{{if .Append}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "question/card" .}}</div>` +
 		`{{else}}{{template "question/card" .}}{{end}}{{end}}` +
+		`{{define "question/unread"}}<div hx-swap-oob="beforeend:` + web.Notices + `"><div class="notice notice-error" role="alert" data-code="question/unread">` +
+		`{{t "question.unread"}}</div></div>{{end}}` +
 		`{{define "interaction/grant"}}<p class="grant-notice" data-grant="{{.ID}}" data-state="{{.State}}">{{template "kit/text" .Text}}</p>{{end}}` +
 		`{{define "interaction/strip"}}<section id="` + StripID + `" hx-swap-oob="true" class="grant-strip" aria-labelledby="` + StripID + `-title">` +
 		`<h3 id="` + StripID + `-title">{{t "grant.strip"}}</h3>` +
@@ -124,6 +127,7 @@ var (
 	listView    = ui.Register[listData]("interaction/list", views)
 	noticeView  = ui.Register[noticeData]("interaction/grant", views)
 	stripView   = ui.Register[stripData]("interaction/strip", views)
+	unreadView  = ui.Register[struct{}]("question/unread", views)
 )
 
 var outcomeLabels = map[human.Outcome]msg.Key{
@@ -153,9 +157,13 @@ func Region(id human.ID) string {
 }
 
 // Pending is it drawn as its answer form, appended to #interactions, with its
-// default option focused; a question focuses, and requires, its text input
-// instead, so Enter cannot submit an empty answer (Deny skips validation).
+// default option focused; a question is drawn as its open card (QuestionCard),
+// which focuses, and requires, its text input instead, so Enter cannot submit
+// an empty answer (Deny skips validation).
 func Pending(env ui.Req, it Item) (ui.SafeHTML, error) {
+	if it.Kind == human.KindQuestion {
+		return lateCard(env, questionItem(it, QuestionOpen), true)
+	}
 	return pendingView.HTML(env, pendingOf(env, it))
 }
 
@@ -206,6 +214,9 @@ func List(env ui.Req, rows []Row) (ui.SafeHTML, error) {
 		} else if r.Settled {
 			s := settledOf(env, r.Item.ID, r.Why, false, false)
 			d.Rows = append(d.Rows, rowData{Settled: &s})
+		} else if r.Item.Kind == human.KindQuestion {
+			c := questionOf(env, questionItem(r.Item, QuestionOpen), false)
+			d.Rows = append(d.Rows, rowData{Question: &c})
 		} else {
 			p := pendingOf(env, r.Item)
 			d.Rows = append(d.Rows, rowData{Pending: &p})

@@ -37,9 +37,11 @@ type Item struct {
 	Root    session.ID
 	Agent   agent.Ref
 	Kind    human.Kind
-	// Tool is the tool an approval is for; Text a question's text.
-	Tool string
-	Text string
+	// Tool is the tool an approval is for; Text a question's text and Choices
+	// the answers it suggests.
+	Tool    string
+	Text    string
+	Choices []string
 	// The approval's context (DH-ADR-UICONV-7): the call and the call that
 	// started it, who asked for it, the policy's reason, what the call shows
 	// and the sandbox mode it asks for.
@@ -71,7 +73,8 @@ func Build(it human.Item) Item {
 		out.Options = append(out.Options, Option{Outcome: human.OutcomeDenied})
 		out.Default = human.OutcomeAllowedOnce
 	case human.KindQuestion:
-		out.Text = questionPrompt(it.Payload).Question
+		p := questionPrompt(it.Payload)
+		out.Text, out.Choices = p.Question, p.Choices
 		out.Options = []Option{{Outcome: human.OutcomeAnswered}, {Outcome: human.OutcomeDenied}}
 		out.Default = human.OutcomeAnswered
 	}

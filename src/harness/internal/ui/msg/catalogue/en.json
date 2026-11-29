@@ -187,6 +187,7 @@
   "question.reply-queued": "This question has its answer already.",
   "question.invalid": "An answer needs text.",
   "question.no-service": "Questions are not available on this host.",
+  "question.unread": "This session's questions could not be read, so some may be missing here. Reload to try again.",
   "grant.created": "Allowed for this session: %s",
   "grant.ended": "No longer allowed: %s (%s)",
   "grant.strip": "Allowed for this session",

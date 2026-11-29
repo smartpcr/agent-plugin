@@ -289,6 +289,7 @@ const (
 	QuestionReplyQueued   Key = "question.reply-queued"
 	QuestionInvalid       Key = "question.invalid"
 	QuestionNoService     Key = "question.no-service"
+	QuestionUnread        Key = "question.unread"
 	GrantCreated          Key = "grant.created"
 	GrantEnded            Key = "grant.ended"
 	GrantStrip            Key = "grant.strip"
@@ -408,7 +409,7 @@ var keys = []Key{
 	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
 	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
 	QuestionPending, QuestionAnsweredAs, QuestionClosed, QuestionUnknown, QuestionReplyQueued,
-	QuestionInvalid, QuestionNoService,
+	QuestionInvalid, QuestionNoService, QuestionUnread,
 	GrantCreated, GrantEnded, GrantStrip, GrantNone, GrantRevoke,
 	GrantEndRevoked, GrantEndSessionEnded, GrantEndHostStopped, GrantEndPolicyChanged,
 	BrandHome,

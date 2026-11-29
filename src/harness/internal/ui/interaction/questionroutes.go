@@ -176,12 +176,13 @@ func (d QuestionDeps) reply(rq *web.Request) web.Response {
 	if d.Changed != nil {
 		d.Changed()
 	}
-	if now, _, bad := d.find(rq); bad == nil {
-		it = now
-	} else {
-		it.State, it.Outcome, it.Answer = QuestionAnswered, question.OutcomeAnswered, f.Text
+	// The card is the answer the log holds: Reply may have resynced an earlier
+	// answer rather than f.Text, so a log that cannot be read is its failure.
+	now, _, bad := d.find(rq)
+	if bad != nil {
+		return bad
 	}
-	return web.View(questionView, questionOf(rq.Env(), it, false))
+	return web.View(questionView, questionOf(rq.Env(), now, false))
 }
 
 // internal is the 500 of a failure the request cannot name, told to Log.

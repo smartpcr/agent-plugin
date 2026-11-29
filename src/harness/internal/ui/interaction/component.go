@@ -30,7 +30,7 @@ type QuestionFeed func(ctx context.Context, sid session.ID, stored bool) (rs ses
 
 // Source is SessionSource with no questions fold.
 func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
-	return SessionSource(reg, a, grants, nil)
+	return SessionSource(reg, a, grants, nil, nil)
 }
 
 // SessionSource is the "interaction" topic (stream.EventInteraction, a State class).
@@ -46,14 +46,19 @@ func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
 // questions from the questions fold over its log (flow F4b): the baseline
 // lists each one the registry no longer holds (a question restored after a
 // restart, pending, or answered) in the state the log gives it, and a question
-// answered late is redrawn answered.
-func SessionSource(reg human.Registry, a *Answerer, grants GrantSource, feed QuestionFeed) stream.Source {
+// answered late is redrawn answered. Every question is drawn as its card from
+// the fold: open, with its choices, while its interaction is live, and pending,
+// posting to question.reply, once its deadline passes. A fold that cannot be
+// read is told to log (nil: not logged) and to the tab as a question/unread
+// notice; the region keeps what it last drew, and the next change reads again
+// from where the fold stopped.
+func SessionSource(reg human.Registry, a *Answerer, grants GrantSource, feed QuestionFeed, log func(format string, args ...any)) stream.Source {
 	return stream.Source{Topic: stream.EventInteraction, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
 			if sub.Key() != "" {
 				return nil
 			}
-			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]*slot{}, shown: map[human.ID]QuestionState{}}
+			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]*slot{}, shown: map[human.ID]QuestionState{}, log: log}
 			if sub.Session() != "" {
 				d.feed = feed
 			}
@@ -102,12 +107,18 @@ type drawer struct {
 	drawn map[human.ID]*slot
 	strip func()
 	// feed, fold and next are a session stream's questions fold: the log it
-	// reads, what it folded and the offset it reads on from. shown is the state
-	// each question was last drawn in.
-	feed  QuestionFeed
-	fold  *Questions
-	next  event.Offset
-	shown map[human.ID]QuestionState
+	// reads, what it folded and the offset it reads on from; qs is the fold as
+	// last read. shown is the state each question was last drawn in. unread
+	// is set while the fold fails to read (told once), and stale while the
+	// questions of a stored log are not yet drawn.
+	feed   QuestionFeed
+	fold   *Questions
+	next   event.Offset
+	qs     map[human.ID]QuestionItem
+	shown  map[human.ID]QuestionState
+	log    func(format string, args ...any)
+	unread bool
+	stale  bool
 }
 
 // slot is one drawn item's region. sent is set by the render that writes the
@@ -138,14 +149,16 @@ func (d *drawer) root(ref agent.Ref, own session.ID) session.ID {
 }
 
 // baseline replaces the whole interaction region with what the session may
-// show now: the settled items the answerer remembers (at most keepBaseline,
-// the latest) and every pending item, each drawn once. Every attachment sends
-// it, so a reconnected tab whose page kept its region loses a row drawn twice
-// and the form of an item settled while it was away. Every item read is
+// show now: the settled items the answerer remembers (every question still
+// answerable, and at most keepBaseline others, the latest) and every pending
+// item, each drawn once, laid over with the questions fold. Every attachment
+// sends it, so a reconnected tab whose page kept its region loses a row drawn
+// twice and the form of an item settled while it was away. Every item read is
 // marked drawn, listed or not, so a later items appends none of them again.
 func (d *drawer) baseline() {
 	pending, settled := d.fresh()
-	qs := d.questions(true)
+	qs, ok := d.questions(true)
+	d.stale = !ok
 	for _, r := range settled {
 		s := &slot{settled: true}
 		s.sent.Store(true)
@@ -156,70 +169,135 @@ func (d *drawer) baseline() {
 		s.sent.Store(true)
 		d.drawn[r.Item.ID] = s
 	}
-	if len(settled) > keepBaseline {
-		settled = settled[len(settled)-keepBaseline:]
-	}
-	rows := d.withQuestions(append(settled, pending...), qs)
+	rows := d.withQuestions(append(d.trim(settled), pending...), qs)
 	d.sub.Replace("#"+Container, func() (ui.SafeHTML, error) { return List(d.sub.Env(), rows) })
+}
+
+// trim keeps of settled, in order, every question still answerable (timed
+// out, and not answered in the fold) and the latest keepBaseline others.
+func (d *drawer) trim(settled []Row) []Row {
+	var out []Row
+	others := 0
+	for i := len(settled) - 1; i >= 0; i-- {
+		r := settled[i]
+		if _, late := lateQuestion(r.Item, r.Why); !late || d.qs[r.Item.ID].State == QuestionAnswered {
+			if others++; others > keepBaseline {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // questions is the session's questions as of now, folded on from where the
 // drawer last read: stored reads a session that is not live (a baseline), else
-// only a live one is read. nil without a feed or anything to read.
-func (d *drawer) questions(stored bool) []QuestionItem {
+// only a live one is read and the fold is kept as last read. ok is false when
+// the fold could not be read on; that is reported, and the items are the fold
+// as far as it read. nil without a feed or anything ever read.
+func (d *drawer) questions(stored bool) (qs []QuestionItem, ok bool) {
 	if d.feed == nil {
-		return nil
+		return nil, true
 	}
 	ctx := d.sub.Context()
 	rs, release, err := d.feed(ctx, d.sub.Session(), stored)
-	if err != nil || rs == nil {
-		return nil
-	}
 	if release != nil {
 		defer release()
 	}
-	if d.fold == nil {
-		d.fold = NewQuestions(d.sub.Session())
+	if err == nil && rs != nil {
+		if d.fold == nil {
+			d.fold = NewQuestions(d.sub.Session())
+		}
+		err = d.readOn(ctx, rs)
 	}
+	switch {
+	case err != nil:
+		d.report(err)
+	case rs != nil:
+		d.unread = false
+	}
+	if d.fold == nil {
+		return nil, err == nil
+	}
+	qs = d.fold.Items(time.Now(), pendingIn(d.reg))
+	d.qs = make(map[human.ID]QuestionItem, len(qs))
+	for _, q := range qs {
+		d.qs[human.ID(q.ID)] = q
+	}
+	return qs, err == nil
+}
+
+// readOn folds rs from d.next to its end; what it read stays folded on a
+// failure, and the next read goes on from there.
+func (d *drawer) readOn(ctx context.Context, rs session.ReadSession) error {
 	for n := rs.Len(); d.next < n; {
 		evs, err := rs.Read(ctx, d.next, 256)
-		if err != nil || len(evs) == 0 {
-			break
+		if err != nil {
+			return err
+		}
+		if len(evs) == 0 {
+			return nil
 		}
 		for _, ev := range evs {
 			d.fold.Apply(ev)
 		}
 		d.next += event.Offset(len(evs))
 	}
-	return d.fold.Items(time.Now(), pendingIn(d.reg))
+	return nil
 }
 
-// withQuestions lays the questions fold over a baseline's rows: a question the
-// log has answered is drawn answered whatever the answerer remembers, and each
-// question the registry no longer holds and rows lack (restored after a
-// restart) is listed first, pending or answered (at most keepBaseline of
-// those answered, the latest).
+// report tells a failure to read the questions fold to log, and, once until
+// the fold reads again, to the tab as a question/unread notice.
+func (d *drawer) report(err error) {
+	if d.log != nil {
+		d.log("ui.interaction: questions of session %s: %v", d.sub.Session(), err)
+	}
+	if d.unread {
+		return
+	}
+	d.unread = true
+	if html, herr := unreadView.HTML(d.sub.Env(), struct{}{}); herr == nil {
+		d.sub.Notify(stream.Event{Data: html})
+	}
+}
+
+// card is the question item it as the fold has it (its choices and its
+// settlement), drawn in state unless the fold has it pending or answered;
+// the item itself when the fold lacks it.
+func (d *drawer) card(it Item, state QuestionState) QuestionItem {
+	q, ok := d.qs[it.ID]
+	if !ok {
+		return questionItem(it, state)
+	}
+	if q.State == QuestionOpen {
+		q.State = state
+	}
+	return q
+}
+
+// withQuestions lays the questions fold over a baseline's rows: each question
+// row is drawn as its card from the fold (answered whatever the answerer
+// remembers), and each question the registry no longer holds and rows lack
+// (restored after a restart) is listed first, pending or answered (at most
+// keepBaseline of those answered, the latest).
 func (d *drawer) withQuestions(rows []Row, qs []QuestionItem) []Row {
-	if qs == nil {
-		return rows
-	}
-	byID := map[human.ID]QuestionItem{}
-	for _, q := range qs {
-		byID[human.ID(q.ID)] = q
-	}
 	for i, r := range rows {
-		q, ok := byID[r.Item.ID]
-		if !ok {
+		if r.Item.Kind != human.KindQuestion {
 			continue
 		}
-		switch _, late := lateQuestion(r.Item, r.Why); {
-		case q.State == QuestionAnswered:
-			rows[i] = Row{Item: r.Item, Settled: true, Question: &q}
-		case r.Settled && late:
-			q.State = QuestionPending
-			rows[i].Question = &q
+		if q, ok := d.qs[r.Item.ID]; ok {
+			switch _, late := lateQuestion(r.Item, r.Why); {
+			case q.State == QuestionAnswered:
+				rows[i] = Row{Item: r.Item, Settled: true, Question: &q}
+			case r.Settled && late:
+				q.State = QuestionPending
+				rows[i].Question = &q
+			case !r.Settled:
+				rows[i].Question = &q
+			}
 		}
-		d.shown[r.Item.ID] = rowState(rows[i])
+		d.mark(rows[i])
 	}
 	var early []Row
 	answered := 0
@@ -256,21 +334,26 @@ func rowState(r Row) QuestionState {
 }
 
 // syncQuestions draws what the questions fold changed since the drawer last
-// drew: a question answered (late) is redrawn answered, and one past its
-// deadline the drawer never drew is appended pending (answered, when it is).
-// An open one, or a pending one before its deadline, is the registry's to draw.
-func (d *drawer) syncQuestions(qs []QuestionItem) {
+// drew: a drawn question whose state moved on (past its deadline, or answered)
+// is redrawn as its card in the new state, and one the drawer never drew is
+// appended once it is answered or past its deadline (with all, once it is not
+// open: the questions a baseline that could not read the fold lacks). An open
+// one, or a pending one before its deadline, is otherwise the registry's to
+// draw.
+func (d *drawer) syncQuestions(qs []QuestionItem, all bool) {
 	now := time.Now()
 	for _, q := range qs {
 		id, q := human.ID(q.ID), q
 		s, drawn := d.drawn[id]
 		switch {
 		case !drawn && (q.State == QuestionAnswered ||
-			(q.State == QuestionPending && !q.Deadline.IsZero() && !now.Before(q.Deadline))):
+			(q.State == QuestionPending && (all || !q.Deadline.IsZero() && !now.Before(q.Deadline)))):
 			s = &slot{settled: true}
 			d.drawn[id] = s
-		case drawn && q.State == QuestionAnswered && d.shown[id] != QuestionAnswered:
-			s.settled = true
+		case drawn && q.State != QuestionOpen && d.shown[id] != q.State:
+			if q.State == QuestionAnswered {
+				s.settled = true
+			}
 		default:
 			continue
 		}
@@ -324,13 +407,25 @@ func (d *drawer) fresh() (pending, settled []Row) {
 
 // items draws what changed since the drawer last drew: each new pending item
 // appended, each new settlement of an item it never drew appended settled,
-// and each drawn item that settled redrawn settled.
+// each drawn item that settled redrawn settled, and what the questions fold
+// changed (syncQuestions). A question is drawn as its card from the fold.
 func (d *drawer) items() {
+	stale := d.stale
+	qs, ok := d.questions(stale)
+	d.stale = stale && !ok
 	pending, settled := d.fresh()
 	for _, r := range pending {
 		b, s := r.Item, &slot{}
 		d.drawn[b.ID] = s
-		d.mark(r)
+		if b.Kind == human.KindQuestion {
+			q := d.card(b, QuestionOpen)
+			d.shown[b.ID] = q.State
+			d.sub.Replace("#"+Region(b.ID), func() (ui.SafeHTML, error) {
+				s.sent.Store(true)
+				return lateCard(d.sub.Env(), q, true)
+			})
+			continue
+		}
 		d.sub.Replace("#"+Region(b.ID), func() (ui.SafeHTML, error) {
 			s.sent.Store(true)
 			return Pending(d.sub.Env(), b)
@@ -341,7 +436,9 @@ func (d *drawer) items() {
 		s.sent.Store(true)
 		d.drawn[id] = s
 		d.mark(r)
-		if q, ok := lateQuestion(r.Item, why); ok {
+		if _, ok := lateQuestion(r.Item, why); ok {
+			q := d.card(r.Item, QuestionPending)
+			d.shown[id] = q.State
 			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return lateCard(d.sub.Env(), q, true) })
 			continue
 		}
@@ -354,7 +451,9 @@ func (d *drawer) items() {
 		if it, settled, why, _ := d.a.Lookup(id); settled {
 			s.settled = true
 			d.mark(Row{Item: it, Settled: true, Why: why})
-			if q, ok := lateQuestion(it, why); ok {
+			if _, ok := lateQuestion(it, why); ok {
+				q := d.card(it, QuestionPending)
+				d.shown[id] = q.State
 				d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) {
 					return lateCard(d.sub.Env(), q, !s.sent.Swap(true))
 				})
@@ -365,7 +464,7 @@ func (d *drawer) items() {
 			})
 		}
 	}
-	d.syncQuestions(d.questions(false))
+	d.syncQuestions(qs, stale && ok)
 }
 
 // mark notes the state a question's row r was drawn in.
@@ -430,7 +529,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		}
 		agents, ok := agent.Agents.Lookup(ctx)
 		return svc.Grants(), agents, ok && agents != nil
-	}, feed))
+	}, feed, ctx.Logger().Errorf))
 }, cordis.WithInject(human.Key.Name(), stream.Key.Name()))
 
 // AnswererKey is the "ui" answerer ui.interaction registers, so question.reply

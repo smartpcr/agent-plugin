@@ -2,6 +2,7 @@ package interaction_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -297,5 +298,122 @@ func TestStoredReadFailureIsInternal(t *testing.T) {
 	h.readErr.Store(nil)
 	if status, body := h.do(t, http.MethodGet, "/sessions/"+string(sid)+"/questions/c1", nil); status != http.StatusOK {
 		t.Fatalf("question.read once the reader recovers: %d %s", status, body)
+	}
+}
+
+// TestLiveQuestionCardIsOpenThenPending is flow F4b on a live session: a
+// question Ask puts is drawn from the questions fold as its open card, with
+// its choices, answered through its interaction; at its deadline it is
+// redrawn pending, posting to question.reply, still with its choices.
+func TestLiveQuestionCardIsOpenThenPending(t *testing.T) {
+	const sid session.ID = "s-live"
+	h := start(t, homeDB(t), workDir(t))
+	ref, s := h.live(t, sid)
+	a, _ := h.agents.Get(sid)
+	in, _ := agent.InboxOf(a)
+	tb := h.tab(t, "/sessions/"+string(sid)+"/live")
+	tb.await(t, stream.EventInteraction, `<div id="interactions"`)
+	res, err := h.questions(t).Ask(bg, s, in, question.Question{Agent: ref, Call: "c1", Text: "Ship it?", Choices: []string{"yes", "no"}, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb.await(t, stream.EventInteraction, `data-call="c1"`, `data-state="open"`, `action="/interactions/`+res.ID+`"`,
+		`<option value="yes">`, `<option value="no">`)
+	tb.await(t, stream.EventInteraction, `id="ia-`+res.ID+`"`, `data-state="pending"`, `action="/sessions/s-live/questions/c1"`,
+		`<option value="yes">`, `<option value="no">`)
+}
+
+// TestBaselineKeepsEveryAnswerableQuestion: a reconnect after more than
+// keepBaseline (20) questions timed out unanswered lists every one of them
+// pending; the history limit applies only to rows no longer answerable.
+func TestBaselineKeepsEveryAnswerableQuestion(t *testing.T) {
+	const sid session.ID = "s-many"
+	const n = 21
+	h := start(t, homeDB(t), workDir(t))
+	ref, s := h.live(t, sid)
+	a, _ := h.agents.Get(sid)
+	in, _ := agent.InboxOf(a)
+	svc := h.questions(t)
+	for i := 1; i <= n; i++ {
+		if _, err := svc.Ask(bg, s, in, question.Question{Agent: ref, Call: fmt.Sprintf("c%d", i), Text: "Ship it?", Timeout: 50 * time.Millisecond}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); len(h.reg.PendingAll()) > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the questions did not time out")
+		}
+	}
+	data := h.tab(t, "/sessions/"+string(sid)+"/live").await(t, stream.EventInteraction, `<div id="interactions"`)
+	if got := strings.Count(data, `data-state="pending"`); got != n || !strings.Contains(data, `data-call="c1"`) {
+		t.Fatalf("baseline lists %d pending questions (c1 %v), want %d: %s", got, strings.Contains(data, `data-call="c1"`), n, data)
+	}
+}
+
+// TestBaselineFoldFailureIsTold: a stream whose questions fold cannot be read
+// tells the tab (a question/unread notice) while still drawing its region, and
+// once the log reads again a late answer draws the question answered.
+func TestBaselineFoldFailureIsTold(t *testing.T) {
+	const sid session.ID = "s-unread"
+	h := askedOnly(t, sid)
+	broken := errors.New("disk on fire")
+	h.readErr.Store(&broken)
+	tb := h.tab(t, "/sessions/"+string(sid)+"/live")
+	tb.awaitBoth(t, []string{"notice", `data-code="question/unread"`, `role="alert"`}, []string{stream.EventInteraction, `<div id="interactions"`})
+	h.readErr.Store(nil)
+	if status, body := h.reply(t, sid, "c1", "r1", "yes"); status != http.StatusOK {
+		t.Fatalf("question.reply: %d %s", status, body)
+	}
+	tb.await(t, stream.EventInteraction, `data-call="c1"`, `data-state="answered"`, "Answered: yes")
+}
+
+// TestIncrementalFoldFailureIsTold: a live stream whose fold fails to read on
+// at a change tells the tab once, keeps what it drew, and reads on from where
+// it stopped once the log reads again: the question is redrawn pending, with
+// its choices, at its deadline.
+func TestIncrementalFoldFailureIsTold(t *testing.T) {
+	const sid session.ID = "s-unread-live"
+	h := start(t, homeDB(t), workDir(t))
+	ref, s := h.live(t, sid)
+	a, _ := h.agents.Get(sid)
+	in, _ := agent.InboxOf(a)
+	tb := h.tab(t, "/sessions/"+string(sid)+"/live")
+	tb.await(t, stream.EventInteraction, `<div id="interactions"`)
+	broken := errors.New("disk on fire")
+	h.readErr.Store(&broken)
+	if _, err := h.questions(t).Ask(bg, s, in, question.Question{Agent: ref, Call: "c1", Text: "Ship it?", Choices: []string{"yes"}, Timeout: 500 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	tb.await(t, "notice", `data-code="question/unread"`)
+	h.readErr.Store(nil)
+	tb.await(t, stream.EventInteraction, `data-call="c1"`, `data-state="pending"`, `action="/sessions/s-unread-live/questions/c1"`, `<option value="yes">`)
+}
+
+// TestReplyRefoldFailureInventsNoAnswer: a retried question.reply with a
+// different text resyncs the first answer; when the log then cannot be read
+// the reply is 500, not a card showing the retry's text, and the question
+// reads answered with the first text once the log reads again.
+func TestReplyRefoldFailureInventsNoAnswer(t *testing.T) {
+	const sid session.ID = "s-refold"
+	h := askedOnly(t, sid)
+	h.flushFails.Store(1)
+	if status, body := h.reply(t, sid, "c1", "r1", "yes"); status != http.StatusInternalServerError {
+		t.Fatalf("reply with a failing flush: %d %s", status, body)
+	}
+	h.armRead.Store(true)
+	status, body := h.reply(t, sid, "c1", "r2", "no")
+	if status != http.StatusInternalServerError || !strings.Contains(body, `"code":"web/internal"`) || strings.Contains(body, "Answered") {
+		t.Fatalf("retry over an unreadable log: %d %s, want 500 and no card", status, body)
+	}
+	if h.armRead.Load() {
+		t.Fatal("the retry did not flush the inbox")
+	}
+	h.readErr.Store(nil)
+	if status, body := h.do(t, http.MethodGet, "/sessions/"+string(sid)+"/questions/c1", nil); status != http.StatusOK ||
+		!strings.Contains(body, "Answered: yes") || strings.Contains(body, "Answered: no") {
+		t.Fatalf("question.read: %d %s, want answered yes", status, body)
+	}
+	if got := h.answers(t, sid); len(got) != 1 || got[0].Text != "yes" {
+		t.Fatalf("inbox answers = %+v, want one yes", got)
 	}
 }

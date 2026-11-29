@@ -208,5 +208,10 @@ func lateQuestion(it Item, why human.Reason) (QuestionItem, bool) {
 	if it.Kind != human.KindQuestion || why != human.Reason(human.OutcomeCancelled) || it.Call == "" {
 		return QuestionItem{}, false
 	}
-	return QuestionItem{Call: it.Call, ID: string(it.ID), Session: it.Session, Text: it.Text, State: QuestionPending}, true
+	return questionItem(it, QuestionPending), true
+}
+
+// questionItem is the question item it carries, in state.
+func questionItem(it Item, state QuestionState) QuestionItem {
+	return QuestionItem{Call: it.Call, ID: string(it.ID), Session: it.Session, Text: it.Text, Choices: it.Choices, State: state}
 }
