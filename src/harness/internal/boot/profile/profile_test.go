@@ -147,8 +147,9 @@ func TestLayerOperations(t *testing.T) {
 			ids = append(ids, e.ID)
 		}
 		admin := []string{"logging", "sharing", "session.store"}
-		core := []string{"watch", "session.scope", "session.core", "agent.registry", "tools.registry", "tools.prompt", "llm.runtime", "agent.driver", "agent.presets", "preset.standard"}
-		if want := slices.Concat(admin, core); !slices.Equal(ids, want) {
+		core := []string{"watch", "session.scope", "session.core", "session.views", "session.workdir", "fs.local", "sandbox.policy", "fs.ops", "agent.registry", "tools.registry", "tools.prompt", "llm.runtime", "agent.driver", "agent.presets", "preset.standard"}
+		base := []string{"session.title"}
+		if want := slices.Concat(admin, core, base); !slices.Equal(ids, want) {
 			t.Errorf("%s: tree = %v, want %v (egress removed)", name, ids, want)
 		}
 		if got := string(r.Tree[0].Config); got != `{"destination":"stderr","level":"debug"}` {
@@ -181,6 +182,9 @@ func TestLayerOperations(t *testing.T) {
 		}
 		for _, id := range core {
 			want[id] = BundleLabel + "core"
+		}
+		for _, id := range base {
+			want[id] = BundleLabel + "base"
 		}
 		if !maps.Equal(owners, want) {
 			t.Errorf("%s: entry owners = %v, want %v", name, owners, want)

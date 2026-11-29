@@ -9,9 +9,13 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
 
@@ -130,4 +134,77 @@ var claudeCode = cordis.Define(ClaudeCodeName, func(ctx *cordis.Context, cfg Cla
 // claudeCodeItem is the llm.claude-code catalogue item.
 func claudeCodeItem() catalog.Item {
 	return catalog.Item{Name: ClaudeCodeName, Component: claudeCode, Config: reflect.TypeFor[ClaudeCodeConfig]()}
+}
+
+// DeepSeekName is the catalogue name of the release DeepSeek route item (K22 of
+// DSH-M2-GAPS): it registers the deepseek-official route (deepseek.Route) over
+// the DeepSeek Anthropic-compatible API. No shipped profile or preset mounts it
+// (optional.yml, INV-G1); a configuration layer inserts it, host.sharing must
+// enable model-request for its endpoint, and cli.headless's route selects it.
+const DeepSeekName = "llm.deepseek"
+
+// DeepSeekConfig is llm.deepseek's configuration (architecture.md sec. 4.1).
+type DeepSeekConfig struct {
+	// BaseURL overrides deepseek.BaseURL (a gateway or a loopback test server).
+	BaseURL string `json:"baseURL,omitempty"`
+	// Key is the API key's secret reference ("secret://..."); empty is
+	// deepseek.KeyRef. The key itself never appears in configuration.
+	Key string `json:"key,omitempty"`
+	// MaxConcurrent caps the route's concurrent attempts; zero is uncapped.
+	MaxConcurrent int `json:"maxConcurrent,omitempty"`
+}
+
+var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSeekConfig) error {
+	rt, err := llm.RuntimeKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	secrets, err := secret.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	svc, err := egress.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	gate, err := sharing.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.MaxConcurrent < 0 {
+		return fmt.Errorf("%s: maxConcurrent %d is negative", DeepSeekName, cfg.MaxConcurrent)
+	}
+	var key secret.Ref
+	if cfg.Key != "" {
+		if key, err = secret.Parse(cfg.Key); err != nil {
+			return fmt.Errorf("%s: key: %w", DeepSeekName, err)
+		}
+	}
+	permit, err := gate.PermitFor(ctx.Lifetime(), sharing.ModelRequest)
+	if err != nil {
+		return fmt.Errorf("%s: %w", DeepSeekName, err)
+	}
+	tr, err := transport.New(svc, permit, transport.Options{Label: DeepSeekName, Owner: ctx.Lifetime()})
+	if err != nil {
+		permit.Release()
+		return fmt.Errorf("%s: %w", DeepSeekName, err)
+	}
+	route, err := deepseek.Route(deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent})
+	if err != nil {
+		permit.Release()
+		return fmt.Errorf("%s: %w", DeepSeekName, err)
+	}
+	_, err = ctx.Effect("llm.deepseek.register", func() (cordis.Disposer, error) {
+		reg, err := rt.Register(DeepSeekName, route)
+		if err != nil {
+			return nil, err
+		}
+		return func() error { reg.Close(); permit.Release(); return nil }, nil
+	})
+	return err
+}, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.Key.Name()))
+
+// deepSeekItem is the llm.deepseek catalogue item.
+func deepSeekItem() catalog.Item {
+	return catalog.Item{Name: DeepSeekName, Component: deepSeek, Config: reflect.TypeFor[DeepSeekConfig]()}
 }

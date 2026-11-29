@@ -12,49 +12,21 @@
 # components, and subagent.sdk-child, subagent.acp, subagent.claude-code and
 # subagent.codex.
 #
-# The rows below are the components of cycle C-3 (DH-S-12), the permission table
-# (C34) and session titles (C56). They belong to core.yml and base.yml, but each waits on inject for a
-# service no catalogue item provides yet (session.core, session.views,
-# human.approval, human.command): mounted now, every launch would wait until its
-# StartupTimeout. Each moves to its layer, and off this list, in the change that
-# registers the provider (builtin.go).
-- name: fs.local
-  owner: A08
-  reason: >-
-    Core kernel member (core.yml) of cycle C-3; mounted with fs.ops, which waits on
-    session.core and session.views, once both are in the catalogue.
-- name: fs.ops
-  owner: A08
-  reason: >-
-    Core kernel member (core.yml) of cycle C-3; fences fs.local with sandbox.policy,
-    which waits on session.core and session.views, not yet in the catalogue.
-- name: sandbox.policy
-  owner: A10
-  reason: >-
-    Core kernel member (core.yml) of cycle C-3; reads each session's directory from
-    session.workdir and waits on session.core and session.views, not yet in the
-    catalogue.
-- name: session.workdir
-  owner: A01
-  reason: >-
-    Core kernel member (core.yml) of cycle C-3; waits on session.core and
-    session.views, not yet in the catalogue.
-- name: session.title
-  owner: A01
-  reason: >-
-    Host-plane member (base.yml), session titles (C56); waits on session.views, not
-    yet in the catalogue. By operator decision (title-boot-wiring) it moves to
-    base.yml in the follow-up that makes session.views bootable.
+# The rows below are the title model (C56) and the permission table (C34). Each
+# belongs to base.yml; the title model's layer entry lands with its own follow-up
+# (the SDK layer disables it), and the permission table waits on inject for
+# services no catalogue item provides yet (human.approval, human.command).
 - name: session.title.llm
   owner: A01
   reason: >-
     Host-plane member (base.yml), the title model over the llm runtime (C56); the
-    SDK layer disables it; waits on session.title.
+    SDK layer disables it; its base.yml entry is a follow-up of session.title's
+    (title-boot-wiring).
 - name: permission.presets
   owner: A17
   reason: >-
     Host-plane member (base.yml), the permission preset table (C34); waits on
-    session.core, human.approval and human.command, not yet in the catalogue.
+    human.approval and human.command, not yet in the catalogue.
 # The claude-code route (DH-D-LLM-12, K1 of DSH-M2-GAPS) sends every model
 # request through the user's signed-in Claude Code client, off the machine, so no
 # shipped profile or preset mounts it (INV-G1): a configuration layer inserts it.
@@ -72,3 +44,19 @@
   reason: >-
     Keyless replay of a recorded session; only `dsh headless --replay` or a test
     layer inserts it, naming the scenario directory it reads.
+# The persona preset child (DH-D-BUNDLE-5) is a child of the shipped standard
+# preset (agentpreset/presets/standard.yml); the shipped presets layer
+# (DH-D-BUNDLE-4) is not wired yet, so no layer mounts it.
+- name: agent.persona
+  owner: A27
+  reason: >-
+    Preset child of the shipped standard preset; mounted once the shipped presets
+    layer lands.
+# The DeepSeek route (DH-D-LLM, K22 of DSH-M2-GAPS) sends every model request to
+# the DeepSeek API, off the machine, so no shipped profile or preset mounts it
+# (INV-G1): a configuration layer inserts it with its base URL and key.
+- name: llm.deepseek
+  owner: A04
+  reason: >-
+    Model route over the DeepSeek Anthropic-compatible API; a default dsh sends
+    nothing off the machine, so only a layer the user adds inserts it.
