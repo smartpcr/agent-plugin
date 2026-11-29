@@ -22,6 +22,10 @@
 #                   en and zh against the committed goldens, the waiting-approval
 #                   fold, and the restart of the ephemeral built dsh web on the
 #                   same temp home after its holder was killed (TC-12g, TC-14s).
+#   embedded_asset_audit Stage 4.11: embedded asset audit -- the embedded tree
+#                   against its manifest and drawn pages, the manifest counted in
+#                   the 2 MiB budget, a padded copy over it, the SVG-namespace
+#                   allow-list, and a stray extra.js fixture (TC-14a).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the
@@ -216,3 +220,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-tool-cards-$(image)
+
+  - job: embedded_asset_audit
+    displayName: DH-S-21 embedded asset audit
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_embedded_asset_audit$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-embedded-asset-audit.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Manifest_complete_and_under_budget Stray_asset_fails; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_embedded_asset_audit/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Embedded asset audit (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-embedded-asset-audit-$(image)
