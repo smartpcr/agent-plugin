@@ -49,20 +49,30 @@ func TestSecondWriterForAOneRegionFailsAtLoad(t *testing.T) {
 	}
 	before := s.Epoch()
 
-	f, err := root.Apply("feature", func(c *cordis.Context) error {
-		return s.Contribute(c, shell.Contribution{Region: shell.RegionHeader, ID: "intruder", Phase: "override", Render: text("intruder")})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = f.Wait()
-	if err == nil {
-		t.Fatal("a feature's contribution to ui.shell's One region loaded")
-	}
-	for _, want := range []string{`"` + shell.RegionHeader + `"`, `"` + shell.Name + `"`} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("load error %q does not name %s", err, want)
+	// Every way a feature can write to the region is refused for ownership first,
+	// also when its entry would otherwise fail for a reused id, a phase the
+	// region lacks, a Match, or no id.
+	for _, c := range []shell.Contribution{
+		{Region: shell.RegionHeader, ID: "intruder", Phase: "override", Render: text("intruder")},
+		{Region: shell.RegionHeader, ID: "title", Phase: "default", Render: text("intruder")},
+		{Region: shell.RegionHeader, ID: "intruder", Phase: "late", Render: text("intruder")},
+		{Region: shell.RegionHeader, ID: "intruder", Match: func(ui.Req, shell.Scope) bool { return true }},
+		{Region: shell.RegionHeader, Render: text("intruder")},
+	} {
+		f, err := root.Apply("feature", func(ctx *cordis.Context) error { return s.Contribute(ctx, c) })
+		if err != nil {
+			t.Fatal(err)
 		}
+		err = f.Wait()
+		if err == nil {
+			t.Fatalf("a feature's contribution %+v to ui.shell's One region loaded", c)
+		}
+		for _, want := range []string{`"` + shell.RegionHeader + `"`, `"` + shell.Name + `"`, "one writer per region"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("contribution id %q phase %q: load error %q does not name %s", c.ID, c.Phase, err, want)
+			}
+		}
+		f.Dispose()
 	}
 	if s.Epoch() != before {
 		t.Errorf("a refused contribution moved the epoch from %d to %d", before, s.Epoch())

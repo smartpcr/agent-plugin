@@ -241,9 +241,6 @@ func (s *shell) Regions() []Declared {
 }
 
 func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
-	if c.ID == "" {
-		return errors.New("shell: a contribution needs an id")
-	}
 	_, err := owner.Effect("contribution "+c.Region+"/"+c.ID, func() (cordis.Disposer, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -251,15 +248,20 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 		if !ok {
 			return nil, fmt.Errorf("shell: region %q is not declared", c.Region)
 		}
+		// Ownership comes first: every refused second writer of a One region is
+		// told the region and its owner, whatever else is wrong with its entry.
+		if r, by := s.regions[c.Region], owner.Fiber(); r.Kind == One && !within(by, s.owners[c.Region]) {
+			return nil, fmt.Errorf("shell: region %q is kind One and owned by %q: %q cannot contribute %q to it (one writer per region)",
+				c.Region, s.owners[c.Region].Name(), by.Name(), c.ID)
+		}
+		if c.ID == "" {
+			return nil, errors.New("shell: a contribution needs an id")
+		}
 		if _, ok := in.items[c.ID]; ok {
 			return nil, fmt.Errorf("shell: region %q already holds %q", c.Region, c.ID)
 		}
 		if err := s.regions[c.Region].admits(c); err != nil {
 			return nil, err
-		}
-		if r, by := s.regions[c.Region], owner.Fiber(); r.Kind == One && !within(by, s.owners[c.Region]) {
-			return nil, fmt.Errorf("shell: region %q is kind One and owned by %q: %q cannot contribute %q to it (one writer per region)",
-				c.Region, s.owners[c.Region].Name(), by.Name(), c.ID)
 		}
 		s.seq++
 		in.items[c.ID] = item{Contribution: c, seq: s.seq, owner: owner.Fiber(), logged: new(atomic.Bool)}
