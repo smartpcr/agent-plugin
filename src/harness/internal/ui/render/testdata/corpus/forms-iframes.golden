@@ -1,0 +1,5 @@
+<div class="sanitized" hx-disable><p>&lt;form action=&#34;/sessions/s1/prompt&#34; method=&#34;post&#34;&gt;&lt;input name=&#34;text&#34; value=&#34;hi&#34;&gt;&lt;button&gt;send&lt;/button&gt;&lt;/form&gt;</p>
+<p>&lt;iframe src=&#34;https://evil.example/&#34; srcdoc=&#34;&lt;script&gt;alert(1)&lt;/script&gt;&#34;&gt;&lt;/iframe&gt;</p>
+<p>&lt;object data=&#34;https://evil.example/x.swf&#34;&gt;&lt;/object&gt;&lt;embed src=&#34;https://evil.example/x.swf&#34;&gt;</p>
+<p>&lt;textarea autofocus onfocus=alert(2)&gt;t&lt;/textarea&gt;&lt;select&gt;&lt;option&gt;o&lt;/option&gt;&lt;/select&gt;</p>
+</div>

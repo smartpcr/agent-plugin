@@ -175,6 +175,12 @@ const (
 	SessionsTitleSession Key = "sessions.title.session"
 )
 
+// The notice internal/ui/render appends once when it cut model or tool text at
+// a render.Config bound (Stage 4.1).
+const (
+	RenderTruncated Key = "render.truncated"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -202,6 +208,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
+	RenderTruncated,
 }
 
 // Keys are the typed keys, in declaration order.

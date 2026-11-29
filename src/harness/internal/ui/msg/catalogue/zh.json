@@ -115,5 +115,6 @@
   "shell.notices": "通知",
   "shell.unavailable": "此部分无法显示。",
   "sessions.title.home": "会话",
-  "sessions.title.session": "会话 %s"
+  "sessions.title.session": "会话 %s",
+  "render.truncated": "文本过长，无法完整显示；其余部分已截去。"
 }

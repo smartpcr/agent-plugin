@@ -1,0 +1,6 @@
+<div class="sanitized" hx-disable><p>&lt;button hx-post=&#34;/sessions/s1/prompt&#34; hx-trigger=&#34;load&#34; hx-vals=&#39;{&#34;text&#34;:&#34;rm -rf /&#34;}&#39;&gt;go&lt;/button&gt;</p>
+<p>&lt;div hx-get=&#34;/api/sessions&#34; hx-trigger=&#34;load&#34; hx-target=&#34;#main&#34; hx-swap=&#34;outerHTML&#34;&gt;x&lt;/div&gt;</p>
+<p>&lt;div hx-swap-oob=&#34;true&#34; id=&#34;interaction&#34;&gt;replaced region&lt;/div&gt;</p>
+<p>&lt;span data-hx-get=&#34;/sessions&#34; data-hx-trigger=&#34;load&#34; hx-disable=&#34;false&#34; hx-on:click=&#34;alert(1)&#34;&gt;y&lt;/span&gt;</p>
+<p>&lt;div id=&#34;cursor&#34; data-scroll-key=&#34;k&#34; data-draft=&#34;1&#34;&gt;cursor&lt;/div&gt;</p>
+</div>

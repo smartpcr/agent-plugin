@@ -180,6 +180,59 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 	}
 }
 
+// TestOnlyRenderImportsTheSanitizer is rule 1 over the real module: internal/ui/render
+// imports goldmark and bluemonday, so the rule guards edges that exist, and no
+// other package or test does (C76, TC-10s).
+//
+//dsh:test DH-T-UICONV-8
+func TestOnlyRenderImportsTheSanitizer(t *testing.T) {
+	all := goList(t, HarnessModule)
+	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == RenderPackage })
+	if i < 0 {
+		t.Fatalf("%s is not listed; rule 1 guards nothing", RenderPackage)
+	}
+	for _, module := range []string{GoldmarkModule, BluemondayModule} {
+		if !slices.ContainsFunc(all[i].Imports, func(imp string) bool { return within(imp, module) }) {
+			t.Errorf("%s does not import %s; rule 1 guards nothing", RenderPackage, module)
+		}
+	}
+	for _, r := range Rules {
+		if strings.HasPrefix(r.Name, "rule 1:") {
+			for _, v := range r.Check(all) {
+				t.Error(v)
+			}
+			return
+		}
+	}
+	t.Fatal("Rules has no rule 1")
+}
+
+// TestSeededTreeFailsRule1 loads the committed testdata/render module, where
+// internal/ui/transcript imports a goldmark stand-in and its test a bluemonday
+// stand-in, and runs every harness rule over it: exactly those two imports fail,
+// and internal/ui/render importing both passes (TC-10s).
+//
+//dsh:test DH-T-UICONV-8
+func TestSeededTreeFailsRule1(t *testing.T) {
+	pkgs := goListDir(t, filepath.Join("testdata", "render"), "GOWORK=off")
+	var got []string
+	for _, r := range Rules {
+		if r.Module == HarnessModule {
+			got = append(got, r.Check(pkgs)...)
+		}
+	}
+	transcript := UIPackage + "/transcript"
+	want := []string{
+		transcript + " imports " + GoldmarkModule + "; only " + RenderPackage + " may",
+		transcript + " test imports " + BluemondayModule + "; only " + RenderPackage + " may",
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("violations over testdata/render:\n got  %q\n want %q", got, want)
+	}
+}
+
 // TestStreamImportsOnlyTheRootUIContract is rule 6 over the real module: host/stream
 // imports internal/ui, so the rule guards an edge that exists, and its import graph
 // holds no internal/ui/<feature> package (TC-10s).

@@ -19,6 +19,10 @@ import (
 // package that turns text into trusted HTML (architecture.md §3.4 rule 2).
 const UIOwner = "internal/ui"
 
+// SanitizerOwner is the directory, relative to the harness module root, of the
+// only package that may call ui.FromSanitizer (architecture.md §3.4 rule 1).
+const SanitizerOwner = "internal/ui/render"
+
 // uiPath and templatePath are the import paths of the types rule 2 guards.
 const (
 	uiPath       = "github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -63,7 +67,9 @@ func ParseLoaded(r io.Reader) ([]Loaded, error) {
 // UIOwner below base. Resolving by type, not by spelling, catches renamed and
 // dot imports and type aliases. Positions are relative to base. Only a
 // registered view, Join and FromSanitizer make trusted HTML; a subpackage of
-// internal/ui is not exempt. Nothing listed is an error, so a wrong root cannot pass.
+// internal/ui is not exempt. It also names each use of ui.FromSanitizer, called
+// or taken as a value, outside SanitizerOwner (rule 1): only the sanitizer mints
+// SafeHTML from model text. Nothing listed is an error, so a wrong root cannot pass.
 func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 	base, err := filepath.Abs(base)
 	if err != nil {
@@ -143,6 +149,13 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 				}
 				return true
 			})
+		}
+		if filepath.ToSlash(rel) != SanitizerOwner {
+			for id, obj := range info.Uses {
+				if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == uiPath && fn.Name() == "FromSanitizer" {
+					found = append(found, fmt.Sprintf("%s: ui.FromSanitizer is called only from %s", where(id.Pos()), SanitizerOwner))
+				}
+			}
 		}
 		for id, inst := range info.Instances {
 			for i := 0; i < inst.TypeArgs.Len(); i++ {

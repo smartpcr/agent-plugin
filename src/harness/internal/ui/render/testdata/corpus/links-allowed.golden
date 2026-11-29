@@ -1,0 +1,6 @@
+<div class="sanitized" hx-disable><p><a href="http://example.com/a?b=c&amp;d=e" rel="noopener noreferrer nofollow" target="_blank">http</a> and <a href="https://example.com/%22quoted%22" rel="noopener noreferrer nofollow" target="_blank">https</a> and <a href="mailto:someone@example.com" rel="noopener noreferrer nofollow" target="_blank">mail</a>.</p>
+<p><a href="https://example.com/auto" rel="noopener noreferrer nofollow" target="_blank">https://example.com/auto</a> and <a href="mailto:someone@example.com" rel="noopener noreferrer nofollow" target="_blank">someone@example.com</a> autolinks.</p>
+<p>A bare <a href="http://www.example.com" rel="noopener noreferrer nofollow" target="_blank">www.example.com</a> and <a href="https://example.org/path" rel="noopener noreferrer nofollow" target="_blank">https://example.org/path</a> link.</p>
+<p>relative and protocol-relative and ftp are text only.</p>
+<p><a href="https://example.com" rel="noopener noreferrer nofollow" target="_blank">titled</a></p>
+</div>

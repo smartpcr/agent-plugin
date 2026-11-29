@@ -115,5 +115,6 @@
   "shell.notices": "Notices",
   "shell.unavailable": "This part could not be shown.",
   "sessions.title.home": "Sessions",
-  "sessions.title.session": "Session %s"
+  "sessions.title.session": "Session %s",
+  "render.truncated": "This text is too long to show in full; the rest was cut."
 }

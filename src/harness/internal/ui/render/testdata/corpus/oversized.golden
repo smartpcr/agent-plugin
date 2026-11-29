@@ -1,0 +1,24 @@
+<div class="sanitized" hx-disable><p>Oversized input: rendered by the corpus test with MaxBytes 2048 and MaxCodeBytes 512.</p>
+<pre><code class="language-html">line 01 &lt;script&gt;alert(1)&lt;/script&gt;
+line 02 &lt;script&gt;alert(2)&lt;/script&gt;
+line 03 &lt;script&gt;alert(3)&lt;/script&gt;
+line 04 &lt;script&gt;alert(4)&lt;/script&gt;
+line 05 &lt;script&gt;alert(5)&lt;/script&gt;
+line 06 &lt;script&gt;alert(6)&lt;/script&gt;
+line 07 &lt;script&gt;alert(7)&lt;/script&gt;
+line 08 &lt;script&gt;alert(8)&lt;/script&gt;
+line 09 &lt;script&gt;alert(9)&lt;/script&gt;
+line 10 &lt;script&gt;alert(10)&lt;/script&gt;
+line 11 &lt;script&gt;alert(11)&lt;/script&gt;
+line 12 &lt;script&gt;alert(12)&lt;/script&gt;
+line 13 &lt;script&gt;alert(13)&lt;/script&gt;
+line 14 &lt;script&gt;alert(14)&lt;/script&gt;
+line 15 &lt;script&gt;alert(15)&lt;/scri</code></pre>
+<p>w0101 w0102 w0103 w0104 w0105 w0106 w0107 w0108 w0109 w0110 w0111 w0112 w0113 w0114 w0115 w0116 w0117 w0118 w0119 w0120 w0121 w0122 w0123 w0124 w0125 w0126 w0127 w0128 w0129 w0130 &lt;img src=x onerror=alert(1)&gt;</p>
+<p>w0201 w0202 w0203 w0204 w0205 w0206 w0207 w0208 w0209 w0210 w0211 w0212 w0213 w0214 w0215 w0216 w0217 w0218 w0219 w0220 w0221 w0222 w0223 w0224 w0225 w0226 w0227 w0228 w0229 w0230 &lt;img src=x onerror=alert(2)&gt;</p>
+<p>w0301 w0302 w0303 w0304 w0305 w0306 w0307 w0308 w0309 w0310 w0311 w0312 w0313 w0314 w0315 w0316 w0317 w0318 w0319 w0320 w0321 w0322 w0323 w0324 w0325 w0326 w0327 w0328 w0329 w0330 &lt;img src=x onerror=alert(3)&gt;</p>
+<p>w0401 w0402 w0403 w0404 w0405 w0406 w0407 w0408 w0409 w0410 w0411 w0412 w0413 w0414 w0415 w0416 w0417 w0418 w0419 w0420 w0421 w0422 w0423 w0424 w0425 w0426 w0427 w0428 w0429 w0430 &lt;img src=x onerror=alert(4)&gt;</p>
+<p>w0501 w0502 w0503 w0504 w0505 w0506 w0507 w0508 w0509 w0510 w0511 w0512 w0513 w0514 w0515 w0516 w0517 w0518 w0519 w0520 w0521 w0522 w0523 w0524 w0525 w0526 w0527 w0528 w0529 w0530 &lt;img src=x onerror=alert(5)&gt;</p>
+<p>w0601 w0602 w0603 w0604 w0605 w0606 w0607 w0608 w0609 w0610 w0611 w</p>
+<p class="render-truncated">This text is too long to show in full; the rest was cut.</p>
+</div>
