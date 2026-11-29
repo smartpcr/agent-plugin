@@ -16,6 +16,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
 
 // Options are a Service's sources, looked up on each call so that a service
@@ -49,13 +52,15 @@ type Service struct {
 	locks sync.Map // session id -> *sync.Mutex
 	// beforeRead, when set (tests only), runs between a fold and its read.
 	beforeRead func(sid string)
+	// tails is each tab's live tail of the in-flight attempt.
+	tails *live.Tails
 }
 
 var _ stream.Renderer = (*Service)(nil)
 
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
-	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend()}
+	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}}
 	for _, d := range builtins() {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)
@@ -360,6 +365,30 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 	return Page{Main: main, Cursor: at.Next}, err
 }
 
+// Rows folds sid up to before (exclusive) and returns the nodes of the
+// projection that start before it, in (seq, node key) order: the input of
+// the chat row planner (C78), lined up with a live stream resuming at
+// before. A fold only moves forward, so a projection an earlier call folded
+// further keeps its later nodes out of the result; a node it returns may
+// still carry the Last and Body of an update at or past before.
+func (s *Service) Rows(ctx context.Context, sid session.ID, before event.Seq) ([]Row, error) {
+	q, err := s.query()
+	if err != nil {
+		return nil, err
+	}
+	var rows []Row
+	err = s.settled(ctx, q, s.backend(), string(sid), before, func(c cut, _ mark) error {
+		return c.asc(0, func(r Row) bool {
+			if r.Seq >= before {
+				return false
+			}
+			rows = append(rows, r)
+			return true
+		})
+	})
+	return rows, err
+}
+
 // whole is each until it stops, then every further row at the seq where it
 // stopped: a window never splits the nodes sharing a start seq, so the next
 // window's strict cursor skips none of them.
@@ -466,7 +495,10 @@ func (s *Service) History(ctx context.Context, env ui.Req, sid session.ID, w Win
 // Events is the stream.Renderer's session fragments: for each journal record,
 // the nodes it starts appended to #transcript and the nodes it changes
 // replaced by id, drawn as of that record, then #stream-cursor moved to the
-// last one. A record no definition takes draws nothing but the cursor.
+// last one. A record no definition takes draws nothing but the cursor. A record
+// that settles the tab's in-flight attempt (its assistant message or failure)
+// also empties the live tail in the same output, so the settled text never
+// shows twice.
 func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	if len(evs) == 0 {
 		return ui.SafeHTML{}
@@ -474,7 +506,11 @@ func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	ctx := context.Background()
 	var parts []ui.SafeHTML
 	for _, e := range evs {
-		parts = append(parts, s.fragment(ctx, env, sessionOf(e), event.Of(e.Record))...)
+		sid := sessionOf(e)
+		parts = append(parts, s.fragment(ctx, env, sid, event.Of(e.Record))...)
+		if s.settle(ctx, env, session.ID(sid), e.Record) {
+			parts = append(parts, must(liveView.HTML(env, liveData{})))
+		}
 	}
 	parts = append(parts, must(cursorView.HTML(env, cursorData{After: int64(evs[len(evs)-1].Record.Seq), OOB: true})))
 	return ui.Join(parts...)
@@ -545,8 +581,88 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 	return out
 }
 
-// Live is the in-flight attempt's frame; the live element is a later step.
-func (s *Service) Live(ui.Req, session.ID, stream.LiveTail) ui.SafeHTML { return ui.SafeHTML{} }
+// settles reports whether a record of type typ ends an attempt.
+func settles(typ string) bool {
+	return typ == event.AssistantMessage.Name() || typ == event.AssistantAttempt.Name()
+}
+
+// settle reports whether rec settles the attempt env's tab draws in its tail of
+// sid, which then empties in the same output. The record names its attempt
+// from the journal, so the match does not depend on when the tail or the record
+// was drawn; a record whose attempt cannot be named is reported and trusted
+// only as far as live.Tails.Unnamed does.
+func (s *Service) settle(ctx context.Context, env ui.Req, sid session.ID, rec event.Record) bool {
+	if env.Tab == "" || !settles(rec.Type) {
+		return false
+	}
+	at, ok, err := s.attemptOf(ctx, sid, rec.Seq)
+	if err != nil {
+		s.warn(fmt.Errorf("transcript: the attempt seq %d of %s settles is unknown: %w", rec.Seq, sid, err))
+	}
+	if !ok {
+		return s.tails.Unnamed(env.Tab, sid)
+	}
+	return s.tails.Settle(env.Tab, sid, at)
+}
+
+// attemptScan bounds how far before a settling record attemptOf looks for its
+// step/start.
+const attemptScan = 4 * query.MaxWindow
+
+// attemptOf names the attempt the settling record at seq n of sid settles: the
+// driver settles each attempt with exactly one record, so it is the k-th
+// attempt of the step whose step/start is the nearest before n, k-1 being the
+// settling records between them. false (with a nil error) when no step/start
+// is within attemptScan.
+func (s *Service) attemptOf(ctx context.Context, sid session.ID, n event.Seq) (live.Attempt, bool, error) {
+	q, err := s.query()
+	if err != nil {
+		return live.Attempt{}, false, err
+	}
+	k := 1
+	for to := n; to > 0 && n-to < attemptScan; {
+		from := to - min(to, query.MaxWindow)
+		o, err := q.Observe(ctx, sid, query.Window{From: from, Limit: int(to - from)})
+		if err != nil {
+			return live.Attempt{}, false, err
+		}
+		for i := len(o.Events) - 1; i >= 0; i-- {
+			rec := o.Events[i]
+			if rec.Seq >= to {
+				continue
+			}
+			ev := event.Of(rec)
+			switch {
+			case settles(rec.Type):
+				k++
+			case rec.Type == event.StepStartType.Name():
+				st, err := event.StepStartType.As(ev)
+				if err != nil {
+					return live.Attempt{}, false, err
+				}
+				return live.Attempt{Turn: st.Turn, Step: st.Step, N: k}, true, nil
+			}
+		}
+		to = from
+	}
+	return live.Attempt{}, false, nil
+}
+
+// Live is the stream.Renderer's tail region: the tab's in-flight attempt so
+// far, replacing #transcript-live. A flush that changes nothing (a stale or
+// repeated frame, an attempt already settled) draws nothing, so no event is
+// sent; a baseline always draws, rebuilt from the attempt's state.
+func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.SafeHTML {
+	shown, draw := s.tails.Apply(env.Tab, tail)
+	if !draw {
+		return ui.SafeHTML{}
+	}
+	d := liveData{Reasoning: kit.Data{Value: shown.Reasoning}}
+	if shown.Text != "" {
+		d.Text, d.Shown = render.Markdown(env, shown.Text), true
+	}
+	return must(liveView.HTML(env, d))
+}
 
 // Body is one lazy part of node k of sid as of at, the requesting page's cut
 // (its Cursor): evidence at or after at is ignored, and the projection is

@@ -14,7 +14,7 @@ import (
 // parameter types are host/stream's, the agent's and the root ui contract's only.
 // Events draws its own fallback row for an event it cannot draw. Should a method
 // panic, the hub writes a constant placeholder for that seq and the cursor moves
-// on (INV-4); a failed live tail is dropped.
+// on (INV-4); a failed live tail is dropped, and an empty one sends no event.
 type Renderer interface {
 	Events(env ui.Req, evs []Event) ui.SafeHTML
 	Live(env ui.Req, sid session.ID, tail LiveTail) ui.SafeHTML

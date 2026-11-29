@@ -105,6 +105,7 @@ type Connection struct {
 	notices []notice
 	live    Coalescer
 	cursor  event.Seq
+	wrote   bool // a journal record was written: cursor is its seq
 	err     error
 
 	subs []*subscription // the writer's own
@@ -428,12 +429,13 @@ func (c *Connection) writeRecord(rec event.Record) bool {
 		return false
 	}
 	c.mu.Lock()
-	c.cursor = rec.Seq
+	c.cursor, c.wrote = rec.Seq, true
 	c.mu.Unlock()
 	return true
 }
 
-// writeLive writes the live tail; a renderer that panics drops it.
+// writeLive writes the live tail; a renderer that panics drops it, and one that
+// draws nothing (a flush that changes nothing on the page) sends no event.
 func (c *Connection) writeLive(tail LiveTail) bool {
 	r := c.h.currentRenderer()
 	if r == nil {
@@ -442,6 +444,9 @@ func (c *Connection) writeLive(tail LiveTail) bool {
 	out, err := safeRender(func() (ui.SafeHTML, error) { return r.Live(c.rq.Env, c.rq.Session, tail), nil })
 	if err != nil {
 		c.h.logOnce(fmt.Sprintf("live %s %d/%d", c.rq.Session, tail.Turn, tail.Attempt), "stream: drawing the live tail of %s: %v", c.rq.Session, err)
+		return true
+	}
+	if out.String() == "" {
 		return true
 	}
 	return c.write(EventLive, "", out.String())
@@ -684,6 +689,12 @@ func (s *subscription) Principal() access.Principal { return s.c.rq.Principal }
 func (s *subscription) Env() ui.Req                 { return s.c.rq.Env }
 func (s *subscription) Key() string                 { return s.key }
 func (s *subscription) Session() session.ID         { return s.c.rq.Session }
+
+func (s *subscription) Delivered() (event.Seq, bool) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	return s.c.cursor, s.c.wrote
+}
 
 func (s *subscription) Replace(region string, render func() (ui.SafeHTML, error)) {
 	if region == "" || render == nil || s.ctx.Err() != nil {
