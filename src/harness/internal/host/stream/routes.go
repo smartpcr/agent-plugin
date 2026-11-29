@@ -106,6 +106,13 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 		if req.Tab == "" && kind != KindAttention {
 			return badRequest("the stream needs its tab")
 		}
+		ctx, release := lifetime(rq)
+		served := false
+		defer func() {
+			if !served {
+				release()
+			}
+		}()
 		if kind == KindSession {
 			req.Session = session.ID(rq.Session("sid"))
 			after, err := cursor(rq, req.Session)
@@ -116,7 +123,7 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 			if !ok || js == nil {
 				return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the session store is not loaded", RetryAfter: 1}
 			}
-			head, err := js.Head(rq.Context(), req.Session)
+			head, err := js.Head(ctx, req.Session)
 			if errors.Is(err, store.ErrNotFound) {
 				return &web.Problem{Status: http.StatusNotFound}
 			}
@@ -125,13 +132,13 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 			}
 			from, reset := Resume(after, head, cfg.ReplayLimit)
 			req.Reset = reset
-			if req.Journal, err = js.Follow(rq.Context(), req.Session, from); err != nil {
+			if req.Journal, err = js.Follow(ctx, req.Session, from); err != nil {
 				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 			}
 		}
-		w := &sseWriter{ctx: rq.Context(), ready: make(chan struct{}), timeout: cfg.WriteTimeout}
+		w := &sseWriter{ctx: ctx, ready: make(chan struct{}), timeout: cfg.WriteTimeout}
 		req.Writer = w
-		c, err := h.Connect(rq.Context(), req)
+		c, err := h.Connect(ctx, req)
 		if err != nil {
 			if req.Journal != nil {
 				req.Journal.Close()
@@ -146,7 +153,9 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 			}
 		}
+		served = true
 		return web.Hijack(func(rw http.ResponseWriter) {
+			defer release()
 			defer c.Close()
 			w.bind(rw)
 			<-c.Done()
@@ -154,6 +163,20 @@ func (h *hub) handle(kind Kind, route web.Route, journals func() (Journals, bool
 			_ = w.rc.SetWriteDeadline(time.Time{})
 		})
 	}
+}
+
+// lifetime is the stream's context: it ends with the request or with the peer,
+// so a peer revoked or expired (sign-out, revoke-all) closes its open streams
+// rather than leaving them delivering until MaxAge. release frees it.
+func lifetime(rq *web.Request) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(rq.Context())
+	p := rq.Peer()
+	if p == nil {
+		return ctx, func() { cancel(nil) }
+	}
+	pc := p.Context()
+	stop := context.AfterFunc(pc, func() { cancel(context.Cause(pc)) })
+	return ctx, func() { stop(); cancel(nil) }
 }
 
 // cursor is the last seq the client has of sid, from Last-Event-ID (which wins)

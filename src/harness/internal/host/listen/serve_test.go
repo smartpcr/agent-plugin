@@ -429,3 +429,52 @@ func TestCompressionOptIn(t *testing.T) {
 		}
 	}
 }
+
+// A Stream handler's flush that misses its write deadline reports the failure
+// through the listener's writers, so a stuck stream closes instead of counting
+// an unsent event as delivered.
+func TestStreamFlushReportsWriteFailure(t *testing.T) {
+	r := cordisRoot(t)
+	f, err := r.Use(listen.Component, listen.Config{Port: anyPort()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Dispose)
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	var l listen.Listener
+	if err := load(t, r, "get listener", func(ctx *cordis.Context) (err error) { l, err = listen.Key.Get(ctx); return err }, listen.Key.Name()); err != nil {
+		t.Fatal(err)
+	}
+	flushed := make(chan error, 1)
+	stream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if err := rc.Flush(); err != nil {
+			flushed <- err
+			return
+		}
+		w.Write([]byte("data: x\n\n"))
+		rc.SetWriteDeadline(time.Now().Add(-time.Second))
+		flushed <- rc.Flush()
+	})
+	if err := mount(t, r, l, "stream", listen.Mount{Prefix: "/stream", Classify: anon, Stream: always, Serve: stream}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := net.Dial("tcp", strings.TrimPrefix(l.Origin(), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	io.WriteString(raw, "GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\n\r\n")
+	select {
+	case err := <-flushed:
+		if err == nil {
+			t.Fatal("flush past the write deadline returned nil, want the write failure")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never flushed")
+	}
+}

@@ -3,6 +3,7 @@ package stream_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -32,12 +33,22 @@ func (ownerPeer) Principal() access.Principal { return access.OwnerPrincipal() }
 func (ownerPeer) Context() context.Context    { return context.Background() }
 func (p ownerPeer) FormToken() string         { return "form-" + string(p) }
 
+// revocablePeer is an ownerPeer whose context auth ends on sign-out or revoke.
+type revocablePeer struct {
+	ownerPeer
+	ctx context.Context
+}
+
+func (p revocablePeer) Context() context.Context { return p.ctx }
+
 // served is one in-test host: listen on 127.0.0.1:0 admitting every request as
 // the owner, access, web and host.stream over a session store.
 type served struct {
 	root   *cordis.Context
 	hub    stream.Hub
 	origin string
+	// revoke ends the peer every request is admitted as, as auth's sign-out does.
+	revoke context.CancelCauseFunc
 }
 
 func serve(t *testing.T, st store.Store, cfg stream.Config) *served {
@@ -45,8 +56,10 @@ func serve(t *testing.T, st store.Store, cfg stream.Config) *served {
 	r := cordis.New()
 	r.Loggers().ClearExporters()
 	r.Loggers().AddExporter(&cordis.MemoryExporter{})
-	s := &served{root: r}
+	peerCtx, revoke := context.WithCancelCause(context.Background())
+	s := &served{root: r, revoke: revoke}
 	t.Cleanup(s.stop)
+	t.Cleanup(func() { revoke(nil) })
 	apply := func(name string, body func(*cordis.Context) error, inject ...string) {
 		t.Helper()
 		f, err := r.Apply(name, body, inject...)
@@ -71,7 +84,7 @@ func serve(t *testing.T, st store.Store, cfg stream.Config) *served {
 	use(listen.Component, listen.Config{Port: new(uint16(0))})
 	apply("fake auth", func(ctx *cordis.Context) error {
 		_, err := listen.Authenticate.On(ctx, func(*cordis.Context, *listen.Credentials) (listen.Peer, bool, error) {
-			return ownerPeer("p1"), true, nil
+			return revocablePeer{ownerPeer("p1"), peerCtx}, true, nil
 		})
 		return err
 	})
@@ -400,6 +413,41 @@ func TestStreamLiveness(t *testing.T) {
 		if resp := get(t, h.origin+bad); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("GET %s: %d, want 400", bad, resp.StatusCode)
 		}
+	}
+}
+
+// Revoking the peer (sign-out, revoke-all) ends its open streams at once, the
+// session follower with them, rather than at MaxAge.
+func TestPeerRevocationEndsStreams(t *testing.T) {
+	st := openStore(t, homeDB(t))
+	w := seed(t, st, "s1", 2)
+	h := serve(t, st, stream.Config{})
+	tab := h.hub.NewTab(owner).ID()
+	live := follow(t, h.origin+"/sessions/s1/live?tab="+tab)
+	if got := strings.Join(live.ids(t, 3), " "); got != seqIDs("s1", 0, 2) {
+		t.Fatalf("read %s", got)
+	}
+	shell := follow(t, h.origin+"/events?tab="+h.hub.NewTab(owner).ID())
+	attention := follow(t, h.origin+"/events/attention")
+	shell.quiet(t, 100*time.Millisecond)
+
+	h.revoke(errors.New("signed out"))
+	for name, r := range map[string]*reader{"session.follow": live, "stream.events": shell, "stream.attention": attention} {
+		select {
+		case _, ok := <-r.events:
+			for ok {
+				_, ok = <-r.events
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s outlived its revoked peer", name)
+		}
+	}
+	// A revoked peer's request is refused at once rather than parked on a
+	// follower that no one closes.
+	appendCalls(t, w, 3, 3)
+	resp := get(t, h.origin+"/sessions/s1/live?after=2&tab="+tab)
+	if b, _ := io.ReadAll(resp.Body); strings.Contains(string(b), "s1:3") {
+		t.Fatalf("a revoked peer was served %s", b)
 	}
 }
 
