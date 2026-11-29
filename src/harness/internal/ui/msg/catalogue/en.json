@@ -149,5 +149,7 @@
   "ui.state.retry": "try again",
   "transcript.failed": "Could not render this item.",
   "transcript.earlier": "Load earlier",
-  "brand.home": "%s home"
+  "brand.home": "%s home",
+  "keys.nav.focus": "Go to the navigation",
+  "keys.composer.send": "Send the message"
 }

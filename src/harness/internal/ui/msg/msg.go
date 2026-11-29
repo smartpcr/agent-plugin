@@ -238,6 +238,12 @@ const (
 	BrandHome Key = "brand.home"
 )
 
+// The labels of ui.keys's built-in commands (Stage 3.8, C71).
+const (
+	KeysNavFocus     Key = "keys.nav.focus"
+	KeysComposerSend Key = "keys.composer.send"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -274,6 +280,7 @@ var keys = []Key{
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier,
 	BrandHome,
+	KeysNavFocus, KeysComposerSend,
 }
 
 // Keys are the typed keys, in declaration order.

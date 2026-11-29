@@ -46,6 +46,10 @@ const (
 	RegionNav     = "shell.nav"
 	RegionHeader  = "shell.header"
 	RegionAside   = "shell.aside"
+	// RegionKeys fills the hidden #ui-keys with the shortcut table the stream
+	// script dispatches from. ui.keys declares it (a One region it alone writes);
+	// undeclared, #ui-keys is empty.
+	RegionKeys = "shell.keys"
 )
 
 // Env is the view environment of r for principal p, outside a route handler
@@ -146,7 +150,7 @@ type Shell interface {
 	// AddIsland registers an island as effects of owner (island.go).
 	AddIsland(owner *cordis.Context, is Island) error
 	// Islands are the registered islands, sorted by tag (host.inventory).
-	Islands() []Placed
+	Islands() []PlacedIsland
 	// RenderIsland draws a registered island with its fallback; nothing otherwise.
 	RenderIsland(ctx context.Context, rq ui.Req, tag string, s Scope) ui.SafeHTML
 }
@@ -168,7 +172,7 @@ type shell struct {
 	regions map[string]Region
 	owners  map[string]*cordis.Fiber // region name -> the fiber that declared it
 	placed  map[string]*placed       // region name -> the declared instance's contributions
-	islands map[string]*Placed       // tag -> the registered island
+	islands map[string]*PlacedIsland // tag -> the registered island
 	routes  *web.Routes
 	epoch   atomic.Uint64
 	changed chan struct{} // closed and replaced at each epoch bump, under mu
@@ -212,7 +216,7 @@ func WithRoutes(r *web.Routes) Option { return func(s *shell) { s.routes = r } }
 
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*Placed{},
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*PlacedIsland{},
 		tabID: newTabID, log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
@@ -487,6 +491,7 @@ type layout struct {
 	ImportMap                         ui.SafeHTML
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
+	Keys                              ui.SafeHTML
 }
 
 // htmxConfig is the htmx configuration the page carries: no eval, no script in
@@ -507,7 +512,7 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <div id="dialogs"></div>
 <div id="announce" role="status" aria-live="polite"></div>
 {{.State.HTML}}
-<div id="ui-keys" hidden></div>
+<div id="ui-keys" hidden>{{.Keys.HTML}}</div>
 </body>
 </html>
 {{end}}`))
@@ -554,6 +559,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		Nav:       s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
 		Header:    s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
 		Aside:     s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
+		Keys:      s.RenderRegion(ctx, rq, RegionKeys, sc, ui.SafeHTML{}),
 	})
 	if err != nil {
 		return err
