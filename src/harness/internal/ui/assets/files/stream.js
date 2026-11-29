@@ -42,7 +42,7 @@
   let lastId = null;
   let state = '';
   let attempt = null; // { href, start } of the stream last requested
-  let waiting = null; // { attempt, at } while a failed attempt's status is unknown
+  let waiting = null; // { attempt, planned, at } while a failed attempt's status is unknown
   let pendingReset = false; // #main could not be refetched; the next stream retries
   let resetGen = 0; // the reset in flight; an older one's answer is dropped
   let resetAbort = null;
@@ -189,27 +189,30 @@
     const planned = delays[retries];
     retries++;
     show('reconnecting');
+    // A stream that never opened is taken as refused unless its timing shows it
+    // was not: an unknown status waits the longest delay, which the timing,
+    // once reported, may only shorten to the planned one.
     const status = opened ? 0 : refusal(attempt);
     if (status < 0) {
-      waiting = { attempt, at: now() };
+      waiting = { attempt, planned, at: now() };
     }
-    timer = setTimeout(connect, status > 0 ? Math.max(planned, longest) : planned);
+    timer = setTimeout(connect, status !== 0 ? Math.max(planned, longest) : planned);
   }
 
   function now() {
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
   }
 
-  // refused is 1 when the timing entry e is of a refused stream request, 0 when
-  // not, -1 when it does not tell. Where the browser gives the status it is a
-  // 429 or 503; Chromium reports 0 for a request EventSource failed, and there
-  // one that the server answered (responseStart) without the stream opening is
-  // taken as refused, while a network failure has no response.
+  // refused is 1 when the timing entry e is of a refused stream request, else 0.
+  // Where the browser gives the status it is a 429 or 503; Chromium reports 0
+  // for a request EventSource failed, and there one that the server answered
+  // (responseStart) without the stream opening is taken as refused, while a
+  // network failure has no response.
   function refused(e) {
     if (e.responseStatus) {
       return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
     }
-    return e.responseStart > 0 ? 1 : -1;
+    return e.responseStart > 0 ? 1 : 0;
   }
 
   // refusal is refused for the stream request a, or -1 while the browser has
@@ -222,8 +225,8 @@
     return entry ? refused(entry) : -1;
   }
 
-  // A stream request's timing may report after its error: a refusal found then
-  // extends the wait already set to the plan's longest delay.
+  // A stream request's timing may report after its error: one that shows no
+  // refusal shortens the longest delay already set to the planned one.
   function observe() {
     if (typeof window.PerformanceObserver !== 'function') {
       return;
@@ -236,14 +239,14 @@
             continue;
           }
           waiting = null;
-          if (refused(e) > 0) {
+          if (refused(e) === 0) {
             clearTimeout(timer);
-            timer = setTimeout(connect, Math.max(longest - (now() - w.at), 0));
+            timer = setTimeout(connect, Math.max(w.planned - (now() - w.at), 0));
           }
         }
       }).observe({ type: 'resource' });
     } catch (e) {
-      // no resource timing: a refusal waits the plan's own delay
+      // no resource timing: a stream that never opened waits the longest delay
     }
   }
 
@@ -337,10 +340,13 @@
         }
         const keep = drafts(main);
         main.replaceChildren(...parse(html).childNodes);
-        if (window.htmx && typeof window.htmx.process === 'function') {
-          window.htmx.process(main);
+        try {
+          if (window.htmx && typeof window.htmx.process === 'function') {
+            window.htmx.process(main);
+          }
+        } finally {
+          keep(); // the draft survives a refetch that fails once #main is replaced
         }
-        keep();
         return true;
       })
       .then((applied) => {

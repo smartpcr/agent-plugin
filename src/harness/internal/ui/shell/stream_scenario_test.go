@@ -69,6 +69,7 @@ type faults struct {
 	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-end", "drop"
 	refetch int           // the status of the reset's refetch of the session page; 0 serves it
 	hold    chan struct{} // when set, the first refetch waits for it to close
+	kick    chan struct{} // closing it ends the open streams of mode "open"
 	partial int           // refetches of #main so far; the first draws snap old, later ones new
 }
 
@@ -111,7 +112,12 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.(http.Flusher).Flush()
 			switch mode {
-			case "open", "reset":
+			case "open":
+				select {
+				case <-r.Context().Done():
+				case <-f.kick:
+				}
+			case "reset":
 				<-r.Context().Done()
 			case "reset-end": // ends once its reset's refetch is under way
 				for f.partials() == 0 && r.Context().Err() == nil {
@@ -252,7 +258,7 @@ func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 		t.Fatal(err, sf.Wait())
 	}
 	routes.SetLayout(s.Render)
-	fl := &faults{next: routes, mode: "pass"}
+	fl := &faults{next: routes, mode: "pass", kick: make(chan struct{})}
 	srv := httptest.NewServer(fl)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
@@ -420,20 +426,28 @@ func TestStreamScriptInABrowser(t *testing.T) {
 	// A refused stream (429, 503) waits the plan's longest delay, 300 ms at this
 	// scale, which covers any Retry-After host.web gives a stream; the plan's own
 	// first delay is 10 ms (operator decision retry-after-eventsource), which a
-	// stream that got no response at all waits.
+	// stream that got no response at all waits. Where the browser reports no
+	// resource timing, or not yet, a stream that never opened is taken as refused.
+	const noTiming = `window.PerformanceObserver = undefined; performance.getEntriesByName = () => [];`
+	const lateTiming = `performance.getEntriesByName = () => [];`
+	refusedWait, planned := [2]time.Duration{300 * time.Millisecond, 1500 * time.Millisecond}, [2]time.Duration{0, 250 * time.Millisecond}
 	for _, c := range []struct {
-		mode     string
-		min, max time.Duration
-	}{{"429", 300 * time.Millisecond, 1500 * time.Millisecond}, {"503", 300 * time.Millisecond, 1500 * time.Millisecond},
-		{"drop", 0, 250 * time.Millisecond}} {
-		t.Run("refused "+c.mode, func(t *testing.T) {
+		name, mode, before string
+		within             [2]time.Duration
+	}{
+		{"429", "429", "", refusedWait}, {"503", "503", "", refusedWait},
+		{"429 without timing", "429", noTiming, refusedWait}, {"503 without timing", "503", noTiming, refusedWait},
+		{"429 with late timing", "429", lateTiming, refusedWait},
+		{"drop", "drop", "", planned}, {"drop with late timing", "drop", lateTiming, planned},
+	} {
+		t.Run("refused "+c.name, func(t *testing.T) {
 			srv, f, _ := serve(t)
 			f.set("pass", c.mode)
-			b := open(t, srv)
+			b := open(t, srv, c.before)
 			await(t, "the second request", 10*time.Second, func() bool { return len(f.requests()) >= 2 })
 			at := f.requests()
-			if gap := at[1].Sub(at[0]); gap < c.min || gap > c.max {
-				t.Errorf("the stream was retried after %v, want %v to %v", gap, c.min, c.max)
+			if gap := at[1].Sub(at[0]); gap < c.within[0] || gap > c.within[1] {
+				t.Errorf("the stream was retried after %v, want %v to %v", gap, c.within[0], c.within[1])
 			}
 			await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
 		})
@@ -464,34 +478,60 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		})
 	}
 
-	// A refetch that fails while it is applied is a failed attempt like a
-	// refused one: no uncaught rejection, the next stream refetches and is live.
-	t.Run("reset apply fails", func(t *testing.T) {
-		srv, f, _ := serve(t)
-		f.set("open", "reset")
-		b := open(t, srv, `(() => {
+	// A refetch that fails while it is applied, before #main is replaced or
+	// after, is a failed attempt like a refused one: no uncaught rejection, the
+	// unsent draft kept, and the next stream refetches and is live.
+	for _, c := range []struct{ name, before, after string }{
+		{"reset apply fails", `(() => {
   const rc = Element.prototype.replaceChildren;
   let n = 0;
   Element.prototype.replaceChildren = function (...a) {
     if (this.id === 'main' && n++ === 0) throw new Error('dsh-test-apply');
     return rc.apply(this, a);
   };
-})();`)
-		await(t, "live", 10*time.Second, func() bool { return state(t, b) == "live" && f.partials() == 2 })
-		states := eval[[]string](t, b, `window.__dsh.states`)
-		if i := slices.Index(states, "reset"); i < 0 || !slices.Contains(states[i:], "reconnecting") || states[len(states)-1] != "live" {
-			t.Errorf("states %q: want reset, reconnecting, then live", states)
-		}
-		if n := len(f.requests()); n != 2 {
-			t.Errorf("%d stream requests, want 2", n)
-		}
-		if snap, err := b.Text("#snap"); err != nil || snap != "new" {
-			t.Errorf("#snap %q (%v) after the second refetch", snap, err)
-		}
-		for _, e := range b.Evidence().ConsoleErrors {
-			if strings.Contains(e, "dsh-test-apply") {
-				t.Errorf("uncaught: %s", e)
+})();`, ""},
+		{"reset process fails", "", `(() => {
+  const p = htmx.process;
+  let n = 0;
+  htmx.process = function (el) {
+    if (el.id === 'main' && n++ === 0) throw new Error('dsh-test-apply');
+    return p.apply(this, arguments);
+  };
+  return true;
+})()`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, f, _ := serve(t)
+			f.set("open")
+			b := open(t, srv, c.before)
+			await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+			if c.after != "" {
+				eval[bool](t, b, c.after)
 			}
-		}
-	})
+			if err := b.SendKeys("#composer", "unsent draft"); err != nil {
+				t.Fatal(err)
+			}
+			f.set("reset")
+			close(f.kick)
+			await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 2 && state(t, b) == "live" })
+			states := eval[[]string](t, b, `window.__dsh.states`)
+			if i := slices.Index(states, "reset"); i < 0 || !slices.Contains(states[i:], "reconnecting") || states[len(states)-1] != "live" {
+				t.Errorf("states %q: want reset, reconnecting, then live", states)
+			}
+			if n := len(f.requests()); n != 3 {
+				t.Errorf("%d stream requests, want 3", n)
+			}
+			if snap, err := b.Text("#snap"); err != nil || snap != "new" {
+				t.Errorf("#snap %q (%v) after the second refetch", snap, err)
+			}
+			if v := eval[string](t, b, `document.getElementById('composer').value`); v != "unsent draft" {
+				t.Errorf("composer %q after the failed reset, want the draft", v)
+			}
+			for _, e := range b.Evidence().ConsoleErrors {
+				if strings.Contains(e, "dsh-test-apply") {
+					t.Errorf("uncaught: %s", e)
+				}
+			}
+		})
+	}
 }
