@@ -116,5 +116,10 @@
   "shell.unavailable": "This part could not be shown.",
   "sessions.title.home": "Sessions",
   "sessions.title.session": "Session %s",
+  "kit.close": "Close",
+  "kit.copy": "Copy",
+  "kit.copied": "Copied",
+  "kit.more-actions": "More actions",
+  "kit.show-more": "Show more",
   "render.truncated": "This text is too long to show in full; the rest was cut."
 }
