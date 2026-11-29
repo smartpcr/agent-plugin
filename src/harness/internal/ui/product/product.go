@@ -95,15 +95,18 @@ var NamespaceURIs = []string{"http://www.w3.org/2000/svg", "http://www.w3.org/19
 // .xhtml) that tokenizes as XML can have namespace attributes; every other
 // body, and every comment, text, processing instruction, directive and
 // non-namespace attribute of an XML body, may hold no http:// at all.
+//
+// An XML body is always tokenized, never pre-screened on its raw bytes: the
+// tokenizer decodes character references (https&#58;//...) in attributes and
+// text, as browsers do, so a URL spelled only with references is still found.
+// A body that stops tokenizing is judged on the tokens read so far and its raw
+// bytes.
 func namesExternalURL(p string, body []byte) bool {
 	external := func(s string) bool { return strings.Contains(s, "http://") || strings.Contains(s, "https://") }
-	if !external(string(body)) {
-		return false
-	}
 	switch path.Ext(p) {
 	case ".svg", ".xml", ".xhtml":
 	default:
-		return true
+		return external(string(body))
 	}
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	for {
@@ -112,7 +115,7 @@ func namesExternalURL(p string, body []byte) bool {
 			return false
 		}
 		if err != nil {
-			return true
+			return external(string(body))
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
