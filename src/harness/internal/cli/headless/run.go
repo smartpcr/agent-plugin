@@ -135,6 +135,9 @@ func (r *runner) once(ctx context.Context) int {
 		// --replay answers on the route llm.replay registers for the scenario,
 		// whatever cli.headless's route names (INV-G4).
 		route, err = vocab.RouteID(rp.scenario.Route), nil
+		if err := rp.active(r.routes, route); err != nil {
+			return r.fail(err, output.Failed)
+		}
 	}
 	if err != nil && args.Command == "" {
 		return r.fail(err, output.Failed)

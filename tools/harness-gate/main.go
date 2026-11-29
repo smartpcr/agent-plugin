@@ -248,6 +248,7 @@ func runRehearse(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 2
 	}
 	printToolchain(stdout, cfg)
+	ReplayCheck = replayCheckAt(cfg.Root)
 	if out == "" {
 		tmp, err := os.MkdirTemp("", "harness-gate-rehearse-")
 		if err != nil {

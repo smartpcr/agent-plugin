@@ -299,8 +299,11 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 }
 
 // guardedBuildArgs builds the guarded lane's dsh in src/harness with the
-// testhook tag: the keyless replay provider (llm.replay) the stage's scenarios
-// load is registered only in that build (internal/boot/builtin/testhook.go).
+// testhook tag. The keyless replay provider (llm.replay) is in every build now
+// (internal/boot/builtin/builtin.go); the tag is kept for what the stage's
+// scenarios load that only a testhook build registers: the stand-in model routes
+// (llm.testkit-route, llm.testkit-claude-code), the other testkit items and the
+// crash component diag.crashtest (internal/boot/builtin/testhook.go).
 func guardedBuildArgs(bin string) []string {
 	return []string{"build", "-tags", "testhook", "-o", bin, "./cmd/dsh"}
 }

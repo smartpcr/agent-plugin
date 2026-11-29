@@ -8,6 +8,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -95,6 +96,26 @@ func (r *runner) startReplay(dir string) (*replayRun, int, error) {
 		return nil, output.Failed, errors.Join(fmt.Errorf("replay: copy the workspace: %w", err), rp.close())
 	}
 	return rp, output.OK, nil
+}
+
+// routeOwner is the part of the model runtime active reads.
+type routeOwner interface {
+	Owner(vocab.RouteID) (string, bool)
+}
+
+// active fails closed unless llm.replay serves route: the replay component
+// did not activate (its stub could not register, say because a live route of
+// the layers already holds the id), and the input must not reach a live route
+// (INV-G4).
+func (rp *replayRun) active(routes routeOwner, route vocab.RouteID) error {
+	owner, ok := routes.Owner(route)
+	switch {
+	case !ok:
+		return fmt.Errorf("replay: route %q is not served; %s did not activate", route, replay.Name)
+	case owner != replay.Name:
+		return fmt.Errorf("replay: route %q is served by %s, not %s; --replay never reaches a live route", route, owner, replay.Name)
+	}
+	return nil
 }
 
 // compare fails with replay/unconsumed when the run played fewer than the

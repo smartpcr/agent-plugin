@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -34,8 +35,13 @@ func replayRun(t *testing.T, args ...string) (int, string) {
 	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"} {
 		env = append(env, name+"=")
 	}
+	if len(args) > 0 && args[0] == "--layer" {
+		args = append([]string{bin, args[0], args[1], "headless", "--json"}, args[2:]...)
+	} else {
+		args = append([]string{bin, "headless", "--json"}, args...)
+	}
 	h, err := launcher.Run(t, releaseWithin, launcher.Program{
-		Argv:      append([]string{bin, "headless", "--json"}, args...),
+		Argv:      args,
 		Dir:       t.TempDir(),
 		Env:       env,
 		MaxOutput: 4 << 20,
@@ -184,5 +190,42 @@ func TestReleaseReplayBadUsageExits64(t *testing.T) {
 				t.Errorf("the run does not report cli/usage:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestReleaseReplayNeverReachesALiveRoute (INV-G4): a layer's live route on the
+// scenario's route id never answers a --replay run: whichever registers first,
+// the run is served only by llm.replay or fails closed with exit 1, and the
+// live client is never started.
+func TestReleaseReplayNeverReachesALiveRoute(t *testing.T) {
+	program := dshbin.Program(t, "./internal/testkit/claudestandin/cmd/claude-standin", "e2e")
+	fx, err := filepath.Abs(filepath.Join("..", "..", "llm", "provider", "claudecode", "testdata", "text.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := t.TempDir()
+	t.Setenv(standin.RecordEnv, record)
+	dir := tampered(t, func(dir string) {
+		p := filepath.Join(dir, replay.ScenarioFile)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(strings.Replace(string(b), `"route":"replay"`, `"route":"claude-code"`, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	code, out := replayRun(t, "--layer", selectLayer(t, program, fx, "claude-code"), "--replay", dir)
+	switch {
+	case code == 1 && strings.Contains(out, "llm.replay"):
+		// The live route registered first: the replay did not activate and
+		// the run failed closed.
+	case code == 0 && strings.Contains(out, `served_by\":\"replay`) && !strings.Contains(out, `served_by\":\"claude-code`):
+		// The replay registered first: the live entry was refused.
+	default:
+		t.Errorf("exit %d, want 1 naming llm.replay or 0 served only by the replay:\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(record, "seen.json")); err == nil {
+		t.Errorf("the live client ran under --replay:\n%s", out)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 )
 
 // seed writes a scenario directory holding manifest, an empty workspace/ and
@@ -94,6 +95,30 @@ func TestReplayConfigNamesTheScenario(t *testing.T) {
 		t.Fatal("ReplayConfig inserted an entry for a run without --replay")
 	}
 }
+
+// INV-G4: a --replay run fails closed unless llm.replay serves its route.
+func TestReplayActiveFailsClosed(t *testing.T) {
+	rp := &replayRun{}
+	for name, c := range map[string]struct {
+		owners map[vocab.RouteID]string
+		want   string
+	}{
+		"served by the replay":   {map[vocab.RouteID]string{"replay": "llm.replay"}, ""},
+		"not served":             {nil, "not served"},
+		"served by a live route": {map[vocab.RouteID]string{"replay": "llm.claude-code"}, "never reaches a live route"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := rp.active(owners(c.owners), "replay")
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("active: %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+type owners map[vocab.RouteID]string
+
+func (o owners) Owner(id vocab.RouteID) (string, bool) { s, ok := o[id]; return s, ok }
 
 // K6: the run's workspace is a fresh copy of workspace/, and a difference from
 // workspace.expected/ fails the comparison.

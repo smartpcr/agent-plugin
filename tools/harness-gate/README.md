@@ -128,8 +128,12 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   `-ldflags` out of the build information). It
   publishes nothing: `release.disable`, the forge tokens removed from goreleaser's
   environment, and a run that changes the repository's tags fails. The keyless
-  replay of the host-matching binary is printed as `OPEN, not built` until the
-  replay runner of impl.md step 16.7 exists (step 19.1.2). CI runs it in the
+  replay of the host-matching binary (`replayCheckAt`) runs `<bin> headless
+  --replay src/harness/internal/testkit/scenarios/testdata/rehearsal-replay` with
+  `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`
+  and `DSH_HOME` at fresh empty directories and every model-key variable removed,
+  and prints `replay of <name> passed` or fails the rehearsal; the other targets'
+  binaries are never run. CI runs it in the
   `harness` job on Linux; `release.yml` and `.goreleaser.yaml` are unchanged.
 - `require` prints the comma-separated `DH-E-*` IDs of one stage entry of the
   acceptance index (empty for no `--stage`); an unknown stage is an error. The
@@ -1070,8 +1074,10 @@ Its gates, in order, stop at the first failure:
    save script (`DSH_SCENARIO_FS3_EDITOR`) resolves, else `service:git-and-editor`
    is named; DH-E-STORE-2 probes the Claude Code sign-in.
 4. `build`: `dsh` built once with `-tags testhook` into the scratch directory
-   (`DSH_BIN`), its SHA-256 printed: the keyless replay provider (`llm.replay`)
-   DH-E-STORE-1, -STORE-6 and -FS-3 load is registered only in that build.
+   (`DSH_BIN`), its SHA-256 printed. `llm.replay`, which DH-E-STORE-1, -STORE-6
+   and -FS-3 load, is in every build; the tag is kept for the stand-in model
+   routes and the other testkit items and `diag.crashtest` that only that build
+   registers.
 5. `scenarios`: the scratch tree listed before; `go test -tags scenario -count=1
    -p 1 -run <plan> ./internal/testkit/scenarios` with `TMPDIR` in the scratch
    directory, `DSH_REQUIRE_SCENARIOS` and `DSH_SCENARIO_REPORT`; the scratch tree
