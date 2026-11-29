@@ -93,6 +93,21 @@ func (r *Renderer) Markdown(req ui.Req, src string) ui.SafeHTML {
 	return ui.FromSanitizer(policy().SanitizeBytes(out))
 }
 
+// Code renders text for req as code with DefaultConfig.
+func Code(req ui.Req, text string) ui.SafeHTML { return standard().Code(req, text) }
+
+// Code renders text for req as one escaped code block, never as Markdown: tool
+// arguments and output (ui-conversation.md §6.2). Text past MaxCodeBytes is cut
+// and the "truncated" notice follows; the result passes the same gate.
+func (r *Renderer) Code(req ui.Req, text string) ui.SafeHTML {
+	in, cut := clip([]byte(text), r.cfg.MaxCodeBytes)
+	out := []byte("<pre><code>" + html.EscapeString(string(in)) + "</code></pre>\n")
+	if cut {
+		out = append(out, `<p class="`+NoticeClass+`">`+html.EscapeString(req.T(msg.RenderTruncated))+"</p>\n"...)
+	}
+	return ui.FromSanitizer(policy().SanitizeBytes(out))
+}
+
 // html is goldmark's output for src, and whether a code block was cut.
 func (r *Renderer) html(src []byte) (out []byte, codeCut bool, err error) {
 	defer func() {

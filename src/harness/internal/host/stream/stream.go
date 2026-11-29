@@ -99,6 +99,9 @@ type Subscription interface {
 	Key() string
 	// Session is the session a session stream shows; "" on any other stream.
 	Session() session.ID
+	// Delivered is the seq of the last journal record the stream wrote to the
+	// browser, and false before it wrote one.
+	Delivered() (event.Seq, bool)
 	// Replace sets region's next value: the latest wins and render runs when it is
 	// written. A region has one writer: the first subscription to replace it on a
 	// stream owns it, and another's Replace is dropped.

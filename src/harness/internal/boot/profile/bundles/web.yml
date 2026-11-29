@@ -59,6 +59,10 @@
     # the home database's ui-prefs namespace; a change redraws through the shell.
     - id: ui.prefs
       name: ui.prefs
+    # The live session list (C82, DH-D-UISIDE-1): #nav's workspaces and sessions,
+    # each row's status, "new session", and the reading records on storage.db.
+    - id: ui.nav
+      name: ui.nav
     # The session routes (C62): the home page, the session list, open, history,
     # prompt, cancel, queue, rename, model, fork, delete, uploads, attachments and
     # completions. session.follow stays with host.stream.

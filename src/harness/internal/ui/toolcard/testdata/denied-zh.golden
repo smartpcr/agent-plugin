@@ -1,0 +1,6 @@
+<div class="tc" data-call="c1" data-state="denied" data-decision="rejected"><header class="tc-call"><span class="k-badge" data-tone="error">已拒绝</span> <code class="tc-name">shell</code></header><details class="tc-args"><summary>参数</summary><div class="sanitized" hx-disable><pre><code>{
+  &#34;command&#34;: &#34;ls ./src&#34;,
+  &#34;cwd&#34;: &#34;.&#34;
+}</code></pre>
+</div></details><p class="tc-code"><code>approval/rejected</code> <span class="tc-by">owner</span></p><details class="tc-output"><summary>输出</summary><div class="sanitized" hx-disable><pre><code>approval/rejected: the owner rejected the call</code></pre>
+</div></details></div>
