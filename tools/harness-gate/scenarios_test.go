@@ -440,8 +440,8 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 			cond = v
 		}
 	}
-	// After checkout and setup-go, the first two steps are the entry check and the
-	// required route preflight.
+	// After checkout and setup-go, the first three steps are the entry check, the
+	// committed inputs and the required route preflight.
 	steps := strings.Split(job, "\n      - ")[1:]
 	if !strings.HasPrefix(runsOn, "[self-hosted, linux, ") {
 		t.Errorf("s17 runs-on = %q, want a self-hosted Linux label list (M2-EN-8)", runsOn)
@@ -449,9 +449,10 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 	if cond != "github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-17'" {
 		t.Errorf("s17 if = %q, want workflow_dispatch of DH-S-17 only", cond)
 	}
-	if len(steps) < 4 || !strings.HasPrefix(steps[0], "uses: actions/checkout@") || !strings.HasPrefix(steps[1], "uses: actions/setup-go@") ||
-		!strings.Contains(steps[2], "run . entry --root ../..") || !strings.Contains(steps[3], "-run '^TestSignedInRoutePreflight$/^claude-code$'") {
-		t.Errorf("s17 does not start with harness-gate entry and the claude-code route preflight: %q", steps)
+	if len(steps) < 5 || !strings.HasPrefix(steps[0], "uses: actions/checkout@") || !strings.HasPrefix(steps[1], "uses: actions/setup-go@") ||
+		!strings.Contains(steps[2], "run . entry --root ../..") || !strings.Contains(steps[3], "run . inputs --root ../.. --file "+s17InputsFile+" --github-env") ||
+		!strings.Contains(steps[4], "-run '^TestSignedInRoutePreflight$/^claude-code$'") {
+		t.Errorf("s17 does not start with harness-gate entry, the committed inputs and the claude-code route preflight: %q", steps)
 	}
 	// The scenarios run through "harness-gate scenarios", which orders the phases
 	// and keeps the copilot-cli legs recorded (M2-DEC-4); a direct go test of the

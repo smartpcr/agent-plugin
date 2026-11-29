@@ -1,0 +1,17 @@
+# sdk1-layer: the DH-E-SDK-1 layer template DSH_SCENARIO_SDK1_LAYER names (a
+# layer-file input: layerInput reads this file and expands {workspace}). It
+# inserts the signed-in claude-code route and makes a preset that asks before
+# every write the default, so the turn's first write in {workspace} is an
+# approval the SDK client answers.
+- insert:
+    - id: claude
+      name: llm.claude-code
+- id: permission.presets
+  name: permission.presets
+  merge:
+    presets:
+      - name: ask-writes
+        mode: read-only
+        approval: ask
+        description: "DH-E-SDK-1: ask before every write in {workspace}"
+    defaultPreset: ask-writes
