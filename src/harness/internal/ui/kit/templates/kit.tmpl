@@ -38,7 +38,7 @@ fails the view, which writes nothing. Text is escaped by html/template. */ -}}
 {{- if eq .TypeName "textarea" -}}
 <textarea class="k-input" id="{{.ID}}" name="{{.Name}}"{{template "kit/field-attrs" .}}>{{.Value}}</textarea>
 {{- else -}}
-<input class="k-input" type="{{.TypeName}}" id="{{.ID}}" name="{{.Name}}" value="{{.Value}}"{{template "kit/field-attrs" .}}>
+<input class="k-input" type="{{.TypeName}}" id="{{.ID}}" name="{{.Name}}"{{if ne .TypeName "password"}} value="{{.Value}}"{{end}}{{template "kit/field-attrs" .}}>
 {{- end -}}
 {{if .HelpID}}<p class="k-field-help" id="{{.HelpID}}">{{template "kit/text" .Help}}</p>{{end -}}
 {{if .ErrorID}}<p class="k-field-error" id="{{.ErrorID}}">{{template "kit/text" .Error}}</p>{{end -}}
