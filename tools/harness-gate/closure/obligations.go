@@ -203,3 +203,75 @@ var m2Obligations = map[string]Obligations{
 		},
 	},
 }
+
+// m3Obligations are the rows the harness:DSH-M3 records owe (implementation-plan
+// Stage 1.2): impl.md's steps of DH-S-19..DH-S-22, the manual checks impl.md names, the
+// owner defaults M3-DEC-7 confirms, and the scenario rows of tech-spec sec. 4.2. A
+// guarded row is the one guardedrun.go prints for the WSL lane; an S22 row's variant
+// names its browser, or the OS of an OS-legged scenario.
+var m3Obligations = map[string]Obligations{
+	"DH-S-19": {
+		Steps: []string{"19.1", "19.2", "19.3", "19.4", "19.5", "19.6", "19.7"},
+		ManualChecks: []ManualCheck{
+			{"19.3", "the event stream opened with a valid cookie, the connection dropped and resumed with the last event id: no event missing or repeated"},
+			{"19.2", "a state-changing request without the form token: the refusal"},
+		},
+		OwnerDefaults: []string{"The six continuation failure codes"},
+		Scenarios:     []ScenarioRow{{"DH-E-STORAGE-1", "Linux (WSL)", "guarded", "required"}},
+	},
+	"DH-S-20": {
+		Steps: []string{"20.1", "20.2", "20.3", "20.4", "20.5", "20.6", "20.7", "20.8", "20.9", "20.10", "20.11", "20.12", "20.13", "20.14", "20.15"},
+		ManualChecks: []ManualCheck{
+			{"20.15", "the gallery in a Chromium-family browser, Firefox and Safari: each widget by keyboard alone, language and scheme switched, what was seen per browser"},
+		},
+		OwnerDefaults: []string{"On-screen name `dsh` with a neutral mark", "Phones best effort", "F-5 import-map hash sources"},
+	},
+	"DH-S-21": {
+		Steps: []string{"21.1", "21.2", "21.3", "21.4", "21.5", "21.6", "21.7", "21.8", "21.9", "21.10", "21.11", "21.12", "21.13"},
+		ManualChecks: []ManualCheck{
+			{"21.7", "against the real model: a prompt sent, one tool call approved, one rejected, a directory granted for the session, a reload mid-stream: what the page showed"},
+			{"21.1", "a script tag pasted as a prompt: it is inert"},
+		},
+		Scenarios: []ScenarioRow{
+			{"DH-E-HUMAN-2", "Linux (WSL)", "guarded", "required"},
+			{"DH-E-BOOT-2", "Linux (WSL)", "guarded", "required"},
+		},
+	},
+	"DH-S-22": {
+		Steps:     []string{"22.1", "22.2", "22.3", "22.4", "22.5", "22.6", "22.7", "22.8", "22.9", "22.10", "22.11", "22.12"},
+		Scenarios: m3S22Rows(),
+	},
+}
+
+// m3S22Rows are the DH-S-22 scenario rows, in step order (tech-spec sec. 4.2): one
+// Chromium row each; DH-E-WEBAPP-5 (22.1, hosted runners) and DH-E-BOOT-1 (22.3) one
+// row per OS instead; DH-E-UICONV-1 a row per engine (M3-DEC-4); the engine-sensitive
+// scenarios of 22.4 and 22.6 (M3-DEC-3) and DH-E-UIKIT-5 their Firefox and Safari rows
+// of 22.12.
+func m3S22Rows() []ScenarioRow {
+	var out []ScenarioRow
+	add := func(id string, variants ...string) {
+		for _, v := range variants {
+			out = append(out, ScenarioRow{id, v, "acceptance", "required"})
+		}
+	}
+	add("DH-E-WEBAPP-5", "Linux", "Windows")
+	add("DH-E-HOST-1", "chromium")
+	add("DH-E-HOST-2", "chromium")
+	add("DH-E-API-2", "chromium")
+	add("DH-E-BOOT-1", "Windows 11", "Linux")
+	for _, id := range []string{"DH-E-API-1", "DH-E-GOUISTACK-1", "DH-E-GOUISTACK-2", "DH-E-UICORE-1", "DH-E-UICORE-2", "DH-E-UICORE-3",
+		"DH-E-UIKIT-1", "DH-E-UIKIT-2", "DH-E-UICONV-1", "DH-E-UICHAT-5", "DH-E-HUMAN-1", "DH-E-HUMAN-6", "DH-E-HUMAN-7", "DH-E-BUNDLE-3"} {
+		add(id, "chromium")
+	}
+	add("DH-E-UIKIT-5", "firefox", "safari")
+	add("DH-E-UICONV-1", "firefox", "safari")
+	for _, id := range m3EngineSensitive {
+		add(id, "firefox", "safari")
+	}
+	return out
+}
+
+// m3EngineSensitive are the scenarios of 22.4 and 22.6 that step 22.12 repeats in
+// Firefox and Safari: all five (M3-DEC-3).
+var m3EngineSensitive = []string{"DH-E-API-1", "DH-E-GOUISTACK-1", "DH-E-GOUISTACK-2", "DH-E-UICORE-2", "DH-E-UICORE-3"}

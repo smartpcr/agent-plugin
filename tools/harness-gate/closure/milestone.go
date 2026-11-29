@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -17,6 +18,35 @@ type Milestone struct {
 	Closed       []string // the stages whose records must read closed and pass close
 	GuardedStage string   // the build stage whose record holds the guarded rows
 	Guarded      []string // the guarded scenarios that must have passed there
+	// GuardedBy, when set, replaces GuardedStage and Guarded for a story whose guarded
+	// scenarios run in several build stages: each stage and the guarded scenarios
+	// that must have passed in its record.
+	GuardedBy map[string][]string
+}
+
+// guardedStages are the build stages holding guarded rows, in stage order, with the
+// guarded scenarios of each: GuardedBy when set, else GuardedStage and Guarded.
+func (m Milestone) guardedStages() []string {
+	if len(m.GuardedBy) == 0 {
+		if m.GuardedStage == "" {
+			return nil
+		}
+		return []string{m.GuardedStage}
+	}
+	stages := slices.Collect(maps.Keys(m.GuardedBy))
+	slices.SortFunc(stages, func(a, b string) int {
+		na, _ := acceptance.StageNumber(a)
+		nb, _ := acceptance.StageNumber(b)
+		return na - nb
+	})
+	return stages
+}
+
+func (m Milestone) guardedIn(stage string) []string {
+	if len(m.GuardedBy) == 0 {
+		return m.Guarded
+	}
+	return m.GuardedBy[stage]
 }
 
 // DeclarationPrefix is the start of the closure record's declaration line.
@@ -35,10 +65,11 @@ func (m Milestone) BuiltThrough() string {
 }
 
 // Check is the milestone predicate: every stage of m.Closed has a record that reads
-// closed and passes close in its mode, m.GuardedStage's record has every scenario row
-// its Obligations owe (each platform's row), and every guarded scenario has a passed
-// row of venue guarded there (with its evidence), as do the scenarios the index lists
-// under that stage. It returns the built-through the milestone advances to
+// closed and passes close in its mode, each guarded stage's record (m.GuardedBy, else
+// m.GuardedStage) has every scenario row its Obligations owe (each platform's row),
+// and every guarded scenario of that stage has a passed row of venue guarded there
+// (with its evidence and, for a real-model entry, not replay), as do the scenarios the
+// index lists under that stage. It returns the built-through the milestone advances to
 // when it is reached, or the problems that refuse it. records holds the story's stage
 // records by stage ID; a stage with no record is neither closed nor guarded.
 func (s Story) Check(x *acceptance.Index, records map[string]*Record) (string, []string) {
@@ -58,28 +89,33 @@ func (s Story) Check(x *acceptance.Index, records map[string]*Record) (string, [
 			out = append(out, fmt.Sprintf("%s refused: %s is not closed (%s): %s", m.Name, stage, refusal, summarize(b)))
 		}
 	}
-	if m.GuardedStage != "" {
-		entry := acceptance.Stage{ID: m.GuardedStage}
-		for _, id := range m.Guarded {
-			entry.Scenarios = append(entry.Scenarios, acceptance.Entry{ID: id})
+	for _, stage := range m.guardedStages() {
+		guarded := m.guardedIn(stage)
+		listed, _ := x.Stage(stage)
+		entry := acceptance.Stage{ID: stage}
+		for _, id := range guarded {
+			// The index entry when listed, so its evidence kind is judged (M3-C-6).
+			e := acceptance.Entry{ID: id}
+			if i := slices.IndexFunc(listed.Scenarios, func(l acceptance.Entry) bool { return l.ID == id }); i >= 0 {
+				e = listed.Scenarios[i]
+			}
+			entry.Scenarios = append(entry.Scenarios, e)
 		}
-		if listed, ok := x.Stage(m.GuardedStage); ok {
-			for _, e := range listed.Scenarios {
-				if !slices.Contains(m.Guarded, e.ID) {
-					entry.Scenarios = append(entry.Scenarios, e)
-				}
+		for _, e := range listed.Scenarios {
+			if !slices.Contains(guarded, e.ID) {
+				entry.Scenarios = append(entry.Scenarios, e)
 			}
 		}
-		if rec := records[m.GuardedStage]; rec == nil {
-			out = append(out, fmt.Sprintf("%s refused: the guarded scenarios have no evidence record %s", m.Name, RecordPath(s.ID, m.GuardedStage)))
+		if rec := records[stage]; rec == nil {
+			out = append(out, fmt.Sprintf("%s refused: the guarded scenarios have no evidence record %s", m.Name, RecordPath(s.ID, stage)))
 		} else {
 			// The owed scenario rows (one per scenario and platform) as well as coverage by
 			// scenario ID: a deleted Windows row is not hidden by its passed Linux row. Only
 			// the scenario rows are read (built false), not the stage's build tables.
-			blockers := Obligations{Scenarios: s.Obligations[m.GuardedStage].Scenarios}.Missing(rec, false)
+			blockers := Obligations{Scenarios: s.Obligations[stage].Scenarios}.Missing(rec, false)
 			blockers = append(blockers, scenarioBlockers(entry, rec, true)...)
 			for _, b := range blockers {
-				out = append(out, fmt.Sprintf("%s refused: guarded scenarios of %s: %s", m.Name, m.GuardedStage, b))
+				out = append(out, fmt.Sprintf("%s refused: guarded scenarios of %s: %s", m.Name, stage, b))
 			}
 		}
 	}
