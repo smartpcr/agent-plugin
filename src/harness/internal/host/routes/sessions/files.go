@@ -3,12 +3,15 @@ package sessions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -25,7 +28,9 @@ const (
 // a prefix are the entries of its directory, under the session's working
 // directory, whose name starts with the prefix's last segment. The directory
 // is opened through an os.Root at the working directory, so neither ".." nor a
-// link leads outside it; a directory is suffixed "/".
+// link leads outside it; a directory is suffixed "/". A prefix naming nothing,
+// a file, or a place outside the working directory has no candidates; any
+// other failure to open or read the directory is returned.
 func WorkspaceFiles(st func() (store.Store, bool)) FileSource { return workspaceFiles{st} }
 
 type workspaceFiles struct{ st func() (store.Store, bool) }
@@ -53,7 +58,7 @@ func listPrefix(cwd, prefix string) ([]string, error) {
 	if clean == "" {
 		clean = "."
 	}
-	if strings.HasPrefix(prefix, "/") || !fs.ValidPath(clean) {
+	if strings.HasPrefix(prefix, "/") || filepath.VolumeName(filepath.FromSlash(prefix)) != "" || !fs.ValidPath(clean) {
 		return []string{}, nil
 	}
 	root, err := os.OpenRoot(cwd)
@@ -61,15 +66,24 @@ func listPrefix(cwd, prefix string) ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	f, err := root.Open(clean)
+	f, err := openDir(root, clean)
 	if err != nil {
-		// A directory that is not there, or not inside cwd, has no candidates.
-		return []string{}, nil
+		if missing(err) || outside(cwd, clean) {
+			return []string{}, nil
+		}
+		return nil, fmt.Errorf("routes/sessions: open %q under the working directory: %w", clean, err)
 	}
 	defer func() { _ = f.Close() }()
-	entries, err := f.ReadDir(maxReadEntries)
-	if err != nil && !errors.Is(err, io.EOF) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("routes/sessions: stat %q under the working directory: %w", clean, err)
+	}
+	if !fi.IsDir() {
 		return []string{}, nil
+	}
+	entries, err := readDir(f, maxReadEntries)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("routes/sessions: read %q under the working directory: %w", clean, err)
 	}
 	out := []string{}
 	for _, e := range entries {
@@ -87,4 +101,32 @@ func listPrefix(cwd, prefix string) ([]string, error) {
 		out = out[:maxCandidates]
 	}
 	return out, nil
+}
+
+// openDir and readDir are the filesystem calls of listPrefix; tests replace
+// them to fail.
+var (
+	openDir = func(r *os.Root, name string) (*os.File, error) { return r.Open(name) }
+	readDir = func(f *os.File, n int) ([]os.DirEntry, error) { return f.ReadDir(n) }
+)
+
+// missing reports an open that found no directory: nothing there, or a file
+// where a directory was named.
+func missing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// outside reports that name, under cwd, resolves through a link to a place
+// outside cwd: the os.Root refused it, which is no candidates, not a failure.
+func outside(cwd, name string) bool {
+	base, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(cwd, filepath.FromSlash(name)))
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel)
 }

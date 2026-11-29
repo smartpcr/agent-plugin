@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -215,6 +216,24 @@ func TestCompletions(t *testing.T) {
 	if code, body = get("/sessions/s1/completions/other"); code != http.StatusNotFound {
 		t.Fatalf("other: %d %s", code, body)
 	}
+
+	// A file source that fails to read is a logged 500, not an empty list.
+	var logged []string
+	d.Files = func() (sessions.FileSource, bool) { return failingFiles{}, true }
+	d.Log = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	routes = table(t, r, d, access.Stores{Sessions: query.New(st)}, nil)
+	if code, body = get("/sessions/s1/completions/file?q=sub/"); code != http.StatusInternalServerError || strings.Contains(body, "<li>") {
+		t.Fatalf("failing file source: %d %s, want 500", code, body)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "permission denied") {
+		t.Fatalf("failing file source logged %q", logged)
+	}
+}
+
+type failingFiles struct{}
+
+func (failingFiles) Files(context.Context, session.ID, string) ([]string, error) {
+	return nil, &fs.PathError{Op: "open", Path: "sub", Err: fs.ErrPermission}
 }
 
 type stubPrompt struct{}
