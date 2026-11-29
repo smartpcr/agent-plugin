@@ -18,6 +18,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
@@ -44,15 +47,61 @@ func provided[T any](_ T, err error) error { return err }
 // which loads the frame loader, is drawn.
 const framedTag = "dsh-audit"
 
-// pages are the bodies the product draws over the tree, in en and zh: the full
-// page with ui.shell, ui.theme and ui.brand loaded through their components, a
-// framed island's frame document, and each kit icon through its registered view.
+// auditSession is the session the audit opens, so the session page, where the
+// transcript and its approvals are drawn, is audited as well as the home page.
+const auditSession = "s1"
+
+// seedSession creates auditSession in st with one user and one assistant
+// message, so its page draws a transcript.
+func seedSession(t *testing.T, root *cordis.Context, st *memstore.Store) {
+	t.Helper()
+	ctx := context.Background()
+	h, err := session.NewService(root, st, session.Config{}).Create(ctx, nil,
+		session.CreateOptions{Header: session.Header{ID: auditSession, Cwd: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, draft := range []func() (event.Draft, error){
+		func() (event.Draft, error) {
+			m, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("hello"))
+			if err != nil {
+				return event.Draft{}, err
+			}
+			return event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+		},
+		func() (event.Draft, error) {
+			m, err := vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.TextBlock("hi"))
+			if err != nil {
+				return event.Draft{}, err
+			}
+			return event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})
+		},
+	} {
+		d, err := draft()
+		if err == nil {
+			_, err = h.Append(ctx, d)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pages are the bodies the product draws over the tree, in en and zh: every
+// web.Page route (home and a seeded session's page, with its transcript) with
+// ui.shell, ui.theme and ui.brand loaded through their components, a framed
+// island's frame document, and each kit icon through its registered view.
 func pages(t *testing.T) []string {
 	t.Helper()
-	q := query.New(memstore.New())
+	st := memstore.New()
+	q := query.New(st)
 	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q},
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
 	root := testkit.Tree(t)
+	seedSession(t, root, st)
 	apply := func(name string, fn func(*cordis.Context) error, inject ...string) {
 		t.Helper()
 		f, err := root.Apply(name, fn, inject...)
@@ -106,7 +155,7 @@ func pages(t *testing.T) []string {
 
 	var out []string
 	for _, lang := range ui.Langs {
-		for _, target := range []string{"/", shell.FramePath(framedTag)} {
+		for _, target := range []string{"/", "/sessions/" + auditSession, shell.FramePath(framedTag)} {
 			req := httptest.NewRequest(http.MethodGet, target, nil)
 			req.Header.Set("Accept-Language", lang)
 			rec := httptest.NewRecorder()
