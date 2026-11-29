@@ -1,0 +1,8 @@
+{{- /* The shortcut help's list (DH-D-UIKIT-8): one row per command, its default
+chord drawn as keycaps. */ -}}
+
+{{define "keyhelp/list"}}<table class="k-keyhelp"><thead><tr><th scope="col">{{template "kit/text" .Command}}</th><th scope="col">{{template "kit/text" .Keys}}</th></tr></thead><tbody>
+{{- range .Rows}}<tr data-command="{{.ID}}"><th scope="row">{{template "kit/text" .Label}}</th><td>
+{{- if .Keys}}<kbd class="k-keys">{{range $i, $k := .Keys}}{{if $i}}+{{end}}<kbd>{{$k}}</kbd>{{end}}</kbd>
+{{- else}}{{template "kit/text" $.Unbound}}{{end}}</td></tr>{{end -}}
+</tbody></table>{{end}}

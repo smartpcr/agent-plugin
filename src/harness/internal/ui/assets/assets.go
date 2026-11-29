@@ -80,10 +80,26 @@ const (
 	// Style is the one stylesheet (ui.theme, C73): the cascade layers reset,
 	// tokens, base, kit, feature and user, its colours all tokens.
 	Style = "style.css"
+	// The kit's widget islands (C72, DH-D-UIKIT-4), one small ES module each,
+	// whose default export is the custom element's class.
+	KitDialog   = "kit/dialog.js"
+	KitMenu     = "kit/menu.js"
+	KitTabs     = "kit/tabs.js"
+	KitTip      = "kit/tip.js"
+	KitCombobox = "kit/combobox.js"
+	// KitDock is the frame's island (DH-D-UIKIT-5): ui/dock's stored widths and
+	// the modal navigation drawer.
+	KitDock = "kit/dock.js"
 )
 
 // Sprites are the tree's sprite files.
 var Sprites = []string{Glyphs, Artwork}
+
+// KitModules are the kit's widget island modules.
+var KitModules = []string{KitCombobox, KitDialog, KitDock, KitMenu, KitTabs, KitTip}
+
+// KitModuleLimit is the most bytes a kit island module may hold (DH-D-UIKIT-4).
+const KitModuleLimit = 4096
 
 // HTMXVersion is the vendored htmx release.
 const HTMXVersion = "2.0.11"
@@ -104,7 +120,7 @@ var manifest = []Row{
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Keys, Hash: "f78db105f33c541d296ba71c8a8bdaf465a03625bbab9845c352c7f3616fbf59", Bytes: 3834, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "eae040bb10efc7a63b9da7c856a633c58205e207646fa9f779f66a9263becde6", Bytes: 16362, Source: "dsh", Version: "4", Licence: "MIT"},
-	{Path: Style, Hash: "50b145ba934e66537528ec5005dab2972ba2253487103ce195b55b2d88e08094", Bytes: 13981, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Style, Hash: "caba192755badac577fbcb995b1651fdb081f0acc03e973ce23ef0a7cd407cb2", Bytes: 16593, Source: "dsh", Version: "2", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

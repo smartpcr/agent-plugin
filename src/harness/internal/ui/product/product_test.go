@@ -192,13 +192,39 @@ func TestEmbeddedTreeIsCompleteAndUnderBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("embedded tree: %d bytes of %d", size, product.MaxEmbeddedBytes)
+	m, err := product.ManifestBytes(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals, err := product.Measure(tree, rows)
+	if err != nil || totals.Files != size || totals.Manifest != m || totals.Total() != size+m {
+		t.Fatalf("Measure = %+v, %v; want files %d and manifest %d", totals, err, size, m)
+	}
+	t.Logf("embedded tree: files %d bytes, manifest %d bytes, %d of %d", totals.Files, totals.Manifest, totals.Total(), product.MaxEmbeddedBytes)
 	if product.MaxEmbeddedBytes != 2_097_152 {
 		t.Errorf("MaxEmbeddedBytes = %d; raising it above 2 MiB needs a recorded reason (DH-ADR-WEBAPP-7)", product.MaxEmbeddedBytes)
 	}
 
+	// At the budget the padded copy passes; one byte over, it fails for its
+	// size alone, the manifest's own bytes counted.
+	for _, total := range []int64{product.MaxEmbeddedBytes, product.MaxEmbeddedBytes + 1} {
+		padded, all, loads := padTo(t, tree, rows, total)
+		err = product.Audit(padded, all, append(drawn, loads)...)
+		switch {
+		case total <= product.MaxEmbeddedBytes && err != nil:
+			t.Errorf("padded to %d: %v", total, err)
+		case total > product.MaxEmbeddedBytes && (!errors.Is(err, product.ErrOverBudget) || strings.Count(err.Error(), "\n") != 0):
+			t.Errorf("padded to %d: %v, want only %v", total, err, product.ErrOverBudget)
+		}
+	}
+}
+
+// padTo copies tree with a pad.bin and its row sized so the files and the
+// manifest total exactly total bytes, and a page body that loads pad.bin.
+func padTo(t *testing.T, tree fs.FS, rows []assets.Row, total int64) (fstest.MapFS, []assets.Row, string) {
+	t.Helper()
 	padded := fstest.MapFS{}
-	err = fs.WalkDir(tree, ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(tree, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -209,16 +235,29 @@ func TestEmbeddedTreeIsCompleteAndUnderBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pad := make([]byte, product.MaxEmbeddedBytes+1-size)
-	padded["pad.bin"] = &fstest.MapFile{Data: pad}
-	row := assets.Row{Path: "pad.bin", Hash: assets.Sum(pad), Bytes: int64(len(pad)), Source: "dsh", Version: "1", Licence: "MIT"}
-	if got, err := product.Size(padded); err != nil || got != product.MaxEmbeddedBytes+1 {
-		t.Fatalf("padded size = %d, %v; want %d", got, err, product.MaxEmbeddedBytes+1)
+	size, err := product.Size(tree)
+	if err != nil {
+		t.Fatal(err)
 	}
-	err = product.Audit(padded, append(rows, row), append(drawn, `<link rel="preload" href="`+row.URL()+`">`)...)
-	if !errors.Is(err, product.ErrOverBudget) || strings.Count(err.Error(), "\n") != 0 {
-		t.Errorf("padded tree: %v, want only %v", err, product.ErrOverBudget)
+	// The pad's row holds its length, so its length and the manifest's settle
+	// together.
+	var n int64
+	for range 8 {
+		pad := make([]byte, n)
+		all := append(append([]assets.Row(nil), rows...),
+			assets.Row{Path: "pad.bin", Hash: assets.Sum(pad), Bytes: n, Source: "dsh", Version: "1", Licence: "MIT"})
+		m, err := product.ManifestBytes(all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size+n+m == total {
+			padded["pad.bin"] = &fstest.MapFile{Data: pad}
+			return padded, all, `<link rel="preload" href="` + all[len(all)-1].URL() + `">`
+		}
+		n = total - size - m
 	}
+	t.Fatalf("no pad reaches %d bytes", total)
+	return nil, nil, ""
 }
 
 //go:embed testdata/stray
@@ -410,17 +449,49 @@ func TestAuditRefuses(t *testing.T) {
 	}
 }
 
-// An SVG's namespace declaration is a name, not an address, so it passes.
-func TestNamespaceIsNotAnExternalURL(t *testing.T) {
-	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></svg>`)
-	tree := fstest.MapFS{"a.svg": {Data: svg}}
-	rows := rowsOf(t, tree)
-	if err := product.Audit(tree, rows, `<img src="`+rows[0].URL()+`">`); err != nil {
-		t.Error(err)
+// The SVG, XLink and XHTML namespace declarations are the only http:// a body
+// may hold; any other http:// or https://, a namespace name used anywhere but
+// in an xmlns declaration included, fails.
+func TestOnlyNamespaceDeclarationsMayNameHTTP(t *testing.T) {
+	audit := func(body string) error {
+		tree := fstest.MapFS{"a.svg": {Data: []byte(body)}}
+		rows := rowsOf(t, tree)
+		return product.Audit(tree, rows, `<img src="`+rows[0].URL()+`">`)
 	}
-	tree["a.svg"] = &fstest.MapFile{Data: append(svg, []byte(`<!-- see http://example.com -->`)...)}
-	rows = rowsOf(t, tree)
-	if err := product.Audit(tree, rows, `<img src="`+rows[0].URL()+`">`); err == nil || !strings.Contains(err.Error(), "external URL") {
-		t.Errorf("an SVG naming http://example.com: %v", err)
+	for _, ok := range []string{
+		`<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink="http://www.w3.org/1999/xlink"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"></div></foreignObject></svg>`,
+		`<svg xmlns:h = "http://www.w3.org/1999/xhtml"></svg>`,
+		`<svg xmlns="http&#58;//www.w3.org/2000/svg"></svg>`,
+	} {
+		if err := audit(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		`<svg xmlns="http://www.w3.org/2000/svg"><!-- see http://example.com --></svg>`,
+		`<svg xmlns="http://example.com/ns"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svgx"></svg>`,
+		`<svg xmlns="https://www.w3.org/2000/svg"></svg>`,
+		`<svg><a href="http://www.w3.org/1999/xlink">x</a></svg>`,
+		`<svg data-ns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg" data-xmlns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg" data-xmlns:x="http://www.w3.org/1999/xlink"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><!-- xmlns="http://www.w3.org/2000/svg" --></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><text>xmlns="http://www.w3.org/1999/xhtml"</text></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><![CDATA[ xmlns:h="http://www.w3.org/1999/xhtml" ]]></svg>`,
+		`<?pi xmlns="http://www.w3.org/2000/svg"?><svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><text>http&#58;//example.com</text></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"`,
+	} {
+		if err := audit(bad); err == nil || !strings.Contains(err.Error(), "a.svg names an external URL") {
+			t.Errorf("%s: audit = %v, want an external URL", bad, err)
+		}
+	}
+	tree := fstest.MapFS{"a.js": {Data: []byte(`// xmlns="http://www.w3.org/2000/svg"`)}}
+	rows := rowsOf(t, tree)
+	if err := product.Audit(tree, rows, `<script src="`+rows[0].URL()+`"></script>`); err == nil || !strings.Contains(err.Error(), "a.js names an external URL") {
+		t.Errorf("a.js: audit = %v, want an external URL", err)
 	}
 }

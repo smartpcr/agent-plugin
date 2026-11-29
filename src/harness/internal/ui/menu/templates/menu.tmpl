@@ -1,0 +1,36 @@
+{{- /* The kit's composite widgets (C72, DH-D-UIKIT-4). Each validates its data
+first and draws its island's element around complete markup that works without
+the module. */ -}}
+
+{{define "menu/request"}}<form class="k-action" method="{{.FormMethod}}" action="{{.Path}}" data-route="{{.Route}}"
+{{- if .IsPost}} hx-post="{{.Path}}"{{else}} hx-get="{{.Path}}"{{end}}
+{{- if .Target}} hx-target="{{.Target}}"{{end}}
+{{- if .Swap}} hx-swap="{{.Swap}}"{{end}}
+{{- if .Confirm}} data-confirm="{{.Confirm}}"{{end}}>
+{{- if .IsPost}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end}}
+
+{{define "menu/item"}}{{if .Separator}}<li role="separator"></li>
+{{- else if .Blocked}}<li role="none"><button type="button" role="menuitem" class="k-menu-item" id="{{.ID}}" aria-disabled="true" aria-describedby="{{.ReasonID}}">{{template "kit/text" .Label}}</button><span class="k-reason" id="{{.ReasonID}}">{{template "kit/text" .Reason}}</span></li>
+{{- else if .Href}}<li role="none"><a role="menuitem" class="k-menu-item" id="{{.ID}}" href="{{.Href}}">{{template "kit/text" .Label}}</a></li>
+{{- else}}<li role="none">{{template "menu/request" .Do}}<button type="submit" role="menuitem" class="k-menu-item" id="{{.ID}}">{{template "kit/text" .Label}}</button></form></li>
+{{- end}}{{end}}
+
+{{define "menu/menu"}}{{check .}}<k-menu class="k-menu" data-island><button type="button" class="k-button" id="{{.OpenID}}" data-variant="ghost" data-size="md" popovertarget="{{.ID}}" aria-haspopup="menu" aria-expanded="false" aria-controls="{{.ID}}">{{template "kit/text" .Label}}</button>
+{{- /* */ -}}
+<div class="k-menu-pop" id="{{.ID}}" popover><ul role="menu" aria-labelledby="{{.OpenID}}">{{range .Items}}{{template "menu/item" .}}{{end}}</ul></div></k-menu>{{end}}
+
+{{define "menu/tabs"}}{{check .}}{{$sel := .Selected}}<k-tabs class="k-tabs" data-island><div role="tablist" class="k-tablist" id="{{.ID}}" aria-label="{{template "kit/text" .Label}}">
+{{- range $i, $t := .Tabs}}<a role="tab" class="k-tab" id="{{.ID}}" href="{{.Href}}" aria-controls="{{.PanelID}}" aria-selected="{{eq $i $sel}}">{{template "kit/text" .Label}}</a>{{end -}}
+</div>
+{{- range $i, $t := .Tabs}}<div role="tabpanel" class="k-tabpanel" id="{{.PanelID}}" aria-labelledby="{{.ID}}"{{if ne $i $sel}} hidden{{end}}>{{.Panel.HTML}}</div>{{end -}}
+</k-tabs>{{end}}
+
+{{define "menu/picklist"}}{{check .}}<k-combobox class="k-pick" data-island><form class="k-pick-filter" method="get" action="{{.Filter}}"><label class="k-field-label" id="{{.LabelID}}" for="{{.InputID}}">{{template "kit/text" .Label}}</label>
+{{- /* */ -}}
+<input type="text" class="k-input" id="{{.InputID}}" name="q" value="{{.Query}}" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="true" aria-controls="{{.ListID}}" hx-get="{{.Filter}}" hx-trigger="input changed delay:200ms" hx-target="#{{.ListID}}" hx-select="#{{.ListID}}" hx-swap="outerHTML">
+{{- /* */ -}}
+<button type="submit" class="k-button" id="{{.ID}}-filter" data-variant="outline" data-size="sm" data-pick-filter>{{template "kit/text" .FilterLabel}}</button></form>
+{{- template "menu/request" .Choose -}}
+<div role="listbox" class="k-listbox" id="{{.ListID}}" aria-labelledby="{{.LabelID}}" data-results="{{template "kit/text" .ResultsText}}">
+{{- range $i, $o := .Options}}<button type="submit" role="option" class="k-option" id="{{$.OptionID $i}}" name="{{$.Name}}" value="{{.Value}}" aria-selected="false">{{template "kit/text" .Label}}</button>{{end -}}
+</div></form></k-combobox>{{end}}
