@@ -10,6 +10,8 @@
 #                      (TC-03a, TC-03s).
 #   route_pipeline     Stage 2.2: route contract and request pipeline (TC-01a,
 #                      TC-02a, TC-02s, TC-02g, TC-01s, TC-10s).
+#   stream_hub         Stage 2.5: stream hub tabs and interests (DH-T-API-14..19,
+#                      TC-04a, TC-10s).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
 # self-provisioned: service:loopback-http is the M2 listener tests' own
@@ -206,3 +208,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-access-decisions-$(image)
+
+  - job: stream_hub
+    displayName: DH-S-19 stream hub tabs and interests (DH-T-API-14..19, TC-04a, TC-10s)
+    timeoutInMinutes: 20
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_hub_tabs_and_interests$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-stream-hub.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Events_once_and_in_order_with_slot_replacement Fifth_stream_parks_the_oldest Renderer_failure_never_stalls_the_cursor Interest_cap_and_tab_grace Stream_imports_only_the_root_UI_contract; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_hub_tabs_and_interests/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Stream hub tabs and interests scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-stream-hub-$(image)
