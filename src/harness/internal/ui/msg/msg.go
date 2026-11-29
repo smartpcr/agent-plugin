@@ -262,8 +262,8 @@ const (
 // The inline approval and the session grant (Stage 4.7, C81): the approval's
 // title (taking the tool), its answers (allow-for-session taking the subject),
 // the question's answer, the settled row (taking what settled it), the grant notices (taking
-// the subject; ended also the reason), the grant strip's name, its empty state
-// and the revoke button.
+// the subject; ended also the reason, one of the GrantEnd* labels), the grant
+// strip's name, its empty state and the revoke button.
 const (
 	InteractionApproval     Key = "interaction.approval"
 	InteractionAllowOnce    Key = "interaction.allow-once"
@@ -284,6 +284,10 @@ const (
 	GrantStrip              Key = "grant.strip"
 	GrantNone               Key = "grant.none"
 	GrantRevoke             Key = "grant.revoke"
+	GrantEndRevoked         Key = "grant.end.revoked"
+	GrantEndSessionEnded    Key = "grant.end.session-ended"
+	GrantEndHostStopped     Key = "grant.end.host-stopped"
+	GrantEndPolicyChanged   Key = "grant.end.policy-changed"
 )
 
 // The product mark's link in #header (Stage 3.12, C74), taking the product name.
@@ -377,6 +381,7 @@ var keys = []Key{
 	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
 	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
 	GrantCreated, GrantEnded, GrantStrip, GrantNone, GrantRevoke,
+	GrantEndRevoked, GrantEndSessionEnded, GrantEndHostStopped, GrantEndPolicyChanged,
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
