@@ -143,6 +143,7 @@ type Service struct {
 	current  *Snapshot                 // applied by the running tree and settled
 	desired  *Snapshot                 // accepted: validated and on disk
 	seq      uint64                    // the accept order of snapshots
+	starts   uint64                    // the start order of applications
 	apps     map[uint64][]*application // in flight, per goroutine, innermost last
 	settled  []*application            // complete, not yet resolved into Current
 	rejected string
@@ -240,12 +241,17 @@ func (s *Service) Desired() *Snapshot {
 	return s.desired
 }
 
-// Applied is the snapshot whose composed tree the running tree holds: Current
-// when the loader's tree is Current's, else the newest application already
-// started whose tree the loader has published (being reconciled, or settled and
-// not yet resolved). A snapshot only accepted, waiting for the loader, is never
-// Applied, so who supplied a live entry (Report.Index) is read from the
-// composition that put it there. Current when none matches (a runtime edit).
+// Applied is the snapshot whose composed tree the running tree holds, told apart
+// by what the loader has done, not by the tree's shape alone: two snapshots may
+// compose the same entries while different layers supply them. It is the newest
+// snapshot the loader has told of as settled (Current, or a complete application
+// not yet resolved) whose tree the loader holds; failing that, the application
+// started first among those still in flight whose tree the loader holds, which is
+// the one holding the loader, the loader reconciling in the order applications
+// reach it. A snapshot only accepted, or queued behind another application, is
+// therefore never Applied, so who supplied a live entry (Report.Index) is read
+// from the composition that put it there. Current when none matches (a runtime
+// edit).
 func (s *Service) Applied() *Snapshot {
 	if s.opts.Loader == nil {
 		return s.Current()
@@ -253,13 +259,20 @@ func (s *Service) Applied() *Snapshot {
 	running := s.opts.Loader.Snapshot()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var told *Snapshot
 	if composes(running, s.current.Report.Tree) {
-		return s.current
+		told = s.current
 	}
-	var pick *Snapshot
+	var first *application
 	consider := func(app *application) {
-		if (pick == nil || app.snap.seq > pick.seq) && composes(running, app.snap.Report.Tree) {
-			pick = app.snap
+		switch {
+		case !composes(running, app.snap.Report.Tree):
+		case app.complete:
+			if told == nil || app.snap.seq > told.seq {
+				told = app.snap
+			}
+		case first == nil || app.started < first.started:
+			first = app
 		}
 	}
 	for _, stack := range s.apps {
@@ -270,10 +283,13 @@ func (s *Service) Applied() *Snapshot {
 	for _, app := range s.settled {
 		consider(app)
 	}
-	if pick == nil {
-		return s.current
+	switch {
+	case told != nil:
+		return told
+	case first != nil:
+		return first.snap
 	}
-	return pick
+	return s.current
 }
 
 // Pending reports whether an accepted snapshot is not yet effective.
@@ -499,13 +515,15 @@ func (s *Service) settle() error {
 // told of its settled reconciliation or ApplyLayers returned.
 type application struct {
 	snap     *Snapshot
+	started  uint64 // the start order of applications
 	complete bool
 }
 
 // startLocked registers an application of the desired snapshot on goroutine g;
 // s.mu is held.
 func (s *Service) startLocked(g uint64) *application {
-	app := &application{snap: s.desired}
+	s.starts++
+	app := &application{snap: s.desired, started: s.starts}
 	s.apps[g] = append(s.apps[g], app)
 	return app
 }
