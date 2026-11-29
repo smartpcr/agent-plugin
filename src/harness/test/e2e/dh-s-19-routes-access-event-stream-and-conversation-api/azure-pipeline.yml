@@ -23,6 +23,10 @@
 #                      Stage 2.11: guarded shared machine state scenario, gate
 #                      variant (DH-E-STORAGE-1 planning and never-skip, TC-07b)
 #                      and the entry refusal golden.
+#   manual_checks_record
+#                      Stage 2.12: DH-S-19 close protocol golden, the TC-26m
+#                      walk records (state-relative) and the live built check;
+#                      the browser preflight contract runs on every host.
 #   lab_wsl_storage1   Stage 2.11: DH-E-STORAGE-1 on the WSL lane pool with the
 #                      tester's Claude Code sign-in (parameter lab=true; variable
 #                      group dsh-lab-wsl-storage1); a replay run never counts.
@@ -445,6 +449,42 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-guarded-shared-state-$(image)
+
+  - job: manual_checks_record
+    displayName: DH-S-19 manual checks and stage record (TC-26m)
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-manual-checks-record.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Close_refuses_a_record_still_open Reconnect_walk_recorded Forgery_walk_recorded Built_check_over_the_live_record; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Manual checks and stage record scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-manual-checks-record-$(image)
 
   - job: lab_wsl_storage1
     displayName: lab (WSL lane, Claude Code sign-in) DH-E-STORAGE-1
