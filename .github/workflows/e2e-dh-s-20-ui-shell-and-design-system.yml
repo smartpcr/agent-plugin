@@ -18,6 +18,9 @@
 #   contribution-points Stage 3.6: a second writer of a One region fails at load,
 #                      and a feature's #nav item leaves with it (Epoch, render and
 #                      one stream replacement; DH-T-UICORE, TC-08a).
+#   icons-and-product-mark Stage 3.12: every icon used is in the sprite (TC-14a)
+#                      and the header shows the name dsh and the neutral mark,
+#                      equal to ui/brand/testdata/header.golden (TC-08g).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -240,5 +243,45 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-contribution-points-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  icons-and-product-mark:
+    name: DH-S-20 icons and product mark (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Icons and product mark (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-icons-and-product-mark-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_icons_and_product_mark$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Every_icon_used_is_in_the_sprite Header_shows_the_product_name; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_icons_and_product_mark/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-icons-and-product-mark-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
