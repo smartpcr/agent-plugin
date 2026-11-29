@@ -350,6 +350,48 @@ func TestGuardedScenariosFindTheDriverOnPath(t *testing.T) {
 	}
 }
 
+// The inputs gate installs the committed editor and resolves
+// DSH_SCENARIO_FS3_EDITOR on the scenario child's PATH, before any build and
+// with no editor on the lane's PATH; an editor that does not resolve still
+// fails naming service:git-and-editor.
+func TestGuardedInputsResolveTheCommittedEditorWithoutAHostInstall(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs3 := acceptance.Scenario{ID: "DH-E-FS-3", Test: "TestTwoProcessesAndAnEditorChangeOneFile", File: "src/harness/internal/testkit/scenarios/fs_two_process_scenario_test.go"}
+	for _, tc := range []struct {
+		editor  string
+		resolve bool
+	}{{"dsh-fs3-editor", true}, {"no-such-fs3-editor", false}} {
+		t.Run(tc.editor, func(t *testing.T) {
+			scratch := t.TempDir()
+			// The lane's PATH holds no editor: only the scenario bin directory can.
+			c := &Config{Root: root, Environ: []string{"PATH=" + t.TempDir(), "DSH_SCENARIO_FS3_EDITOR=" + tc.editor}}
+			g := &guardedRun{scratch: scratch, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{fs3}}}
+			var buf bytes.Buffer
+			err := g.inputs(context.Background(), c, &buf)
+			if err == nil {
+				t.Fatal("inputs passed with the other FS-3 inputs unset")
+			}
+			failed := strings.Contains(err.Error(), "service:git-and-editor")
+			if failed == tc.resolve {
+				t.Errorf("DSH_SCENARIO_FS3_EDITOR=%s: editor failure %v, want %v: %v", tc.editor, failed, !tc.resolve, err)
+			}
+			if !strings.Contains(buf.String(), filepath.Join(scratch, "bin")) {
+				t.Errorf("inputs did not install the editor into the scenario bin directory:\n%s", buf.String())
+			}
+			if g.driver = filepath.Join(scratch, "bin", driverName); tc.resolve {
+				env := g.scenarioEnv(c)
+				path := env[slices.IndexFunc(env, func(e string) bool { return envKey(e) == envKey("PATH=") })]
+				if _, err := lookPathIn(tc.editor, strings.TrimPrefix(path, "PATH=")); err != nil {
+					t.Errorf("the scenario child's PATH does not resolve the editor inputs resolved: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // The committed editor script for this OS is installed into the driver's bin
 // directory, executable, byte for byte (DSH_SCENARIO_FS3_EDITOR names it).
 func TestGuardedBuildInstallsTheEditorScript(t *testing.T) {

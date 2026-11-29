@@ -380,7 +380,7 @@ func DeleteBegin(ctx context.Context, root, id string) (Progress, error) {
 	wait, cancel := context.WithTimeout(ctx, TurnWait)
 	defer cancel()
 	err = procwait.Poll(wait, func() bool {
-		data, err := os.ReadFile(progressPath(root, id))
+		data, err := readRecord(progressPath(root, id))
 		if err == nil && json.Unmarshal(data, &p) == nil {
 			return true
 		}
@@ -405,14 +405,22 @@ const ChunkPace = 250 * time.Millisecond
 
 // DeleteWorker deletes id in chunks of WorkerChunk and keeps deleting until it
 // is killed or the deletion finishes. After every committed chunk it rewrites
-// the progress file (delete-begin returns on the first) and waits ChunkPace.
+// the progress file (delete-begin returns on the first) and waits ChunkPace. A
+// progress write that fails ends the deletion with that error (written to the
+// worker's log by its caller) rather than deleting on with the record stale.
 func DeleteWorker(ctx context.Context, root, id string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var werr error
 	restore := sqlite.E2ESetAfterDeleteChunk(func(sid string, deleted int64) {
 		if sid != id || werr != nil {
 			return
 		}
-		werr = writeJSON(progressPath(root, id), Progress{Session: id, Pid: os.Getpid(), Deleted: deleted})
+		if werr = writeJSON(progressPath(root, id), Progress{Session: id, Pid: os.Getpid(), Deleted: deleted}); werr != nil {
+			werr = fmt.Errorf("delete worker progress after %d events: %w", deleted, werr)
+			cancel()
+			return
+		}
 		t := time.NewTimer(ChunkPace)
 		defer t.Stop()
 		select {

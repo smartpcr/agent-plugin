@@ -213,7 +213,7 @@ func TestInterruptedChunkedDeleteFinishesOnReopen(t *testing.T) {
 	defer cancel()
 	first := progressOf(t, root, large)
 	// The worker keeps deleting after delete-begin returns: its progress moves.
-	procwait.Until(wait, t, func() bool { return progressOf(t, root, large).Deleted > first.Deleted })
+	untilProgress(wait, t, root, large, func(p Progress) bool { return p.Deleted > first.Deleted })
 	kout := runDriver(t, ExitOK, drv, "kill", "--home", root, "--proc", "host")
 	if !strings.Contains(kout, "worker="+wm[1]) {
 		t.Fatalf("kill did not kill worker %s: %q", wm[1], kout)
@@ -382,11 +382,23 @@ func runDriver(t *testing.T, code int, drv string, args ...string) string {
 func progressOf(t *testing.T, root, id string) Progress {
 	t.Helper()
 	var p Progress
-	data, err := os.ReadFile(progressPath(root, id))
+	data, err := readRecord(progressPath(root, id))
 	if err == nil {
 		_ = json.Unmarshal(data, &p)
 	}
 	return p
+}
+
+// untilProgress waits until fact holds of the delete worker's progress of id
+// and fails, naming the last progress read and the worker's log, if it does
+// not: a worker that stopped writing progress says why there.
+func untilProgress(ctx context.Context, t *testing.T, root, id string, fact func(Progress) bool) {
+	t.Helper()
+	var last Progress
+	if err := procwait.Poll(ctx, func() bool { last = progressOf(t, root, id); return fact(last) }); err != nil {
+		log, lerr := os.ReadFile(filepath.Join(StateDir(root), "delete-"+id+".log"))
+		t.Fatalf("delete worker progress of %s: %v; last %+v; worker log (%v):\n%s", id, err, last, lerr, log)
+	}
 }
 
 // Kill is idempotent only where it is confirmed: a record of a pid with no
@@ -835,6 +847,121 @@ func TestCommittedEditorScriptSavesUntilStopped(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(work, ".*")); len(left) != 0 {
 		t.Errorf("the editor left %v", left)
+	}
+}
+
+// setContention sets Contention for one test.
+func setContention(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := Contention
+	Contention = d
+	t.Cleanup(func() { Contention = was })
+}
+
+// A save the platform refuses for good is returned at once, not swallowed:
+// on POSIX a directory that refuses the rename (EACCES, never contended); on
+// Windows a read-only file (access denied, which contention also reports) is
+// returned once Contention of consecutive refusals has passed. Nothing is
+// logged for a save that did not land.
+func TestEditReturnsARenameThePlatformRefuses(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("root renames in a read-only directory")
+	}
+	setContention(t, 200*time.Millisecond)
+	work := t.TempDir()
+	file, logPath, stop := filepath.Join(work, "f.txt"), filepath.Join(t.TempDir(), "saves.log"), filepath.Join(work, "stop")
+	if err := os.WriteFile(file, []byte("anchor\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Chmod(file, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(file, 0o600) })
+	} else {
+		// The temporary file already exists, so only the rename needs the
+		// directory's write permission.
+		if err := os.WriteFile(filepath.Join(work, ".f.txt.fs3-edit"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(work, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(work, 0o700) })
+	}
+	done := make(chan error, 1)
+	go func() { done <- Edit(file, logPath, stop) }()
+	wait, cancel := context.WithTimeout(t.Context(), stepWithin)
+	defer cancel()
+	var err error
+	select {
+	case err = <-done:
+	case <-wait.Done():
+		t.Fatal("Edit kept saving a file whose rename the platform refuses")
+	}
+	if err == nil || !strings.Contains(err.Error(), "saving "+file) {
+		t.Fatalf("Edit = %v, want the refused save of %s", err, file)
+	}
+	if contended(errors.Unwrap(err)) != (runtime.GOOS == "windows") || (runtime.GOOS != "windows") == strings.Contains(err.Error(), "refused for over") {
+		t.Errorf("Edit = %v: on %s the refusal is classified wrongly", err, runtime.GOOS)
+	}
+	if b, _ := os.ReadFile(logPath); len(b) != 0 {
+		t.Errorf("a refused save was logged: %q", b)
+	}
+}
+
+// writeJSON's rename over a record a reader holds open (on Windows, refused
+// with a contention error while the reader has it) is retried until the
+// reader lets go, so a delete worker's progress never freezes on a racing
+// reader; the new record is whole.
+func TestWriteJSONRetriesARenameARacingReaderHolds(t *testing.T) {
+	setContention(t, stepWithin)
+	path := progressPath(newHome(t), "s")
+	if err := writeJSON(path, Progress{Session: "s", Pid: 1, Deleted: 1}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- writeJSON(path, Progress{Session: "s", Pid: 1, Deleted: 2}) }()
+	wait, cancel := context.WithTimeout(t.Context(), stepWithin)
+	defer cancel()
+	// Either the rename landed (POSIX) or it is being retried: its temporary
+	// file waits beside the record.
+	var finished error
+	held := false
+	procwait.Until(wait, t, func() bool {
+		select {
+		case finished = <-done:
+			return true
+		default:
+		}
+		tmps, _ := filepath.Glob(path + ".*.tmp")
+		held = len(tmps) > 0
+		return held
+	})
+	if runtime.GOOS == "windows" && !held {
+		t.Errorf("the rename over a held record landed at once (%v): no contention was exercised", finished)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if held {
+		select {
+		case finished = <-done:
+		case <-wait.Done():
+			t.Fatal("writeJSON did not finish after the reader let go")
+		}
+	}
+	if finished != nil {
+		t.Fatalf("writeJSON over a held record: %v", finished)
+	}
+	data, err := readRecord(path)
+	var p Progress
+	if err != nil || json.Unmarshal(data, &p) != nil || p.Deleted != 2 {
+		t.Fatalf("the record after the retried rename: %q %v", data, err)
 	}
 }
 

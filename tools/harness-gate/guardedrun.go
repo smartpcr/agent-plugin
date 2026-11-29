@@ -246,6 +246,26 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 		return "", false
 	}
 	var errs []error
+	// The committed editor goes into the scenario bin directory before any
+	// program input is resolved, so DSH_SCENARIO_FS3_EDITOR resolves on the
+	// PATH the scenario child gets, with no editor installed on the host.
+	path := g.scenarioPath(c)
+	installed := false
+	install := func() error {
+		if installed {
+			return nil
+		}
+		if err := os.MkdirAll(g.binDir(), 0o700); err != nil {
+			return err
+		}
+		editor, err := installEditor(c.Root, g.binDir())
+		if err != nil {
+			return err
+		}
+		installed = true
+		fmt.Fprintf(w, "inputs: %s installed at %s\n", editorName, editor)
+		return nil
+	}
 	for _, s := range g.plan.Scenarios {
 		src, err := os.ReadFile(filepath.Join(c.Root, filepath.FromSlash(s.File)))
 		if err != nil {
@@ -264,7 +284,9 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 		for _, n := range names {
 			if service, ok := guarded.Programs[n]; ok {
 				if v, set := lookup(n); set && strings.TrimSpace(v) != "" {
-					if _, err := exec.LookPath(v); err != nil {
+					if err := install(); err != nil {
+						errs = append(errs, fmt.Errorf("%s: %s preflight failed: installing the committed %s: %v", s.ID, service, editorName, err))
+					} else if _, err := lookPathIn(v, path); err != nil {
 						errs = append(errs, fmt.Errorf("%s: %s preflight failed: %s=%s does not resolve to a program: %v", s.ID, service, n, v, err))
 					}
 				} else {
@@ -331,7 +353,7 @@ func (g *guardedRun) build(ctx context.Context, c *Config, w io.Writer) error {
 	}
 	g.sum = sum
 	fmt.Fprintf(w, "build: DSH_BIN=%s sha256 %s\n", g.bin, sum)
-	binDir := filepath.Join(g.scratch, "bin")
+	binDir := g.binDir()
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		return err
 	}
@@ -389,19 +411,47 @@ func guardedDriverBuildArgs(bin string) []string {
 	return []string{"build", "-tags", "testhook,e2e", "-o", bin, "./internal/testkit/scenariodriver/cmd/" + driverName}
 }
 
-// scenarioEnv is the scenario child's environment: c.env with kv, and, once the
-// driver is built, PATH starting with the driver's bin directory.
-func (g *guardedRun) scenarioEnv(c *Config, kv ...string) []string {
-	if g.driver != "" {
-		path := filepath.Dir(g.driver)
-		for _, e := range c.Environ {
-			if envKey(e) == envKey("PATH=") {
-				if _, v, _ := strings.Cut(e, "="); v != "" {
-					path += string(os.PathListSeparator) + v
-				}
+// binDir is the scenario bin directory: the inputs gate installs the
+// committed editor there, the build gate the driver, and the scenario child's
+// PATH starts with it.
+func (g *guardedRun) binDir() string { return filepath.Join(g.scratch, "bin") }
+
+// scenarioPath is the scenario child's PATH: binDir, then the lane's PATH.
+func (g *guardedRun) scenarioPath(c *Config) string {
+	path := g.binDir()
+	for _, e := range c.Environ {
+		if envKey(e) == envKey("PATH=") {
+			if _, v, _ := strings.Cut(e, "="); v != "" {
+				path += string(os.PathListSeparator) + v
 			}
 		}
-		kv = append(kv, "PATH="+path)
+	}
+	return path
+}
+
+// lookPathIn resolves file as exec.LookPath does, but searching the PATH list
+// path rather than the gate's own PATH; a name with a separator is resolved as
+// it stands.
+func lookPathIn(file, path string) (string, error) {
+	if strings.ContainsAny(file, `/\`) {
+		return exec.LookPath(file)
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			continue
+		}
+		if p, err := exec.LookPath(filepath.Join(dir, file)); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%s: not found in the scenario PATH %s", file, path)
+}
+
+// scenarioEnv is the scenario child's environment: c.env with kv, and, once the
+// driver is built, PATH = scenarioPath.
+func (g *guardedRun) scenarioEnv(c *Config, kv ...string) []string {
+	if g.driver != "" {
+		kv = append(kv, "PATH="+g.scenarioPath(c))
 	}
 	return c.env(kv...)
 }

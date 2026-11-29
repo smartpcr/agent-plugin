@@ -64,7 +64,7 @@ func StatePath(root, proc string) string { return filepath.Join(StateDir(root), 
 
 // ReadState reads the state file of proc; a missing one is a refusal naming it.
 func ReadState(root, proc string) (State, error) {
-	data, err := os.ReadFile(StatePath(root, proc))
+	data, err := readRecord(StatePath(root, proc))
 	if os.IsNotExist(err) {
 		return State{}, Refusef("driver/no-serve", "no serve for proc %s on %s (%s is absent)", proc, root, StatePath(root, proc))
 	}
@@ -92,11 +92,46 @@ func writeJSON(path string, v any) error {
 	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := retryContended(func() error { return os.Rename(tmp, path) }); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+// Contention is how long an operation that fails with a transient contention
+// error (contended: on Windows another process holding the file open while it
+// is replaced) is retried before that error is returned. Any other error is
+// returned at once.
+var Contention = 5 * time.Second
+
+// retryContended runs op until it succeeds, fails with an error that is not
+// contended, or Contention has passed since the first failure.
+func retryContended(op func() error) error {
+	var deadline time.Time
+	for {
+		err := op()
+		if err == nil || !contended(err) {
+			return err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(Contention)
+		} else if time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// readRecord reads a record another process replaces with writeJSON, retrying
+// the read while the replacement contends with it.
+func readRecord(path string) ([]byte, error) {
+	var data []byte
+	err := retryContended(func() (err error) {
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
 }
 
 // newToken is 32 random hex digits.

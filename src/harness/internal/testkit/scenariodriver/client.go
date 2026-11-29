@@ -67,8 +67,10 @@ func sendTo(ctx context.Context, st State, token string, c Call) ([]string, erro
 // on POSIX: no clean stop) and every delete worker of the home, through
 // subprocess.KillPid. It is idempotent only where that is confirmed: no serve
 // state, or a recorded pid with no process, is success. A worker record is
-// removed only once its process is confirmed gone; an unreadable record or a
-// failed kill is returned. It returns what it killed.
+// removed only once its process is confirmed gone; a record read that the
+// worker's own replacement of it contends with is retried (readRecord), and a
+// record that stays unreadable, does not parse or names no pid, or a failed
+// kill, is returned. It returns what it killed.
 func Kill(root, proc string) ([]string, error) {
 	if err := CheckProc(proc); err != nil {
 		return nil, err
@@ -80,7 +82,7 @@ func Kill(root, proc string) ([]string, error) {
 	}
 	var errs []error
 	for _, path := range workers {
-		data, err := os.ReadFile(path)
+		data, err := readRecord(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
