@@ -174,57 +174,60 @@ func prettyJSON(s string) string {
 	return b.String()
 }
 
-// shorten writes the working directory as "." and the home as "~" in s.
-// Only whole path occurrences are replaced: a match must not continue a
-// longer path on either side, so "/home/me" leaves "/home/meg" and
-// "/opt/home/me" alone. A root-only cwd or home ("/", `C:\`) is never
-// shortened, since that would rewrite every separator.
+// shorten writes the working directory as "." and the home as "~" in s. Only
+// whole paths are rewritten: a match must start a path and end at a separator,
+// quote, whitespace or the end of s, so "/home/me/repo2" is untouched by a cwd
+// of "/home/me/repo". A root-only cwd or home ("/", `C:\`) is never rewritten.
 func shorten(s, cwd, home string) string {
 	s = replacePath(s, cwd, ".")
 	return replacePath(s, home, "~")
 }
 
-// replacePath replaces each whole-path occurrence of dir in s with short.
+// replacePath is s with each whole-path occurrence of dir written as short.
 func replacePath(s, dir, short string) string {
 	dir = strings.TrimRight(dir, `/\`)
 	if dir == "" || (len(dir) == 2 && dir[1] == ':') {
 		return s
 	}
 	var b strings.Builder
-	for {
-		i := strings.Index(s, dir)
-		if i < 0 {
-			b.WriteString(s)
+	for i := 0; ; {
+		j := strings.Index(s[i:], dir)
+		if j < 0 {
+			b.WriteString(s[i:])
 			return b.String()
 		}
-		end := i + len(dir)
-		if (i == 0 || !isPathByte(s[i-1])) && (end == len(s) || endsPath(s[end])) {
-			b.WriteString(s[:i])
+		start, end := i+j, i+j+len(dir)
+		b.WriteString(s[i:start])
+		if pathStart(s, start) && pathEnd(s, end) {
 			b.WriteString(short)
 		} else {
-			b.WriteString(s[:end])
+			b.WriteString(dir)
 		}
-		s = s[end:]
+		i = end
 	}
 }
 
-// endsPath reports whether c may follow a complete directory path.
-func endsPath(c byte) bool {
-	switch c {
-	case '/', '\\', '"', '\'', '`', ' ', '\t', '\n', '\r', ',', ';', ':', ')', ']', '}':
+// pathStart reports whether a path may begin at s[i]: it is not the middle of
+// another path or word.
+func pathStart(s string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	c := s[i-1]
+	return !(c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' || c == '~' ||
+		c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z')
+}
+
+// pathEnd reports whether a path may end just before s[i].
+func pathEnd(s string, i int) bool {
+	if i == len(s) {
+		return true
+	}
+	switch s[i] {
+	case '/', '\\', '"', '\'', '`', ' ', '\t', '\n', '\r':
 		return true
 	}
 	return false
-}
-
-// isPathByte reports whether c may be part of a path, so a match preceded by
-// it would be the tail of a longer path.
-func isPathByte(c byte) bool {
-	switch {
-	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		return true
-	}
-	return strings.IndexByte(`/\._-~`, c) >= 0
 }
 
 // headLines is s's first n lines and how many lines follow them.
