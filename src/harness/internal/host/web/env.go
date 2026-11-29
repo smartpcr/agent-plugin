@@ -22,6 +22,10 @@ const (
 // Themes are the values a theme preference may take.
 var Themes = []string{"light", "dark", "system"}
 
+// EnvOf is the view environment req carries on its own, without the principal and
+// form token admission adds (Request.Env).
+func EnvOf(req *http.Request) ui.Req { return envOf(req) }
+
 // envOf resolves the view environment req carries on its own: language and
 // direction, zone, theme, tab, platform and whether it is a fragment request.
 // The principal and form token come from admission (Request.Env).

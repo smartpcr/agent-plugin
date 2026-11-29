@@ -118,6 +118,21 @@ func (r *Routes) SetTabs(t Tabs) {
 	r.tabs.Store(&t)
 }
 
+// Layout writes p as one complete document for env; ui.shell installs it. It
+// must write nothing when it fails.
+type Layout func(ctx context.Context, w io.Writer, env ui.Req, p ui.Page) error
+
+// SetLayout installs the page layout every Page route's full navigation is drawn
+// through (M3-C-4); an htmx request still gets only the route's fragment. nil
+// removes it, and a Page route then answers its fragment alone.
+func (r *Routes) SetLayout(l Layout) {
+	if l == nil {
+		r.layout.Store(nil)
+		return
+	}
+	r.layout.Store(&l)
+}
+
 // noTab is the tab of a request whose id is missing or unknown: its Watch fails.
 type noTab struct{ id string }
 
@@ -765,7 +780,17 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		p.RequestID = rq.requestID
 		writeProblem(w, req, &p)
 	case viewResponse:
-		html, err := v.render(rq.Env())
+		env := rq.Env()
+		html, err := v.render(env)
+		body := html.String()
+		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page && !env.Partial {
+			p := v.page
+			p.Main = html
+			var b bytes.Buffer
+			if err = (*l)(rq.ctx, &b, env, p); err == nil {
+				body = b.String()
+			}
+		}
 		if err != nil {
 			r.opts.Log("web: route %q (request %s): view: %v", e.route.Name, rq.requestID, err)
 			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
@@ -775,7 +800,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		h.Set("Cache-Control", "no-store")
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, html.String())
+		_, _ = io.WriteString(w, body)
 	case noContent:
 		for _, c := range v.cookies {
 			http.SetCookie(w, c)

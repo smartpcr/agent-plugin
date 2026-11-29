@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"bytes"
 	"html/template"
 	"time"
 )
@@ -48,27 +47,23 @@ type Completions struct {
 	Notice string
 }
 
-var placeholders = template.Must(template.New("placeholders").Funcs(template.FuncMap{
+var placeholders = template.Must(Template("placeholders").Funcs(template.FuncMap{
 	"stamp": func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
 }).Parse(`{{define "events"}}<section class="session-events" data-session="{{.Session}}" data-next="{{.Next}}"{{if .More}} data-more="true"{{end}}><ol>{{range .Events}}<li data-seq="{{.Seq}}"><code>{{.Kind}}</code> <span>{{.Seq}}</span> <time datetime="{{stamp .Time}}">{{stamp .Time}}</time></li>{{end}}</ol></section>{{end}}` +
 	`{{define "sessions"}}<section class="sessions"><ol>{{range .Sessions}}<li><a href="/sessions/{{.ID}}">{{.ID}}</a> <span>{{.Events}}</span> <time datetime="{{stamp .Last}}">{{stamp .Last}}</time></li>{{end}}</ol></section>{{end}}` +
 	`{{define "completions"}}<ul class="completions" data-kind="{{.Kind}}"{{if .Notice}} data-notice="{{.Notice}}"{{end}}>{{range .Items}}<li>{{.}}</li>{{end}}</ul>{{end}}`))
 
-func placeholder[T any](name string) View[T] {
-	return newView(name, func(_ Req, data T) (string, error) {
-		var b bytes.Buffer
-		if err := placeholders.ExecuteTemplate(&b, name, data); err != nil {
-			return "", err
-		}
-		return b.String(), nil
-	})
-}
+var (
+	eventsView      = Register[EventMarks]("events", placeholders)
+	sessionsView    = Register[SessionMarks]("sessions", placeholders)
+	completionsView = Register[Completions]("completions", placeholders)
+)
 
 // EventsPlaceholder draws a session's events by kind, seq and time only.
-func EventsPlaceholder() View[EventMarks] { return placeholder[EventMarks]("events") }
+func EventsPlaceholder() View[EventMarks] { return eventsView }
 
 // SessionsPlaceholder draws the listed sessions by id, event count and time only.
-func SessionsPlaceholder() View[SessionMarks] { return placeholder[SessionMarks]("sessions") }
+func SessionsPlaceholder() View[SessionMarks] { return sessionsView }
 
 // CompletionsPlaceholder draws a completion list.
-func CompletionsPlaceholder() View[Completions] { return placeholder[Completions]("completions") }
+func CompletionsPlaceholder() View[Completions] { return completionsView }

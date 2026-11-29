@@ -163,6 +163,18 @@ const (
 	ConversationInternal             Key = "conversation.internal"
 )
 
+// The page shell's own text (Stage 3.2) and the S19 page titles.
+const (
+	ShellProduct         Key = "shell.product"
+	ShellSkip            Key = "shell.skip"
+	ShellNav             Key = "shell.nav"
+	ShellAside           Key = "shell.aside"
+	ShellNotices         Key = "shell.notices"
+	ShellUnavailable     Key = "shell.unavailable"
+	SessionsTitleHome    Key = "sessions.title.home"
+	SessionsTitleSession Key = "sessions.title.session"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -189,6 +201,7 @@ var keys = []Key{
 	ConversationFailureTimeout, ConversationFailureTransport, ConversationFailureStreamClosed,
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
+	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
 }
 
 // Keys are the typed keys, in declaration order.

@@ -23,6 +23,7 @@ type Response interface{ response() }
 
 type viewResponse struct {
 	render func(ui.Req) (ui.SafeHTML, error)
+	page   ui.Page // the title and session a Page route's layout draws around render
 }
 
 type noContent struct{ cookies []*http.Cookie }
@@ -57,9 +58,17 @@ func (hijackResponse) response() {}
 func (*Problem) response()       {}
 
 // View answers v rendered with data for the request's environment, as HTML. A
-// view that fails writes nothing and the answer is 500 web/internal.
+// view that fails writes nothing and the answer is 500 web/internal. On a Page
+// route a full navigation is drawn through the installed Layout.
 func View[T any](v ui.View[T], data T) Response {
-	return viewResponse{render: func(env ui.Req) (ui.SafeHTML, error) { return v.Render(env, data) }}
+	return viewResponse{render: func(env ui.Req) (ui.SafeHTML, error) { return v.HTML(env, data) }}
+}
+
+// PageView is View with the page p the layout draws around it: its title, and the
+// session and cursor it shows. p.Main is ignored; the view fills it.
+func PageView[T any](v ui.View[T], data T, p ui.Page) Response {
+	p.Main = ui.SafeHTML{}
+	return viewResponse{render: func(env ui.Req) (ui.SafeHTML, error) { return v.HTML(env, data) }, page: p}
 }
 
 // NoContent answers 204, setting cookies: a sign-out expires its session cookie.

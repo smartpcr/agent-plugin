@@ -701,3 +701,54 @@ func TestSeededTreeFailsTheWebRules(t *testing.T) {
 		t.Error("an empty tree passed rule 4")
 	}
 }
+
+// TestNoHTMLConversionOutsideUI is archtest rule 2 over the real harness module:
+// no non-test file outside internal/ui converts text to template.HTML or its kin,
+// or to ui.SafeHTML (TC-10s).
+//
+//dsh:test DH-T-UICORE-1
+func TestNoHTMLConversionOutsideUI(t *testing.T) {
+	found, err := SafeHTMLForgeries(os.DirFS(moduleDirs[HarnessModule]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		t.Error(f)
+	}
+}
+
+// TestSeededTreeFailsRule2 is the stage scenario "SafeHTML cannot be forged": over
+// testdata/safehtml, rule 2 reports exactly the lines marked "// seeded:" --
+// among them a template.HTML conversion in internal/ui/nav -- and nothing in
+// internal/ui itself, an empty SafeHTML literal or a test file.
+//
+//dsh:test DH-T-UICORE-1
+func TestSeededTreeFailsRule2(t *testing.T) {
+	tree := os.DirFS(filepath.Join("testdata", "safehtml"))
+	want := seededLines(t, tree)
+	found, err := SafeHTMLForgeries(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, f := range found {
+		parts := strings.SplitN(f, ":", 3)
+		got[parts[0]+":"+parts[1]] = true
+	}
+	for line := range want {
+		if !got[line] {
+			t.Errorf("%s is seeded but not reported", line)
+		}
+	}
+	for line := range got {
+		if !want[line] {
+			t.Errorf("%s is reported but not seeded", line)
+		}
+	}
+	if !slices.ContainsFunc(found, func(f string) bool { return strings.HasPrefix(f, "internal/ui/nav/nav.go:") }) {
+		t.Errorf("the internal/ui/nav conversion is not reported:\n%s", strings.Join(found, "\n"))
+	}
+	if _, err := SafeHTMLForgeries(fstest.MapFS{}); err == nil {
+		t.Error("an empty tree passed rule 2")
+	}
+}

@@ -1,21 +1,54 @@
 // Package shell is area C1's page shell (docs/harness/areas/ui-core.md §6.1,
-// DH-ADR-UICORE-2). This stage holds the region registry and the composition
-// epoch the web profile mounts: the owner of a place declares its region, any
+// DH-ADR-UICORE-2): the region registry, the composition epoch and the layout
+// every page is drawn through. The owner of a place declares its region, any
 // component contributes to one, and both are effects of their fiber, so unloading
-// a component removes what it placed and bumps the epoch. The layout, the island
-// table and the pages arrive with the UI that renders them.
+// a component removes what it placed and bumps the epoch. Render lays a Page out
+// as one complete document that works without script (M3-C-4), with the
+// landmarks #notices #nav #header #main #aside #dialogs #announce #ui-state and
+// #ui-keys; an htmx request gets only #main's content.
 package shell
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
+
+// Page is one document the shell lays out.
+type Page = ui.Page
+
+// The regions the layout draws; Component declares them.
+const (
+	RegionHead    = "shell.head"
+	RegionNotices = "shell.notices"
+	RegionNav     = "shell.nav"
+	RegionHeader  = "shell.header"
+	RegionAside   = "shell.aside"
+)
+
+// Env is the view environment of r for principal p, outside a route handler
+// (which has web.Request.Env).
+func Env(r *http.Request, p access.Principal) ui.Req {
+	env := web.EnvOf(r)
+	env.Principal = ui.Principal{Kind: string(p.Kind), ID: p.ID}
+	return env
+}
 
 // Name is the catalogue name of Component.
 const Name = "ui.shell"
@@ -37,20 +70,38 @@ const (
 	Wrap
 )
 
-// Region is one place a page shows contributions.
+// Region is one place a page shows contributions. Phases, in order, are the
+// stages a One region's contributions may claim (a default before an override);
+// a contribution with no phase is in the first.
 type Region struct {
-	Name string
-	Kind Kind
-	Doc  string
+	Name   string
+	Kind   Kind
+	Phases []string
+	Doc    string
 }
 
-// Contribution is one thing a component places in a region.
+// Scope is what a region is drawn for: the session the page shows, a Keyed
+// region's key, and the owner's typed value for this place.
+type Scope struct {
+	Session, Key string
+	Data         any
+}
+
+// Contribution is one thing a component places in a region. Order sorts a List
+// (and nests a Wrap, lowest outermost); a One region shows the first of its
+// contributions, by phase then ascending Priority, whose Match accepts the scope;
+// a Keyed region shows the one whose Key is the scope's. Render draws it; inner
+// is what a Wrap contribution wraps, and a nil Render passes inner through.
 type Contribution struct {
 	Region, ID string
 	Order      int
+	Key, Phase string
+	Priority   int
+	Match      func(ui.Req, Scope) bool
+	Render     func(ctx context.Context, rq ui.Req, s Scope, inner ui.SafeHTML) (ui.SafeHTML, error)
 }
 
-// Shell is the region registry and the composition epoch.
+// Shell is the region registry, the composition epoch and the page layout.
 type Shell interface {
 	// Declare names a region as an effect of owner; a name is declared once.
 	Declare(owner *cordis.Context, r Region) error
@@ -58,6 +109,14 @@ type Shell interface {
 	Contribute(owner *cordis.Context, c Contribution) error
 	// Epoch increases whenever the set of regions or contributions changes.
 	Epoch() uint64
+	// RenderRegion draws region name for s; inner is the owner's content a Wrap
+	// region nests its contributions around. An undeclared region draws nothing.
+	// A contribution that fails draws a short notice in its place (a failing Wrap
+	// layer is skipped), so the rest of the page is complete.
+	RenderRegion(ctx context.Context, rq ui.Req, name string, s Scope, inner ui.SafeHTML) ui.SafeHTML
+	// Render writes p for rq: the whole document, or only p.Main for a partial
+	// request. It writes nothing when it fails.
+	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
 }
 
 type shell struct {
@@ -65,14 +124,39 @@ type shell struct {
 	regions map[string]Region
 	placed  map[string]*placed // region name -> the declared instance's contributions
 	epoch   atomic.Uint64
+	seq     uint64
+	tabID   func() string
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
-type placed struct{ items map[string]Contribution }
+type placed struct{ items map[string]item }
+
+// item is a contribution with its registration order, the last tie-break.
+type item struct {
+	Contribution
+	seq uint64
+}
+
+// Option configures New.
+type Option func(*shell)
+
+// WithTabIDs replaces how a page without a tab mints its tab id (16 random hex
+// characters); goldens fix it.
+func WithTabIDs(next func() string) Option { return func(s *shell) { s.tabID = next } }
 
 // New returns an empty shell.
-func New() Shell {
-	return &shell{regions: map[string]Region{}, placed: map[string]*placed{}}
+func New(opts ...Option) Shell {
+	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
+
+func newTabID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 func (s *shell) Declare(owner *cordis.Context, r Region) error {
@@ -85,7 +169,7 @@ func (s *shell) Declare(owner *cordis.Context, r Region) error {
 		if _, ok := s.regions[r.Name]; ok {
 			return nil, fmt.Errorf("shell: region %q is already declared", r.Name)
 		}
-		s.regions[r.Name], s.placed[r.Name] = r, &placed{items: map[string]Contribution{}}
+		s.regions[r.Name], s.placed[r.Name] = r, &placed{items: map[string]item{}}
 		s.epoch.Add(1)
 		return func() error {
 			s.mu.Lock()
@@ -113,7 +197,11 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 		if _, ok := in.items[c.ID]; ok {
 			return nil, fmt.Errorf("shell: region %q already holds %q", c.Region, c.ID)
 		}
-		in.items[c.ID] = c
+		if err := s.regions[c.Region].admits(c); err != nil {
+			return nil, err
+		}
+		s.seq++
+		in.items[c.ID] = item{Contribution: c, seq: s.seq}
 		s.epoch.Add(1)
 		// The disposer is bound to the region instance this contribution joined
 		// (the instance captured as in), never to whatever region holds the name at
@@ -134,15 +222,197 @@ func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {
 
 func (s *shell) Epoch() uint64 { return s.epoch.Load() }
 
-// Component is ui.shell: it provides the shell under Key, beside the route table
-// its pages join and the access service that decides what a page shows.
+// admits refuses a contribution the region cannot hold.
+func (r Region) admits(c Contribution) error {
+	switch {
+	case c.Phase != "" && !slices.Contains(r.Phases, c.Phase):
+		return fmt.Errorf("shell: region %q has no phase %q", r.Name, c.Phase)
+	case c.Match != nil && r.Kind != One:
+		return fmt.Errorf("shell: %q: only a One region elects by Match", c.ID)
+	case r.Kind == Keyed && c.Key == "":
+		return fmt.Errorf("shell: %q: keyed region %q needs a key", c.ID, r.Name)
+	}
+	return nil
+}
+
+func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Scope, inner ui.SafeHTML) ui.SafeHTML {
+	s.mu.Lock()
+	r, ok := s.regions[name]
+	var items []item
+	if ok {
+		for _, it := range s.placed[name].items {
+			items = append(items, it)
+		}
+	}
+	s.mu.Unlock()
+	if !ok {
+		return ui.SafeHTML{}
+	}
+	phase := func(p string) int { return max(slices.Index(r.Phases, p), 0) }
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if r.Kind == One {
+			if pa, pb := phase(a.Phase), phase(b.Phase); pa != pb {
+				return pa < pb
+			}
+			if a.Priority != b.Priority {
+				return a.Priority < b.Priority
+			}
+		} else if a.Order != b.Order {
+			return a.Order < b.Order
+		}
+		return a.seq < b.seq
+	})
+	switch r.Kind {
+	case One:
+		for _, it := range items {
+			if it.Match == nil || it.Match(rq, sc) {
+				return draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
+			}
+		}
+	case List:
+		parts := make([]ui.SafeHTML, 0, len(items))
+		for _, it := range items {
+			parts = append(parts, draw(ctx, rq, sc, it, ui.SafeHTML{}, false))
+		}
+		return ui.Join(parts...)
+	case Keyed:
+		for _, it := range items {
+			if it.Key == sc.Key {
+				return draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
+			}
+		}
+	case Wrap:
+		for i := len(items) - 1; i >= 0; i-- {
+			inner = draw(ctx, rq, sc, items[i], inner, true)
+		}
+		return inner
+	}
+	return ui.SafeHTML{}
+}
+
+// draw is one contribution's Render; one that fails or panics is replaced by the
+// unavailable notice, or for a Wrap layer by what it wraps.
+func draw(ctx context.Context, rq ui.Req, sc Scope, it item, inner ui.SafeHTML, wrap bool) (out ui.SafeHTML) {
+	if it.Render == nil {
+		return inner
+	}
+	fail := func() ui.SafeHTML {
+		if wrap {
+			return inner
+		}
+		h, _ := unavailableView.HTML(rq, it.ID)
+		return h
+	}
+	defer func() {
+		if recover() != nil {
+			out = fail()
+		}
+	}()
+	h, err := it.Render(ctx, rq, sc, inner)
+	if err != nil {
+		return fail()
+	}
+	return h
+}
+
+// layout is the data of the page view.
+type layout struct {
+	Env                               ui.Req
+	Page                              Page
+	Headers                           string
+	Epoch                             uint64
+	Head, Notices, Nav, Header, Aside ui.SafeHTML
+}
+
+var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
+	`{{define "shell.page"}}<!doctype html>
+<html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title>{{.Head.HTML}}</head>
+<body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
+<a class="skip" href="#main">{{t "shell.skip"}}</a>
+<div id="notices" role="region" aria-label="{{t "shell.notices"}}">{{.Notices.HTML}}</div>
+<nav id="nav" aria-label="{{t "shell.nav"}}">{{.Nav.HTML}}</nav>
+<header id="header"><h1>{{.Page.Title}}</h1>{{.Header.HTML}}</header>
+<main id="main">{{.Page.Main.HTML}}</main>
+<aside id="aside" aria-label="{{t "shell.aside"}}">{{.Aside.HTML}}</aside>
+<div id="dialogs"></div>
+<div id="announce" role="status" aria-live="polite"></div>
+<div id="ui-state" hidden data-epoch="{{.Epoch}}"></div>
+<div id="ui-keys" hidden></div>
+</body>
+</html>
+{{end}}`))
+
+var (
+	unavailableView = ui.Register[string]("shell.unavailable", views)
+	pageView        = ui.Register[layout]("shell.page", views)
+)
+
+// Render writes p for rq. A full document carries the tab id (rq.Tab, else a new
+// one) and the form token in the body's hx-headers, so every htmx request names
+// its tab; it holds no script.
+func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
+	if rq.Partial {
+		_, err := io.WriteString(w, p.Main.String())
+		return err
+	}
+	if rq.Tab == "" {
+		rq.Tab = s.tabID()
+	}
+	headers, err := json.Marshal(map[string]string{web.HeaderTab: rq.Tab, web.HeaderToken: rq.FormToken})
+	if err != nil {
+		return err
+	}
+	sc := Scope{Session: p.Session}
+	var b bytes.Buffer
+	err = pageView.Render(&b, rq, layout{
+		Env: rq, Page: p, Headers: string(headers), Epoch: s.Epoch(),
+		Head:    s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
+		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
+		Nav:     s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
+		Header:  s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
+		Aside:   s.RenderRegion(ctx, rq, RegionAside, sc, ui.SafeHTML{}),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = b.WriteTo(w)
+	return err
+}
+
+// landmarks are the regions Component declares, the places the layout draws.
+var landmarks = []Region{
+	{Name: RegionHead, Kind: List, Doc: "extra <head> content: stylesheets, metadata"},
+	{Name: RegionNotices, Kind: List, Doc: "#notices: notices above the page"},
+	{Name: RegionNav, Kind: List, Doc: "#nav: the navigation"},
+	{Name: RegionHeader, Kind: List, Doc: "#header: the page's header controls"},
+	{Name: RegionAside, Kind: Keyed, Doc: "#aside: the side panel named in the URL"},
+}
+
+// Component is ui.shell: it provides the shell under Key, declares the regions
+// the layout draws, and installs the layout every Page route's full navigation is
+// drawn through on the route table.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
-	if _, err := web.Key.Get(ctx); err != nil {
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
 		return err
 	}
 	if _, err := access.Key.Get(ctx); err != nil {
 		return err
 	}
-	_, err := Key.Provide(ctx, New())
+	s := New()
+	if _, err := Key.Provide(ctx, s); err != nil {
+		return err
+	}
+	for _, r := range landmarks {
+		if err := s.Declare(ctx, r); err != nil {
+			return err
+		}
+	}
+	_, err = ctx.Effect("layout", func() (cordis.Disposer, error) {
+		routes.SetLayout(s.Render)
+		return func() error { routes.SetLayout(nil); return nil }, nil
+	})
 	return err
 }, cordis.WithInject(web.Key.Name(), access.Key.Name()))
