@@ -840,7 +840,22 @@ func (s *gwsState) liveConditions(cite string) ([][2]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	src := gwsNorm(string(b))
+	out := gwsRecordConditions(gwsNorm(string(b)), cite)
+	if code, _, err := s.runGate(gwsReadyArgs("DH-S-19", s.root)...); err != nil {
+		return nil, err
+	} else if code != 0 {
+		out = append(out, [2]string{"DH-S-19 built", "DH-S-19 is not built"})
+	}
+	return out, nil
+}
+
+// gwsOwnerDefaultsHeading is closure.OwnerDefaultsHeading
+// (tools/harness-gate/closure/record.go).
+const gwsOwnerDefaultsHeading = "## Owner defaults (M2-C-4)"
+
+// gwsRecordConditions are the unmet conditions a DH-S-20 record's text owes: steps
+// 20.1..20.15 with commits and the owner defaults citing cite.
+func gwsRecordConditions(src, cite string) [][2]string {
 	var out [][2]string
 	steps := gwsTable(src, "## Steps")
 	for i := 1; i <= 15; i++ {
@@ -850,7 +865,7 @@ func (s *gwsState) liveConditions(cite string) ([][2]string, error) {
 			out = append(out, [2]string{"step " + id + " with a commit", "step " + id})
 		}
 	}
-	defaults := gwsTable(src, "## Owner defaults")
+	defaults := gwsTable(src, gwsOwnerDefaultsHeading)
 	for _, d := range []string{"On-screen name dsh with a neutral mark", "Phones best effort", "F-5 import-map hash sources"} {
 		j := slices.IndexFunc(defaults, func(r map[string]string) bool { return strings.EqualFold(r["default"], d) })
 		if j < 0 {
@@ -861,12 +876,7 @@ func (s *gwsState) liveConditions(cite string) ([][2]string, error) {
 			out = append(out, [2]string{"owner default " + d + " citing " + cite, "does not cite " + cite})
 		}
 	}
-	if code, _, err := s.runGate(gwsReadyArgs("DH-S-19", s.root)...); err != nil {
-		return nil, err
-	} else if code != 0 {
-		out = append(out, [2]string{"DH-S-19 built", "DH-S-19 is not built"})
-	}
-	return out, nil
+	return out
 }
 
 func gwsValues(m map[string]string) []string {
@@ -957,6 +967,14 @@ func (s *gwsState) fixtureGolden(golden string) error {
 	}
 	if code != 0 || got != gwsNorm(string(want)) {
 		return fmt.Errorf("ready over the entered stage fixture: exit %d, output differs from %s:\n got: %q\nwant: %q", code, golden, got, gwsNorm(string(want)))
+	}
+	// The gate passes this record, so the live-record reading must find nothing unmet.
+	rec, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(gwsEvDir), "DH-S-20.md"))
+	if err != nil {
+		return err
+	}
+	if unmet := gwsRecordConditions(gwsNorm(string(rec)), "m3-unconfirmed-defaults"); len(unmet) != 0 {
+		return fmt.Errorf("the gate passes the fixture DH-S-20 record but this file reads it as unmet: %v", unmet)
 	}
 	return nil
 }
