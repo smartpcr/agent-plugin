@@ -13,6 +13,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
@@ -293,6 +294,9 @@ func TestComponentRefreshesTheShellAndFollowsOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := shell.Key.Provide(root, sh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := web.Key.Provide(root, web.New(web.Config{}, web.Options{})); err != nil {
 		t.Fatal(err)
 	}
 	f, err := root.Use(prefs.Component, cordis.None{})

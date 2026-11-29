@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
@@ -69,6 +70,7 @@ type Store struct {
 	cancel   func()
 	log      func(format string, args ...any)
 	onChange func(name string)
+	closed   atomic.Bool
 
 	mu       sync.Mutex
 	mem      map[string]json.RawMessage // the memory store's rows
@@ -96,7 +98,7 @@ func Open(ctx context.Context, db kv.DB, opts ...Option) (*Store, error) {
 	s.ns = ns
 	s.cancel = ns.Subscribe(func(c kv.Change) {
 		if name, ok := nameOf(c.Key); ok {
-			s.onChange(name)
+			s.changed(name)
 		}
 	})
 	return s, nil
@@ -110,8 +112,19 @@ func NewMemory(opts ...Option) *Store {
 	return s
 }
 
-// Close stops reporting changes. The database stays open: it is storage.db's.
-func (s *Store) Close() { s.cancel() }
+// Close stops reporting changes, for a memory store too. The database stays
+// open: it is storage.db's.
+func (s *Store) Close() {
+	s.closed.Store(true)
+	s.cancel()
+}
+
+// changed reports name to OnChange unless the store is closed.
+func (s *Store) changed(name string) {
+	if !s.closed.Load() {
+		s.onChange(name)
+	}
+}
 
 // Fresh reloads rows another instance wrote since the last read, reporting each
 // changed preference to OnChange.
@@ -128,6 +141,24 @@ func (s *Store) Declared(name string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.declared[name]
 	return ok
+}
+
+// SetForm sets the declared preference name of who from a form, as the handle's
+// SetForm: for the route, which knows the name only. An undeclared name is
+// ui/pref-unknown; a key given to a preference that is not Keyed, or a value
+// that is not of its shape, is ui/pref-invalid and leaves the stored value as it
+// was.
+func (s *Store) SetForm(ctx context.Context, who access.Principal, name, key string, form url.Values) error {
+	s.mu.Lock()
+	d := s.declared[name]
+	s.mu.Unlock()
+	if d == nil {
+		return herr.Newf(ReasonUnknown, "preference %q is not declared", name)
+	}
+	if !d.keyed && key != "" {
+		return herr.Newf(ReasonInvalid, "preference %q takes no key", name)
+	}
+	return d.setForm(ctx, who, key, form)
 }
 
 // rowKey is the row of name for who (and key, for a Keyed preference). Each part
@@ -168,7 +199,7 @@ func (s *Store) put(ctx context.Context, row string, raw json.RawMessage) error 
 	s.mem[row] = raw
 	s.mu.Unlock()
 	if name, ok := nameOf(row); ok {
-		s.onChange(name)
+		s.changed(name)
 	}
 	return nil
 }
@@ -186,21 +217,24 @@ func (s *Store) report(row string, raw json.RawMessage, typ string, err error) {
 }
 
 // decl is one declaration of a name; a name declared again is a new decl, so a
-// handle of an ended declaration cannot write.
-type decl struct{ typ string }
+// handle of an ended declaration cannot write. setForm is its handle's SetForm.
+type decl struct {
+	typ     string
+	keyed   bool
+	setForm func(ctx context.Context, who access.Principal, key string, form url.Values) error
+}
 
-func (s *Store) declare(name, typ string) (*decl, error) {
+func (s *Store) declare(name string, d *decl) error {
 	if !namePattern.MatchString(name) {
-		return nil, herr.Newf(ReasonInvalid, "preference name %q is not dotted lower-case segments", name)
+		return herr.Newf(ReasonInvalid, "preference name %q is not dotted lower-case segments", name)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if was, ok := s.declared[name]; ok {
-		return nil, herr.Newf(ReasonInvalid, "preference %q is already declared (as %s)", name, was.typ)
+		return herr.Newf(ReasonInvalid, "preference %q is already declared (as %s)", name, was.typ)
 	}
-	d := &decl{typ: typ}
 	s.declared[name] = d
-	return d, nil
+	return nil
 }
 
 // holds reports whether d is name's current declaration.

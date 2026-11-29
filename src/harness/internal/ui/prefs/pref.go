@@ -123,7 +123,8 @@ func define[T any](s *Store, name string, def T, keyed bool) (*handle[T], error)
 	if h.def, err = h.encode(def); err != nil {
 		return nil, herr.Wrap(ReasonInvalid, err, "the default of preference "+name)
 	}
-	if h.d, err = s.declare(name, tname); err != nil {
+	h.d = &decl{typ: tname, keyed: keyed, setForm: h.setForm}
+	if err := s.declare(name, h.d); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -211,6 +212,15 @@ func (h *handle[T]) decode(form url.Values) (T, error) {
 	return w.Value, nil
 }
 
+// setForm is decode then set: the stored value is unchanged when it fails.
+func (h *handle[T]) setForm(ctx context.Context, who access.Principal, key string, form url.Values) error {
+	v, err := h.decode(form)
+	if err != nil {
+		return err
+	}
+	return h.set(ctx, who, key, v)
+}
+
 // Get is who's value: the stored one, or Default when there is none or the
 // stored one is not a valid T (reported to the store's log once).
 func (p Pref[T]) Get(_ context.Context, who access.Principal) T { return p.h.get(who, "") }
@@ -228,11 +238,7 @@ func (p Pref[T]) Decode(form url.Values) (T, error) { return p.h.decode(form) }
 
 // SetForm is Decode then Set: the stored value is unchanged when it fails.
 func (p Pref[T]) SetForm(ctx context.Context, who access.Principal, form url.Values) error {
-	v, err := p.h.decode(form)
-	if err != nil {
-		return err
-	}
-	return p.Set(ctx, who, v)
+	return p.h.setForm(ctx, who, "", form)
 }
 
 // Get is who's value for key, as Pref.Get; an empty key reads Default.
@@ -251,9 +257,5 @@ func (k Keyed[T]) Decode(form url.Values) (T, error) { return k.h.decode(form) }
 
 // SetForm is Decode then Set.
 func (k Keyed[T]) SetForm(ctx context.Context, who access.Principal, key string, form url.Values) error {
-	v, err := k.h.decode(form)
-	if err != nil {
-		return err
-	}
-	return k.Set(ctx, who, key, v)
+	return k.h.setForm(ctx, who, key, form)
 }
