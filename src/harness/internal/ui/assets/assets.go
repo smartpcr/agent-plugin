@@ -74,6 +74,9 @@ const (
 	FaviconDark = "brand/favicon-dark.svg"
 	// Frame is the framed island loader a Frame route's document loads.
 	Frame = "frame.js"
+	// Style is the one stylesheet (ui.theme, C73): the cascade layers reset,
+	// tokens, base, kit, feature and user, its colours all tokens.
+	Style = "style.css"
 )
 
 // Sprites are the tree's sprite files.
@@ -97,6 +100,7 @@ var manifest = []Row{
 	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "eae040bb10efc7a63b9da7c856a633c58205e207646fa9f779f66a9263becde6", Bytes: 16362, Source: "dsh", Version: "4", Licence: "MIT"},
+	{Path: Style, Hash: "50b145ba934e66537528ec5005dab2972ba2253487103ce195b55b2d88e08094", Bytes: 13981, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

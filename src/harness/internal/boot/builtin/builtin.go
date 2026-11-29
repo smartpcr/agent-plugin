@@ -45,6 +45,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
@@ -109,13 +110,15 @@ func Storage() []catalog.Item {
 }
 
 // UI is the ui family's items: the page shell, the product brand (mark, title and
-// favicons), the stored view state and the live session list.
+// favicons), the stored view state, the live session list and the appearance
+// (stylesheet, scheme, text size and font).
 func UI() []catalog.Item {
 	return []catalog.Item{
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
 		{Name: brand.Name, Component: brand.Component, Config: reflect.TypeFor[brand.Config](), Provides: []string{brand.Key.Name()}},
 		{Name: prefs.Name, Component: prefs.Component, Provides: []string{prefs.Key.Name()}},
 		{Name: nav.Name, Component: nav.Component},
+		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
 	}
 }
 
