@@ -210,15 +210,37 @@ func (r *nodes) codeBlock(w util.BufWriter, source []byte, n ast.Node, entering 
 	return ast.WalkSkipChildren, nil
 }
 
-// mathInline is a formula's source, delimiters included, in a code style.
+// mathInline is a formula's source, delimiters included, in a code style. A
+// bare-$ pair that fails the pandoc guard is drawn as escaped prose instead.
 func (r *nodes) mathInline(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
+		seg := n.(*passthrough.PassthroughInline).Segment
+		value := seg.Value(source)
+		if !dollarMath(value, source, seg.Stop) {
+			escape(w, value)
+			return ast.WalkSkipChildren, nil
+		}
 		_, _ = w.WriteString(`<code class="math-inline">`)
-		escape(w, n.(*passthrough.PassthroughInline).Segment.Value(source))
+		escape(w, value)
 		_, _ = w.WriteString("</code>")
 	}
 	return ast.WalkSkipChildren, nil
 }
+
+// dollarMath applies pandoc's tex_math_dollars rule to a single-$ span: the
+// opening $ is not followed by whitespace, the closing $ is not preceded by
+// whitespace nor followed by a digit. Other delimiters always pass.
+func dollarMath(value, source []byte, stop int) bool {
+	if len(value) < 2 || value[0] != '$' || value[1] == '$' {
+		return true
+	}
+	if len(value) < 3 || isSpace(value[1]) || isSpace(value[len(value)-2]) {
+		return false
+	}
+	return stop >= len(source) || source[stop] < '0' || source[stop] > '9'
+}
+
+func isSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
 // mathBlock is a display formula's source, delimiters included, in a code block.
 func (r *nodes) mathBlock(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
