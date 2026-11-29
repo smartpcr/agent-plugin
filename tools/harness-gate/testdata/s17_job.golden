@@ -16,6 +16,8 @@
             tools/harness-gate/go.sum
       - name: Entry
         run: GOWORK=off go -C tools/harness-gate run . entry --root ../..
+      - name: Load the committed S17 inputs
+        run: GOWORK=off go -C tools/harness-gate run . inputs --root ../.. --file tools/harness-gate/inputs/s17.env --github-env
       - name: Signed-in route preflight (claude-code, required)
         env:
           DSH_REQUIRE_SCENARIOS: ""
