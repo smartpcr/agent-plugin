@@ -33,7 +33,6 @@ func (e *PanicError) Unwrap() error {
 // replaces it.
 var fatalStop = func(app launch.App) { app.Stop(launch.Fatal, output.Fatal) }
 
-
 // Go runs fn in a new goroutine whose panic is the launch's fatal error (K10): the
 // value is recovered, reported through the fatal path of ctx (Key) with source as
 // its source, so one owner-only report under <home>/reports is written and named
