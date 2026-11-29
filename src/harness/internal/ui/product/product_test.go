@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -94,8 +95,9 @@ func pages(t *testing.T) []string {
 		if err != nil {
 			return err
 		}
-		return s.AddIsland(ctx, shell.Island{Tag: framedTag,
-			Module: shell.Module{URL: "/islands/audit.js", Integrity: ui.Integrity([]byte("export default class extends HTMLElement {}"))},
+		// The island borrows a tree file as its module, so the frame document it
+		// draws loads only manifest files, as a product island's must.
+		return s.AddIsland(ctx, shell.Island{Tag: framedTag, Module: shell.AssetModule(assets.Frame),
 			Policy: web.FramePolicy{"worker-src blob:"},
 			Fallback: func(context.Context, ui.Req, shell.Scope) (ui.SafeHTML, error) {
 				return ui.SafeHTML{}, nil
@@ -164,7 +166,7 @@ func TestEmbeddedTreeIsCompleteAndUnderBudget(t *testing.T) {
 	if got, err := product.Size(padded); err != nil || got != product.MaxEmbeddedBytes+1 {
 		t.Fatalf("padded size = %d, %v; want %d", got, err, product.MaxEmbeddedBytes+1)
 	}
-	err = product.Audit(padded, append(rows, row), append(drawn, row.URL())...)
+	err = product.Audit(padded, append(rows, row), append(drawn, `<link rel="preload" href="`+row.URL()+`">`)...)
 	if !errors.Is(err, product.ErrOverBudget) || strings.Count(err.Error(), "\n") != 0 {
 		t.Errorf("padded tree: %v, want only %v", err, product.ErrOverBudget)
 	}
@@ -217,6 +219,37 @@ func TestStrayAssetFails(t *testing.T) {
 	if err := product.Audit(tree, rows, page, extra); err != nil {
 		t.Errorf("with extra.js loaded too: %v", err)
 	}
+	// extra.js named where no browser loads it is still unreferenced: in a
+	// comment, in text, in a script's body and as a link to navigate to.
+	u := strings.TrimSuffix(strings.TrimPrefix(extra, `<script src="`), `"></script>`)
+	for _, named := range []string{"<!-- " + extra + " -->", "<p>" + u + "</p>", "<script>const u = '" + u + "';</script>", `<a href="` + u + `">x</a>`} {
+		err := product.Audit(tree, rows, page, named)
+		if err == nil || !strings.Contains(err.Error(), "extra.js is embedded but no page") {
+			t.Errorf("extra.js only named in %s: audit = %v, want it unreferenced", named, err)
+		}
+	}
+}
+
+// Loads reads what a browser or the island loaders fetch: the load attributes,
+// whatever their spelling, and import map addresses; never text, comments or
+// navigation.
+func TestLoads(t *testing.T) {
+	page := `<!doctype html><html><head>
+<link rel="stylesheet" href="/a.css"><link rel="icon" href="/i.svg">
+<script type="importmap">{"imports":{"x":"/m/x.js"},"scopes":{"/s/":{"y":"/m/y.js"}}}</script>
+<script src="/b.js" defer></script><!-- <script src="/hidden.js"></script> --></head>
+<body><a href="/nav">n</a><form action="/post"></form><div hx-get="/route" data-frame="/ui/frames/x"></div>
+<img src="/c.png" srcset="/c1.png 1x, /c2.png 2x"><svg><use href="/s.svg#g"></use><use xlink:href="/t.svg#h"></use></svg>
+<dsh-x data-module="/d.js" data-stylesheet="/d.css"></dsh-x><script>fetch("/inline.js")</script>
+<p>/assets/0123456789abcdef-text.js</p></body></html>`
+	got, err := product.Loads(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/a.css", "/i.svg", "/m/x.js", "/m/y.js", "/b.js", "/c.png", "/c1.png", "/c2.png", "/s.svg#g", "/t.svg#h", "/d.js", "/d.css"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Loads = %q\nwant    %q", got, want)
+	}
 }
 
 // Each other rule fails on its own: a page loading a file with no row, a
@@ -256,7 +289,23 @@ func TestAuditRefuses(t *testing.T) {
 		edit       func(fstest.MapFS, []assets.Row) ([]assets.Row, []string)
 	}{
 		{"unknown asset", "no manifest row names", func(_ fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
-			return rows, append(urls(rows, "app.js", "lib/lib.js"), assets.Mount+"0123456789abcdef-gone.js")
+			return rows, append(urls(rows, "app.js", "lib/lib.js"), `<script src="`+assets.Mount+`0123456789abcdef-gone.js"></script>`)
+		}},
+		{"unhashed asset name", "a page loads /assets/app.js,", func(_ fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
+			return rows, append(urls(rows, "app.js", "lib/lib.js"), `<script src="/assets/app.js"></script>`)
+		}},
+		{"malformed hash", "which no manifest row names", func(_ fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
+			bad := strings.ToUpper(strings.TrimPrefix(rows[0].URL(), assets.Mount)[:16]) + "-app.js"
+			return rows, append(urls(rows, "app.js", "lib/lib.js"), `<link rel="modulepreload" href="`+assets.Mount+bad+`">`)
+		}},
+		{"module outside the tree", "a page loads /islands/x.js,", func(_ fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
+			return rows, append(urls(rows, "app.js", "lib/lib.js"), `<dsh-x data-island data-module="/islands/x.js"></dsh-x>`)
+		}},
+		{"another origin", "a page loads https://cdn.example/x.js,", func(_ fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
+			return rows, append(urls(rows, "app.js", "lib/lib.js"), `<script src="https://cdn.example/x.js"></script>`)
+		}},
+		{"import map outside the tree", "a page loads /m/x.js,", func(_ fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
+			return rows, append(urls(rows, "app.js", "lib/lib.js"), `<script type="importmap">{"imports":{"x":"/m/x.js"}}</script>`)
 		}},
 		{"no licence", "vendored lib/lib.js has no licence", func(tree fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
 			delete(tree, "lib/LICENSE")
@@ -317,12 +366,12 @@ func TestNamespaceIsNotAnExternalURL(t *testing.T) {
 	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></svg>`)
 	tree := fstest.MapFS{"a.svg": {Data: svg}}
 	rows := rowsOf(t, tree)
-	if err := product.Audit(tree, rows, rows[0].URL()); err != nil {
+	if err := product.Audit(tree, rows, `<img src="`+rows[0].URL()+`">`); err != nil {
 		t.Error(err)
 	}
 	tree["a.svg"] = &fstest.MapFile{Data: append(svg, []byte(`<!-- see http://example.com -->`)...)}
 	rows = rowsOf(t, tree)
-	if err := product.Audit(tree, rows, rows[0].URL()); err == nil || !strings.Contains(err.Error(), "external URL") {
+	if err := product.Audit(tree, rows, `<img src="`+rows[0].URL()+`">`); err == nil || !strings.Contains(err.Error(), "external URL") {
 		t.Errorf("an SVG naming http://example.com: %v", err)
 	}
 }

@@ -7,13 +7,18 @@
 package product
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+
+	"golang.org/x/net/html"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 )
@@ -44,9 +49,80 @@ func Size(tree fs.FS) (int64, error) {
 	return total, err
 }
 
-// served matches a page's reference to a tree file: Mount, the 16-digit hash and
-// the file's base name, up to a fragment, a query or the end of the attribute.
-var served = regexp.MustCompile(regexp.QuoteMeta(assets.Mount) + `[0-9a-f]{16}-[^"'\s)#?&<>]+`)
+// loadAttrs are the attributes whose value a browser, or the island loaders,
+// fetch as a resource of the page, by element; "*" applies to every element.
+// Navigation (a href, form action, hx-get, a framed island's data-frame route)
+// opens a route, not a file, and is not a load.
+var loadAttrs = map[string][]string{
+	"script": {"src"}, "link": {"href"}, "img": {"src", "srcset"}, "source": {"src", "srcset"},
+	"audio": {"src"}, "video": {"src", "poster"}, "track": {"src"}, "embed": {"src"}, "iframe": {"src"},
+	"object": {"data"}, "input": {"src"}, "use": {"href", "xlink:href"}, "image": {"href", "xlink:href"},
+	"*": {"data-module", "data-stylesheet"},
+}
+
+// Loads are the addresses page loads as resources, in document order: the
+// load attributes of its elements and the addresses of its import maps. Text,
+// comments and script bodies are not read, so an address that only appears
+// there is not a load.
+func Loads(page string) ([]string, error) {
+	var out []string
+	z := html.NewTokenizer(strings.NewReader(page))
+	importMap := false
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			if err := z.Err(); !errors.Is(err, io.EOF) {
+				return out, fmt.Errorf("ui/product: parse a page: %w", err)
+			}
+			return out, nil
+		case html.TextToken:
+			if !importMap {
+				continue
+			}
+			importMap = false
+			var m struct {
+				Imports map[string]string            `json:"imports"`
+				Scopes  map[string]map[string]string `json:"scopes"`
+			}
+			if err := json.Unmarshal(z.Text(), &m); err != nil {
+				return out, fmt.Errorf("ui/product: an import map does not parse: %w", err)
+			}
+			for _, k := range slices.Sorted(maps.Keys(m.Imports)) {
+				out = append(out, m.Imports[k])
+			}
+			for _, s := range slices.Sorted(maps.Keys(m.Scopes)) {
+				for _, k := range slices.Sorted(maps.Keys(m.Scopes[s])) {
+					out = append(out, m.Scopes[s][k])
+				}
+			}
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tok := z.Token()
+			importMap = false
+			want := append(slices.Clone(loadAttrs[tok.Data]), loadAttrs["*"]...)
+			for _, a := range tok.Attr {
+				name := a.Key
+				if a.Namespace != "" {
+					name = a.Namespace + ":" + a.Key
+				}
+				switch {
+				case tok.Data == "script" && a.Key == "type" && a.Val == "importmap":
+					importMap = true
+				case !slices.Contains(want, name) || a.Val == "":
+				case a.Key == "srcset":
+					for _, c := range strings.Split(a.Val, ",") {
+						if f := strings.Fields(c); len(f) > 0 {
+							out = append(out, f[0])
+						}
+					}
+				default:
+					out = append(out, a.Val)
+				}
+			}
+		default:
+			importMap = false
+		}
+	}
+}
 
 // namespace is an XML namespace declaration: a name the format requires, which
 // no browser fetches, so it is not an external URL.
@@ -57,7 +133,9 @@ var namespace = regexp.MustCompile(`xmlns(?::[A-Za-z][\w.-]*)?="http://www\.w3\.
 //
 //   - each file has exactly one row whose hash and size match its bytes and
 //     which names a source, a version and a licence, and each row names a file;
-//   - each /assets/ name a page loads is a row's URL;
+//   - each address a page loads (Loads), without its fragment, is a row's URL:
+//     a page loads nothing from another origin, another local path, or under
+//     Mount by a name no row has;
 //   - each vendored file (a row whose source is not this project's) has a
 //     licence file beside it, which the manifest so references;
 //   - each file is referenced by a page or, as a licence, by the manifest;
@@ -111,9 +189,13 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 	}
 
 	referenced := map[string]bool{}
-	for _, page := range pages {
-		for _, u := range served.FindAllString(page, -1) {
-			p, ok := byURL[u]
+	for i, page := range pages {
+		loads, err := Loads(page)
+		if err != nil {
+			fail("page %d: %v", i, err)
+		}
+		for _, u := range loads {
+			p, ok := byURL[strings.SplitN(u, "#", 2)[0]]
 			if !ok {
 				fail("a page loads %s, which no manifest row names", u)
 				continue
