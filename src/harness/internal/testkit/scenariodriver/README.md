@@ -56,7 +56,8 @@ over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
 | `large` | | `session=<id>`; 10,000 events, the first tool result spilled |
 | `delete` | `--session` | `deleted=<id>`; refused `session/owned` while a host holds the session |
 | `delete-begin` | `--session` | `chunk=1`, `worker=<pid>`, `deleted=<n>`; the worker deletes in chunks of 100, returns after the first committed chunk, and keeps deleting (one chunk every 250 ms, rewriting its progress record) until it is killed or the deletion finishes |
-| `requests` | `--proc` | the body of every model request the proc's route sent, in send order, one compact JSON document a line, read from the llm.replay capture `{home}.driver/{proc}.replay/requests/NNN.json`; refused `driver/no-capture` when the proc was not served with `--replay` |
+| `requests` | `--proc` (no `--session`: a proc's capture is one host's, and the STORE-2 host serves one session) | the body of every model request the proc's route sent, in send order, one compact JSON document a line, read from the llm.replay capture `{home}.driver/{proc}.replay/requests/NNN.json`; refused `driver/no-capture` when the proc was not served with `--replay` |
+| `fs3-edit` | `<file> <log> <stop>` (positional, no `--home`) | nothing; the DH-E-FS-3 editor: every 5 ms until `<stop>` exists it reads `<file>`, writes it to a temporary file beside it and renames that over it, logging each landed save as `<start> <end> <sha256 of what it read>` (RFC 3339, UTC). The committed `tools/harness-gate/inputs/dsh-fs3-editor` (sh) and `dsh-fs3-editor.cmd` run it; the guarded build installs the one for its OS beside the driver, so `DSH_SCENARIO_FS3_EDITOR='dsh-fs3-editor'` finds it on PATH |
 
 STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
 (`spill/`). It appends the matching image-part and spilled tool/result events

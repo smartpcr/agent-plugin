@@ -316,6 +316,33 @@ func TestGuardedDHS16CarriesEveryStoreInput(t *testing.T) {
 			}
 		}
 	}
+	src, err := os.ReadFile(filepath.Join(dir, "fs_two_process_scenario_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs3, err := guarded.Inputs("fs_two_process_scenario_test.go", src, "TestTwoProcessesAndAnEditorChangeOneFile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(fs3, "DSH_SCENARIO_FS3_EDITOR") {
+		t.Fatalf("guarded.Inputs no longer derives DSH_SCENARIO_FS3_EDITOR: %q", fs3)
+	}
+	for n := range values {
+		if strings.HasPrefix(n, "DSH_SCENARIO_FS3_") && !slices.Contains(fs3, n) {
+			t.Errorf("%s is no input DH-E-FS-3 reads", n)
+		}
+	}
+	// FS3_EDITOR names a committed script beside this file, for sh and for cmd;
+	// the other FS3 inputs wait on a profile mounting fs.local.
+	if count["DSH_SCENARIO_FS3_EDITOR"] != 1 || values["DSH_SCENARIO_FS3_EDITOR"] != "dsh-fs3-editor" {
+		t.Errorf("DSH_SCENARIO_FS3_EDITOR is %q (%d entries), want dsh-fs3-editor once", values["DSH_SCENARIO_FS3_EDITOR"], count["DSH_SCENARIO_FS3_EDITOR"])
+	}
+	for _, script := range []string{"dsh-fs3-editor", "dsh-fs3-editor.cmd"} {
+		data, err := os.ReadFile(script)
+		if err != nil || !strings.Contains(string(data), "dsh-scenario-driver fs3-edit") {
+			t.Errorf("the committed editor script %s does not run dsh-scenario-driver fs3-edit: %v", script, err)
+		}
+	}
 	if v := values["DSH_SCENARIO_STORE2_START"]; !strings.Contains(v, "--insert llm.testkit-claude-code") || !strings.Contains(v, `--workspace "{workspace}"`) {
 		t.Errorf("STORE2_START does not start the claude-code host in {workspace}: %s", v)
 	}

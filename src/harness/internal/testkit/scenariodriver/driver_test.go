@@ -5,6 +5,8 @@ package scenariodriver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -423,19 +425,30 @@ func TestKillRemovesADeadWorkersRecordAndKeepsAnUnreadableOne(t *testing.T) {
 	}
 }
 
-// A STORE template line expanded the way the scenarios expand it ({home} with a
-// space and shell metacharacters) runs through the platform shell and reaches
-// the driver on PATH with the home intact.
-func TestExpandedTemplateRunsThroughTheHostShell(t *testing.T) {
-	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
-	root := filepath.Join(t.TempDir(), "a home & (x)")
-	if err := home.Ensure(home.New(root)); err != nil {
+// committedTemplates decodes the committed guarded-dh-s-16.env (the grammar is
+// inputs.Load's; tools/harness-gate tests it, this module only reads it).
+func committedTemplates(t *testing.T) (map[string]string, string) {
+	t.Helper()
+	mod, err := dshbin.ModuleDir()
+	if err != nil {
 		t.Fatal(err)
 	}
-	line := strings.ReplaceAll(`dsh-scenario-driver large --home "{home}"`, "{home}", root)
-	env := subprocess.Env(os.Environ())
-	// The platform shell as the scenarios run it (realenv_test.go shellArgv):
-	// sh -c, or cmd /d /c on a batch file holding the line.
+	dir := filepath.Join(mod, "..", "..", "tools", "harness-gate", "inputs")
+	data, err := os.ReadFile(filepath.Join(dir, "guarded-dh-s-16.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^(DSH_SCENARIO_\w+)='([^']*)'\r?$`).FindAllStringSubmatch(string(data), -1) {
+		tm[m[1]] = m[2]
+	}
+	return tm, dir
+}
+
+// shellArgv runs line through the platform shell as the scenarios do
+// (realenv_test.go shellArgv): sh -c, or cmd /d /c on a batch file holding it.
+func shellArgv(t *testing.T, line string, env subprocess.Env) []string {
+	t.Helper()
 	argv := []string{"sh", "-c", line}
 	if runtime.GOOS == "windows" {
 		bat := filepath.Join(t.TempDir(), "line.cmd")
@@ -449,18 +462,206 @@ func TestExpandedTemplateRunsThroughTheHostShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv[0] = sh
-	path := "PATH=" + filepath.Dir(drv) + string(os.PathListSeparator) + os.Getenv("PATH")
-	h, err := launcher.Run(t, stepWithin, launcher.Program{Argv: argv, Env: []string{path}})
-	out := h.Stdout.String() + h.Stderr.String()
-	if err != nil || h.Process.ExitCode() != ExitOK {
-		t.Fatalf("%s: %v exit %d\n%s", line, err, h.Process.ExitCode(), out)
+	return argv
+}
+
+var placeholder = regexp.MustCompile(`\{[a-z]+\}`)
+
+// E2E-G2-09c: every STORE template of the committed inputs file, its
+// placeholders expanded the way the scenarios expand them ({home} with a space
+// and shell metacharacters), runs through the platform shell with the driver
+// directory first on PATH, finds the driver by name and exits 0 with its
+// documented lines. STORE2_START alone is not run: it needs a signed-in claude.
+func TestCommittedTemplatesRunThroughTheHostShell(t *testing.T) {
+	dsh := dshbin.Path(t, "testhook")
+	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
+	root := filepath.Join(t.TempDir(), "a home & (x)")
+	if err := home.Ensure(home.New(root)); err != nil {
+		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^session=(\S+)\s*$`).FindStringSubmatch(out)
-	if m == nil {
-		t.Fatalf("%s printed %q", line, out)
+	tm, _ := committedTemplates(t)
+	env := []string{"PATH=" + filepath.Dir(drv) + string(os.PathListSeparator) + os.Getenv("PATH"), "DSH_BIN=" + dsh}
+	shellEnv := subprocess.Env(os.Environ())
+	ran := map[string]bool{}
+	expand := func(name string, vars map[string]string) string {
+		t.Helper()
+		v, ok := tm[name]
+		if !ok {
+			t.Fatalf("%s is not in guarded-dh-s-16.env", name)
+		}
+		ran[name] = true
+		vars["home"] = root
+		for k, x := range vars {
+			v = strings.ReplaceAll(v, "{"+k+"}", x)
+		}
+		if p := placeholder.FindString(v); p != "" {
+			t.Fatalf("%s leaves %s unexpanded: %s", name, p, v)
+		}
+		return v
 	}
-	if _, err := readLog(t.Context(), root, m[1]); err != nil {
-		t.Fatalf("the session is not in the home the template named: %v", err)
+	step := func(name string, vars map[string]string, want string) string {
+		t.Helper()
+		line := expand(name, vars)
+		h, err := launcher.Run(t, stepWithin, launcher.Program{Argv: shellArgv(t, line, shellEnv), Env: env})
+		out := h.Stdout.String() + h.Stderr.String()
+		if err != nil || h.Process.ExitCode() != ExitOK {
+			t.Fatalf("%s: %s: %v exit %d\n%s", name, line, err, h.Process.ExitCode(), out)
+		}
+		if !regexp.MustCompile(`(?m)^` + want).MatchString(out) {
+			t.Fatalf("%s printed %q, want a line %s", name, out, want)
+		}
+		return out
+	}
+	session := func(name, out string) string {
+		t.Helper()
+		m := regexp.MustCompile(`(?m)^session=(\S+)\s*$`).FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("%s printed %q, want session=<id>", name, out)
+		}
+		return m[1]
+	}
+	serve := func(name, proc string) *launcher.Host {
+		t.Helper()
+		h := launcher.Spawn(t, launcher.Program{Argv: shellArgv(t, expand(name, map[string]string{"proc": proc}), shellEnv), Env: env})
+		wait, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		procwait.Until(wait, t, func() bool {
+			_, err := ReadState(root, proc)
+			return err == nil
+		})
+		return h
+	}
+	stopped := func(h *launcher.Host) {
+		t.Helper()
+		if !h.Await(30 * time.Second) {
+			t.Fatalf("serve did not exit within 30s of the kill template; stderr:\n%s", h.Stderr.String())
+		}
+	}
+
+	// STORE-1 on proc a.
+	a := serve("DSH_SCENARIO_STORE1_START", "a")
+	p := map[string]string{"proc": "a"}
+	step("DSH_SCENARIO_STORE1_PID", p, `pid=\d+`)
+	id := session("create", step("DSH_SCENARIO_STORE1_CREATE", p, `session=`))
+	step("DSH_SCENARIO_STORE1_RESUME", map[string]string{"proc": "a", "session": id}, `session=`)
+	step("DSH_SCENARIO_STORE1_BEGIN", map[string]string{"proc": "a", "session": id}, `session=`)
+	step("DSH_SCENARIO_STORE1_KILL", p, `killed=\d+`)
+	stopped(a)
+
+	// STORE-6 and STORE-2 on proc host.
+	host := serve("DSH_SCENARIO_STORE6_START", "host")
+	seeded := session("create", step("DSH_SCENARIO_STORE6_CREATE", map[string]string{}, `session=`))
+	if out := step("DSH_SCENARIO_STORE6_IMAGES", map[string]string{"session": seeded}, `image=`); strings.Count(out, "image=") != 2 {
+		t.Fatalf("images printed %q, want two image= lines", out)
+	}
+	step("DSH_SCENARIO_STORE6_FORK", map[string]string{"session": seeded}, `session=`)
+	large := session("large", step("DSH_SCENARIO_STORE6_LARGE", map[string]string{}, `session=`))
+	step("DSH_SCENARIO_STORE6_DELETE", map[string]string{"session": large}, `deleted=`)
+	prompted := session("prompt", step("DSH_SCENARIO_STORE2_PROMPT", map[string]string{"session": "",
+		"prompt": "Run exactly this shell command and nothing else: sleep 60 && echo done > late.txt"}, `session=`))
+	step("DSH_SCENARIO_STORE2_PROMPT", map[string]string{"session": prompted, "prompt": "and again"}, `session=`)
+	reqs := step("DSH_SCENARIO_STORE2_REQUEST", map[string]string{"session": prompted}, `\{`)
+	for _, line := range strings.Split(strings.TrimSpace(reqs), "\n") {
+		if !json.Valid([]byte(strings.TrimSpace(line))) {
+			t.Fatalf("requests printed a line that is no JSON document: %q", line)
+		}
+	}
+	big := session("large", step("DSH_SCENARIO_STORE6_LARGE", map[string]string{}, `session=`))
+	step("DSH_SCENARIO_STORE6_DELETE_BEGIN", map[string]string{"session": big}, `chunk=1`)
+	step("DSH_SCENARIO_STORE6_KILL", map[string]string{}, `killed=\d+`)
+	stopped(host)
+
+	// STORE-2's restart: resume on a new host, kill it, delete with none running.
+	host = serve("DSH_SCENARIO_STORE6_START", "host")
+	step("DSH_SCENARIO_STORE2_RESUME", map[string]string{"session": prompted}, `session=`)
+	step("DSH_SCENARIO_STORE2_KILL", map[string]string{}, `killed=\d+`)
+	stopped(host)
+	step("DSH_SCENARIO_STORE2_DELETE", map[string]string{"session": prompted}, `deleted=`)
+
+	for name := range tm {
+		if strings.HasPrefix(name, "DSH_SCENARIO_STORE") && name != "DSH_SCENARIO_STORE2_START" && !ran[name] {
+			t.Errorf("%s was not run", name)
+		}
+	}
+}
+
+// DH-E-FS-3's editor: the committed script, installed on PATH beside the driver
+// as the guarded build installs it, saves the file until stop exists and logs
+// each save as "<start> <end> <sha256>" of what it read, writing that back.
+func TestCommittedEditorScriptSavesUntilStopped(t *testing.T) {
+	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
+	tm, dir := committedTemplates(t)
+	name := tm["DSH_SCENARIO_FS3_EDITOR"]
+	script := name
+	if runtime.GOOS == "windows" {
+		script += ".cmd"
+	}
+	data, err := os.ReadFile(filepath.Join(dir, script))
+	if err != nil {
+		t.Fatalf("DSH_SCENARIO_FS3_EDITOR=%q names no committed script: %v", name, err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, script), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := "PATH=" + bin + string(os.PathListSeparator) + filepath.Dir(drv) + string(os.PathListSeparator) + os.Getenv("PATH")
+	prog, err := subprocess.LookupProgram(name, subprocess.Env([]string{path}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The scenario starts the editor by name (exec.Command); Windows runs the
+	// .cmd it resolves to through cmd.exe, as here.
+	argv := []string{prog.Path}
+	if prog.Batch {
+		cmd, err := subprocess.Lookup("cmd", subprocess.Env(os.Environ()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv = []string{cmd, "/d", "/c", prog.Path}
+	}
+	work := filepath.Join(t.TempDir(), "editor work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file, logPath, stop := filepath.Join(work, "f.txt"), filepath.Join(work, "saves.log"), filepath.Join(work, "stop")
+	const content = "anchor\nline two\n"
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := launcher.Spawn(t, launcher.Program{Argv: append(argv, file, logPath, stop), Env: []string{path}})
+	wait, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	procwait.Until(wait, t, func() bool {
+		b, _ := os.ReadFile(logPath)
+		return bytes.Count(b, []byte("\n")) >= 5
+	})
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Await(30*time.Second) || h.Process.ExitCode() != ExitOK {
+		t.Fatalf("the editor did not exit 0 after stop: %d\n%s", h.Process.ExitCode(), h.Stderr.String())
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[2] != hex.EncodeToString(sum[:]) {
+			t.Fatalf("log line %q: want <start> <end> <sha256 of the file>", line)
+		}
+		start, err1 := time.Parse(time.RFC3339Nano, f[0])
+		end, err2 := time.Parse(time.RFC3339Nano, f[1])
+		if err1 != nil || err2 != nil || end.Before(start) {
+			t.Fatalf("log line %q: times %v %v", line, err1, err2)
+		}
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != content {
+		t.Fatalf("the saves changed the file: %q %v", got, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(work, ".*")); len(left) != 0 {
+		t.Errorf("the editor left %v", left)
 	}
 }
 

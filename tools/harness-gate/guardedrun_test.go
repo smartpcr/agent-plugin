@@ -349,3 +349,32 @@ func TestGuardedScenariosFindTheDriverOnPath(t *testing.T) {
 		t.Errorf("the scenario child lost DSH_BIN or the host environment: %q", env)
 	}
 }
+
+// The committed editor script for this OS is installed into the driver's bin
+// directory, executable, byte for byte (DSH_SCENARIO_FS3_EDITOR names it).
+func TestGuardedBuildInstallsTheEditorScript(t *testing.T) {
+	root := filepath.Join("..", "..")
+	bin := t.TempDir()
+	got, err := installEditor(root, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := editorName
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+	}
+	if got != filepath.Join(bin, name) {
+		t.Errorf("installed %s, want %s", got, filepath.Join(bin, name))
+	}
+	want, err := os.ReadFile(filepath.Join(root, "tools", "harness-gate", "inputs", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(got)
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("installed bytes differ from the committed script: %v", err)
+	}
+	if fi, err := os.Stat(got); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0) {
+		t.Errorf("the installed editor is not executable: %v %v", fi, err)
+	}
+}

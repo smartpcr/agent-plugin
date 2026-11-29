@@ -40,7 +40,8 @@ import (
 //     input resolves (service:git-and-editor), a signed-in route is signed in;
 //   - build: dsh built once from this checkout, its SHA-256 recorded (DSH_BIN),
 //     and the STORE scenario driver (dsh-scenario-driver, -tags testhook,e2e)
-//     into a bin directory, its SHA-256 recorded beside it;
+//     into a bin directory, its SHA-256 recorded beside it, with the committed
+//     DH-E-FS-3 editor script (inputs/dsh-fs3-editor) installed there too;
 //   - preflight: the M2 signed-in route preflight (guarded.PreflightTest) on each
 //     client route a planned scenario names in guarded.RoutePreflight, one real
 //     prompt against the built dsh; a route that does not answer starts no
@@ -346,7 +347,35 @@ func (g *guardedRun) build(ctx context.Context, c *Config, w io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(w, "build: %s=%s sha256 %s\n", driverName, g.driver, dsum)
+	editor, err := installEditor(c.Root, binDir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "build: %s=%s\n", editorName, editor)
 	return nil
+}
+
+// editorName is the DH-E-FS-3 editor script (DSH_SCENARIO_FS3_EDITOR), committed
+// beside the inputs file: a sh script, and editorName.cmd on Windows.
+const editorName = "dsh-fs3-editor"
+
+// installEditor copies the committed editor script for this OS into bin, mode
+// 0755, so the scenario finds it on PATH by name whatever mode git checked it
+// out with; it returns the installed path.
+func installEditor(root, bin string) (string, error) {
+	name := editorName
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+	}
+	data, err := os.ReadFile(filepath.Join(root, "tools", "harness-gate", "inputs", name))
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(bin, name)
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		return "", err
+	}
+	return dst, os.Chmod(dst, 0o755)
 }
 
 // driverName is the STORE scenario driver's program name, the first word of

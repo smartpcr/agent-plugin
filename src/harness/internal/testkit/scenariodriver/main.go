@@ -23,7 +23,7 @@ const (
 
 // Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
-	"fork", "images", "large", "delete", "delete-begin", "requests", "kill"}
+	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit"}
 
 type multi []string
 
@@ -39,6 +39,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return ExitUsage
 	}
 	verb := args[0]
+	if verb == "fs3-edit" {
+		return editMain(args[1:], stderr)
+	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("home", "", "the harness home")
@@ -143,6 +146,11 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 			return nil, err
 		}
 		return []string{"session=" + id}, nil
+	case "requests":
+		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
+			return nil, err
+		}
+		return Requests(root, proc)
 	}
 	if err := needs(verb, map[string]string{"session": session}); err != nil {
 		return nil, err
@@ -174,11 +182,6 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 		return []string{"chunk=1", fmt.Sprintf("worker=%d", p.Pid), fmt.Sprintf("deleted=%d", p.Deleted)}, nil
 	case "delete-worker":
 		return nil, DeleteWorker(ctx, root, session)
-	case "requests":
-		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
-			return nil, err
-		}
-		return Requests(root, proc)
 	}
 	return nil, Usagef("no verb %q (verbs: %s)", verb, strings.Join(Verbs, ", "))
 }
