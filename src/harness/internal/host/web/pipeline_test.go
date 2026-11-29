@@ -304,16 +304,27 @@ func TestUploadToken(t *testing.T) {
 type activator struct {
 	live    bool
 	resumed atomic.Int32
+	err     error
+	defers  string
 }
 
 func (a *activator) Live(context.Context, string) bool { return a.live }
 func (a *activator) Resume(_ context.Context, sid string) error {
 	a.resumed.Add(1)
-	return nil
+	return a.err
+}
+func (a *activator) Defers(rq *web.Request) bool { return rq.Route() == a.defers }
+
+type refusal struct{ status int }
+
+func (r refusal) Error() string { return "refused" }
+func (r refusal) Problem(*web.Request) *web.Problem {
+	return &web.Problem{Status: r.status, Code: web.CodeWriterHeld}
 }
 
 // LiveOnly is 409 without a live agent; MayResume resumes once, and is 503 with no
-// activator installed.
+// activator installed. A Resume error that is a Refusal answers its Problem, any
+// other 503; a request the activator defers reaches its handler unresumed.
 func TestActivation(t *testing.T) {
 	routes, r, _ := table(t, web.Config{})
 	routes.SetResolver(knownSessions{"s1"})
@@ -338,6 +349,24 @@ func TestActivation(t *testing.T) {
 	routes.SetActivator(a)
 	if c := get("/s/s1/resume"); c != http.StatusNoContent || a.resumed.Load() != 1 {
 		t.Errorf("MayResume: %d, resumed %d", c, a.resumed.Load())
+	}
+	a.err = fmt.Errorf("resume: %w", refusal{http.StatusConflict})
+	if rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/s/s1/resume", nil))); rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), web.CodeWriterHeld) {
+		t.Errorf("MayResume refused: %d %s", rec.Code, rec.Body)
+	}
+	a.err = errors.New("disk on fire")
+	if c := get("/s/s1/resume"); c != http.StatusServiceUnavailable {
+		t.Errorf("MayResume failed: %d", c)
+	}
+	a.defers = "test.resume"
+	before := a.resumed.Load()
+	if c := get("/s/s1/resume"); c != http.StatusNoContent || a.resumed.Load() != before {
+		t.Errorf("MayResume deferred: %d, resumed %d more", c, a.resumed.Load()-before)
+	}
+	a.defers = "test.live"
+	if c := get("/s/s1/live"); c != http.StatusConflict {
+		t.Errorf("LiveOnly is never deferred: %d", c)
 	}
 	a.live = true
 	if c := get("/s/s1/live"); c != http.StatusOK {

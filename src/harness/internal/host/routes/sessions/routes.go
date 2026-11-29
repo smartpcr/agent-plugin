@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -38,6 +39,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // Attachment is one stored upload as the routes answer it.
@@ -181,12 +183,16 @@ const maxCreated = 256
 
 // Activator is the web.Activator of a MayResume route over d: a session is
 // live when the agent registry holds it, and Resume makes it live through the
-// conversation commands. A refusal that is no fault of the host (no such
-// session, a subagent's, a writer held elsewhere) is left to the handler,
-// whose own call answers it precisely.
+// conversation commands. A refusal the commands map below 500 (no such
+// session, a subagent's, a writer held elsewhere, a broken preset) answers
+// the request as that Problem. session.prompt is deferred: Prompt resumes only
+// once its input is valid, and Continue decides from the stored fold first, so
+// a refused or repeated Continue never resumes a closed session.
 func Activator(d Deps) web.Activator { return activator{d} }
 
 type activator struct{ d Deps }
+
+func (a activator) Defers(rq *web.Request) bool { return rq.Route() == "session.prompt" }
 
 func (a activator) Live(_ context.Context, sid string) bool {
 	reg, bad := need(a.d.Agents, "agent registry")
@@ -204,9 +210,18 @@ func (a activator) Resume(ctx context.Context, sid string) error {
 	}
 	err := cmds.Resume(ctx, session.ID(sid))
 	if err != nil && conversation.Map(err).Status < http.StatusInternalServerError {
-		return nil
+		return refusal{err}
 	}
 	return err
+}
+
+// refusal is a Resume error the commands map to a client answer.
+type refusal struct{ err error }
+
+func (r refusal) Error() string { return r.err.Error() }
+func (r refusal) Unwrap() error { return r.err }
+func (r refusal) Problem(rq *web.Request) *web.Problem {
+	return conversation.ProblemOf(r.err, rq.Env().Lang)
 }
 
 // need is the service get finds, or a 503 naming what.
@@ -381,49 +396,61 @@ func (h *handlers) open(rq *web.Request) web.Response {
 }
 
 // history is a window of the session's events: ?at= starts it at a seq,
-// ?before= ends it before one, ?around= centres it on one; ?limit= sizes it.
+// ?before= ends it before one, ?around= centres it on one; ?limit= sizes it,
+// from 1 to query.MaxWindow. Every selector is checked before any is used: one
+// that is not a count, is given twice, or is given with another is 400.
 func (h *handlers) history(rq *web.Request) web.Response {
 	q, bad := need(h.d.Query, "session query")
 	if bad != nil {
 		return bad
 	}
-	limit, bad := count(query1(rq, "limit"), "limit")
-	if bad != nil {
-		return bad
-	}
-	if limit <= 0 || limit > query.MaxWindow {
-		limit = query.DefaultWindow
-	}
-	var from event.Seq
-	set := 0
-	for _, name := range []string{"at", "before", "around"} {
-		v := query1(rq, name)
-		if v == "" {
+	u := rq.URL()
+	vals := u.Query()
+	sel := map[string]int64{}
+	for _, name := range []string{"limit", "at", "before", "around"} {
+		vs, ok := vals[name]
+		if !ok {
 			continue
 		}
-		n, bad := count(v, name)
+		if len(vs) != 1 || vs[0] == "" {
+			return badQuery(name + " is given once, as a count")
+		}
+		n, bad := count(vs[0], name)
 		if bad != nil {
 			return bad
 		}
-		set++
-		switch name {
-		case "at":
-			from = event.Seq(n)
-		case "before":
-			// The window ends just before n: never n itself or after it.
-			from = back(event.Seq(n), int(limit))
-			limit = min(limit, n-int64(from))
-			if limit == 0 {
-				return web.View(ui.EventsPlaceholder(), ui.EventMarks{Session: string(sessionOf(rq))})
-			}
-		case "around":
-			from = back(event.Seq(n), int(limit)/2)
+		sel[name] = n
+	}
+	limit := int64(query.DefaultWindow)
+	if n, ok := sel["limit"]; ok {
+		if n < 1 || n > query.MaxWindow {
+			return badQuery(fmt.Sprintf("limit is from 1 to %d", query.MaxWindow))
+		}
+		limit = n
+		delete(sel, "limit")
+	}
+	if len(sel) > 1 {
+		return badQuery("at, before and around are exclusive")
+	}
+	var from event.Seq
+	if n, ok := sel["at"]; ok {
+		from = event.Seq(n)
+	}
+	if n, ok := sel["before"]; ok {
+		// The window ends just before n: never n itself or after it.
+		from = back(event.Seq(n), int(limit))
+		if limit = min(limit, n-int64(from)); limit == 0 {
+			return web.View(ui.EventsPlaceholder(), ui.EventMarks{Session: string(sessionOf(rq))})
 		}
 	}
-	if set > 1 {
-		return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "at, before and around are exclusive"}
+	if n, ok := sel["around"]; ok {
+		from = back(event.Seq(n), int(limit)/2)
 	}
 	return h.window(rq, q, sessionOf(rq), from, int(limit))
+}
+
+func badQuery(detail string) web.Response {
+	return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: detail}
 }
 
 // back is n steps before seq, not below 0.
@@ -550,6 +577,9 @@ func (h *handlers) rename(rq *web.Request) web.Response {
 		return bad
 	}
 	t, err := ts.Rename(rq.Context(), sessionOf(rq), rq.Form().(*titleForm).Title)
+	if r, _ := herr.ReasonOf(err); r == title.CodeInvalid {
+		return invalid("the title is empty once normalized")
+	}
 	if err != nil {
 		return h.fail(rq, err)
 	}

@@ -36,8 +36,24 @@ const (
 type Activator interface {
 	// Live reports whether the session has a live agent.
 	Live(ctx context.Context, session string) bool
-	// Resume makes the session's agent live, once.
+	// Resume makes the session's agent live, once. An error that is a Refusal
+	// answers its Problem; any other is 503.
 	Resume(ctx context.Context, session string) error
+}
+
+// Refusal is a Resume error that refuses the request with its own Problem (no
+// such session, a writer held elsewhere, a broken preset) in place of the 503
+// of a failed activation.
+type Refusal interface {
+	error
+	Problem(rq *Request) *Problem
+}
+
+// Deferring is an Activator that leaves some requests' activation to their
+// handler, whose command checks the request before it resumes the session.
+// For a request Defers reports, the pipeline calls neither Live nor Resume.
+type Deferring interface {
+	Defers(rq *Request) bool
 }
 
 // SetActivator installs a; nil removes it.
@@ -648,6 +664,9 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if p := r.activator.Load(); p != nil {
 		act = *p
 	}
+	if d, ok := act.(Deferring); ok && e.route.Activation == MayResume && d.Defers(rq) {
+		return nil
+	}
 	if act != nil && act.Live(ctx, sid) {
 		return nil
 	}
@@ -663,6 +682,11 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if err := act.Resume(ctx, sid); err != nil {
 		if p := tooLong(); p != nil {
 			return p
+		}
+		if ref, ok := errors.AsType[Refusal](err); ok {
+			if p := ref.Problem(rq); p != nil {
+				return p
+			}
 		}
 		return &Problem{Status: http.StatusServiceUnavailable, Detail: "the session could not be resumed", RetryAfter: 5}
 	}

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
@@ -33,6 +35,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -230,27 +233,42 @@ func (stubPrompt) Render(a prompt.Assembly) (string, error) { return a.Sections[
 
 const route vocab.RouteID = "r/a"
 
-// rig is a host on loopback whose session routes are the mounted
-// host.routes.sessions component, activator included.
+// rig is the web profile's front on loopback: the listener, host.access,
+// host.web and host.auth over the home database, and the mounted
+// host.routes.sessions component, activator included. Its client signed in
+// through a launch link: every request carries that cookie, and every change
+// the form token of the peer it admits as.
 type rig struct {
-	srv  *httptest.Server
-	st   *sqlite.Store
-	reg  agent.Registry
-	tr   *model.Transport
-	cmds conversation.Commands
-	ws   *workspace.Registry
+	origin string
+	client *http.Client
+	cookie *http.Cookie
+	token  string
+	st     *sqlite.Store
+	reg    agent.Registry
+	tr     *model.Transport
+	cmds   conversation.Commands
+	ws     *workspace.Registry
+	close  func()
 }
 
-// conversationHost is the real conversation commands over a driven registry on
-// a sqlite store in t.TempDir(), the fake model answering turns, served by the
-// mounted routes component on a loopback listener. The store is also the home
-// database, so the component reads the same workspace registry as ws.
+// conversationHost is conversationHostAt over a new database in t.TempDir().
 func conversationHost(t *testing.T, turns ...model.Turn) *rig {
 	t.Helper()
-	st := must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
+	return conversationHostAt(t, filepath.Join(t.TempDir(), "dsh.db"), turns...)
+}
+
+// conversationHostAt is the real conversation commands over a driven registry
+// on the sqlite store at path, the fake model answering turns, served by the
+// mounted routes component behind real cookie admission. The store is also the
+// home database, so the component reads the same workspace registry as ws.
+func conversationHostAt(t *testing.T, path string, turns ...model.Turn) *rig {
+	t.Helper()
+	st := must(sqlite.Open(bg, path))
 	r := cordis.New()
 	r.Loggers().ClearExporters()
-	t.Cleanup(func() { r.Dispose(); _ = st.Close(bg) })
+	var once sync.Once
+	closeAll := func() { once.Do(func() { r.Dispose(); _ = st.Close(bg) }) }
+	t.Cleanup(closeAll)
 	for _, c := range []*cordis.Component{scope.Component, core.Component} {
 		must(0, must(r.Use(c, cordis.None{})).Wait())
 	}
@@ -278,32 +296,88 @@ func conversationHost(t *testing.T, turns ...model.Turn) *rig {
 	}
 	cmds := must(conversation.New(conversation.Options{Owner: r, Agents: reg, Sessions: svc, Store: st, Presets: presets,
 		Views: folds, Config: conversation.Config{Route: route, Models: []string{model.ModelName}}}))
-	var origin string
-	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: access.Stores{Sessions: query.New(st)},
-		Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true }})
+	titles := must(title.New(views.New()))
 	for _, provide := range []func() error{
-		func() error { _, err := web.Key.Provide(r, routes); return err },
 		func() error { _, err := conversation.Key.Provide(r, cmds); return err },
 		func() error { _, err := session.StoreKey.Provide(r, store.Store(st)); return err },
 		func() error { _, err := agent.Agents.Provide(r, reg); return err },
 		func() error { _, err := kv.DBKey.Provide(r, kv.DB(st)); return err },
+		func() error { _, err := title.Key.Provide(r, titles); return err },
 	} {
 		if err := provide(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	must(0, must(r.Use(sessions.Component, sessions.Config{})).Wait())
-	srv := httptest.NewServer(routes)
-	t.Cleanup(srv.Close)
-	origin = srv.URL
-	return &rig{srv: srv, st: st, reg: reg, tr: tr, cmds: cmds, ws: must(workspace.Open(bg, st))}
+	for _, c := range []struct {
+		c   *cordis.Component
+		cfg any
+	}{
+		{listen.Component, listen.Config{Port: new(uint16(0))}},
+		{access.Component, cordis.None{}},
+		{web.Component, web.Config{}},
+		{auth.Component, auth.Config{}},
+		{sessions.Component, sessions.Config{}},
+	} {
+		must(0, must(r.Use(c.c, c.cfg)).Wait())
+	}
+	h := &rig{st: st, reg: reg, tr: tr, cmds: cmds, ws: must(workspace.Open(bg, st)), close: closeAll}
+	var svcAuth auth.Service
+	must(0, must(r.Apply("probe", func(ctx *cordis.Context) error {
+		l, err := listen.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		if svcAuth, err = auth.Key.Get(ctx); err != nil {
+			return err
+		}
+		h.origin = l.Origin()
+		// The form token is the admitted peer's; only a signed-in request reaches
+		// this mount to read it.
+		return l.Mount(ctx, listen.Mount{Prefix: "/probe", Serve: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, _ := listen.PeerFrom(r.Context())
+			_, _ = io.WriteString(w, p.FormToken())
+		})})
+	}, listen.Key.Name(), auth.Key.Name())).Wait())
+	h.client = &http.Client{Transport: &http.Transport{}, Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	t.Cleanup(h.client.CloseIdleConnections)
+	link := must(svcAuth.Mint())
+	resp := must(h.client.Get(link))
+	resp.Body.Close()
+	for _, ck := range resp.Cookies() {
+		if ck.Name == auth.CookieName(h.origin) {
+			h.cookie = &http.Cookie{Name: ck.Name, Value: ck.Value}
+		}
+	}
+	if h.cookie == nil {
+		t.Fatalf("sign-in: %d set no session cookie", resp.StatusCode)
+	}
+	code, token := h.do(t, must(http.NewRequest(http.MethodGet, h.origin+"/probe", nil)), true)
+	if code != http.StatusOK || token == "" {
+		t.Fatalf("form token: %d %q", code, token)
+	}
+	h.token = token
+	return h
 }
 
-// send sends a same-origin form with the owner's form token, url-encoded or,
-// with multi, as multipart/form-data.
-func send(t *testing.T, srv *httptest.Server, method, path string, fields url.Values, multi bool) (int, string) {
+// do sends req, with the session cookie when signed, and answers its status
+// and body.
+func (h *rig) do(t *testing.T, req *http.Request, signed bool) (int, string) {
 	t.Helper()
-	fields.Set(web.TokenField, owner{}.FormToken())
+	if signed {
+		req.AddCookie(h.cookie)
+	}
+	resp := must(h.client.Do(req))
+	defer resp.Body.Close()
+	return resp.StatusCode, string(must(io.ReadAll(resp.Body)))
+}
+
+// form is a same-origin form request, url-encoded or, with multi, as
+// multipart/form-data; token is the form token it carries, "" for none.
+func (h *rig) form(method, path, token string, fields url.Values, multi bool) *http.Request {
+	if token != "" {
+		fields.Set(web.TokenField, token)
+	}
 	var body io.Reader = strings.NewReader(fields.Encode())
 	ct := "application/x-www-form-urlencoded"
 	if multi {
@@ -317,43 +391,70 @@ func send(t *testing.T, srv *httptest.Server, method, path string, fields url.Va
 		_ = mw.Close()
 		body, ct = &b, mw.FormDataContentType()
 	}
-	req := must(http.NewRequest(method, srv.URL+path, body))
+	req := must(http.NewRequest(method, h.origin+path, body))
 	req.Header.Set("Content-Type", ct)
-	req.Header.Set("Origin", srv.URL)
+	req.Header.Set("Origin", h.origin)
 	req.Header.Set("Accept", "application/json")
-	resp := must(srv.Client().Do(req))
-	defer resp.Body.Close()
-	return resp.StatusCode, string(must(io.ReadAll(resp.Body)))
+	return req
 }
 
-func post(t *testing.T, srv *httptest.Server, path string, fields url.Values) (int, string) {
+// send sends a signed-in form with the peer's form token.
+func send(t *testing.T, h *rig, method, path string, fields url.Values, multi bool) (int, string) {
 	t.Helper()
-	return send(t, srv, http.MethodPost, path, fields, false)
+	return h.do(t, h.form(method, path, h.token, fields, multi), true)
 }
 
-// Prompt over HTTP is idempotent (TC-05s): the same request id sent twice, once
-// url-encoded and once as the composer's multipart form, answers the same
-// receipt and the log holds one user message.
+func post(t *testing.T, h *rig, path string, fields url.Values) (int, string) {
+	t.Helper()
+	return send(t, h, http.MethodPost, path, fields, false)
+}
+
+// fetch is a signed-in GET.
+func fetch(t *testing.T, h *rig, path string) (int, string) {
+	t.Helper()
+	return h.do(t, must(http.NewRequest(http.MethodGet, h.origin+path, nil)), true)
+}
+
+// Prompt over HTTP is idempotent (TC-05s) and admitted only with a signed-in
+// cookie and its form token: without the cookie, or with a missing or foreign
+// token, the request is refused and appends nothing. The same request id sent
+// twice, once url-encoded and once as the composer's multipart form, answers
+// the same receipt and the log holds one user message.
 func TestPromptIsIdempotent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
 	defer cancel()
 	h := conversationHost(t, model.Reply("hi there"))
-	srv, st, reg, tr, cmds := h.srv, h.st, h.reg, h.tr, h.cmds
+	st, reg, tr, cmds := h.st, h.reg, h.tr, h.cmds
 	c := must(cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
 		Model: agent.ModelSelection{Route: route, Model: model.ModelName}}))
 	path := "/sessions/" + string(c.Session) + "/prompt"
 	form := func() url.Values { return url.Values{"requestId": {"req-1"}, "text": {"hello"}} }
-	code1, body1 := post(t, srv, path, form())
+	for _, r := range []struct {
+		name   string
+		token  string
+		signed bool
+		want   int
+	}{
+		{"no cookie", h.token, false, http.StatusUnauthorized},
+		{"no token", "", true, http.StatusForbidden},
+		{"foreign token", "form-p1", true, http.StatusForbidden},
+	} {
+		if code, body := h.do(t, h.form(http.MethodPost, path, r.token, form(), r.name == "foreign token"), r.signed); code != r.want {
+			t.Errorf("%s: %d %s, want %d", r.name, code, body, r.want)
+		}
+	}
+	code1, body1 := post(t, h, path, form())
 	if code1 != http.StatusOK {
 		t.Fatalf("first prompt: %d %s", code1, body1)
 	}
-	code2, body2 := send(t, srv, http.MethodPost, path, form(), true)
+	code2, body2 := send(t, h, http.MethodPost, path, form(), true)
 	if code2 != http.StatusOK {
 		t.Fatalf("second prompt: %d %s", code2, body2)
 	}
 	type receipt struct {
 		Session, Message string
 		Seq              uint64
+		Duplicate        bool
 	}
 	var r1, r2 receipt
 	if err := json.Unmarshal([]byte(body1), &r1); err != nil {
@@ -362,8 +463,8 @@ func TestPromptIsIdempotent(t *testing.T) {
 	if err := json.Unmarshal([]byte(body2), &r2); err != nil {
 		t.Fatal(err)
 	}
-	if r1 != r2 || r1.Message != "req-1" || r1.Session != string(c.Session) {
-		t.Fatalf("receipts %+v and %+v differ", r1, r2)
+	if r1.Duplicate || !r2.Duplicate || r1.Seq != r2.Seq || r1.Message != "req-1" || r2.Message != "req-1" || r1.Session != string(c.Session) {
+		t.Fatalf("receipts %+v and %+v: want the first answered again as a duplicate", r1, r2)
 	}
 	if err := tr.WaitRequests(ctx, 1); err != nil {
 		t.Fatal(err)
@@ -375,14 +476,20 @@ func TestPromptIsIdempotent(t *testing.T) {
 	if err := agent.WaitIdle(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	o := must(query.New(st).Observe(ctx, c.Session, query.Window{Limit: query.MaxWindow}))
-	users := 0
-	for _, rec := range o.Events {
-		if rec.Type == event.UserMessage.Name() {
-			users++
-		}
-	}
-	if users != 1 {
+	if users := count(t, st, c.Session, event.UserMessage.Name()); users != 1 {
 		t.Fatalf("the log holds %d user messages, want 1", users)
 	}
+}
+
+// count is the number of events of kind in id's log.
+func count(t *testing.T, st *sqlite.Store, id session.ID, kind string) int {
+	t.Helper()
+	o := must(query.New(st).Observe(bg, id, query.Window{Limit: query.MaxWindow}))
+	n := 0
+	for _, rec := range o.Events {
+		if rec.Type == kind {
+			n++
+		}
+	}
+	return n
 }
