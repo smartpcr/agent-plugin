@@ -191,6 +191,25 @@ const (
 	RenderTruncated Key = "render.truncated"
 )
 
+// The component inventory's fragment (Stage 3.5, C69): its headings, columns,
+// entry kinds, empty state, and the plugin section held open until EXT-4 (H-9).
+const (
+	InventoryTitle                  Key = "inventory.title"
+	InventoryComponents             Key = "inventory.components"
+	InventoryColumnComponent        Key = "inventory.column.component"
+	InventoryColumnKind             Key = "inventory.column.kind"
+	InventoryColumnName             Key = "inventory.column.name"
+	InventoryColumnBundle           Key = "inventory.column.bundle"
+	InventoryKindComponent          Key = "inventory.kind.component"
+	InventoryKindRoute              Key = "inventory.kind.route"
+	InventoryKindRegion             Key = "inventory.kind.region"
+	InventoryKindSource             Key = "inventory.kind.source"
+	InventoryKindIsland             Key = "inventory.kind.island"
+	InventoryEmpty                  Key = "inventory.empty"
+	InventoryPlugins                Key = "inventory.plugins"
+	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -220,6 +239,9 @@ var keys = []Key{
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
 	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
 	RenderTruncated,
+	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
+	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
+	InventoryKindIsland, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 }
 
 // Keys are the typed keys, in declaration order.

@@ -1073,6 +1073,219 @@ func TestEditDuringStuckApplicationWaitsForItToSettle(t *testing.T) {
 	}
 }
 
+// A live entry is attributed to the composition the running tree holds, not to
+// one only accepted: while reload A is stuck removing hold (holding the loader),
+// edit B, which removes other, is Desired but not yet applied, so other, still
+// running, keeps A's owner; once B applies, Applied is B and other is gone.
+func TestAppliedNamesTheRunningCompositionWhileAReloadIsStuck(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	temphome.Write(t, profile.LayerPath(h.root, h.def.Name), profileText+"- insert:\n    - id: hold\n      name: x.hold\n")
+	ldr, cs := boot(t, h, p)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	var once sync.Once
+	release := func() { once.Do(func() { close(p.gate) }) }
+	t.Cleanup(release)
+	start := func(fn func() error) chan error {
+		done := make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			done <- fn()
+		}()
+		return done
+	}
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.After(10 * time.Second)
+		for !ok() {
+			select {
+			case <-tick.C:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	owner := func(snap *config.Snapshot, id string) string {
+		label, _ := snap.Report.Index.Owner(id, "")
+		return label
+	}
+	if got := owner(cs.Applied(), "other"); got != profile.ProfileLabel {
+		t.Fatalf("before any reload other is owned by %q, want %q", got, profile.ProfileLabel)
+	}
+
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: hold\n  remove: true\n")
+	reload := start(cs.Reload)
+	waitFor("the reload to be accepted", cs.Pending)
+	reloaded := cs.Revision()
+	edit := start(func() error {
+		_, err := cs.Apply(context.Background(), config.Edit{Revision: reloaded, Ops: []loader.Op{{Kind: loader.OpRemove, ID: "other"}}})
+		return err
+	})
+	waitFor("the edit to be accepted", func() bool { return cs.Revision() != reloaded })
+	select {
+	case err := <-edit:
+		t.Fatalf("the edit returned %v while the reload before it was stuck", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if e := ldr.Find("other"); e == nil || !ldr.Active(e) {
+		t.Fatal("other left the running tree before the stuck reload settled")
+	}
+	if _, ok := cs.Desired().Report.Index.Owner("other", ""); ok {
+		t.Fatal("the accepted edit still composes other; the scenario does not separate Desired from Applied")
+	}
+	if applied := cs.Applied(); applied.Revision != reloaded || owner(applied, "other") != profile.ProfileLabel {
+		t.Errorf("while stuck Applied = %s owning other by %q, want the reload %s owning it by %q",
+			short(applied.Revision), owner(applied, "other"), short(reloaded), profile.ProfileLabel)
+	}
+
+	release()
+	for what, done := range map[string]chan error{"reload": reload, "edit": edit} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the %s never returned after the cleanup was released", what)
+		}
+	}
+	applied := cs.Applied()
+	if applied.Revision != cs.Revision() || applied != cs.Current() {
+		t.Errorf("after both settled Applied = %s, want Current %s", short(applied.Revision), short(cs.Current().Revision))
+	}
+	if _, ok := applied.Report.Index.Owner("other", ""); ok || ldr.Find("other") != nil {
+		t.Error("other is still composed or running after the edit removing it applied")
+	}
+	if got := owner(applied, "probe"); got != profile.ProfileLabel {
+		t.Errorf("probe is owned by %q after both applied, want %q", got, profile.ProfileLabel)
+	}
+}
+
+// Two snapshots may compose the same entries while different layers supply them:
+// while reload A is stuck removing hold (holding the loader), reload B moves other
+// to the user layer without changing the tree. B is queued behind A, so other
+// keeps A's owner until B has been applied; then it is the user layer's.
+func TestAppliedDoesNotTakeAQueuedOwnershipMoveOfTheSameTree(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	temphome.Write(t, profile.LayerPath(h.root, h.def.Name), profileText+"- insert:\n    - id: hold\n      name: x.hold\n")
+	ldr, cs := boot(t, h, p)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	var once sync.Once
+	release := func() { once.Do(func() { close(p.gate) }) }
+	t.Cleanup(release)
+	start := func(fn func() error) chan error {
+		done := make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			done <- fn()
+		}()
+		return done
+	}
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.After(10 * time.Second)
+		for !ok() {
+			select {
+			case <-tick.C:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	owner := func(snap *config.Snapshot, id string) string {
+		label, _ := snap.Report.Index.Owner(id, "")
+		return label
+	}
+
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: hold\n  remove: true\n")
+	first := start(cs.Reload)
+	waitFor("reload A to be accepted", cs.Pending)
+	revA := cs.Revision()
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: hold\n  remove: true\n- id: other\n  remove: true\n- insert:\n    - id: other\n      name: x.probe\n      config:\n        port: 1\n")
+	second := start(cs.Reload)
+	waitFor("reload B to be accepted", func() bool { return cs.Revision() != revA })
+	desired := cs.Desired()
+	if got := owner(desired, "other"); got != profile.UserLabel {
+		t.Fatalf("reload B gives other to %q, want %q", got, profile.UserLabel)
+	}
+	if b, a := mustJSON(t, desired.Report.Tree), mustJSON(t, ldr.Snapshot()); b != a {
+		t.Fatalf("reload B changes the tree; the scenario needs the same tree:\n%s\n%s", b, a)
+	}
+	select {
+	case err := <-second:
+		t.Fatalf("reload B returned %v while reload A was stuck", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if applied := cs.Applied(); applied.Revision != revA || owner(applied, "other") != profile.ProfileLabel {
+		t.Errorf("while A is stuck Applied = %s giving other to %q, want A %s giving it to %q",
+			short(applied.Revision), owner(applied, "other"), short(revA), profile.ProfileLabel)
+	}
+
+	release()
+	for what, done := range map[string]chan error{"reload A": first, "reload B": second} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s never returned after the cleanup was released", what)
+		}
+	}
+	if applied := cs.Applied(); applied.Revision != desired.Revision || owner(applied, "other") != profile.UserLabel {
+		t.Errorf("after both settled Applied = %s giving other to %q, want B %s giving it to %q",
+			short(applied.Revision), owner(applied, "other"), short(desired.Revision), profile.UserLabel)
+	}
+}
+
+// Owner reads who supplied an entry from the tree the loader runs, not from which
+// application the service registered or infers is holding the loader: here the
+// loader reconciles, in either order, compositions the service's own record
+// disagrees with, and the owner follows the loader each time.
+func TestOwnerFollowsTheTreeTheLoaderReconciles(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	ldr, cs := boot(t, h, p)
+	owner := func(snap *config.Snapshot) string {
+		label, _ := snap.Report.Index.Owner("other", "")
+		return label
+	}
+	base := cs.Current()
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: other\n  remove: true\n- insert:\n    - id: other\n      name: x.probe\n      config:\n        port: 1\n")
+	if err := cs.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	moved := cs.Current()
+	if owner(base) != profile.ProfileLabel || owner(moved) != profile.UserLabel {
+		t.Fatalf("scenario needs other moved from %q to %q, got %q then %q", profile.ProfileLabel, profile.UserLabel, owner(base), owner(moved))
+	}
+	if a, b := mustJSON(t, base.Report.Tree), mustJSON(t, moved.Report.Tree); a != b {
+		t.Fatalf("the move changes the tree; the scenario needs the same tree:\n%s\n%s", a, b)
+	}
+	for _, step := range []struct {
+		layers []loader.Layer
+		want   string
+	}{
+		{moved.Layers, profile.UserLabel},
+		{base.Layers, profile.ProfileLabel},
+		{moved.Layers, profile.UserLabel},
+	} {
+		if err := ldr.ApplyLayers(step.layers); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := cs.Owner("other"); !ok || got != step.want {
+			t.Errorf("loader running the composition giving other to %q (service records %q): Owner = %q, %v",
+				step.want, owner(cs.Applied()), got, ok)
+		}
+	}
+}
+
 // A listener told of a reload may make a valid edit of its own: the nested edit is
 // applied (not dropped or reported early) and the outer reload returns once the
 // newer tree has settled.
@@ -1301,4 +1514,13 @@ func TestEarlierObserverMayWaitForAnEditOnAnotherGoroutine(t *testing.T) {
 	if cs.Pending() || cs.Current().Revision != cs.Revision() {
 		t.Errorf("Current = %s, Pending = %v after both settled; want %s", short(cs.Current().Revision), cs.Pending(), short(cs.Revision()))
 	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

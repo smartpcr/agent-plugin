@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -109,6 +110,9 @@ type Shell interface {
 	Contribute(owner *cordis.Context, c Contribution) error
 	// Epoch increases whenever the set of regions or contributions changes.
 	Epoch() uint64
+	// Regions are the declared regions with the fiber that declared each, sorted
+	// by name (host.inventory).
+	Regions() []Declared
 	// RenderRegion draws region name for s; inner is the owner's content a Wrap
 	// region nests its contributions around. An undeclared region draws nothing.
 	// A contribution that fails draws a short notice in its place (a failing Wrap
@@ -119,10 +123,17 @@ type Shell interface {
 	Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error
 }
 
+// Declared is one declared region and the fiber whose effect declared it.
+type Declared struct {
+	Region
+	Owner *cordis.Fiber
+}
+
 type shell struct {
 	mu      sync.Mutex
 	regions map[string]Region
-	placed  map[string]*placed // region name -> the declared instance's contributions
+	owners  map[string]*cordis.Fiber // region name -> the fiber that declared it
+	placed  map[string]*placed       // region name -> the declared instance's contributions
 	epoch   atomic.Uint64
 	seq     uint64
 	tabID   func() string
@@ -152,8 +163,8 @@ func WithLog(log func(format string, args ...any)) Option { return func(s *shell
 
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID,
-		log: func(string, ...any) {}}
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{},
+		tabID: newTabID, log: func(string, ...any) {}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -176,18 +187,30 @@ func (s *shell) Declare(owner *cordis.Context, r Region) error {
 		if _, ok := s.regions[r.Name]; ok {
 			return nil, fmt.Errorf("shell: region %q is already declared", r.Name)
 		}
-		s.regions[r.Name], s.placed[r.Name] = r, &placed{items: map[string]item{}}
+		s.regions[r.Name], s.placed[r.Name], s.owners[r.Name] = r, &placed{items: map[string]item{}}, owner.Fiber()
 		s.epoch.Add(1)
 		return func() error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			delete(s.regions, r.Name)
 			delete(s.placed, r.Name)
+			delete(s.owners, r.Name)
 			s.epoch.Add(1)
 			return nil
 		}, nil
 	})
 	return err
+}
+
+func (s *shell) Regions() []Declared {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Declared, 0, len(s.regions))
+	for name, r := range s.regions {
+		out = append(out, Declared{Region: r, Owner: s.owners[name]})
+	}
+	slices.SortFunc(out, func(a, b Declared) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
 
 func (s *shell) Contribute(owner *cordis.Context, c Contribution) error {

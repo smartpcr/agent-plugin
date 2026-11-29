@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
@@ -612,6 +613,89 @@ func TestReloadAfterReadyAppliesValidAndRejectsInvalidLayers(t *testing.T) {
 	}
 	if n := strings.Count(stderr.String(), "reload rejected"); n != 1 {
 		t.Errorf("rejection told %d times, want once:\n%s", n, stderr.String())
+	}
+}
+
+// DH-D-HOST-10: host.inventory names each entry's layer as the running tree has
+// it. After a reload in which an overlay inserts a new entry and takes over one the
+// user layer supplied, both are attributed to the overlay.
+func TestInventoryBundleFollowsReload(t *testing.T) {
+	base := "- insert:\n    - id: inventory\n      name: host.inventory\n    - id: probe\n      name: x.capture\n"
+	opts, homeDir := fixture(t, base, "probe")
+	if err := home.Ensure(home.New(homeDir)); err != nil {
+		t.Fatal(err)
+	}
+	user := profile.UserLayerPath(homeDir)
+	if err := os.MkdirAll(filepath.Dir(user), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, []byte("- insert:\n    - id: mover\n      name: x.mover\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captured := make(chan *cordis.Context, 1)
+	capture := catalog.Item{Name: "x.capture", Component: cordis.Define("x.capture", func(c *cordis.Context, _ struct{}) error {
+		select {
+		case captured <- c:
+		default:
+		}
+		return nil
+	}, cordis.WithInject(inventory.Key.Name()))}
+	plain := func(name string) catalog.Item {
+		return catalog.Item{Name: name, Component: cordis.Define(name, func(*cordis.Context, struct{}) error { return nil })}
+	}
+	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{capture, plain("x.mover"), plain("x.late")})...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := launch.NewApp()
+	var stderr testkit.Buffer
+	opts.Catalog, opts.Stderr, opts.App = cat, &stderr, app
+	opts.Profile.Reload = 10 * time.Millisecond
+	done := make(chan int, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		done <- Run(context.Background(), opts)
+	}()
+	t.Cleanup(func() { app.Stop(launch.Requested, output.OK) })
+	select {
+	case <-app.Ready():
+	case status := <-done:
+		t.Fatalf("Run ended with %d before ready:\n%s", status, stderr.String())
+	case <-time.After(30 * time.Second):
+		t.Fatal("never ready")
+	}
+	inv, err := inventory.Key.Get(<-captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := func(id string) string {
+		for _, e := range inv.List() {
+			if e.Component == id && e.Kind == inventory.KindComponent {
+				return e.Bundle
+			}
+		}
+		return "(not listed)"
+	}
+	if got := bundle("mover"); got != profile.UserLabel {
+		t.Fatalf("mover's bundle at boot = %q, want %q", got, profile.UserLabel)
+	}
+
+	if err := os.WriteFile(user, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := opts.Request.Overlays[0]
+	if err := os.WriteFile(overlay, []byte(base+"    - id: mover\n      name: x.mover\n    - id: late\n      name: x.late\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the reloaded entries to name the overlay", &stderr, func() bool {
+		late, mover := bundle("late"), bundle("mover")
+		return strings.HasPrefix(late, profile.OverlayLabel) && mover == late
+	})
+	if got := bundle("probe"); !strings.HasPrefix(got, profile.OverlayLabel) {
+		t.Errorf("probe's bundle after the reload = %q, want the overlay", got)
 	}
 }
 

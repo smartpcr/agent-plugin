@@ -174,6 +174,8 @@ type Info struct {
 	Activation Activation
 	// Params are the path parameters Access names, in pattern order.
 	Params []string
+	// Owner is the fiber whose effect registered the route (host.inventory).
+	Owner *cordis.Fiber
 }
 
 var (
@@ -455,6 +457,7 @@ type entry struct {
 	route  Route
 	key    string
 	group  *group
+	owner  *cordis.Fiber
 	form   *schema.Type
 	routes *Routes
 }
@@ -515,7 +518,7 @@ func (r *Routes) Handle(owner *cordis.Context, decls ...Route) (*cordis.EffectHa
 	}
 	return owner.Effect("web routes "+strings.Join(label, ","), func() (cordis.Disposer, error) {
 		g := newGroup()
-		if err := r.add(g, decls); err != nil {
+		if err := r.add(g, owner.Fiber(), decls); err != nil {
 			return nil, err
 		}
 		return func() error { r.remove(g); return nil }, nil
@@ -523,13 +526,13 @@ func (r *Routes) Handle(owner *cordis.Context, decls ...Route) (*cordis.EffectHa
 }
 
 // add swaps in a table holding the current routes and decls, or leaves it as it is.
-func (r *Routes) add(g *group, decls []Route) error {
+func (r *Routes) add(g *group, owner *cordis.Fiber, decls []Route) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cur := r.table.Load()
 	next := slices.Clone(cur.entries)
 	for _, d := range decls {
-		e := &entry{route: d, key: d.key(), group: g, routes: r}
+		e := &entry{route: d, key: d.key(), group: g, owner: owner, routes: r}
 		e.route.Policy = slices.Clone(d.Policy)
 		if d.Form != nil {
 			// check has accepted the form, so its shape is known.
@@ -579,7 +582,8 @@ func (r *Routes) List() []Info {
 	out := make([]Info, 0, len(t.entries))
 	for _, e := range t.entries {
 		out = append(out, Info{Name: e.route.Name, Method: e.route.Method, Pattern: e.route.Pattern,
-			Kind: e.route.Kind, Access: e.route.Access, Activation: e.route.Activation, Params: wildcards(e.route.Pattern)})
+			Kind: e.route.Kind, Access: e.route.Access, Activation: e.route.Activation, Params: wildcards(e.route.Pattern),
+			Owner: e.owner})
 	}
 	slices.SortFunc(out, func(a, b Info) int { return strings.Compare(a.Name, b.Name) })
 	return out
