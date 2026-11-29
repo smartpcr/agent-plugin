@@ -15,15 +15,23 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// DirSource is a Source over a directory of the local filesystem, confined to it by
-// os.Root: no name, ".." or symbolic link reaches outside.
+// DirSource is a Source over a directory of the local filesystem: no name, ".."
+// or symbolic link reaches outside it.
 //
 // On Windows os.Root opens every component of a name from the root, one
 // NtCreateFile and CloseHandle each, which made the open of each file the cost of
 // a search. DirSource keeps a bounded cache of open directory handles and opens
 // only the final component of a plain name relative to its cached parent, never
 // following a reparse point: a name with any reparse point on it goes to
-// os.Root's own Open, so the confinement is os.Root's.
+// os.Root's own Open.
+//
+// Confinement is therefore checked when a directory handle is opened, not on
+// every use as os.Root does. A cached handle follows its directory, so if another
+// process moves a directory out of the root while its handle is cached, later
+// names under it are read from the moved directory instead of failing as
+// not-found. A handle is held until it is evicted from the cache, until the
+// search ends or is cancelled (releaseHandles), or until Close. Search only reads,
+// and reads are not fenced, so this window is accepted in exchange for speed.
 type DirSource struct {
 	root  *os.Root
 	top   *os.File // the root directory; the parent of top-level names
