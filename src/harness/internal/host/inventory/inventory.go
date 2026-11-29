@@ -153,6 +153,9 @@ func (p projection) List() []Entry {
 		for _, r := range s.Regions() {
 			row(r.Owner, KindRegion, r.Name)
 		}
+		for _, c := range s.Contributions() {
+			row(c.Owner, KindContribution, c.Region+"/"+c.ID)
+		}
 		for _, is := range s.Islands() {
 			row(is.Owner, KindIsland, is.Tag)
 		}
