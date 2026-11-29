@@ -36,6 +36,7 @@ const (
 	ManualChecksHeading  = "## Manual checks register"
 	OwnerDefaultsHeading = "## Owner defaults (M2-C-4)"
 	statusPrefix         = "Closure status:"
+	coveragePrefix       = "Coverage:"
 )
 
 // Status is the value of a record's status line.
@@ -106,6 +107,9 @@ type Record struct {
 	Scenarios     Table
 	ManualChecks  Table
 	OwnerDefaults Table
+
+	// Coverage holds the text after each "Coverage:" line outside code fences and tables.
+	Coverage []string
 
 	// Extra holds the tables of the additional headings ParseDocument was asked for.
 	Extra map[string]*Table
@@ -187,6 +191,10 @@ func ParseDocument(path string, r io.Reader, extra ...string) (*Record, error) {
 			default:
 				rec.Status = StatusInvalid
 			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(trimmed, coveragePrefix); ok {
+			rec.Coverage = append(rec.Coverage, strings.TrimSpace(v))
 			continue
 		}
 		if cur == nil || done {

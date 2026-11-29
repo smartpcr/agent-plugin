@@ -208,3 +208,31 @@ func TestM3MilestoneGuardedBy(t *testing.T) {
 		t.Errorf("DH-S-22 open: problems %q, want one naming DH-S-22", p)
 	}
 }
+
+// DH-S-19 --built owes a coverage figure of at least 85% for every touched package
+// (QG) and the owner-defaults row citing m3-unconfirmed-defaults (M3-DOD-5); each
+// missing one is its own blocker, and a fenced "Coverage:" line does not count.
+func TestM3S19BuiltOwesCoverageAndDefaultsCite(t *testing.T) {
+	s := Stories[m3Story]
+	x := index(t, m3Index)
+	src := readFixture(t, "closure", "m3", "ready_open", "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-19.md")
+	if b := s.Ready(x, "DH-S-19", record(t, src), true); len(b) != 0 {
+		t.Fatalf("ready_open DH-S-19: %q", b)
+	}
+	const cov = "Coverage: 85.0% of every touched package (go test -cover; fixture)\n"
+	for _, c := range []struct{ name, old, new, want string }{
+		{"no coverage", cov, "", "no coverage recorded"},
+		{"fenced coverage", cov, "```\n" + cov + "```\n", "no coverage recorded"},
+		{"below the floor", cov, "Coverage: host/web 91.2%, host/stream 80.4%\n", "coverage 80.4% is below 85%"},
+		{"no citation", "impl.md sec. 9.1; m3-unconfirmed-defaults |", "impl.md sec. 9.1 |", "does not cite m3-unconfirmed-defaults"},
+	} {
+		broken := strings.Replace(src, c.old, c.new, 1)
+		if broken == src {
+			t.Fatalf("%s: fixture lacks %q", c.name, c.old)
+		}
+		b := s.Ready(x, "DH-S-19", record(t, broken), true)
+		if len(b) != 1 || !strings.Contains(b[0], c.want) {
+			t.Errorf("%s: blockers %q, want one naming %q", c.name, b, c.want)
+		}
+	}
+}
