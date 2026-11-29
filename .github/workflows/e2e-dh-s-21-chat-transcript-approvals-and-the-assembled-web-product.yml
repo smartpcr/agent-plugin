@@ -28,6 +28,20 @@
 #                   `dsh web --port 0 --no-open` on the same temp home (on a
 #                   pseudo-terminal the test hosts, its only link channel) (TC-12g,
 #                   TC-14s, flow F5).
+#   inline-approvals Stage 4.7: inline approvals and session grants -- the
+#                   option set and default (TC-13a), first answer wins across two
+#                   owner tabs on an ephemeral 127.0.0.1:0 host with every
+#                   Registry.Answer invocation counted (exactly one), and a session
+#                   grant ending with the incarnation over an embedded SQLite store
+#                   in a temp home, restarted and resumed (INV-8, TC-13s). Runs
+#                   under -race.
+#   embedded-asset-audit Stage 4.11: embedded asset audit -- the real embedded
+#                   ui/assets tree against its manifest and the pages the real
+#                   routes draw, the manifest counted in the 2 MiB budget, a
+#                   padded fstest.MapFS copy at and one byte over it through
+#                   product.Audit, no body holding https:// or an http:// other
+#                   than an SVG/XLink/XHTML xmlns declaration, and a stray
+#                   extra.js in a fixture embed.FS (TC-14a).
 #   plain-message-composer Stage 4.2: plain message composer -- a stale draft save refused
 #                   with 409 over an embedded SQLite storage.db in a temp home,
 #                   a draft's request id posted twice to session.prompt over an
@@ -253,6 +267,86 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-tool-cards-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  inline-approvals:
+    name: DH-S-21 inline approvals and session grants (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Inline approvals and session grants (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-inline-approvals-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inline_approvals_and_session_grants$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Option_set_and_default First_answer_wins_across_tabs Grant_ends_with_the_incarnation; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inline_approvals_and_session_grants/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-inline-approvals-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  embedded-asset-audit:
+    name: DH-S-21 embedded asset audit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Embedded asset audit (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-embedded-asset-audit-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_embedded_asset_audit$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Manifest_complete_and_under_budget Stray_asset_fails; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_embedded_asset_audit/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-embedded-asset-audit-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
 
