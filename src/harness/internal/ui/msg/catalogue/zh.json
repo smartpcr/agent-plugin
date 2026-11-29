@@ -147,5 +147,7 @@
   "ui.state.offline": "离线，等待网络恢复",
   "ui.state.stopped": "已停止",
   "ui.state.retry": "重试",
+  "transcript.failed": "无法显示此项。",
+  "transcript.earlier": "加载更早的内容",
   "brand.home": "%s 首页"
 }
