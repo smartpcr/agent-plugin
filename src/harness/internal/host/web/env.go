@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -95,10 +96,46 @@ func resolveZone(req *http.Request) string {
 	if z == "" || z == "Local" {
 		return ui.DefaultZone
 	}
-	if _, err := time.LoadLocation(z); err != nil {
+	if !zoneKnown(z) {
 		return ui.DefaultZone
 	}
 	return z
+}
+
+// zoneCacheMax bounds the zone verdict cache: the cookie is client-chosen, so
+// beyond this many distinct names a verdict is computed but not kept. The IANA
+// database has about 600 names, so every real zone fits.
+const zoneCacheMax = 1024
+
+var (
+	// loadLocation is time.LoadLocation; tests replace it to count loads.
+	loadLocation = time.LoadLocation
+
+	zoneMu    sync.RWMutex
+	zoneCache = map[string]bool{}
+)
+
+// zoneKnown reports whether z loads as a zone on this host, loading each name
+// at most once while the cache has room: LoadLocation reads the zoneinfo
+// source on every call.
+func zoneKnown(z string) bool {
+	zoneMu.RLock()
+	ok, hit := zoneCache[z]
+	zoneMu.RUnlock()
+	if hit {
+		return ok
+	}
+	zoneMu.Lock()
+	defer zoneMu.Unlock()
+	if ok, hit := zoneCache[z]; hit {
+		return ok
+	}
+	_, err := loadLocation(z)
+	ok = err == nil
+	if len(zoneCache) < zoneCacheMax {
+		zoneCache[z] = ok
+	}
+	return ok
 }
 
 // platformOf is "windows", "macos" or "linux" from the Sec-CH-UA-Platform hint,
