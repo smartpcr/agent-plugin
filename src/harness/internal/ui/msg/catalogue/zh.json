@@ -115,5 +115,19 @@
   "shell.notices": "通知",
   "shell.unavailable": "此部分无法显示。",
   "sessions.title.home": "会话",
-  "sessions.title.session": "会话 %s"
+  "sessions.title.session": "会话 %s",
+  "inventory.title": "此主机中运行的内容",
+  "inventory.components": "组件",
+  "inventory.column.component": "组件",
+  "inventory.column.kind": "类型",
+  "inventory.column.name": "名称",
+  "inventory.column.bundle": "提供者",
+  "inventory.kind.component": "组件",
+  "inventory.kind.route": "路由",
+  "inventory.kind.region": "区域",
+  "inventory.kind.source": "流来源",
+  "inventory.kind.island": "交互组件",
+  "inventory.empty": "尚未组合任何内容。主机一片安静。",
+  "inventory.plugins": "插件",
+  "inventory.plugins.not-available-yet": "插件暂不可用。"
 }

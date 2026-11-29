@@ -12,6 +12,7 @@ host.access             A18   -                        host.access              
 host.assets             A18   -                        -                                                -     all
 host.auth               A18   auth.Config              host.auth                                        -     all
 host.conversation       A18   conversation.Config      host.conversation                                -     all
+host.inventory          A18   -                        host.inventory                                   -     all
 host.launch             A18   launch.Config            host.launch                                      -     all
 host.listen             A18   listen.Config            host.listen                                      -     all
 host.routes.sessions    A18   sessions.Config          -                                                -     all
