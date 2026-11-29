@@ -613,7 +613,9 @@ func planIDs(p acceptance.Plan) []string {
 
 // reportResults reads the scenario helper's report (C55 rows, one JSON line each)
 // and returns each ID's result, the first one that is not passed when it wrote
-// several.
+// several. A row whose reason begins notRunPrefix -- a scenario of legs whose
+// failed leg names itself and the legs after it -- reads as that reason, so the
+// record names the legs not run instead of "failed".
 func reportResults(path string) map[string]string {
 	got := map[string]string{}
 	f, err := os.Open(path)
@@ -624,9 +626,12 @@ func reportResults(path string) map[string]string {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
-		var row struct{ Kind, ID, Result string }
+		var row struct{ Kind, ID, Result, Reason string }
 		if json.Unmarshal(sc.Bytes(), &row) != nil || row.Kind != "scenario" || row.ID == "" {
 			continue
+		}
+		if row.Result != "passed" && strings.HasPrefix(row.Reason, notRunPrefix) {
+			row.Result = row.Reason
 		}
 		if prev, ok := got[row.ID]; !ok || prev == "passed" {
 			got[row.ID] = row.Result
@@ -634,6 +639,9 @@ func reportResults(path string) map[string]string {
 	}
 	return got
 }
+
+// notRunPrefix begins the reason of a report row whose scenario left legs not run.
+const notRunPrefix = "not run ("
 
 // listScratch prints every entry under dir with its size: before the run it is
 // empty; after it, a passing scenario has removed its scratch home and workspace,

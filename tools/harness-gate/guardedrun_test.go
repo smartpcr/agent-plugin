@@ -52,7 +52,29 @@ not a row
 	}
 }
 
-// TestGuardedEvidenceLines: the record keeps each scenario's "evidence:" lines,
+// TestGuardedRowNamesLegsNotRun: a scenario of legs that stopped at a failed leg
+// records "not run" naming the legs, never passed or a bare failed.
+func TestGuardedRowNamesLegsNotRun(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "report.jsonl")
+	lines := `{"kind":"scenario","id":"DH-E-HUMAN-2","result":"failed","reason":"not run (leg 3 unavailable, leg 4 cli deny: leg 3 unavailable failed)"}
+{"kind":"scenario","id":"DH-E-BOOT-2","result":"failed","reason":"the test failed"}
+{"kind":"scenario","id":"DH-E-X-1","result":"passed","reason":"not run (ignored on a passed row)"}
+`
+	if err := os.WriteFile(report, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := reportResults(report)
+	want := map[string]string{
+		"DH-E-HUMAN-2": "not run (leg 3 unavailable, leg 4 cli deny: leg 3 unavailable failed)",
+		"DH-E-BOOT-2":  "failed",
+		"DH-E-X-1":     "passed",
+	}
+	for id, r := range want {
+		if got[id] != r {
+			t.Errorf("%s = %q, want %q", id, got[id], r)
+		}
+	}
+} // TestGuardedEvidenceLines: the record keeps each scenario's "evidence:" lines,
 // named by the test that logged them, and nothing else of the test output.
 func TestGuardedEvidenceLines(t *testing.T) {
 	out := "=== RUN   TestDeletedSessionLeavesNothingBehind\r\n" +
