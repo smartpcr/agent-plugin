@@ -56,8 +56,10 @@ func ParseLoaded(r io.Reader) ([]Loaded, error) {
 // SafeHTMLForgeries is archtest rule 2 (DH-D-UICORE-1, TC-10s). It type-checks
 // the non-test files of every listed package (not DepOnly) against the export
 // data of its dependencies and names each conversion whose target type is one
-// of html/template's trusted types or ui.SafeHTML, and each instantiation of a
-// generic function or type at one, outside the package whose directory is
+// of html/template's trusted types or ui.SafeHTML, each constant expression
+// that takes one of those types implicitly (an untyped constant assigned,
+// returned, stored or passed as one), and each instantiation of a generic
+// function or type at one, outside the package whose directory is
 // UIOwner below base. Resolving by type, not by spelling, catches renamed and
 // dot imports and type aliases. Positions are relative to base. Only a
 // registered view, Join and FromSanitizer make trusted HTML; a subpackage of
@@ -106,7 +108,7 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 			}
 			return os.Open(file)
 		})
-		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}}
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}, Uses: map[*ast.Ident]types.Object{}}
 		if _, err := (&types.Config{Importer: imp}).Check(p.ImportPath, fset, files, info); err != nil {
 			return nil, fmt.Errorf("archtest: type-check %s: %w", p.ImportPath, err)
 		}
@@ -119,11 +121,24 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 		}
 		for _, f := range files {
 			ast.Inspect(f, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok && len(call.Args) == 1 {
+				e, ok := n.(ast.Expr)
+				if !ok {
+					return true
+				}
+				if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 1 {
 					if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
 						if name, bad := guarded(tv.Type); bad {
 							found = append(found, fmt.Sprintf("%s: a conversion to %s is made only in %s", where(call.Pos()), name, UIOwner))
+							return false
 						}
+					}
+				}
+				// An untyped constant takes a guarded type by assignment alone
+				// (var, return, field, argument, operand): no conversion is spelled.
+				if tv, ok := info.Types[e]; ok && tv.Value != nil {
+					if name, bad := guarded(tv.Type); bad && !typedConst(info, e) {
+						found = append(found, fmt.Sprintf("%s: a constant of type %s is made only in %s", where(e.Pos()), name, UIOwner))
+						return false
 					}
 				}
 				return true
@@ -142,6 +157,26 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 	}
 	slices.Sort(found)
 	return found, nil
+}
+
+// typedConst reports whether e names a constant declared with a guarded type:
+// that constant is made, and checked, where it is declared.
+func typedConst(info *types.Info, e ast.Expr) bool {
+	var id *ast.Ident
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+	default:
+		return false
+	}
+	c, ok := info.Uses[id].(*types.Const)
+	if !ok {
+		return false
+	}
+	_, bad := guarded(c.Type())
+	return bad
 }
 
 // guarded reports whether t, through any alias, is a type rule 2 guards.
