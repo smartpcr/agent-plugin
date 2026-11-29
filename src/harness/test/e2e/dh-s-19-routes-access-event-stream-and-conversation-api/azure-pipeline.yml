@@ -6,6 +6,8 @@
 #                      (TC-03a, M3-C-13, TC-01s).
 #   streamframe_notice Stage 2.4: agent.StreamFrame notice (C65).
 #   host_dirbrowse     Stage 2.9: host directory browser (TC-06a, TC-06s).
+#   route_pipeline     Stage 2.2: route contract and request pipeline (TC-01a,
+#                      TC-02a, TC-02s, TC-02g, TC-01s, TC-10s).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here is service-backed,
 # self-provisioned: service:loopback-http is the M2 listener tests' own
@@ -130,3 +132,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-19-host-dirbrowse-$(image)
+
+  - job: route_pipeline
+    displayName: DH-S-19 route contract and request pipeline (TC-01a, TC-02a/s/g, TC-01s, TC-10s)
+    timeoutInMinutes: 20
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_route_contract_and_request_pipeline$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-19-route-pipeline.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in A_route_with_no_rule_cannot_register Forgery_refused_before_access_and_handler Cross-origin_form_and_oversize_body_on_a_socket Header_set_and_CSP_pinned M2_groups_answer_after_migration Only_host/web_writes_security_headers; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_route_contract_and_request_pipeline/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Route contract and request pipeline scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-19-route-pipeline-$(image)
