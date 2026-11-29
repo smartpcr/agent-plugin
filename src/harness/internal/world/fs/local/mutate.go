@@ -143,6 +143,13 @@ func openRoot(dir string) (*os.Root, error) {
 	if beforeOpenRoot != nil {
 		beforeOpenRoot(dir)
 	}
+	return openRootAt(dir, true)
+}
+
+// openRootAt is openRoot without the test hook; create is whether a missing
+// write root itself is created (the swap classifier's re-resolution never
+// creates one).
+func openRootAt(dir string, create bool) (*os.Root, error) {
 	vol := filepath.VolumeName(dir) + string(filepath.Separator)
 	cur, err := os.OpenRoot(vol)
 	if err != nil {
@@ -158,7 +165,7 @@ func openRoot(dir string) (*os.Root, error) {
 	}
 	names := strings.Split(rest, string(filepath.Separator))
 	for i, name := range names {
-		next, err := openChild(cur, name, i == len(names)-1)
+		next, err := openChild(cur, name, create && i == len(names)-1)
 		_ = cur.Close()
 		if err != nil {
 			return nil, err
@@ -235,13 +242,21 @@ func rel(dir, p string) (string, error) {
 // A directory on the path that vanished or changed kind after the fence (the
 // tree changed under the call) runs the attempt again too, within a budget of
 // its own; once that budget is spent the last such error is returned.
-func mutate(ctx context.Context, what string, attempt func() error) error {
+//
+// Both terminal errors (the last change once the budget is spent, and any
+// other failure) go through classify with the sides the last attempt
+// captured, so a Windows error caused by a link swap maps into the refusals of
+// a fenced call (filesystem.md "Windows swap mapping"). c is the policy pinned
+// when the call started.
+func mutate(ctx context.Context, what string, c *pinned, attempt func(*attemptRec) error) error {
 	links, changes := 0, 0
+	rec := &attemptRec{pin: c}
 	for {
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
-		err := attempt()
+		rec.reset()
+		err := attempt(rec)
 		var ch changed
 		switch {
 		case relinked(err):
@@ -250,17 +265,20 @@ func mutate(ctx context.Context, what string, attempt func() error) error {
 			}
 		case errors.As(err, &ch):
 			if changes++; changes >= maxChanges {
-				return mapErr(ch.err, what)
+				return terminal(ch.err, what, rec)
 			}
 			if changes > 4 {
 				// Let a rename or delete in progress finish.
 				time.Sleep(time.Millisecond)
 			}
 		default:
-			return mapErr(err, what)
+			return terminal(err, what, rec)
 		}
 	}
 }
+
+// terminal is classify; tests replace it to inject re-resolution results.
+var terminal = classify
 
 // maxChanges bounds how often one mutation starts again because the tree
 // changed under it.
@@ -335,7 +353,7 @@ func (l *FS) Write(ctx context.Context, r fs.Ref, data []byte, g fs.Guard, pol s
 	}
 	c := pin(pol)
 	var out fs.WriteOutcome
-	err := mutate(ctx, r.Path, func() error {
+	err := mutate(ctx, r.Path, c, func(rec *attemptRec) error {
 		p, fi, err := lookup(ctx, r, false)
 		if err != nil {
 			return err
@@ -346,7 +364,7 @@ func (l *FS) Write(ctx context.Context, r fs.Ref, data []byte, g fs.Guard, pol s
 		if fi != nil && !fi.Mode().IsRegular() {
 			return herr.Newf(fs.CodeNotRegularFile, "%s is a %s", p, fileType(p, fi))
 		}
-		o, err := l.writeAt(ctx, c, p, data, g)
+		o, err := l.writeAt(ctx, c, rec, p, data, g)
 		out = o
 		return err
 	})
@@ -356,7 +374,7 @@ func (l *FS) Write(ctx context.Context, r fs.Ref, data []byte, g fs.Guard, pol s
 	return out, nil
 }
 
-func (l *FS) writeAt(ctx context.Context, c *pinned, p string, data []byte, g fs.Guard) (fs.WriteOutcome, error) {
+func (l *FS) writeAt(ctx context.Context, c *pinned, rec *attemptRec, p string, data []byte, g fs.Guard) (fs.WriteOutcome, error) {
 	dir, err := c.rootFor(p)
 	if err != nil {
 		return fs.WriteOutcome{}, err
@@ -375,6 +393,7 @@ func (l *FS) writeAt(ctx context.Context, c *pinned, p string, data []byte, g fs
 		return fs.WriteOutcome{}, err
 	}
 	defer root.Close()
+	rec.capture("target", root, p, dir, name)
 
 	cur, exists, err := guardedIn(root, name, p, g)
 	if err != nil {
@@ -396,6 +415,7 @@ func (l *FS) writeAt(ctx context.Context, c *pinned, p string, data []byte, g fs
 		if err := mkdirAll(root, d); err != nil {
 			return fs.WriteOutcome{}, err
 		}
+		rec.capture("target", root, p, dir, name)
 	}
 	// The last check before the staged file takes the name: a cancelled call or
 	// a passed deadline publishes nothing (the staged file is removed), and a
@@ -448,7 +468,7 @@ func (l *FS) Delete(ctx context.Context, r fs.Ref, g fs.Guard, pol sandbox.Polic
 	}
 	c := pin(pol)
 	var out fs.DeleteOutcome
-	err := mutate(ctx, r.Path, func() error {
+	err := mutate(ctx, r.Path, c, func(rec *attemptRec) error {
 		p, _, err := lookup(ctx, r, true)
 		if err != nil {
 			return err
@@ -456,7 +476,7 @@ func (l *FS) Delete(ctx context.Context, r fs.Ref, g fs.Guard, pol sandbox.Polic
 		if err := c.fence(fs.OpDelete, p); err != nil {
 			return err
 		}
-		o, err := l.deleteAt(ctx, c, p, g)
+		o, err := l.deleteAt(ctx, c, rec, p, g)
 		out = o
 		return err
 	})
@@ -466,7 +486,7 @@ func (l *FS) Delete(ctx context.Context, r fs.Ref, g fs.Guard, pol sandbox.Polic
 	return out, nil
 }
 
-func (l *FS) deleteAt(ctx context.Context, c *pinned, p string, g fs.Guard) (fs.DeleteOutcome, error) {
+func (l *FS) deleteAt(ctx context.Context, c *pinned, rec *attemptRec, p string, g fs.Guard) (fs.DeleteOutcome, error) {
 	dir, err := c.rootFor(p)
 	if err != nil {
 		return fs.DeleteOutcome{}, err
@@ -485,6 +505,7 @@ func (l *FS) deleteAt(ctx context.Context, c *pinned, p string, g fs.Guard) (fs.
 		return fs.DeleteOutcome{}, err
 	}
 	defer root.Close()
+	rec.capture("target", root, p, dir, name)
 
 	cur, exists, err := guardedIn(root, name, p, g)
 	if err != nil {
@@ -529,7 +550,7 @@ func (l *FS) Move(ctx context.Context, src, dst fs.Ref, o fs.MoveOptions, pol sa
 	}
 	c := pin(pol)
 	var out fs.MoveOutcome
-	err := mutate(ctx, src.Path, func() error {
+	err := mutate(ctx, src.Path, c, func(rec *attemptRec) error {
 		sp, sfi, err := lookup(ctx, src, true)
 		if err != nil {
 			return err
@@ -564,7 +585,7 @@ func (l *FS) Move(ctx context.Context, src, dst fs.Ref, o fs.MoveOptions, pol sa
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
-		replaced, err := l.moveAt(ctx, c, sp, dp, o)
+		replaced, err := l.moveAt(ctx, c, rec, sp, dp, o)
 		out = fs.MoveOutcome{Source: target(sp), Destination: target(dp), Replaced: replaced}
 		return err
 	})
@@ -574,7 +595,7 @@ func (l *FS) Move(ctx context.Context, src, dst fs.Ref, o fs.MoveOptions, pol sa
 	return out, nil
 }
 
-func (l *FS) moveAt(ctx context.Context, c *pinned, sp, dp string, o fs.MoveOptions) (replaced bool, err error) {
+func (l *FS) moveAt(ctx context.Context, c *pinned, rec *attemptRec, sp, dp string, o fs.MoveOptions) (replaced bool, err error) {
 	dir, err := c.rootOf(sp, dp)
 	if herr.Kind(err) == fs.CodeSandboxDenied {
 		return false, herr.Newf(fs.CodeInvalidPath, "cannot move %s to %s: they are under different write roots, and a move is only made inside one", sp, dp)
@@ -600,6 +621,8 @@ func (l *FS) moveAt(ctx context.Context, c *pinned, sp, dp string, o fs.MoveOpti
 		return false, err
 	}
 	defer root.Close()
+	rec.capture("source", root, sp, dir, sname)
+	rec.capture("destination", root, dp, dir, dname)
 
 	sfi, err := root.Lstat(sname)
 	if err != nil {
@@ -622,6 +645,7 @@ func (l *FS) moveAt(ctx context.Context, c *pinned, sp, dp string, o fs.MoveOpti
 		if err := mkdirAll(root, d); err != nil {
 			return false, err
 		}
+		rec.capture("destination", root, dp, dir, dname)
 	}
 	if err := ctxErr(ctx); err != nil {
 		return false, err

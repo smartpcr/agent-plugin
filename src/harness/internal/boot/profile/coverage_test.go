@@ -137,6 +137,58 @@ func TestMountsCountPresetChildrenAndDisabledEntries(t *testing.T) {
 	}
 }
 
+// INV-G1: the release llm.claude-code route sends a turn off the machine, so no
+// shipped profile mounts it -- not base, core, sdk, sdk-minimal or headless, not
+// another launchable profile, and not a child of any shipped preset declaration;
+// only a layer the user adds (testdata/claude-code-select.yml in boot/builtin)
+// selects it. It is in the release catalogue, and on the optional list.
+func TestNoShippedProfileMountsClaudeCode(t *testing.T) {
+	const name = builtin.ClaudeCodeName
+	if !slices.Contains(catalogueNames(mustCatalog(t)), name) {
+		t.Fatalf("the release catalogue lacks %s", name)
+	}
+	defs := allDefinitions()
+	for _, want := range []string{Core, SDK, SDKMinimal, Headless} {
+		if !slices.ContainsFunc(defs, func(d Definition) bool { return d.Name == want }) {
+			t.Errorf("profile %s is not among the shipped definitions", want)
+		}
+	}
+	mounted, err := Mounted(defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if where, ok := mounted[name]; ok {
+		t.Errorf("%s is mounted by %v, want by no shipped profile or preset", name, where)
+	}
+	// Each shipped bundle on its own (base.yml among them), with its preset
+	// declarations' children.
+	bundles := BundleNames()
+	if !slices.Contains(bundles, "base") {
+		t.Errorf("bundles %v lack base", bundles)
+	}
+	for _, b := range bundles {
+		layer, err := Bundle(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, _, _ := loader.Compose([]loader.Layer{layer})
+		out := map[string][]string{}
+		if err := mounts(out, b, tree); err != nil {
+			t.Fatal(err)
+		}
+		if where, ok := out[name]; ok {
+			t.Errorf("bundle %s mounts %s at %v", b, name, where)
+		}
+	}
+	optional, err := Optional()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(optional, func(it OptionalItem) bool { return it.Name == name }) {
+		t.Errorf("%s has no optional.yml row", name)
+	}
+}
+
 // The optional list is not a bundle, and a malformed row is refused.
 func TestOptionalListIsNotABundle(t *testing.T) {
 	for _, name := range BundleNames() {

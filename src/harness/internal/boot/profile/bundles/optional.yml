@@ -55,3 +55,12 @@
   reason: >-
     Host-plane member (base.yml), the permission preset table (C34); waits on
     session.core, human.approval and human.command, not yet in the catalogue.
+# The claude-code route (DH-D-LLM-12, K1 of DSH-M2-GAPS) sends every model
+# request through the user's signed-in Claude Code client, off the machine, so no
+# shipped profile or preset mounts it (INV-G1): a configuration layer inserts it.
+- name: llm.claude-code
+  owner: A04
+  reason: >-
+    Model route over the user's installed, signed-in Claude Code client; a default
+    dsh sends nothing off the machine, so only a layer the user adds inserts it
+    (and selects it through cli.headless's route).

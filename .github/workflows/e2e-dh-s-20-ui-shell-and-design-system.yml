@@ -28,6 +28,10 @@
 #   islands-and-import-map Stage 3.4: the import map and the CSP agree, equal to
 #                      host/web/testdata/csp.golden (TC-02g), and an unloaded
 #                      island's hash and fallback leave with it (TC-08a).
+#   keyboard-commands-and-keymap Stage 3.8: a chord another command of the
+#                      scope holds is refused naming it, accepted in another
+#                      scope (TC-09a), and #ui-keys equals
+#                      ui/keys/testdata/keys.golden (TC-08g).
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- the embed.FS catalogue, an in-process host/web
@@ -370,5 +374,46 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-20-islands-and-import-map-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  keyboard-commands-and-keymap:
+    name: DH-S-20 keyboard commands and keymap (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Keyboard commands and keymap (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-keyboard-commands-and-keymap-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          # The outline's two rows (same scope, different scope) are the bare name and #01.
+          for s in 'Conflicting_chord_refused ' 'Conflicting_chord_refused#01 ' 'Keymap_JSON_pinned '; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-keyboard-commands-and-keymap-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
