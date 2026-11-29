@@ -10,10 +10,14 @@ import (
 )
 
 // The commands the composer performs, bound through the keymap (ui.keys) in the
-// composer scope. The element that performs each carries its id as data-command.
+// composer scope. The element that performs each carries its id in data-command
+// (a space-separated list), which keys.js reads. CommandSend is ui.keys' own
+// composer.send (Ctrl+Enter); the send button performs it as well as
+// CommandSubmit (Enter), so both bindings, and any rebinding of either, send.
 const (
 	Scope          = "composer"
 	CommandSubmit  = "composer.submit"
+	CommandSend    = "composer.send"
 	CommandNewline = "composer.newline"
 )
 
@@ -49,7 +53,7 @@ var views = template.Must(kit.Template("composer").Parse(
 		`<textarea class="k-input" id="composer-text" name="text" data-command="composer.newline">{{.Draft.Text}}</textarea></div>` +
 		`{{with .Draft.Attachments}}<ul class="composer-attachments" aria-label="{{t "composer.attachments"}}">{{range .}}<li data-ref="{{.Ref}}">{{if .Name}}{{.Name}}{{else}}{{.Ref}}{{end}}</li>{{end}}</ul>{{end}}` +
 		`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}"></p>` +
-		`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
+		`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit composer.send"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
 		`{{if not .Running}}<form class="composer-continue" method="post" action="{{.Path "prompt"}}" enctype="multipart/form-data" data-route="session.prompt">` +
 		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.ContinueID}}"><input type="hidden" name="continue" value="1">` +
 		`<button type="submit" id="composer-continue" class="k-button" data-variant="ghost" data-size="md"><span class="k-button-label">{{t "composer.continue"}}</span></button></form>{{end}}` +

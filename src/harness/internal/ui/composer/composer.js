@@ -1,39 +1,13 @@
 // The composer island <dsh-composer> (C77, ui-chat.md §6.1). Its child form is
-// the fallback and works without it; the island adds what needs a script: the
-// keymap (Enter sends, Shift+Enter breaks the line, as #ui-keys binds them)
-// with no key acted on while an input method composes, and the draft saved at
-// its revision (PUT composer.draft) after a pause in typing and when the page
-// is hidden or left, so unsent text survives a reload.
+// the fallback and works without it; keys are ui.keys' (keys.js performs the
+// composer's commands on the form's data-command elements). The island owns the
+// draft: it saves the text at its revision (PUT composer.draft) after a pause
+// in typing and when the page is hidden or left, and keeps the latest edit in
+// this browser (localStorage) until the host has it, so an edit made while a
+// save was in flight, or left unsaved by a reload, is restored and saved when
+// the composer next appears.
 const SAVE_DELAY = 600;
 const RETRY_MAX = 30000;
-const DEFAULTS = { Enter: 'composer.submit', 'Shift+Enter': 'composer.newline' };
-
-// chordOf is the canonical chord of a key event (ui/keys chord.go).
-function chordOf(e) {
-  let k = e.key;
-  if (k === ' ') k = 'Space';
-  else if (k.length === 1) k = k.toUpperCase();
-  const mods = [];
-  if (e.ctrlKey) mods.push('Ctrl');
-  if (e.altKey) mods.push('Alt');
-  if (e.shiftKey) mods.push('Shift');
-  if (e.metaKey) mods.push('Meta');
-  return mods.concat(k).join('+');
-}
-
-// keymap is the composer scope's chords, by chord, from #ui-keys; without a
-// table, the defaults.
-function keymap() {
-  const el = document.getElementById('ui-keys');
-  try {
-    const m = {};
-    for (const c of JSON.parse((el && el.textContent) || '{}').commands || []) {
-      if (c.scope === 'composer' && c.chord) m[c.chord] = c.id;
-    }
-    if (Object.keys(m).length) return m;
-  } catch (_) { /* a malformed table: the defaults */ }
-  return DEFAULTS;
-}
 
 export default class Composer extends HTMLElement {
   connectedCallback() {
@@ -42,26 +16,27 @@ export default class Composer extends HTMLElement {
     this.form = form;
     this.text = form.elements.text;
     this.strip = this.querySelector('.composer-strip');
+    this.local = 'dsh.composer:' + form.dataset.draft;
     this.delay = SAVE_DELAY;
     this.dirty = false;
     this.saving = null;
-    this.onKey = (e) => this.key(e);
-    this.onInput = () => this.changed(SAVE_DELAY);
+    this.inflight = null;
+    this.ghost = null;
+    this.onInput = () => { this.keep(); this.changed(SAVE_DELAY); };
     this.onSubmit = (e) => this.submit(e);
     this.onHide = () => { if (document.visibilityState === 'hidden') this.save(true); };
     this.onLeave = () => this.save(true);
-    this.text.addEventListener('keydown', this.onKey);
     this.text.addEventListener('input', this.onInput);
     form.addEventListener('submit', this.onSubmit);
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
+    this.restore();
     this.dataset.ready = 'yes';
   }
 
   disconnectedCallback() {
     if (!this.form) return;
     clearTimeout(this.timer);
-    this.text.removeEventListener('keydown', this.onKey);
     this.text.removeEventListener('input', this.onInput);
     this.form.removeEventListener('submit', this.onSubmit);
     document.removeEventListener('visibilitychange', this.onHide);
@@ -69,18 +44,46 @@ export default class Composer extends HTMLElement {
     this.form = null;
   }
 
-  key(e) {
-    if (e.isComposing || e.keyCode === 229) return;
-    const cmd = keymap()[chordOf(e)];
-    if (cmd === 'composer.submit') {
-      e.preventDefault();
-      this.form.requestSubmit(this.form.querySelector('[data-command="composer.submit"]'));
-    } else if (cmd === 'composer.newline') {
-      e.preventDefault();
-      const t = this.text;
-      t.setRangeText('\n', t.selectionStart, t.selectionEnd, 'end');
-      this.changed(SAVE_DELAY);
+  // keep records the latest edit: the text, the host revision it was made
+  // over, and the text of a save still in flight from that revision.
+  keep() {
+    const f = this.form.elements;
+    this.write({ id: f.requestId.value, rev: Number(f.rev.value), text: this.text.value, pending: this.inflight });
+  }
+
+  write(rec) {
+    try {
+      if (rec) localStorage.setItem(this.local, JSON.stringify(rec));
+      else localStorage.removeItem(this.local);
+    } catch (_) { /* no storage: the host's draft alone */ }
+  }
+
+  read() {
+    try {
+      return JSON.parse(localStorage.getItem(this.local) || 'null');
+    } catch (_) {
+      return null;
     }
+  }
+
+  // restore puts back an edit the host did not get before the page went away.
+  // It is saved over the revision it was made on, or over the next one when
+  // that is the in-flight save landing; any other write since, another tab's,
+  // makes the save a 409 that shows it.
+  restore() {
+    const rec = this.read();
+    const f = this.form.elements;
+    if (!rec || rec.id !== f.requestId.value || rec.text === this.text.value) {
+      this.write(null);
+      return;
+    }
+    const host = Number(f.rev.value);
+    const landed = rec.pending !== null && host === rec.rev + 1 && this.text.value === rec.pending;
+    this.ghost = rec.pending;
+    this.text.value = rec.text;
+    this.set(landed ? host : rec.rev);
+    this.dirty = true;
+    this.save(false);
   }
 
   // submit lets a save in flight land first, so the form posts the revision
@@ -122,22 +125,36 @@ export default class Composer extends HTMLElement {
     }
     this.dirty = false;
     const f = this.form.elements;
-    const body = new URLSearchParams({ _token: f._token.value, text: this.text.value, rev: f.rev.value, requestId: f.requestId.value });
+    const text = this.text.value;
+    const base = Number(f.rev.value);
+    let lost = false;
+    this.inflight = text;
+    this.keep();
+    const body = new URLSearchParams({ _token: f._token.value, text, rev: f.rev.value, requestId: f.requestId.value });
     const done = (async () => {
       const r = await fetch(this.form.dataset.draft, { method: 'PUT', body, keepalive: leaving, credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (r.ok) {
         const d = await r.json();
+        this.ghost = null;
         this.set(d.rev, d.requestId);
         this.say('');
         this.delay = SAVE_DELAY;
         return;
       }
       if (r.status !== 409) throw new Error('draft save: ' + r.status);
+      const p = await r.json();
+      await this.refresh();
+      if (this.ghost !== null && (p.detail || '') === this.ghost) {
+        // The stored text is this browser's own earlier save, landed after the
+        // page that sent it went away: save the latest edit over it.
+        this.ghost = null;
+        this.dirty = true;
+        return;
+      }
       // Another tab saved, or the draft was sent: show what is stored and take
       // its revision, so the next edit here saves over it ("keep mine").
-      const p = await r.json();
+      lost = true;
       this.say('stale', p.detail || '');
-      await this.refresh();
     })();
     this.saving = done;
     try {
@@ -148,6 +165,14 @@ export default class Composer extends HTMLElement {
       this.delay = Math.min(this.delay * 2, RETRY_MAX);
     } finally {
       this.saving = null;
+      this.inflight = null;
+      if (lost) {
+        // Kept here at the revision it lost to, so a reload shows the conflict again.
+        this.write({ id: f.requestId.value, rev: base, text: this.text.value, pending: null });
+      } else if (this.form) {
+        if (this.text.value === text && !this.dirty) this.write(null);
+        else this.keep();
+      }
       if (this.dirty && !leaving) this.changed(this.delay);
     }
   }

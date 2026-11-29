@@ -258,6 +258,10 @@ func (s *kckState) theDefaultRegistryLoaded() error {
 		if _, err := shell.Key.Provide(c, s.sh); err != nil {
 			return err
 		}
+		// ui.shell declares its landmarks, shell.head among them, on mount.
+		if err := s.sh.Declare(c, shell.Region{Name: shell.RegionHead, Kind: shell.List}); err != nil {
+			return err
+		}
 		if _, err := web.Key.Provide(c, s.routes); err != nil {
 			return err
 		}
