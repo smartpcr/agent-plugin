@@ -75,6 +75,15 @@ type Queue interface {
 // InboxQueue is the Queue over the agent's inbox (agent.Revise, agent.Withdraw).
 func InboxQueue() Queue { return inboxQueue{} }
 
+// Drafts is the composer's draft store (C77) as the routes tell it what was
+// sent: an admitted prompt clears the draft that carried its request id, so the
+// next draft mints a new one; each uploaded file is listed on the draft by
+// reference.
+type Drafts interface {
+	Sent(ctx context.Context, who access.Principal, id session.ID, requestID string) error
+	Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error
+}
+
 type inboxQueue struct{}
 
 func (inboxQueue) Revise(ctx context.Context, a agent.Agent, id, text string, to agent.List) (agent.Receipt, error) {
@@ -102,6 +111,9 @@ type Deps struct {
 	// lookup that finds nothing) the routes fold the session over Query on
 	// each request, keeping nothing between requests.
 	Transcript func() (*transcript.Service, bool)
+	// Drafts is told of each admitted prompt and each upload; nil, or a
+	// lookup that finds nothing, tells no one.
+	Drafts func() (Drafts, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -617,7 +629,31 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
+	if f.Continue != 1 {
+		if d, ok := h.drafts(); ok {
+			if err := d.Sent(rq.Context(), rq.Principal(), sessionOf(rq), f.RequestID); err != nil {
+				// The message is admitted; a draft left behind is sent again as
+				// a duplicate of it, never as a second message.
+				h.log("routes/sessions: clear the draft of %s: %v", sessionOf(rq), err)
+			}
+		}
+	}
 	return answerJSON(receiptJSON{Session: string(r.Session), Message: r.Message, Seq: uint64(r.Seq), Duplicate: r.Duplicate})
+}
+
+// drafts is the deps' draft store, when there is one.
+func (h *handlers) drafts() (Drafts, bool) {
+	if h.d.Drafts == nil {
+		return nil, false
+	}
+	d, ok := h.d.Drafts()
+	return d, ok && d != nil
+}
+
+func (h *handlers) log(format string, args ...any) {
+	if h.d.Log != nil {
+		h.d.Log(format, args...)
+	}
 }
 
 // live is the session's live agent; activation put it there.
@@ -794,6 +830,11 @@ func (h *handlers) upload(rq *web.Request) web.Response {
 			return h.fail(rq, err)
 		}
 		out.Attachments = append(out.Attachments, a)
+		if d, ok := h.drafts(); ok {
+			if err := d.Attached(rq.Context(), rq.Principal(), sessionOf(rq), a.Ref, a.Name); err != nil {
+				return h.fail(rq, err)
+			}
+		}
 	}
 	if len(out.Attachments) == 0 {
 		return &web.Problem{Status: http.StatusUnprocessableEntity, Detail: "the upload holds no file"}

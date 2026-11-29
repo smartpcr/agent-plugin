@@ -1,0 +1,128 @@
+package composer
+
+import (
+	"context"
+	"errors"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+)
+
+// Name is the catalogue name of Component.
+const Name = "ui.composer"
+
+// Key is the draft store.
+var Key = cordis.NewServiceKey[*Store]("ui.composer")
+
+// Commands are the keymap commands the composer registers in its scope: Enter
+// sends, Shift+Enter breaks the line. Both can be rebound (Stage 3.8).
+var Commands = []keys.Command{
+	{ID: CommandSubmit, Label: msg.KeysComposerSubmit, Default: "Enter", Scope: Scope},
+	{ID: CommandNewline, Label: msg.KeysComposerNewline, Default: "Shift+Enter", Scope: Scope},
+}
+
+// Component is ui.composer: it opens the draft store over the home database,
+// provides it under Key and, as the session routes' drafts, under
+// sessions.DraftsKey, registers Commands on ui.keys and composer.view and
+// composer.draft on host.web. A running turn is read from the live agents.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+	db, err := kv.DBKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	reg, err := keys.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	s, err := Open(ctx.Lifetime(), db)
+	if err != nil {
+		return err
+	}
+	for _, c := range Commands {
+		if err := reg.Register(ctx, c); err != nil {
+			return err
+		}
+	}
+	status := func(c context.Context, id session.ID) (bool, string) {
+		agents, ok := agent.Agents.Lookup(ctx)
+		if !ok || agents == nil {
+			return false, ""
+		}
+		return Running(c, agents, id)
+	}
+	if _, err := routes.Handle(ctx, Routes(s, status, ctx.Logger().Errorf)...); err != nil {
+		return err
+	}
+	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {
+		return err
+	}
+	_, err = Key.Provide(ctx, s)
+	return err
+}, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), keys.Key.Name()))
+
+// Hook is s as the session routes' drafts.
+type Hook struct{ S *Store }
+
+// Sent clears the draft that carried requestID.
+func (h Hook) Sent(ctx context.Context, who access.Principal, id session.ID, requestID string) error {
+	_, err := h.S.Clear(ctx, who, id, requestID)
+	return err
+}
+
+// Attached lists the uploaded file on the draft.
+func (h Hook) Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error {
+	_, err := h.S.Attach(ctx, who, id, Attachment{Ref: ref, Name: name})
+	return err
+}
+
+// waitingWindow bounds how many of the last events Running reads for the
+// message a turn answers.
+const waitingWindow = 64
+
+// Running reports whether the live agent of id runs a turn, and then the text
+// of the latest user message among its last events.
+func Running(ctx context.Context, agents agent.Registry, id session.ID) (bool, string) {
+	a, ok := agents.Get(id)
+	if !ok || a.Status() != agent.StatusRunning {
+		return false, ""
+	}
+	rs := a.Session()
+	from := session.Offset(0)
+	if n := rs.Len(); n > waitingWindow {
+		from = n - waitingWindow
+	}
+	evs, err := rs.Read(ctx, from, waitingWindow)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return true, ""
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Type() != event.UserMessage.Name() {
+			continue
+		}
+		p, err := event.UserMessage.As(evs[i])
+		if err != nil {
+			continue
+		}
+		if p.Display != "" {
+			return true, p.Display
+		}
+		for _, b := range p.Message.Blocks() {
+			if b.Text != nil && b.Text.Text != "" {
+				return true, b.Text.Text
+			}
+		}
+	}
+	return true, ""
+}
