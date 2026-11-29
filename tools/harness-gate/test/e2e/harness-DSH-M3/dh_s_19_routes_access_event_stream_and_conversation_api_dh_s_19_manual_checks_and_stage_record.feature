@@ -55,11 +55,11 @@ Feature: DH-S-19 manual checks and stage record
     And the forgery check is live: over ready_open two refusal rows pass, one row or a row without the code is refused, and a missing row is a ready blocker
 
   # proof: golden (committed live record and index are input and oracle; state-relative).
-  # The gate does not read coverage or the m3-unconfirmed-defaults citation, so the
-  # stage oracle owns those two conditions and names each as a blocker.
+  # ready --built itself owes coverage (every figure at least 85%, QG) and the
+  # owner-defaults row citing m3-unconfirmed-defaults (M3-DOD-5); each is a blocker.
   Scenario: Built check over the live record
     Given the committed live record "docs/stories/harness-DSH-M3/evidence/DH-S-19.md" and the acceptance index
     When "harness-gate ready --story harness:DSH-M3 --stage DH-S-19 --built" runs on the repository
     Then ready exits 0 if and only if the stage oracle finds every gate condition met, and otherwise names each blocker
-    And the stage is accepted only if ready exits 0 and the record also states coverage and its owner-defaults row cites "m3-unconfirmed-defaults"
-    And the built check is live over ready_open: intact it is refused for coverage and the citation, completed it is accepted, and each condition broken alone is named by a blocker
+    And when it exits 0 the record states coverage of at least 85% and its owner-defaults row cites "m3-unconfirmed-defaults"
+    And the built check is live over ready_open: intact it exits 0, and with each condition broken alone, coverage and the citation included, ready exits 1 naming it

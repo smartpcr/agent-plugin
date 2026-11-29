@@ -32,6 +32,7 @@ const (
 	s19ForgeryStep    = "19.2"
 	s19ForgeryCheck   = "a state-changing request without the form token: the refusal"
 	s19OwnerDefault   = "The six continuation failure codes"
+	s19Cite           = "m3-unconfirmed-defaults"
 	s19LiveRecord     = "docs/stories/harness-DSH-M3/evidence/DH-S-19.md"
 )
 
@@ -39,7 +40,7 @@ var (
 	s19ReadyArgs = []string{"ready", "--story", "harness:DSH-M3", "--stage", "DH-S-19", "--built"}
 	s19CloseArgs = []string{"close", "--story", "harness:DSH-M3", "--stage", "DH-S-19", "--built"}
 	s19SHA       = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
-	s19Coverage  = regexp.MustCompile(`(?i)coverage[^\n]*?\d+(?:\.\d+)?\s?%`)
+	s19Percent   = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
 	// One "before cut: ...; after cut: ..." pair of a 19.3 Seen cell.
 	s19CutPair = regexp.MustCompile(`(?i)before(?: the)? cut:\s*([^;|]*?)\s*;\s*after(?: the)? cut:\s*([^;|]*)`)
 	s19EventID = regexp.MustCompile(`([A-Za-z0-9_.-]+):(\d+)`)
@@ -62,11 +63,10 @@ type s19State struct {
 	ready   *s19Run
 	closes  []*s19Run
 
-	liveSrc      string
-	liveExists   bool
-	liveReady    *s19Run
-	liveBlockers []string
-	walk         *s19Walk
+	liveSrc    string
+	liveExists bool
+	liveReady  *s19Run
+	walk       *s19Walk
 }
 
 func (s *s19State) init() error {
@@ -376,13 +376,35 @@ func s19Oracle(src string) []s19Condition {
 			return strings.Contains(l, s19OwnerDefault) || strings.Contains(l, "## Owner defaults")
 		})
 	}
-	if !slices.ContainsFunc(defaults, func(r map[string]string) bool {
-		return slices.ContainsFunc(slices.Collect(maps.Values(r)), func(v string) bool { return strings.Contains(v, "m3-unconfirmed-defaults") })
-	}) {
-		out = append(out, s19Condition{"the owner-defaults row citing m3-unconfirmed-defaults (M3-DOD-5)", false, nil})
+	if i >= 0 && !slices.ContainsFunc(slices.Collect(maps.Values(defaults[i])), func(v string) bool { return strings.Contains(v, s19Cite) }) {
+		gate("the owner-defaults row citing "+s19Cite+" (M3-DOD-5)", func(l string) bool {
+			return strings.Contains(l, s19OwnerDefault) && strings.Contains(l, "does not cite "+s19Cite)
+		})
 	}
-	if !s19Coverage.MatchString(src) {
-		out = append(out, s19Condition{"coverage of the touched packages recorded (QG)", false, nil})
+	// Coverage (QG): "Coverage:" lines outside code fences, at least one figure, each
+	// at or above 85%.
+	var figures, low []string
+	fence := false
+	for _, l := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "```") {
+			fence = !fence
+			continue
+		}
+		if v, ok := strings.CutPrefix(t, "Coverage:"); ok && !fence {
+			for _, m := range s19Percent.FindAllStringSubmatch(v, -1) {
+				figures = append(figures, m[1])
+				if f, _ := strconv.ParseFloat(m[1], 64); f < 85 {
+					low = append(low, m[1])
+				}
+			}
+		}
+	}
+	if len(figures) == 0 {
+		gate("coverage of the touched packages recorded (QG)", func(l string) bool { return strings.HasPrefix(l, "no coverage recorded") })
+	}
+	for _, p := range low {
+		gate("coverage "+p+"% at or above 85% (QG)", func(l string) bool { return strings.HasPrefix(l, "coverage "+p+"% is below 85%") })
 	}
 	return out
 }
@@ -875,106 +897,46 @@ func (s *s19State) readyOnRepo(cmdline string) error {
 	return nil
 }
 
-// s19Accept is the stage's --built acceptance verdict over root: ready --built exits 0
-// AND the record states coverage AND its owner-defaults row cites
-// m3-unconfirmed-defaults. The gate does not read the last two (closure/obligations.go
-// has no such obligation), so this oracle owns them and names each as a blocker;
-// blockers also carries every gate blocker line.
-func (s *s19State) s19Accept(root string) (*s19Run, []string, error) {
-	run, unmet, err := s.s19ReadyAgrees(root)
-	if err != nil {
-		return nil, nil, err
-	}
-	blockers := s19Blockers(run.stdout)
-	for _, u := range unmet {
-		if !u.gate {
-			blockers = append(blockers, u.what)
-		}
-	}
-	if run.code != 0 && len(blockers) == 0 {
-		return run, nil, fmt.Errorf("ready exits %d naming no blocker\n%s", run.code, run.stdout)
-	}
-	return run, blockers, nil
-}
-
 func (s *s19State) readyIffOracle() error {
-	run, blockers, err := s.s19Accept(s.repo)
+	run, _, err := s.s19ReadyAgrees(s.repo)
 	if err != nil {
 		return err
 	}
-	s.liveReady, s.liveBlockers = run, blockers
+	s.liveReady = run
 	return nil
 }
 
-// whenZeroObligations: the live record is accepted only when ready exits 0 and the
-// record states coverage and cites cite; a ready exit 0 without them is a failure.
+// whenZeroObligations cross-checks a ready exit 0 over the live record against the
+// record's own text: it states coverage and its owner-defaults row cites cite.
 func (s *s19State) whenZeroObligations(cite string) error {
 	if s.liveReady.code != 0 {
-		if len(s.liveBlockers) == 0 {
-			return errors.New("the live record is refused but no blocker is named")
-		}
 		return nil
 	}
-	var miss []string
-	if !s19Coverage.MatchString(s.liveSrc) {
-		miss = append(miss, "coverage of the touched packages")
+	if u := s19Oracle(s.liveSrc); len(u) != 0 {
+		return fmt.Errorf("ready --built exits 0 over the live record, but the oracle finds %s unmet", u[0].what)
 	}
 	if !strings.Contains(s19Section(s.liveSrc, "## Owner defaults"), cite) {
-		miss = append(miss, "the owner-defaults row citing "+cite)
-	}
-	if len(miss) > 0 {
-		return fmt.Errorf("ready --built exits 0 over the live record, but the stage is not accepted; blockers: %s", strings.Join(miss, "; "))
+		return fmt.Errorf("ready --built exits 0 but the owner-defaults section does not cite %s (M3-DOD-5)", cite)
 	}
 	return nil
 }
 
-const (
-	s19CoverageLine = "Coverage: 85.0% of the touched packages (go test -cover, Stage 2.12 QG).\n"
-	s19DefaultsRow  = "| The six continuation failure codes | impl.md sec. 9.1 | confirmed as is | owner | 0a1b2c3 |"
-	s19DefaultsCite = "| The six continuation failure codes | impl.md sec. 9.1; m3-unconfirmed-defaults | confirmed as is | owner | 0a1b2c3 |"
-)
+const s19CoverageLine = "Coverage: 85.0% of every touched package (go test -cover; fixture)\n"
 
-// s19Complete adds the two acceptance conditions the ready_open fixture lacks:
-// a coverage figure and the m3-unconfirmed-defaults citation.
-func s19Complete(root string) error {
-	if err := s19Edit(root, "Closure status: open\n", "Closure status: open\n\n"+s19CoverageLine); err != nil {
-		return err
-	}
-	return s19Edit(root, s19DefaultsRow, s19DefaultsCite)
-}
-
-func s19Has(blockers []string, want string) bool {
-	return slices.ContainsFunc(blockers, func(b string) bool { return strings.Contains(b, want) })
-}
-
+// builtLive: the intact ready_open (every condition met) makes ready exit 0; each
+// condition broken alone makes ready itself exit 1 with a blocker naming it, and no
+// blocker for a condition that still holds.
 func (s *s19State) builtLive() error {
-	const cov, cite = "coverage of the touched packages", "citing m3-unconfirmed-defaults"
-	// Intact ready_open: the gate's ready exits 0, but coverage and the citation are
-	// absent, so the stage is refused naming both.
 	root, err := s.s19Entered("testdata/closure/m3/ready_open")
 	if err != nil {
 		return err
 	}
-	run, blockers, err := s.s19Accept(root)
-	if err != nil {
+	if run, _, err := s.s19ReadyAgrees(root); err != nil {
 		return err
+	} else if run.code != 0 {
+		return fmt.Errorf("ready over the intact ready_open exits %d, want 0\n%s", run.code, run.stdout)
 	}
-	if run.code != 0 || !s19Has(blockers, cov) || !s19Has(blockers, cite) {
-		return fmt.Errorf("intact ready_open: ready exit %d, blockers %q; want exit 0 and refused naming %s and %s", run.code, blockers, cov, cite)
-	}
-	// Completed: every condition holds, accepted with no blocker.
-	if root, err = s.s19Entered("testdata/closure/m3/ready_open"); err != nil {
-		return err
-	}
-	if err := s19Complete(root); err != nil {
-		return err
-	}
-	if run, blockers, err = s.s19Accept(root); err != nil {
-		return err
-	} else if run.code != 0 || len(blockers) != 0 {
-		return fmt.Errorf("completed ready_open: ready exit %d, blockers %q; want accepted\n%s", run.code, blockers, run.stdout)
-	}
-	// Each condition broken alone on the completed record is refused naming it.
+	const cov, cite = "no coverage recorded", "does not cite " + s19Cite
 	for _, c := range []struct{ name, old, new, want string }{
 		{"step without commit", "| 19.4 |  | 0a1b2c3 |", "| 19.4 |  |  |", "step 19.4"},
 		{"storage replay", "| real-model | scratch home |", "| replay | scratch home |", "DH-E-STORAGE-1"},
@@ -982,28 +944,26 @@ func (s *s19State) builtLive() error {
 		{"manual check unseen", "| seen as described | operator | 0a1b2c3 | `manual` |\n| 19.2", "|  | operator | 0a1b2c3 | `manual` |\n| 19.2", "the event stream opened"},
 		{"owner default unconfirmed", "| confirmed as is | owner |", "|  | owner |", s19OwnerDefault},
 		{"coverage missing", s19CoverageLine, "", cov},
-		{"defaults citation missing", "; m3-unconfirmed-defaults |", " |", cite},
+		{"coverage below 85%", s19CoverageLine, "Coverage: host/web 91.2%, host/stream 80.4%\n", "coverage 80.4% is below 85%"},
+		{"defaults citation missing", "; " + s19Cite + " |", " |", cite},
 	} {
 		root, err := s.s19Entered("testdata/closure/m3/ready_open")
 		if err != nil {
 			return err
 		}
-		if err := s19Complete(root); err != nil {
-			return err
-		}
 		if err := s19Edit(root, c.old, c.new); err != nil {
 			return fmt.Errorf("%s: %v", c.name, err)
 		}
-		run, blockers, err := s.s19Accept(root)
+		run, _, err := s.s19ReadyAgrees(root)
 		if err != nil {
 			return fmt.Errorf("%s: %v", c.name, err)
 		}
-		if !s19Has(blockers, c.want) {
-			return fmt.Errorf("%s: ready exit %d, blockers %q; want refused naming %q", c.name, run.code, blockers, c.want)
+		if run.code != 1 || !strings.Contains(run.stdout, c.want) {
+			return fmt.Errorf("%s: ready exits %d, want 1 naming %q\n%s", c.name, run.code, c.want, run.stdout)
 		}
 		for _, other := range []string{cov, cite} {
-			if other != c.want && s19Has(blockers, other) {
-				return fmt.Errorf("%s: blockers %q also name %q, which holds", c.name, blockers, other)
+			if other != c.want && strings.Contains(run.stdout, other) {
+				return fmt.Errorf("%s: ready also names %q, which holds\n%s", c.name, other, run.stdout)
 			}
 		}
 	}
@@ -1043,8 +1003,8 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^the committed live record "([^"]*)" and the acceptance index$`, s.givenLiveRecordAndIndex)
 	ctx.Step(`^"([^"]*)" runs on the repository$`, s.readyOnRepo)
 	ctx.Step(`^ready exits 0 if and only if the stage oracle finds every gate condition met, and otherwise names each blocker$`, s.readyIffOracle)
-	ctx.Step(`^the stage is accepted only if ready exits 0 and the record also states coverage and its owner-defaults row cites "([^"]*)"$`, s.whenZeroObligations)
-	ctx.Step(`^the built check is live over ready_open: intact it is refused for coverage and the citation, completed it is accepted, and each condition broken alone is named by a blocker$`, s.builtLive)
+	ctx.Step(`^when it exits 0 the record states coverage of at least 85% and its owner-defaults row cites "([^"]*)"$`, s.whenZeroObligations)
+	ctx.Step(`^the built check is live over ready_open: intact it exits 0, and with each condition broken alone, coverage and the citation included, ready exits 1 naming it$`, s.builtLive)
 }
 
 func TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_dh_s_19_manual_checks_and_stage_record(t *testing.T) {
