@@ -52,6 +52,7 @@ type site struct {
 	titles *title.Service
 	hub    stream.Hub
 	shell  shell.Shell
+	routes *web.Routes
 	s1     session.Handle
 	ws     workspace.Workspace
 }
@@ -155,7 +156,7 @@ func serveSite(t *testing.T) *site {
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, ws: ws, s1: h}
+	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, routes: routes, ws: ws, s1: h}
 }
 
 func (s *site) get(t *testing.T, path string) string {
@@ -203,40 +204,55 @@ func TestOpeningTheSessionPageRecordsItRead(t *testing.T) {
 	}
 }
 
-// pageFail refuses every write, as a response whose browser has gone.
-type pageFail struct{}
+// gone is an HTTP response whose browser has left: its body write fails, or,
+// with atFlush, the write is buffered and the flush to the connection fails.
+type gone struct {
+	h       http.Header
+	atFlush bool
+}
 
-func (pageFail) Write([]byte) (int, error) { return 0, errors.New("browser gone") }
+func (g *gone) Header() http.Header { return g.h }
+func (g *gone) WriteHeader(int)     {}
+func (g *gone) Write(p []byte) (int, error) {
+	if g.atFlush {
+		return len(p), nil
+	}
+	return 0, errors.New("browser gone")
+}
+func (g *gone) FlushError() error { return errors.New("browser gone") }
 
-// A session page that never reaches the browser records nothing: s1's reading
-// record keeps its earlier seq and s1 stays Unread; the page written records it.
+// A session page served to a browser that has gone — its body write or its
+// flush failing — records nothing: s1's reading record keeps its earlier seq
+// and s1 stays Unread; the page delivered records it read at its head.
 func TestAnUndeliveredPageKeepsTheReadingRecord(t *testing.T) {
 	s := serveSite(t)
 	bg := context.Background()
 	s.get(t, "/sessions/s1")
 	appendRecord(t, s.s1, 2)
-	p := access.OwnerPrincipal()
-	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: p.Kind, ID: p.ID}, FormToken: "form-p1"}
-	page := shell.Page{Title: "s1", Session: "s1", Cursor: 3}
-	if err := s.shell.Render(bg, pageFail{}, rq, page); err == nil {
-		t.Fatal("a failed write reported no error")
+	serve := func(w http.ResponseWriter) {
+		s.routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, s.srv.URL+"/sessions/s1", nil))
 	}
-	reads, err := reading.Open(bg, kv.DB(s.db))
-	if err != nil {
-		t.Fatal(err)
+	record := func() (reading.Record, bool, *reading.Store) {
+		reads, err := reading.Open(bg, kv.DB(s.db))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, ok := reads.Get(ownerWho, "s1")
+		return rec, ok, reads
 	}
-	if rec, ok := reads.Get(ownerWho, "s1"); !ok || rec.Seq != 1 || !reads.Unread(ownerWho, "s1", 3) {
-		t.Fatalf("after an undelivered page s1's record = %+v %v, want seq 1 and Unread", rec, ok)
+	for _, atFlush := range []bool{false, true} {
+		serve(&gone{h: http.Header{}, atFlush: atFlush})
+		if rec, ok, reads := record(); !ok || rec.Seq != 1 || !reads.Unread(ownerWho, "s1", 3) {
+			t.Fatalf("after a page undelivered (failing at flush %v) s1's record = %+v %v, want seq 1 and Unread", atFlush, rec, ok)
+		}
 	}
-	var b strings.Builder
-	if err := s.shell.Render(bg, &b, rq, page); err != nil {
-		t.Fatal(err)
+	w := httptest.NewRecorder()
+	serve(w)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="sess-s1"`) {
+		t.Fatalf("the delivered page = %d\n%s", w.Code, w.Body)
 	}
-	if reads, err = reading.Open(bg, kv.DB(s.db)); err != nil {
-		t.Fatal(err)
-	}
-	if rec, _ := reads.Get(ownerWho, "s1"); rec.Seq != 2 || reads.Unread(ownerWho, "s1", 3) {
-		t.Fatalf("after the written page s1's record = %+v, want seq 2", rec)
+	if rec, _, reads := record(); rec.Seq != 2 || reads.Unread(ownerWho, "s1", 3) {
+		t.Fatalf("after the delivered page s1's record = %+v, want seq 2", rec)
 	}
 }
 

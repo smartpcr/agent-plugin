@@ -104,9 +104,10 @@ type afterWrite struct {
 }
 
 // AfterWrite runs fn once the full page this scope is drawn into has been
-// written to its response, and never when rendering or writing it fails; it
-// reports false, running nothing, when the scope belongs to no page (a stream's
-// redraw, a region drawn alone).
+// written to its response — through a route's layout, once the HTTP response
+// is written and flushed (web.AfterDelivery) — and never when rendering,
+// writing or delivering it fails; it reports false, running nothing, when the
+// scope belongs to no page (a stream's redraw, a region drawn alone).
 func (sc Scope) AfterWrite(fn func()) bool {
 	if sc.written == nil {
 		return false
@@ -542,7 +543,11 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	if _, err := b.WriteTo(w); err != nil {
 		return err
 	}
-	written.run()
+	// Drawn through the route layout, w is a buffer the pipeline writes to the
+	// HTTP response afterwards: the hooks wait for that response to be delivered.
+	if !web.AfterDelivery(ctx, written.run) {
+		written.run()
+	}
 	return nil
 }
 
