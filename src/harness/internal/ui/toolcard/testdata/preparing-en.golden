@@ -1,0 +1,5 @@
+<div class="tc" data-call="c1" data-state="preparing"><header class="tc-call"><span class="k-badge" data-tone="neutral">preparing</span> <code class="tc-name">shell</code></header><details class="tc-args"><summary>Arguments</summary><div class="sanitized" hx-disable><pre><code>{
+  &#34;command&#34;: &#34;ls ./src&#34;,
+  &#34;cwd&#34;: &#34;.&#34;
+}</code></pre>
+</div></details></div>

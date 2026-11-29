@@ -1,0 +1,6 @@
+== premature_yes: records --story harness:DSH-M3 (exit 1)
+harness-gate records: harness:DSH-M3: FAILED, 1 blocker:
+  - docs/stories/harness-DSH-M3/evidence/closure.md:3: declares M3 reached, but M3 refused: DH-S-22 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0 (and 35 more)
+== premature_yes: milestone --story harness:DSH-M3 (exit 1)
+harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
+  - M3 refused: DH-S-22 is not closed (not-yet-closed): the status line reads open; the closing PR changes it to closed only after ready exits 0 (and 35 more)

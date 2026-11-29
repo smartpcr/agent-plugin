@@ -242,6 +242,10 @@
     "name": "ui.prefs"
   },
   {
+    "id": "ui.nav",
+    "name": "ui.nav"
+  },
+  {
     "id": "host.routes.sessions",
     "name": "host.routes.sessions"
   },
