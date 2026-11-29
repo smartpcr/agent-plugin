@@ -221,12 +221,37 @@ type Service struct {
 	unsynced map[string]unsynced
 	// running counts the registry interactions; Close waits for them.
 	running sync.WaitGroup
+	// heard are the OnSettled listeners, by subscription.
+	heard map[int]func(id string)
+	nextL int
+}
+
+// OnSettled has f hear the id of each question whose settlement attempt ended
+// (journaled, or failed and open again), after its question/answered is in
+// the log; the returned func stops it. f runs on the settling goroutine and
+// must not block.
+func (s *Service) OnSettled(f func(id string)) (stop func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.heard == nil {
+		s.heard = map[int]func(string){}
+	}
+	n := s.nextL
+	s.nextL++
+	s.heard[n] = f
+	return func() {
+		s.mu.Lock()
+		delete(s.heard, n)
+		s.mu.Unlock()
+	}
 }
 
 type unsynced struct {
 	inbox Inbox
 	log   Log
-	rec   agent.Receipt
+	// ref is the agent that asked: its incarnation's inbox holds the answer.
+	ref agent.Ref
+	rec agent.Receipt
 	// again is the redelivery a hand-over that could not be made durable owes
 	// the running agent; nil when none is owed.
 	again *agent.InboxMessage
@@ -394,7 +419,14 @@ func (s *Service) finish(id string, o *open, toCall, written bool, r Result, err
 		delete(s.open, id)
 		s.done[id] = true
 	}
+	heard := make([]func(string), 0, len(s.heard))
+	for _, f := range s.heard {
+		heard = append(heard, f)
+	}
 	s.mu.Unlock()
+	for _, f := range heard {
+		f(id)
+	}
 	if written && o.cancel != nil {
 		o.cancel()
 	}
@@ -497,7 +529,7 @@ func (s *Service) Reply(ctx context.Context, id string, by human.Actor, text str
 			err = errors.Join(err, qerr)
 		}
 		s.mu.Lock()
-		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, rec: rec, again: &again}
+		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, ref: o.q.Agent, rec: rec, again: &again}
 		s.mu.Unlock()
 		err = fmt.Errorf("question: settle the answer: %w", err)
 	case err != nil && written:
@@ -506,7 +538,7 @@ func (s *Service) Reply(ctx context.Context, id string, by human.Actor, text str
 		// wake, and a crash before then loses the whole group (the question
 		// reopens on Restore).
 		s.mu.Lock()
-		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, rec: rec}
+		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, ref: o.q.Agent, rec: rec}
 		s.mu.Unlock()
 		err = fmt.Errorf("question: settle the answer: %w", err)
 	case err != nil:

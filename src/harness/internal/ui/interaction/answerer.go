@@ -63,6 +63,14 @@ func (a *Answerer) Changed() <-chan struct{} {
 	return a.changed
 }
 
+// Touch signals a change the answerer does not hold, so the streams redraw: a
+// question answered late, through question.reply, changed the questions fold.
+func (a *Answerer) Touch() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.bumpLocked()
+}
+
 // Lookup is the item id as drawn, whether it has settled and why.
 func (a *Answerer) Lookup(id human.ID) (it Item, settled bool, why human.Reason, ok bool) {
 	a.mu.Lock()
