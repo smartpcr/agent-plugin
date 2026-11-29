@@ -357,7 +357,7 @@ func TestComponentRechecksOnAccessChanged(t *testing.T) {
 		c   *cordis.Component
 		cfg any
 	}{{listen.Component, listen.Config{Port: new(uint16(0))}}, {access.Component, cordis.None{}},
-		{web.Component, web.Config{}}, {stream.Component, cordis.None{}}} {
+		{web.Component, web.Config{}}, {stream.Component, stream.Config{}}} {
 		f, err := r.Use(use.c, use.cfg)
 		if err != nil {
 			t.Fatal(err)

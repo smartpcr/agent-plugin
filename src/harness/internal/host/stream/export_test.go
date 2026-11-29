@@ -15,3 +15,15 @@ func SetReplacing(fn func()) func() {
 	replacing.Store(&fn)
 	return func() { replacing.Store(nil) }
 }
+
+// Open is a snapshot of the hub's open streams.
+func Open(h Hub) []*Connection {
+	x := h.(*hub)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	out := make([]*Connection, 0, len(x.conns))
+	for c := range x.conns {
+		out = append(out, c)
+	}
+	return out
+}

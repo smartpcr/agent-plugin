@@ -537,6 +537,13 @@ func (n *noTransformWriter) Flush() {
 	}
 }
 
+// FlushError is Flush reporting the wrapped writer's failure, which
+// http.ResponseController prefers over the void Flush.
+func (n *noTransformWriter) FlushError() error {
+	n.check()
+	return http.NewResponseController(n.ResponseWriter).Flush()
+}
+
 func (n *noTransformWriter) Unwrap() http.ResponseWriter { return n.ResponseWriter }
 
 // noTransform reports whether any Cache-Control directive, over every header line
@@ -660,6 +667,12 @@ func (t *trackedWriter) Flush() {
 	if f, ok := t.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// FlushError is Flush reporting the wrapped writer's failure, so a stream whose
+// flush times out learns it (http.ResponseController prefers it over Flush).
+func (t *trackedWriter) FlushError() error {
+	return http.NewResponseController(t.ResponseWriter).Flush()
 }
 
 func (t *trackedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
