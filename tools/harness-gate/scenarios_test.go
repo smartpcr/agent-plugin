@@ -418,7 +418,8 @@ func TestModelKeyRefsFindsSeededKeys(t *testing.T) {
 
 // TestS17JobIsKeylessAndSelfHosted is scenario "Workflow carries no key"
 // (implementation-plan Stage 7.1; M2-NG-2, M2-C-11, M2-EN-8): the committed
-// harness-scenarios.yml names no model key and reads no secret; its s17 job runs on
+// harness-scenarios.yml names no model key and reads no secret other than the s18
+// lab SSH identity; its s17 job reads no secret at all and runs on
 // workflow_dispatch of DH-S-17 only, on a self-hosted label, with "harness-gate
 // entry" and the signed-in route preflight as its first commands, and equals the
 // committed testdata/s17_job.golden.
@@ -428,10 +429,20 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 		t.Fatal(err)
 	}
 	scen := strings.ReplaceAll(string(data), "\r\n", "\n")
+	// The workflow names no model key anywhere. Its only secrets are the lab SSH
+	// machine identity (key and known_hosts) that the s18 SSH variants load to reach
+	// lab hosts; they are not model keys. The s17 job itself reads no secret at all.
+	labSSH := []string{"secrets.DSH_LAB_SSH_KEY }}", "secrets.DSH_LAB_KNOWN_HOSTS }}"}
 	for _, ref := range modelKeyRefs(scen) {
+		if strings.Contains(ref, ": secret reference: ") && slices.ContainsFunc(labSSH, func(s string) bool { return strings.HasSuffix(ref, s) }) {
+			continue
+		}
 		t.Errorf("harness-scenarios.yml: %s", ref)
 	}
 	job := strings.TrimRight(workflowJob(t, scen, "s17"), "\n") + "\n"
+	for _, ref := range modelKeyRefs(job) {
+		t.Errorf("harness-scenarios.yml s17 job: %s", ref)
+	}
 	var runsOn, cond string
 	for _, l := range strings.Split(job, "\n") {
 		if v, ok := strings.CutPrefix(l, "    runs-on: "); ok {
