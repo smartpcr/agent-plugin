@@ -860,7 +860,9 @@ func (h *handlers) upload(rq *web.Request) web.Response {
 		out.Attachments = append(out.Attachments, a)
 		if d, ok := h.drafts(); ok {
 			if err := d.Attached(rq.Context(), rq.Principal(), sessionOf(rq), a.Ref, a.Name); err != nil {
-				return h.fail(rq, err)
+				// The file is stored and its ref is answered; failing here would
+				// invite a retry that stores it again and orphans this copy.
+				h.log("routes/sessions: list upload %s on the draft of %s: %v", a.Ref, sessionOf(rq), err)
 			}
 		}
 	}
