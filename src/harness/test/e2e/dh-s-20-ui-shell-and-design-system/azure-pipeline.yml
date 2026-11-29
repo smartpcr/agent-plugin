@@ -7,6 +7,8 @@
 #   ui_root_contract   Stage 3.2: UI root contract and page shell -- ui.Render
 #                      writes nothing on error, the no-script page goldens and
 #                      archtest rule 2 (DH-T-UICORE-1..-13, TC-08a, TC-08g, TC-10s).
+#   component_inventory Stage 3.5: host.inventory follows the composition and
+#                      holds plugin rows open (C69; TC-14a, H-9).
 #   asset_tree_stream  Stage 3.3: asset tree, stream script and connection state --
 #                      manifest (TC-14a), reconnect plan (F5), #ui-state goldens
 #                      (TC-08g) and the stream script reaching stalled in headless
@@ -99,6 +101,42 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-ui-root-contract-$(image)
+
+  - job: component_inventory
+    displayName: DH-S-20 component inventory
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_component_inventory$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-component-inventory.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Inventory_follows_composition Plugin_rows_held_open; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_component_inventory/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Component inventory (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-component-inventory-$(image)
 
   - job: asset_tree_stream
     displayName: DH-S-20 asset tree, stream script and connection state
