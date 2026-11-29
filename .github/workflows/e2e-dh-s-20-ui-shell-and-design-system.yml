@@ -1,0 +1,70 @@
+# DH-S-20 phase E2E (impl.md DH-S-20). Mirrors
+# src/harness/test/e2e/dh-s-20-ui-shell-and-design-system/azure-pipeline.yml.
+#
+# Jobs:
+#   message-catalogue  Stage 3.1: message catalogue in English and Chinese
+#                      (DH-T-UICORE, TC-08a).
+#
+# Setup type compose, but no containers start (architecture.md test-plan rule 6):
+# the proofs are in-process -- the embed.FS catalogue and an in-process host/web
+# route table on httptest recorders. No secrets. Runs on both hosted OSes; each
+# job fails if any scenario skips, is undefined (godog Strict) or does not pass.
+name: e2e-dh-s-20-ui-shell-and-design-system
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - src/harness/internal/ui/**
+      - src/harness/internal/host/web/**
+      - src/harness/internal/host/stream/**
+      - src/harness/internal/host/access/**
+      - src/harness/internal/host/listen/**
+      - src/harness/go.mod
+      - src/harness/go.sum
+      - src/harness/test/e2e/harness-DSH-M3/**
+      - .github/workflows/e2e-dh-s-20-ui-shell-and-design-system.yml
+
+permissions:
+  contents: read
+
+jobs:
+  message-catalogue:
+    name: DH-S-20 message catalogue in English and Chinese (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Message catalogue in English and Chinese (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-20-message-catalogue-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_message_catalogue_in_english_and_chinese$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Every_key_has_both_languages Language_chosen_per_request; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_message_catalogue_in_english_and_chinese/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-20-message-catalogue-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
