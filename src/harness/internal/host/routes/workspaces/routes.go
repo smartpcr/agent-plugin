@@ -1,0 +1,366 @@
+// Package workspaces is C64's route component (architecture.md §5.3, DH-D-API-6):
+// the workspace registry, a session's archive and pin, and the host's directory
+// browser, registered on the host.web table. Every handler is a thin call into
+// storage/workspace or host/dirbrowse; a refusal is a Problem of tech-spec §7.3.
+// It imports no other route package (archtest rule 7).
+package workspaces
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Deps are the services the routes call, looked up on each request so that a
+// service that loads after the routes, or is replaced, is the one called. A
+// lookup that finds nothing answers 503 with Retry-After.
+type Deps struct {
+	// Workspaces is the home database's workspace registry; nil for none.
+	Workspaces func(ctx context.Context) (*workspace.Registry, error)
+	// Archiver archives sessions over the registry's marks; nil for none.
+	Archiver func(ctx context.Context) (*workspace.Archiver, error)
+	// Browser is the host's directory browser.
+	Browser func() (dirbrowse.Browser, bool)
+	// Documents is the folder workspace.default registers on first use.
+	Documents func(ctx context.Context) (string, error)
+	// Log reports a failure answered 500.
+	Log func(format string, args ...any)
+}
+
+// Forms of the routes that take fields.
+type (
+	addForm struct {
+		Path  string `json:"path" dsh:"min=1"`
+		Adopt bool   `json:"adopt,omitempty"`
+	}
+	titleForm struct {
+		Title string `json:"title" dsh:"min=1"`
+	}
+	orderForm struct {
+		IDs []string `json:"ids" dsh:"min=1"`
+	}
+	archiveForm struct {
+		// Stop is 1 to stop the session's work and archive it.
+		Stop int `json:"stop,omitempty" dsh:"min=0,max=1"`
+	}
+	createForm struct {
+		Parent string `json:"parent" dsh:"min=1"`
+		Name   string `json:"name" dsh:"min=1"`
+	}
+)
+
+// Routes are C64's declarations over d.
+func Routes(d Deps) []web.Route {
+	h := handlers{d}
+	wid := access.On(access.Workspace("wid"))
+	sid := access.On(access.Session("sid"))
+	return []web.Route{
+		{Name: "workspace.list", Method: http.MethodGet, Pattern: "/workspaces", Kind: web.List, Access: access.On(), Handle: h.list},
+		{Name: "workspace.add", Method: http.MethodPost, Pattern: "/workspaces", Kind: web.Action, Access: access.On(), Form: &addForm{}, Handle: h.add},
+		{Name: "workspace.default", Method: http.MethodPost, Pattern: "/workspaces/default", Kind: web.Action, Access: access.On(), Handle: h.ensureDefault},
+		{Name: "workspace.order", Method: http.MethodPut, Pattern: "/workspaces/order", Kind: web.Action, Access: access.On(), Form: &orderForm{}, Handle: h.order},
+		{Name: "workspace.title", Method: http.MethodPut, Pattern: "/workspaces/{wid}/title", Kind: web.Action, Access: wid, Form: &titleForm{}, Handle: h.title},
+		{Name: "workspace.remove", Method: http.MethodDelete, Pattern: "/workspaces/{wid}", Kind: web.Action, Access: wid, Handle: h.remove},
+		{Name: "session.archive", Method: http.MethodPost, Pattern: "/sessions/{sid}/archive", Kind: web.Action, Access: sid, Form: &archiveForm{}, Handle: h.archive},
+		// An archived session resolves as unknown (access resolves only what a
+		// viewer sees), so unarchive binds sid opaquely and the registry answers
+		// an unknown session 404.
+		{Name: "session.unarchive", Method: http.MethodDelete, Pattern: "/sessions/{sid}/archive", Kind: web.Action, Access: access.On(access.Opaque("sid")), Handle: h.unarchive},
+		{Name: "session.pin", Method: http.MethodPut, Pattern: "/sessions/{sid}/pin", Kind: web.Action, Access: sid, Handle: h.pin(true)},
+		{Name: "session.unpin", Method: http.MethodDelete, Pattern: "/sessions/{sid}/pin", Kind: web.Action, Access: sid, Handle: h.pin(false)},
+		{Name: "directory.browse", Method: http.MethodGet, Pattern: "/directories", Kind: web.Fragment, Access: access.Owner(), Handle: h.browse},
+		{Name: "directory.create", Method: http.MethodPost, Pattern: "/directories", Kind: web.Action, Access: access.Owner(), Form: &createForm{}, Handle: h.create},
+	}
+}
+
+type handlers struct{ d Deps }
+
+// wsView is a workspace as the routes answer it.
+type wsView struct {
+	ID       string `json:"id"`
+	Path     string `json:"path"`
+	Title    string `json:"title"`
+	Position int    `json:"position"`
+}
+
+func viewOf(w workspace.Workspace) wsView {
+	return wsView{ID: w.ID, Path: w.Path, Title: w.Title, Position: w.Position}
+}
+
+func (h handlers) registry(rq *web.Request) (*workspace.Registry, web.Response) {
+	if h.d.Workspaces == nil {
+		return nil, unavailable("no workspace registry")
+	}
+	reg, err := h.d.Workspaces(rq.Context())
+	if err != nil {
+		return nil, h.fail(rq, err)
+	}
+	if reg == nil {
+		return nil, unavailable("no workspace registry")
+	}
+	return reg, nil
+}
+
+func (h handlers) list(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	ws, err := reg.List(rq.Context())
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	out := make([]wsView, 0, len(ws))
+	for _, w := range ws {
+		out = append(out, viewOf(w))
+	}
+	return answerJSON(out)
+}
+
+func (h handlers) add(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	f := rq.Form().(*addForm)
+	w, err := reg.AddWith(rq.Context(), f.Path, workspace.AddOptions{Adopt: f.Adopt})
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(viewOf(w))
+}
+
+// ensureDefault registers the documents folder on first use; a home past first
+// use answers created false and no workspace.
+func (h handlers) ensureDefault(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	if h.d.Documents == nil {
+		return unavailable("no documents folder")
+	}
+	dir, err := h.d.Documents(rq.Context())
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	w, created, err := reg.EnsureDefault(rq.Context(), dir)
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	out := struct {
+		Created   bool    `json:"created"`
+		Workspace *wsView `json:"workspace,omitempty"`
+	}{Created: created}
+	if created {
+		v := viewOf(w)
+		out.Workspace = &v
+	}
+	return answerJSON(out)
+}
+
+func (h handlers) order(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	if err := reg.Order(rq.Context(), rq.Form().(*orderForm).IDs); err != nil {
+		return h.fail(rq, err)
+	}
+	return web.NoContent()
+}
+
+func (h handlers) title(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	w, err := reg.Rename(rq.Context(), rq.Workspace("wid"), rq.Form().(*titleForm).Title)
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(viewOf(w))
+}
+
+func (h handlers) remove(rq *web.Request) web.Response {
+	reg, bad := h.registry(rq)
+	if bad != nil {
+		return bad
+	}
+	if err := reg.Remove(rq.Context(), rq.Workspace("wid")); err != nil {
+		return h.fail(rq, err)
+	}
+	return web.NoContent()
+}
+
+func (h handlers) archiver(rq *web.Request) (*workspace.Archiver, web.Response) {
+	if h.d.Archiver == nil {
+		return nil, unavailable("no archiver")
+	}
+	a, err := h.d.Archiver(rq.Context())
+	if err != nil {
+		return nil, h.fail(rq, err)
+	}
+	if a == nil {
+		return nil, unavailable("no archiver")
+	}
+	return a, nil
+}
+
+// archive hides the session. Without stop a working session answers 409 naming
+// its work; with stop=1 the work is stopped and the session archived.
+func (h handlers) archive(rq *web.Request) web.Response {
+	a, bad := h.archiver(rq)
+	if bad != nil {
+		return bad
+	}
+	stop := rq.Form().(*archiveForm).Stop == 1
+	if err := a.Archive(rq.Context(), session.ID(rq.Session("sid")), workspace.ArchiveOptions{Stop: stop}); err != nil {
+		return h.fail(rq, err)
+	}
+	return web.NoContent()
+}
+
+func (h handlers) unarchive(rq *web.Request) web.Response {
+	a, bad := h.archiver(rq)
+	if bad != nil {
+		return bad
+	}
+	if err := a.Unarchive(rq.Context(), session.ID(rq.Param("sid"))); err != nil {
+		return h.fail(rq, err)
+	}
+	return web.NoContent()
+}
+
+func (h handlers) pin(pinned bool) func(*web.Request) web.Response {
+	return func(rq *web.Request) web.Response {
+		reg, bad := h.registry(rq)
+		if bad != nil {
+			return bad
+		}
+		if err := reg.Pin(rq.Context(), session.ID(rq.Session("sid")), pinned); err != nil {
+			return h.fail(rq, err)
+		}
+		return web.NoContent()
+	}
+}
+
+// browse lists one level: ?path= (empty for the roots), ?offset= and ?limit=.
+func (h handlers) browse(rq *web.Request) web.Response {
+	b, bad := h.browser()
+	if bad != nil {
+		return bad
+	}
+	u := rq.URL()
+	q := u.Query()
+	var w dirbrowse.Window
+	for name, dst := range map[string]*int{"offset": &w.Offset, "limit": &w.Limit} {
+		if v := q.Get(name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: name + " is not a count"}
+			}
+			*dst = n
+		}
+	}
+	l, err := b.List(rq.Context(), q.Get("path"), w)
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(l)
+}
+
+func (h handlers) create(rq *web.Request) web.Response {
+	b, bad := h.browser()
+	if bad != nil {
+		return bad
+	}
+	f := rq.Form().(*createForm)
+	p, err := b.Create(rq.Context(), f.Parent, f.Name)
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(struct {
+		Path string `json:"path"`
+	}{p})
+}
+
+func (h handlers) browser() (dirbrowse.Browser, web.Response) {
+	if h.d.Browser == nil {
+		return nil, unavailable("no directory browser")
+	}
+	b, ok := h.d.Browser()
+	if !ok || b == nil {
+		return nil, unavailable("no directory browser")
+	}
+	return b, nil
+}
+
+func answerJSON(v any) web.Response {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	return web.Bytes("application/json", bytes.NewReader(b), web.CacheControl("no-store"))
+}
+
+// retryAfter is the Retry-After seconds of a 503.
+const retryAfter = 1
+
+func unavailable(detail string) web.Response {
+	return &web.Problem{Status: http.StatusServiceUnavailable, Detail: detail, RetryAfter: retryAfter}
+}
+
+// statusOf maps the reasons of storage/workspace and host/dirbrowse to statuses.
+var statusOf = map[herr.Reason]int{
+	workspace.ReasonNotFound:        http.StatusNotFound,
+	workspace.ReasonNoSession:       http.StatusNotFound,
+	workspace.ReasonExists:          http.StatusConflict,
+	workspace.ReasonActive:          http.StatusConflict,
+	workspace.ReasonArchiveConflict: http.StatusConflict,
+	workspace.ReasonNotDirectory:    http.StatusUnprocessableEntity,
+	workspace.ReasonInvalid:         http.StatusUnprocessableEntity,
+	workspace.ReasonOutside:         http.StatusUnprocessableEntity,
+	dirbrowse.ReasonOutsideRoots:    http.StatusForbidden,
+	dirbrowse.ReasonDenied:          http.StatusForbidden,
+	dirbrowse.ReasonNotFound:        http.StatusNotFound,
+	dirbrowse.ReasonExists:          http.StatusConflict,
+	dirbrowse.ReasonInvalid:         http.StatusUnprocessableEntity,
+}
+
+// fail answers err: a refusal of the called package by its reason (an active
+// session's 409 lists its work), a busy database 503, anything else 500.
+func (h handlers) fail(rq *web.Request, err error) web.Response {
+	var active *workspace.ActiveError
+	if errors.As(err, &active) {
+		work := make([]string, len(active.Activity))
+		for i, a := range active.Activity {
+			work[i] = a.Provider + ": " + a.Detail
+		}
+		return &web.Problem{Status: http.StatusConflict, Detail: "the session is working: " + strings.Join(work, "; ")}
+	}
+	for reason, status := range statusOf {
+		if herr.Has(err, reason) {
+			return &web.Problem{Status: status, Detail: err.Error()}
+		}
+	}
+	if errors.Is(err, kv.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
+		return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the home database is busy", RetryAfter: retryAfter}
+	}
+	if h.d.Log != nil {
+		h.d.Log("routes/workspaces: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)
+	}
+	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+}

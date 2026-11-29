@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -373,6 +374,50 @@ func (r *Registry) Rename(ctx context.Context, id, title string) (Workspace, err
 func (r *Registry) Remove(ctx context.Context, id string) error {
 	return r.change(ctx, id, `DELETE FROM workspaces WHERE id = ?`, id)
 }
+
+// Order sets the registry's order to ids, which must name every registered
+// workspace exactly once; anything else is workspace/invalid and changes nothing.
+func (r *Registry) Order(ctx context.Context, ids []string) error {
+	var bad string
+	err := r.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspaces`).Scan(&n); err != nil {
+			return err
+		}
+		if n != len(ids) {
+			bad = fmt.Sprintf("the order names %d workspaces, the registry has %d", len(ids), n)
+			return errAbort
+		}
+		seen := make(map[string]bool, len(ids))
+		now := r.now().UnixNano()
+		for i, id := range ids {
+			if seen[id] {
+				bad = fmt.Sprintf("workspace %s is named twice", id)
+				return errAbort
+			}
+			seen[id] = true
+			res, err := tx.ExecContext(ctx, `UPDATE workspaces SET position = ?, updated_at = ? WHERE id = ?`, i, now, id)
+			if err != nil {
+				return err
+			}
+			if k, err := res.RowsAffected(); err != nil {
+				return err
+			} else if k == 0 {
+				bad = fmt.Sprintf("workspace %s is not registered", id)
+				return errAbort
+			}
+		}
+		_, err := kv.BumpRevision(ctx, tx, Namespace)
+		return err
+	})
+	if bad != "" {
+		return herr.New(ReasonInvalid, bad)
+	}
+	return kv.Classify(err)
+}
+
+// errAbort rolls back a transaction whose refusal is reported on its own.
+var errAbort = errors.New("workspace: aborted")
 
 func (r *Registry) change(ctx context.Context, id, stmt string, args ...any) error {
 	var missing bool

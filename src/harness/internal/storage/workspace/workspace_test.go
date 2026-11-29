@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -134,5 +135,42 @@ func TestRegistryChanges(t *testing.T) {
 	list, _ := reg.List(bg)
 	if len(list) != 1 || list[0].ID != wb.ID {
 		t.Fatalf("list = %+v", list)
+	}
+}
+
+// Order sets the registry's order when it names every workspace once; a short,
+// repeated or unknown list is workspace/invalid and leaves the order and the
+// revision as they were.
+func TestOrder(t *testing.T) {
+	home := t.TempDir()
+	reg := must(workspace.Open(bg, openDB(t, filepath.Join(home, "dsh.db"))))
+	a := must(reg.Add(bg, mkdir(t, filepath.Join(home, "a"))))
+	b := must(reg.Add(bg, mkdir(t, filepath.Join(home, "b"))))
+	c := must(reg.Add(bg, mkdir(t, filepath.Join(home, "c"))))
+	ids := func() []string {
+		var out []string
+		for _, w := range must(reg.List(bg)) {
+			out = append(out, w.ID)
+		}
+		return out
+	}
+	if err := reg.Order(bg, []string{c.ID, a.ID, b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{c.ID, a.ID, b.ID}
+	if got := ids(); !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	rev := must(reg.Revision(bg))
+	for _, bad := range [][]string{{c.ID, a.ID}, {c.ID, a.ID, a.ID}, {c.ID, a.ID, "ws_0000000000000000"}} {
+		if err := reg.Order(bg, bad); !errors.Is(err, workspace.ErrInvalid) {
+			t.Errorf("order %v: %v, want workspace/invalid", bad, err)
+		}
+	}
+	if got := ids(); !slices.Equal(got, want) {
+		t.Fatalf("a refused order changed it: %v", got)
+	}
+	if got := must(reg.Revision(bg)); got != rev {
+		t.Fatalf("a refused order bumped the revision %d -> %d", rev, got)
 	}
 }

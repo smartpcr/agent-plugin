@@ -323,6 +323,14 @@ func TestRulesCatchViolations(t *testing.T) {
 			imports(pkg(FSLocalPackage, "local", false, "a.go"), SandboxPolicyPackage+"/text", FstestPackage),
 			imports(pkg(ToolsPackage+"/shell", "shell", false, "a.go"), WorkdirtestPackage, SandboxtestPackage),
 		}, 8},
+		{"the route packages apart", HarnessModule, []Package{
+			imports(pkg(RoutesSessionsPackage, "sessions", false, "a.go"), RoutesPackage, HarnessModule+"/internal/host/web"),
+			imports(pkg(RoutesWorkspacesPackage, "workspaces", false, "a.go"), RoutesPackage, HarnessModule+"/internal/host/routes/sessionsx"),
+		}, 0},
+		{"rule 7: the route packages import each other", HarnessModule, []Package{
+			imports(pkg(RoutesSessionsPackage, "sessions", false, "a.go"), RoutesWorkspacesPackage),
+			imports(pkg(RoutesWorkspacesPackage+"/views", "views", false, "a.go"), RoutesSessionsPackage+"/fold"),
+		}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := check(tc.module, tc.pkgs...); len(got) != tc.bad {
