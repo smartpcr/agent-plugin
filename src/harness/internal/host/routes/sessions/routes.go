@@ -99,7 +99,8 @@ type Deps struct {
 	Files       func() (FileSource, bool)
 	Queue       func() (Queue, bool)
 	// Transcript draws the session page and its history; without it (nil, or a
-	// lookup that finds nothing) the routes keep one over Query in memory.
+	// lookup that finds nothing) the routes fold the session over Query on
+	// each request, keeping nothing between requests.
 	Transcript func() (*transcript.Service, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
@@ -149,7 +150,55 @@ type (
 func Routes(d Deps) []web.Route { return newHandlers(d).routes() }
 
 func newHandlers(d Deps) *handlers {
-	return &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}, local: transcript.New(transcript.Options{Query: d.Query, Warn: d.Log})}
+	return &handlers{d: d, created: map[string]createdJSON{}, inflight: map[string]chan struct{}{}, local: &localTranscript{o: transcript.Options{Query: d.Query, Warn: d.Log}}}
+}
+
+// localTranscript is the routes' own transcript, drawn when Deps.Transcript
+// has none. It keeps no projection: each request folds the session afresh on
+// a new Service, so no node rows or per-session locks outlive the request.
+// Only the node kinds defined on it are kept, and replayed on each Service.
+type localTranscript struct {
+	o transcript.Options
+
+	mu   sync.Mutex
+	defs []*transcript.NodeDef
+}
+
+// Define adds d to the kinds each request's Service is built with; remove
+// drops it again. d is checked on a scratch Service, so a bad kind is
+// refused here rather than on a request.
+func (l *localTranscript) Define(d transcript.NodeDef) (remove func(), err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	probe := l.build()
+	if _, err := probe.Define(d); err != nil {
+		return nil, err
+	}
+	nd := &d
+	l.defs = append(l.defs, nd)
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.defs = slices.DeleteFunc(l.defs, func(x *transcript.NodeDef) bool { return x == nd })
+	}, nil
+}
+
+// service is a fresh Service with the defined kinds.
+func (l *localTranscript) service() *transcript.Service {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.build()
+}
+
+// build needs l.mu held.
+func (l *localTranscript) build() *transcript.Service {
+	s := transcript.New(l.o)
+	for _, d := range l.defs {
+		if _, err := s.Define(*d); err != nil {
+			panic(err) // accepted by Define on an equal Service
+		}
+	}
+	return s
 }
 
 func (h *handlers) routes() []web.Route {
@@ -215,7 +264,7 @@ type handlers struct {
 	inflight map[string]chan struct{}
 
 	// local is the transcript the routes draw when Deps.Transcript has none.
-	local *transcript.Service
+	local *localTranscript
 }
 
 // transcript is the deps' transcript service, else the routes' own over Query.
@@ -225,7 +274,7 @@ func (h *handlers) transcript() *transcript.Service {
 			return t
 		}
 	}
-	return h.local
+	return h.local.service()
 }
 
 // maxCreated bounds the create answers kept for a repeated request id.
