@@ -98,9 +98,9 @@ func fold(t *testing.T, evs []event.Event) Facts {
 	return f
 }
 
-// histories are the journal evidence of a card in each state.
+// histories are the journal evidence of a card in each state the log can
+// record; preparing is the live stream's, so no history folds to it.
 var histories = map[State]func() []event.Event{
-	Preparing:       func() []event.Event { return events(callDraft()) },
 	WaitingApproval: func() []event.Event { return events(callDraft(), askedDraft()) },
 	Running:         func() []event.Event { return events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce)) },
 	Finished: func() []event.Event {
@@ -123,13 +123,16 @@ var histories = map[State]func() []event.Event{
 }
 
 // Every state pinned: a card in each of the nine states, drawn in en and zh,
-// equals its golden (TC-12g). The journal sequence is the one the state
-// machine names for it, so each golden is also its state's fold.
+// equals its golden (TC-12g). Each logged state's card is the fold of the
+// journal sequence the state machine names for it; the preparing card is the
+// live stream's row, drawn from what the stream knows (name and arguments).
 func TestEveryStateMatchesItsGolden(t *testing.T) {
 	for _, st := range States {
-		f := fold(t, histories[st]())
-		if f.State != st {
-			t.Fatalf("history of %s folds to %s", st, f.State)
+		f := Facts{Call: "c1", Name: "shell", Args: `{"command":"ls /home/me/repo/src","cwd":"/home/me/repo"}`, State: Preparing}
+		if st != Preparing {
+			if f = fold(t, histories[st]()); f.State != st {
+				t.Fatalf("history of %s folds to %s", st, f.State)
+			}
 		}
 		f.Cwd, f.Home = "/home/me/repo", "/home/me"
 		for _, lang := range ui.Langs {
@@ -139,15 +142,27 @@ func TestEveryStateMatchesItsGolden(t *testing.T) {
 	}
 }
 
-// No state without a journal record: a call whose approval was asked and not
-// answered reads waiting-approval, never running, and a decision for another
-// state, a repeated result or a late approval never moves a settled card.
+// No state without a journal record: a logged call with no other record reads
+// running (and nothing folds to preparing); a call whose approval was asked and
+// not answered reads waiting-approval, never running; a repeated ask after the
+// answer does not wait again; and a decision for another state, a repeated
+// result or a late approval never moves a settled card.
 func TestNoStateWithoutAJournalRecord(t *testing.T) {
-	if f := fold(t, histories[WaitingApproval]()); f.State != WaitingApproval || f.Result != nil {
+	if f := fold(t, histories[WaitingApproval]()); f.State != WaitingApproval || f.Result != nil || f.Decision != "" {
 		t.Fatalf("asked without an answer = %+v", f)
 	}
-	if f := fold(t, events(callDraft())); f.State != Preparing {
-		t.Fatalf("a call with no other record = %s, want preparing", f.State)
+	if f := fold(t, events(callDraft())); f.State != Running || f.Decision != "" {
+		t.Fatalf("a call with no other record = %+v, want running with no decision", f)
+	}
+	for st, h := range histories {
+		for i := range h() {
+			if f := fold(t, h()[:i+1]); f.State == Preparing {
+				t.Errorf("the first %d records of the %s history fold to preparing", i+1, st)
+			}
+		}
+	}
+	if f := fold(t, events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce), askedDraft())); f.State != Running {
+		t.Errorf("an ask after the call was allowed = %s, want running", f.State)
 	}
 	for o, want := range map[approval.Outcome]State{
 		approval.OutcomeAllowedOnce: Running, approval.OutcomeAllowedByGrant: Running,

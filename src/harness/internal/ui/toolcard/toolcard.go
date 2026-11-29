@@ -6,10 +6,12 @@
 // The state machine is honest: preparing -> waiting-approval -> running ->
 // finished / failed / denied / cancelled, plus not-started and outcome-unknown
 // (the host stopped while the call ran). Each state is read from a journal
-// record, never inferred from time or from what is missing: a call whose
-// approval was asked and not answered reads waiting-approval however long it
-// waits, and a call the host died under reads outcome-unknown only once its
-// closer is in the log.
+// record, never inferred from time or from what is missing: a logged tool/call
+// reads running (the log does not say whether it is queued), an approval asked
+// and not answered reads waiting-approval however long it waits, and a call the
+// host died under reads outcome-unknown only once its closer is in the log.
+// Preparing is the live stream's row for a call whose tool/call is not logged
+// yet (ui-conversation.md §6.2); no journal record folds to it.
 package toolcard
 
 import (
@@ -134,11 +136,11 @@ func uncalled(m meta, sourceKind string) bool {
 
 // Fold is f with ev applied; prev is the zero Facts for the event that starts
 // the card. It is pure: the same evidence in the same order is the same Facts.
-// Approval evidence moves a card only forward (asked from preparing, decided
-// from waiting-approval, which also records the decision); the call's one
-// tool/result is kept, a late return is noted once and never moves the state,
-// and a final state, whether a decision or the result set it, does not move
-// again.
+// Approval evidence moves a card only forward (asked from a running call no
+// decision has answered yet, decided from waiting-approval, which also records
+// the decision); the call's one tool/result is kept, a late return is noted
+// once and never moves the state, and a final state, whether a decision or the
+// result set it, does not move again.
 func Fold(f Facts, ev event.Event) (Facts, error) {
 	switch ev.Type() {
 	case event.ToolCall.Name():
@@ -148,7 +150,7 @@ func Fold(f Facts, ev event.Event) (Facts, error) {
 		}
 		f.Call, f.Name, f.Args = p.CallID, p.Name, p.Arguments
 		if f.State == "" {
-			f.State = Preparing
+			f.State = Running
 		}
 	case approval.AskedType.Name():
 		a, err := approval.AskedType.As(ev)
@@ -161,7 +163,7 @@ func Fold(f Facts, ev event.Event) (Facts, error) {
 		if f.Name == "" {
 			f.Name = a.Tool
 		}
-		if f.State == Preparing {
+		if f.State == Running && f.Decision == "" {
 			f.State = WaitingApproval
 		}
 	case approval.DecidedType.Name():
