@@ -466,6 +466,23 @@ and no scenario reads or edits them.
   ```
   And two `--attach a.png --attach b.png` flags parse into two attachments in that order.
 
+- **Scenario:** E2E-G7-07b `--attach` is honoured on an ordinary task run without `--replay` `@required @proof:service:sqlite`
+  ```gherkin
+  Given a release dsh built by TestMain, a temp home <home> and a workspace <ws> holding a.png and b.png
+  And a layer (not the --replay flag) inserting
+    {id: replay, name: llm.replay, config: {scenario: <one-turn dir>, requests: <tmp>/requests}}
+    and {id: attach, name: storage.attachments}
+  When "dsh --home <home> --layer <layer> headless --attach a.png --attach b.png describe the images"
+    runs in <ws> with no --replay flag
+  Then it exits 0
+  And <home>/blobs/v1/names/ holds exactly two attachments
+  And <home>/cache/request-images/ holds exactly two owner-only files
+  And <tmp>/requests/000.json carries two image parts, a.png's before b.png's, followed by the task text
+  And the session in <home>/dsh.db holds the two image-part events in the same order
+  ```
+  This is the non-replay half of implementation-plan.md Stage 2.2 ("honoured with and
+  without `--replay`"); E2E-G7-06 is the replay half.
+
 - **Scenario:** E2E-G7-08 The shipped `standard` preset is unchanged by default and usable with the seed layer `@required @proof:in-process`
   ```gherkin
   Given the embedded presets, optional.yml and the release catalogue
@@ -522,7 +539,7 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
 - **CI runner**: GitHub-hosted `ubuntu-latest` and `windows-latest`, the `harness` job matrix of `.github/workflows/ci.yml`. The `s17` job's own runner (`[self-hosted, linux, dsh-e1, dsh-signed-in-claude, dsh-signed-in-copilot]`) is only parsed as text here, never used.
 - **Secrets**: none. `s17.env` and `guarded-dh-s-16.env` are committed data and are scanned by `modelKeyRefs` to prove they hold no credential or model-key name.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: the driver tests build a testhook `dsh` and `dsh-scenario-driver` (`-tags testhook,e2e`) in `TestMain` into `t.TempDir()`; `serve` listens on `127.0.0.1:0`; the scripted model is `llm.replay`; the store is the embedded SQLite `<home>/dsh.db`. Shell round-trips use the gate host's own shell (`cmd /C` and `powershell.exe` on Windows, `sh -c` on Linux), which is part of the OS image. A second shell (`pwsh` on Linux, `sh` on Windows) and `shellcheck` are optional and covered only by `@informational` scenarios. `GITHUB_ENV` is a temp file. Nothing reads a connection env var.
+- **Gate provisioning**: the driver tests build a testhook `dsh`, `dsh-scenario-driver` (`-tags testhook,e2e`) and the G2-owned `claude-stub` (`-tags e2e`, installed as `claude` in `<tmp>/stub/`) in `TestMain` into `t.TempDir()`; the stub plays a committed fixture so STORE-2's templates run without an installed, signed-in or networked Claude client. `serve` is started asynchronously, awaited for readiness under a deadline and killed and reaped in `t.Cleanup`; it listens on `127.0.0.1:0`; the scripted model is `llm.replay`; the store is the embedded SQLite `<home>/dsh.db`. Shell round-trips use the gate host's own shell (`cmd /C` and `powershell.exe` on Windows, `sh -c` on Linux), which is part of the OS image. A second shell (`pwsh` on Linux, `sh` on Windows) and `shellcheck` are optional and covered only by `@informational` scenarios. `GITHUB_ENV` is a temp file. Nothing reads a connection env var.
 
 ### Scenarios
 
@@ -541,23 +558,44 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
   ```
 
 - **Scenario Outline:** E2E-G2-02 The inputs grammar refuses ambiguous lines `@required @proof:in-process`
+
+  Each fixture is a byte string written to `<tmp>/<fixture>.env`; `\n` in the `content`
+  column is a literal LF between lines. The `reason` column is the exact text after
+  `inputs: <tmp>/<fixture>.env:<line>: ` in the error, pinned by the test as the
+  contract of `inputs.Load`.
   ```gherkin
-  Given an inputs file whose only line is <line>
+  Given the file <tmp>/<fixture>.env with content <content>
   When inputs.Load decodes it
-  Then it is refused with "inputs: <file>:1: <reason>"
+  Then it is refused with the error "inputs: <tmp>/<fixture>.env:<line>: <reason>"
+  And no File value is returned
 
   Examples:
-    | line                                  |
-    | export DSH_SCENARIO_X='v'             |
-    | DSH_SCENARIO_X = 'v'                  |
-    | DSH_SCENARIO_X=v                      |
-    | DSH_SCENARIO_X="v"                    |
-    | DSH_SCENARIO_X='v' # trailing comment |
-    | OTHER_PREFIX='v'                      |
-    | DSH_SCENARIO_X='a' then a duplicate   |
-    | a modelKeyRefs name with any value    |
+    | fixture   | content                                              | line | reason                                                     |
+    | export    | export DSH_SCENARIO_X='v'                            | 1    | export prefix not allowed                                  |
+    | spaced    | DSH_SCENARIO_X = 'v'                                 | 1    | space around '=' not allowed                               |
+    | unquoted  | DSH_SCENARIO_X=v                                     | 1    | value must be single-quoted                                |
+    | dquoted   | DSH_SCENARIO_X="v"                                   | 1    | value must be single-quoted                                |
+    | trailing  | DSH_SCENARIO_X='v' # note                            | 1    | text after closing quote                                   |
+    | prefix    | OTHER_PREFIX='v'                                     | 1    | name must start with DSH_SCENARIO_                         |
+    | duplicate | # header\nDSH_SCENARIO_X='a'\n\nDSH_SCENARIO_X='b'   | 4    | duplicate name DSH_SCENARIO_X (first at line 2)            |
+    | modelkey  | DSH_SCENARIO_X='$ANTHROPIC_API_KEY'                  | 1    | references model key name ANTHROPIC_API_KEY                |
   ```
-  And `DSH_SCENARIO_X='a b $HOME; && #'` with LF or CRLF endings decodes to exactly the bytes between the quotes; comment and blank lines are skipped.
+  The duplicate fixture proves the line number counts comment and blank lines (line 4,
+  first seen at line 2). The model-key fixture uses a name from the `modelKeyRefs` list
+  in `tools/harness-gate/scenariorun.go`.
+
+- **Scenario Outline:** E2E-G2-02b Well-formed lines decode to the exact quoted bytes `@required @proof:in-process`
+  ```gherkin
+  Given the file <tmp>/ok.env with content <content> and line ending <eol>
+  When inputs.Load decodes it
+  Then it returns exactly one entry named DSH_SCENARIO_X whose value is the bytes <value>
+
+  Examples:
+    | content                                          | eol  | value               |
+    | DSH_SCENARIO_X='a b $HOME; && #'                 | LF   | a b $HOME; && #     |
+    | DSH_SCENARIO_X='a b $HOME; && #'                 | CRLF | a b $HOME; && #     |
+    | # comment\n\nDSH_SCENARIO_X='dsh-scenario-driver pid --home {home} --proc {proc}' | LF | dsh-scenario-driver pid --home {home} --proc {proc} |
+  ```
 
 - **Scenario:** E2E-G2-03 One encoding decodes identically under `inputs.Load` and the host's shell (INV-G9) `@required @proof:service:os-process`
   ```gherkin
@@ -580,24 +618,37 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
 - **Scenario:** E2E-G2-05 Driver session verbs work against a real `dsh --profile sdk` `@required @proof:service:sqlite`
   ```gherkin
   Given a testhook dsh and dsh-scenario-driver built by TestMain, a temp home <home> and an llm.replay script
-  When the test runs "dsh-scenario-driver serve --home <home> --proc p1"
-  Then <home>.driver/p1.json exists beside (not inside) the home with proc, driverPid, dshPid, addr,
-    token, home and startedAt
-  When it runs pid, create, resume, begin, prompt and close for p1
+  When the test starts "dsh-scenario-driver serve --home <home> --proc p1" asynchronously
+    (exec.Cmd.Start, never Run: serve is a foreground process that exits only when its dsh child exits)
+  And it waits, under a 30 s context deadline, until <home>.driver/p1.json exists and decodes
+  Then the state file sits beside (not inside) the home with proc, driverPid, dshPid, addr, token,
+    home and startedAt, and addr is a 127.0.0.1 address
+  When it runs pid, create, resume, begin, prompt and close for p1 one after another, each as a
+    short-lived child awaited with its own 30 s deadline
   Then each exits 0 and prints its documented line (pid=..., session=...)
   And a call with a wrong token is refused by the loopback API
+  And serve is still running after close (it serves until its child exits)
+  When the test's t.Cleanup runs kill for p1 and then waits on the serve process
+  Then serve exits within 30 s and neither driverPid nor dshPid is alive afterwards
   ```
+  The cleanup is registered before the first verb runs, so a failing assertion still
+  kills the serve/dsh pair; a readiness timeout fails the test with the serve stderr
+  attached instead of hanging.
 
 - **Scenario:** E2E-G2-06 Store verbs operate on the home's SQLite store `@required @proof:service:sqlite`
   ```gherkin
-  Given a session S created and closed through the driver
+  Given serve for p1 started and ready as in E2E-G2-05
+  And a session S created through p1 and then closed, so no host holds S
   When fork, images, large and requests run against <home>
   Then fork prints "fork=<id>" and dsh.db holds the forked session
   And large writes 10,000 events with one spill reference
-  When delete runs on S while serve still holds it
-  Then it exits 1 with session/owned
-  When delete runs after close
+  When resume S runs through p1, so the host acquires S again
+  And delete S runs
+  Then delete exits 1 with session/owned and S's rows are still in dsh.db
+  When close S runs through p1, releasing the host's hold on S
+  And delete S runs again
   Then it exits 0 and S's rows are gone from dsh.db
+  And the t.Cleanup of E2E-G2-05 kills and reaps p1
   ```
 
 - **Scenario:** E2E-G2-07 STORE-6 seeding writes real store artefacts `@required @proof:service:sqlite`
@@ -619,13 +670,43 @@ phase does not need Phase 2. No scenario dispatches the `s17` job or runs
   And a following delete removes the remaining rows and exits 0
   ```
 
-- **Scenario:** E2E-G2-09 Templates run through the gate host's shell with the driver first on PATH `@required @proof:service:os-process`
+- **Scenario:** E2E-G2-09 Templates run through the gate host's shell, keyless, with the driver first on PATH `@required @proof:service:os-process`
+
+  STORE-2's production START template inserts the testhook `llm.testkit-claude-code` route
+  with the `claude` path the driver resolves through `exec.LookPath`; architecture.md
+  sec. 3.2.2 reserves the real signed-in client for the operators' guarded run. In this
+  test that name resolves to a G2-owned stand-in, `claude-stub`, built by `TestMain` from
+  `internal/testkit/scenariodriver/internal/claudestub` (`e2e` tag) into `<tmp>/stub/` as
+  `claude` (`claude.exe` on Windows). The stub plays the committed one-turn fixture
+  `internal/testkit/scenariodriver/testdata/claude-stub.jsonl` in the claude stream-json
+  line format and opens no socket. It does not depend on G1's `claude-standin`.
   ```gherkin
   Given each START and verb template of guarded-dh-s-16.env with placeholders expanded to temp values
-  And the driver's directory prepended to PATH (as guardedrun.go now does)
-  When each is run with "cmd /C" on a Windows gate host or "sh -c" on a Linux gate host
-  Then dsh-scenario-driver is found without a path and the verb exits 0
+  And a child PATH of exactly <tmp>/bin (driver), <tmp>/stub (claude-stub as "claude") and the OS
+    system directory (C:\Windows\System32 or /usr/bin:/bin), so no installed claude can be found
+  And HOME, CLAUDE_CONFIG_DIR and DSH_HOME pointed at empty temp dirs and every modelKeyRefs name unset
+  When, for each scenario id in [STORE-1, STORE-2, STORE-6, FS-3], the test starts its START
+    template with "cmd /C" on a Windows gate host or "sh -c" on a Linux gate host asynchronously
+    (exec.Cmd.Start) and registers a t.Cleanup that runs the kill template and reaps the process
+  And it waits, under a 30 s deadline, for {home}.driver/{proc}.json to exist and the pid template to exit 0
+  And it then runs that id's verb templates in their scenario order, each awaited with a 30 s deadline
+  Then every verb template exits 0 and dsh-scenario-driver was found without a path
+  And for STORE-2 the state file's layer names llm.testkit-claude-code with program <tmp>/stub/claude,
+    the stub's recorded invocation count is at least 1, and its reply text appears in the prompt output
+  And after cleanup no driver, dsh or stub pid started by the test is alive
   ```
+
+- **Scenario:** E2E-G2-09b The committed STORE-2 template names the production route, unchanged by the test `@required @proof:service:filesystem`
+  ```gherkin
+  Given the committed guarded-dh-s-16.env decoded by inputs.Load
+  When the test reads DSH_SCENARIO_STORE2_START without expanding or running it
+  Then it inserts llm.testkit-claude-code and leaves the claude program to the driver's exec.LookPath
+    (no stub path, no absolute path and no tmp placeholder in the committed text)
+  And the file holds no model-key name
+  ```
+  Running STORE-2 against the real signed-in `claude` is the operators' guarded run on the
+  WSL runner, outside this story (pin 2); no scenario here installs, signs in to or calls a
+  live model.
 
 - **Scenario:** E2E-G2-10 The guarded build step builds the driver beside `DSH_BIN` `@required @proof:in-process`
   ```gherkin
@@ -920,12 +1001,23 @@ K19). All four are independent of every other gap and of each other. Answers use
   And a final component that is a reparse point falls back to os.Root's own Open
   ```
 
-- **Scenario:** E2E-G8-06 Budget holds under a memory limit `@required @proof:service:filesystem`
+- **Scenario:** E2E-G8-06 Budget holds under the soft Go memory limit `@required @proof:service:filesystem`
+
+  `corpus.MemoryLimit` (4 GiB, `internal/testkit/corpus/budget.go`) is a **soft** Go
+  runtime limit applied with `debug.SetMemoryLimit` (GOMEMLIMIT semantics: the collector
+  works harder near it, the process is not capped). The scenario asserts that contract
+  and the unchanged latency budget, not hard memory isolation.
   ```gherkin
-  Given corpus.MemoryLimit applied to the budget rerun
-  When TestBudgetDirSourceFirstMatches runs the memory-limited variant
-  Then the run completes within the same 3 s p95 budget without exceeding the limit
+  Given the budget test calls corpus.Budget, which runs each probe pattern again as the
+    "<name>/gomemlimit-4GiB" sub-run
+  When that sub-run executes on the generated 22,247-file tree
+  Then debug.SetMemoryLimit reports corpus.MemoryLimit (4 << 30) during the sub-run
+  And the previous limit is restored after it
+  And the sub-run's p95 time to the 250th match is at most 3 s for each probe pattern
+  And the sub-run reports its p50, p95 and largest heap-after-operation metrics
   ```
+  No assertion claims the process stays below 4 GiB of resident memory; the handle-cache
+  and read-ahead bounds of R-6 are proven by E2E-G8-04 and E2E-G8-05.
 
 - **Scenario:** E2E-G8-07 Linux does not regress `@informational @proof:service:filesystem`
   ```gherkin
@@ -1038,8 +1130,8 @@ K19). All four are independent of every other gap and of each other. Answers use
 | G1 | 1.1 | E2E-G1-01..07 | DH-S-16 checks 16.3, 16.4; S17 `claude-code` legs |
 | G3 | 1.2 | E2E-G3-01..12 | DH-E-TOOLCHAIN-1 record/replay; DH-E-TOOLCHAIN-2 replay clause |
 | G6 | 2.1 | E2E-G6-01..08 | DH-E-CONTEXT-2 |
-| G7 | 2.2 | E2E-G7-01..10 | DH-E-STORAGE-6 |
-| G2 | 3.1 | E2E-G2-01..11 | DH-E-STORE-1, STORE-2 (WSL), STORE-6, DH-E-FS-3 (guarded) |
+| G7 | 2.2 | E2E-G7-01..10, E2E-G7-07b | DH-E-STORAGE-6 |
+| G2 | 3.1 | E2E-G2-01..11, E2E-G2-02b, E2E-G2-09b | DH-E-STORE-1, STORE-2 (WSL), STORE-6, DH-E-FS-3 (guarded) |
 | G10 | 3.2 | E2E-G10-01..09 | S17 job dispatch |
 | G4 | 4.1 | E2E-G4-01..05 | DH-E-HOST-4 load, panic, fault, twelve-failure legs |
 | G5 | 4.2 | E2E-G5-01..04 | DH-E-EXEC-1, DH-E-EXEC-10 (owner, limits) |
