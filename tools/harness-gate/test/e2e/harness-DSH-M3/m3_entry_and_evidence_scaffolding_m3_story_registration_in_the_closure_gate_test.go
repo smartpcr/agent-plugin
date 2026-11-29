@@ -121,6 +121,49 @@ func m3rRunGate(tree string, args []string) (int, string, string, error) {
 	return code, stdout.String(), stderr.String(), nil
 }
 
+// m3rRunEntered runs the gate on the M3 fixture tree laid over the committed
+// testdata/entry/m3/m2_closed tree (as m3close_test.go's m3EnteredTree does), so the
+// M3 entry holds (M3-DEC-1: M3 records may not precede it) and each tree is judged on
+// its M3 records alone. The index is m2_closed's head followed by the tree's stages.
+func m3rRunEntered(tree string, args []string) (int, string, string, error) {
+	root, err := m3rModuleRoot()
+	if err != nil {
+		return 0, "", "", err
+	}
+	tmp, err := os.MkdirTemp("", "m3r-entered-")
+	if err != nil {
+		return 0, "", "", err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.CopyFS(tmp, os.DirFS(filepath.Join(root, "testdata", "entry", "m3", "m2_closed"))); err != nil {
+		return 0, "", "", err
+	}
+	if err := os.CopyFS(filepath.Join(tmp, "docs"), os.DirFS(filepath.Join(tree, "docs"))); err != nil {
+		return 0, "", "", fmt.Errorf("copy %s: %w", tree, err)
+	}
+	read := func(dir string) (string, error) {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(acceptance.IndexPath)))
+		return strings.ReplaceAll(string(b), "\r\n", "\n"), err
+	}
+	m2, err := read(tmp)
+	if err != nil {
+		return 0, "", "", err
+	}
+	m3, err := read(tree)
+	if err != nil {
+		return 0, "", "", err
+	}
+	head, _, ok := strings.Cut(m2, "  # M3 stages\n")
+	_, stages, ok2 := strings.Cut(m3, "\nstages:\n")
+	if !ok || !ok2 {
+		return 0, "", "", fmt.Errorf("cannot merge the indexes of m2_closed and %s", tree)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, filepath.FromSlash(acceptance.IndexPath)), []byte(head+stages), 0o644); err != nil {
+		return 0, "", "", err
+	}
+	return m3rRunGate(tmp, args)
+}
+
 func m3rHashTree(dir string) (map[string][32]byte, error) {
 	out := map[string][32]byte{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -406,7 +449,7 @@ func (s *m3rState) runM3Subcommands() error {
 	var got strings.Builder
 	for _, tree := range m3rTrees {
 		for _, cmd := range m3rCommands {
-			code, stdout, stderr, err := m3rRunGate(filepath.Join(s.fixtureDir, tree), cmd)
+			code, stdout, stderr, err := m3rRunEntered(filepath.Join(s.fixtureDir, tree), cmd)
 			if err != nil {
 				return err
 			}
