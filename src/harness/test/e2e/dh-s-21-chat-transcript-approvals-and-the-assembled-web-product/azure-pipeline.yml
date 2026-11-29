@@ -22,6 +22,30 @@
 #                   en and zh against the committed goldens, the waiting-approval
 #                   fold, and the restart of the ephemeral built dsh web on the
 #                   same temp home after its holder was killed (TC-12g, TC-14s).
+#   inline_approvals Stage 4.7: inline approvals and session grants -- the
+#                   option set and default (TC-13a), first answer wins across two
+#                   owner tabs on an ephemeral 127.0.0.1:0 host with every
+#                   Registry.Answer invocation counted (exactly one), and a session
+#                   grant ending with the incarnation over an embedded SQLite store
+#                   in a temp home (INV-8, TC-13s). Runs under -race.
+#   embedded_asset_audit Stage 4.11: embedded asset audit -- the embedded tree
+#                   against its manifest and drawn pages, the manifest counted in
+#                   the 2 MiB budget, padded copies at and over it, no body
+#                   holding https:// or an http:// other than an SVG/XLink/XHTML
+#                   xmlns declaration, and a stray extra.js fixture (TC-14a).
+#   plain_message_composer Stage 4.2: plain message composer -- a stale draft save refused
+#                   with 409 over an embedded SQLite storage.db in a temp home,
+#                   a draft's request id posted twice to session.prompt over an
+#                   ephemeral loopback listener is one receipt and one user
+#                   message, request ids minted per draft, and the composer
+#                   partial in en and zh against its committed goldens (TC-13s,
+#                   TC-05s, TC-13a, TC-08g).
+#   directory_chooser Stage 4.10: directory chooser and add workspace -- proj
+#                   browsed to and added with workspace.add over a t.TempDir()
+#                   tree and an embedded SQLite storage.db (stored, listed, kept
+#                   across a reopen), notes.txt refused 404/422 with no row
+#                   stored, and the chooser in en and zh against the committed
+#                   chooser.golden (TC-06s, TC-08g). Runs under -race.
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the
@@ -216,3 +240,184 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-tool-cards-$(image)
+
+  - job: inline_approvals
+    displayName: DH-S-21 inline approvals and session grants
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inline_approvals_and_session_grants$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-inline-approvals.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Option_set_and_default First_answer_wins_across_tabs Grant_ends_with_the_incarnation; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_inline_approvals_and_session_grants/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Inline approvals and session grants (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-inline-approvals-$(image)
+
+  - job: embedded_asset_audit
+    displayName: DH-S-21 embedded asset audit
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_embedded_asset_audit$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-embedded-asset-audit.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Manifest_complete_and_under_budget Stray_asset_fails; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_embedded_asset_audit/$s" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Embedded asset audit (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-embedded-asset-audit-$(image)
+
+  - job: plain_message_composer
+    displayName: DH-S-21 plain message composer
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_plain_message_composer$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-plain-message-composer.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Stale_draft_refused One_message_for_a_repeated_send Request_id_minted_per_draft Composer_works_without_script Composer_works_without_script#01 Composer_works_without_script#02 Composer_works_without_script#03; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_plain_message_composer/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Plain message composer (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-plain-message-composer-$(image)
+
+  - job: late_question_card_and_reply
+    displayName: DH-S-21 late question card and reply
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-late-question-card-and-reply.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Late_answer_after_restart_becomes_one_message Second_and_unknown_answers Card_retargets_at_the_deadline; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_late_question_card_and_reply/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Late question card and reply (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-late-question-card-and-reply-$(image)
+
+  - job: directory_chooser
+    displayName: DH-S-21 directory chooser and add workspace
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_directory_chooser_and_add_workspace$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-directory-chooser.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Add_a_real_directory Chooser_fallback_pinned; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_directory_chooser_and_add_workspace/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '2 scenarios (2 passed)' || { echo "expected exactly 2 passing scenarios"; exit 1; }
+        displayName: Directory chooser and add workspace (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-directory-chooser-$(image)

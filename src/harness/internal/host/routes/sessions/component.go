@@ -29,6 +29,9 @@ type Config struct{}
 var (
 	QueueKey = cordis.NewServiceKey[Queue]("host.routes.sessions.queue")
 	FilesKey = cordis.NewServiceKey[FileSource]("host.routes.sessions.files")
+	// DraftsKey is where the component finds the composer's drafts (ui.composer
+	// provides it); without it a prompt and an upload touch no draft.
+	DraftsKey = cordis.NewServiceKey[Drafts]("host.routes.sessions.drafts")
 )
 
 // Component is host.routes.sessions: it registers Routes on the host.web table
@@ -56,6 +59,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
 		Transcript: func() (*transcript.Service, bool) { return transcript.Key.Lookup(ctx) },
+		Drafts:     func() (Drafts, bool) { return DraftsKey.Lookup(ctx) },
 		Log:        ctx.Logger().Errorf,
 	}
 	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {

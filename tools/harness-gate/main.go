@@ -37,6 +37,11 @@
 //	                       value of DSH_REQUIRE_SCENARIOS; with --variant only the
 //	                       IDs that S18 variant runs (variants package); with
 //	                       --inputs the DSH_SCENARIO_* inputs their tests read
+//	inputs --file FILE [--github-env]
+//	                       decodes a committed inputs file (inputs package) and
+//	                       prints its names, or with --github-env appends its
+//	                       entries to $GITHUB_ENV, keeping a name the runner set
+//	                       (the s17 job's inputs step; inputscmd.go)
 //	variants [--story s]   the S18 variant fleet of evidence/variants.md cross-
 //	                       referenced with the DH-S-18 index entry (M2-DOD-4):
 //	                       prints the coverage, exits 1 on any problem (variantscmd.go)
@@ -180,6 +185,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runVariants(args[1:], stdout, stderr)
 		case "ack-probe":
 			return runAckProbe(args[1:], stdout, stderr)
+		case "inputs":
+			return runInputs(args[1:], stdout, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("harness-gate", flag.ContinueOnError)

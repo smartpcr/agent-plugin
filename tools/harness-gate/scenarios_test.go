@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/inputs"
 )
 
 // TestAuthoredScenariosAreIndexedAndCompileButDoNotRun: on the repository, the
@@ -410,7 +411,8 @@ func TestModelKeyRefsFindsSeededKeys(t *testing.T) {
 
 // TestS17JobIsKeylessAndSelfHosted is scenario "Workflow carries no key"
 // (implementation-plan Stage 7.1; M2-NG-2, M2-C-11, M2-EN-8): the committed
-// harness-scenarios.yml names no model key and reads no secret; its s17 job runs on
+// harness-scenarios.yml names no model key and reads no secret other than the s18
+// lab SSH identity; its s17 job reads no secret at all and runs on
 // workflow_dispatch of DH-S-17 only, on a self-hosted label, with "harness-gate
 // entry" and the signed-in route preflight as its first commands, and equals the
 // committed testdata/s17_job.golden.
@@ -420,10 +422,20 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 		t.Fatal(err)
 	}
 	scen := strings.ReplaceAll(string(data), "\r\n", "\n")
+	// The workflow names no model key anywhere. Its only secrets are the lab SSH
+	// machine identity (key and known_hosts) that the s18 SSH variants load to reach
+	// lab hosts; they are not model keys. The s17 job itself reads no secret at all.
+	labSSH := []string{"secrets.DSH_LAB_SSH_KEY }}", "secrets.DSH_LAB_KNOWN_HOSTS }}"}
 	for _, ref := range modelKeyRefs(scen) {
+		if strings.Contains(ref, ": secret reference: ") && slices.ContainsFunc(labSSH, func(s string) bool { return strings.HasSuffix(ref, s) }) {
+			continue
+		}
 		t.Errorf("harness-scenarios.yml: %s", ref)
 	}
 	job := strings.TrimRight(workflowJob(t, scen, "s17"), "\n") + "\n"
+	for _, ref := range modelKeyRefs(job) {
+		t.Errorf("harness-scenarios.yml s17 job: %s", ref)
+	}
 	var runsOn, cond string
 	for _, l := range strings.Split(job, "\n") {
 		if v, ok := strings.CutPrefix(l, "    runs-on: "); ok {
@@ -432,8 +444,8 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 			cond = v
 		}
 	}
-	// After checkout and setup-go, the first two steps are the entry check and the
-	// required route preflight.
+	// After checkout and setup-go, the first three steps are the entry check, the
+	// committed inputs and the required route preflight.
 	steps := strings.Split(job, "\n      - ")[1:]
 	if !strings.HasPrefix(runsOn, "[self-hosted, linux, ") {
 		t.Errorf("s17 runs-on = %q, want a self-hosted Linux label list (M2-EN-8)", runsOn)
@@ -441,9 +453,10 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 	if cond != "github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-17'" {
 		t.Errorf("s17 if = %q, want workflow_dispatch of DH-S-17 only", cond)
 	}
-	if len(steps) < 4 || !strings.HasPrefix(steps[0], "uses: actions/checkout@") || !strings.HasPrefix(steps[1], "uses: actions/setup-go@") ||
-		!strings.Contains(steps[2], "run . entry --root ../..") || !strings.Contains(steps[3], "-run '^TestSignedInRoutePreflight$/^claude-code$'") {
-		t.Errorf("s17 does not start with harness-gate entry and the claude-code route preflight: %q", steps)
+	if len(steps) < 5 || !strings.HasPrefix(steps[0], "uses: actions/checkout@") || !strings.HasPrefix(steps[1], "uses: actions/setup-go@") ||
+		!strings.Contains(steps[2], "run . entry --root ../..") || !strings.Contains(steps[3], "run . inputs --root ../.. --file "+s17InputsFile+" --github-env") ||
+		!strings.Contains(steps[4], "-run '^TestSignedInRoutePreflight$/^claude-code$'") {
+		t.Errorf("s17 does not start with harness-gate entry, the committed inputs and the claude-code route preflight: %q", steps)
 	}
 	// The scenarios run through "harness-gate scenarios", which orders the phases
 	// and keeps the copilot-cli legs recorded (M2-DEC-4); a direct go test of the

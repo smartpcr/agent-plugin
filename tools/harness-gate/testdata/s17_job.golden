@@ -16,6 +16,8 @@
             tools/harness-gate/go.sum
       - name: Entry
         run: GOWORK=off go -C tools/harness-gate run . entry --root ../..
+      - name: Load the committed S17 inputs
+        run: GOWORK=off go -C tools/harness-gate run . inputs --root ../.. --file tools/harness-gate/inputs/s17.env --github-env
       - name: Signed-in route preflight (claude-code, required)
         env:
           DSH_REQUIRE_SCENARIOS: ""
@@ -59,6 +61,19 @@
           GOWORK=off go -C tools/harness-gate run . preflight --root ../..
           count="$(sed -n 's/^count=//p' "$GITHUB_OUTPUT" | tail -n 1)"
           [ "$count" = 14 ] || { echo "DH-S-17 plans $count scenarios, want all 14 (M2-DEC-3)"; exit 1; }
+      - name: Build dsh-replay (DH-E-TOOLCHAIN-1)
+        # TOOLCHAIN1_RECORD/_REPLAY (tools/harness-gate/inputs/s17.env) run dsh-replay
+        # from PATH and read TOOLCHAIN1_DIR; both come from G3 (pendingPrograms in
+        # tools/harness-gate/s17shapes_test.go). Until G3 merges, stop here naming it
+        # instead of failing TOOLCHAIN-1 with command-not-found.
+        run: |
+          for p in src/harness/test/replay/cmd/dsh-replay src/harness/test/replay/testdata/toolchain-1; do
+            [ -d "$p" ] || { echo "DH-E-TOOLCHAIN-1 needs $p, which G3 (stage toolchain record and replay) builds; not run"; exit 1; }
+          done
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOWORK=off go -C src/harness build -tags replay -o "$RUNNER_TEMP/bin/dsh-replay" ./test/replay/cmd/dsh-replay
+          sha256sum "$RUNNER_TEMP/bin/dsh-replay" | tee artifacts/harness/s17-dsh-replay.sha256
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Run the DH-S-17 scenarios (TOOLCHAIN-1 first, SANDBOX-7 last)
         # harness-gate scenarios runs the plan in order inside its 100 min budget:
         # per phase a required go test of the claude-code legs (DSH_SCENARIO_ROUTES),

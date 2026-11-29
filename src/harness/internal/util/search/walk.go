@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -22,6 +23,9 @@ type walkOptions struct {
 	// enter reports whether a directory (a path from the source root) can hold a
 	// file the query wants; nil enters every directory.
 	enter func(dir string) bool
+	// readAhead is how many subdirectory listings run ahead of the walk; 0 lists
+	// each directory only when the walk enters it.
+	readAhead int
 }
 
 // walker visits the files below a root in name order.
@@ -31,6 +35,10 @@ type walker struct {
 	opt  walkOptions
 	sum  *Summary
 	stop bool
+	// pool bounds the listings in flight; inflight counts them, so walk returns
+	// only when none is left running.
+	pool     chan struct{}
+	inflight sync.WaitGroup
 }
 
 // file is one visited file: its path from the source root and its entry (nil when
@@ -63,6 +71,7 @@ func (w *walker) walk(root string, visit func(file) bool) error {
 		stack = w.ancestors(root)
 	}
 	w.dir(root, entries, stack, visit)
+	w.inflight.Wait()
 	return w.ctxErr()
 }
 
@@ -103,11 +112,15 @@ func (w *walker) dir(dir string, entries []fs.DirEntry, stack ignores, visit fun
 		}
 	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	// The entries the walk takes, in order; which ones does not depend on the walk.
+	type kept struct {
+		entry fs.DirEntry
+		path  string
+		isDir bool
+	}
+	var take []kept
+	var subdirs []string
 	for _, e := range entries {
-		if w.stop || w.ctx.Err() != nil {
-			w.stop = true
-			return
-		}
 		name := e.Name()
 		isDir := e.IsDir()
 		if isDir && vcsDirs[name] || !w.opt.hidden && strings.HasPrefix(name, ".") || w.excluded(name) {
@@ -117,25 +130,115 @@ func (w *walker) dir(dir string, entries []fs.DirEntry, stack ignores, visit fun
 		if !w.opt.noIgnore && stack.ignored(p, isDir) {
 			continue
 		}
+		if isDir && w.opt.enter != nil && !w.opt.enter(p) {
+			continue
+		}
+		take = append(take, kept{e, p, isDir})
 		if isDir {
-			if w.opt.enter != nil && !w.opt.enter(p) {
-				continue
+			subdirs = append(subdirs, p)
+		}
+	}
+	ahead := w.readAhead(subdirs)
+	for _, k := range take {
+		if w.stop || w.ctx.Err() != nil {
+			w.stop = true
+			return
+		}
+		if k.isDir {
+			sub, err := ahead.next()
+			if w.opt.readAhead > 0 && w.ctx.Err() != nil {
+				w.stop = true
+				return
 			}
-			sub, err := w.src.ReadDir(p)
 			if err != nil {
 				w.sum.cut(CutUnreadable)
 				continue
 			}
-			w.dir(p, sub, stack, visit)
+			w.dir(k.path, sub, stack, visit)
 			continue
 		}
 		if !w.admitFile() {
 			return
 		}
-		if !visit(file{path: p, entry: e}) {
+		if !visit(file{path: k.path, entry: k.entry}) {
 			w.stop = true
 			return
 		}
+	}
+}
+
+// listing is one subdirectory's ReadDir, possibly still running.
+type listing struct {
+	done    chan struct{}
+	entries []fs.DirEntry
+	err     error
+}
+
+// ahead hands a directory's subdirectory listings on in order, keeping up to
+// opt.readAhead of them in flight ahead of the one the walk is in.
+// Listings are consumed in dirs order whatever order they finish in.
+type ahead struct {
+	w     *walker
+	dirs  []string
+	lists []*listing
+	pos   int // the listing next returns
+}
+
+// readAhead starts the listings of the first opt.readAhead of dirs; with
+// readAhead 0 each is listed only when the walk reaches it.
+func (w *walker) readAhead(dirs []string) *ahead {
+	a := &ahead{w: w, dirs: dirs, lists: make([]*listing, len(dirs))}
+	for i := range min(w.opt.readAhead, len(dirs)) {
+		a.start(i)
+	}
+	return a
+}
+
+func (a *ahead) start(i int) {
+	w := a.w
+	l := &listing{done: make(chan struct{})}
+	a.lists[i] = l
+	if w.pool == nil {
+		w.pool = make(chan struct{}, w.opt.readAhead)
+	}
+	w.inflight.Add(1)
+	go func() {
+		defer w.inflight.Done()
+		defer close(l.done)
+		select {
+		case w.pool <- struct{}{}:
+		case <-w.ctx.Done():
+			l.err = w.ctx.Err()
+			return
+		}
+		defer func() { <-w.pool }()
+		if err := w.ctx.Err(); err != nil {
+			l.err = err
+			return
+		}
+		l.entries, l.err = w.src.ReadDir(a.dirs[i])
+	}()
+}
+
+// next returns the next subdirectory's listing, starting the one readAhead
+// places further on.
+func (a *ahead) next() ([]fs.DirEntry, error) {
+	i := a.pos
+	a.pos++
+	w := a.w
+	if w.opt.readAhead <= 0 {
+		return w.src.ReadDir(a.dirs[i])
+	}
+	if j := i + w.opt.readAhead; j < len(a.dirs) {
+		a.start(j)
+	}
+	l := a.lists[i]
+	a.lists[i] = nil
+	select {
+	case <-l.done:
+		return l.entries, l.err
+	case <-w.ctx.Done():
+		return nil, w.ctx.Err()
 	}
 }
 

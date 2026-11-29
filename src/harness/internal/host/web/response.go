@@ -113,6 +113,10 @@ type Problem struct {
 	RequestID string `json:"requestId,omitempty"`
 	// RetryAfter is the Retry-After seconds of a 429 or 503; 0 sends none.
 	RetryAfter int `json:"retryAfter,omitempty"`
+	// OOB is written after an htmx answer's notice and swapped by its own
+	// hx-swap-oob: a refusal that also redraws what it refused (a settled
+	// question's card). JSON and page answers omit it.
+	OOB ui.SafeHTML `json:"-"`
 }
 
 // The codes of tech-spec §7.3.
@@ -295,7 +299,7 @@ func (p *Problem) valid() bool {
 }
 
 // writeProblem renders p: problem+json for a JSON client, the notice fragment
-// retargeted into #notices for htmx, a page for a navigation. A code outside
+// retargeted into #notices for htmx (followed by p.OOB), a page for a navigation. A code outside
 // Codes, a status the code does not carry, a status outside the list, or a 429 or
 // 503 without Retry-After (or Retry-After on any other) is replaced by 500
 // web/internal: no route answers outside tech-spec §7.3. A Problem with a Key
@@ -339,6 +343,9 @@ func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 		h.Add("Vary", "HX-Request")
 		w.WriteHeader(p.Status)
 		_ = problemPage.ExecuteTemplate(w, "notice", view)
+		if !p.OOB.IsZero() {
+			_, _ = io.WriteString(w, p.OOB.String())
+		}
 	default:
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		h.Add("Vary", "HX-Request")

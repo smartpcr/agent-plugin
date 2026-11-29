@@ -32,6 +32,10 @@
 #                      ui/theme/testdata/style.golden (TC-08g), and a principal's
 #                      appearance (dark, system, light) is drawn on <html> and
 #                      color-scheme through ui.theme's route (TC-09a).
+#   keyboard_widgets_and_region_layout Stage 3.11: dock intents keep #main at least
+#                      400 px from 1024 to 1920 px and swap instead of squeezing
+#                      below 768 px (dock.Intent.Apply, TC-09a), and the confirm
+#                      dialog equals ui/frame/testdata/dialog.golden (TC-08g).
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (the embed.FS catalogue, an in-process
@@ -371,3 +375,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-stylesheet-tokens-and-appearance-$(image)
+
+  - job: keyboard_widgets_and_region_layout
+    displayName: DH-S-20 keyboard widgets and region layout
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_widgets_and_region_layout$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-keyboard-widgets-and-region-layout.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Dock_intents_keep_a_readable_centre Narrow_viewport_swaps_instead_of_squeezing Dialog_markup_degrades_without_script; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_widgets_and_region_layout/$s (" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Keyboard widgets and region layout (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-keyboard-widgets-and-region-layout-$(image)

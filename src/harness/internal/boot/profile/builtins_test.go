@@ -855,7 +855,8 @@ func providedBy(t *testing.T, cat *catalog.Catalog, e loader.EntryOptions, entri
 }
 
 // providers are the entries of entries whose items provide what e injects, and
-// what those inject, transitively, without e.
+// what those inject, transitively, without e; each comes after its own
+// providers, so every one has settled before the next waits on it.
 func providers(cat *catalog.Catalog, e loader.EntryOptions, entries map[string]loader.EntryOptions) []loader.EntryOptions {
 	by := map[string]string{} // service -> component name
 	for name := range entries {
@@ -882,8 +883,8 @@ func providers(cat *catalog.Catalog, e loader.EntryOptions, entries map[string]l
 			}
 			seen[name] = true
 			dep := entries[name]
-			out = append(out, dep)
 			visit(dep)
+			out = append(out, dep)
 		}
 	}
 	visit(e)

@@ -1,0 +1,4 @@
+#!/bin/sh
+# DSH_SCENARIO_FS3_EDITOR (DH-E-FS-3): run as <editor> <file> <log> <stop>; the
+# guarded gate installs it beside dsh-scenario-driver, whose fs3-edit verb saves.
+exec dsh-scenario-driver fs3-edit "$@"

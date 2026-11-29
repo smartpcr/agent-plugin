@@ -379,6 +379,10 @@ func mount(t *testing.T) mounted {
 	if _, err := shell.Key.Provide(root, sh); err != nil {
 		t.Fatal(err)
 	}
+	// ui.shell declares its landmarks, shell.head among them, on mount.
+	if err := sh.Declare(root, shell.Region{Name: shell.RegionHead, Kind: shell.List}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := web.Key.Provide(root, routes); err != nil {
 		t.Fatal(err)
 	}

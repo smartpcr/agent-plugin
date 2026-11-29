@@ -100,6 +100,7 @@ pin means changing the `require` line, keeping its reason comment, and running
 GOWORK=off go -C tools/harness-gate run . rehearse  --root ../.. [--out DIR]
 GOWORK=off go -C tools/harness-gate run . require   --root ../.. --stage DH-S-18 [--variant linux-e2:landlock [--inputs]]
 GOWORK=off go -C tools/harness-gate run . variants  --root ../.. [--story harness:DSH-M2]
+GOWORK=off go -C tools/harness-gate run . inputs    --root ../.. --file tools/harness-gate/inputs/s17.env [--github-env]
 GOWORK=off go -C tools/harness-gate run . ack-probe --listen 192.168.122.1:47000 --token t --log ack.log [--send cmd]
 GOWORK=off go -C tools/harness-gate run . preflight --root ../..
 GOWORK=off go -C tools/harness-gate run . scenarios --root ../.. --stage DH-S-17 --evidence FILE
@@ -149,6 +150,19 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   value's fields, not those of a role branch, of a `runtime.GOOS` branch the variant's
   runner OS never takes, or that the package sets for a child); the `s18` job fails when one is unset, and
   `TestWorkflowBindsEveryVariantInput` keeps each bound in the job's env.
+- `inputs --file FILE [--github-env]` (harness:DSH-M2-GAPS G10, K21; `inputscmd.go`)
+  decodes a committed inputs file (FILE relative to `--root`) with `inputs.Load`.
+  Without `--github-env` it prints the decoded names, one per line, never a value.
+  With it, it appends each entry to the file `$GITHUB_ENV` names in the
+  multi-line-safe `NAME<<DELIM` form (`inputs.File.GitHubEnv`), each delimiter
+  random and checked absent from its value; a name already set in the environment
+  is skipped and logged as `kept from the runner: NAME`, so a runner-level override
+  wins; a relative value naming a regular file under `--root` is written as its
+  absolute path (`inputs.File.Resolve`), because `layerInput` and
+  `sandbox7ReadTasks` open the value from the scenario package's directory (a
+  directory value such as `DSH_SCENARIO_TOOLCHAIN1_DIR` stays relative: its reader
+  joins the repository root). Exit 2 on an unreadable or invalid file, or with
+  `--github-env` and no `GITHUB_ENV`. See [The s17 job](#the-s17-job-and-its-inputs-g10).
 - `ack-probe --listen addr --token t --log file [--timeout 2m] [--send cmd]` is the
   `service:ack-recorder` preflight of the `vm:*` s18 jobs: it listens on `addr`,
   appends every received line to the log, runs `--send` (the throw-away guest's test
@@ -247,6 +261,85 @@ Copilot CLI 1.0.115 has no non-interactive status command; `none` runs no check.
   effects named. A wrong machine, or an unknown service or preflight, exits 1
   naming the service and the expected state; a landlock check without
   `--preflight` fails too, since the service has two.
+
+## The s17 job and its inputs (G10)
+
+The `s17` job of `.github/workflows/harness-scenarios.yml` is the job form of the
+`runbook-s17-wsl.md` hand run (harness:DSH-M2-GAPS K20). It is dispatch-only: the
+workflow's `on:` stays `workflow_dispatch` and `schedule`, and the job's `if:`
+(`github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-17'`) excludes
+the schedule. It runs on the self-hosted signed-in WSL runner
+(`[self-hosted, linux, dsh-e1, dsh-signed-in-claude, dsh-signed-in-copilot]`) and is
+never dispatched by an agent session. Its steps, pinned by
+`testdata/s17_job.golden`: `harness-gate entry`, `Load the committed S17 inputs`
+(`harness-gate inputs --file tools/harness-gate/inputs/s17.env --github-env`), the
+claude-code (required) and copilot-cli (recorded) route preflights, the required
+list, the preflight and `harness-gate scenarios --stage DH-S-17`.
+
+`inputs/s17.env` (K21) holds exactly the inputs of `TestSignedInRoutePreflight` on
+both routes and every input `require --stage DH-S-17 --inputs` lists, in the
+encoding of the `inputs` package; `DSH_SCENARIO_CLAUDE_CODE_MODEL` and
+`DSH_SCENARIO_COPILOT_CLI_MODEL` are defaults a runner-level variable overrides.
+The layer-file templates and the SANDBOX-7 task file live in `inputs/s17/`. Each
+value has the shape of the reader that consumes it:
+
+| Reader kind | Reader in `internal/testkit/scenarios` | Value shape |
+|---|---|---|
+| `layer-text` | `need` of a `_LAYER` input (also through `writeLayer`) | one-line YAML flow sequence, `{placeholders}` allowed |
+| `layer-file` | `layerInput` (`os.ReadFile(need(...))`) | repository-relative path of a template in `inputs/s17/` |
+| `text` | `need` of a prompt, session/query text or other value | the text itself, one line, naming no file |
+| `ident` | `need` of a `_MODEL`, `_ROUTE` or `_EFFORT` input | a bare identifier |
+| `path` | a reader that opens or stats the value (`_DIR`, `_FILE`, `SANDBOX7_TASKS`) | a repository-relative path that exists |
+| `template` | a value run through `shell` / `exec` | a command template over its `{placeholders}` |
+
+`TestS17JobIsKeylessAndSelfHosted` (golden, labels, no key), `TestS17JobIsDispatchOnly`
+(the `if:` evaluated for push, pull_request, schedule and workflow_dispatch),
+`TestS17InputsLoadBeforeFirstReader` (the inputs step precedes every `go test` and
+`harness-gate scenarios` step, and `s17.env` covers exactly the names those tests
+`need`), `TestInputsFilesNameNoModelKey` (the `modelKeyRefs` lint over
+`inputs/**`) and `TestInputsGitHubEnvKeepsRunnerOverrides` keep them so.
+
+`TestS17InputsValueShapes` (`s17shapes_test.go`) derives each name's reader kind
+from the scenario sources with `go/ast`. A value read by `need` follows assignments
+and parameters of package functions, up to four calls deep. A value that reaches
+`shell`, `startShell` or `exec.Command` is a `template`. A value that reaches an
+`os` open or stat is a `path`. A `_MODEL`, `_ROUTE` or `_EFFORT` name is an
+`ident`, and `layerInput` and `writeLayer` readers are layer kinds. Only the
+template argument of `expand` counts, and only the base argument of a
+`Join`/`...Path` call, so `{profile}` names and joined names stay `text`. Layer
+values are decoded by the real `profile.ParseLayer` through
+`go -C src/harness run ./internal/testkit/layercheck` (JSON `[{name,text}]` on
+stdin). Templates parse as shell, and every `dsh` command in a template must be
+a runnable command of `internal/cli/tree.go` (one with a `run` handler); stopping
+at a group such as `dsh config` is a finding. A name read by two kinds, a name no scenario
+reads, and a value of the wrong shape fail the test. The fixtures cover a path
+given to a layer-text reader, YAML given to a layer-file reader, a template naming
+`dsh serve`, `dsh config disable` (a group, not a command) beside a valid
+`dsh config show`, a `TOOLCHAIN1_DIR` other than the pending canonical directory,
+an unread name and a conflicting pair of readers.
+
+Some committed values wait for code that is not built:
+
+- `TOOLCHAIN1_RECORD`/`_REPLAY` run `dsh-replay`, and `TOOLCHAIN1_DIR` names
+  `src/harness/test/replay/testdata/toolchain-1`. Both are built by G3 (stage
+  toolchain record and replay), and the test logs them as pending until G3 merges;
+  only that exact directory, and only while it does not exist, is pending.
+- `LOADER_START`/`_INSPECT`/`_DISABLE`/`_STOP` and `AGENT3_LOG` exit 2 with a
+  message naming the missing driver. DH-E-LOADER-1 needs a probe build whose
+  entries print `<id> pid=<pid> starts=<n> config=<json>`, plus serve, stop and
+  config-disable commands. DH-E-AGENT-3 needs an offline session-events command.
+  The dsh CLI has none of these, and no stage of this story builds them.
+
+`TestWorkflowsLint` (`workflow_lint_test.go`) lints every `.github/workflows/*.yml`
+with `github.com/rhysd/actionlint` (pinned in `go.mod`; self-hosted labels in
+`.github/actionlint.yaml`). It also parses every bash or sh `run:` script with
+`mvdan.cc/sh/v3`, with `${{ }}` replaced. When `shellcheck` is on `PATH`, actionlint
+runs it. `pwsh` steps are parsed by PowerShell's own parser when `pwsh` is on
+`PATH`; otherwise the test logs each one as skipped. The parser runs from a script
+file (`pwsh -File`) and must report every script it was given. Errors name the workflow, job,
+step and line. Fixtures in `testdata/workflowlint/` cover an unknown runner label,
+a bad `needs`, an unterminated `if`, and a valid beside an unclosed pwsh block. To run the CLI by hand:
+`go -C tools/harness-gate tool actionlint -config-file ../../.github/actionlint.yaml ../../.github/workflows/*.yml`.
 
 ## Story entry (`harness-gate entry`)
 

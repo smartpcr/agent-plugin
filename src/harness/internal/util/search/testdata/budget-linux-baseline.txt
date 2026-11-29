@@ -1,0 +1,10 @@
+# Linux baseline of TestBudgetDirSourceFirstMatches (budget_test.go): the mean
+# time of one first-250-matches search (ns/op) over the 80 unlimited-memory
+# searches of the four DH-S-18 probe patterns on the generated deepseek-harness
+# tree. On Linux the test fails when its ns/op is over this times
+# linuxBaselineTolerance (2.0); on other systems it only reports it.
+#
+# Measured on WSL2 Ubuntu 24.04 (ext4, linux/amd64, go1.27.4) with the reference
+# path (os.Root source, readAhead = 0): 255356578 ns/op. The same host with the
+# read-ahead walk measured 246467921 and 266102960 ns/op (no regression).
+255356578

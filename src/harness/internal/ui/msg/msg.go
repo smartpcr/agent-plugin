@@ -179,10 +179,13 @@ const (
 // The kit's standard labels (Stage 3.9, DH-D-UIKIT-1), in the kit namespace.
 const (
 	KitClose       Key = "kit.close"
+	KitCancel      Key = "kit.cancel"
 	KitCopy        Key = "kit.copy"
 	KitCopied      Key = "kit.copied"
 	KitMoreActions Key = "kit.more-actions"
 	KitShowMore    Key = "kit.show-more"
+	KitFilter      Key = "kit.filter"
+	KitResults     Key = "kit.results"
 )
 
 // The notice internal/ui/render appends once when it cut model or tool text at
@@ -259,6 +262,48 @@ const (
 	ToolcardReturnedFailed  Key = "toolcard.returned-later.failed"
 )
 
+// The inline approval and the session grant (Stage 4.7, C81): the approval's
+// title (taking the tool), its answers (allow-for-session taking the subject),
+// the question's answer, the settled row (taking what settled it), the grant notices (taking
+// the subject; ended also the reason, one of the GrantEnd* labels), the grant
+// strip's name, its empty state and the revoke button.
+const (
+	InteractionApproval     Key = "interaction.approval"
+	InteractionAllowOnce    Key = "interaction.allow-once"
+	InteractionAllowSession Key = "interaction.allow-session"
+	InteractionDeny         Key = "interaction.deny"
+	InteractionAnswer       Key = "interaction.answer"
+	InteractionSessionWide  Key = "interaction.session-wide"
+	InteractionSettled      Key = "interaction.settled"
+	InteractionAgent        Key = "interaction.agent"
+	InteractionVia          Key = "interaction.via"
+	InteractionCall         Key = "interaction.call"
+	InteractionOrigin       Key = "interaction.origin"
+	InteractionReason       Key = "interaction.reason"
+	InteractionMode         Key = "interaction.mode"
+	InteractionScope        Key = "interaction.scope"
+	// The late question card (Stage 4.8, C81): its state notes (pending; the
+	// answer, taking its text; a close with none, taking why) and the refusals
+	// of question.read and question.reply.
+	QuestionPending       Key = "question.pending"
+	QuestionAnsweredAs    Key = "question.answered"
+	QuestionClosed        Key = "question.closed"
+	QuestionUnknown       Key = "question.unknown"
+	QuestionReplyQueued   Key = "question.reply-queued"
+	QuestionInvalid       Key = "question.invalid"
+	QuestionNoService     Key = "question.no-service"
+	QuestionUnread        Key = "question.unread"
+	GrantCreated          Key = "grant.created"
+	GrantEnded            Key = "grant.ended"
+	GrantStrip            Key = "grant.strip"
+	GrantNone             Key = "grant.none"
+	GrantRevoke           Key = "grant.revoke"
+	GrantEndRevoked       Key = "grant.end.revoked"
+	GrantEndSessionEnded  Key = "grant.end.session-ended"
+	GrantEndHostStopped   Key = "grant.end.host-stopped"
+	GrantEndPolicyChanged Key = "grant.end.policy-changed"
+)
+
 // The product mark's link in #header (Stage 3.12, C74), taking the product name.
 const (
 	BrandHome Key = "brand.home"
@@ -289,6 +334,11 @@ const (
 	KeysConflict     Key = "keys.conflict"
 	KeysInvalid      Key = "keys.invalid"
 	KeysUnknown      Key = "keys.unknown"
+
+	KeyhelpTitle   Key = "keyhelp.title"
+	KeyhelpCommand Key = "keyhelp.command"
+	KeyhelpKeys    Key = "keyhelp.keys"
+	KeyhelpUnbound Key = "keyhelp.unbound"
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
@@ -305,6 +355,42 @@ const (
 	ThemeFontSerif  Key = "theme.font.serif"
 	ThemeFontMono   Key = "theme.font.mono"
 	ThemeApply      Key = "theme.apply"
+)
+
+// The composer (Stage 4.2, C77): its region and field labels, the send,
+// continue and stop buttons, the waiting line of a running turn, the attachment
+// list, the draft-save status (saved in another tab, not saved), and the labels of the Enter and Shift+Enter commands it registers.
+const (
+	ComposerLabel       Key = "composer.label"
+	ComposerMessage     Key = "composer.message"
+	ComposerSend        Key = "composer.send"
+	ComposerContinue    Key = "composer.continue"
+	ComposerCancel      Key = "composer.cancel"
+	ComposerWaiting     Key = "composer.waiting"
+	ComposerAttachments Key = "composer.attachments"
+	ComposerStale       Key = "composer.stale"
+	ComposerUnsaved     Key = "composer.unsaved"
+	KeysComposerSubmit  Key = "keys.composer.submit"
+	KeysComposerNewline Key = "keys.composer.newline"
+)
+
+// The directory chooser (Stage 4.10, C83): its title, the breadcrumbs and their
+// roots link, the typed path form, the folder list with its parent, empty and
+// more entries, the add-workspace button and the new-folder form.
+const (
+	DirpickTitle   Key = "dirpick.title"
+	DirpickCrumbs  Key = "dirpick.crumbs"
+	DirpickRoots   Key = "dirpick.roots"
+	DirpickPath    Key = "dirpick.path"
+	DirpickGo      Key = "dirpick.go"
+	DirpickFolders Key = "dirpick.folders"
+	DirpickParent  Key = "dirpick.parent"
+	DirpickEmpty   Key = "dirpick.empty"
+	DirpickMore    Key = "dirpick.more"
+	DirpickAdd     Key = "dirpick.add"
+	DirpickName    Key = "dirpick.name"
+	DirpickCreate  Key = "dirpick.create"
+	DirpickOpen    Key = "dirpick.open"
 )
 
 var keys = []Key{
@@ -334,7 +420,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
-	KitClose, KitCopy, KitCopied, KitMoreActions, KitShowMore,
+	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults,
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
@@ -346,12 +432,24 @@ var keys = []Key{
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
 	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
+	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
+	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
+	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
+	QuestionPending, QuestionAnsweredAs, QuestionClosed, QuestionUnknown, QuestionReplyQueued,
+	QuestionInvalid, QuestionNoService, QuestionUnread,
+	GrantCreated, GrantEnded, GrantStrip, GrantNone, GrantRevoke,
+	GrantEndRevoked, GrantEndSessionEnded, GrantEndHostStopped, GrantEndPolicyChanged,
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
+	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply,
+	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
+	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
+	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
+	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 }
 
 // Keys are the typed keys, in declaration order.

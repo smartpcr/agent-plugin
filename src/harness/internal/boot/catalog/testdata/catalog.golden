@@ -37,7 +37,11 @@ storage.db              A07   -                         storage.db              
 tools.prompt            A03   prompt.Config             tools.prompt                                     -     all
 tools.registry          A03   -                         tools                                            -     all
 ui.brand                C1    brand.Config              ui.brand                                         -     all
+ui.composer             C1    -                         ui.composer,host.routes.sessions.drafts          -     all
+ui.dirpick              C1    -                         -                                                -     all
+ui.keyhelp              C1    -                         -                                                -     all
 ui.keys                 C1    -                         ui.keys                                          -     all
+ui.menu                 C1    -                         -                                                -     all
 ui.nav                  C1    -                         -                                                -     all
 ui.prefs                C1    -                         ui.prefs                                         -     all
 ui.shell                C1    -                         ui.shell                                         -     all
