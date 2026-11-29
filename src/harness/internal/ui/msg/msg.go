@@ -226,6 +226,18 @@ const (
 	StateRetry        Key = "ui.state.retry"
 )
 
+// The transcript's own text (Stage 4.3, C79): the row of a node that could not
+// be drawn and the control that loads earlier nodes.
+const (
+	TranscriptFailed  Key = "transcript.failed"
+	TranscriptEarlier Key = "transcript.earlier"
+)
+
+// The product mark's link in #header (Stage 3.12, C74), taking the product name.
+const (
+	BrandHome Key = "brand.home"
+)
+
 // The live session list #nav-list (Stage 4.9, C82): its name, the ungrouped
 // group, a row with no prompt yet, the new-session button, each row status, and
 // the empty and truncated states.
@@ -276,6 +288,8 @@ var keys = []Key{
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
+	TranscriptFailed, TranscriptEarlier,
+	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
 }
