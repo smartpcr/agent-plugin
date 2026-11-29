@@ -72,6 +72,9 @@ const (
 	// tile, and on a light one for a dark browser scheme.
 	Favicon     = "brand/favicon.svg"
 	FaviconDark = "brand/favicon-dark.svg"
+	// Keys is the keymap dispatcher ui.keys adds to every page: a key performs
+	// the command #ui-keys binds it to in the focused element's scope.
+	Keys = "keys.js"
 	// Frame is the framed island loader a Frame route's document loads.
 	Frame = "frame.js"
 	// Style is the one stylesheet (ui.theme, C73): the cascade layers reset,
@@ -178,11 +181,15 @@ func servedName(r Row) string {
 func URL(p string) string {
 	for _, r := range manifest {
 		if r.Path == p {
-			return Mount + servedName(r)
+			return r.URL()
 		}
 	}
 	panic("ui/assets: no manifest row for " + p)
 }
+
+// URL is the path a page loads r's file from: Mount, then the row's served
+// name, "<hash>-<base>".
+func (r Row) URL() string { return Mount + servedName(r) }
 
 // Served is the tree under its served names, flat: "<hash>-<base>" opens the
 // manifest row's file; any other name does not exist.
