@@ -18,6 +18,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -188,8 +189,12 @@ func writeClaudeLayer(root, proc string, env subprocess.Env) (string, error) {
 		return "", err
 	}
 	record := claudeRequestsDir(root, proc)
-	if err := os.MkdirAll(record, 0o700); err != nil {
-		return "", err
+	// Each level is created private: on Windows MkdirAll would leave an
+	// inherited DACL that EnsurePrivateDir then refuses for the state file.
+	for _, d := range []string{StateDir(root), filepath.Dir(record), record} {
+		if err := home.EnsurePrivateDir(d); err != nil {
+			return "", err
+		}
 	}
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 	text := "- insert:\n    - id: claude\n      name: " + ClaudeCodeItem + "\n      config:\n" +
