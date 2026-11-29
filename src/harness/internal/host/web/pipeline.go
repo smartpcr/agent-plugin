@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -119,6 +120,7 @@ type Request struct {
 	body      *bodyReader
 	access    access.Service
 	decision  access.Decision
+	resources []access.Resource
 	tabs      *Tabs
 }
 
@@ -151,6 +153,13 @@ func (rq *Request) Route() string { return rq.route.Name }
 // Decision is the access decision that admitted the request; zero on a rule that
 // is not decided (Public, Admitted).
 func (rq *Request) Decision() access.Decision { return rq.decision }
+
+// Resources are the resources an On rule was decided on; nil on any other rule.
+// A stream re-decides them when access changes.
+func (rq *Request) Resources() []access.Resource { return slices.Clone(rq.resources) }
+
+// TLS reports whether the request arrived over TLS.
+func (rq *Request) TLS() bool { return rq.http.TLS != nil }
 
 // Filter is what of kind the request's principal may see in a list route.
 func (rq *Request) Filter(kind string) access.Filter {
@@ -547,7 +556,7 @@ func (r *Routes) decide(rq *Request, e *entry) *Problem {
 	if !d.Allowed {
 		return &Problem{Status: http.StatusForbidden, Code: CodeDenied, Detail: d.Reason}
 	}
-	rq.decision = d
+	rq.decision, rq.resources = d, rs
 	return nil
 }
 
@@ -758,6 +767,11 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
 			return
 		}
+		// An event stream is never stored, and a proxy must pass each event on as
+		// it is written (architecture.md R-05).
+		h.Set("Content-Type", "text/event-stream; charset=utf-8")
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Accel-Buffering", "no")
 		v.serve(w)
 	default:
 		writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID,

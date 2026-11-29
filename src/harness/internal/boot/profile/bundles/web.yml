@@ -33,6 +33,14 @@
       name: host.access
     - id: host.stream
       name: host.stream
+      # Stream liveness and resume (architecture.md R-05, F5): a heartbeat on an
+      # idle stream, a stuck writer closed, a clean reconnect at maxAge, and reset
+      # past replayLimit missed events.
+      config:
+        heartbeat: 15s
+        writeTimeout: 10s
+        maxAge: 30m
+        replayLimit: 2000
     # The conversation commands (C61): create, prompt, continue and fork.
     - id: host.conversation
       name: host.conversation

@@ -4,8 +4,10 @@
 // connection of one tab: it attaches the sources (listeners first, then their
 // baselines), writes the journal it pulls in seq order, the latest value of each
 // region and the coalesced live tail, and draws through the Renderer only (rule 6).
-// Tabs and their interests are memory only. The stream routes, resume and reset by
-// cursor arrive in Stage 2.6.
+// Tabs and their interests are memory only, so after a restart a tab is unknown
+// and its stream sends reset first; session.follow resumes from the cursor the
+// page carries (Last-Event-ID or after=), and resets past ReplayLimit missed
+// events or a cursor beyond the log (architecture.md F5).
 package stream
 
 import (
@@ -22,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
 
@@ -296,7 +299,10 @@ func (w webTabs) Tab(id string, p access.Principal) (web.Tab, bool) {
 // It installs the hub's tabs on the route table, so rq.Tab reaches them, feeds
 // the hub the agents' live frames, and re-checks the open streams on
 // access.Changed.
-var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+// It registers the stream routes on the table: stream.events, session.follow,
+// over the session store the tree provides when a stream opens, and
+// stream.attention.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -305,7 +311,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	h := New(Options{Config: routes.Config(), Access: acc}).(*hub)
+	h := New(Options{Config: cfg.over(routes.Config()), Access: acc}).(*hub)
 	if _, err := ctx.Effect("stream tabs", func() (cordis.Disposer, error) {
 		routes.SetTabs(webTabs{h})
 		return func() error { routes.SetTabs(nil); return nil }, nil
@@ -324,6 +330,33 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}); err != nil {
 		return err
 	}
+	if _, err := routes.Handle(ctx, h.routes(func() (Journals, bool) { return treeJournals(ctx) })...); err != nil {
+		return err
+	}
 	_, err = Key.Provide(ctx, Hub(h))
 	return err
 }, cordis.WithInject(web.Key.Name(), access.Key.Name()))
+
+// treeJournals reads the journals of the session store the tree provides now.
+func treeJournals(ctx *cordis.Context) (Journals, bool) {
+	st, ok := session.StoreKey.Lookup(ctx)
+	if !ok || st == nil {
+		return nil, false
+	}
+	return queryJournals{query.New(st)}, true
+}
+
+// queryJournals are the journals session/query follows.
+type queryJournals struct{ q *query.Service }
+
+func (j queryJournals) Head(ctx context.Context, id session.ID) (event.Seq, error) {
+	return j.q.Head(ctx, id)
+}
+
+func (j queryJournals) Follow(ctx context.Context, id session.ID, from event.Seq) (Follower, error) {
+	f, err := j.q.Follow(ctx, id, from)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}

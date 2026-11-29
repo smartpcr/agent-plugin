@@ -46,7 +46,8 @@ type Follower interface {
 
 // Request is one stream to open.
 type Request struct {
-	// Tab is the tab id of the tab= query; required.
+	// Tab is the tab id of the tab= query; required, except on an attention
+	// stream, which without one belongs to no tab and is never reset.
 	Tab       string
 	Peer      string
 	TLS       bool
@@ -63,7 +64,10 @@ type Request struct {
 	Resources []access.Resource
 	// Journal is the session's journal after the cursor; the stream closes it.
 	Journal Follower
-	Writer  Writer
+	// Reset sends reset first on a known tab too: the cursor could not be
+	// resumed (more than ReplayLimit missed, or past the log).
+	Reset  bool
+	Writer Writer
 }
 
 // ErrForeignTab is Connect's error for a tab id another principal holds.
@@ -123,28 +127,40 @@ type slot struct {
 }
 
 func (h *hub) Connect(ctx context.Context, rq Request) (*Connection, error) {
-	if rq.Writer == nil || rq.Tab == "" {
+	if rq.Writer == nil || (rq.Tab == "" && rq.Kind != KindAttention) {
 		return nil, errors.New("stream: a stream needs a writer and a tab")
 	}
 	c := &Connection{h: h, rq: rq, started: h.opts.Now(), done: make(chan struct{}), wake: make(chan struct{}, 1),
 		slots: map[string]*slot{}}
 	c.ctx, c.cancel = context.WithCancelCause(ctx)
 	c.live.Interval = h.cfg.LiveMinInterval
+	// A tab-less attention stream counts its opens per peer.
+	burst := rq.Tab
+	if burst == "" {
+		burst = "attention\x00" + rq.Peer
+	}
 	h.mu.Lock()
 	h.sweepLocked()
 	t, known := h.tabs[rq.Tab]
-	if known && t.principal != rq.Principal {
+	if rq.Tab == "" {
+		known = true
+	}
+	if t != nil && t.principal != rq.Principal {
 		h.mu.Unlock()
 		c.cancel(ErrForeignTab)
 		return nil, ErrForeignTab
 	}
-	if err := h.admitLocked(rq.Tab, c.started); err != nil {
+	if err := h.admitLocked(burst, c.started); err != nil {
 		h.mu.Unlock()
 		c.cancel(err)
 		return nil, err
 	}
-	if !known {
+	switch {
+	case !known:
 		t = h.addTabLocked(rq.Tab, rq.Principal)
+	case t == nil:
+		// The private tab of a tab-less attention stream: no id, no interests.
+		t = &Tab{h: h, principal: rq.Principal, streams: map[*Connection]struct{}{}}
 	}
 	t.streams[c] = struct{}{}
 	t.parked = false
@@ -164,7 +180,7 @@ func (h *hub) Connect(ctx context.Context, rq Request) (*Connection, error) {
 	for _, v := range victims {
 		v.cancel(cause)
 	}
-	go c.run(!known, base)
+	go c.run(!known || rq.Reset, base)
 	return c, nil
 }
 
@@ -253,6 +269,12 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
+	// The heartbeat keeps an idle stream's proxies open; MaxAge ends a stream
+	// cleanly so the page reconnects with its cursor (architecture.md R-05).
+	beat := time.NewTicker(c.h.cfg.Heartbeat)
+	defer beat.Stop()
+	age := time.NewTimer(c.h.cfg.MaxAge)
+	defer age.Stop()
 	for {
 		if c.ctx.Err() != nil || !c.drain(timer) {
 			return
@@ -260,6 +282,12 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 		select {
 		case <-c.ctx.Done():
 			return
+		case <-age.C:
+			return
+		case <-beat.C:
+			if !c.heartbeat() {
+				return
+			}
 		case rec, ok := <-journal:
 			if !ok {
 				err := c.rq.Journal.Err()
@@ -427,6 +455,26 @@ func (c *Connection) write(name, id, data string) bool {
 // writeFinal writes the last event of a cancelled stream, the park.
 func (c *Connection) writeFinal(name string) { c.frameOut(name, "", "") }
 
+// heartbeat writes an SSE comment, which the page's EventSource ignores.
+func (c *Connection) heartbeat() bool {
+	if c.ctx.Err() != nil {
+		return false
+	}
+	return c.send(": heartbeat\n\n")
+}
+
+func (c *Connection) send(frame string) bool {
+	if _, err := c.rq.Writer.Write([]byte(frame)); err != nil {
+		c.fail(err)
+		return false
+	}
+	if err := c.rq.Writer.Flush(); err != nil {
+		c.fail(err)
+		return false
+	}
+	return true
+}
+
 func (c *Connection) frameOut(name, id, data string) bool {
 	var b strings.Builder
 	b.WriteString("event: " + name + "\n")
@@ -437,15 +485,7 @@ func (c *Connection) frameOut(name, id, data string) bool {
 		b.WriteString("data: " + line + "\n")
 	}
 	b.WriteString("\n")
-	if _, err := c.rq.Writer.Write([]byte(b.String())); err != nil {
-		c.fail(err)
-		return false
-	}
-	if err := c.rq.Writer.Flush(); err != nil {
-		c.fail(err)
-		return false
-	}
-	return true
+	return c.send(b.String())
 }
 
 // safeRender runs render, turning a panic into an error.

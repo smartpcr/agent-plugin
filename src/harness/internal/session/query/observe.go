@@ -305,6 +305,16 @@ func (f *Follower) Close() {
 	<-f.done
 }
 
+// Head is the position id's next record takes: the number of records its log
+// holds. A session the caller may not see is session/not-found, as a missing one.
+func (s *Service) Head(ctx context.Context, id session.ID) (event.Seq, error) {
+	sum, err := s.check(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	return sum.NextSeq, nil
+}
+
 // Follow delivers id's records from position from (inherited ones included, so
 // a fork's follower sees its parent's prefix first), then each new record as
 // it becomes visible, polling every follow interval through a lease-free read.

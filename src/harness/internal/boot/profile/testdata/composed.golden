@@ -213,7 +213,13 @@
   },
   {
     "id": "host.stream",
-    "name": "host.stream"
+    "name": "host.stream",
+    "config": {
+      "heartbeat": "15s",
+      "writeTimeout": "10s",
+      "maxAge": "30m",
+      "replayLimit": 2000
+    }
   },
   {
     "id": "host.conversation",
