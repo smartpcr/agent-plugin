@@ -442,9 +442,24 @@ func (r *Routes) decode(rq *Request, e *entry, values url.Values) *Problem {
 	return nil
 }
 
-// activate gives the session its live agent as the route's Activation says.
+// activate gives the session its live agent as the route's Activation says. It
+// runs under the handler timeout serve set on rq.ctx; a Stream route has none, so
+// its activation alone is bounded by the configured HandlerTimeout. Activation cut
+// short by that deadline is the same 503 as a slow handler.
 func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if e.route.Activation == None {
+		return nil
+	}
+	ctx := rq.ctx
+	if e.route.Kind == Stream {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, r.cfg.HandlerTimeout, errHandlerTimeout)
+		defer cancel()
+	}
+	tooLong := func() *Problem {
+		if errors.Is(context.Cause(ctx), errHandlerTimeout) {
+			return &Problem{Status: http.StatusServiceUnavailable, Detail: "the handler took too long", RetryAfter: 1}
+		}
 		return nil
 	}
 	sid := rq.Session(e.route.sessionParam())
@@ -452,8 +467,11 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if p := r.activator.Load(); p != nil {
 		act = *p
 	}
-	if act != nil && act.Live(rq.ctx, sid) {
+	if act != nil && act.Live(ctx, sid) {
 		return nil
+	}
+	if p := tooLong(); p != nil {
+		return p
 	}
 	if e.route.Activation == LiveOnly {
 		return &Problem{Status: http.StatusConflict, Detail: "the session has no live agent"}
@@ -461,7 +479,10 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	if act == nil {
 		return &Problem{Status: http.StatusServiceUnavailable, Detail: "sessions cannot be resumed yet", RetryAfter: 5}
 	}
-	if err := act.Resume(rq.ctx, sid); err != nil {
+	if err := act.Resume(ctx, sid); err != nil {
+		if p := tooLong(); p != nil {
+			return p
+		}
 		return &Problem{Status: http.StatusServiceUnavailable, Detail: "the session could not be resumed", RetryAfter: 5}
 	}
 	return nil
