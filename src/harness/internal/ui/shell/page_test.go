@@ -183,8 +183,9 @@ func mark(v string) ui.SafeHTML {
 	return h
 }
 
-// A full page draws the keyed aside the URL's panel= names, and none without one.
-func TestFullPageDrawsTheNamedPanel(t *testing.T) {
+// A full page draws the keyed aside the URL's side= selects, and none without one;
+// without side the panel is collapsed (ui-sidebar-workspace.md, DH-T-UISIDE-9).
+func TestFullPageDrawsTheSelectedSideTab(t *testing.T) {
 	s := shell.New(shell.WithTabIDs(func() string { return "t" }))
 	f, err := testkit.Tree(t).Apply("aside", func(c *cordis.Context) error {
 		return errors.Join(s.Declare(c, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
@@ -196,14 +197,14 @@ func TestFullPageDrawsTheNamedPanel(t *testing.T) {
 	if err != nil || f.Wait() != nil {
 		t.Fatal(err, f.Wait())
 	}
-	for url, want := range map[string]bool{"/?panel=files": true, "/?panel=other": false, "/": false} {
+	for url, want := range map[string]bool{"/?side=files": true, "/?side=other": false, "/?side2=files": false, "/?panel=files": false, "/": false} {
 		rq := web.EnvOf(httptest.NewRequest(http.MethodGet, url, nil))
 		var b strings.Builder
 		if err := s.Render(context.Background(), &b, rq, shell.Page{Title: "T", Main: mark("m")}); err != nil {
 			t.Fatal(err)
 		}
 		if got := strings.Contains(b.String(), "files-panel"); got != want {
-			t.Errorf("%s: panel drawn %v, want %v", url, got, want)
+			t.Errorf("%s: side tab drawn %v, want %v", url, got, want)
 		}
 	}
 }

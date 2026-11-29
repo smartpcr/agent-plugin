@@ -27,14 +27,14 @@ var Themes = []string{"light", "dark", "system"}
 func EnvOf(req *http.Request) ui.Req { return envOf(req) }
 
 // envOf resolves the view environment req carries on its own: language and
-// direction, zone, theme, tab, platform, the side panel the URL names (panel=) and whether it is a fragment
+// direction, zone, theme, tab, platform, the side tab the URL selects (side=) and whether it is a fragment
 // request.
 // The principal and form token come from admission (Request.Env).
 func envOf(req *http.Request) ui.Req {
 	lang := resolveLang(req)
 	return ui.Req{Lang: lang, Dir: ui.DirOf(lang), Zone: resolveZone(req), Theme: resolveTheme(req),
 		Tab: tabOf(req), Platform: platformOf(req), Partial: isHTMX(req),
-		Panel: req.URL.Query().Get("panel")}
+		Side: req.URL.Query().Get("side")}
 }
 
 // cookieValue is the value of req's cookie name; "" without one.

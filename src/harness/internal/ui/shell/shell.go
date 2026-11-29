@@ -376,7 +376,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		return err
 	}
 	sc := Scope{Session: p.Session}
-	aside := Scope{Session: p.Session, Key: rq.Panel}
+	aside := Scope{Session: p.Session, Key: rq.Side}
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
 		Env: rq, Page: p, Headers: string(headers), Epoch: s.Epoch(),
@@ -399,7 +399,7 @@ var landmarks = []Region{
 	{Name: RegionNotices, Kind: List, Doc: "#notices: notices above the page"},
 	{Name: RegionNav, Kind: List, Doc: "#nav: the navigation"},
 	{Name: RegionHeader, Kind: List, Doc: "#header: the page's header controls"},
-	{Name: RegionAside, Kind: Keyed, Doc: "#aside: the side panel named in the URL"},
+	{Name: RegionAside, Kind: Keyed, Doc: "#aside: the side tab the URL selects (?side=)"},
 }
 
 // Component is ui.shell: it provides the shell under Key, declares the regions
