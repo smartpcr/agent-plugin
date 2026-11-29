@@ -167,8 +167,8 @@ func TestForgeryRefusedBeforeAccessAndHandler(t *testing.T) {
 	}
 }
 
-// The access stub: no peer is access/denied; a non-owner on an owner rule is
-// access/denied; a public route needs no peer.
+// Owner and Public rules: no peer is access/denied; a non-owner on an owner rule
+// is access/denied; a public route needs no peer.
 func TestAccessStub(t *testing.T) {
 	routes, r, who := table(t, web.Config{})
 	anon, err := access.Public(access.ClassAnonymous, "test")
@@ -316,6 +316,7 @@ func (a *activator) Resume(_ context.Context, sid string) error {
 // activator installed.
 func TestActivation(t *testing.T) {
 	routes, r, _ := table(t, web.Config{})
+	routes.SetResolver(knownSessions{"s1"})
 	liveOnly := web.Route{Name: "test.live", Method: http.MethodGet, Pattern: "/s/{sid}/live", Kind: web.Fragment,
 		Access: access.On(access.Session("sid")), Activation: web.LiveOnly, Handle: ok}
 	mayResume := web.Route{Name: "test.resume", Method: http.MethodGet, Pattern: "/s/{sid}/resume", Kind: web.Fragment,

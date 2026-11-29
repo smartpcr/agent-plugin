@@ -231,6 +231,9 @@ func (s *drtState) loadHost(bind string) error {
 	})); err != nil {
 		return err
 	}
+	if _, err := s.keep(s.root.Use(access.Component, cordis.None{})); err != nil {
+		return fmt.Errorf("load host.access: %w", err)
+	}
 	if _, err := s.keep(s.root.Use(web.Component, web.Config{UnloadGrace: 3 * time.Second})); err != nil {
 		return fmt.Errorf("load host.web: %w", err)
 	}

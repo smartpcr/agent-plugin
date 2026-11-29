@@ -47,6 +47,26 @@ func (r *Routes) SetActivator(a Activator) {
 	r.activator.Store(&a)
 }
 
+// SetAccess installs the access service; nil installs the owner-only service.
+func (r *Routes) SetAccess(s access.Service) {
+	if s == nil {
+		s = access.NewService(nil)
+	}
+	r.access.Store(&s)
+}
+
+// SetResolver installs the resolver of On rules' Session and Workspace
+// parameters; nil removes it.
+func (r *Routes) SetResolver(res access.Resolver) {
+	if res == nil {
+		r.resolver.Store(nil)
+		return
+	}
+	r.resolver.Store(&res)
+}
+
+func (r *Routes) accessService() access.Service { return *r.access.Load() }
+
 // Request is one matched request as a handler sees it.
 type Request struct {
 	ctx       context.Context
@@ -57,6 +77,8 @@ type Request struct {
 	requestID string
 	multipart *multipart.Reader
 	body      *bodyReader
+	access    access.Service
+	decision  access.Decision
 }
 
 // Context ends with the client, the listener, the handler timeout or the owner.
@@ -64,6 +86,15 @@ func (rq *Request) Context() context.Context { return rq.ctx }
 
 // Route is the matched route's name.
 func (rq *Request) Route() string { return rq.route.Name }
+
+// Decision is the access decision that admitted the request; zero on a rule that
+// is not decided (Public, Admitted).
+func (rq *Request) Decision() access.Decision { return rq.decision }
+
+// Filter is what of kind the request's principal may see in a list route.
+func (rq *Request) Filter(kind string) access.Filter {
+	return rq.access.Filter(rq.ctx, rq.Principal(), kind)
+}
 
 // Peer is the authenticated peer; nil on a Public route reached without one.
 func (rq *Request) Peer() listen.Peer { return rq.peer }
@@ -141,7 +172,7 @@ var errHandlerTimeout = errors.New("web: the handler timeout passed")
 // serve is the pipeline of one matched request: forgery, access, form,
 // activation, then Handle, and the rendering of its Response.
 func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
-	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID()}
+	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID(), access: r.accessService()}
 	w.Header().Set(HeaderRequestID, rq.requestID)
 	w.Header().Set("Cache-Control", "no-store")
 	switch e.route.Kind {
@@ -235,7 +266,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 			return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Detail: "the form token is missing or not this peer's"}
 		}
 	}
-	if p := decide(rq, e); p != nil {
+	if p := r.decide(rq, e); p != nil {
 		return p
 	}
 	return r.decode(rq, e, values)
@@ -419,10 +450,12 @@ func (b *bodyReader) overflow(ctx context.Context, stop func()) *Problem {
 	return nil
 }
 
-// decide is the access stub of this stage: a Public route admits anyone; any
-// other needs a peer; Admitted admits every peer and Owner and On the owner only.
-// Stage 2.3 replaces it with the host.access decision over the rule's resources.
-func decide(rq *Request, e *entry) *Problem {
+// decide is the access decision of the request (DH-D-API-3): a Public route
+// admits anyone; any other needs a peer; Admitted admits every peer and Owner the
+// owner only. An On rule resolves its From to resources first, so an unknown
+// resource is 404 before any decision, then host.access decides; a denial is 403
+// access/denied with the decision's reason.
+func (r *Routes) decide(rq *Request, e *entry) *Problem {
 	rule := e.route.Access
 	if rule.Kind() == access.RulePublic {
 		return nil
@@ -430,10 +463,33 @@ func decide(rq *Request, e *entry) *Problem {
 	if rq.peer == nil {
 		return &Problem{Status: http.StatusForbidden, Code: CodeDenied}
 	}
-	if rule.Kind() == access.RuleAdmitted || rq.peer.Principal().IsOwner() {
+	switch rule.Kind() {
+	case access.RuleAdmitted:
 		return nil
+	case access.RuleOwner:
+		if rq.peer.Principal().IsOwner() {
+			return nil
+		}
+		return &Problem{Status: http.StatusForbidden, Code: CodeDenied}
 	}
-	return &Problem{Status: http.StatusForbidden, Code: CodeDenied}
+	var res access.Resolver
+	if p := r.resolver.Load(); p != nil {
+		res = *p
+	}
+	rs, err := access.Resolve(rq.ctx, res, rule, rq.http.PathValue)
+	if errors.Is(err, access.ErrUnknown) {
+		return &Problem{Status: http.StatusNotFound, Detail: "the resource does not exist"}
+	}
+	if err != nil {
+		r.opts.Log("web: %s: resolving its resources: %v", e.route.Name, err)
+		return &Problem{Status: http.StatusInternalServerError, Code: CodeInternal}
+	}
+	d := rq.access.Decide(rq.ctx, rq.peer.Principal(), e.route.Name, rs)
+	if !d.Allowed {
+		return &Problem{Status: http.StatusForbidden, Code: CodeDenied, Detail: d.Reason}
+	}
+	rq.decision = d
+	return nil
 }
 
 // decode strictly decodes values into a new value of the route's Form: an unknown,

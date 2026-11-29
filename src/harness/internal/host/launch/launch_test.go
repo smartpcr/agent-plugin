@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -116,6 +117,7 @@ func listening(t *testing.T, runDir string, term *syncBuf, op *opener) (*cordis.
 		t.Fatal(err)
 	}
 	use(t, r, listen.Component, listen.Config{Port: new(uint16(0))})
+	use(t, r, access.Component, cordis.None{})
 	use(t, r, web.Component, web.Config{})
 	use(t, r, auth.Component, auth.Config{})
 	f := use(t, r, launch.Component, launch.Config{RunDir: runDir, Profile: "web", Version: "test"})
