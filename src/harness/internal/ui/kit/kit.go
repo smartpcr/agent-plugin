@@ -155,6 +155,7 @@ var Views = struct {
 	List   ui.View[List]
 	Notice ui.View[Notice]
 	Badge  ui.View[Badge]
+	Icon   ui.View[Icon]
 }{
 	Text:   ui.Register[Text]("kit/text", set),
 	Data:   ui.Register[Data]("kit/data", set),
@@ -163,4 +164,5 @@ var Views = struct {
 	List:   ui.Register[List]("kit/list", set),
 	Notice: ui.Register[Notice]("kit/notice", set),
 	Badge:  ui.Register[Badge]("kit/badge", set),
+	Icon:   ui.Register[Icon]("kit/icon", set),
 }

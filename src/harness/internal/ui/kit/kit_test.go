@@ -70,6 +70,14 @@ func TestButtonNeedsAccessibleName(t *testing.T) {
 	if err != nil || !strings.Contains(h.String(), `aria-label="More actions"`) {
 		t.Fatalf("named button: %q, %v", h, err)
 	}
+
+	// Its icon is a decorative <use> of the glyph sprite.
+	b.Icon = IconMore
+	h, err = Views.Button.HTML(en, b)
+	want := `<svg class="k-icon" aria-hidden="true" focusable="false"><use href="` + IconMore.Href() + `"></use></svg>`
+	if err != nil || !strings.Contains(h.String(), want) || !strings.HasSuffix(IconMore.Href(), "#dsh-icon-more-regular") {
+		t.Fatalf("icon button: %q, %v; want %s", h, err, want)
+	}
 }
 
 // Data is drawn as escaped text only, with no element around it (TC-09a, H-8).
@@ -107,6 +115,7 @@ func TestValidateRefuses(t *testing.T) {
 		{"button label and name", Button{Label: label, Name: label, Action: Action{Submit: true}}, nil, "both Label and Name"},
 		{"button unknown variant", Button{Label: label, Variant: "loud", Action: Action{Submit: true}}, nil, "variant"},
 		{"button unknown size", Button{Label: label, Size: "xl", Action: Action{Submit: true}}, nil, "size"},
+		{"button unknown icon", Button{Label: label, Icon: "fish-logo", Action: Action{Submit: true}}, nil, "not a kit icon"},
 		{"button no action", Button{Label: label}, nil, "no action"},
 		{"button two actions", Button{Label: label, Action: Action{Submit: true, Href: "/x"}}, nil, "two actions"},
 		{"button reason not disabled", Button{ID: "b", Label: label, Action: Action{Submit: true}, State: State{Reason: label}}, nil, "not disabled"},

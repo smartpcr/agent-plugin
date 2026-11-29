@@ -145,5 +145,6 @@
   "ui.state.reset": "正在同步",
   "ui.state.offline": "离线，等待网络恢复",
   "ui.state.stopped": "已停止",
-  "ui.state.retry": "重试"
+  "ui.state.retry": "重试",
+  "brand.home": "%s 首页"
 }

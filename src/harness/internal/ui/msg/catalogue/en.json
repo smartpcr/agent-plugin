@@ -145,5 +145,6 @@
   "ui.state.reset": "catching up",
   "ui.state.offline": "offline, waiting for the network",
   "ui.state.stopped": "stopped",
-  "ui.state.retry": "try again"
+  "ui.state.retry": "try again",
+  "brand.home": "%s home"
 }
