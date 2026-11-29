@@ -480,7 +480,7 @@ func lcssCall(ctx context.Context, svc htools.Service, sessions session.Service,
 	r := res.Results[0]
 	c := lcssCommand{Name: s.name, Command: s.cmd, IsError: r.IsError, Code: string(r.Code), Text: r.Text}
 	var sh lcssShell
-	if json.Unmarshal([]byte(r.Text), &sh) == nil && sh.Outcome != "" {
+	if json.NewDecoder(strings.NewReader(r.Text)).Decode(&sh) == nil && sh.Outcome != "" {
 		c.Shell = &sh
 	}
 	return c, nil

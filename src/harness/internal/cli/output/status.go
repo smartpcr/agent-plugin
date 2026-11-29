@@ -175,8 +175,11 @@ var codes = map[herr.Reason]int{
 	"storage/record-version": Config,
 	"storage/undecodable":    Failed,
 
-	"ui/pref-invalid": Invalid,
-	"ui/pref-unknown": Invalid,
+	"ui/keys-conflict": Invalid,
+	"ui/keys-invalid":  Invalid,
+	"ui/keys-unknown":  Invalid,
+	"ui/pref-invalid":  Invalid,
+	"ui/pref-unknown":  Invalid,
 
 	"workspace/archive-conflict":   Busy,
 	"workspace/attached-elsewhere": Busy,
@@ -242,6 +245,7 @@ var codes = map[herr.Reason]int{
 	"sandbox/unavailable":              Unavailable,
 
 	"shellexec/bad-config":    Config,
+	"shellexec/bad-limits":    Config,
 	"shellexec/bad-request":   Invalid,
 	"shellexec/not-found":     Unavailable,
 	"shellexec/script-failed": Failed,

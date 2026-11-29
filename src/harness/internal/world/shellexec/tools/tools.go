@@ -20,6 +20,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -108,9 +109,78 @@ type Result struct {
 	Stderr Stream `json:"stderr"`
 	// Confinement is what the launch plan was confirmed under.
 	Confinement Confinement `json:"confinement"`
+	// Owner is the tree owner that held the command's tree; the model's text
+	// names its kind on the line after the confinement's (ModelText).
+	Owner ResultOwner `json:"owner"`
+	// Limits is what that owner did with the configured resource caps.
+	Limits ResultLimits `json:"limits"`
 	// Error is a failure after the command ran (stopping what it left running,
 	// removing its private directory).
 	Error string `json:"error,omitempty"`
+}
+
+// ModelText is the model-facing text of r (htools.ModelTexter): its compact
+// JSON, then one line each for the confinement state, the tree owner and the
+// limits state, in that order:
+//
+//	{...}
+//	confinement: <state>
+//	owner: <kind>
+//	limits: <state>
+//
+// The JSON is the first value of the text, so a reader decoding one JSON value
+// from it gets every field.
+func (r Result) ModelText() (string, error) {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s\nconfinement: %s\nowner: %s\nlimits: %s", raw, r.Confinement.State, r.Owner.Kind, r.Limits.State), nil
+}
+
+// ResultOwner is the tree owner, by the area's names (OwnerKind).
+type ResultOwner struct {
+	// Kind is job-object, cgroup or process-group.
+	Kind string `json:"kind"`
+	// Exact is true when every descendant was guaranteed in the owner (job
+	// object, control group), false on the best-effort process group.
+	Exact bool `json:"exact"`
+	// Fallback says why a stronger owner was not used; empty on the first rung.
+	Fallback string `json:"fallback,omitempty"`
+}
+
+// ResultLimits is the outcome of the configured resource caps.
+type ResultLimits struct {
+	// State is none, enforced, partial or unavailable.
+	State string `json:"state"`
+	// Detail names what was applied and why anything was not.
+	Detail string `json:"detail,omitempty"`
+	// MemoryBytes and Processes are the caps asked for, echoed; 0 is none.
+	MemoryBytes int64 `json:"memoryBytes"`
+	Processes   int   `json:"processes"`
+}
+
+// The owner kinds the result names (execution.md sec. 2, settled
+// exec-owner-vocabulary).
+const (
+	OwnerJobObject    = "job-object"
+	OwnerCgroup       = "cgroup"
+	OwnerProcessGroup = "process-group"
+)
+
+// OwnerKind is the result's name of a subprocess owner kind: control-group is
+// cgroup; job-object and process-group keep their names, and any other kind
+// is reported as it is.
+func OwnerKind(k subprocess.OwnerKind) string {
+	switch k {
+	case subprocess.JobObject:
+		return OwnerJobObject
+	case subprocess.ControlGroup:
+		return OwnerCgroup
+	case subprocess.ProcessGroup:
+		return OwnerProcessGroup
+	}
+	return string(k)
 }
 
 // Stop is a stopped command's cause and budget.
@@ -259,7 +329,7 @@ func (s *shell) description(lim shellexec.Limits, e *shellexec.Executor) string 
 	}
 	fmt.Fprintf(&b, " Nothing carries between calls: the directory and the environment are rebuilt each time, and the command reads no input."+
 		" timeout is in milliseconds: default %d, at most %d.", lim.Timeout.Milliseconds(), lim.MaxTimeout.Milliseconds())
-	b.WriteString(" The result is JSON: outcome, exit_code, stop, the tail of stdout and stderr (with a spill id when cut) and the confinement.")
+	b.WriteString(" The result is JSON (outcome, exit_code, stop, the tail of stdout and stderr with a spill id when cut, the confinement, the process-tree owner and the state of its resource limits), followed by the lines confinement: <state>, owner: <kind> and limits: <state>.")
 	b.WriteString(" If the sandbox denied a command you need, retry it once with sandbox_permissions set to a wider mode and a justification; a person decides, and only that call is widened.")
 	return b.String()
 }
@@ -316,7 +386,7 @@ func (s *shell) run(ctx context.Context, in In, run htools.Run) (Result, error) 
 	if o.Kind == shellexec.Failed {
 		return Result{}, o.Err
 	}
-	return s.result(x, pol, o, e.Limits().TailBytes), nil
+	return s.result(x.Request(), x.Program(), pol, o, e.Limits().TailBytes), nil
 }
 
 // policy is the call's sandbox policy: the session's, or, when the call sets
@@ -351,8 +421,7 @@ func budget(ms int64, lim shellexec.Limits) time.Duration {
 }
 
 // result is the structured form of a run that started.
-func (s *shell) result(x *shellexec.Execution, pol sandbox.Policy, o shellexec.Outcome, tail int) Result {
-	req, prog := x.Request(), x.Program()
+func (s *shell) result(req shellexec.Request, prog shellexec.Program, pol sandbox.Policy, o shellexec.Outcome, tail int) Result {
 	r := Result{
 		Shell:       string(req.Shell),
 		Edition:     prog.Edition,
@@ -366,7 +435,14 @@ func (s *shell) result(x *shellexec.Execution, pol sandbox.Policy, o shellexec.O
 		Stdout:      stream(o.Stdout, tail),
 		Stderr:      stream(o.Stderr, tail),
 		Confinement: confinement(pol, o.Confinement),
-		Error:       errText(o.Err),
+		Owner:       ResultOwner{Kind: OwnerKind(o.Owner.Kind), Exact: o.Owner.Exact, Fallback: o.Owner.Fallback},
+		Limits: ResultLimits{
+			State:       string(o.Limits.State),
+			Detail:      o.Limits.Detail,
+			MemoryBytes: o.Resources.MemoryBytes,
+			Processes:   o.Resources.Processes,
+		},
+		Error: errText(o.Err),
 	}
 	switch o.Kind {
 	case shellexec.TimedOut:

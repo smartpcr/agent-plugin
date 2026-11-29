@@ -39,6 +39,10 @@ import (
 //   - inputs: every run-time input the planned scenarios read is set, a program
 //     input resolves (service:git-and-editor), a signed-in route is signed in;
 //   - build: dsh built once from this checkout, its SHA-256 recorded (DSH_BIN);
+//   - preflight: the M2 signed-in route preflight (guarded.PreflightTest) on each
+//     client route a planned scenario names in guarded.RoutePreflight, one real
+//     prompt against the built dsh; a route that does not answer starts no
+//     scenario (harness:DSH-M3 Stage 2.11);
 //   - scenarios: go test -tags scenario -count=1 -p 1 -v of the plan in the
 //     scenario package with TMPDIR, TMP and TEMP on a scratch directory, so every
 //     scratch home and workspace (t.TempDir) is under it; the scratch tree listed
@@ -136,6 +140,9 @@ type guardedRun struct {
 	commit  string
 	scratch string
 	probe   acceptance.SignInProbe
+	// goTest runs go with args in dir and env, its output teed to w, and
+	// returns that output; nil is the Config's go (execGoTest).
+	goTest func(ctx context.Context, c *Config, dir string, env, args []string, w io.Writer) (string, error)
 
 	plan acceptance.Plan
 	out  []guarded.Excluded
@@ -156,6 +163,9 @@ func (g *guardedRun) gates(c *Config) []Gate {
 		}},
 		{Name: "build", Title: "dsh built once from this checkout (DSH_BIN)", Run: func(ctx context.Context, w io.Writer) error {
 			return g.build(ctx, c, w)
+		}},
+		{Name: "preflight", Title: "the signed-in route preflight answers a real prompt on each route a planned scenario needs", Run: func(ctx context.Context, w io.Writer) error {
+			return g.preflight(ctx, c, w)
 		}},
 		{Name: "scenarios", Title: "go test -tags scenario of the plan on scratch homes; a skip or a planned test that did not pass fails", Run: func(ctx context.Context, w io.Writer) error {
 			return g.scenarios(ctx, c, w)
@@ -179,7 +189,7 @@ func guardedEntry(root, story string, w io.Writer) error {
 		for _, u := range unmet {
 			fmt.Fprintf(w, "entry: blocker: %s\n", u)
 		}
-		return fmt.Errorf("%s: %s is not closed (%s); no scenario may start, %d blockers", e.Story, e.Prior, entryDecisions[e.Story], len(unmet))
+		return fmt.Errorf("%s: %s is not closed (%s); no scenario may start, %d blockers: %s", e.Story, e.Prior, entryDecisions[e.Story], len(unmet), strings.Join(unmet, "; "))
 	}
 	fmt.Fprintf(w, "entry: %s: %s is closed: %s\n", e.Story, e.Prior, e.Summary())
 	return nil
@@ -265,6 +275,22 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 				fmt.Fprintf(w, "inputs: %s: sign-in %s via `%s`: %s\n", s.ID, cred, st.Command, st.Detail)
 			}
 		}
+		if route, ok := guarded.RoutePreflight[s.ID]; ok {
+			src, err := os.ReadFile(filepath.Join(c.Root, filepath.FromSlash(guarded.PreflightFile)))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: route preflight: %w", s.ID, err))
+				continue
+			}
+			names, err := guarded.PreflightInputs(src, route)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", s.ID, err))
+				continue
+			}
+			fmt.Fprintf(w, "inputs: %s: route preflight %s on %s reads %s\n", s.ID, guarded.PreflightTest, route, strings.Join(names, ", "))
+			if missing := guarded.Missing(names, lookup); len(missing) > 0 {
+				errs = append(errs, fmt.Errorf("%s: route preflight on %s: unset: %s (the lane's --inputs file exports them)", s.ID, route, strings.Join(missing, ", ")))
+			}
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("no scenario is started:\n%w", err)
@@ -300,6 +326,71 @@ func (g *guardedRun) build(ctx context.Context, c *Config, w io.Writer) error {
 	return nil
 }
 
+// preflightTimeout bounds one route's preflight: one probe turn on a real model.
+const preflightTimeout = "15m"
+
+// preflightRoutes are the client routes the planned scenarios need preflighted
+// (guarded.RoutePreflight), sorted.
+func (g *guardedRun) preflightRoutes() []string {
+	var routes []string
+	for _, s := range g.plan.Scenarios {
+		if r, ok := guarded.RoutePreflight[s.ID]; ok && !slices.Contains(routes, r) {
+			routes = append(routes, r)
+		}
+	}
+	slices.Sort(routes)
+	return routes
+}
+
+// preflight runs the M2 signed-in route preflight (guarded.PreflightTest)
+// against the built dsh on each route a planned scenario needs, so a route that
+// does not answer a real prompt stops the batch before any scenario starts. A
+// skip or a failure fails the gate, as for a scenario.
+func (g *guardedRun) preflight(ctx context.Context, c *Config, w io.Writer) error {
+	routes := g.preflightRoutes()
+	if len(routes) == 0 {
+		fmt.Fprintln(w, "preflight: no planned scenario needs a signed-in route preflight")
+		return nil
+	}
+	file := filepath.Join(c.Root, filepath.FromSlash(guarded.PreflightFile))
+	mod := c.moduleOf(file)
+	if mod == "" {
+		return fmt.Errorf("%s is in none of the modules", guarded.PreflightFile)
+	}
+	pkg := "./" + filepath.ToSlash(mustRel(mod, filepath.Dir(file)))
+	run := g.goTest
+	if run == nil {
+		run = execGoTest
+	}
+	for _, route := range routes {
+		tmp := filepath.Join(g.scratch, "preflight-"+route)
+		if err := os.MkdirAll(tmp, 0o700); err != nil {
+			return err
+		}
+		args := []string{"test", "-tags", acceptance.BuildTag, "-count=1", "-p", "1", "-v", "-timeout", preflightTimeout, "-run", "^" + guarded.PreflightTest + "$", pkg}
+		fmt.Fprintf(w, "preflight: %s on %s: go %s\n", guarded.PreflightTest, route, strings.Join(args, " "))
+		env := c.env("TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin, guarded.PreflightRoutesEnv+"="+route)
+		out, runErr := run(ctx, c, mod, env, args, w)
+		if err := scenarioVerdict(out, []string{guarded.PreflightTest}, runErr); err != nil {
+			return fmt.Errorf("the signed-in route preflight on %s failed; no scenario is started:\n%w", route, err)
+		}
+		fmt.Fprintf(w, "preflight: %s answered a real prompt\n", route)
+	}
+	return nil
+}
+
+// execGoTest runs c's go with args in dir and env, teeing its output to w.
+func execGoTest(ctx context.Context, c *Config, dir string, env, args []string, w io.Writer) (string, error) {
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, c.Go, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdout = io.MultiWriter(w, &out)
+	cmd.Stderr = cmd.Stdout
+	err := cmd.Run()
+	return out.String(), err
+}
+
 func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) error {
 	if len(g.plan.Scenarios) == 0 {
 		fmt.Fprintln(w, "scenarios: the lane runs no scenario of", g.stage)
@@ -315,23 +406,21 @@ func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) erro
 	listScratch(w, "before", tmp)
 	args := []string{"test", "-tags", acceptance.BuildTag, "-count=1", "-p", "1", "-v", "-timeout", guardedTimeout, "-run", g.plan.RunPattern(), pkg}
 	fmt.Fprintf(w, "scenarios: %s: go %s\n", c.rel(mod), strings.Join(args, " "))
-	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, c.Go, args...)
-	cmd.Dir = mod
-	cmd.Env = c.env("TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin,
-		acceptance.RequireEnv+"="+strings.Join(planIDs(g.plan), ","), "DSH_SCENARIO_REPORT="+report)
-	cmd.Stdout = io.MultiWriter(w, &out)
-	cmd.Stderr = cmd.Stdout
-	runErr := cmd.Run()
+	run := g.goTest
+	if run == nil {
+		run = execGoTest
+	}
+	out, runErr := run(ctx, c, mod, c.env("TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin,
+		acceptance.RequireEnv+"="+strings.Join(planIDs(g.plan), ","), "DSH_SCENARIO_REPORT="+report), args, w)
 	listScratch(w, "after", tmp)
-	ev := evidenceLines(out.String())
+	ev := evidenceLines(out)
 	fmt.Fprintf(w, "cleanup evidence: %d lines the scenarios logged before removing their scratch homes\n", len(ev))
 	for _, l := range ev {
 		fmt.Fprintln(w, "cleanup evidence:", l)
 	}
 	got := reportResults(report)
 	g.rows(w, got)
-	verdict := scenarioVerdict(out.String(), g.plan.Tests(), runErr)
+	verdict := scenarioVerdict(out, g.plan.Tests(), runErr)
 	if verdict != nil {
 		fmt.Fprintf(w, "scratch kept: %s\n", filepath.ToSlash(g.scratch))
 	}
