@@ -1,0 +1,22 @@
+{{- /* The overlay partials (C72, DH-D-UIKIT-4). Each validates its data first.
+A dialog is drawn open so it shows without script; its k-dialog island re-opens
+it as a modal, and k-tip shows a tooltip on focus and hover. */ -}}
+
+{{define "frame/head"}}<div class="k-dialog-head"><h2 class="k-dialog-title" id="{{.TitleID}}">{{template "kit/text" .Title}}</h2><form class="k-dialog-close" method="dialog">{{template "kit/button" .Close}}</form></div>{{end}}
+
+{{define "frame/dialog"}}{{check .}}<k-dialog data-island><dialog class="k-dialog" id="{{.ID}}" data-modal open aria-labelledby="{{.TitleID}}"{{if .DescID}} aria-describedby="{{.DescID}}"{{end}}>
+{{- template "frame/head" . -}}
+{{if .DescID}}<p class="k-dialog-body" id="{{.DescID}}">{{template "kit/text" .Body}}</p>{{end -}}
+{{.Content.HTML -}}
+<p class="k-dialog-actions"><a class="k-button" id="{{.ID}}-back" data-variant="outline" data-size="md" href="{{.Back}}">{{template "kit/text" .Close.Name}}</a></p></dialog></k-dialog>{{end}}
+
+{{define "frame/confirm"}}{{check .}}<k-dialog data-island><dialog class="k-dialog" id="{{.ID}}" data-modal open role="alertdialog" aria-labelledby="{{.TitleID}}" aria-describedby="{{.DescID}}">
+{{- template "frame/head" . -}}
+<p class="k-dialog-body" id="{{.DescID}}">{{template "kit/text" .Body}}</p>
+{{- with .Do}}<form class="k-dialog-actions" method="post" action="{{.Path}}" data-route="{{.Route}}" hx-post="{{.Path}}"
+{{- if .Target}} hx-target="{{.Target}}"{{end}}
+{{- if .Swap}} hx-swap="{{.Swap}}"{{end}}><input type="hidden" name="_token" value="{{.Token}}">{{end -}}
+<a class="k-button" id="{{.CancelID}}" data-variant="outline" data-size="md" href="{{.Back}}" autofocus>{{template "kit/text" .Cancel}}</a>
+{{- template "kit/button" .OK}}</form></dialog></k-dialog>{{end}}
+
+{{define "frame/tooltip"}}{{check .}}<k-tip data-island><span class="k-tip" id="{{.ID}}" role="tooltip" popover="manual">{{template "kit/text" .Text}}</span></k-tip>{{end}}

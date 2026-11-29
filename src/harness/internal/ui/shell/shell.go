@@ -34,6 +34,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock"
 )
 
 // Page is one document the shell lays out.
@@ -205,8 +206,10 @@ type Declared struct {
 // Look is how a document's <html> is dressed: Scheme is light, dark or system
 // (data-appearance, and the color-scheme the page declares); Size and Font, when
 // set, are data-text-size and data-font, which the stylesheet's user layer reads.
+// Dock is the frame's region state (ui/dock), its dock.Body written on <body>.
 type Look struct {
 	Scheme, Size, Font string
+	Dock               dock.State
 }
 
 // ColorScheme is the color-scheme Scheme declares: "light", "dark", or "light
@@ -600,6 +603,7 @@ type layout struct {
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
 	Keys                              ui.SafeHTML
+	Dock                              dock.Body
 }
 
 // htmxConfig is the htmx configuration the page carries: no eval, no script in
@@ -611,8 +615,9 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 	`{{define "shell.page"}}<!doctype html>
 <html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" {{template "shell.look" .Look}}>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="{{.Look.ColorScheme}}"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script>{{.Head.HTML}}</head>
-<body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
+<body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}{{with .Dock}}{{if .Rail}} data-nav="rail"{{end}}{{with .NavWidth}} data-nav-width="{{.}}"{{end}}{{with .AsideWidth}} data-aside-width="{{.}}"{{end}}{{if .MainFront}} data-main-front{{end}}{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
+<k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false">{{t "shell.nav"}}</a><a class="frame-drawer-close" href="#main">{{t "kit.close"}}</a></k-dock>
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
 <nav id="nav" aria-label="{{t "shell.nav"}}">{{.Nav.HTML}}</nav>
 <header id="header"><h1>{{.Page.Title}}</h1><div id="shell-header">{{.Header.HTML}}</div></header>
@@ -662,7 +667,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	rq.Theme = look.Scheme
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Look: look, Page: p, Headers: string(headers), Product: s.productName(), State: state,
+		Env: rq, Look: look, Page: p, Headers: string(headers), Product: s.productName(), State: state, Dock: dock.BodyOf(look.Dock),
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
 		ImportMap: web.ImportMapOf(ctx).Script(),

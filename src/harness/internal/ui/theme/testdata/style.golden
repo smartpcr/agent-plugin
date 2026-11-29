@@ -195,6 +195,7 @@
   [data-tone="success"] { --ui-tone: var(--ui-state-success); }
   [data-tone="warning"] { --ui-tone: var(--ui-state-warning); }
   [data-tone="error"] { --ui-tone: var(--ui-state-error); }
+  .k-tip { --k-tip-x: 0px; --k-tip-y: 0px; inset: auto; margin: 0; left: var(--k-tip-x); top: calc(var(--k-tip-y) + var(--ui-space-2)); padding: var(--ui-space-2) var(--ui-space-3); border: 0; border-radius: var(--ui-radius-sm); color: var(--ui-label-inverse); background: var(--ui-bg-inverse); font-size: var(--ui-text-sm); }
   @media (hover: hover) {
     .k-button:not(:disabled):not([aria-disabled="true"]):hover { color: var(--ui-label-primary); background: var(--ui-bg-tertiary); }
     .k-button[data-variant="primary"]:not(:disabled):hover { color: var(--ui-accent-label); background: var(--ui-bg-inverse); }
@@ -207,9 +208,18 @@
 }
 
 @layer feature {
+  /* The frame (DH-D-UIKIT-5): ui/dock's rule; TestStylesheetFollowsDock pins it. */
   body {
+    --frame-nav-min: 264px;
+    --frame-nav-max: 420px;
+    --frame-nav: 280px;
+    --frame-rail: 56px;
+    --frame-aside-min: 300px;
+    --frame-aside-share: 45vw;
+    --frame-aside-max: 70vw;
+    --frame-centre-min: 400px;
     display: grid;
-    grid-template-columns: minmax(200px, 260px) 1fr minmax(0, auto);
+    grid-template-columns: clamp(var(--frame-nav-min), var(--frame-nav), var(--frame-nav-max)) minmax(var(--frame-centre-min), 1fr) minmax(0, auto);
     grid-template-rows: auto auto 1fr;
     grid-template-areas: "nav notices aside" "nav header aside" "nav main aside";
   }
@@ -221,7 +231,7 @@
   #shell-header { display: flex; align-items: center; gap: var(--ui-space-4); }
   #main { grid-area: main; padding: var(--ui-space-7); min-width: 0; }
   #aside { grid-area: aside; }
-  #aside:not(:empty) { padding: var(--ui-space-5); border-inline-start: 1px solid var(--ui-border-light); }
+  #aside:not(:empty) { width: clamp(var(--frame-aside-min), var(--frame-aside-share), var(--frame-aside-max)); padding: var(--ui-space-5); border-inline-start: 1px solid var(--ui-border-light); }
   .brand { display: inline-flex; align-items: center; gap: var(--ui-space-3); color: var(--ui-label-primary); text-decoration: none; }
   .brand-mark { width: 24px; height: 24px; }
   .brand-name { font-weight: var(--ui-weight-bold); }
@@ -252,8 +262,37 @@
   @media (hover: hover) {
     .theme-menu > summary:hover { color: var(--ui-label-primary); background: var(--ui-bg-secondary); }
   }
-  @media (max-width: 720px) {
-    body { grid-template-columns: 1fr; grid-template-areas: "notices" "header" "main" "nav" "aside"; }
+  @media (min-width: 768px) and (max-width: 1023px) {
+    body { grid-template-columns: var(--frame-rail) minmax(var(--frame-centre-min), 1fr) minmax(0, auto); }
+    #nav { padding: var(--ui-space-3); overflow: hidden; }
+  }
+  /* dock.Attrs: a collapsed navigation is the rail at every width. */
+  @media (min-width: 1024px) {
+    body[data-nav="rail"] { grid-template-columns: var(--frame-rail) minmax(var(--frame-centre-min), 1fr) minmax(0, auto); }
+    body[data-nav="rail"] #nav { padding: var(--ui-space-3); overflow: hidden; }
+  }
+  /* Too narrow for the side panel beside a 400 px centre: it stays closed. With
+     k-dock (data-dock) the stored widths decide, and data-aside-fold says so. */
+  @media (min-width: 768px) and (max-width: 828px) {
+    body:not([data-dock]) #aside { display: none; }
+  }
+  @media (min-width: 1024px) and (max-width: 1235px) {
+    body:not([data-dock]):not([data-nav="rail"]) #aside { display: none; }
+  }
+  body[data-aside-fold] #aside { display: none; }
+  .frame-dock { position: fixed; inset-block-start: 0; inset-inline-end: 0; z-index: 21; display: flex; }
+  .frame-dock > a { padding: var(--ui-space-3) var(--ui-space-4); color: var(--ui-label-primary); background: var(--ui-bg-secondary); }
+  @media (min-width: 768px) {
+    .frame-dock > a { display: none; }
+  }
+  @media (max-width: 767px) {
+    body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "notices" "header" "main"; }
+    #nav { position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 20; width: min(var(--frame-nav), 85vw); overflow: auto; }
+    #nav:not(:target) { display: none; }
+    body:has(#nav:target) .frame-drawer-open, body:not(:has(#nav:target)) .frame-drawer-close { display: none; }
+    #aside:not(:empty) { grid-area: main; width: auto; border-inline-start: 0; }
+    body:not([data-main-front]):has(#aside:not(:empty)) #main { display: none; }
+    body[data-main-front] #aside { display: none; }
   }
 }
 
