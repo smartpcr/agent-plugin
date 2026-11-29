@@ -88,11 +88,12 @@ func Join(parts ...SafeHTML) SafeHTML {
 	return trusted(b.String())
 }
 
-// FromSanitizer is the one constructor of SafeHTML from markup no view rendered.
-// Only Stage 4.1's sanitizer (ui/render) may call it, with its sanitized output;
-// it wraps b in a container that carries hx-disable, so nothing inside can issue
-// an htmx request.
-func FromSanitizer(b []byte) SafeHTML {
+// fromSanitizer is the one constructor of SafeHTML from markup no view rendered.
+// It wraps b in a container that carries hx-disable, so nothing inside can issue
+// an htmx request. It stays unexported so no package outside ui can forge a
+// SafeHTML from arbitrary bytes (rule 2); Stage 4.1 exposes it only to its
+// sanitizer, together with an archtest check that resolves every call to it.
+func fromSanitizer(b []byte) SafeHTML {
 	return trusted(`<div class="sanitized" hx-disable>` + string(b) + `</div>`)
 }
 
