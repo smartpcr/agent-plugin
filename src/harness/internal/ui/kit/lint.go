@@ -11,7 +11,8 @@ import (
 // Lint is the accessibility lint over a rendered page or fragment (DH-T-UIKIT-4,
 // TC-09a): every interactive element is a native control with a role, an
 // accessible name and a place in the focus order; every id is used once and
-// every id an ARIA attribute or a label names exists; no tabindex is positive;
+// every id an ARIA attribute, a label, a popovertarget, a data-confirm or an
+// hx-target ("#<id>") names exists; no tabindex is positive;
 // every focusable element inside a swap target (a shell landmark, an hx-target,
 // an out-of-band swap) has an id for focus to return to;
 // a dialog is labelled and an image has alt text. It reads the markup html/template
@@ -60,6 +61,26 @@ func Lint(markup string) error {
 				if ids[ref] == nil {
 					fail(n, "%s names id %q, which is not on the page", attr, ref)
 				}
+			}
+		}
+		// A dangling single-id reference fails silently in the browser: the
+		// popover never opens, the confirm never shows, htmx drops the swap.
+		for _, attr := range []string{"popovertarget", "data-confirm", "hx-target"} {
+			ref, ok := n.attrs[attr]
+			if !ok {
+				continue
+			}
+			if attr == "hx-target" {
+				// Only "#<id>" names an id; "this", "closest …" and the like
+				// are relative selectors the kit does not write.
+				if ref, ok = strings.CutPrefix(ref, "#"); !ok {
+					continue
+				}
+			}
+			if blank(ref) {
+				fail(n, "%s names no id", attr)
+			} else if ids[ref] == nil {
+				fail(n, "%s names id %q, which is not on the page", attr, ref)
 			}
 		}
 		tabindex, hasTabindex, err := n.tabindex()
