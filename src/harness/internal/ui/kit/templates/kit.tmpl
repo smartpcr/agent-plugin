@@ -13,7 +13,9 @@ fails the view, which writes nothing. Text is escaped by html/template. */ -}}
 {{- if .State.Current}} aria-current="{{if .Action.Href}}page{{else}}true{{end}}"{{end}}
 {{- end}}
 
-{{define "kit/button-label"}}{{if not .Label.IsZero}}<span class="k-button-label">{{template "kit/text" .Label}}</span>{{end}}{{end}}
+{{define "kit/button-label"}}{{if .Icon}}{{template "kit/icon" .Icon}}{{end}}{{if not .Label.IsZero}}<span class="k-button-label">{{template "kit/text" .Label}}</span>{{end}}{{end}}
+
+{{define "kit/icon"}}{{check .}}{{if .}}<svg class="k-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="{{.Href}}"></use></svg>{{end}}{{end}}
 
 {{define "kit/button-reason"}}{{if .ReasonID}}<span class="k-reason" id="{{.ReasonID}}">{{template "kit/text" .State.Reason}}</span>{{end}}{{end}}
 

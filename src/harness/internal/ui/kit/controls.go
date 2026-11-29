@@ -188,7 +188,9 @@ type Button struct {
 	// Label is the visible text; an icon-only button sets Name instead.
 	Label Text
 	// Name is the accessible name when there is no visible label.
-	Name    Text
+	Name Text
+	// Icon is drawn before the label; the zero value draws none.
+	Icon    Icon
 	Variant ButtonVariant
 	Size    Size
 	Action  Action
@@ -232,6 +234,9 @@ func (b Button) Validate() error {
 		}
 	}
 	what := b.Action.describe()
+	if err := b.Icon.Validate(); err != nil {
+		return err
+	}
 	switch {
 	case b.Label.blank() && b.Name.blank():
 		return invalid("button", "%s has no accessible name: set Label or Name", what)

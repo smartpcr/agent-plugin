@@ -3,8 +3,8 @@
 // Stage 2.8 (DH-S-19) session routes, end to end: the registered table against
 // the committed routes.golden with a live forgery probe of every Action route
 // (M3-C-2), prompt idempotency over a real loopback listener with cookie
-// admission and a SQLite store in a temp dir (TC-05s), the placeholder session
-// page drawing no model text (M3-C-1), and skill completions held open while
+// admission and a SQLite store in a temp dir (TC-05s), the session
+// page drawing safe transcript text (Stage 4.3, H-8), and skill completions held open while
 // file completions answer a fake file source (H-6).
 package e2e
 
@@ -631,7 +631,7 @@ func (s *srtState) logHolds(want int) error {
 	return nil
 }
 
-// --- Scenario: No model text before safe rendering ---
+// --- Scenario: The session page draws safe text ---
 
 func (s *srtState) sessionWithAssistant(id, text string) error {
 	r := s.newRoot()
@@ -641,7 +641,7 @@ func (s *srtState) sessionWithAssistant(id, text string) error {
 	return nil
 }
 
-func (s *srtState) recordedPlaceholder(req string) error {
+func (s *srtState) recordedPage(req string) error {
 	path, ok := strings.CutPrefix(req, "GET ")
 	if !ok {
 		return fmt.Errorf("unexpected request %q", req)
@@ -650,18 +650,16 @@ func (s *srtState) recordedPlaceholder(req string) error {
 	return nil
 }
 
-func (s *srtState) noMessageText() error {
-	for _, part := range []string{"<script>", "script", "alert(1)", "alert", "hello"} {
-		if strings.Contains(s.body, part) {
-			return fmt.Errorf("the body draws %q:\n%s", part, s.body)
-		}
+func (s *srtState) noModelScript() error {
+	if strings.Contains(s.body, "<script>alert") {
+		return fmt.Errorf("the body draws the model's script:\n%s", s.body)
 	}
 	return nil
 }
 
-func (s *srtState) drawsKindAndSeq() error {
-	if !strings.Contains(s.body, event.AssistantMessage.Name()) || !strings.Contains(s.body, `data-seq="1"`) {
-		return fmt.Errorf("the body does not draw the events by kind and seq:\n%s", s.body)
+func (s *srtState) drawsTranscript() error {
+	if !strings.Contains(s.body, `<div class="t-user">hello</div>`) || !strings.Contains(s.body, `data-seq="1"`) {
+		return fmt.Errorf("the body does not draw the transcript nodes:\n%s", s.body)
 	}
 	return nil
 }
@@ -680,7 +678,7 @@ func (s *srtState) completionSession(id string) error {
 	return nil
 }
 
-func (s *srtState) recorded(req string) error { return s.recordedPlaceholder(req) }
+func (s *srtState) recorded(req string) error { return s.recordedPage(req) }
 
 func (s *srtState) emptyNotAvailable() error {
 	if s.status != http.StatusOK {
@@ -766,9 +764,9 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^the log holds (\d+) user message once the turn settles$`, gi(s.logHolds))
 
 	ctx.Step(`^a session "([^"]+)" whose assistant message contains "([^"]+)"$`, g2(s.sessionWithAssistant))
-	ctx.Step(`^"([^"]+)" is recorded with the placeholder view$`, g1(s.recordedPlaceholder))
-	ctx.Step(`^the body contains no part of the message text$`, g0(s.noMessageText))
-	ctx.Step(`^the body draws the events by kind and seq$`, g0(s.drawsKindAndSeq))
+	ctx.Step(`^"([^"]+)" is recorded as the session page$`, g1(s.recordedPage))
+	ctx.Step(`^the body draws no model script$`, g0(s.noModelScript))
+	ctx.Step(`^the body draws the user's text escaped and the nodes by seq$`, g0(s.drawsTranscript))
 
 	ctx.Step(`^a session "([^"]+)" with fake conversation commands and a fake file source$`, g1(s.completionSession))
 	ctx.Step(`^"([^"]+)" is recorded$`, g1(s.recorded))

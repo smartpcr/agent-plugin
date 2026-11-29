@@ -74,7 +74,7 @@ func TestPageGoldens(t *testing.T) {
 			golden.Assert(t, name, body)
 			// Only the ui/assets files may load, by src and with no body of their own.
 			scripts := regexp.MustCompile(`<script[^>]*>`).FindAllStringIndex(body, -1)
-			loaded := regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" defer></script>`).FindAllString(body, -1)
+			loaded := regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" integrity="sha384-(?:[A-Za-z0-9/]|&#43;){64}" defer></script>`).FindAllString(body, -1)
 			want := 2
 			if partial {
 				want = 0
@@ -384,8 +384,28 @@ func TestShellDrawsTheReconnectPlan(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("page lacks %s:\n%s", want, b.String())
 		}
-		if !strings.Contains(b.String(), `<script src="`+assets.URL(assets.Stream)+`" defer></script>`) {
+		if !strings.Contains(b.String(), `<script src="`+assets.URL(assets.Stream)+`" integrity="`+strings.ReplaceAll(assets.Integrity(assets.Stream), "+", "&#43;")+`" defer></script>`) {
 			t.Errorf("page does not load the stream script")
 		}
+	}
+}
+
+// SetProduct refuses a blank name and a second owner while one names the product.
+func TestSetProductRefuses(t *testing.T) {
+	root, s := testkit.Tree(t), shell.New()
+	f, err := root.Apply("product", func(c *cordis.Context) error {
+		if s.SetProduct(c, " ") == nil {
+			t.Error("a blank product was admitted")
+		}
+		if err := s.SetProduct(c, "acme"); err != nil {
+			return err
+		}
+		if s.SetProduct(c, "other") == nil {
+			t.Error("a second product was admitted")
+		}
+		return nil
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
 	}
 }
