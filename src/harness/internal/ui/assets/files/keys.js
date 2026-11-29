@@ -4,7 +4,10 @@
 // [data-key-scope]) and then in the global scope, and the command found is
 // performed by the element that names it with data-command (a space-separated
 // list of command ids) in that scope: a button is pressed, which submits its
-// form; a text field takes a line break where its selection is. A key pressed
+// form; a text field takes a line break where its selection is. Enter or Space
+// on a control that those keys already activate (a button, link, checkbox…) is
+// left to that control, and a control of one form never performs a command on
+// another form in its scope. A key pressed
 // while an input method composes is left to it. The table is read at each key,
 // so a rebinding the stream redraws applies at once.
 (function () {
@@ -40,9 +43,23 @@
     return '';
   }
 
-  function perform(root, id) {
+  // A control that Enter or Space already activates (a button, link, checkbox,
+  // select…) keeps that key: the focused control acts, not a bound command.
+  function activates(t, chord) {
+    if (chord !== 'Enter' && chord !== 'Space') return false;
+    var tag = t.tagName;
+    if (tag === 'BUTTON' || tag === 'SELECT' || tag === 'SUMMARY') return true;
+    if (tag === 'A' && t.hasAttribute('href')) return true;
+    if (tag === 'INPUT') return /^(button|submit|reset|image|checkbox|radio|file|color)$/.test(t.type);
+    var role = t.getAttribute('role');
+    return role === 'button' || role === 'link' || role === 'checkbox' || role === 'menuitem' || role === 'tab';
+  }
+
+  function perform(root, id, t) {
     var el = root.querySelector('[data-command~="' + id.replace(/["\\]/g, '') + '"]');
     if (!el || el.disabled) return false;
+    // A control of another form in the same scope never drives this one.
+    if (t && t.form && el.form && t.form !== el.form) return false;
     if (el.tagName === 'TEXTAREA') {
       el.setRangeText('\n', el.selectionStart, el.selectionEnd, 'end');
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -63,10 +80,11 @@
     var commands = table();
     if (!commands.length) return;
     var t = e.target instanceof Element ? e.target : document.body;
+    if (activates(t, chord)) return;
     var scoped = t.closest('[data-key-scope]');
     if (scoped) {
       var id = bound(commands, scoped.getAttribute('data-key-scope'), chord);
-      if (id && perform(scoped, id)) {
+      if (id && perform(scoped, id, t)) {
         e.preventDefault();
         return;
       }
