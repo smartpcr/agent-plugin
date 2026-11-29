@@ -226,7 +226,9 @@ type Service struct {
 type unsynced struct {
 	inbox Inbox
 	log   Log
-	rec   agent.Receipt
+	// ref is the agent that asked: its incarnation's inbox holds the answer.
+	ref agent.Ref
+	rec agent.Receipt
 	// again is the redelivery a hand-over that could not be made durable owes
 	// the running agent; nil when none is owed.
 	again *agent.InboxMessage
@@ -497,7 +499,7 @@ func (s *Service) Reply(ctx context.Context, id string, by human.Actor, text str
 			err = errors.Join(err, qerr)
 		}
 		s.mu.Lock()
-		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, rec: rec, again: &again}
+		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, ref: o.q.Agent, rec: rec, again: &again}
 		s.mu.Unlock()
 		err = fmt.Errorf("question: settle the answer: %w", err)
 	case err != nil && written:
@@ -506,7 +508,7 @@ func (s *Service) Reply(ctx context.Context, id string, by human.Actor, text str
 		// wake, and a crash before then loses the whole group (the question
 		// reopens on Restore).
 		s.mu.Lock()
-		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, rec: rec}
+		s.unsynced[id] = unsynced{inbox: o.inbox, log: o.log, ref: o.q.Agent, rec: rec}
 		s.mu.Unlock()
 		err = fmt.Errorf("question: settle the answer: %w", err)
 	case err != nil:

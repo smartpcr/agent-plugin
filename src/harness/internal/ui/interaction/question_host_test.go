@@ -1,12 +1,19 @@
 package interaction_test
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 )
@@ -136,5 +143,159 @@ func TestSecondAndUnknownAnswers(t *testing.T) {
 	if status, body := h.do(t, http.MethodGet, "/sessions/"+string(sid)+"/questions/c9", nil); status != http.StatusNotFound ||
 		!strings.Contains(body, "question/unknown") {
 		t.Errorf("question.read of c9: %d %s", status, body)
+	}
+}
+
+// questions is the host's question service.
+func (h *host) questions(t *testing.T) *question.Service {
+	t.Helper()
+	var svc *question.Service
+	f, err := h.root.Apply("questions", func(ctx *cordis.Context) (err error) {
+		svc, err = question.Key.Get(ctx)
+		return err
+	}, question.Key.Name())
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+// htmx posts fields as an htmx form of the page does: no JSON Accept.
+func (h *host) htmx(t *testing.T, path string, fields url.Values) (int, string) {
+	t.Helper()
+	fields.Set(web.TokenField, ownerPeer{}.FormToken())
+	req, err := http.NewRequest(http.MethodPost, h.origin+path, strings.NewReader(fields.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", h.origin)
+	req.Header.Set("HX-Request", "true")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// TestRegionDrawsTheQuestionsFold is flow F4b over the interaction stream: a
+// restarted host's session stream lists the restored question pending, posting
+// to question.reply; a late answer redraws it answered; and a reconnect lists
+// it answered, once.
+func TestRegionDrawsTheQuestionsFold(t *testing.T) {
+	const sid session.ID = "s-fold"
+	h := askedOnly(t, sid)
+	id := h.hub.NewTab(access.OwnerPrincipal()).ID()
+	tb, _ := h.open(t, "/sessions/"+string(sid)+"/live", id)
+	tb.await(t, stream.EventInteraction, `<div id="interactions"`, `data-call="c1"`, `data-state="pending"`,
+		`action="/sessions/s-fold/questions/c1"`)
+	if status, body := h.reply(t, sid, "c1", "r1", "yes"); status != http.StatusOK {
+		t.Fatalf("question.reply: %d %s", status, body)
+	}
+	tb.await(t, stream.EventInteraction, `hx-swap-oob="true"`, `data-call="c1"`, `data-state="answered"`)
+	again, _ := h.open(t, "/sessions/"+string(sid)+"/live", id)
+	data := again.await(t, stream.EventInteraction, `<div id="interactions"`)
+	if strings.Count(data, `data-call="c1"`) != 1 || !strings.Contains(data, `data-state="answered"`) || strings.Contains(data, `data-state="pending"`) {
+		t.Fatalf("reconnect baseline = %s, want c1 answered once", data)
+	}
+}
+
+// TestDuplicateAnswerShowsTheSettledCard: two tabs hold q1's pending card; the
+// first answers it, and the second's htmx answer is 409 question/reply-queued
+// carrying the settled card out of band in place of its form.
+func TestDuplicateAnswerShowsTheSettledCard(t *testing.T) {
+	const sid session.ID = "s-tabs"
+	h := askedOnly(t, sid)
+	if status, body := h.reply(t, sid, "c1", "r1", "yes"); status != http.StatusOK {
+		t.Fatalf("first tab: %d %s", status, body)
+	}
+	status, body := h.htmx(t, "/sessions/"+string(sid)+"/questions/c1", url.Values{"requestId": {"r2"}, "text": {"no"}})
+	if status != http.StatusConflict || !containsAll(body, []string{`id="ia-q1" hx-swap-oob="true"`, `data-state="answered"`, "Answered: yes"}) ||
+		strings.Contains(body, "<form") {
+		t.Fatalf("second tab: %d %s, want 409 with the answered card out of band", status, body)
+	}
+	if got := h.answers(t, sid); len(got) != 1 {
+		t.Fatalf("inbox answers = %+v, want one", got)
+	}
+}
+
+// TestAskedQuestionAnswersAfterDisposeAndResume: a question Ask put to a live
+// agent times out, its agent is disposed, and question.reply resumes the
+// session: the answer goes to the new incarnation's inbox, and a reconnect
+// lists the question answered, not the cancelled interaction pending.
+func TestAskedQuestionAnswersAfterDisposeAndResume(t *testing.T) {
+	const sid session.ID = "s-ask"
+	h := start(t, homeDB(t), workDir(t))
+	ref, s := h.live(t, sid)
+	a, _ := h.agents.Get(sid)
+	in, _ := agent.InboxOf(a)
+	res, err := h.questions(t).Ask(bg, s, in, question.Question{Agent: ref, Call: "c1", Text: "Ship it?", Timeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := h.hub.NewTab(access.OwnerPrincipal()).ID()
+	tb, drop := h.open(t, "/sessions/"+string(sid)+"/live", id)
+	tb.await(t, stream.EventInteraction, `data-call="c1"`, `data-state="pending"`, `action="/sessions/s-ask/questions/c1"`)
+	drop()
+	if err := h.handles[sid].Dispose(bg); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := h.reply(t, sid, "c1", "r1", "yes"); status != http.StatusOK || !strings.Contains(body, `data-state="answered"`) {
+		t.Fatalf("question.reply: %d %s", status, body)
+	}
+	if got := h.answers(t, sid); len(got) != 1 || got[0].ID != "ans-"+res.ID {
+		t.Fatalf("new inbox answers = %+v, want one ans-%s", got, res.ID)
+	}
+	again, _ := h.open(t, "/sessions/"+string(sid)+"/live", id)
+	data := again.await(t, stream.EventInteraction, `<div id="interactions"`)
+	if !strings.Contains(data, `data-state="answered"`) || strings.Contains(data, `data-state="pending"`) {
+		t.Fatalf("reconnect baseline = %s, want the question answered", data)
+	}
+}
+
+// TestRetryCompletesAnAnswerWhoseFlushFailed: a question.reply whose inbox
+// flush fails is 500, and its retry still reaches question.Service.Reply, which
+// makes the answer durable: 200, one message, and a restarted host reads the
+// question answered.
+func TestRetryCompletesAnAnswerWhoseFlushFailed(t *testing.T) {
+	const sid session.ID = "s-flush"
+	h := askedOnly(t, sid)
+	h.flushFails.Store(1)
+	if status, body := h.reply(t, sid, "c1", "r1", "yes"); status != http.StatusInternalServerError || !strings.Contains(body, `"code":"web/internal"`) {
+		t.Fatalf("reply with a failing flush: %d %s", status, body)
+	}
+	if status, body := h.reply(t, sid, "c1", "r2", "yes"); status != http.StatusOK || !strings.Contains(body, `data-state="answered"`) {
+		t.Fatalf("retry: %d %s", status, body)
+	}
+	if got := h.answers(t, sid); len(got) != 1 || got[0].ID != "ans-q1" {
+		t.Fatalf("inbox answers = %+v, want one ans-q1", got)
+	}
+	path, dir := h.path, h.dir
+	h.stop()
+	h = start(t, path, dir)
+	if status, body := h.do(t, http.MethodGet, "/sessions/"+string(sid)+"/questions/c1", nil); status != http.StatusOK || !strings.Contains(body, `data-state="answered"`) {
+		t.Fatalf("question.read after a restart: %d %s", status, body)
+	}
+}
+
+// TestStoredReadFailureIsInternal: a failing read of the stored session is 500
+// web/internal (and logged), not question/unknown.
+func TestStoredReadFailureIsInternal(t *testing.T) {
+	const sid session.ID = "s-broken"
+	h := askedOnly(t, sid)
+	broken := errors.New("disk on fire")
+	h.readErr.Store(&broken)
+	if status, body := h.do(t, http.MethodGet, "/sessions/"+string(sid)+"/questions/c1", nil); status != http.StatusInternalServerError ||
+		!strings.Contains(body, `"code":"web/internal"`) {
+		t.Fatalf("question.read over a failing reader: %d %s", status, body)
+	}
+	h.readErr.Store(nil)
+	if status, body := h.do(t, http.MethodGet, "/sessions/"+string(sid)+"/questions/c1", nil); status != http.StatusOK {
+		t.Fatalf("question.read once the reader recovers: %d %s", status, body)
 	}
 }

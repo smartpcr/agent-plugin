@@ -13,18 +13,23 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 // QuestionDeps are what question.read and question.reply call, looked up on
 // each request: the question service, the sessions (live ones are answered
 // into, stored ones read), the registry that tells a live interaction, and the
-// clock (nil is time.Now).
+// clock (nil is time.Now). Changed, when set, is called once a late answer is
+// journaled, so the interaction streams redraw its card; Log, when set, is told
+// every internal failure.
 type QuestionDeps struct {
 	Questions    func() (*question.Service, bool)
 	Sessions     func() (session.Service, bool)
 	Interactions func() (human.Registry, bool)
 	Now          func() time.Time
+	Changed      func()
+	Log          func(format string, args ...any)
 }
 
 // replyForm is a late answer: its text and the request id of the post.
@@ -57,11 +62,19 @@ func (d QuestionDeps) now() time.Time {
 
 // live reports whether the registry holds question id pending.
 func (d QuestionDeps) live() func(string) bool {
-	var pending []human.Item
+	var reg human.Registry
 	if d.Interactions != nil {
-		if reg, ok := d.Interactions(); ok && reg != nil {
-			pending = reg.PendingAll()
-		}
+		reg, _ = d.Interactions()
+	}
+	return pendingIn(reg)
+}
+
+// pendingIn reports whether reg (nil: none) holds the item id pending, as read
+// now.
+func pendingIn(reg human.Registry) func(string) bool {
+	var pending []human.Item
+	if reg != nil {
+		pending = reg.PendingAll()
 	}
 	return func(id string) bool {
 		return slices.ContainsFunc(pending, func(it human.Item) bool { return string(it.ID) == id })
@@ -85,15 +98,18 @@ func (d QuestionDeps) find(rq *web.Request) (QuestionItem, session.Session, web.
 		rs = live
 	} else {
 		r, release, err := svc.OpenRead(rq.Context(), sid)
-		if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
 			return QuestionItem{}, nil, unknownQuestion()
+		case err != nil:
+			return QuestionItem{}, nil, d.internal(rq, "read the session", err)
 		}
 		defer release()
 		rs = r
 	}
 	q, err := ReadQuestions(rq.Context(), rs)
 	if err != nil {
-		return QuestionItem{}, nil, &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+		return QuestionItem{}, nil, d.internal(rq, "fold the questions", err)
 	}
 	it, ok := q.ByCall(rq.Param("call"), d.now(), d.live())
 	if !ok {
@@ -112,8 +128,11 @@ func (d QuestionDeps) read(rq *web.Request) web.Response {
 
 // reply answers the question late as the request's peer on the ui channel. An
 // empty answer is question/invalid (422), a call the session never asked
-// question/unknown (404), a settled question question/reply-queued (409: its
-// card, from question.read, shows the answer). The answer's card is the reply.
+// question/unknown (404), a settled question question/reply-queued (409),
+// whose htmx answer carries the settled card out of band so the losing tab
+// shows the answer that won. Every other answer goes to question.Service.Reply,
+// so a retry of an answer whose flush failed completes it there. The answer's
+// card, folded from the log, is the reply.
 func (d QuestionDeps) reply(rq *web.Request) web.Response {
 	f := rq.Form().(*replyForm)
 	if strings.TrimSpace(f.Text) == "" {
@@ -130,21 +149,55 @@ func (d QuestionDeps) reply(rq *web.Request) web.Response {
 	switch {
 	case bad != nil:
 		return bad
-	case it.State == QuestionAnswered:
-		return questionProblem(question.ErrReplyQueued)
 	case live == nil:
 		return &web.Problem{Status: http.StatusServiceUnavailable, Key: msg.QuestionNoService, RetryAfter: 1}
 	}
 	by := human.Actor{Channel: human.Channel(Channel), Name: rq.Principal().Kind, Peer: human.PeerRef(rq.Peer().ID())}
-	if _, err := svc.Reply(rq.Context(), it.ID, by, f.Text); err != nil {
-		return questionProblem(err)
+	_, err := svc.Reply(rq.Context(), it.ID, by, f.Text)
+	if errors.Is(err, question.ErrUnknown) && it.State == QuestionAnswered {
+		err = question.ErrReplyQueued // settled in the log, unknown to the service
 	}
-	it.State, it.Outcome, it.Answer = QuestionAnswered, question.OutcomeAnswered, f.Text
+	switch {
+	case errors.Is(err, question.ErrReplyQueued):
+		p := questionProblem(err)
+		if now, _, bad := d.find(rq); bad == nil && now.State == QuestionAnswered {
+			if card, cerr := QuestionCard(rq.Env(), now, true); cerr == nil {
+				p.OOB = card
+			}
+		}
+		return p
+	case err != nil:
+		p := questionProblem(err)
+		if p.Status == http.StatusInternalServerError {
+			d.log(rq, "reply", err)
+		}
+		return p
+	}
+	if d.Changed != nil {
+		d.Changed()
+	}
+	if now, _, bad := d.find(rq); bad == nil {
+		it = now
+	} else {
+		it.State, it.Outcome, it.Answer = QuestionAnswered, question.OutcomeAnswered, f.Text
+	}
 	return web.View(questionView, questionOf(rq.Env(), it, false))
 }
 
+// internal is the 500 of a failure the request cannot name, told to Log.
+func (d QuestionDeps) internal(rq *web.Request, what string, err error) *web.Problem {
+	d.log(rq, what, err)
+	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+}
+
+func (d QuestionDeps) log(rq *web.Request, what string, err error) {
+	if d.Log != nil {
+		d.Log("%s %s: %s: %v", rq.Route(), rq.RequestID(), what, err)
+	}
+}
+
 // questionProblem maps the question service's errors (architecture.md §5.3).
-func questionProblem(err error) web.Response {
+func questionProblem(err error) *web.Problem {
 	switch {
 	case errors.Is(err, question.ErrReplyQueued):
 		return &web.Problem{Status: http.StatusConflict, Code: web.CodeReplyQueued, Key: msg.QuestionReplyQueued}
@@ -201,6 +254,12 @@ var QuestionsComponent = cordis.Define(QuestionsName, func(ctx *cordis.Context, 
 		Questions:    func() (*question.Service, bool) { return svc, true },
 		Sessions:     func() (session.Service, bool) { return sessions, true },
 		Interactions: func() (human.Registry, bool) { return human.Key.Lookup(ctx) },
+		Changed: func() {
+			if a, ok := AnswererKey.Lookup(ctx); ok && a != nil {
+				a.Touch()
+			}
+		},
+		Log: ctx.Logger().Errorf,
 	}
 	_, err = routes.Handle(ctx, QuestionRoutes(d)...)
 	return err

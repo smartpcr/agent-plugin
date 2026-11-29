@@ -1,7 +1,10 @@
 package interaction
 
 import (
+	"context"
+	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -10,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
@@ -19,7 +23,17 @@ import (
 // and the strip is then not drawn.
 type GrantSource func() (*approval.Grants, agent.Registry, bool)
 
-// Source is the "interaction" topic (stream.EventInteraction, a State class).
+// QuestionFeed opens the log a session stream folds its questions from: the
+// live session's, or with stored the stored one when it is not live. nil (and
+// no error) when there is none to read; release ends a stored read.
+type QuestionFeed func(ctx context.Context, sid session.ID, stored bool) (rs session.ReadSession, release func(), err error)
+
+// Source is SessionSource with no questions fold.
+func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
+	return SessionSource(reg, a, grants, nil)
+}
+
+// SessionSource is the "interaction" topic (stream.EventInteraction, a State class).
 // Each stream's always-on subscription sends as its baseline the whole
 // #interactions region (List): the settled items the answerer remembers and
 // every pending item of the "ui" channel in reg (on a session stream only
@@ -28,14 +42,21 @@ type GrantSource func() (*approval.Grants, agent.Registry, bool)
 // it drew as the settled row once it settles, whichever tab answered. A
 // reconnect attaches again and so replaces the region whole. A session stream
 // also draws the grant strip of the session's live incarnation and redraws it
-// on each change of the grant table.
-func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
+// on each change of the grant table. With a feed, a session stream draws its
+// questions from the questions fold over its log (flow F4b): the baseline
+// lists each one the registry no longer holds (a question restored after a
+// restart, pending, or answered) in the state the log gives it, and a question
+// answered late is redrawn answered.
+func SessionSource(reg human.Registry, a *Answerer, grants GrantSource, feed QuestionFeed) stream.Source {
 	return stream.Source{Topic: stream.EventInteraction, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
 			if sub.Key() != "" {
 				return nil
 			}
-			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]*slot{}}
+			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]*slot{}, shown: map[human.ID]QuestionState{}}
+			if sub.Session() != "" {
+				d.feed = feed
+			}
 			changed := a.Changed()
 			var grantChanged chan struct{}
 			if sub.Session() != "" && grants != nil {
@@ -80,6 +101,13 @@ type drawer struct {
 	sub   stream.Subscription
 	drawn map[human.ID]*slot
 	strip func()
+	// feed, fold and next are a session stream's questions fold: the log it
+	// reads, what it folded and the offset it reads on from. shown is the state
+	// each question was last drawn in.
+	feed  QuestionFeed
+	fold  *Questions
+	next  event.Offset
+	shown map[human.ID]QuestionState
 }
 
 // slot is one drawn item's region. sent is set by the render that writes the
@@ -117,6 +145,7 @@ func (d *drawer) root(ref agent.Ref, own session.ID) session.ID {
 // marked drawn, listed or not, so a later items appends none of them again.
 func (d *drawer) baseline() {
 	pending, settled := d.fresh()
+	qs := d.questions(true)
 	for _, r := range settled {
 		s := &slot{settled: true}
 		s.sent.Store(true)
@@ -130,8 +159,124 @@ func (d *drawer) baseline() {
 	if len(settled) > keepBaseline {
 		settled = settled[len(settled)-keepBaseline:]
 	}
-	rows := append(settled, pending...)
+	rows := d.withQuestions(append(settled, pending...), qs)
 	d.sub.Replace("#"+Container, func() (ui.SafeHTML, error) { return List(d.sub.Env(), rows) })
+}
+
+// questions is the session's questions as of now, folded on from where the
+// drawer last read: stored reads a session that is not live (a baseline), else
+// only a live one is read. nil without a feed or anything to read.
+func (d *drawer) questions(stored bool) []QuestionItem {
+	if d.feed == nil {
+		return nil
+	}
+	ctx := d.sub.Context()
+	rs, release, err := d.feed(ctx, d.sub.Session(), stored)
+	if err != nil || rs == nil {
+		return nil
+	}
+	if release != nil {
+		defer release()
+	}
+	if d.fold == nil {
+		d.fold = NewQuestions(d.sub.Session())
+	}
+	for n := rs.Len(); d.next < n; {
+		evs, err := rs.Read(ctx, d.next, 256)
+		if err != nil || len(evs) == 0 {
+			break
+		}
+		for _, ev := range evs {
+			d.fold.Apply(ev)
+		}
+		d.next += event.Offset(len(evs))
+	}
+	return d.fold.Items(time.Now(), pendingIn(d.reg))
+}
+
+// withQuestions lays the questions fold over a baseline's rows: a question the
+// log has answered is drawn answered whatever the answerer remembers, and each
+// question the registry no longer holds and rows lack (restored after a
+// restart) is listed first, pending or answered (at most keepBaseline of
+// those answered, the latest).
+func (d *drawer) withQuestions(rows []Row, qs []QuestionItem) []Row {
+	if qs == nil {
+		return rows
+	}
+	byID := map[human.ID]QuestionItem{}
+	for _, q := range qs {
+		byID[human.ID(q.ID)] = q
+	}
+	for i, r := range rows {
+		q, ok := byID[r.Item.ID]
+		if !ok {
+			continue
+		}
+		switch _, late := lateQuestion(r.Item, r.Why); {
+		case q.State == QuestionAnswered:
+			rows[i] = Row{Item: r.Item, Settled: true, Question: &q}
+		case r.Settled && late:
+			q.State = QuestionPending
+			rows[i].Question = &q
+		}
+		d.shown[r.Item.ID] = rowState(rows[i])
+	}
+	var early []Row
+	answered := 0
+	for i := len(qs) - 1; i >= 0; i-- {
+		q, id := qs[i], human.ID(qs[i].ID)
+		if _, drawn := d.drawn[id]; drawn || q.State == QuestionOpen {
+			continue
+		}
+		if q.State == QuestionAnswered {
+			if answered++; answered > keepBaseline {
+				continue
+			}
+		}
+		s := &slot{settled: true}
+		s.sent.Store(true)
+		d.drawn[id], d.shown[id] = s, q.State
+		early = append(early, Row{Item: Item{ID: id, Kind: human.KindQuestion, Call: q.Call, Session: q.Session, Text: q.Text}, Settled: true, Question: &q})
+	}
+	slices.Reverse(early)
+	return append(early, rows...)
+}
+
+// rowState is the state a question's row is drawn in.
+func rowState(r Row) QuestionState {
+	switch _, late := lateQuestion(r.Item, r.Why); {
+	case r.Question != nil:
+		return r.Question.State
+	case r.Settled && late:
+		return QuestionPending
+	case r.Settled:
+		return QuestionAnswered
+	}
+	return QuestionOpen
+}
+
+// syncQuestions draws what the questions fold changed since the drawer last
+// drew: a question answered (late) is redrawn answered, and one past its
+// deadline the drawer never drew is appended pending (answered, when it is).
+// An open one, or a pending one before its deadline, is the registry's to draw.
+func (d *drawer) syncQuestions(qs []QuestionItem) {
+	now := time.Now()
+	for _, q := range qs {
+		id, q := human.ID(q.ID), q
+		s, drawn := d.drawn[id]
+		switch {
+		case !drawn && (q.State == QuestionAnswered ||
+			(q.State == QuestionPending && !q.Deadline.IsZero() && !now.Before(q.Deadline))):
+			s = &slot{settled: true}
+			d.drawn[id] = s
+		case drawn && q.State == QuestionAnswered && d.shown[id] != QuestionAnswered:
+			s.settled = true
+		default:
+			continue
+		}
+		d.shown[id] = q.State
+		d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return lateCard(d.sub.Env(), q, !s.sent.Swap(true)) })
+	}
 }
 
 // keepBaseline is the most settled rows a baseline lists.
@@ -185,6 +330,7 @@ func (d *drawer) items() {
 	for _, r := range pending {
 		b, s := r.Item, &slot{}
 		d.drawn[b.ID] = s
+		d.mark(r)
 		d.sub.Replace("#"+Region(b.ID), func() (ui.SafeHTML, error) {
 			s.sent.Store(true)
 			return Pending(d.sub.Env(), b)
@@ -194,6 +340,7 @@ func (d *drawer) items() {
 		id, why, s := r.Item.ID, r.Why, &slot{settled: true}
 		s.sent.Store(true)
 		d.drawn[id] = s
+		d.mark(r)
 		if q, ok := lateQuestion(r.Item, why); ok {
 			d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) { return lateCard(d.sub.Env(), q, true) })
 			continue
@@ -206,6 +353,7 @@ func (d *drawer) items() {
 		}
 		if it, settled, why, _ := d.a.Lookup(id); settled {
 			s.settled = true
+			d.mark(Row{Item: it, Settled: true, Why: why})
 			if q, ok := lateQuestion(it, why); ok {
 				d.sub.Replace("#"+Region(id), func() (ui.SafeHTML, error) {
 					return lateCard(d.sub.Env(), q, !s.sent.Swap(true))
@@ -216,6 +364,14 @@ func (d *drawer) items() {
 				return Settled(d.sub.Env(), id, why, !s.sent.Swap(true))
 			})
 		}
+	}
+	d.syncQuestions(d.questions(false))
+}
+
+// mark notes the state a question's row r was drawn in.
+func (d *drawer) mark(r Row) {
+	if r.Item.Kind == human.KindQuestion {
+		d.shown[r.Item.ID] = rowState(r)
 	}
 }
 
@@ -251,15 +407,35 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := reg.RegisterAnswerer(ctx, Channel, a); err != nil {
 		return err
 	}
-	return hub.Register(ctx, Source(reg, a, func() (*approval.Grants, agent.Registry, bool) {
+	if _, err := AnswererKey.Provide(ctx, a); err != nil {
+		return err
+	}
+	feed := func(rctx context.Context, sid session.ID, stored bool) (session.ReadSession, func(), error) {
+		svc, ok := session.Key.Lookup(ctx)
+		if !ok || svc == nil {
+			return nil, nil, nil
+		}
+		if s, ok := svc.Get(sid); ok {
+			return s, nil, nil
+		}
+		if !stored {
+			return nil, nil, nil
+		}
+		return svc.OpenRead(rctx, sid)
+	}
+	return hub.Register(ctx, SessionSource(reg, a, func() (*approval.Grants, agent.Registry, bool) {
 		svc, ok := approval.Key.Lookup(ctx)
 		if !ok || svc == nil || svc.Grants() == nil {
 			return nil, nil, false
 		}
 		agents, ok := agent.Agents.Lookup(ctx)
 		return svc.Grants(), agents, ok && agents != nil
-	}))
+	}, feed))
 }, cordis.WithInject(human.Key.Name(), stream.Key.Name()))
+
+// AnswererKey is the "ui" answerer ui.interaction registers, so question.reply
+// can signal a late answer to its streams (Touch).
+var AnswererKey = cordis.NewServiceKey[*Answerer]("ui.interaction.answerer")
 
 // GrantsComponent is ui.interaction.grants: it registers GrantDef with the
 // tree's transcript service (C79), so each grant/created and grant/ended is

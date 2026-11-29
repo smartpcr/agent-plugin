@@ -181,10 +181,13 @@ func pendingOf(env ui.Req, it Item) pendingData {
 }
 
 // Row is one item of the interaction region: pending, or settled for Why.
+// Question, when set, is the question the row draws as its card, in the state
+// the questions fold gives it.
 type Row struct {
-	Item    Item
-	Settled bool
-	Why     human.Reason
+	Item     Item
+	Settled  bool
+	Why      human.Reason
+	Question *QuestionItem
 }
 
 // List is the whole interaction region: #interactions replaced with rows, each
@@ -194,7 +197,10 @@ type Row struct {
 func List(env ui.Req, rows []Row) (ui.SafeHTML, error) {
 	var d listData
 	for _, r := range rows {
-		if q, ok := lateQuestion(r.Item, r.Why); ok && r.Settled {
+		if r.Question != nil {
+			c := questionOf(env, *r.Question, false)
+			d.Rows = append(d.Rows, rowData{Question: &c})
+		} else if q, ok := lateQuestion(r.Item, r.Why); ok && r.Settled {
 			c := questionOf(env, q, false)
 			d.Rows = append(d.Rows, rowData{Question: &c})
 		} else if r.Settled {

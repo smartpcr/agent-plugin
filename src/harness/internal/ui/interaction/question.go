@@ -164,9 +164,10 @@ func QuestionCard(env ui.Req, it QuestionItem, oob bool) (ui.SafeHTML, error) {
 	return questionView.HTML(env, questionOf(env, it, oob))
 }
 
-// lateCard is the pending card of a question whose interaction ended at its
-// deadline, drawn by a stream: a replacement of its form, or, when that form
-// never reached the tab (appendRow), appended to #interactions in its place.
+// lateCard is a question's card drawn by a stream, pending (its interaction
+// ended at its deadline) or answered (late): a replacement of its region, or,
+// when the region never reached the tab (appendRow), appended to #interactions
+// in its place.
 func lateCard(env ui.Req, it QuestionItem, appendRow bool) (ui.SafeHTML, error) {
 	d := questionOf(env, it, !appendRow)
 	d.Append = appendRow

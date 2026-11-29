@@ -3,6 +3,7 @@ package interaction_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
@@ -113,6 +115,7 @@ func (a *stubAgent) Send(_ context.Context, _ agent.List, m agent.InboxMessage) 
 type host struct {
 	root     *cordis.Context
 	st       *sqlite.Store
+	path     string
 	origin   string
 	hub      stream.Hub
 	reg      *counting
@@ -123,6 +126,39 @@ type host struct {
 	dir      string
 	via      map[session.ID]agent.Ref
 	decided  chan approval.Decision
+	// handles are the agents live created; flushFails fails the next inbox
+	// flushes; readErr, when set, fails every stored-session read
+	// (session.Service.OpenRead) the routes make.
+	handles    map[session.ID]agent.Handle
+	flushFails atomic.Int32
+	readErr    atomic.Pointer[error]
+}
+
+// flakyInbox is an inbox log whose flush fails while h.flushFails is above 0.
+type flakyInbox struct {
+	session.Handle
+	h *host
+}
+
+func (f flakyInbox) Flush(ctx context.Context) (event.Offset, error) {
+	if f.h.flushFails.Add(-1) >= 0 {
+		return 0, errors.New("flush failed")
+	}
+	f.h.flushFails.Store(0)
+	return f.Handle.Flush(ctx)
+}
+
+// readFaults is the sessions whose OpenRead fails with h.readErr when it is set.
+type readFaults struct {
+	session.Service
+	h *host
+}
+
+func (r readFaults) OpenRead(ctx context.Context, id session.ID) (session.ReadSession, func(), error) {
+	if err := r.h.readErr.Load(); err != nil {
+		return nil, nil, *err
+	}
+	return r.Service.OpenRead(ctx, id)
 }
 
 func start(t *testing.T, path, dir string) *host {
@@ -133,8 +169,8 @@ func start(t *testing.T, path, dir string) *host {
 	}
 	r := cordis.New()
 	r.Loggers().ClearExporters()
-	h := &host{root: r, st: st, reg: &counting{Registry: human.New()}, grants: approval.NewGrants(), dir: dir,
-		via: map[session.ID]agent.Ref{}, decided: make(chan approval.Decision, 16)}
+	h := &host{root: r, st: st, path: path, reg: &counting{Registry: human.New()}, grants: approval.NewGrants(), dir: dir,
+		via: map[session.ID]agent.Ref{}, decided: make(chan approval.Decision, 16), handles: map[session.ID]agent.Handle{}}
 	t.Cleanup(h.stop)
 	h.sessions = session.NewService(r, st, session.Config{})
 	h.approval = approval.New(approval.Config{Registry: h.reg, Grants: h.grants})
@@ -163,7 +199,7 @@ func start(t *testing.T, path, dir string) *host {
 		if _, err := h.reg.Bind(sc.Ctx(), ref, b); err != nil {
 			return nil, err
 		}
-		in, err := agent.OpenInbox(bg, s)
+		in, err := agent.OpenInbox(bg, flakyInbox{Handle: s, h: h})
 		if err != nil {
 			return nil, err
 		}
@@ -208,7 +244,10 @@ func start(t *testing.T, path, dir string) *host {
 	apply("services", func(ctx *cordis.Context) error {
 		for _, p := range []func() error{
 			func() error { _, err := session.StoreKey.Provide(ctx, st); return err },
-			func() error { _, err := session.Key.Provide(ctx, h.sessions); return err },
+			func() error {
+				_, err := session.Key.Provide(ctx, session.Service(readFaults{Service: h.sessions, h: h}))
+				return err
+			},
 			func() error { _, err := agent.Agents.Provide(ctx, h.agents); return err },
 			func() error { _, err := human.Key.Provide(ctx, human.Registry(h.reg)); return err },
 			func() error { _, err := approval.Key.Provide(ctx, h.approval); return err },
@@ -260,9 +299,11 @@ func (h *host) stop() {
 // live is the agent of sid, created and bound by the factory.
 func (h *host) live(t *testing.T, sid session.ID) (agent.Ref, session.Session) {
 	t.Helper()
-	if _, err := h.agents.Create(h.root, agent.CreateOptions{Session: sid}); err != nil {
+	hd, err := h.agents.Create(h.root, agent.CreateOptions{Session: sid})
+	if err != nil {
 		t.Fatal(err)
 	}
+	h.handles[sid] = hd
 	a, ok := h.agents.Get(sid)
 	if !ok {
 		t.Fatalf("no live agent of %s", sid)

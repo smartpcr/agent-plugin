@@ -20,14 +20,15 @@ type Sessions interface {
 // agent is created (a new or resumed incarnation) its session's log is read once
 // and Restore reopens every question the log leaves unanswered, over the
 // agent's own inbox, so a late Reply becomes one message of that incarnation; a
-// failed read fails the creation. When an agent is disposed the questions
-// restored for its session are forgotten here (the log keeps them), so the next
-// resume restores them over the new incarnation's inbox. The returned handles
+// failed read fails the creation. When an agent is disposed, or a newer
+// incarnation of its session is created, the questions held for its older
+// incarnations are retired here (the log keeps them), so the next resume
+// restores them over the new incarnation's inbox. The returned handles
 // unbind.
 func (s *Service) Bind(root *cordis.Context, sessions Sessions) ([]*cordis.EffectHandle, error) {
 	created, err := agent.Created.On(root, func(_ *cordis.Context, n agent.CreatedNotice) error {
 		ref := n.Agent.Ref()
-		s.forget(ref.Session)
+		s.retire(ref.Session, ref.Incarnation)
 		inbox, ok := agent.InboxOf(n.Agent)
 		if !ok {
 			return nil
@@ -43,7 +44,7 @@ func (s *Service) Bind(root *cordis.Context, sessions Sessions) ([]*cordis.Effec
 		return nil, err
 	}
 	disposed, err := agent.Disposed.On(root, func(_ *cordis.Context, n agent.DisposedNotice) error {
-		s.forget(n.Ref.Session)
+		s.retire(n.Ref.Session, n.Ref.Incarnation+1)
 		return nil
 	})
 	if err != nil {
@@ -53,14 +54,32 @@ func (s *Service) Bind(root *cordis.Context, sessions Sessions) ([]*cordis.Effec
 	return []*cordis.EffectHandle{created, disposed}, nil
 }
 
-// forget drops the restored questions of sid that no reply is settling: they
-// hold the log and inbox of an incarnation that is gone.
-func (s *Service) forget(sid session.ID) {
+// retire drops the questions of sid held for an incarnation before the given
+// one, which no reply is settling: asked by it (Ask) or restored over its inbox,
+// they hold the log and inbox of an incarnation that is gone. An asked one's
+// interaction is withdrawn, and its waiting call, if any, told pending; an
+// answer of theirs whose flush failed is no longer completed here. The log keeps
+// every one, so the next Restore reopens them over the new inbox.
+func (s *Service) retire(sid session.ID, before uint64) {
+	gone := func(ref agent.Ref) bool { return ref.Session == sid && ref.Incarnation < before }
+	var cancels []context.CancelFunc
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for id, o := range s.open {
-		if o.cancel == nil && !o.settling && o.q.Agent.Session == sid {
-			delete(s.open, id)
+		if o.settling || !gone(o.q.Agent) {
+			continue
 		}
+		delete(s.open, id)
+		if o.cancel != nil {
+			cancels = append(cancels, o.cancel)
+		}
+	}
+	for id, u := range s.unsynced {
+		if gone(u.ref) {
+			delete(s.unsynced, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
 	}
 }
