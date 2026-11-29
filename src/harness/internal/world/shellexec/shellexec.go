@@ -43,7 +43,7 @@ const (
 )
 
 // Reasons lists every reason this package declares.
-var Reasons = []herr.Reason{ReasonBadRequest, ReasonNotFound, ReasonBadConfig, ReasonScript, ReasonTimedOut, ReasonStopped}
+var Reasons = []herr.Reason{ReasonBadRequest, ReasonNotFound, ReasonBadConfig, ReasonBadLimits, ReasonScript, ReasonTimedOut, ReasonStopped}
 
 // ErrTimedOut is the cause recorded when a command's timeout passes; ErrStopped
 // when Execution.Stop is called without a cause.
@@ -83,8 +83,8 @@ const (
 
 // Limits are a dialect's budgets: the default and the largest timeout, the bytes
 // of each stream's tail kept in memory, the cap of each stream's spill file, the
-// stop ladder's grace, and the bound on draining the streams after the shell
-// exits.
+// stop ladder's grace, the bound on draining the streams after the shell
+// exits, and the resource caps every command's tree runs under.
 type Limits struct {
 	Timeout    time.Duration
 	MaxTimeout time.Duration
@@ -92,6 +92,9 @@ type Limits struct {
 	SpillBytes int64
 	Grace      time.Duration
 	Drain      time.Duration
+	// Resources are the tree owner's caps (Spec.Limits); zero is none and has
+	// no default.
+	Resources Resources
 }
 
 // WithDefaults fills every zero field with its default.
@@ -117,7 +120,8 @@ func (l Limits) WithDefaults() Limits {
 	return l
 }
 
-// Validate refuses negative budgets and a default timeout above the cap.
+// Validate refuses negative budgets and a default timeout above the cap
+// (ReasonBadConfig), and negative resource caps (ReasonBadLimits).
 func (l Limits) Validate() error {
 	switch {
 	case l.Timeout < 0, l.MaxTimeout < 0, l.TailBytes < 0, l.SpillBytes < 0, l.Grace < 0, l.Drain < 0:
@@ -125,7 +129,7 @@ func (l Limits) Validate() error {
 	case l.MaxTimeout > 0 && l.Timeout > l.MaxTimeout:
 		return herr.Newf(ReasonBadConfig, "the default timeout %s is above the cap %s", l.Timeout, l.MaxTimeout)
 	}
-	return nil
+	return l.Resources.Validate()
 }
 
 // Request is one command to run.
