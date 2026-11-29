@@ -5,6 +5,7 @@ agent.presets       A02   agentpreset.Config       agent.presets                
 agent.registry      A02   -                        agent.agents                                     -     all
 boot.logging        A21   logging.Config           -                                                -     all
 cli.headless        A24   headless.Config          human.interactions,human.approval,human.command  -     all
+dirbrowse.local     A18   dirbrowse.Config         dirbrowse                                        -     all
 fs.local            A08   local.Options            fs                                               -     all
 fs.ops              A08   -                        fs.ops                                           -     all
 host.access         A18   -                        host.access                                      -     all

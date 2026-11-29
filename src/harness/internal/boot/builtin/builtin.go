@@ -15,6 +15,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
+	dirlocal "github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -75,6 +77,14 @@ func Host() []catalog.Item {
 		{Name: hostlaunch.Name, Component: hostlaunch.Component, Config: reflect.TypeFor[hostlaunch.Config](), Provides: []string{hostlaunch.Key.Name()}},
 		{Name: access.Name, Component: access.Component, Provides: []string{access.Key.Name()}},
 		{Name: stream.Name, Component: stream.Component, Provides: []string{stream.Key.Name()}},
+	}
+}
+
+// Dirbrowse is the dirbrowse family's items: the host's directory browser over the
+// OS filesystem, which the web profile mounts.
+func Dirbrowse() []catalog.Item {
+	return []catalog.Item{
+		{Name: dirlocal.Name, Component: dirlocal.Component, Config: reflect.TypeFor[dirbrowse.Config](), Provides: []string{dirbrowse.Key.Name()}},
 	}
 }
 
@@ -206,7 +216,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), LLM(), Tools(), FS(), Sandbox(), Human(), Permission(), Wire(), CLI(), Storage(), UI()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), LLM(), Tools(), FS(), Sandbox(), Human(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
