@@ -411,3 +411,39 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-20-keyboard-widgets-and-region-layout-$(image)
+
+  - job: gallery_and_golden_pins
+    displayName: DH-S-20 gallery and golden pins
+    timeoutInMinutes: 30
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_20_ui_shell_and_design_system_gallery_and_golden_pins$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-20-gallery-and-golden-pins.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Gallery_pins_every_partial Gallery_absent_from_the_product_profile; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_gallery_and_golden_pins/$s (" "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+        displayName: Gallery and golden pins (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-20-gallery-and-golden-pins-$(image)
