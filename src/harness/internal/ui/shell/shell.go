@@ -23,7 +23,6 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -134,7 +133,6 @@ type shell struct {
 	tabID   func() string
 	log     func(format string, args ...any)
 	giveUp  int
-	window  time.Duration
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -163,15 +161,10 @@ func WithLog(log func(format string, args ...any)) Option { return func(s *shell
 // web.DefaultReconnectGiveUp. Component takes the route table's.
 func WithReconnectGiveUp(n int) Option { return func(s *shell) { s.giveUp = n } }
 
-// WithReconnectWindow sets the longest Retry-After host.web gives a refused
-// stream (web.Config.ReconnectWindow), drawn as data-retry-after-max; by default
-// web.DefaultReconnectWindow. Component takes the route table's.
-func WithReconnectWindow(d time.Duration) Option { return func(s *shell) { s.window = d } }
-
 // New returns an empty shell.
 func New(opts ...Option) Shell {
 	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID,
-		log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, window: web.DefaultReconnectWindow, changed: make(chan struct{})}
+		log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
 	}
@@ -417,7 +410,6 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	aside := Scope{Session: p.Session, Key: rq.Side}
 	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
 	ind.Hidden = true
-	ind.RetryMax = s.window.Milliseconds()
 	state, err := ind.HTML(rq)
 	if err != nil {
 		return err
@@ -472,7 +464,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	log := ctx.Logger()
 	cfg := routes.Config()
-	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithReconnectWindow(cfg.ReconnectWindow))
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

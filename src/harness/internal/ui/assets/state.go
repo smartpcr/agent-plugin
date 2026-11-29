@@ -46,16 +46,13 @@ var labels = map[State]msg.Key{
 // Indicator is what #ui-state is drawn from: the state shown, the shell's
 // composition epoch, the reconnect plan the script reads and whether it is hidden
 // (a page drawn for script: the stream script reveals it when it starts, so a
-// page without script never claims a connection). RetryMax, in milliseconds and
-// drawn only when set, is the longest Retry-After a refused stream can carry: the
-// script waits it when the browser does not report the refusal's own.
+// page without script never claims a connection).
 type Indicator struct {
-	State    State
-	Epoch    uint64
-	GiveUp   int
-	Plan     string
-	RetryMax int64
-	Hidden   bool
+	State  State
+	Epoch  uint64
+	GiveUp int
+	Plan   string
+	Hidden bool
 }
 
 // NewIndicator is the indicator for giveUp attempts in state s, its plan from
@@ -77,7 +74,7 @@ type indicatorData struct {
 
 var views = template.Must(ui.Template("assets").Parse(`{{define "assets.state"}}` +
 	`<div id="ui-state" role="status" aria-live="polite" aria-label="{{t "ui.state.label"}}" data-state="{{.State}}" data-epoch="{{.Epoch}}"` +
-	` data-reconnect-delays="{{.Plan}}" data-reconnect-give-up="{{.GiveUp}}"{{if .RetryMax}} data-retry-after-max="{{.RetryMax}}"{{end}}{{if .Hidden}} hidden{{end}}>` +
+	` data-reconnect-delays="{{.Plan}}" data-reconnect-give-up="{{.GiveUp}}"{{if .Hidden}} hidden{{end}}>` +
 	`{{range .Items}}<span class="ui-state-label" data-ui-state="{{.State}}"{{if not .Current}} hidden{{end}}>{{t .Label}}</span>{{end}}` +
 	`<button type="button" class="ui-state-retry" data-ui-retry{{if ne .State "stalled"}} hidden{{end}}>{{t "ui.state.retry"}}</button>` +
 	`</div>{{end}}`))

@@ -10,9 +10,14 @@ import (
 
 // streamed are the regions a shell event redraws, each with the element of the
 // layout it fills. #notices keeps the notices htmx appends beside the region's,
-// and #header its title.
-var streamed = []struct{ region, id string }{
-	{RegionNotices, "shell-notices"}, {RegionNav, "nav"}, {RegionHeader, "shell-header"},
+// and #header its title. The keyed aside is drawn for the side tab the stream's
+// URL names (side=, which the stream script copies from the page's URL).
+var streamed = []struct {
+	region, id string
+	keyed      bool
+}{
+	{RegionNotices, "shell-notices", false}, {RegionNav, "nav", false}, {RegionHeader, "shell-header", false},
+	{RegionAside, "aside", true},
 }
 
 type oob struct {
@@ -25,7 +30,7 @@ var oobView = ui.Register[oob]("shell.oob", template.Must(ui.Template("shell.oob
 	`{{define "shell.oob"}}<div id="{{.ID}}" hx-swap-oob="innerHTML" data-shell-epoch="{{.Epoch}}">{{.Inner.HTML}}</div>{{end}}`)))
 
 // Source is the shell's stream topic (stream.EventShell, a State class): each
-// stream's always-on subscription draws #notices, #nav and #header's controls
+// stream's always-on subscription draws #notices, #nav, #header's controls and #aside
 // when it opens, and again on every change of the shell's Epoch, one shell event
 // per region carrying the epoch it was drawn at. A page composed before a
 // component loaded or unloaded so catches up without a reload, and a reconnect
@@ -56,8 +61,11 @@ func Source(s Shell) stream.Source {
 // redraw replaces every streamed region of sub; each draws when it is written,
 // so the latest composition wins.
 func redraw(s Shell, sub stream.Subscription) {
-	sc := Scope{Session: string(sub.Session())}
 	for _, r := range streamed {
+		sc := Scope{Session: string(sub.Session())}
+		if r.keyed {
+			sc.Key = sub.Env().Side
+		}
 		sub.Replace("#"+r.id, func() (ui.SafeHTML, error) {
 			inner := s.RenderRegion(sub.Context(), sub.Env(), r.region, sc, ui.SafeHTML{})
 			return oobView.HTML(sub.Env(), oob{ID: r.id, Epoch: s.Epoch(), Inner: inner})

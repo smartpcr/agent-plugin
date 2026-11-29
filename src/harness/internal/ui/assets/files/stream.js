@@ -26,11 +26,11 @@
     .filter((n) => Number.isFinite(n) && n >= 0);
   const declared = parseInt(ui.dataset.reconnectGiveUp || '', 10);
   const giveUp = Number.isFinite(declared) && declared >= 0 ? Math.min(declared, delays.length) : delays.length;
-  // A refused stream (429, 503) is retried no sooner than its Retry-After.
-  // EventSource exposes no header, so host.web repeats it as Server-Timing
-  // retry-after, read from the request's resource timing; until that reports,
-  // or where the browser has none, the longest host.web gives is waited.
-  const retryMax = Math.max(parseInt(ui.dataset.retryAfterMax || '', 10) || 0, 0);
+  // A refused stream (429, 503) waits the plan's longest delay, which covers any
+  // Retry-After host.web gives a stream (operator decision retry-after-eventsource):
+  // EventSource exposes no status or header, so a refusal is read from the
+  // request's resource timing (refused, below).
+  const longest = delays.length ? Math.max(...delays) : 0;
   const session = body.dataset.session || '';
   const tab = tabId();
   const applied = ['session', 'live', 'interaction', 'shell', 'view', 'notice'];
@@ -41,9 +41,11 @@
   let timer = 0;
   let lastId = null;
   let state = '';
-  let attempt = null; // { href, start, entry } of the stream last requested
-  let waiting = null; // { attempt, planned, at } while a refusal's wait is unknown
+  let attempt = null; // { href, start } of the stream last requested
+  let waiting = null; // { attempt, at } while a failed attempt's status is unknown
   let pendingReset = false; // #main could not be refetched; the next stream retries
+  let resetGen = 0; // the reset in flight; an older one's answer is dropped
+  let resetAbort = null;
 
   function tabId() {
     try {
@@ -78,6 +80,11 @@
 
   function streamURL() {
     const q = new URLSearchParams({ tab });
+    // The shell event draws the keyed aside for the page's side tab.
+    const side = new URLSearchParams(location.search).get('side');
+    if (side) {
+      q.set('side', side);
+    }
     if (!session) {
       return '/events?' + q;
     }
@@ -91,6 +98,11 @@
   function close() {
     clearTimeout(timer);
     waiting = null;
+    resetGen++;
+    if (resetAbort) {
+      resetAbort.abort();
+      resetAbort = null;
+    }
     if (es) {
       es.close();
       es = null;
@@ -108,7 +120,7 @@
     }
     opened = false;
     const url = streamURL();
-    attempt = { href: new URL(url, location.href).href, start: now(), entry: null };
+    attempt = { href: new URL(url, location.href).href, start: now() };
     const src = new EventSource(url);
     es = src;
     src.onopen = () => {
@@ -177,39 +189,41 @@
     const planned = delays[retries];
     retries++;
     show('reconnecting');
-    const told = opened ? 0 : refusal(attempt);
-    if (told < 0) {
-      waiting = { attempt, planned, at: now() };
+    const status = opened ? 0 : refusal(attempt);
+    if (status < 0) {
+      waiting = { attempt, at: now() };
     }
-    timer = setTimeout(connect, Math.max(planned, told < 0 ? retryMax : told));
+    timer = setTimeout(connect, status > 0 ? Math.max(planned, longest) : planned);
   }
 
   function now() {
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
   }
 
-  // refusal is the Retry-After, in ms, of the stream request a (0 when it
-  // carried none), or -1 while the browser has not reported one it may carry.
+  // refused is 1 when the timing entry e is of a refused stream request, 0 when
+  // not, -1 when it does not tell. Where the browser gives the status it is a
+  // 429 or 503; Chromium reports 0 for a request EventSource failed, and there
+  // one that the server answered (responseStart) without the stream opening is
+  // taken as refused, while a network failure has no response.
+  function refused(e) {
+    if (e.responseStatus) {
+      return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
+    }
+    return e.responseStart > 0 ? 1 : -1;
+  }
+
+  // refusal is refused for the stream request a, or -1 while the browser has
+  // not reported its timing.
   function refusal(a) {
-    let entry = a.entry;
-    if (!entry && window.performance && typeof performance.getEntriesByName === 'function') {
-      entry = performance.getEntriesByName(a.href, 'resource').filter((e) => e.startTime >= a.start).pop();
+    if (!window.performance || typeof performance.getEntriesByName !== 'function') {
+      return -1;
     }
-    return entry ? toldBy(entry) : -1;
+    const entry = performance.getEntriesByName(a.href, 'resource').filter((e) => e.startTime >= a.start).pop();
+    return entry ? refused(entry) : -1;
   }
 
-  function toldBy(entry) {
-    for (const t of entry.serverTiming || []) {
-      if (t.name === 'retry-after') {
-        return Math.max(t.duration, 0);
-      }
-    }
-    const status = entry.responseStatus;
-    return status === undefined || status === 0 || status === 429 || status === 503 ? -1 : 0;
-  }
-
-  // A stream request's timing usually reports after its error: the wait then
-  // set, the longest Retry-After, is shortened to the one the response carried.
+  // A stream request's timing may report after its error: a refusal found then
+  // extends the wait already set to the plan's longest delay.
   function observe() {
     if (typeof window.PerformanceObserver !== 'function') {
       return;
@@ -217,21 +231,19 @@
     try {
       new PerformanceObserver((list) => {
         for (const e of list.getEntries()) {
-          if (!attempt || e.name !== attempt.href || e.startTime < attempt.start) {
+          const w = waiting;
+          if (!w || e.name !== w.attempt.href || e.startTime < w.attempt.start) {
             continue;
           }
-          attempt.entry = e;
-          const w = waiting;
-          const told = w && w.attempt === attempt ? toldBy(e) : -1;
-          if (told >= 0) {
-            waiting = null;
+          waiting = null;
+          if (refused(e) > 0) {
             clearTimeout(timer);
-            timer = setTimeout(connect, Math.max(Math.max(w.planned, told) - (now() - w.at), 0));
+            timer = setTimeout(connect, Math.max(longest - (now() - w.at), 0));
           }
         }
       }).observe({ type: 'resource' });
     } catch (e) {
-      // no resource timing: refusals wait the longest Retry-After
+      // no resource timing: a refusal waits the plan's own delay
     }
   }
 
@@ -292,12 +304,21 @@
   }
 
   // reset refetches #main: the stream could not resume from this page's cursor.
-  // The composer keeps its unsent text. A refetch that fails leaves #main stale,
-  // so it is never shown live: the stream is dropped and counted as a failed
-  // attempt, and the next stream that opens refetches again (stalled once the
-  // plan is spent, as for any other failure).
+  // The composer keeps its unsent text. Only the latest reset of the open stream
+  // may touch #main: a newer reset or a closed stream aborts the fetch, and an
+  // answer that still arrives is dropped before any change. A refetch that fails,
+  // in the network or while applied, leaves #main stale, so it is never shown
+  // live: the stream is dropped and counted as a failed attempt, and the next
+  // stream that opens refetches again (stalled once the plan is spent).
   function reset() {
     const src = es;
+    const gen = ++resetGen;
+    if (resetAbort) {
+      resetAbort.abort();
+    }
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    resetAbort = ctl;
+    const current = () => gen === resetGen && es === src;
     pendingReset = true;
     show('reset');
     const main = document.getElementById('main');
@@ -307,22 +328,31 @@
       return;
     }
     fetch(location.pathname + location.search, {
-      headers: { 'HX-Request': 'true', 'X-Dsh-Tab': tab }, credentials: 'same-origin', cache: 'no-store'
+      headers: { 'HX-Request': 'true', 'X-Dsh-Tab': tab }, credentials: 'same-origin', cache: 'no-store',
+      signal: ctl ? ctl.signal : undefined
     }).then((r) => (r.ok ? r.text() : Promise.reject(new Error('reset: ' + r.status))))
       .then((html) => {
+        if (!current()) {
+          return false;
+        }
         const keep = drafts(main);
         main.replaceChildren(...parse(html).childNodes);
         if (window.htmx && typeof window.htmx.process === 'function') {
           window.htmx.process(main);
         }
         keep();
-        if (es === src && state === 'reset') {
+        return true;
+      })
+      .then((applied) => {
+        if (applied && current() && state === 'reset') {
+          resetAbort = null;
           pendingReset = false;
           retries = 0;
           show('live');
         }
-      }, () => {
-        if (es === src && state === 'reset') {
+      })
+      .catch(() => {
+        if (current() && state === 'reset') {
           failed();
         }
       });

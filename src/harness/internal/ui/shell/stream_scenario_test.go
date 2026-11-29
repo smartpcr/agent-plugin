@@ -36,7 +36,7 @@ import (
 // shell's source are the real ones, served by httptest behind faults, which
 // stands where the plan names testkit/faultserver (a model-provider fault
 // server, with no pass-through): it counts the stream requests and ends,
-// refuses or parks them, and can fail the reset's refetch of #main.
+// refuses, parks or resets them, and can fail or hold the reset's refetch of #main.
 
 // composer stands in for the session page's composer (a later stage): a field
 // the server draws in #main, so a draft must survive #main being redrawn.
@@ -61,16 +61,21 @@ const spy = `(() => {
   });
 })();`
 
-// noTiming removes resource timing, so no refusal reports its Retry-After.
-const noTiming = `window.PerformanceObserver = undefined; performance.getEntriesByName = () => [];`
-
 type faults struct {
 	next    http.Handler
 	mu      sync.Mutex
-	at      []time.Time // each stream request's arrival
-	queue   []string    // the next stream requests' modes, then mode
-	mode    string      // "end", "pass", "park", "429" (with Server-Timing), "429-bare"
-	refetch int         // the status of the reset's refetch of the session page; 0 serves it
+	at      []time.Time   // each stream request's arrival
+	queue   []string      // the next stream requests' modes, then mode
+	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-end", "drop"
+	refetch int           // the status of the reset's refetch of the session page; 0 serves it
+	hold    chan struct{} // when set, the first refetch waits for it to close
+	partial int           // refetches of #main so far; the first draws snap old, later ones new
+}
+
+func (f *faults) partials() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.partial
 }
 
 func (f *faults) set(mode string, queue ...string) {
@@ -95,19 +100,37 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		switch mode {
-		case "end", "park":
+		case "end", "park", "open", "reset", "reset-end":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
-			if mode == "park" {
+			switch mode {
+			case "park":
 				_, _ = fmt.Fprint(w, "event: park\ndata: \n\n")
+			case "reset", "reset-end":
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n")
+			}
+			w.(http.Flusher).Flush()
+			switch mode {
+			case "open", "reset":
+				<-r.Context().Done()
+			case "reset-end": // ends once its reset's refetch is under way
+				for f.partials() == 0 && r.Context().Err() == nil {
+					time.Sleep(5 * time.Millisecond)
+				}
 			}
 			return
-		case "429", "429-bare":
-			w.Header().Set("Retry-After", "1")
-			if mode == "429" {
-				w.Header().Set("Server-Timing", "retry-after;dur=1000")
+		case "drop": // no response: a network failure
+			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = c.Close()
 			}
-			http.Error(w, "busy", http.StatusTooManyRequests)
+			return
+		case "429", "503":
+			w.Header().Set("Retry-After", "1")
+			code := http.StatusTooManyRequests
+			if mode == "503" {
+				code = http.StatusServiceUnavailable
+			}
+			http.Error(w, "busy", code)
 			return
 		}
 	}
@@ -116,9 +139,24 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	refetch := f.refetch
-	f.mu.Unlock()
+	refetch, hold := f.refetch, f.hold
 	partial := r.Header.Get("HX-Request") == "true"
+	snap := `<p id="snap">new</p>`
+	if partial && refetch == 0 {
+		if f.partial++; f.partial == 1 && hold != nil {
+			snap = `<p id="snap">old</p>`
+		} else {
+			hold = nil
+		}
+	}
+	f.mu.Unlock()
+	if partial && hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if partial && refetch != 0 {
 		http.Error(w, "down", refetch)
 		return
@@ -130,7 +168,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		j := i + strings.IndexByte(body[i:], '>') + 1
 		body = body[:j] + composer + body[j:]
 	} else if partial {
-		body = composer + body
+		body = composer + snap + body
 	}
 	for k, v := range rec.Header() {
 		w.Header()[k] = v
@@ -168,7 +206,7 @@ func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 	}
 	q := query.New(st)
 	var origin string
-	routes := web.New(web.Config{ReconnectGiveUp: 8, ReconnectWindow: 3 * time.Second, ReconnectBurst: 1000},
+	routes := web.New(web.Config{ReconnectGiveUp: 8, ReconnectBurst: 1000},
 		web.Options{Resolver: access.Stores{Sessions: q}, Origin: func() string { return origin },
 			Peer: func(*http.Request) (listen.Peer, bool) { return scenarioOwner{}, true }})
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
@@ -201,7 +239,7 @@ func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 	}
 	// The shell as ui.shell builds it, drawn with the table's reconnect settings.
 	cfg := routes.Config()
-	s := shell.New(shell.WithReconnectGiveUp(cfg.ReconnectGiveUp), shell.WithReconnectWindow(cfg.ReconnectWindow))
+	s := shell.New(shell.WithReconnectGiveUp(cfg.ReconnectGiveUp))
 	sf, err := root.Apply("shell", func(ctx *cordis.Context) error {
 		for _, name := range []string{shell.RegionNotices, shell.RegionNav, shell.RegionHeader} {
 			if err := s.Declare(ctx, shell.Region{Name: name, Kind: shell.List}); err != nil {
@@ -379,28 +417,81 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		}
 	})
 
-	// A refused stream waits its Retry-After where resource timing reports it,
-	// and the longest host.web gives (the 3 s ReconnectWindow) where it does not;
-	// the plan's own first delay is 10 ms.
+	// A refused stream (429, 503) waits the plan's longest delay, 300 ms at this
+	// scale, which covers any Retry-After host.web gives a stream; the plan's own
+	// first delay is 10 ms (operator decision retry-after-eventsource), which a
+	// stream that got no response at all waits.
 	for _, c := range []struct {
-		name, mode string
-		before     []string
-		min, max   time.Duration
-	}{
-		{"retry-after reported", "429", nil, time.Second, 2500 * time.Millisecond},
-		{"retry-after not sent", "429-bare", nil, 3 * time.Second, 4500 * time.Millisecond},
-		{"no resource timing", "429", []string{noTiming}, 3 * time.Second, 4500 * time.Millisecond},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+		mode     string
+		min, max time.Duration
+	}{{"429", 300 * time.Millisecond, 1500 * time.Millisecond}, {"503", 300 * time.Millisecond, 1500 * time.Millisecond},
+		{"drop", 0, 250 * time.Millisecond}} {
+		t.Run("refused "+c.mode, func(t *testing.T) {
 			srv, f, _ := serve(t)
 			f.set("pass", c.mode)
-			b := open(t, srv, c.before...)
+			b := open(t, srv)
 			await(t, "the second request", 10*time.Second, func() bool { return len(f.requests()) >= 2 })
 			at := f.requests()
 			if gap := at[1].Sub(at[0]); gap < c.min || gap > c.max {
-				t.Errorf("the refused stream was retried after %v, want %v to %v", gap, c.min, c.max)
+				t.Errorf("the stream was retried after %v, want %v to %v", gap, c.min, c.max)
 			}
 			await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
 		})
 	}
+
+	// The refetch of a stream that has since closed never touches #main, though
+	// it answers after the next stream's: aborted where the browser can, and
+	// dropped by its generation where it cannot.
+	for _, c := range []struct{ name, before string }{
+		{"stale reset aborted", ""},
+		{"stale reset dropped", `window.AbortController = undefined;`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, f, _ := serve(t)
+			hold := make(chan struct{})
+			f.mu.Lock()
+			f.hold = hold
+			f.mu.Unlock()
+			f.set("open", "reset-end")
+			b := open(t, srv, c.before)
+			await(t, "the second refetch", 10*time.Second, func() bool { return f.partials() >= 2 })
+			await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+			close(hold)
+			time.Sleep(500 * time.Millisecond)
+			if snap, err := b.Text("#snap"); err != nil || snap != "new" || state(t, b) != "live" {
+				t.Fatalf("#snap %q (%v), state %s: want the newer stream's snapshot, live", snap, err, state(t, b))
+			}
+		})
+	}
+
+	// A refetch that fails while it is applied is a failed attempt like a
+	// refused one: no uncaught rejection, the next stream refetches and is live.
+	t.Run("reset apply fails", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.set("open", "reset")
+		b := open(t, srv, `(() => {
+  const rc = Element.prototype.replaceChildren;
+  let n = 0;
+  Element.prototype.replaceChildren = function (...a) {
+    if (this.id === 'main' && n++ === 0) throw new Error('dsh-test-apply');
+    return rc.apply(this, a);
+  };
+})();`)
+		await(t, "live", 10*time.Second, func() bool { return state(t, b) == "live" && f.partials() == 2 })
+		states := eval[[]string](t, b, `window.__dsh.states`)
+		if i := slices.Index(states, "reset"); i < 0 || !slices.Contains(states[i:], "reconnecting") || states[len(states)-1] != "live" {
+			t.Errorf("states %q: want reset, reconnecting, then live", states)
+		}
+		if n := len(f.requests()); n != 2 {
+			t.Errorf("%d stream requests, want 2", n)
+		}
+		if snap, err := b.Text("#snap"); err != nil || snap != "new" {
+			t.Errorf("#snap %q (%v) after the second refetch", snap, err)
+		}
+		for _, e := range b.Evidence().ConsoleErrors {
+			if strings.Contains(e, "dsh-test-apply") {
+				t.Errorf("uncaught: %s", e)
+			}
+		}
+	})
 }

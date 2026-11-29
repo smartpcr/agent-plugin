@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -680,13 +679,6 @@ func TestRefuseRepresentation(t *testing.T) {
 		routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodGet, "/x", nil)), c.status, c.reason)
 		if retry := rec.Header().Get("Retry-After"); (c.status == http.StatusServiceUnavailable) != (retry != "") {
 			t.Errorf("%s: Retry-After %q", c.reason, retry)
-		} else if timing, want := rec.Header().Get("Server-Timing"), ""; retry != "" {
-			// The stream script reads the wait from resource timing (C68).
-			if secs, err := strconv.Atoi(retry); err != nil || timing != fmt.Sprintf("retry-after;dur=%d", secs*1000) {
-				t.Errorf("%s: Server-Timing %q for Retry-After %q", c.reason, timing, retry)
-			}
-		} else if timing != want {
-			t.Errorf("%s: Server-Timing %q without Retry-After", c.reason, timing)
 		}
 		hx := httptest.NewRequest(http.MethodGet, "/x", nil)
 		hx.Header.Set("HX-Request", "true")
