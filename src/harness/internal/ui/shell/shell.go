@@ -28,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 )
 
 // Page is one document the shell lays out.
@@ -127,6 +128,7 @@ type shell struct {
 	seq     uint64
 	tabID   func() string
 	log     func(format string, args ...any)
+	giveUp  int
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -150,10 +152,15 @@ func WithTabIDs(next func() string) Option { return func(s *shell) { s.tabID = n
 // by default it is dropped. Component logs to its fiber's logger.
 func WithLog(log func(format string, args ...any)) Option { return func(s *shell) { s.log = log } }
 
+// WithReconnectGiveUp sets how many reconnects the stream script makes before it
+// shows stalled (web.Config.ReconnectGiveUp, architecture.md F5); by default
+// web.DefaultReconnectGiveUp. Component takes the route table's.
+func WithReconnectGiveUp(n int) Option { return func(s *shell) { s.giveUp = n } }
+
 // New returns an empty shell.
 func New(opts ...Option) Shell {
 	s := &shell{regions: map[string]Region{}, placed: map[string]*placed{}, tabID: newTabID,
-		log: func(string, ...any) {}}
+		log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp}
 	for _, o := range opts {
 		o(s)
 	}
@@ -332,14 +339,19 @@ type layout struct {
 	Env                               ui.Req
 	Page                              Page
 	Headers                           string
-	Epoch                             uint64
+	HTMX, HTMXConfig, Stream          string
+	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
 }
+
+// htmxConfig is the htmx configuration the page carries: no eval, no script in
+// swapped content, and no indicator style element (an inline style).
+const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}`
 
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
 	`{{define "shell.page"}}<!doctype html>
 <html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" data-theme="{{.Env.Theme}}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title>{{.Head.HTML}}</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{with .Page.Title}}{{.}} · {{end}}{{t "shell.product"}}</title><meta name="htmx-config" content="{{.HTMXConfig}}"><script src="{{.HTMX}}" defer></script><script src="{{.Stream}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}">{{.Notices.HTML}}</div>
@@ -349,7 +361,7 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <aside id="aside" aria-label="{{t "shell.aside"}}">{{.Aside.HTML}}</aside>
 <div id="dialogs"></div>
 <div id="announce" role="status" aria-live="polite"></div>
-<div id="ui-state" hidden data-epoch="{{.Epoch}}"></div>
+{{.State.HTML}}
 <div id="ui-keys" hidden></div>
 </body>
 </html>
@@ -362,7 +374,9 @@ var (
 
 // Render writes p for rq. A full document carries the tab id (rq.Tab, else a new
 // one) and the form token in the body's hx-headers, so every htmx request names
-// its tab; it holds no script.
+// its tab. It holds no inline script: the head loads htmx and the stream script
+// from ui/assets, and #ui-state carries the reconnect plan, hidden until the
+// stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
 		_, err := io.WriteString(w, p.Main.String())
@@ -377,9 +391,16 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	}
 	sc := Scope{Session: p.Session}
 	aside := Scope{Session: p.Session, Key: rq.Side}
+	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
+	ind.Hidden = true
+	state, err := ind.HTML(rq)
+	if err != nil {
+		return err
+	}
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Page: p, Headers: string(headers), Epoch: s.Epoch(),
+		Env: rq, Page: p, Headers: string(headers), State: state,
+		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		Head:    s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
 		Notices: s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
 		Nav:     s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
@@ -416,8 +437,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := ui.Check(); err != nil {
 		return err
 	}
+	if err := assets.Check(); err != nil {
+		return err
+	}
 	log := ctx.Logger()
-	s := New(WithLog(log.Warnf))
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(routes.Config().ReconnectGiveUp))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

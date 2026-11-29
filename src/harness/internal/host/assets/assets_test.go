@@ -15,13 +15,15 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	uiassets "github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 )
 
 var files = fstest.MapFS{
-	"app.css":         {Data: []byte("body{}")},
-	"app.3f2a9c1b.js": {Data: []byte("let x")},
-	"img/logo.svg":    {Data: []byte("<svg/>")},
-	"blob.unknownext": {Data: []byte("??")},
+	"app.css":               {Data: []byte("body{}")},
+	"app.3f2a9c1b.js":       {Data: []byte("let x")},
+	"0123456789abcdef-x.js": {Data: []byte("let y")},
+	"img/logo.svg":          {Data: []byte("<svg/>")},
+	"blob.unknownext":       {Data: []byte("??")},
 }
 
 // table is a host.web table holding only the assets route over files.
@@ -68,6 +70,9 @@ func TestServesFilesWithTypesAndCaching(t *testing.T) {
 	}
 	if rec := serve("GET", "/app.3f2a9c1b.js", nil); rec.Code != 200 || rec.Header().Get("Cache-Control") != assets.Immutable || rec.Header().Get("ETag") != "" {
 		t.Errorf("hashed file = %d %v, want immutable with no build ETag", rec.Code, rec.Header())
+	}
+	if rec := serve("GET", "/0123456789abcdef-x.js", nil); rec.Code != 200 || rec.Header().Get("Cache-Control") != assets.Immutable {
+		t.Errorf("hash-prefixed file = %d %v, want immutable", rec.Code, rec.Header())
 	}
 	if rec := serve("HEAD", "/img/logo.svg", nil); rec.Code != 200 || rec.Header().Get("Content-Type") != "image/svg+xml" {
 		t.Errorf("HEAD /img/logo.svg = %d %v", rec.Code, rec.Header())
@@ -182,5 +187,27 @@ func TestComponentMountsEmbeddedFiles(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/svg+xml" || !strings.Contains(string(b), "<svg") ||
 		resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
 		t.Errorf("GET /assets/favicon.svg = %d %v", resp.StatusCode, resp.Header)
+	}
+	for _, p := range []string{uiassets.HTMX, uiassets.Stream} {
+		resp, err := c.Get(origin + uiassets.URL(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		typ := resp.Header.Get("Content-Type")
+		if err != nil || resp.StatusCode != 200 || !strings.Contains(typ, "javascript") || resp.Header.Get("Cache-Control") != assets.Immutable {
+			t.Errorf("GET %s = %d %v (%v)", uiassets.URL(p), resp.StatusCode, resp.Header, err)
+		}
+		for _, r := range uiassets.Manifest() {
+			if r.Path == p && r.Hash != uiassets.Sum(b) {
+				t.Errorf("GET %s served bytes that differ from its manifest row", uiassets.URL(p))
+			}
+		}
+	}
+	if resp, err := c.Get(origin + "/assets/" + uiassets.Stream); err != nil || resp.StatusCode != 404 {
+		t.Errorf("ui/assets file served under its bare name: %v %v", resp, err)
+	} else {
+		resp.Body.Close()
 	}
 }
