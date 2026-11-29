@@ -744,3 +744,60 @@ func TestDownloadRefusalsAreProblems(t *testing.T) {
 		t.Errorf("matching If-Match = %d %q", rec.Code, rec.Body)
 	}
 }
+
+// fakeTab records the interests a handler watches.
+type fakeTab struct {
+	id      string
+	watched []string
+}
+
+func (f *fakeTab) ID() string { return f.id }
+func (f *fakeTab) Watch(topic, key string) error {
+	f.watched = append(f.watched, topic+"/"+key)
+	return nil
+}
+func (f *fakeTab) Unwatch(string, string) {}
+
+type fakeTabs map[string]*fakeTab
+
+func (f fakeTabs) Tab(id string, _ access.Principal) (web.Tab, bool) {
+	t, ok := f[id]
+	return t, ok
+}
+
+// rq.Tab is the tab the X-Dsh-Tab header or the tab= query names; with no tab
+// table, or an id it does not know, Watch fails with web.ErrNoTab (I-6).
+func TestRequestTab(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	var errs []error
+	watch := route("test.watch", http.MethodGet, "/watch", web.Page)
+	watch.Handle = func(rq *web.Request) web.Response {
+		errs = append(errs, rq.Tab().Watch("session.row", "s1"))
+		return web.NoContent()
+	}
+	register(t, r, routes, watch)
+	withHeader := func(id string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/watch", nil)
+		req.Header.Set(web.HeaderTab, id)
+		return req
+	}
+	serve(routes, withHeader("t1"))
+	tab := &fakeTab{id: "t1"}
+	routes.SetTabs(fakeTabs{"t1": tab})
+	serve(routes, withHeader("t1"))
+	serve(routes, httptest.NewRequest(http.MethodGet, "/watch?tab=t1", nil))
+	serve(routes, withHeader("t2"))
+	serve(routes, httptest.NewRequest(http.MethodGet, "/watch", nil))
+	want := []error{web.ErrNoTab, nil, nil, web.ErrNoTab, web.ErrNoTab}
+	if len(errs) != len(want) {
+		t.Fatalf("handler ran %d times", len(errs))
+	}
+	for i := range want {
+		if !errors.Is(errs[i], want[i]) || (want[i] == nil && errs[i] != nil) {
+			t.Errorf("request %d: %v, want %v", i, errs[i], want[i])
+		}
+	}
+	if !slices.Equal(tab.watched, []string{"session.row/s1", "session.row/s1"}) {
+		t.Errorf("watched = %q", tab.watched)
+	}
+}
