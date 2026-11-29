@@ -182,12 +182,31 @@ jobs:
           mkdir -p artifacts/harness
           go version | tee artifacts/harness/gate-${{ runner.os }}.txt
           GOWORK=off go -C tools/harness-gate run . --root ../.. 2>&1 | tee -a artifacts/harness/gate-${{ runner.os }}.txt
-      # The gate only vets the e2e layer; this runs the DH-S-20 Stage 3.10 Gherkin
-      # suite (TC-08g, TC-09a), the execution venue its plan Setup declares. It
-      # fails on a skipped, undefined or unpassed scenario.
-      - name: E2E DH-S-20 stylesheet tokens and appearance
+      # The gate only vets the e2e layer; this runs the DH-S-20 Stage 3.8 suite
+      # (TC-09a, TC-08g) and fails if a scenario skips, is undefined or fails.
+      - name: E2E keyboard commands and keymap (must run and pass)
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
+          mkdir -p artifacts/harness
+          log=artifacts/harness/e2e-dh-s-20-keyboard-commands-and-keymap-${{ runner.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          GOWORK=off go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
+            -run '^TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in 'Conflicting_chord_refused ' 'Conflicting_chord_refused#01 ' 'Keymap_JSON_pinned '; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_20_ui_shell_and_design_system_keyboard_commands_and_keymap/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      # This runs the DH-S-20 Stage 3.10 Gherkin suite (TC-08g, TC-09a), the
+      # execution venue its plan Setup declares. It fails on a skipped,
+      # undefined or unpassed scenario.
+      - name: E2E DH-S-20 stylesheet tokens and appearance (must run and pass)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/harness
           log=artifacts/harness/e2e-dh-s-20-stylesheet-tokens-and-appearance-${{ runner.os }}.txt
           echo "commit ${GITHUB_SHA}" | tee "$log"
           GOWORK=off go -C src/harness test -tags e2e -race -count=1 -v -timeout 25m \
