@@ -732,7 +732,8 @@ Runs only after `harness-gate entry --story harness:DSH-M3` exits 0 (M3-DEC-1).
   And process A started as a web host (dsh web, DSH_SCENARIO_WEB_ARGS)
   And process B started as a command-line run on the same home (dsh headless through testkit/launcher)
   And [binding] the signed-in Claude Code route instead of a model API key, which the batch's route preflight (TestSignedInRoutePreflight) answered before the scenario started
-  And the controller drives A over HTTP on loopback with a client signed in through A's launch link, logging no launch or form token
+  And the controller drives A over HTTP on loopback with a client signed in through A's launch link, logging no launch or form token: the launch token never reaches a logger and a transport error is shown without its URL
+  # Order approved by the operator (storage1-step-order): no route attaches a session another process created, so B's session exists before A adds w1 and adopts it
   When (1) B starts a session in the folder "w1" with a short prompt
   And (2) A adds workspace "w1" with POST /workspaces and adopt=1, and B lists the registry
   And B resumes the session with a turn running a long shell command
@@ -740,7 +741,7 @@ Runs only after `harness-gate entry --story harness:DSH-M3` exits 0 (M3-DEC-1).
   And (4) A archives it with "stop=1"
   And (5) A unarchives it and B sends a new prompt
   Then every model request settled in the session records an invocation of the Claude Code client and none was served by a substitute (a replay run never counts)
-  And A's workspace has w1's path, A's GET /sessions lists B's session in it, and B lists "w1" with the session in it within two seconds
+  And A's workspace has w1's path, A's GET /sessions lists B's session in it, and B lists "w1" with the session in it within two seconds, counting only a listing that completed inside the bound
   And step 3 answers 409 naming the other process's activity and hides nothing
   And after step 4 B's turn ends cancelled by the user, no model request (assistant/message or assistant/attempt timing.start) and no step starts after the archive time plus one refresh interval, and A hides the session
   And after step 5 the session accepts the prompt and its log is contiguous

@@ -123,7 +123,11 @@ func storageRedact(s string, known ...string) string {
 
 // storageClient is a plain HTTP client signed in to web host A as its owner: the
 // launch link's token exchanged for the session cookie, and the page's form
-// token sent on every state-changing request. Neither credential is logged.
+// token sent on every state-changing request. Neither credential is passed to a
+// logger: only storageSignIn holds the launch token and builds the exchange
+// itself, send refuses a path carrying a token, every line names a request by
+// its method and token-free path, and a transport error is reported without the
+// URL its *url.Error quotes.
 type storageClient struct {
 	t      testing.TB
 	ctx    context.Context
@@ -136,15 +140,23 @@ type storageClient struct {
 // the page the exchange redirects to.
 func storageSignIn(t testing.TB, ctx context.Context, link string) *storageClient {
 	t.Helper()
+	origin, launch := originOf(link), tokenOf(link)
+	if origin == "" || launch == "" || origin == link {
+		t.Fatal("A's launch link names no origin or no token")
+	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &storageClient{t: t, ctx: ctx, http: &http.Client{Jar: jar, Timeout: storeStepTimeout}, origin: originOf(link)}
+	c := &storageClient{t: t, ctx: ctx, http: &http.Client{Jar: jar, Timeout: storeStepTimeout}, origin: origin}
 	t.Cleanup(c.http.CloseIdleConnections)
-	code, body := c.send(http.MethodGet, link, nil, "text/html")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/"+tokenMark+launch, nil)
+	if err != nil {
+		t.Fatal("building the launch-link exchange failed") // err quotes the URL
+	}
+	code, body := c.do(req, "GET / (launch-link exchange)", "text/html")
 	if code != http.StatusOK {
-		t.Fatalf("exchanging A's launch link answered %d, want the signed-in page:\n%s", code, storageRedact(string(body)))
+		t.Fatalf("exchanging A's launch link answered %d, want the signed-in page:\n%s", code, storageRedact(string(body), launch))
 	}
 	m := storageFormToken.FindStringSubmatch(html.UnescapeString(string(body)))
 	if m == nil {
@@ -154,24 +166,22 @@ func storageSignIn(t testing.TB, ctx context.Context, link string) *storageClien
 	return c
 }
 
-// send is one request to target (a path on A, or an absolute URL); a form, when
-// given, is sent url-encoded with the form token and A's own Origin.
-func (c *storageClient) send(method, target string, form url.Values, accept string) (int, []byte) {
+// send is one request to path on A; a form, when given, is sent url-encoded
+// with the form token and A's own Origin. A path carrying a token is refused
+// unsent and unquoted.
+func (c *storageClient) send(method, path string, form url.Values, accept string) (int, []byte) {
 	c.t.Helper()
-	if strings.HasPrefix(target, "/") {
-		target = c.origin + target
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "token=") || (c.token != "" && strings.Contains(path, c.token)) {
+		c.t.Fatalf("%s: a request path to A must be a token-free path; refused unsent", method)
 	}
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
 	}
-	shown := storageRedact(strings.TrimPrefix(target, c.origin), c.token)
-	req, err := http.NewRequestWithContext(c.ctx, method, target, body)
+	req, err := http.NewRequestWithContext(c.ctx, method, c.origin+path, body)
 	if err != nil {
-		c.t.Fatalf("%s %s: %s", method, shown, storageRedact(err.Error(), c.token))
+		c.t.Fatalf("%s %s: %v", method, path, err)
 	}
-	req.Header.Set("Accept", accept)
-	req.Header.Set("Accept-Language", "en")
 	if method != http.MethodGet {
 		req.Header.Set("Origin", c.origin)
 		req.Header.Set("X-DSH-Token", c.token)
@@ -179,18 +189,124 @@ func (c *storageClient) send(method, target string, form url.Values, accept stri
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	// A transport error (*url.Error) quotes the URL, the launch token included.
+	return c.do(req, method+" "+path, accept)
+}
+
+// do sends req, named shown in every line it logs or fails with.
+func (c *storageClient) do(req *http.Request, shown, accept string) (int, []byte) {
+	c.t.Helper()
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept-Language", "en")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.t.Fatalf("%s %s: %s", method, shown, storageRedact(err.Error(), c.token))
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // ue.Error() quotes the URL, the launch token included
+		}
+		c.t.Fatalf("%s: %v", shown, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		c.t.Fatalf("%s %s: reading the answer: %s", method, shown, storageRedact(err.Error(), c.token))
+		c.t.Fatalf("%s: reading the answer: %v", shown, err)
 	}
-	c.t.Logf("A: %s %s -> %d", method, shown, resp.StatusCode)
+	c.t.Logf("A: %s -> %d", shown, resp.StatusCode)
 	return resp.StatusCode, data
+}
+
+// storageLaunchLink waits up to within for the launch link A prints; a failure
+// shows A's output with every token redacted (dshHost.waitFor would print it
+// whole).
+func storageLaunchLink(t testing.TB, a *dshHost, within time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		if l := launchLink.FindString(plainText(a.output())); l != "" {
+			return l
+		}
+		select {
+		case <-a.Process.Exited():
+			if l := launchLink.FindString(plainText(a.output())); l != "" {
+				return l
+			}
+			t.Fatalf("A ended with exit %d before printing its launch link:\n%s", a.code(), storageRedact(a.output()))
+		case <-time.After(100 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("A printed no launch link within %s:\n%s", within, storageRedact(a.output()))
+		}
+	}
+}
+
+// storageVisibleWithin lists until ok holds of a listing, for at most within of
+// its call. Each listing is given only the time left (list stops a command
+// still running then), and a listing that completes after the deadline is
+// refused even when ok holds of it, so a slow listing cannot pass the bound.
+func storageVisibleWithin(within, every time.Duration, list func(left time.Duration) (storageListing, error), ok func(storageListing) bool) (storageListing, error) {
+	deadline := time.Now().Add(within)
+	var last storageListing
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return last, fmt.Errorf("not listed within %s", within)
+		}
+		got, err := list(left)
+		if late := time.Since(deadline); late > 0 {
+			return got, fmt.Errorf("the listing completed %s past the %s bound (%v)", late.Round(time.Millisecond), within, err)
+		}
+		if err != nil {
+			return got, err
+		}
+		if last = got; ok(got) {
+			return got, nil
+		}
+		time.Sleep(min(every, max(time.Until(deadline), 0)))
+	}
+}
+
+// TestStorageVisibleWithinRejectsLateListing: a registry listing seen only after
+// the visibility bound fails it -- the slow listing that pollUntil, which
+// checks its condition once more after its timer, would pass -- and each
+// listing is given no more than the time left. It starts no dsh.
+func TestStorageVisibleWithinRejectsLateListing(t *testing.T) {
+	const within = 300 * time.Millisecond
+	want := storageListing{Workspaces: []string{"w1"}}
+	ok := func(l storageListing) bool { return slices.Contains(l.Workspaces, "w1") }
+	for _, tc := range []struct {
+		name  string
+		delay []time.Duration // per call; the last repeats
+		seen  int             // the call from which the listing shows w1
+		pass  bool
+	}{
+		{"quick", []time.Duration{0}, 1, true},
+		{"seen within the bound", []time.Duration{10 * time.Millisecond}, 3, true},
+		{"one slow correct listing", []time.Duration{within + 200*time.Millisecond}, 1, false},
+		{"correct only once the bound has passed", []time.Duration{0, within + 200*time.Millisecond}, 2, false},
+		{"never seen", []time.Duration{10 * time.Millisecond}, 1 << 30, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			start := time.Now()
+			_, err := storageVisibleWithin(within, 20*time.Millisecond, func(left time.Duration) (storageListing, error) {
+				if left > within {
+					t.Errorf("a listing was given %s, more than the %s bound", left, within)
+				}
+				d := tc.delay[min(calls, len(tc.delay)-1)]
+				calls++
+				time.Sleep(d)
+				if calls >= tc.seen {
+					return want, nil
+				}
+				return storageListing{}, nil
+			}, ok)
+			if (err == nil) != tc.pass {
+				t.Fatalf("pass=%v after %d listings, want %v: %v", err == nil, calls, tc.pass, err)
+			}
+			if tc.pass && time.Since(start) > within {
+				t.Fatalf("passed after %s, past the %s bound", time.Since(start), within)
+			}
+		})
+	}
 }
 
 // storageLogRecorder is a testing.TB that keeps every line logged or failed
@@ -217,10 +333,12 @@ func (r *storageLogRecorder) Fatalf(f string, a ...any) {
 	runtime.Goexit()
 }
 
-// TestStorageClientLogsNoCredential: the scenario's A client never writes the
-// launch token or the form token into a log line or a failure message -- not
-// on sign-in, not on a request, not when the host is gone -- since the guarded
-// run's raw evidence artifact keeps every line. It starts no dsh.
+// TestStorageClientLogsNoCredential: the scenario's A client never hands the
+// launch token or the form token to a logger -- not on sign-in, not on a
+// request, not on a path that carries one, not when the host is gone -- since
+// the guarded run's raw evidence artifact keeps every line. Every line goes
+// through a recording testing.TB, and the test fails on any line holding either
+// token. It starts no dsh.
 func TestStorageClientLogsNoCredential(t *testing.T) {
 	const launch, form = "launchTOKENsecret0123456789", "formTOKENsecret0123456789"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
@@ -230,10 +348,13 @@ func TestStorageClientLogsNoCredential(t *testing.T) {
 			http.Redirect(w, rq, "./", http.StatusSeeOther)
 		case rq.URL.Path == "/":
 			fmt.Fprintf(w, `<body hx-headers='%s'></body>`, html.EscapeString(`{"X-DSH-Token":"`+form+`"}`))
-		default:
+		case rq.Header.Get("X-DSH-Token") == form:
 			w.WriteHeader(http.StatusTeapot)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
+	link := srv.URL + "/" + tokenMark + launch
 	rec := &storageLogRecorder{TB: t}
 	run := func(f func()) {
 		done := make(chan struct{})
@@ -241,19 +362,25 @@ func TestStorageClientLogsNoCredential(t *testing.T) {
 		<-done
 	}
 	var c *storageClient
-	run(func() { c = storageSignIn(rec, context.Background(), srv.URL+"/"+tokenMark+launch) })
+	run(func() { c = storageSignIn(rec, context.Background(), link) })
 	if c == nil || c.token != form {
 		t.Fatalf("signing in failed: %q", rec.lines)
 	}
-	run(func() {
-		c.send(http.MethodPost, "/x?token="+launch+"&k="+form, url.Values{"a": {"b"}}, "application/json")
-	})
-	srv.Close()
-	run(func() { c.send(http.MethodGet, srv.URL+"/"+tokenMark+launch, nil, "text/html") })
-	if len(rec.lines) != 3 {
-		t.Fatalf("want a sign-in line, a request line and a failure, got %q", rec.lines)
+	code := 0
+	run(func() { code, _ = c.send(http.MethodPost, "/x", url.Values{"a": {"b"}}, "application/json") })
+	if code != http.StatusTeapot {
+		t.Fatalf("a form request answered %d, want the form token sent (418)", code)
 	}
-	for _, l := range rec.lines {
+	for _, path := range []string{"/x?token=" + launch, "/x?k=" + form, link} {
+		run(func() { c.send(http.MethodGet, path, nil, "application/json") })
+	}
+	srv.Close()
+	run(func() { c.send(http.MethodGet, "/", nil, "text/html") })
+	run(func() { storageSignIn(rec, context.Background(), link) })
+	if len(rec.lines) != 7 {
+		t.Fatalf("want two request lines, three refusals and two transport failures, got %q", rec.lines)
+	}
+	for _, l := range append(rec.lines, storageRedact("A: open "+link+" to sign in")) {
 		if holdsCredential(l, launch, form) {
 			t.Errorf("a logged line carries a credential: %q", l)
 		}
@@ -357,14 +484,16 @@ func storageModelRequests(t *testing.T, recs []event.Record, from int) (n int, l
 // (1) every model request is an invocation of the Claude Code client, none
 // served by a substitute (a replay run never counts); (2) the workspace's path
 // is w1's, A lists B's session in it and B lists w1 and the session in it
-// within 2 seconds; (3) answers 409 naming B's activity and hides nothing; (4)
+// within 2 seconds, a listing completed past the bound not counting
+// (storageVisibleWithin); (3) answers 409 naming B's activity and hides nothing; (4)
 // answers 204, B's turn ends cancelled, no model request and no step starts
 // after the archive plus one refresh, and the session is hidden; (5) answers
 // 204, the prompt is answered and the session's log is contiguous; A's GET
 // /workspaces and GET /sessions and B's listing all show w1 with the session in
 // it unarchived, and the home is gone after cleanup. The run logs "evidence:"
 // lines: the home before and after, and both processes' views of the registry.
-// The launch and form tokens are never logged (TestStorageClientLogsNoCredential).
+// The launch and form tokens never reach a logger (TestStorageClientLogsNoCredential).
+// The order (1) then (2) is operator-approved (storage1-step-order).
 //
 // Inputs: DSH_SCENARIO_STORAGE1_LAYER, a layer template over {workspace},
 // {route} and {model} (DSH_SCENARIO_CLAUDE_CODE_MODEL) putting both processes on
@@ -401,8 +530,15 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 		profileLayer(t, root, "headless", layer)
 		longPrompt := need(t, "DSH_SCENARIO_STORAGE1_LONG_PROMPT", "a task whose turn runs for minutes")
 		listT := need(t, "DSH_SCENARIO_STORAGE1_LIST", "a command listing the workspaces from a command-line process")
-		listB := func() storageListing {
-			return parseStorageListing(mustShell(t, expand(listT, map[string]string{"home": root, "bin": s.Bin})))
+		// listB runs B's listing as a process tree of its own, stopped whole when
+		// it outlives within.
+		listB := func(within time.Duration) (storageListing, error) {
+			line := expand(listT, map[string]string{"home": root, "bin": s.Bin})
+			h, err := shellTree(t, line, within)
+			if err != nil {
+				return storageListing{}, fmt.Errorf("%s: %w\n%s%s", line, err, h.Stdout.String(), h.Stderr.String())
+			}
+			return parseStorageListing(h.Stdout.String()), nil
 		}
 		t.Logf("evidence: home before: %s", strings.Join(storageHomeListing(t, root), " "))
 		// The home's own cleanup (temphome) runs after every s.Cleanup, so its
@@ -428,11 +564,11 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 			_ = terminate(t, a)
 			a.await(time.Minute)
 		})
-		link := a.waitFor(t, 2*time.Minute, "A's launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
-		c := storageSignIn(t, s.Context(), link)
+		c := storageSignIn(t, s.Context(), storageLaunchLink(t, a, 2*time.Minute))
 
 		// (1) B's session starts in w1's folder; A's add adopts it, as no route
-		// attaches a session another process created.
+		// attaches a session another process created. The operator approved this
+		// order for DH-E-STORAGE-1 (storage1-step-order).
 		first := dshIn(t, s, 10*time.Minute, nil, "headless", "Answer with the single word ready.")
 		m := storageRunLine.FindStringSubmatch(first.stderr)
 		if first.code != 0 || m == nil {
@@ -463,12 +599,11 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 		if code, body := c.call(http.MethodGet, "/sessions", nil, &page); code != http.StatusOK || !slices.ContainsFunc(page.Sessions, inW1) {
 			t.Fatalf("(2) A's GET /sessions answered %d without session %s in workspace %s: %s", code, sid, added.ID, body)
 		}
-		var listed storageListing
-		if !pollUntil(storageListWithin, 100*time.Millisecond, func() bool {
-			listed = listB()
-			return slices.Contains(listed.Workspaces, added.ID) && listed.Sessions[sid].Workspace == added.ID
-		}) {
-			t.Fatalf("(2) B did not list workspace %s with session %s in it within %s: %+v", added.ID, sid, storageListWithin, listed)
+		listed, err := storageVisibleWithin(storageListWithin, 100*time.Millisecond, listB, func(l storageListing) bool {
+			return slices.Contains(l.Workspaces, added.ID) && l.Sessions[sid].Workspace == added.ID
+		})
+		if err != nil {
+			t.Fatalf("(2) B did not list workspace %s with session %s in it within %s: %v; last listing %+v", added.ID, sid, storageListWithin, err, listed)
 		}
 
 		b := &dshHost{Host: s.Spawn(nil, "--home", root, "headless", "--session", sid, longPrompt)}
@@ -563,7 +698,9 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 		if code, body := c.call(http.MethodGet, "/sessions", nil, &page); code != http.StatusOK || !slices.ContainsFunc(page.Sessions, inW1) {
 			t.Errorf("A's GET /sessions answered %d without the unarchived session %s in %s: %s", code, sid, added.ID, body)
 		}
-		listed = listB()
+		if listed, err = listB(storeStepTimeout); err != nil {
+			t.Fatalf("B's final listing: %v", err)
+		}
 		if !slices.Contains(listed.Workspaces, added.ID) {
 			t.Errorf("B's listing %+v lacks workspace %s", listed, added.ID)
 		}
