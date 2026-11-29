@@ -622,3 +622,67 @@ func TestRemovedSubscriptionDropsItsNotices(t *testing.T) {
 		t.Errorf("done %v, wire %q; want open and no revoked notice", done(c), w.raw())
 	}
 }
+
+// perKey denies the sessions in deny and records the resources each decision saw.
+type perKey struct {
+	access.Service
+	mu   sync.Mutex
+	deny map[string]bool
+}
+
+func (d *perKey) Decide(_ context.Context, _ access.Principal, _ string, rs []access.Resource) access.Decision {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, r := range rs {
+		if d.deny[r.ID] {
+			return access.Decision{}
+		}
+	}
+	return access.Decision{Allowed: true}
+}
+
+// Each interest of an On(Session) source is decided on its own key's resources:
+// revoking one session drops only that interest's subscription on Recheck, while
+// the "" key and the other interest attach again. A source deciding on a From
+// without Resources does not register.
+func TestRecheckRevokesOneInterest(t *testing.T) {
+	acc := &perKey{Service: access.NewService(nil), deny: map[string]bool{}}
+	hub := stream.New(stream.Options{Access: acc})
+	f, err := testkit.Tree(t).Apply("source", func(c *cordis.Context) error {
+		return hub.Register(c, stream.Source{Topic: "bad", Access: access.On(access.Session("sid")),
+			Open: func(stream.Subscription) error { return nil }})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Wait() == nil {
+		t.Error("an On(Session) source without Resources registered")
+	}
+
+	var k keys
+	src := k.source("row", access.On(access.Session("sid")))
+	src.Resources = func(_ context.Context, key string) ([]access.Resource, error) {
+		if key == "" {
+			return []access.Resource{{Kind: access.ResourceGlobal}}, nil
+		}
+		return []access.Resource{{Kind: access.ResourceSession, ID: key}}, nil
+	}
+	register(t, hub, src)
+	tab := hub.NewTab(owner)
+	for _, key := range []string{"s1", "s2"} {
+		if err := tab.Watch("row", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(t, hub, tab.ID(), newFollower(), &wire{})
+	eventually(t, "three subscriptions", func() bool {
+		return k.count("owner/") == 1 && k.count("owner/s1") == 1 && k.count("owner/s2") == 1
+	})
+	acc.mu.Lock()
+	acc.deny["s1"] = true
+	acc.mu.Unlock()
+	hub.Recheck(&owner)
+	eventually(t, "s1 detached alone", func() bool {
+		return k.count("owner/s1") == 0 && k.count("owner/") == 1 && k.count("owner/s2") == 1 && k.opens.Load() == 5
+	})
+}

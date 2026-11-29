@@ -12,6 +12,8 @@
 #                      TC-02a, TC-02s, TC-02g, TC-01s, TC-10s).
 #   workspace-archive  Stage 2.10: workspace archive and interaction routes
 #                      (TC-13s, TC-13a, TC-10s).
+#   stream-hub         Stage 2.5: stream hub tabs and interests (DH-T-API-14..19,
+#                      TC-04a, TC-10s).
 #   conversation-commands
 #                      Stage 2.7: conversation commands (TC-05s, M3-C-10).
 #
@@ -291,6 +293,46 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-19-workspace-archive-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  stream-hub:
+    name: DH-S-19 stream hub tabs and interests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Stream hub tabs and interests scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-19-stream-hub-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -race -v -timeout 15m \
+            -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_hub_tabs_and_interests$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Events_once_and_in_order_with_slot_replacement Fifth_stream_parks_the_oldest Renderer_failure_never_stalls_the_cursor Interest_cap_and_tab_grace Stream_imports_only_the_root_UI_contract; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_stream_hub_tabs_and_interests/$s" "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-19-stream-hub-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
 

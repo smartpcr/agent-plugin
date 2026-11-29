@@ -72,6 +72,11 @@ type Source struct {
 	// Access is checked when a stream attaches the source, under the action
 	// "stream.<Topic>"; the zero rule cannot register.
 	Access access.Rule
+	// Resources resolves the resources an On rule is decided on for one
+	// subscription's key ("" for the always-on one), so each interest is decided
+	// on its own session or directory. An On rule with a From requires it; nil
+	// with a bare On() decides on the global resource. An error attaches nothing.
+	Resources func(ctx context.Context, key string) ([]access.Resource, error)
 	// Open attaches the source to one subscription: it starts its listeners, which
 	// end with sub.Context(), then sends its baseline through sub.Replace. It runs
 	// on the stream's writer, once per stream with Key "" and once per interest
@@ -178,6 +183,9 @@ func (h *hub) Register(owner *cordis.Context, s Source) error {
 	}
 	if s.Access.IsZero() {
 		return fmt.Errorf("stream: source %q has no access rule", s.Topic)
+	}
+	if s.Access.Kind() == access.RuleOn && len(s.Access.From()) > 0 && s.Resources == nil {
+		return fmt.Errorf("stream: source %q decides on resources but has no Resources", s.Topic)
 	}
 	_, err := owner.Effect("stream source "+s.Topic, func() (cordis.Disposer, error) {
 		src := &s
