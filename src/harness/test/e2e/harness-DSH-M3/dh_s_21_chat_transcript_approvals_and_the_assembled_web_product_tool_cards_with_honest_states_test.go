@@ -539,11 +539,53 @@ func (s *tchState) cardReads(call, want string) error {
 	if states[0] != want {
 		return fmt.Errorf("the card for %s reads %s after the restart, want %s:\n%s", call, states[0], want, s.body)
 	}
+	card, err := tchCardFragment(s.body, call)
+	if err != nil {
+		return err
+	}
 	label := ui.Req{Lang: "en"}.T(msg.ToolcardOutcomeUnknown)
-	if !strings.Contains(s.body, ">"+label+"</span>") {
-		return fmt.Errorf("the page does not show the %q badge:\n%s", label, s.body)
+	badge := tchCardBadge.FindStringSubmatch(card)
+	if badge == nil {
+		return fmt.Errorf("the card for %s has no badge in its header:\n%s", call, card)
+	}
+	if badge[1] != label {
+		return fmt.Errorf("the card for %s shows the %q badge, want %q:\n%s", call, badge[1], label, card)
+	}
+	if m := tchCancel.FindString(card); m != "" {
+		return fmt.Errorf("the card for %s offers a cancel action (%q):\n%s", call, m, card)
 	}
 	return nil
+}
+
+var tchCardBadge = regexp.MustCompile(`^<div class="tc"[^>]*><header class="tc-call"><span class="k-badge"[^>]*>([^<]*)</span>`)
+
+// tchCardFragment cuts the card of call out of body: from its opening
+// <div class="tc" data-call="call" to the </div> that closes it, counting the
+// nested divs of its arguments and output.
+func tchCardFragment(body, call string) (string, error) {
+	open := `<div class="tc" data-call="` + call + `"`
+	start := strings.Index(body, open)
+	if start < 0 {
+		return "", fmt.Errorf("the page has no card for %s:\n%s", call, body)
+	}
+	depth := 0
+	for i := start; i < len(body); {
+		rest := body[i:]
+		switch {
+		case strings.HasPrefix(rest, "</div>"):
+			depth--
+			i += len("</div>")
+			if depth == 0 {
+				return body[start:i], nil
+			}
+		case strings.HasPrefix(rest, "<div") && len(rest) > 4 && (rest[4] == ' ' || rest[4] == '>'):
+			depth++
+			i += 4
+		default:
+			i++
+		}
+	}
+	return "", fmt.Errorf("the card for %s is never closed:\n%s", call, body[start:])
 }
 
 var tchCancel = regexp.MustCompile(`(?i)(/sessions/[^"' >]*/cancel|hx-post="[^"]*cancel|data-action="cancel"|<button[^>]*>\s*cancel)`)
