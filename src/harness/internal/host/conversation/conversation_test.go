@@ -486,6 +486,13 @@ func TestResumedPriorProcessBlankIsNotReused(t *testing.T) {
 	if _, err := r2.cmds.Continue(ctx, conversation.ContinueRequest{Session: old, RequestID: "c1"}); !errors.Is(err, conversation.ErrNotContinuable) {
 		t.Fatalf("continue on a blank session = %v, want not continuable", err)
 	}
+	// A refused Continue decides from the fold and never resumes the session.
+	if cont := must(r2.cmds.Continuation(ctx, old)); !cont.Blank || cont.Lease.Held {
+		t.Fatalf("old blank after a refused continue = %+v, want it blank and not resumed", cont)
+	}
+	if _, err := r2.reg.Resume(r2.root, agent.CreateOptions{Session: old}); err != nil {
+		t.Fatalf("resume the old blank: %v", err)
+	}
 	if cont := must(r2.cmds.Continuation(ctx, old)); !cont.Blank || !cont.Lease.Held {
 		t.Fatalf("old blank after continue = %+v, want it resumed, blank and leased here", cont)
 	}
