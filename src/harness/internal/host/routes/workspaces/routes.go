@@ -44,7 +44,7 @@ type Deps struct {
 	// Grants is the session grant table, the live agents whose grants it holds
 	// and the live sessions a revoke's grant/ended is written to.
 	Grants func() (GrantDeps, bool)
-	// Log reports a failure answered 500.
+	// Log reports a failure answered 500 and the diagnostic of a refusal.
 	Log func(format string, args ...any)
 }
 
@@ -408,9 +408,18 @@ var refusalOf = map[herr.Reason]refusal{
 	dirbrowse.ReasonInvalid:         {http.StatusUnprocessableEntity, msg.WorkspacesDirectoryInvalid},
 }
 
-// fail answers err: a refusal of the called package by its reason, in the
-// request's language with the refusal's own text as its parameter (an active
-// session's 409 lists its work), a busy database 503, anything else 500.
+// refuse answers a refusal with its catalogued explanation only; the refusal's
+// own text, an English diagnostic that may name a path, goes to the log.
+func (h handlers) refuse(rq *web.Request, r refusal, err error) web.Response {
+	if h.d.Log != nil {
+		h.d.Log("routes/workspaces: route %q (request %s) refused: %v", rq.Route(), rq.RequestID(), err)
+	}
+	return &web.Problem{Status: r.status, Key: r.key}
+}
+
+// fail answers err: a refusal of the called package by its reason, explained in
+// the request's language (an active session's 409 lists its work), a busy
+// database 503, anything else 500.
 func (h handlers) fail(rq *web.Request, err error) web.Response {
 	var active *workspace.ActiveError
 	if errors.As(err, &active) {
@@ -421,11 +430,11 @@ func (h handlers) fail(rq *web.Request, err error) web.Response {
 		return &web.Problem{Status: http.StatusConflict, Key: msg.WorkspacesSessionWorking, Args: []any{strings.Join(work, "; ")}}
 	}
 	if r, ok := humanRefusal(err); ok {
-		return &web.Problem{Status: r.status, Key: r.key, Args: []any{err.Error()}}
+		return h.refuse(rq, r, err)
 	}
 	for reason, r := range refusalOf {
 		if herr.Has(err, reason) {
-			return &web.Problem{Status: r.status, Key: r.key, Args: []any{err.Error()}}
+			return h.refuse(rq, r, err)
 		}
 	}
 	if errors.Is(err, kv.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {

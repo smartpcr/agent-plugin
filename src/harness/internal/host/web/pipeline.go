@@ -575,7 +575,7 @@ func (r *Routes) decode(rq *Request, e *entry, values url.Values) *Problem {
 	}
 	dst := reflect.New(reflect.TypeOf(e.route.Form).Elem()).Interface()
 	if issues := e.form.DecodeForm(fields, dst); len(issues) > 0 {
-		return &Problem{Status: http.StatusUnprocessableEntity, Code: CodeBadRequest, Key: msgFormInvalid, Args: []any{issues.Error()}}
+		return &Problem{Status: http.StatusUnprocessableEntity, Code: CodeBadRequest, Key: msgFormInvalid, Issues: issues}
 	}
 	rq.form = dst
 	return nil

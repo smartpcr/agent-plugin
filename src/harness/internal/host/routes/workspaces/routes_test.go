@@ -243,6 +243,7 @@ func newEnvWith(t *testing.T, o envOptions) *env {
 		Documents:    func(context.Context) (string, error) { return home, nil },
 		Interactions: extra.Interactions,
 		Grants:       extra.Grants,
+		Log:          extra.Log,
 	}
 	stores := access.Stores{Sessions: query.New(st, query.WithWorkspaces(e.reg)), Workspaces: e.reg}
 	var origin string
@@ -570,10 +571,13 @@ func TestDirectoryRoutes(t *testing.T) {
 }
 
 // A refusal of the directory browser or the workspace registry is its status
-// with a catalogued detail in the request's language that keeps the refusal's
-// own text, its path among it (M3-C-12).
+// with a catalogued explanation in the request's language: the refusal's own
+// text, an English diagnostic, goes to the log and never into the answer (M3-C-12).
 func TestRefusalsInRequestLanguage(t *testing.T) {
-	e := newEnv(t)
+	var logged []string
+	e := newEnvAs(t, owner{}, nil, workspaces.Deps{Log: func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	}})
 	outside := fmt.Errorf("browse: %w", herr.Newf(dirbrowse.ReasonOutsideRoots, "%s is not inside an allowed root", "/etc"))
 	for _, c := range []struct {
 		err    error
@@ -594,15 +598,22 @@ func TestRefusalsInRequestLanguage(t *testing.T) {
 			e.lang = lang
 			status, body := e.do(t, http.MethodPost, "/directories", url.Values{"parent": {"/r"}, "name": {"n"}})
 			var p web.Problem
-			want := msg.T(ui.Req{Lang: lang[:2]}, c.key, c.err.Error())
+			want := msg.T(ui.Req{Lang: lang[:2]}, c.key)
 			if err := json.Unmarshal([]byte(body), &p); err != nil || status != c.status || p.Detail != want {
 				t.Errorf("%v in %s = %d %s, want %d %q", c.err, lang, status, body, c.status, want)
+			}
+			if strings.Contains(body, c.err.Error()) || strings.Contains(p.Detail, "%!") {
+				t.Errorf("%v in %s answers the raw refusal: %s", c.err, lang, body)
 			}
 		}
 	}
 	e.dirs.err, e.lang = outside, "zh"
-	if _, body := e.do(t, http.MethodPost, "/directories", url.Values{"parent": {"/r"}, "name": {"n"}}); !strings.Contains(body, "/etc") ||
-		!strings.Contains(body, "该路径不在可浏览的文件夹内") {
-		t.Errorf("zh outside-roots refusal = %s, want its Chinese text and the path", body)
+	logged = nil
+	_, body := e.do(t, http.MethodPost, "/directories", url.Values{"parent": {"/r"}, "name": {"n"}})
+	if !strings.Contains(body, "该路径不在可浏览的文件夹内") || strings.Contains(body, "is not inside") || strings.Contains(body, "outside-roots") {
+		t.Errorf("zh outside-roots refusal = %s, want only its Chinese explanation", body)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "/etc is not inside an allowed root") {
+		t.Errorf("logged = %q, want the refusal's diagnostic", logged)
 	}
 }

@@ -254,15 +254,32 @@ func TestStrictFormAndLimits(t *testing.T) {
 			t.Errorf("%s: %d %+v, want 422 %s", name, rec.Code, p, web.CodeBadRequest)
 		}
 	}
-	for _, lang := range []string{"en", "zh"} {
-		req := jsonReq(post("/rename", with(url.Values{"title": {"x"}, "admin": {"1"}})))
-		req.Header.Set("Accept-Language", lang)
-		rec := serve(routes, req)
-		p := problem(t, rec)
-		_, issues, _ := strings.Cut(p.Detail, msg.T(ui.Req{Lang: lang}, msg.WebFormInvalid, ""))
-		if rec.Code != http.StatusUnprocessableEntity || issues == "" || !strings.Contains(issues, "admin") ||
-			p.Detail != msg.T(ui.Req{Lang: lang}, msg.WebFormInvalid, issues) {
-			t.Errorf("unknown field in %s: %d %+v, want the catalogued form message with its issues", lang, rec.Code, p)
+	// Each issue is explained in the request's language with its field's path; no
+	// schema text in English reaches a Chinese answer.
+	for _, c := range []struct {
+		name    string
+		v       url.Values
+		key     msg.Key
+		path    string
+		english string
+	}{
+		{"unknown field", with(url.Values{"title": {"x"}, "admin": {"1"}}), msg.WebFormIssueUnknown, "/admin", "is not a known field"},
+		{"missing field", with(nil), msg.WebFormIssueRequired, "/title", "is required"},
+		{"bad type", with(url.Values{"title": {"x"}, "pin": {"maybe"}}), msg.WebFormIssueType, "/pin", "must be"},
+	} {
+		for _, lang := range []string{"en", "zh"} {
+			req := jsonReq(post("/rename", c.v))
+			req.Header.Set("Accept-Language", lang)
+			rec := serve(routes, req)
+			p := problem(t, rec)
+			r := ui.Req{Lang: lang}
+			want := msg.T(r, msg.WebFormInvalid, msg.T(r, c.key, c.path))
+			if rec.Code != http.StatusUnprocessableEntity || p.Detail != want {
+				t.Errorf("%s in %s: %d %q, want %q", c.name, lang, rec.Code, p.Detail, want)
+			}
+			if lang == "zh" && (strings.Contains(p.Detail, c.english) || strings.Contains(p.Detail, "not valid")) {
+				t.Errorf("%s in zh carries English: %q", c.name, p.Detail)
+			}
 		}
 	}
 	if rec := serve(routes, jsonReq(post("/bare", with(url.Values{"x": {"1"}})))); rec.Code != http.StatusUnprocessableEntity {

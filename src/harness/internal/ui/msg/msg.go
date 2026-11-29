@@ -58,6 +58,24 @@ const (
 	WebProblemRequest       Key = "web.problem.request"
 )
 
+// The explanations of one form issue (web.form.invalid's parameter), each taking
+// the field's path first, and the separator between issues.
+const (
+	WebFormIssueRequired  Key = "web.form.issue.required"
+	WebFormIssueUnknown   Key = "web.form.issue.unknown"
+	WebFormIssueType      Key = "web.form.issue.type"
+	WebFormIssueEnum      Key = "web.form.issue.enum"
+	WebFormIssueTooShort  Key = "web.form.issue.too-short"
+	WebFormIssueTooLong   Key = "web.form.issue.too-long"
+	WebFormIssueTooSmall  Key = "web.form.issue.too-small"
+	WebFormIssueTooLarge  Key = "web.form.issue.too-large"
+	WebFormIssueAbove     Key = "web.form.issue.above"
+	WebFormIssueBelow     Key = "web.form.issue.below"
+	WebFormIssuePattern   Key = "web.form.issue.pattern"
+	WebFormIssueOther     Key = "web.form.issue.other"
+	WebFormIssueSeparator Key = "web.form.issue.separator"
+)
+
 // The status texts of a Problem page, one per status a Problem may carry.
 const (
 	WebStatus400 Key = "web.status.400"
@@ -103,7 +121,8 @@ const (
 )
 
 // The refusals of storage/workspace, host/dirbrowse, the interaction registry
-// and the grant table, by reason; each takes the refusal's own text.
+// and the grant table, by reason; each explains the refusal with no parameter,
+// the refusal's own text going to the log.
 const (
 	WorkspacesWorkspaceNotFound Key = "workspaces.refused.workspace-not-found"
 	WorkspacesNoSession         Key = "workspaces.refused.no-session"
@@ -151,6 +170,9 @@ var keys = []Key{
 	WebRouteChanged, WebFormInvalid, WebAccessNoPolicy, WebAccessDenied, WebRefuseSource, WebRefuseHost,
 	WebRefuseUntrustedPeer, WebRefuseTokenParameter, WebRefuseOrigin, WebRefuseUnauthorized, WebRefuseDenied,
 	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest,
+	WebFormIssueRequired, WebFormIssueUnknown, WebFormIssueType, WebFormIssueEnum, WebFormIssueTooShort,
+	WebFormIssueTooLong, WebFormIssueTooSmall, WebFormIssueTooLarge, WebFormIssueAbove, WebFormIssueBelow, WebFormIssuePattern, WebFormIssueOther,
+	WebFormIssueSeparator,
 	WebStatus400, WebStatus401, WebStatus403, WebStatus404, WebStatus405, WebStatus409, WebStatus412,
 	WebStatus413, WebStatus416, WebStatus422, WebStatus429, WebStatus500, WebStatus503,
 	StreamTabMissing, StreamStoreNotLoaded, StreamReconnectTooFast, StreamBadCursor,

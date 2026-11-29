@@ -11,6 +11,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -93,6 +94,9 @@ type Problem struct {
 	// from in the request's language, formatted with Args; it replaces Detail.
 	Key  ui.MsgKey `json:"-"`
 	Args []any     `json:"-"`
+	// Issues, when set, are a form's schema issues, each explained in the request's
+	// language with its path; they are Key's parameter, in place of Args.
+	Issues schema.Issues `json:"-"`
 	// Reason is the machine reason a refusal's Detail names in words, the listener's
 	// or the access decision's, so a client compares it without reading the text.
 	Reason string `json:"reason,omitempty"`
@@ -206,6 +210,7 @@ func MessageKeys() []ui.MsgKey {
 		msgHandlerTimeout, msgSessionNotLive, msgSessionNoResume, msgSessionResumeFailed,
 		msgDownloadPrecondition, msgDownloadRange, msgRouteChanged, msgFormInvalid, msgAccessNoPolicy,
 		msgAccessDenied, msgRefuseOther, msgProblemRequest}
+	keys = append(keys, issueKeys()...)
 	for _, k := range refuseKeys {
 		keys = append(keys, k)
 	}
@@ -293,7 +298,11 @@ func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 	lang := resolveLang(req)
 	if p.Key != "" {
 		q := *p
-		q.Detail = ui.Req{Lang: lang}.T(p.Key, p.Args...)
+		args := p.Args
+		if len(p.Issues) > 0 {
+			args = []any{localIssues(ui.Req{Lang: lang}, p.Issues)}
+		}
+		q.Detail = ui.Req{Lang: lang}.T(p.Key, args...)
 		p = &q
 	}
 	view := problemView{p, text(lang, statusKey(p.Status), http.StatusText(p.Status)), lang, text(lang, msgProblemRequest, "request")}
