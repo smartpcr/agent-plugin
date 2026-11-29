@@ -539,7 +539,15 @@ func (c *Connection) attach(s *Source, key string) {
 	if s.Open == nil || slices.ContainsFunc(c.subs, func(x *subscription) bool { return x.topic == s.Topic && x.key == key }) {
 		return
 	}
-	if !c.h.allows(c.ctx, s.Access, c.rq.Principal, "stream."+s.Topic, nil) {
+	var rs []access.Resource
+	if s.Access.Kind() == access.RuleOn && s.Resources != nil {
+		var err error
+		if rs, err = s.Resources(c.ctx, key); err != nil {
+			c.h.opts.Log("stream: resolving %s for %q: %v", s.Topic, key, err)
+			return
+		}
+	}
+	if !c.h.allows(c.ctx, s.Access, c.rq.Principal, "stream."+s.Topic, rs) {
 		return
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
