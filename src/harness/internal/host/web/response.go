@@ -298,11 +298,18 @@ func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
 	lang := resolveLang(req)
 	if p.Key != "" {
 		q := *p
-		args := p.Args
-		if len(p.Issues) > 0 {
-			args = []any{localIssues(ui.Req{Lang: lang}, p.Issues)}
+		r := ui.Req{Lang: lang}
+		// Without a catalogue entry T answers the bare key; formatting it would
+		// print the key with %!(EXTRA ...), so keep the Detail or name the Reason.
+		if r.T(p.Key) != string(p.Key) {
+			args := p.Args
+			if len(p.Issues) > 0 {
+				args = []any{localIssues(r, p.Issues)}
+			}
+			q.Detail = r.T(p.Key, args...)
+		} else if q.Detail == "" {
+			q.Detail = p.Reason
 		}
-		q.Detail = ui.Req{Lang: lang}.T(p.Key, args...)
 		p = &q
 	}
 	view := problemView{p, text(lang, statusKey(p.Status), http.StatusText(p.Status)), lang, text(lang, msgProblemRequest, "request")}
