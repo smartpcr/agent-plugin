@@ -203,11 +203,11 @@ and the stage stays open. That is the only form a "skip" takes in this story.
 | UICORE-1 | 8 | 22.5 | Chromium (script on and off) | replay | TC-20s | `ui_core_scenario_test.go` (new) |
 | UICORE-2, UICORE-3 | 8 | 22.6 | Chromium | replay | TC-20s | `ui_core_scenario_test.go` (new) |
 | UIKIT-1, UIKIT-2 | 8 | 22.7 | Chromium (gallery) | no-model | TC-20s | `ui_kit_scenario_test.go` (new) |
-| UICONV-1, UICHAT-5 | 8 | 22.8 | Chromium (row stays open, M3-DEC-4) | replay | TC-20s | `ui_conversation_scenario_test.go` (new) |
+| UICONV-1, UICHAT-5 | 8 | 22.8 | Chromium (UICONV-1 stays open until its Firefox/Safari legs at 22.12 pass, M3-DEC-4) | replay | TC-20s | `ui_conversation_scenario_test.go` (new) |
 | HUMAN-1 | 9 | 22.9 | Chromium, E1 | real-model | TC-24s | `human_approval_scenario_test.go` (new) |
 | HUMAN-6, HUMAN-7 | 9 | 22.10 | Chromium, E1 | real-model | TC-24s | `human_question_scenario_test.go` `TestQuestionTimesOutSurvivesRestartAndIsAnsweredOnce`; `human_grant_scenario_test.go` (new) |
 | BUNDLE-3 | 9 | 22.11 | Chromium, E1, egress capture | real-model | TC-24s | `bundle_egress_scenario_test.go` `TestProfilesSendOnlyModelRequests` |
-| UIKIT-5 + repeats of API-1, GOUISTACK-1, GOUISTACK-2, UICORE-2, UICORE-3 | 10 | 22.12 | Firefox `manual`; Safari `not run` | manual | TC-25m | checklist `docs/stories/harness-DSH-M3/checklists/DH-S-22-firefox.md` |
+| UIKIT-5, UICONV-1 (M3-DEC-4) + repeats of API-1, GOUISTACK-1, GOUISTACK-2, UICORE-2, UICORE-3 (7 rows, 14 legs) | 10 | 22.12 | Firefox `manual`; Safari `not run` | manual | TC-25m | checklist `docs/stories/harness-DSH-M3/checklists/DH-S-22-firefox.md` |
 | Authored only: API-5 | 2 | runs at DH-S-48 | -- | -- | -- | `api_feature_routes_scenario_test.go` compile + index check |
 | Authored only: UICONV-2 (S48), UICONV-4 (S39), UICONV-5 (S32) | 5 | later | -- | -- | -- | compile + index check |
 
