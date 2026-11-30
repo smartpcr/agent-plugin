@@ -10,6 +10,7 @@ context.instructions      A14   instructions.Config       -                     
 dirbrowse.local           A18   dirbrowse.Config          dirbrowse                                        -     all
 fs.local                  A08   local.Options             fs                                               -     all
 fs.ops                    A08   -                         fs.ops                                           -     all
+fs.tools                  A08   tools.Config              -                                                -     all
 host.access               A18   -                         host.access                                      -     all
 host.assets               A18   -                         -                                                -     all
 host.auth                 A18   auth.Config               host.auth                                        -     all
@@ -40,6 +41,8 @@ session.title.llm         A01   -                         -                     
 session.views             A01   -                         session.views                                    -     all
 session.workdir           A01   -                         session.workdir,session.workdir.service          -     all
 storage.db                A07   -                         storage.db                                       -     all
+storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
+storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
 tools.prompt              A03   prompt.Config             tools.prompt                                     -     all
 tools.registry            A03   -                         tools                                            -     all
 ui.brand                  C1    brand.Config              ui.brand                                         -     all

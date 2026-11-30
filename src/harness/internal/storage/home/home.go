@@ -5,8 +5,10 @@
 // Ensure creates the directories private to their owner (0700 on POSIX; on Windows
 // a protected access list naming only the current user, SYSTEM and Administrators)
 // and then checks them. Check refuses a home whose directories are reachable by
-// anybody else, so a world-readable home fails boot. A home on a network
-// filesystem is refused.
+// anybody else, so a world-readable home fails boot; spill/ alone is left to the
+// spill store, which refuses to start on a wider one (spill/not-private), so only
+// the spill store and the items needing it fail. A home on a network filesystem is
+// refused.
 package home
 
 import (
@@ -29,6 +31,9 @@ const (
 	ConfigDir  = "config"
 	ReportsDir = "reports"
 	SecretsDir = "secrets"
+	CacheDir   = "cache"
+	// RequestImagesDir is below CacheDir.
+	RequestImagesDir = "request-images"
 )
 
 // Reasons of the errors Ensure and Check return.
@@ -72,9 +77,16 @@ func (l Layout) Reports() string { return filepath.Join(l.root, ReportsDir) }
 // Secrets holds the owner-only secret files.
 func (l Layout) Secrets() string { return filepath.Join(l.root, SecretsDir) }
 
-// Dirs returns every directory of the layout, the home first.
+// Cache holds derived, deletable data (storage.md sec. 6.1 "Home layout").
+func (l Layout) Cache() string { return filepath.Join(l.root, CacheDir) }
+
+// CacheRequestImages holds the request versions of attached images.
+func (l Layout) CacheRequestImages() string { return filepath.Join(l.Cache(), RequestImagesDir) }
+
+// Dirs returns every directory of the layout, the home first and every parent
+// before its children.
 func (l Layout) Dirs() []string {
-	return []string{l.root, l.Run(), l.Spill(), l.Blobs(), l.Config(), l.Reports(), l.Secrets()}
+	return []string{l.root, l.Run(), l.Spill(), l.Blobs(), l.Config(), l.Reports(), l.Secrets(), l.Cache(), l.CacheRequestImages()}
 }
 
 // Ensure creates the missing directories private to the current user and then
@@ -154,7 +166,9 @@ func mkdirParents(dir string) error {
 // Check verifies that the home is local, that every directory of the layout
 // exists, is a directory (not a link) and is private to its owner, and that
 // dsh.db, when present, is private too. The error names the first offending path
-// relative to the home ("spill/").
+// relative to the home ("secrets/"). The privacy of spill/ is not checked here:
+// the spill store checks it when it starts (spill/local.New), so a wider spill/
+// fails that store and the items needing it, not the whole home.
 func Check(l Layout) error {
 	if remote, err := fsx.IsRemote(l.root); err == nil && remote {
 		return herr.New(ReasonRemote, "home: the home is on a network filesystem; choose a local --home")
@@ -166,6 +180,9 @@ func Check(l Layout) error {
 		}
 		if !info.IsDir() {
 			return herr.Newf(ReasonNotDirectory, "home: %s is not a directory", l.name(dir))
+		}
+		if dir == l.Spill() {
+			continue
 		}
 		if problem := privateProblem(dir, info); problem != "" {
 			return herr.Newf(ReasonNotPrivate, "home: %s is not private to its owner: %s", l.name(dir), problem)
@@ -266,14 +283,25 @@ func isDeviceName(s string) bool {
 // CheckPrivate reports whether the file or directory at path is private to its
 // owner, by the same rule Check applies. The error names path's base only.
 func CheckPrivate(path string) error {
-	info, err := os.Lstat(path)
+	problem, err := PrivateProblem(path)
 	if err != nil {
-		return herr.Wrap(ReasonIO, err, "home: "+filepath.Base(path))
+		return err
 	}
-	if problem := privateProblem(path, info); problem != "" {
+	if problem != "" {
 		return herr.Newf(ReasonNotPrivate, "home: %s is not private to its owner: %s", filepath.Base(path), problem)
 	}
 	return nil
+}
+
+// PrivateProblem is what makes the file or directory at path not private to its
+// owner, by the rule CheckPrivate applies, or "" when it is private; err is a
+// failure to read it (home/io), so a store can refuse with a reason of its own.
+func PrivateProblem(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", herr.Wrap(ReasonIO, err, "home: "+filepath.Base(path))
+	}
+	return privateProblem(path, info), nil
 }
 
 // CheckPrivateFile is CheckPrivate for an open file: it checks the object f

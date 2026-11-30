@@ -109,8 +109,10 @@ type Store struct {
 var _ spill.Store = (*Store)(nil)
 
 // New opens the spill store of the home. The spill directory must exist (home
-// Ensure made it) and be private: one that is not refuses to start with an error
-// naming it (DH-E-STORAGE-6). A zero MaxSaveBytes is the default.
+// Ensure made it) and be private: one that is not refuses to start with
+// spill/not-private naming it (DH-E-STORAGE-6); home.Check leaves spill/ to this
+// check, so only the spill store and the items needing it fail. A zero
+// MaxSaveBytes is the default.
 func New(l home.Layout, cfg Config, opts ...Option) (*Store, error) {
 	if cfg.MaxSaveBytes <= 0 {
 		cfg.MaxSaveBytes = DefaultConfig.MaxSaveBytes
@@ -126,8 +128,12 @@ func New(l home.Layout, cfg Config, opts ...Option) (*Store, error) {
 	if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 		return nil, herr.Newf(home.ReasonNotDirectory, "spill: %s is not a directory", root)
 	}
-	if err := home.CheckPrivate(root); err != nil {
+	problem, err := home.PrivateProblem(root)
+	if err != nil {
 		return nil, fmt.Errorf("spill: the spill directory %s: %w", root, err)
+	}
+	if problem != "" {
+		return nil, herr.Newf(spill.ReasonNotPrivate, "spill: the spill directory %s is not private to its owner: %s", root, problem)
 	}
 	s := &Store{root: root, cfg: cfg}
 	for _, o := range opts {

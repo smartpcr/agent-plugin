@@ -3,6 +3,7 @@ package builtin_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -203,30 +205,89 @@ func TestReleaseNoInstructionFileNoBlock(t *testing.T) {
 	}
 }
 
-// K13 (shared with Stage 2.2): against the release catalogue the shipped
-// standard preset resolves persona and context.instructions, and its only
-// issues are the pre-existing unbuilt fs.tools and shellexec.tools children, so
-// a change to the shipped defaults shows here.
+// K13 and K16: against the release catalogue the shipped standard preset
+// resolves persona, context.instructions and fs.tools (in the release build
+// since Stage 2.2), and its one issue is the unbuilt shellexec.tools child, so
+// the preset is broken by default and a change to the shipped defaults shows
+// here.
 func TestReleaseStandardPresetChildren(t *testing.T) {
 	std, err := agentpreset.Shipped(agentpreset.Standard)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := standardIssues(t, std)
+	text := strings.Join(got, "\n")
+	for _, child := range []string{"persona", builtin.InstructionsName, "fs.tools"} {
+		if strings.Contains(text, "children."+child+":") {
+			t.Errorf("standard's %s child has an issue:\n%s", child, text)
+		}
+	}
+	if len(got) != 1 || !strings.Contains(text, "children.shellexec.tools:") || !strings.Contains(text, "unknown component") {
+		t.Errorf("standard's issues = %q, want exactly the unknown shellexec.tools", got)
+	}
+}
+
+// K16 (E2E-G7-04): the DH-E-STORAGE-6 seed's merge of the standard preset,
+// children {shellexec.tools: null}, leaves it with no issue, so it installs
+// usable; the build stays covered, with one optional.yml row for each storage
+// item the seed inserts and fs.tools covered as the preset's child.
+func TestStorage6SeedLayerMakesStandardUsable(t *testing.T) {
+	std, err := agentpreset.Shipped(agentpreset.Standard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := std.Children["fs.tools"]; !ok {
+		t.Fatalf("the shipped standard preset has no fs.tools child: %v", std.Children)
+	}
+	std.Children = maps.Clone(std.Children)
+	std.Children["shellexec.tools"] = nil
+	if got := standardIssues(t, std); len(got) != 0 {
+		t.Fatalf("standard with the seed merge has issues %q, want none", got)
+	}
+
+	cat, err := builtin.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, it := range cat.Items() {
+		names = append(names, it.Name)
+	}
+	if err := profile.Coverage(names); err != nil {
+		t.Fatal(err)
+	}
+	optional, err := profile.Optional()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{builtin.SpillName, builtin.SpillPolicyName, "fs.tools"} {
+		if n := countRows(optional, name); n != 1 {
+			t.Errorf("optional.yml has %d rows for %s, want 1", n, name)
+		}
+	}
+}
+
+// standardIssues is the static issues of decl as the default preset against the
+// release catalogue.
+func standardIssues(t *testing.T, decl agentpreset.Declaration) []string {
+	t.Helper()
 	cat, err := builtin.Catalog()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, is := range agentpreset.Validate(agentpreset.Config{Default: std.ID}, []agentpreset.Declaration{std}, cat) {
+	for _, is := range agentpreset.Validate(agentpreset.Config{Default: decl.ID}, []agentpreset.Declaration{decl}, cat) {
 		got = append(got, fmt.Sprint(is))
 	}
-	text := strings.Join(got, "\n")
-	for _, child := range []string{"persona", builtin.InstructionsName} {
-		if strings.Contains(text, "children."+child+":") {
-			t.Errorf("standard's %s child has an issue:\n%s", child, text)
+	return got
+}
+
+func countRows(rows []profile.OptionalItem, name string) int {
+	n := 0
+	for _, r := range rows {
+		if r.Name == name {
+			n++
 		}
 	}
-	if len(got) != 2 || !strings.Contains(text, "children.fs.tools:") || !strings.Contains(text, "children.shellexec.tools:") {
-		t.Errorf("standard's issues = %q, want exactly the unbuilt fs.tools and shellexec.tools", got)
-	}
+	return n
 }

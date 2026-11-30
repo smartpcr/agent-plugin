@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -32,7 +33,15 @@ const (
 	ReasonNotFound herr.Reason = "spill/not-found"
 	ReasonNotOwner herr.Reason = "spill/not-owner"
 	ReasonTooLarge herr.Reason = "spill/too-large"
+	// ReasonNotPrivate refuses a spill directory reachable by anybody but its
+	// owner; only the spill store fails, not the home (home.Check leaves spill/
+	// to the store).
+	ReasonNotPrivate herr.Reason = "spill/not-private"
 )
+
+// Key is the spill store a launch provides (the storage.spill item). A component
+// that can do without one looks it up (Key.Lookup) rather than injecting it.
+var Key = cordis.NewServiceKey[Store]("storage.spill")
 
 // Lengths of an id's parts.
 const (

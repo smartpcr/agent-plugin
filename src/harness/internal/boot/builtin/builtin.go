@@ -64,6 +64,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 )
@@ -113,11 +114,12 @@ func Dirbrowse() []catalog.Item {
 }
 
 // Storage is the storage family's items: the home database handle, shared with
-// session.store.
+// session.store, and the spill store and the pipeline's spill seat over it
+// (storage.go, K16 of DSH-M2-GAPS), which no shipped profile mounts.
 func Storage() []catalog.Item {
-	return []catalog.Item{
+	return append([]catalog.Item{
 		{Name: kv.Name, Component: kv.Component, Provides: []string{kv.DBKey.Name()}},
-	}
+	}, spillItems()...)
 }
 
 // UI is the ui family's items: the page shell, the product brand (mark, title and
@@ -202,11 +204,14 @@ func LLM() []catalog.Item {
 // Tools is the tools family's items: the tool registry and the prompt assembly.
 func Tools() []catalog.Item { return items.Items() }
 
-// FS is the fs family's items.
+// FS is the fs family's items: the local provider, the operation service and the
+// model-facing file tools (fs.tools), which the shipped standard preset names
+// as a child, so no optional.yml row covers it (K16 of DSH-M2-GAPS).
 func FS() []catalog.Item {
 	return []catalog.Item{
 		{Name: local.Name, Component: local.Component, Config: reflect.TypeFor[local.Options](), Provides: []string{fs.Key.Name()}},
 		ops.Item(),
+		fstools.Item(),
 	}
 }
 

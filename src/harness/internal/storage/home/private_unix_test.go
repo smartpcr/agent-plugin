@@ -20,17 +20,41 @@ func TestCheckRequiresOwnerRWXOnDirectories(t *testing.T) {
 		if err := Ensure(l); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(l.Spill(), mode); err != nil {
+		if err := os.Chmod(l.Secrets(), mode); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(l.Spill(), 0o700) })
+		t.Cleanup(func() { _ = os.Chmod(l.Secrets(), 0o700) })
 		err := Check(l)
-		if !herr.Has(err, ReasonNotPrivate) || !strings.Contains(err.Error(), "spill/") {
-			t.Errorf("spill/ at %#o: %v", mode, err)
+		if !herr.Has(err, ReasonNotPrivate) || !strings.Contains(err.Error(), "secrets/") {
+			t.Errorf("secrets/ at %#o: %v", mode, err)
 		}
 		if err := Ensure(l); !herr.Has(err, ReasonNotPrivate) {
-			t.Errorf("Ensure accepted spill/ at %#o: %v", mode, err)
+			t.Errorf("Ensure accepted secrets/ at %#o: %v", mode, err)
 		}
+	}
+}
+
+// K15: the cache directories are created mode 0700, and a group-writable spill/
+// (DH-E-STORAGE-6's mode change) does not refuse the home.
+//
+//dsh:test DH-T-STORAGE-4
+func TestCacheIs0700AndAGroupWritableSpillPassesCheck(t *testing.T) {
+	l := New(t.TempDir())
+	if err := Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{l.Cache(), l.CacheRequestImages()} {
+		info, err := os.Stat(dir)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v, %v; want mode 0700", dir, info.Mode(), err)
+		}
+	}
+	if err := os.Chmod(l.Spill(), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(l.Spill(), 0o700) })
+	if err := Check(l); err != nil {
+		t.Fatalf("a group-writable spill/ refused the home: %v", err)
 	}
 }
 

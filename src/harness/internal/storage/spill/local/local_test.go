@@ -365,6 +365,23 @@ func TestNewRefusesABadSpillDirectory(t *testing.T) {
 	}
 }
 
+// K15 (settled s18-storage6-spill-refusal A): a widened spill/ passes home.Check
+// but the spill store refuses to start with spill/not-private naming it.
+func TestNewRefusesAWidenedSpillDirectory(t *testing.T) {
+	l := newHome(t)
+	widen(t, l.Spill())
+	if err := home.Check(l); err != nil {
+		t.Fatalf("home.Check refused the home for spill/: %v", err)
+	}
+	_, err := local.New(l, local.Config{})
+	if herr.Kind(err) != spill.ReasonNotPrivate || !strings.Contains(err.Error(), l.Spill()) {
+		t.Fatalf("New over a widened spill/ = %v (reason %q), want %s naming it", err, herr.Kind(err), spill.ReasonNotPrivate)
+	}
+	if herr.Has(err, home.ReasonNotPrivate) {
+		t.Fatalf("the spill refusal carries %s: %v", home.ReasonNotPrivate, err)
+	}
+}
+
 func TestWriterLifecycle(t *testing.T) {
 	sp := newStore(t, newHome(t))
 	ref := sp.Reserve("s1", "w")
