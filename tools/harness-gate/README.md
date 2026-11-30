@@ -445,6 +445,22 @@ DH-S-22` gives `m2_closed_s21_open.golden`). The M3 closure trees under
 against the committed M1 and M2 records, whatever their state. Regenerate with `go
 test -run 'TestM3EntryStatusOnlyGolden|TestM3StageEntryGolden|TestM3RecordsRefusedBeforeEntry' . -update`.
 
+**The DH-S-21 record (Stage 4.15).** `ready --story harness:DSH-M3 --stage DH-S-21
+--built` (and `close`) also require:
+- DH-S-20 built;
+- a `Coverage:` line at or above 85%;
+- every step commit a SHA, because a step whose only proof is a `manual` check
+  stays open (M3-C-7);
+- a `## Open list` table (`| Item | Closing step | State |`) naming each held-open
+  item H-1..H-6 and H-8..H-12 once, with the closing step impl.md sec. 10.3 gives
+  it and the state `open` (a note may follow, `open (...)`).
+
+A missing, repeated, mis-stepped or not-open item is a blocker. On every M3 stage, a
+scenario row that ran must record the evidence kind the index gives a `real-model` or
+`no-model` entry (DH-E-HUMAN-2 real-model, DH-E-BOOT-2 no-model); another or no kind
+is a blocker (M3-C-6), and entries with no stated kind or `replay` take any row.
+Fixtures: `ready_s21/` passes. `manual_row/` reports 21.1 (M3-C-7).
+
 ## Sandbox policy text (M2-C-6)
 
 The prompt builder adds a sandbox policy section only from a shipped

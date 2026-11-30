@@ -2,11 +2,13 @@
 
 Closure status: closed
 
+Coverage: ui/render 91.2%, ui/chat 87.5%, ui/conversation 86.3%, ui/sidebar 88.0%, app/web 85.4%, testkit/web 86.9% (go test -cover; fixture)
+
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 21.1 |  | 0a1b2c3 |  |
+| 21.1 |  | manual (Chromium check) | only proof: the manual check "a script tag pasted as a prompt: it is inert" |
 | 21.2 |  | 0a1b2c3 |  |
 | 21.3 |  | 0a1b2c3 |  |
 | 21.4 |  | 0a1b2c3 |  |
@@ -38,3 +40,19 @@ Closure status: closed
 
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
+
+## Open list
+
+| Item | Closing step | State |
+| --- | --- | --- |
+| H-1 | 30.7 | open |
+| H-2 | 23.13 | open |
+| H-3 | 23.13 | open |
+| H-4 | 30.7 | open |
+| H-5 | 23.13 | open |
+| H-6 | 25.8 | open |
+| H-8 | 41.10 | open |
+| H-9 | 34.8 | open |
+| H-10 | 29.7 | open |
+| H-11 | 36.5 | open |
+| H-12 | 34.8 | open |

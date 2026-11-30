@@ -15,6 +15,8 @@
 //	| Step | Check | Seen | Operator | Commit | Label |
 //	## Owner defaults (M2-C-4)
 //	| Default | Raised in | Confirmed | By | Commit |
+//	## Open list
+//	| Item | Closing step | State |
 //
 // Each section holds one markdown table; its columns are found by header name, so a
 // record may add columns. A section that is absent reads as an empty table.
@@ -35,6 +37,7 @@ const (
 	ScenariosHeading     = "## Scenarios"
 	ManualChecksHeading  = "## Manual checks register"
 	OwnerDefaultsHeading = "## Owner defaults (M2-C-4)"
+	OpenListHeading      = "## Open list"
 	statusPrefix         = "Closure status:"
 	coveragePrefix       = "Coverage:"
 )
@@ -107,6 +110,7 @@ type Record struct {
 	Scenarios     Table
 	ManualChecks  Table
 	OwnerDefaults Table
+	OpenList      Table // the held-open items still open, published at the stage's exit
 
 	// Coverage holds the text after each "Coverage:" line outside code fences and tables.
 	Coverage []string
@@ -136,6 +140,7 @@ func ParseDocument(path string, r io.Reader, extra ...string) (*Record, error) {
 		ScenariosHeading:     &rec.Scenarios,
 		ManualChecksHeading:  &rec.ManualChecks,
 		OwnerDefaultsHeading: &rec.OwnerDefaults,
+		OpenListHeading:      &rec.OpenList,
 	}
 	for _, h := range extra {
 		t := &Table{}

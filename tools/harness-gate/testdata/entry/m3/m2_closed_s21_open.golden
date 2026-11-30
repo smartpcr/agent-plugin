@@ -1,3 +1,5 @@
-harness-gate entry: harness:DSH-M3 DH-S-22: the entry does not hold (M3-DEC-1; impl.md DH-S-22 "Entry"); no run may start, 2 blockers:
+harness-gate entry: harness:DSH-M3 DH-S-22: the entry does not hold (M3-DEC-1; impl.md DH-S-22 "Entry"); no run may start, 4 blockers:
   - DH-S-22 entry: DH-S-21 built (docs/stories/harness-DSH-M3/evidence/DH-S-21.md): DH-E-HUMAN-2 [Linux (WSL)]: result "not run" with no reason: not run counts as open, and its reason must be recorded (M2-C-2)
   - DH-S-22 entry: DH-S-21 built (docs/stories/harness-DSH-M3/evidence/DH-S-21.md): DH-E-BOOT-2 [Linux (WSL)]: result "not run" with no reason: not run counts as open, and its reason must be recorded (M2-C-2)
+  - DH-S-22 entry: DH-S-21 built (docs/stories/harness-DSH-M3/evidence/DH-S-21.md): no coverage recorded: a "Coverage:" line with each touched package's figure (at least 85%, QG) is owed
+  - DH-S-22 entry: DH-S-21 built (docs/stories/harness-DSH-M3/evidence/DH-S-21.md): no "## Open list" section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)

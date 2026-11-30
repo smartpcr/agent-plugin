@@ -44,6 +44,15 @@ type Obligations struct {
 	// ready --built, as ProofProblems judges built) before this record is (harness:DSH-M3
 	// tech-spec sec. 3.1 table (b)). Prior-story stages are the story entry's.
 	BuiltAfter []string
+	// OpenList, when set, are the held-open items the built record must publish in its
+	// open list, each with the step impl.md sec. 10.3 names to close it (DH-S-21 "Exit
+	// evidence": the open list published for M3).
+	OpenList []HeldItem
+}
+
+// HeldItem is one held-open item of impl.md sec. 10.3 and the step that closes it.
+type HeldItem struct {
+	ID, ClosingStep string
 }
 
 var coveragePercent = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
@@ -74,7 +83,67 @@ func (ob Obligations) builtExtras(rec *Record) []string {
 			}
 		}
 	}
+	if len(ob.OpenList) > 0 {
+		out = append(out, ob.openListProblems(rec)...)
+	}
 	return out
+}
+
+// openListProblems are the blockers of OpenList: the section and its item and closing
+// step columns, one row per owed item naming the closing step impl.md gives it, and no
+// row whose item is blank or not owed (a withdrawn, not-yet-open or mistyped item).
+func (ob Obligations) openListProblems(rec *Record) []string {
+	t := rec.OpenList
+	if !t.Present {
+		return []string{fmt.Sprintf("no %q section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)", OpenListHeading)}
+	}
+	var out []string
+	for _, c := range []string{"item", "closing step", "state"} {
+		if !t.Has(c) {
+			out = append(out, fmt.Sprintf("%s has no %q column", OpenListHeading, c))
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	owed := map[string]bool{}
+	for _, h := range ob.OpenList {
+		owed[openCell(h.ID)] = true
+	}
+	rows := map[string][]Row{}
+	for _, r := range t.Rows {
+		switch id := openCell(r.Get("item")); {
+		case id == "":
+			out = append(out, fmt.Sprintf("a row of %s has no item; each row names one held-open item of impl.md sec. 10.3", OpenListHeading))
+		case !owed[id]:
+			out = append(out, fmt.Sprintf("open-list item %q is not held open by impl.md sec. 10.3; the open list publishes only the items still held open", r.Get("item")))
+		default:
+			rows[id] = append(rows[id], r)
+		}
+	}
+	for _, h := range ob.OpenList {
+		switch rs := rows[openCell(h.ID)]; {
+		case len(rs) == 0:
+			out = append(out, fmt.Sprintf("held-open item %s has no row in %s; it closes at step %s", h.ID, OpenListHeading, h.ClosingStep))
+		case len(rs) > 1:
+			out = append(out, fmt.Sprintf("held-open item %s is listed %d times in %s; each item is listed once", h.ID, len(rs), OpenListHeading))
+		default:
+			if got := strings.TrimSpace(strings.TrimPrefix(openCell(rs[0].Get("closing step")), "step")); got != h.ClosingStep {
+				out = append(out, fmt.Sprintf("held-open item %s: closing step %q, impl.md sec. 10.3 gives step %s", h.ID, rs[0].Get("closing step"), h.ClosingStep))
+			}
+			if st := openCell(rs[0].Get("state")); st != "open" && !strings.HasPrefix(st, "open (") {
+				out = append(out, fmt.Sprintf("held-open item %s: state %q; the open list publishes it still open until step %s closes it", h.ID, rs[0].Get("state"), h.ClosingStep))
+			}
+		}
+	}
+	return out
+}
+
+// openCell is an open-list cell as judged: item, closing step and state alike are
+// compared without surrounding space or code backticks and without case, so a
+// record in the house style of the manual-checks Label column (`30.7`) reads the same.
+func openCell(s string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Trim(strings.TrimSpace(s), "`")))
 }
 
 // Missing returns the owed rows rec does not have. With built the steps, manual
@@ -288,6 +357,19 @@ var m3Obligations = map[string]Obligations{
 		Scenarios: []ScenarioRow{
 			{"DH-E-HUMAN-2", "Linux (WSL)", "guarded", "required"},
 			{"DH-E-BOOT-2", "Linux (WSL)", "guarded", "required"},
+		},
+		MinCoverage: 85,
+		// impl.md DH-S-21 "Entry": DH-S-19 and DH-S-20 built (DH-S-20 owes DH-S-19 in
+		// turn); DH-S-16 and DH-S-10 are closed by the M3 entry (M3-DEC-1).
+		BuiltAfter: []string{"DH-S-20"},
+		// The items impl.md sec. 10.3 has open when DH-S-21 runs, each with its closing
+		// step: built by S 21 and closed after it. H-7 is withdrawn; H-11 and H-12 open
+		// only at S 25 (step 25.6, cycle C-2); H-22 opened at S 20 (step 20.11). This
+		// follows sec. 10.3 and its "What is open at each milestone" paragraph where the
+		// DH-S-21 "Exit evidence" line ("H-1 to H-6 and H-8 to H-12") disagrees with them.
+		OpenList: []HeldItem{
+			{"H-1", "30.7"}, {"H-2", "23.13"}, {"H-3", "23.13"}, {"H-4", "30.7"}, {"H-5", "23.13"}, {"H-6", "25.8"},
+			{"H-8", "41.10"}, {"H-9", "34.8"}, {"H-10", "29.7"}, {"H-22", "43.2"},
 		},
 	},
 	"DH-S-22": {

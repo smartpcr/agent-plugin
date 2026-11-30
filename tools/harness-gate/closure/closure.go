@@ -148,6 +148,17 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			flag(id)
 			continue
 		}
+		// A run proves the scenario only with the evidence kind the index gives it; an
+		// entry whose kind is unstated (or replay) takes any row (M3-C-6).
+		if want := evidence[id]; executed(result) && (want == acceptance.EvidenceRealModel || want == acceptance.EvidenceNoModel) && rowEvidence != string(want) {
+			if rowEvidence == "" {
+				add("%s: no evidence kind recorded; %s gives it %s evidence, which a row that ran must record (M3-C-6)", name, acceptance.IndexPath, want)
+			} else {
+				add("%s: evidence %q, but %s gives it %s evidence; the run does not prove the scenario (M3-C-6)", name, r.Get("evidence"), acceptance.IndexPath, want)
+			}
+			flag(id)
+			continue
+		}
 		why, ok := judge(result, r, leg == "recorded")
 		if !ok {
 			add("%s: %s", name, why)
@@ -319,10 +330,17 @@ func judge(result string, r Row, recorded bool) (string, bool) {
 		return fmt.Sprintf("result %q: blocked is not passed (impl.md sec. 7.3)", result), false
 	case lower == "open":
 		return "result \"open\": open never counts as passed (M2-C-2)", false
-	case lower == "manual" || strings.HasPrefix(lower, "manual (") || strings.HasPrefix(lower, "manual:"):
+	case isManual(lower):
 		return fmt.Sprintf("result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", result), false
 	}
 	return fmt.Sprintf("unknown result %q; want passed, failed, not run (<reason>), skipped, blocked, manual or out of scope (<decision>)", result), false
+}
+
+// isManual reports whether a cell names a manual run: "manual", "manual (<what>)" or
+// "manual: <what>", in any case.
+func isManual(cell string) bool {
+	lower := strings.ToLower(strings.TrimSpace(cell))
+	return lower == "manual" || strings.HasPrefix(lower, "manual (") || strings.HasPrefix(lower, "manual:")
 }
 
 // builtBlockers are the --built conditions: steps, manual checks, owner defaults.
@@ -354,6 +372,8 @@ func builtBlockers(rec *Record) []string {
 			}
 			if c := r.Get("commit"); c == "" {
 				add("%s: no commit SHA recorded", name)
+			} else if isManual(c) {
+				add("%s: its only proof is a manual check (%q); a manual check never closes a step, which owes its merge commit (M3-C-7)", name, c)
 			} else if !shaPattern.MatchString(c) {
 				add("%s: commit %q is not a commit SHA (7 to 40 lower-case hex digits)", name, c)
 			}

@@ -112,6 +112,8 @@ func TestM3ClosureExitCodes(t *testing.T) {
 		{"real_model_replay", s22, 1, []string{"DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6)", "[chromium]"}},
 		{"real_model_replay", milestone, 1, []string{"M3 refused: DH-S-22 is not closed"}},
 		{"manual_row", s22, 1, []string{"DH-E-UIKIT-5 [firefox]", "M3-C-7"}},
+		// Stage 4.15: step 21.1's only proof is the manual Chromium check.
+		{"manual_row", s21, 1, []string{"step 21.1: its only proof is a manual check", "M3-C-7"}},
 		{"multi_browser", s22, 1, []string{"DH-E-WEBAPP-5 [Windows] (venue acceptance, leg required) has no row"}},
 		{"boot1_one_leg", s22, 1, []string{"DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row"}},
 		{"guarded_missing", milestone, 1, []string{"guarded scenarios of DH-S-19", "DH-E-STORAGE-1 [Linux (WSL)]"}},
@@ -184,6 +186,7 @@ func TestM3ReadyBuiltOracleOverFixtures(t *testing.T) {
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"step without commit", "| 19.4 |  | 0a1b2c3 |", "| 19.4 |  |  |", "step 19.4"},
 		{"storage replay", "| real-model | scratch home |", "| replay | scratch home |", "DH-E-STORAGE-1"},
+		{"storage no-model", "| real-model | scratch home |", "| no-model | scratch home |", "DH-E-STORAGE-1"},
 		{"storage not run", "| 0a1b2c3 | passed | run-dh-e-storage-1.txt |", "|  | not run (later) |  |", "DH-E-STORAGE-1"},
 		{"manual check unseen", "| seen as described | operator | 0a1b2c3 | `manual` |\n| 19.2", "|  | operator | 0a1b2c3 | `manual` |\n| 19.2", "the event stream opened"},
 		{"owner default unconfirmed", "| confirmed as is | owner |", "|  | owner |", "The six continuation failure codes"},
@@ -290,17 +293,8 @@ func m3S19Oracle(src string) []m3Condition {
 
 	const storage = "DH-E-STORAGE-1"
 	scen := m3Table(src, "## Scenarios")
-	i := slices.IndexFunc(scen, func(r map[string]string) bool {
-		return r["scenario"] == storage && r["variant"] == "Linux (WSL)" && r["venue"] == "guarded" && r["leg"] == "required"
-	})
-	if i < 0 {
-		gate(storage+" [Linux (WSL)] guarded row", contains(storage))
-	} else if r := scen[i]; r["result"] != "passed" || r["evidence"] != "real-model" || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
-		what := storage + " [Linux (WSL)] passed with real-model evidence, environment, commit and artifacts"
-		// Only a replay row, an open result or missing run evidence is a gate blocker;
-		// another evidence kind on a passed row is a plan obligation the gate does not read.
-		judged := r["result"] != "passed" || r["evidence"] == "replay" || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == ""
-		out = append(out, m3Condition{what, judged, contains(storage)})
+	if what := m3GuardedRowUnmet(scen, storage, "real-model"); what != "" {
+		gate(what, contains(storage))
 	}
 
 	manual := m3Table(src, "## Manual checks register")
@@ -318,7 +312,7 @@ func m3S19Oracle(src string) []m3Condition {
 
 	const def = "The six continuation failure codes"
 	defaults := m3Table(src, "## Owner defaults")
-	i = slices.IndexFunc(defaults, func(r map[string]string) bool { return r["default"] == def })
+	i := slices.IndexFunc(defaults, func(r map[string]string) bool { return r["default"] == def })
 	if i < 0 || defaults[i]["confirmed"] == "" || defaults[i]["by"] == "" {
 		gate("owner default "+def+" confirmed", func(l string) bool { return strings.Contains(l, def) || strings.Contains(l, "## Owner defaults") })
 	}
@@ -329,6 +323,35 @@ func m3S19Oracle(src string) []m3Condition {
 		out = append(out, m3Condition{"coverage of the touched packages recorded (QG)", false, nil})
 	}
 	return out
+}
+
+// m3GuardedRowUnmet judges every guarded required [Linux (WSL)] row of id in a
+// Scenarios table whose index evidence kind is evidence; "" when the condition holds.
+// A replay row of a real-model scenario is recorded, never counted (M3-C-6), so it
+// neither closes nor blocks the scenario; every other row must have passed with
+// the given evidence, an environment, a commit SHA and artifacts, and at least one
+// such row is owed.
+func m3GuardedRowUnmet(scen []map[string]string, id, evidence string) string {
+	var counted []map[string]string
+	for _, r := range scen {
+		if r["scenario"] != id || r["variant"] != "Linux (WSL)" || r["venue"] != "guarded" || r["leg"] != "required" {
+			continue
+		}
+		if evidence == "real-model" && r["evidence"] == "replay" {
+			continue
+		}
+		counted = append(counted, r)
+	}
+	what := id + " [Linux (WSL)] passed with " + evidence + " evidence, environment, commit and artifacts"
+	if len(counted) == 0 {
+		return what
+	}
+	for _, r := range counted {
+		if r["result"] != "passed" || r["evidence"] != evidence || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
+			return what
+		}
+	}
+	return ""
 }
 
 // m3CoverageRecorded is a coverage figure in the record: "coverage" and a percentage
