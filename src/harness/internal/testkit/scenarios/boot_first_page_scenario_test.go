@@ -5,7 +5,6 @@ package scenarios
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -29,7 +28,9 @@ var boot1Ready = regexp.MustCompile(`https?://[^\s"']+[?&#]token=[^\s"']+`)
 // a second program holding the HTTP port the profile uses and an overlay that
 // gives one optional tool entry an invalid config value, when (1) dsh launches
 // with the overlay while the port is held, (2) the port is released and it
-// launches again, (3) the UI's first page is requested with the launch token and
+// launches again, (3) the UI's first page is opened with the launch token in
+// headless Chromium (internal/testkit/browser; the preflight runs first and fails
+// the run without a browser) and
 // (4) the termination signal is sent, then in (1) the process exits 78 within the
 // start-up bound, standard error names the HTTP entry as required with the bind
 // error, names the optional entry with the overlay's file, line and column and
@@ -56,7 +57,7 @@ func TestFailedLaunchFailsLoudlyAndServingOneServes(t *testing.T) {
 		t.Fatalf("DSH_SCENARIO_BOOT1_BOUND: %v", err)
 	}
 	children := need(t, "DSH_SCENARIO_BOOT1_CHILDREN", "command printing {pid}'s live descendants")
-
+	drive := newChromium(t)
 	bin := dshBinary(t)
 	dir := t.TempDir()
 	root := filepath.Join(dir, "home")
@@ -120,15 +121,10 @@ func TestFailedLaunchFailsLoudlyAndServingOneServes(t *testing.T) {
 		t.Errorf("%d warnings name %s, want 1:\n%s", warnings, optional, host.Stderr.String())
 	}
 
-	// (3) The first page.
-	resp, err := http.Get(page)
-	if err != nil {
-		t.Fatalf("GET the first page: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(body) == 0 {
-		t.Errorf("GET the first page: %s with %d bytes", resp.Status, len(body))
+	// (3) The first page, opened in Chromium with the launch token.
+	first := drive.step(t, "chromium", "open", page)
+	if first.Status != http.StatusOK || !strings.Contains(drive.html(t), "<body") {
+		t.Errorf("Chromium opening the first page: %d at %s", first.Status, first.URL)
 	}
 
 	// (4) The termination signal: SIGTERM on POSIX, closing the console on Windows.

@@ -161,7 +161,15 @@ func s22ReadWalk(path, env string) (result, body string) {
 				return "not run (a differing item names no defect or fallback: " + brgCell(line) + ")", string(data)
 			}
 			differ++
+		case line == "" || strings.HasPrefix(line, "#"):
+		default:
+			return "not run (the walk holds a line that is no version, pass or differs item: " + brgCell(line) + ")", string(data)
 		}
+	}
+	if err := sc.Err(); err != nil {
+		// A line past the scanner's limit stops the read; the items after it
+		// were never seen, so the walk is incomplete, not evidence.
+		return "not run (the walk could not be read to its end: " + brgCell(err.Error()) + ")", string(data)
 	}
 	switch {
 	case !strings.HasPrefix(version, "Firefox "):

@@ -31,16 +31,19 @@ import (
 // DSH_SCENARIO_BUNDLE3_PROXY_URL, its address; DSH_SCENARIO_BUNDLE3_MODEL_HOST, the
 // provider's host; DSH_SCENARIO_BUNDLE3_LAYER, a layer template file
 // ({workspace}) on the signed-in Claude Code route (no API key: tech-spec sec.
-// 4.3); DSH_SCENARIO_BUNDLE3_WEB_PROMPT, a command over
-// {origin} and {prompt} sending one prompt through the browser and waiting for
-// its answer.
+// 4.3). Headless Chromium (internal/testkit/browser, host_browser_test.go) is the
+// web profile's browser (C86): it signs in through the printed link, starts a
+// session in the workspace, sends the prompt in the composer and waits for the
+// answer. Chromium itself is not behind the proxy: its requests go to the
+// loopback host only, and the host's own egress is what the log records.
 //
 //dsh:scenario DH-E-BUNDLE-3
 func TestProfilesSendOnlyModelRequests(t *testing.T) {
 	scenario.Run(t, "DH-E-BUNDLE-3", scenario.Needs{
 		Bin: true, Deadline: 30 * time.Minute,
-		Env: []string{"DSH_SCENARIO_BUNDLE3_PROXY", "DSH_SCENARIO_BUNDLE3_PROXY_URL", "DSH_SCENARIO_BUNDLE3_MODEL_HOST", "DSH_SCENARIO_BUNDLE3_LAYER", "DSH_SCENARIO_BUNDLE3_WEB_PROMPT"},
+		Env: []string{"DSH_SCENARIO_BUNDLE3_PROXY", "DSH_SCENARIO_BUNDLE3_PROXY_URL", "DSH_SCENARIO_BUNDLE3_MODEL_HOST", "DSH_SCENARIO_BUNDLE3_LAYER"},
 	}, func(s *scenario.S) {
+		drive := newChromium(t)
 		log := s.TempDir() + string(os.PathSeparator) + "proxy.log"
 		startShellTree(t, expand(need(t, "DSH_SCENARIO_BUNDLE3_PROXY", "the recording proxy"), map[string]string{"log": log}))
 		proxy := need(t, "DSH_SCENARIO_BUNDLE3_PROXY_URL", "the proxy's address")
@@ -52,9 +55,16 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 		env := []string{"DSH_HOME=" + s.Home, "HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "ALL_PROXY=" + proxy, "NO_PROXY="}
 		prompt := "Run the shell command echo bundle3 and tell me what it printed."
 
-		h := startDshOnTerminal(t, env, s.Bin, "--home", s.Home, "web")
+		h := startDshOnTerminal(t, env, s.Bin, "--home", s.Home, "--layer", writeLayer(t, s19NoOpen), "web")
 		link := h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
-		operatorStep(t, "DSH_SCENARIO_BUNDLE3_WEB_PROMPT", "sends a prompt through the browser", map[string]string{"origin": originOf(link), "prompt": prompt})
+		origin := drive.signIn(t, link)
+		drive.newSession(t, origin, s.Workspace)
+		drive.prompt(t, prompt)
+		waitUntil(t, 10*time.Minute, "the web answer to the prompt", func() bool {
+			var done bool
+			drive.eval(t, `document.body.innerText.split('bundle3').length > 3 && !document.getElementById('composer-cancel')`, &done)
+			return done
+		})
 		if err := terminate(t, h); err != nil || !h.await(time.Minute) {
 			t.Errorf("web: the host did not stop: %v", err)
 		}

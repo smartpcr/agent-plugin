@@ -6,7 +6,9 @@ package e2e
 // row has one feature"): each DH-S-22 scenario id of the committed acceptance
 // index maps to exactly one feature of this directory (by its @<id> tag) with
 // exactly one binding file, every scenario of that feature opens with the
-// browser preflight, and the listing equals testdata/s22_catalogue.golden.
+// browser preflight, every bridged test is declared in the scenario package
+// under the row's //dsh:scenario marker or owed by a named later stage
+// (s22Owed), and the listing equals testdata/s22_catalogue.golden.
 
 import (
 	"errors"
@@ -210,6 +212,14 @@ func (c *s22Catalogue) checkBinding(f, id string, manual bool, bindings []string
 }
 
 func (c *s22Catalogue) eachOnce() error {
+	root, err := brgRepoRoot()
+	if err != nil {
+		return err
+	}
+	decls, err := s22Declared(filepath.Join(root, "src", "harness", "internal", "testkit", "scenarios"))
+	if err != nil {
+		return err
+	}
 	var errs []error
 	var b strings.Builder
 	for _, id := range c.ids {
@@ -218,10 +228,93 @@ func (c *s22Catalogue) eachOnce() error {
 			errs = append(errs, fmt.Errorf("%s maps to %d features %v, want exactly one", id, len(fs), fs))
 			continue
 		}
-		fmt.Fprintf(&b, "%s %s %s %s\n", id, fs[0], c.binding[fs[0]], c.what[fs[0]])
+		state, err := s22Resolve(id, c.what[fs[0]], decls, s22Owed)
+		errs = append(errs, err)
+		fmt.Fprintf(&b, "%s %s %s %s %s\n", id, fs[0], c.binding[fs[0]], c.what[fs[0]], state)
 	}
 	c.listing = b.String()
 	return errors.Join(errs...)
+}
+
+// s22Owed names, per row, the later DH-S-22 stage of implementation-plan.md
+// that authors its bridged scenario test (Stages 5.2-5.10). Until then the
+// bridge records the row `not run (no test ...)`. A row leaves this table in
+// the change that adds its test; s22Resolve refuses a row that is both.
+var s22Owed = map[string]string{
+	"DH-E-WEBAPP-5":    "Stage 5.2",
+	"DH-E-API-2":       "Stage 5.3",
+	"DH-E-API-1":       "Stage 5.5",
+	"DH-E-GOUISTACK-1": "Stage 5.5",
+	"DH-E-GOUISTACK-2": "Stage 5.5",
+	"DH-E-UICORE-1":    "Stage 5.6",
+	"DH-E-UICORE-2":    "Stage 5.6",
+	"DH-E-UICORE-3":    "Stage 5.6",
+	"DH-E-UIKIT-1":     "Stage 5.7",
+	"DH-E-UIKIT-2":     "Stage 5.7",
+	"DH-E-UICONV-1":    "Stage 5.8",
+	"DH-E-UICHAT-5":    "Stage 5.8",
+	"DH-E-HUMAN-1":     "Stage 5.9",
+	"DH-E-HUMAN-7":     "Stage 5.9",
+}
+
+// s22ScenarioDecl matches a scenario test with its //dsh:scenario marker on
+// the line above the declaration.
+var s22ScenarioDecl = regexp.MustCompile(`(?m)^//dsh:scenario (DH-E-[A-Z0-9]+-\d+)\s*\r?\nfunc (Test\w+)\(t \*testing\.T\)`)
+
+// s22Declared maps each scenario test of dir's *_test.go files to the row id
+// of its //dsh:scenario marker.
+func s22Declared(dir string) (map[string]string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no scenario test files under %s", dir)
+	}
+	decls := map[string]string{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range s22ScenarioDecl.FindAllStringSubmatch(string(data), -1) {
+			decls[m[2]] = m[1]
+		}
+	}
+	return decls, nil
+}
+
+// s22Resolve says whether row id's bridged tests (what, comma-separated, or
+// "manual") exist in the scenario package under id's marker ("authored") or
+// are owed by a later stage ("owed:<stage>"), and refuses anything else: a
+// target that is neither declared nor owed, one declared under another row,
+// or an owed row whose test already exists.
+func s22Resolve(id, what string, decls, owed map[string]string) (string, error) {
+	if what == "manual" {
+		return "manual", nil
+	}
+	stage, isOwed := owed[id]
+	var errs []error
+	present := 0
+	for _, test := range strings.Split(what, ",") {
+		switch marker, ok := decls[test]; {
+		case ok && marker != id:
+			errs = append(errs, fmt.Errorf("%s bridges %s, which the scenario package marks //dsh:scenario %s", id, test, marker))
+		case ok:
+			present++
+		case !isOwed:
+			errs = append(errs, fmt.Errorf("%s bridges %s, which the scenario package does not declare and no later stage owes (s22Owed)", id, test))
+		}
+	}
+	switch {
+	case len(errs) > 0:
+		return "", errors.Join(errs...)
+	case isOwed && present > 0:
+		return "", fmt.Errorf("%s is owed by %s but its test already exists; drop it from s22Owed", id, stage)
+	case isOwed:
+		return "owed:" + strings.ReplaceAll(stage, " ", "-"), nil
+	}
+	return "authored", nil
 }
 
 func (c *s22Catalogue) golden(rel string) error {

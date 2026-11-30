@@ -26,9 +26,10 @@ import (
 // plain HTTP, serves TLS, works behind a path prefix, and picks up a new
 // certificate.
 //
-// Given two machines on one network (this one runs the host; the browser driver
-// drives a browser on the second), a certificate the second machine trusts for
-// this machine's name, a renewed pair for the same name, a real reverse proxy that
+// Given two machines on one network (this one runs the host; headless Chromium
+// of internal/testkit/browser reaches it over the network address, standing in
+// for the second machine's browser), a certificate Chromium's trust store trusts
+// for this machine's name, a renewed pair for the same name, a real reverse proxy that
 // strips a path prefix, and the binary built from this checkout on a fresh home,
 // When (1) the host starts with a network bind and no TLS; (2) it starts with TLS
 // and the name as a trusted host, and the printed URL is opened on the second
@@ -49,13 +50,13 @@ import (
 // DSH_SCENARIO_HOST2_ADDR, trusting DSH_SCENARIO_HOST2_NAME, serving the pair when
 // {tls} is on and printing links under {public} when it is not empty;
 // DSH_SCENARIO_HOST2_PAIR and DSH_SCENARIO_HOST2_RENEWED, each "cert;key" PEM
-// paths; DSH_SCENARIO_HOST2_DRIVER, the browser driver on the second machine (its
-// {browser} is "remote"); DSH_SCENARIO_HOST2_DIRS and DSH_SCENARIO_HOST2_OPEN_IN,
+// paths; DSH_BROWSER, the preflight's Chromium (its {browser} is "remote");
+// DSH_SCENARIO_HOST2_DIRS and DSH_SCENARIO_HOST2_OPEN_IN,
 // the paths of the directory browser and of the "open in" route under the origin;
 // DSH_SCENARIO_HOST2_PROXY, a command over {upstream} (https:// and
 // DSH_SCENARIO_HOST2_ADDR, the bound listener) that runs the reverse proxy in the
-// foreground, and DSH_SCENARIO_HOST2_PROXY_URL, the URL with the prefix the
-// second machine reaches it at, which the scenario waits on before browsing.
+// foreground, and DSH_SCENARIO_HOST2_PROXY_URL, the URL with the prefix
+// Chromium reaches it at, which the scenario waits on before browsing.
 //
 //dsh:scenario DH-E-HOST-2
 func TestNetworkListenerTLSPrefixAndRenewal(t *testing.T) {
@@ -67,7 +68,7 @@ func TestNetworkListenerTLSPrefixAndRenewal(t *testing.T) {
 	if len(pair) != 2 || len(renewed) != 2 {
 		t.Fatalf("DSH_SCENARIO_HOST2_PAIR and _RENEWED are each cert;key, got %v and %v", pair, renewed)
 	}
-	drive := newBrowserDriver(t, "DSH_SCENARIO_HOST2_DRIVER")
+	drive := newChromium(t)
 	dirs := need(t, "DSH_SCENARIO_HOST2_DIRS", "path of the directory browser under the origin")
 	openIn := need(t, "DSH_SCENARIO_HOST2_OPEN_IN", "path of the open-in route under the origin")
 	proxy := need(t, "DSH_SCENARIO_HOST2_PROXY", "command over {upstream} running the prefix-stripping proxy")

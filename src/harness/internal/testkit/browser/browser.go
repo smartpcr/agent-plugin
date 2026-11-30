@@ -67,6 +67,26 @@ type Request struct {
 	Status int64
 	// Failed is the network error text of a request that failed.
 	Failed string
+	// Type is the resource type the browser fetched it as (Document, Script,
+	// Stylesheet, Image, Font, XHR, Fetch, EventSource, ...).
+	Type string
+	// Protocol and MIME are the response's protocol ("h2", "http/1.1") and
+	// MIME type; empty when no response arrived.
+	Protocol string
+	MIME     string
+}
+
+// Message is one event-stream message the page received.
+type Message struct {
+	// URL is the stream's request URL; Event and ID the message's event name
+	// and id.
+	URL, Event, ID string
+}
+
+// Cookie is one cookie the browser holds.
+type Cookie struct {
+	Name, Value      string
+	Secure, HTTPOnly bool
 }
 
 // Evidence is what the page did, for the evidence records.
@@ -79,6 +99,8 @@ type Evidence struct {
 	// Requests is the request log, in the order the requests were sent; each
 	// hop of a redirect is an entry with the status that answered it.
 	Requests []Request
+	// Messages are the event-stream messages, in the order they arrived.
+	Messages []Message
 	// Faults are failures of the recording itself: a violation report that did
 	// not decode, the page crashing or detaching, the final drain failing.
 	// Evidence with a fault is incomplete; Err and Close report them.
@@ -223,7 +245,7 @@ func (b *Browser) record(ev any) {
 		if i, ok := b.byID[ev.RequestID]; ok && ev.RedirectResponse != nil {
 			b.ev.Requests[i].Status = ev.RedirectResponse.Status
 		}
-		r := Request{}
+		r := Request{Type: string(ev.Type)}
 		if ev.Request != nil {
 			r.Method, r.URL = ev.Request.Method, ev.Request.URL
 		}
@@ -231,8 +253,15 @@ func (b *Browser) record(ev any) {
 		b.ev.Requests = append(b.ev.Requests, r)
 	case *network.EventResponseReceived:
 		if i, ok := b.byID[ev.RequestID]; ok && ev.Response != nil {
-			b.ev.Requests[i].Status = ev.Response.Status
+			r := &b.ev.Requests[i]
+			r.Status, r.Protocol, r.MIME = ev.Response.Status, ev.Response.Protocol, ev.Response.MimeType
 		}
+	case *network.EventEventSourceMessageReceived:
+		m := Message{Event: ev.EventName, ID: ev.EventID}
+		if i, ok := b.byID[ev.RequestID]; ok {
+			m.URL = b.ev.Requests[i].URL
+		}
+		b.ev.Messages = append(b.ev.Messages, m)
 	case *network.EventLoadingFailed:
 		if i, ok := b.byID[ev.RequestID]; ok {
 			b.ev.Requests[i].Failed = ev.ErrorText
@@ -308,6 +337,7 @@ func (b *Browser) Evidence() Evidence {
 		ConsoleErrors: slices.Clone(b.ev.ConsoleErrors),
 		Violations:    slices.Clone(b.ev.Violations),
 		Requests:      slices.Clone(b.ev.Requests),
+		Messages:      slices.Clone(b.ev.Messages),
 		Faults:        slices.Clone(b.ev.Faults),
 	}
 }
@@ -362,6 +392,43 @@ func (b *Browser) Press(text string) error {
 // Text is the visible text of the first element matching sel.
 func (b *Browser) Text(sel string) (string, error) {
 	return chromedp.Run(b.ctx, chromedp.Text(chromedp.CSS(sel)))
+}
+
+// NewTab opens another page in b's browser, sharing its profile (cookies,
+// cache), with a recorder of its own. Closing the tab leaves b running;
+// closing b ends every tab.
+func (b *Browser) NewTab() (*Browser, error) {
+	tctx, tcancel := chromedp.NewContext(b.ctx)
+	nb := newBrowser()
+	nb.ctx, nb.cancel, nb.allocCancel = tctx, tcancel, func() {}
+	if err := nb.start(tctx); err != nil {
+		tcancel()
+		return nil, fmt.Errorf("browser: open a tab: %w", err)
+	}
+	return nb, nil
+}
+
+// Reload reloads the page.
+func (b *Browser) Reload() error { return chromedp.Do(b.ctx, chromedp.Reload()) }
+
+// History is the page's navigation history, oldest first.
+func (b *Browser) History() ([]string, error) {
+	res, err := chromedp.Call(b.ctx, page.GetNavigationHistory, cdp.Empty{})
+	var out []string
+	for _, e := range res.Entries {
+		out = append(out, e.URL)
+	}
+	return out, err
+}
+
+// Cookies are the cookies the browser would send to the page's URL.
+func (b *Browser) Cookies() ([]Cookie, error) {
+	res, err := chromedp.Call(b.ctx, network.GetCookies, network.GetCookiesParams{})
+	var out []Cookie
+	for _, c := range res.Cookies {
+		out = append(out, Cookie{Name: c.Name, Value: c.Value, Secure: c.Secure, HTTPOnly: c.HTTPOnly})
+	}
+	return out, err
 }
 
 // SetCookie sets the cookie name=value for url.

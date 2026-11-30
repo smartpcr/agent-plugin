@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,24 @@ func TestRecordKeepsEachRedirectHopsStatus(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("request %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestRecordKeepsTypeProtocolAndStreamMessages(t *testing.T) {
+	b := newBrowser()
+	b.record(&network.EventRequestWillBeSent{RequestID: "1", Type: network.ResourceTypeEventSource, Request: &network.Request{Method: "GET", URL: "http://x/live"}})
+	b.record(&network.EventResponseReceived{RequestID: "1", Response: &network.Response{Status: 200, Protocol: "h2", MimeType: "text/event-stream"}})
+	b.record(&network.EventEventSourceMessageReceived{RequestID: "1", EventName: "session", EventID: "s1:4"})
+	b.record(&network.EventEventSourceMessageReceived{RequestID: "9", EventName: "message"})
+
+	ev := b.Evidence()
+	want := Request{Method: "GET", URL: "http://x/live", Status: 200, Type: "EventSource", Protocol: "h2", MIME: "text/event-stream"}
+	if len(ev.Requests) != 1 || ev.Requests[0] != want {
+		t.Errorf("requests = %+v, want [%+v]", ev.Requests, want)
+	}
+	wantMsgs := []Message{{URL: "http://x/live", Event: "session", ID: "s1:4"}, {Event: "message"}}
+	if !slices.Equal(ev.Messages, wantMsgs) {
+		t.Errorf("messages = %+v, want %+v", ev.Messages, wantMsgs)
 	}
 }
 
