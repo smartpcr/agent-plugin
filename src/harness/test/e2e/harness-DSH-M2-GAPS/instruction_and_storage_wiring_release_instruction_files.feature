@@ -20,15 +20,14 @@ Feature: Release instruction files
   Scenario: release dsh sends instruction files and sees edits
     Given a release dsh built with no tags
     And a temp workdir whose AGENTS.md holds "T1: always answer in haiku."
-    And an llm.replay layer of 1 scripted reply whose requests dir is a temp dir
-    When release dsh headless --json runs one turn "hello" in the workdir
-    And AGENTS.md is rewritten to "T2: answer in prose, at length." and release dsh headless resumes the run's session with a turn "again"
-    Then both headless processes exit 0
+    And an llm.replay layer of 2 scripted replies whose requests dir is a temp dir
+    When one release dsh web process runs a standard-preset session in the workdir with the turn "hello"
+    And AGENTS.md is rewritten to "T2: answer in prose, at length." and the same process runs the turn "again"
+    Then the one dsh web process served both turns and wrote exactly two requests
     And requests/000.json contains an instructions block with "T1: always answer in haiku."
-    And the resumed turn's request contains an instructions block with "T2: answer in prose, at length."
-    And the resumed turn's newest instructions block follows its "again" message and does not contain "T1: always answer in haiku."
+    And requests/001.json contains an instructions block with "T2: answer in prose, at length."
+    And requests/001.json's newest instructions block follows its "again" message and does not contain "T1: always answer in haiku."
     And the standard preset revision was usable
-    And the same-process release test "TestReleaseLiveAgentSeesAnExternalInstructionEdit" passes with no build tags, asserting requests/000.json holds T1 and requests/001.json holds T2
 
   Scenario: no AGENTS.md means no instructions block
     Given a release dsh built with no tags
@@ -75,6 +74,7 @@ Feature: Release instruction files
     And the run returned the scripted text "pong"
     And the run's output does not show the test key
     And with no layer no shipped profile's composed tree has an "llm.deepseek" entry
+    And the release human.secrets refuses an "env" backend as not built, so the file store is the only release backend
 
   Scenario: default profiles still mount no model route
     Given every shipped profile and preset

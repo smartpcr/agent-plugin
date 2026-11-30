@@ -13,9 +13,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +35,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -44,6 +48,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 
 // rifWithin bounds one release dsh run, its whole tree included.
@@ -96,17 +101,20 @@ type rifWorld struct {
 	cmdCode         int
 
 	root, workdir, requests, layer string
+	webLayer                       string
 	env                            []string
 	agentsMD                       string
 
-	out, out1   string
-	code, code1 int
-	resumed     string
-	session     string
-	key         string
-	srv         *httptest.Server
-	srvMu       sync.Mutex
-	srvCalls    []string
+	out, out1 string
+	code      int
+	web       *rifWeb
+	second    string
+	bothAlive bool
+	session   string
+	key       string
+	srv       *httptest.Server
+	srvMu     sync.Mutex
+	srvCalls  []string
 
 	// in-process boot
 	app    *launch.Control
@@ -245,7 +253,15 @@ func (w *rifWorld) aReleaseDsh() error {
 	if rifBuildErr != nil {
 		return rifBuildErr
 	}
-	w.root = rifT.TempDir()
+	// A short root: dsh web binds <home>/run/web-<hash>.sock, and under
+	// t.TempDir (named after this suite's long test name) that path exceeds the
+	// 108-byte limit of a Unix socket address.
+	root, err := os.MkdirTemp("", "rif")
+	if err != nil {
+		return err
+	}
+	rifT.Cleanup(func() { _ = os.RemoveAll(root) })
+	w.root = root
 	w.workdir = filepath.Join(w.root, "work")
 	w.env = rifHomeEnv(w.root)
 	return os.MkdirAll(w.workdir, 0o700)
@@ -287,9 +303,10 @@ func rifScenario(dir string, n int) (string, error) {
 	return sc, rifWrite(filepath.Join(sc, "session.jsonl"), log)
 }
 
-// aReplayLayer writes llm.replay over an n-reply scenario, selected by
-// cli.headless, with the standard preset's unbuilt fs.tools and shellexec.tools
-// removed (bundles/headless.yml's null-merge form) so one reply ends a turn.
+// aReplayLayer writes llm.replay over an n-reply scenario with the standard
+// preset's unbuilt fs.tools and shellexec.tools removed (bundles/headless.yml's
+// null-merge form) so one reply ends a turn: the headless layer selects the
+// replay route on cli.headless, the web layer offers it on host.conversation.
 func (w *rifWorld) aReplayLayer(n int) error {
 	sc, err := rifScenario(w.root, n)
 	if err != nil {
@@ -299,8 +316,7 @@ func (w *rifWorld) aReplayLayer(n int) error {
 	if err := os.MkdirAll(w.requests, 0o700); err != nil {
 		return err
 	}
-	w.layer = filepath.Join(w.root, "layer.yml")
-	return rifWrite(w.layer, fmt.Sprintf(`- insert:
+	common := fmt.Sprintf(`- insert:
     - id: replay
       name: llm.replay
       config:
@@ -308,18 +324,29 @@ func (w *rifWorld) aReplayLayer(n int) error {
         requests: %s
         route: replay
         model: replay
-- id: cli.headless
-  name: cli.headless
-  merge:
-    route: replay
-    model: replay
 - id: preset.standard
   name: agent.preset
   merge:
     children:
       shellexec.tools: null
       fs.tools: null
-`, rifQuote(sc), rifQuote(w.requests)))
+`, rifQuote(sc), rifQuote(w.requests))
+	w.layer = filepath.Join(w.root, "layer.yml")
+	w.webLayer = filepath.Join(w.root, "web-layer.yml")
+	if err := rifWrite(w.webLayer, common+`- id: host.conversation
+  name: host.conversation
+  merge:
+    route: replay
+    models: [replay]
+`); err != nil {
+		return err
+	}
+	return rifWrite(w.layer, common+`- id: cli.headless
+  name: cli.headless
+  merge:
+    route: replay
+    model: replay
+`)
 }
 
 func (w *rifWorld) headless(layer string, args ...string) error {
@@ -379,64 +406,243 @@ func (w *rifWorld) theRunResultNamesASession() error {
 	return fmt.Errorf("no run/result line with a session:\n%s", w.out)
 }
 
-// --- two release headless turns on one session -------------------------------
+// --- two scripted turns in one release dsh web process ----------------------
 
-// runResult is the session of the last run's run/result line.
-func (w *rifWorld) runResult() (string, error) {
-	for _, line := range strings.Split(w.out, "\n") {
-		var r struct{ Type, Session string }
-		if json.Unmarshal([]byte(strings.TrimSpace(line)), &r) == nil && r.Type == "run/result" && r.Session != "" {
-			return r.Session, nil
-		}
+// rifTerminalEnv names the dsh binary this test binary runs on a pseudo-terminal
+// when it is re-executed as the terminal host: host.launch prints the launch
+// link only on a character device (host/launch/component.go terminal).
+const rifTerminalEnv = "DSH_E2E_RIF_TERMINAL_HOST"
+
+func init() {
+	if bin := os.Getenv(rifTerminalEnv); bin != "" {
+		os.Exit(rifHostTerminal(bin, os.Args[1:]))
 	}
-	return "", fmt.Errorf("no run/result line with a session:\n%s", w.out)
 }
 
-// resumeTurn rewrites AGENTS.md, then runs a second release headless process on
-// the same home and session with its own replay layer, so its request is
-// written to resumed/000.json.
-func (w *rifWorld) resumeTurn(text, again string) error {
-	w.code1, w.out1 = w.code, w.out
-	var err error
-	if w.session, err = w.runResult(); err != nil {
+func rifWithoutTerminalHost(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if !strings.HasPrefix(kv, rifTerminalEnv+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+var (
+	rifLaunchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
+	rifControl    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
+	rifFormToken  = regexp.MustCompile(`name="` + web.TokenField + `"[^>]*?value="([^"]+)"|value="([^"]+)"[^>]*?name="` + web.TokenField + `"`)
+)
+
+// rifWeb is one signed-in release dsh web process.
+type rifWeb struct {
+	host   *launcher.Host
+	origin string
+	client *http.Client
+	cookie *http.Cookie
+	token  string
+}
+
+func (s *rifWeb) output() string {
+	return s.host.Stdout.String() + rifControl.ReplaceAllString(s.host.Stderr.String(), "")
+}
+
+func (s *rifWeb) alive() bool {
+	select {
+	case <-s.host.Process.Exited():
+		return false
+	default:
+		return true
+	}
+}
+
+// do sends one request as the signed-in owner; a form carries the form token
+// and every request the listener's Origin, as the page's own forms do.
+func (s *rifWeb) do(method, path string, form url.Values) (int, string, error) {
+	var body io.Reader
+	if form != nil {
+		form.Set(web.TokenField, s.token)
+		body = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequest(method, s.origin+path, body)
+	if err != nil {
+		return 0, "", err
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+	}
+	req.Header.Set("Origin", s.origin)
+	req.AddCookie(s.cookie)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), err
+}
+
+func (s *rifWeb) post(path string, form url.Values, into any) error {
+	code, body, err := s.do(http.MethodPost, path, form)
+	if err != nil {
 		return err
 	}
+	if code/100 != 2 {
+		return fmt.Errorf("POST %s answered %d:\n%s\ndsh web:\n%s", path, code, body, s.output())
+	}
+	if into != nil {
+		if err := json.Unmarshal([]byte(body), into); err != nil {
+			return fmt.Errorf("POST %s answered %q: %w", path, body, err)
+		}
+	}
+	return nil
+}
+
+// startWeb starts the release dsh as `dsh web --port 0 --no-open` over the
+// web replay layer on a pseudo-terminal this test binary hosts, and signs the
+// owner in through the launch link it prints.
+func (w *rifWorld) startWeb() (*rifWeb, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	var s rifWeb
+	if terr := rifTry(func(tb testing.TB) {
+		s.host = launcher.Spawn(tb, launcher.Program{
+			Argv: []string{self, "--home", filepath.Join(w.root, "dsh_home"), "--layer", w.webLayer, "web", "--port", "0", "--no-open"},
+			Dir:  w.workdir, Env: append(slices.Clone(w.env), rifTerminalEnv+"="+rifDsh), MaxOutput: 4 << 20,
+		})
+	}); terr != nil {
+		return nil, terr
+	}
+	w.web = &s
+	ctx, cancel := context.WithTimeout(context.Background(), rifWithin)
+	defer cancel()
+	var link string
+	if err := procwait.Poll(ctx, func() bool {
+		link = rifLaunchLink.FindString(rifControl.ReplaceAllString(s.host.Stderr.String(), ""))
+		return link != "" || !s.alive()
+	}); err != nil || link == "" {
+		return nil, fmt.Errorf("dsh web printed no launch link (alive=%v, %v):\n%s", s.alive(), err, s.output())
+	}
+	s.origin, _, _ = strings.Cut(link, "/?token=")
+	if !strings.HasPrefix(s.origin, "http://127.0.0.1:") {
+		return nil, fmt.Errorf("dsh web listens on %s, not IPv4 loopback", s.origin)
+	}
+	s.client = &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := s.client.Get(link)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	for _, ck := range resp.Cookies() {
+		if ck.Name == auth.CookieName(s.origin) {
+			s.cookie = &http.Cookie{Name: ck.Name, Value: ck.Value}
+		}
+	}
+	if s.cookie == nil {
+		return nil, fmt.Errorf("sign-in through the launch link answered %d and set no session cookie", resp.StatusCode)
+	}
+	code, page, err := s.do(http.MethodGet, "/", nil)
+	if err != nil {
+		return nil, err
+	}
+	m := rifFormToken.FindStringSubmatch(page)
+	if m == nil {
+		return nil, fmt.Errorf("GET / answered %d with no %s field:\n%s", code, web.TokenField, page)
+	}
+	s.token = m[1] + m[2]
+	return &s, nil
+}
+
+// awaitRequest waits for requests/<n>.json to hold a whole JSON body while
+// the one dsh web process is still running.
+func (w *rifWorld) awaitRequest(n int) error {
+	p := filepath.Join(w.requests, fmt.Sprintf("%03d.json", n))
+	ctx, cancel := context.WithTimeout(context.Background(), rifWithin)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool {
+		b, err := os.ReadFile(p)
+		return (err == nil && json.Valid(b)) || !w.web.alive()
+	}); err != nil {
+		return fmt.Errorf("requests/%03d.json: %w\n%s", n, err, w.web.output())
+	}
+	if !w.web.alive() {
+		return fmt.Errorf("dsh web exited before requests/%03d.json was written:\n%s", n, w.web.output())
+	}
+	return nil
+}
+
+func (w *rifWorld) prompt(id, text string) error {
+	return w.web.post("/sessions/"+url.PathEscape(w.session)+"/prompt", url.Values{"requestId": {id}, "text": {text}}, nil)
+}
+
+// webRunsFirstTurn registers the workdir as a workspace, creates a session in
+// it with the standard preset on the replay route, and sends the first turn.
+func (w *rifWorld) webRunsFirstTurn(text string) error {
+	s, err := w.startWeb()
+	if err != nil {
+		return err
+	}
+	var ws struct{ ID string }
+	if err := s.post("/workspaces", url.Values{"path": {w.workdir}}, &ws); err != nil {
+		return err
+	}
+	var created struct{ Session string }
+	if err := s.post("/sessions", url.Values{"workspace": {ws.ID}, "preset": {agentpreset.Standard},
+		"route": {"replay"}, "model": {"replay"}, "requestId": {"create-1"}}, &created); err != nil {
+		return err
+	}
+	if w.session = created.Session; w.session == "" {
+		return errors.New("session.create answered no session")
+	}
+	if err := w.prompt("turn-1", text); err != nil {
+		return err
+	}
+	return w.awaitRequest(0)
+}
+
+// webRewritesAndRunsAgain rewrites AGENTS.md, waits out util.watch's settle
+// (100 ms by default, as the impl's same-process test does), sends the second
+// turn to the same session of the same process, and stops the process once a
+// settle past requests/001.json shows no further request.
+func (w *rifWorld) webRewritesAndRunsAgain(text, again string) error {
 	if err := rifWrite(w.agentsMD, text+"\n"); err != nil {
 		return err
 	}
-	dir := filepath.Join(w.root, "resume")
-	sc, err := rifScenario(dir, 1)
-	if err != nil {
+	time.Sleep(2 * time.Second)
+	if err := w.prompt("turn-2", again); err != nil {
 		return err
 	}
-	w.resumed = filepath.Join(dir, "requests")
-	if err := os.MkdirAll(w.resumed, 0o700); err != nil {
+	if err := w.awaitRequest(1); err != nil {
 		return err
 	}
-	layer := filepath.Join(dir, "layer.yml")
-	raw, err := os.ReadFile(w.layer)
-	if err != nil {
-		return err
-	}
-	resumeLayer := strings.NewReplacer(rifQuote(w.requests), rifQuote(w.resumed), rifQuote(filepath.Join(w.root, "scenario")), rifQuote(sc)).Replace(string(raw))
-	if resumeLayer == string(raw) {
-		return errors.New("the resume layer did not change the replay paths")
-	}
-	if err := rifWrite(layer, resumeLayer); err != nil {
-		return err
-	}
-	return w.headless(layer, "--session", w.session, again)
+	time.Sleep(time.Second)
+	w.bothAlive = w.web.alive()
+	_ = w.web.host.Stop()
+	w.out = w.web.output()
+	w.out1 = w.out
+	w.second = filepath.Join(w.requests, "001.json")
+	return nil
 }
 
-func (w *rifWorld) bothHeadlessExit0() error {
-	if w.code1 != 0 {
-		return fmt.Errorf("turn one exit %d:\n%s", w.code1, w.out1)
+func (w *rifWorld) oneWebProcessServedBoth() error {
+	if !w.bothAlive {
+		return fmt.Errorf("the dsh web process did not outlive both turns:\n%s", w.out)
 	}
-	if w.code != 0 {
-		return fmt.Errorf("the resumed turn exit %d:\n%s", w.code, w.out)
+	entries, err := os.ReadDir(w.requests)
+	if err != nil {
+		return err
 	}
-	if s, err := w.runResult(); err != nil || s != w.session {
-		return fmt.Errorf("the resumed run's session = %q (%v), want %s", s, err, w.session)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"000.json", "001.json"}) {
+		return fmt.Errorf("the one process wrote requests %v, want [000.json 001.json]", names)
 	}
 	return nil
 }
@@ -452,47 +658,47 @@ func (w *rifWorld) requestHasBlockWith(text string) error {
 	return nil
 }
 
-func (w *rifWorld) resumedRequest() (string, error) {
-	b, err := os.ReadFile(filepath.Join(w.resumed, "000.json"))
+func (w *rifWorld) secondRequest() (string, error) {
+	b, err := os.ReadFile(w.second)
 	if err != nil {
-		return "", fmt.Errorf("the resumed turn's request: %w", err)
+		return "", fmt.Errorf("the second turn's request: %w", err)
 	}
 	return string(b), nil
 }
 
-func (w *rifWorld) resumedHasBlockWith(text string) error {
-	r, err := w.resumedRequest()
+func (w *rifWorld) request1HasBlockWith(text string) error {
+	r, err := w.secondRequest()
 	if err != nil {
 		return err
 	}
 	if !strings.Contains(r, "<instructions>") || !strings.Contains(r, text) {
-		return fmt.Errorf("the resumed turn's request lacks an instructions block with %q:\n%s", text, r)
+		return fmt.Errorf("requests/001.json lacks an instructions block with %q:\n%s", text, r)
 	}
 	if !strings.Contains(r, `"text":"again"`) || !strings.Contains(r, `"text":"hello"`) {
-		return fmt.Errorf("the resumed turn's request is not turn two of the session:\n%s", r)
+		return fmt.Errorf("requests/001.json is not turn two of the session:\n%s", r)
 	}
 	return nil
 }
 
-// resumedLacks checks the newest instructions block: turn one's baseline block
-// stays in the session's history, and the resumed turn adds its own after the
-// new user message.
-func (w *rifWorld) resumedLacks(again, text string) error {
-	r, err := w.resumedRequest()
+// request1Lacks checks the newest instructions block: turn one's baseline block
+// stays in the session's history, and turn two adds its own after the new user
+// message.
+func (w *rifWorld) request1Lacks(again, text string) error {
+	r, err := w.secondRequest()
 	if err != nil {
 		return err
 	}
 	last := strings.LastIndex(r, "<instructions>")
 	msg := strings.LastIndex(r, `"text":`+rifQuote(again))
 	if last < 0 || msg < 0 || last < msg {
-		return fmt.Errorf("the resumed turn's newest instructions block (at %d) does not follow its %q message (at %d):\n%s", last, again, msg, r)
+		return fmt.Errorf("requests/001.json's newest instructions block (at %d) does not follow its %q message (at %d):\n%s", last, again, msg, r)
 	}
 	block := r[last:]
 	if end := strings.Index(block, "</instructions>"); end >= 0 {
 		block = block[:end]
 	}
 	if strings.Contains(block, text) {
-		return fmt.Errorf("the resumed turn's newest instructions block still carries %q:\n%s", text, block)
+		return fmt.Errorf("requests/001.json's newest instructions block still carries %q:\n%s", text, block)
 	}
 	return nil
 }
@@ -505,7 +711,7 @@ func (w *rifWorld) theStandardRevisionWasUsable() error {
 	if err != nil {
 		return err
 	}
-	second, err := w.resumedRequest()
+	second, err := w.secondRequest()
 	if err != nil {
 		return err
 	}
@@ -542,17 +748,6 @@ func (w *rifWorld) theStandardRevisionWasUsable() error {
 	}
 	if h.Session.Preset != agentpreset.Standard {
 		return fmt.Errorf("session %s records preset %q, want %s", w.session, h.Session.Preset, agentpreset.Standard)
-	}
-	return nil
-}
-
-func (w *rifWorld) theSameProcessTestPasses(name string) error {
-	out, code, err := w.goCmd([]string{rifReleaseFlags()}, "test", "-run", "^"+name+"$", "-v", "./internal/boot/")
-	if err != nil {
-		return err
-	}
-	if code != 0 || !strings.Contains(out, "--- PASS: "+name) {
-		return fmt.Errorf("%s exit %d:\n%s", name, code, out)
 	}
 	return nil
 }
@@ -790,9 +985,11 @@ func (w *rifWorld) aLoopbackServer(reply string) error {
 	return nil
 }
 
-// The release human.secrets builds only the file store (the env backend is
-// ordered after it); the operator approved this isolated encrypted-file fixture
-// in place of the plan's env backend (stale-plan-constraint-deepseek-secret-backend).
+// The release human.secrets builds only the file store, and no release code
+// calls secret.EnvSource, so the plan's env backend cannot supply the key: the
+// key is a random value in an isolated file store under the run's temp home
+// (the waiver is an open question to the operator), and
+// secretsRefusesBackend below records the gap from the release binary.
 func (w *rifWorld) aRandomTestKeyStored(name string) error {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -868,6 +1065,38 @@ func (w *rifWorld) theRunReturned(text string) error {
 func (w *rifWorld) theOutputHidesTheKey() error {
 	if strings.Contains(w.out, w.key) {
 		return fmt.Errorf("the run's output shows the test key:\n%s", w.out)
+	}
+	return nil
+}
+
+// secretsRefusesBackend runs release headless with a layer selecting backend on
+// human.secrets and the test key in its secret://dshtest/deepseek-key env
+// name: the launch must fail on the backend before any model call.
+func (w *rifWorld) secretsRefusesBackend(backend string) error {
+	layer := filepath.Join(w.root, "secrets-"+backend+".yml")
+	if err := rifWrite(layer, fmt.Sprintf(`- insert:
+    - id: human.secrets
+      name: human.secrets
+      config:
+        backend: %s
+`, rifQuote(backend))); err != nil {
+		return err
+	}
+	calls := len(w.srvCalls)
+	env := w.env
+	w.env = append(slices.Clone(env), "DSHTEST_DEEPSEEK_KEY="+w.key)
+	defer func() { w.env = env }()
+	if err := w.headless(layer, "ping"); err != nil {
+		return err
+	}
+	want := fmt.Sprintf("backend %q is not built; the only backend is file", backend)
+	if w.code == 0 || !strings.Contains(w.out, want) {
+		return fmt.Errorf("release headless with human.secrets backend %q exit %d, want a refusal %q:\n%s", backend, w.code, want, w.out)
+	}
+	w.srvMu.Lock()
+	defer w.srvMu.Unlock()
+	if len(w.srvCalls) != calls {
+		return fmt.Errorf("the refused launch reached the model server: %q", w.srvCalls[calls:])
 	}
 	return nil
 }
@@ -955,6 +1184,10 @@ func (w *rifWorld) cleanup() {
 	if w.srv != nil {
 		w.srv.Close()
 	}
+	if w.web != nil {
+		_ = w.web.host.Stop()
+		w.web.client.CloseIdleConnections()
+	}
 }
 
 func InitializeScenario_instruction_and_storage_wiring_release_instruction_files(ctx *godog.ScenarioContext) {
@@ -979,13 +1212,13 @@ func InitializeScenario_instruction_and_storage_wiring_release_instruction_files
 	ctx.Step(`^a temp workdir whose AGENTS\.md holds "([^"]*)"$`, w.aWorkdirWithAgentsMD)
 	ctx.Step(`^a temp workdir with no instruction file and empty user chain homes$`, w.aWorkdirWithNoInstructionFile)
 	ctx.Step(`^an llm\.replay layer of (\d+) scripted repl(?:y|ies) whose requests dir is a temp dir$`, w.aReplayLayer)
-	ctx.Step(`^AGENTS\.md is rewritten to "([^"]*)" and release dsh headless resumes the run's session with a turn "([^"]*)"$`, w.resumeTurn)
-	ctx.Step(`^both headless processes exit 0$`, w.bothHeadlessExit0)
+	ctx.Step(`^one release dsh web process runs a standard-preset session in the workdir with the turn "([^"]*)"$`, w.webRunsFirstTurn)
+	ctx.Step(`^AGENTS\.md is rewritten to "([^"]*)" and the same process runs the turn "([^"]*)"$`, w.webRewritesAndRunsAgain)
+	ctx.Step(`^the one dsh web process served both turns and wrote exactly two requests$`, w.oneWebProcessServedBoth)
 	ctx.Step(`^requests/000\.json contains an instructions block with "([^"]*)"$`, w.requestHasBlockWith)
-	ctx.Step(`^the resumed turn's request contains an instructions block with "([^"]*)"$`, w.resumedHasBlockWith)
-	ctx.Step(`^the resumed turn's newest instructions block follows its "([^"]*)" message and does not contain "([^"]*)"$`, w.resumedLacks)
+	ctx.Step(`^requests/001\.json contains an instructions block with "([^"]*)"$`, w.request1HasBlockWith)
+	ctx.Step(`^requests/001\.json's newest instructions block follows its "([^"]*)" message and does not contain "([^"]*)"$`, w.request1Lacks)
 	ctx.Step(`^the standard preset revision was usable$`, w.theStandardRevisionWasUsable)
-	ctx.Step(`^the same-process release test "([^"]*)" passes with no build tags, asserting requests/000\.json holds T1 and requests/001\.json holds T2$`, w.theSameProcessTestPasses)
 	ctx.Step(`^release dsh headless --json runs one turn "([^"]*)" in the workdir$`, w.headlessRunsOneTurn)
 	ctx.Step(`^the headless process exits 0$`, w.theHeadlessProcessExits0)
 	ctx.Step(`^requests/000\.json has no instructions block$`, w.request0HasNoBlock)
@@ -1011,6 +1244,7 @@ func InitializeScenario_instruction_and_storage_wiring_release_instruction_files
 	ctx.Step(`^the run returned the scripted text "([^"]*)"$`, w.theRunReturned)
 	ctx.Step(`^the run's output does not show the test key$`, w.theOutputHidesTheKey)
 	ctx.Step(`^with no layer no shipped profile's composed tree has an "([^"]*)" entry$`, w.noProfileHas)
+	ctx.Step(`^the release human\.secrets refuses an "([^"]*)" backend as not built, so the file store is the only release backend$`, w.secretsRefusesBackend)
 
 	ctx.Step(`^every shipped profile and preset$`, w.everyShippedProfileAndPreset)
 	ctx.Step(`^they are resolved against the release catalogue$`, w.theyAreResolved)
