@@ -20,7 +20,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +32,9 @@ const (
 	klEvidence = "docs/stories/harness-DSH-M3/evidence/DH-S-22.md"
 	klLanePkg  = "./internal/testkit/web/..."
 	// klLaneTimeout bounds one go test run of the lane; the hosted jobs allow 45 minutes
-	// for all of theirs, the e2e package runs under go test's 10 minute default.
+	// for all of theirs. Without DSH_BROWSER the package runs one lane (thenNoBrowser)
+	// within go test's 10 minute default; with DSH_BROWSER, thenProvided runs the lane
+	// and each control build one after another and needs a -timeout above their sum.
 	klLaneTimeout = 8 * time.Minute
 	klAPITimeout  = 60 * time.Second
 
@@ -813,32 +814,28 @@ func (s *klState) thenProvided() error {
 	if len(s.laneTests) == 0 {
 		return fmt.Errorf("no lane test list: the hosted-lane step must name the lane tests first")
 	}
-	tags := append([]string{"scenario"}, s.controls...)
-	runs := make([]*klLaneRun, len(tags))
-	errs := make([]error, len(tags))
-	var wg sync.WaitGroup
-	for i, c := range tags {
-		if i > 0 {
-			c = "scenario," + c
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runs[i], errs[i] = s.klRunLane(c, "^TestLane", browser)
-		}()
+	// One after another, plain lane first, as the workflow's Lane and control steps run:
+	// parallel Chrome and dsh instances would contend for CPU and make the
+	// reconnect-timed lane tests flake where the hosted jobs would not.
+	need := time.Duration(1+len(s.controls)) * klLaneTimeout
+	if !klTestDeadline.IsZero() && time.Until(klTestDeadline) < need {
+		return fmt.Errorf("the lane and its %d control builds run one after another, each bounded by %s: run this package with go test -timeout %s or more when DSH_BROWSER is provided", len(s.controls), klLaneTimeout, need+5*time.Minute)
 	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
+	lane, err := s.klRunLane("scenario", "^TestLane", browser)
+	if err != nil {
 		return err
 	}
-	lane := runs[0]
 	if lane.code != 0 || len(lane.top("fail"))+len(lane.top("skip")) != 0 {
 		return fmt.Errorf("the lane on the provided browser did not pass:\n%s", lane.describe())
 	}
 	if passed := slices.Sorted(slices.Values(lane.top("pass"))); !slices.Equal(passed, s.laneTests) {
 		return fmt.Errorf("the lane on the provided browser passed %v, want each of %v exactly once:\n%s", passed, s.laneTests, lane.describe())
 	}
-	for _, r := range runs[1:] {
+	for _, c := range s.controls {
+		r, err := s.klRunLane("scenario,"+c, "^TestLane", browser)
+		if err != nil {
+			return err
+		}
 		if r.code == 0 || len(r.top("fail")) == 0 || len(r.top("skip")) != 0 {
 			return fmt.Errorf("the control build did not fail a TestLane test:\n%s", r.describe())
 		}
@@ -1170,7 +1167,11 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_keyles
 	ctx.Step(`^the committed fixture tree is unchanged$`, s.thenFixtureUnchanged)
 }
 
+// klTestDeadline is go test's -timeout deadline, zero when there is none.
+var klTestDeadline time.Time
+
 func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_keyless_lane_on_a_clean_runner(t *testing.T) {
+	klTestDeadline, _ = t.Deadline()
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_keyless_lane_on_a_clean_runner,
 		Options: &godog.Options{
