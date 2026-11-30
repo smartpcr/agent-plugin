@@ -14,7 +14,7 @@ import (
 )
 
 // s510Procs is the system's process table from /proc: each pid's parent and
-// command name.
+// image path.
 func s510Procs() (map[uint32]s510Proc, error) {
 	dirs, err := os.ReadDir("/proc")
 	if err != nil {
@@ -40,9 +40,20 @@ func s510Procs() (map[uint32]s510Proc, error) {
 			continue
 		}
 		ppid, _ := strconv.ParseUint(f[1], 10, 32)
-		out[uint32(pid)] = s510Proc{parent: uint32(ppid), exe: s[open+1 : end]}
+		out[uint32(pid)] = s510Proc{parent: uint32(ppid), exe: s510Image(d.Name(), s[open+1:end])}
 	}
 	return out, nil
+}
+
+// s510Image is the image path of pid from /proc/<pid>/exe. The comm name of
+// /proc/<pid>/stat is the fallback only: the kernel truncates it to 15
+// characters, so a longer recorder name would not match.
+func s510Image(pid, comm string) string {
+	l, err := os.Readlink(filepath.Join("/proc", pid, "exe"))
+	if err != nil || l == "" {
+		return comm
+	}
+	return strings.TrimSuffix(l, " (deleted)")
 }
 
 // s510Created is pid's start time (clock ticks since boot, /proc/<pid>/stat
