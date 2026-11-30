@@ -88,8 +88,8 @@ export default class Composer extends HTMLElement {
 
   // submit posts a form of the island itself (an hx-post form is htmx's): fetch
   // keeps the island's draft and attachments in the page rather than navigating. The
-  // host's answer is then shown as the post would show it: its 303 followed, a
-  // refusal drawn as the page. The message form waits for a save in flight, so
+  // host's answer is then shown as the post would show it: its 303 followed, any
+  // other success redrawn in place, a refusal drawn as the page. The message form waits for a save in flight, so
   // it posts the revision that save stored and the host clears exactly what was
   // sent.
   submit(e) {
@@ -116,7 +116,10 @@ export default class Composer extends HTMLElement {
         return;
       }
       if (r.ok) {
-        location.assign(r.url);
+        // Only a followed redirect names a page; a plain 200 (an upload's
+        // JSON) is redrawn from the page we are on, so it shows the change.
+        if (r.redirected) location.assign(r.url);
+        else location.reload();
         return;
       }
       const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
