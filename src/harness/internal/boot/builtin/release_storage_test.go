@@ -3,6 +3,9 @@ package builtin_test
 import (
 	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +31,7 @@ func TestReleaseStorage6Seed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkSeedPNG(t, filepath.Join(seed, "workspace", "pixel.png"))
 	root := t.TempDir()
 	req := filepath.Join(root, "requests")
 	writeFile(t, filepath.Join(req, ".keep"), "")
@@ -36,6 +40,7 @@ func TestReleaseStorage6Seed(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
+	checkNoInactiveContext(t, out)
 	r := readRequest(t, req)
 	if !strings.Contains(r, `"name":"read"`) {
 		t.Errorf("the first request's tools lack read:\n%s", r)
@@ -71,19 +76,13 @@ func TestReleaseStorage6Seed(t *testing.T) {
 // request as image parts in their order, before the text, and each is stored
 // once and copied to cache/request-images/.
 func TestReleaseAttachTwoImages(t *testing.T) {
-	seed, err := filepath.Abs(storage6Seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	png, err := os.ReadFile(filepath.Join(seed, "workspace", "pixel.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
 	work := filepath.Join(root, "work")
-	writeFile(t, filepath.Join(work, "a.png"), string(png))
-	// b.png is a different object: the same pixel with a trailing byte past IEND.
-	writeFile(t, filepath.Join(work, "b.png"), string(png)+"\x00")
+	// Encoded here rather than read from the seed, so this test does not
+	// depend on the seed fixture's bytes; the two pixels differ, so a.png and
+	// b.png are different objects.
+	writeFile(t, filepath.Join(work, "a.png"), pixelPNG(t, color.RGBA{R: 255, A: 255}))
+	writeFile(t, filepath.Join(work, "b.png"), pixelPNG(t, color.RGBA{B: 255, A: 255}))
 	req := filepath.Join(root, "requests")
 	writeFile(t, filepath.Join(req, ".keep"), "")
 	layer := replayLayer(t, root, replayScenario(t, root), req)
@@ -117,6 +116,42 @@ func TestReleaseAttachTwoImages(t *testing.T) {
 		t.Errorf("the request's parts are out of order (a %d, b %d, text %d):\n%s", a, b, text, r)
 	}
 	checkRequestImages(t, h, 2)
+	checkNoInactiveContext(t, out)
+}
+
+// pixelPNG is a valid 1x1 PNG of c.
+func pixelPNG(t *testing.T, c color.Color) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, c)
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// checkSeedPNG fails unless p decodes as a PNG, so a seed fixture mangled by a
+// text-mode write fails here and not as a cli/usage refusal of the run.
+func checkSeedPNG(t *testing.T, p string) {
+	t.Helper()
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := png.DecodeConfig(f); err != nil {
+		t.Fatalf("the seed fixture %s is not a valid PNG: %v", p, err)
+	}
+}
+
+// checkNoInactiveContext fails if a run's output shows a plugin doing work on
+// a disposed context.
+func checkNoInactiveContext(t *testing.T, out string) {
+	t.Helper()
+	if strings.Contains(out, "inactive context") {
+		t.Errorf("the run reports work on an inactive context:\n%s", out)
+	}
 }
 
 // checkRequestImages fails unless cache/request-images/ of h holds want
