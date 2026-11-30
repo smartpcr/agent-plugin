@@ -173,7 +173,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		cwd, _ = os.Getwd()
 	}
 	srv := &server{h: h, cwd: cwd, model: o.route(), sessions: map[string]*sdk.Session{}, resuming: map[string]*resumeCall{}, state: State{
-		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), Addr: ln.Addr().String(),
+		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), DshPidStart: subprocess.PidStart(proc.Pid()), Addr: ln.Addr().String(),
 		Token: newToken(), Home: root, StartedAt: time.Now().UTC(),
 	}}
 	if err := writeJSON(StatePath(root, o.Proc), srv.state); err != nil {

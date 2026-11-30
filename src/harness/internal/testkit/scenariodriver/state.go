@@ -35,13 +35,15 @@ import (
 
 // State is the state file of one serve: {home}.driver/{proc}.json.
 type State struct {
-	Proc      string    `json:"proc"`
-	DriverPid int       `json:"driverPid"`
-	DshPid    int       `json:"dshPid"`
-	Addr      string    `json:"addr"`
-	Token     string    `json:"token"`
-	Home      string    `json:"home"`
-	StartedAt time.Time `json:"startedAt"`
+	Proc      string `json:"proc"`
+	DriverPid int    `json:"driverPid"`
+	DshPid    int    `json:"dshPid"`
+	// DshPidStart is DshPid's start identity (subprocess.PidStart).
+	DshPidStart string    `json:"dshPidStart,omitempty"`
+	Addr        string    `json:"addr"`
+	Token       string    `json:"token"`
+	Home        string    `json:"home"`
+	StartedAt   time.Time `json:"startedAt"`
 }
 
 var procName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
