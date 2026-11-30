@@ -16,8 +16,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +44,27 @@ const (
 	s22BridgeRe = `^the bridge runs (Test\w+(?:, Test\w+)*) (?:of (internal/testkit/\w+) )?for ` + s22RowPattern + ` and the row reads passed$`
 	s22WalkRe   = `^the operator's Firefox walk of the checklist for ` + s22RowPattern + ` is recorded manual from (DSH_\w+)$`
 	s22SafariRe = `^the Safari leg of ` + s22RowPattern + ` is recorded not run \(([a-z-]+)\)$`
+
+	// s22FirefoxEnv names the Firefox binary of the lane machine (e2e-scenarios.md
+	// "Environment variables"); its `--version` is the service:firefox-geckodriver
+	// preflight (architecture.md, provided services).
+	s22FirefoxEnv = "DSH_FIREFOX"
 )
+
+// s22Step12Rows are the rows step 22.12 (TC-25m) records from the DH-E-UIKIT-5
+// feature, each with a Firefox and a Safari leg: DH-E-UIKIT-5, DH-E-UICONV-1
+// (M3-DEC-4) and the engine-sensitive scenarios of 22.4 and 22.6 (M3-DEC-3), as
+// harness-gate's m3S22Rows owes them. The catalogue maps each id to one feature,
+// so the repeats' manual legs are recorded here, not from their Chromium features.
+var s22Step12Rows = []string{"DH-E-UIKIT-5", "DH-E-UICONV-1", "DH-E-API-1", "DH-E-GOUISTACK-1", "DH-E-GOUISTACK-2", "DH-E-UICORE-2", "DH-E-UICORE-3"}
+
+// s22ManualRow refuses a row the manual binding of id does not record.
+func s22ManualRow(id, row string) error {
+	if row == id || (id == s22Step12Rows[0] && slices.Contains(s22Step12Rows, row)) {
+		return nil
+	}
+	return fmt.Errorf("this binding records the step 22.12 rows of %s, not %s", id, row)
+}
 
 // s22Preflight is the per-scenario preflight state.
 type s22Preflight struct {
@@ -94,51 +116,97 @@ func s22Bridged(t testing.TB, id string) func(*godog.ScenarioContext) {
 	}
 }
 
-// s22Manual binds the steps of DH-E-UIKIT-5 (TC-25m): no scenario runs; the
-// Firefox leg records the operator's written checklist walk as "manual" and the
-// Safari leg records "not run" with the decision's reason.
+// s22Manual binds the steps of DH-E-UIKIT-5 (TC-25m): no scenario runs; for each
+// row of s22Step12Rows the Firefox leg records the operator's written checklist
+// walk as "manual" and the Safari leg records "not run" with the decision's reason.
 func s22Manual(t testing.TB, id string) func(*godog.ScenarioContext) {
 	return func(sc *godog.ScenarioContext) {
 		p := &s22Preflight{}
 		sc.Step(s22PreflightRe, p.step(t))
-		sc.Step(s22WalkRe, func(row, env string) error {
+		sc.Step(s22WalkRe, func(ctx context.Context, row, env string) error {
 			if err := p.require(); err != nil {
 				return err
 			}
-			if row != id {
-				return fmt.Errorf("this binding records %s, not %s", id, row)
+			if err := s22ManualRow(id, row); err != nil {
+				return err
 			}
 			root, err := brgRepoRoot()
 			if err != nil {
 				return err
 			}
-			return s22RecordWalk(t, root, os.Stdout, id, os.Getenv(env), env)
+			installed, probeErr := s22FirefoxVersion(ctx)
+			return s22RecordWalk(t, root, os.Stdout, row, os.Getenv(env), env, installed, probeErr)
 		})
 		sc.Step(s22SafariRe, func(row, reason string) error {
 			if err := p.require(); err != nil {
 				return err
 			}
-			if row != id {
-				return fmt.Errorf("this binding records %s, not %s", id, row)
+			if err := s22ManualRow(id, row); err != nil {
+				return err
 			}
 			root, err := brgRepoRoot()
 			if err != nil {
 				return err
 			}
-			_, err = s22Record(t, root, os.Stdout, id, "safari", "not run ("+reason+")",
+			_, err = s22Record(t, root, os.Stdout, row, "safari", "not run ("+reason+")",
 				"no macOS machine in this story (decision platforms-windows-wsl); no walk ran\n")
 			return err
 		})
 	}
 }
 
+// s22FirefoxVersion is the service:firefox-geckodriver preflight: the first line
+// `$DSH_FIREFOX --version` prints, or why Firefox is absent.
+func s22FirefoxVersion(ctx context.Context) (string, error) {
+	path := strings.TrimSpace(os.Getenv(s22FirefoxEnv))
+	if path == "" {
+		return "", errors.New(s22FirefoxEnv + " is unset")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("%s --version: %v", path, err)
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if line = strings.TrimSpace(line); !strings.Contains(line, "Firefox") {
+		return "", fmt.Errorf("%s --version printed %q, no Firefox version", path, line)
+	}
+	return line, nil
+}
+
+// s22CheckInstalled holds a walk's result to the Firefox of the lane machine:
+// without Firefox the row reads "not run (firefox absent: ...)"; a manual walk
+// whose version is not the installed one (a token of `--version`, e.g.
+// "140.0.2" of "Mozilla Firefox 140.0.2") is not this machine's evidence.
+func s22CheckInstalled(result, installed string, probeErr error) string {
+	if probeErr != nil {
+		return "not run (firefox absent: " + brgCell(probeErr.Error()) + ")"
+	}
+	rest, ok := strings.CutPrefix(result, "manual (Firefox ")
+	if !ok {
+		return result
+	}
+	version, _, _ := strings.Cut(rest, ";")
+	if !slices.Contains(strings.Fields(installed), version) {
+		return "not run (the walk names Firefox " + version + " but " + s22FirefoxEnv + " is " + brgCell(installed) + ")"
+	}
+	return result
+}
+
 // s22RecordWalk reads the checklist file the operator wrote and records the
 // Firefox manual row. The file has a "version: Firefox <v>" line and one line
 // per checklist item, "pass: <item>" or "differs: <item> -- <defect or fallback>".
-// An absent or malformed walk records "not run" and fails the step.
-func s22RecordWalk(t testing.TB, root string, out io.Writer, id, path, env string) error {
+// An absent Firefox, or an absent, malformed or other-version walk records
+// "not run" and fails the step.
+func s22RecordWalk(t testing.TB, root string, out io.Writer, id, path, env, installed string, probeErr error) error {
 	result, body := s22ReadWalk(path, env)
-	if _, err := s22Record(t, root, out, id, "firefox", result, body); err != nil {
+	result = s22CheckInstalled(result, installed, probeErr)
+	firefox := installed
+	if probeErr != nil {
+		firefox = "absent (" + probeErr.Error() + ")"
+	}
+	if _, err := s22Record(t, root, out, id, "firefox", result, "firefox: "+firefox+"\n"+body); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(result, "manual (") {
@@ -201,8 +269,7 @@ func s22Record(t testing.TB, root string, out io.Writer, id, variant, result, bo
 	}
 	env := runtime.GOOS + "/" + runtime.GOARCH
 	name := fmt.Sprintf("%s-%s-%s-%s.txt", brgStage, id, variant, commit)
-	row := fmt.Sprintf("| %s | %s | acceptance | manual | %s | %s | %s | %s | evidence/runs/%s |",
-		id, variant, evidence, env, commit, result, name)
+	row := s22Row(id, variant, evidence, env, commit, result, name)
 	tree := "clean"
 	if dirty {
 		tree = "dirty"
@@ -219,4 +286,13 @@ func s22Record(t testing.TB, root string, out io.Writer, id, variant, result, bo
 	fmt.Fprintln(out, "row: "+row)
 	t.Logf("%s %s: %s (%s)", id, variant, result, file)
 	return row, nil
+}
+
+// s22Row is the DH-S-22 scenario row of one manual leg. Its leg is "required":
+// harness-gate owes each [firefox] and [safari] row of step 22.12 at venue
+// acceptance, leg required (m3S22Rows), and refuses any leg but required or
+// recorded; the result cell carries "manual (...)" or "not run (...)".
+func s22Row(id, variant, evidence, env, commit, result, name string) string {
+	return fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
+		id, variant, evidence, env, commit, result, name)
 }
