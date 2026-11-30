@@ -45,9 +45,11 @@ import (
 //  2. Chromium reaches dsh through a loopback proxy the scenario owns, on plain
 //     HTTP, so the scenario can cut the network under the page: the proxy keeps
 //     dsh's own Host and Origin, so the host's checks hold unchanged;
-//  3. tab 1 opens the session and types text it never sends; the proxy cuts the
-//     live stream and holds every new one for tcCut while the page posts a
-//     prompt, so the whole reply is journaled while the page has no stream;
+//  3. tab 1 opens the session, types text it never sends and posts a prompt;
+//     once the reply's first part shows and the reply waits on an approval, the
+//     proxy cuts the live stream and holds every new one for tcCut, the
+//     approval is denied from the page and the rest of the reply is journaled
+//     while the page has no stream;
 //  4. four more tabs of the same browser (one peer) open the session: the fifth
 //     stream exceeds StreamsPerPeer (4) and tab 1, the longest open, is parked;
 //  5. tab 1 is brought to the front and reconnects (tab 2 is parked in its
@@ -62,30 +64,40 @@ import (
 // tcCut is how long the network stays cut (impl.md 22.4: 10 s).
 const tcCut = 10 * time.Second
 
+// The reply is two model steps: the first writes tcPartOne and calls the
+// testhook tool testkit_mark, which tools.testkit-ask puts to approval, so the
+// turn waits on it; the page shows tcPartOne and the approval card, the network
+// is cut, the approval is denied from the page, and the second step writes
+// tcPartTwo while the page has no stream. The denied call's body never runs.
 const (
-	tcUnsent = "an unsent thought, kept across the cut"
-	tcPrompt = "Reply after the cut, please."
-	tcAnswer = "The reply that was written while the network was cut."
+	tcUnsent  = "an unsent thought, kept across the cut"
+	tcPrompt  = "Reply in two parts, please."
+	tcPartOne = "The first part of the reply, shown before the cut."
+	tcPartTwo = "The second part of the reply, written while the network was cut."
 )
 
 // TestEventStreamAcrossCutParkAndRestart is DH-E-API-1 (TC-20s): the event
 // stream resumes from its cursor across the cut and the park, and resets after
 // the restart.
 //
-// Given a replay-model session open in Chromium on plain HTTP,
-// When the network is cut for 10 s while the reply is written, four more tabs of
-// the same browser open the session, the first tab is brought to the front and
-// dsh restarts,
-// Then the first tab saw every session event id once, in order, with no gap (a
-// reset moves the cursor to where the stream resumed, never past an event it
-// missed), the reply after the cut, and its transcript equals the stored one.
+// Given a replay-model session open in Chromium on plain HTTP and a reply in
+// progress (its first part shown),
+// When the network is cut for 10 s mid reply, four more tabs of the same browser
+// open the session, the first tab is brought to the front and dsh restarts,
+// Then the first tab saw every session event id once, in order, with no gap
+// (each the one after the highest it received, across every reset), each part
+// of the reply exactly once, and its transcript equals the stored one.
 //
 //dsh:scenario DH-E-API-1
 func TestEventStreamAcrossCutParkAndRestart(t *testing.T) {
 	r := tcRun(t)
-	checkStreamIDs(t, r.sid, r.messages)
-	if !slices.ContainsFunc(r.live, func(n string) bool { return strings.Contains(n, tcAnswer) }) {
-		t.Errorf("the first tab's transcript lacks the reply written during the cut: %q", r.live)
+	for _, p := range streamIDProblems(r.sid, r.messages) {
+		t.Error(p)
+	}
+	for _, part := range []string{tcPartOne, tcPartTwo} {
+		if n := strings.Count(strings.Join(r.live, "\n"), part); n != 1 {
+			t.Errorf("the first tab's transcript shows %q %d times, want once: %q", part, n, r.live)
+		}
 	}
 	if len(r.live) == 0 || !slices.Equal(r.live, r.stored) {
 		t.Errorf("the first tab's transcript differs from the stored one:\nshown:  %q\nstored: %q", r.live, r.stored)
@@ -173,7 +185,9 @@ type tcResult struct {
 func tcRun(t *testing.T) tcResult {
 	t.Helper()
 	drive := newChromium(t)
-	bin := dshBinary(t)
+	// A testhook build: its catalogue carries the marker tool and the approval
+	// policy item (tcReplayLayer) that hold the reply in progress.
+	bin := dshBinary(t, "testhook")
 	// A short root (host4Dir): the web host's control socket lives under
 	// <home>/run, and t.TempDir under these long names exceeds the bound.
 	work := host4Dir(t)
@@ -206,27 +220,47 @@ func tcRun(t *testing.T) tcResult {
 	}
 	waitUntil(t, time.Minute, "draft row holding the typed text", func() bool { return tcDraft(t, home, sid) == tcUnsent })
 
-	// (2) The network is cut: the live stream ends and every new one waits at the
-	// proxy. The prompt is posted from the page (a fetch, so the composer keeps
-	// its text) and the reply is journaled while the page has no stream.
+	// (2) The prompt is posted from the page (a fetch, so the composer keeps its
+	// text). The reply's first step shows tcPartOne and the approval card, and
+	// the turn waits on the approval: the reply is in progress. The network is
+	// then cut: the live streams end and every new one waits at the proxy. The
+	// approval is denied from the page, and the second step writes tcPartTwo
+	// while the page has no stream.
+	body := "requestId=" + neturl.QueryEscape(fmt.Sprintf("tc20s-%d", time.Now().UnixNano())) + "&text=" + neturl.QueryEscape(tcPrompt)
+	status, err := browser.Eval[int](first, fmt.Sprintf(chromiumPost, jsString("/sessions/"+sid+"/prompt"), jsString(body)))
+	if err != nil || status/100 != 2 {
+		t.Fatalf("posting the prompt: %d %v", status, err)
+	}
+	tcWait(t, first, "first part of the reply and its approval card", tcShows(tcPartOne)+` && !!document.querySelector(`+jsString(tcApprovalForm)+`)`)
+	if tcShowsNow(t, first, tcPartTwo) {
+		t.Fatal("the reply's second part is shown before its approval was answered: the reply was not in progress")
+	}
+	action, err := browser.Eval[string](first, `document.querySelector(`+jsString(tcApprovalForm)+`).getAttribute('action')`)
+	if err != nil {
+		t.Fatalf("reading the approval card: %v", err)
+	}
 	cutAt := time.Now()
 	proxy.Hold()
 	if n := proxy.Cut(); n == 0 {
 		t.Fatal("no live stream was open to cut")
 	}
 	waitUntil(t, time.Minute, "reconnect attempt during the cut", func() bool { return proxy.Held() > 0 })
-	body := "requestId=" + neturl.QueryEscape(fmt.Sprintf("tc20s-%d", time.Now().UnixNano())) + "&text=" + neturl.QueryEscape(tcPrompt)
-	status, err := browser.Eval[int](first, fmt.Sprintf(chromiumPost, jsString("/sessions/"+sid+"/prompt"), jsString(body)))
-	if err != nil || status/100 != 2 {
-		t.Fatalf("posting the prompt during the cut: %d %v", status, err)
+	if status, err := browser.Eval[int](first, fmt.Sprintf(chromiumPost, jsString(action), jsString("outcome=denied"))); err != nil || status/100 != 2 {
+		t.Fatalf("denying the approval during the cut: %d %v", status, err)
 	}
-	tcWait(t, first, "reply journaled while the network is cut", tcServerShows(tcAnswer))
+	tcWait(t, first, "second part journaled while the network is cut", tcServerShows(tcPartTwo))
 	if got := tcState(t, first); got != "reconnecting" {
 		t.Errorf("during the cut the first tab reads %q, want reconnecting", got)
 	}
+	if tcShowsNow(t, first, tcPartTwo) {
+		t.Error("the first tab shows the second part during the cut: the network was not cut")
+	}
 	<-time.After(time.Until(cutAt.Add(tcCut))) // the cut lasts tcCut, as TC-20s says
 	proxy.Release()
-	tcWait(t, first, "reply after the cut", tcShows(tcAnswer)+` && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	tcWait(t, first, "reply after the cut", tcShows(tcPartTwo)+` && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	if _, err := os.Stat(tcMarks(work)); !os.IsNotExist(err) {
+		t.Errorf("testkit_mark's body ran (%s: %v) though its approval was denied", tcMarks(work), err)
+	}
 
 	// (3) The person leaves tab 1 (its window is minimized: headless Chromium
 	// keeps every tab focused otherwise) and opens four more tabs of the same
@@ -358,8 +392,8 @@ func tcWait(t *testing.T, b *browser.Browser, what, expr string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			states, _ := browser.Eval[string](b, `JSON.stringify([window.tcStates, window.tcWindow, document.hasFocus(), document.visibilityState])`)
-			t.Fatalf("no %s within 2m (%v); the tab's states, window events, focus and visibility: %s", what, err, states)
+			states, _ := browser.Eval[string](b, `JSON.stringify([window.tcStates, window.tcWindow, document.hasFocus(), document.visibilityState, (document.querySelector('#transcript')?.textContent || '').replace(/\s+/g, ' ').slice(-800), !!document.querySelector('#interactions form')])`)
+			t.Fatalf("no %s within 2m (%v); the tab's states, window events, focus, visibility, transcript tail and whether an interaction form is open: %s", what, err, states)
 		}
 	}
 }
@@ -383,13 +417,16 @@ func evalJSON(b *browser.Browser, expr string, v any) error {
 	return json.Unmarshal([]byte(s), v)
 }
 
-// checkStreamIDs fails t unless the session events in msgs carry sid's seqs
-// once each and in order with none missing: every event after the first is the
-// seq after the one before it, and a reset (the stream could not resume) moves
-// the cursor to where the stream resumed, never past an event the tab missed.
-func checkStreamIDs(t *testing.T, sid string, msgs []browser.Message) {
-	t.Helper()
-	last, n := int64(-1), 0
+// streamIDProblems names every way the session and reset events in msgs break
+// exactly-once, in-order delivery of sid's seqs; none is a pass. Each session
+// event must carry the seq after the highest the tab has received, across
+// every reset: a gap is a missed event and a seq at or below the high-water
+// mark a repeat, even after a reset that moved the stream's cursor back. A
+// reset (the stream could not resume) may name no seq past the high-water mark
+// (the events between would be missed).
+func streamIDProblems(sid string, msgs []browser.Message) []string {
+	var problems []string
+	high, n := int64(-1), 0
 	for _, m := range msgs {
 		if m.Event != "session" && m.Event != "reset" {
 			continue
@@ -397,34 +434,53 @@ func checkStreamIDs(t *testing.T, sid string, msgs []browser.Message) {
 		seqText, ok := strings.CutPrefix(m.ID, sid+":")
 		if !ok {
 			if m.Event == "session" {
-				t.Errorf("session event id %q is not of %s", m.ID, sid)
+				problems = append(problems, fmt.Sprintf("session event id %q is not of %s", m.ID, sid))
 			}
 			continue
 		}
 		seq, err := strconv.ParseInt(seqText, 10, 64)
 		if err != nil {
-			t.Errorf("event id %q: %v", m.ID, err)
+			problems = append(problems, fmt.Sprintf("event id %q: %v", m.ID, err))
 			continue
 		}
 		switch {
 		case m.Event == "reset":
-			if last >= 0 && seq > last {
-				t.Errorf("the reset resumes after %d, past %d, the last event the tab saw: %d to %d are missing", seq, last, last+1, seq)
+			if high >= 0 && seq > high {
+				problems = append(problems, fmt.Sprintf("the reset resumes after %d, past %d, the highest event the tab received: %d to %d are missing", seq, high, high+1, seq))
+				high = seq
 			}
-			last = seq
-		case last >= 0 && seq != last+1:
-			t.Errorf("event %s follows %s:%d: want %s:%d (a gap or a repeat)", m.ID, sid, last, sid, last+1)
-			last = seq
+			continue
+		case high >= 0 && seq <= high:
+			problems = append(problems, fmt.Sprintf("event %s repeats: the tab already received %s:%d", m.ID, sid, high))
+		case high >= 0 && seq != high+1:
+			problems = append(problems, fmt.Sprintf("event %s follows %s:%d: %d to %d are missing", m.ID, sid, high, high+1, seq-1))
+			high = seq
 		default:
-			last = seq
+			high = seq
 		}
-		if m.Event == "session" {
-			n++
-		}
+		n++
 	}
 	if n == 0 {
-		t.Errorf("the first tab saw no session event of %s", sid)
+		problems = append(problems, fmt.Sprintf("the first tab saw no session event of %s", sid))
 	}
+	return problems
+}
+
+// tcApprovalForm selects the approval card's answer form (ui/interaction).
+const tcApprovalForm = `form[action^="/interactions/"]`
+
+// tcMarks is the file testkit_mark's body appends its call id to; the reply's
+// one call is denied, so it never exists.
+func tcMarks(work string) string { return filepath.Join(work, "marks.txt") }
+
+// tcShowsNow reports whether b's transcript shows text now.
+func tcShowsNow(t *testing.T, b *browser.Browser, text string) bool {
+	t.Helper()
+	ok, err := browser.Eval[bool](b, tcShows(text))
+	if err != nil {
+		t.Fatalf("reading the transcript: %v", err)
+	}
+	return ok
 }
 
 // tcPortLayer pins host.listen to a loopback port free now, so both hosts of the
@@ -444,12 +500,19 @@ func tcPortLayer(t *testing.T) string {
 	return fmt.Sprintf("- id: host.listen\n  merge:\n    port: %d\n", p)
 }
 
-// tcReplayLayer writes the replay script (one reply, tcAnswer) under work and
-// returns the layer inserting llm.replay over it, as route and model "replay".
+// tcReplayLayer writes the replay script (the two-step reply of tcPartOne and
+// tcPartTwo) under work and returns the layer inserting llm.replay over it, as
+// route and model "replay", with the testhook tool testkit_mark, which
+// tools.testkit-ask puts to approval: the reply's first step calls it, so the
+// reply stays in progress until a person answers.
 func tcReplayLayer(t *testing.T, work string) string {
 	t.Helper()
 	r := newFS3Replay("tc20s")
-	r.step(map[string]any{"kind": "text", "text": map[string]any{"text": tcAnswer}})
+	r.step(
+		map[string]any{"kind": "text", "text": map[string]any{"text": tcPartOne}},
+		map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": "tc20s-gate", "name": "testkit_mark", "args": map[string]any{}}},
+	)
+	r.step(map[string]any{"kind": "text", "text": map[string]any{"text": tcPartTwo}})
 	dir, requests := r.write(t), filepath.Join(work, "requests")
 	if err := os.MkdirAll(requests, 0o755); err != nil {
 		t.Fatal(err)
@@ -457,7 +520,9 @@ func tcReplayLayer(t *testing.T, work string) string {
 	return "- insert:\n    - id: replay\n      name: llm.replay\n      config:\n" +
 		"        scenario: " + strconv.Quote(filepath.ToSlash(dir)) + "\n" +
 		"        mode: replay\n        route: \"replay\"\n        model: \"replay\"\n" +
-		"        requests: " + strconv.Quote(filepath.ToSlash(requests)) + "\n"
+		"        requests: " + strconv.Quote(filepath.ToSlash(requests)) + "\n" +
+		"    - id: mark\n      name: tools.testkit-mark\n      config:\n        file: " + strconv.Quote(filepath.ToSlash(tcMarks(work))) + "\n" +
+		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [testkit_mark]\n"
 }
 
 // tcSeed creates a session in ws on home over raw JSON-RPC (dsh sdk with the
