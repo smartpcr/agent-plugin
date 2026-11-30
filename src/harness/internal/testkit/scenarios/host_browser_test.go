@@ -227,13 +227,11 @@ func (c *chromium) report(t *testing.T, b *browser.Browser, from int) browserSta
 	for _, ck := range cookies {
 		s.Cookies = append(s.Cookies, browserCookie{Name: ck.Name, Value: ck.Value, Secure: ck.Secure})
 	}
-	for _, r := range b.Evidence().Requests[from:] {
-		resp := browserResponse{URL: r.URL, Status: int(r.Status), ContentType: r.MIME, Method: r.Method, Kind: chromiumKind(r)}
-		s.Responses = append(s.Responses, resp)
-		if r.Type == "Document" && r.Status != 0 && r.Failed == "" {
-			s.Status = resp.Status
-		}
+	reqs := b.Evidence().Requests[from:]
+	for _, r := range reqs {
+		s.Responses = append(s.Responses, browserResponse{URL: r.URL, Status: int(r.Status), ContentType: r.MIME, Method: r.Method, Kind: chromiumKind(r)})
 	}
+	s.Status = documentStatus(reqs)
 	if b == c.private {
 		s.Tabs = []string{s.URL}
 	} else {
@@ -243,6 +241,53 @@ func (c *chromium) report(t *testing.T, b *browser.Browser, from int) browserSta
 		}
 	}
 	return s
+}
+
+// documentStatus is the status of the last document reqs loaded. A refused
+// navigation that Chromium ends in loadingFailed (ERR_HTTP_RESPONSE_CODE_FAILURE
+// for an empty 4xx) keeps the status the server sent; only a document the
+// browser blocked from rendering (net::ERR_BLOCKED_BY_*, such as a sub-frame
+// refused by frame-ancestors) is skipped, since it never became the tab's page.
+func documentStatus(reqs []browser.Request) int {
+	status := 0
+	for _, r := range reqs {
+		if r.Type == "Document" && r.Status != 0 && !strings.HasPrefix(r.Failed, "net::ERR_BLOCKED_BY_") {
+			status = int(r.Status)
+		}
+	}
+	return status
+}
+
+// TestDocumentStatus pins which documents report's Status reads.
+func TestDocumentStatus(t *testing.T) {
+	page := browser.Request{Method: "GET", URL: "http://o/", Status: 200, Type: "Document"}
+	for _, tc := range []struct {
+		name string
+		reqs []browser.Request
+		want int
+	}{
+		{"a loaded page", []browser.Request{page}, 200},
+		{"a refused navigation ending in loadingFailed", []browser.Request{
+			{Method: "GET", URL: "http://h/", Status: 401, Type: "Document", Failed: "net::ERR_HTTP_RESPONSE_CODE_FAILURE"},
+		}, 401},
+		{"a refused redirect hop", []browser.Request{
+			{Method: "GET", URL: "http://h/", Status: 302, Type: "Document"},
+			{Method: "GET", URL: "http://h/in", Status: 403, Type: "Document", Failed: "net::ERR_FAILED"},
+		}, 403},
+		{"a sub-frame blocked by frame-ancestors", []browser.Request{
+			page,
+			{Method: "POST", URL: "http://h/", Status: 403, Type: "Document", Failed: "net::ERR_BLOCKED_BY_RESPONSE"},
+		}, 200},
+		{"a document with no response", []browser.Request{
+			page,
+			{Method: "GET", URL: "http://x/", Type: "Document", Failed: "net::ERR_CONNECTION_REFUSED"},
+		}, 200},
+		{"no document", []browser.Request{{Method: "GET", URL: "http://o/a.js", Status: 200, Type: "Script"}}, 0},
+	} {
+		if got := documentStatus(tc.reqs); got != tc.want {
+			t.Errorf("%s: documentStatus = %d, want %d", tc.name, got, tc.want)
+		}
+	}
 }
 
 // chromiumKind is browserResponse's kind of r.
