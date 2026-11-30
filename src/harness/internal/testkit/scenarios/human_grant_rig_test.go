@@ -66,7 +66,8 @@ func newGrantRig(t *testing.T, promptVar string) *grantRig {
 	g.drive = newChromium(t)
 	g.host = startDshOnTerminal(t, nil, g.bin, g.args...)
 	g.origin = g.drive.signIn(t, g.host.waitFor(t, bound, "readiness with a launch token", human6Link))
-	g.session = g.drive.newSession(t, g.origin, ws)
+	// Named on the page's create form: the host wires no default-model service.
+	g.session = g.drive.newSessionOn(t, g.origin, ws, r.ID, r.model(t))
 	g.tabA = g.drive.active(t)
 	g.tabB = g.drive.tab(t)
 	g.open(t, g.tabB)

@@ -106,7 +106,8 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	host := startDshOnTerminal(t, env, bin, args...)
 	page := host.waitFor(t, bound, "readiness with a launch token", human6Link)
 	origin := drive.signIn(t, page)
-	session := drive.newSession(t, origin, workspace)
+	// Named on the page's create form: the host wires no default-model service.
+	session := drive.newSessionOn(t, origin, workspace, r.ID, r.model(t))
 	drive.prompt(t, prompt)
 	vars := func(extra map[string]string) map[string]string {
 		m := map[string]string{"session": session, "home": home}
