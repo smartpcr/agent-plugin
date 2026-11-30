@@ -18,9 +18,13 @@ import (
 
 func init() {
 	// The console host and the console closer (terminate_windows_test.go) carry
-	// terminalHostEnv on to the terminal host they start; they are not it.
+	// terminalHostEnv on to the terminal host they start; they are not it. The
+	// host waits for CTRL_CLOSE_EVENT, so it runs from TestMain (helperRole), not
+	// here: inside init the event's handler never runs and Windows ends the host
+	// with STATUS_CONTROL_C_EXIT five seconds after the close, its binary never
+	// told.
 	if bin := os.Getenv(terminalHostEnv); bin != "" && os.Getenv(consoleHostEnv) == "" && os.Getenv(closeConsoleEnv) == "" {
-		os.Exit(hostTerminal(bin, os.Args[1:]))
+		helperRole = func() int { return hostTerminal(bin, os.Args[1:]) }
 	}
 }
 
