@@ -27,6 +27,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -164,6 +165,38 @@ func New(ctx context.Context, profileDir string) (*Browser, error) {
 	if err != nil {
 		b.Close()
 		return nil, fmt.Errorf("browser: start %s: %w", info.Path, err)
+	}
+	return b, nil
+}
+
+// Attach connects to a Chromium that already runs, on this machine or another,
+// at its DevTools address (ws://host:port/devtools/browser/... or
+// http://host:port), and opens one page in a fresh browser context of its own:
+// an empty cookie jar, storage and cache, as New's fresh profile, and isolated
+// from every other context of that browser. The page records as New's does.
+// Close closes the page and disposes of the context; the browser keeps running,
+// its owner's to stop. Attach does not run the local preflight: the browser is
+// not this machine's.
+func Attach(ctx context.Context, devtools string) (*Browser, error) {
+	if devtools == "" {
+		return nil, errors.New("browser: no DevTools address to attach to")
+	}
+	actx, acancel := remote.NewAllocator(ctx, devtools, remote.WithDialTimeout(StartTimeout))
+	tctx, tcancel := chromedp.NewContext(actx, chromedp.WithNewBrowserContext())
+	b := newBrowser()
+	b.ctx, b.cancel, b.allocCancel = tctx, tcancel, acancel
+	watchdog := time.AfterFunc(StartTimeout, acancel)
+	err := b.start(tctx)
+	if !watchdog.Stop() {
+		b.Close()
+		if err == nil {
+			err = context.DeadlineExceeded
+		}
+		return nil, herr.Wrap(ReasonStartTimeout, err, fmt.Sprintf("the browser at %s did not open a page within %s", devtools, StartTimeout))
+	}
+	if err != nil {
+		b.Close()
+		return nil, fmt.Errorf("browser: attach to %s: %w", devtools, err)
 	}
 	return b, nil
 }

@@ -26,9 +26,10 @@ import (
 // plain HTTP, serves TLS, works behind a path prefix, and picks up a new
 // certificate.
 //
-// Given two machines on one network (this one runs the host; headless Chromium
-// of internal/testkit/browser reaches it over the network address, standing in
-// for the second machine's browser), a certificate Chromium's trust store trusts
+// Given two machines on one network (this one runs the host; the second runs
+// Chromium, which internal/testkit/browser attaches to over DevTools and whose
+// windows reach the host over the network address), a certificate the second
+// machine's trust store trusts
 // for this machine's name, a renewed pair for the same name, a real reverse proxy that
 // strips a path prefix, and the binary built from this checkout on a fresh home,
 // When (1) the host starts with a network bind and no TLS; (2) it starts with TLS
@@ -50,8 +51,9 @@ import (
 // DSH_SCENARIO_HOST2_ADDR, trusting DSH_SCENARIO_HOST2_NAME, serving the pair when
 // {tls} is on and printing links under {public} when it is not empty;
 // DSH_SCENARIO_HOST2_PAIR and DSH_SCENARIO_HOST2_RENEWED, each "cert;key" PEM
-// paths; DSH_BROWSER, the preflight's Chromium (its {browser} is "remote");
-// DSH_SCENARIO_HOST2_DIRS and DSH_SCENARIO_HOST2_OPEN_IN,
+// paths; DSH_SCENARIO_HOST2_BROWSER, the DevTools address (ws:// or
+// http://host:port) of the Chromium running on the second machine, which must
+// not resolve to this machine; DSH_SCENARIO_HOST2_DIRS and DSH_SCENARIO_HOST2_OPEN_IN,
 // the paths of the directory browser and of the "open in" route under the origin;
 // DSH_SCENARIO_HOST2_PROXY, a command over {upstream} (https:// and
 // DSH_SCENARIO_HOST2_ADDR, the bound listener) that runs the reverse proxy in the
@@ -68,7 +70,8 @@ func TestNetworkListenerTLSPrefixAndRenewal(t *testing.T) {
 	if len(pair) != 2 || len(renewed) != 2 {
 		t.Fatalf("DSH_SCENARIO_HOST2_PAIR and _RENEWED are each cert;key, got %v and %v", pair, renewed)
 	}
-	drive := newChromium(t)
+	drive := newRemoteChromium(t, "DSH_SCENARIO_HOST2_BROWSER")
+	notThisMachine(t, drive.remote)
 	dirs := need(t, "DSH_SCENARIO_HOST2_DIRS", "path of the directory browser under the origin")
 	openIn := need(t, "DSH_SCENARIO_HOST2_OPEN_IN", "path of the open-in route under the origin")
 	proxy := need(t, "DSH_SCENARIO_HOST2_PROXY", "command over {upstream} running the prefix-stripping proxy")
@@ -297,4 +300,32 @@ func presented(addr, name string) ([]byte, error) {
 		return nil, errors.New("no certificate presented")
 	}
 	return certs[0].Raw, nil
+}
+
+// notThisMachine fails the scenario when the DevTools address resolves to this
+// machine: a browser here proves neither the network reachability nor the
+// remote admission DH-E-HOST-2 is about.
+func notThisMachine(t *testing.T, devtools string) {
+	t.Helper()
+	u, err := url.Parse(devtools)
+	if err != nil || u.Hostname() == "" {
+		t.Fatalf("DSH_SCENARIO_HOST2_BROWSER %q is not a ws:// or http://host:port address: %v", devtools, err)
+	}
+	ips, err := net.LookupIP(u.Hostname())
+	if err != nil {
+		t.Fatalf("resolving the second machine %q: %v", u.Hostname(), err)
+	}
+	local := map[string]bool{}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok {
+				local[n.IP.String()] = true
+			}
+		}
+	}
+	for _, ip := range ips {
+		if ip.IsLoopback() || ip.IsUnspecified() || local[ip.String()] {
+			t.Fatalf("DSH_SCENARIO_HOST2_BROWSER %s resolves to this machine (%s); DH-E-HOST-2 needs the browser on the second machine", devtools, ip)
+		}
+	}
 }

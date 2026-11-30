@@ -3,6 +3,7 @@ package browser
 import (
 	"errors"
 	"fmt"
+	"net"
 	"runtime"
 	"strconv"
 	"strings"
@@ -178,5 +179,22 @@ func wantReason(t *testing.T, err error, want herr.Reason) {
 	}
 	if !herr.Has(err, want) {
 		t.Fatalf("error %v, want reason %s", err, want)
+	}
+}
+
+// Attach fails without an address and when nothing answers at it; it never
+// falls back to a browser of this machine.
+func TestAttachFailsWithoutARunningBrowser(t *testing.T) {
+	if _, err := Attach(t.Context(), ""); err == nil {
+		t.Errorf("Attach with no address succeeded")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	if _, err := Attach(t.Context(), "ws://"+addr+"/devtools/browser/none"); err == nil {
+		t.Errorf("Attach to %s, where nothing listens, succeeded", addr)
 	}
 }

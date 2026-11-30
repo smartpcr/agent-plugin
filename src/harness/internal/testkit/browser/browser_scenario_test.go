@@ -3,9 +3,11 @@
 package browser
 
 import (
+	"bufio"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -123,5 +125,87 @@ func TestDriverRecordsAPageAgainstARealBrowser(t *testing.T) {
 		if status[path] != want {
 			t.Errorf("status of %s = %d, want %d (requests %+v)", path, status[path], want, ev.Requests)
 		}
+	}
+}
+
+// Attach drives a Chromium that runs already, as HOST-2's second machine does:
+// each attachment is a fresh browser context (no cookie of another), its Close
+// leaves the browser running, and a context cancelled before Close is reported
+// as incomplete evidence.
+func TestAttachOpensIsolatedContextsOfARunningBrowser(t *testing.T) {
+	Require(t)
+	info, err := Probe{}.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(info.Path, "--headless=new", "--remote-debugging-port=0", "--no-first-run",
+		"--user-data-dir="+filepath.Join(t.TempDir(), "profile"), "about:blank")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	devtools := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			if _, ws, ok := strings.Cut(sc.Text(), "DevTools listening on "); ok {
+				devtools <- strings.TrimSpace(ws)
+			}
+		}
+	}()
+	var ws string
+	select {
+	case ws = <-devtools:
+	case <-time.After(StartTimeout):
+		t.Fatalf("Chromium printed no DevTools address within %s", StartTimeout)
+	}
+	srv := scenarioServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	a, err := Attach(ctx, ws)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if err := a.SetCookie(srv.URL, "dsh", "a"); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+	b, err := Attach(ctx, ws)
+	if err != nil {
+		t.Fatalf("second Attach: %v", err)
+	}
+	if err := b.Navigate(srv.URL + "/page"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if got, err := Eval[string](b, `document.cookie`); err != nil || got != "" {
+		t.Errorf("the second context sees cookie %q (%v), want none: contexts are not isolated", got, err)
+	}
+	if err := b.Close(); err != nil {
+		t.Errorf("Close of a clean attachment: %v", err)
+	}
+	if err := a.Navigate(srv.URL + "/page"); err != nil {
+		t.Fatalf("the first context after the second closed: %v", err)
+	}
+
+	lctx, lcancel := context.WithCancel(ctx)
+	late, err := Attach(lctx, ws)
+	if err != nil {
+		t.Fatalf("third Attach: %v", err)
+	}
+	lcancel()
+	if err := late.Close(); err == nil || !strings.Contains(err.Error(), "ended before Close") {
+		t.Errorf("Close after the context ended = %v, want the missing-events fault", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Errorf("Close of the first attachment: %v", err)
+	}
+	if again, err := Attach(ctx, ws); err != nil {
+		t.Errorf("closing the attachments stopped the browser: %v", err)
+	} else if err := again.Close(); err != nil {
+		t.Errorf("Close of the last attachment: %v", err)
 	}
 }

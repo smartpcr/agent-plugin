@@ -5,14 +5,11 @@ package scenarios
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"path/filepath"
-	"regexp"
 	"testing"
 	"time"
 )
-
-// human6Ready finds the first page's address with its launch token in the output.
-var human6Ready = regexp.MustCompile(`https?://[^\s"']+[?&#]token=[^\s"']+`)
 
 // human6Log is what the log hook prints: the tool result of the asking call, the
 // turns of the session in order, the user messages that name a call, and the
@@ -97,11 +94,14 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	// No entry: the launcher's scrubbed environment holds no credential, and the
 	// client finds the user's own sign-in in its configuration home.
 	var env []string
-	args := []string{"--home", home, "--layer", writeLayer(t, layer), "web"}
+	// s19NoOpen keeps the system browser shut: the host prints the link on its
+	// terminal (startDshOnTerminal; it never prints a credential to a pipe) and
+	// Chromium opens it.
+	args := []string{"--home", home, "--layer", writeLayer(t, layer), "--layer", writeLayer(t, s19NoOpen), "web"}
 	workspace := t.TempDir()
 
-	host := startDsh(t, env, bin, args...)
-	page := host.waitFor(t, bound, "readiness with a launch token", human6Ready.FindString)
+	host := startDshOnTerminal(t, env, bin, args...)
+	page := host.waitFor(t, bound, "readiness with a launch token", human6Link)
 	origin := drive.signIn(t, page)
 	session := drive.newSession(t, origin, workspace)
 	drive.prompt(t, prompt)
@@ -139,8 +139,8 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	if err := host.Process.StopTree(ctx, 0); err != nil {
 		t.Fatalf("killing the host: %v", err)
 	}
-	host = startDsh(t, env, bin, args...)
-	page = host.waitFor(t, bound, "readiness after the restart", human6Ready.FindString)
+	host = startDshOnTerminal(t, env, bin, args...)
+	page = host.waitFor(t, bound, "readiness after the restart", human6Link)
 	origin = drive.signIn(t, page)
 	items := drive.questions(t, origin, session)
 	if len(items) != 1 || items[0].ID != asked.ID || items[0].State != "pending" {
@@ -148,7 +148,7 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	}
 
 	// (3) Answer in the browser.
-	if status := drive.answer(t, origin, session, asked.ID, "blue"); status/100 != 2 {
+	if status, _ := drive.answer(t, origin, session, asked.ID, "blue"); status/100 != 2 {
 		t.Fatalf("the answer in the browser answered %d", status)
 	}
 	waitUntil(t, bound, "the answer starting a turn", func() bool {
@@ -159,9 +159,14 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 		t.Errorf("answers %+v, want one naming call %s", facts.Answers, asked.Call)
 	}
 
-	// (4) A second answer is refused.
-	if status := drive.answer(t, origin, session, asked.ID, "red"); status/100 == 2 {
-		t.Errorf("a second answer was accepted (%d)", status)
+	// (4) A second, well-formed answer (a fresh requestId) is refused because
+	// the question is settled, not because the form is invalid; the card stays
+	// answered and no second answer message is queued.
+	if status, code := drive.answer(t, origin, session, asked.ID, "red"); status != http.StatusConflict || code != "question/reply-queued" {
+		t.Errorf("a second answer answered %d %q, want 409 question/reply-queued", status, code)
+	}
+	if items := drive.questions(t, origin, session); len(items) != 1 || items[0].ID != asked.ID || items[0].State != "answered" {
+		t.Errorf("after the second answer the questions are %+v, want %s answered", items, asked.ID)
 	}
 	if facts = human6Facts(t, expand(logT, vars(nil))); len(facts.Answers) != 1 {
 		t.Errorf("after the second answer there are %d answer messages, want 1", len(facts.Answers))
@@ -177,6 +182,9 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 		}
 	}
 }
+
+// human6Link finds the launch link in what the host's terminal shows.
+func human6Link(out string) string { return launchLink.FindString(plainText(out)) }
 
 func human6Facts(t *testing.T, line string) human6Log {
 	t.Helper()

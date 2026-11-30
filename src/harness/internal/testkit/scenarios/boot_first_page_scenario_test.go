@@ -16,9 +16,6 @@ import (
 	"time"
 )
 
-// boot1Ready finds the first page's address with its launch token in the output.
-var boot1Ready = regexp.MustCompile(`https?://[^\s"']+[?&#]token=[^\s"']+`)
-
 // TestFailedLaunchFailsLoudlyAndServingOneServes: a launch that cannot serve fails
 // loudly, and one that can serve does, ending with the UI's first page requested
 // with the launch token (areas/boot.md DH-E-BOOT-1; DH-D-BOOT-5, DH-D-BOOT-3).
@@ -109,10 +106,13 @@ func TestFailedLaunchFailsLoudlyAndServingOneServes(t *testing.T) {
 	if err := holder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	host = startDsh(t, nil, bin, args...)
-	page := host.waitFor(t, bound, "readiness with a launch token", boot1Ready.FindString)
+	// On a terminal of its own (the host prints a launch link only to a terminal,
+	// never to a pipe) and with s19NoOpen, so it prints the link instead of
+	// opening the system browser.
+	host = startDshOnTerminal(t, nil, bin, append(args[:len(args)-1:len(args)-1], "--layer", writeLayer(t, s19NoOpen), "web")...)
+	page := host.waitFor(t, bound, "readiness with a launch token", func(out string) string { return launchLink.FindString(plainText(out)) })
 	warnings := 0
-	for _, line := range strings.Split(host.Stderr.String(), "\n") {
+	for _, line := range strings.Split(plainText(host.Stderr.String()), "\n") {
 		if strings.Contains(strings.ToLower(line), "warn") && strings.Contains(line, optional) {
 			warnings++
 		}

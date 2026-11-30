@@ -5,7 +5,9 @@ package scenarios
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	neturl "net/url"
 	"path/filepath"
@@ -26,36 +28,69 @@ import (
 type chromium struct {
 	ctx     context.Context
 	dir     string
+	remote  string             // the DevTools address of a Chromium on another machine; empty runs one here
 	normal  *browser.Browser   // the window's first page; closing it ends the window
 	tabs    []*browser.Browser // the normal window's tabs, normal first; the last is active
 	private *browser.Browser
 	actions map[string]string // the last answer form action seen per question
+	opened  []io.Closer       // every page in the order it opened; cleanup closes them in reverse
+	fail    func(format string, args ...any)
 }
 
 // newChromium checks the preflight (failing, never skipping, without a browser:
-// M3-C-15) and returns a driver whose browsers close at cleanup.
+// M3-C-15) and returns a driver whose browsers run here and close at cleanup.
 func newChromium(t *testing.T) *chromium {
 	t.Helper()
 	browser.Require(t)
-	c := &chromium{ctx: t.Context(), dir: t.TempDir()}
+	return chromiumOn(t, "")
+}
+
+// newRemoteChromium returns a driver whose windows are fresh browser contexts
+// (an empty cookie jar and cache each) of the Chromium already running on
+// another machine at the DevTools address in env. Without env the scenario
+// fails naming it, never skips (DH-O-15).
+func newRemoteChromium(t *testing.T, env string) *chromium {
+	t.Helper()
+	return chromiumOn(t, need(t, env, "DevTools address (ws:// or http://host:port) of the Chromium on the second machine"))
+}
+
+// chromiumOn is the driver over remote (empty: Chromium here). Its browsers
+// live on a context of their own, not t.Context: testing cancels that before
+// the cleanups run, and a browser whose context ended cannot drain its page,
+// so every Close would report missing events. Cleanup closes each page, newest
+// first, and fails the scenario on any fault: incomplete evidence is no pass.
+func chromiumOn(t *testing.T, remote string) *chromium {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &chromium{ctx: ctx, dir: t.TempDir(), remote: remote, fail: t.Errorf}
 	t.Cleanup(func() {
-		for i := len(c.tabs) - 1; i >= 0; i-- {
-			_ = c.tabs[i].Close()
+		defer cancel()
+		var errs []error
+		for i := len(c.opened) - 1; i >= 0; i-- {
+			errs = append(errs, c.opened[i].Close())
 		}
-		if c.private != nil {
-			_ = c.private.Close()
+		if err := errors.Join(errs...); err != nil {
+			c.fail("closing Chromium: the browser evidence is incomplete: %v", err)
 		}
 	})
 	return c
 }
 
-// start opens a browser on a fresh profile under the driver's directory.
+// start opens a browser on a fresh profile under the driver's directory, or a
+// fresh browser context of the remote Chromium.
 func (c *chromium) start(t *testing.T, name string) *browser.Browser {
 	t.Helper()
-	b, err := browser.New(c.ctx, filepath.Join(c.dir, name))
+	var b *browser.Browser
+	var err error
+	if c.remote != "" {
+		b, err = browser.Attach(c.ctx, c.remote)
+	} else {
+		b, err = browser.New(c.ctx, filepath.Join(c.dir, name))
+	}
 	if err != nil {
 		t.Fatalf("starting Chromium (%s): %v", name, err)
 	}
+	c.opened = append(c.opened, b)
 	return b
 }
 
@@ -72,6 +107,7 @@ func (c *chromium) tab(t *testing.T) *browser.Browser {
 		t.Fatal(err)
 	}
 	c.tabs = append(c.tabs, b)
+	c.opened = append(c.opened, b)
 	return b
 }
 
@@ -344,10 +380,11 @@ func (c *chromium) questions(t *testing.T, origin, sid string) []pageQuestion {
 }
 
 // answer answers question iid with text on the session page at origin and
-// returns the host's status: through the card's form when the page shows one,
-// else by posting the last form action seen for iid from the page, as a second
-// submission of that form would.
-func (c *chromium) answer(t *testing.T, origin, sid, iid, text string) int {
+// returns the host's status and, for a refusal, its problem code: through the
+// card's form when the page shows one, else by posting the last form action
+// seen for iid from the page with a fresh requestId, as a second, valid
+// submission from another tab would.
+func (c *chromium) answer(t *testing.T, origin, sid, iid, text string) (int, string) {
 	t.Helper()
 	c.openSession(t, origin, sid)
 	b := c.active(t)
@@ -369,14 +406,18 @@ func (c *chromium) answer(t *testing.T, origin, sid, iid, text string) int {
 			}
 			return false
 		})
-		return status
+		return status, ""
 	}
 	if c.actions[iid] == "" {
 		t.Fatalf("question %s shows no form and none was seen", iid)
 	}
-	var status int
-	c.eval(t, fmt.Sprintf(chromiumPost, jsString(c.actions[iid]), jsString("text="+neturl.QueryEscape(text))), &status)
-	return status
+	var res struct {
+		Status int    `json:"status"`
+		Code   string `json:"code"`
+	}
+	body := "text=" + neturl.QueryEscape(text) + "&requestId=" + neturl.QueryEscape(fmt.Sprintf("c86-again-%d", time.Now().UnixNano()))
+	c.eval(t, fmt.Sprintf(chromiumPostProblem, jsString(c.actions[iid]), jsString(body)), &res)
+	return res.Status, res.Code
 }
 
 // chromiumToken reads the form token the page layout puts on <body hx-headers>.
@@ -386,6 +427,12 @@ const chromiumToken = `JSON.parse(document.body.getAttribute('hx-headers') || '{
 // token and resolves to the status.
 const chromiumPost = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
   'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body: %[2]s }).then((r) => r.status)`
+
+// chromiumPostProblem is chromiumPost resolving to {status, code}: the
+// problem code of a refusal (web.Problem), "" when the body is not one.
+const chromiumPostProblem = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
+  'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body: %[2]s })
+  .then(async (r) => { let code = ''; try { code = (await r.json()).code || ''; } catch (e) {} return { status: r.status, code }; })`
 
 // chromiumNewSession adds the directory %s as a workspace and creates a
 // session in it, resolving to the session id.
