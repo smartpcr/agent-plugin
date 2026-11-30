@@ -68,13 +68,20 @@ var s58CardOrder = []string{"preparing", "waiting-approval", "running", "finishe
 
 var s58T testing.TB
 
-// s58Entry is the DH-S-22 entry's verdict, taken once per run.
+// s58Entry is the DH-S-22 entry's verdict, taken once per run, with the
+// checkout's commit cell (brgCommit) read before any bridge run writes.
 var s58Entry struct {
-	once sync.Once
-	root string
-	live bool
-	err  error
+	once   sync.Once
+	root   string
+	live   bool
+	commit string
+	err    error
 }
+
+// s58Written are the run files this suite's bridge runs wrote into the live
+// tree. They are untracked, so a later run would read the tree as dirty; the
+// bridge moves them aside while it runs (s58Aside).
+var s58Written []string
 
 // s58Judged is one ready DH-S-22 run over a record holding the Chromium row.
 type s58Judged struct {
@@ -110,6 +117,11 @@ func (s *s58Scenario) entry() error {
 			s58Entry.err = err
 			return
 		}
+		if s58Entry.commit, _, err = brgCommit(filepath.Join(repo, "src", "harness")); err != nil {
+			s58Entry.err = err
+			return
+		}
+		s58T.Logf("the checkout before any Stage 5.8 bridge run: commit %s", s58Entry.commit)
 		err = s22Entry(s58T, repo)
 		var refused *brgRefused
 		switch {
@@ -148,7 +160,23 @@ func (s *s58Scenario) bridge(id, test string) (*brgRun, string, error) {
 		return nil, "", errors.New("the DH-S-22 entry must decide where the rows go first")
 	}
 	b := &brgBridge{harness: filepath.Join(s.repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout}
-	r, err := b.run(s58T, id, test)
+	var r *brgRun
+	var err error
+	if s.root == s.repo {
+		restore, aerr := s58Aside()
+		if aerr != nil {
+			return nil, "", aerr
+		}
+		r, err = b.run(s58T, id, test)
+		if rerr := restore(); rerr != nil && err == nil {
+			err = rerr
+		}
+		if r != nil && r.File != "" {
+			s58Written = append(s58Written, r.File)
+		}
+	} else {
+		r, err = b.run(s58T, id, test)
+	}
 	if r == nil {
 		return nil, "", fmt.Errorf("the bridge did not run %s %s: %v", id, test, err)
 	}
@@ -161,6 +189,42 @@ func (s *s58Scenario) bridge(id, test string) (*brgRun, string, error) {
 		return r, "", fmt.Errorf("%s's run file %s does not record its result %q and row", id, r.File, r.Result)
 	}
 	return r, text, nil
+}
+
+// s58Aside takes this suite's earlier run files out of the live tree, so the
+// bridge's brgCommit reads the tree the suite started from rather than the
+// suite's own untracked evidence; restore puts them back after the run (a file
+// the new run rewrote is kept as written). Only outputs of this suite are moved:
+// any other change still marks the run "+dirty".
+func s58Aside() (restore func() error, err error) {
+	held := map[string][]byte{}
+	put := func() error {
+		var errs []error
+		for p, b := range held {
+			if _, err := os.Stat(p); err == nil {
+				continue
+			}
+			errs = append(errs, os.WriteFile(p, b, 0o644))
+		}
+		return errors.Join(errs...)
+	}
+	for _, p := range s58Written {
+		if _, ok := held[p]; ok {
+			continue
+		}
+		b, rerr := os.ReadFile(p)
+		if errors.Is(rerr, os.ErrNotExist) {
+			continue
+		}
+		if rerr == nil {
+			held[p] = b
+			rerr = os.Remove(p)
+		}
+		if rerr != nil {
+			return nil, errors.Join(fmt.Errorf("moving the suite's run file %s aside: %w", p, rerr), put())
+		}
+	}
+	return put, nil
 }
 
 // replayInputs pins the scenario's replay to the acceptance statement.
@@ -294,6 +358,9 @@ func (s *s58Scenario) runConv() error {
 	if !r.passed() || r.Variant != "chromium" || !strings.Contains(r.Row, "| "+s58Conv+" | chromium | acceptance | required | replay |") {
 		return fmt.Errorf("the DH-E-UICONV-1 row %q reads %q, want a passed chromium replay row; the run's output is in %s:\n%s",
 			r.Row, r.Result, r.File, out)
+	}
+	if s.dirty() {
+		return s.notProven()
 	}
 	return nil
 }
@@ -434,24 +501,28 @@ func (s *s58Scenario) judged() ([]*s58Judged, error) {
 
 // dirty reports whether the Chromium run was taken on a tree with changes: its
 // Commit cell is then "<sha7>+dirty", which the gate refuses as evidence, so
-// the row cannot clear and the gate must say why.
+// the row cannot clear and the scenario cannot pass.
 func (s *s58Scenario) dirty() bool {
 	return s.conv != nil && strings.HasSuffix(s.conv.Commit, brgDirty)
 }
 
-// s58DirtyBlocker is the gate's refusal of a Chromium row taken on a dirty tree.
-func (s *s58Scenario) dirtyBlocker() string {
-	return s58Conv + ` [chromium]: commit "` + s.conv.Commit + `" is not a commit SHA`
+// notProven is the failure of a Chromium run taken on a dirty tree: a required
+// row the gate refuses stays open, never a pass.
+func (s *s58Scenario) notProven() error {
+	return fmt.Errorf("NOT PROVEN: the %s chromium run was taken on a dirty tree (commit %s; the checkout read %s before any Stage 5.8 bridge run), and the gate refuses a %q commit as evidence; commit or stash the changes and rerun",
+		s58Conv, s.conv.Commit, s58Entry.commit, brgDirty)
 }
 
 // owed: over the fixture the only blockers are the two owed engine rows, each
-// "has no row ... the stage owes it" (and, on a dirty tree, the gate's refusal
-// of the dirty commit); over the live record (whose Firefox and Safari rows
-// may read manual or not run, Stage 5.11) both still block.
+// "has no row ... the stage owes it"; over the live record (whose Firefox and
+// Safari rows may read manual or not run, Stage 5.11) both still block.
 func (s *s58Scenario) owed() error {
 	js, err := s.judged()
 	if err != nil {
 		return err
+	}
+	if s.dirty() {
+		return s.notProven()
 	}
 	for _, j := range js {
 		blockers := s54BlockersOf(j.stdout)
@@ -467,35 +538,29 @@ func (s *s58Scenario) owed() error {
 				return fmt.Errorf("%s: no blocker starts %q: %q", j.what, prefix, blockers)
 			}
 		}
-		want := 2
-		if s.dirty() {
-			want = 3
-		}
-		if j == s.fixture && len(blockers) != want {
-			return fmt.Errorf("%s: blockers %q, want only the owed firefox and safari rows (and on a dirty tree the dirty commit's refusal)", j.what, blockers)
+		if j == s.fixture && len(blockers) != 2 {
+			return fmt.Errorf("%s: blockers %q, want only the owed firefox and safari rows", j.what, blockers)
 		}
 	}
 	return nil
 }
 
-// chromiumClear: no blocker names the passed Chromium row. On a dirty tree the
-// one allowed mention is the gate's refusal of its "+dirty" commit, and the
-// row's clearing is then not proven by this run.
+// chromiumClear: no blocker names the passed Chromium row. A row taken on a
+// dirty tree is refused by the gate, so this step fails rather than passing a
+// row the run did not prove.
 func (s *s58Scenario) chromiumClear() error {
 	js, err := s.judged()
 	if err != nil {
 		return err
 	}
+	if s.dirty() {
+		return s.notProven()
+	}
 	for _, j := range js {
 		for _, b := range s54BlockersOf(j.stdout) {
-			if !strings.Contains(b, s58Conv+" [chromium]") {
-				continue
+			if strings.Contains(b, s58Conv+" [chromium]") {
+				return fmt.Errorf("%s: ready names the passed chromium row: %q\n%s%s", j.what, b, j.stdout, j.stderr)
 			}
-			if s.dirty() && strings.HasPrefix(b, s.dirtyBlocker()) {
-				s58T.Logf("NOT PROVEN: the chromium run was taken on a dirty tree (%s); the gate refuses it as evidence: %s", s.conv.Commit, b)
-				continue
-			}
-			return fmt.Errorf("%s: ready names the passed chromium row: %q\n%s%s", j.what, b, j.stdout, j.stderr)
 		}
 		if strings.Contains(j.stderr, s58Conv+" [chromium]") {
 			return fmt.Errorf("%s: ready's stderr names the passed chromium row:\n%s", j.what, j.stderr)
@@ -503,9 +568,6 @@ func (s *s58Scenario) chromiumClear() error {
 	}
 	return nil
 }
-
-// s58DirtySHA is a dirty commit cell, normalised for the golden.
-var s58DirtySHA = regexp.MustCompile(`\b[0-9a-f]{7}\+dirty\b`)
 
 // s58Section is the "== <name>" section of a golden, up to the next one.
 func s58Section(golden, name string) (string, error) {
@@ -531,10 +593,10 @@ func (s *s58Scenario) golden(rel string) error {
 	if err != nil {
 		return err
 	}
-	name := "clean"
 	if s.dirty() {
-		name = "dirty"
+		return s.notProven()
 	}
+	const name = "clean"
 	w, err := s58Section(strings.ReplaceAll(string(want), "\r\n", "\n"), name)
 	if err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
@@ -543,9 +605,8 @@ func (s *s58Scenario) golden(rel string) error {
 	if s.fixture.stderr != "" {
 		got += "stderr: " + s.fixture.stderr
 	}
-	got = s58DirtySHA.ReplaceAllString(got, "<sha7>+dirty")
 	if got != w {
-		return fmt.Errorf("ready over the fixture (%s tree) differs from the %q section of %s\n--- got\n%s--- want\n%s", name, name, rel, got, w)
+		return fmt.Errorf("ready over the fixture differs from the %q section of %s\n--- got\n%s--- want\n%s", name, rel, got, w)
 	}
 	return nil
 }
