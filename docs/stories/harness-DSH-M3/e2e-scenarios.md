@@ -148,7 +148,7 @@ pattern (a missing input fails the scenario naming the variable; it never skips)
 | `DSH_SCENARIO_HOST2_ADDR`, `_NAME`, `_PAIR`, `_RENEWED`, `_PROXY`, `_PROXY_URL`, `_DIRS`, `_LAYER`, `_OPEN_IN`, `_BROWSER` | E5 inputs (existing); `_BROWSER` is the DevTools address (`ws://` or `http://host:port`) of Chromium on the second machine and fails the run if it resolves to this machine | DH-E-HOST-2, DH-E-API-2 | Required; absent E5 records `not run (E5 absent)` (M3-R-04) |
 | `DSH_SCENARIO_BOOT1_HTTP`, `_OPTIONAL`, `_LAYER`, `_BOUND`, `_CHILDREN` | inputs (existing) | DH-E-BOOT-1 | Required |
 | `DSH_SCENARIO_HUMAN6_LAYER`, `_PROMPT`, `_BOUND`, `_LOG` | inputs (existing); headless Chromium (`DSH_BROWSER`) answers the question in the page, so no list, answer or send template exists | DH-E-HUMAN-6 | Required |
-| `DSH_SCENARIO_HUMAN1_PROMPT`, `DSH_SCENARIO_HUMAN7_PROMPT` | prompts naming sibling dir `S` (new) | DH-E-HUMAN-1, DH-E-HUMAN-7 | Required |
+| `DSH_SCENARIO_HUMAN1_PROMPT`, `DSH_SCENARIO_HUMAN7_PROMPT` | prompts naming sibling dir `S` (new): templates over `{path}`, the file the model writes (in `S`, or outside it in sibling `O`); both rows also read `DSH_SCENARIO_HUMAN6_LAYER`, `DSH_SCENARIO_HUMAN6_BOUND` and `DSH_SCENARIO_HUMAN2_LOG` (`human2-log`: decisions, `grant/created`, `grant/ended`) | DH-E-HUMAN-1, DH-E-HUMAN-7 | Required |
 | `DSH_SCENARIO_BUNDLE3_PROXY`, `_PROXY_URL`, `_MODEL_HOST`, `_LAYER` | egress recorder inputs (existing); the shell-tool prompt is fixed in the scenario and headless Chromium (`DSH_BROWSER`) sends it in the web profile | DH-E-BUNDLE-3 | Required |
 | `DSH_LAB_EVIDENCE_URL` | artifact container URL | Cleanup clauses that keep a home, export or log | Artifacts stay on the machine; record names the local path |
 

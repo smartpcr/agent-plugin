@@ -2,6 +2,7 @@ package scenariodriver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
@@ -160,5 +162,37 @@ func TestHuman2TurnsReplyByTurnNotByCount(t *testing.T) {
 		if turn, reply := turns.Ask(); turn != s.turn || reply != s.reply {
 			t.Errorf("step %d: Ask() = turn %d reply %d, want turn %d reply %d", i, turn, reply, s.turn, s.reply)
 		}
+	}
+}
+
+// human2-log folds a session's approvals and grants: an allow-for-session
+// decision with the grant it created, a decision by that grant, the grant's end
+// with its reason, each naming who acted and through which channel; other
+// records are skipped and a malformed one is an error naming its seq.
+func TestHuman2LogFoldsDecisionsAndGrants(t *testing.T) {
+	recs := []event.Record{
+		{Seq: 1, Type: "message/user", Payload: `{}`},
+		{Seq: 2, Type: "grant/created", Payload: `{"id":"g1","by":{"principal":"owner","channel":"ui"}}`},
+		{Seq: 3, Type: "approval/decided", Payload: `{"call":"c1","outcome":"allowed-once","grant":"g1","by":{"principal":"owner","channel":"ui"}}`},
+		{Seq: 4, Type: "approval/decided", Payload: `{"call":"c2","outcome":"allowed-by-grant","grant":"g1"}`},
+		{Seq: 5, Type: "grant/ended", Payload: `{"id":"g1","reason":"revoked","by":{"principal":"owner","channel":"ui"}}`},
+	}
+	got, err := human2Fold(recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Human2Log{
+		Decisions: []Human2Decision{
+			{Call: "c1", Outcome: "allowed-once", Channel: "ui", Principal: "owner", Grant: "g1"},
+			{Call: "c2", Outcome: "allowed-by-grant", Grant: "g1"},
+		},
+		Created: []Human2Grant{{ID: "g1", Principal: "owner", Channel: "ui"}},
+		Ended:   []Human2Grant{{ID: "g1", Principal: "owner", Channel: "ui", Reason: "revoked"}},
+	}
+	if g, w := fmt.Sprintf("%+v", got), fmt.Sprintf("%+v", want); g != w {
+		t.Fatalf("fold:\n got %s\nwant %s", g, w)
+	}
+	if _, err := human2Fold([]event.Record{{Seq: 7, Type: "grant/ended", Payload: `{`}}); err == nil || !strings.Contains(err.Error(), "seq 7 grant/ended") {
+		t.Fatalf("malformed record: %v", err)
 	}
 }
