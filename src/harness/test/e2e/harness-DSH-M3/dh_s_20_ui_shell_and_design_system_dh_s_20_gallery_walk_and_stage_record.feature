@@ -31,7 +31,9 @@ Feature: DH-S-20 gallery walk and stage record
       | change                        | browser  |
       | chromium label reads passed   | Chromium |
       | chromium version cleared      | Chromium |
+      | chromium seen cleared         | Chromium |
       | firefox row removed           | Firefox  |
+      | firefox seen cleared          | Firefox  |
       | safari reason cleared         | Safari   |
       | safari label reads passed     | Safari   |
     And the live "docs/stories/harness-DSH-M3/evidence/DH-S-20.md", once committed, passes the same record check; while it is not committed the built check refuses DH-S-20 naming "no evidence record docs/stories/harness-DSH-M3/evidence/DH-S-20.md"
