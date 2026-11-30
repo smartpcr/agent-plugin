@@ -444,10 +444,15 @@ func uiconvOutputShown(output, args string) error {
 // and the tool card passed running then finished (DH-E-UICHAT-5).
 func uiconvStreams(t *testing.T, r uiconvRun) {
 	t.Helper()
-	if n, final := uiconvGrowthsBeforeFinal(r.ticks); !final || n < uiconvGrowths {
+	n, final := uiconvGrowthsBeforeFinal(r.ticks)
+	states := uiconvCardStates(r.ticks)
+	// The bridge copies evidence: lines into the run file; the Stage 5.8 suite reads this one.
+	t.Logf("evidence: the live row grew %d times before the final node (final sampled: %v; %d samples every %d ms); card states %s; model requests %d",
+		n, final, len(r.ticks), uiconvSample, strings.Join(states, ","), r.requests)
+	if !final || n < uiconvGrowths {
 		t.Errorf("the live row grew %d times before the final node (final sampled: %v; %d samples), want at least %d", n, final, len(r.ticks), uiconvGrowths)
 	}
-	if err := uiconvHonest(uiconvCardStates(r.ticks)); err != nil {
+	if err := uiconvHonest(states); err != nil {
 		t.Errorf("%v; the card's output reads %q", err, r.cardOutput)
 	}
 	if r.requests != 2 {

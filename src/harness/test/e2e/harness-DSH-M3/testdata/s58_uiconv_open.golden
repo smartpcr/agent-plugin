@@ -1,0 +1,11 @@
+== clean
+exit 1
+harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 2 blockers:
+  - DH-E-UICONV-1 [firefox] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
+  - DH-E-UICONV-1 [safari] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
+== dirty
+exit 1
+harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 3 blockers:
+  - DH-E-UICONV-1 [chromium]: commit "<sha7>+dirty" is not a commit SHA (7 to 40 lower-case hex digits)
+  - DH-E-UICONV-1 [firefox] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
+  - DH-E-UICONV-1 [safari] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
