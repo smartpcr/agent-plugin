@@ -105,7 +105,7 @@ func noPageFaults(t *testing.T, drive *chromium) {
 
 // galleryWidgetTable reads the roles, names and states of the gallery's
 // widgets from the DOM and lists every rule of the widget table
-// (areas/ui-kit.md DH-D-UIKIT-4) the page breaks now, with the state it read.
+// (docs/harness/areas/ui-kit.md DH-D-UIKIT-4) the page breaks now, with the state it read.
 // It is a DOM read of the ARIA the page sets, not Chromium's accessibility
 // tree: the driver has no Accessibility domain call (see uikit1Open).
 const galleryWidgetTable = `(() => {
@@ -251,7 +251,7 @@ func (p page2) focus(id string) {
 	}
 }
 
-// uikit1Open are the parts of DH-E-UIKIT-1 (areas/ui-kit.md, e2e-scenarios.md
+// uikit1Open are the parts of DH-E-UIKIT-1 (docs/harness/areas/ui-kit.md, docs/stories/harness-DSH-M3/e2e-scenarios.md
 // "The widgets are operable by keyboard alone") this scenario does not prove
 // yet, each with what it waits on. While any is listed the scenario report's
 // row is skipped with this list as its reason and the bridge's row reads "not
@@ -268,7 +268,7 @@ var uikit1Open = []string{
 }
 
 // TestDialogTrapsAndReturnsFocus: the gallery's widgets are operable from the
-// keyboard in a real Chromium against the real host (areas/ui-kit.md
+// keyboard in a real Chromium against the real host (docs/harness/areas/ui-kit.md
 // DH-E-UIKIT-1; DH-D-UIKIT-1, DH-D-UIKIT-4). Executed in DH-S-22 (step 22.7);
 // authored in DH-S-21.
 //
@@ -668,7 +668,7 @@ type look struct {
 	OffIcons                                        []string
 }
 
-// uikit2Open are the parts of DH-E-UIKIT-2 (areas/ui-kit.md, e2e-scenarios.md
+// uikit2Open are the parts of DH-E-UIKIT-2 (docs/harness/areas/ui-kit.md, docs/stories/harness-DSH-M3/e2e-scenarios.md
 // "The chosen appearance is in the first paint, in both schemes, with no
 // violation") this scenario does not prove yet, each with what it waits on.
 // While any is listed the scenario report's row is skipped with this list as
@@ -692,7 +692,7 @@ const uikit2Summary = "partial, open: emulated light/dark, scripts-blocked profi
 
 // TestDarkAppearanceApplied: the chosen appearance is in the first paint and
 // reaches the page's computed styles, outlives a reload and holds in a second
-// profile of the same owner (areas/ui-kit.md DH-E-UIKIT-2; DH-D-UIKIT-2,
+// profile of the same owner (docs/harness/areas/ui-kit.md DH-E-UIKIT-2; DH-D-UIKIT-2,
 // DH-D-UIKIT-3). Executed in DH-S-22 (step 22.7); authored in DH-S-21.
 //
 // This run covers part of the row. Given the binary built from this checkout
