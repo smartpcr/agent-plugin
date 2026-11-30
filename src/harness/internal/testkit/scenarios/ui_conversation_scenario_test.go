@@ -18,10 +18,24 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport the DH-S-22 replay scenarios drive headless Chromium through the browser lane's driver (impl.md 22.8; Stage 5.1), as host_browser_test.go does; it reaches no product internals
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 )
+
+// The tool card states the page writes to data-state (the toolcard component's
+// state machine, read as the browser sees it, not imported).
+const (
+	uiconvPreparing       = "preparing"
+	uiconvWaitingApproval = "waiting-approval"
+	uiconvRunning         = "running"
+	uiconvFinished        = "finished"
+)
+
+// uiconvOutput is the line the shell call prints once released. The command
+// builds it from two pieces, so it appears only in the call's output, never in
+// its arguments, and finding it in the card's output region shows the output
+// was drawn.
+const uiconvOutput = "uiconv-gate-open"
 
 const (
 	// uiconvRoute is the id of the replay route the layer registers (the kit's
@@ -146,14 +160,14 @@ func newUIConvModel(t *testing.T, tool, args string) *uiconvModelServer {
 }
 
 // uiconvShell is the platform's shell tool and a command that writes
-// waiting.txt in the workspace (a read-only command is refused unconfined),
-// runs until the file gate exists, then prints "released".
+// waiting.txt in the workspace, runs until the file gate exists, then prints
+// uiconvOutput (built from two pieces, so the arguments never hold it).
 func uiconvShell(gate string) (tool, args string) {
-	command := "echo waiting > waiting.txt; while [ ! -e " + strconv.Quote(gate) + " ]; do sleep 0.1; done; echo released"
+	command := "echo waiting > waiting.txt; while [ ! -e " + strconv.Quote(gate) + ` ]; do sleep 0.1; done; echo uiconv-gate-"open"`
 	tool = "bash"
 	if runtime.GOOS == "windows" {
 		tool = "pwsh"
-		command = "Set-Content -Path waiting.txt -Value waiting; while (-not (Test-Path -LiteralPath '" + strings.ReplaceAll(gate, "'", "''") + "')) { Start-Sleep -Milliseconds 100 }; 'released'"
+		command = "Set-Content -Path waiting.txt -Value waiting; while (-not (Test-Path -LiteralPath '" + strings.ReplaceAll(gate, "'", "''") + "')) { Start-Sleep -Milliseconds 100 }; 'uiconv-gate-' + 'open'"
 	}
 	b, _ := json.Marshal(map[string]string{"command": command, "description": "wait for the scenario's gate"})
 	return tool, string(b)
@@ -190,15 +204,16 @@ const uiconvNewSession = `(async (dir, route, model) => {
 
 // uiconvRun is what one Chromium run of the replayed turn showed.
 type uiconvRun struct {
-	ticks     []uiconvTick
-	userText  string   // the settled user node's text
-	cardText  string   // the settled tool card's text
-	before    []string // the transcript once the turn ended
-	after     []string // the transcript after a reload
-	inert     []bool   // uiconvInert live, settled, reloaded
-	asked     []string // requests the page made to the hostile path
-	violation []string
-	requests  int // model requests the replay served
+	ticks      []uiconvTick
+	userText   string   // the settled user node's text
+	cardOutput string   // the settled tool card's output region
+	cardArgs   string   // the settled tool card's arguments region
+	before     []string // the transcript once the turn ended
+	after      []string // the transcript after a reload
+	inert      []bool   // uiconvInert live, settled, reloaded
+	asked      []string // requests the page made to the hostile path
+	violation  []string
+	requests   int // model requests the replay served
 }
 
 // runUIConv runs the replayed turn of impl.md 22.8 in Chromium: dsh web (the
@@ -216,8 +231,9 @@ func runUIConv(t *testing.T) uiconvRun {
 	tool, args := uiconvShell(gate)
 	m := newUIConvModel(t, tool, args)
 	// dsh web binds its control socket under <home>/run: a home under t.TempDir
-	// (named after the test) can pass the 108-byte limit of a socket address.
-	home := temphome.Dir(uiconvShortT{t})
+	// (named after the test) can pass the 108-byte limit of a socket address,
+	// so the home is a short directory of its own.
+	home := uiconvShortDir(t)
 	h := startDshOnTerminal(t, []string{"DSH_HOME=" + home}, bin, "--home", home,
 		"--layer", writeLayer(t, uiconvLayer(t, m.URL)), "web", "--port", "0", "--no-open")
 	t.Cleanup(func() {
@@ -257,6 +273,9 @@ func runUIConv(t *testing.T) uiconvRun {
 	approve := `section.ia[data-state="pending"] button[value="allowed-once"]`
 	settled := uiconvIdle + ` && [...document.querySelectorAll('#transcript article.t-node')].some((n) => n.textContent.includes(` +
 		jsString(uiconvClosing) + `)) && ['finished','failed','denied','cancelled','not-started','outcome-unknown'].includes(` + card + `)`
+	// The shell is released only once the recorded sampler holds a running
+	// sample, so the run's own samples show running whatever the shell's speed.
+	sawRunning := `(window.__uiconv || []).some((s) => s.card === ` + jsString(uiconvRunning) + `)`
 	gated := false
 	waitUntil(t, uiconvWait, "the turn to end with its tool card settled", func() bool {
 		if ok, _ := browser.Eval[bool](b, `!!document.querySelector('`+approve+`')`); ok {
@@ -265,7 +284,7 @@ func runUIConv(t *testing.T) uiconvRun {
 		if ok, err := browser.Eval[bool](b, uiconvInert); err == nil && !ok {
 			run.inert[0] = false
 		}
-		if s, _ := browser.Eval[string](b, card); s == string(toolcard.Running) && !gated {
+		if ok, _ := browser.Eval[bool](b, sawRunning); ok && !gated {
 			if err := os.WriteFile(gate, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -287,7 +306,12 @@ func runUIConv(t *testing.T) uiconvRun {
 	ok, _ := browser.Eval[bool](b, uiconvInert)
 	run.inert = append(run.inert, ok)
 	run.userText, _ = browser.Eval[string](b, `[...document.querySelectorAll('#transcript article.t-node[data-kind="user"]')].map((n) => n.textContent).join('\n')`)
-	run.cardText, _ = browser.Eval[string](b, `document.querySelector('.tc[data-call=`+jsString(uiconvCall)+`]')?.textContent || ''`)
+	cardRegion := func(sel string) string {
+		var s string
+		s, _ = browser.Eval[string](b, `[...document.querySelectorAll('.tc[data-call=`+jsString(uiconvCall)+`] `+sel+` .sanitized')].map((n) => n.textContent).join('\n')`)
+		return s
+	}
+	run.cardOutput, run.cardArgs = cardRegion(".tc-output"), cardRegion(".tc-args")
 	run.before = uiconvTranscript(t, b)
 
 	drive.openSession(t, origin, sid)
@@ -307,16 +331,14 @@ func runUIConv(t *testing.T) uiconvRun {
 	return run
 }
 
-// uiconvShortT roots temp directories in a short directory of their own.
-type uiconvShortT struct{ testing.TB }
-
-func (s uiconvShortT) TempDir() string {
-	s.Helper()
+// uiconvShortDir is a short directory of t's own, removed at cleanup.
+func uiconvShortDir(t *testing.T) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "dshui")
 	if err != nil {
-		s.Fatal(err)
+		t.Fatal(err)
 	}
-	s.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
 
@@ -377,7 +399,7 @@ func uiconvCardStates(ticks []uiconvTick) []string {
 // preparing, waiting-approval, running and finished, in that order, without
 // a step back; running is shown, and finished is the last.
 func uiconvHonest(states []string) error {
-	order := []string{string(toolcard.Preparing), string(toolcard.WaitingApproval), string(toolcard.Running), string(toolcard.Finished)}
+	order := []string{uiconvPreparing, uiconvWaitingApproval, uiconvRunning, uiconvFinished}
 	at := -1
 	for _, s := range states {
 		i := slices.Index(order, s)
@@ -389,8 +411,21 @@ func uiconvHonest(states []string) error {
 		}
 		at = i
 	}
-	if !slices.Contains(states, string(toolcard.Running)) || len(states) == 0 || states[len(states)-1] != string(toolcard.Finished) {
+	if !slices.Contains(states, uiconvRunning) || len(states) == 0 || states[len(states)-1] != uiconvFinished {
 		return fmt.Errorf("the card showed %q, want running then finished last", states)
+	}
+	return nil
+}
+
+// uiconvOutputShown reports why the card's output region does not show the
+// released command's output: uiconvOutput must be in the output region and
+// absent from the arguments region, so only the drawn output can supply it.
+func uiconvOutputShown(output, args string) error {
+	if strings.Contains(args, uiconvOutput) {
+		return fmt.Errorf("the card's arguments hold %q, so they cannot prove the output was drawn: %q", uiconvOutput, args)
+	}
+	if !strings.Contains(output, uiconvOutput) {
+		return fmt.Errorf("the card's output region does not show %q: %q", uiconvOutput, output)
 	}
 	return nil
 }
@@ -403,7 +438,7 @@ func uiconvStreams(t *testing.T, r uiconvRun) {
 		t.Errorf("the live row grew %d times before the final node (final sampled: %v; %d samples), want at least %d", n, final, len(r.ticks), uiconvGrowths)
 	}
 	if err := uiconvHonest(uiconvCardStates(r.ticks)); err != nil {
-		t.Errorf("%v; the card reads %q", err, r.cardText)
+		t.Errorf("%v; the card's output reads %q", err, r.cardOutput)
 	}
 	if r.requests != 2 {
 		t.Errorf("the replay model served %d requests, want 2 (the reply with its call, and the closing text)", r.requests)
@@ -460,8 +495,8 @@ func TestTranscriptStreamsWithHonestToolCardsAndInertScript(t *testing.T) {
 	if len(r.violation) != 0 {
 		t.Errorf("CSP violations: %q", r.violation)
 	}
-	if !strings.Contains(r.cardText, "released") {
-		t.Errorf("the finished card does not show the command's output: %q", r.cardText)
+	if err := uiconvOutputShown(r.cardOutput, r.cardArgs); err != nil {
+		t.Errorf("the finished card does not show the command's output: %v", err)
 	}
 	if len(r.before) == 0 || !slices.Equal(r.before, r.after) {
 		t.Errorf("the transcript after the reload differs:\nbefore: %q\nafter:  %q", r.before, r.after)

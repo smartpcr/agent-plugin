@@ -53,4 +53,24 @@ func TestUIConversationOraclesRefuseDishonestRuns(t *testing.T) {
 			t.Errorf("uiconvHonest(%q) = %v, want ok %v", c.states, err, c.ok)
 		}
 	}
+
+	args := `{"command": "...; 'uiconv-gate-' + 'open'"}`
+	for _, c := range []struct {
+		name, output, args string
+		ok                 bool
+	}{
+		{"output drawn", uiconvOutput + "\n", args, true},
+		{"output region empty, token only in the card's text elsewhere", "", args + " " + uiconvOutput, false},
+		{"output region empty", "", args, false},
+		{"output lacks the token", "released", args, false},
+		{"arguments hold the token literally", uiconvOutput, `{"command": "echo ` + uiconvOutput + `"}`, false},
+	} {
+		if err := uiconvOutputShown(c.output, c.args); (err == nil) != c.ok {
+			t.Errorf("%s: uiconvOutputShown = %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+	// The shell commands themselves never hold the token, on either platform.
+	if _, a := uiconvShell("gate"); strings.Contains(a, uiconvOutput) {
+		t.Errorf("the shell arguments hold %q: %s", uiconvOutput, a)
+	}
 }
