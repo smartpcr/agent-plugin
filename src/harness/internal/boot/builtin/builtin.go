@@ -32,6 +32,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
+	qtool "github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	secretfile "github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -215,6 +216,11 @@ func FS() []catalog.Item {
 	}
 }
 
+// Tool is the tool family's items: the model-facing tools a preset names as a
+// child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
+// which optional.yml covers until the shipped presets layer carries it.
+func Tool() []catalog.Item { return []catalog.Item{qtool.Item()} }
+
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
 // `dsh sandbox status` reads.
@@ -269,7 +275,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
