@@ -576,62 +576,237 @@ func requestLog(b *browser.Browser, from int) string {
 	return s.String()
 }
 
-// galleryLook reads what the active tab shows: the <html> attributes the
+// galleryFrames runs before every document of a page the appearance scenario
+// loads, ahead of the document's own scripts and modules. It samples the
+// canvas background (the <html> background, else body's, as the canvas
+// paints it), the color scheme and data-appearance in every animation frame
+// from the first one until three frames after load, into window.dshFrames,
+// and sets window.dshFramesDone when it stops. A frame's animation callbacks
+// run just before that frame's style, layout and paint, and none runs while
+// the head's stylesheet still blocks rendering, so frame 0 is the state the
+// first paint draws and a frame of the wrong scheme anywhere up to load is a
+// flash. kit records whether k-dialog was defined yet, so the log shows the
+// first frame came before the kit modules ran. It reads computed styles, not
+// pixels: the driver has no Page.captureScreenshot (see uikit2Open).
+const galleryFrames = `(() => {
+	const frames = [];
+	window.dshFrames = frames;
+	const opaque = (c) => c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent';
+	const sample = (ts) => {
+		const h = document.documentElement;
+		if (!h) return;
+		const hs = getComputedStyle(h);
+		let canvas = hs.backgroundColor;
+		if (!opaque(canvas) && document.body) canvas = getComputedStyle(document.body).backgroundColor;
+		frames.push({ t: ts, ready: document.readyState, appearance: h.dataset.appearance || '', scheme: hs.colorScheme,
+			canvas: opaque(canvas) ? canvas : '', kit: !!customElements.get('k-dialog'), dark: matchMedia('(prefers-color-scheme: dark)').matches });
+	};
+	let after = 0;
+	const tick = (ts) => {
+		sample(ts);
+		if (document.readyState === 'complete') after++;
+		if (after < 3 && frames.length < 600) requestAnimationFrame(tick);
+		else window.dshFramesDone = true;
+	};
+	requestAnimationFrame(tick);
+})()`
+
+// galleryPaint reads what galleryFrames recorded and the page's first-paint
+// time, -1 when Chromium reported none.
+const galleryPaint = `({ frames: window.dshFrames || [], firstPaint: (performance.getEntriesByName('first-paint')[0] || { startTime: -1 }).startTime })`
+
+// paintFrame is one galleryFrames sample.
+type paintFrame struct {
+	T                                 float64
+	Ready, Appearance, Scheme, Canvas string
+	Kit, Dark                         bool
+}
+
+// galleryServed fetches the page's own URL again and returns its <html> start
+// tag as the host sends it, whether it links a stylesheet, and each script
+// before that link which would run while the page is parsed (neither defer,
+// async, a module nor the import map): what a profile with scripts blocked
+// receives and paints from.
+const galleryServed = `fetch(location.href, { credentials: 'same-origin', cache: 'no-store' }).then(r => r.text()).then(s => {
+	const sheet = s.search(/<link[^>]+rel="stylesheet"/i);
+	const before = sheet < 0 ? '' : s.slice(0, sheet);
+	const blocking = (before.match(/<script\b[^>]*>/gi) || []).filter((tag) => !/\s(defer|async)[\s>=]|type="(module|importmap)"/i.test(tag));
+	return { html: (s.match(/<html\b[^>]*>/i) || [''])[0], sheet: sheet >= 0, blocking };
+})`
+
+// galleryLook reads what the active page shows: the <html> attributes the
 // shell sets, the background body shows (its own when opaque, else the
 // nearest ancestor's, as the canvas paints it), the color scheme, the root and
-// body font sizes, and the served dark and light tokens resolved to colors.
+// body font sizes and font families, the served dark and light tokens resolved
+// to colors, the serif and system font tokens resolved to families, the number
+// of kit icons and each icon whose fill is not its text colour.
 const galleryLook = `(() => {
 	const bg = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c; } return ''; };
-	const token = (name) => { const p = document.createElement('span'); p.style.color = 'var(' + name + ')'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+	const probe = (prop, name) => { const p = document.createElement('span'); p.style[prop] = 'var(' + name + ')'; document.body.append(p); const c = getComputedStyle(p)[prop]; p.remove(); return c; };
 	const h = document.documentElement;
+	const icons = Array.from(document.querySelectorAll('svg.k-icon'));
 	return {
-		appearance: h.dataset.appearance || '', size: h.dataset.textSize || '',
+		appearance: h.dataset.appearance || '', size: h.dataset.textSize || '', dataFont: h.dataset.font || '',
 		body: getComputedStyle(document.body).backgroundColor, shown: bg(document.body),
-		scheme: getComputedStyle(h).colorScheme,
+		scheme: getComputedStyle(h).colorScheme, prefersDark: matchMedia('(prefers-color-scheme: dark)').matches,
 		rootFont: getComputedStyle(h).fontSize, bodyFont: getComputedStyle(document.body).fontSize,
-		dark: token('--ui-static-gray-900'), light: token('--ui-static-white'),
+		rootFamily: getComputedStyle(h).fontFamily, bodyFamily: getComputedStyle(document.body).fontFamily,
+		dark: probe('color', '--ui-static-gray-900'), light: probe('color', '--ui-static-white'),
+		serif: probe('fontFamily', '--ui-font-serif'), system: probe('fontFamily', '--ui-font-system'),
+		icons: icons.length,
+		offIcons: icons.flatMap((i) => { const s = getComputedStyle(i); return s.fill === s.color || s.fill.toLowerCase() === 'currentcolor' ? [] : [(i.closest('[id]') || {}).id + ': fill ' + s.fill + ', colour ' + s.color]; }),
 	};
 })()`
 
 // look is galleryLook decoded.
 type look struct {
-	Appearance, Size, Body, Shown, Scheme, RootFont, BodyFont, Dark, Light string
+	Appearance, Size, DataFont, Body, Shown, Scheme string
+	PrefersDark                                     bool
+	RootFont, BodyFont, RootFamily, BodyFamily      string
+	Dark, Light, Serif, System                      string
+	Icons                                           int
+	OffIcons                                        []string
 }
 
-// TestDarkAppearanceApplied: the appearance menu's choice reaches the page's
-// computed styles and outlives a reload (areas/uikit.md DH-E-UIKIT-2;
-// DH-D-UIKIT-2). Executed in DH-S-22 (step 22.7); authored in DH-S-21.
+// uikit2Open are the parts of DH-E-UIKIT-2 (areas/ui-kit.md, e2e-scenarios.md
+// "The chosen appearance is in the first paint, in both schemes, with no
+// violation") this scenario does not prove yet, each with what it waits on.
+// While any is listed the scenario report's row is skipped with this list as
+// its reason and the bridge's row reads "not run (skipped: " uikit2Summary
+// ")", never passed, and a run that requires DH-E-UIKIT-2 fails
+// (scenario.Main): the steps that are implemented still run and fail the row
+// on any fault.
+var uikit2Open = []string{
+	"preference system under an emulated light and then dark system: the driver has no Emulation.setEmulatedMedia, so system is checked only under the browser's own prefers-color-scheme",
+	"a profile with scripts blocked: the driver has no Emulation.setScriptExecutionDisabled, so the served <html> tag carrying the choice with no script running before the stylesheet, and frames sampled before the kit modules run, stand in",
+	"a first-paint screenshot: the driver has no Page.captureScreenshot, so the computed canvas background of every rendered frame from the first to load (galleryFrames) stands in",
+	"a session page: the gallery page is loaded, not /sessions/<id>",
+	"icons drawn in the terminal frame: the gallery draws no terminal frame, so only the gallery's kit icons are checked",
+	"forced colours keep every control visible with focus rings: the driver has no forced-colors emulation",
+	"nothing animates under reduced motion: the driver has no prefers-reduced-motion emulation",
+}
+
+// uikit2Summary names uikit2Open's items in fewer than 200 characters, the
+// bridge's cell (bridge_test.go brgCell), so the row lists every one.
+const uikit2Summary = "partial, open: emulated light/dark, scripts-blocked profile, first-paint screenshot, session page, terminal-frame icons, forced colours, reduced motion"
+
+// TestDarkAppearanceApplied: the chosen appearance is in the first paint and
+// reaches the page's computed styles, outlives a reload and holds in a second
+// profile of the same owner (areas/ui-kit.md DH-E-UIKIT-2; DH-D-UIKIT-2,
+// DH-D-UIKIT-3). Executed in DH-S-22 (step 22.7); authored in DH-S-21.
 //
-// Given the binary built from this checkout with the testhook tag, profile web
-// with ui.gallery inserted on an empty temporary home and headless Chromium
-// signed in through the printed launch link (the preflight runs first and fails
-// the run without a browser), when /gallery is opened and (1) appearance light
-// is applied from the header's appearance menu, (2) appearance dark with text
-// size 18 is applied, (3) the page is reloaded and (4) /gallery is opened in a
-// second tab, then after (1) the background body shows is the served light
-// token; after (2), (3) and (4) <html> carries data-appearance dark and
-// data-text-size 18, the background body shows equals the served dark token
-// (--ui-static-gray-900, #202123) and not the light one, the color scheme is
-// dark and the root and body font size is 18px; and no tab logged a console
-// error or a policy violation. Cleanup: the host is stopped and the home
-// deleted.
+// This run covers part of the row. Given the binary built from this checkout
+// with the testhook tag, profile web with ui.gallery inserted on an empty
+// temporary home (whose preference is the default, system) and headless
+// Chromium signed in through the printed launch link (the preflight runs first
+// and fails the run without a browser), with galleryFrames installed before
+// every document of each page, when (0) /gallery is loaded under preference
+// system, (1) appearance light at text size 14 with the system font is applied
+// from the header's appearance menu, (2) appearance dark at text size 18 with
+// the serif font list is applied, (3) the page is reloaded, (4) /gallery is
+// opened in a second tab and (5) a second profile signs in as the same owner
+// with a new launch link and opens /gallery, then in every load every rendered
+// frame from the first (sampled no later than Chromium's first-paint time)
+// until load already shows the expected canvas background and data-appearance:
+// in (0) the served dark token when the browser prefers dark, else the light
+// one, with color scheme "light dark"; in (1) the light token
+// (--ui-static-white, #ffffff); in (2) to (5) the dark token
+// (--ui-static-gray-900, #202123) and color scheme dark. After (2) to (5)
+// <html> carries data-appearance dark, data-text-size 18 and data-font serif,
+// the background body shows equals the dark token and not the light one, the
+// root and body font size is 18px and their font family is the serif token's
+// list, not the system one; after (2) the <html> tag the host sends already
+// carries the choice and links the stylesheet with no script before it that
+// runs while the page is parsed (only deferred ones and the import map); every kit
+// icon's fill is its text colour; no request of any page leaves the origin;
+// and no page logged a console error or a policy violation. Cleanup: the host
+// is stopped and the home and profiles deleted; the test log keeps every
+// frame sample and look read.
+//
+// The rest of the row is listed in uikit2Open: while it is not empty, the row
+// is recorded skipped with that list (uikit2Summary in the bridge's row) as its
+// reason and stays open.
 //
 // Inputs: DSH_SCENARIO_WEB_ARGS (host_web_test.go); DSH_BROWSER (the
 // preflight's browser).
 //
 //dsh:scenario DH-E-UIKIT-2
 func TestDarkAppearanceApplied(t *testing.T) {
-	drive, origin, _ := startGallery(t)
-	openGallery(t, drive, origin)
+	const darkToken, lightToken = "rgb(32, 33, 35)", "rgb(255, 255, 255)"
+	drive, origin, host := startGallery(t)
 
-	read := func(step string) look {
+	// load navigates b to url with galleryFrames already installed on b.
+	load := func(b *browser.Browser, what, url string) {
+		t.Helper()
+		from := len(b.Evidence().Requests)
+		if err := b.Navigate(url); err != nil {
+			t.Logf("%s: %v", what, err)
+		}
+		if s := documentStatus(b.Evidence().Requests[from:]); s != 200 {
+			t.Fatalf("%s: %d loading %s", what, s, url)
+		}
+	}
+	watch := func(b *browser.Browser, what string) {
+		t.Helper()
+		if err := b.BeforeEachDocument(galleryFrames); err != nil {
+			t.Fatalf("%s: installing the frame sampler: %v", what, err)
+		}
+		// A desktop window: under 768 px the frame's fixed drawer link lies over
+		// the header's end, where the appearance menu is.
+		if err := b.Viewport(1280, 900); err != nil {
+			t.Fatalf("%s: sizing the window: %v", what, err)
+		}
+	}
+	type page struct {
+		eval  func(expr string, out any)
+		await func(within time.Duration, what, cond string)
+	}
+	normal := page{
+		eval:  func(expr string, out any) { t.Helper(); drive.eval(t, expr, out) },
+		await: func(within time.Duration, what, cond string) { t.Helper(); drive.awaitTrue(t, within, what, cond) },
+	}
+	read := func(p page, step string) look {
 		t.Helper()
 		var l look
-		drive.eval(t, galleryLook, &l)
+		p.eval(galleryLook, &l)
 		t.Logf("%s: %+v", step, l)
+		if l.Dark != darkToken || l.Light != lightToken {
+			t.Fatalf("%s: the served tokens resolve to dark %q and light %q, want %s and %s", step, l.Dark, l.Light, darkToken, lightToken)
+		}
+		if l.Icons == 0 {
+			t.Errorf("%s: the gallery shows no kit icon", step)
+		}
+		for _, o := range l.OffIcons {
+			t.Errorf("%s: an icon does not take the text colour: %s", step, o)
+		}
 		return l
 	}
-	apply := func(appearance, size string) {
+	// firstPaint checks every frame galleryFrames sampled on p's document.
+	firstPaint := func(p page, step, appearance, canvas, scheme string) {
+		t.Helper()
+		p.await(15*time.Second, step+": the frame sampler finished", `window.dshFramesDone === true`)
+		var r struct {
+			Frames     []paintFrame
+			FirstPaint float64
+		}
+		p.eval(galleryPaint, &r)
+		t.Logf("%s: first paint at %.1f ms; frames: %+v", step, r.FirstPaint, r.Frames)
+		if len(r.Frames) == 0 {
+			t.Errorf("%s: no rendered frame was sampled", step)
+			return
+		}
+		if f := r.Frames[0]; r.FirstPaint >= 0 && f.T > r.FirstPaint {
+			t.Errorf("%s: the first sampled frame (%.1f ms) came after the first paint (%.1f ms)", step, f.T, r.FirstPaint)
+		}
+		for i, f := range r.Frames {
+			if f.Canvas != canvas || f.Appearance != appearance || f.Scheme != scheme {
+				t.Errorf("%s: frame %d of %d (%s, kit defined %v) shows canvas %q, appearance %q, scheme %q, want %s, %s, %s",
+					step, i, len(r.Frames), f.Ready, f.Kit, f.Canvas, f.Appearance, f.Scheme, canvas, appearance, scheme)
+				break
+			}
+		}
+	}
+	apply := func(appearance, size, font string) {
 		t.Helper()
 		b := drive.active(t)
 		if err := b.Click("#theme-menu-summary"); err != nil {
@@ -640,31 +815,29 @@ func TestDarkAppearanceApplied(t *testing.T) {
 		if err := b.Click("#theme-appearance-" + appearance); err != nil {
 			t.Fatalf("choosing appearance %s: %v", appearance, err)
 		}
-		var ok bool
-		drive.eval(t, fmt.Sprintf(`(() => { const s = document.getElementById('theme-size'); s.value = %s; s.dispatchEvent(new Event('change', {bubbles: true})); return s.value === %[1]s; })()`, jsString(size)), &ok)
-		if !ok {
-			t.Fatalf("the text size menu has no %s", size)
+		for _, s := range []struct{ id, value string }{{"theme-size", size}, {"theme-font", font}} {
+			var ok bool
+			drive.eval(t, fmt.Sprintf(`(() => { const s = document.getElementById(%s); s.value = %s; s.dispatchEvent(new Event('change', {bubbles: true})); return s.value === %[2]s; })()`, jsString(s.id), jsString(s.value)), &ok)
+			if !ok {
+				t.Fatalf("the menu's %s has no %s", s.id, s.value)
+			}
 		}
 		if err := b.Click("#theme-apply"); err != nil {
 			t.Fatalf("applying the appearance: %v", err)
 		}
 		drive.awaitTrue(t, 15*time.Second, "appearance "+appearance+" applied", fmt.Sprintf(
-			`document.readyState === 'complete' && location.pathname === '/gallery' && document.documentElement.dataset.appearance === %s && document.documentElement.dataset.textSize === %s`,
-			jsString(appearance), jsString(size)))
+			`document.readyState === 'complete' && location.pathname === '/gallery' && document.documentElement.dataset.appearance === %s && document.documentElement.dataset.textSize === %s && document.documentElement.dataset.font === %s`,
+			jsString(appearance), jsString(size), jsString(font)))
 	}
-	dark := func(step string, l look) {
+	dark := func(p page, step string) {
 		t.Helper()
-		if l.Appearance != "dark" || l.Size != "18" {
-			t.Errorf("%s: <html> carries appearance %q, text size %q, want dark, 18", step, l.Appearance, l.Size)
+		firstPaint(p, step, "dark", darkToken, "dark")
+		l := read(p, step)
+		if l.Appearance != "dark" || l.Size != "18" || l.DataFont != "serif" {
+			t.Errorf("%s: <html> carries appearance %q, text size %q, font %q, want dark, 18, serif", step, l.Appearance, l.Size, l.DataFont)
 		}
-		if l.Dark == "" || l.Dark == l.Light {
-			t.Fatalf("%s: the served dark token resolves to %q, the light one to %q", step, l.Dark, l.Light)
-		}
-		if l.Dark != "rgb(32, 33, 35)" {
-			t.Errorf("%s: the served dark token --ui-static-gray-900 is %s, want rgb(32, 33, 35) (#202123)", step, l.Dark)
-		}
-		if l.Shown != l.Dark {
-			t.Errorf("%s: body shows background %q (its own %q), want the dark token %s", step, l.Shown, l.Body, l.Dark)
+		if l.Shown != darkToken {
+			t.Errorf("%s: body shows background %q (its own %q), want the dark token %s", step, l.Shown, l.Body, darkToken)
 		}
 		if !strings.Contains(l.Scheme, "dark") || strings.Contains(l.Scheme, "light") {
 			t.Errorf("%s: the color scheme is %q, want dark", step, l.Scheme)
@@ -672,28 +845,96 @@ func TestDarkAppearanceApplied(t *testing.T) {
 		if l.RootFont != "18px" || l.BodyFont != "18px" {
 			t.Errorf("%s: font size is %s on <html> and %s on body, want 18px", step, l.RootFont, l.BodyFont)
 		}
+		if l.Serif == "" || l.Serif == l.System || l.RootFamily != l.Serif || l.BodyFamily != l.Serif {
+			t.Errorf("%s: font family is %q on <html> and %q on body, want the serif list %q (the system one is %q)", step, l.RootFamily, l.BodyFamily, l.Serif, l.System)
+		}
 	}
 
-	// (1) Light first, so dark is a change the page has to make.
-	apply("light", "14")
-	if l := read("light"); l.Shown != l.Light || l.Light != "rgb(255, 255, 255)" {
-		t.Errorf("light: body shows background %q, want the light token %q (rgb(255, 255, 255))", l.Shown, l.Light)
+	// (0) The fresh home's preference, system, follows the browser's scheme.
+	b := drive.active(t)
+	watch(b, "the first tab")
+	load(b, "opening /gallery", origin+"/gallery")
+	normal.await(15*time.Second, "htmx and k-dialog", `window.htmx && customElements.get('k-dialog')`)
+	var prefersDark bool
+	normal.eval(`matchMedia('(prefers-color-scheme: dark)').matches`, &prefersDark)
+	want := lightToken
+	if prefersDark {
+		want = darkToken
+	}
+	firstPaint(normal, "system", "system", want, "light dark")
+	if l := read(normal, "system"); l.Shown != want {
+		t.Errorf("system (browser prefers dark: %v): body shows background %q, want %s", prefersDark, l.Shown, want)
 	}
 
-	// (2) Dark at text size 18.
-	apply("dark", "18")
-	dark("dark", read("dark"))
+	// (1) Light, so dark is a change the page has to make.
+	apply("light", "14", "system")
+	firstPaint(normal, "light", "light", lightToken, "light")
+	if l := read(normal, "light"); l.Shown != lightToken || l.RootFamily != l.System {
+		t.Errorf("light: body shows background %q and font %q, want the light token %s and the system font %q", l.Shown, l.RootFamily, lightToken, l.System)
+	}
+
+	// (2) Dark at text size 18 with the serif font list, drawn by the host.
+	apply("dark", "18", "serif")
+	dark(normal, "dark")
+	var served struct {
+		HTML     string
+		Sheet    bool
+		Blocking []string
+	}
+	normal.eval(galleryServed, &served)
+	t.Logf("served: %+v", served)
+	for _, a := range []string{`data-appearance="dark"`, `data-text-size="18"`, `data-font="serif"`} {
+		if !strings.Contains(served.HTML, a) {
+			t.Errorf("the host sends %s, without %s: a page without script would not show the choice", served.HTML, a)
+		}
+	}
+	if !served.Sheet || len(served.Blocking) != 0 {
+		t.Errorf("the host's page links a stylesheet: %v; scripts before it that run while it is parsed: %q", served.Sheet, served.Blocking)
+	}
 
 	// (3) A reload keeps it: the choice is the principal's, stored by the host.
+	var marked bool
+	normal.eval(`(window.dshOld = true)`, &marked)
 	if s := drive.step(t, "chromium", "reload", ""); s.Status != 200 {
 		t.Fatalf("reloading /gallery: %d at %s", s.Status, s.URL)
 	}
-	drive.awaitTrue(t, 15*time.Second, "the reloaded page", `document.readyState === 'complete'`)
-	dark("after reload", read("after reload"))
+	normal.await(15*time.Second, "the reloaded page", `!window.dshOld && document.readyState === 'complete'`)
+	dark(normal, "after reload")
 
 	// (4) So does a new tab.
-	openGallery(t, drive, origin)
-	dark("new tab", read("new tab"))
+	nb := drive.tab(t)
+	watch(nb, "the second tab")
+	load(nb, "opening /gallery in a second tab", origin+"/gallery")
+	normal.await(15*time.Second, "the second tab's htmx and k-dialog", `window.htmx && customElements.get('k-dialog')`)
+	dark(normal, "new tab")
 
+	// (5) And a second profile of the same owner.
+	drive.private = drive.start(t, "private")
+	watch(drive.private, "the second profile")
+	mustControl(t, oneRecord(t, host.home).Socket, "launch.open", map[string]any{"print": true})
+	load(drive.private, "second profile: signing in", host.nextLink(t, host.link))
+	load(drive.private, "second profile: opening /gallery", origin+"/gallery")
+	p := page2{t: t, b: drive.private}
+	second := page{eval: p.eval, await: p.await}
+	second.await(15*time.Second, "the second profile's htmx and k-dialog", `window.htmx && customElements.get('k-dialog')`)
+	dark(second, "second profile")
+
+	for i, tb := range append(append([]*browser.Browser(nil), drive.tabs...), drive.private) {
+		for _, r := range tb.Evidence().Requests {
+			if r.URL != origin && !strings.HasPrefix(r.URL, origin+"/") && !strings.HasPrefix(r.URL, "data:") && !strings.HasPrefix(r.URL, "blob:") {
+				t.Errorf("page %d requested %s %s, off the origin %s", i+1, r.Method, r.URL, origin)
+			}
+		}
+	}
 	noPageFaults(t, drive)
+
+	if !t.Failed() && len(uikit2Open) != 0 {
+		reason := "partial, open: " + strings.Join(uikit2Open, "; ")
+		t.Log(reason)
+		// As in TestDialogTrapsAndReturnsFocus: skipped first, this subtest makes
+		// the bridge's row reason uikit2Summary alone.
+		t.Run("open", func(t *testing.T) { t.Skip(uikit2Summary) })
+		scenario.Cause(t, reason)
+		t.Skip(reason)
+	}
 }
