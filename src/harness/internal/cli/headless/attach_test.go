@@ -33,9 +33,10 @@ func pngBytes(t *testing.T, gray uint8) []byte {
 	return b.Bytes()
 }
 
-// webpBytes is a lossless 1x1 webp: its RIFF container and VP8L header.
+// webpBytes is a whole lossless 1x1 webp: RIFF container, VP8L header and its
+// encoded pixel.
 func webpBytes() []byte {
-	return []byte("RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00")
+	return []byte("RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00")
 }
 
 func pngFile(t *testing.T, dir, name string, gray uint8) string {
@@ -87,7 +88,11 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 		"truncated.png": whole[:len(whole)-16],
 		"header.jpg":    {0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 'J', 'F', 'I', 'F', 0},
 		"short.gif":     []byte("GIF89a\x01\x00\x01\x00"),
-		"cut.webp":      webpBytes()[:20],
+		"cut.webp":      webpBytes()[:len(webpBytes())-4],
+		// A VP8L header naming a 1x1 picture with no encoded pixels.
+		"header.webp": []byte("RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00"),
+		// A VP8X extended header with no image frame.
+		"vp8x.webp": []byte("RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
 	}
 	words := map[string][]string{
 		"missing file": {"--attach", filepath.Join(dir, "absent.png"), "task"},

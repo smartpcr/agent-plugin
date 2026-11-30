@@ -3,7 +3,6 @@ package headless
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -20,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	_ "golang.org/x/image/webp"
 )
 
 // imageTypes are the media types an --attach file may sniff as (vocab.Image).
@@ -38,9 +38,8 @@ type attachment struct {
 
 // admit checks every --attach file before any route is used: each must be a
 // readable regular file, within attachments.DefaultConfig.MaxFileBytes, whose
-// bytes sniff as an image and decode whole as that image (webp: its RIFF
-// container and frame header are checked, as the standard library has no webp
-// decoder). A relative path is against the run's working directory: the
+// bytes sniff as an image and decode whole as that image (webp through
+// golang.org/x/image/webp). A relative path is against the run's working directory: the
 // scenario's workspace/ for --replay (the run works in a copy of it), else the
 // launch's. Every refusal is a usage error (status 64).
 func admit(args Args, cwd string) ([]attachment, error) {
@@ -89,11 +88,9 @@ func readAttachment(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// validImage decodes data whole as typ: a signature-only or truncated file fails.
+// validImage decodes data whole as typ: a signature-only, header-only or
+// truncated file fails.
 func validImage(typ string, data []byte) error {
-	if typ == "image/webp" {
-		return validWebP(data)
-	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -110,52 +107,6 @@ func validImage(typ string, data []byte) error {
 		_, _, err = image.Decode(bytes.NewReader(data))
 	}
 	return err
-}
-
-// validWebP checks a webp file's RIFF container (its declared size is the
-// file's, every chunk is within it) and that its first chunk is a VP8, VP8L
-// or VP8X header naming a picture of at least one pixel.
-func validWebP(data []byte) error {
-	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
-		return errors.New("no RIFF WEBP header")
-	}
-	if n := int64(binary.LittleEndian.Uint32(data[4:8])) + 8; n != int64(len(data)) {
-		return fmt.Errorf("the RIFF header declares %d bytes, the file has %d", n, len(data))
-	}
-	var first string
-	var payload []byte
-	for rest := data[12:]; len(rest) > 0; {
-		if len(rest) < 8 {
-			return errors.New("a truncated chunk header")
-		}
-		size := int64(binary.LittleEndian.Uint32(rest[4:8]))
-		end := 8 + size + size&1
-		if end > int64(len(rest)) && 8+size != int64(len(rest)) {
-			return fmt.Errorf("chunk %q runs past the end of the file", rest[:4])
-		}
-		if first == "" {
-			first, payload = string(rest[:4]), rest[8:8+size]
-		}
-		rest = rest[min(end, int64(len(rest))):]
-	}
-	var w, h int
-	switch {
-	case first == "VP8 " && len(payload) >= 10 && payload[3] == 0x9d && payload[4] == 0x01 && payload[5] == 0x2a:
-		w = int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3fff)
-		h = int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3fff)
-	case first == "VP8L" && len(payload) >= 5 && payload[0] == 0x2f:
-		bits := binary.LittleEndian.Uint32(payload[1:5])
-		w, h = int(bits&0x3fff)+1, int(bits>>14&0x3fff)+1
-	case first == "VP8X" && len(payload) >= 10:
-		w = int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
-		h = int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
-	default:
-		return fmt.Errorf("no VP8, VP8L or VP8X frame header (first chunk %q)", first)
-	}
-	if w <= 0 || h <= 0 || int64(w)*int64(h) > maxAttachPixels {
-		return fmt.Errorf("%dx%d pixels is outside 1..%d", w, h, maxAttachPixels)
-	}
-	return nil
 }
 
 // saveAttachments saves the validated bytes of each admitted file in the
