@@ -343,6 +343,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 	if len(openers) == 0 {
 		t.Fatal("the gallery shows no overlay opener")
 	}
+	t.Logf("evidence: the gallery shows %d overlay openers: %s", len(openers), strings.Join(openers, ", "))
 	for _, opener := range openers {
 		focusOn(t, drive, opener)
 		drive.press(t, browser.KeyEnter)
@@ -379,9 +380,12 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 			fmt.Sprintf(`(() => { const d = document.querySelector('#dialogs dialog'); const l = Array.from(d.querySelectorAll(%s)).filter(e => e.getClientRects().length); return document.activeElement === l[0]; })()`, jsString(galleryTabbable)))
 		drive.press(t, keyEscape)
 		drive.awaitTrue(t, 5*time.Second, opener+" closed", `!document.querySelector('#dialogs k-dialog') && !document.querySelector('dialog:modal')`)
-		if id := focusedID(t, drive); id != opener {
+		id := focusedID(t, drive)
+		if id != opener {
 			t.Errorf("%s: after Escape focus is on %q, want its opener", opener, id)
 		}
+		t.Logf("evidence: %s: focus stayed inside the open dialog for %d Tab presses over its %d tabbable controls, wrapped from the last control to the first, and after Escape returned to %q",
+			opener, len(ids)+2, len(ids), id)
 		widgetTable(t, drive, opener+" closed")
 	}
 
@@ -834,6 +838,7 @@ func TestDarkAppearanceApplied(t *testing.T) {
 		t.Helper()
 		firstPaint(p, step, "dark", darkToken, "dark")
 		l := read(p, step)
+		t.Logf("evidence: %s: <html> data-appearance %s; body shows background %s; tokens dark %s light %s", step, l.Appearance, l.Shown, l.Dark, l.Light)
 		if l.Appearance != "dark" || l.Size != "18" || l.DataFont != "serif" {
 			t.Errorf("%s: <html> carries appearance %q, text size %q, font %q, want dark, 18, serif", step, l.Appearance, l.Size, l.DataFont)
 		}
