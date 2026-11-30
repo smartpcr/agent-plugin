@@ -70,6 +70,26 @@
     "name": "session.core"
   },
   {
+    "id": "session.views",
+    "name": "session.views"
+  },
+  {
+    "id": "session.workdir",
+    "name": "session.workdir"
+  },
+  {
+    "id": "fs.local",
+    "name": "fs.local"
+  },
+  {
+    "id": "sandbox.policy",
+    "name": "sandbox.policy"
+  },
+  {
+    "id": "fs.ops",
+    "name": "fs.ops"
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -87,7 +107,10 @@
   },
   {
     "id": "agent.driver",
-    "name": "agent.driver"
+    "name": "agent.driver",
+    "inject": [
+      "session.workdir.service"
+    ]
   },
   {
     "id": "agent.presets",
@@ -102,7 +125,10 @@
     "config": {
       "id": "standard",
       "name": "Standard",
-      "description": "The coding agent."
+      "description": "The coding agent.",
+      "children": {
+        "context.instructions": {}
+      }
     }
   }
 ]
@@ -145,6 +171,26 @@
     "name": "session.core"
   },
   {
+    "id": "session.views",
+    "name": "session.views"
+  },
+  {
+    "id": "session.workdir",
+    "name": "session.workdir"
+  },
+  {
+    "id": "fs.local",
+    "name": "fs.local"
+  },
+  {
+    "id": "sandbox.policy",
+    "name": "sandbox.policy"
+  },
+  {
+    "id": "fs.ops",
+    "name": "fs.ops"
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -162,7 +208,10 @@
   },
   {
     "id": "agent.driver",
-    "name": "agent.driver"
+    "name": "agent.driver",
+    "inject": [
+      "session.workdir.service"
+    ]
   },
   {
     "id": "agent.presets",
@@ -177,8 +226,15 @@
     "config": {
       "id": "standard",
       "name": "Standard",
-      "description": "The coding agent."
+      "description": "The coding agent.",
+      "children": {
+        "context.instructions": {}
+      }
     }
+  },
+  {
+    "id": "session.title",
+    "name": "session.title"
   },
   {
     "id": "host.listen",
@@ -354,6 +410,26 @@
     "name": "session.core"
   },
   {
+    "id": "session.views",
+    "name": "session.views"
+  },
+  {
+    "id": "session.workdir",
+    "name": "session.workdir"
+  },
+  {
+    "id": "fs.local",
+    "name": "fs.local"
+  },
+  {
+    "id": "sandbox.policy",
+    "name": "sandbox.policy"
+  },
+  {
+    "id": "fs.ops",
+    "name": "fs.ops"
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -371,7 +447,10 @@
   },
   {
     "id": "agent.driver",
-    "name": "agent.driver"
+    "name": "agent.driver",
+    "inject": [
+      "session.workdir.service"
+    ]
   },
   {
     "id": "agent.presets",
@@ -387,8 +466,14 @@
       "id": "standard",
       "name": "Standard",
       "description": "The coding agent.",
-      "children": {}
+      "children": {
+        "context.instructions": {}
+      }
     }
+  },
+  {
+    "id": "session.title",
+    "name": "session.title"
   },
   {
     "id": "cli.headless",
@@ -435,6 +520,26 @@
     "name": "session.core"
   },
   {
+    "id": "session.views",
+    "name": "session.views"
+  },
+  {
+    "id": "session.workdir",
+    "name": "session.workdir"
+  },
+  {
+    "id": "fs.local",
+    "name": "fs.local"
+  },
+  {
+    "id": "sandbox.policy",
+    "name": "sandbox.policy"
+  },
+  {
+    "id": "fs.ops",
+    "name": "fs.ops"
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -452,7 +557,10 @@
   },
   {
     "id": "agent.driver",
-    "name": "agent.driver"
+    "name": "agent.driver",
+    "inject": [
+      "session.workdir.service"
+    ]
   },
   {
     "id": "agent.presets",
@@ -467,8 +575,15 @@
     "config": {
       "id": "standard",
       "name": "Standard",
-      "description": "The coding agent."
+      "description": "The coding agent.",
+      "children": {
+        "context.instructions": {}
+      }
     }
+  },
+  {
+    "id": "session.title",
+    "name": "session.title"
   },
   {
     "id": "wire.stdio",
@@ -519,6 +634,26 @@
     "name": "session.core"
   },
   {
+    "id": "session.views",
+    "name": "session.views"
+  },
+  {
+    "id": "session.workdir",
+    "name": "session.workdir"
+  },
+  {
+    "id": "fs.local",
+    "name": "fs.local"
+  },
+  {
+    "id": "sandbox.policy",
+    "name": "sandbox.policy"
+  },
+  {
+    "id": "fs.ops",
+    "name": "fs.ops"
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -536,7 +671,10 @@
   },
   {
     "id": "agent.driver",
-    "name": "agent.driver"
+    "name": "agent.driver",
+    "inject": [
+      "session.workdir.service"
+    ]
   },
   {
     "id": "agent.presets",
@@ -551,7 +689,10 @@
     "config": {
       "id": "standard",
       "name": "Standard",
-      "description": "The coding agent."
+      "description": "The coding agent.",
+      "children": {
+        "context.instructions": {}
+      }
     }
   },
   {
@@ -601,6 +742,26 @@
     "name": "session.core"
   },
   {
+    "id": "session.views",
+    "name": "session.views"
+  },
+  {
+    "id": "session.workdir",
+    "name": "session.workdir"
+  },
+  {
+    "id": "fs.local",
+    "name": "fs.local"
+  },
+  {
+    "id": "sandbox.policy",
+    "name": "sandbox.policy"
+  },
+  {
+    "id": "fs.ops",
+    "name": "fs.ops"
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -618,7 +779,10 @@
   },
   {
     "id": "agent.driver",
-    "name": "agent.driver"
+    "name": "agent.driver",
+    "inject": [
+      "session.workdir.service"
+    ]
   },
   {
     "id": "agent.presets",
@@ -633,7 +797,14 @@
     "config": {
       "id": "standard",
       "name": "Standard",
-      "description": "The coding agent."
+      "description": "The coding agent.",
+      "children": {
+        "context.instructions": {}
+      }
     }
+  },
+  {
+    "id": "session.title",
+    "name": "session.title"
   }
 ]
