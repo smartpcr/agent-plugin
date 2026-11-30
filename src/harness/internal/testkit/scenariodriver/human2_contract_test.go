@@ -2,6 +2,7 @@ package scenariodriver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
@@ -160,5 +163,52 @@ func TestHuman2TurnsReplyByTurnNotByCount(t *testing.T) {
 		if turn, reply := turns.Ask(); turn != s.turn || reply != s.reply {
 			t.Errorf("step %d: Ask() = turn %d reply %d, want turn %d reply %d", i, turn, reply, s.turn, s.reply)
 		}
+	}
+}
+
+// human2-log folds a session's approvals and grants as dsh writes them: an
+// allow-for-session decision with the grant it created, a decision by that
+// grant, and the grant's revoke, whose by is the principal string the web
+// revoke writes (approval.GrantEnded), not an object; other records are skipped
+// and a malformed one is an error naming its seq.
+func TestHuman2LogFoldsDecisionsAndGrants(t *testing.T) {
+	owner := approval.By{Principal: "owner", Channel: "ui", Peer: "p1"}
+	rec := func(seq event.Seq, typ string, version int, payload any) event.Record {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event.Record{Seq: seq, Type: typ, Version: version, Payload: string(b)}
+	}
+	recs := []event.Record{
+		{Seq: 1, Type: "message/user", Version: 1, Payload: `{}`},
+		rec(2, approval.GrantCreatedType.Name(), approval.GrantCreatedType.Version(), approval.GrantCreated{ID: "g1", Agent: "root#1",
+			Subject: approval.Subject{Kind: approval.ScopeDirectory, Path: "/w/S"}, By: owner, Tool: "write", Call: "c1"}),
+		rec(3, approval.DecidedType.Name(), approval.DecidedType.Version(), approval.Decided{ID: "apr-1", Tool: "write", Call: "c1",
+			Outcome: approval.OutcomeAllowedOnce, Detail: "granted:g1", Grant: "g1", By: owner}),
+		rec(4, approval.DecidedType.Name(), approval.DecidedType.Version(), approval.Decided{ID: "apr-2", Tool: "write", Call: "c2",
+			Outcome: approval.OutcomeAllowedByGrant, Detail: "allowed-by-grant:g1", Grant: "g1", By: owner}),
+		rec(5, approval.GrantEndedType.Name(), approval.GrantEndedType.Version(), approval.GrantEnded{ID: "g1", Reason: approval.EndRevoked, By: "owner"}),
+	}
+	if !strings.Contains(recs[4].Payload, `"by":"owner"`) {
+		t.Fatalf("grant/ended payload %s: want by as the principal string", recs[4].Payload)
+	}
+	got, err := human2Fold(recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Human2Log{
+		Decisions: []Human2Decision{
+			{Call: "c1", Outcome: "allowed-once", Channel: "ui", Principal: "owner", Grant: "g1"},
+			{Call: "c2", Outcome: "allowed-by-grant", Channel: "ui", Principal: "owner", Grant: "g1"},
+		},
+		Created: []Human2Grant{{ID: "g1", Principal: "owner", Channel: "ui"}},
+		Ended:   []Human2Grant{{ID: "g1", Principal: "owner", Reason: "revoked"}},
+	}
+	if g, w := fmt.Sprintf("%+v", got), fmt.Sprintf("%+v", want); g != w {
+		t.Fatalf("fold:\n got %s\nwant %s", g, w)
+	}
+	if _, err := human2Fold([]event.Record{{Seq: 7, Type: "grant/ended", Version: 1, Payload: `{"id":"g1","reason":"revoked","by":{"principal":"owner"}}`}}); err == nil || !strings.Contains(err.Error(), "seq 7 grant/ended") {
+		t.Fatalf("a grant/ended whose by is not the principal string: %v", err)
 	}
 }
