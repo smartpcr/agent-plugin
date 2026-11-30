@@ -81,11 +81,20 @@
 #                   file:line:col rejection without restart, and B's edit after A
 #                   is killed holding the layer lock; DH-E-HUMAN-2 planned behind
 #                   the claude-code preflight with an inputs-less run recorded
-#                   "not run"; and the guarded entry refusal golden. Runs under -race.
+#                   "not run", the live index's real-model evidence kind for it and
+#                   the M3 closure refusing a replay or not-run row and accepting a
+#                   real-model passed one; and the guarded entry refusal golden.
+#                   Runs under -race.
 #   lab-wsl-human2  Stage 4.14: DH-E-HUMAN-2 and DH-E-BOOT-2 through the guarded
-#                   batch on the WSL lane with the tester's Claude Code sign-in and
-#                   Chromium (manual: workflow_dispatch with lab); a replay run
-#                   never counts.
+#                   batch on the WSL lane machine with the tester's Claude Code
+#                   sign-in and the pinned Chrome for Testing (manual:
+#                   workflow_dispatch with lab); a replay run never counts. Runner
+#                   labels [self-hosted, linux, wsl, dsh-lane-wsl,
+#                   dsh-signed-in-claude, dsh-chrome-cft] and environment
+#                   dsh-m3-guarded-s21 (e2e-scenarios.md Phase 7). That
+#                   environment's secret DSH_LAB_RUNNER_TOKEN (Key Vault
+#                   kv-forge-dsh-lab, entry dsh-lab-runner-token) registers the
+#                   runner host only and is never passed to a step; no model key.
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
@@ -601,7 +610,8 @@ jobs:
   lab-wsl-human2:
     name: lab (WSL lane, Claude Code sign-in, Chromium) DH-E-HUMAN-2
     if: github.event_name == 'workflow_dispatch' && inputs.lab
-    runs-on: [self-hosted, linux, wsl, claude-code]
+    runs-on: [self-hosted, linux, wsl, dsh-lane-wsl, dsh-signed-in-claude, dsh-chrome-cft]
+    environment: dsh-m3-guarded-s21
     timeout-minutes: 120
     defaults:
       run:
@@ -624,7 +634,7 @@ jobs:
       - name: Inputs declared
         run: |
           for n in DSH_BROWSER DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do
-            [ -n "${!n}" ] || { echo "repository variable $n is not set"; exit 1; }
+            [ -n "${!n}" ] || { echo "variable $n is not set in environment dsh-m3-guarded-s21"; exit 1; }
           done
           command -v claude
           test -x "$DSH_BROWSER"

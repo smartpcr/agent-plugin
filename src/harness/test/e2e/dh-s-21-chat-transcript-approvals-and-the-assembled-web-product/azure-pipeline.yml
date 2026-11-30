@@ -57,12 +57,16 @@
 #                   this checkout's testhook dsh build (web A and B on one shared
 #                   profile, headless C on another, on one temp home), DH-E-HUMAN-2
 #                   planned behind the claude-code preflight with an inputs-less run
-#                   recorded "not run", and the guarded entry refusal golden. Runs
+#                   recorded "not run", the M3 closure holding its row to real-model
+#                   evidence (replay refused), and the guarded entry refusal golden. Runs
 #                   under -race.
 #   lab_wsl_human2  Stage 4.14: DH-E-HUMAN-2 and DH-E-BOOT-2 through the guarded
-#                   batch on the WSL lane pool with the tester's Claude Code sign-in
-#                   and Chromium (parameter lab=true; variable group
-#                   dsh-lab-wsl-human2); a replay run never counts.
+#                   batch on the WSL lane machine of agent pool forge-lab-hw with
+#                   the tester's Claude Code sign-in and the pinned Chrome for
+#                   Testing (parameter lab=true); variable group dsh-m3-lab (Key
+#                   Vault kv-forge-dsh-lab, entry dsh-lab-runner-token, for agent
+#                   registration only, never read by a step; no model key) per
+#                   e2e-scenarios.md Phase 7. A replay run never counts.
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the
@@ -524,12 +528,14 @@ jobs:
     condition: and(succeeded(), eq('${{ parameters.lab }}', 'true'), ne(variables['Build.Reason'], 'PullRequest'))
     timeoutInMinutes: 120
     pool:
-      name: dsh-lab-wsl
+      name: forge-lab-hw
       demands:
         - Agent.OS -equals Linux
-        - claude-code
+        - dsh-lane-wsl
+        - dsh-signed-in-claude
+        - dsh-chrome-cft
     variables:
-      - group: dsh-lab-wsl-human2
+      - group: dsh-m3-lab
       - name: DSH_E2E_LAB
         value: wsl
       - name: SUITE
@@ -541,7 +547,7 @@ jobs:
           version: "1.27.4"
       - bash: |
           for n in DSH_BROWSER DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do
-            [ -n "${!n}" ] || { echo "variable $n is not set in dsh-lab-wsl-human2"; exit 1; }
+            [ -n "${!n}" ] || { echo "variable $n is not set in dsh-m3-lab"; exit 1; }
           done
           command -v claude
           test -x "$DSH_BROWSER"

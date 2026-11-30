@@ -51,6 +51,12 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
     When DH-E-HUMAN-2 is required with no built dsh and none of its inputs
     Then the scenario fails and its report row reads "not run (leg 1 sdk allow, leg 2 cancelled, leg 3 unavailable, leg 4 cli deny: setup: DSH_SCENARIO_HUMAN2_SDK is not set)"
     And the guarded batch records that row as the same "not run" reason, never "passed" or "skipped"
+    And the live acceptance index lists "DH-E-HUMAN-2" under "DH-S-21" with evidence "real-model" and credential "claude-session"
+    And the M3 closure judges a DH-S-21 record row for DH-E-HUMAN-2 by its evidence:
+      | evidence   | result   | verdict                                                         |
+      | replay     | passed   | refused: replay evidence cannot close a real-model row (M3-C-6) |
+      | real-model | recorded | refused: not run counts as open (M2-C-2)                       |
+      | real-model | passed   | accepted                                                        |
     And the scenario tests "TestHuman2LegsCountOnlyCompletedBodies, TestHuman2SetupFailureNamesEveryLegNotRun, TestHuman2EventsFileIsReadStrictly, TestHuman2BodyMarkMayTrailTheDecision, TestHuman2AnswerIsTheWebInputsLastLine, TestHuman2SecondFirstTurnAskIsNotTurnTwo, TestHuman2UnusableBinNamesEveryLegNotRun" pass
     And the scenario driver tests "TestHuman2LayersProvisionEveryProfile, TestHuman2AnswerNamesOnlyTheInteractionRefusals, TestHuman2TurnsReplyByTurnNotByCount" pass
     And the harness-gate test "TestGuardedRowNamesLegsNotRun" passes
@@ -60,8 +66,11 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
   # Chromium on the WSL lane, and a replay run never counts. It runs only
   # through the guarded batch, so the M3 entry check, the lane's preflight and
   # the Claude Code route preflight come first. It is selected only with
-  # DSH_E2E_LAB=wsl (the lab-wsl-human2 job of the phase's GitHub workflow and
-  # the lab_wsl_human2 job of its Azure pipeline); selected, a missing input
+  # DSH_E2E_LAB=wsl (the lab-wsl-human2 job of the phase's GitHub workflow on the
+  # runner labels [self-hosted, linux, wsl, dsh-lane-wsl, dsh-signed-in-claude,
+  # dsh-chrome-cft] in environment dsh-m3-guarded-s21, and the lab_wsl_human2 job
+  # of its Azure pipeline on pool forge-lab-hw with variable group dsh-m3-lab);
+  # selected, a missing input
   # fails it and nothing skips. Off the lab it is not run, and the suite says
   # so; it is never reported as passed.
   @TC-17b @DH-E-HUMAN-2 @DH-E-BOOT-2 @proof:service:model-route-claude-code @proof:service:chromium @proof:service:dsh-process @setup-lab-wsl-claude-code
@@ -71,8 +80,8 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
     When the guarded batch runs: harness-gate guarded --lane wsl --story "harness:DSH-M3" --stage "DH-S-21" --evidence RECORD
     Then it exits 0 and RECORD shows the gates "entry, require, inputs, build, preflight, scenarios" in that order
     And the legs "leg_1_sdk_allow, leg_2_cancelled, leg_3_unavailable, leg_4_cli_deny" of "TestOnlyTheCreatorAnswersAndNobodyMeansNo" passed
-    And RECORD's row for "DH-E-HUMAN-2" reads "passed"
-    And RECORD's row for "DH-E-BOOT-2" reads "passed"
+    And RECORD's row for "DH-E-HUMAN-2" reads evidence "real-model", result "passed"
+    And RECORD's row for "DH-E-BOOT-2" reads evidence "no-model", result "passed"
     And the run logged the scratch home's entries before removal
 
   @TC-17b @TC-18b @proof:golden
