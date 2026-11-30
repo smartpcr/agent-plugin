@@ -212,15 +212,27 @@ func (g *grantRig) toolCards(t *testing.T, b *browser.Browser) []pageToolCard {
 func (g *grantRig) asked(t *testing.T, b *browser.Browser, path string) pageApproval {
 	t.Helper()
 	var got pageApproval
-	waitUntil(t, g.bound, "a pending approval for "+filepath.Base(path), func() bool {
+	deadline := time.Now().Add(g.bound)
+	for {
+		found := false
 		for _, a := range g.approvals(t, b) {
 			if a.State == "pending" && strings.Contains(a.Text, filepath.Base(path)) {
-				got = a
-				return true
+				got, found = a, true
+				break
 			}
 		}
-		return false
-	})
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			// Name what the model did instead: its tool cards and turns.
+			var turns []pageTurn
+			evalIn(t, g.tabA, chromiumTurns, &turns)
+			t.Fatalf("no pending approval for %s within %s; tab A's turns %+v, tool cards %+v",
+				filepath.Base(path), g.bound, turns, g.toolCards(t, g.tabA))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	got.Call, _, _ = strings.Cut(strings.TrimSpace(got.Call), " ")
 	return got
 }
