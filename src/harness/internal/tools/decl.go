@@ -77,6 +77,9 @@ type Run struct {
 	CallID string
 	// Agent is the agent the call is attributed to.
 	Agent agent.Ref
+	// Approved is the subject of the Ask a person or a session grant approved
+	// for this call, nil when the call passed no Ask naming a valid subject.
+	Approved *Subject
 }
 
 // Overlap classifies one call for the batch scheduler (DH-ADR-AGENT-11): an

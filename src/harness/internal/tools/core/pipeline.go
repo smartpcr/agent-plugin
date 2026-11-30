@@ -341,7 +341,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 			display = req.Arguments
 		}
 		ad, err := requestApproval(ctx, r.approvalService(), b.Log, approval.Request{Agent: ag, Tool: d.Name(), Call: req.ID,
-			Parent: b.Parent, Origin: string(b.Origin), Reason: dec.Reason, Display: display, Subject: approvalSubject(dec.Subject)})
+			Parent: b.Parent, Origin: string(b.Origin), Reason: dec.Reason, Display: display, Subject: approvalSubject(dec.Subject), Mode: dec.Mode})
 		outcome, grant = string(ad.Outcome), ad.Grant
 		// A wait ended by the turn's context is an abort, settled below, not the
 		// approver's refusal.
@@ -378,8 +378,13 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	if why := r.busy(ag, d.Name(), ov); why != "" {
 		return early(call, asked(stop(tools.StageBody, tools.CodeBusy, "", why)))
 	}
+	run := tools.Run{CallID: req.ID, Agent: ag}
+	if dec.Verdict == tools.VerdictAsk && approvalSubject(dec.Subject) != nil {
+		s := *dec.Subject
+		run.Approved = &s
+	}
 	return prepared{call: call, run: func() ended {
-		return asked(r.execute(ctx, b, d, bd, in, tools.Run{CallID: req.ID, Agent: ag}, ov))
+		return asked(r.execute(ctx, b, d, bd, in, run, ov))
 	}}
 }
 

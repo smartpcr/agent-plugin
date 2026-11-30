@@ -39,6 +39,8 @@ type Call struct {
 	CallID string
 	// Mode is an approved explicit mode for this call; "" uses the session's.
 	Mode sandbox.Mode
+	// Roots are directories approved as extra write roots of this one call.
+	Roots []string
 }
 
 // Options are the collaborators of a Service besides the provider and resolver.
@@ -87,11 +89,39 @@ func (s *Service) policy(ctx context.Context, c Call) (sandbox.Policy, error) {
 	if s.resolver == nil {
 		return sandbox.Policy{}, herr.New(sandbox.CodeUnavailable, "no policy resolver")
 	}
-	p, err := s.resolver.Resolve(ctx, sandbox.Request{Session: c.Session, Mode: c.Mode})
+	p, err := s.resolver.Resolve(ctx, sandbox.Request{Session: c.Session, Mode: c.Mode, Roots: c.Roots})
 	if err != nil {
 		return sandbox.Policy{}, err
 	}
 	return p, p.Validate()
+}
+
+// Outside is the directory holding r when the session's policy is
+// workspace-write and a write of r is outside its write roots: the directory a
+// person would approve as an extra write root of the call. It is "" when the
+// write is allowed, refused for another reason, or the mode is not
+// workspace-write.
+func (s *Service) Outside(ctx context.Context, c Call, r fs.Ref) (string, error) {
+	r, err := s.ref(c, r)
+	if err != nil {
+		return "", err
+	}
+	r.NoFollowFinal = false
+	p, err := s.policy(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	if p.Mode() != sandbox.WorkspaceWrite {
+		return "", nil
+	}
+	if _, err := s.target(ctx, p, fs.OpWrite, r); herr.Kind(err) != fs.CodeSandboxDenied {
+		return "", nil
+	}
+	in, err := s.provider.Stat(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(in.Target.Display), nil
 }
 
 // target resolves r through the provider; for a mutation the fence then judges

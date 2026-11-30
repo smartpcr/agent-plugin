@@ -320,7 +320,12 @@ func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Po
 	if m == "" {
 		m = r.modeOf(st)
 	}
-	return r.issue(ctx, req.Session, m, r.networkOf(st), nil)
+	for _, p := range req.Roots {
+		if !filepath.IsAbs(p) {
+			return sandbox.Policy{}, herr.Newf(sandbox.CodeUnavailable, "approved write root %q is not absolute", p)
+		}
+	}
+	return r.issue(ctx, req.Session, m, r.networkOf(st), req.Roots)
 }
 
 // Mode is the mode session s resolves to without an explicit Request.Mode.

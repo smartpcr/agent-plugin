@@ -260,6 +260,15 @@ type Decision struct {
 	// cover it, and an "allow for this session" answer grants it. An Ask with no
 	// subject is asked every time and offers no session choice.
 	Subject *Subject
+	// Mode is the sandbox mode an Ask's call needs, shown to the answerer; ""
+	// for none. Set it with InMode.
+	Mode string
+}
+
+// InMode is d asking for the call to run in sandbox mode m.
+func (d Decision) InMode(m string) Decision {
+	d.Mode = m
+	return d
 }
 
 // SubjectKind is what a subject names (areas/interaction-credentials.md,
