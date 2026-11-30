@@ -104,11 +104,14 @@ func TestM3S22Webapp5LiveRows(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-22.md"))
 	if os.IsNotExist(err) {
-		code, stdout, stderr := runClosureGate(t, "entry", "--story", "harness:DSH-M3", "--stage", "DH-S-22", "--root", root)
+		code, stdout, stderr := m3S22Entry(t, root)
 		if code == 0 {
 			t.Fatalf("the DH-S-22 entry holds but evidence/DH-S-22.md is missing; its DH-E-WEBAPP-5 rows are owed\n%s%s", stdout, stderr)
 		}
-		t.Logf("no live DH-S-22 record; the entry refuses (exit %d), as M3-DEC-1 requires", code)
+		if p := m3S22EntryRefusalProblem(code, stdout, stderr); p != "" {
+			t.Fatal(p)
+		}
+		t.Logf("no live DH-S-22 record; the entry refuses on its prerequisites, as M3-DEC-1 requires")
 		return
 	}
 	if err != nil {
@@ -116,6 +119,53 @@ func TestM3S22Webapp5LiveRows(t *testing.T) {
 	}
 	for _, p := range m3S22Webapp5Problems(strings.ReplaceAll(string(b), "\r\n", "\n")) {
 		t.Error(p)
+	}
+}
+
+// m3S22Entry is `entry --story harness:DSH-M3 --stage DH-S-22 --root root`.
+func m3S22Entry(t *testing.T, root string) (int, string, string) {
+	t.Helper()
+	return runClosureGate(t, "entry", "--story", "harness:DSH-M3", "--stage", "DH-S-22", "--root", root)
+}
+
+// m3S22EntryRefusal heads the output of an entry that refuses on unmet prerequisites.
+const m3S22EntryRefusal = `harness-gate entry: harness:DSH-M3 DH-S-22: the entry does not hold (M3-DEC-1; impl.md DH-S-22 "Entry"); no run may start, `
+
+// m3S22EntryRefusalProblem is "" when a non-zero entry result is a refusal on unmet
+// prerequisites: exit 1, nothing on stderr, the DH-S-22 refusal head and at least one
+// blocker. Exit 2 (usage error, unreadable record or index; runEntry) proves nothing.
+func m3S22EntryRefusalProblem(code int, stdout, stderr string) string {
+	switch {
+	case code != 1 || stderr != "":
+		return fmt.Sprintf("entry could not be evaluated (exit %d, want 1 refusing on prerequisites)\nstdout:\n%sstderr:\n%s", code, stdout, stderr)
+	case !strings.HasPrefix(stdout, m3S22EntryRefusal) || !strings.Contains(stdout, "\n  - "):
+		return fmt.Sprintf("entry exit 1 without the DH-S-22 prerequisite refusal and its blockers\nwant prefix %q\nstdout:\n%s", m3S22EntryRefusal, stdout)
+	}
+	return ""
+}
+
+// The refusal check over real entry runs: a tree whose S22 prerequisites are unmet is a
+// refusal; the same tree with its index unreadable (exit 2) is not, so a broken index
+// cannot stand in for the refusal TestM3S22Webapp5LiveRows relies on.
+func TestM3S22EntryRefusalProblem(t *testing.T) {
+	root := closureTree(t, filepath.Join("testdata", "entry", "m3", "m2_closed_s21_open"))
+	code, stdout, stderr := m3S22Entry(t, root)
+	if p := m3S22EntryRefusalProblem(code, stdout, stderr); p != "" {
+		t.Errorf("m2_closed_s21_open: %s", p)
+	}
+	idx := filepath.Join(root, "test", "harness", "acceptance-index.yaml")
+	if err := os.WriteFile(idx, []byte("stages: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = m3S22Entry(t, root)
+	if code != 2 {
+		t.Fatalf("entry over an unreadable index: exit %d, want 2\nstdout:\n%sstderr:\n%s", code, stdout, stderr)
+	}
+	if m3S22EntryRefusalProblem(code, stdout, stderr) == "" {
+		t.Error("exit 2 over an unreadable index was taken as a prerequisite refusal")
+	}
+	if m3S22EntryRefusalProblem(1, "harness-gate entry: something else\n  - x\n", "") == "" {
+		t.Error("exit 1 without the DH-S-22 refusal head was taken as a prerequisite refusal")
 	}
 }
 
