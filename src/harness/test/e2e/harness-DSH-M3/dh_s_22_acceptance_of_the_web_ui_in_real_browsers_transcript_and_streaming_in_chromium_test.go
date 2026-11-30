@@ -163,7 +163,7 @@ func (s *s58Scenario) bridge(id, test string) (*brgRun, string, error) {
 	var r *brgRun
 	var err error
 	if s.root == s.repo {
-		restore, aerr := s58Aside()
+		restore, aerr := s58Aside(s58Written)
 		if aerr != nil {
 			return nil, "", aerr
 		}
@@ -191,12 +191,12 @@ func (s *s58Scenario) bridge(id, test string) (*brgRun, string, error) {
 	return r, text, nil
 }
 
-// s58Aside takes this suite's earlier run files out of the live tree, so the
+// s58Aside takes a suite's earlier run files (written) out of the live tree, so the
 // bridge's brgCommit reads the tree the suite started from rather than the
 // suite's own untracked evidence; restore puts them back after the run (a file
 // the new run rewrote is kept as written). Only outputs of this suite are moved:
 // any other change still marks the run "+dirty".
-func s58Aside() (restore func() error, err error) {
+func s58Aside(written []string) (restore func() error, err error) {
 	held := map[string][]byte{}
 	put := func() error {
 		var errs []error
@@ -208,7 +208,7 @@ func s58Aside() (restore func() error, err error) {
 		}
 		return errors.Join(errs...)
 	}
-	for _, p := range s58Written {
+	for _, p := range written {
 		if _, ok := held[p]; ok {
 			continue
 		}
