@@ -13,6 +13,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,6 +72,46 @@ type bafState struct {
 	gateDir   string
 	refused   *brgRefused
 	scratchMD []string
+}
+
+// probeTagged checks the plan's precondition on testdata/bridgeprobe: the
+// named tests are declared there, and only a build with the tag sees them.
+func (s *bafState) probeTagged(a, b, c, tag string) error {
+	repo, err := brgRepoRoot()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(repo, "src", "harness", filepath.FromSlash(bafProbe))
+	untagged := build.Default
+	untagged.BuildTags = nil
+	if p, err := untagged.ImportDir(dir, 0); err == nil && len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 {
+		return fmt.Errorf("the probe builds test files %q without the %q tag", append(p.TestGoFiles, p.XTestGoFiles...), tag)
+	}
+	tagged := build.Default
+	tagged.BuildTags = []string{tag}
+	p, err := tagged.ImportDir(dir, 0)
+	if err != nil {
+		return fmt.Errorf("the probe does not build under the %q tag: %v", tag, err)
+	}
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, name := range append(p.TestGoFiles, p.XTestGoFiles...) {
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+				declared[fn.Name.Name] = true
+			}
+		}
+	}
+	for _, test := range []string{a, b, c} {
+		if !declared[test] {
+			return fmt.Errorf("the probe declares no %s under the %q tag", test, tag)
+		}
+	}
+	return nil
 }
 
 func (s *bafState) scratchTree() error {
@@ -290,6 +334,7 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_browse
 		*s = bafState{}
 		return ctx, nil
 	})
+	sc.Step(`^the bridge probe declares "([^"]*)", "([^"]*)" and "([^"]*)" only under the "([^"]*)" build tag$`, s.probeTagged)
 	sc.Step(`^a scratch evidence tree with a DH-S-22 livedoc and an index listing the probe rows$`, s.scratchTree)
 	sc.Step(`^runScenario runs "([^"]*)" of the bridge probe as "([^"]*)"$`, s.runProbe)
 	sc.Step(`^the step passed and the row result reads "([^"]*)"$`, s.stepPassed)
