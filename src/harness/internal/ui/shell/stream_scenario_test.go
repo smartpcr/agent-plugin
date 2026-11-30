@@ -66,7 +66,7 @@ type faults struct {
 	mu      sync.Mutex
 	at      []time.Time   // each stream request's arrival
 	queue   []string      // the next stream requests' modes, then mode
-	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-frame", "reset-tail", "reset-end", "drop"
+	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-frame", "reset-tail", "reset-active", "reset-end", "drop"
 	refetch int           // the status of the reset's refetch of the session page; 0 serves it
 	hold    chan struct{} // when set, the first refetch waits for it to close
 	kick    chan struct{} // closing it ends the open streams of mode "open"
@@ -101,7 +101,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		switch mode {
-		case "end", "park", "open", "reset", "reset-frame", "reset-tail", "reset-end":
+		case "end", "park", "open", "reset", "reset-frame", "reset-tail", "reset-active", "reset-end":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			switch mode {
@@ -117,8 +117,12 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"event: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n"+
 					"event: interaction\ndata: <div id=\"interactions\" hx-swap-oob=\"true\"><form data-state=\"pending\">dsh-approval</form></div>\n\n"+
 					"event: shell\ndata: <nav id=\"nav\" hx-swap-oob=\"true\">dsh-fresh-nav</nav>\n\n"+
-					"event: live\ndata: <p id=\"snap\" hx-swap-oob=\"true\">dsh-stale-tail</p>\n\n"+
-					"event: session\nid: s1:1\ndata: <p id=\"snap\" hx-swap-oob=\"true\">dsh-settled-twice</p>\n\n")
+					"event: live\ndata: <div id=\"transcript-live\" hx-swap-oob=\"true\">dsh-stale-tail</div>\n\n"+
+					"event: session\nid: s1:1\ndata: <div hx-swap-oob=\"beforeend:#transcript\"><article class=\"dsh-dup\">dsh-settled</article></div><div id=\"transcript-live\" hx-swap-oob=\"true\"></div>\n\n")
+			case "reset-active": // an attempt's live tail, then a journal record already in the snapshot that does not settle it
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n"+
+					"event: live\ndata: <div id=\"transcript-live\" hx-swap-oob=\"true\">dsh-active-tail</div>\n\n"+
+					"event: session\nid: s1:1\ndata: <div hx-swap-oob=\"beforeend:#transcript\"><article class=\"dsh-dup\">dsh-spliced</article></div>\n\n")
 			}
 			w.(http.Flusher).Flush()
 			switch mode {
@@ -127,7 +131,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				case <-r.Context().Done():
 				case <-f.kick:
 				}
-			case "reset", "reset-frame", "reset-tail":
+			case "reset", "reset-frame", "reset-tail", "reset-active":
 				<-r.Context().Done()
 			case "reset-end": // ends once its reset's refetch is under way
 				for f.partials() == 0 && r.Context().Err() == nil {
@@ -184,7 +188,8 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		j := i + strings.IndexByte(body[i:], '>') + 1
 		body = body[:j] + composer + body[j:]
 	} else if partial {
-		body = composer + snap + `<div id="interactions"></div>` + body // the seat's placeholder; the stream fills it
+		// the seat's placeholder, which the stream fills
+		body = composer + snap + `<div id="interactions"></div>` + body
 	}
 	for k, v := range rec.Header() {
 		w.Header()[k] = v
@@ -588,8 +593,28 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		if v, err := b.Text("#nav"); err != nil || v != "dsh-fresh-nav" {
 			t.Errorf("#nav %q (%v): the held shell frame was dropped", v, err)
 		}
-		if n := eval[int](t, b, `document.querySelectorAll('#snap').length`); n != 1 {
-			t.Errorf("%d #snap nodes, want 1", n)
+		got := eval[[]any](t, b, `[document.getElementById('transcript-live').textContent,
+  document.querySelectorAll('#transcript-live').length, document.querySelectorAll('.dsh-dup').length]`)
+		if fmt.Sprint(got) != "[ 1 0]" {
+			t.Errorf("tail, tails, settled copies = %v, want an empty tail, once, and no copy", got)
+		}
+	})
+
+	// An attempt's live tail held behind a reset, then a journal record below the
+	// cut that does not settle it (a splice): the snapshot draws the record but
+	// an empty tail, so the tail still applies and the record is not drawn twice.
+	t.Run("reset keeps a tail the snapshot did not settle", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.set("open")
+		b := open(t, srv)
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		f.set("open", "reset-active")
+		close(f.kick)
+		await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 1 && state(t, b) == "live" })
+		got := eval[[]any](t, b, `[document.getElementById('transcript-live').textContent,
+  document.querySelectorAll('#transcript-live').length, document.querySelectorAll('.dsh-dup').length]`)
+		if fmt.Sprint(got) != "[dsh-active-tail 1 0]" {
+			t.Errorf("tail, tails, spliced copies = %v, want [dsh-active-tail 1 0]", got)
 		}
 	})
 }

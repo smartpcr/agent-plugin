@@ -196,7 +196,7 @@
     const planned = delays[retries];
     retries++;
     show('reconnecting');
-    // An unopened stream is taken as refused unless its timing shows otherwise.
+    // An unopened stream is refused unless its timing shows otherwise.
     const status = opened ? 0 : refusal(attempt);
     if (status < 0) {
       waiting = { attempt, planned, at: now() };
@@ -208,8 +208,8 @@
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
   }
 
-  // refused is 1 for a refused stream's timing entry (429, 503), else 0; with
-  // status 0 (Chromium), an answer that never opened is a refusal.
+  // refused is 1 for a refused (429, 503) stream's timing entry, else 0; with
+  // status 0 (Chromium), an answer that never opened is one.
   function refused(e) {
     if (e.responseStatus) {
       return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
@@ -217,8 +217,7 @@
     return e.responseStart > 0 ? 1 : 0;
   }
 
-  // refusal is refused for the stream request a, or -1 while the browser has
-  // not reported its timing.
+  // refusal is refused for stream request a, or -1 before its timing reports.
   function refusal(a) {
     if (!window.performance || typeof performance.getEntriesByName !== 'function') {
       return -1;
@@ -227,8 +226,8 @@
     return entry ? refused(entry) : -1;
   }
 
-  // A stream request's timing may report after its error: one that shows no
-  // refusal shortens the longest delay already set to the planned one.
+  // Timing may report after the error: showing no refusal, it cuts the longest
+  // delay set to the planned one.
   function observe() {
     if (typeof window.PerformanceObserver !== 'function') {
       return;
@@ -252,8 +251,8 @@
     }
   }
 
-  // drafts saves the unsent text under root; its result restores it into a
-  // replaced field whose stored value the server did not change.
+  // drafts saves unsent text under root; its result restores it to a replaced
+  // field whose stored value the server kept.
   function drafts(root) {
     const saved = [];
     for (const el of root.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search]')) {
@@ -354,18 +353,17 @@
       })
       .then((snap) => {
         if (snap && current() && state === 'reset') {
-          // #main's snapshot drops held tail/journal frames to the last one under its cut.
-          let k = -1;
-          held.forEach(([, n, id], i) => {
+          // The snapshot has journal frames below its cut, and frames held before
+          // one that redraws all they target (a settled tail).
+          const done = new Set();
+          held.splice(0).reverse().filter(([h, n, id]) => {
+            const t = [...parse(h).children].map((e) => e.id);
             if (n === 'session' && seq(id) < snap.cut) {
-              k = i;
+              t.forEach((x) => done.add(x));
+              return false;
             }
-          });
-          held.splice(0).forEach(([h, n], i) => {
-            if (i > k || (n !== 'live' && n !== 'session')) {
-              apply(h, n === 'shell');
-            }
-          });
+            return !(t.length && t.every((x) => x && done.has(x)));
+          }).reverse().forEach(([h, n]) => apply(h, n === 'shell'));
           if (Number.isFinite(snap.cut) && !(seq(lastId) >= snap.cut)) {
             body.dataset.cursor = String(snap.cut);
             lastId = null;
