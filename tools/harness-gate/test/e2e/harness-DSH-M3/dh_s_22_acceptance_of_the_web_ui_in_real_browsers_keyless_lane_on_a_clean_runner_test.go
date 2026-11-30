@@ -5,11 +5,14 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +35,7 @@ const (
 	// klLaneTimeout bounds one go test run of the lane; the hosted jobs allow 45 minutes
 	// for all of theirs, the e2e package runs under go test's 10 minute default.
 	klLaneTimeout = 8 * time.Minute
+	klAPITimeout  = 60 * time.Second
 
 	// The committed multi_browser fixture's only DH-E-WEBAPP-5 row and index entry
 	// (Stage 1.2 trees are immutable), and the live index entry of tech-spec sec. 4.2
@@ -44,24 +48,171 @@ const (
 	// klPreflightFailure is the browser preflight's failure when no browser runs
 	// (browser.Require, ReasonUnavailable; M3-C-15).
 	klPreflightFailure = "browser.Require: browser/unavailable"
+
+	// The step headers a hosted job log opens each of the lane workflow's run steps
+	// with (the first line of each step's script), and the hosted image's group.
+	klLogLane     = "##[group]Run set -o pipefail\n"
+	klLogControls = "##[group]Run for control in $LANE_CONTROLS; do\n"
+	klLogUpload   = "##[group]Run actions/upload-artifact"
+	klLogImage    = "##[group]Runner Image\n"
 )
 
 var (
 	klReadyS22 = []string{"ready", "--story", "harness:DSH-M3", "--stage", "DH-S-22"}
 	klEntryS22 = []string{"entry", "--story", "harness:DSH-M3", "--stage", "DH-S-22"}
 	// klActionsLink is a GitHub Actions run (or job) link, a hosted lane's run link.
-	klActionsLink = regexp.MustCompile(`^https://github\.com/[^/\s]+/[^/\s]+/actions/runs/\d+(/job/\d+)?$`)
+	klActionsLink = regexp.MustCompile(`^https://github\.com/[^/\s]+/[^/\s]+/actions/runs/(\d+)(?:/job/(\d+))?$`)
 	// klSecretEnv names environment variables a keyless lane must not see.
 	klSecretEnv = regexp.MustCompile(`API_KEY|SECRET|TOKEN|PASSWORD|ANTHROPIC|OPENAI|DEEPSEEK|CLAUDE|^DSH_SCENARIO_`)
 	// klRunners maps the DH-E-WEBAPP-5 variant to the hosted runner image of its job.
 	klRunners = map[string]string{"Linux": "ubuntu-latest", "Windows": "windows-latest"}
+	// klLaneSteps are the lane workflow's own steps; each must conclude success.
+	klLaneSteps = []string{"Export the preinstalled Chrome as DSH_BROWSER", "Build dsh", "Lane", "The control builds of TC-19s fail the lane"}
+	// klLogTimestamp prefixes every line of a hosted job log.
+	klLogTimestamp = regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT[0-9:.]+Z ?`)
+	klBadEvent     = regexp.MustCompile(`"Action":"(?:fail|skip)","Package":"[^"]*","Test":"TestLane[^"]*"`)
+	klPassEvent    = regexp.MustCompile(`"Action":"pass","Package":"[^"]*","Test":"(TestLane[^"/]*)"`)
+	klControlFail  = regexp.MustCompile(`(?m)^FAIL\s+github\.com/\S+/src/harness/internal/testkit/web\s`)
 )
+
+// --- GitHub API ---------------------------------------------------------------
+
+type klGitHub struct {
+	repo, token string
+	client      *http.Client
+}
+
+var klOriginRepo = regexp.MustCompile(`github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$`)
+
+// klNewGitHub reads the repository from GITHUB_REPOSITORY, else the origin remote, and
+// a token from GH_TOKEN, GITHUB_TOKEN or `gh auth token` (job logs need one).
+func klNewGitHub(repoRoot string) (*klGitHub, error) {
+	repo := os.Getenv("GITHUB_REPOSITORY")
+	if repo == "" {
+		out, err := exec.Command("git", "-C", repoRoot, "remote", "get-url", "origin").Output()
+		if m := klOriginRepo.FindStringSubmatch(strings.TrimSpace(string(out))); err == nil && m != nil {
+			repo = m[1]
+		}
+	}
+	if repo == "" {
+		return nil, errors.New("cannot tell the GitHub repository: GITHUB_REPOSITORY is unset and origin is not a github.com remote")
+	}
+	token := cmp.Or(os.Getenv("GH_TOKEN"), os.Getenv("GITHUB_TOKEN"))
+	if token == "" {
+		if out, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+			token = strings.TrimSpace(string(out))
+		}
+	}
+	return &klGitHub{repo: repo, token: token, client: &http.Client{Timeout: klAPITimeout}}, nil
+}
+
+func (g *klGitHub) get(path string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if g.token != "" {
+		req.Header.Set("Authorization", "Bearer "+g.token)
+	}
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub API %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		hint := ""
+		if g.token == "" {
+			hint = " (no token: set GH_TOKEN or GITHUB_TOKEN, or sign in with gh)"
+		}
+		return nil, fmt.Errorf("GitHub API %s: %s%s: %.300s", path, resp.Status, hint, body)
+	}
+	return body, nil
+}
+
+func (g *klGitHub) json(path string, v any) error {
+	b, err := g.get(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+type klRunInfo struct {
+	ID         int64  `json:"id"`
+	HeadSHA    string `json:"head_sha"`
+	Path       string `json:"path"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	HTMLURL    string `json:"html_url"`
+	Event      string `json:"event"`
+}
+
+type klJob struct {
+	ID         int64    `json:"id"`
+	RunID      int64    `json:"run_id"`
+	Name       string   `json:"name"`
+	Status     string   `json:"status"`
+	Conclusion string   `json:"conclusion"`
+	HTMLURL    string   `json:"html_url"`
+	Labels     []string `json:"labels"`
+	RunnerName string   `json:"runner_name"`
+	Steps      []struct {
+		Name       string `json:"name"`
+		Conclusion string `json:"conclusion"`
+	} `json:"steps"`
+}
+
+// klVariantOf is the DH-E-WEBAPP-5 variant a hosted job's single runner label gives.
+func klVariantOf(j klJob) string {
+	if len(j.Labels) != 1 {
+		return ""
+	}
+	for v, r := range klRunners {
+		if j.Labels[0] == r {
+			return v
+		}
+	}
+	return ""
+}
+
+// klJobProblem is "" when j is a passed job of the lane workflow on a fresh
+// GitHub-hosted image of runner, with every lane step passed.
+func klJobProblem(j klJob, runner string) string {
+	switch {
+	case j.Status != "completed" || j.Conclusion != "success":
+		return fmt.Sprintf("job %s (%s) is %s/%s, want completed/success", j.Name, j.HTMLURL, j.Status, j.Conclusion)
+	case !slices.Equal(j.Labels, []string{runner}):
+		return fmt.Sprintf("job %s ran on %q, want only the hosted image %q", j.Name, j.Labels, runner)
+	case !strings.HasPrefix(j.RunnerName, "GitHub Actions "):
+		return fmt.Sprintf("job %s ran on runner %q, not a GitHub-hosted runner", j.Name, j.RunnerName)
+	}
+	for _, want := range klLaneSteps {
+		i := slices.IndexFunc(j.Steps, func(st struct {
+			Name       string `json:"name"`
+			Conclusion string `json:"conclusion"`
+		}) bool {
+			return st.Name == want
+		})
+		if i < 0 || j.Steps[i].Conclusion != "success" {
+			return fmt.Sprintf("job %s: step %q did not conclude success", j.Name, want)
+		}
+	}
+	return ""
+}
+
+// --- shared helpers -----------------------------------------------------------
 
 type klEvent struct {
 	Action, Package, Test, Output string
 }
 
-// klLaneRun is one `go test -json` run of the lane.
+// klLaneRun is one local `go test -json` run of the lane.
 type klLaneRun struct {
 	tags   string
 	code   int
@@ -92,15 +243,16 @@ type klState struct {
 	repo, mod string
 	tmpDirs   []string
 
+	wfRel    string
 	workflow string
-	jobs     map[string]string
-	browser  string
+	wfJobs   map[string]string
+	controls []string
 
-	lane      *klLaneRun
-	controls  []*klLaneRun
-	noBrowser *klLaneRun
+	gh     *klGitHub
+	run    klRunInfo
+	hosted map[string]klJob
+	logs   map[string]string
 
-	own  string
 	rows map[string]string
 
 	fixture string
@@ -129,6 +281,11 @@ func klRead(path string) (string, error) {
 	return klNorm(string(b)), err
 }
 
+func (s *klState) git(args ...string) (string, error) {
+	out, err := exec.Command("git", append([]string{"-C", s.repo}, args...)...).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
 // klGate runs the built gate with --root root; exit 2 (usage or internal error) is
 // never an answer.
 func klGate(root string, args []string) (int, string, string, error) {
@@ -152,6 +309,16 @@ func klGate(root string, args []string) (int, string, string, error) {
 		return code, "", "", fmt.Errorf("%s exits 2\nstdout:\n%sstderr:\n%s", strings.Join(args, " "), stdout.String(), stderr.String())
 	}
 	return code, stdout.String(), stderr.String(), nil
+}
+
+func klBlockers(stdout string) []string {
+	var out []string
+	for _, l := range strings.Split(stdout, "\n") {
+		if b, ok := strings.CutPrefix(l, "  - "); ok {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // klTable is the first table under the first line starting with heading, one map per
@@ -284,12 +451,12 @@ func (s *klState) givenWorkflow(rel, linux, windows string) error {
 	if err != nil {
 		return err
 	}
-	s.workflow, s.jobs = src, klJobs(src)
-	if len(s.jobs) != 2 {
-		return fmt.Errorf("%s has %d jobs %v, want one per hosted OS", rel, len(s.jobs), slices.Sorted(maps.Keys(s.jobs)))
+	s.wfRel, s.workflow, s.wfJobs = rel, src, klJobs(src)
+	if len(s.wfJobs) != 2 {
+		return fmt.Errorf("%s has %d jobs %v, want one per hosted OS", rel, len(s.wfJobs), slices.Sorted(maps.Keys(s.wfJobs)))
 	}
 	seen := map[string]bool{}
-	for id, job := range s.jobs {
+	for id, job := range s.wfJobs {
 		runner := ""
 		for _, r := range []string{linux, windows} {
 			if strings.Contains(job, "\n    runs-on: "+r+"\n") {
@@ -315,6 +482,12 @@ func (s *klState) givenWorkflow(rel, linux, windows string) error {
 		if lane < 0 || exp > lane {
 			return fmt.Errorf("job %s (%s) does not export DSH_BROWSER before its Lane step", id, runner)
 		}
+		_, ctl, ok := strings.Cut(job, "LANE_CONTROLS: ")
+		ctl, _, _ = strings.Cut(ctl, "\n")
+		if !ok || (s.controls != nil && strings.Join(s.controls, " ") != ctl) {
+			return fmt.Errorf("job %s (%s) does not run the same LANE_CONTROLS as its sibling", id, runner)
+		}
+		s.controls = strings.Fields(ctl)
 	}
 	return nil
 }
@@ -332,38 +505,210 @@ func (s *klState) givenKeyless(perm string) error {
 	return nil
 }
 
-// givenBrowser resolves the browser the hosted job exports: DSH_BROWSER when set,
-// else the runner's preinstalled Chrome at the path the workflow names. Its absence
-// fails the scenario, as the preflight fails the job.
-func (s *klState) givenBrowser() error {
-	if v := os.Getenv("DSH_BROWSER"); v != "" {
-		p, err := exec.LookPath(v)
-		if err != nil {
-			return fmt.Errorf("DSH_BROWSER=%q names no runnable browser: %v", v, err)
-		}
-		s.browser = p
-		return nil
+// klInputs are the tree of dir and the blob of the workflow file at ref: the lane's
+// inputs, which decide whether a hosted run is a run of this commit's lane.
+func (s *klState) klInputs(ref, dir string) (string, string, error) {
+	tree, err1 := s.git("rev-parse", ref+":"+dir)
+	blob, err2 := s.git("rev-parse", ref+":"+s.wfRel)
+	if err1 == nil && err2 == nil {
+		return tree, blob, nil
 	}
-	var candidates []string
-	switch runtime.GOOS {
-	case "windows":
-		candidates = []string{`C:\Program Files\Google\Chrome\Application\chrome.exe`}
-	case "linux":
-		for _, n := range []string{"google-chrome", "google-chrome-stable"} {
-			if p, err := exec.LookPath(n); err == nil {
-				candidates = append(candidates, p)
+	entry := func(parent, name string) (string, error) {
+		var list []struct{ Name, SHA string }
+		if err := s.gh.json(fmt.Sprintf("repos/%s/contents/%s?ref=%s", s.gh.repo, parent, ref), &list); err != nil {
+			return "", err
+		}
+		for _, e := range list {
+			if e.Name == name {
+				return e.SHA, nil
 			}
 		}
-	default:
-		return fmt.Errorf("the keyless lane has hosted jobs for Linux and Windows only, not %s", runtime.GOOS)
+		return "", nil
 	}
-	for _, c := range candidates {
-		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
-			s.browser = c
+	tree, err := entry(filepath.ToSlash(filepath.Dir(dir)), filepath.Base(dir))
+	if err != nil {
+		return "", "", err
+	}
+	blob, err = entry(filepath.ToSlash(filepath.Dir(s.wfRel)), filepath.Base(s.wfRel))
+	return tree, blob, err
+}
+
+// givenHostedRun finds the newest completed run of the lane workflow whose lane
+// inputs equal this commit's; its outcome, good or bad, is the one judged.
+func (s *klState) givenHostedRun(dir string) error {
+	if dirty, err := s.git("status", "--porcelain", "--", dir, s.wfRel); err != nil || dirty != "" {
+		return fmt.Errorf("the lane inputs are not committed (%v):\n%s", err, dirty)
+	}
+	gh, err := klNewGitHub(s.repo)
+	if err != nil {
+		return err
+	}
+	s.gh = gh
+	tree, blob, err := s.klInputs("HEAD", dir)
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Runs []klRunInfo `json:"workflow_runs"`
+	}
+	if err := gh.json(fmt.Sprintf("repos/%s/actions/workflows/%s/runs?status=completed&per_page=50", gh.repo, filepath.Base(s.wfRel)), &list); err != nil {
+		return err
+	}
+	for _, r := range list.Runs {
+		t, b, err := s.klInputs(r.HeadSHA, dir)
+		if err != nil {
+			return err
+		}
+		if t == tree && b == blob {
+			s.run = r
 			return nil
 		}
 	}
-	return fmt.Errorf("DSH_BROWSER is unset and this runner has no preinstalled Chrome (looked at %q); the lane's preflight fails the job", candidates)
+	return fmt.Errorf("no completed hosted run of %s among the newest %d has this commit's %s tree %s and workflow blob %s; dispatch the workflow on this commit (gh workflow run %s --ref <branch>)",
+		s.wfRel, len(list.Runs), dir, tree, blob, filepath.Base(s.wfRel))
+}
+
+func (s *klState) whenReadHosted() error {
+	var list struct {
+		Jobs []klJob `json:"jobs"`
+	}
+	if err := s.gh.json(fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", s.gh.repo, s.run.ID), &list); err != nil {
+		return err
+	}
+	s.hosted, s.logs = map[string]klJob{}, map[string]string{}
+	for _, j := range list.Jobs {
+		v := klVariantOf(j)
+		if v == "" {
+			return fmt.Errorf("run %s has job %q on %q, not one hosted OS image", s.run.HTMLURL, j.Name, j.Labels)
+		}
+		if _, dup := s.hosted[v]; dup {
+			return fmt.Errorf("run %s has two %s jobs", s.run.HTMLURL, v)
+		}
+		s.hosted[v] = j
+		if s.gh.token == "" {
+			return errors.New("hosted job logs need a GitHub token: set GH_TOKEN or GITHUB_TOKEN, or sign in with gh")
+		}
+		b, err := s.gh.get(fmt.Sprintf("repos/%s/actions/jobs/%d/logs", s.gh.repo, j.ID))
+		if err != nil {
+			return err
+		}
+		s.logs[v] = klLogTimestamp.ReplaceAllString(klNorm(string(b)), "")
+	}
+	if len(s.hosted) != len(klRunners) {
+		return fmt.Errorf("run %s has jobs for %v, want one per hosted OS", s.run.HTMLURL, slices.Sorted(maps.Keys(s.hosted)))
+	}
+	return nil
+}
+
+// klSection is the part of a job log from the step header start up to end.
+func klSection(log, start, end string) (string, error) {
+	_, rest, ok := strings.Cut(log, start)
+	if !ok {
+		return "", fmt.Errorf("the job log has no step %q", strings.TrimSpace(start))
+	}
+	sec, _, ok := strings.Cut(rest, end)
+	if !ok {
+		return "", fmt.Errorf("the job log has no step %q after %q", strings.TrimSpace(end), strings.TrimSpace(start))
+	}
+	return sec, nil
+}
+
+func (s *klState) thenHostedPassed(linux, windows string) error {
+	if s.run.Status != "completed" || s.run.Conclusion != "success" || s.run.Path != s.wfRel {
+		return fmt.Errorf("hosted run %s (%s) is %s/%s, want a completed, successful run of %s", s.run.HTMLURL, s.run.Path, s.run.Status, s.run.Conclusion, s.wfRel)
+	}
+	links := map[string]bool{}
+	for v, j := range s.hosted {
+		if p := klJobProblem(j, klRunners[v]); p != "" {
+			return errors.New(p)
+		}
+		if m := klActionsLink.FindStringSubmatch(j.HTMLURL); m == nil || m[2] == "" || links[j.HTMLURL] {
+			return fmt.Errorf("job %s has no job link of its own: %q", j.Name, j.HTMLURL)
+		}
+		links[j.HTMLURL] = true
+		log := s.logs[v]
+		if !strings.Contains(log, klLogImage) {
+			return fmt.Errorf("job %s log names no hosted runner image", j.Name)
+		}
+		lane, err := klSection(log, klLogLane, klLogControls)
+		if err != nil {
+			return fmt.Errorf("job %s: %v", j.Name, err)
+		}
+		if !regexp.MustCompile(`(?m)^\s+DSH_BROWSER: \S`).MatchString(lane) {
+			return fmt.Errorf("job %s: the Lane step ran without DSH_BROWSER in its environment", j.Name)
+		}
+		// checkout and setup-go receive the runner's automatic github.token (masked as
+		// ***); the lane and its control builds, which run dsh, must see no secret.
+		lanes, err := klSection(log, klLogLane, klLogUpload)
+		if err != nil {
+			return fmt.Errorf("job %s: %v", j.Name, err)
+		}
+		if strings.Contains(lanes, "***") {
+			return fmt.Errorf("job %s: the lane or control step log masks a secret (***); the lane is keyless", j.Name)
+		}
+	}
+	if !slices.Equal([]string{linux, windows}, []string{klRunners["Linux"], klRunners["Windows"]}) {
+		return fmt.Errorf("step names runners %q and %q, want %q", linux, windows, klRunners)
+	}
+	return nil
+}
+
+func (s *klState) thenHostedLane(list string) error {
+	want := slices.Sorted(slices.Values(strings.Fields(list)))
+	for v, j := range s.hosted {
+		lane, err := klSection(s.logs[v], klLogLane, klLogControls)
+		if err != nil {
+			return err
+		}
+		if bad := klBadEvent.FindAllString(lane, -1); len(bad) != 0 {
+			return fmt.Errorf("job %s: lane tests failed or skipped: %q", j.Name, bad)
+		}
+		var passed []string
+		for _, m := range klPassEvent.FindAllStringSubmatch(lane, -1) {
+			passed = append(passed, m[1])
+		}
+		slices.Sort(passed)
+		if !slices.Equal(passed, want) {
+			return fmt.Errorf("job %s: the lane passed %v, want each of %v exactly once", j.Name, passed, want)
+		}
+	}
+	return nil
+}
+
+func (s *klState) thenHostedControls(list string) error {
+	names := strings.Fields(list)
+	if !slices.Equal(names, s.controls) {
+		return fmt.Errorf("the workflow's LANE_CONTROLS are %q, want %q", s.controls, names)
+	}
+	if err := s.klControlFiles(names); err != nil {
+		return err
+	}
+	for v, j := range s.hosted {
+		sec, err := klSection(s.logs[v], klLogControls, klLogUpload)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(sec, "##[error]") {
+			return fmt.Errorf("job %s: the control step reported an error", j.Name)
+		}
+		if n := len(klControlFail.FindAllString(sec, -1)); n != len(names) {
+			return fmt.Errorf("job %s: %d control builds failed the lane package, want %d", j.Name, n, len(names))
+		}
+		if n := strings.Count(sec, "--- FAIL: TestLane"); n < len(names) {
+			return fmt.Errorf("job %s: %d failing TestLane tests across %d control builds", j.Name, n, len(names))
+		}
+	}
+	return nil
+}
+
+func (s *klState) klControlFiles(names []string) error {
+	for _, c := range names {
+		ctl := filepath.Join(s.repo, "src", "harness", "internal", "testkit", "web", "control_"+strings.TrimPrefix(c, "lanecontrol_")+"_test.go")
+		if b, err := os.ReadFile(ctl); err != nil || !strings.HasPrefix(klNorm(string(b)), "//go:build scenario && "+c+"\n") {
+			return fmt.Errorf("control build %s has no control file %s under its tag (%v)", c, ctl, err)
+		}
+	}
+	return nil
 }
 
 // klLaneEnv is the environment of a keyless lane run: no secret, no model key, no
@@ -381,8 +726,7 @@ func klLaneEnv(browser string) []string {
 	return append(env, "GOWORK=off", "DSH_BROWSER="+browser, "DSH_TEST_RECONNECT_SCALE=0.05")
 }
 
-// klRunLane runs the lane's run contract (harness-browser-lane.yml's Lane step) with
-// the given build tags and -run pattern.
+// klRunLane runs the lane's run contract (harness-browser-lane.yml's Lane step) here.
 func (s *klState) klRunLane(tags, run, browser string) (*klLaneRun, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), klLaneTimeout)
 	defer cancel()
@@ -419,50 +763,9 @@ func (s *klState) klRunLane(tags, run, browser string) (*klLaneRun, error) {
 	return r, nil
 }
 
-func (s *klState) whenLane() error {
-	r, err := s.klRunLane("scenario", "^TestLane", s.browser)
-	if err != nil {
-		return err
-	}
-	for _, kv := range r.env {
-		if name, _, _ := strings.Cut(kv, "="); klSecretEnv.MatchString(strings.ToUpper(name)) {
-			return fmt.Errorf("the lane ran with %s in its environment", name)
-		}
-	}
-	s.lane = r
-	return nil
-}
-
-func (s *klState) whenControls(list string) error {
-	names := strings.Fields(list)
-	for id, job := range s.jobs {
-		if !strings.Contains(job, "LANE_CONTROLS: "+list+"\n") {
-			return fmt.Errorf("job %s does not run the control builds %q", id, list)
-		}
-	}
-	runs := make([]*klLaneRun, len(names))
-	errs := make([]error, len(names))
-	var wg sync.WaitGroup
-	for i, c := range names {
-		ctl := filepath.Join(s.repo, "src", "harness", "internal", "testkit", "web", "control_"+strings.TrimPrefix(c, "lanecontrol_")+"_test.go")
-		if b, err := os.ReadFile(ctl); err != nil || !strings.HasPrefix(klNorm(string(b)), "//go:build scenario && "+c+"\n") {
-			return fmt.Errorf("control build %s has no control file %s under its tag (%v)", c, ctl, err)
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runs[i], errs[i] = s.klRunLane("scenario,"+c, "^TestLane", s.browser)
-		}()
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return err
-	}
-	s.controls = runs
-	return nil
-}
-
-func (s *klState) whenNoBrowser() error {
+// thenNoBrowser is browser-free: with DSH_BROWSER naming no binary the preflight fails
+// the lane test, it does not skip it.
+func (s *klState) thenNoBrowser() error {
 	missing := filepath.Join(os.TempDir(), "dsh-e2e-no-such-browser")
 	if runtime.GOOS == "windows" {
 		missing += ".exe"
@@ -474,53 +777,6 @@ func (s *klState) whenNoBrowser() error {
 	if err != nil {
 		return err
 	}
-	s.noBrowser = r
-	return nil
-}
-
-func (s *klState) thenLanePassed(list string) error {
-	r := s.lane
-	want := strings.Fields(list)
-	if r.code != 0 {
-		return fmt.Errorf("the lane failed:\n%s", r.describe())
-	}
-	if f, sk := r.top("fail"), r.top("skip"); len(f)+len(sk) != 0 {
-		return fmt.Errorf("lane tests failed %v or skipped %v:\n%s", f, sk, r.describe())
-	}
-	passed := r.top("pass")
-	slices.Sort(passed)
-	ws := slices.Sorted(slices.Values(want))
-	if !slices.Equal(passed, ws) {
-		return fmt.Errorf("the lane passed %v, want each of %v exactly once:\n%s", passed, ws, r.describe())
-	}
-	for _, e := range r.events {
-		if e.Action == "skip" {
-			return fmt.Errorf("the lane skipped %q:\n%s", e.Test, r.describe())
-		}
-	}
-	return nil
-}
-
-func (s *klState) thenControlsFailed() error {
-	if len(s.controls) == 0 {
-		return errors.New("no control build ran")
-	}
-	for _, r := range s.controls {
-		if r.code == 0 {
-			return fmt.Errorf("the control build passed the lane:\n%s", r.describe())
-		}
-		if len(r.top("fail")) == 0 || !strings.Contains(r.output, "--- FAIL: TestLane") {
-			return fmt.Errorf("the control build did not fail a TestLane test (a build failure proves nothing):\n%s", r.describe())
-		}
-		if sk := r.top("skip"); len(sk) != 0 {
-			return fmt.Errorf("the control build skipped %v:\n%s", sk, r.describe())
-		}
-	}
-	return nil
-}
-
-func (s *klState) thenNoBrowserFailed() error {
-	r := s.noBrowser
 	if r.code == 0 || !slices.Equal(r.top("fail"), []string{"TestLaneNetworkCut"}) {
 		return fmt.Errorf("without a browser the lane did not fail TestLaneNetworkCut:\n%s", r.describe())
 	}
@@ -535,24 +791,47 @@ func (s *klState) thenNoBrowserFailed() error {
 	return nil
 }
 
-// klRunLinkFor is the run link the row of a variant's job records: this workflow
-// run's own link under GitHub Actions, else a placeholder Actions job link that is
-// distinct per OS; the rows are judged in a private tree, never committed.
-func klRunLinkFor(variant string) string {
-	job := map[string]string{"Linux": "1", "Windows": "2"}[variant]
-	server, repo, run := os.Getenv("GITHUB_SERVER_URL"), os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_RUN_ID")
-	if server == "https://github.com" && repo != "" && run != "" {
-		return fmt.Sprintf("%s/%s/actions/runs/%s/job/%s", server, repo, run, job)
+// thenProvided runs the lane and its control builds here on a provided DSH_BROWSER
+// (service:chromium, deps: provided). The gate host is browser-free (M3-C-15) and the
+// hosted jobs above are the required proof, so with no provided browser it adds none.
+func (s *klState) thenProvided() error {
+	v := os.Getenv("DSH_BROWSER")
+	if v == "" {
+		fmt.Println("DSH_BROWSER is not provided on this host; the hosted jobs' runs are the lane's proof (M3-C-15)")
+		return nil
 	}
-	return "https://github.com/smartpcr/agent-plugin/actions/runs/1/job/" + job
-}
-
-func (s *klState) commit() string {
-	out, err := exec.Command("git", "-C", s.repo, "rev-parse", "--short", "HEAD").Output()
-	if sha := strings.TrimSpace(string(out)); err == nil && regexp.MustCompile(`^[0-9a-f]{7,40}$`).MatchString(sha) {
-		return sha
+	browser, err := exec.LookPath(v)
+	if err != nil {
+		return fmt.Errorf("DSH_BROWSER=%q is provided but names no runnable browser: %v", v, err)
 	}
-	return "0a1b2c3"
+	tags := append([]string{"scenario"}, s.controls...)
+	runs := make([]*klLaneRun, len(tags))
+	errs := make([]error, len(tags))
+	var wg sync.WaitGroup
+	for i, c := range tags {
+		if i > 0 {
+			c = "scenario," + c
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runs[i], errs[i] = s.klRunLane(c, "^TestLane", browser)
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	lane := runs[0]
+	if lane.code != 0 || len(lane.top("pass")) == 0 || len(lane.top("fail"))+len(lane.top("skip")) != 0 {
+		return fmt.Errorf("the lane on the provided browser did not pass:\n%s", lane.describe())
+	}
+	for _, r := range runs[1:] {
+		if r.code == 0 || len(r.top("fail")) == 0 || len(r.top("skip")) != 0 {
+			return fmt.Errorf("the control build did not fail a TestLane test:\n%s", r.describe())
+		}
+	}
+	return nil
 }
 
 func klRow(variant, leg, evidence, commit, result, link string) string {
@@ -610,44 +889,34 @@ func (s *klState) klWebapp5Tree(rows string) (string, error) {
 	return tmp, os.WriteFile(rec, []byte(strings.Replace(body, klFixtureRow, rows, 1)), 0o644)
 }
 
+// thenRowsReady writes each hosted job's row from that job: its OS, its run's commit,
+// its own job link and a result read from its conclusion.
 func (s *klState) thenRowsReady(leg, evidence, result, cmdline string) error {
 	if strings.Join(klReadyS22, " ") != cmdline {
 		return fmt.Errorf("step names %q, want %q", cmdline, strings.Join(klReadyS22, " "))
 	}
-	switch runtime.GOOS {
-	case "linux":
-		s.own = "Linux"
-	case "windows":
-		s.own = "Windows"
-	default:
-		return fmt.Errorf("no DH-E-WEBAPP-5 row for %s", runtime.GOOS)
-	}
-	ownResult := "failed"
-	if s.lane != nil && s.lane.code == 0 && len(s.lane.top("pass")) > 0 && len(s.lane.top("fail"))+len(s.lane.top("skip")) == 0 {
-		ownResult = "passed"
-	}
-	if ownResult != result {
-		return fmt.Errorf("this runner's lane result reads %s, want %s", ownResult, result)
-	}
-	commit := s.commit()
 	s.rows = map[string]string{}
-	for v := range klRunners {
-		r := result
-		if v == s.own {
-			r = ownResult
+	for v, j := range s.hosted {
+		got := "failed"
+		if j.Conclusion == "success" {
+			got = "passed"
 		}
-		s.rows[v] = klRow(v, leg, evidence, commit, r, klRunLinkFor(v))
+		if got != result {
+			return fmt.Errorf("job %s reads %s, want %s", j.Name, got, result)
+		}
+		s.rows[v] = klRow(v, leg, evidence, s.run.HeadSHA[:7], got, j.HTMLURL)
 	}
 	rows := s.rows["Linux"] + s.rows["Windows"]
-	if p := klRowProblems("## Scenarios\n\n| Scenario | Variant | Venue | Leg | Evidence | Environment | Commit | Result | Artifacts |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" + rows); len(p) != 0 {
-		return fmt.Errorf("the two rows miss the Stage 5.2 form: %q", p)
-	}
 	tree, err := s.klWebapp5Tree(rows)
 	if err != nil {
 		return err
 	}
-	if p := klRowProblems(mustRead(filepath.Join(tree, filepath.FromSlash(klEvidence)))); len(p) != 0 {
-		return fmt.Errorf("the tree's DH-S-22 record misses the Stage 5.2 form: %q", p)
+	rec, err := klRead(filepath.Join(tree, filepath.FromSlash(klEvidence)))
+	if err != nil {
+		return err
+	}
+	if p := klRowProblems(rec); len(p) != 0 {
+		return fmt.Errorf("the hosted jobs' rows miss the Stage 5.2 form: %q", p)
 	}
 	code, stdout, stderr, err := klGate(tree, klReadyS22)
 	if err != nil {
@@ -657,11 +926,6 @@ func (s *klState) thenRowsReady(leg, evidence, result, cmdline string) error {
 		return fmt.Errorf("ready DH-S-22 over both OS rows: exit %d, want 0 and ready\nstdout:\n%sstderr:\n%s", code, stdout, stderr)
 	}
 	return nil
-}
-
-func mustRead(path string) string {
-	s, _ := klRead(path)
-	return s
 }
 
 func (s *klState) thenEitherAlone() error {
@@ -678,18 +942,57 @@ func (s *klState) thenEitherAlone() error {
 		if err != nil {
 			return err
 		}
-		want := "  - DH-E-WEBAPP-5 [" + other + "] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it"
-		if code != 1 || !strings.Contains(stdout, want) || strings.Count(stdout, "DH-E-WEBAPP-5") != 1 {
+		want := "DH-E-WEBAPP-5 [" + other + "] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it"
+		if b := klBlockers(stdout); code != 1 || len(b) != 1 || !strings.HasPrefix(b[0], want) {
 			return fmt.Errorf("ready DH-S-22 over the %s row alone: exit %d, want 1 with the one blocker %q\nstdout:\n%sstderr:\n%s", v, code, want, stdout, stderr)
 		}
 	}
 	return nil
 }
 
-// thenLive is state-relative: the live DH-S-22 record is written only when the stage
-// runs. Once ready exits 0 over it, its DH-E-WEBAPP-5 rows hold the Stage 5.2 form;
-// while it is absent the DH-S-22 entry refuses (M3-DEC-1), so the check is never
-// vacuous by omission.
+// klVerifyLink checks a recorded run link is a passed job of the lane workflow on
+// the variant's hosted image.
+func (s *klState) klVerifyLink(variant, link string) error {
+	m := klActionsLink.FindStringSubmatch(link)
+	if m == nil {
+		return fmt.Errorf("DH-E-WEBAPP-5 [%s]: %q is not an Actions run link", variant, link)
+	}
+	var run klRunInfo
+	if err := s.gh.json(fmt.Sprintf("repos/%s/actions/runs/%s", s.gh.repo, m[1]), &run); err != nil {
+		return err
+	}
+	if run.Path != s.wfRel {
+		return fmt.Errorf("DH-E-WEBAPP-5 [%s]: %s is a run of %q, not of %s", variant, link, run.Path, s.wfRel)
+	}
+	var jobs []klJob
+	if m[2] != "" {
+		var j klJob
+		if err := s.gh.json(fmt.Sprintf("repos/%s/actions/jobs/%s", s.gh.repo, m[2]), &j); err != nil {
+			return err
+		}
+		jobs = []klJob{j}
+	} else {
+		var list struct {
+			Jobs []klJob `json:"jobs"`
+		}
+		if err := s.gh.json(fmt.Sprintf("repos/%s/actions/runs/%s/jobs?per_page=100", s.gh.repo, m[1]), &list); err != nil {
+			return err
+		}
+		jobs = slices.DeleteFunc(list.Jobs, func(j klJob) bool { return klVariantOf(j) != variant })
+	}
+	if len(jobs) != 1 {
+		return fmt.Errorf("DH-E-WEBAPP-5 [%s]: %s names %d %s jobs, want 1", variant, link, len(jobs), klRunners[variant])
+	}
+	if p := klJobProblem(jobs[0], klRunners[variant]); p != "" {
+		return fmt.Errorf("DH-E-WEBAPP-5 [%s]: %s", variant, p)
+	}
+	return nil
+}
+
+// thenLive judges the live DH-S-22 record. It is written when the stage runs, after
+// the DH-S-22 entry holds (M3-DEC-1), so while the record is absent the entry must
+// refuse; once it exists its DH-E-WEBAPP-5 rows must be in the Stage 5.2 form, link
+// passed hosted jobs of the lane, and leave ready with no DH-E-WEBAPP-5 blocker.
 func (s *klState) thenLive() error {
 	rec := filepath.Join(s.repo, filepath.FromSlash(klEvidence))
 	src, err := klRead(rec)
@@ -706,16 +1009,24 @@ func (s *klState) thenLive() error {
 	if err != nil {
 		return err
 	}
-	code, stdout, stderr, err := klGate(s.repo, klReadyS22)
+	if p := klRowProblems(src); len(p) != 0 {
+		return fmt.Errorf("the live DH-S-22 record misses the Stage 5.2 form: %q", p)
+	}
+	for _, r := range klTable(src, "## Scenarios") {
+		if r["scenario"] == "DH-E-WEBAPP-5" {
+			if err := s.klVerifyLink(r["variant"], r["artifacts"]); err != nil {
+				return err
+			}
+		}
+	}
+	_, stdout, _, err := klGate(s.repo, klReadyS22)
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		fmt.Printf("live ready DH-S-22 (exit %d), the stage is still open:\n%s%s", code, stdout, stderr)
-		return nil
-	}
-	if p := klRowProblems(src); len(p) != 0 {
-		return fmt.Errorf("ready exits 0 but the live DH-S-22 record misses the Stage 5.2 form: %q", p)
+	for _, b := range klBlockers(stdout) {
+		if strings.Contains(b, "DH-E-WEBAPP-5") {
+			return fmt.Errorf("ready DH-S-22 over the live record still blocks on DH-E-WEBAPP-5: %s", b)
+		}
 	}
 	return nil
 }
@@ -771,12 +1082,7 @@ func (s *klState) whenFixtureReady(cmdline string) error {
 }
 
 func (s *klState) thenOwesVariant(variant string) error {
-	var blockers []string
-	for _, l := range strings.Split(s.stdout, "\n") {
-		if b, ok := strings.CutPrefix(l, "  - "); ok {
-			blockers = append(blockers, b)
-		}
-	}
+	blockers := klBlockers(s.stdout)
 	want := "DH-E-WEBAPP-5 [" + variant + "] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it"
 	if s.code != 1 || len(blockers) != 1 || !strings.HasPrefix(blockers[0], want) {
 		return fmt.Errorf("ready: exit %d, blockers %q; want exit 1 and the one blocker %q\nstderr:\n%s", s.code, blockers, want, s.stderr)
@@ -834,16 +1140,16 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_keyles
 
 	ctx.Step(`^the committed lane workflow "([^"]*)" with one job per hosted OS "([^"]*)" and "([^"]*)", each exporting the runner's Chrome as DSH_BROWSER$`, s.givenWorkflow)
 	ctx.Step(`^the workflow references no secret, names no environment and grants only "([^"]*)"$`, s.givenKeyless)
-	ctx.Step(`^this runner's Chrome is exported as DSH_BROWSER$`, s.givenBrowser)
-	ctx.Step(`^the lane runs on this runner with no secret and no model key in its environment$`, s.whenLane)
-	ctx.Step(`^the control builds "([^"]*)" run the lane$`, s.whenControls)
-	ctx.Step(`^the lane runs with DSH_BROWSER naming no browser$`, s.whenNoBrowser)
-	ctx.Step(`^every lane test "([^"]*)" passed once and none skipped or failed, so no tripwire fired$`, s.thenLanePassed)
-	ctx.Step(`^each control build failed the lane with a failing TestLane test$`, s.thenControlsFailed)
-	ctx.Step(`^without a browser the lane failed on the browser preflight and skipped nothing$`, s.thenNoBrowserFailed)
-	ctx.Step(`^this runner's DH-E-WEBAPP-5 row and the other OS's row, each leg "([^"]*)", evidence "([^"]*)", result "([^"]*)" with its own run link, make "([^"]*)" exit 0 over the multi_browser tree$`, s.thenRowsReady)
+	ctx.Step(`^the latest completed hosted run of that workflow whose "([^"]*)" tree and workflow file equal this commit's$`, s.givenHostedRun)
+	ctx.Step(`^its jobs, their steps and their logs are read from the GitHub API$`, s.whenReadHosted)
+	ctx.Step(`^the run and both its jobs concluded success, each job on its own fresh GitHub-hosted "([^"]*)" or "([^"]*)" image with the runner's Chrome as DSH_BROWSER and no secret masked in its lane and control steps$`, s.thenHostedPassed)
+	ctx.Step(`^in each job every lane test "([^"]*)" passed once and none skipped or failed, so no tripwire fired$`, s.thenHostedLane)
+	ctx.Step(`^in each job each control build "([^"]*)" failed the lane with a failing TestLane test$`, s.thenHostedControls)
+	ctx.Step(`^here, with DSH_BROWSER naming no browser, the lane fails on the browser preflight and skips nothing$`, s.thenNoBrowser)
+	ctx.Step(`^where DSH_BROWSER is provided here, the lane passes on it and each control build fails it$`, s.thenProvided)
+	ctx.Step(`^the two jobs' DH-E-WEBAPP-5 rows, each leg "([^"]*)", evidence "([^"]*)", result "([^"]*)" with the job's own run link, make "([^"]*)" exit 0 over the multi_browser tree$`, s.thenRowsReady)
 	ctx.Step(`^either OS row alone leaves ready naming the other OS row as owed$`, s.thenEitherAlone)
-	ctx.Step(`^the live DH-S-22 record holds that Linux and Windows row form whenever ready exits 0 over it, and while it is absent the DH-S-22 entry refuses$`, s.thenLive)
+	ctx.Step(`^the live DH-S-22 record, once it exists, holds Linux and Windows rows in that form whose run links are passed jobs of the lane workflow on their own OS and ready names no DH-E-WEBAPP-5 blocker; while it is absent the DH-S-22 entry refuses, so no record precedes it$`, s.thenLive)
 
 	ctx.Step(`^the committed fixture tree "([^"]*)" whose DH-E-WEBAPP-5 obligation has only its "([^"]*)" variant row with leg "([^"]*)"$`, s.givenFixture)
 	ctx.Step(`^"([^"]*)" runs over it$`, s.whenFixtureReady)
