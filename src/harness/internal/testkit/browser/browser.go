@@ -27,6 +27,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 	"github.com/chromedp/chromedp/remote"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -476,9 +477,52 @@ func (b *Browser) Press(text string) error {
 	return chromedp.Do(b.ctx, chromedp.KeyEvent(text))
 }
 
+// PressChord presses chord on whatever has focus, as a person does: its
+// modifiers (Ctrl, Alt, Shift, Meta) held over its one key, a character or
+// Enter, Tab, Escape, Space, Backspace, ArrowDown or ArrowUp ("Shift+Tab",
+// "Ctrl+Enter").
+func (b *Browser) PressChord(chord string) error {
+	parts := strings.Split(chord, "+")
+	key, mods := parts[len(parts)-1], parts[:len(parts)-1]
+	if key == "" && len(parts) > 1 {
+		key, mods = "+", parts[:len(parts)-2]
+	}
+	var opts []chromedp.Modifier
+	for _, m := range mods {
+		switch strings.ToLower(m) {
+		case "ctrl":
+			opts = append(opts, chromedp.ModifierCtrl)
+		case "alt":
+			opts = append(opts, chromedp.ModifierAlt)
+		case "shift":
+			opts = append(opts, chromedp.ModifierShift)
+		case "meta":
+			opts = append(opts, chromedp.ModifierMeta)
+		default:
+			return fmt.Errorf("browser: chord %q: modifier %q", chord, m)
+		}
+	}
+	named := map[string]string{"enter": kb.Enter, "tab": kb.Tab, "escape": kb.Escape, "space": " ", "backspace": kb.Backspace, "arrowdown": kb.ArrowDown, "arrowup": kb.ArrowUp}
+	if k, ok := named[strings.ToLower(key)]; ok {
+		key = k
+	} else if len([]rune(key)) != 1 {
+		return fmt.Errorf("browser: chord %q: key %q", chord, key)
+	} else if !slices.Contains(opts, chromedp.ModifierShift) {
+		key = strings.ToLower(key)
+	}
+	return chromedp.Do(b.ctx, chromedp.KeyEvent(key, chromedp.KeyModifiers(opts...)))
+}
+
 // Text is the visible text of the first element matching sel.
 func (b *Browser) Text(sel string) (string, error) {
 	return chromedp.Run(b.ctx, chromedp.Text(chromedp.CSS(sel)))
+}
+
+// SetViewport sizes the page's viewport to width by height CSS pixels, as a
+// browser window of that size lays the page out (a desktop window, not the
+// headless default).
+func (b *Browser) SetViewport(width, height int64) error {
+	return chromedp.Do(b.ctx, chromedp.EmulateViewport(width, height))
 }
 
 // NewTab opens another page in b's browser, sharing its profile (cookies,
