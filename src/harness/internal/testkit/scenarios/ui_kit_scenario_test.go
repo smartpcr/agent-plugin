@@ -253,8 +253,9 @@ func (p page2) focus(id string) {
 
 // uikit1Open are the parts of DH-E-UIKIT-1 (areas/ui-kit.md, e2e-scenarios.md
 // "The widgets are operable by keyboard alone") this scenario does not prove
-// yet, each with what it waits on. While any is listed the row is recorded
-// skipped with this list as its reason, never passed, and a run that requires
+// yet, each with what it waits on. While any is listed the scenario report's
+// row is skipped with this list as its reason and the bridge's row reads "not
+// run (skipped: " uikit1Summary ")", never passed, and a run that requires
 // DH-E-UIKIT-1 fails (scenario.Main): the steps that are implemented still run
 // and fail the row on any fault.
 var uikit1Open = []string{
@@ -320,7 +321,8 @@ var uikit1Open = []string{
 // widget-table reads.
 //
 // The rest of the row is listed in uikit1Open: while it is not empty, the row
-// is recorded skipped with that list as its reason and stays open.
+// is recorded skipped with that list (uikit1Summary in the bridge's row) as its
+// reason and stays open.
 //
 // Inputs: DSH_SCENARIO_WEB_ARGS (host_web_test.go); DSH_BROWSER (the
 // preflight's browser).
@@ -541,10 +543,19 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 
 	if !t.Failed() && len(uikit1Open) != 0 {
 		reason := "partial, open: " + strings.Join(uikit1Open, "; ")
+		t.Log(reason)
+		// The bridge's row reason is the log of the first skipped test, cut to 200
+		// characters: skipped first, this subtest makes it uikit1Summary alone,
+		// not the parent's log, which opens with the printed launch link.
+		t.Run("open", func(t *testing.T) { t.Skip(uikit1Summary) })
 		scenario.Cause(t, reason)
 		t.Skip(reason)
 	}
 }
+
+// uikit1Summary names uikit1Open's items in fewer than 200 characters, the
+// bridge's cell (bridge_test.go brgCell), so the row lists every one.
+const uikit1Summary = "partial, open: nested layers, k-submit composition, k-copy, a11y tree, narrowed list, blocked-kit dialog"
 
 // requested reports whether b requested a URL containing part since from.
 func requested(b *browser.Browser, from int, part string) bool {
