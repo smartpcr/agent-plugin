@@ -6,3 +6,13 @@ chord drawn as keycaps. */ -}}
 {{- if .Keys}}<kbd class="k-keys">{{range $i, $k := .Keys}}{{if $i}}+{{end}}<kbd>{{$k}}</kbd>{{end}}</kbd>
 {{- else}}{{template "kit/text" $.Unbound}}{{end}}</td></tr>{{end -}}
 </tbody></table>{{end}}
+{{- /* The keymap page (ui.keymap): one form per command, its chord in effect in
+a text field, posted to keys.rebind; Enter in the field or the button saves it. */ -}}
+
+{{define "keyhelp/keymap"}}<section class="k-keymap" id="keymap" aria-labelledby="keymap-title"><h1 id="keymap-title">{{template "kit/text" .Title}}</h1>
+{{- range .Rows}}<form class="k-keymap-row" id="{{.Elem}}" data-command-row="{{.ID}}" method="post" action="/keys" hx-post="/keys" hx-swap="none">
+{{- if $.Token}}<input type="hidden" name="_token" value="{{$.Token}}">{{end -}}
+<input type="hidden" name="command" value="{{.ID}}"><label for="{{.Elem}}-chord">{{template "kit/text" .Label}}</label> <input type="text" class="k-input" id="{{.Elem}}-chord" name="chord" value="{{.Chord}}" autocomplete="off" aria-describedby="keymap-chord">
+{{- /**/ -}}
+<button type="submit" class="k-button" id="{{.Elem}}-save" data-variant="secondary" data-size="small"><span class="k-button-label">{{template "kit/text" $.Save}}</span></button></form>{{end -}}
+<p class="k-hint" id="keymap-chord">{{template "kit/text" .Chord}}</p></section>{{end}}

@@ -3,9 +3,12 @@
 package scenarios
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +43,18 @@ func uicoreHome(t *testing.T) string {
 		}
 	})
 	return filepath.Join(dir, "home")
+}
+
+// uicoreArgs are the arguments of `dsh web` on home with layers: the link is
+// printed, not opened (s19NoOpen), and the listener is an ephemeral port of its
+// own (--port 0), so a host already on the default port cannot take the run.
+func uicoreArgs(t *testing.T, home string, layers ...string) []string {
+	t.Helper()
+	args := []string{"--home", home}
+	for _, l := range append(layers, writeLayer(t, s19NoOpen)) {
+		args = append(args, "--layer", l)
+	}
+	return append(args, "web", "--port", "0")
 }
 
 // uicore1Layer inserts the testhook feature ui.testkit-feature (a nav item and
@@ -78,7 +93,7 @@ func TestFeatureLeavesAndReturnsLive(t *testing.T) {
 	bin := dshBinary(t, "testhook")
 	home := uicoreHome(t)
 	layer := writeLayer(t, uicore1Layer(false))
-	host := startDshOnTerminal(t, nil, bin, "--home", home, "--layer", layer, "--layer", writeLayer(t, s19NoOpen), "web")
+	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, layer)...)
 	drive.signIn(t, host.waitFor(t, uicoreBound, "readiness with a launch token", human6Link))
 	b := drive.active(t)
 
@@ -129,6 +144,230 @@ func TestFeatureLeavesAndReturnsLive(t *testing.T) {
 				leg.name, kept, now, url, h, hist)
 		}
 	}
+	if v := drive.violations(); len(v) > 0 {
+		t.Errorf("policy violations: %q", v)
+	}
+}
+
+// uicore3Note and the answers are the replay's: the first send's turn reads the
+// note (approved once) and answers uicore3First; the send after the rebinding
+// answers uicore3Second.
+const (
+	uicore3Note   = "keyboard hello"
+	uicore3First  = "The note says keyboard hello."
+	uicore3Second = "Sent by the rebound chord."
+	uicore3Chord  = "Alt+Enter"
+)
+
+// uicore3Ready is the expression true when the session page's composer is
+// upgraded and its live stream open.
+const uicore3Ready = `/^\/sessions\/ses_/.test(location.pathname) && !!document.querySelector('dsh-composer[data-ready="yes"] #composer-text') && document.querySelector('#ui-state')?.dataset.state === 'live'`
+
+// uicore3Shows is the expression true when the transcript shows text.
+func uicore3Shows(text string) string {
+	return `(document.querySelector('#transcript')?.textContent || '').includes(` + jsString(text) + `)`
+}
+
+// uicore3Layers are UICORE-3's layers over work: llm.replay over the recording
+// in scenario, offered by the conversation commands as the sessions' one
+// route, the file tools with the read tool asking once, and the directory
+// chooser rooted at work.
+func uicore3Layers(t *testing.T, work, scenario string) []string {
+	t.Helper()
+	locks, requests := filepath.Join(work, "locks"), filepath.Join(work, "requests")
+	for _, d := range []string{locks, requests} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replay := "- insert:\n    - id: replay\n      name: llm.replay\n      config:\n" +
+		"        scenario: " + strconv.Quote(scenario) + "\n        mode: replay\n" +
+		"        route: \"replay\"\n        model: \"replay\"\n        requests: " + strconv.Quote(requests) + "\n"
+	tools := "- insert:\n" +
+		"    - id: fs.local\n      name: fs.local\n      config:\n        lockDir: " + strconv.Quote(locks) + "\n" +
+		"    - id: sandbox.policy\n      name: sandbox.policy\n      config:\n        defaultMode: workspace-write\n" +
+		"    - id: fs.ops\n      name: fs.ops\n    - id: fs.tools\n      name: fs.tools\n" +
+		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n" +
+		"- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n" +
+		"- id: host.conversation\n  merge:\n    route: replay\n    models: [replay]\n"
+	return []string{writeLayer(t, replay), writeLayer(t, tools)}
+}
+
+// uicore3Tab presses Tab, as a person moves focus, until the focused element
+// a satisfies the expression pred, and fails t when a full pass never does.
+func uicore3Tab(t *testing.T, b *browser.Browser, what, pred string) {
+	t.Helper()
+	for i := 0; i < 400; i++ {
+		ok, err := browser.Eval[bool](b, `(() => { const a = document.activeElement; try { return !!a && !!(`+pred+`); } catch (_) { return false; } })()`)
+		if err == nil && ok {
+			return
+		}
+		if err := b.PressChord("Tab"); err != nil {
+			t.Fatalf("Tab towards %s: %v", what, err)
+		}
+	}
+	focused, _ := browser.Eval[string](b, `document.activeElement ? document.activeElement.outerHTML.slice(0, 200) : ''`)
+	dbg, _ := browser.Eval[string](b, `JSON.stringify({width: innerWidth, nav: getComputedStyle(document.querySelector('#nav') || document.body).display, inert: [...document.querySelectorAll('[inert]')].map((e) => e.id)})`)
+	t.Fatalf("Tab never reaches %s; focus is on %s; %s", what, focused, dbg)
+}
+
+// uicore3Model selects the session's model from the open page with its form
+// token (PUT /sessions/{sid}/model): the web product mounts no model picker
+// yet, so the replay's model is the session's through the route's own request.
+func uicore3Model(t *testing.T, b *browser.Browser, path string) {
+	t.Helper()
+	if _, err := browser.Eval[bool](b, `(() => {
+  window.uicore3Status = undefined;
+  const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
+  const body = new URLSearchParams({_token: h['X-DSH-Token'] || '', route: 'replay', model: 'replay'});
+  fetch(`+jsString(path+"/model")+`, {method: 'PUT', headers: Object.assign({'HX-Request': 'true'}, h), credentials: 'same-origin', body})
+    .then((r) => { window.uicore3Status = r.status; }, () => { window.uicore3Status = -1; });
+  return true;
+})()`); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, uicoreBound, "the model selection", func() bool {
+		ok, err := browser.Eval[bool](b, `window.uicore3Status !== undefined`)
+		return err == nil && ok
+	})
+	if st, err := browser.Eval[float64](b, `window.uicore3Status`); err != nil || st != 200 {
+		t.Fatalf("select the replay model: status %v (%v), want 200", st, err)
+	}
+}
+
+// TestKeyboardOnlyRoundTrip: every action of the round trip is reachable by
+// keyboard alone, and a rebound shortcut works after a reload (areas/ui-core.md
+// DH-E-UICORE-3; impl.md 22.6).
+//
+// Given the testhook dsh on a fresh temporary home, profile web, the replay
+// provider answering, the file tools over a folder holding note.txt with read
+// asking once, and headless Chromium signed in through the printed link, when
+// the driver sends keys only (Tab to move focus, Enter to activate, text, and
+// chords): it adds the folder as a workspace from the directory chooser,
+// creates a session from the workspace's "new session" button, sends a
+// message with Ctrl+Enter, approves the read once, rebinds "send" to
+// Alt+Enter on the keymap page, reloads the session and sends again, then
+// every step succeeds: the session opens, the first answer arrives after the
+// approval, the keymap holds Alt+Enter, Ctrl+Enter no longer sends and
+// Alt+Enter does, and the page records no policy violation. The session's model
+// is selected through its route from the page (no model picker is mounted).
+// Cleanup: the host is stopped and the home deleted.
+//
+// Inputs: DSH_BROWSER, the preflight's Chromium.
+//
+//dsh:scenario DH-E-UICORE-3
+func TestKeyboardOnlyRoundTrip(t *testing.T) {
+	drive := newChromium(t)
+	bin := dshBinary(t, "testhook")
+	home := uicoreHome(t)
+	work := filepath.Join(filepath.Dir(home), "work")
+	wd, scenario := filepath.Join(work, "proj"), filepath.Join(work, "recording")
+	for _, d := range []string{wd, scenario} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wd, "note.txt"), []byte(uicore3Note+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := newFS3Replay("uicore3")
+	rec.step(map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": "call_uicore3_1", "name": "read", "args": map[string]any{"file_path": "note.txt"}}})
+	rec.step(map[string]any{"kind": "text", "text": map[string]any{"text": uicore3First}})
+	rec.step(map[string]any{"kind": "text", "text": map[string]any{"text": uicore3Second}})
+	if err := os.WriteFile(filepath.Join(scenario, "session.jsonl"), []byte(strings.Join(rec.lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, scenario)...)...)
+	link := host.waitFor(t, uicoreBound, "readiness with a launch token", human6Link)
+	drive.signIn(t, link)
+	origin := originOf(link)
+	b := drive.active(t)
+	// A desktop window: below 768 px the navigation is a drawer.
+	if err := b.SetViewport(1600, 1000); err != nil {
+		t.Fatal(err)
+	}
+	until := func(what, expr string) {
+		t.Helper()
+		waitUntil(t, uicoreBound, what, func() bool {
+			ok, err := browser.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
+			return err == nil && ok
+		})
+	}
+	press := func(chord string) {
+		t.Helper()
+		if err := b.PressChord(chord); err != nil {
+			t.Fatalf("press %s: %v", chord, err)
+		}
+	}
+	typeText := func(text string) {
+		t.Helper()
+		if err := b.Press(text); err != nil {
+			t.Fatalf("type %q: %v", text, err)
+		}
+	}
+
+	// The workspace: the chooser's "add" button, by Tab and Enter.
+	if err := b.Navigate(origin + "/directories/choose?path=" + url.QueryEscape(wd)); err != nil {
+		t.Fatalf("open the chooser: %v", err)
+	}
+	until("the chooser and the live stream", `!!document.querySelector('#dirpick-add-button') && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	uicore3Tab(t, b, "the chooser's add button", `a.id === 'dirpick-add-button'`)
+	press("Enter")
+	group := `[...document.querySelectorAll('#nav .nav-group')].find((g) => g.querySelector('.nav-group-title')?.textContent.trim() === 'proj')`
+	until("the workspace in #nav", `!!`+group+`?.querySelector('form.nav-new button')`)
+
+	// The session: the workspace's "new session" button.
+	uicore3Tab(t, b, "the workspace's new-session button", `a.matches('form.nav-new button') && (`+group+`).contains(a)`)
+	press("Enter")
+	until("the new session's page", uicore3Ready)
+	var path string
+	drive.eval(t, `location.pathname`, &path)
+	uicore3Model(t, b, path)
+
+	// The first send, by the default chord, and the approval.
+	uicore3Tab(t, b, "the composer", `a.id === 'composer-text'`)
+	typeText("What does the note say?")
+	press("Ctrl+Enter")
+	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
+	until("the inline approval", `!!document.querySelector('`+pending+`')`)
+	uicore3Tab(t, b, "the approval's allow-once button", `a.matches('`+pending+`')`)
+	press("Enter")
+	until("the answer after the approval", uicore3Shows(uicore3First))
+
+	// The rebinding, on the keymap page: select the chord field's text, type
+	// the new chord over it, Enter.
+	if err := b.Navigate(origin + "/ui/keymap"); err != nil {
+		t.Fatalf("open the keymap page: %v", err)
+	}
+	until("the keymap page and the live stream", `!!document.querySelector('#keymap-composer-send-chord') && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	uicore3Tab(t, b, "the send command's chord field", `a.id === 'keymap-composer-send-chord'`)
+	press("Ctrl+A")
+	typeText(uicore3Chord)
+	press("Enter")
+	bound := `(JSON.parse(document.getElementById('ui-keys')?.textContent || '{}').commands || []).find((c) => c.id === 'composer.send')?.chord === ` + jsString(uicore3Chord)
+	until("the rebinding in the page's keymap", bound)
+
+	// After a reload the new chord sends and the old one no longer does.
+	if err := b.Navigate(origin + path); err != nil {
+		t.Fatalf("open the session again: %v", err)
+	}
+	if err := b.Reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	until("the session after the reload", uicore3Ready+` && `+bound)
+	uicore3Tab(t, b, "the composer after the reload", `a.id === 'composer-text'`)
+	const second = "Send this with the new chord."
+	typeText(second)
+	press("Ctrl+Enter")
+	time.Sleep(1500 * time.Millisecond)
+	var sent bool
+	drive.eval(t, uicore3Shows(second), &sent)
+	if sent {
+		t.Fatalf("Ctrl+Enter still sends after send was rebound to %s", uicore3Chord)
+	}
+	press(uicore3Chord)
+	until("the message the rebound chord sent", uicore3Shows(second))
+	until("the answer to it", uicore3Shows(uicore3Second))
 	if v := drive.violations(); len(v) > 0 {
 		t.Errorf("policy violations: %q", v)
 	}
