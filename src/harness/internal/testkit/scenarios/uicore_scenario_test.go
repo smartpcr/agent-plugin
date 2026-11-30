@@ -3,6 +3,10 @@
 package scenarios
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -148,6 +152,253 @@ func TestFeatureLeavesAndReturnsLive(t *testing.T) {
 	}
 }
 
+// uicore2 are DH-E-UICORE-2's layout and interruption inputs (implementation-plan
+// Stage 5.6): a 1600 px window, #main at scrollTop 1200, the aside 420 px wide,
+// nav on its 56 px rail, each read back within 1 px; offline for 5 s.
+const (
+	uicore2Width   = 1600
+	uicore2Height  = 1000
+	uicore2Scroll  = 1200
+	uicore2Aside   = 420
+	uicore2Rail    = 56
+	uicore2Within  = 1.0
+	uicore2Offline = 5 * time.Second
+	uicore2Lines   = 400
+)
+
+// uicore2Splitter and uicore2Collapse are the frame's own controls the Given
+// uses: the aside's splitter and the control folding nav to its rail (not the
+// k-dock drawer opener, which exists only below 768 px).
+const (
+	uicore2Splitter = `#aside [role="separator"], [role="separator"][aria-controls="aside"]`
+	uicore2Collapse = `[aria-controls="nav"][aria-expanded="true"]:not(.frame-drawer-open)`
+)
+
+// uicore2Read is the three layout values, the stream state and the window as
+// the page reads them, as JSON.
+const uicore2Read = `JSON.stringify((() => {
+  const m = document.querySelector('#main'), a = document.querySelector('#aside'), n = document.querySelector('#nav');
+  return { state: document.querySelector('#ui-state')?.dataset.state || '',
+    scroll: m ? m.scrollTop : -1, scrollMax: m ? m.scrollHeight - m.clientHeight : -1,
+    aside: a ? a.getBoundingClientRect().width : -1, nav: n ? n.getBoundingClientRect().width : -1,
+    rail: document.body.dataset.nav === 'rail', width: innerWidth };
+})())`
+
+// uicore2Layout is one reading of uicore2Read.
+type uicore2Layout struct {
+	State     string  `json:"state"`
+	Scroll    float64 `json:"scroll"`
+	ScrollMax float64 `json:"scrollMax"`
+	Aside     float64 `json:"aside"`
+	Nav       float64 `json:"nav"`
+	Rail      bool    `json:"rail"`
+	Width     float64 `json:"width"`
+}
+
+func uicore2Reading(t *testing.T, b *browser.Browser) uicore2Layout {
+	t.Helper()
+	raw, err := browser.Eval[string](b, uicore2Read)
+	var l uicore2Layout
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &l)
+	}
+	if err != nil {
+		t.Fatalf("reading the layout through the driver: %v", err)
+	}
+	return l
+}
+
+// uicore2Record logs the reading of step as the run's evidence and fails t,
+// naming the value read, the value expected and the step, for each value out
+// of bounds; withScroll is false for the second profile, which asserts the
+// panes only.
+func uicore2Record(t *testing.T, step string, l uicore2Layout, withScroll bool) {
+	t.Helper()
+	t.Logf("evidence: DH-E-UICORE-2 %s: state %s; #main.scrollTop %.1f (max %.1f); aside width %.1f; nav width %.1f (rail %v); window %.0f px",
+		step, l.State, l.Scroll, l.ScrollMax, l.Aside, l.Nav, l.Rail, l.Width)
+	if l.State != "live" {
+		t.Errorf("%s: the stream state reads %q, want %q (connected)", step, l.State, "live")
+	}
+	if withScroll && math.Abs(l.Scroll-uicore2Scroll) > uicore2Within {
+		t.Errorf("%s: #main.scrollTop reads %.1f, want %d within %.0f px (scrollHeight-clientHeight %.1f)", step, l.Scroll, uicore2Scroll, uicore2Within, l.ScrollMax)
+	}
+	if math.Abs(l.Aside-uicore2Aside) > uicore2Within {
+		t.Errorf("%s: the aside's width reads %.1f px, want %d within %.0f px", step, l.Aside, uicore2Aside, uicore2Within)
+	}
+	if !l.Rail || math.Abs(l.Nav-uicore2Rail) > uicore2Within {
+		t.Errorf("%s: nav reads %.1f px wide (rail %v), want the %d px rail", step, l.Nav, l.Rail, uicore2Rail)
+	}
+}
+
+// uicore2Owed is logged when the product lacks a control the Given needs.
+func uicore2Owed(t *testing.T, what string) {
+	t.Helper()
+	t.Logf("OWED (DH-E-UICORE-2): %s", what)
+	t.Errorf("Given: %s", what)
+}
+
+// TestReconnectKeepsScrollAndPaneSizes: a page keeps its scroll position, pane
+// sizes and collapsed nav through an offline spell and through a sign-out from
+// a second profile followed by a sign-in and a reload, and the second profile
+// shows the same panes (areas/ui-core.md DH-E-UICORE-2; impl.md 22.6;
+// DH-D-UICORE-3, DH-D-UICORE-5).
+//
+// Given the testhook dsh on a fresh temporary home, profile web, the replay
+// provider answering with a long reply, and headless Chromium at 1600 x 1000
+// signed in through the printed link on that session, when the driver scrolls
+// #main to 1200, resizes the aside with its splitter to 420 px and folds nav
+// to its rail with the frame's control, reads the baseline, then (1) sets the
+// browser offline for 5 s and online again, and (2) from a second profile
+// signed in through a fresh link revokes every browser, signs the first in
+// again through another link and reloads the session, then after each the
+// stream state is live, #main.scrollTop is 1200 within 1 px, the aside 420 px
+// within 1 px and nav the 56 px rail; and (3) the second profile, signed in
+// again, shows nav on the rail and the aside at 420 px. Every reading is logged
+// as an evidence: line; a reading out of bounds fails the test naming the value
+// read, the value expected and the step. A Given control the product does not
+// draw is logged OWED and fails the test; the interruptions still run and are
+// read. Cleanup: the host is stopped, the home and both profiles deleted.
+//
+// Inputs: DSH_BROWSER, the preflight's Chromium.
+//
+//dsh:scenario DH-E-UICORE-2
+func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
+	drive := newChromium(t)
+	bin := dshBinary(t, "testhook")
+	home := uicoreHome(t)
+	work := filepath.Join(filepath.Dir(home), "work")
+	wd, scenario := filepath.Join(work, "proj"), filepath.Join(work, "recording")
+	for _, d := range []string{wd, scenario} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var long strings.Builder
+	for i := 1; i <= uicore2Lines; i++ {
+		fmt.Fprintf(&long, "Line %d of the long replay answer.\n\n", i)
+	}
+	last := fmt.Sprintf("Line %d of the long replay answer.", uicore2Lines)
+	rec := newFS3Replay("uicore2")
+	rec.step(map[string]any{"kind": "text", "text": map[string]any{"text": long.String()}})
+	if err := os.WriteFile(filepath.Join(scenario, "session.jsonl"), []byte(strings.Join(rec.lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, scenario)...)...)
+	link := host.waitFor(t, uicoreBound, "readiness with a launch token", human6Link)
+	wh := &webHost{dshHost: host, home: home, link: link}
+	seen := []string{link}
+	fresh := func() string {
+		t.Helper()
+		mustControl(t, oneRecord(t, home).Socket, "launch.open", map[string]any{"print": true})
+		l := wh.nextLink(t, seen...)
+		seen = append(seen, l)
+		return l
+	}
+	origin := drive.signIn(t, link)
+	b := drive.active(t)
+	if err := b.SetViewport(uicore2Width, uicore2Height); err != nil {
+		t.Fatal(err)
+	}
+	until := func(b *browser.Browser, what, expr string) {
+		t.Helper()
+		waitUntil(t, uicoreBound, what, func() bool {
+			ok, err := browser.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
+			return err == nil && ok
+		})
+	}
+	sid := drive.newSession(t, origin, wd)
+	path := "/sessions/" + sid
+	uicoreModel(t, b, path)
+	drive.prompt(t, "Tell the long story.")
+	until(b, "the long reply and the live stream", uicore3Shows(last)+` && `+uiconvLive)
+
+	// The Given, through the driver: the frame's controls, then the scroll.
+	if ok, _ := browser.Eval[bool](b, `!!document.querySelector(`+jsString(uicore2Collapse)+`)`); ok {
+		if err := b.Click(uicore2Collapse); err != nil {
+			t.Fatalf("folding nav to its rail: %v", err)
+		}
+		until(b, "nav on its rail", `document.body.dataset.nav === 'rail'`)
+	} else {
+		uicore2Owed(t, "the page draws no control folding nav to its rail ("+uicore2Collapse+"), and no stored frame preference reaches <body> (shell.Look.Dock is never set)")
+	}
+	if ok, _ := browser.Eval[bool](b, `!!document.querySelector(`+jsString(uicore2Splitter)+`)`); ok {
+		if _, err := browser.Eval[bool](b, `(document.querySelector(`+jsString(uicore2Splitter)+`).focus(), true)`); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 400 && math.Abs(uicore2Reading(t, b).Aside-uicore2Aside) > uicore2Within; i++ {
+			key := "ArrowLeft"
+			if uicore2Reading(t, b).Aside > uicore2Aside {
+				key = "ArrowRight"
+			}
+			if err := b.PressChord(key); err != nil {
+				t.Fatalf("moving the aside's splitter: %v", err)
+			}
+		}
+	} else {
+		uicore2Owed(t, "the page draws no splitter for the aside ("+uicore2Splitter+"), so it cannot be resized to 420 px")
+	}
+	var set float64
+	drive.eval(t, `(() => { const m = document.querySelector('#main'); if (!m) return -1; m.scrollTop = `+strconv.Itoa(uicore2Scroll)+`; return m.scrollTop; })()`, &set)
+	if math.Abs(set-uicore2Scroll) > uicore2Within {
+		uicore2Owed(t, fmt.Sprintf("#main.scrollTop reads %.1f after the driver set %d: #main is not the page's scrolling region", set, uicore2Scroll))
+	}
+	uicore2Record(t, "baseline", uicore2Reading(t, b), true)
+
+	// (1) Offline for 5 s, then online.
+	if err := b.SetOffline(true); err != nil {
+		t.Fatalf("setting the browser offline: %v", err)
+	}
+	until(b, "the offline state", `document.querySelector('#ui-state')?.dataset.state === 'offline'`)
+	time.Sleep(uicore2Offline)
+	if err := b.SetOffline(false); err != nil {
+		t.Fatalf("setting the browser online: %v", err)
+	}
+	until(b, "the stream connected after going online", uiconvLive)
+	uicore2Record(t, "offline 5 s then online", uicore2Reading(t, b), true)
+
+	// (2) A second profile revokes every browser; the first signs in again and reloads.
+	second := drive.start(t, "second")
+	if err := second.SetViewport(uicore2Width, uicore2Height); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Navigate(fresh()); err != nil {
+		t.Fatalf("the second profile opening a fresh link: %v", err)
+	}
+	until(second, "the second profile signed in (a page with its form token)", `document.body && document.body.getAttribute('hx-headers')`)
+	if code, err := browser.Eval[int](second, fmt.Sprintf(chromiumPost, jsString("/auth/revoke-all"), jsString(""))); err != nil || code != http.StatusNoContent {
+		t.Fatalf("the second profile signing the browsers out (revoke-all): %d %v, want 204", code, err)
+	}
+	waitUntil(t, uicoreBound, "the first profile's stream ended by the sign-out", func() bool {
+		st, err := browser.Eval[string](b, `document.querySelector('#ui-state')?.dataset.state || ''`)
+		return err == nil && st != "live"
+	})
+	if err := b.Navigate(fresh()); err != nil {
+		t.Fatalf("signing the first profile in again: %v", err)
+	}
+	if err := b.Navigate(origin + path); err != nil {
+		t.Fatalf("opening the session again: %v", err)
+	}
+	if err := b.Reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	until(b, "the session after sign-in and reload", uicore3Shows(last)+` && `+uiconvLive)
+	uicore2Record(t, "sign-out from a second profile, sign-in and reload", uicore2Reading(t, b), true)
+
+	// (3) The second profile, signed in again, shows the same panes.
+	if err := second.Navigate(fresh()); err != nil {
+		t.Fatalf("signing the second profile in again: %v", err)
+	}
+	if err := second.Navigate(origin + path); err != nil {
+		t.Fatalf("the second profile opening the session: %v", err)
+	}
+	until(second, "the session in the second profile", uicore3Shows(last)+` && `+uiconvLive)
+	uicore2Record(t, "second profile", uicore2Reading(t, second), false)
+
+	if v := drive.violations(); len(v) > 0 {
+		t.Errorf("policy violations: %q", v)
+	}
+}
+
 // uicore3Note and the answers are the replay's: the first send's turn reads the
 // note (approved once) and answers uicore3First; the send after the rebinding
 // answers uicore3Second.
@@ -228,6 +479,13 @@ const uicore3ModelOwed = "OWED (DH-E-UICORE-3): the session's model is selected 
 func uicore3Model(t *testing.T, b *browser.Browser, path string) {
 	t.Helper()
 	t.Log(uicore3ModelOwed)
+	uicoreModel(t, b, path)
+}
+
+// uicoreModel selects the replay model for the session at path from the open
+// page b with its form token (PUT /sessions/{sid}/model).
+func uicoreModel(t *testing.T, b *browser.Browser, path string) {
+	t.Helper()
 	if _, err := browser.Eval[bool](b, `(() => {
   window.uicore3Status = undefined;
   const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');

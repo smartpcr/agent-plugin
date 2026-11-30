@@ -546,6 +546,23 @@ func (b *Browser) SetViewport(width, height int64) error {
 	return chromedp.Do(b.ctx, chromedp.EmulateViewport(width, height))
 }
 
+// SetOffline takes b's page off the network or back on, as a person pulling
+// the cable does: every request fails while offline, and navigator.onLine and
+// the window's offline and online events follow.
+func (b *Browser) SetOffline(offline bool) error {
+	return chromedp.Do(b.ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		rule := []*network.Conditions{{Offline: offline, DownloadThroughput: -1, UploadThroughput: -1}}
+		if !offline {
+			rule = []*network.Conditions{}
+		}
+		if _, err := cdp.Call(ctx, t, network.EmulateNetworkConditionsByRule, network.EmulateNetworkConditionsByRuleParams{MatchedNetworkConditions: rule}); err != nil {
+			return err
+		}
+		_, err := cdp.Call(ctx, t, network.OverrideNetworkState, network.OverrideNetworkStateParams{Offline: offline, DownloadThroughput: -1, UploadThroughput: -1})
+		return err
+	}))
+}
+
 // NewTab opens another page in b's browser, sharing its profile (cookies,
 // cache), with a recorder of its own. Closing the tab leaves b running;
 // closing b ends every tab.
