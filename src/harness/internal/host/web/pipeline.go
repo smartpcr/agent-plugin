@@ -104,6 +104,8 @@ type Tab interface {
 type Tabs interface {
 	// Tab is the known tab id of p; false for an unknown id or another principal's.
 	Tab(id string, p access.Principal) (Tab, bool)
+	// NewTab mints a tab for p, at the first render of a page.
+	NewTab(p access.Principal) Tab
 }
 
 // ErrNoTab is Watch's error on a request whose tab the host does not know.
@@ -158,6 +160,22 @@ type Request struct {
 
 // tabID is the tab the request names: the tab header, else the tab= query.
 func (rq *Request) tabID() string { return tabOf(rq.http) }
+
+// pageTab is the tab a page's document carries: the one the request names when
+// the table knows it for the request's peer, else one minted there, so the
+// page's first stream finds a known tab rather than a reset (architecture.md,
+// stream.Tab: minted into the page layout at first render). Without a table or
+// a peer it is the named id, and the layout mints its own.
+func (rq *Request) pageTab() string {
+	id := rq.tabID()
+	if rq.tabs == nil || rq.peer == nil {
+		return id
+	}
+	if _, ok := (*rq.tabs).Tab(id, rq.Principal()); ok && id != "" {
+		return id
+	}
+	return (*rq.tabs).NewTab(rq.Principal()).ID()
+}
 
 // Tab is the request's browser tab; never nil. Without a known tab of the
 // request's principal its Watch fails with ErrNoTab.
@@ -787,6 +805,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page && !env.Partial {
 			p := v.page
 			p.Main = html
+			env.Tab = rq.pageTab()
 			var b bytes.Buffer
 			var lctx context.Context
 			lctx, d = withDelivery(rq.ctx)

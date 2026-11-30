@@ -325,6 +325,8 @@ func (w webTabs) Tab(id string, p access.Principal) (web.Tab, bool) {
 	return t, true
 }
 
+func (w webTabs) NewTab(p access.Principal) web.Tab { return w.h.NewTab(p) }
+
 // Component is host.stream: it provides the hub under Key, beside the route table
 // its stream routes join and the access service that checks every subscription.
 // It installs the hub's tabs on the route table, so rq.Tab reaches them, feeds

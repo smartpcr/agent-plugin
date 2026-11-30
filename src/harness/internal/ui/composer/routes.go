@@ -64,14 +64,18 @@ type routes struct {
 // NewForm is the composer of the request's session for its principal: the
 // stored draft, or a new one with a fresh request id, and the turn it runs.
 func NewForm(rq *web.Request, s *Store, status Status) (Form, error) {
-	id := session.ID(rq.Session("sid"))
-	d, err := s.Get(rq.Context(), rq.Principal(), id)
+	return formOf(rq.Context(), s, status, rq.Principal(), rq.Peer().FormToken(), session.ID(rq.Session("sid")))
+}
+
+// formOf is the composer of session id for who, whose form token is token.
+func formOf(ctx context.Context, s *Store, status Status, who access.Principal, token string, id session.ID) (Form, error) {
+	d, err := s.Get(ctx, who, id)
 	if err != nil {
 		return Form{}, err
 	}
-	f := Form{Session: id, Token: rq.Peer().FormToken(), Draft: d, ContinueID: MintRequestID()}
+	f := Form{Session: id, Token: token, Draft: d, ContinueID: MintRequestID()}
 	if status != nil {
-		f.Running, f.Waiting = status(rq.Context(), id)
+		f.Running, f.Waiting = status(ctx, id)
 	}
 	return f, nil
 }

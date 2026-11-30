@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"html/template"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
@@ -55,6 +57,24 @@ func Island() shell.Island {
 // island is not registered there.
 func Element(ctx context.Context, sh shell.Shell, env ui.Req, f Form) ui.SafeHTML {
 	return sh.RenderIsland(ctx, env, Tag, shell.Scope{Session: string(f.Session), Data: f})
+}
+
+// Seat is the composer's place beneath a session page's view (shell.RegionMain),
+// after the interaction region: the request's principal's draft of the page's
+// session drawn as Element. A page of no session draws none.
+func Seat(s *Store, status Status, sh shell.Shell) shell.Contribution {
+	return shell.Contribution{Region: shell.RegionMain, ID: Name, Order: 20,
+		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			if sc.Session == "" {
+				return ui.SafeHTML{}, nil
+			}
+			who := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
+			f, err := formOf(ctx, s, status, who, rq.FormToken, session.ID(sc.Session))
+			if err != nil {
+				return ui.SafeHTML{}, err
+			}
+			return Element(ctx, sh, rq, f), nil
+		}}
 }
 
 var elementView = ui.Register[ui.SafeHTML]("composer/element", template.Must(ui.Template("composer.element").Parse(

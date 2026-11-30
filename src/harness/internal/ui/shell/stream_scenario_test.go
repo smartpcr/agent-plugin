@@ -396,6 +396,9 @@ func TestStreamScriptInABrowser(t *testing.T) {
 	// after the fault refetches #main and is live, the draft kept.
 	t.Run("reset fails", func(t *testing.T) {
 		srv, f, _ := serve(t)
+		// Every stream opens with a reset: the page's own tab is known to the
+		// hub, so the reset is the fault's, not the hub's.
+		f.set("reset")
 		f.mu.Lock()
 		f.refetch = http.StatusServiceUnavailable
 		f.mu.Unlock()

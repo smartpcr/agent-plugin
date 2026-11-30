@@ -32,8 +32,8 @@ var Commands = []keys.Command{
 // Component is ui.composer: it opens the draft store over the home database,
 // provides it under Key and, as the session routes' drafts, under
 // sessions.DraftsKey, registers Commands on ui.keys, composer.view,
-// composer.draft and composer.module on host.web, and the island <dsh-composer>
-// on ui.shell. A running turn is read from the live agents.
+// composer.draft and composer.module on host.web, the island <dsh-composer>
+// and its Seat on ui.shell. A running turn is read from the live agents.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	db, err := kv.DBKey.Get(ctx)
 	if err != nil {
@@ -71,6 +71,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	if err := sh.AddIsland(ctx, Island()); err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, Seat(s, status, sh)); err != nil {
 		return err
 	}
 	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {

@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,7 +187,7 @@ func laneText(id, text string) vocab.Message {
 }
 
 func laneRead(id, call, path string) vocab.Message {
-	args, _ := json.Marshal(map[string]string{"path": path})
+	args, _ := json.Marshal(map[string]string{"file_path": path})
 	m, err := vocab.RestoreMessage(id, vocab.RoleAssistant, nil, vocab.ToolUseBlock(call, "read", args))
 	if err != nil {
 		panic(err)
@@ -262,12 +263,16 @@ func (p *laneProxy) Opened() int {
 	return p.opened
 }
 
-// Cut ends every open live stream mid-response, as a dropped connection does.
+// Cut ends every open live stream at a frame boundary, as a connection lost
+// between events does: the page sees its stream end and reconnects. The proxy
+// ends the response whole, so the browser logs no transport error a real cut
+// would add on top of what the page does.
 func (p *laneProxy) Cut() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	n := len(p.streams)
 	for s := range p.streams {
+		s.cut.Store(true)
 		_ = s.rc.Close()
 		delete(p.streams, s)
 	}
@@ -282,9 +287,18 @@ type laneStream struct {
 	dropped bool
 	in, out []byte
 	err     error
+	cut     atomic.Bool
 }
 
 func (s *laneStream) Read(p []byte) (int, error) {
+	n, err := s.read(p)
+	if err != nil && s.cut.Load() {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (s *laneStream) read(p []byte) (int, error) {
 	if s.drop == nil {
 		return s.rc.Read(p)
 	}
@@ -316,24 +330,35 @@ func (s *laneStream) Read(p []byte) (int, error) {
 
 func (s *laneStream) Close() error { return s.rc.Close() }
 
+// composerReady is the expression true when the composer island is upgraded
+// and the live stream is open. It scrolls the composer into view first, as a
+// person does before typing: an island upgrades only once it is on screen, and
+// a long transcript puts the composer below the fold.
+const composerReady = `(document.querySelector('dsh-composer')?.scrollIntoView({block: 'end'}), !!document.querySelector('dsh-composer[data-ready="yes"] #composer-text') && document.querySelector('#ui-state')?.dataset.state === 'live')`
+
 // open navigates to the lane session's page and waits for its composer.
 func (r *laneRun) open(t *testing.T) {
 	t.Helper()
 	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession); err != nil {
 		t.Fatalf("open the session: %v", err)
 	}
-	r.waitFor(t, "the composer and the live stream", `!!document.querySelector('#composer-text') && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	r.waitFor(t, "the composer and the live stream", composerReady)
 }
 
-// send types text into the composer and submits it.
+// send types text into the composer, submits it and waits for the page the
+// send lands on, so what follows is read from that page and its live tail.
 func (r *laneRun) send(t *testing.T, text string) {
 	t.Helper()
 	if err := r.b.SendKeys("#composer-text", text); err != nil {
 		t.Fatalf("type %q: %v", text, err)
 	}
+	if _, err := browser.Eval[bool](r.b, `window.laneSent = true`); err != nil {
+		t.Fatalf("mark the page: %v", err)
+	}
 	if err := r.b.Click("#composer-send"); err != nil {
 		t.Fatalf("send %q: %v", text, err)
 	}
+	r.waitFor(t, "the page the send lands on", `!window.laneSent && `+composerReady)
 }
 
 // waitFor polls the boolean expression expr until it holds.
@@ -358,8 +383,11 @@ func shows(text string) string {
 	return `(document.querySelector('#transcript')?.textContent || '').includes(` + string(q) + `)`
 }
 
-// idle is the expression true when the session runs no turn.
-const idle = `!document.querySelector('.composer-waiting') && !!document.querySelector('#composer-send')`
+// idle is the expression true when every turn the live tail shows has ended:
+// the transcript draws a turn's end reason on its node as the end arrives.
+// The composer's waiting line is drawn on a page load only, so it is no
+// witness of a turn that ends under an open page.
+const idle = `(() => { const ts = [...document.querySelectorAll('#transcript .t-turn')]; return ts.length > 0 && ts.every((n) => !!n.dataset.reason) && !!document.querySelector('#composer-send'); })()`
 
 // transcript is every transcript node the page shows, in order: its id, kind,
 // seq and text.
@@ -395,19 +423,22 @@ func (r *laneRun) reloadEquals(t *testing.T, before []string) {
 	}
 }
 
+// laneAnswer is the model's answer after the approved read.
+const laneAnswer = "The note says lane hello."
+
 // TestLaneSendApproveOnceAndReload is TC-16s over flows F1..F5: sign in
 // through the launch link, open the session, send a prompt, approve the
 // model's read once on its inline card, watch the answer arrive on the live
 // tail, and reload: the transcript is the same, and no tripwire fires.
 func TestLaneSendApproveOnceAndReload(t *testing.T) {
-	r := startLane(t, laneRead("m1", "call_lane_1", "note.txt"), laneText("m2", "The note says lane hello."))
+	r := startLane(t, laneRead("m1", "call_lane_1", "note.txt"), laneText("m2", laneAnswer))
 	r.open(t)
 	r.send(t, "What does the note say?")
 	r.waitFor(t, "the inline approval", `!!document.querySelector('section.ia[data-state="pending"] button[value="allowed-once"]')`)
 	if err := r.b.Click(`section.ia[data-state="pending"] button[value="allowed-once"]`); err != nil {
 		t.Fatalf("allow once: %v", err)
 	}
-	r.waitFor(t, "the answer on the live tail", shows("The note says lane hello."))
+	r.waitFor(t, "the answer on the live tail", shows(laneAnswer))
 	r.waitFor(t, "the turn to end", idle)
 	r.waitFor(t, "the tool card", `!!document.querySelector('.tc[data-call="call_lane_1"]')`)
 	before := r.transcript(t)

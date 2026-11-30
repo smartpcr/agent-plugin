@@ -171,3 +171,45 @@ func TestAFeaturesUILeavesWithIt(t *testing.T) {
 		}
 	}
 }
+
+// Every page draws shell.main in #main beneath its view, in Order, under the
+// page's scope: a part drawn for a session alone is left out of other pages.
+func TestMainRegionDrawsBeneathEveryPage(t *testing.T) {
+	root, s := testkit.Tree(t), shell.New(shell.WithTabIDs(func() string { return "t" }))
+	f, err := root.Apply(shell.Name, func(ctx *cordis.Context) error {
+		if err := s.Declare(ctx, shell.Region{Name: shell.RegionMain, Kind: shell.List}); err != nil {
+			return err
+		}
+		for _, c := range []struct {
+			id    string
+			order int
+		}{{"composer", 20}, {"interaction", 10}} {
+			if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionMain, ID: c.id, Order: c.order,
+				Render: func(_ context.Context, _ ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+					if c.id == "composer" && sc.Session == "" {
+						return ui.SafeHTML{}, nil
+					}
+					return mark("<i>" + c.id + "</i>"), nil
+				}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	page := func(sid string) string {
+		var b strings.Builder
+		if err := s.Render(context.Background(), &b, ui.Req{Lang: "en"}, shell.Page{Title: "T", Session: sid, Main: mark("<p>main</p>")}); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if got, want := page("s1"), `<main id="main"><p>main</p><i>interaction</i><i>composer</i></main>`; !strings.Contains(got, want) {
+		t.Errorf("session page lacks %s:\n%s", want, got)
+	}
+	if got, want := page(""), `<main id="main"><p>main</p><i>interaction</i></main>`; !strings.Contains(got, want) {
+		t.Errorf("a page of no session lacks %s:\n%s", want, got)
+	}
+}
