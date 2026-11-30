@@ -257,8 +257,6 @@ var s22Owed = map[string]string{
 	"DH-E-GOUISTACK-1": "Stage 5.5",
 	"DH-E-GOUISTACK-2": "Stage 5.5",
 	"DH-E-UICORE-2":    "Stage 5.6",
-	"DH-E-UIKIT-1":     "Stage 5.7",
-	"DH-E-UIKIT-2":     "Stage 5.7",
 }
 
 // s22ScenarioDecl matches a scenario test with its //dsh:scenario marker on
