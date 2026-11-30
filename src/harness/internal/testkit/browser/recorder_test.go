@@ -106,6 +106,49 @@ func TestRecordKeepsTheStatusOfACorsRefusedResponse(t *testing.T) {
 	}
 }
 
+// A redirect's extra-info may come after the next hop started (CDP's
+// redirectHasExtraInfo): each one belongs to its own hop, in hop order.
+func TestRecordMatchesDelayedRedirectExtraInfoToItsHop(t *testing.T) {
+	b := newBrowser()
+	// A -> 303 -> B; A's extra-info comes late, then B fails, then B's comes.
+	b.record(&network.EventRequestWillBeSent{RequestID: "1", Request: &network.Request{Method: "GET", URL: "http://h/a"}})
+	b.record(&network.EventRequestWillBeSent{RequestID: "1", Request: &network.Request{Method: "GET", URL: "http://h/b"},
+		RedirectResponse: &network.Response{Status: 303}, RedirectHasExtraInfo: true})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "1", StatusCode: 303})
+	b.record(&network.EventLoadingFailed{RequestID: "1", ErrorText: "net::ERR_FAILED"})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "1", StatusCode: 403})
+	// C -> 302 (no extra-info) -> D; D's extra-info, after D failed, is D's.
+	b.record(&network.EventRequestWillBeSent{RequestID: "2", Request: &network.Request{Method: "GET", URL: "http://h/c"}})
+	b.record(&network.EventRequestWillBeSent{RequestID: "2", Request: &network.Request{Method: "GET", URL: "http://h/d"},
+		RedirectResponse: &network.Response{Status: 302}})
+	b.record(&network.EventLoadingFailed{RequestID: "2", ErrorText: "net::ERR_FAILED"})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "2", StatusCode: 401})
+	// E -> 307 -> F -> 308 -> G, both redirects' extra-info late, G refused.
+	b.record(&network.EventRequestWillBeSent{RequestID: "3", Request: &network.Request{Method: "POST", URL: "http://h/e"}})
+	b.record(&network.EventRequestWillBeSent{RequestID: "3", Request: &network.Request{Method: "POST", URL: "http://h/f"},
+		RedirectResponse: &network.Response{Status: 307}, RedirectHasExtraInfo: true})
+	b.record(&network.EventRequestWillBeSent{RequestID: "3", Request: &network.Request{Method: "POST", URL: "http://h/g"},
+		RedirectResponse: &network.Response{Status: 308}, RedirectHasExtraInfo: true})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "3", StatusCode: 307})
+	b.record(&network.EventLoadingFailed{RequestID: "3", ErrorText: "net::ERR_FAILED"})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "3", StatusCode: 308})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "3", StatusCode: 403})
+
+	got := b.Evidence().Requests
+	want := []Request{
+		{Method: "GET", URL: "http://h/a", Status: 303},
+		{Method: "GET", URL: "http://h/b", Status: 403, Failed: "net::ERR_FAILED"},
+		{Method: "GET", URL: "http://h/c", Status: 302},
+		{Method: "GET", URL: "http://h/d", Status: 401, Failed: "net::ERR_FAILED"},
+		{Method: "POST", URL: "http://h/e", Status: 307},
+		{Method: "POST", URL: "http://h/f", Status: 308},
+		{Method: "POST", URL: "http://h/g", Status: 403, Failed: "net::ERR_FAILED"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests = %+v, want %+v", got, want)
+	}
+}
+
 func TestRecordKeepsTypeProtocolAndStreamMessages(t *testing.T) {
 	b := newBrowser()
 	b.record(&network.EventRequestWillBeSent{RequestID: "1", Type: network.ResourceTypeEventSource, Request: &network.Request{Method: "GET", URL: "http://x/live"}})

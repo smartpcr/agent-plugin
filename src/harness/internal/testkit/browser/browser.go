@@ -122,15 +122,21 @@ type Browser struct {
 	closing bool
 	ev      Evidence
 	byID    map[network.RequestID]int
-	// raw is the wire status of the current hop of each request, from
-	// responseReceivedExtraInfo: the only status Chromium reports for a
-	// response it refuses to hand the page, which gets no responseReceived.
-	raw map[network.RequestID]int64
+	// awaiting lists, per request id and in hop order, the entries (indexes
+	// into ev.Requests) whose responseReceivedExtraInfo has not come yet:
+	// Chromium sends one per hop that has one, in hop order, but not ordered
+	// against requestWillBeSent, responseReceived or loadingFailed, so a
+	// redirect's may come after the next hop has started.
+	awaiting map[network.RequestID][]int
+	// raw is the wire status extra-info gave an entry, kept for a
+	// loadingFailed that comes later: a response Chromium refuses to hand
+	// the page (a CORS error) gets no responseReceived, only this status.
+	raw map[int]int64
 }
 
 // newBrowser is a Browser with no browser yet: the recorder alone.
 func newBrowser() *Browser {
-	return &Browser{byID: map[network.RequestID]int{}, raw: map[network.RequestID]int64{}}
+	return &Browser{byID: map[network.RequestID]int{}, awaiting: map[network.RequestID][]int{}, raw: map[int]int64{}}
 }
 
 // New starts headless Chromium (the binary Preflight resolves; call Require or
@@ -285,18 +291,24 @@ func (b *Browser) record(ev any) {
 		// belongs to the previous hop, which keeps its own entry.
 		if i, ok := b.byID[ev.RequestID]; ok && ev.RedirectResponse != nil {
 			b.ev.Requests[i].Status = ev.RedirectResponse.Status
+			if !ev.RedirectHasExtraInfo {
+				b.unawaitLocked(ev.RequestID, i)
+			}
 		}
-		delete(b.raw, ev.RequestID)
 		r := Request{Type: string(ev.Type)}
 		if ev.Request != nil {
 			r.Method, r.URL = ev.Request.Method, ev.Request.URL
 		}
 		b.byID[ev.RequestID] = len(b.ev.Requests)
+		b.awaiting[ev.RequestID] = append(b.awaiting[ev.RequestID], len(b.ev.Requests))
 		b.ev.Requests = append(b.ev.Requests, r)
 	case *network.EventResponseReceived:
 		if i, ok := b.byID[ev.RequestID]; ok && ev.Response != nil {
 			r := &b.ev.Requests[i]
 			r.Status, r.Protocol, r.MIME = ev.Response.Status, ev.Response.Protocol, ev.Response.MimeType
+			if !ev.HasExtraInfo {
+				b.unawaitLocked(ev.RequestID, i)
+			}
 		}
 	case *network.EventEventSourceMessageReceived:
 		m := Message{Event: ev.EventName, ID: ev.EventID}
@@ -309,17 +321,26 @@ func (b *Browser) record(ev any) {
 			r := &b.ev.Requests[i]
 			r.Failed = ev.ErrorText
 			if r.Status == 0 {
-				r.Status = b.raw[ev.RequestID]
+				r.Status = b.raw[i]
 			}
 		}
 	case *network.EventResponseReceivedExtraInfo:
-		// Chromium does not order this against responseReceived or
-		// loadingFailed, so it only fills a failed request's missing status.
-		b.raw[ev.RequestID] = ev.StatusCode
-		if i, ok := b.byID[ev.RequestID]; ok {
-			if r := &b.ev.Requests[i]; r.Failed != "" && r.Status == 0 {
-				r.Status = ev.StatusCode
-			}
+		// It belongs to the oldest hop of the request still awaiting one, and
+		// only fills a failed hop's missing status: a delivered response's
+		// status is responseReceived's (extra-info says 304 for a cached 200).
+		q := b.awaiting[ev.RequestID]
+		if len(q) == 0 {
+			return
+		}
+		i := q[0]
+		if len(q) == 1 {
+			delete(b.awaiting, ev.RequestID)
+		} else {
+			b.awaiting[ev.RequestID] = q[1:]
+		}
+		b.raw[i] = ev.StatusCode
+		if r := &b.ev.Requests[i]; r.Failed != "" && r.Status == 0 {
+			r.Status = ev.StatusCode
 		}
 	case *inspector.EventTargetCrashed:
 		b.faultLocked("the page crashed")
@@ -328,6 +349,17 @@ func (b *Browser) record(ev any) {
 			b.faultLocked("the browser detached the page: %s", ev.Reason)
 		}
 	}
+}
+
+// unawaitLocked drops entry i from the hops of request id awaiting extra-info:
+// Chromium said none will come for it.
+func (b *Browser) unawaitLocked(id network.RequestID, i int) {
+	q := slices.DeleteFunc(b.awaiting[id], func(j int) bool { return j == i })
+	if len(q) == 0 {
+		delete(b.awaiting, id)
+		return
+	}
+	b.awaiting[id] = q
 }
 
 // argsText is the text of console call arguments: a string as it is, another
