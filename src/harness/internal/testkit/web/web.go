@@ -276,8 +276,8 @@ func (in *Instance) saveEvidence(html string) {
 		for _, s := range ev.Faults {
 			fmt.Fprintf(&log, "fault: %s\n", s)
 		}
-		files["console.log"] = log.String()
-		files["page.html"] = html
+		files["console.log"] = redact(log.String())
+		files["page.html"] = redact(html)
 	}
 	var errs []error
 	for name, text := range files {
