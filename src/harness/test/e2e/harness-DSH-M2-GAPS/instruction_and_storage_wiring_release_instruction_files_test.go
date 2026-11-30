@@ -602,7 +602,11 @@ func (w *rifWorld) webRunsFirstTurn(text string) error {
 	if err := w.prompt("turn-1", text); err != nil {
 		return err
 	}
-	return w.awaitRequest(0)
+	if err := w.awaitRequest(0); err != nil {
+		return err
+	}
+	w.out1 = w.web.output()
+	return nil
 }
 
 // webRewritesAndRunsAgain rewrites AGENTS.md, waits out util.watch's settle
@@ -624,7 +628,6 @@ func (w *rifWorld) webRewritesAndRunsAgain(text, again string) error {
 	w.bothAlive = w.web.alive()
 	_ = w.web.host.Stop()
 	w.out = w.web.output()
-	w.out1 = w.out
 	w.second = filepath.Join(w.requests, "001.json")
 	return nil
 }
