@@ -404,13 +404,53 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	uicore3Tab(t, b, "the composer after the reload", `a.id === 'composer-text'`)
 	const second = "Send this with the new chord."
 	typeText(second)
-	press("Ctrl+Enter")
-	time.Sleep(1500 * time.Millisecond)
-	var sent bool
-	drive.eval(t, uicore3Shows(second), &sent)
-	if sent {
-		t.Fatalf("Ctrl+Enter still sends after send was rebound to %s", uicore3Chord)
+	// A probe watches the whole interval from before Ctrl+Enter to just before
+	// the rebound chord: ui.keys performs a command inside the keydown (its
+	// requestSubmit fires submit synchronously), so the keydown reaching
+	// window's bubble phase is the positive signal the press was handled; any
+	// submit, user-turn text in #transcript, or page change (the probe gone)
+	// over the interval is a send.
+	var armed bool
+	drive.eval(t, `(() => {
+		const p = { handled: false, submitted: false, shown: false, left: false };
+		const shows = () => `+uicore3Shows(second)+`;
+		const ctrlEnter = (e) => e.key === 'Enter' && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+		window.addEventListener('submit', () => { p.submitted = true; }, true);
+		window.addEventListener('pagehide', () => { p.left = true; }, true);
+		window.addEventListener('keydown', (e) => { if (ctrlEnter(e)) p.handled = true; });
+		p.shown = shows();
+		new MutationObserver(() => { if (shows()) p.shown = true; }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+		window.__uicore3Probe = p;
+		return true;
+	})()`, &armed)
+	if !armed {
+		t.Fatal("the probe for the old chord was not installed")
 	}
+	press("Ctrl+Enter")
+	probe := `window.__uicore3Probe`
+	until("Ctrl+Enter handled by the page", `!!`+probe+` && `+probe+`.handled`)
+	notSent := func(when string) {
+		t.Helper()
+		var why string
+		drive.eval(t, `(() => {
+			const p = `+probe+`;
+			if (!p) return 'the page changed';
+			if (p.left) return 'the page was left';
+			if (p.submitted) return 'a form was submitted';
+			if (p.shown) return 'the transcript shows the message';
+			if (document.querySelector('#composer-text')?.value !== `+jsString(second)+`) return 'the composer no longer holds the message';
+			if (!document.querySelector('dsh-composer[data-ready="yes"]')) return 'the composer is no longer ready';
+			return '';
+		})()`, &why)
+		if why != "" {
+			t.Fatalf("Ctrl+Enter still sends after send was rebound to %s (%s): %s", uicore3Chord, when, why)
+		}
+	}
+	notSent("after the press")
+	// A settle so a send that is not synchronous with the keydown would still
+	// land inside the watched interval.
+	time.Sleep(1500 * time.Millisecond)
+	notSent("just before the rebound chord")
 	press(uicore3Chord)
 	until("the message the rebound chord sent", uicore3Shows(second))
 	until("the answer to it", uicore3Shows(uicore3Second))
