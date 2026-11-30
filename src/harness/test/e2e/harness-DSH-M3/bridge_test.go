@@ -20,8 +20,8 @@ package e2e
 // The step passes only when the process exits 0 and the test2json stream has
 // exactly one pass for <test> and no fail or skip; a skip (a preflight absent)
 // fails the step and its row records "not run". The run's evidence: lines and
-// full output go to docs/stories/harness-DSH-M3/evidence/runs/DH-S-22-<id>-<sha7>.txt,
-// where <sha7> is suffixed +dirty, in the file name and the row's Commit cell
+// full output go to docs/stories/harness-DSH-M3/evidence/runs/DH-S-22-<id>-<sha7>.txt
+// (DH-S-22-<id>-<variant>-<sha7>.txt for an OS-legged row; brgRunName), where <sha7> is suffixed +dirty, in the file name and the row's Commit cell
 // alike, when the tree has changes; and the bridge prints one row: line, which the operator inserts into
 // evidence/DH-S-22.md: the livedoc is never written here.
 //
@@ -199,7 +199,7 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 
 	output, evidence := r.read(stdout.Bytes())
 	r.Result = r.verdict(b.pkg, output)
-	name := fmt.Sprintf("%s-%s-%s.txt", brgStage, id, commit)
+	name := brgRunName(id, r.Variant, commit)
 	r.File = filepath.Join(b.root, filepath.FromSlash(brgRuns), name)
 	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
 		id, r.Variant, r.Evidence, r.Env, commit, r.Result, name)
@@ -352,6 +352,17 @@ func brgVariant(id string) string {
 		return v
 	}
 	return "chromium"
+}
+
+// brgRunName is the run file name of one run of row id. An OS-legged row's legs
+// (DH-E-BOOT-1 on Windows 11 and on Linux, Stage 5.4) run at the same commit on
+// different machines, so its name carries the variant, spaces as dashes, and
+// the two legs' files and Artifacts cells never collide.
+func brgRunName(id, variant, commit string) string {
+	if _, ok := brgOSVariants[id]; ok {
+		return fmt.Sprintf("%s-%s-%s-%s.txt", brgStage, id, strings.ReplaceAll(variant, " ", "-"), commit)
+	}
+	return fmt.Sprintf("%s-%s-%s.txt", brgStage, id, commit)
 }
 
 // brgEvidenceKind reads id's evidence kind from the DH-S-22 entries of index.
