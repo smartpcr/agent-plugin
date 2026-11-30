@@ -985,11 +985,13 @@ func (w *rifWorld) aLoopbackServer(reply string) error {
 	return nil
 }
 
-// The release human.secrets builds only the file store, and no release code
-// calls secret.EnvSource, so the plan's env backend cannot supply the key: the
-// key is a random value in an isolated file store under the run's temp home
-// (the waiver is an open question to the operator), and
-// secretsRefusesBackend below records the gap from the release binary.
+// implementation-plan.md and E2E-G6-07 require the key to come from the
+// human.secrets env backend, but the release build has only the file store.
+// This step stores the key in an isolated file store under the run's temp home
+// so the model route can still be exercised. That substitution is not an
+// approved waiver: secretsRefusesBackend fails the scenario as open/deviated
+// until the env backend ships or the operator approves the substitution and the
+// plan and scenario documents are updated.
 func (w *rifWorld) aRandomTestKeyStored(name string) error {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -1071,7 +1073,9 @@ func (w *rifWorld) theOutputHidesTheKey() error {
 
 // secretsRefusesBackend runs release headless with a layer selecting backend on
 // human.secrets and the test key in its secret://dshtest/deepseek-key env
-// name: the launch must fail on the backend before any model call.
+// name. It records the release evidence (the launch fails on the backend
+// before any model call) and then fails as an open deviation: E2E-G6-07
+// requires the env backend, so a refusal must not count as a pass.
 func (w *rifWorld) secretsRefusesBackend(backend string) error {
 	layer := filepath.Join(w.root, "secrets-"+backend+".yml")
 	if err := rifWrite(layer, fmt.Sprintf(`- insert:
@@ -1098,7 +1102,7 @@ func (w *rifWorld) secretsRefusesBackend(backend string) error {
 	if len(w.srvCalls) != calls {
 		return fmt.Errorf("the refused launch reached the model server: %q", w.srvCalls[calls:])
 	}
-	return nil
+	return fmt.Errorf("E2E-G6-07 open/deviated: implementation-plan.md and e2e-scenarios.md require the test key through the human.secrets %q backend, but release refuses it (%q); the file-store substitution has no operator approval and the documents do not state it", backend, want)
 }
 
 func rifDefinitions() []profile.Definition {
