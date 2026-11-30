@@ -75,7 +75,7 @@ func PageView[T any](v ui.View[T], data T, p ui.Page) Response {
 func NoContent(cookies ...*http.Cookie) Response { return noContent{cookies: cookies} }
 
 // Go sends the browser to url, a path on this origin: 303 for a navigation,
-// HX-Location for htmx. Any other url is 500 web/internal.
+// HX-Redirect for htmx. Any other url is 500 web/internal.
 func Go(url string) Response { return goResponse{url: url} }
 
 // Bytes answers body as contentType under the download policy, which runs and

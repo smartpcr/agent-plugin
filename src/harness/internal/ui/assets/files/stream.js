@@ -1,12 +1,6 @@
-// The dsh stream script (ui/assets, C68; architecture.md F5, §5.4).
-//
-// It opens the page's one EventSource (/sessions/{sid}/live on a session page,
-// else /events), applies each event's out-of-band fragments through htmx and
-// shows the connection in #ui-state: connecting, live, reconnecting, stalled,
-// parked, reset, offline or stopped. Its reconnect plan is the shell's
-// (assets.ReconnectPlan), counting attempts that delivered no event; once spent
-// it is stalled until "try again". No code or HTML is made from strings; no
-// build step (NG-M3-1).
+// The dsh stream script (ui/assets, C68; architecture.md F5, §5.4): the page's
+// one EventSource, its fragments applied through htmx, its state in #ui-state,
+// reconnecting on the shell's plan (assets.ReconnectPlan). No HTML from strings.
 (() => {
   'use strict';
 
@@ -74,11 +68,16 @@
   // the one before the page's cursor (the seq its next record takes).
   function after() {
     if (lastId !== null) {
-      const i = lastId.lastIndexOf(':');
-      return i >= 0 ? lastId.slice(i + 1) : '';
+      const s = seq(lastId);
+      return Number.isFinite(s) ? String(s) : '';
     }
     const head = parseInt(body.dataset.cursor || '', 10);
     return head > 0 ? String(head - 1) : '';
+  }
+
+  function seq(id) {
+    const s = id || '';
+    return parseInt(s.slice(s.lastIndexOf(':') + 1), 10);
   }
 
   function streamURL() {
@@ -146,8 +145,8 @@
       src.addEventListener(name, (e) => {
         if (es === src) {
           seen(e);
-          if (pendingReset && name !== 'session') {
-            held.push([e.data, name]);
+          if (pendingReset) {
+            held.push([e.data, name, e.lastEventId]);
           } else {
             apply(e.data, name === 'shell');
           }
@@ -182,9 +181,8 @@
     return new DOMParser().parseFromString(html, 'text/html').body;
   }
 
-  // failed follows one ended or refused attempt: the next delay of the plan, or
-  // stalled once the plan is spent. A stream EventSource would retry by itself
-  // is closed first, so every request is one this script chose to make.
+  // failed follows one ended or refused attempt: the plan's next delay, or
+  // stalled once spent. The EventSource is closed so it never retries itself.
   function failed() {
     close();
     if (navigator.onLine === false) {
@@ -198,9 +196,7 @@
     const planned = delays[retries];
     retries++;
     show('reconnecting');
-    // A stream that never opened is taken as refused unless its timing shows it
-    // was not: an unknown status waits the longest delay, which the timing,
-    // once reported, may only shorten to the planned one.
+    // An unopened stream is taken as refused unless its timing shows otherwise.
     const status = opened ? 0 : refusal(attempt);
     if (status < 0) {
       waiting = { attempt, planned, at: now() };
@@ -212,10 +208,8 @@
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
   }
 
-  // refused is 1 when timing entry e is of a refused stream request (429, 503),
-  // else 0. Chromium reports status 0 when EventSource failed: then a request
-  // answered (responseStart) without opening is refused; a network failure has
-  // no response.
+  // refused is 1 for a refused stream's timing entry (429, 503), else 0; with
+  // status 0 (Chromium), an answer that never opened is a refusal.
   function refused(e) {
     if (e.responseStatus) {
       return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
@@ -258,9 +252,8 @@
     }
   }
 
-  // drafts remembers the unsent text of every field under root; the function it
-  // returns puts that text back into a field a swap replaced, unless the server
-  // changed the field's stored value (a sent draft is cleared on purpose).
+  // drafts saves the unsent text under root; its result restores it into a
+  // replaced field whose stored value the server did not change.
   function drafts(root) {
     const saved = [];
     for (const el of root.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search]')) {
@@ -314,11 +307,9 @@
     }
   }
 
-  // reset refetches #main (the stream could not resume from the page's cursor),
-  // keeping unsent text; region frames wait in held. Only the open stream's latest
-  // reset applies: a newer one or a close aborts it. A failed refetch leaves #main
-  // stale: the stream is dropped as a failed attempt and the next one refetches
-  // (stalled once the plan is spent).
+  // reset refetches #main (the stream could not resume), keeping unsent text;
+  // frames wait in held. A newer reset or a close aborts it; a failed one is a
+  // failed attempt, and the next stream refetches.
   function reset() {
     const src = es;
     const gen = ++resetGen;
@@ -345,7 +336,13 @@
           return false;
         }
         const keep = drafts(main);
-        main.replaceChildren(...parse(html).childNodes);
+        const doc = parse(html);
+        const mark = doc.querySelector('template[data-reset-cursor]');
+        const cut = mark ? parseInt(mark.dataset.resetCursor, 10) : NaN;
+        if (mark) {
+          mark.remove();
+        }
+        main.replaceChildren(...doc.childNodes);
         try {
           if (window.htmx && typeof window.htmx.process === 'function') {
             window.htmx.process(main);
@@ -353,14 +350,24 @@
         } finally {
           keep(); // the draft survives a refetch that fails once #main is replaced
         }
-        return true;
+        return { cut };
       })
-      .then((applied) => {
-        if (applied && current() && state === 'reset') {
+      .then((snap) => {
+        if (snap && current() && state === 'reset') {
+          // Held frames apply over the snapshot, a journal frame only past its cut;
+          // the reset ends once all have applied (a throw retries it).
+          for (const [h, n, id] of held.splice(0)) {
+            if (n !== 'session' || !(seq(id) < snap.cut)) {
+              apply(h, n === 'shell');
+            }
+          }
+          if (Number.isFinite(snap.cut) && !(seq(lastId) >= snap.cut)) {
+            body.dataset.cursor = String(snap.cut);
+            lastId = null;
+          }
           resetAbort = null;
           pendingReset = false;
           retries = 0;
-          held.splice(0).forEach(([h, n]) => apply(h, n === 'shell'));
           show('live');
         }
       })

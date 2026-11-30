@@ -283,7 +283,7 @@ from the cursor after a restart.
 |---|---|---|
 | `web.Route` | `Name` (dotted, unique), `Method`, `Pattern` (Go 1.22 mux syntax), `Access access.Rule`, `Activation` (`None` / `LiveOnly` / `MayResume`), `Kind` (`Page` / `Fragment` / `List` / `Action` / `Download` / `Upload` / `Stream` / `Socket` / `Frame`), `Policy` (frame policy for `Frame`), `Form` (schema: field name -> type, required, max), `Limits` (`MaxFormBytes`, `HandlerTimeout` overrides), `Handle func(*Request) Response` | Replaces the interim `Effect`, `Params`, `Serve`. `Kind` implies the method rule: `Page`/`List`/`Fragment`/`Download`/`Stream` are GET; `Action`/`Upload` are POST, PUT or DELETE and require the forgery check |
 | `web.Request` | `Context`, `Principal access.Principal`, `Session` (resolved `{sid}`), `Param(name)`, `Filter access.Filter`, `Tab() stream.Tab` (from the tab header or the `tab=` query), `Env ui.Req`, `NewRequestID()`, `Peer listen.Peer`, decoded form | Built by the pipeline; a handler never sees an undecoded body |
-| `web.Response` | closed set: `View(view, data)`, `NoContent()`, `Go(url)` (303 or `HX-Location`), `Problem(code, detail)`, `Bytes(type, r)`, `Hijack(fn)` | Unexported interface method keeps the set closed |
+| `web.Response` | closed set: `View(view, data)`, `NoContent()`, `Go(url)` (303 or `HX-Redirect`, a full navigation, since a page's stream is bound to its document), `Problem(code, detail)`, `Bytes(type, r)`, `Hijack(fn)` | Unexported interface method keeps the set closed |
 | `web.Problem` | `Status`, `Code` (for example `web/forgery`, `access/denied`, `session/writer-held`), `Detail` (catalogue key), `RequestID`, `RetryAfter` | Rendered as a fragment into `#notices` for htmx, as a page for navigation, as `application/problem+json` for `Accept: application/json` |
 | `web.Config` | `Heartbeat 15s`, `WriteTimeout 10s`, `MaxAge 30m`, `ReplayLimit 2000`, `PageEvents 100`, `StreamsPerPeer 4`, `InterestsPerTab 128`, `TabGrace 2m`, `ReconnectBurst 10/10s`, `ReconnectGiveUp 8`, `LiveMinInterval 50ms`, `MaxFormBytes 1MiB`, `HandlerTimeout 60s` | Defaults of api.md sec. 6.3 |
 
@@ -502,7 +502,7 @@ full `Route` by C58 without changing their patterns.
 
 Every response carries the header set of api.md sec. 6.3: CSP (`ui.BasePolicy` plus
 the import-map and island hashes, built at table swap, no nonce),
-`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, COOP and CORP
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (`no-referrer` on the launch exchange), COOP and CORP
 `same-origin`, `Permissions-Policy` denying every feature.
 
 Error mapping: 400 `web/bad-request`; 401 and 403 from admission (A18); 403
@@ -667,7 +667,7 @@ Each flow names the stage that builds it and the scenario or test that proves it
 2. `POST /directories` creates a folder; `POST /workspaces` adds it
    (`storage.workspace.Registry.Add`); the `shell` source re-renders `#nav`.
 3. `POST /sessions` with the workspace reuses a blank session under lease or creates
-   one; 303 (or `HX-Location`) to `/sessions/{sid}`.
+   one; 303 (or `HX-Redirect`) to `/sessions/{sid}`.
 4. **Archive.** `POST /sessions/{sid}/archive` on an idle session archives it; on a
    session with running work it answers **409** listing that work; the row offers
    "stop and archive", which posts again with `stop=1`: the host cancels the work,

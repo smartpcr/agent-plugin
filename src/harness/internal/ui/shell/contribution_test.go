@@ -201,16 +201,20 @@ func TestMainRegionDrawsBeneathEveryPage(t *testing.T) {
 	}
 	render := func(sid string, partial bool) string {
 		var b strings.Builder
-		if err := s.Render(context.Background(), &b, ui.Req{Lang: "en", Partial: partial}, shell.Page{Title: "T", Session: sid, Main: mark("<p>main</p>")}); err != nil {
+		if err := s.Render(context.Background(), &b, ui.Req{Lang: "en", Partial: partial}, shell.Page{Title: "T", Session: sid, Cursor: 7, Main: mark("<p>main</p>")}); err != nil {
 			t.Fatal(err)
 		}
 		return b.String()
 	}
 	page := func(sid string) string { return render(sid, false) }
 	// A reset refetches #main as a partial and replaces all of it: the region
-	// beneath the view comes with it, or the composer and approvals are lost.
-	if got, want := render("s1", true), `<p>main</p><i>interaction</i><i>composer</i>`; got != want {
+	// beneath the view comes with it, or the composer and approvals are lost,
+	// and the cursor the view was drawn through, which the stream script reads.
+	if got, want := render("s1", true), `<p>main</p><i>interaction</i><i>composer</i><template data-reset-cursor="7"></template>`; got != want {
 		t.Errorf("partial = %q, want %q", got, want)
+	}
+	if got, want := render("", true), `<p>main</p><i>interaction</i>`; got != want {
+		t.Errorf("partial of no session = %q, want %q", got, want)
 	}
 	if got, want := page("s1"), `<main id="main"><p>main</p><i>interaction</i><i>composer</i></main>`; !strings.Contains(got, want) {
 		t.Errorf("session page lacks %s:\n%s", want, got)

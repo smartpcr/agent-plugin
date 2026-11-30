@@ -77,5 +77,8 @@ func Seat(s *Store, status Status, sh shell.Shell) shell.Contribution {
 		}}
 }
 
-var elementView = ui.Register[ui.SafeHTML]("composer/element", template.Must(ui.Template("composer.element").Parse(
-	`{{define "composer/element"}}{{.HTML}}{{end}}`)))
+// element is an answer that is the island alone; El is drawn by the shell.
+type element struct{ El ui.SafeHTML }
+
+var elementView = ui.Register[element]("composer/element", template.Must(ui.Template("composer.element").Parse(
+	`{{define "composer/element"}}{{.El.HTML}}{{end}}`)))

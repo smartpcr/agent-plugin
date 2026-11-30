@@ -447,7 +447,7 @@ func (h *handlers) create(rq *web.Request) web.Response {
 		h.mu.Lock()
 		if c, ok := h.created[key]; ok {
 			h.mu.Unlock()
-			return answerJSON(c)
+			return answerCreated(rq, c)
 		}
 		running, ok := h.inflight[key]
 		if !ok {
@@ -500,7 +500,16 @@ func (h *handlers) create(rq *web.Request) web.Response {
 		h.order = h.order[1:]
 	}
 	h.mu.Unlock()
-	return answerJSON(out)
+	return answerCreated(rq, out)
+}
+
+// answerCreated sends htmx (the #nav button) to the session's page and answers
+// any other client the JSON.
+func answerCreated(rq *web.Request, c createdJSON) web.Response {
+	if rq.Header("HX-Request") == "true" {
+		return web.Go("/sessions/" + url.PathEscape(c.Session))
+	}
+	return answerJSON(c)
 }
 
 // within is directory resolved inside the workspace folder root: relative to

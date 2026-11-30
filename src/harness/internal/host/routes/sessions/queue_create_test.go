@@ -90,7 +90,7 @@ func TestQueueEditSteerAndWithdraw(t *testing.T) {
 
 // session.create takes a registered workspace's id, a directory inside it and
 // a request id: the folder's session joins the workspace, a repeated request id
-// answers the same session, and an unknown workspace, a directory outside it
+// answers the same session (under htmx, HX-Redirect to its page), and an unknown workspace, a directory outside it
 // and a missing request id are refused 422. Its file completions list the
 // session's working directory and never leave it.
 func TestCreateInWorkspace(t *testing.T) {
@@ -126,6 +126,14 @@ func TestCreateInWorkspace(t *testing.T) {
 	}
 	if code, body = create(url.Values{"workspace": {w.ID}, "requestId": {"c1"}}); code != http.StatusOK || sessionOf(body) != s1 {
 		t.Errorf("repeated request id: %d %s, want session %s", code, body, s1)
+	}
+	hx := h.form(http.MethodPost, "/sessions", h.token, url.Values{"workspace": {w.ID}, "requestId": {"c1"}, "preset": {"test-preset"}}, false)
+	hx.Header.Set("HX-Request", "true")
+	hx.AddCookie(h.cookie)
+	resp := must(h.client.Do(hx))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("HX-Redirect") != "/sessions/"+s1 {
+		t.Errorf("htmx create: %d HX-Redirect %q, want 204 to /sessions/%s", resp.StatusCode, resp.Header.Get("HX-Redirect"), s1)
 	}
 	code, body = create(url.Values{"workspace": {w.ID}, "directory": {"sub"}, "requestId": {"c2"}})
 	if code != http.StatusOK {

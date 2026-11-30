@@ -842,7 +842,10 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			return
 		}
 		if isHTMX(req) {
-			h.Set("HX-Location", v.url)
+			// A full navigation: a page's stream and its tab are bound to the
+			// document, so an in-page swap (HX-Location) would leave them on the
+			// page the action came from.
+			h.Set("HX-Redirect", v.url)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

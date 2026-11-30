@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -648,10 +649,16 @@ var (
 // stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
-		// What replaces #main (a reset's refetch): the view and the region beneath it.
+		// What replaces #main (a reset's refetch): the view and the region beneath it,
+		// and on a session page the cursor the view was drawn through, so the stream
+		// script applies the journal frames it held past it only.
 		written := &afterWrite{}
 		below := s.RenderRegion(ctx, rq, RegionMain, Scope{Session: p.Session, Cursor: p.Cursor, written: written}, ui.SafeHTML{})
-		if _, err := io.WriteString(w, p.Main.String()+below.String()); err != nil {
+		out := p.Main.String() + below.String()
+		if p.Session != "" {
+			out += `<template data-reset-cursor="` + strconv.FormatUint(p.Cursor, 10) + `"></template>`
+		}
+		if _, err := io.WriteString(w, out); err != nil {
 			return err
 		}
 		if !web.AfterDelivery(ctx, written.run) {

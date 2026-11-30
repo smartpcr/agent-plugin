@@ -88,7 +88,7 @@ func (h routes) view(rq *web.Request) web.Response {
 	}
 	if h.sh != nil {
 		if el := Element(rq.Context(), h.sh, rq.Env(), f); el.String() != "" {
-			return web.View(elementView, el)
+			return web.View(elementView, element{El: el})
 		}
 	}
 	return web.View(formView, f)

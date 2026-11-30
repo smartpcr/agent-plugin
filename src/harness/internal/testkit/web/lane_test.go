@@ -94,7 +94,8 @@ func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
 		"    - id: wd\n      name: session.testkit-workdir\n      config:\n        root: " + strconv.Quote(wd) + "\n" +
 		"    - id: sandbox.policy\n      name: sandbox.policy\n      config:\n        defaultMode: workspace-write\n" +
 		"    - id: fs.ops\n      name: fs.ops\n    - id: fs.tools\n      name: fs.tools\n" +
-		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n"
+		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n" +
+		"- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
 	if err := os.WriteFile(layer, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +211,18 @@ type laneProxy struct {
 	held    int
 
 	resetNext atomic.Bool
+	snap      *snapHold
 }
+
+// snapHold is the next refetch of the lane session's page, held at the proxy:
+// ready once dsh has answered it, its answer kept from the page until Release.
+type snapHold struct {
+	ready, release chan struct{}
+	once           sync.Once
+}
+
+// Release lets the held answer through.
+func (h *snapHold) Release() { h.once.Do(func() { close(h.release) }) }
 
 func newLaneProxy(t *testing.T, target string) *laneProxy {
 	t.Helper()
@@ -254,6 +266,22 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := p.takeSnap(r); h != nil {
+			rec := httptest.NewRecorder()
+			rp.ServeHTTP(rec, r)
+			close(h.ready)
+			select {
+			case <-h.release:
+			case <-r.Context().Done():
+				return
+			}
+			for k, v := range rec.Header() {
+				w.Header()[k] = v
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
+		}
 		if isStream(r) {
 			p.mu.Lock()
 			gate := p.gate
@@ -312,6 +340,28 @@ func (p *laneProxy) Release() {
 		close(p.gate)
 		p.gate = nil
 	}
+}
+
+// HoldSnapshot holds the next refetch of the lane session's page (htmx's
+// partial, as a reset asks for) once dsh has drawn it.
+func (p *laneProxy) HoldSnapshot(t *testing.T) *snapHold {
+	h := &snapHold{ready: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(h.Release)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.snap = h
+	return h
+}
+
+func (p *laneProxy) takeSnap(r *http.Request) *snapHold {
+	if r.Method != http.MethodGet || r.Header.Get("HX-Request") != "true" || r.URL.Path != "/sessions/"+laneSession {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.snap
+	p.snap = nil
+	return h
 }
 
 // ResetNext makes the next live stream ask for a cursor beyond the log.
@@ -593,11 +643,15 @@ func (r *laneRun) count(t *testing.T, text string) int {
 
 // TestLaneResetKeepsComposerAndApprovals is TC-16s over F5's reset: a stream
 // that cannot resume resets, and the page refetches #main in place. The
-// composer and the waiting approval come back with it: the approval is
-// answered, the answer arrives live, and a new prompt is sent from the
+// refetch's answer is held at the proxy, drawn before the waiting approval is
+// answered, so what follows (the read's result and the model's second read)
+// reaches the page on the stream while the reset is pending, past the
+// snapshot's cursor: it is applied over it, once. The second read's approval
+// is then answered on the same document, and a new prompt is sent from the
 // composer. The one reset forced is the only one, and no other tripwire fires.
 func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
-	r := startLane(t, laneRead("m1", "call_reset_1", "note.txt"), laneText("m2", laneAnswer), laneText("m3", "Still here after the reset."))
+	r := startLane(t, laneRead("m1", "call_reset_1", "note.txt"), laneRead("m2", "call_reset_2", "note.txt"),
+		laneText("m3", laneAnswer), laneText("m4", "Still here after the reset."))
 	r.open(t)
 	r.send(t, "What does the note say?")
 	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
@@ -605,21 +659,46 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
 		t.Fatal(err)
 	}
+	snap := r.proxy.HoldSnapshot(t)
 	r.proxy.ResetNext()
 	if n := r.proxy.Cut(); n == 0 {
 		t.Fatal("no live stream was open to cut")
 	}
+	select {
+	case <-snap.ready:
+	case <-time.After(laneWait):
+		t.Fatalf("the page refetched no snapshot within %v of the reset", laneWait)
+	}
+	if st, err := browser.Eval[string](r.b, `document.querySelector('#ui-state')?.dataset.state`); err != nil || st != "reset" {
+		t.Fatalf("state %q (%v) while the snapshot is held, want reset", st, err)
+	}
+	if err := r.b.Click(pending); err != nil {
+		t.Fatalf("allow once while the reset is pending: %v", err)
+	}
+	r.waitFor(t, "the second read journaled while the snapshot is held", serverShows(`data-call="call_reset_2"`))
+	snap.Release()
 	resets := `JSON.parse(sessionStorage.getItem('` + resetsKey + `') || '[]').length`
 	r.waitFor(t, "the reset, refetched and live again", resets+` === 1 && document.querySelector('#ui-state')?.dataset.state === 'live'`)
 	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
 		t.Fatalf("the reset replaced the document, not #main (%v)", err)
 	}
-	r.waitFor(t, "the approval after the reset", `!!document.querySelector('#main `+pending+`')`)
-	r.waitFor(t, "the composer after the reset", composerReady)
+	r.waitFor(t, "the second approval, journaled during the reset", `!!document.querySelector('#main `+pending+`')`)
 	if err := r.b.Click(pending); err != nil {
 		t.Fatalf("allow once after the reset: %v", err)
 	}
 	r.waitFor(t, "the answer on the live tail", shows(laneAnswer)+` && `+idle)
+	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+		t.Fatalf("the page was replaced after the reset (%v)", err)
+	}
+	for _, call := range []string{"call_reset_1", "call_reset_2"} {
+		if n, err := browser.Eval[float64](r.b, `document.querySelectorAll('.tc[data-call="`+call+`"]').length`); err != nil || n != 1 {
+			t.Errorf("tool cards of %s: %v (%v), want one", call, n, err)
+		}
+	}
+	if got := r.count(t, laneAnswer); got != 1 {
+		t.Errorf("the answer is shown %d times, want once", got)
+	}
+	r.waitFor(t, "the composer after the reset", composerReady)
 	r.send(t, "Are you still there?")
 	r.waitFor(t, "the answer to the prompt sent after the reset", shows("Still here after the reset.")+` && `+idle)
 	// The reset this test forced is expected; it is the only one recorded.
@@ -666,4 +745,90 @@ func TestLaneHostileOutputIsInert(t *testing.T) {
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
 	}
+}
+
+// TestLaneWorkspaceAndSessionLifecycle is TC-16s over F6: a folder is made and
+// added as a workspace from the directory chooser, a session is created from
+// the workspace's "new session" button in #nav, and that session is archived
+// and unarchived from an open page (the product mounts no archive control yet,
+// so the page sends the routes' own requests with its form token): #nav drops
+// the row and brings it back live, on the same document, and no tripwire fires.
+func TestLaneWorkspaceAndSessionLifecycle(t *testing.T) {
+	r := startLane(t)
+	root := filepath.Dir(r.work)
+	if err := r.b.Navigate(r.proxy.URL() + "/directories/choose?path=" + url.QueryEscape(root)); err != nil {
+		t.Fatalf("open the chooser: %v", err)
+	}
+	r.waitFor(t, "the chooser", `!!document.querySelector('#dirpick-name') && !!document.querySelector('#dirpick-add-button')`)
+	if err := r.b.SendKeys("#dirpick-name", "proj"); err != nil {
+		t.Fatal(err)
+	}
+	// A plain form, posted by the browser itself: under the page's
+	// Referrer-Policy: same-origin it carries the page's Origin.
+	if err := r.b.Click("#dirpick-create"); err != nil {
+		t.Fatalf("create the folder: %v", err)
+	}
+	proj := filepath.Join(root, "proj")
+	r.waitFor(t, "the chooser in the new folder", `/[\\/]proj$/.test(document.querySelector('#dirpick-add input[name="path"]')?.value || '')`)
+	if st, err := os.Stat(proj); err != nil || !st.IsDir() {
+		t.Fatalf("the folder was not made: %v", err)
+	}
+	if err := r.b.Click("#dirpick-add-button"); err != nil {
+		t.Fatalf("add the workspace: %v", err)
+	}
+	group := `[...document.querySelectorAll('#nav .nav-group')].find((g) => g.querySelector('.nav-group-title')?.textContent.trim() === 'proj')`
+	r.waitFor(t, "the workspace in #nav", `!!`+group+`?.querySelector('form.nav-new button')`)
+	// The button shows on hover; a script click is the same submit to htmx.
+	if _, err := browser.Eval[bool](r.b, `(`+group+`).querySelector('form.nav-new button').click(), true`); err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	r.waitFor(t, "the new session's page", `/^\/sessions\/ses_/.test(location.pathname) && location.pathname !== '/sessions/`+laneSession+`' && `+composerReady)
+	path, err := browser.Eval[string](r.b, `location.pathname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := `!!document.querySelector('#nav a[href="` + path + `"]')`
+	r.open(t)
+	r.waitFor(t, "the new session in #nav", row)
+	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.request(t, "POST", path+"/archive"); st != http.StatusNoContent {
+		t.Fatalf("archive: status %d, want 204", st)
+	}
+	r.waitFor(t, "the archived session to leave #nav", `!`+row)
+	if st := r.request(t, "DELETE", path+"/archive"); st != http.StatusNoContent {
+		t.Fatalf("unarchive: status %d, want 204", st)
+	}
+	r.waitFor(t, "the unarchived session back in #nav", row)
+	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+		t.Fatalf("#nav was redrawn by a navigation, not live (%v)", err)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// request sends method path from the open page as htmx would, with the page's
+// tab and form token, and is the answer's status.
+func (r *laneRun) request(t *testing.T, method, path string) int {
+	t.Helper()
+	m, _ := json.Marshal(method)
+	p, _ := json.Marshal(path)
+	if _, err := browser.Eval[bool](r.b, `(() => {
+  window.laneStatus = undefined;
+  const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
+  const body = new URLSearchParams({_token: h['X-DSH-Token'] || ''});
+  fetch(`+string(p)+`, {method: `+string(m)+`, headers: Object.assign({'HX-Request': 'true'}, h), credentials: 'same-origin', body})
+    .then((r) => { window.laneStatus = r.status; }, () => { window.laneStatus = -1; });
+  return true;
+})()`); err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	r.waitFor(t, method+" "+path, `window.laneStatus !== undefined`)
+	st, err := browser.Eval[float64](r.b, `window.laneStatus`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(st)
 }

@@ -292,7 +292,7 @@ func TestEntryOpensTheChooser(t *testing.T) {
 
 // The chooser's own forms, posted as a browser without script: creating a
 // folder lands on the chooser opened at it, ready to add; adding it lands on
-// the home page with the row stored. Under htmx the add answers HX-Location,
+// the home page with the row stored. Under htmx the add answers HX-Redirect,
 // and a next off this origin is refused before anything is stored.
 func TestFormsReturnToTheProduct(t *testing.T) {
 	e := newEnv(t)
@@ -334,8 +334,8 @@ func TestFormsReturnToTheProduct(t *testing.T) {
 
 	add.Set("path", filepath.Join(e.root, "proj"))
 	resp, body = e.post(t, "/workspaces", add, map[string]string{"HX-Request": "true"})
-	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("HX-Location") != "/" {
-		t.Fatalf("workspace.add under htmx = %d HX-Location %q %s, want home", resp.StatusCode, resp.Header.Get("HX-Location"), body)
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("HX-Redirect") != "/" {
+		t.Fatalf("workspace.add under htmx = %d HX-Redirect %q %s, want home", resp.StatusCode, resp.Header.Get("HX-Redirect"), body)
 	}
 	if status, body := e.add(t, filepath.Join(e.root, "notes.txt")); status != http.StatusUnprocessableEntity || !strings.HasPrefix(strings.TrimSpace(body), "{") {
 		t.Fatalf("JSON workspace.add of the file = %d %s, want the JSON problem", status, body)

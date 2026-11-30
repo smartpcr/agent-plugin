@@ -86,9 +86,8 @@ export default class Composer extends HTMLElement {
     this.save(false);
   }
 
-  // submit posts a form of the island itself (an hx-post form is htmx's): the
-  // browser's own post would carry "Origin: null" under the page's no-referrer
-  // policy, which the host refuses, where fetch sends the page's origin. The
+  // submit posts a form of the island itself (an hx-post form is htmx's): fetch
+  // keeps the island's draft and attachments in the page rather than navigating. The
   // host's answer is then shown as the post would show it: its 303 followed, a
   // refusal drawn as the page. The message form waits for a save in flight, so
   // it posts the revision that save stored and the host clears exactly what was

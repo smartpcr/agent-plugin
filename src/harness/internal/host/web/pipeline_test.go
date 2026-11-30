@@ -293,7 +293,7 @@ func TestStrictFormAndLimits(t *testing.T) {
 	}
 	hx := post("/rename", with(url.Values{"title": {"y"}}))
 	hx.Header.Set("HX-Request", "true")
-	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Location") != "/done" {
+	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != "/done" {
 		t.Errorf("htmx Go: %d %v", rec.Code, rec.Header())
 	}
 }

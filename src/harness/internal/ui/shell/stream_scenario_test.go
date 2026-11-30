@@ -66,7 +66,7 @@ type faults struct {
 	mu      sync.Mutex
 	at      []time.Time   // each stream request's arrival
 	queue   []string      // the next stream requests' modes, then mode
-	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-end", "drop"
+	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-frame", "reset-end", "drop"
 	refetch int           // the status of the reset's refetch of the session page; 0 serves it
 	hold    chan struct{} // when set, the first refetch waits for it to close
 	kick    chan struct{} // closing it ends the open streams of mode "open"
@@ -101,7 +101,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		switch mode {
-		case "end", "park", "open", "reset", "reset-end":
+		case "end", "park", "open", "reset", "reset-frame", "reset-end":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			switch mode {
@@ -109,6 +109,8 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprint(w, "event: park\ndata: \n\n")
 			case "reset", "reset-end":
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n")
+			case "reset-frame": // a region frame behind the reset, held until its refetch
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\nevent: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n")
 			}
 			w.(http.Flusher).Flush()
 			switch mode {
@@ -117,7 +119,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				case <-r.Context().Done():
 				case <-f.kick:
 				}
-			case "reset":
+			case "reset", "reset-frame":
 				<-r.Context().Done()
 			case "reset-end": // ends once its reset's refetch is under way
 				for f.partials() == 0 && r.Context().Err() == nil {
@@ -482,9 +484,10 @@ func TestStreamScriptInABrowser(t *testing.T) {
 	}
 
 	// A refetch that fails while it is applied, before #main is replaced or
-	// after, is a failed attempt like a refused one: no uncaught rejection, the
-	// unsent draft kept, and the next stream refetches and is live.
-	for _, c := range []struct{ name, before, after string }{
+	// after, or while a frame held behind it is applied, is a failed attempt
+	// like a refused one: no uncaught rejection, the unsent draft kept, and the
+	// next stream refetches and is live.
+	for _, c := range []struct{ name, before, after, mode string }{
 		{"reset apply fails", `(() => {
   const rc = Element.prototype.replaceChildren;
   let n = 0;
@@ -492,7 +495,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
     if (this.id === 'main' && n++ === 0) throw new Error('dsh-test-apply');
     return rc.apply(this, a);
   };
-})();`, ""},
+})();`, "", "reset"},
 		{"reset process fails", "", `(() => {
   const p = htmx.process;
   let n = 0;
@@ -501,7 +504,16 @@ func TestStreamScriptInABrowser(t *testing.T) {
     return p.apply(this, arguments);
   };
   return true;
-})()`},
+})()`, "reset"},
+		{"reset held frame fails", "", `(() => {
+  const s = htmx.swap;
+  let n = 0;
+  htmx.swap = function (el, html) {
+    if (String(html).includes('dsh-held') && n++ === 0) throw new Error('dsh-test-apply');
+    return s.apply(this, arguments);
+  };
+  return true;
+})()`, "reset-frame"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, f, _ := serve(t)
@@ -514,7 +526,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			if err := b.SendKeys("#composer", "unsent draft"); err != nil {
 				t.Fatal(err)
 			}
-			f.set("reset")
+			f.set(c.mode)
 			close(f.kick)
 			await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 2 && state(t, b) == "live" })
 			states := eval[[]string](t, b, `window.__dsh.states`)
@@ -526,6 +538,11 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			}
 			if snap, err := b.Text("#snap"); err != nil || snap != "new" {
 				t.Errorf("#snap %q (%v) after the second refetch", snap, err)
+			}
+			if c.mode == "reset-frame" {
+				if v, err := b.Text("#announce"); err != nil || v != "dsh-held" {
+					t.Errorf("#announce %q (%v): the held frame was not applied after the second refetch", v, err)
+				}
 			}
 			if v := eval[string](t, b, `document.getElementById('composer').value`); v != "unsent draft" {
 				t.Errorf("composer %q after the failed reset, want the draft", v)
