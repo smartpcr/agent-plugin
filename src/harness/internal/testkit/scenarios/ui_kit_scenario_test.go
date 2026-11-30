@@ -343,6 +343,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 	if len(openers) == 0 {
 		t.Fatal("the gallery shows no overlay opener")
 	}
+	t.Logf("evidence: the gallery shows %d overlay openers: %s", len(openers), strings.Join(openers, ", "))
 	for _, opener := range openers {
 		focusOn(t, drive, opener)
 		drive.press(t, browser.KeyEnter)
@@ -355,13 +356,18 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 		if len(ids) == 0 {
 			t.Fatalf("%s: the dialog has no tabbable control", opener)
 		}
-		for i := 0; i <= len(ids)+1; i++ {
+		// Check containment before the first press and after every press, so each
+		// of the len(ids)+2 presses logged below is verified.
+		presses := len(ids) + 2
+		for i := 0; i <= presses; i++ {
 			var inside bool
 			drive.eval(t, `document.querySelector('#dialogs dialog').contains(document.activeElement)`, &inside)
 			if !inside {
 				t.Fatalf("%s: after %d Tab presses focus is on %q, outside the open dialog", opener, i, focusedID(t, drive))
 			}
-			drive.press(t, keyTab)
+			if i < presses {
+				drive.press(t, keyTab)
+			}
 		}
 		// Tab from the last control wraps to the first.
 		var wrapped bool
@@ -379,9 +385,12 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 			fmt.Sprintf(`(() => { const d = document.querySelector('#dialogs dialog'); const l = Array.from(d.querySelectorAll(%s)).filter(e => e.getClientRects().length); return document.activeElement === l[0]; })()`, jsString(galleryTabbable)))
 		drive.press(t, keyEscape)
 		drive.awaitTrue(t, 5*time.Second, opener+" closed", `!document.querySelector('#dialogs k-dialog') && !document.querySelector('dialog:modal')`)
-		if id := focusedID(t, drive); id != opener {
+		id := focusedID(t, drive)
+		if id != opener {
 			t.Errorf("%s: after Escape focus is on %q, want its opener", opener, id)
 		}
+		t.Logf("evidence: %s: focus stayed inside the open dialog for %d Tab presses over its %d tabbable controls, wrapped from the last control to the first, and after Escape returned to %q",
+			opener, presses, len(ids), id)
 		widgetTable(t, drive, opener+" closed")
 	}
 
@@ -834,6 +843,7 @@ func TestDarkAppearanceApplied(t *testing.T) {
 		t.Helper()
 		firstPaint(p, step, "dark", darkToken, "dark")
 		l := read(p, step)
+		t.Logf("evidence: %s: <html> data-appearance %s; body shows background %s; tokens dark %s light %s", step, l.Appearance, l.Shown, l.Dark, l.Light)
 		if l.Appearance != "dark" || l.Size != "18" || l.DataFont != "serif" {
 			t.Errorf("%s: <html> carries appearance %q, text size %q, font %q, want dark, 18, serif", step, l.Appearance, l.Size, l.DataFont)
 		}

@@ -612,8 +612,11 @@ type layout struct {
 }
 
 // htmxConfig is the htmx configuration the page carries: no eval, no script in
-// swapped content, and no indicator style element (an inline style).
-const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}`
+// swapped content, no indicator style element (an inline style), and no style
+// among the attributes settled across a swap: settling copies an element's
+// style attribute, set through CSSOM by kit modules (k-tip), with setAttribute,
+// which the style-src 'self' policy refuses as an inline style.
+const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"]}`
 
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
 	`{{define "shell.look"}}data-appearance="{{.Scheme}}"{{with .Size}} data-text-size="{{.}}"{{end}}{{with .Font}} data-font="{{.}}"{{end}}{{end}}` +
