@@ -202,6 +202,15 @@ const uiconvNewSession = `(async (dir, route, model) => {
   return s.session || '!' + JSON.stringify({ workspace: ws, session: s });
 })(%[1]s, %[2]s, %[3]s)`
 
+// uiconvRecorded is a page expression true once the sampler's last recorded
+// sample already holds the settled page: the card in the state the DOM
+// expression card reads, and the final node. The run stops sampling only then,
+// so a settled state reached between two samples is still recorded, and a
+// wrong one is recorded as it is (and refused by uiconvHonest).
+func uiconvRecorded(card string) string {
+	return `(() => { const d = window.__uiconv || []; const l = d[d.length - 1]; return !!l && l.final && l.card === ` + card + `; })()`
+}
+
 // uiconvRun is what one Chromium run of the replayed turn showed.
 type uiconvRun struct {
 	ticks      []uiconvTick
@@ -272,7 +281,8 @@ func runUIConv(t *testing.T) uiconvRun {
 	card := `(document.querySelector('.tc[data-call=` + jsString(uiconvCall) + `]')?.dataset.state || '')`
 	approve := `section.ia[data-state="pending"] button[value="allowed-once"]`
 	settled := uiconvIdle + ` && [...document.querySelectorAll('#transcript article.t-node')].some((n) => n.textContent.includes(` +
-		jsString(uiconvClosing) + `)) && ['finished','failed','denied','cancelled','not-started','outcome-unknown'].includes(` + card + `)`
+		jsString(uiconvClosing) + `)) && ['finished','failed','denied','cancelled','not-started','outcome-unknown'].includes(` + card + `)` +
+		` && ` + uiconvRecorded(card)
 	// The shell is released only once the recorded sampler holds a running
 	// sample, so the run's own samples show running whatever the shell's speed.
 	sawRunning := `(window.__uiconv || []).some((s) => s.card === ` + jsString(uiconvRunning) + `)`
