@@ -59,6 +59,7 @@ Feature: Release instruction files
       | fs.local        |
       | fs.ops          |
       | sandbox.policy  |
+      | session.title   |
     And session.views resolves from the probe item's context
     And the run stops with status 0
 
