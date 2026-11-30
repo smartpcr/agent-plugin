@@ -10,6 +10,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -145,9 +146,19 @@ func (c *commands) setup(ctx context.Context, preset string, cause agentpreset.C
 		if _, err := c.o.Presets.Bind(ctx, agentpreset.Target{Session: s, Scope: own, Owner: sc}, id, cause); err != nil {
 			return nil, fmt.Errorf("agent preset %q: %w", id, err)
 		}
+		// The browser answers the agent's approvals and questions, as the CLI
+		// does the headless carrier's; without human.interactions nobody does.
+		if reg, ok := human.Key.Lookup(c.o.Owner); ok && reg != nil {
+			if _, err := reg.Bind(a.Scope(), a.Ref(), human.Binding{Channel: channelUI}); err != nil {
+				return nil, fmt.Errorf("conversation: bind %s to the browser: %w", a.Ref(), err)
+			}
+		}
 		return nil, nil
 	}
 }
+
+// channelUI is the browser's answering channel (workspaces.ChannelUI, C81).
+const channelUI human.Channel = "ui"
 
 // live is id's live agent, resuming the session once however many callers ask
 // together (MayResume). A writer another process holds is store.ErrOwned. A

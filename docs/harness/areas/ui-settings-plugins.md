@@ -227,7 +227,7 @@ No view of this area needs an island: every interaction is a link or a form.
 | `POST /settings/{entry}/preview`, `POST /settings/{entry}/apply` (`settings.preview`, `settings.apply`) | Step 6 above. `{entry}` is opaque |
 | `GET /plugins`, `GET /plugins/{pid}` (`plugin.list`, `plugin.detail`) | Pages. `{pid}` is opaque: an entry id or plugin id |
 | `POST /plugins/inspect` (`plugin.inspect`) | Form: a directory. Answer: the inspection report with the grant form. Runs no plugin code |
-| `POST /plugins` (`plugin.add`) | Form: directory, the digest the report showed, the ticked capabilities, credential choices. `HX-Location` to the new plugin |
+| `POST /plugins` (`plugin.add`) | Form: directory, the digest the report showed, the ticked capabilities, credential choices. `HX-Redirect` to the new plugin |
 | `PUT /plugins/{pid}/enabled`, `PUT /plugins/{pid}/grants`, `POST /plugins/{pid}/restart`, `DELETE /plugins/{pid}` | One `plugins.Manager` operation each; the answer shows `saved` and `application` separately, as the manager reports them |
 | `GET /providers/new?q=`, `POST /providers`, `DELETE /providers/{route}` (`provider.pick`, `provider.add`, `provider.remove`) | The searchable catalogue list with "custom endpoint" pinned; create and remove a model route. `{route}` is opaque |
 | `POST /providers/{route}/check`, `POST /providers/{route}/discover` | Area A04's route check (states that it sends a real request) and model discovery |

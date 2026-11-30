@@ -27,7 +27,7 @@ export default class Composer extends HTMLElement {
     this.onHide = () => { if (document.visibilityState === 'hidden') this.save(true); };
     this.onLeave = () => this.save(true);
     this.text.addEventListener('input', this.onInput);
-    form.addEventListener('submit', this.onSubmit);
+    this.addEventListener('submit', this.onSubmit);
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
@@ -38,7 +38,7 @@ export default class Composer extends HTMLElement {
     if (!this.form) return;
     clearTimeout(this.timer);
     this.text.removeEventListener('input', this.onInput);
-    this.form.removeEventListener('submit', this.onSubmit);
+    this.removeEventListener('submit', this.onSubmit);
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onLeave);
     this.form = null;
@@ -86,16 +86,45 @@ export default class Composer extends HTMLElement {
     this.save(false);
   }
 
-  // submit lets a save in flight land first, so the form posts the revision
-  // that save stored and the host clears exactly what was sent.
+  // submit posts a form of the island itself (an hx-post form is htmx's): fetch
+  // keeps the island's draft and attachments in the page rather than navigating. The
+  // host's answer is then shown as the post would show it: its 303 followed, any
+  // other success redrawn in place, a refusal drawn as the page. The message form waits for a save in flight, so
+  // it posts the revision that save stored and the host clears exactly what was
+  // sent.
   submit(e) {
-    clearTimeout(this.timer);
-    this.dirty = false;
-    if (this.saving) {
-      e.preventDefault();
-      const by = e.submitter;
-      this.saving.finally(() => this.form && this.form.requestSubmit(by));
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || form.method !== 'post' || form.hasAttribute('hx-post')) return;
+    e.preventDefault();
+    if (this.sending) return;
+    // Sent: no longer ready for input until the page the answer leads to is.
+    delete this.dataset.ready;
+    const by = e.submitter;
+    const own = form === this.form;
+    if (own) {
+      clearTimeout(this.timer);
+      this.dirty = false;
     }
+    this.sending = (async () => {
+      if (own && this.saving) await this.saving.catch(() => {});
+      let r;
+      try {
+        r = await fetch(form.action, { method: 'POST', body: new FormData(form, by), credentials: 'same-origin' });
+      } catch (_) {
+        // No answer: leave it to the browser, as without the island.
+        form.submit();
+        return;
+      }
+      if (r.ok) {
+        // Only a followed redirect names a page; a plain 200 (an upload's
+        // JSON) is redrawn from the page we are on, so it shows the change.
+        if (r.redirected) location.assign(r.url);
+        else location.reload();
+        return;
+      }
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      document.replaceChild(document.adoptNode(doc.documentElement), document.documentElement);
+    })().finally(() => { this.sending = null; });
   }
 
   changed(delay) {

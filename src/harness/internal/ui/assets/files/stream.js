@@ -1,15 +1,6 @@
-// The dsh stream script (ui/assets, C68; architecture.md F5, §5.4).
-//
-// It opens the page's one stream on EventSource -- /sessions/{sid}/live for a
-// page that shows a session, /events for any other -- applies each event's
-// out-of-band fragments through htmx, and shows the connection in #ui-state as
-// one of eight states: connecting, live, reconnecting, stalled, parked, reset,
-// offline, stopped.
-//
-// Its reconnect plan is the shell's data-reconnect-delays and -give-up
-// (assets.ReconnectPlan), counting attempts that delivered no event; once spent
-// it is stalled until "try again" makes one attempt. No code or HTML is made
-// from strings; no build step (NG-M3-1).
+// The dsh stream script (ui/assets, C68; architecture.md F5, §5.4): the page's
+// one EventSource, its fragments applied through htmx, its state in #ui-state,
+// reconnecting on the shell's plan (assets.ReconnectPlan). No HTML from strings.
 (() => {
   'use strict';
 
@@ -32,10 +23,9 @@
     .filter((n) => Number.isFinite(n) && n >= 0);
   const declared = parseInt(ui.dataset.reconnectGiveUp || '', 10);
   const giveUp = Number.isFinite(declared) && declared >= 0 ? Math.min(declared, delays.length) : delays.length;
-  // A refused stream (429, 503) waits the plan's longest delay, which covers any
-  // Retry-After host.web gives a stream (operator decision retry-after-eventsource):
-  // EventSource exposes no status or header, so a refusal is read from the
-  // request's resource timing (refused, below).
+  // A refused stream (429, 503) waits the plan's longest delay, covering any
+  // Retry-After (operator decision retry-after-eventsource); EventSource shows no
+  // status, so a refusal is read from resource timing (refused, below).
   const longest = delays.length ? Math.max(...delays) : 0;
   const session = body.dataset.session || '';
   const tab = tabId();
@@ -52,6 +42,7 @@
   let pendingReset = false; // #main could not be refetched; the next stream retries
   let resetGen = 0; // the reset in flight; an older one's answer is dropped
   let resetAbort = null;
+  let held = []; // region frames waiting on a reset
 
   function tabId() {
     try {
@@ -77,11 +68,16 @@
   // the one before the page's cursor (the seq its next record takes).
   function after() {
     if (lastId !== null) {
-      const i = lastId.lastIndexOf(':');
-      return i >= 0 ? lastId.slice(i + 1) : '';
+      const s = seq(lastId);
+      return Number.isFinite(s) ? String(s) : '';
     }
     const head = parseInt(body.dataset.cursor || '', 10);
     return head > 0 ? String(head - 1) : '';
+  }
+
+  function seq(id) {
+    const s = id || '';
+    return parseInt(s.slice(s.lastIndexOf(':') + 1), 10);
   }
 
   function streamURL() {
@@ -105,6 +101,7 @@
     clearTimeout(timer);
     waiting = null;
     resetGen++;
+    held = [];
     if (resetAbort) {
       resetAbort.abort();
       resetAbort = null;
@@ -148,7 +145,11 @@
       src.addEventListener(name, (e) => {
         if (es === src) {
           seen(e);
-          apply(e.data, name === 'shell');
+          if (pendingReset) {
+            held.push([e.data, name, e.lastEventId]);
+          } else {
+            apply(e.data, name === 'shell');
+          }
         }
       });
     }
@@ -166,8 +167,9 @@
     });
   }
 
+  // An event with no id (a region) keeps the cursor; a reset's empty id clears it.
   function seen(e) {
-    if (session) {
+    if (session && (e.lastEventId || e.type === 'reset')) {
       lastId = e.lastEventId || '';
     }
     if (!pendingReset) {
@@ -179,9 +181,8 @@
     return new DOMParser().parseFromString(html, 'text/html').body;
   }
 
-  // failed follows one ended or refused attempt: the next delay of the plan, or
-  // stalled once the plan is spent. A stream EventSource would retry by itself
-  // is closed first, so every request is one this script chose to make.
+  // failed follows one ended or refused attempt: the plan's next delay, or
+  // stalled once spent. The EventSource is closed so it never retries itself.
   function failed() {
     close();
     if (navigator.onLine === false) {
@@ -195,9 +196,7 @@
     const planned = delays[retries];
     retries++;
     show('reconnecting');
-    // A stream that never opened is taken as refused unless its timing shows it
-    // was not: an unknown status waits the longest delay, which the timing,
-    // once reported, may only shorten to the planned one.
+    // An unopened stream is refused unless its timing shows otherwise.
     const status = opened ? 0 : refusal(attempt);
     if (status < 0) {
       waiting = { attempt, planned, at: now() };
@@ -209,10 +208,8 @@
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
   }
 
-  // refused is 1 when timing entry e is of a refused stream request (429, 503),
-  // else 0. Chromium reports status 0 when EventSource failed: then a request
-  // answered (responseStart) without opening is refused; a network failure has
-  // no response.
+  // refused is 1 for a refused (429, 503) stream's timing entry, else 0; with
+  // status 0 (Chromium), an answer that never opened is one.
   function refused(e) {
     if (e.responseStatus) {
       return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
@@ -220,8 +217,7 @@
     return e.responseStart > 0 ? 1 : 0;
   }
 
-  // refusal is refused for the stream request a, or -1 while the browser has
-  // not reported its timing.
+  // refusal is refused for stream request a, or -1 before its timing reports.
   function refusal(a) {
     if (!window.performance || typeof performance.getEntriesByName !== 'function') {
       return -1;
@@ -230,8 +226,8 @@
     return entry ? refused(entry) : -1;
   }
 
-  // A stream request's timing may report after its error: one that shows no
-  // refusal shortens the longest delay already set to the planned one.
+  // Timing may report after the error: showing no refusal, it cuts the longest
+  // delay set to the planned one.
   function observe() {
     if (typeof window.PerformanceObserver !== 'function') {
       return;
@@ -255,9 +251,8 @@
     }
   }
 
-  // drafts remembers the unsent text of every field under root; the function it
-  // returns puts that text back into a field a swap replaced, unless the server
-  // changed the field's stored value (a sent draft is cleared on purpose).
+  // drafts saves unsent text under root; its result restores it to a replaced
+  // field whose stored value the server kept.
   function drafts(root) {
     const saved = [];
     for (const el of root.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search]')) {
@@ -311,13 +306,9 @@
     }
   }
 
-  // reset refetches #main: the stream could not resume from this page's cursor.
-  // The composer keeps its unsent text. Only the latest reset of the open stream
-  // may touch #main: a newer reset or a closed stream aborts the fetch, and an
-  // answer that still arrives is dropped before any change. A refetch that fails,
-  // in the network or while applied, leaves #main stale, so it is never shown
-  // live: the stream is dropped and counted as a failed attempt, and the next
-  // stream that opens refetches again (stalled once the plan is spent).
+  // reset refetches #main (the stream could not resume), keeping unsent text;
+  // frames wait in held. A newer reset or a close aborts it; a failed one is a
+  // failed attempt, and the next stream refetches.
   function reset() {
     const src = es;
     const gen = ++resetGen;
@@ -344,7 +335,13 @@
           return false;
         }
         const keep = drafts(main);
-        main.replaceChildren(...parse(html).childNodes);
+        const doc = parse(html);
+        const mark = doc.querySelector('template[data-reset-cursor]');
+        const cut = mark ? parseInt(mark.dataset.resetCursor, 10) : NaN;
+        if (mark) {
+          mark.remove();
+        }
+        main.replaceChildren(...doc.childNodes);
         try {
           if (window.htmx && typeof window.htmx.process === 'function') {
             window.htmx.process(main);
@@ -352,10 +349,25 @@
         } finally {
           keep(); // the draft survives a refetch that fails once #main is replaced
         }
-        return true;
+        return { cut };
       })
-      .then((applied) => {
-        if (applied && current() && state === 'reset') {
+      .then((snap) => {
+        if (snap && current() && state === 'reset') {
+          // The snapshot has journal frames below its cut, and frames held before
+          // one that redraws all they target (a settled tail).
+          const done = new Set();
+          held.splice(0).reverse().filter(([h, n, id]) => {
+            const t = [...parse(h).children].map((e) => e.id);
+            if (n === 'session' && seq(id) < snap.cut) {
+              t.forEach((x) => done.add(x));
+              return false;
+            }
+            return !(t.length && t.every((x) => x && done.has(x)));
+          }).reverse().forEach(([h, n]) => apply(h, n === 'shell'));
+          if (Number.isFinite(snap.cut) && !(seq(lastId) >= snap.cut)) {
+            body.dataset.cursor = String(snap.cut);
+            lastId = null;
+          }
           resetAbort = null;
           pendingReset = false;
           retries = 0;

@@ -1,0 +1,135 @@
+# The keyless browser lane (impl.md 21.12, DH-D-WEBAPP-6, C85; TC-16s, TC-19s).
+#
+# Runs flows F1..F7 of the web product in headless Chromium against the real
+# built `dsh web`, with the replay layer in place of the provider, on the hosted
+# ubuntu-latest and windows-latest images, whose preinstalled Chrome is exported
+# as DSH_BROWSER. It is a required check for closing DH-S-21 and never a gate row
+# (M3-C-15): the gate hosts have no browser.
+#
+# Keyless: no model key, no secret, no environment; read-only permissions. A
+# missing or too old browser fails the job (browser.Require never skips).
+#
+# Each job also runs the three control builds of TC-19s (M3-DOD-3): builds of the
+# lane that drop a stream event, log a script error from the page, or leave a
+# recorded reply unused. Each must fail the lane with a failing TestLane test;
+# a control that passes, or fails to build, turns the job red.
+#
+# internal/testkit/web/workflow_test.go pins this file (browser-lane.golden).
+name: harness-browser-lane
+
+on:
+  pull_request:
+    paths:
+      - "src/harness/**"
+      - ".github/workflows/harness-browser-lane.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+  DSH_TEST_RECONNECT_SCALE: "0.05"
+
+jobs:
+  lane-linux:
+    name: browser lane (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Export the preinstalled Chrome as DSH_BROWSER
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable)"
+          "$chrome" --version
+          echo "DSH_BROWSER=$chrome" >> "$GITHUB_ENV"
+      - name: Build dsh
+        run: |
+          echo "DSH_BIN=$RUNNER_TEMP/dsh" >> "$GITHUB_ENV"
+          go -C src/harness build -o "$RUNNER_TEMP/dsh" ./cmd/dsh
+      - name: Lane
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/browser-lane
+          go -C src/harness test -tags scenario -count=1 -json -artifacts -outputdir "$PWD/artifacts/browser-lane" -run '^TestLane' ./internal/testkit/web/... | tee artifacts/browser-lane/lane.json
+          grep -q '"Action":"pass","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json
+          if grep -E '"Action":"(skip|fail)","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json; then exit 1; fi
+      - name: The control builds of TC-19s fail the lane
+        env:
+          LANE_CONTROLS: lanecontrol_drop_event lanecontrol_script_error lanecontrol_unused_recording
+        run: |
+          for control in $LANE_CONTROLS; do
+            out="$RUNNER_TEMP/$control.txt"
+            if go -C src/harness test -tags "scenario,$control" -count=1 -run '^TestLane' ./internal/testkit/web/... > "$out" 2>&1; then
+              cat "$out"
+              echo "::error::the control build $control passed the lane"
+              exit 1
+            fi
+            cat "$out"
+            grep -q -- '--- FAIL: TestLane' "$out" || { echo "::error::the control build $control did not fail a TestLane test"; exit 1; }
+          done
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-lane-linux
+          path: artifacts/browser-lane/
+          if-no-files-found: warn
+
+  lane-windows:
+    name: browser lane (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Export the preinstalled Chrome as DSH_BROWSER
+        run: |
+          chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+          test -f "$chrome"
+          echo "DSH_BROWSER=$chrome" >> "$GITHUB_ENV"
+      - name: Build dsh
+        run: |
+          echo "DSH_BIN=$RUNNER_TEMP/dsh.exe" >> "$GITHUB_ENV"
+          go -C src/harness build -o "$RUNNER_TEMP/dsh.exe" ./cmd/dsh
+      - name: Lane
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/browser-lane
+          go -C src/harness test -tags scenario -count=1 -json -artifacts -outputdir "$PWD/artifacts/browser-lane" -run '^TestLane' ./internal/testkit/web/... | tee artifacts/browser-lane/lane.json
+          grep -q '"Action":"pass","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json
+          if grep -E '"Action":"(skip|fail)","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json; then exit 1; fi
+      - name: The control builds of TC-19s fail the lane
+        env:
+          LANE_CONTROLS: lanecontrol_drop_event lanecontrol_script_error lanecontrol_unused_recording
+        run: |
+          for control in $LANE_CONTROLS; do
+            out="$RUNNER_TEMP/$control.txt"
+            if go -C src/harness test -tags "scenario,$control" -count=1 -run '^TestLane' ./internal/testkit/web/... > "$out" 2>&1; then
+              cat "$out"
+              echo "::error::the control build $control passed the lane"
+              exit 1
+            fi
+            cat "$out"
+            grep -q -- '--- FAIL: TestLane' "$out" || { echo "::error::the control build $control did not fail a TestLane test"; exit 1; }
+          done
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-lane-windows
+          path: artifacts/browser-lane/
+          if-no-files-found: warn

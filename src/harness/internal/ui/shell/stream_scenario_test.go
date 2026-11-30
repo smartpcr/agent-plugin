@@ -66,7 +66,7 @@ type faults struct {
 	mu      sync.Mutex
 	at      []time.Time   // each stream request's arrival
 	queue   []string      // the next stream requests' modes, then mode
-	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-end", "drop"
+	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-frame", "reset-tail", "reset-active", "reset-end", "drop"
 	refetch int           // the status of the reset's refetch of the session page; 0 serves it
 	hold    chan struct{} // when set, the first refetch waits for it to close
 	kick    chan struct{} // closing it ends the open streams of mode "open"
@@ -101,7 +101,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		switch mode {
-		case "end", "park", "open", "reset", "reset-end":
+		case "end", "park", "open", "reset", "reset-frame", "reset-tail", "reset-active", "reset-end":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			switch mode {
@@ -109,6 +109,20 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprint(w, "event: park\ndata: \n\n")
 			case "reset", "reset-end":
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n")
+			case "reset-frame": // a region frame behind the reset, held until its refetch
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\nevent: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n")
+			case "reset-tail": // a live tail, then the settlement that clears it, both already in the snapshot;
+				// a pending approval's baseline and a fresh nav, which it does not hold, come before them
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n"+
+					"event: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n"+
+					"event: interaction\ndata: <div id=\"interactions\" hx-swap-oob=\"true\"><form data-state=\"pending\">dsh-approval</form></div>\n\n"+
+					"event: shell\ndata: <nav id=\"nav\" hx-swap-oob=\"true\">dsh-fresh-nav</nav>\n\n"+
+					"event: live\ndata: <div id=\"transcript-live\" hx-swap-oob=\"true\">dsh-stale-tail</div>\n\n"+
+					"event: session\nid: s1:1\ndata: <div hx-swap-oob=\"beforeend:#transcript\"><article class=\"dsh-dup\">dsh-settled</article></div><div id=\"transcript-live\" hx-swap-oob=\"true\"></div>\n\n")
+			case "reset-active": // an attempt's live tail, then a journal record already in the snapshot that does not settle it
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n"+
+					"event: live\ndata: <div id=\"transcript-live\" hx-swap-oob=\"true\">dsh-active-tail</div>\n\n"+
+					"event: session\nid: s1:1\ndata: <div hx-swap-oob=\"beforeend:#transcript\"><article class=\"dsh-dup\">dsh-spliced</article></div>\n\n")
 			}
 			w.(http.Flusher).Flush()
 			switch mode {
@@ -117,7 +131,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				case <-r.Context().Done():
 				case <-f.kick:
 				}
-			case "reset":
+			case "reset", "reset-frame", "reset-tail", "reset-active":
 				<-r.Context().Done()
 			case "reset-end": // ends once its reset's refetch is under way
 				for f.partials() == 0 && r.Context().Err() == nil {
@@ -174,7 +188,8 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		j := i + strings.IndexByte(body[i:], '>') + 1
 		body = body[:j] + composer + body[j:]
 	} else if partial {
-		body = composer + snap + body
+		// the seat's placeholder, which the stream fills
+		body = composer + snap + `<div id="interactions"></div>` + body
 	}
 	for k, v := range rec.Header() {
 		w.Header()[k] = v
@@ -396,6 +411,9 @@ func TestStreamScriptInABrowser(t *testing.T) {
 	// after the fault refetches #main and is live, the draft kept.
 	t.Run("reset fails", func(t *testing.T) {
 		srv, f, _ := serve(t)
+		// Every stream opens with a reset: the page's own tab is known to the
+		// hub, so the reset is the fault's, not the hub's.
+		f.set("reset")
 		f.mu.Lock()
 		f.refetch = http.StatusServiceUnavailable
 		f.mu.Unlock()
@@ -479,9 +497,10 @@ func TestStreamScriptInABrowser(t *testing.T) {
 	}
 
 	// A refetch that fails while it is applied, before #main is replaced or
-	// after, is a failed attempt like a refused one: no uncaught rejection, the
-	// unsent draft kept, and the next stream refetches and is live.
-	for _, c := range []struct{ name, before, after string }{
+	// after, or while a frame held behind it is applied, is a failed attempt
+	// like a refused one: no uncaught rejection, the unsent draft kept, and the
+	// next stream refetches and is live.
+	for _, c := range []struct{ name, before, after, mode string }{
 		{"reset apply fails", `(() => {
   const rc = Element.prototype.replaceChildren;
   let n = 0;
@@ -489,7 +508,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
     if (this.id === 'main' && n++ === 0) throw new Error('dsh-test-apply');
     return rc.apply(this, a);
   };
-})();`, ""},
+})();`, "", "reset"},
 		{"reset process fails", "", `(() => {
   const p = htmx.process;
   let n = 0;
@@ -498,7 +517,16 @@ func TestStreamScriptInABrowser(t *testing.T) {
     return p.apply(this, arguments);
   };
   return true;
-})()`},
+})()`, "reset"},
+		{"reset held frame fails", "", `(() => {
+  const s = htmx.swap;
+  let n = 0;
+  htmx.swap = function (el, html) {
+    if (String(html).includes('dsh-held') && n++ === 0) throw new Error('dsh-test-apply');
+    return s.apply(this, arguments);
+  };
+  return true;
+})()`, "reset-frame"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, f, _ := serve(t)
@@ -511,7 +539,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			if err := b.SendKeys("#composer", "unsent draft"); err != nil {
 				t.Fatal(err)
 			}
-			f.set("reset")
+			f.set(c.mode)
 			close(f.kick)
 			await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 2 && state(t, b) == "live" })
 			states := eval[[]string](t, b, `window.__dsh.states`)
@@ -524,6 +552,11 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			if snap, err := b.Text("#snap"); err != nil || snap != "new" {
 				t.Errorf("#snap %q (%v) after the second refetch", snap, err)
 			}
+			if c.mode == "reset-frame" {
+				if v, err := b.Text("#announce"); err != nil || v != "dsh-held" {
+					t.Errorf("#announce %q (%v): the held frame was not applied after the second refetch", v, err)
+				}
+			}
 			if v := eval[string](t, b, `document.getElementById('composer').value`); v != "unsent draft" {
 				t.Errorf("composer %q after the failed reset, want the draft", v)
 			}
@@ -534,4 +567,54 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			}
 		})
 	}
+
+	// A live tail held behind a reset, then the settlement that cleared it, both
+	// below the snapshot's cut: the snapshot supersedes them, so the settled
+	// state stays and the tail does not come back. Frames for state the
+	// snapshot of #main does not hold (a notice, a pending approval's baseline
+	// in the seat's empty placeholder, the nav) still apply, though held before them.
+	t.Run("reset drops a tail the snapshot settled", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.set("open")
+		b := open(t, srv)
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		f.set("open", "reset-tail")
+		close(f.kick)
+		await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 1 && state(t, b) == "live" })
+		if snap, err := b.Text("#snap"); err != nil || snap != "new" {
+			t.Errorf("#snap %q (%v): want the snapshot's, not a held frame it superseded", snap, err)
+		}
+		if v, err := b.Text("#announce"); err != nil || v != "dsh-held" {
+			t.Errorf("#announce %q (%v): the held notice was not applied", v, err)
+		}
+		if v, err := b.Text("#interactions form[data-state=pending]"); err != nil || v != "dsh-approval" {
+			t.Errorf("pending approval %q (%v): its held baseline was dropped", v, err)
+		}
+		if v, err := b.Text("#nav"); err != nil || v != "dsh-fresh-nav" {
+			t.Errorf("#nav %q (%v): the held shell frame was dropped", v, err)
+		}
+		got := eval[[]any](t, b, `[document.getElementById('transcript-live').textContent,
+  document.querySelectorAll('#transcript-live').length, document.querySelectorAll('.dsh-dup').length]`)
+		if fmt.Sprint(got) != "[ 1 0]" {
+			t.Errorf("tail, tails, settled copies = %v, want an empty tail, once, and no copy", got)
+		}
+	})
+
+	// An attempt's live tail held behind a reset, then a journal record below the
+	// cut that does not settle it (a splice): the snapshot draws the record but
+	// an empty tail, so the tail still applies and the record is not drawn twice.
+	t.Run("reset keeps a tail the snapshot did not settle", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.set("open")
+		b := open(t, srv)
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		f.set("open", "reset-active")
+		close(f.kick)
+		await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 1 && state(t, b) == "live" })
+		got := eval[[]any](t, b, `[document.getElementById('transcript-live').textContent,
+  document.querySelectorAll('#transcript-live').length, document.querySelectorAll('.dsh-dup').length]`)
+		if fmt.Sprint(got) != "[dsh-active-tail 1 0]" {
+			t.Errorf("tail, tails, spliced copies = %v, want [dsh-active-tail 1 0]", got)
+		}
+	})
 }

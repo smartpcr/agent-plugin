@@ -104,6 +104,8 @@ type Tab interface {
 type Tabs interface {
 	// Tab is the known tab id of p; false for an unknown id or another principal's.
 	Tab(id string, p access.Principal) (Tab, bool)
+	// NewTab mints a tab for p, at the first render of a page.
+	NewTab(p access.Principal) Tab
 }
 
 // ErrNoTab is Watch's error on a request whose tab the host does not know.
@@ -118,12 +120,13 @@ func (r *Routes) SetTabs(t Tabs) {
 	r.tabs.Store(&t)
 }
 
-// Layout writes p as one complete document for env; ui.shell installs it. It
-// must write nothing when it fails.
+// Layout writes p as one complete document for env; ui.shell installs it. For
+// an htmx request (env.Partial) it writes only what replaces #main. It must
+// write nothing when it fails.
 type Layout func(ctx context.Context, w io.Writer, env ui.Req, p ui.Page) error
 
 // SetLayout installs the page layout every Page route's full navigation is drawn
-// through (M3-C-4); an htmx request still gets only the route's fragment. nil
+// through (M3-C-4); an htmx request gets the layout's #main content. nil
 // removes it, and a Page route then answers its fragment alone.
 func (r *Routes) SetLayout(l Layout) {
 	if l == nil {
@@ -158,6 +161,22 @@ type Request struct {
 
 // tabID is the tab the request names: the tab header, else the tab= query.
 func (rq *Request) tabID() string { return tabOf(rq.http) }
+
+// pageTab is the tab a page's document carries: the one the request names when
+// the table knows it for the request's peer, else one minted there, so the
+// page's first stream finds a known tab rather than a reset (architecture.md,
+// stream.Tab: minted into the page layout at first render). Without a table or
+// a peer it is the named id, and the layout mints its own.
+func (rq *Request) pageTab() string {
+	id := rq.tabID()
+	if rq.tabs == nil || rq.peer == nil {
+		return id
+	}
+	if _, ok := (*rq.tabs).Tab(id, rq.Principal()); ok && id != "" {
+		return id
+	}
+	return (*rq.tabs).NewTab(rq.Principal()).ID()
+}
 
 // Tab is the request's browser tab; never nil. Without a known tab of the
 // request's principal its Watch fails with ErrNoTab.
@@ -784,9 +803,12 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		html, err := v.render(env)
 		body := html.String()
 		var d *delivery
-		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page && !env.Partial {
+		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page {
 			p := v.page
 			p.Main = html
+			if !env.Partial {
+				env.Tab = rq.pageTab()
+			}
 			var b bytes.Buffer
 			var lctx context.Context
 			lctx, d = withDelivery(rq.ctx)
@@ -820,7 +842,10 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			return
 		}
 		if isHTMX(req) {
-			h.Set("HX-Location", v.url)
+			// A full navigation: a page's stream and its tab are bound to the
+			// document, so an in-page swap (HX-Location) would leave them on the
+			// page the action came from.
+			h.Set("HX-Redirect", v.url)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

@@ -389,7 +389,7 @@ func (h handlers) browser() (dirbrowse.Browser, web.Response) {
 }
 
 // Back is a browser's way back to the page whose form carried next: when next is
-// set and rq does not ask for JSON, 303 (HX-Location for htmx) to next, with
+// set and rq does not ask for JSON, 303 (HX-Redirect for htmx) to next, with
 // path, when set, as its ?path=. web.Go refuses a next off this origin. Without
 // next the route answers JSON as before.
 func Back(rq *web.Request, next, path string) (web.Response, bool) {

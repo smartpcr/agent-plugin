@@ -605,7 +605,7 @@ func (r *Routes) Policy() string { return r.table.Load().policy }
 // path naming something else.
 func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.table.Load()
-	setSecurityHeaders(w.Header(), t.policy)
+	setSecurityHeaders(w.Header(), t.policy, referrerPage)
 	req = req.WithContext(context.WithValue(req.Context(), generationKey{}, t))
 	if !cleanPath(req.URL.Path) {
 		unmatched(w, req, http.StatusNotFound)
@@ -706,7 +706,9 @@ func (r *Routes) Uncompressed(req *http.Request) bool {
 
 // Headers writes the security headers of the current table on an answer the
 // listener writes itself: the launch exchange.
-func (r *Routes) Headers(h http.Header) { setSecurityHeaders(h, r.table.Load().policy) }
+func (r *Routes) Headers(h http.Header) {
+	setSecurityHeaders(h, r.table.Load().policy, referrerExchange)
+}
 
 // Refuse renders a refusal the listener decides as a Problem, with the security
 // headers and a request id; the Detail says the listener's reason in the
@@ -714,7 +716,7 @@ func (r *Routes) Headers(h http.Header) { setSecurityHeaders(h, r.table.Load().p
 // is web/forgery, a denied class access/denied, a fault web/internal, and a 503
 // (the host still starting) carries Retry-After.
 func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, reason herr.Reason) {
-	setSecurityHeaders(w.Header(), r.table.Load().policy)
+	setSecurityHeaders(w.Header(), r.table.Load().policy, referrerPage)
 	p := &Problem{Status: status, Key: refuseKey(reason), Args: []any{string(reason)}, Reason: string(reason),
 		RequestID: newRequestID()}
 	switch {

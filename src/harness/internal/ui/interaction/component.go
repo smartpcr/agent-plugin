@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -528,10 +529,21 @@ const (
 	GrantsName = "ui.interaction.grants"
 )
 
+// Seat is the interaction region's place beneath every page's view
+// (shell.RegionMain), before a session's composer: the empty #interactions,
+// which each stream's baseline replaces whole, and on a session page the grant
+// strip's place, which its session stream fills.
+func Seat() shell.Contribution {
+	return shell.Contribution{Region: shell.RegionMain, ID: Name, Order: 10,
+		Render: func(_ context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			return seatView.HTML(rq, sc.Session != "")
+		}}
+}
+
 // Component is ui.interaction: it registers a fresh Answerer as the human
 // registry's "ui" answerer and its Source with the stream hub, reading grants
-// from the approval service and the live agents when they are loaded.
-// Unloading it settles the items it holds unavailable.
+// from the approval service and the live agents when they are loaded, and its
+// Seat on ui.shell. Unloading it settles the items it holds unavailable.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := human.Key.Get(ctx)
 	if err != nil {
@@ -539,6 +551,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {
+		return err
+	}
+	sh, err := shell.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, Seat()); err != nil {
 		return err
 	}
 	a := NewAnswerer()
@@ -569,7 +588,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		agents, ok := agent.Agents.Lookup(ctx)
 		return svc.Grants(), agents, ok && agents != nil
 	}, feed, ctx.Logger().Errorf))
-}, cordis.WithInject(human.Key.Name(), stream.Key.Name()))
+}, cordis.WithInject(human.Key.Name(), stream.Key.Name(), shell.Key.Name()))
 
 // AnswererKey is the "ui" answerer ui.interaction registers, so question.reply
 // can signal a late answer to its streams (Touch).

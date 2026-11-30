@@ -4,7 +4,7 @@
 // workspace.add. The island makes the folder list one tab stop walked by the
 // arrow keys, Home and End (Enter opens the focused folder). Both forms carry a
 // next, so workspace.add and directory.create answer a browser by going there
-// (303, or HX-Location under htmx); a refusal is drawn in #notices by htmx.
+// (303, or HX-Redirect under htmx); a refusal is drawn in #notices by htmx.
 const ENTRY = 'a.dirpick-entry';
 
 export default class Dirpick extends HTMLElement {

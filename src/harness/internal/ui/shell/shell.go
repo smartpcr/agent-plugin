@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,9 @@ const (
 	RegionNav     = "shell.nav"
 	RegionHeader  = "shell.header"
 	RegionAside   = "shell.aside"
+	// RegionMain is drawn in #main beneath every page's view: the interaction
+	// region, then, on a session page (Scope.Session), its composer.
+	RegionMain = "shell.main"
 	// RegionKeys fills the hidden #ui-keys with the shortcut table the stream
 	// script dispatches from. ui.keys declares it (a One region it alone writes);
 	// undeclared, #ui-keys is empty.
@@ -602,6 +606,7 @@ type layout struct {
 	ImportMap                         ui.SafeHTML
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
+	Below                             ui.SafeHTML
 	Keys                              ui.SafeHTML
 	Dock                              dock.Body
 }
@@ -621,7 +626,7 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
 <nav id="nav" aria-label="{{t "shell.nav"}}">{{.Nav.HTML}}</nav>
 <header id="header"><h1>{{.Page.Title}}</h1><div id="shell-header">{{.Header.HTML}}</div></header>
-<main id="main">{{.Page.Main.HTML}}</main>
+<main id="main">{{.Page.Main.HTML}}{{.Below.HTML}}</main>
 <aside id="aside" aria-label="{{t "shell.aside"}}">{{.Aside.HTML}}</aside>
 <div id="dialogs"></div>
 <div id="announce" role="status" aria-live="polite"></div>
@@ -644,8 +649,22 @@ var (
 // stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
-		_, err := io.WriteString(w, p.Main.String())
-		return err
+		// What replaces #main (a reset's refetch): the view and the region beneath it,
+		// and on a session page the cursor the view was drawn through, so the stream
+		// script applies the journal frames it held past it only.
+		written := &afterWrite{}
+		below := s.RenderRegion(ctx, rq, RegionMain, Scope{Session: p.Session, Cursor: p.Cursor, written: written}, ui.SafeHTML{})
+		out := p.Main.String() + below.String()
+		if p.Session != "" {
+			out += `<template data-reset-cursor="` + strconv.FormatUint(p.Cursor, 10) + `"></template>`
+		}
+		if _, err := io.WriteString(w, out); err != nil {
+			return err
+		}
+		if !web.AfterDelivery(ctx, written.run) {
+			written.run()
+		}
+		return nil
 	}
 	if rq.Tab == "" {
 		rq.Tab = s.tabID()
@@ -675,6 +694,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		Notices:   s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
 		Nav:       s.RenderRegion(ctx, rq, RegionNav, sc, ui.SafeHTML{}),
 		Header:    s.RenderRegion(ctx, rq, RegionHeader, sc, ui.SafeHTML{}),
+		Below:     s.RenderRegion(ctx, rq, RegionMain, sc, ui.SafeHTML{}),
 		Aside:     s.RenderRegion(ctx, rq, RegionAside, aside, ui.SafeHTML{}),
 		Keys:      s.RenderRegion(ctx, rq, RegionKeys, sc, ui.SafeHTML{}),
 	})
@@ -705,6 +725,7 @@ var landmarks = []Region{
 	{Name: RegionNav, Kind: List, Doc: "#nav: the navigation"},
 	{Name: RegionHeader, Kind: List, Doc: "#header: the page's header controls"},
 	{Name: RegionAside, Kind: Keyed, Doc: "#aside: the side tab the URL selects (?side=)"},
+	{Name: RegionMain, Kind: List, Doc: "#main beneath the page's view: the interaction region, a session's composer"},
 }
 
 // Component is ui.shell: it provides the shell under Key, registers the page

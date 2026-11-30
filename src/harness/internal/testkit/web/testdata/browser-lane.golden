@@ -1,0 +1,22 @@
+job lane-linux runs-on ubuntu-latest
+  step actions/checkout@v4
+  step actions/setup-go@v5
+  step Export the preinstalled Chrome as DSH_BROWSER
+  step Build dsh
+  step Lane
+  step The control builds of TC-19s fail the lane
+    control lanecontrol_drop_event must fail
+    control lanecontrol_script_error must fail
+    control lanecontrol_unused_recording must fail
+  step Upload the evidence actions/upload-artifact@v4
+job lane-windows runs-on windows-latest
+  step actions/checkout@v4
+  step actions/setup-go@v5
+  step Export the preinstalled Chrome as DSH_BROWSER
+  step Build dsh
+  step Lane
+  step The control builds of TC-19s fail the lane
+    control lanecontrol_drop_event must fail
+    control lanecontrol_script_error must fail
+    control lanecontrol_unused_recording must fail
+  step Upload the evidence actions/upload-artifact@v4

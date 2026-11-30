@@ -293,7 +293,7 @@ func TestStrictFormAndLimits(t *testing.T) {
 	}
 	hx := post("/rename", with(url.Values{"title": {"y"}}))
 	hx.Header.Set("HX-Request", "true")
-	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Location") != "/done" {
+	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != "/done" {
 		t.Errorf("htmx Go: %d %v", rec.Code, rec.Header())
 	}
 }
@@ -914,6 +914,50 @@ func (f fakeTabs) Tab(id string, _ access.Principal) (web.Tab, bool) {
 	return t, ok
 }
 
+func (f fakeTabs) NewTab(access.Principal) web.Tab {
+	t := &fakeTab{id: fmt.Sprintf("minted%d", len(f))}
+	f[t.id] = t
+	return t
+}
+
+// A page's document carries a tab the table knows: the one the request names
+// when known, else one minted at that render, so its first stream does not
+// reset; a fragment, and a handler's rq.Tab, are not minted for.
+func TestPageMintsItsTab(t *testing.T) {
+	routes, r, who := table(t, web.Config{})
+	page := route("test.page", http.MethodGet, "/page", web.Page)
+	page.Handle = func(*web.Request) web.Response { return web.PageView(mainView, "x", ui.Page{Title: "T"}) }
+	register(t, r, routes, page)
+	routes.SetLayout(func(_ context.Context, w io.Writer, env ui.Req, _ ui.Page) error {
+		_, err := io.WriteString(w, "tab="+env.Tab)
+		return err
+	})
+	tabs := fakeTabs{"t1": &fakeTab{id: "t1"}}
+	routes.SetTabs(tabs)
+	get := func(path, tab string) string {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if tab != "" {
+			req.Header.Set(web.HeaderTab, tab)
+		}
+		return serve(routes, req).Body.String()
+	}
+	if got := get("/page", "t1"); got != "tab=t1" {
+		t.Errorf("known tab: %q", got)
+	}
+	for _, named := range []string{"", "gone"} {
+		got := get("/page", named)
+		if _, ok := tabs[strings.TrimPrefix(got, "tab=")]; !ok || got == "tab=t1" || got == "tab=gone" {
+			t.Errorf("tab %q: %q, want a minted tab of the table", named, got)
+		}
+	}
+	n := len(tabs)
+	who.Store(nil)
+	get("/page", "")
+	if len(tabs) != n {
+		t.Errorf("a page without a peer minted a tab")
+	}
+}
+
 // rq.Tab is the tab the X-Dsh-Tab header or the tab= query names; with no tab
 // table, or an id it does not know, Watch fails with web.ErrNoTab (I-6).
 func TestRequestTab(t *testing.T) {
@@ -989,13 +1033,17 @@ func TestPageLayout(t *testing.T) {
 		if failLayout.Load() {
 			return errors.New("layout failed")
 		}
+		if env.Partial {
+			_, err := fmt.Fprintf(w, "partial|%s", p.Main)
+			return err
+		}
 		_, err := fmt.Fprintf(w, "<html>%s|%s|%d|%s|%s</html>", p.Title, p.Session, p.Cursor, env.Lang, p.Main)
 		return err
 	})
 	if rec := get("/page", false); rec.Code != 200 || rec.Body.String() != "<html>T|s1|7|en|<p>&lt;x&gt;</p></html>" {
 		t.Errorf("page: %d %q", rec.Code, rec.Body)
 	}
-	if rec := get("/page", true); rec.Body.String() != "<p>&lt;x&gt;</p>" {
+	if rec := get("/page", true); rec.Body.String() != "partial|<p>&lt;x&gt;</p>" {
 		t.Errorf("htmx page: %q", rec.Body)
 	}
 	if rec := get("/frag", false); rec.Body.String() != "<p>f</p>" {

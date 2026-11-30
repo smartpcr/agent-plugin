@@ -119,9 +119,11 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`<h3 id="` + StripID + `-title">{{t "grant.strip"}}</h3>` +
 		`{{if .Grants}}<ul>{{range .Grants}}<li data-grant="{{.ID}}"><span>{{template "kit/data" .Label}}</span> ` +
 		`<button type="button" id="grant-{{.ID}}-revoke" hx-delete="{{.Action}}" hx-headers="{{$.Headers}}" hx-swap="none">{{t "grant.revoke"}}</button></li>{{end}}</ul>` +
-		`{{else}}<p>{{t "grant.none"}}</p>{{end}}</section>{{end}}`))
+		`{{else}}<p>{{t "grant.none"}}</p>{{end}}</section>{{end}}` +
+		`{{define "interaction/seat"}}{{if .}}<div id="` + StripID + `"></div>{{end}}<div id="` + Container + `" class="interactions"></div>{{end}}`))
 
 var (
+	seatView    = ui.Register[bool]("interaction/seat", views)
 	pendingView = ui.Register[pendingData]("interaction/pending", views)
 	settledView = ui.Register[settledData]("interaction/settled", views)
 	listView    = ui.Register[listData]("interaction/list", views)

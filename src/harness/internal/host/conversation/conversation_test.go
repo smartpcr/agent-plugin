@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -567,5 +568,42 @@ func TestComponentWaitsForPresetsAndBinds(t *testing.T) {
 	}
 	if b := must(agentpreset.BindingOf(ctx, s)); b.Preset != "other" || b.Cause != agentpreset.CauseCreate {
 		t.Errorf("binding = %+v, want preset other bound at create", b)
+	}
+}
+
+// uiAnswerer allows each item delivered to it once, as the browser does.
+type uiAnswerer struct{ reg human.Registry }
+
+func (a uiAnswerer) Deliver(ctx context.Context, it human.Item) error {
+	go func() {
+		_ = a.reg.Answer(context.WithoutCancel(ctx), human.Actor{Channel: "ui", Name: "owner"}, it.ID, human.Answer{Outcome: human.OutcomeAllowedOnce})
+	}()
+	return nil
+}
+
+func (uiAnswerer) Withdraw(human.ID, human.Reason) {}
+
+// A conversation's agent asks the browser: with human.interactions loaded, an
+// approval of a created session's agent reaches the ui answerer and is
+// answered there, not settled unavailable for want of a binding.
+func TestCreatedAgentAsksTheBrowser(t *testing.T) {
+	ctx := testCtx(t)
+	r := newEnv(t, dbPath(t))
+	reg := human.New()
+	if _, err := human.Key.Provide(r.root, reg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.RegisterAnswerer(r.root, "ui", uiAnswerer{reg}); err != nil {
+		t.Fatal(err)
+	}
+	r.cmds = r.commands()
+	id := r.create(ctx, t.TempDir())
+	a, ok := r.reg.Get(id)
+	if !ok {
+		t.Fatalf("session %s is not live", id)
+	}
+	ans, by, err := reg.Ask(ctx, human.Item{ID: "ia-1", Kind: human.KindApproval, To: human.Audience{Agent: a.Ref()}, Session: id})
+	if err != nil || ans.Outcome != human.OutcomeAllowedOnce || by.Channel != "ui" {
+		t.Fatalf("ask = %+v by %+v, %v; want allowed once through ui", ans, by, err)
 	}
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -297,6 +298,7 @@ func start(t *testing.T, path, dir string) *host {
 	use(access.Component, cordis.None{})
 	use(web.Component, web.Config{})
 	use(stream.Component, stream.Config{})
+	use(shell.Component, cordis.None{})
 	use(transcript.Component, transcript.Config{})
 	use(sessions.Component, sessions.Config{})
 	use(workspaces.Component, workspaces.Config{})

@@ -87,11 +87,20 @@ func framePolicy(page string, add FramePolicy) string {
 	return strings.Join(directives, "; ")
 }
 
-// setSecurityHeaders writes the six security headers with policy as the CSP.
-func setSecurityHeaders(h http.Header, policy string) {
+// The Referrer-Policy values. A page sends its origin only to itself, so a form
+// that works without script posts with its Origin rather than Origin: null; the
+// launch exchange, whose URL holds the token, sends no referrer at all.
+const (
+	referrerPage     = "same-origin"
+	referrerExchange = "no-referrer"
+)
+
+// setSecurityHeaders writes the six security headers with policy as the CSP and
+// referrer as the Referrer-Policy.
+func setSecurityHeaders(h http.Header, policy, referrer string) {
 	h.Set(HeaderCSP, policy)
 	h.Set(HeaderContentTypeOptions, "nosniff")
-	h.Set(HeaderReferrerPolicy, "no-referrer")
+	h.Set(HeaderReferrerPolicy, referrer)
 	h.Set(HeaderOpenerPolicy, "same-origin")
 	h.Set(HeaderResourcePolicy, "same-origin")
 	h.Set(HeaderPermissionsPolicy, permissionsPolicy)

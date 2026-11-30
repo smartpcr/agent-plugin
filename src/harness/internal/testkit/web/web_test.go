@@ -1,0 +1,310 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
+)
+
+func TestMain(m *testing.M) { dshbin.Main(m) }
+
+// recordingTB records Fatal, Skip and Errorf calls of the harness under test
+// and passes everything else to the real test, so a tripwire the harness fires
+// is observed instead of failing this test.
+type recordingTB struct {
+	testing.TB
+	mu     sync.Mutex
+	fatals []string
+	skips  []string
+	errs   []string
+}
+
+func (r *recordingTB) Helper() {}
+
+func (r *recordingTB) Fatal(args ...any) { r.end(&r.fatals, fmt.Sprint(args...)) }
+
+func (r *recordingTB) Fatalf(format string, args ...any) {
+	r.end(&r.fatals, fmt.Sprintf(format, args...))
+}
+
+func (r *recordingTB) Skip(args ...any) { r.end(&r.skips, fmt.Sprint(args...)) }
+
+func (r *recordingTB) Skipf(format string, args ...any) {
+	r.end(&r.skips, fmt.Sprintf(format, args...))
+}
+
+func (r *recordingTB) SkipNow() { r.end(&r.skips, "SkipNow") }
+
+func (r *recordingTB) Error(args ...any) { r.add(&r.errs, fmt.Sprint(args...)) }
+
+func (r *recordingTB) Errorf(format string, args ...any) {
+	r.add(&r.errs, fmt.Sprintf(format, args...))
+}
+
+func (r *recordingTB) Failed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.fatals)+len(r.errs) > 0
+}
+
+func (r *recordingTB) add(to *[]string, msg string) {
+	r.mu.Lock()
+	*to = append(*to, msg)
+	r.mu.Unlock()
+}
+
+func (r *recordingTB) end(to *[]string, msg string) {
+	r.add(to, msg)
+	runtime.Goexit()
+}
+
+// run calls f with r on its own goroutine, as the testing package runs a test,
+// so that Fatal and Skip end only f; it reports whether f returned.
+func (r *recordingTB) run(f func(testing.TB)) bool {
+	done := make(chan bool)
+	go func() {
+		returned := false
+		defer func() { done <- returned }()
+		f(r)
+		returned = true
+	}()
+	return <-done
+}
+
+// fakePage stands in for Chromium: the stub browser of Stage 1.5 answers
+// --version and starts, but speaks no DevTools protocol.
+type fakePage struct {
+	ev      browser.Evidence
+	resets  string
+	scripts []string
+	closed  bool
+	// late, when set, is the resets the page holds once its queued tasks
+	// have run: a reset delivered but not yet recorded when Stop begins.
+	late string
+}
+
+func (p *fakePage) BeforeEachDocument(js string) error {
+	p.scripts = append(p.scripts, js)
+	return nil
+}
+
+func (p *fakePage) Evidence() browser.Evidence { return p.ev }
+
+func (p *fakePage) Close() error {
+	p.closed = true
+	return nil
+}
+
+func (p *fakePage) evalString(expr string) (string, error) {
+	switch expr {
+	case drainTasks:
+		if p.late != "" {
+			p.resets = p.late
+		}
+		return "drained", nil
+	case readResets:
+		return p.resets, nil
+	}
+	return "<html><body>fake</body></html>", nil
+}
+
+// overStubs replaces the browser seams with p and returns the stub dsh.
+func overStubs(t *testing.T, p *fakePage) string {
+	t.Helper()
+	require, open := requireBrowser, openPage
+	t.Cleanup(func() { requireBrowser, openPage = require, open })
+	requireBrowser = func(testing.TB) {}
+	openPage = func(context.Context, string) (page, *browser.Browser, error) { return p, nil, nil }
+	return dshbin.Program(t, "./internal/testkit/web/testdata/stubdsh")
+}
+
+// recording writes a replay recording of n text replies.
+func recording(t *testing.T, n int) string {
+	t.Helper()
+	dir := t.TempDir()
+	lines := []string{`{"dsh_export":1}`}
+	for i := range n {
+		data, _ := json.Marshal(map[string]any{
+			"message": map[string]any{
+				"id": fmt.Sprintf("msg-%d", i), "role": "assistant",
+				"blocks": []any{map[string]any{"kind": "text", "text": map[string]any{"text": "Done."}}},
+			},
+			"request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1},
+		})
+		line, _ := json.Marshal(map[string]any{"seq": i, "type": "assistant/message", "pv": 4, "data": string(data)})
+		lines = append(lines, string(line))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestStartOverStubsFailsOnAnUnusedRecording is TC-15s "Harness over stubs"
+// (DH-T-WEBAPP-12): with the stub dsh, which answers one of a two-reply
+// recording, Start returns the loopback origin and the sign-in link, the stub's
+// process tree is gone after Stop, and the test fails on
+// UnusedRecordings and on nothing else, with the run's evidence saved.
+func TestStartOverStubsFailsOnAnUnusedRecording(t *testing.T) {
+	p := &fakePage{resets: "[]"}
+	stub := overStubs(t, p)
+	rec := &recordingTB{TB: t}
+	var in *Instance
+	var w Tripwires
+	if !rec.run(func(tb testing.TB) {
+		in = Start(tb, Options{Binary: stub, Replay: recording(t, 2), Env: []string{"DSH_STUBDSH_PLAY=1"}})
+		w = in.Stop()
+	}) {
+		t.Fatalf("Start did not return: fatals %q", rec.fatals)
+	}
+	if !strings.HasPrefix(in.URL, "http://127.0.0.1:") || in.SignIn != in.URL+"/?token=stubtoken" {
+		t.Fatalf("URL %q, SignIn %q: want the stub's loopback origin and its launch link", in.URL, in.SignIn)
+	}
+	if len(p.scripts) != 1 || p.scripts[0] != resetRecorder || !p.closed {
+		t.Fatalf("page scripts %d, closed %v: want the reset recorder installed and the page closed", len(p.scripts), p.closed)
+	}
+	if len(w.UnusedRecordings) != 1 || !strings.Contains(w.UnusedRecordings[0], "reply 2 of 2") || len(w.ConsoleErrors)+len(w.Resets) != 0 {
+		t.Fatalf("tripwires %+v, want exactly reply 2 of 2 unused", w)
+	}
+	if len(rec.errs) != 1 || !strings.Contains(rec.errs[0], "tripwire UnusedRecordings") {
+		t.Fatalf("errors %q, want one naming the UnusedRecordings tripwire", rec.errs)
+	}
+	if _, err := os.Stat(filepath.Join(t.ArtifactDir(), "host.log")); err != nil {
+		t.Fatalf("no evidence saved on the failure: %v", err)
+	}
+	if _, err := (&http.Client{}).Get(in.SignIn); err == nil {
+		t.Fatal("the stub dsh still answers after Stop")
+	}
+}
+
+// TestTripwiresFireOnConsoleErrorsAndResets: a console error the page logged
+// and a stream reset the recorder saw each fail the test, and a run with none
+// of the three passes.
+func TestTripwiresFireOnConsoleErrorsAndResets(t *testing.T) {
+	t.Run("clean", func(t *testing.T) {
+		p := &fakePage{resets: "[]"}
+		stub := overStubs(t, p)
+		rec := &recordingTB{TB: t}
+		var w Tripwires
+		rec.run(func(tb testing.TB) {
+			w = Start(tb, Options{Binary: stub, Replay: recording(t, 1), Env: []string{"DSH_STUBDSH_PLAY=1"}}).Stop()
+		})
+		if !w.Empty() || rec.Failed() {
+			t.Fatalf("tripwires %+v, errors %q, fatals %q: want a clean run", w, rec.errs, rec.fatals)
+		}
+	})
+	t.Run("console error and reset", func(t *testing.T) {
+		p := &fakePage{resets: `["/sessions/s1/live?tab=t1 cursor"]`, ev: browser.Evidence{ConsoleErrors: []string{"Uncaught TypeError: x is undefined"}}}
+		stub := overStubs(t, p)
+		rec := &recordingTB{TB: t}
+		var w Tripwires
+		rec.run(func(tb testing.TB) { w = Start(tb, Options{Binary: stub}).Stop() })
+		if len(w.ConsoleErrors) != 1 || len(w.Resets) != 1 || len(w.UnusedRecordings) != 0 {
+			t.Fatalf("tripwires %+v, want one console error and one reset", w)
+		}
+		joined := strings.Join(rec.errs, "\n")
+		if len(rec.errs) != 2 || !strings.Contains(joined, "tripwire ConsoleErrors") || !strings.Contains(joined, "tripwire Resets") {
+			t.Fatalf("errors %q, want the ConsoleErrors and Resets tripwires", rec.errs)
+		}
+	})
+	t.Run("reset delivered as the run stops", func(t *testing.T) {
+		p := &fakePage{resets: "[]", late: `["/sessions/s1/live?tab=t1 late"]`}
+		stub := overStubs(t, p)
+		rec := &recordingTB{TB: t}
+		var w Tripwires
+		rec.run(func(tb testing.TB) { w = Start(tb, Options{Binary: stub}).Stop() })
+		if len(w.Resets) != 1 || !strings.Contains(w.Resets[0], "late") || len(rec.errs) != 1 {
+			t.Fatalf("tripwires %+v, errors %q: want the late reset counted", w, rec.errs)
+		}
+	})
+}
+
+// TestEvidenceRedactsTheLaunchToken: the saved host.log carries no sign-in token.
+func TestEvidenceRedactsTheLaunchToken(t *testing.T) {
+	got := redact("dsh: open http://127.0.0.1:5/?token=s3cr3t-T_ok\n")
+	if strings.Contains(got, "s3cr3t") || !strings.Contains(got, "?token=REDACTED") {
+		t.Fatalf("redact = %q", got)
+	}
+}
+
+// TestStubTreeAndHomeGoAfterAFailedRun is TC-15s's cleanup and timeout case
+// (DH-T-WEBAPP-12): whether dsh never prints its link within LinkTimeout or the
+// run fails on a tripwire, once the test ends the temp home is removed and no
+// process of dsh's tree, down to a child dsh started, is left running.
+func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
+	for _, c := range []struct {
+		name, env, want string
+	}{
+		{"startup timeout", "DSH_STUBDSH_SILENT=1", "printed no launch link"},
+		{"tripwire failure", "DSH_STUBDSH_PLAY=1", "tripwire UnusedRecordings"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "startup timeout" {
+				old := LinkTimeout
+				LinkTimeout = 3 * time.Second
+				t.Cleanup(func() { LinkTimeout = old })
+			}
+			report := filepath.Join(t.TempDir(), "report")
+			var rec *recordingTB
+			t.Run("run", func(t *testing.T) {
+				stub := overStubs(t, &fakePage{resets: "[]"})
+				rec = &recordingTB{TB: t}
+				rec.run(func(tb testing.TB) {
+					Start(tb, Options{Binary: stub, Replay: recording(t, 2), Env: []string{c.env, "DSH_STUBDSH_REPORT=" + report}}).Stop()
+				})
+			})
+			if got := strings.Join(append(rec.fatals, rec.errs...), "\n"); !strings.Contains(got, c.want) {
+				t.Fatalf("failures %q, want one naming %q", got, c.want)
+			}
+			b, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatalf("the stub dsh reported no tree: %v", err)
+			}
+			home, pidText, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+			pid, err := strconv.Atoi(pidText)
+			if err != nil || home == "" {
+				t.Fatalf("report %q", b)
+			}
+			if _, err := os.Stat(home); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the temp home %s outlived the test: %v", home, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if procwait.Poll(ctx, func() bool { return subprocesstest.Exited(pid) }) != nil {
+				t.Errorf("dsh's child %d still runs after the test", pid)
+			}
+		})
+	}
+}
+
+// TestStartFailsAndNeverSkipsOnTheStubBrowser: Start over the stub browser,
+// which exits instead of starting headless, fails with browser/unavailable and
+// never skips (M3-C-15), before it starts dsh.
+func TestStartFailsAndNeverSkipsOnTheStubBrowser(t *testing.T) {
+	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(browser.MinMajor)+".0.0.0")
+	rec := &recordingTB{TB: t}
+	if rec.run(func(tb testing.TB) {
+		Start(tb, Options{Binary: "no-dsh-is-started", Browser: dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")})
+	}) {
+		t.Fatal("Start returned over a browser that does not start")
+	}
+	if len(rec.skips) != 0 || len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], string(browser.ReasonUnavailable)) {
+		t.Fatalf("skips %q, fatals %q: want one Fatal naming %s", rec.skips, rec.fatals, browser.ReasonUnavailable)
+	}
+}
