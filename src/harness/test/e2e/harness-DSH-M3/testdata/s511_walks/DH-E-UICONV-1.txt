@@ -1,0 +1,5 @@
+# fixture walk of DH-E-UICONV-1 (Stage 5.11 e2e): stands in for the operator's file, never evidence
+version: Firefox 140.0.2
+pass: uiconv1.stream
+differs: uiconv1.toolcard -- defect: the running card's spinner does not animate (filed)
+pass: uiconv1.script

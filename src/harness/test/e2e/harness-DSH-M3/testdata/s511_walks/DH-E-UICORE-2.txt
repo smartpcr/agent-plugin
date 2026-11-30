@@ -1,0 +1,4 @@
+# fixture walk of DH-E-UICORE-2 (Stage 5.11 e2e): stands in for the operator's file, never evidence
+version: Firefox 140.0.2
+pass: uicore2.scroll
+differs: uicore2.panes -- fallback: a pane narrower than its minimum snaps to the minimum
