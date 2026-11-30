@@ -931,8 +931,14 @@ func (w *ssWorld) exits64With(reason string) error {
 	if w.code != output.Usage {
 		return fmt.Errorf("exit %d, want %d:\n%s", w.code, output.Usage, w.out)
 	}
-	if !strings.Contains(w.out, `"code":"`+reason+`"`) && !strings.Contains(w.out, output.HelpHint) {
+	// The headless runner reports a refusal as one diagnostic line
+	// "dsh headless: <reason>: <message>" (no JSON error document), so the
+	// reason is required there; a usage refusal adds the help hint as well.
+	if !strings.Contains(w.out, "dsh headless: "+reason+": ") {
 		return fmt.Errorf("the output reports no %s:\n%s", reason, w.out)
+	}
+	if reason == string(output.ReasonUsage) && !strings.Contains(w.out, output.HelpHint) {
+		return fmt.Errorf("the %s refusal prints no help hint:\n%s", reason, w.out)
 	}
 	return nil
 }
