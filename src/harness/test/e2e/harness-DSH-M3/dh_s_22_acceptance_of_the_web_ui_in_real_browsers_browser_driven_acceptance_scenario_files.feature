@@ -11,7 +11,8 @@ Feature: Browser-driven acceptance scenario files: the bridge and the suite entr
   the catalogue of the 22.x features against testdata/s22_catalogue.golden).
 
   Scenario: Bridge fails closed on skip and failure
-    Given a scratch evidence tree with a DH-S-22 livedoc and an index listing the probe rows
+    Given the bridge probe declares "TestPass", "TestFail" and "TestSkip" only under the "scenario" build tag
+    And a scratch evidence tree with a DH-S-22 livedoc and an index listing the probe rows
     When runScenario runs "TestPass" of the bridge probe as "DH-E-PROBE-1"
     Then the step passed and the row result reads "passed"
     When runScenario runs "TestFail" of the bridge probe as "DH-E-PROBE-2"
