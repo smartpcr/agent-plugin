@@ -1,0 +1,39 @@
+# Fixture acceptance index for the DH-S-20 close tests (m3close_test.go).
+built-through: DH-S-11
+
+stages:
+  DH-S-19:
+    - id: DH-E-STORAGE-1
+      authored: DH-S-8
+      credential: claude-session
+      evidence: real-model
+  DH-S-21:
+    - id: DH-E-HUMAN-2
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+    - id: DH-E-BOOT-2
+      authored: DH-S-21
+      credential: none
+      evidence: no-model
+  DH-S-22:
+    - id: DH-E-WEBAPP-5
+      authored: DH-S-19
+      credential: none
+      evidence: no-model
+    - id: DH-E-BOOT-1
+      authored: DH-S-21
+      credential: none
+      evidence: no-model
+    - id: DH-E-HUMAN-1
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+    - id: DH-E-UIKIT-5
+      authored: DH-S-20
+      credential: none
+      evidence: replay
+    - id: DH-E-UICONV-1
+      authored: DH-S-21
+      credential: none
+      evidence: replay

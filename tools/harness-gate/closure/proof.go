@@ -51,6 +51,7 @@ func ProofProblems(s Story, x *acceptance.Index, rec *Record, records map[string
 		}
 	}
 	builtMemo := map[string][]string{}
+	read := s.mapReader(records)
 	notBuilt := func(stage string) []string {
 		if b, ok := builtMemo[stage]; ok {
 			return b
@@ -62,7 +63,7 @@ func ProofProblems(s Story, x *acceptance.Index, rec *Record, records map[string
 		case r == nil:
 			b = []string{"no evidence record " + RecordPath(s.ID, stage)}
 		default:
-			b = s.Ready(x, stage, r, true)
+			b = s.ReadyAfter(x, stage, r, true, read)
 		}
 		builtMemo[stage] = b
 		return b
@@ -113,7 +114,7 @@ func ProofProblems(s Story, x *acceptance.Index, rec *Record, records map[string
 				continue
 			}
 			built, _ := s.Built(stage)
-			if refusal, b := s.Close(x, stage, sr, built); refusal != "" {
+			if refusal, b := s.CloseAfter(x, stage, sr, built, read); refusal != "" {
 				add("%s reads done but its finishing stage %s is not closed (%s): %s (M2-C-3)", id, stage, refusal, summarize(b))
 			}
 		}
@@ -171,4 +172,15 @@ func summarize(b []string) string {
 		return b[0]
 	}
 	return fmt.Sprintf("%s (and %d more)", b[0], len(b)-1)
+}
+
+// mapReader reads the story's records from records, a stage with no record failing
+// as a missing evidence record.
+func (s Story) mapReader(records map[string]*Record) RecordReader {
+	return func(stage string) (*Record, error) {
+		if r := records[stage]; r != nil {
+			return r, nil
+		}
+		return nil, fmt.Errorf("no evidence record %s", RecordPath(s.ID, stage))
+	}
 }

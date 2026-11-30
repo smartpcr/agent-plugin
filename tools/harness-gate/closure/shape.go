@@ -74,6 +74,45 @@ func (s Story) Close(x *acceptance.Index, stage string, rec *Record, built bool)
 	return closeOn(rec, s.Ready(x, stage, rec, built))
 }
 
+// RecordReader reads the story's record of a stage; an error is reported as a
+// blocker naming the stage.
+type RecordReader func(stage string) (*Record, error)
+
+// ReadyAfter is Story.Ready plus, with built, BuiltAfterBlockers: the form ready and
+// close use when the story's other records can be read.
+func (s Story) ReadyAfter(x *acceptance.Index, stage string, rec *Record, built bool, read RecordReader) []string {
+	blockers := s.Ready(x, stage, rec, built)
+	if b, _ := s.Built(stage); built && b {
+		blockers = append(blockers, s.BuiltAfterBlockers(x, stage, read)...)
+	}
+	return blockers
+}
+
+// CloseAfter is the package Close over Story.ReadyAfter.
+func (s Story) CloseAfter(x *acceptance.Index, stage string, rec *Record, built bool, read RecordReader) (string, []string) {
+	return closeOn(rec, s.ReadyAfter(x, stage, rec, built, read))
+}
+
+// BuiltAfterBlockers names each stage of Obligations[stage].BuiltAfter whose record is
+// missing, unreadable or not built (ReadyAfter with --built, so a prior stage's own
+// prior stages are judged too); none when the stage has no such obligation.
+func (s Story) BuiltAfterBlockers(x *acceptance.Index, stage string, read RecordReader) []string {
+	var out []string
+	for _, prior := range s.Obligations[stage].BuiltAfter {
+		var b []string
+		if rec, err := read(prior); err != nil {
+			b = []string{err.Error()}
+		} else {
+			b = s.ReadyAfter(x, prior, rec, true, read)
+		}
+		if len(b) > 0 {
+			out = append(out, fmt.Sprintf("%s is not built (harness-gate ready --story %s --stage %s --built; tech-spec sec. 3.1 table (b)): %s",
+				prior, s.ID, prior, summarize(b)))
+		}
+	}
+	return out
+}
+
 // Stories are the stories whose evidence the gate checks.
 var Stories = map[string]Story{
 	"harness:DSH-M2": {
@@ -413,7 +452,8 @@ func CheckRecords(root string, s Story, x *acceptance.Index) []string {
 			out = append(out, rec.Path+": "+m)
 		}
 		if rec.Status == StatusClosed {
-			if refusal, blockers := s.Close(x, stage, rec, slices.Contains(s.BuildStages, stage)); refusal != "" {
+			read := func(stage string) (*Record, error) { return ReadRecord(root, s.ID, stage) }
+			if refusal, blockers := s.CloseAfter(x, stage, rec, slices.Contains(s.BuildStages, stage), read); refusal != "" {
 				for _, b := range blockers {
 					out = append(out, fmt.Sprintf("%s: reads closed but close refuses it (%s): %s", rec.Path, refusal, b))
 				}
