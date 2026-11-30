@@ -126,7 +126,8 @@ type Human2SDKOptions struct {
 // exists it cancels the turn, closes the session and returns; any other request
 // is refused at once with an unexpected line. It appends a session line, an
 // asked line per approval (with its turn) and a decided line per answer it gave
-// to Events.
+// to Events. TestHuman2SDKAllowsTurnOneAndWithholdsTurnTwo runs it locally over
+// the claude-standin client before the guarded lab run.
 func Human2SDK(ctx context.Context, o Human2SDKOptions) error {
 	if err := os.MkdirAll(o.Home, 0o700); err != nil {
 		return err
