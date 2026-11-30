@@ -105,7 +105,7 @@ type rifWorld struct {
 	env                            []string
 	agentsMD                       string
 
-	out, out1 string
+	out       string
 	code      int
 	web       *rifWeb
 	second    string
@@ -605,7 +605,6 @@ func (w *rifWorld) webRunsFirstTurn(text string) error {
 	if err := w.awaitRequest(0); err != nil {
 		return err
 	}
-	w.out1 = w.web.output()
 	return nil
 }
 
@@ -723,10 +722,10 @@ func (w *rifWorld) theStandardRevisionWasUsable() error {
 			return fmt.Errorf("turn %d's request has no block produced by %s:\n%s", i+1, builtin.InstructionsName, r)
 		}
 	}
-	for _, out := range []string{w.out1, w.out} {
-		if strings.Contains(out, "agentpreset/") {
-			return fmt.Errorf("a run reports a preset issue:\n%s", out)
-		}
+	// w.out is the web process's whole output after both turns, so one check
+	// covers each turn.
+	if strings.Contains(w.out, "agentpreset/") {
+		return fmt.Errorf("a run reports a preset issue:\n%s", w.out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
