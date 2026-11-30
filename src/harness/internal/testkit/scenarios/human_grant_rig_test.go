@@ -323,7 +323,14 @@ func (g *grantRig) recheckDenied(t *testing.T) {
 		// file joins the ones that must stay absent.
 		for _, a := range g.approvals(t, g.tabA) {
 			if a.State == "pending" {
-				g.decide(t, g.tabA, a, "denied")
+				var res struct {
+					Status int    `json:"status"`
+					Body   string `json:"body"`
+				}
+				evalIn(t, g.tabA, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome=denied")), &res)
+				if res.Status/100 != 2 {
+					t.Fatalf("denying the pending approval %s answered %d: %s", a.ID, res.Status, res.Body)
+				}
 				g.denied = append(g.denied, g.last)
 			}
 		}
