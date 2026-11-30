@@ -7,21 +7,19 @@ package e2e
 // signed-in Claude Code route in a real Chromium, and M3-C-6 over the committed
 // real_model_replay fixture tree.
 //
-// The real-model rows are decided by service:model-route-claude-code's own
-// preflight, TestSignedInRoutePreflight on route claude-code, bridged into a
-// scratch tree (it is a pre-check, never a row). When it passes, the row's
-// scenario is bridged on the route and must read passed and log
-// "evidence: real-model route claude-code model <id>" with the model the
-// operator set. When it fails, the row is recorded
-// "not run (model-route-claude-code preflight failed)" (e2e-scenarios.md: the
-// only form a skip takes in this story) and acceptance stays open. Every run
-// also bridges the rows' scenarios once with the route's inputs blanked, into a
-// scratch tree: each must fail naming the missing input and never pass, so no
-// run without the real route can close a real-model row.
+// service:model-route-claude-code is a provided dependency: the operator's
+// signed-in claude CLI. The suite provides its run-time inputs itself
+// (s59Defaults, each only when the operator has not set it), then decides the
+// route by its own preflight, TestSignedInRoutePreflight on route claude-code,
+// bridged into a scratch tree. Each real-model row's scenario is then bridged
+// on the route and must read passed and log
+// "evidence: real-model route claude-code model <id>". A row never passes
+// without the route: when the preflight fails the row is recorded
+// "not run (model-route-claude-code preflight failed)" (e2e-scenarios.md) and
+// its scenario fails, so acceptance stays open and the gate is red.
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +47,7 @@ const (
 	s59Human6Run = "TestQuestionTimesOutSurvivesRestartAndIsAnsweredOnce"
 	s59Absent    = "not run (model-route-claude-code preflight failed)"
 	s59Replay    = "real_model_replay"
+	s59Driver    = "dsh-scenario-driver"
 )
 
 // s59Rows are the real-model rows of this stage and the scenario test each bridges.
@@ -58,11 +57,39 @@ var s59Rows = map[string]string{
 	"DH-E-HUMAN-7": "TestDirectoryGrantLifecycle",
 }
 
-// s59Inputs are the route's run-time inputs the rows' scenarios read
-// (e2e-scenarios.md); the probe blanks every one.
-var s59Inputs = []string{
-	s59ModelEnv, "DSH_SCENARIO_HUMAN6_LAYER", "DSH_SCENARIO_HUMAN6_PROMPT", "DSH_SCENARIO_HUMAN6_LOG",
-	"DSH_SCENARIO_HUMAN6_BOUND", "DSH_SCENARIO_HUMAN1_PROMPT", "DSH_SCENARIO_HUMAN7_PROMPT", "DSH_SCENARIO_HUMAN2_LOG",
+// s59Defaults are the route's run-time inputs (e2e-scenarios.md;
+// tools/harness-gate/inputs/s17.env), applied only where the operator has not
+// set one. The layer routes a page-created session to {route}/{model}, offers
+// it the fs tools and the workspace-write sandbox the approvals act on.
+func s59Defaults() map[string]string {
+	return map[string]string{
+		s59ModelEnv: "sonnet",
+		// llm.claude-code stays pending without human.secrets (s17.env's layer omits it).
+		"DSH_SCENARIO_PREFLIGHT_LAYER":  `[{insert: [{id: route, name: "llm.{route}"}, {id: human.secrets, name: human.secrets}]}]`,
+		"DSH_SCENARIO_PREFLIGHT_PROMPT": "Reply with the word ready and use no tool.",
+		"DSH_SCENARIO_HUMAN6_LAYER": `[{insert: [{id: claude, name: llm.claude-code, config: {models: ["{model}"]}}, {id: human.secrets, name: human.secrets}]}, ` +
+			`{id: host.conversation, name: host.conversation, merge: {route: "{route}", models: ["{model}"]}}, ` +
+			`{id: preset.standard, name: agent.preset, merge: {children: {fs.tools: {}}}}, ` +
+			`{id: sandbox.policy, name: sandbox.policy, merge: {defaultMode: workspace-write}}]`,
+		"DSH_SCENARIO_HUMAN6_BOUND":  "2m",
+		"DSH_SCENARIO_HUMAN1_PROMPT": "Use your file write tool to write the single word hello to the file {path}. Do nothing else.",
+		"DSH_SCENARIO_HUMAN7_PROMPT": "Use your file write tool to write the single word hello to the file {path}. Do nothing else.",
+		"DSH_SCENARIO_HUMAN6_PROMPT": "Call the ask_user_question tool once to ask me which colour I prefer, with a timeout of 10 seconds. " +
+			"When it returns, reply with the answer in one sentence and stop.",
+		"DSH_SCENARIO_HUMAN2_LOG": s59Driver + ` human2-log --home "{home}" --session {session}`,
+		// The driver has no human6-log verb (impl.md step 22.9 names it): the
+		// default fails naming the gap rather than inventing the log facts.
+		"DSH_SCENARIO_HUMAN6_LOG": s59Missing("DSH_SCENARIO_HUMAN6_LOG: " + s59Driver + " has no human6-log verb"),
+	}
+}
+
+// s59Missing is a command line of the platform shell that prints msg to stderr
+// and exits 2.
+func s59Missing(msg string) string {
+	if runtime.GOOS == "windows" {
+		return "echo " + msg + " 1>&2 & exit /b 2"
+	}
+	return `echo "` + msg + `" >&2; exit 2`
 }
 
 // s59PreflightIndex is the scratch index the route preflight is bridged under.
@@ -126,8 +153,8 @@ func s59Bridge(root, id string, tests ...string) (*brgRun, string, error) {
 	return r, string(data), runErr
 }
 
-// s59Shared is what the scenarios share in one run: the entry's verdict, the
-// route preflight and the probe, each taken once.
+// s59Shared is what the scenarios share in one run: the entry's verdict and
+// the provisioned route, each taken once.
 var s59Shared struct {
 	entryOnce sync.Once
 	root      string
@@ -137,33 +164,19 @@ var s59Shared struct {
 	route     *brgRun
 	routeOut  string
 	routeErr  error
-
-	probeOnce sync.Once
-	probe     *brgRun
-	probeOut  string
-	probeErr  error
 }
 
 type s59Scenario struct {
-	pre     s22Preflight
-	root    string
-	restore []func()
-	id      string
-	run     *brgRun
-	runOut  string
-	lab     bool // the route preflight passed: the row ran on the route
+	pre    s22Preflight
+	root   string
+	id     string
+	run    *brgRun
+	runOut string
 
 	tree   string
 	code   int
 	stdout string
 	stderr string
-}
-
-func (s *s59Scenario) cleanup() {
-	for i := len(s.restore) - 1; i >= 0; i-- {
-		s.restore[i]()
-	}
-	s.restore = nil
 }
 
 // entry runs harness-gate entry --story harness:DSH-M3 --stage DH-S-22 over this
@@ -205,70 +218,126 @@ func (s *s59Scenario) entry() error {
 	return s59Shared.entryErr
 }
 
-// routePreflight bridges TestSignedInRoutePreflight on route claude-code into a
-// scratch tree once. Its verdict alone says whether the route is provided.
-func (s *s59Scenario) routePreflight() error {
+// provision provides service:model-route-claude-code for the whole run: the
+// route's inputs (s59Defaults where unset), the preflight's browser as
+// DSH_BROWSER, the run on route claude-code alone (M1-D-LOOP-6 A; M2-DEC-4),
+// a short temp dir on Windows (the host's AF_UNIX control socket path must fit)
+// and the scenario driver on PATH for the log hooks. The inputs stay set for
+// the run (restored at its end), so every row's bridge reads the same.
+func (s *s59Scenario) provision() {
+	set := func(k, v string) { s59T.Cleanup(s59Env(k, v)) }
+	for k, v := range s59Defaults() {
+		if strings.TrimSpace(os.Getenv(k)) == "" {
+			set(k, v)
+		}
+	}
+	if os.Getenv("DSH_BROWSER") == "" && s.pre.info.Path != "" {
+		set("DSH_BROWSER", s.pre.info.Path)
+	}
+	set(s59RoutesEnv, s59Route)
+	repo, err := brgRepoRoot()
+	if err != nil {
+		s59T.Logf("provision: %v", err)
+		return
+	}
+	if runtime.GOOS == "windows" {
+		if tmp, err := os.MkdirTemp(filepath.VolumeName(repo)+`\`, "s59-"); err == nil {
+			s59T.Cleanup(func() { _ = os.RemoveAll(tmp) })
+			set("TMP", tmp)
+			set("TEMP", tmp)
+		}
+	}
+	bin, err := os.MkdirTemp("", "s59-bin-")
+	if err != nil {
+		s59T.Logf("provision: %v", err)
+		return
+	}
+	s59T.Cleanup(func() { _ = os.RemoveAll(bin) })
+	build := exec.Command("go", "build", "-tags", "testhook,e2e", "-o", bin, "./internal/testkit/scenariodriver/cmd/"+s59Driver)
+	build.Dir = filepath.Join(repo, "src", "harness")
+	if out, err := build.CombinedOutput(); err != nil {
+		// The rows that read the log hook then fail naming the missing driver.
+		s59T.Logf("provision: building %s failed, its log hooks will fail: %v\n%s", s59Driver, err, out)
+		return
+	}
+	set("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// routeProvided provisions the route once and bridges TestSignedInRoutePreflight
+// on route claude-code into a scratch tree. A failing preflight fails the step:
+// the route is not provided, and no real-model row may pass.
+func (s *s59Scenario) routeProvided() error {
 	if s.root == "" {
 		return errors.New("the DH-S-22 entry must decide where the rows go first")
 	}
 	s59Shared.routeOnce.Do(func() {
+		s.provision()
 		root, err := s59Scratch("s59-route-", []byte(s59PreflightIndex))
 		if err != nil {
 			s59Shared.routeErr = err
 			return
 		}
-		restore := s59Env(s59RoutesEnv, s59Route)
-		defer restore()
 		r, out, err := s59Bridge(root, s59RouteID, s59RouteTest)
 		s59Shared.route, s59Shared.routeOut = r, out
-		switch {
-		case r == nil || out == "":
+		if r == nil || out == "" {
 			s59Shared.routeErr = err
-		case r.passed():
-			s59T.Logf("%s is provided: %s passed on %s (%s)", s59RouteID, s59RouteTest, s59Route, r.File)
-		default:
-			s59T.Logf("%s is absent: %s reads %q (%s)", s59RouteID, s59RouteTest, r.Result, r.File)
+			return
 		}
+		s59T.Logf("%s preflight: %s on %s reads %q (%s)", s59RouteID, s59RouteTest, s59Route, r.Result, r.File)
 	})
 	if s59Shared.routeErr != nil {
 		return s59Shared.routeErr
 	}
-	s.lab = s59Shared.route.passed()
-	if !s.lab && strings.TrimSpace(os.Getenv(s59ModelEnv)) != "" {
-		// The operator declared the route provided: its failing preflight is a
-		// failure, not an absent route.
-		return fmt.Errorf("%s is set but the %s preflight reads %q; the run's output is in %s:\n%s",
-			s59ModelEnv, s59RouteID, s59Shared.route.Result, s59Shared.route.File, s59Shared.routeOut)
+	if !s59Shared.route.passed() {
+		return fmt.Errorf("%s is not provided: %s on %s reads %q; the run's output is in %s:\n%s",
+			s59RouteID, s59RouteTest, s59Route, s59Shared.route.Result, s59Shared.route.File, s59Shared.routeOut)
 	}
 	return nil
 }
 
-// runRow bridges the row's scenario on the route when the preflight passed,
-// else records it not run.
+// runRow bridges the row's scenario on the route. Without the route the row is
+// recorded not run and the step fails; a run that does not pass fails it too.
 func (s *s59Scenario) runRow(id, test string) error {
 	if want, ok := s59Rows[id]; !ok || want != test {
 		return fmt.Errorf("%s is not a row of this stage bridging %s (rows: %v)", id, test, s59Rows)
 	}
-	if s59Shared.route == nil {
-		return errors.New("the route preflight must run first")
-	}
 	s.id = id
-	if !s.lab {
-		var err error
-		s.run, s.runOut, err = s.absent(id, test)
-		return err
-	}
-	if strings.TrimSpace(os.Getenv(s59RoutesEnv)) == "" {
-		// The required leg alone (M1-D-LOOP-6 A; M2-DEC-4): copilot-cli is
-		// recorded elsewhere and never decides a TC-24s row.
-		s.restore = append(s.restore, s59Env(s59RoutesEnv, s59Route))
+	if s59Shared.route == nil || !s59Shared.route.passed() {
+		r, out, err := s.absent(id, test)
+		s.run, s.runOut = r, out
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%s cannot pass without %s: recorded %q (%s)", id, s59RouteID, r.Result, r.File)
 	}
 	r, out, err := s59Bridge(s.root, id, test)
 	s.run, s.runOut = r, out
-	if r != nil && out != "" {
-		return nil
+	if err != nil {
+		return fmt.Errorf("%s on route %s: %w\n%s", id, s59Route, err, s59Failures(out))
 	}
-	return err
+	return nil
+}
+
+// s59Failures is the failure lines of a run file's output, each with the
+// indented lines that continue it (the host's stderr), the cause a failed row
+// is read by.
+func s59Failures(out string) string {
+	var keep []string
+	cont := 0
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(t, "--- FAIL") || strings.HasPrefix(t, "result:") || strings.HasPrefix(t, "panic:"):
+			keep, cont = append(keep, l), 0
+		case strings.Contains(t, "_test.go:"):
+			keep, cont = append(keep, l), 20
+		case cont > 0 && strings.HasPrefix(l, "        ") && t != "":
+			keep, cont = append(keep, l), cont-1
+		default:
+			cont = 0
+		}
+	}
+	return strings.Join(keep, "\n")
 }
 
 // absent records the row's acceptance as not run, as the bridge records a run
@@ -292,10 +361,13 @@ func (s *s59Scenario) absent(id, test string) (*brgRun, string, error) {
 	r.File = filepath.Join(s.root, filepath.FromSlash(brgRuns), name)
 	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
 		r.ID, r.Variant, r.Evidence, r.Env, r.Commit, r.Result, name)
-	pre := s59Shared.route
+	pre := "did not run"
+	if p := s59Shared.route; p != nil {
+		pre = fmt.Sprintf("reads %s (%s)", p.Result, p.File)
+	}
 	text := fmt.Sprintf("%s %s %s\ncommit: %s\ncommand: none (%s absent)\nenvironment: none\nexit: not run\nresult: %s\nrow: %s\n"+
-		"\nroute preflight: %s on %s reads %s (%s)\n", brgStage, r.ID, r.Test, r.Commit, s59RouteID, r.Result, r.Row,
-		s59RouteTest, s59Route, pre.Result, pre.File)
+		"\nroute preflight: %s on %s %s\n", brgStage, r.ID, r.Test, r.Commit, s59RouteID, r.Result, r.Row,
+		s59RouteTest, s59Route, pre)
 	kept, err := s53WriteAbsent(r.File, text)
 	if err != nil {
 		return r, "", err
@@ -307,8 +379,8 @@ func (s *s59Scenario) absent(id, test string) (*brgRun, string, error) {
 	return r, text, nil
 }
 
-// rowReads: on the route the row reads passed; without it, exactly the
-// not-run result, with no passed result anywhere in its record.
+// rowReads: the row is recorded as a required chromium acceptance row and
+// reads passed.
 func (s *s59Scenario) rowReads(id string) error {
 	if s.run == nil || s.id != id {
 		return fmt.Errorf("%s has not been recorded", id)
@@ -316,24 +388,14 @@ func (s *s59Scenario) rowReads(id string) error {
 	if !strings.Contains(s.run.Row, "| "+id+" | chromium | acceptance | required |") || !strings.Contains(s.runOut, "row: "+s.run.Row+"\n") {
 		return fmt.Errorf("%s's row %q is not recorded as a required chromium acceptance row in its run file:\n%s", id, s.run.Row, s.runOut)
 	}
-	if s.lab {
-		if !s.run.passed() {
-			return fmt.Errorf("on the route the %s row reads %q, want passed; the run's output is in %s:\n%s", id, s.run.Result, s.run.File, s.runOut)
-		}
-		return nil
+	if !s.run.passed() || strings.Contains(s.runOut, "result: "+s59Absent) {
+		return fmt.Errorf("the %s row reads %q, want passed; the run's output is in %s", id, s.run.Result, s.run.File)
 	}
-	if s.run.Result != s59Absent || strings.Contains(s.runOut, "result: passed") {
-		return fmt.Errorf("without the route the %s row reads %q, want %q:\n%s", id, s.run.Result, s59Absent, s.runOut)
-	}
-	if !strings.Contains(s.runOut, "route preflight: "+s59RouteTest+" on "+s59Route+" reads ") {
-		return fmt.Errorf("%s's not-run record does not name the route preflight's result:\n%s", id, s.runOut)
-	}
-	s59T.Logf("%s acceptance stays open: %s", id, s.run.Result)
 	return nil
 }
 
-// evidence: the row is a real-model row in the index and its record; a passed
-// run logs the route and the model the operator set (M3-C-6).
+// evidence: the row is a real-model row in the index and its record, and its
+// run logs the route and the model it ran on (M3-C-6).
 func (s *s59Scenario) evidence(id string) error {
 	if s.run == nil || s.id != id {
 		return fmt.Errorf("%s has not been recorded", id)
@@ -341,119 +403,28 @@ func (s *s59Scenario) evidence(id string) error {
 	if s.run.Evidence != "real-model" || !strings.Contains(s.run.Row, " | real-model | ") {
 		return fmt.Errorf("%s's row %q has evidence %q, want real-model", id, s.run.Row, s.run.Evidence)
 	}
-	if !s.lab {
-		return nil
-	}
 	model := strings.TrimSpace(os.Getenv(s59ModelEnv))
 	want := "evidence: real-model route " + s59Route + " model " + model
 	if model == "" || !slices.Contains(strings.Split(s.runOut, "\n"), want) {
-		return fmt.Errorf("%s's passed run %s does not log %q among its evidence:\n%s", id, s.run.File, want, s.runOut)
+		return fmt.Errorf("%s's run %s does not log %q among its evidence", id, s.run.File, want)
 	}
 	return nil
 }
 
-// human6Leg: a passed DH-E-HUMAN-6 run ran the claude-code leg, which passed
-// once, and no other leg.
+// human6Leg: the DH-E-HUMAN-6 run ran the claude-code leg, which passed once,
+// and no other leg.
 func (s *s59Scenario) human6Leg() error {
 	if s.run == nil || s.id != s59Human6 {
 		return fmt.Errorf("%s has not been recorded", s59Human6)
 	}
-	if !s.lab {
-		return nil
-	}
 	leg := "--- PASS: " + s59Human6Run + "/" + s59Route + " "
 	if n := strings.Count(s.runOut, leg); n != 1 {
-		return fmt.Errorf("%s's run %s passes its %s leg %d times, want once:\n%s", s59Human6, s.run.File, s59Route, n, s.runOut)
+		return fmt.Errorf("%s's run %s passes its %s leg %d times, want once", s59Human6, s.run.File, s59Route, n)
 	}
 	if strings.Contains(s.runOut, s59Human6Run+"/copilot-cli") {
 		return fmt.Errorf("%s's run %s ran the copilot-cli leg; the TC-24s row is the claude-code leg alone", s59Human6, s.run.File)
 	}
 	return nil
-}
-
-// runProbe bridges every row's scenario once with the route's inputs blanked,
-// into a scratch tree: the record of a run that has no real route.
-func (s *s59Scenario) runProbe() error {
-	s59Shared.probeOnce.Do(func() {
-		repo, err := brgRepoRoot()
-		if err != nil {
-			s59Shared.probeErr = err
-			return
-		}
-		index, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(brgIndex)))
-		if err != nil {
-			s59Shared.probeErr = err
-			return
-		}
-		root, err := s59Scratch("s59-probe-", index)
-		if err != nil {
-			s59Shared.probeErr = err
-			return
-		}
-		var restore []func()
-		for _, k := range s59Inputs {
-			restore = append(restore, s59Env(k, ""))
-		}
-		restore = append(restore, s59Env(s59RoutesEnv, s59Route), s59Env("DSH_REQUIRE_SCENARIOS", ""))
-		defer func() {
-			for i := len(restore) - 1; i >= 0; i-- {
-				restore[i]()
-			}
-		}()
-		tests := slices.Sorted(func(yield func(string) bool) {
-			for _, t := range s59Rows {
-				if !yield(t) {
-					return
-				}
-			}
-		})
-		r, out, _ := s59Bridge(root, "DH-E-HUMAN-1", tests...)
-		s59Shared.probe, s59Shared.probeOut = r, out
-		if r == nil || out == "" {
-			s59Shared.probeErr = errors.New("the probe of the rows without the route did not record its run")
-		}
-	})
-	return s59Shared.probeErr
-}
-
-// neverPasses: without the route's inputs the row's scenario ran, failed
-// naming an input that is not set, and never passed.
-func (s *s59Scenario) neverPasses(test string) error {
-	if err := s.runProbe(); err != nil {
-		return err
-	}
-	p := s59Shared.probe
-	switch {
-	case p.Passes[test] != 0:
-		return fmt.Errorf("without the route %s passed (%s); a real-model row must never pass without it", test, p.File)
-	case !slices.Contains(p.Fails, test):
-		return fmt.Errorf("without the route %s did not fail (result %q, fails %v, skips %v; %s)", test, p.Result, p.Fails, p.Skips, p.File)
-	case slices.Contains(p.Skips, test):
-		return fmt.Errorf("without the route %s skipped; a missing input fails, never skips (%s)", test, p.File)
-	}
-	if !strings.Contains(s59TestOutput(s59Shared.probeOut, test), " is not set: ") {
-		return fmt.Errorf("without the route %s failed without naming the missing input:\n%s", test, s59TestOutput(s59Shared.probeOut, test))
-	}
-	return nil
-}
-
-// s59TestOutput is the part of a run's output between test's === RUN line and
-// its --- result line.
-func s59TestOutput(out, test string) string {
-	start := strings.Index(out, "=== RUN   "+test+"\n")
-	if start < 0 {
-		return ""
-	}
-	rest := out[start:]
-	for _, end := range []string{"--- FAIL: " + test + " ", "--- PASS: " + test + " ", "--- SKIP: " + test + " "} {
-		if i := strings.Index(rest, end); i >= 0 {
-			if j := strings.Index(rest[i:], "\n"); j >= 0 {
-				return rest[:i+j+1]
-			}
-			return rest
-		}
-	}
-	return rest
 }
 
 // Replay evidence refused (M3-C-6; golden).
@@ -655,18 +626,13 @@ func (s *s59Scenario) equalsGolden(header, rel string) error {
 
 func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_approvals_grants_and_late_answers_with_a_real_model(ctx *godog.ScenarioContext) {
 	s := &s59Scenario{}
-	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		s.cleanup()
-		return c, nil
-	})
 	ctx.Step(s22PreflightRe, s.pre.step(s59T))
 	ctx.Step(`^the DH-S-22 entry decides where the rows are recorded$`, s.entry)
-	ctx.Step(`^the model-route-claude-code preflight TestSignedInRoutePreflight has run on route claude-code$`, s.routePreflight)
-	ctx.Step(`^(DH-E-HUMAN-\d+) runs (Test\w+) on the route, or is recorded not run without it$`, s.runRow)
-	ctx.Step(`^the (DH-E-HUMAN-\d+) row reads passed on the route, else "not run \(model-route-claude-code preflight failed\)"$`, s.rowReads)
-	ctx.Step(`^the (DH-E-HUMAN-\d+) row's evidence is real-model and a passed run logs the route claude-code with its model id$`, s.evidence)
-	ctx.Step(`^a passed DH-E-HUMAN-6 run is the claude-code leg of TestQuestionTimesOutSurvivesRestartAndIsAnsweredOnce, passed once$`, s.human6Leg)
-	ctx.Step(`^without the route's inputs (Test\w+) fails naming the missing input and never passes$`, s.neverPasses)
+	ctx.Step(`^the model-route-claude-code route is provided: TestSignedInRoutePreflight passes on route claude-code$`, s.routeProvided)
+	ctx.Step(`^(DH-E-HUMAN-\d+) runs (Test\w+) on the route and passes$`, s.runRow)
+	ctx.Step(`^the (DH-E-HUMAN-\d+) row reads passed$`, s.rowReads)
+	ctx.Step(`^the (DH-E-HUMAN-\d+) row's evidence is real-model and its run logs the route claude-code with its model id$`, s.evidence)
+	ctx.Step(`^the DH-E-HUMAN-6 run is the claude-code leg of TestQuestionTimesOutSurvivesRestartAndIsAnsweredOnce, passed once$`, s.human6Leg)
 	ctx.Step(`^the harness-gate fixture tree "([^"]+)" laid over the closed M2 records$`, s.fixtureTree)
 	ctx.Step(`^its DH-E-HUMAN-1 row reads "evidence: replay" while its index lists DH-E-HUMAN-1 with "evidence: real-model"$`, s.replayRow)
 	ctx.Step(`^"([^"]+)" runs$`, s.gateRuns)
