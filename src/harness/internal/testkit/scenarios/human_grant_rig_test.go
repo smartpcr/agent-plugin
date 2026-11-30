@@ -495,7 +495,10 @@ const chromiumDecide = `((iid, outcome) => {
   const f = s && s.querySelector('form');
   const b = f && f.querySelector('button[name=outcome][value="' + CSS.escape(outcome) + '"]');
   if (!b) return '';
-  f.requestSubmit(b);
+  // Click as a person does: htmx posts the outcome of the button it saw
+  // clicked or focused, not the submit event's submitter, so requestSubmit(b)
+  // would post the autofocused default (or no outcome at all).
+  b.click();
   return f.getAttribute('action');
 })(%[1]s, %[2]s)`
 
