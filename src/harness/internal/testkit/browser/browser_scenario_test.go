@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,75 @@ func TestDriverRecordsAPageAgainstARealBrowser(t *testing.T) {
 			t.Errorf("status of %s = %d, want %d (requests %+v)", path, status[path], want, ev.Requests)
 		}
 	}
+}
+
+// Minimize and BringToFront move a tab out of the front and back, as a person
+// leaving a tab and returning to it does: the page is hidden and blurs, then is
+// shown and gets the window focus event a parked event stream waits for.
+// Opening and bringing another tab to the front takes focus from none in
+// headless Chromium, which is why Minimize exists.
+func TestMinimizeAndBringToFrontMoveFocus(t *testing.T) {
+	Require(t)
+	srv := scenarioServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	first, err := New(ctx, filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	if err := first.BeforeEachDocument(`window.seen = [];
+addEventListener('focus', () => seen.push('focus'));
+addEventListener('blur', () => seen.push('blur'));
+document.addEventListener('visibilitychange', () => seen.push(document.visibilityState));`); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Navigate(srv.URL + "/page"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	// Typing focuses the page without activating its tab, as a scenario does.
+	if err := first.SendKeys("#i", "typed"); err != nil {
+		t.Fatalf("SendKeys: %v", err)
+	}
+	second, err := first.NewTab()
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if err := second.Navigate(srv.URL + "/page"); err != nil {
+		t.Fatalf("Navigate the second tab: %v", err)
+	}
+	wait := func(what, expr string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for ; ; <-tick.C {
+			ok, err := Eval[bool](first, expr)
+			if err == nil && ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				seen, _ := Eval[[]string](first, `window.seen`)
+				t.Fatalf("no %s within 10s (%v); the page saw %q", what, err, seen)
+			}
+		}
+	}
+	if err := second.BringToFront(); err != nil {
+		t.Fatalf("BringToFront the second tab: %v", err)
+	}
+	if err := first.Minimize(); err != nil {
+		t.Fatalf("Minimize: %v", err)
+	}
+	wait("blur and hide", `!document.hasFocus() && document.visibilityState === 'hidden' && seen.includes('blur')`)
+	from, err := Eval[int](first, `seen.length`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.BringToFront(); err != nil {
+		t.Fatalf("BringToFront: %v", err)
+	}
+	wait("focus event after BringToFront", `document.hasFocus() && document.visibilityState === 'visible' && seen.slice(`+strconv.Itoa(from)+`).includes('focus')`)
 }
 
 // Attach drives a Chromium that runs already, as HOST-2's second machine does:

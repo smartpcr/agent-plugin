@@ -439,6 +439,30 @@ func Bin(t testing.TB) string {
 	return p
 }
 
+// BinTagged is Bin for a build with the tags tags (such as "testhook", whose
+// catalogue carries the test kit's items): this checkout's ./cmd/dsh built once
+// per test binary, tag set and variant (dshbin.Path), never DSH_BIN, which names
+// a build of another tag set. The test's row records that binary's digest.
+func BinTagged(t testing.TB, tags ...string) string {
+	t.Helper()
+	track(t)
+	return Built(t, dshbin.Path(t, tags...))
+}
+
+// Built records p, the binary the test starts, as its row's build (the SHA-256
+// of the file) and returns p; a p that is not a regular file fails t.
+func Built(t testing.TB, p string) string {
+	t.Helper()
+	tr := track(t)
+	sum, err := digest(p)
+	if err != nil {
+		tr.fail(fmt.Sprintf("the binary under test %s: %v", p, err))
+		t.Fatalf("the binary under test %s: %v", p, err)
+	}
+	tr.built(sum)
+	return p
+}
+
 // Start launches p, the built binary in SDK host mode, against a scratch home of
 // its own (launcher.Start: DSH_HOME is applied after p.Env and the home is removed
 // at cleanup), so a host scenario gets the same isolation as a Run body.

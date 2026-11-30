@@ -2,7 +2,8 @@ package scenariodriver
 
 // The DH-E-HUMAN-2 contracts with no build tag, so their tests run on any build:
 // the layers human2-sdk provisions its scratch home with, and how human2-web
-// reads the web host's answer to interaction.answer.
+// reads the web host's answer to interaction.answer, and how human2-log folds a
+// session's approvals and grants.
 
 import (
 	"encoding/json"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
@@ -187,4 +190,67 @@ func ClassifyHuman2Answer(status int, body string) Human2Answer {
 		}
 	}
 	return a
+}
+
+// Human2Decision is one approval/decided of a session, as human2-log prints it.
+type Human2Decision struct {
+	Call      string `json:"call"`
+	Outcome   string `json:"outcome"`
+	Channel   string `json:"channel"`
+	Principal string `json:"principal,omitempty"`
+	// Grant is the grant the decision created (allowed-session) or used
+	// (allowed-by-grant); "" for none.
+	Grant string `json:"grant,omitempty"`
+}
+
+// Human2Grant is one grant/created or grant/ended of a session, as human2-log
+// prints it (DH-E-HUMAN-1, DH-E-HUMAN-7).
+type Human2Grant struct {
+	ID        string `json:"id"`
+	Principal string `json:"principal,omitempty"`
+	// Channel is grant/created's; grant/ended names no channel.
+	Channel string `json:"channel,omitempty"`
+	// Reason is grant/ended's (revoked, session-ended, host-stopped, ...).
+	Reason string `json:"reason,omitempty"`
+}
+
+// Human2Log is what human2-log prints: the session's decisions, and the grants
+// it created and ended, each in log order. Whether a call's body ran is the
+// marks file's (tools.testkit-mark), not the log's: a body that ran and failed
+// still marks.
+type Human2Log struct {
+	Decisions []Human2Decision `json:"decisions"`
+	Created   []Human2Grant    `json:"grantsCreated"`
+	Ended     []Human2Grant    `json:"grantsEnded"`
+}
+
+// human2Fold is Human2ReadLog over records already read. Each record is read
+// through its own event declaration (internal/human/approval): approval/decided
+// and grant/created name who acted as an object {principal, channel}, while
+// grant/ended's by is the principal alone, with no channel.
+func human2Fold(recs []event.Record) (Human2Log, error) {
+	l := Human2Log{Decisions: []Human2Decision{}, Created: []Human2Grant{}, Ended: []Human2Grant{}}
+	for _, r := range recs {
+		switch r.Type {
+		case approval.DecidedType.Name():
+			d, err := approval.DecidedType.Decode(r)
+			if err != nil {
+				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
+			}
+			l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: string(d.Outcome), Channel: d.By.Channel, Principal: d.By.Principal, Grant: d.Grant})
+		case approval.GrantCreatedType.Name():
+			g, err := approval.GrantCreatedType.Decode(r)
+			if err != nil {
+				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
+			}
+			l.Created = append(l.Created, Human2Grant{ID: g.ID, Principal: g.By.Principal, Channel: g.By.Channel})
+		case approval.GrantEndedType.Name():
+			g, err := approval.GrantEndedType.Decode(r)
+			if err != nil {
+				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
+			}
+			l.Ended = append(l.Ended, Human2Grant{ID: g.ID, Principal: g.By, Reason: g.Reason})
+		}
+	}
+	return l, nil
 }

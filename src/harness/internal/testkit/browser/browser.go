@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	cdpbrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/inspector"
 	cdplog "github.com/chromedp/cdproto/log"
@@ -27,6 +28,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 	"github.com/chromedp/chromedp/remote"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -470,15 +472,95 @@ func (b *Browser) SendKeys(sel, text string) error {
 	return chromedp.Do(b.ctx, chromedp.SendKeys(chromedp.CSS(sel), text))
 }
 
+// The keys Press and SendKeys take, so a caller drives the keyboard without
+// importing chromedp (rule 9).
+const (
+	KeyTab        = kb.Tab
+	KeyEscape     = kb.Escape
+	KeyEnter      = kb.Enter
+	KeyArrowDown  = kb.ArrowDown
+	KeyArrowUp    = kb.ArrowUp
+	KeyArrowLeft  = kb.ArrowLeft
+	KeyArrowRight = kb.ArrowRight
+	KeyHome       = kb.Home
+	KeyEnd        = kb.End
+)
+
+// Viewport sizes the page's layout viewport to width by height CSS pixels,
+// as a desktop window of that size lays it out.
+func (b *Browser) Viewport(width, height int64) error {
+	return chromedp.Do(b.ctx, chromedp.EmulateViewport(width, height))
+}
+
 // Press types text into whatever has focus, moving focus nowhere first; it
 // reaches an element inside an iframe, which SendKeys's focusing would reset.
 func (b *Browser) Press(text string) error {
 	return chromedp.Do(b.ctx, chromedp.KeyEvent(text))
 }
 
+// PressChord presses chord on whatever has focus, as a person does: its
+// modifiers (Ctrl, Alt, Shift, Meta) held over its one key, a character or
+// Enter, Tab, Escape, Space, Backspace, ArrowDown or ArrowUp ("Shift+Tab",
+// "Ctrl+Enter").
+func (b *Browser) PressChord(chord string) error {
+	parts := strings.Split(chord, "+")
+	key, mods := parts[len(parts)-1], parts[:len(parts)-1]
+	if key == "" && len(parts) > 1 {
+		key, mods = "+", parts[:len(parts)-2]
+	}
+	var opts []chromedp.Modifier
+	for _, m := range mods {
+		switch strings.ToLower(m) {
+		case "ctrl":
+			opts = append(opts, chromedp.ModifierCtrl)
+		case "alt":
+			opts = append(opts, chromedp.ModifierAlt)
+		case "shift":
+			opts = append(opts, chromedp.ModifierShift)
+		case "meta":
+			opts = append(opts, chromedp.ModifierMeta)
+		default:
+			return fmt.Errorf("browser: chord %q: modifier %q", chord, m)
+		}
+	}
+	named := map[string]string{"enter": kb.Enter, "tab": kb.Tab, "escape": kb.Escape, "space": " ", "backspace": kb.Backspace, "arrowdown": kb.ArrowDown, "arrowup": kb.ArrowUp}
+	if k, ok := named[strings.ToLower(key)]; ok {
+		key = k
+	} else if len([]rune(key)) != 1 {
+		return fmt.Errorf("browser: chord %q: key %q", chord, key)
+	} else if !slices.Contains(opts, chromedp.ModifierShift) {
+		key = strings.ToLower(key)
+	}
+	return chromedp.Do(b.ctx, chromedp.KeyEvent(key, chromedp.KeyModifiers(opts...)))
+}
+
 // Text is the visible text of the first element matching sel.
 func (b *Browser) Text(sel string) (string, error) {
 	return chromedp.Run(b.ctx, chromedp.Text(chromedp.CSS(sel)))
+}
+
+// SetViewport sizes the page's viewport to width by height CSS pixels, as a
+// browser window of that size lays the page out (a desktop window, not the
+// headless default).
+func (b *Browser) SetViewport(width, height int64) error {
+	return chromedp.Do(b.ctx, chromedp.EmulateViewport(width, height))
+}
+
+// SetOffline takes b's page off the network or back on, as a person pulling
+// the cable does: every request fails while offline, and navigator.onLine and
+// the window's offline and online events follow.
+func (b *Browser) SetOffline(offline bool) error {
+	return chromedp.Do(b.ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		rule := []*network.Conditions{{Offline: offline, DownloadThroughput: -1, UploadThroughput: -1}}
+		if !offline {
+			rule = []*network.Conditions{}
+		}
+		if _, err := cdp.Call(ctx, t, network.EmulateNetworkConditionsByRule, network.EmulateNetworkConditionsByRuleParams{MatchedNetworkConditions: rule}); err != nil {
+			return err
+		}
+		_, err := cdp.Call(ctx, t, network.OverrideNetworkState, network.OverrideNetworkStateParams{Offline: offline, DownloadThroughput: -1, UploadThroughput: -1})
+		return err
+	}))
 }
 
 // NewTab opens another page in b's browser, sharing its profile (cookies,
@@ -497,6 +579,45 @@ func (b *Browser) NewTab() (*Browser, error) {
 
 // Reload reloads the page.
 func (b *Browser) Reload() error { return chromedp.Do(b.ctx, chromedp.Reload()) }
+
+// Minimize minimizes b's window, as a person leaving a tab for another does:
+// the page is hidden and loses focus. Headless Chromium gives every tab a
+// window of its own and keeps each focused, so bringing another tab to the
+// front takes focus from none. The tab is activated first: a page focused only
+// by typing into it (SendKeys) keeps its focus through a minimize otherwise.
+func (b *Browser) Minimize() error {
+	if _, err := chromedp.Call(b.ctx, page.BringToFront, cdp.Empty{}); err != nil {
+		return err
+	}
+	return b.windowState(cdpbrowser.WindowStateMinimized)
+}
+
+// BringToFront restores b's window and activates its tab, as a person
+// returning to the tab does: a page that was hidden or unfocused is shown and
+// gains focus (the window's focus event fires).
+func (b *Browser) BringToFront() error {
+	if err := b.windowState(cdpbrowser.WindowStateNormal); err != nil {
+		return err
+	}
+	_, err := chromedp.Call(b.ctx, page.BringToFront, cdp.Empty{})
+	return err
+}
+
+// windowState sets the state of the window that holds b's tab.
+func (b *Browser) windowState(s cdpbrowser.WindowState) error {
+	c := chromedp.FromContext(b.ctx)
+	if c == nil || c.Target == nil {
+		return errors.New("browser: the tab has no target")
+	}
+	w, err := chromedp.Call(b.ctx, cdpbrowser.GetWindowForTarget, cdpbrowser.GetWindowForTargetParams{TargetID: c.Target.TargetID})
+	if err != nil {
+		return fmt.Errorf("browser: the tab's window: %w", err)
+	}
+	if _, err := chromedp.Call(b.ctx, cdpbrowser.SetWindowBounds, cdpbrowser.SetWindowBoundsParams{WindowID: w.WindowID, Bounds: &cdpbrowser.Bounds{WindowState: s}}); err != nil {
+		return fmt.Errorf("browser: set the window %s: %w", s, err)
+	}
+	return nil
+}
 
 // History is the page's navigation history, oldest first.
 func (b *Browser) History() ([]string, error) {

@@ -252,20 +252,7 @@ func (c *s22Catalogue) eachOnce() error {
 // that authors its bridged scenario test (Stages 5.2-5.10). Until then the
 // bridge records the row `not run (no test ...)`. A row leaves this table in
 // the change that adds its test; s22Resolve refuses a row that is both.
-var s22Owed = map[string]string{
-	"DH-E-API-1":       "Stage 5.5",
-	"DH-E-GOUISTACK-1": "Stage 5.5",
-	"DH-E-GOUISTACK-2": "Stage 5.5",
-	"DH-E-UICORE-1":    "Stage 5.6",
-	"DH-E-UICORE-2":    "Stage 5.6",
-	"DH-E-UICORE-3":    "Stage 5.6",
-	"DH-E-UIKIT-1":     "Stage 5.7",
-	"DH-E-UIKIT-2":     "Stage 5.7",
-	"DH-E-UICONV-1":    "Stage 5.8",
-	"DH-E-UICHAT-5":    "Stage 5.8",
-	"DH-E-HUMAN-1":     "Stage 5.9",
-	"DH-E-HUMAN-7":     "Stage 5.9",
-}
+var s22Owed = map[string]string{}
 
 // s22ScenarioDecl matches a scenario test with its //dsh:scenario marker on
 // the line above the declaration.

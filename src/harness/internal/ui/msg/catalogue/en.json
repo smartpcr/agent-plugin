@@ -220,6 +220,8 @@
   "keyhelp.command": "Command",
   "keyhelp.keys": "Keys",
   "keyhelp.unbound": "not bound",
+  "keyhelp.chord": "Type the new keys, such as Ctrl+Enter, and press Enter to save; leave a field empty to restore its default.",
+  "keyhelp.save": "Save",
   "theme.menu": "Appearance",
   "theme.scheme": "Theme",
   "theme.light": "Light",
