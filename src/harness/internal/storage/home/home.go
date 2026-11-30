@@ -113,10 +113,11 @@ func Ensure(l Layout) error {
 			return herr.Wrap(ReasonIO, err, "home: make "+l.name(dir)+" private")
 		}
 	}
-	// Every layout directory is the home or a child of it, so syncing the home's
-	// parent and the home makes all their entries durable, adopted ones included
-	// (an earlier Ensure may have failed before its sync).
-	for _, d := range []string{filepath.Dir(l.root), l.root} {
+	// Every layout directory is the home, a child of it or a child of cache/, so
+	// syncing the home's parent, the home and cache/ makes all their entries
+	// durable, adopted ones included (an earlier Ensure may have failed before its
+	// sync).
+	for _, d := range []string{filepath.Dir(l.root), l.root, l.Cache()} {
 		if err := syncDir(d); err != nil {
 			return herr.Wrap(ReasonIO, err, "home: sync the entries of the layout")
 		}

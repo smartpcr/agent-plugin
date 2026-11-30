@@ -31,13 +31,16 @@ type Args struct {
 	// the directory its requests are written to, and the directory the session
 	// works in (absent or empty; kept after the run) instead of a temporary copy.
 	ReplayMode, ReplayRequests, ReplayWorkspace string
+	// Attach are the files of the repeatable --attach, in order: images sent
+	// with the task, or with a --replay scenario's input (attach.go).
+	Attach []string
 }
 
 // valued are the flags that take a value.
 var valued = map[string]bool{
 	"--session": true, "--agent-preset": true, "--reasoning": true, "--approval-policy": true,
 	"--permission-mode": true, "--add-dir": true, "--command": true, "--replay": true,
-	"--replay-mode": true, "--replay-requests": true, "--replay-workspace": true,
+	"--replay-mode": true, "--replay-requests": true, "--replay-workspace": true, "--attach": true,
 }
 
 // Parse reads the app words. A flag's value is the next word or follows "=";
@@ -99,6 +102,11 @@ func Parse(words []string) (Args, error) {
 				return Args{}, output.Usagef("--replay needs a scenario directory")
 			}
 			a.Replay = value
+		case "--attach":
+			if strings.TrimSpace(value) == "" {
+				return Args{}, output.Usagef("--attach needs a file")
+			}
+			a.Attach = append(a.Attach, value)
 		case "--replay-mode":
 			if value != "replay" && value != "refresh" {
 				return Args{}, output.Usagef("--replay-mode is replay or refresh, not %q", value)
@@ -142,6 +150,9 @@ func Parse(words []string) (Args, error) {
 		return a, nil
 	}
 	if a.Command != "" {
+		if len(a.Attach) > 0 {
+			return Args{}, output.Usagef("--attach goes with a task, not --command")
+		}
 		if len(task) > 0 {
 			return Args{}, output.Usagef("--command runs instead of a task: give no task words")
 		}

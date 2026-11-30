@@ -38,12 +38,3 @@ func TestSpillFilesArePrivate(t *testing.T) {
 		}
 	}
 }
-
-// widen makes dir group-writable, DH-E-STORAGE-6's mode change.
-func widen(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.Chmod(dir, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-}

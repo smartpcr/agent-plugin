@@ -1,0 +1,20 @@
+# DH-E-STORAGE-6 seed (K16 of DSH-M2-GAPS, docs/harness/areas/storage.md):
+# passed with the global --layer beside --replay of this directory. It inserts
+# the three release storage items no shipped profile mounts, and gives the
+# runtime's standard preset (core.yml: instruction files only) the fs.tools
+# child for this run only, so the agent has read and its optional spill lookup
+# finds storage.spill. shellexec.tools, testhook-only, is removed in the null-
+# merge form of bundles/headless.yml in case the preset carries it.
+- insert:
+    - id: spill
+      name: storage.spill
+    - id: spillpolicy
+      name: storage.spill.policy
+    - id: attach
+      name: storage.attachments
+- id: preset.standard
+  name: agent.preset
+  merge:
+    children:
+      fs.tools: {}
+      shellexec.tools: null

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -167,5 +168,58 @@ func TestSaveFileFailsWhenTheLinkSyncFails(t *testing.T) {
 	attachments.SetSyncDir(t, func(d string) error { dirs = append(dirs, d); return nil })
 	if _, err := s.SaveFile(bg, "a.txt", strings.NewReader("bytes")); err != nil || len(dirs) != 1 {
 		t.Fatalf("retried SaveFile = %v, synced %v", err, dirs)
+	}
+}
+
+// K16: each image a request carries, as a block or a tool-result part, is
+// copied once to the request-images directory, private, under its digest; a
+// second request with the same image writes nothing, and a reference that is
+// not stored fails.
+func TestCopyRequestImages(t *testing.T) {
+	s := newStore(t, attachments.Config{})
+	a, err := s.SaveFile(bg, "a.png", strings.NewReader("png a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.SaveFile(bg, "b.png", strings.NewReader("png b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := vocab.NewMessage(vocab.RoleUser, vocab.ImageBlock("image/png", a.Ref.String()), vocab.TextBlock("look"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, err := vocab.NewMessage(vocab.RoleTool, vocab.ToolResultBlock("call_1", false, vocab.ImagePart("image/png", b.Ref.String())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "request-images")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.CopyRequestImages(bg, dir, []vocab.Message{user, tool, user}); err != nil || n != 2 {
+		t.Fatalf("CopyRequestImages = %d, %v; want 2 files", n, err)
+	}
+	for ref, want := range map[string]string{a.Digest: "png a", b.Digest: "png b"} {
+		path := filepath.Join(dir, ref)
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v", ref, got, err)
+		}
+		if err := home.CheckPrivate(path); err != nil {
+			t.Fatalf("the request image is not private: %v", err)
+		}
+	}
+	if n, err := s.CopyRequestImages(bg, dir, []vocab.Message{user}); err != nil || n != 0 {
+		t.Fatalf("a second copy = %d, %v; want nothing written", n, err)
+	}
+	bad, err := vocab.NewMessage(vocab.RoleUser, vocab.ImageBlock("image/png", "file:"+strings.Repeat("0", 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CopyRequestImages(bg, dir, []vocab.Message{bad}); err == nil {
+		t.Fatal("an image that is not stored was copied")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("request images %v, want the two copies only", entries)
 	}
 }

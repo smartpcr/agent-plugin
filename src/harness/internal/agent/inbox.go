@@ -49,6 +49,8 @@ type InboxMessage struct {
 	// Client is what the carrier knows of the client it came from; zero for none.
 	Client ClientRecord `json:"client,omitzero"`
 	Text   string       `json:"text"`
+	// Images are stored attachments sent with the text, in order, before it.
+	Images []vocab.Image `json:"images,omitempty"`
 }
 
 // ClientRecord is the client record of a message: what its carrier knows of
@@ -75,7 +77,11 @@ func (m InboxMessage) Message() (vocab.Message, error) {
 		data, _ := json.Marshal(sourceData{Call: m.Call, Client: m.Client})
 		src.Data = data
 	}
-	return vocab.RestoreMessage(m.ID, vocab.RoleUser, &src, vocab.TextBlock(m.Text))
+	blocks := make([]vocab.Block, 0, len(m.Images)+1)
+	for _, im := range m.Images {
+		blocks = append(blocks, vocab.ImageBlock(im.MediaType, im.Ref))
+	}
+	return vocab.RestoreMessage(m.ID, vocab.RoleUser, &src, append(blocks, vocab.TextBlock(m.Text))...)
 }
 
 func orElse(a, b string) string {

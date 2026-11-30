@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -369,7 +370,7 @@ func TestNewRefusesABadSpillDirectory(t *testing.T) {
 // but the spill store refuses to start with spill/not-private naming it.
 func TestNewRefusesAWidenedSpillDirectory(t *testing.T) {
 	l := newHome(t)
-	widen(t, l.Spill())
+	widen.Dir(t, l.Spill())
 	if err := home.Check(l); err != nil {
 		t.Fatalf("home.Check refused the home for spill/: %v", err)
 	}

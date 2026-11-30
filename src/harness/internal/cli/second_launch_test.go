@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 )
 
@@ -159,6 +160,38 @@ opened:
 }
 
 var noticeLine = regexp.MustCompile(`did not stop cleanly; report: (\S+);.*--safe`)
+
+// K15 (E2E-G7-05): with a host running and the home's spill/ widened,
+// `dsh status` exits 0, listing the host and the spill store as refused with
+// spill/not-private, in both output modes.
+func TestStatusMarksAWidenedSpillRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := startWeb(t, ctx)
+	status, stdout, stderr := w.run(t, ctx, "status")
+	if status != output.OK || strings.Contains(stdout, "storage\t") {
+		t.Fatalf("dsh status on a private home exited %d: %q\n%s", status, stdout, stderr)
+	}
+	spill := home.New(w.root).Spill()
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	widen.Dir(t, spill)
+	pid := strconv.Itoa(w.cmd.Process.Pid)
+	status, stdout, stderr = w.run(t, ctx, "status")
+	if status != output.OK || !strings.Contains(stdout, "process "+pid) || !strings.Contains(stdout, "storage\tspill\trefused\tspill/not-private: ") {
+		t.Fatalf("dsh status exited %d: %q\n%s", status, stdout, stderr)
+	}
+	status, stdout, stderr = w.run(t, ctx, "status", "--json")
+	var doc struct {
+		Hosts   []json.RawMessage
+		Storage []struct{ Store, State, Reason string }
+	}
+	if status != output.OK || json.Unmarshal([]byte(stdout), &doc) != nil || len(doc.Hosts) != 1 ||
+		len(doc.Storage) != 1 || doc.Storage[0].Store != "spill" || doc.Storage[0].State != "refused" || doc.Storage[0].Reason != "spill/not-private" {
+		t.Fatalf("dsh status --json exited %d: %q\n%s", status, stdout, stderr)
+	}
+}
 
 // TC-11b, DH-D-CLI-5: a host killed outright (SIGKILL, TerminateProcess) leaves its
 // record; `dsh status` then names the crash report written for it and suggests

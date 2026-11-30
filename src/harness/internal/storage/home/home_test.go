@@ -275,8 +275,8 @@ func TestNewDirectorySyncsItsParent(t *testing.T) {
 	if err := Ensure(l); err != nil {
 		t.Fatal(err)
 	}
-	if len(dirs) != 2 || dirs[0] != filepath.Dir(l.Root()) || dirs[1] != l.Root() {
-		t.Fatalf("Ensure synced %v, want the home's parent and the home", dirs)
+	if len(dirs) != 3 || dirs[0] != filepath.Dir(l.Root()) || dirs[1] != l.Root() || dirs[2] != l.Cache() {
+		t.Fatalf("Ensure synced %v, want the home's parent, the home and cache/", dirs)
 	}
 	fail = errors.New("sync failed")
 	l2 := New(filepath.Join(t.TempDir(), "home"))
@@ -284,8 +284,27 @@ func TestNewDirectorySyncsItsParent(t *testing.T) {
 		t.Fatalf("Ensure with a failing sync = %v", err)
 	}
 	dirs, fail = nil, nil
-	if err := Ensure(l2); err != nil || len(dirs) != 2 {
+	if err := Ensure(l2); err != nil || len(dirs) != 3 {
 		t.Fatalf("Ensure retried over the layout of a failed sync = %v, synced %v", err, dirs)
+	}
+
+	// Only cache/'s sync fails: cache/request-images/ is not yet durable, so
+	// Ensure fails, and the retry that adopts the layout syncs cache/ again.
+	l3 := New(filepath.Join(t.TempDir(), "home"))
+	syncDir = func(d string) error {
+		dirs = append(dirs, filepath.Clean(d))
+		if filepath.Clean(d) == l3.Cache() {
+			return errors.New("sync failed")
+		}
+		return nil
+	}
+	if err := Ensure(l3); !herr.Has(err, ReasonIO) {
+		t.Fatalf("Ensure with a failing cache/ sync = %v", err)
+	}
+	syncDir = func(d string) error { dirs = append(dirs, filepath.Clean(d)); return nil }
+	dirs = nil
+	if err := Ensure(l3); err != nil || !slices.Contains(dirs, l3.Cache()) {
+		t.Fatalf("Ensure retried after a failed cache/ sync = %v, synced %v; want cache/ synced", err, dirs)
 	}
 }
 
@@ -320,7 +339,7 @@ func TestEnsureSyncsNewAncestors(t *testing.T) {
 	if err := Ensure(l); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{base, a, b, l.Root()}
+	want := []string{base, a, b, l.Root(), l.Cache()}
 	if len(dirs) != len(want) {
 		t.Fatalf("synced %v, want %v", dirs, want)
 	}

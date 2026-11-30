@@ -9,8 +9,10 @@
 // missing object fails with attachment/corrupt or attachment/not-found and is
 // never served.
 //
-// Not yet here: image admission, request images and Crop (DH-D-STORAGE-4), the
-// draft record and quarantine (DH-D-STORAGE-10).
+// CopyRequestImages copies the images a model request carries to
+// <home>/cache/request-images/, one private file per object. Not yet here: image
+// resizing and Crop (DH-D-STORAGE-4), the draft record and quarantine
+// (DH-D-STORAGE-10).
 package attachments
 
 import (
@@ -23,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
@@ -52,6 +56,10 @@ type FileRef struct {
 	blob.Ref
 	Name string `json:"name"`
 }
+
+// Key is the attachment store a session's items share, provided by the
+// storage.attachments item.
+var Key = cordis.NewServiceKey[*Store]("storage.attachments")
 
 // Store is the attachment store of one home.
 type Store struct {
@@ -188,4 +196,88 @@ func (s *Store) LookupPath(hostPath string) (blob.Ref, bool) {
 		return blob.Ref{}, false
 	}
 	return ref, true
+}
+
+// ParseRef reads the "kind:digest" form of an image or file reference.
+func ParseRef(s string) (blob.Ref, bool) {
+	kind, digest, ok := strings.Cut(s, ":")
+	ref := blob.Ref{Kind: blob.Kind(kind), Digest: digest}
+	return ref, ok && ref.Valid()
+}
+
+// CopyRequestImages copies every image of msgs (image blocks and tool-result
+// image parts) into dir, named by its digest and private to the current user,
+// and returns how many it wrote. An image already in dir is kept: equal bytes
+// are one file. A reference that does not parse or does not verify fails.
+func (s *Store) CopyRequestImages(ctx context.Context, dir string, msgs []vocab.Message) (int, error) {
+	var refs []string
+	for _, m := range msgs {
+		for _, b := range m.Blocks() {
+			switch {
+			case b.Image != nil:
+				refs = append(refs, b.Image.Ref)
+			case b.ToolResult != nil:
+				for _, p := range b.ToolResult.Parts {
+					if p.Image != nil {
+						refs = append(refs, p.Image.Ref)
+					}
+				}
+			}
+		}
+	}
+	wrote := 0
+	for _, r := range refs {
+		ref, ok := ParseRef(r)
+		if !ok {
+			return wrote, herr.Newf(blob.ReasonCorrupt, "attachments: request image %q is not a stored reference", r)
+		}
+		// The reference form carries no size; the object's own is checked
+		// against its digest while it is copied.
+		path, _ := s.blobs.Path(ref)
+		if ref, ok = s.blobs.Lookup(path); !ok {
+			return wrote, herr.Newf(blob.ReasonNotFound, "attachments: request image %s is not stored", r)
+		}
+		done, err := s.copyTo(ctx, ref, filepath.Join(dir, ref.Digest))
+		if err != nil {
+			return wrote, err
+		}
+		if done {
+			wrote++
+		}
+	}
+	return wrote, nil
+}
+
+// copyTo writes the verified bytes of ref to path, created private; an existing
+// path is left as it is. A failed copy removes what it wrote.
+func (s *Store) copyTo(ctx context.Context, ref blob.Ref, path string) (bool, error) {
+	if _, err := os.Lstat(path); err == nil {
+		return false, nil
+	}
+	src, err := s.Open(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+	defer src.Close()
+	f, err := home.CreatePrivateFile(path)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	} else if err != nil {
+		return false, herr.Wrap(home.ReasonIO, err, "attachments: create the request image "+ref.Digest)
+	}
+	_, err = io.Copy(f, src)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = syncDir(filepath.Dir(path))
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return false, herr.Wrap(home.ReasonIO, err, "attachments: write the request image "+ref.Digest)
+	}
+	return true, nil
 }

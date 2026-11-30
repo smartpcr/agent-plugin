@@ -119,7 +119,7 @@ func Dirbrowse() []catalog.Item {
 func Storage() []catalog.Item {
 	return append([]catalog.Item{
 		{Name: kv.Name, Component: kv.Component, Provides: []string{kv.DBKey.Name()}},
-	}, spillItems()...)
+	}, storageItems()...)
 }
 
 // UI is the ui family's items: the page shell, the product brand (mark, title and

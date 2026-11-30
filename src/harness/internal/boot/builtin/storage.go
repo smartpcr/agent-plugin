@@ -7,7 +7,10 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	spilllocal "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
@@ -15,10 +18,13 @@ import (
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
-// The spill items of K16 (DSH-M2-GAPS architecture.md sec. 3.2.7): no shipped
-// profile mounts either (each has an optional.yml row); a layer inserts them, as
+// The storage items of K16 (DSH-M2-GAPS architecture.md sec. 3.2.7): no shipped
+// profile mounts any (each has an optional.yml row); a layer inserts them, as
 // the DH-E-STORAGE-6 seed does.
 const (
+	// AttachmentsName is the attachment store over the home's blobs/
+	// (storage/attachments), provided under attachments.Key.
+	AttachmentsName = "storage.attachments"
 	// SpillName is the spill store over the home's spill/ (storage/spill/local),
 	// provided under spill.Key.
 	SpillName = "storage.spill"
@@ -98,8 +104,51 @@ var spillPolicy = cordis.Define(SpillPolicyName, func(ctx *cordis.Context, cfg S
 	return err
 }, cordis.WithInject(spill.Key.Name(), htools.Key.Name()))
 
-func spillItems() []catalog.Item {
+// AttachConfig configures storage.attachments; a zero field is its default
+// (attachments.DefaultConfig).
+type AttachConfig struct {
+	// MaxFileBytes bounds one file.
+	MaxFileBytes int64 `json:"maxFileBytes,omitempty"`
+}
+
+// attachmentStore is storage.attachments: the attachment store over the
+// launch's home (home.Key, required), provided under attachments.Key. It also
+// listens outermost on llm.StreamAround, so every model attempt, served by a
+// provider or a replay alike, first copies the images its request carries to
+// <home>/cache/request-images/, private to the current user.
+var attachmentStore = cordis.Define(AttachmentsName, func(ctx *cordis.Context, cfg AttachConfig) error {
+	layout, ok := home.Key.Lookup(ctx)
+	if !ok {
+		return fmt.Errorf("%s is mounted without the launch's home (%s)", AttachmentsName, home.Key.Name())
+	}
+	blobs, err := blob.New(layout)
+	if err != nil {
+		return err
+	}
+	s, err := attachments.New(blobs, attachments.Config{MaxFileBytes: cfg.MaxFileBytes})
+	if err != nil {
+		return err
+	}
+	if _, err := attachments.Key.Provide(ctx, s); err != nil {
+		return err
+	}
+	dir := layout.CacheRequestImages()
+	_, err = llm.StreamAround.Prepend(ctx, func(_ *cordis.Context, req llm.StreamRequest, next func() (llm.StreamDecision, error)) (llm.StreamDecision, error) {
+		msgs, err := req.Request.Messages()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.CopyRequestImages(req.Ctx, dir, msgs); err != nil {
+			return nil, err
+		}
+		return next()
+	})
+	return err
+})
+
+func storageItems() []catalog.Item {
 	return []catalog.Item{
+		{Name: AttachmentsName, Component: attachmentStore, Config: reflect.TypeFor[AttachConfig](), Provides: []string{attachments.Key.Name()}},
 		{Name: SpillName, Component: spillStore, Config: reflect.TypeFor[SpillConfig](), Provides: []string{spill.Key.Name()}},
 		{Name: SpillPolicyName, Component: spillPolicy, Config: reflect.TypeFor[SpillSeatConfig]()},
 	}

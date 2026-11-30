@@ -68,10 +68,16 @@
   reason: >-
     Model route over the DeepSeek Anthropic-compatible API; a default dsh sends
     nothing off the machine, so only a layer the user adds inserts it.
-# The spill store and the pipeline's spill seat (DH-D-STORAGE-5, K16 of
-# DSH-M2-GAPS) save a tool result too large to send inline under the home's
-# spill/; no shipped profile mounts them yet, so a layer inserts them, as the
+# The attachment store, the spill store and the pipeline's spill seat
+# (DH-D-STORAGE-3/5, K16 of DSH-M2-GAPS) keep attached images and save a tool
+# result too large to send inline; no shipped profile mounts them yet, so a
+# layer inserts them, as the
 # DH-E-STORAGE-6 seed (test/replay/testdata/storage6-seed/layer.yml) does.
+- name: storage.attachments
+  owner: A07
+  reason: >-
+    Attachment store over the home's blobs/, provided under storage.attachments;
+    copies each request's images to cache/request-images/; only a layer inserts it.
 - name: storage.spill
   owner: A07
   reason: >-

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -218,7 +219,7 @@ func TestConcurrentSendsAreOrderedAndUnique(t *testing.T) {
 			t.Fatalf("position %d holds %s, receipt order says %s", i, live[i].ID, r.MessageID)
 		}
 	}
-	if again := must(agent.OpenInbox(bg, h)); !slices.Equal(again.Pending(agent.ListNextTurn), live) {
+	if again := must(agent.OpenInbox(bg, h)); !reflect.DeepEqual(again.Pending(agent.ListNextTurn), live) {
 		t.Fatal("the fold differs from the live list")
 	}
 }
