@@ -189,7 +189,10 @@ func (tr *tracker) finish(t testing.TB, name string) {
 			row.Reason = "the test failed"
 		}
 	case t.Skipped():
-		row.Result, row.Reason = Skipped, "the test skipped"
+		row.Result, row.Reason = Skipped, tr.reason
+		if row.Reason == "" {
+			row.Reason = "the test skipped"
+		}
 		if Required(tr.id) {
 			row.Result = Failed
 			t.Errorf("%s: required scenario skipped (listed in %s)", tr.id, RequireEnv)

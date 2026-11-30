@@ -103,6 +103,43 @@ func TestS22WebappFiveBridgesEveryLaneTest(t *testing.T) {
 	}
 }
 
+// TestS22BridgeRecordsAbsentE5AsNotRun runs the DH-E-API-2 scenario through the
+// bridge with no E5 environment (Stage 5.3, TC-22s): its row reads not run,
+// naming the absent second machine and proxy, and the step fails -- never a pass.
+func TestS22BridgeRecordsAbsentE5AsNotRun(t *testing.T) {
+	repo, err := brgRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(brgIndex)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(brgIndex))), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(brgIndex)), index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"DSH_SCENARIO_HOST2_BROWSER", "DSH_SCENARIO_HOST2_PROXY", "DSH_REQUIRE_SCENARIOS"} {
+		t.Setenv(k, "")
+	}
+	var out bytes.Buffer
+	b := &brgBridge{harness: filepath.Join(repo, "src", "harness"), pkg: brgScenarios, root: root, out: &out}
+	r, err := b.run(t, "DH-E-API-2", "TestSecondMachineAdmittedOnlyAfterApproval")
+	if r == nil {
+		t.Fatalf("the bridge did not run DH-E-API-2: %v", err)
+	}
+	if err == nil || !strings.HasPrefix(r.Result, "not run (skipped: ") ||
+		!strings.Contains(r.Result, "E5 absent") || !strings.Contains(r.Result, "DSH_SCENARIO_HOST2_BROWSER is not set") {
+		t.Fatalf("bridged DH-E-API-2 without E5 = %q (err %v), want a failed step whose row is not run naming E5 absent", r.Result, err)
+	}
+	if !strings.Contains(out.String(), "| "+r.Result+" |") {
+		t.Errorf("the bridge printed %q, want its row to read %q", out.String(), r.Result)
+	}
+}
+
 // TestS22BridgeRunsSeveralTestsOfAnotherPackage runs the bridge with the real
 // toolchain over the probe package (not the scenario package) with several
 // targets: passed only when each passed once.
