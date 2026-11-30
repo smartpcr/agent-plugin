@@ -143,11 +143,17 @@ func TestM3S22Boot1RowOracle(t *testing.T) {
 	}
 }
 
+// m3S22Runs is where the bridge writes run files, relative to the repository root
+// (brgRuns, src/harness/test/e2e/harness-DSH-M3/bridge_test.go). A row's Artifacts
+// cell names its file as evidence/runs/<name>, relative to the story directory
+// docs/stories/harness-DSH-M3, not to the record's own evidence directory.
+const m3S22Runs = "docs/stories/harness-DSH-M3/evidence/runs"
+
 // m3S22Boot1RunProblems lists how the run files the DH-E-BOOT-1 rows of a DH-S-22
-// record name (relative to dir, the record's directory) fail to carry those rows: each
+// record name (resolved under root's m3S22Runs) fail to carry those rows: each
 // must exist, read "result: passed" and hold the row: line the bridge printed, equal
 // to the record's row, so a row is only inserted as the run printed it.
-func m3S22Boot1RunProblems(dir, src string) []string {
+func m3S22Boot1RunProblems(root, src string) []string {
 	var out []string
 	for _, line := range strings.Split(src, "\n") {
 		row := strings.TrimSpace(line)
@@ -156,7 +162,12 @@ func m3S22Boot1RunProblems(dir, src string) []string {
 		}
 		cells := strings.Split(strings.Trim(row, "|"), "|")
 		file := strings.TrimSpace(cells[len(cells)-1])
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		name, ok := strings.CutPrefix(file, "evidence/runs/")
+		if !ok || name == "" || strings.ContainsAny(name, `/\`) {
+			out = append(out, fmt.Sprintf("%s is not a run file under evidence/runs/", file))
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(m3S22Runs), name))
 		if err != nil {
 			out = append(out, fmt.Sprintf("%s: %v", file, err))
 			continue
@@ -172,37 +183,50 @@ func m3S22Boot1RunProblems(dir, src string) []string {
 	return out
 }
 
-// The run-file check over a scratch record: a row copied from its run file passes; a
-// missing file, a failed run or a row edited after the run does not.
+// The run-file check over a scratch repository laid out as the bridge writes it (run
+// files under m3S22Runs, the record beside them in the evidence directory): a row
+// copied from its run file passes; a missing file, a file only under the record's
+// directory joined with the cell (evidence/evidence/runs), a failed run, a row edited
+// after the run or a cell outside evidence/runs does not.
 func TestM3S22Boot1RunFiles(t *testing.T) {
 	win, linux := strings.TrimSuffix(m3S22Boot1Win, "\n"), strings.TrimSuffix(m3S22Boot1Linux, "\n")
 	run := func(row, result string) string {
 		return "DH-S-22 DH-E-BOOT-1 TestFailedLaunchFailsLoudlyAndServingOneServes\ncommit: 0a1b2c3 (tree clean)\nexit: 0\nresult: " + result + "\nrow: " + row + "\n\nevidence:\n"
 	}
+	const winName = "DH-S-22-DH-E-BOOT-1-Windows-11-0a1b2c3.txt"
+	if bridge, err := os.ReadFile(filepath.Join("..", "..", "src", "harness", "test", "e2e", "harness-DSH-M3", "bridge_test.go")); err == nil {
+		if !regexp.MustCompile(`\bbrgRuns\s*=\s*"` + regexp.QuoteMeta(m3S22Runs) + `"`).Match(bridge) {
+			t.Fatalf("the bridge no longer writes run files under %s (brgRuns)", m3S22Runs)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, winRun, record, want string
+		name, winRun, winDir, record, want string
 	}{
-		{"copied rows", run(win, "passed"), win + "\n" + linux + "\n", ""},
-		{"failed run", run(win, "failed"), win + "\n" + linux + "\n", "does not read result: passed"},
-		{"edited row", run(win, "passed"), strings.Replace(win, "windows/amd64", "windows/arm64", 1) + "\n" + linux + "\n", "does not carry the recorded row"},
-		{"no run file", "", win + "\n" + linux + "\n", "DH-S-22-DH-E-BOOT-1-Windows-11-0a1b2c3.txt: "},
+		{"copied rows", run(win, "passed"), m3S22Runs, win + "\n" + linux + "\n", ""},
+		{"failed run", run(win, "failed"), m3S22Runs, win + "\n" + linux + "\n", "does not read result: passed"},
+		{"edited row", run(win, "passed"), m3S22Runs, strings.Replace(win, "windows/amd64", "windows/arm64", 1) + "\n" + linux + "\n", "does not carry the recorded row"},
+		{"no run file", "", m3S22Runs, win + "\n" + linux + "\n", winName + ": "},
+		{"doubled evidence directory", run(win, "passed"), "docs/stories/harness-DSH-M3/evidence/evidence/runs", win + "\n" + linux + "\n", winName + ": "},
+		{"outside evidence/runs", run(win, "passed"), m3S22Runs, strings.Replace(win, "evidence/runs/"+winName, "runs/"+winName, 1) + "\n" + linux + "\n", "is not a run file under evidence/runs/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			runs := filepath.Join(dir, "evidence", "runs")
-			if err := os.MkdirAll(runs, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			files := map[string]string{"DH-S-22-DH-E-BOOT-1-Linux-0a1b2c3.txt": run(linux, "passed")}
+			root := t.TempDir()
+			files := map[string]string{filepath.Join(m3S22Runs, "DH-S-22-DH-E-BOOT-1-Linux-0a1b2c3.txt"): run(linux, "passed")}
 			if tc.winRun != "" {
-				files["DH-S-22-DH-E-BOOT-1-Windows-11-0a1b2c3.txt"] = tc.winRun
+				files[filepath.Join(tc.winDir, winName)] = tc.winRun
 			}
-			for name, text := range files {
-				if err := os.WriteFile(filepath.Join(runs, name), []byte(text), 0o644); err != nil {
+			for p, text := range files {
+				p = filepath.Join(root, filepath.FromSlash(p))
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			got := m3S22Boot1RunProblems(dir, tc.record)
+			got := m3S22Boot1RunProblems(root, tc.record)
 			switch {
 			case tc.want == "" && len(got) != 0:
 				t.Errorf("want no problems, got %q", got)
@@ -229,8 +253,7 @@ func TestM3S22Boot1LiveRows(t *testing.T) {
 	if !strings.Contains(strings.ReplaceAll(string(live), "\r\n", "\n"), entry) {
 		t.Fatalf("the live index no longer gives DH-E-BOOT-1 credential none and no-model evidence:\nwant %q", entry)
 	}
-	dir := filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence")
-	b, err := os.ReadFile(filepath.Join(dir, "DH-S-22.md"))
+	b, err := os.ReadFile(filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-22.md"))
 	if os.IsNotExist(err) {
 		code, stdout, stderr := m3S22Entry(t, root)
 		if code == 0 {
@@ -251,7 +274,7 @@ func TestM3S22Boot1LiveRows(t *testing.T) {
 		return
 	}
 	src := strings.ReplaceAll(string(b), "\r\n", "\n")
-	for _, p := range append(m3S22Boot1Problems(src), m3S22Boot1RunProblems(dir, src)...) {
+	for _, p := range append(m3S22Boot1Problems(src), m3S22Boot1RunProblems(root, src)...) {
 		t.Errorf("ready exits 0 but the live DH-S-22 record misses the Stage 5.4 form: %s", p)
 	}
 }
