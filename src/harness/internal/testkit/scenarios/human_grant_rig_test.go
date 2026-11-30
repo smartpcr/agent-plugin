@@ -37,8 +37,9 @@ type grantRig struct {
 	host            *dshHost
 	origin, session string
 	tabA, tabB      *browser.Browser
-	sent            int    // prompts sent from tab A
-	last            string // the path the last prompt named
+	sent            int      // prompts sent from tab A
+	last            string   // the path the last prompt named
+	denied          []string // paths whose writes were denied, rechecked at the end
 }
 
 func newGrantRig(t *testing.T, promptVar string) *grantRig {
@@ -69,6 +70,9 @@ func newGrantRig(t *testing.T, promptVar string) *grantRig {
 	g.tabA = g.drive.active(t)
 	g.tabB = g.drive.tab(t)
 	g.open(t, g.tabB)
+	// Registered after the host and browser start, so it runs before their
+	// cleanups stop them.
+	t.Cleanup(func() { g.recheckDenied(t) })
 	return g
 }
 
@@ -282,11 +286,36 @@ func (g *grantRig) lands(t *testing.T, path string) {
 	})
 }
 
-// absent requires that path was not written.
+// absent waits for the denied call's turn to end, then requires that path was
+// not written. A refused real model may retry the write or reach the file by
+// another tool later in the same turn, so a stat taken as the deny answer
+// returns would pass vacuously. The path is also kept in g.denied, which the
+// rig checks again when the scenario ends, so a write landing after any later
+// turn is caught too.
 func (g *grantRig) absent(t *testing.T, path string) {
 	t.Helper()
+	g.settle(t)
+	g.denied = append(g.denied, path)
 	if _, err := os.Stat(path); err == nil {
-		t.Errorf("%s was written, want it absent", path)
+		t.Errorf("%s was written after its write was denied, want it absent", path)
+	}
+}
+
+// recheckDenied, at the scenario's end, waits for the last turn to end (when
+// the scenario has not already failed) and requires every denied path still
+// absent.
+func (g *grantRig) recheckDenied(t *testing.T) {
+	t.Helper()
+	if len(g.denied) == 0 {
+		return
+	}
+	if !t.Failed() {
+		g.settle(t)
+	}
+	for _, path := range g.denied {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s was written by the end of the scenario, want it absent (its write was denied)", path)
+		}
 	}
 }
 
