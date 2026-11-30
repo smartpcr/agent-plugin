@@ -350,6 +350,14 @@ func (s *s54State) bridge() error {
 		"DSH_BIN":                     s54Bin,
 		brgVariantEnv:                 brgOSVariants[s54ID][runtime.GOOS],
 	}
+	short, err := s54ShortTemp()
+	if err != nil {
+		return fmt.Errorf("a short TMP for the bridged run: %w", err)
+	}
+	if short != "" {
+		s.tmp = append(s.tmp, short)
+		env["TMP"], env["TEMP"] = short, short
+	}
 	for k, v := range env {
 		old, had := os.LookupEnv(k)
 		os.Setenv(k, v)

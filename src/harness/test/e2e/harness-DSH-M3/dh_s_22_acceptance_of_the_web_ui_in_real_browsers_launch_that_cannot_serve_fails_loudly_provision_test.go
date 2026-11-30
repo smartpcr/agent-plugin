@@ -305,6 +305,20 @@ func s54WSLReady() error {
 	return nil
 }
 
+// s54ANSI matches godog's colour codes.
+var s54ANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+// s54ShortTemp is a temporary directory for the bridged run on Windows, whose
+// AF_UNIX addresses hold at most 107 bytes: the scenario's home under t.TempDir()
+// puts dsh's control socket 92 bytes below TMP, so TMP is a directory at the root
+// of its volume. Elsewhere it is "", leaving TMPDIR alone.
+func s54ShortTemp() (string, error) {
+	if runtime.GOOS != "windows" {
+		return "", nil
+	}
+	return os.MkdirTemp(filepath.VolumeName(os.TempDir())+`\`, "")
+}
+
 // s54Quote quotes s for sh.
 func s54Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -355,7 +369,7 @@ func s54RunWSL(repo string, res *s54Result) error {
 		"exec go test -tags e2e -count=1 -v -timeout " + timeout + " -run '" + run + "' ./test/e2e/harness-DSH-M3/\n"
 	var out bytes.Buffer
 	err = s54WSL(ctx, script, &out)
-	text := strings.ReplaceAll(out.String(), "\r\n", "\n")
+	text := s54ANSI.ReplaceAllString(strings.ReplaceAll(out.String(), "\r\n", "\n"), "")
 	s54T.Logf("the Linux leg inside WSL:\n%s", text)
 	if err != nil {
 		return fmt.Errorf("the Linux leg inside WSL failed: %w", err)
