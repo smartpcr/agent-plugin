@@ -92,6 +92,12 @@
 #                   the M3 closure refusing a replay or not-run row and accepting a
 #                   real-model passed one; and the guarded entry refusal golden.
 #                   Runs under -race.
+#   stage-record-and-m3-open-list Stage 4.15: the built harness-gate binary's
+#                   ready --stage DH-S-21 --built over the committed live record
+#                   (state-relative, its oracle proved live over ready_s21 with each
+#                   condition broken alone) and over the manual_row fixture, where a
+#                   step proved only by the manual Chromium check is a blocker
+#                   (M3-C-7); both against expected.golden. No browser, no key.
 #   lab-wsl-human2  Stage 4.14: DH-E-HUMAN-2 and DH-E-BOOT-2 through the guarded
 #                   batch on the WSL lane machine with the tester's Claude Code
 #                   sign-in and the pinned Chrome for Testing (manual:
@@ -662,6 +668,47 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-guarded-two-process-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  stage-record-and-m3-open-list:
+    name: DH-S-21 stage record and M3 open list (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-gate/go.mod
+          cache-dependency-path: tools/harness-gate/go.sum
+      - name: Stage record and M3 open list (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-stage-record-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 15m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_dh_s_21_stage_record_and_m3_open_list$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Built_check_over_the_live_record Manual_check_never_closes_a_step; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_dh_s_21_stage_record_and_m3_open_list/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '2 scenarios (2 passed)' || { echo "::error::expected exactly 2 passing scenarios"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-stage-record-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
 

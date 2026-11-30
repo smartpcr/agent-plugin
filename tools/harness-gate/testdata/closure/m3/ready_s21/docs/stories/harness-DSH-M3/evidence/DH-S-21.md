@@ -66,5 +66,4 @@ Cleanup evidence: scratch home before the run empty; after cleanup empty (fixtur
 | H-8 | 41.10 | open |
 | H-9 | 34.8 | open |
 | H-10 | 29.7 | open |
-| H-11 | 36.5 | open |
-| H-12 | 34.8 | open |
+| H-22 | 43.2 | open |

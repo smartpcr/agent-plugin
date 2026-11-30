@@ -80,9 +80,9 @@ func TestM3S21ReadyNamesEachBlocker(t *testing.T) {
 		{"BOOT-2 replay row beside its no-model row", "DH-S-21", m3S21Boot2,
 			strings.Replace(m3S21Boot2, "| no-model |", "| replay |", 1) + m3S21Boot2, []string{"DH-E-BOOT-2 [Linux (WSL)]", `evidence "replay"`, "gives it no-model evidence"}},
 		{"open list section absent", "DH-S-21", "## Open list\n", "## Open items\n", []string{`no "## Open list" section`}},
-		{"open list item missing", "DH-S-21", "| H-12 | 34.8 | open |\n", "", []string{"held-open item H-12 has no row in ## Open list; it closes at step 34.8"}},
+		{"open list item missing", "DH-S-21", "| H-22 | 43.2 | open |\n", "", []string{"held-open item H-22 has no row in ## Open list; it closes at step 43.2"}},
 		{"open list wrong closing step", "DH-S-21", "| H-6 | 25.8 |", "| H-6 | 26.1 |", []string{`held-open item H-6: closing step "26.1", impl.md sec. 10.3 gives step 25.8`}},
-		{"open list item twice", "DH-S-21", "| H-11 | 36.5 | open |\n", "| H-11 | 36.5 | open |\n| H-11 | step 36.5 | open |\n", []string{"held-open item H-11 is listed 2 times"}},
+		{"open list item twice", "DH-S-21", "| H-10 | 29.7 | open |\n", "| H-10 | 29.7 | open |\n| H-10 | step 29.7 | open |\n", []string{"held-open item H-10 is listed 2 times"}},
 		{"open list without a state column", "DH-S-21", "| Item | Closing step | State |", "| Item | Closing step | Status |", []string{`## Open list has no "state" column`}},
 		{"open list state empty", "DH-S-21", "| H-3 | 23.13 | open |", "| H-3 | 23.13 |  |", []string{`held-open item H-3: state ""`, "still open"}},
 		{"open list item marked closed", "DH-S-21", "| H-9 | 34.8 | open |", "| H-9 | 34.8 | closed |", []string{`held-open item H-9: state "closed"`, "until step 34.8"}},
@@ -231,7 +231,7 @@ func assertM3S21ReadyAgrees(t *testing.T, root string) (int, string) {
 // publishes (H-7 is withdrawn), each with its closing step.
 var m3S21HeldOpen = [][2]string{
 	{"H-1", "30.7"}, {"H-2", "23.13"}, {"H-3", "23.13"}, {"H-4", "30.7"}, {"H-5", "23.13"}, {"H-6", "25.8"},
-	{"H-8", "41.10"}, {"H-9", "34.8"}, {"H-10", "29.7"}, {"H-11", "36.5"}, {"H-12", "34.8"},
+	{"H-8", "41.10"}, {"H-9", "34.8"}, {"H-10", "29.7"}, {"H-22", "43.2"},
 }
 
 // m3S21GateOracle reads a DH-S-21 record with Stage 4.15's conditions: steps
