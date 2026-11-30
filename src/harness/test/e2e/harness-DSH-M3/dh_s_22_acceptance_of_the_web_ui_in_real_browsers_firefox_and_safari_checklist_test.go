@@ -252,6 +252,9 @@ func (s *s511Scenario) rowForm(row string) error {
 	if !s511Sha.MatchString(cells[6]) {
 		return fmt.Errorf("row %q: commit %q is not the scratch tree's clean commit", s.rowLine, cells[6])
 	}
+	if want := "commit: " + cells[6] + " (tree clean)\n"; !strings.Contains(s.runFile, want) {
+		return fmt.Errorf("row %q: the run file holds no %q, so the recorded commit is not a clean tree:\n%s", s.rowLine, want, s.runFile)
+	}
 	if name := fmt.Sprintf("evidence/runs/%s-%s-firefox-%s.txt", brgStage, row, cells[6]); cells[8] != name {
 		return fmt.Errorf("row %q: artifacts %q, want %q", s.rowLine, cells[8], name)
 	}
