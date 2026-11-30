@@ -72,6 +72,40 @@ func TestRecordKeepsEachRedirectHopsStatus(t *testing.T) {
 	}
 }
 
+func TestRecordKeepsTheStatusOfACorsRefusedResponse(t *testing.T) {
+	b := newBrowser()
+	// The wire status arrives before the failure...
+	b.record(&network.EventRequestWillBeSent{RequestID: "1", Request: &network.Request{Method: "GET", URL: "http://h/a"}})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "1", StatusCode: 403})
+	b.record(&network.EventLoadingFailed{RequestID: "1", ErrorText: "net::ERR_FAILED"})
+	// ...or after it.
+	b.record(&network.EventRequestWillBeSent{RequestID: "2", Request: &network.Request{Method: "POST", URL: "http://h/b"}})
+	b.record(&network.EventLoadingFailed{RequestID: "2", ErrorText: "net::ERR_FAILED"})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "2", StatusCode: 401})
+	// A redirect hop's wire status is not the refused hop's.
+	b.record(&network.EventRequestWillBeSent{RequestID: "3", Request: &network.Request{Method: "GET", URL: "http://h/r"}})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "3", StatusCode: 303})
+	b.record(&network.EventRequestWillBeSent{RequestID: "3", Request: &network.Request{Method: "GET", URL: "http://o/c"},
+		RedirectResponse: &network.Response{Status: 303}})
+	b.record(&network.EventLoadingFailed{RequestID: "3", ErrorText: "net::ERR_CONNECTION_REFUSED"})
+	// A delivered response keeps responseReceived's status.
+	b.record(&network.EventRequestWillBeSent{RequestID: "4", Request: &network.Request{Method: "GET", URL: "http://h/d"}})
+	b.record(&network.EventResponseReceivedExtraInfo{RequestID: "4", StatusCode: 304})
+	b.record(&network.EventResponseReceived{RequestID: "4", Response: &network.Response{Status: 200}})
+
+	got := b.Evidence().Requests
+	want := []Request{
+		{Method: "GET", URL: "http://h/a", Status: 403, Failed: "net::ERR_FAILED"},
+		{Method: "POST", URL: "http://h/b", Status: 401, Failed: "net::ERR_FAILED"},
+		{Method: "GET", URL: "http://h/r", Status: 303},
+		{Method: "GET", URL: "http://o/c", Failed: "net::ERR_CONNECTION_REFUSED"},
+		{Method: "GET", URL: "http://h/d", Status: 200},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests = %+v, want %+v", got, want)
+	}
+}
+
 func TestRecordKeepsTypeProtocolAndStreamMessages(t *testing.T) {
 	b := newBrowser()
 	b.record(&network.EventRequestWillBeSent{RequestID: "1", Type: network.ResourceTypeEventSource, Request: &network.Request{Method: "GET", URL: "http://x/live"}})

@@ -62,6 +62,7 @@ import (
 //
 //dsh:scenario DH-E-HOST-2
 func TestNetworkListenerTLSPrefixAndRenewal(t *testing.T) {
+	needE5(t)
 	layerT := need(t, "DSH_SCENARIO_HOST2_LAYER", "layer over {tls}, {cert}, {key} and {public} binding the network address")
 	addr := need(t, "DSH_SCENARIO_HOST2_ADDR", "the network host:port the layer binds")
 	name := need(t, "DSH_SCENARIO_HOST2_NAME", "the name the certificate is for, a trusted host")

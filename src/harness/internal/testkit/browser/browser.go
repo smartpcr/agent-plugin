@@ -64,7 +64,9 @@ type Violation struct {
 type Request struct {
 	Method string
 	URL    string
-	// Status is the response status; zero when no response arrived.
+	// Status is the response status; zero when no response arrived. A
+	// response the browser refused to hand the page (a CORS error) keeps the
+	// status the server sent, with Failed set.
 	Status int64
 	// Failed is the network error text of a request that failed.
 	Failed string
@@ -120,10 +122,16 @@ type Browser struct {
 	closing bool
 	ev      Evidence
 	byID    map[network.RequestID]int
+	// raw is the wire status of the current hop of each request, from
+	// responseReceivedExtraInfo: the only status Chromium reports for a
+	// response it refuses to hand the page, which gets no responseReceived.
+	raw map[network.RequestID]int64
 }
 
 // newBrowser is a Browser with no browser yet: the recorder alone.
-func newBrowser() *Browser { return &Browser{byID: map[network.RequestID]int{}} }
+func newBrowser() *Browser {
+	return &Browser{byID: map[network.RequestID]int{}, raw: map[network.RequestID]int64{}}
+}
 
 // New starts headless Chromium (the binary Preflight resolves; call Require or
 // Preflight first) with profileDir as a fresh profile, which must be absent or
@@ -278,6 +286,7 @@ func (b *Browser) record(ev any) {
 		if i, ok := b.byID[ev.RequestID]; ok && ev.RedirectResponse != nil {
 			b.ev.Requests[i].Status = ev.RedirectResponse.Status
 		}
+		delete(b.raw, ev.RequestID)
 		r := Request{Type: string(ev.Type)}
 		if ev.Request != nil {
 			r.Method, r.URL = ev.Request.Method, ev.Request.URL
@@ -297,7 +306,20 @@ func (b *Browser) record(ev any) {
 		b.ev.Messages = append(b.ev.Messages, m)
 	case *network.EventLoadingFailed:
 		if i, ok := b.byID[ev.RequestID]; ok {
-			b.ev.Requests[i].Failed = ev.ErrorText
+			r := &b.ev.Requests[i]
+			r.Failed = ev.ErrorText
+			if r.Status == 0 {
+				r.Status = b.raw[ev.RequestID]
+			}
+		}
+	case *network.EventResponseReceivedExtraInfo:
+		// Chromium does not order this against responseReceived or
+		// loadingFailed, so it only fills a failed request's missing status.
+		b.raw[ev.RequestID] = ev.StatusCode
+		if i, ok := b.byID[ev.RequestID]; ok {
+			if r := &b.ev.Requests[i]; r.Failed != "" && r.Status == 0 {
+				r.Status = ev.StatusCode
+			}
 		}
 	case *inspector.EventTargetCrashed:
 		b.faultLocked("the page crashed")

@@ -230,7 +230,7 @@ func (c *chromium) report(t *testing.T, b *browser.Browser, from int) browserSta
 	for _, r := range b.Evidence().Requests[from:] {
 		resp := browserResponse{URL: r.URL, Status: int(r.Status), ContentType: r.MIME, Method: r.Method, Kind: chromiumKind(r)}
 		s.Responses = append(s.Responses, resp)
-		if r.Type == "Document" && r.Status != 0 {
+		if r.Type == "Document" && r.Status != 0 && r.Failed == "" {
 			s.Status = resp.Status
 		}
 	}
