@@ -108,35 +108,42 @@ func (ob Obligations) openListProblems(rec *Record) []string {
 	}
 	owed := map[string]bool{}
 	for _, h := range ob.OpenList {
-		owed[h.ID] = true
+		owed[openCell(h.ID)] = true
 	}
 	rows := map[string][]Row{}
 	for _, r := range t.Rows {
-		switch id := r.Get("item"); {
+		switch id := openCell(r.Get("item")); {
 		case id == "":
 			out = append(out, fmt.Sprintf("a row of %s has no item; each row names one held-open item of impl.md sec. 10.3", OpenListHeading))
 		case !owed[id]:
-			out = append(out, fmt.Sprintf("open-list item %q is not held open by impl.md sec. 10.3; the open list publishes only the items still held open", id))
+			out = append(out, fmt.Sprintf("open-list item %q is not held open by impl.md sec. 10.3; the open list publishes only the items still held open", r.Get("item")))
 		default:
 			rows[id] = append(rows[id], r)
 		}
 	}
 	for _, h := range ob.OpenList {
-		switch rs := rows[h.ID]; {
+		switch rs := rows[openCell(h.ID)]; {
 		case len(rs) == 0:
 			out = append(out, fmt.Sprintf("held-open item %s has no row in %s; it closes at step %s", h.ID, OpenListHeading, h.ClosingStep))
 		case len(rs) > 1:
 			out = append(out, fmt.Sprintf("held-open item %s is listed %d times in %s; each item is listed once", h.ID, len(rs), OpenListHeading))
 		default:
-			if got := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(rs[0].Get("closing step")), "step")); got != h.ClosingStep {
+			if got := strings.TrimSpace(strings.TrimPrefix(openCell(rs[0].Get("closing step")), "step")); got != h.ClosingStep {
 				out = append(out, fmt.Sprintf("held-open item %s: closing step %q, impl.md sec. 10.3 gives step %s", h.ID, rs[0].Get("closing step"), h.ClosingStep))
 			}
-			if st := strings.ToLower(strings.Trim(strings.TrimSpace(rs[0].Get("state")), "`")); st != "open" && !strings.HasPrefix(st, "open (") {
+			if st := openCell(rs[0].Get("state")); st != "open" && !strings.HasPrefix(st, "open (") {
 				out = append(out, fmt.Sprintf("held-open item %s: state %q; the open list publishes it still open until step %s closes it", h.ID, rs[0].Get("state"), h.ClosingStep))
 			}
 		}
 	}
 	return out
+}
+
+// openCell is an open-list cell as judged: item, closing step and state alike are
+// compared without surrounding space or code backticks and without case, so a
+// record in the house style of the manual-checks Label column (`30.7`) reads the same.
+func openCell(s string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Trim(strings.TrimSpace(s), "`")))
 }
 
 // Missing returns the owed rows rec does not have. With built the steps, manual
