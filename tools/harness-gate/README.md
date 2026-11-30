@@ -452,8 +452,9 @@ test -run 'TestM3EntryStatusOnlyGolden|TestM3StageEntryGolden|TestM3RecordsRefus
 - every step commit a SHA, because a step whose only proof is a `manual` check
   stays open (M3-C-7);
 - a `## Open list` table (`| Item | Closing step | State |`) naming each held-open
-  item H-1..H-6 and H-8..H-12 once, with the closing step impl.md sec. 10.3 gives
-  it and the state `open` (a note may follow, `open (...)`).
+  item H-1..H-6, H-8..H-10 and H-22 once (H-11 and H-12 open only at S 25), with
+  the closing step impl.md sec. 10.3 gives it and the state `open` (a note may
+  follow, `open (...)`).
 
 A missing, repeated, mis-stepped or not-open item is a blocker. On every M3 stage, a
 scenario row that ran must record the evidence kind the index gives a `real-model` or
