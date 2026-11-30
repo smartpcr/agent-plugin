@@ -198,6 +198,19 @@ func m3S22Webapp5Problems(src string) []string {
 				out = append(out, fmt.Sprintf("DH-E-WEBAPP-5 [%s]: %s %q, want %q", v, c[0], r[c[0]], c[1]))
 			}
 		}
+		runner, other := "ubuntu-latest", "windows-latest"
+		if v == "Windows" {
+			runner, other = other, runner
+		}
+		env := strings.ToLower(r["environment"])
+		for _, want := range []string{runner, "no model key", "no cached home"} {
+			if !strings.Contains(env, want) {
+				out = append(out, fmt.Sprintf("DH-E-WEBAPP-5 [%s]: environment %q does not name %q", v, r["environment"], want))
+			}
+		}
+		if strings.Contains(env, runner) && strings.Contains(env, other) {
+			out = append(out, fmt.Sprintf("DH-E-WEBAPP-5 [%s]: environment %q names the other OS runner %q", v, r["environment"], other))
+		}
 		if !actionsRunLink.MatchString(r["artifacts"]) {
 			out = append(out, fmt.Sprintf("DH-E-WEBAPP-5 [%s]: artifacts %q is not a hosted-runner run link", v, r["artifacts"]))
 		}
@@ -237,6 +250,11 @@ func TestM3S22Webapp5RowOracle(t *testing.T) {
 		{"failed", damage("| passed | https://github.com/o/r/actions/runs/1/job/12", "| failed | https://github.com/o/r/actions/runs/1/job/12"), `[Windows]: result "failed", want "passed"`},
 		{"local artifact", damage("https://github.com/o/r/actions/runs/1/job/12", "run-dh-e-webapp-5.txt"), "not a hosted-runner run link"},
 		{"shared run link", damage("/job/12 |", "/job/11 |"), "share the run link"},
+		{"Linux on windows runner", damage("hosted ubuntu-latest, no model key, no cached home", "hosted windows-latest, no model key, no cached home"), `[Linux]: environment "hosted windows-latest, no model key, no cached home" does not name "ubuntu-latest"`},
+		{"self-hosted runner", damage("hosted windows-latest, no model key, no cached home", "self-hosted, no model key, no cached home"), `[Windows]: environment "self-hosted, no model key, no cached home" does not name "windows-latest"`},
+		{"model key present", damage("hosted ubuntu-latest, no model key, no cached home", "hosted ubuntu-latest, scratch home, no cached home"), `does not name "no model key"`},
+		{"cached home", damage("hosted windows-latest, no model key, no cached home", "hosted windows-latest, no model key"), `does not name "no cached home"`},
+		{"both runners", damage("hosted ubuntu-latest, no model key", "hosted ubuntu-latest or windows-latest, no model key"), `[Linux]: environment "hosted ubuntu-latest or windows-latest, no model key, no cached home" names the other OS runner "windows-latest"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := m3S22Webapp5Problems(tc.src)
