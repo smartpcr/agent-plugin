@@ -57,6 +57,13 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
       | replay     | passed   | refused: replay evidence cannot close a real-model row (M3-C-6) |
       | real-model | recorded | refused: not run counts as open (M2-C-2)                       |
       | real-model | passed   | accepted                                                        |
+    And the row the batch printed for "DH-E-HUMAN-2" is refused as evidence "real-model", result "passed" by the reader of RECORD's rows
+    And the reader of RECORD's rows reads each printed row for "DH-E-HUMAN-2" by the M3 Scenarios header:
+      | row                                                                                                                  | evidence   | result | verdict                              |
+      | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| scratch home \| 0123abc \| passed \| \|                      | real-model | passed | refused: it has no Evidence cell     |
+      | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| replay \| scratch home \| 0123abc \| passed \| run.txt \|     | real-model | passed | refused: evidence "replay"           |
+      | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| not run (setup) \| \| | real-model | passed | refused: result "not run (setup)"    |
+      | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| passed \| run.txt \| | real-model | passed | accepted                             |
     And the scenario tests "TestHuman2LegsCountOnlyCompletedBodies, TestHuman2SetupFailureNamesEveryLegNotRun, TestHuman2EventsFileIsReadStrictly, TestHuman2BodyMarkMayTrailTheDecision, TestHuman2AnswerIsTheWebInputsLastLine, TestHuman2SecondFirstTurnAskIsNotTurnTwo, TestHuman2UnusableBinNamesEveryLegNotRun" pass
     And the scenario driver tests "TestHuman2LayersProvisionEveryProfile, TestHuman2AnswerNamesOnlyTheInteractionRefusals, TestHuman2TurnsReplyByTurnNotByCount" pass
     And the harness-gate test "TestGuardedRowNamesLegsNotRun" passes
@@ -72,7 +79,8 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
   # of its Azure pipeline on pool forge-lab-hw with variable group dsh-m3-lab);
   # selected, a missing input
   # fails it and nothing skips. Off the lab it is not run, and the suite says
-  # so; it is never reported as passed.
+  # so; it is never reported as passed. RECORD's rows are read verbatim under the
+  # M3 Scenarios header, Evidence a cell of its own: no cell is inferred.
   @TC-17b @DH-E-HUMAN-2 @DH-E-BOOT-2 @proof:service:model-route-claude-code @proof:service:chromium @proof:service:dsh-process @setup-lab-wsl-claude-code
   Scenario: Only the creator answers; with nobody the answer is no
     Given the WSL lane machine with the tester's Claude Code sign-in and Chromium in DSH_BROWSER, providing DSH_SCENARIO_CLAUDE_CODE_MODEL, DSH_SCENARIO_PREFLIGHT_LAYER and DSH_SCENARIO_PREFLIGHT_PROMPT

@@ -88,6 +88,7 @@ type gtwProbeOut struct {
 	Ran     []string          ` + "`json:\"ran\"`" + `
 	Routes  map[string]string ` + "`json:\"routes\"`" + `
 	Results map[string]string ` + "`json:\"results\"`" + `
+	Rows    string            ` + "`json:\"rows\"`" + `
 }
 
 func TestE2EGTWProbe(t *testing.T) {
@@ -116,6 +117,11 @@ func TestE2EGTWProbe(t *testing.T) {
 	}
 	if rep := os.Getenv("GTW_REPORT"); rep != "" {
 		p.Results = reportResults(rep)
+		printed := &guardedRun{story: "harness:DSH-M3", stage: "DH-S-21", lane: guarded.WSL, commit: "0123abcdef",
+			plan: acceptance.Plan{Scenarios: []acceptance.Scenario{{ID: "DH-E-HUMAN-2"}}}}
+		var rows bytes.Buffer
+		printed.rows(&rows, p.Results)
+		p.Rows = rows.String()
 	}
 	b, err := json.Marshal(p)
 	if err != nil {
@@ -127,16 +133,17 @@ func TestE2EGTWProbe(t *testing.T) {
 }
 
 type gtwJudgeOut struct {
-	Stage      string     ` + "`json:\"stage\"`" + `
-	Evidence   string     ` + "`json:\"evidence\"`" + `
-	Credential string     ` + "`json:\"credential\"`" + `
-	Blockers   [][]string ` + "`json:\"blockers\"`" + `
+	Stage      string                         ` + "`json:\"stage\"`" + `
+	Evidence   string                         ` + "`json:\"evidence\"`" + `
+	Credential string                         ` + "`json:\"credential\"`" + `
+	Blockers   [][]string                     ` + "`json:\"blockers\"`" + `
+	Cells      []map[string]map[string]string ` + "`json:\"cells\"`" + `
 }
 
 // TestE2EGTWJudge reads the live acceptance index under GTW_ROOT and, for each
-// [evidence, result] pair of GTW_ROWS, judges an open DH-S-21 record holding that
-// DH-E-HUMAN-2 row (and a passed no-model DH-E-BOOT-2 row) with the M3 closure:
-// the blockers naming DH-E-HUMAN-2.
+// list of row lines in GTW_ROWS, parses them verbatim under the M3 Scenarios
+// header of an open DH-S-21 record and judges it with the M3 closure: the cells
+// of each row by column name, and the blockers naming DH-E-HUMAN-2.
 func TestE2EGTWJudge(t *testing.T) {
 	x, err := acceptance.ReadIndex(os.Getenv("GTW_ROOT"))
 	if err != nil {
@@ -151,22 +158,26 @@ func TestE2EGTWJudge(t *testing.T) {
 			}
 		}
 	}
-	var rows [][2]string
-	if err := json.Unmarshal([]byte(os.Getenv("GTW_ROWS")), &rows); err != nil {
+	var recs [][]string
+	if err := json.Unmarshal([]byte(os.Getenv("GTW_ROWS")), &recs); err != nil {
 		t.Fatal(err)
 	}
-	row := func(id, evidence, result string) string {
-		return "| " + id + " | Linux (WSL) | guarded | required | " + evidence + " | scratch home | 0123abc | " + result + " | run.txt |"
-	}
-	for _, r := range rows {
-		src := "# evidence\n\nClosure status: open\n\n## Scenarios\n\n" +
-			"| Scenario | Variant | Venue | Leg | Evidence | Environment | Commit | Result | Artifacts |\n" +
-			"| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" +
-			row("DH-E-HUMAN-2", r[0], r[1]) + "\n" + row("DH-E-BOOT-2", "no-model", "passed") + "\n"
+	for _, lines := range recs {
+		src := "# evidence\n\nClosure status: open\n\n## Scenarios\n\n" + os.Getenv("GTW_HEADER") + "\n" +
+			"| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" + strings.Join(lines, "\n") + "\n"
 		rec, err := closure.ParseRecord("DH-S-21.md", strings.NewReader(src))
 		if err != nil {
 			t.Fatal(err)
 		}
+		cells := map[string]map[string]string{}
+		for _, r := range rec.Scenarios.Rows {
+			c := map[string]string{}
+			for _, col := range rec.Scenarios.Columns {
+				c[col] = r.Get(col)
+			}
+			cells[r.Get("scenario")] = c
+		}
+		p.Cells = append(p.Cells, cells)
 		var named []string
 		for _, b := range closure.Stories["harness:DSH-M3"].Ready(x, "DH-S-21", rec, false) {
 			if strings.Contains(b, "DH-E-HUMAN-2") {
@@ -186,15 +197,28 @@ func TestE2EGTWJudge(t *testing.T) {
 `
 
 type gtwJudgeOut struct {
-	Stage      string     `json:"stage"`
-	Evidence   string     `json:"evidence"`
-	Credential string     `json:"credential"`
-	Blockers   [][]string `json:"blockers"`
+	Stage      string                         `json:"stage"`
+	Evidence   string                         `json:"evidence"`
+	Credential string                         `json:"credential"`
+	Blockers   [][]string                     `json:"blockers"`
+	Cells      []map[string]map[string]string `json:"cells"`
 }
 
-// gtwJudge runs TestE2EGTWJudge over rows ([evidence, result] pairs of a
-// DH-E-HUMAN-2 row) and returns the index entry and each row's HUMAN-2 blockers.
-func gtwJudge(rows [][2]string) (*gtwJudgeOut, error) {
+// gtwM3Header is the Scenarios-table header of an M3 evidence record.
+const gtwM3Header = "| Scenario | Variant | Venue | Leg | Evidence | Environment | Commit | Result | Artifacts |"
+
+// gtwM3Cols is the number of columns of gtwM3Header.
+var gtwM3Cols = strings.Count(gtwM3Header, "|") - 1
+
+// gtwM3Line is a DH-S-21 Scenarios row of id in the M3 shape.
+func gtwM3Line(id, evidence, result string) string {
+	return "| " + id + " | Linux (WSL) | guarded | required | " + evidence + " | scratch home | 0123abc | " + result + " | run.txt |"
+}
+
+// gtwJudge runs TestE2EGTWJudge over recs (each a list of Scenarios row lines,
+// parsed verbatim under gtwM3Header) and returns the index entry, each record's
+// cells by scenario and column, and its DH-E-HUMAN-2 blockers.
+func gtwJudge(recs [][]string) (*gtwJudgeOut, error) {
 	gate, err := gtwGateDir()
 	if err != nil {
 		return nil, err
@@ -207,13 +231,13 @@ func gtwJudge(rows [][2]string) (*gtwJudgeOut, error) {
 	if err != nil {
 		return nil, err
 	}
-	enc, err := json.Marshal(rows)
+	enc, err := json.Marshal(recs)
 	if err != nil {
 		return nil, err
 	}
 	outFile := filepath.Join(gtwOuterT.TempDir(), "judge.json")
-	out, err := gtwGo(10*time.Minute, gate, gtwEnv([]string{"GOWORK", "GTW_ROOT", "GTW_ROWS", "GTW_OUT"},
-		"GOWORK=off", "GTW_ROOT="+root, "GTW_ROWS="+string(enc), "GTW_OUT="+outFile),
+	out, err := gtwGo(10*time.Minute, gate, gtwEnv([]string{"GOWORK", "GTW_ROOT", "GTW_ROWS", "GTW_HEADER", "GTW_OUT"},
+		"GOWORK=off", "GTW_ROOT="+root, "GTW_ROWS="+string(enc), "GTW_HEADER="+gtwM3Header, "GTW_OUT="+outFile),
 		"test", "-overlay", overlay, "-count=1", "-v", "-run", "^TestE2EGTWJudge$", ".")
 	if err != nil || !strings.Contains(out, "--- PASS: TestE2EGTWJudge") {
 		return nil, fmt.Errorf("the evidence judge probe: %v\n%s", err, out)
@@ -226,8 +250,8 @@ func gtwJudge(rows [][2]string) (*gtwJudgeOut, error) {
 	if err := json.Unmarshal(b, &p); err != nil {
 		return nil, err
 	}
-	if len(p.Blockers) != len(rows) {
-		return nil, fmt.Errorf("the evidence judge returned %d verdicts for %d rows", len(p.Blockers), len(rows))
+	if len(p.Blockers) != len(recs) || len(p.Cells) != len(recs) {
+		return nil, fmt.Errorf("the evidence judge returned %d verdicts for %d records", len(p.Blockers), len(recs))
 	}
 	return &p, nil
 }
@@ -239,6 +263,7 @@ type gtwProbeOut struct {
 	Ran     []string          `json:"ran"`
 	Routes  map[string]string `json:"routes"`
 	Results map[string]string `json:"results"`
+	Rows    string            `json:"rows"`
 }
 
 var (
@@ -445,6 +470,7 @@ type gtwWorld struct {
 	reqReport string
 	reqReason string
 	recorded  string
+	printed   string
 
 	lab        bool
 	record     string
@@ -645,6 +671,28 @@ func (w *gtwWorld) recordedAsNotRun(not1, not2 string) error {
 	}
 	gtwOuterT.Logf("record row result for %s without its inputs: %s", gtwHuman2, got)
 	w.recorded = got
+	w.printed = p.Rows
+	return nil
+}
+
+// printedRowRefused holds the row the batch's rows printed for the inputs-less
+// run: it names id and the recorded result, and gtwCheckRecordRow, the reader
+// labRow applies to RECORD, refuses it as a row reading evidence, result.
+func (w *gtwWorld) printedRowRefused(id, evidence, result string) error {
+	line := ""
+	for _, l := range strings.Split(w.printed, "\n") {
+		if strings.HasPrefix(l, "row: | "+id+" | ") {
+			line = l
+		}
+	}
+	if line == "" || !strings.Contains(line, "| "+w.recorded+" |") {
+		return fmt.Errorf("the batch printed no row for %s with result %q:\n%s", id, w.recorded, w.printed)
+	}
+	err := gtwCheckRecordRow(line, id, evidence, result)
+	if err == nil {
+		return fmt.Errorf("the lab's reader accepts the inputs-less row %q as evidence %q, result %q", line, evidence, result)
+	}
+	gtwOuterT.Logf("the batch printed %q; read as evidence %q, result %q it is refused: %v", line, evidence, result, err)
 	return nil
 }
 
@@ -669,6 +717,7 @@ func (w *gtwWorld) indexEvidence(id, stage, evidence, credential string) error {
 // run" result the guarded batch recorded for the inputs-less run.
 func (w *gtwWorld) judgeRows(tbl *godog.Table) error {
 	var rows [][2]string
+	var recs [][]string
 	var verdicts []string
 	for i, r := range tbl.Rows {
 		if i == 0 {
@@ -685,9 +734,10 @@ func (w *gtwWorld) judgeRows(tbl *godog.Table) error {
 			result = w.recorded
 		}
 		rows = append(rows, [2]string{r.Cells[0].Value, result})
+		recs = append(recs, []string{gtwM3Line(gtwHuman2, r.Cells[0].Value, result), gtwM3Line("DH-E-BOOT-2", "no-model", "passed")})
 		verdicts = append(verdicts, r.Cells[2].Value)
 	}
-	p, err := gtwJudge(rows)
+	p, err := gtwJudge(recs)
 	if err != nil {
 		return err
 	}
@@ -827,56 +877,75 @@ func (w *gtwWorld) labLegs(list, test string) error {
 	return nil
 }
 
-// labRow holds RECORD's row for id to evidence and result. A row in the M3 shape
-// (| Scenario | Variant | Venue | Leg | Evidence | Environment | Commit | Result |
-// Artifacts |) must name evidence in its Evidence cell. The guarded batch's row has
-// no Evidence cell (guardedrun.go rows), so its evidence is the run's: real-model
-// only when the record shows the signed-in route preflight passed; the M3 row it
-// becomes in the DH-S-21 record is then judged by the closure and must raise no
-// DH-E-HUMAN-2 blocker. A replay row is never real-model.
-func (w *gtwWorld) labRow(id, evidence, result string) error {
-	for _, line := range strings.Split(w.recordText, "\n") {
+// gtwCheckRecordRow holds the Scenarios row for id that a guarded run's record
+// text printed ("row: | ... |" lines) to evidence and result. It never infers a
+// cell: every printed row must have the M3 shape (gtwM3Header, Evidence a column
+// of its own), the printed rows are parsed verbatim by closure.ParseRecord under
+// that header, and the row's Venue, Leg, Evidence and Result are read by column
+// name. A DH-E-HUMAN-2 row must also raise no DH-E-HUMAN-2 blocker from the M3
+// closure over that parsed record.
+func gtwCheckRecordRow(text, id, evidence, result string) error {
+	var lines []string
+	found := false
+	for _, line := range strings.Split(text, "\n") {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "row: ")
-		if !ok || !strings.HasPrefix(rest, "| "+id+" | ") {
+		if !ok {
 			continue
 		}
-		cells := strings.Split(strings.Trim(rest, "|"), "|")
-		for i := range cells {
-			cells[i] = strings.TrimSpace(cells[i])
+		if n := strings.Count(strings.ReplaceAll(rest, `\|`, ""), "|") - 1; n != gtwM3Cols {
+			return fmt.Errorf("the record row %q has %d cells, not the %d of the M3 Scenarios table %s: it has no Evidence cell of its own", rest, n, gtwM3Cols, gtwM3Header)
 		}
-		var got, ev string
-		switch len(cells) {
-		case 9:
-			got, ev = cells[7], cells[4]
-		case 8:
-			got = cells[6]
-			probe, err := gtwRunProbe("testdata/entry/m3/m2_open", "")
-			if err != nil {
-				return err
-			}
-			ev = "no-model"
-			if _, routed := probe.Routes[id]; routed && strings.Contains(w.recordText, "--- PASS: TestSignedInRoutePreflight") {
-				ev = "real-model"
-			}
-		default:
-			return fmt.Errorf("the record's row for %s has %d cells: %q", id, len(cells), line)
-		}
-		if cells[2] != "guarded" || cells[3] != "required" || got != result || ev != evidence {
-			return fmt.Errorf("the record's row for %s reads %q (evidence %q, result %q), want a guarded required row with evidence %q, result %q", id, line, ev, got, evidence, result)
-		}
-		if id == gtwHuman2 {
-			p, err := gtwJudge([][2]string{{ev, got}})
-			if err != nil {
-				return err
-			}
-			if len(p.Blockers[0]) > 0 || p.Evidence != evidence {
-				return fmt.Errorf("the DH-S-21 row for %s (evidence %q, result %q): index evidence %q, blockers %q", id, ev, got, p.Evidence, p.Blockers[0])
-			}
-		}
-		gtwOuterT.Logf("%s (evidence: %s, result: %s)", line, ev, got)
-		return nil
+		lines = append(lines, rest)
+		found = found || strings.HasPrefix(rest, "| "+id+" | ")
 	}
-	return fmt.Errorf("the evidence record has no row for %s:\n%s", id, w.recordText)
+	if !found {
+		return fmt.Errorf("the record has no row for %s:\n%s", id, text)
+	}
+	p, err := gtwJudge([][]string{lines})
+	if err != nil {
+		return err
+	}
+	c := p.Cells[0][id]
+	if c["venue"] != "guarded" || c["leg"] != "required" || c["evidence"] != evidence || c["result"] != result {
+		return fmt.Errorf("the record row for %s reads venue %q, leg %q, evidence %q, result %q; want guarded, required, %q, %q",
+			id, c["venue"], c["leg"], c["evidence"], c["result"], evidence, result)
+	}
+	if id == gtwHuman2 && len(p.Blockers[0]) > 0 {
+		return fmt.Errorf("the M3 closure refuses the record row for %s (evidence %q, result %q): %q", id, c["evidence"], c["result"], p.Blockers[0])
+	}
+	gtwOuterT.Logf("record row for %s: evidence: %s, result: %s", id, c["evidence"], c["result"])
+	return nil
+}
+
+// labRow holds RECORD, the evidence record the lab's guarded run wrote, to id's
+// row through gtwCheckRecordRow.
+func (w *gtwWorld) labRow(id, evidence, result string) error {
+	return gtwCheckRecordRow(w.recordText, id, evidence, result)
+}
+
+// recordRowReader holds gtwCheckRecordRow, the reader labRow applies to RECORD,
+// to each printed row line of the table: "accepted" when it reads the row's
+// evidence and result, else "refused: <text>" with an error containing text.
+func (w *gtwWorld) recordRowReader(id string, tbl *godog.Table) error {
+	for i, r := range tbl.Rows {
+		if i == 0 {
+			continue
+		}
+		if len(r.Cells) != 4 {
+			return fmt.Errorf("row %d has %d cells, want row, evidence, result and verdict", i, len(r.Cells))
+		}
+		line, ev, res, v := r.Cells[0].Value, r.Cells[1].Value, r.Cells[2].Value, r.Cells[3].Value
+		err := gtwCheckRecordRow("row: "+line, id, ev, res)
+		want, text, _ := strings.Cut(v, ": ")
+		switch {
+		case want == "accepted" && err == nil:
+		case want == "refused" && err != nil && strings.Contains(err.Error(), text):
+		default:
+			return fmt.Errorf("the record row %q read as evidence %q, result %q: %v; want %s", line, ev, res, err, v)
+		}
+		gtwOuterT.Logf("record row %q, evidence %q, result %q: %s (%v)", line, ev, res, want, err)
+	}
+	return nil
 }
 
 func (w *gtwWorld) labEvidence() error {
@@ -1499,6 +1568,8 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the guarded batch records that row as the same "not run" reason, never "([^"]*)" or "([^"]*)"$`, w.recordedAsNotRun)
 	ctx.Step(`^the live acceptance index lists "([^"]*)" under "([^"]*)" with evidence "([^"]*)" and credential "([^"]*)"$`, w.indexEvidence)
 	ctx.Step(`^the M3 closure judges a DH-S-21 record row for DH-E-HUMAN-2 by its evidence:$`, w.judgeRows)
+	ctx.Step(`^the row the batch printed for "([^"]*)" is refused as evidence "([^"]*)", result "([^"]*)" by the reader of RECORD's rows$`, w.printedRowRefused)
+	ctx.Step(`^the reader of RECORD's rows reads each printed row for "([^"]*)" by the M3 Scenarios header:$`, w.recordRowReader)
 	ctx.Step(`^the scenario tests "([^"]*)" pass$`, w.scenarioTestsPass)
 	ctx.Step(`^the scenario driver tests "([^"]*)" pass$`, w.driverTestsPass)
 	ctx.Step(`^the harness-gate test "([^"]*)" passes$`, gtwGateTest)
