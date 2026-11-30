@@ -343,11 +343,14 @@ var m3Obligations = map[string]Obligations{
 		// impl.md DH-S-21 "Entry": DH-S-19 and DH-S-20 built (DH-S-20 owes DH-S-19 in
 		// turn); DH-S-16 and DH-S-10 are closed by the M3 entry (M3-DEC-1).
 		BuiltAfter: []string{"DH-S-20"},
-		// impl.md DH-S-21 "Exit evidence": H-1 to H-6 and H-8 to H-12, still open at
-		// this stage, with the closing step of impl.md sec. 10.3 (H-7 is withdrawn).
+		// The items impl.md sec. 10.3 has open when DH-S-21 runs, each with its closing
+		// step: built by S 21 and closed after it. H-7 is withdrawn; H-11 and H-12 open
+		// only at S 25 (step 25.6, cycle C-2); H-22 opened at S 20 (step 20.11). This
+		// follows sec. 10.3 and its "What is open at each milestone" paragraph where the
+		// DH-S-21 "Exit evidence" line ("H-1 to H-6 and H-8 to H-12") disagrees with them.
 		OpenList: []HeldItem{
 			{"H-1", "30.7"}, {"H-2", "23.13"}, {"H-3", "23.13"}, {"H-4", "30.7"}, {"H-5", "23.13"}, {"H-6", "25.8"},
-			{"H-8", "41.10"}, {"H-9", "34.8"}, {"H-10", "29.7"}, {"H-11", "36.5"}, {"H-12", "34.8"},
+			{"H-8", "41.10"}, {"H-9", "34.8"}, {"H-10", "29.7"}, {"H-22", "43.2"},
 		},
 	},
 	"DH-S-22": {
