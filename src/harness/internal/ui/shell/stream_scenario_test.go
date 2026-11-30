@@ -66,7 +66,7 @@ type faults struct {
 	mu      sync.Mutex
 	at      []time.Time   // each stream request's arrival
 	queue   []string      // the next stream requests' modes, then mode
-	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-frame", "reset-end", "drop"
+	mode    string        // "end", "pass", "park", "429", "503", "open", "reset", "reset-frame", "reset-tail", "reset-end", "drop"
 	refetch int           // the status of the reset's refetch of the session page; 0 serves it
 	hold    chan struct{} // when set, the first refetch waits for it to close
 	kick    chan struct{} // closing it ends the open streams of mode "open"
@@ -101,7 +101,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		switch mode {
-		case "end", "park", "open", "reset", "reset-frame", "reset-end":
+		case "end", "park", "open", "reset", "reset-frame", "reset-tail", "reset-end":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			switch mode {
@@ -111,6 +111,11 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n")
 			case "reset-frame": // a region frame behind the reset, held until its refetch
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\nevent: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n")
+			case "reset-tail": // a live tail, then the settlement that clears it, both already in the snapshot
+				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n"+
+					"event: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n"+
+					"event: live\ndata: <p id=\"snap\" hx-swap-oob=\"true\">dsh-stale-tail</p>\n\n"+
+					"event: session\nid: s1:1\ndata: <p id=\"snap\" hx-swap-oob=\"true\">dsh-settled-twice</p>\n\n")
 			}
 			w.(http.Flusher).Flush()
 			switch mode {
@@ -119,7 +124,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				case <-r.Context().Done():
 				case <-f.kick:
 				}
-			case "reset", "reset-frame":
+			case "reset", "reset-frame", "reset-tail":
 				<-r.Context().Done()
 			case "reset-end": // ends once its reset's refetch is under way
 				for f.partials() == 0 && r.Context().Err() == nil {
@@ -554,4 +559,23 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			}
 		})
 	}
+
+	// A live tail held behind a reset, then the settlement that cleared it, both
+	// below the snapshot's cut: the snapshot supersedes them, so the settled
+	// state stays and the tail does not come back; a held notice still applies.
+	t.Run("reset drops a tail the snapshot settled", func(t *testing.T) {
+		srv, f, _ := serve(t)
+		f.set("open")
+		b := open(t, srv)
+		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
+		f.set("open", "reset-tail")
+		close(f.kick)
+		await(t, "live after the reset", 10*time.Second, func() bool { return f.partials() >= 1 && state(t, b) == "live" })
+		if snap, err := b.Text("#snap"); err != nil || snap != "new" {
+			t.Errorf("#snap %q (%v): want the snapshot's, not a held frame it superseded", snap, err)
+		}
+		if v, err := b.Text("#announce"); err != nil || v != "dsh-held" {
+			t.Errorf("#announce %q (%v): the held notice was not applied", v, err)
+		}
+	})
 }

@@ -354,13 +354,19 @@
       })
       .then((snap) => {
         if (snap && current() && state === 'reset') {
-          // Held frames apply over the snapshot, a journal frame only past its cut;
-          // the reset ends once all have applied (a throw retries it).
-          for (const [h, n, id] of held.splice(0)) {
-            if (n !== 'session' || !(seq(id) < snap.cut)) {
+          // The snapshot supersedes held frames up to the last journal frame below
+          // its cut (bar notices); the rest apply, then the reset ends.
+          let k = -1;
+          held.forEach(([, n, id], i) => {
+            if (n === 'session' && seq(id) < snap.cut) {
+              k = i;
+            }
+          });
+          held.splice(0).forEach(([h, n], i) => {
+            if (i > k || n === 'notice') {
               apply(h, n === 'shell');
             }
-          }
+          });
           if (Number.isFinite(snap.cut) && !(seq(lastId) >= snap.cut)) {
             body.dataset.cursor = String(snap.cut);
             lastId = null;

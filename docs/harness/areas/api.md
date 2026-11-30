@@ -240,7 +240,7 @@ type Tab interface{ Watch(topic, key string) error; Unwatch(topic, key string) }
 |---|---|---|
 | `Page`, `Fragment`, `List` | The fragment wrapped in the page layout (area C1) | The fragment alone. Both carry `Cache-Control: no-store` and `Vary: HX-Request`. |
 | `Action` that changed something the stream draws | `303` to the resource's page | `204`, or the posted form's own region (a cleared composer). The change itself arrives on the stream. |
-| `Action` that created something | `303` to the new resource | `200` with `HX-Location` naming it |
+| `Action` that created something | `303` to the new resource | `204` with `HX-Redirect` naming it: a full navigation, since a page's stream and tab are bound to its document |
 | `Action` on plain state (a setting, an order) | `303` | The updated region; other tabs get the same region as a state replacement |
 | `Download` | Bytes with `Content-Type` from the harness table, `nosniff`, a sandboxing policy, `ETag`, `Range` support | same |
 | `Upload` | A streamed `multipart/form-data` body under the attachment limit, never buffered whole | A fragment with the stored references |
@@ -293,7 +293,7 @@ An error answer is a fragment for htmx and a page otherwise. The page shell's `h
 | Feature | Method and pattern (name) | Returns and rules |
 |---|---|---|
 | Sessions | `GET /sessions` (`session.list`) | List, filtered by `rq.Filter()`, keyset paged, with an optional text filter `q=` answered by A06's `Search`; rows from stored projections, each `current`, `behind` or `pending` as area A06 reports. Access: global. |
-| | `POST /sessions` (`session.create`) | Form: workspace, directory, agent preset, an optional initial model, request id. The host reuses the workspace's first eligible blank session only after taking its lease and re-checking it; held by another process, it creates a new one. The session runs the requested preset. `HX-Location` to it. |
+| | `POST /sessions` (`session.create`) | Form: workspace, directory, agent preset, an optional initial model, request id. The host reuses the workspace's first eligible blank session only after taking its lease and re-checking it; held by another process, it creates a new one. The session runs the requested preset. `HX-Redirect` to it. |
 | | `GET /sessions/{sid}` (`session.open`), `GET /sessions/{sid}/events?before={seq}` (`session.history`; `at=` and `around=` give the window that holds one `seq`) | Page: the tail window (at least 50 messages across two turns, at most 500) and the state regions, read at one cut, with `#stream-cursor` at that cut. Older pages are turn-aligned. Access: `S`. |
 | | `GET /sessions/{sid}/live` (`session.follow`) | Stream. Access: `S`. |
 | | `POST /sessions/{sid}/prompt` (`session.prompt`) | Multipart: text, attachment references, mode (follow-up or steer), request id. `MayResume`. Empty content is refused, except `continue=1`, which admits an empty message with source `retry` when the last turn failed with an eligible code, the agent is idle and nothing human is pending. |
@@ -520,7 +520,7 @@ Run with `net/http/httptest`, fakes of the services of other areas and virtual t
 | DH-T-API-1 | D-1 | A declaration with no rule, an unbound path parameter, an untagged id field, a duplicate pattern or a duplicate name fails registration; unloading the owner gives 404 and cancels an in-flight handler |
 | DH-T-API-2 | D-1 | Through the real loader: disabling one route component removes its routes and topics, other routes keep serving, open streams receive the "unavailable" fragment |
 | DH-T-API-3 | D-1, D-3 | Every registered route is called with no peer and as a non-owner with no binding; each is refused before its handler runs |
-| DH-T-API-4 | D-2 | One fragment has identical bytes in a page and alone; `no-store` and `Vary`; an action answers 303 without `HX-Request` and 204, a region or `HX-Location` with it |
+| DH-T-API-4 | D-2 | One fragment has identical bytes in a page and alone; `no-store` and `Vary`; an action answers 303 without `HX-Request`, and with it 204, a region, or 204 with `HX-Redirect` |
 | DH-T-API-5 | D-2 | An unknown field is 400, an oversize body 413, a bad field 422 with the form re-rendered and the message beside the field |
 | DH-T-API-6 | D-2 | Each error code maps to its documented status; a Problem holds a code and a request id and no internal text; a failing view writes zero bytes |
 | DH-T-API-7 | D-2, D-5 | One request id posted twice, concurrently, after the message was claimed, and after the store was reopened: one inbox insertion, two equal answers |
