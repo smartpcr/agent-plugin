@@ -307,21 +307,28 @@ func (s *s510Scenario) bridged() error {
 		conns, samples, cerr := capture.Stop()
 		s510Resolve(s510Run.allowed, s510Run.addrs)
 		s510Run.conns, s510Run.samples = conns, samples
+		// Kept before any error return: the held run file already says
+		// pending, and finalize only records a verdict for a known run.
+		s510Run.run = r
+		if r == nil {
+			s510Run.err = fmt.Errorf("the bridge did not run %s %s: %v", s510Row, s510Test, err)
+			if cerr != nil {
+				s510Run.err = fmt.Errorf("%w; the egress capture stopped reading the TCP table: %v", s510Run.err, cerr)
+			}
+			return
+		}
+		data, rerr := os.ReadFile(r.File)
+		if rerr == nil {
+			s510Run.file = strings.ReplaceAll(string(data), "\r\n", "\n")
+		}
 		if cerr != nil {
 			s510Run.err = fmt.Errorf("the egress capture stopped reading the TCP table: %w", cerr)
 			return
 		}
-		s510Run.run = r
-		if r == nil {
-			s510Run.err = fmt.Errorf("the bridge did not run %s %s: %v", s510Row, s510Test, err)
-			return
-		}
-		data, rerr := os.ReadFile(r.File)
 		if rerr != nil {
 			s510Run.err = fmt.Errorf("%s's run file %s: %w", s510Row, r.File, rerr)
 			return
 		}
-		s510Run.file = strings.ReplaceAll(string(data), "\r\n", "\n")
 	})
 	s.run = s510Run.run
 	return s510Run.err
