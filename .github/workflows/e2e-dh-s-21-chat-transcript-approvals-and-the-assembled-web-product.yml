@@ -74,6 +74,13 @@
 #                   and run as `dsh web --port 0 --no-open` on a temp home prints
 #                   its link only after readiness, and an immediate GET through it
 #                   is the shell page (TC-14s). No browser. Runs under -race.
+#   keyless-browser-lane Stage 4.13: keyless browser lane -- web.Start over the
+#                   stub dsh and stub page fails on UnusedRecordings only and
+#                   never skips (TC-15s); the testhook dsh with the replay model
+#                   in the runner's preinstalled Chrome (DSH_BROWSER): send,
+#                   approve once, reload, same transcript, no tripwire (TC-16s);
+#                   harness-browser-lane.yml carries no secret against the
+#                   committed browser-lane.golden. No secret, no model key.
 #   guarded-two-process-web-scenarios Stage 4.14: DH-E-BOOT-2 (TC-18b) natively --
 #                   this checkout's testhook dsh built into a temp dir, web A and B
 #                   on one home's shared profile and headless C on another; probe1
@@ -561,6 +568,57 @@ jobs:
         if: always()
         with:
           name: e2e-dh-s-21-assembled-web-product-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  keyless-browser-lane:
+    name: DH-S-21 keyless browser lane (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Export the preinstalled Chrome as DSH_BROWSER
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+            test -f "$chrome"
+          else
+            chrome="$(command -v google-chrome || command -v google-chrome-stable)"
+            "$chrome" --version
+          fi
+          echo "DSH_BROWSER=$chrome" >> "$GITHUB_ENV"
+      - name: Keyless browser lane (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-keyless-browser-lane-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 40m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_keyless_browser_lane$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Harness_over_stubs Keyless_chat_round_trip Lane_carries_no_secret; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_keyless_browser_lane/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '3 scenarios (3 passed)' || { echo "::error::expected exactly 3 passing scenarios"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-keyless-browser-lane-${{ matrix.os }}
           path: artifacts/e2e/
           if-no-files-found: warn
 
