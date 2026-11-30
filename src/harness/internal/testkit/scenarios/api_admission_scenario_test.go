@@ -34,8 +34,8 @@ import (
 // the UI; (4) from that browser the admitted page posts without its form token
 // and with a forged one, a page of another origin posts to the host (into a frame
 // and as the whole tab) and fetches it, a page served over TLS from another port
-// of the host's own name does the same and opens a WebSocket to the host, and
-// the host is requested under a name not on the allow-list; (5) the fresh
+// of the host's own name does the same, and the host is requested under a name
+// not on the allow-list; (5) the fresh
 // profile opens the UI without a token again; (6) the host restarts behind the
 // proxy and the second machine opens the UI under the proxy before and after the
 // owner admits it,
@@ -43,14 +43,19 @@ import (
 // tokenless open is refused (401 or 403) with no session cookie, and the
 // launch link shows the UI with a Secure session cookie, no token in the address
 // bar, a working event stream and form, and no policy violation; (4) every one is
-// refused with 403 -- the posts the tab can read as web/forgery, the socket never
-// opens, the name as auth/host -- although the same-site page's server shows the
+// refused with 403 -- the posts the tab can read as web/forgery, the name as
+// auth/host -- although the same-site page's server shows the
 // browser sends the session cookie to that name; (5) is refused; the admitted
 // page still loads afterwards, so nothing was signed out; (6) the first open
 // under the proxy is refused and the owner's link reaches the shell under it.
 // Cleanup: the hosts, the proxy, the pages and the browser contexts stop and the
 // home is deleted here; removing the certificate from the trust store is the
 // runbook's.
+//
+// Scope: no WebSocket admission is claimed. M3 serves no socket route and the
+// listener refuses every upgrade whatever its Origin (listen/admit_test.go), so a
+// cross-site socket's refusal would not distinguish admission from that blanket
+// refusal; the check belongs with the first real socket endpoint.
 //
 // Inputs (the E5 inputs DH-E-HOST-2 reads): DSH_SCENARIO_WEB_ARGS
 // (host_web_test.go); DSH_SCENARIO_HOST2_LAYER over {tls}, {cert}, {key} and
@@ -183,7 +188,7 @@ func TestSecondMachineAdmittedOnlyAfterApproval(t *testing.T) {
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	sameSite := serveOtherOrigin(t, tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{pairTLS}}),
 		"https://"+net.JoinHostPort(hostName, port),
-		crossPage{action: signOut, fetch: origin + "/", socket: "wss" + strings.TrimPrefix(origin, "https") + "/terminals/socket"})
+		crossPage{action: signOut, fetch: origin + "/"})
 	for _, p := range []struct {
 		what string
 		page *otherOrigin
@@ -206,11 +211,6 @@ func TestSecondMachineAdmittedOnlyAfterApproval(t *testing.T) {
 			}
 		}
 		if p.page == sameSite {
-			var socket string
-			drive.eval(t, `window.dshSocket || ""`, &socket)
-			if socket != "refused" {
-				t.Errorf("(4) the same-site page's WebSocket to the host is %q, want refused", socket)
-			}
 			if !p.page.received(held) {
 				t.Errorf("(4) the same-site page's server never received the session cookie %s; the post's refusal proves nothing about the cookie", held.Name)
 			}
