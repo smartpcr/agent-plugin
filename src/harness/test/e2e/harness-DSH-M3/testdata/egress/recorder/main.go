@@ -7,10 +7,14 @@
 // the scenario counts as egress) and refused. It never terminates TLS, so it
 // sees the destination of each tunnel and none of its bytes. -also names a
 // second file that receives the same lines: the suite's own copy, which outlives
-// the scenario's temporary directory.
+// the scenario's temporary directory. -gateway names the unix socket of an
+// egressjail gateway (testdata/egress/jail): every upstream dial then goes
+// through it, the recorder's only route out of the jail.
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"io"
 	"log"
@@ -26,6 +30,7 @@ func main() {
 	listen := flag.String("listen", "", "host:port")
 	logPath := flag.String("log", "", "the request log, one line per request")
 	also := flag.String("also", "", "an optional copy of the request log")
+	gateway := flag.String("gateway", "", "an egressjail gateway's unix socket for every upstream dial")
 	flag.Parse()
 	if *listen == "" || *logPath == "" {
 		log.Fatal("-listen and -log are required")
@@ -47,13 +52,51 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("egressrecorder: listening on %s, logging to %s", ln.Addr(), *logPath)
-	srv := &http.Server{Handler: &recorder{files: files}, ReadHeaderTimeout: 30 * time.Second}
+	rec := &recorder{files: files, dial: (&net.Dialer{Timeout: 30 * time.Second}).DialContext}
+	if *gateway != "" {
+		rec.dial = viaGateway(*gateway)
+	}
+	rec.transport = &http.Transport{DialContext: rec.dial}
+	srv := &http.Server{Handler: rec, ReadHeaderTimeout: 30 * time.Second}
 	log.Fatal(srv.Serve(ln))
 }
 
 type recorder struct {
-	mu    sync.Mutex
-	files []*os.File
+	mu        sync.Mutex
+	files     []*os.File
+	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	transport http.RoundTripper
+}
+
+// viaGateway dials addr through the gateway at sock: it sends "host:port\n"
+// and reads one line, "ok" or the gateway's refusal; then the socket is the
+// connection.
+func viaGateway(sock string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := io.WriteString(c, addr+"\n"); err != nil {
+			c.Close()
+			return nil, err
+		}
+		var line []byte
+		for b := make([]byte, 1); len(line) < 512; line = append(line, b[0]) {
+			if _, err := c.Read(b); err != nil {
+				c.Close()
+				return nil, err
+			}
+			if b[0] == '\n' {
+				break
+			}
+		}
+		if string(line) != "ok" {
+			c.Close()
+			return nil, errors.New("gateway: " + string(line))
+		}
+		return c, nil
+	}
 }
 
 // note appends line to the log and syncs it, so a log read after the run holds
@@ -86,7 +129,7 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *recorder) tunnel(w http.ResponseWriter, req *http.Request) {
-	up, err := net.DialTimeout("tcp", req.Host, 30*time.Second)
+	up, err := r.dial(req.Context(), "tcp", req.Host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -125,7 +168,7 @@ func (r *recorder) forward(w http.ResponseWriter, req *http.Request) {
 	for _, h := range hop {
 		out.Header.Del(h)
 	}
-	resp, err := http.DefaultTransport.RoundTrip(out)
+	resp, err := r.transport.RoundTrip(out)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

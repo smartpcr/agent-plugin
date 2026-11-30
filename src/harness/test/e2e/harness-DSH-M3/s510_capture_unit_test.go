@@ -44,3 +44,25 @@ func TestS510RecorderNameIsTheCommandsImage(t *testing.T) {
 		}
 	}
 }
+
+func TestS510JudgeJailNeedsEveryControl(t *testing.T) {
+	via := "api.anthropic.com:443"
+	out := s510Checks("check direct-tcp ok 1.2.3.4:443\n")
+	in := s510Checks("check direct-tcp fail unreachable\ncheck direct-udp fail x\ncheck dns fail x\ncheck via-proxy ok TLS with api.anthropic.com\ncheck denied-via-proxy fail 502\n")
+	gw := []string{"DIAL " + via, "REFUSED " + s510Denied}
+	rec := []string{"CONNECT " + via, "CONNECT " + s510Denied}
+	if p := s510JudgeJail(out, in, gw, rec, via); len(p) != 0 {
+		t.Fatalf("a sound jail: %v", p)
+	}
+	leaky := s510Checks("check direct-tcp ok 1.2.3.4:443\ncheck direct-udp fail x\ncheck dns fail x\ncheck via-proxy ok\ncheck denied-via-proxy fail 502\n")
+	for name, p := range map[string][]string{
+		"a direct connection inside":    s510JudgeJail(out, leaky, gw, rec, via),
+		"no network outside":            s510JudgeJail(s510Checks("check direct-tcp fail x\n"), in, gw, rec, via),
+		"the gateway let it through":    s510JudgeJail(out, in, []string{"DIAL " + via, "DIAL " + s510Denied}, rec, via),
+		"the recorder missed a CONNECT": s510JudgeJail(out, in, gw, rec[:1], via),
+	} {
+		if len(p) != 1 {
+			t.Errorf("%s: problems %v, want one", name, p)
+		}
+	}
+}

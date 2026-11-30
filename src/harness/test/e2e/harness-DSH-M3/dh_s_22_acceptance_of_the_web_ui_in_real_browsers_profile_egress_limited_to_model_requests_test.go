@@ -65,7 +65,10 @@ var s510Run struct {
 	samples  int
 	recorder string
 	addrs    map[netip.Addr]bool
-	err      error
+	// On Linux the run goes in the jail (s510_jail_test.go): its gateway's log.
+	gateway string
+	wrap    []string
+	err     error
 }
 
 var s510Entry struct {
@@ -261,12 +264,23 @@ func (s *s510Scenario) bridged() error {
 			return
 		}
 		s510Run.allowed = s510List(os.Getenv("DSH_SCENARIO_BUNDLE3_MODEL_HOST"))
+		if s510Run.copy != "" {
+			wrap, flag, gw, err := s510JailWrap(work, s510Run.allowed)
+			if err != nil {
+				s510Run.err = fmt.Errorf("building the egress jail: %w", err)
+				return
+			}
+			if wrap != nil {
+				os.Setenv("DSH_SCENARIO_BUNDLE3_PROXY", os.Getenv("DSH_SCENARIO_BUNDLE3_PROXY")+flag)
+				s510Run.wrap, s510Run.gateway = wrap, gw
+			}
+		}
 		repo, err := brgRepoRoot()
 		if err != nil {
 			s510Run.err = err
 			return
 		}
-		b := &brgBridge{harness: filepath.Join(repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout}
+		b := &brgBridge{harness: filepath.Join(repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout, wrap: s510Run.wrap}
 		// Built before the capture starts, so the go tool has nothing left to
 		// fetch while the capture runs.
 		if err := s510Go(b.harness, nil, "test", "-tags", "scenario", "-run", "^$", brgScenarios); err != nil {
@@ -274,6 +288,9 @@ func (s *s510Scenario) bridged() error {
 			return
 		}
 		s510Run.recorder = s510RecorderName(os.Getenv("DSH_SCENARIO_BUNDLE3_PROXY"))
+		if s510Run.wrap != nil {
+			s510Run.recorder = "egressjail" // jailed, the gateway makes the run's only dials
+		}
 		s510Run.addrs = map[netip.Addr]bool{}
 		s510Resolve(s510Run.allowed, s510Run.addrs)
 		capture, err := s510StartCapture(uint32(os.Getpid()))
@@ -577,6 +594,7 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_profil
 	ctx.Step(`^the DH-E-BUNDLE-3 row reads passed$`, s.rowPassed)
 	ctx.Step(`^the recorded destinations are a subset of the model route's allowed hosts$`, s.egressSubset)
 	ctx.Step(`^no process of the run's tree connected off loopback but the recorder, to those hosts$`, s.treeEgress)
+	ctx.Step(`^the scratch home's only route out is the recorder$`, s.onlyRoute)
 	ctx.Step(`^the same run$`, s.sameRun)
 	ctx.Step(`^the page's resource log is read$`, s.readResourceLog)
 	ctx.Step(`^every asset URL is loopback$`, s.assetsLoopback)

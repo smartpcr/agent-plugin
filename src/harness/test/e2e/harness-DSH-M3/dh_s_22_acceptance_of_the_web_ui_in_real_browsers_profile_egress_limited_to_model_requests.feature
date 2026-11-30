@@ -17,6 +17,14 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
   connection of the run's process tree must be the recorder's. Chromium runs
   with DSH_BROWSER_LOOPBACK_ONLY, a refusing proxy for all but loopback, so its
   own calls home stay on the machine while every page request is still logged.
+  Sampling can miss a short-lived connection and sees no UDP, so the route out
+  is also enforced (s510_jail_test.go, testdata/egress/jail): a Linux user and
+  network namespace with only loopback, whose one way out is a gateway that
+  dials only the allowed hosts. On Linux the run itself goes in it; on every
+  host its negative controls run on the host's Linux (WSL from Windows): a
+  short-lived direct TCP connection, UDP and DNS fail inside, though the same
+  connection succeeds outside, and the recorder's route reaches the model host
+  while another host is refused.
 
   Background:
     Given the browser preflight passes
@@ -28,6 +36,7 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
     Then the DH-E-BUNDLE-3 row reads passed
     And the recorded destinations are a subset of the model route's allowed hosts
     And no process of the run's tree connected off loopback but the recorder, to those hosts
+    And the scratch home's only route out is the recorder
 
   Scenario: Asset fetches stay local
     Given the same run

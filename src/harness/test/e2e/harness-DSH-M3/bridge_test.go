@@ -121,6 +121,7 @@ type brgBridge struct {
 	pkg     string
 	root    string
 	out     io.Writer
+	wrap    []string // a command the go tool runs under, its arguments first (Stage 5.10's egress jail)
 }
 
 // brgRun is one bridged run of one or more tests; Test is their names joined
@@ -191,6 +192,9 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 	ctx, cancel := brgContext(t)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, args...)
+	if len(b.wrap) > 0 {
+		cmd = exec.CommandContext(ctx, b.wrap[0], append(append(slices.Clone(b.wrap[1:]), tool), args...)...)
+	}
 	cmd.Dir = b.harness
 	cmd.Env = os.Environ()
 	var stdout, stderr bytes.Buffer
