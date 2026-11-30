@@ -467,14 +467,64 @@ func (s *s53Scenario) e5Absent() (*brgRun, string, error) {
 		r.ID, r.Variant, r.Evidence, r.Env, r.Commit, r.Result, name)
 	text := fmt.Sprintf("%s %s %s\ncommit: %s\ncommand: none (E5 absent)\nenvironment: none\nexit: not run\nresult: %s\nrow: %s\n"+
 		"\npre-check: %s (%s); it does not stand for this row\n", brgStage, r.ID, r.Test, r.Commit, r.Result, r.Row, s.check.Result, s.check.File)
-	if err := os.MkdirAll(filepath.Dir(r.File), 0o755); err != nil {
+	kept, err := s53WriteAbsent(r.File, text)
+	if err != nil {
 		return r, "", err
 	}
-	if err := os.WriteFile(r.File, []byte(text), 0o644); err != nil {
-		return r, "", err
+	if kept != "" {
+		s53T.Logf("%s already records %s's acceptance at %s as %q; that acceptance stands and this run without E5 leaves it untouched",
+			r.File, r.ID, r.Commit, kept)
 	}
 	fmt.Println("row: " + r.Row)
 	return r, text, nil
+}
+
+// s53WriteAbsent writes a "not run" acceptance record to file unless file
+// already records another result (an acceptance run recorded on E5 for the
+// same commit): that evidence is never overwritten, and its result is
+// returned as kept.
+func s53WriteAbsent(file, text string) (kept string, err error) {
+	if old, err := os.ReadFile(file); err == nil {
+		if m := regexp.MustCompile(`(?m)^result: (.*)$`).FindSubmatch(old); m == nil || !strings.HasPrefix(string(m[1]), "not run") {
+			if m == nil {
+				return "unreadable result", nil
+			}
+			return strings.TrimSpace(string(m[1])), nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return "", err
+	}
+	return "", os.WriteFile(file, []byte(text), 0o644)
+}
+
+// TestS53AbsentKeepsAcceptance: a run without E5 never overwrites an
+// acceptance run file that records a result other than "not run", and
+// refreshes one that is itself "not run".
+func TestS53AbsentKeepsAcceptance(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "runs", "DH-S-22-DH-E-API-2-0a1b2c3.txt")
+	absent := "result: " + s53Absent + "\n"
+	if kept, err := s53WriteAbsent(file, absent); err != nil || kept != "" {
+		t.Fatalf("a new absent record: kept %q, err %v", kept, err)
+	}
+	if kept, err := s53WriteAbsent(file, absent+"again\n"); err != nil || kept != "" {
+		t.Fatalf("an absent record over an absent one: kept %q, err %v", kept, err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != absent+"again\n" {
+		t.Fatalf("an absent record over an absent one left %q", got)
+	}
+	passed := "DH-S-22 DH-E-API-2 x\ncommit: 0a1b2c3\nresult: passed\n"
+	if err := os.WriteFile(file, []byte(passed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := s53WriteAbsent(file, absent); err != nil || kept != "passed" {
+		t.Fatalf("an absent record over a passed one: kept %q, err %v; want passed", kept, err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != passed {
+		t.Fatalf("the passed acceptance run file was overwritten with %q", got)
+	}
 }
 
 // runE5 runs DH-E-API-2's local pre-check on the provisioned namespaces and
