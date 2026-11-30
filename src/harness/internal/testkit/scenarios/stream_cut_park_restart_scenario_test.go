@@ -91,17 +91,34 @@ const (
 //dsh:scenario DH-E-API-1
 func TestEventStreamAcrossCutParkAndRestart(t *testing.T) {
 	r := tcRun(t)
-	for _, p := range streamIDProblems(r.sid, r.messages) {
+	problems := streamIDProblems(r.sid, r.messages)
+	for _, p := range problems {
 		t.Error(p)
 	}
+	shown := strings.Join(r.live, "\n")
 	for _, part := range []string{tcPartOne, tcPartTwo} {
-		if n := strings.Count(strings.Join(r.live, "\n"), part); n != 1 {
+		if n := strings.Count(shown, part); n != 1 {
 			t.Errorf("the first tab's transcript shows %q %d times, want once: %q", part, n, r.live)
 		}
 	}
-	if len(r.live) == 0 || !slices.Equal(r.live, r.stored) {
+	equal := len(r.live) > 0 && slices.Equal(r.live, r.stored)
+	if !equal {
 		t.Errorf("the first tab's transcript differs from the stored one:\nshown:  %q\nstored: %q", r.live, r.stored)
 	}
+	t.Logf("evidence: first tab states %s; %d session events, %d id problems; resets %d; parts shown %d,%d; transcript %d nodes, equal to stored: %v",
+		strings.Join(r.states, ","), tcCount(r.messages, "session"), len(problems), tcCount(r.messages, "reset"),
+		strings.Count(shown, tcPartOne), strings.Count(shown, tcPartTwo), len(r.live), equal)
+}
+
+// tcCount is the number of msgs of the named event.
+func tcCount(msgs []browser.Message, event string) int {
+	n := 0
+	for _, m := range msgs {
+		if m.Event == event {
+			n++
+		}
+	}
+	return n
 }
 
 // TestConnectionStateHonestAcrossCutParkAndRestart is DH-E-GOUISTACK-1 (TC-20s):
@@ -132,6 +149,7 @@ func TestConnectionStateHonestAcrossCutParkAndRestart(t *testing.T) {
 	if r.displaced != "parked" {
 		t.Errorf("tab 2 reads %q after the first tab took the stream back, want parked", r.displaced)
 	}
+	t.Logf("evidence: first tab states %s; tab 2 %s", strings.Join(r.states, ","), r.displaced)
 }
 
 // TestUnsentTextSurvivesCutParkAndRestart is DH-E-GOUISTACK-2 (TC-20s): text
@@ -148,9 +166,11 @@ func TestUnsentTextSurvivesCutParkAndRestart(t *testing.T) {
 	if r.composer != tcUnsent {
 		t.Errorf("the composer holds %q after the restart, want the unsent %q", r.composer, tcUnsent)
 	}
-	if got := tcDraft(t, r.home, r.sid); got != tcUnsent {
-		t.Errorf("storage.db's draft of %s holds %q, want the composer's %q", r.sid, got, tcUnsent)
+	draft := tcDraft(t, r.home, r.sid)
+	if draft != tcUnsent {
+		t.Errorf("storage.db's draft of %s holds %q, want the composer's %q", r.sid, draft, tcUnsent)
 	}
+	t.Logf("evidence: first tab states %s; composer %q; storage.db draft %q", strings.Join(r.states, ","), r.composer, draft)
 }
 
 // isSubsequence reports whether want appears in got in order, not necessarily
