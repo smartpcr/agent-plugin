@@ -428,6 +428,21 @@ func TestTrackedTestWritesOneRow(t *testing.T) {
 		}, Failed, "llm/sign-in-required", 1},
 		{"skipped", false, func(r *recorder) { Bin(r); r.SkipNow() }, Skipped, "skipped", 0},
 		{"required skipped", true, func(r *recorder) { Bin(r); r.SkipNow() }, Failed, "skipped", 1},
+		{"environment absent", false, func(r *recorder) {
+			Bin(r)
+			SkipUnmet(r, "E5 absent", Needs{Env: []string{"DSH_SCENARIO_TEST_UNSET_VAR"}})
+			r.Errorf("unreachable")
+		}, Skipped, "E5 absent: DSH_SCENARIO_TEST_UNSET_VAR is not set", 0},
+		{"required environment absent", true, func(r *recorder) {
+			Bin(r)
+			SkipUnmet(r, "E5 absent", Needs{Env: []string{"DSH_SCENARIO_TEST_UNSET_VAR"}})
+			r.Errorf("unreachable")
+		}, Failed, "E5 absent: DSH_SCENARIO_TEST_UNSET_VAR is not set", 1},
+		{"environment present", false, func(r *recorder) {
+			Bin(r)
+			SkipUnmet(r, "E5 absent", Needs{Env: []string{ReportEnv}})
+			Need(r, "DSH_SCENARIO_TEST_UNSET_VAR", "an input")
+		}, Failed, "DSH_SCENARIO_TEST_UNSET_VAR is not set", 1},
 	}
 	for i, c := range cases {
 		p := filepath.Join(dir, fmt.Sprintf("report-%d.jsonl", i))

@@ -43,6 +43,16 @@ func needList(t *testing.T, name, what string) []string {
 	return out
 }
 
+// needE5 ends a TC-22s scenario (DH-E-HOST-2, DH-E-API-2) as not run, naming
+// why, when the run has no E5 environment: no second machine's Chromium or no
+// trusted TLS proxy. A required one fails (scenario.SkipUnmet); with E5 present
+// every other input it lacks fails through need.
+func needE5(t *testing.T) {
+	t.Helper()
+	scenario.SkipUnmet(t, "E5 absent (second-machine, trusted-tls-proxy)",
+		scenario.Needs{Env: []string{"DSH_SCENARIO_HOST2_BROWSER", "DSH_SCENARIO_HOST2_PROXY"}})
+}
+
 // expand replaces each {key} of template with vars[key].
 func expand(template string, vars map[string]string) string {
 	for k, v := range vars {

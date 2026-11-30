@@ -386,6 +386,26 @@ func Need(t testing.TB, name, what string) string {
 	return v
 }
 
+// SkipUnmet ends t's tracked scenario when this run lacks the environment needs
+// describes (Unmet) -- an operator-provided one a run may not have, a second
+// machine say: skipped, its row's reason "what: why", or failed when the
+// scenario is required (DSH_REQUIRE_SCENARIOS), as Run does. An input missing
+// from an environment that is there still fails through Need.
+func SkipUnmet(t testing.TB, what string, needs Needs) {
+	t.Helper()
+	unmet := Unmet(needs)
+	if unmet == "" {
+		return
+	}
+	tr := track(t)
+	reason := what + ": " + unmet
+	tr.fail(reason)
+	if Required(tr.id) {
+		t.Fatalf("%s: required scenario skipped: %s (listed in %s)", tr.id, reason, RequireEnv)
+	}
+	t.Skipf("%s: %s", tr.id, reason)
+}
+
 // Cause records reason as why t's scenario fails, the reason of its report row
 // when it fails: the first one recorded (Cause or Need) wins, and it does not fail
 // t itself. A scenario calls it for a diagnosed failure -- a refused sign-in, say
