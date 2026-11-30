@@ -170,10 +170,31 @@ func TestShellRanNeedsAFinishedShellCardPrintingTheMarker(t *testing.T) {
 		{"the shell call failed", webTurn{Cards: []webToolCard{{Call: "c1", State: "failed", Name: "shell", Output: "bundle3"}}}, true, "c1 shell (failed)"},
 		{"the shell call was denied", webTurn{Cards: []webToolCard{{Call: "c1", State: "denied", Name: "shell"}}}, true, "c1 shell (denied)"},
 		{"another tool printed the marker", webTurn{Cards: []webToolCard{{Call: "c1", State: "finished", Name: "read", Output: "bundle3"}}}, true, "c1 read (finished)"},
+		{"the real shell tool is bash", webTurn{Cards: []webToolCard{{Call: "c1", State: "finished", Name: "bash", Output: "bundle3"}}}, true, ""},
 	} {
 		done, fail := tc.turn.shellRan("bundle3")
 		if done != tc.done || (tc.failFrag == "") != (fail == "") || !strings.Contains(fail, tc.failFrag) {
 			t.Errorf("%s: shellRan = %v, %q; want %v and a failure holding %q", tc.name, done, fail, tc.done, tc.failFrag)
+		}
+	}
+}
+
+// TestCardsFinalIsAStopDrawnBeforeTheCardsSettled: only a busy page whose
+// cards are all final is reloaded to redraw its composer.
+func TestCardsFinalIsAStopDrawnBeforeTheCardsSettled(t *testing.T) {
+	ok := webToolCard{Call: "c1", State: "finished", Name: "bash"}
+	for _, tc := range []struct {
+		name string
+		turn webTurn
+		want bool
+	}{
+		{"busy, every card final", webTurn{Busy: true, Cards: []webToolCard{ok}}, true},
+		{"busy, no card yet", webTurn{Busy: true}, false},
+		{"busy, a card still running", webTurn{Busy: true, Cards: []webToolCard{ok, {Call: "c2", State: "running"}}}, false},
+		{"settled", webTurn{Cards: []webToolCard{ok}}, false},
+	} {
+		if got := tc.turn.cardsFinal(); got != tc.want {
+			t.Errorf("%s: cardsFinal = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

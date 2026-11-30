@@ -492,6 +492,47 @@ func (c *chromium) eval(t *testing.T, expr string, out any) {
 	}
 }
 
+// press sends key (a browser.Key* or text) to whatever has focus in the
+// active tab.
+func (c *chromium) press(t *testing.T, key string) {
+	t.Helper()
+	if err := c.active(t).Press(key); err != nil {
+		t.Fatalf("pressing %q: %v", key, err)
+	}
+}
+
+// awaitTrue polls the JavaScript condition cond in the active tab until it
+// holds, failing the scenario after within; an evaluation that fails while a
+// navigation replaces the document counts as not yet.
+func (c *chromium) awaitTrue(t *testing.T, within time.Duration, what, cond string) {
+	t.Helper()
+	b := c.active(t)
+	var last error
+	for end := time.Now().Add(within); ; time.Sleep(50 * time.Millisecond) {
+		ok, err := browser.Eval[bool](b, "!!("+cond+")")
+		if err == nil && ok {
+			return
+		}
+		last = err
+		if time.Now().After(end) {
+			t.Fatalf("%s: %s did not hold within %s (last error: %v)", what, cond, within, last)
+		}
+	}
+}
+
+// Keys of the gallery scenarios (ui_kit_scenario_test.go), named so the
+// scenario file imports nothing past the standard library.
+const (
+	keyTab        = browser.KeyTab
+	keyEscape     = browser.KeyEscape
+	keyArrowDown  = browser.KeyArrowDown
+	keyArrowUp    = browser.KeyArrowUp
+	keyArrowLeft  = browser.KeyArrowLeft
+	keyArrowRight = browser.KeyArrowRight
+	keyHome       = browser.KeyHome
+	keyEnd        = browser.KeyEnd
+)
+
 // pageQuestion is one question card of a session page (ui/interaction): its
 // interaction id, asking call and state (open, pending or answered).
 type pageQuestion struct {
@@ -583,6 +624,18 @@ const chromiumNewSession = `(async (dir) => {
     body: 'workspace=' + encodeURIComponent(ws.id) + '&requestId=c86-' + Date.now() })).json();
   return s.session || '';
 })(%s)`
+
+// chromiumNewSessionOn is chromiumNewSession over (dir, route, model): the
+// create form names the session's route and model.
+const chromiumNewSessionOn = `(async (dir, route, model) => {
+  const h = { 'X-DSH-Token': ` + chromiumToken + `, 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' };
+  const ws = await (await fetch('/workspaces', { method: 'POST', headers: h, body: 'path=' + encodeURIComponent(dir) })).json();
+  const r = await fetch('/sessions', { method: 'POST', headers: h,
+    body: 'workspace=' + encodeURIComponent(ws.id) + '&route=' + encodeURIComponent(route) + '&model=' + encodeURIComponent(model) + '&requestId=c86-' + Date.now() });
+  const text = await r.text();
+  try { const s = JSON.parse(text); if (s.session) return s.session; } catch (e) {}
+  return '';
+})(%s, %s, %s)`
 
 // chromiumAnswer fills question %[1]s's card with %[2]s and submits it,
 // resolving to the form's action, or "" when the card shows no form.

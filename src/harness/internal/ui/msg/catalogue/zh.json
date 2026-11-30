@@ -223,6 +223,8 @@
   "keyhelp.command": "命令",
   "keyhelp.keys": "按键",
   "keyhelp.unbound": "未绑定",
+  "keyhelp.chord": "输入新的按键（例如 Ctrl+Enter），按 Enter 保存；留空则恢复默认。",
+  "keyhelp.save": "保存",
   "theme.menu": "外观",
   "theme.scheme": "主题",
   "theme.light": "浅色",

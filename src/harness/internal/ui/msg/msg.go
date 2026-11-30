@@ -341,6 +341,8 @@ const (
 	KeyhelpCommand Key = "keyhelp.command"
 	KeyhelpKeys    Key = "keyhelp.keys"
 	KeyhelpUnbound Key = "keyhelp.unbound"
+	KeyhelpChord   Key = "keyhelp.chord"
+	KeyhelpSave    Key = "keyhelp.save"
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
@@ -465,7 +467,7 @@ var keys = []Key{
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
-	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound,
+	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

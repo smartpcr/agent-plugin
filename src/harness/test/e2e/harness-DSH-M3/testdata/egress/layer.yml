@@ -1,0 +1,43 @@
+# The DSH_SCENARIO_BUNDLE3_LAYER the Stage 5.10 suite provides (DH-E-BUNDLE-3,
+# TC-24s) when the operator gives none: the signed-in Claude Code route and one
+# shell tool, written under the web, headless and sdk profiles of the scratch
+# home. The scenario expands {route} and {model}; {workspace} is unused.
+#
+# - llm.claude-code injects secret.Key, which human.secrets provides.
+# - The shell tool (shellexec.tools over the testkit shells) is registered only
+#   in a -tags testhook build (boot/builtin/testhook.go), the build the suite
+#   runs; with no tool offered Claude Code falls back to its own MCP servers,
+#   which is egress past the model route. sandbox.local and danger-full-access
+#   are this test layer's alone (the DH-S-17 agent-loop suite does the same):
+#   the call is `echo bundle3` in the scratch workspace.
+# - host.conversation names the route and model a page-created session uses,
+#   and host.listen port 0 keeps the web host off a port another dsh holds.
+- insert:
+    - id: claude
+      name: llm.claude-code
+    - id: human.secrets
+      name: human.secrets
+    - id: sandbox.local
+      name: sandbox.local
+    - id: shells
+      name: shellexec.testkit-shells
+    - id: shellexec.tools
+      name: shellexec.tools
+- id: sandbox.policy
+  name: sandbox.policy
+  merge:
+    defaultMode: danger-full-access
+- id: cli.headless
+  name: cli.headless
+  merge:
+    route: "{route}"
+    model: "{model}"
+- id: host.conversation
+  name: host.conversation
+  merge:
+    route: "{route}"
+    models: ["{model}"]
+- id: host.listen
+  name: host.listen
+  merge:
+    port: 0

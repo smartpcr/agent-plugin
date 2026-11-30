@@ -3,7 +3,6 @@
 package scenarios
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,18 +10,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
-// dshBinary is the built dsh under test (scenario.Bin): the binary DSH_BIN names,
-// else cmd/dsh from this checkout built once per test binary and build variant
-// (a test that sets GOOS, GOARCH, CGO_ENABLED or GOFLAGS gets that build, checked
-// against its build information). With tags, cmd/dsh
-// is built with them through the test kit's launcher (DH-D-UTIL-6) into a
-// temporary directory removed at cleanup.
+// dshBinary is the built dsh under test, recorded as the scenario's build
+// (scenario.Bin): the binary DSH_BIN names, else cmd/dsh from this checkout
+// built once per test binary and build variant (a test that sets GOOS, GOARCH,
+// CGO_ENABLED or GOFLAGS gets that build, checked against its build
+// information). With tags, cmd/dsh is built with them once per test binary
+// (scenario.BinTagged), and the row records that build, never DSH_BIN's.
 func dshBinary(t *testing.T, tags ...string) string {
 	t.Helper()
 	if len(tags) == 0 {
 		return scenario.Bin(t)
 	}
-	return launcher.Build(t, filepath.Join(repositoryRoot(t), "src", "harness"), "./cmd/dsh", tags...)
+	return scenario.BinTagged(t, tags...)
 }
 
 // dshRun is one finished run of the binary.

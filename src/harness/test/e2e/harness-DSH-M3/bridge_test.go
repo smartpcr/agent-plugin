@@ -121,6 +121,10 @@ type brgBridge struct {
 	pkg     string
 	root    string
 	out     io.Writer
+	wrap    []string // a command the go tool runs under, its arguments first (Stage 5.10's egress jail)
+	// hold records the run pending and prints no row until finalize: for a
+	// suite whose own assertions on the run decide its verdict (Stage 5.10).
+	hold bool
 }
 
 // brgRun is one bridged run of one or more tests; Test is their names joined
@@ -128,6 +132,8 @@ type brgBridge struct {
 type brgRun struct {
 	ID, Test, Variant, Evidence, Env, Commit string
 	Result, File, Row                        string
+	Bridged                                  string // the bridged tests' verdict; Result too unless held
+	head, body, exit                         string
 	Tests                                    []string
 	Passes                                   map[string]int
 	Fails, Skips                             []string
@@ -191,6 +197,9 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 	ctx, cancel := brgContext(t)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, args...)
+	if len(b.wrap) > 0 {
+		cmd = exec.CommandContext(ctx, b.wrap[0], append(append(slices.Clone(b.wrap[1:]), tool), args...)...)
+	}
 	cmd.Dir = b.harness
 	cmd.Env = os.Environ()
 	var stdout, stderr bytes.Buffer
@@ -198,11 +207,12 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 	r.Exit = cmd.Run()
 
 	output, evidence := r.read(stdout.Bytes())
-	r.Result = r.verdict(b.pkg, output)
-	name := brgRunName(id, r.Variant, commit)
-	r.File = filepath.Join(b.root, filepath.FromSlash(brgRuns), name)
-	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
-		id, r.Variant, r.Evidence, r.Env, commit, r.Result, name)
+	r.Bridged = r.verdict(b.pkg, output)
+	r.Result = r.Bridged
+	if b.hold {
+		r.Result = brgPending
+	}
+	r.File = filepath.Join(b.root, filepath.FromSlash(brgRuns), brgRunName(id, r.Variant, commit))
 
 	var set []string
 	for _, k := range brgPassThrough {
@@ -214,36 +224,94 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 	if dirty {
 		tree = "dirty"
 	}
-	exit := "0"
+	r.exit = "0"
 	if r.Exit != nil {
-		exit = r.Exit.Error()
+		r.exit = r.Exit.Error()
 	}
-	var doc strings.Builder
-	fmt.Fprintf(&doc, "%s %s %s\n", brgStage, id, test)
-	fmt.Fprintf(&doc, "commit: %s (tree %s)\n", commit, tree)
-	fmt.Fprintf(&doc, "command: go %s (in src/harness)\n", strings.Join(args, " "))
-	fmt.Fprintf(&doc, "environment: %s; set: %s\n", r.Env, strings.Join(set, ", "))
-	fmt.Fprintf(&doc, "exit: %s\nresult: %s\nrow: %s\n\n", exit, r.Result, r.Row)
-	doc.WriteString("evidence:\n")
+	var head, body strings.Builder
+	fmt.Fprintf(&head, "%s %s %s\n", brgStage, id, test)
+	fmt.Fprintf(&head, "commit: %s (tree %s)\n", commit, tree)
+	fmt.Fprintf(&head, "command: %sgo %s (in src/harness)\n", brgWrapLine(b.root, b.wrap), strings.Join(args, " "))
+	fmt.Fprintf(&head, "environment: %s; set: %s\n", r.Env, strings.Join(set, ", "))
+	body.WriteString("evidence:\n")
 	for _, l := range evidence {
-		doc.WriteString(l + "\n")
+		body.WriteString(l + "\n")
 	}
-	doc.WriteString("\noutput:\n" + output)
+	body.WriteString("\noutput:\n" + output)
 	if stderr.Len() > 0 {
-		doc.WriteString("\nstderr:\n" + stderr.String())
+		body.WriteString("\nstderr:\n" + stderr.String())
 	}
-	if err := os.MkdirAll(filepath.Dir(r.File), 0o755); err != nil {
+	r.head, r.body = head.String(), body.String()
+	if err := b.record(t, r, !b.hold); err != nil {
 		return r, err
 	}
-	if err := os.WriteFile(r.File, []byte(brgToken.ReplaceAllString(doc.String(), "${1}REDACTED")), 0o644); err != nil {
-		return r, err
-	}
-	fmt.Fprintln(b.out, "row: "+r.Row)
-	t.Logf("%s %s: %s (%s)", id, test, r.Result, r.File)
-	if !r.passed() {
-		return r, fmt.Errorf("%s %s: %s; the run's output is in %s", id, test, r.Result, r.File)
+	if r.Bridged != "passed" {
+		return r, fmt.Errorf("%s %s: %s; the run's output is in %s", id, test, r.Bridged, r.File)
 	}
 	return r, nil
+}
+
+// brgWrapLine is the wrapper the go tool ran under (brgBridge.wrap) as it
+// prefixes the run file's command: line, followed by a space; "" when unwrapped.
+// An absolute path, alone or as a -flag=value value, is written relative to
+// root when inside it and as <base> otherwise, so no host path is recorded.
+func brgWrapLine(root string, wrap []string) string {
+	if len(wrap) == 0 {
+		return ""
+	}
+	redact := func(p string) string {
+		if !filepath.IsAbs(p) {
+			return p
+		}
+		if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+		return "<" + filepath.Base(p) + ">"
+	}
+	words := make([]string, len(wrap))
+	for i, w := range wrap {
+		if k, v, ok := strings.Cut(w, "="); ok && strings.HasPrefix(k, "-") {
+			words[i] = k + "=" + redact(v)
+			continue
+		}
+		words[i] = redact(w)
+	}
+	return strings.Join(words, " ") + " "
+}
+
+// brgPending is a held run's result until finalize records its verdict.
+const brgPending = "pending (the bridged tests ran; the suite's own acceptance assertions decide the verdict)"
+
+// record writes r's run file with its current result, and when row is set
+// prints its row: line. A held run (brgBridge.hold) is written pending, so
+// its file never reads passed before the suite has decided.
+func (b *brgBridge) record(t testing.TB, r *brgRun, row bool) error {
+	name := filepath.Base(r.File)
+	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
+		r.ID, r.Variant, r.Evidence, r.Env, r.Commit, r.Result, name)
+	doc := r.head + fmt.Sprintf("exit: %s\nresult: %s\nrow: %s\n\n", r.exit, r.Result, r.Row) + r.body
+	if err := os.MkdirAll(filepath.Dir(r.File), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(r.File, []byte(brgToken.ReplaceAllString(doc, "${1}REDACTED")), 0o644); err != nil {
+		return err
+	}
+	if row {
+		fmt.Fprintln(b.out, "row: "+r.Row)
+	}
+	t.Logf("%s %s: %s (%s)", r.ID, r.Test, r.Result, r.File)
+	return nil
+}
+
+// finalize records a held run's verdict, rewriting its run file, and prints
+// its row: line. result is "passed" only when the bridged tests passed AND
+// every assertion the suite adds held; otherwise brgCell's text of why not.
+func (b *brgBridge) finalize(t testing.TB, r *brgRun, result string) error {
+	if r.Bridged != "passed" {
+		result = r.Bridged
+	}
+	r.Result = brgCell(result)
+	return b.record(t, r, true)
 }
 
 // brgEvent is one test2json event.
