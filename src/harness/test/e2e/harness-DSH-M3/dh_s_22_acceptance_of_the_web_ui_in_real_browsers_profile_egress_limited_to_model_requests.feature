@@ -27,7 +27,9 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
   while another host is refused); and the model run itself went through it,
   which only a run on Linux can show. A run that went unjailed (on Windows, or
   before the operator's signed-in WSL scratch home exists) fails that step: the
-  controls do not stand in for confining this session.
+  controls do not stand in for confining this session. The bridge holds the
+  DH-E-BUNDLE-3 row pending; only when every step of both scenarios passed is
+  it recorded passed, else not run (an unjailed run) or failed, naming the step.
 
   Background:
     Given the browser preflight passes
@@ -36,7 +38,7 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
   Scenario: Only model traffic leaves
     Given a scratch home under an egress recorder
     When a real-model session with one tool call runs in Chromium
-    Then the DH-E-BUNDLE-3 row reads passed
+    Then the bridged DH-E-BUNDLE-3 test passed, its row held pending
     And the recorded destinations are a subset of the model route's allowed hosts
     And no process of the run's tree connected off loopback but the recorder, to those hosts
     And the egress jail's negative controls hold on this host's Linux

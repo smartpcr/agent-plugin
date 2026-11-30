@@ -68,7 +68,11 @@ var s510Run struct {
 	// On Linux the run goes in the jail (s510_jail_test.go): its gateway's log.
 	gateway string
 	wrap    []string
-	err     error
+	bridge  *brgBridge
+	// The first acceptance assertion that failed, which finalize records.
+	failed   string
+	unjailed bool
+	err      error
 }
 
 var s510Entry struct {
@@ -280,7 +284,8 @@ func (s *s510Scenario) bridged() error {
 			s510Run.err = err
 			return
 		}
-		b := &brgBridge{harness: filepath.Join(repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout, wrap: s510Run.wrap}
+		b := &brgBridge{harness: filepath.Join(repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout, wrap: s510Run.wrap, hold: true}
+		s510Run.bridge = b
 		// Built before the capture starts, so the go tool has nothing left to
 		// fetch while the capture runs.
 		if err := s510Go(b.harness, nil, "test", "-tags", "scenario", "-run", "^$", brgScenarios); err != nil {
@@ -348,11 +353,11 @@ func (s *s510Scenario) rowPassed() error {
 	if s.run == nil {
 		return errors.New("no bridged run of " + s510Test)
 	}
-	if !s.run.passed() || !strings.Contains(s510Run.file, "result: passed\n") {
+	if s.run.Bridged != "passed" || !strings.Contains(s510Run.file, "result: "+brgPending+"\n") {
 		// The run file is in a scratch tree removed with the test; keep its end.
 		lines := strings.Split(s510Run.file, "\n")
 		s510T.Logf("the end of %s:\n%s", s.run.File, strings.Join(lines[max(0, len(lines)-60):], "\n"))
-		return fmt.Errorf("%s reads %q; the run's output is in %s", s510Row, s.run.Result, s.run.File)
+		return fmt.Errorf("%s's bridged tests read %q; the run's output is in %s", s510Row, s.run.Bridged, s.run.File)
 	}
 	if len(s.run.Skips) > 0 {
 		return fmt.Errorf("%s skipped %v: a skip proves nothing", s510Row, s.run.Skips)
@@ -591,7 +596,7 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_profil
 	ctx.Step(`^the DH-S-22 entry decides where the rows are recorded$`, s.entry)
 	ctx.Step(`^a scratch home under an egress recorder$`, s.provided)
 	ctx.Step(`^a real-model session with one tool call runs in Chromium$`, s.sessionRuns)
-	ctx.Step(`^the DH-E-BUNDLE-3 row reads passed$`, s.rowPassed)
+	ctx.Step(`^the bridged DH-E-BUNDLE-3 test passed, its row held pending$`, s.rowPassed)
 	ctx.Step(`^the recorded destinations are a subset of the model route's allowed hosts$`, s.egressSubset)
 	ctx.Step(`^no process of the run's tree connected off loopback but the recorder, to those hosts$`, s.treeEgress)
 	ctx.Step(`^the egress jail's negative controls hold on this host's Linux$`, s.jailControls)
@@ -599,6 +604,32 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_profil
 	ctx.Step(`^the same run$`, s.sameRun)
 	ctx.Step(`^the page's resource log is read$`, s.readResourceLog)
 	ctx.Step(`^every asset URL is loopback$`, s.assetsLoopback)
+	ctx.StepContext().After(func(c context.Context, st *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+		if status != godog.StepPassed && s510Run.failed == "" {
+			why := status.String()
+			if err != nil {
+				why = err.Error()
+			}
+			s510Run.failed, s510Run.unjailed = st.Text+": "+why, errors.Is(err, s510ErrUnjailed)
+		}
+		return c, err
+	})
+}
+
+// s510Verdict is the held row's result once the suite has run: passed only
+// when every scenario passed; a model run that went unjailed is "not run",
+// its confined run still owed; any other failed assertion is "failed".
+func s510Verdict(status int, failed string, unjailed bool) string {
+	switch {
+	case status == 0 && failed == "":
+		return "passed"
+	case failed == "":
+		failed = fmt.Sprintf("the Stage 5.10 suite exited %d", status)
+	}
+	if unjailed {
+		return "not run (Stage 5.10 confinement unproven: " + failed + ")"
+	}
+	return "failed (Stage 5.10 assertion: " + failed + ")"
 }
 
 func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_profile_egress_limited_to_model_requests(t *testing.T) {
@@ -613,7 +644,13 @@ func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_profile_egress_li
 			Strict:   true,
 		},
 	}
-	if suite.Run() != 0 {
+	status := suite.Run()
+	if r := s510Run.run; r != nil {
+		if err := s510Run.bridge.finalize(t, r, s510Verdict(status, s510Run.failed, s510Run.unjailed)); err != nil {
+			t.Errorf("recording %s's verdict: %v", s510Row, err)
+		}
+	}
+	if status != 0 {
 		t.Fatal("the Stage 5.10 scenarios failed")
 	}
 }

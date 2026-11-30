@@ -31,6 +31,9 @@ import (
 	"time"
 )
 
+// s510ErrUnjailed marks a model run that did not go through the jail.
+var s510ErrUnjailed = errors.New("the model run went unjailed")
+
 // s510Denied is the host the control asks the recorder for, not an allowed one.
 const s510Denied = "example.com:443"
 
@@ -220,7 +223,7 @@ func (s *s510Scenario) runJailed() error {
 			out, err := exec.Command("wsl.exe", "--exec", "sh", "-c", "command -v claude && test -d ~/.claude").CombinedOutput()
 			why += fmt.Sprintf(", and this host's WSL has no signed-in model-route-claude-code to run the session in it (%q: %v)", strings.TrimSpace(string(out)), err)
 		}
-		return fmt.Errorf("the model run went unjailed on %s, so its confinement is unproven: %s; the Linux scratch home with egress capture is the operator-provided dependency of this scenario", runtime.GOOS, why)
+		return fmt.Errorf("%w on %s, so its confinement is unproven: %s; the Linux scratch home with egress capture is the operator-provided dependency of this scenario", s510ErrUnjailed, runtime.GOOS, why)
 	}
 	lines := s510Lines(s510Run.gateway)
 	if len(lines) == 0 {

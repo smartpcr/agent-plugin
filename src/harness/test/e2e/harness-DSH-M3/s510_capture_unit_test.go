@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -109,6 +111,38 @@ func TestS510JudgeJailNeedsEveryControl(t *testing.T) {
 	} {
 		if len(p) != 1 {
 			t.Errorf("%s: problems %v, want one", name, p)
+		}
+	}
+}
+
+func TestS510HeldRowReadsPassedOnlyOnTheSuitesVerdict(t *testing.T) {
+	dir := t.TempDir()
+	var out strings.Builder
+	b := &brgBridge{out: &out, hold: true}
+	r := &brgRun{ID: s510Row, Test: s510Test, Variant: "chromium", Bridged: "passed", Result: brgPending,
+		File: filepath.Join(dir, "run.txt"), head: "DH-S-22\n", body: "evidence:\n", exit: "0"}
+	read := func() string { b, _ := os.ReadFile(r.File); return string(b) }
+	if err := b.record(t, r, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(read(), "passed") || out.Len() != 0 {
+		t.Fatalf("a held run was recorded or printed before the verdict: %q / %q", read(), out.String())
+	}
+	for _, tc := range []struct {
+		bridged, verdict, want string
+	}{
+		{"passed", s510Verdict(1, "the model run itself went through the jail: x", true), "result: not run (Stage 5.10 confinement unproven: the model run itself went through the jail: x)"},
+		{"passed", s510Verdict(1, "every asset URL is loopback: y", false), "result: failed (Stage 5.10 assertion: every asset URL is loopback: y)"},
+		{"failed", s510Verdict(0, "", false), "result: failed\n"},
+		{"passed", s510Verdict(0, "", false), "result: passed\n"},
+	} {
+		out.Reset()
+		r.Bridged = tc.bridged
+		if err := b.finalize(t, r, tc.verdict); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(read(), tc.want) || !strings.HasPrefix(out.String(), "row: ") || !strings.Contains(out.String(), "| "+r.Result+" |") {
+			t.Fatalf("finalize(%s, %q): file %q, row %q; want %q", tc.bridged, tc.verdict, read(), out.String(), tc.want)
 		}
 	}
 }
