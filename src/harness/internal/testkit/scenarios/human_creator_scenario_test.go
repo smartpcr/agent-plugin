@@ -107,7 +107,8 @@ const human2Prompt = "dsh headless: approve "
 // the bound for each wait (a Go duration). The committed templates are
 // tools/harness-gate/inputs/guarded-dh-s-21.env.
 //
-// A setup failure (an unset input, the browser preflight, the build) records
+// A setup failure (an unset input, the browser preflight, an unusable DSH_BIN,
+// the build) records
 // every leg as not run with the diagnostic, and a leg counts only when its body
 // returned: a leg that failed, skipped or was filtered out by -run names itself
 // and every later leg as not run (human2RunLegs).
@@ -138,6 +139,12 @@ func TestOnlyTheCreatorAnswersAndNobodyMeansNo(t *testing.T) {
 		human2NotRun(t, "setup: browser preflight: "+err.Error())
 		t.Fatalf("browser preflight: %v", err)
 	}
+	// scenario.Bin records its own reason for an unusable DSH_BIN, and the first
+	// reason wins, so check it here first to keep the row naming every leg.
+	if why := human2BinUnusable(os.Getenv(scenario.BinEnv)); why != "" {
+		human2NotRun(t, why)
+		t.Fatal(why)
+	}
 	bin := dshBinary(t)
 	home := filepath.Join(t.TempDir(), "home")
 	events := filepath.Join(t.TempDir(), "events.jsonl")
@@ -165,6 +172,50 @@ func human2NotRun(t *testing.T, why string) {
 // human2NotRunReason is the row reason naming every leg as not run because of why.
 func human2NotRunReason(why string) string {
 	return "not run (" + strings.Join(human2Legs, ", ") + ": " + why + ")"
+}
+
+// human2BinUnusable is "setup: DSH_BIN=p: why" when p, a set DSH_BIN, is not an
+// absolute path to a regular file (the checks scenario.Bin fails on), "" when
+// p is blank (the checkout's build is used) or usable.
+func human2BinUnusable(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	why := ""
+	if !filepath.IsAbs(p) {
+		why = "not an absolute path"
+	} else if info, err := os.Stat(p); err != nil {
+		why = err.Error()
+	} else if !info.Mode().IsRegular() {
+		why = "not a regular file"
+	} else {
+		return ""
+	}
+	return "setup: " + scenario.BinEnv + "=" + p + ": " + why
+}
+
+// TestHuman2UnusableBinNamesEveryLegNotRun: an unusable DSH_BIN is caught
+// before scenario.Bin records its own first-wins reason, so the row still names
+// all four legs as not run; a blank or usable DSH_BIN records nothing.
+func TestHuman2UnusableBinNamesEveryLegNotRun(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "dsh")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", "  ", file} {
+		if why := human2BinUnusable(p); why != "" {
+			t.Errorf("DSH_BIN=%q = %q, want none", p, why)
+		}
+	}
+	prefix := "not run (leg 1 sdk allow, leg 2 cancelled, leg 3 unavailable, leg 4 cli deny: setup: " + scenario.BinEnv + "="
+	for _, p := range []string{"relative/dsh", filepath.Join(dir, "missing"), dir} {
+		why := human2BinUnusable(p)
+		if got := human2NotRunReason(why); why == "" || !strings.HasPrefix(got, prefix) {
+			t.Errorf("DSH_BIN=%q reason = %q, want prefix %q", p, got, prefix)
+		}
+	}
 }
 
 // human2Unset records every leg as not run, naming the first unset input, so
