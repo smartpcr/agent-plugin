@@ -4,12 +4,15 @@ package e2e
 
 // The Stage 5.3 suite (implementation-plan Stage 5.3, impl.md step 22.2):
 // TC-21s, DH-E-HOST-1 in a real Chromium, and TC-22s, DH-E-API-2, with the dsh
-// this checkout builds. DH-E-API-2 runs on E5: the operator's second machine
-// and trusted TLS proxy when DSH_SCENARIO_HOST2_BROWSER and _PROXY are set
-// (bridged, bridge_test.go), else an E5 provisioned here (testdata/e5/e5.sh):
-// two network namespaces joined by a veth pair, one holding dsh, the scenario
-// and a prefix-stripping TLS proxy, the other a Chromium the scenario drives
-// over DevTools across that link. Either way the row must read passed.
+// this checkout builds. DH-E-API-2's acceptance runs only on E5, the operator's
+// second machine and trusted TLS proxy (DSH_SCENARIO_HOST2_BROWSER and _PROXY,
+// bridged, bridge_test.go); without them its row records "not run (E5 absent)"
+// (e2e-scenarios.md, M3-R-04) and acceptance stays open. Every run also makes a
+// local pre-check (testdata/e5/e5.sh): two network namespaces joined by a veth
+// pair, one holding dsh, the scenario and a prefix-stripping TLS proxy, the
+// other a Chromium driven over DevTools across that link. The pre-check must
+// pass, but it is recorded under evidence/pre-checks, never as an acceptance
+// row: namespaces on one machine are not a second machine.
 
 import (
 	"bytes"
@@ -29,6 +32,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -107,9 +111,12 @@ type s53Scenario struct {
 	restore  []func()
 	host1    *brgRun
 	host1Out string
-	api2     *brgRun
+	api2     *brgRun // DH-E-API-2's acceptance run: the operator's E5, else not run (E5 absent)
 	api2Out  string
-	e5       string // the provisioned E5's work directory, "" when provided
+	check    *brgRun // DH-E-API-2's local pre-check on the provisioned namespaces
+	checkOut string
+	lab      bool   // the operator provides E5
+	e5       string // the pre-check's work directory
 }
 
 func (s *s53Scenario) setenv(k, v string) {
@@ -324,11 +331,11 @@ func (s *s53Scenario) signedOut() error {
 	return errors.New("the DH-E-HOST-1 run never signed out")
 }
 
-// provideE5 is the operator's E5 when DSH_SCENARIO_HOST2_BROWSER and _PROXY are
-// set; else it provisions one here: a work directory holding testdata/e5 and a
-// fresh certificate pair for s53E5Name and s53E5Host, which e5.sh turns into the
-// two machines. Provisioning needs Linux, or WSL on Windows; without either the
-// step fails, it never skips.
+// provideE5 notes whether the operator provides E5 (DSH_SCENARIO_HOST2_BROWSER
+// and _PROXY both set) and provisions the local pre-check: a work directory
+// holding testdata/e5 and a fresh certificate pair for s53E5Name and s53E5Host,
+// which e5.sh turns into the two namespaces. The pre-check needs Linux, or WSL
+// on Windows; without either the step fails, it never skips.
 func (s *s53Scenario) provideE5() error {
 	provided := 0
 	for _, k := range s53E5 {
@@ -338,17 +345,17 @@ func (s *s53Scenario) provideE5() error {
 	}
 	switch provided {
 	case len(s53E5):
-		return nil
+		s.lab = true
 	case 0:
 	default:
 		return fmt.Errorf("E5 is half provided: set all of %s or none", strings.Join(s53E5, ", "))
 	}
 	if runtime.GOOS == "windows" {
 		if _, err := exec.LookPath("wsl"); err != nil {
-			return fmt.Errorf("provisioning E5 on Windows needs WSL: %w", err)
+			return fmt.Errorf("the namespace pre-check on Windows needs WSL: %w", err)
 		}
 	} else if runtime.GOOS != "linux" {
-		return fmt.Errorf("provisioning E5 needs Linux or WSL, not %s; provide %s", runtime.GOOS, strings.Join(s53E5, ", "))
+		return fmt.Errorf("the namespace pre-check needs Linux or WSL, not %s", runtime.GOOS)
 	}
 	dir, err := os.MkdirTemp("", "s53-e5-")
 	if err != nil {
@@ -413,23 +420,67 @@ func s53Pair(dir string) error {
 	return nil
 }
 
-// runAPI2 runs DH-E-API-2 on E5: bridged on the operator's, else through e5.sh.
+// runAPI2 runs DH-E-API-2's local pre-check, then its acceptance: bridged on
+// the operator's E5, else recorded "not run (E5 absent)".
 func (s *s53Scenario) runAPI2() error {
 	var err error
-	if s.e5 == "" {
-		s.api2, s.api2Out, err = s.bridge(s53API2, s53Admit)
-	} else {
-		s.api2, s.api2Out, err = s.runE5()
+	if s.check, s.checkOut, err = s.runE5(); s.check == nil || s.checkOut == "" {
+		return err
 	}
+	if !s.lab {
+		s.api2, s.api2Out, err = s.e5Absent()
+		return err
+	}
+	s.api2, s.api2Out, err = s.bridge(s53API2, s53Admit)
 	if s.api2 != nil && s.api2Out != "" {
 		return nil
 	}
 	return err
 }
 
-// runE5 runs DH-E-API-2 on the provisioned E5 and records the run as the
-// bridge does: a run file under the rows' root holding the command, the
-// environment, the verdict (brgRun.verdict), the row and the full output.
+// s53PreChecks holds the pre-check run files, beside evidence/runs and apart from it.
+var s53PreChecks = path.Join(path.Dir(brgRuns), "pre-checks")
+
+// s53Absent is the acceptance result without E5 (e2e-scenarios.md, M3-R-04).
+var s53Absent = "not run (E5 absent: " + strings.Join(s53E5, " and ") +
+	" unset; a namespace pre-check is not a second machine and is not acceptance)"
+
+// e5Absent records DH-E-API-2's acceptance run as not run, as the bridge
+// records a run that never reached its test: a run file under evidence/runs
+// holding the verdict, the reason and the row, and no output.
+func (s *s53Scenario) e5Absent() (*brgRun, string, error) {
+	repo, err := brgRepoRoot()
+	if err != nil {
+		return nil, "", err
+	}
+	r := &brgRun{ID: s53API2, Test: s53Admit, Tests: []string{s53Admit}, Passes: map[string]int{},
+		Variant: brgVariant(s53API2), Env: "-", Result: s53Absent}
+	if r.Evidence, err = brgEvidenceKind(filepath.Join(s.root, filepath.FromSlash(brgIndex)), s53API2); err != nil {
+		return nil, "", err
+	}
+	if r.Commit, _, err = brgCommit(filepath.Join(repo, "src", "harness")); err != nil {
+		return nil, "", err
+	}
+	name := brgRunName(s53API2, r.Variant, r.Commit)
+	r.File = filepath.Join(s.root, filepath.FromSlash(brgRuns), name)
+	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
+		r.ID, r.Variant, r.Evidence, r.Env, r.Commit, r.Result, name)
+	text := fmt.Sprintf("%s %s %s\ncommit: %s\ncommand: none (E5 absent)\nenvironment: none\nexit: not run\nresult: %s\nrow: %s\n"+
+		"\npre-check: %s (%s); it does not stand for this row\n", brgStage, r.ID, r.Test, r.Commit, r.Result, r.Row, s.check.Result, s.check.File)
+	if err := os.MkdirAll(filepath.Dir(r.File), 0o755); err != nil {
+		return r, "", err
+	}
+	if err := os.WriteFile(r.File, []byte(text), 0o644); err != nil {
+		return r, "", err
+	}
+	fmt.Println("row: " + r.Row)
+	return r, text, nil
+}
+
+// runE5 runs DH-E-API-2's local pre-check on the provisioned namespaces and
+// records it as the bridge records a run (command, environment, verdict, row,
+// full output), but under evidence/pre-checks with a pre-check row: it is
+// never an acceptance row.
 func (s *s53Scenario) runE5() (*brgRun, string, error) {
 	if s.root == "" {
 		return nil, "", errors.New("the DH-S-22 entry must decide where the rows go first")
@@ -447,20 +498,20 @@ func (s *s53Scenario) runE5() (*brgRun, string, error) {
 	if r.Commit, _, err = brgCommit(harness); err != nil {
 		return nil, "", err
 	}
-	path := func(p string) (string, error) { return p, nil }
+	wslPath := func(p string) (string, error) { return p, nil }
 	argv := []string{"bash"}
 	if runtime.GOOS == "windows" {
-		path = func(p string) (string, error) {
+		wslPath = func(p string) (string, error) {
 			out, err := exec.Command("wsl", "-e", "wslpath", "-a", p).Output()
 			return strings.TrimSpace(string(out)), err
 		}
 		argv = []string{"wsl", "-e", "bash"}
 	}
-	dir, err := path(s.e5)
+	dir, err := wslPath(s.e5)
 	if err != nil {
-		return nil, "", fmt.Errorf("the E5 work directory in WSL: %w", err)
+		return nil, "", fmt.Errorf("the pre-check work directory in WSL: %w", err)
 	}
-	src, err := path(harness)
+	src, err := wslPath(harness)
 	if err != nil {
 		return nil, "", fmt.Errorf("src/harness in WSL: %w", err)
 	}
@@ -483,18 +534,18 @@ func (s *s53Scenario) runE5() (*brgRun, string, error) {
 	output, evidence := r.read(stdout.Bytes())
 	r.Result = r.verdict(brgScenarios, output)
 	name := brgRunName(s53API2, r.Variant, r.Commit)
-	r.File = filepath.Join(s.root, filepath.FromSlash(brgRuns), name)
-	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
+	r.File = filepath.Join(s.root, filepath.FromSlash(s53PreChecks), name)
+	r.Row = fmt.Sprintf("| %s | %s | pre-check | local-only | %s | %s | %s | %s | evidence/pre-checks/%s |",
 		r.ID, r.Variant, r.Evidence, r.Env, r.Commit, r.Result, name)
 	exit := "0"
 	if r.Exit != nil {
 		exit = r.Exit.Error()
 	}
 	var doc strings.Builder
-	fmt.Fprintf(&doc, "%s %s %s\n", brgStage, r.ID, r.Test)
+	fmt.Fprintf(&doc, "%s %s %s: local pre-check, not acceptance (namespaces on one machine are not a second machine)\n", brgStage, r.ID, r.Test)
 	fmt.Fprintf(&doc, "commit: %s\n", r.Commit)
-	fmt.Fprintf(&doc, "command: %s %s/e5.sh (provisioned E5, test/e2e/harness-DSH-M3/testdata/e5)\n", strings.Join(argv, " "), dir)
-	fmt.Fprintf(&doc, "environment: %s, %s; a stand-in for E5, not the lab and not Windows: a host network namespace %s (dsh, scenario, TLS proxy) and a browser network namespace 10.9.0.2 (Chromium %s) of one Linux kernel, joined by one veth link\n",
+	fmt.Fprintf(&doc, "command: %s %s/e5.sh (namespace pre-check, test/e2e/harness-DSH-M3/testdata/e5)\n", strings.Join(argv, " "), dir)
+	fmt.Fprintf(&doc, "environment: %s, %s; not E5, not the lab and not Windows: a host network namespace %s (dsh, scenario, TLS proxy) and a browser network namespace 10.9.0.2 (Chromium %s) of one Linux kernel, joined by one veth link\n",
 		r.Env, kernel, s53E5Host, s53Chrome)
 	fmt.Fprintf(&doc, "exit: %s\nresult: %s\nrow: %s\n\nevidence:\n", exit, r.Result, r.Row)
 	for _, l := range evidence {
@@ -511,66 +562,142 @@ func (s *s53Scenario) runE5() (*brgRun, string, error) {
 	if err := os.WriteFile(r.File, []byte(text), 0o644); err != nil {
 		return r, "", err
 	}
-	fmt.Println("row: " + r.Row)
-	s53T.Logf("%s %s on the provisioned E5: %s (%s)", r.ID, r.Test, r.Result, r.File)
+	fmt.Println("pre-check row: " + r.Row)
+	s53T.Logf("%s %s local pre-check: %s (%s)", r.ID, r.Test, r.Result, r.File)
+	s53T.Logf("%s pre-check network log at each walk's submit:\n%s", r.ID, s53Walks(output))
 	return r, text, nil
 }
 
-func (s *s53Scenario) api2Row() error {
-	if s.api2 == nil {
-		return errors.New("DH-E-API-2 has not run")
+// s53Walks are the walk's network-log entries in out: each "walk:" line and
+// its deeper-indented continuation lines.
+func s53Walks(out string) string {
+	var b strings.Builder
+	indent := -1
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		depth := len(line) - len(trimmed)
+		if strings.Contains(line, ": walk: ") {
+			indent = depth
+			b.WriteString(trimmed + "\n")
+		} else if indent >= 0 && depth > indent && trimmed != "" {
+			b.WriteString("  " + trimmed + "\n")
+		} else {
+			indent = -1
+		}
 	}
-	if !s.api2.passed() {
-		return fmt.Errorf("on E5 the DH-E-API-2 row reads %q, want passed; the run's output is in %s:\n%s",
-			s.api2.Result, s.api2.File, s.api2Out)
+	return b.String()
+}
+
+// checkRow: the local pre-check passed and is recorded under
+// evidence/pre-checks with a pre-check row, never an acceptance row.
+func (s *s53Scenario) checkRow() error {
+	if s.check == nil {
+		return errors.New("DH-E-API-2's pre-check has not run")
+	}
+	if !s.check.passed() {
+		return fmt.Errorf("the DH-E-API-2 pre-check reads %q, want passed; its output is in %s:\n%s",
+			s.check.Result, s.check.File, s.checkOut)
+	}
+	rel, err := filepath.Rel(s.root, filepath.Dir(s.check.File))
+	if err != nil || filepath.ToSlash(rel) != s53PreChecks {
+		return fmt.Errorf("the pre-check is recorded in %s, want %s", s.check.File, s53PreChecks)
+	}
+	if !strings.Contains(s.check.Row, "| pre-check | local-only |") || strings.Contains(s.check.Row, "| acceptance |") {
+		return fmt.Errorf("the pre-check row %q is not a local-only pre-check row", s.check.Row)
 	}
 	return nil
 }
 
+// acceptRow: DH-E-API-2's acceptance row reads passed on the operator's E5;
+// without E5 it reads "not run (E5 absent)" whatever the pre-check did, and
+// acceptance stays open.
+func (s *s53Scenario) acceptRow() error {
+	if s.api2 == nil {
+		return errors.New("DH-E-API-2's acceptance has not been recorded")
+	}
+	if !strings.Contains(s.api2.Row, "| acceptance | required |") || !strings.Contains(s.api2Out, "row: "+s.api2.Row+"\n") {
+		return fmt.Errorf("DH-E-API-2's acceptance row %q is not recorded as one in its run file:\n%s", s.api2.Row, s.api2Out)
+	}
+	if s.lab {
+		if !s.api2.passed() {
+			return fmt.Errorf("on E5 the DH-E-API-2 row reads %q, want passed; the run's output is in %s:\n%s",
+				s.api2.Result, s.api2.File, s.api2Out)
+		}
+		return nil
+	}
+	if s.api2.Result != s53Absent || strings.Contains(s.api2Out, "result: passed") {
+		return fmt.Errorf("without E5 the DH-E-API-2 row reads %q, want %q:\n%s", s.api2.Result, s53Absent, s.api2Out)
+	}
+	s53T.Logf("DH-E-API-2 acceptance stays open: %s", s.api2.Result)
+	return nil
+}
+
+// runs are the outputs the behaviour steps read: the pre-check always, and the
+// acceptance run when E5 ran it.
+func (s *s53Scenario) runs() (map[string]string, error) {
+	if err := s.checkRow(); err != nil {
+		return nil, err
+	}
+	runs := map[string]string{"the pre-check": s.checkOut}
+	if s.lab {
+		if err := s.acceptRow(); err != nil {
+			return nil, err
+		}
+		runs["E5"] = s.api2Out
+	}
+	return runs, nil
+}
+
 // admitted: on two origins (the host's own and the proxy's) the second
-// machine's tokenless open in a fresh profile is refused with 401 or 403, and
+// browser's tokenless open in a fresh profile is refused with 401 or 403, and
 // a later open of the owner's link (launch.open) reaches the UI at that origin
 // with no token left in the address bar.
 func (s *s53Scenario) admitted() error {
-	if err := s.api2Row(); err != nil {
+	runs, err := s.runs()
+	if err != nil {
 		return err
 	}
-	steps := s53Steps(s.api2Out)
-	origins := map[string]bool{}
-	for i, st := range steps {
-		if st.name != "private" || strings.Contains(st.asked, "token=") || (st.status != 401 && st.status != 403) {
-			continue
-		}
-		for _, next := range steps[i+1:] {
-			if strings.Contains(next.asked, "token=") && next.status == 200 &&
-				!strings.Contains(next.at, "token=") && s53Origin(next.at) == s53Origin(st.at) {
-				origins[s53Origin(st.at)] = true
-				break
+	for run, out := range runs {
+		steps := s53Steps(out)
+		origins := map[string]bool{}
+		for i, st := range steps {
+			if st.name != "private" || strings.Contains(st.asked, "token=") || (st.status != 401 && st.status != 403) {
+				continue
+			}
+			for _, next := range steps[i+1:] {
+				if strings.Contains(next.asked, "token=") && next.status == 200 &&
+					!strings.Contains(next.at, "token=") && s53Origin(next.at) == s53Origin(st.at) {
+					origins[s53Origin(st.at)] = true
+					break
+				}
 			}
 		}
-	}
-	if len(origins) < 2 {
-		return fmt.Errorf("refused then admitted on %d origins (%v), want the host's and the proxy's:\n%s", len(origins), origins, s.api2Out)
+		if len(origins) < 2 {
+			return fmt.Errorf("%s: refused then admitted on %d origins (%v), want the host's and the proxy's:\n%s", run, len(origins), origins, out)
+		}
 	}
 	return nil
 }
 
 // forgery: each page of another origin, posted as the whole tab, ends on the
-// host's sign-out with 403 (the row's pass holds the web/forgery code it shows).
+// host's sign-out with 403 (the run's pass holds the web/forgery code it shows).
 func (s *s53Scenario) forgery() error {
-	if err := s.api2Row(); err != nil {
+	runs, err := s.runs()
+	if err != nil {
 		return err
 	}
-	pages := map[string]bool{}
-	for _, st := range s53Steps(s.api2Out) {
-		if st.name == "visit" && strings.HasSuffix(st.asked, "/top") && strings.HasSuffix(st.at, "/auth/sign-out") &&
-			st.status == 403 && s53Origin(st.asked) != s53Origin(st.at) {
-			pages[s53Origin(st.asked)] = true
+	for run, out := range runs {
+		pages := map[string]bool{}
+		for _, st := range s53Steps(out) {
+			if st.name == "visit" && strings.HasSuffix(st.asked, "/top") && strings.HasSuffix(st.at, "/auth/sign-out") &&
+				st.status == 403 && s53Origin(st.asked) != s53Origin(st.at) {
+				pages[s53Origin(st.asked)] = true
+			}
 		}
-	}
-	if len(pages) < 2 {
-		return fmt.Errorf("%d pages of other origins had their post refused 403 (%v), want the cross-site and the same-site page:\n%s",
-			len(pages), pages, s.api2Out)
+		if len(pages) < 2 {
+			return fmt.Errorf("%s: %d pages of other origins had their post refused 403 (%v), want the cross-site and the same-site page:\n%s",
+				run, len(pages), pages, out)
+		}
 	}
 	return nil
 }
@@ -591,11 +718,12 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_sign_i
 	ctx.Step(`^the printed link signed the browser in with no token left in the address bar$`, s.signedIn)
 	ctx.Step(`^the second dsh's fresh link opened the same host$`, s.sameHost)
 	ctx.Step(`^after sign-out "/" answers the host's sign-in refusal$`, s.signedOut)
-	ctx.Step(`^E5 is the operator's second machine and trusted TLS proxy when provided, else one provisioned here as two network namespaces joined by one link$`, s.provideE5)
-	ctx.Step(`^TestSecondMachineAdmittedOnlyAfterApproval runs for DH-E-API-2 on E5$`, s.runAPI2)
-	ctx.Step(`^the DH-E-API-2 row reads passed$`, s.api2Row)
-	ctx.Step(`^the second machine's tokenless open is refused with 401 or 403 and the owner's link reaches the shell, on the host and behind the proxy$`, s.admitted)
-	ctx.Step(`^a post from a page of another origin, cross-site and same-site, is refused 403 by the host$`, s.forgery)
+	ctx.Step(`^E5 is the operator's second machine and trusted TLS proxy when provided, and a local pre-check of two network namespaces joined by one link is provisioned here$`, s.provideE5)
+	ctx.Step(`^TestSecondMachineAdmittedOnlyAfterApproval runs for DH-E-API-2 as the pre-check and, when E5 is provided, on E5$`, s.runAPI2)
+	ctx.Step(`^the pre-check reads passed and is recorded under evidence/pre-checks, apart from the acceptance rows$`, s.checkRow)
+	ctx.Step(`^the DH-E-API-2 acceptance row reads passed on E5, else "not run \(E5 absent\)" whatever the pre-check did$`, s.acceptRow)
+	ctx.Step(`^on each run the second browser's tokenless open is refused with 401 or 403 and the owner's link reaches the shell, on the host and behind the proxy$`, s.admitted)
+	ctx.Step(`^on each run a post from a page of another origin, cross-site and same-site, is refused 403 by the host$`, s.forgery)
 }
 
 func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_sign_in_host_reuse_and_admission(t *testing.T) {

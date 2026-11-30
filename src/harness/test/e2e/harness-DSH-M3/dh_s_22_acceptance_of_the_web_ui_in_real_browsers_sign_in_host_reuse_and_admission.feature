@@ -7,9 +7,13 @@ Feature: Sign-in, host reuse and admission in a real browser (implementation-pla
   When the harness-gate DH-S-22 entry holds, the rows go to the story's
   evidence/runs directory; before it holds (M3-DEC-1) the refusal is asserted
   and the rows go to a scratch tree, so they are never taken for evidence.
-  TC-22s runs on E5 (architecture.md sec. 5.3): the operator's second machine
-  and trusted TLS proxy when DSH_SCENARIO_HOST2_BROWSER and _PROXY are set,
-  else one provisioned here by testdata/e5/e5.sh (Linux, or WSL on Windows).
+  TC-22s acceptance runs only on E5 (architecture.md sec. 5.3), the operator's
+  second machine and trusted TLS proxy (DSH_SCENARIO_HOST2_BROWSER and _PROXY);
+  without them its row records "not run (E5 absent)" (M3-R-04) and acceptance
+  stays open. Every run also makes a local pre-check, two network namespaces
+  on this machine (testdata/e5/e5.sh; Linux, or WSL on Windows). The pre-check
+  must pass but is recorded under evidence/pre-checks: it is not a second
+  machine and never stands for the acceptance row.
 
   Background:
     Given the browser preflight passes
@@ -23,8 +27,9 @@ Feature: Sign-in, host reuse and admission in a real browser (implementation-pla
     And after sign-out "/" answers the host's sign-in refusal
 
   Scenario: Second machine admitted only after approval
-    Given E5 is the operator's second machine and trusted TLS proxy when provided, else one provisioned here as two network namespaces joined by one link
-    When TestSecondMachineAdmittedOnlyAfterApproval runs for DH-E-API-2 on E5
-    Then the DH-E-API-2 row reads passed
-    And the second machine's tokenless open is refused with 401 or 403 and the owner's link reaches the shell, on the host and behind the proxy
-    And a post from a page of another origin, cross-site and same-site, is refused 403 by the host
+    Given E5 is the operator's second machine and trusted TLS proxy when provided, and a local pre-check of two network namespaces joined by one link is provisioned here
+    When TestSecondMachineAdmittedOnlyAfterApproval runs for DH-E-API-2 as the pre-check and, when E5 is provided, on E5
+    Then the pre-check reads passed and is recorded under evidence/pre-checks, apart from the acceptance rows
+    And the DH-E-API-2 acceptance row reads passed on E5, else "not run (E5 absent)" whatever the pre-check did
+    And on each run the second browser's tokenless open is refused with 401 or 403 and the owner's link reaches the shell, on the host and behind the proxy
+    And on each run a post from a page of another origin, cross-site and same-site, is refused 403 by the host

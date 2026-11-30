@@ -192,9 +192,18 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 		// A submission navigates the tab and aborts what the page still has in
 		// flight (its event stream, a late script), so it waits for the page's
 		// requests to be answered; off loopback they often are not by load.
-		if !settled(nb, from, 15*time.Second) {
+		start := time.Now()
+		ok := settled(nb, from, 15*time.Second)
+		if !ok {
 			t.Logf("walk: %s still had requests in flight after 15s", url)
 		}
+		// The network log at submit time, so a later status 0 can be told
+		// apart: answered here and aborted by the submission, or never answered.
+		var log strings.Builder
+		for _, r := range nb.Evidence().Requests[from:] {
+			fmt.Fprintf(&log, "\n  %s %s %d %s %q", r.Method, r.URL, r.Status, r.Protocol, r.Failed)
+		}
+		t.Logf("walk: %s settled=%v after %s; requests at submit:%s", url, ok, time.Since(start).Round(time.Millisecond), log.String())
 		if _, err := browser.Eval[bool](nb, chromiumSubmit); err != nil {
 			t.Errorf("walk: submitting a form on %s: %v", url, err)
 		}
