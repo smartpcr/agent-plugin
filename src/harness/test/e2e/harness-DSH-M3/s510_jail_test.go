@@ -74,6 +74,8 @@ func s510LinuxShell(script string) (string, error) {
 	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	// An orphan still holding the output pipe must not hang the suite.
+	cmd.WaitDelay = 10 * time.Second
 	err := cmd.Run()
 	return strings.ReplaceAll(out.String(), "\r\n", "\n"), err
 }
@@ -189,9 +191,11 @@ func (s *s510Scenario) jailControls() error {
 	sock := fmt.Sprintf("/tmp/s510-ctl-%d-%d.sock", os.Getpid(), time.Now().UnixNano())
 	proxy := "127.0.0.1:" + strconv.Itoa(port)
 	probe := fmt.Sprintf("'%s' probe -direct %s -udp 1.1.1.1:53 -lookup %s", lj, direct, host)
-	inner := fmt.Sprintf("'%s' -listen %s -log '%s/rec.log' -gateway %s & sleep 1; %s -proxy %s -via %s -denied %s; kill $!",
+	inner := fmt.Sprintf("'%s' -listen %s -log '%s/rec.log' -gateway %s & sleep 1; %s -proxy %s -via %s -denied %s; kill \\$!",
 		lr, proxy, ld, sock, probe, proxy, via, s510Denied)
-	script := fmt.Sprintf("%s; echo ---; '%s' run -gateway %s -log '%s/gw.log' -allow %s -- sh -c \"%s\"; rm -f %s",
+	// inner sits in double quotes, so the outer sh must not expand its $!;
+	// the run's status is kept so a failed kill is not hidden behind rm.
+	script := fmt.Sprintf("%s; echo ---; '%s' run -gateway %s -log '%s/gw.log' -allow %s -- sh -c \"%s\"; rc=$?; rm -f %s; exit $rc",
 		probe, lj, sock, ld, strings.Join(s510Run.allowed, ","), inner, sock)
 	out, err := s510LinuxShell(script)
 	s510T.Logf("the jail's controls:\n%s", out)
