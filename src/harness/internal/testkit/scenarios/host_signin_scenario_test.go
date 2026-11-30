@@ -25,14 +25,15 @@ import (
 // 127.0.0.1,
 // When (1) dsh runs and Chromium opens the link it prints; (2) the page is
 // reloaded and the printed URL pasted into a private window; (3) dsh runs again
-// and Chromium opens the link the host prints for it; (4) the host restarts and
+// and Chromium opens the fresh link the running host prints for it; (4) the host restarts and
 // the page reloads; (5) the second server's page submits its form and fetches a
 // UI page, and the UI is loaded through the extra host name; (6) one browser
 // signs out through the page; (7) the second server at 127.0.0.1 records the
 // cookies it receives,
 // Then (1) the UI shows with no token in the address bar or history; (2) the reload
-// works and the pasted URL is refused; (3) a new tab opens on the same host, no
-// second listener exists and the second process exits zero; (4) the page loads
+// works and the pasted URL is refused; (3) the second process exits zero, the
+// running host prints a link different from the first that answers 200 on the
+// same origin, and no second listener exists; (4) the page loads
 // without a new token; (5) all three are refused with 403; (6) only that browser is
 // signed out; (7) the cookies are logged as the answer to host-telemetry.md sec. 10
 // item 2, not a pass or fail.
@@ -72,19 +73,22 @@ func TestBrowserSignInReuseAndOtherOrigins(t *testing.T) {
 				t.Errorf("(2) the pasted link answered %d in a private window, want it refused", s.Status)
 			}
 
-			// (3) A second dsh asks the running host for a new tab and exits zero; the
-			// host prints that link (open: false) and Chromium opens it in a new tab.
+			// (3) A second dsh asks the running host for a link and exits zero; the
+			// running host (open: false) prints a fresh link, which signs in on the
+			// same origin. The scenario opens that link itself, so the tab count
+			// proves nothing and is not checked.
 			rec := oneRecord(t, root)
-			before := step("tabs", "")
 			second := runDsh(t, time.Minute, []string{"DSH_HOME=" + root}, bin,
 				append([]string{"--home", root}, needList(t, webArgsEnv, "arguments starting a listening host")...)...)
 			if second.code != 0 {
 				t.Errorf("(3) the second dsh exited %d, want 0:\n%s%s", second.code, second.stdout, second.stderr)
 			}
-			step("open", h.nextLink(t, h.link))
-			after := step("tabs", "")
-			if len(after.Tabs) != len(before.Tabs)+1 || !strings.HasPrefix(after.Tabs[len(after.Tabs)-1], origin) {
-				t.Errorf("(3) tabs went from %v to %v, want one more on %s", before.Tabs, after.Tabs, origin)
+			next := h.nextLink(t, h.link)
+			if next == h.link {
+				t.Errorf("(3) the running host printed the used link %s again, want a fresh one", next)
+			}
+			if s := step("open", next); s.Status != http.StatusOK || !strings.HasPrefix(s.URL, origin) {
+				t.Errorf("(3) the fresh link answered %s %d, want the UI at %s", s.URL, s.Status, origin)
 			}
 			if again := oneRecord(t, root); again.PID != rec.PID || again.Origin != rec.Origin {
 				t.Errorf("(3) the runtime record changed from %+v to %+v: a second listener", rec, again)
