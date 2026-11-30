@@ -245,8 +245,8 @@ func (w *ssWorld) bothArePrivate() error {
 func (w *ssWorld) aWidenedDirRefuses(rel, reason string) error {
 	widen.Dir(ssT, filepath.Join(w.h.Root(), rel))
 	err := home.Check(w.h)
-	if string(herr.Kind(err)) != reason {
-		return fmt.Errorf("home.Check with a widened %s = %v, want %s", rel, err, reason)
+	if string(herr.Kind(err)) != reason || !strings.Contains(err.Error(), rel+"/") {
+		return fmt.Errorf("home.Check with a widened %s = %v, want %s naming %s/", rel, err, reason, rel)
 	}
 	return nil
 }
