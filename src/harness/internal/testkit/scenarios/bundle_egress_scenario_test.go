@@ -3,6 +3,9 @@
 package scenarios
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	neturl "net/url"
@@ -14,6 +17,7 @@ import (
 	//lint:ignore scenarioimport the web profile's page resource log is the browser lane driver's evidence (impl.md Stage 5.1); it reaches no product internals
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
 )
 
@@ -45,7 +49,10 @@ import (
 // web profile's browser (C86): it signs in through the printed link, starts a
 // session in the workspace, sends the prompt in the composer and waits until
 // the turn settles with the shell tool's card finished and its output (not the
-// answer's text) holding the marker (webTurn.shellRan). Chromium itself is not behind the proxy: its requests go to the
+// answer's text) holding the marker (webTurn.shellRan). The headless run
+// (--json) and the sdk Run pass only when their stored events hold a shell
+// tool/call whose tool/result is no error and holds the marker (shellCallRan):
+// the headless session's whole history, the sdk run's [FirstSeq, LastSeq]. Chromium itself is not behind the proxy: its requests go to the
 // loopback host only, and the host's own egress is what the log records. Every
 // URL the failure output prints has its token parameter redacted
 // (storageRedact): the launch link carries the sign-in credential.
@@ -95,8 +102,12 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 			t.Logf("page resource log (launch tokens redacted):\n%s", resourceLog)
 		}
 
-		if r := dshIn(t, s, 10*time.Minute, env, "headless", prompt); r.code != 0 {
+		if r := dshIn(t, s, 10*time.Minute, env, "headless", "--json", prompt); r.code != 0 {
 			t.Errorf("headless: exit %d:\n%s", r.code, r.stderr)
+		} else if job, ok := headlessSession(r.stdout); !ok {
+			t.Errorf("headless: the last --json line is not a run/result naming its session:\n%s", r.stdout)
+		} else if why := shellCallRan(storedHistory(t, s, s.Home, job), "bundle3"); why != "" {
+			t.Errorf("headless: session %s: %s", job, why)
 		}
 
 		ctx := s.Context()
@@ -105,11 +116,18 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 			t.Fatalf("sdk: %v", err)
 		}
 		sess, err := c.Create(ctx, sdk.CreateOptions{Cwd: s.Workspace})
+		var run sdk.RunResult
 		if err == nil {
-			_, err = sess.Run(ctx, sdk.Input{Text: prompt})
+			run, err = sess.Run(ctx, sdk.Input{Text: prompt})
+		}
+		var evs []protocol.Event
+		if err == nil {
+			evs, err = sessionEvents(ctx, sess)
 		}
 		if err != nil {
 			t.Errorf("sdk: the prompt failed: %v", err)
+		} else if why := shellCallRan(inRun(evs, run.FirstSeq, run.LastSeq), "bundle3"); why != "" {
+			t.Errorf("sdk: run %s: %s", run.MessageID, why)
 		}
 		if err := c.Close(ctx); err != nil {
 			t.Errorf("sdk: close: %v", err)
@@ -209,6 +227,85 @@ func egressAllowed(host string, allowed []string) bool {
 		}
 	}
 	return false
+}
+
+// headlessSession is the session the run/result line, the last line of a dsh
+// headless --json run's stdout, names (headlessResult); false when there is none.
+func headlessSession(stdout string) (string, bool) {
+	var r headlessResult
+	if json.Unmarshal([]byte(lastLine(stdout)), &r) != nil || r.Type != "run/result" || r.Session == "" {
+		return "", false
+	}
+	return r.Session, true
+}
+
+// sessionEvents reads every stored event of sess from seq 0, page by page.
+func sessionEvents(ctx context.Context, sess *sdk.Session) ([]protocol.Event, error) {
+	var evs []protocol.Event
+	for after := int64(-1); ; {
+		page, err := sess.History(ctx, after, 1000)
+		if err != nil {
+			return evs, err
+		}
+		if len(page) == 0 {
+			return evs, nil
+		}
+		evs = append(evs, page...)
+		after = page[len(page)-1].Seq
+	}
+}
+
+// shellCallRan judges a run's stored events: "" when they hold a shell
+// tool/call whose tool/result is no error and holds marker, else a failure
+// naming the calls seen. Only the tool's result counts, never the call's
+// arguments (which hold the command) or the answer's text.
+func shellCallRan(evs []protocol.Event, marker string) string {
+	type call struct {
+		id, name      string
+		called, done  bool
+		isError, hold bool
+	}
+	byID := map[string]*call{}
+	var order []*call
+	for _, e := range ofType(evs, "tool/call", "tool/result") {
+		var p struct {
+			CallID  string `json:"call_id"`
+			Name    string `json:"name"`
+			IsError bool   `json:"is_error"`
+		}
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return fmt.Sprintf("event %d %s does not decode: %v", e.Seq, e.Type, err)
+		}
+		c := byID[p.CallID]
+		if c == nil {
+			c = &call{id: p.CallID}
+			byID[p.CallID] = c
+			order = append(order, c)
+		}
+		if e.Type == "tool/call" {
+			c.name, c.called = p.Name, true
+		} else {
+			c.done, c.isError, c.hold = true, p.IsError, bytes.Contains(e.Data, []byte(marker))
+		}
+	}
+	var seen []string
+	for _, c := range order {
+		if c.name == "shell" && c.called && c.done && !c.isError && c.hold {
+			return ""
+		}
+		state := "no result"
+		switch {
+		case c.done && c.isError:
+			state = "error"
+		case c.done:
+			state = "finished"
+		}
+		seen = append(seen, fmt.Sprintf("%s %s (%s)", c.id, c.name, state))
+	}
+	if len(seen) == 0 {
+		return fmt.Sprintf("the run called no tool: no finished shell call printing %q", marker)
+	}
+	return fmt.Sprintf("no finished shell call printing %q; tool calls: %s", marker, strings.Join(seen, ", "))
 }
 
 // localSchemes are URL schemes whose resources the page makes itself, with no
