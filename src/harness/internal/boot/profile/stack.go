@@ -147,11 +147,7 @@ func Stack(def Definition, src Sources) ([]loader.Layer, []loader.Issue, error) 
 		return nil, nil, err
 	}
 	var issues []loader.Issue
-	file := func(label, p string, optional, writable bool) error {
-		data, err := read(p)
-		if err != nil && !(optional && errors.Is(err, fs.ErrNotExist)) {
-			return herr.Wrap(ReasonBadLayer, err, "read layer "+p)
-		}
+	add := func(label, p string, data []byte, writable bool) error {
 		layer, found, err := ParseLayer(label, p, data)
 		if err != nil {
 			return herr.Wrap(ReasonBadLayer, err, "layer "+p)
@@ -160,6 +156,26 @@ func Stack(def Definition, src Sources) ([]loader.Layer, []loader.Issue, error) 
 		layers = append(layers, layer)
 		issues = append(issues, found...)
 		return nil
+	}
+	file := func(label, p string, optional, writable bool) error {
+		data, err := read(p)
+		if err != nil && !(optional && errors.Is(err, fs.ErrNotExist)) {
+			return herr.Wrap(ReasonBadLayer, err, "read layer "+p)
+		}
+		return add(label, p, data, writable)
+	}
+	if testkitBundle != "" {
+		// Only an absent bundle is no layer; any other read failure is the launch's.
+		p := filepath.Join(filepath.Dir(UserLayerPath(src.Home)), testkitBundle)
+		switch data, err := read(p); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, nil, herr.Wrap(ReasonBadLayer, err, "read layer "+p)
+		default:
+			if err := add(TestkitLabel, p, data, false); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	if err := file(ProfileLabel, LayerPath(src.Home, def.Name), true, true); err != nil {
 		return nil, nil, err
@@ -179,6 +195,14 @@ func Stack(def Definition, src Sources) ([]loader.Layer, []loader.Issue, error) 
 	launcher := loader.Layer{Label: LauncherLabel, Ops: append(ops, src.Launcher...)}
 	return append(layers, launcher), issues, nil
 }
+
+// testkitBundle is the file in the home's config directory a testhook build adds,
+// when it exists, as the last bundle layer (testkit/probe.BundleFile); "" in a
+// release build.
+var testkitBundle string
+
+// TestkitLabel is the label of the testkit bundle layer.
+const TestkitLabel = BundleLabel + "testkit"
 
 // BundleLayers returns the embedded bundle layers of def, in its order.
 func BundleLayers(def Definition) ([]loader.Layer, error) {

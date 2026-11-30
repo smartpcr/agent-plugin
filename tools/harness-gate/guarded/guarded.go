@@ -202,6 +202,7 @@ var SignIn = map[string]acceptance.Credential{
 // the client signed in; the preflight shows the route answers.
 var RoutePreflight = map[string]string{
 	"DH-E-STORAGE-1": "claude-code",
+	"DH-E-HUMAN-2":   "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

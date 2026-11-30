@@ -144,6 +144,10 @@ type State struct {
 	reloads atomic.Pointer[config.Service]
 }
 
+// testkitControl, set only in a testhook build (testkit_testhook.go), starts the
+// launch's test control once it is ready.
+var testkitControl func(ctx context.Context, s *State)
+
 // OnRelease registers a function Run calls when it returns, last registered first.
 func (s *State) OnRelease(f func()) { s.release = append(s.release, f) }
 
@@ -259,6 +263,9 @@ func Run(ctx context.Context, o Options) (status int) {
 	}
 	// The layer watch runs from readiness; shutdown stops it first.
 	s.startReload(ctx)
+	if testkitControl != nil {
+		testkitControl(ctx, s)
+	}
 	// Step 9: run until the first stop.
 	select {
 	case <-s.App.Stopping():

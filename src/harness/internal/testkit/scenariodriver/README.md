@@ -70,6 +70,14 @@ STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
 (`spill/`). It appends the matching image-part and spilled tool/result events
 through the SQLite writer.
 
+## HUMAN-2 verbs (DH-E-HUMAN-2, `tools/harness-gate/inputs/guarded-dh-s-21.env`)
+
+| Verb | Flags | Does |
+|---|---|---|
+| `human2-sdk` | `--home`, `--events`, `--control`, `--workspace`, `--marks`, `--route`, `--model`, `--bin` (default `$DSH_BIN`), `--text` | Writes the empty home's layers (`Human2Layers`, checked against the testhook catalogue by `human2_catalog_test.go`): the user layer inserts `llm.claude-code` with `--model`, `human.secrets`, `tools.testkit-mark` over `--marks` and `tools.testkit-ask` asking before `testkit_mark`; the headless profile layer selects that route and model. Starts `dsh --profile sdk` on the home and creates a session (`Human2Create`: no permission preset, which the SDK carrier does not serve; the policy alone asks) in `--workspace` whose one tool, `testkit_mark`, always asks; its body first appends its call id as one line to `--marks`. Replies follow the turn, not the approval count (`Human2Turns`): turn 1's first approval is answered `allowed-once` once `<control>/allow` exists; turn 2's first gets no reply; any other approval (a second in one turn) is recorded `unexpected` and rejected at once. Once `<control>/stop` exists, turn 2 is cancelled and the session closed. Appends one JSON line per fact to `--events`, each in a single write: `session`, an `asked` per approval (`session`, `call`, `interaction`, `turn`), an `unexpected` per approval outside that plan, and a `decided` per answer it gave |
+| `human2-web` | `--page` (the `dsh web` launch link), `--interaction`; the Chromium is `$DSH_BROWSER`'s | Opens the link in headless Chromium (`testkit/browser`). From the page, it posts `interaction.answer` `allowed-once` with the page's form token, asking for JSON in English. Prints `{"status":N,"code":C,"detail":D}`: `code` is the interaction code (`interaction/not-yours`, `/unknown`, `/settled`) only when the status and the Problem's catalogue detail both match that refusal (`ClassifyHuman2Answer`), empty otherwise. Exits 1 unless the status is 2xx |
+| `human2-log` | `--home`, `--session` | Prints `{"decisions":[{call,outcome,channel}...]}`, every `approval/decided` of the session's log in order. Whether a body ran is the `--marks` file's |
+
 ## State files
 
 Everything the driver keeps sits beside the home, never inside it, in
