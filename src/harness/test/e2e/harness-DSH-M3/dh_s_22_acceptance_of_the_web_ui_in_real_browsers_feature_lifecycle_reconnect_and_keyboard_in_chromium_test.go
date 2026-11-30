@@ -63,46 +63,68 @@ type s56Scenario struct {
 	outs map[string]string
 }
 
-// entry runs harness-gate entry --story harness:DSH-M3 --stage DH-S-22 over
-// this checkout. When it holds, the rows are the story's evidence; when it is
-// refused (M3-DEC-1) the refusal must be the gate's own non-zero exit naming
-// its cause, and the rows go to a scratch tree holding a copy of the index.
+// entry runs harness-gate entry --story harness:DSH-M3 --stage DH-S-22 over the
+// tree -root names (this checkout by default), as s22Run does. Only an entry
+// that holds lets a row run, and its rows go to that tree as the story's
+// evidence. A refusal fails the step with the gate's own output, so no browser
+// run precedes the entry (M3-DEC-1) and none is recorded anywhere else.
 func (s *s56Scenario) entry() error {
 	if err := s.pre.require(); err != nil {
 		return err
 	}
 	s56Entry.once.Do(func() {
-		err := s22Entry(s56T, s.repo)
+		root := *brgRootFlag
+		if root == "" {
+			root = s.repo
+		}
+		err := s22Entry(s56T, root)
 		var refused *brgRefused
 		switch {
 		case err == nil:
-			s56Entry.root = s.repo
-			return
-		case !errors.As(err, &refused):
+			s56Entry.root = root
+		case errors.As(err, &refused):
+			s56Entry.err = fmt.Errorf("NOT RUN: the DH-S-22 entry does not hold, and no Stage 5.6 row runs before it does (M3-DEC-1): %w", err)
+		default:
 			s56Entry.err = fmt.Errorf("the DH-S-22 entry could not be evaluated: %w", err)
-			return
-		case refused.Code == 0 || !strings.Contains(refused.Stdout+refused.Stderr, "DH-S-22 entry"):
-			s56Entry.err = fmt.Errorf("the DH-S-22 entry was refused without naming its cause: %w", err)
-			return
 		}
-		s56T.Logf("the DH-S-22 entry does not hold yet (M3-DEC-1); rows go to a scratch tree")
-		root, err := os.MkdirTemp("", "s56-root-")
-		if err != nil {
-			s56Entry.err = err
-			return
-		}
-		s56T.Cleanup(func() { _ = os.RemoveAll(root) })
-		index, err := os.ReadFile(filepath.Join(s.repo, filepath.FromSlash(brgIndex)))
-		if err == nil {
-			dst := filepath.Join(root, filepath.FromSlash(brgIndex))
-			if err = os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
-				err = os.WriteFile(dst, index, 0o644)
-			}
-		}
-		s56Entry.root, s56Entry.err = root, err
 	})
 	s.root = s56Entry.root
 	return s56Entry.err
+}
+
+// s56Written are the run files this suite wrote into the tree. They are
+// untracked, so the next bridge run would read the tree as dirty; s56Aside
+// moves them aside while it runs.
+var s56Written []string
+
+// s56MoveAside takes this suite's earlier run files out of the tree and returns a
+// restore that puts back each one the new run did not rewrite. Any other change
+// still marks the run "+dirty".
+func s56MoveAside() (restore func() error, err error) {
+	held := map[string][]byte{}
+	restore = func() error {
+		var errs []error
+		for p, b := range held {
+			if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, os.WriteFile(p, b, 0o644))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	for _, p := range s56Written {
+		b, rerr := os.ReadFile(p)
+		if errors.Is(rerr, os.ErrNotExist) {
+			continue
+		}
+		if rerr == nil {
+			held[p] = b
+			rerr = os.Remove(p)
+		}
+		if rerr != nil {
+			return nil, errors.Join(fmt.Errorf("moving the suite's run file %s aside: %w", p, rerr), restore())
+		}
+	}
+	return restore, nil
 }
 
 // source checks that file (under src/harness) holds every want.
@@ -136,13 +158,23 @@ func (s *s56Scenario) keysOnly() error {
 // bridge runs test for id and keeps its run file's text.
 func (s *s56Scenario) bridge(test, id string) error {
 	if s.root == "" {
-		return errors.New("the DH-S-22 entry must decide where the rows go first")
+		return errors.New("NOT RUN: the DH-S-22 entry must hold before a row runs (M3-DEC-1)")
 	}
 	if err := s.source(s56Source, "//dsh:scenario "+id+"\nfunc "+test+"("); err != nil {
 		return err
 	}
 	b := &brgBridge{harness: filepath.Join(s.repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout}
+	restore, err := s56MoveAside()
+	if err != nil {
+		return err
+	}
 	r, err := b.run(s56T, id, test)
+	if rerr := restore(); rerr != nil {
+		return rerr
+	}
+	if r != nil && r.File != "" {
+		s56Written = append(s56Written, r.File)
+	}
 	if r == nil {
 		return fmt.Errorf("the bridge did not run %s %s: %v", id, test, err)
 	}
@@ -304,7 +336,7 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_featur
 		return c, err
 	})
 	ctx.Step(s22PreflightRe, func(c context.Context) error { return s.pre.step(s56T)(c) })
-	ctx.Step(`^the DH-S-22 entry decides where the Stage 5\.6 rows are recorded$`, s.entry)
+	ctx.Step(`^the DH-S-22 entry holds before any Stage 5\.6 row runs$`, s.entry)
 	ctx.Step(`^a test feature contributing a nav item and an island$`, s.feature)
 	ctx.Step(`^a 1600 px Chromium window on a long replay session with #main at scrollTop 1200, the aside at 420 px and nav on its 56 px rail$`, s.layoutInputs)
 	ctx.Step(`^the driver sending keys only$`, s.keysOnly)

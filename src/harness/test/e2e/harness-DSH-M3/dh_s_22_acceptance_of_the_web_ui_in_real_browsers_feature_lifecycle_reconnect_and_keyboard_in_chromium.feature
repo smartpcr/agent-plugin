@@ -4,15 +4,16 @@ Feature: Feature lifecycle, reconnect and keyboard in Chromium (implementation-p
   impl.md step 22.6. The suite drives the scenario package through the bridge
   (bridge_test.go) against the dsh built from this checkout (testhook build),
   the replay model and a real Chromium (DSH_BROWSER, else the machine's Chrome;
-  the preflight fails, never skips). When the harness-gate DH-S-22 entry holds,
-  the rows go to the story's evidence/runs directory; before it holds
-  (M3-DEC-1) the refusal is asserted and the rows go to a scratch tree, so they
-  are never taken for evidence. Every value is read back from the run file the
-  bridge wrote, not only from the scenario's verdict.
+  the preflight fails, never skips). Per M3-DEC-1 no row runs before
+  "harness-gate entry --story harness:DSH-M3 --stage DH-S-22" exits 0 over the
+  tree -root names (this checkout by default): a refusal fails the Background
+  with the gate's output, and no browser run starts. Once the entry holds, the
+  rows go to that tree's evidence/runs directory. Every value is read back from
+  the run file the bridge wrote, not only from the scenario's verdict.
 
   Background:
     Given the browser preflight passes
-    And the DH-S-22 entry decides where the Stage 5.6 rows are recorded
+    And the DH-S-22 entry holds before any Stage 5.6 row runs
 
   Scenario: Feature leaves and returns live
     Given a test feature contributing a nav item and an island
