@@ -362,23 +362,30 @@ func (s *s511Scenario) itemResultsOf(row string) error {
 }
 
 // s511Rows are the fourteen 22.12 legs in the record's form (s22Row): each
-// [firefox] leg reads firefox(id), each [safari] leg safari(id).
-func s511Rows(firefox, safari func(id string) string) string {
+// [firefox] leg reads firefox(id), each [safari] leg safari(id). Each leg's
+// evidence kind is read from the fixture tree's acceptance index with
+// brgEvidenceKind, as the recorder (s22Record) does.
+func (s *s511Scenario) s511Rows(firefox, safari func(id string) string) (string, error) {
+	index := filepath.Join(s.repo, "tools", "harness-gate", filepath.FromSlash(s511Fixture), filepath.FromSlash(brgIndex))
+	kinds := map[string]string{}
+	for _, id := range s22Step12Rows {
+		kind, err := brgEvidenceKind(index, id)
+		if err != nil {
+			return "", fmt.Errorf("the evidence kind of %s in %s: %w", id, index, err)
+		}
+		kinds[id] = kind
+	}
 	var b strings.Builder
 	for _, v := range []struct {
 		variant string
 		result  func(string) string
 	}{{"firefox", firefox}, {"safari", safari}} {
 		for _, id := range s22Step12Rows {
-			kind := "replay"
-			if id == "DH-E-UIKIT-5" {
-				kind = "no-model"
-			}
 			name := fmt.Sprintf("%s-%s-%s-%s.txt", brgStage, id, v.variant, s511Commit)
-			b.WriteString(s22Row(id, v.variant, kind, "windows/amd64", s511Commit, v.result(id), name) + "\n")
+			b.WriteString(s22Row(id, v.variant, kinds[id], "windows/amd64", s511Commit, v.result(id), name) + "\n")
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 func s511Each(result string) func(string) string { return func(string) string { return result } }
@@ -453,7 +460,11 @@ func (s *s511Scenario) whenReady(cmdline string) error {
 	if len(s.walks) != len(s22Step12Rows) {
 		return errors.New("the fixture walks have not been recorded")
 	}
-	j, err := s.s511Ready(s511Rows(s.walkOf, s511Each(s511Safari)))
+	rows, err := s.s511Rows(s.walkOf, s511Each(s511Safari))
+	if err != nil {
+		return err
+	}
+	j, err := s.s511Ready(rows)
 	if err != nil {
 		return err
 	}
@@ -532,7 +543,11 @@ func (s *s511Scenario) golden(rel string) error {
 }
 
 func (s *s511Scenario) passedCloses() error {
-	j, err := s.s511Ready(s511Rows(s511Each("passed"), s511Each("passed")))
+	rows, err := s.s511Rows(s511Each("passed"), s511Each("passed"))
+	if err != nil {
+		return err
+	}
+	j, err := s.s511Ready(rows)
 	if err != nil {
 		return err
 	}
