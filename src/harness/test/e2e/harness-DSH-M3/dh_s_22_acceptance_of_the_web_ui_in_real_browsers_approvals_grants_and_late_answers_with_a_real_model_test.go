@@ -69,7 +69,7 @@ func s59Defaults() map[string]string {
 		"DSH_SCENARIO_PREFLIGHT_PROMPT": "Reply with the word ready and use no tool.",
 		"DSH_SCENARIO_HUMAN6_LAYER": `[{insert: [{id: claude, name: llm.claude-code, config: {models: ["{model}"]}}, {id: human.secrets, name: human.secrets}]}, ` +
 			`{id: host.conversation, name: host.conversation, merge: {route: "{route}", models: ["{model}"]}}, ` +
-			`{id: preset.standard, name: agent.preset, merge: {children: {fs.tools: {}}}}, ` +
+			`{id: preset.standard, name: agent.preset, merge: {children: {fs.tools: {}, tool.ask-user: {}}}}, ` +
 			`{id: sandbox.policy, name: sandbox.policy, merge: {defaultMode: workspace-write}}]`,
 		"DSH_SCENARIO_HUMAN6_BOUND":  "2m",
 		"DSH_SCENARIO_HUMAN1_PROMPT": "Use your file write tool to write the single word hello to the file {path}. Do nothing else.",
@@ -77,19 +77,8 @@ func s59Defaults() map[string]string {
 		"DSH_SCENARIO_HUMAN6_PROMPT": "Call the ask_user_question tool once to ask me which colour I prefer, with a timeout of 10 seconds. " +
 			"When it returns, reply with the answer in one sentence and stop.",
 		"DSH_SCENARIO_HUMAN2_LOG": s59Driver + ` human2-log --home "{home}" --session {session}`,
-		// The driver has no human6-log verb (impl.md step 22.9 names it): the
-		// default fails naming the gap rather than inventing the log facts.
-		"DSH_SCENARIO_HUMAN6_LOG": s59Missing("DSH_SCENARIO_HUMAN6_LOG: " + s59Driver + " has no human6-log verb"),
+		"DSH_SCENARIO_HUMAN6_LOG": s59Driver + ` human6-log --home "{home}" --session {session}`,
 	}
-}
-
-// s59Missing is a command line of the platform shell that prints msg to stderr
-// and exits 2.
-func s59Missing(msg string) string {
-	if runtime.GOOS == "windows" {
-		return "echo " + msg + " 1>&2 & exit /b 2"
-	}
-	return `echo "` + msg + `" >&2; exit 2`
 }
 
 // s59PreflightIndex is the scratch index the route preflight is bridged under.
