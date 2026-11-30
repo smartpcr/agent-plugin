@@ -96,11 +96,13 @@ func (s *Service) policy(ctx context.Context, c Call) (sandbox.Policy, error) {
 	return p, p.Validate()
 }
 
-// Outside is the directory holding r when the session's policy is
-// workspace-write and a write of r is outside its write roots: the directory a
-// person would approve as an extra write root of the call. It is "" when the
-// write is allowed, refused for another reason, or the mode is not
-// workspace-write.
+// Outside is the directory a person would approve as an extra write root of the
+// call when the session's policy is workspace-write and a write of r is outside
+// its write roots. A write creates missing parents, so this is the nearest
+// existing ancestor of r, and only when that is a real directory (not a
+// symbolic link), as the resolver's root check demands of every root. It is ""
+// when the write is allowed, refused for another reason, the mode is not
+// workspace-write, or no ancestor qualifies (the call stays sandbox-denied).
 func (s *Service) Outside(ctx context.Context, c Call, r fs.Ref) (string, error) {
 	r, err := s.ref(c, r)
 	if err != nil {
@@ -121,7 +123,29 @@ func (s *Service) Outside(ctx context.Context, c Call, r fs.Ref) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Dir(in.Target.Display), nil
+	return s.existingDir(ctx, filepath.Dir(in.Target.Display))
+}
+
+// existingDir walks up from dir to the nearest path that exists and returns it
+// when it is a directory that is not a symbolic link, else "".
+func (s *Service) existingDir(ctx context.Context, dir string) (string, error) {
+	for {
+		in, err := s.provider.Stat(ctx, fs.Ref{Path: dir, NoFollowFinal: true})
+		if err != nil {
+			return "", err
+		}
+		if in.Exists {
+			if in.Type != fs.TypeDir {
+				return "", nil
+			}
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", nil
+		}
+		dir = parent
+	}
 }
 
 // target resolves r through the provider; for a mutation the fence then judges
