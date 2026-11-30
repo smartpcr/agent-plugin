@@ -199,8 +199,8 @@ func TestHuman2LogFoldsDecisionsAndGrants(t *testing.T) {
 	}
 	want := Human2Log{
 		Decisions: []Human2Decision{
-			{Call: "c1", Outcome: "allowed-once", Channel: "ui", Principal: "owner", Grant: "g1"},
-			{Call: "c2", Outcome: "allowed-by-grant", Channel: "ui", Principal: "owner", Grant: "g1"},
+			{Call: "c1", Outcome: "allowed-once", Channel: "ui", Principal: "owner", Grant: "g1", Detail: "granted:g1"},
+			{Call: "c2", Outcome: "allowed-by-grant", Channel: "ui", Principal: "owner", Grant: "g1", Detail: "allowed-by-grant:g1"},
 		},
 		Created: []Human2Grant{{ID: "g1", Principal: "owner", Channel: "ui"}},
 		Ended:   []Human2Grant{{ID: "g1", Principal: "owner", Reason: "revoked"}},

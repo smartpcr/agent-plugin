@@ -73,9 +73,10 @@ func TestRealModelApprovalsAndSessionGrants(t *testing.T) {
 	ask = g.asked(t, g.tabB, b1)
 	g.decide(t, g.tabB, ask, "allowed-session")
 	g.lands(t, b1)
-	grant := g.decision(t, ask.Call).Grant
+	dec := g.decision(t, ask.Call)
+	grant := dec.Grant
 	if grant == "" {
-		t.Fatalf("the allow-for-session decision names no grant")
+		t.Fatalf("the allow-for-session decision names no grant (%s %s)", dec.Outcome, dec.Detail)
 	}
 	g.strips(t, grant)
 

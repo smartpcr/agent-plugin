@@ -201,6 +201,8 @@ type Human2Decision struct {
 	// Grant is the grant the decision created (allowed-session) or used
 	// (allowed-by-grant); "" for none.
 	Grant string `json:"grant,omitempty"`
+	// Detail is the decision's detail: granted:<id>, grant-refused:<why>, ...
+	Detail string `json:"detail,omitempty"`
 }
 
 // Human2Grant is one grant/created or grant/ended of a session, as human2-log
@@ -237,7 +239,7 @@ func human2Fold(recs []event.Record) (Human2Log, error) {
 			if err != nil {
 				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
 			}
-			l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: string(d.Outcome), Channel: d.By.Channel, Principal: d.By.Principal, Grant: d.Grant})
+			l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: string(d.Outcome), Channel: d.By.Channel, Principal: d.By.Principal, Grant: d.Grant, Detail: d.Detail})
 		case approval.GrantCreatedType.Name():
 			g, err := approval.GrantCreatedType.Decode(r)
 			if err != nil {

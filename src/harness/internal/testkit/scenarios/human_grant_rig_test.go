@@ -234,7 +234,14 @@ func (g *grantRig) decide(t *testing.T, b *browser.Browser, a pageApproval, outc
 		return false
 	})
 	if status/100 != 2 {
-		t.Fatalf("answering %s on %s answered %d", outcome, a.ID, status)
+		// Repeat the post raw to name the host's reason; the card is still
+		// pending after a refused answer.
+		var res struct {
+			Status int    `json:"status"`
+			Body   string `json:"body"`
+		}
+		evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome="+outcome)), &res)
+		t.Fatalf("answering %s on %s answered %d (a raw repeat answered %d: %s)", outcome, a.ID, status, res.Status, res.Body)
 	}
 }
 
@@ -414,7 +421,7 @@ func (g *grantRig) revoke(t *testing.T, b *browser.Browser, id string) {
 // human2Facts is what the human2-log hook prints.
 type human2Facts struct {
 	Decisions []struct {
-		Call, Outcome, Channel, Principal, Grant string
+		Call, Outcome, Channel, Principal, Grant, Detail string
 	} `json:"decisions"`
 	Created []struct{ ID, Principal, Channel string }         `json:"grantsCreated"`
 	Ended   []struct{ ID, Principal, Channel, Reason string } `json:"grantsEnded"`
@@ -431,7 +438,7 @@ func (g *grantRig) log(t *testing.T) human2Facts {
 }
 
 // decision waits for call's approval/decided in the log.
-func (g *grantRig) decision(t *testing.T, call string) (d struct{ Call, Outcome, Channel, Principal, Grant string }) {
+func (g *grantRig) decision(t *testing.T, call string) (d struct{ Call, Outcome, Channel, Principal, Grant, Detail string }) {
 	t.Helper()
 	waitUntil(t, g.bound, "the decision of "+call+" in the log", func() bool {
 		for _, x := range g.log(t).Decisions {
