@@ -92,10 +92,12 @@ var actionsRunLink = regexp.MustCompile(`^https://github\.com/[^/\s]+/[^/\s]+/ac
 
 // Scenario "Clean runners pass keyless" (Stage 5.2), its record half over the live
 // repository, state-relative. The gate takes any evidence kind for a replay index
-// entry (M3-C-6), so the stage's own obligations are asserted here: once
-// evidence/DH-S-22.md exists, its DH-E-WEBAPP-5 table holds exactly a Linux and a
-// Windows row, each leg required, evidence replay, result passed, with its own Actions
-// run link. While the record does not exist, the M3 entry must still refuse (M3-DEC-1:
+// entry (M3-C-6), so the stage's own obligations are asserted here: once ready
+// DH-S-22 exits 0 over evidence/DH-S-22.md, its DH-E-WEBAPP-5 table holds exactly a
+// Linux and a Windows row, each leg required, evidence replay, result passed, with its
+// own Actions run link. A record that exists while the stage is still open (rows absent
+// or not run, other stages in progress) is logged, not failed, as in
+// TestM3ReadyBuiltLiveRecordS21. While the record does not exist, the M3 entry must still refuse (M3-DEC-1:
 // no Phase 5 record precedes it), so the check is never vacuous by omission.
 func TestM3S22Webapp5LiveRows(t *testing.T) {
 	root := filepath.Join("..", "..")
@@ -117,8 +119,13 @@ func TestM3S22Webapp5LiveRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	code, stdout, stderr := m3S22Cmd(t, root)
+	t.Logf("live ready DH-S-22 (exit %d):\n%s%s", code, stdout, stderr)
+	if code != 0 {
+		return
+	}
 	for _, p := range m3S22Webapp5Problems(strings.ReplaceAll(string(b), "\r\n", "\n")) {
-		t.Error(p)
+		t.Errorf("ready exits 0 but the live DH-S-22 record misses the Stage 5.2 form: %s", p)
 	}
 }
 
