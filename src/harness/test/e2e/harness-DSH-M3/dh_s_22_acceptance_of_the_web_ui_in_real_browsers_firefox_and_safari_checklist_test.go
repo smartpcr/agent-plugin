@@ -40,9 +40,11 @@ const (
 	s511Fixture = "testdata/closure/m3/manual_row"
 	s511Golden  = "testdata/s511_step12_open.golden"
 	s511Record  = "docs/stories/harness-DSH-M3/evidence/DH-S-22.md"
-	// s511Walk is the Firefox result every 22.12 [firefox] leg of the fixture reads.
-	s511Walk   = "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)"
-	s511Safari = "not run (macos-return-stage)"
+	// s511Walks holds the committed fixture walk of each 22.12 row, and
+	// s511Firefox is the Firefox the fixture examples declare for them.
+	s511Walks   = "testdata/s511_walks/"
+	s511Firefox = "Mozilla Firefox 140.0.2"
+	s511Safari  = "not run (macos-return-stage)"
 	// s511Commit is the commit cell of the fixture's 22.12 legs.
 	s511Commit = "0a1b2c3"
 	// s511EntryRefusal heads the output of a DH-S-22 entry refused on its prerequisites.
@@ -81,8 +83,10 @@ type s511Scenario struct {
 	runFile   string
 	scratch   []string
 
-	// The 22.12 gate run.
-	open *s511Judged
+	// The 22.12 gate run. walks is the [firefox] result the recorder wrote for
+	// each row's committed fixture walk.
+	walks map[string]string
+	open  *s511Judged
 }
 
 // givenFixture takes a committed fixture walk in place of the operator's file,
@@ -358,21 +362,26 @@ func (s *s511Scenario) itemResultsOf(row string) error {
 }
 
 // s511Rows are the fourteen 22.12 legs in the record's form (s22Row): each
-// [firefox] leg reads firefox, each [safari] leg safari.
-func s511Rows(firefox, safari string) string {
+// [firefox] leg reads firefox(id), each [safari] leg safari(id).
+func s511Rows(firefox, safari func(id string) string) string {
 	var b strings.Builder
-	for _, v := range []struct{ variant, result string }{{"firefox", firefox}, {"safari", safari}} {
+	for _, v := range []struct {
+		variant string
+		result  func(string) string
+	}{{"firefox", firefox}, {"safari", safari}} {
 		for _, id := range s22Step12Rows {
 			kind := "replay"
 			if id == "DH-E-UIKIT-5" {
 				kind = "no-model"
 			}
 			name := fmt.Sprintf("%s-%s-%s-%s.txt", brgStage, id, v.variant, s511Commit)
-			b.WriteString(s22Row(id, v.variant, kind, "windows/amd64", s511Commit, v.result, name) + "\n")
+			b.WriteString(s22Row(id, v.variant, kind, "windows/amd64", s511Commit, v.result(id), name) + "\n")
 		}
 	}
 	return b.String()
 }
+
+func s511Each(result string) func(string) string { return func(string) string { return result } }
 
 // s511Ready runs ready DH-S-22 over the entered manual_row fixture with its
 // 22.12 legs (the rows from DH-E-UIKIT-5 [firefox] to the end) replaced by rows.
@@ -406,13 +415,45 @@ func (s *s511Scenario) s511Ready(rows string) (*s511Judged, error) {
 	return &s511Judged{code: code, stdout: stdout, stderr: stderr}, nil
 }
 
-func (s *s511Scenario) givenOpen() error { return nil }
+// givenOpen records the committed fixture walk of every 22.12 row with the
+// Stage 5.11 recorder (s22RecordWalk), as the first scenario does, so each
+// [firefox] leg the gate judges is the exact result the recorder writes.
+func (s *s511Scenario) givenOpen() error {
+	s.walks = map[string]string{}
+	for _, id := range s22Step12Rows {
+		r := &s511Scenario{repo: s.repo}
+		err := r.givenFixture(s511Walks+id+".txt", id, s511Firefox)
+		if err == nil {
+			err = r.checklistItems(id)
+		}
+		if err == nil {
+			err = r.recordFixture()
+		}
+		s.scratch = append(s.scratch, r.scratch...)
+		if err == nil {
+			err = r.recordErr
+		}
+		if err != nil {
+			return fmt.Errorf("recording the fixture walk of %s: %w", id, err)
+		}
+		if m := s511Manual.FindStringSubmatch(r.result); m == nil || m[2] != strconv.Itoa(len(r.items)) {
+			return fmt.Errorf("the fixture walk of %s records %q, want manual with its %d checklist items", id, r.result, len(r.items))
+		}
+		s.walks[id] = r.result
+	}
+	return nil
+}
+
+func (s *s511Scenario) walkOf(id string) string { return s.walks[id] }
 
 func (s *s511Scenario) whenReady(cmdline string) error {
 	if cmdline != "harness-gate "+strings.Join(s54ReadyS22, " ") {
 		return fmt.Errorf("unexpected command %q", cmdline)
 	}
-	j, err := s.s511Ready(s511Rows(s511Walk, s511Safari))
+	if len(s.walks) != len(s22Step12Rows) {
+		return errors.New("the fixture walks have not been recorded")
+	}
+	j, err := s.s511Ready(s511Rows(s.walkOf, s511Each(s511Safari)))
 	if err != nil {
 		return err
 	}
@@ -422,11 +463,12 @@ func (s *s511Scenario) whenReady(cmdline string) error {
 }
 
 // s511Want are ready's blockers over the Stage 5.11 legs: each [firefox] leg a
-// manual run, never passed, each [safari] leg not run.
-func s511Want() []string {
+// manual run (as recorded from its fixture walk), never passed, each [safari]
+// leg not run.
+func (s *s511Scenario) s511Want() []string {
 	var want []string
 	for _, id := range s22Step12Rows {
-		want = append(want, fmt.Sprintf("%s [firefox]: result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", id, s511Walk))
+		want = append(want, fmt.Sprintf("%s [firefox]: result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", id, s.walks[id]))
 	}
 	for _, id := range s22Step12Rows {
 		want = append(want, fmt.Sprintf("%s [safari]: result %q: not run counts as open (M2-C-2)", id, s511Safari))
@@ -439,9 +481,9 @@ func (s *s511Scenario) exactLegs() error {
 		return errors.New("ready DH-S-22 has not run")
 	}
 	got := s54BlockersOf(s.open.stdout)
-	if s.open.code != 1 || s.open.stderr != "" || !slices.Equal(got, s511Want()) {
+	if s.open.code != 1 || s.open.stderr != "" || !slices.Equal(got, s.s511Want()) {
 		return fmt.Errorf("ready DH-S-22: exit %d, want 1 naming exactly the 22.12 legs\ngot:\n%s\nwant:\n%s\nstderr:\n%s",
-			s.open.code, strings.Join(got, "\n"), strings.Join(s511Want(), "\n"), s.open.stderr)
+			s.open.code, strings.Join(got, "\n"), strings.Join(s.s511Want(), "\n"), s.open.stderr)
 	}
 	return nil
 }
@@ -490,7 +532,7 @@ func (s *s511Scenario) golden(rel string) error {
 }
 
 func (s *s511Scenario) passedCloses() error {
-	j, err := s.s511Ready(s511Rows("passed", "passed"))
+	j, err := s.s511Ready(s511Rows(s511Each("passed"), s511Each("passed")))
 	if err != nil {
 		return err
 	}
