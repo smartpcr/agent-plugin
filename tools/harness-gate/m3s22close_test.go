@@ -125,6 +125,39 @@ func TestM3S22MilestoneNamesOpenSteps(t *testing.T) {
 	}
 }
 
+// Open steps follow Ready's evidence rules, not the result cell alone: a passed replay
+// row of a real-model scenario (M3-C-6), a passed row whose evidence reads manual
+// (M3-C-7) and a passed row with no artifacts (M2-DEC-5) each leave the step open, so
+// the refusal still names 22.9 (M3-DOD-7: every open step is named).
+func TestM3S22OpenStepsFollowEvidenceRules(t *testing.T) {
+	const human = "| DH-E-HUMAN-1 | chromium | acceptance | required | real-model | windows/amd64; Chromium 138.0.7204.49; claude-sonnet-4-5 | 0a1b2c3 | passed | evidence/runs/DH-S-22-DH-E-HUMAN-1-chromium-0a1b2c3.txt |"
+	for _, tc := range []struct{ name, row string }{
+		{"replay evidence", strings.Replace(human, "| real-model |", "| replay |", 1)},
+		{"manual evidence", strings.Replace(human, "| real-model |", "| manual |", 1)},
+		{"no artifacts", strings.Replace(human, "evidence/runs/DH-S-22-DH-E-HUMAN-1-chromium-0a1b2c3.txt |", " |", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := m3EnteredTree(t, "s22_open")
+			m3Edit(t, root, "DH-S-22", human, tc.row)
+			if code, stdout, _ := m3S22Cmd(t, root); code == 0 || !strings.Contains(stdout, "DH-E-HUMAN-1") {
+				t.Fatalf("ready DH-S-22: exit %d, want non-zero naming DH-E-HUMAN-1\n%s", code, stdout)
+			}
+			code, stdout, _ := runClosureGate(t, "milestone", "--story", "harness:DSH-M3", "--root", root)
+			if code != 1 || !strings.Contains(stdout, "open steps: 22.9 (DH-E-HUMAN-1 [chromium]); 22.12 (") {
+				t.Errorf("milestone: exit %d, want 1 naming open step 22.9 before 22.12\n%s", code, stdout)
+			}
+		})
+	}
+	// A real-model row of the same variant, venue and leg closes the step beside the
+	// replayed one, as Ready counts it.
+	root := m3EnteredTree(t, "s22_open")
+	m3Edit(t, root, "DH-S-22", human, strings.Replace(human, "| real-model |", "| replay |", 1)+"\n"+human)
+	_, stdout, _ := runClosureGate(t, "milestone", "--story", "harness:DSH-M3", "--root", root)
+	if strings.Contains(stdout, "22.9 (") {
+		t.Errorf("replay row beside a passed real-model row: milestone still names 22.9\n%s", stdout)
+	}
+}
+
 func compareM3Golden(t *testing.T, golden, got string) {
 	t.Helper()
 	if *updateGolden {

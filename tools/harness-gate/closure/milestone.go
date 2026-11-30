@@ -89,7 +89,8 @@ func (s Story) Check(x *acceptance.Index, records map[string]*Record) (string, [
 		built, _ := s.Built(stage)
 		if refusal, b := s.CloseAfter(x, stage, rec, built, s.mapReader(records)); refusal != "" {
 			line := fmt.Sprintf("%s refused: %s is not closed (%s): %s", m.Name, stage, refusal, summarize(b))
-			if open := s.Obligations[stage].OpenSteps(rec); len(open) > 0 {
+			entry, _ := x.Stage(stage)
+			if open := s.Obligations[stage].OpenSteps(entry, rec); len(open) > 0 {
 				line += "; open steps: " + strings.Join(open, "; ")
 			}
 			out = append(out, line)

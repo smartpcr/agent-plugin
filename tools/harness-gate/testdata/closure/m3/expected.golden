@@ -13,7 +13,7 @@ harness-gate close: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, bu
   - the status line reads open; the closing PR changes it to closed only after ready exits 0
 == real_model_replay: milestone --story harness:DSH-M3 (exit 1)
 harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
-  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6); [chromium] (venue acceptance, leg required) has no real-model row that ran
+  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6); [chromium] (venue acceptance, leg required) has no real-model row that ran; open steps: 22.9 (DH-E-HUMAN-1 [chromium])
 == manual_row: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-UIKIT-5 [firefox]: result "manual": a manual run is recorded, never passed; it leaves its step open (M3-C-7)

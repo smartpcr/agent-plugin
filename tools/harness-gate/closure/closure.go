@@ -304,6 +304,28 @@ func scopeDecision(result string, r Row) (string, bool) {
 	return fmt.Sprintf("result %q names unknown decision %q; known: %s (M2-C-2)", result, id, strings.Join(known, ", ")), false
 }
 
+// rowCounts is Ready's verdict on one row for an entry of evidence kind want, without
+// the messages: neutral for a replay row of a real-model entry (recorded, never
+// counted, M3-C-6), else whether the row counts as passed: judged passed, not a manual
+// run (M3-C-7), with the evidence kind the index gives it when it ran (M3-C-6), and
+// with its environment, commit and artifacts (M2-DEC-5).
+func rowCounts(want acceptance.Evidence, r Row) (counts, neutral bool) {
+	result := r.Get("result")
+	ev := strings.ToLower(r.Get("evidence"))
+	switch {
+	case want == acceptance.EvidenceRealModel && ev == string(acceptance.EvidenceReplay):
+		return false, true
+	case ev == "manual" && passedResult(result):
+		return false, false
+	case executed(result) && (want == acceptance.EvidenceRealModel || want == acceptance.EvidenceNoModel) && ev != string(want):
+		return false, false
+	}
+	if _, ok := judge(result, r, strings.EqualFold(r.Get("leg"), "recorded")); !ok {
+		return false, false
+	}
+	return !executed(result) || len(evidenceBlockers("", r)) == 0, false
+}
+
 // judge decides one result cell of row r: ok, or why it is not passed.
 func judge(result string, r Row, recorded bool) (string, bool) {
 	lower := strings.ToLower(strings.TrimSpace(result))

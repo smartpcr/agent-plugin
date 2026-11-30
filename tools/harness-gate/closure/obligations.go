@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
 // ScenarioRow is one scenario row a stage record owes: the scenario, its variant, its
@@ -54,26 +56,34 @@ type Obligations struct {
 }
 
 // OpenSteps are the steps (in Steps order) whose owed scenario rows have not all
-// passed in rec, each with those rows: a row missing, or one whose result is not
-// judged passed. It is nil when StepOf is unset. It names; ready decides.
-func (ob Obligations) OpenSteps(rec *Record) []string {
+// passed in rec, each with those rows: a row missing, or none of its rows counting as
+// Ready counts it against entry (the stage's index entry), so a replay row never
+// closes a real-model scenario's step (M3-C-6) nor a manual run its step (M3-C-7). It
+// is nil when StepOf is unset. It names; ready decides.
+func (ob Obligations) OpenSteps(entry acceptance.Stage, rec *Record) []string {
 	if ob.StepOf == nil || rec == nil {
 		return nil
 	}
+	want := map[string]acceptance.Evidence{}
+	for _, e := range entry.Scenarios {
+		want[e.ID] = e.Evidence
+	}
 	open := map[string][]string{}
 	for _, o := range ob.Scenarios {
-		matched, passed := false, true
+		counted, failed := false, false
 		for _, r := range rec.Scenarios.Rows {
 			if r.Get("scenario") != o.Scenario || !strings.EqualFold(r.Get("variant"), o.Variant) ||
 				!strings.EqualFold(r.Get("venue"), o.Venue) || !strings.EqualFold(r.Get("leg"), o.Leg) {
 				continue
 			}
-			matched = true
-			if _, ok := judge(r.Get("result"), r, strings.EqualFold(o.Leg, "recorded")); !ok {
-				passed = false
+			switch ok, neutral := rowCounts(want[o.Scenario], r); {
+			case ok:
+				counted = true
+			case !neutral:
+				failed = true
 			}
 		}
-		if !matched || !passed {
+		if !counted || failed {
 			step := ob.StepOf(o.Scenario, o.Variant)
 			open[step] = append(open[step], o.Scenario+" ["+o.Variant+"]")
 		}
