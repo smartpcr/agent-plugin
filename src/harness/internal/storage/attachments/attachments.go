@@ -9,12 +9,17 @@
 // missing object fails with attachment/corrupt or attachment/not-found and is
 // never served.
 //
-// Not yet here: image admission, request images and Crop (DH-D-STORAGE-4), the
-// draft record and quarantine (DH-D-STORAGE-10).
+// CopyRequestImages copies the images a model request carries to
+// <home>/cache/request-images/, one private file per object. Not yet here: image
+// resizing and Crop (DH-D-STORAGE-4), the draft record and quarantine
+// (DH-D-STORAGE-10).
 package attachments
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +28,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
@@ -52,6 +59,10 @@ type FileRef struct {
 	blob.Ref
 	Name string `json:"name"`
 }
+
+// Key is the attachment store a session's items share, provided by the
+// storage.attachments item.
+var Key = cordis.NewServiceKey[*Store]("storage.attachments")
 
 // Store is the attachment store of one home.
 type Store struct {
@@ -188,4 +199,166 @@ func (s *Store) LookupPath(hostPath string) (blob.Ref, bool) {
 		return blob.Ref{}, false
 	}
 	return ref, true
+}
+
+// ParseRef reads the "kind:digest" form of an image or file reference.
+func ParseRef(s string) (blob.Ref, bool) {
+	kind, digest, ok := strings.Cut(s, ":")
+	ref := blob.Ref{Kind: blob.Kind(kind), Digest: digest}
+	return ref, ok && ref.Valid()
+}
+
+// CopyRequestImages copies every image of msgs (image blocks and tool-result
+// image parts) into dir, named by its digest and private to the current user,
+// and returns how many it wrote. An image already in dir is kept only when it
+// is private and its bytes match its digest; otherwise it is rebuilt (copyTo).
+// A reference that does not parse or does not verify fails.
+func (s *Store) CopyRequestImages(ctx context.Context, dir string, msgs []vocab.Message) (int, error) {
+	var refs []string
+	for _, m := range msgs {
+		for _, b := range m.Blocks() {
+			switch {
+			case b.Image != nil:
+				refs = append(refs, b.Image.Ref)
+			case b.ToolResult != nil:
+				for _, p := range b.ToolResult.Parts {
+					if p.Image != nil {
+						refs = append(refs, p.Image.Ref)
+					}
+				}
+			}
+		}
+	}
+	wrote := 0
+	for _, r := range refs {
+		ref, ok := ParseRef(r)
+		if !ok {
+			return wrote, herr.Newf(blob.ReasonCorrupt, "attachments: request image %q is not a stored reference", r)
+		}
+		// The reference form carries no size; the object's own is checked
+		// against its digest while it is copied.
+		path, _ := s.blobs.Path(ref)
+		if ref, ok = s.blobs.Lookup(path); !ok {
+			return wrote, herr.Newf(blob.ReasonNotFound, "attachments: request image %s is not stored", r)
+		}
+		done, err := s.copyTo(ctx, ref, filepath.Join(dir, ref.Digest))
+		if err != nil {
+			return wrote, err
+		}
+		if done {
+			wrote++
+		}
+	}
+	return wrote, nil
+}
+
+// copyTo publishes the verified bytes of ref at path, private, and reports
+// whether it wrote them. A private regular file there with ref's size and
+// digest is kept; any other file or link is derived corruption and is rebuilt;
+// a directory is refused. The bytes are staged in a private temporary file in
+// the same directory, verified and synced, then renamed over path, so a
+// concurrent request sees no file or a whole one, and a failure removes only
+// its own temporary file.
+func (s *Store) copyTo(ctx context.Context, ref blob.Ref, path string) (bool, error) {
+	if ok, err := cached(ref, path); err != nil || ok {
+		return false, err
+	}
+	src, err := s.Open(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+	defer src.Close()
+	dir := filepath.Dir(path)
+	tmp, f, err := createTemp(dir, ref.Digest)
+	if err != nil {
+		return false, herr.Wrap(home.ReasonIO, err, "attachments: create the request image "+ref.Digest)
+	}
+	_, err = io.Copy(f, src)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = beforePublish(tmp)
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+		// A concurrent request may have published the same bytes first (and
+		// hold them open, which refuses the rename on Windows).
+		if err != nil {
+			if ok, _ := cached(ref, path); ok {
+				_ = os.Remove(tmp)
+				return false, nil
+			}
+		}
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		if herr.Has(err, blob.ReasonCorrupt) || herr.Has(err, blob.ReasonNotFound) {
+			return false, err
+		}
+		return false, herr.Wrap(home.ReasonIO, err, "attachments: write the request image "+ref.Digest)
+	}
+	if err := syncDir(dir); err != nil {
+		return true, herr.Wrap(home.ReasonIO, err, "attachments: sync the request image "+ref.Digest)
+	}
+	return true, nil
+}
+
+// beforePublish runs between staging and publishing a request image; a test
+// replaces it to act while the staged file is not yet visible.
+var beforePublish = func(string) error { return nil }
+
+// cached reports whether path already holds ref: a private regular file of
+// ref's size whose sha256 is ref's digest. Absent, or any other file or link,
+// is false; a directory is an error, never replaced.
+func cached(ref blob.Ref, path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, herr.Wrap(home.ReasonIO, err, "attachments: read the request image "+ref.Digest)
+	}
+	if info.IsDir() {
+		return false, herr.Newf(blob.ReasonCorrupt, "attachments: the request image %s is a directory", ref.Digest)
+	}
+	if !info.Mode().IsRegular() || info.Size() != ref.Size {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, nil
+	}
+	defer f.Close()
+	if home.CheckPrivateFile(f) != nil {
+		return false, nil
+	}
+	if same, err := f.Stat(); err != nil || !os.SameFile(info, same) {
+		return false, nil
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, f); err != nil || n != ref.Size {
+		return false, nil
+	}
+	return hex.EncodeToString(h.Sum(nil)) == ref.Digest, nil
+}
+
+// createTemp creates a private, uniquely named temporary file in dir for the
+// object digest; the leading dot keeps it apart from published digests.
+func createTemp(dir, digest string) (string, *os.File, error) {
+	for range 16 {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", nil, err
+		}
+		path := filepath.Join(dir, "."+digest+"."+hex.EncodeToString(b[:])+".tmp")
+		f, err := home.CreatePrivateFile(path)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return path, f, err
+	}
+	return "", nil, fmt.Errorf("no free temporary name for %s", digest)
 }

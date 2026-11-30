@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
@@ -17,7 +18,9 @@ const Name = "agent.driver"
 // Component is agent.driver (agent-loop.md §6.1): it builds the factory over the
 // session service, the scope table, the model runtime, the tool service and the
 // prompt assembly, and seats it in the registry for as long as its fiber lives.
-// It starts no agent: a configured agent is a later deliverable's.
+// When session.workdir's service is provided it is the factory's Workdir, so each
+// agent's session is attached to its working directory. It starts no agent: a
+// configured agent is a later deliverable's.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := agent.Agents.Get(ctx)
 	if err != nil {
@@ -43,7 +46,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	f, err := NewFactory(FactoryOptions{Context: ctx, Sessions: sessions, Scopes: scopes, Models: models, Tools: ts, Prompt: ps})
+	o := FactoryOptions{Context: ctx, Sessions: sessions, Scopes: scopes, Models: models, Tools: ts, Prompt: ps}
+	// The working directory is optional: a tree with session.workdir orders it
+	// before the driver by the entry's inject (core.yml), and one without it
+	// attaches no session.
+	if wd, ok := workdir.ServiceKey.Lookup(ctx); ok && wd != nil {
+		o.Workdir = wd
+	}
+	f, err := NewFactory(o)
 	if err != nil {
 		return err
 	}

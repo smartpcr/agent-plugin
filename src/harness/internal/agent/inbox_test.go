@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -218,7 +220,7 @@ func TestConcurrentSendsAreOrderedAndUnique(t *testing.T) {
 			t.Fatalf("position %d holds %s, receipt order says %s", i, live[i].ID, r.MessageID)
 		}
 	}
-	if again := must(agent.OpenInbox(bg, h)); !slices.Equal(again.Pending(agent.ListNextTurn), live) {
+	if again := must(agent.OpenInbox(bg, h)); !reflect.DeepEqual(again.Pending(agent.ListNextTurn), live) {
 		t.Fatal("the fold differs from the live list")
 	}
 }
@@ -332,5 +334,31 @@ func TestReviseAndWithdrawQueuedMessages(t *testing.T) {
 	}
 	if err := in.Withdraw(bg, "c"); err != nil || ids(agent.ListNextStep) != "" {
 		t.Fatalf("withdraw steering c = %v, left %q", err, ids(agent.ListNextStep))
+	}
+}
+
+// K15: a message's Images are the inbox's own from Send on. Changing the slice
+// given to Send, or one read back from Pending, alters neither the live queue
+// nor what a claim hands out, which stay equal to the durable fold.
+func TestInboxImagesAreNotShared(t *testing.T) {
+	_, h := inboxSession(t, memstore.New(), "s-images")
+	in := must(agent.OpenInbox(bg, h))
+	want := []vocab.Image{{MediaType: "image/png", Ref: "file:a"}, {MediaType: "image/png", Ref: "file:b"}}
+	images := slices.Clone(want)
+	m := userText("m1", "look")
+	m.Images = images
+	must(in.Send(bg, agent.ListNextTurn, m))
+	images[0].Ref = "file:changed-after-send"
+	p := in.Pending(agent.ListNextTurn)
+	if len(p) != 1 || !reflect.DeepEqual(p[0].Images, want) {
+		t.Fatalf("pending %+v, want images %v", p, want)
+	}
+	p[0].Images[1].Ref = "file:changed-from-pending"
+	if again := must(agent.OpenInbox(bg, h)); !reflect.DeepEqual(again.Pending(agent.ListNextTurn), in.Pending(agent.ListNextTurn)) {
+		t.Fatalf("live %+v differs from the durable fold %+v", in.Pending(agent.ListNextTurn), again.Pending(agent.ListNextTurn))
+	}
+	got, ok, err := in.ClaimTurn(bg, 1)
+	if err != nil || !ok || !reflect.DeepEqual(got.Images, want) {
+		t.Fatalf("claim = %+v %v %v, want images %v", got, ok, err, want)
 	}
 }

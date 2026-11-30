@@ -677,6 +677,40 @@ func TestComponentMountsTheEnabledTools(t *testing.T) {
 	}
 }
 
+// K16 (E2E-G7-06): fs.tools looks the spill store up and does not inject it.
+// With no spill.Key provider it mounts and a read over the limit carries the
+// footer with no reference; with the store provided first the footer cites a
+// spill file that exists on disk.
+func TestComponentSpillLookupIsOptional(t *testing.T) {
+	body := strings.Repeat("line\n", 10)
+	cfg := fstools.Config{ReadLimit: 3}
+	page := "(Showing lines 1-3 of 10. Use offset=4 to continue.)"
+
+	r := newRigWith(t, rigOptions{component: true, cfg: cfg, store: func(spill.Store) spill.Store { return nil }})
+	r.put("ten.txt", body)
+	res := r.wantText(fstools.ReadName, map[string]any{"file_path": "ten.txt"}, page)
+	if res.Spill != nil || spillRef.MatchString(res.Text) || strings.Contains(res.Text, "could not be saved") {
+		t.Fatalf("with no spill store the read cites or reports a spill:\n%s", res.Text)
+	}
+
+	r = newRigWith(t, rigOptions{component: true, cfg: cfg})
+	r.put("ten.txt", body)
+	res, logged := r.run(fstools.ReadName, map[string]any{"file_path": "ten.txt"})
+	if res.IsError || !strings.Contains(res.Text, page) {
+		t.Fatalf("read: %s", res.Text)
+	}
+	if saved := r.spilled(res, logged, r.lastSession()); string(saved) != body {
+		t.Fatalf("the spill file holds %q, want the whole file", saved)
+	}
+	file, ok := r.spill.HostPath(res.Spill.Path)
+	if !ok {
+		t.Fatalf("no host path for %s", res.Spill.Path)
+	}
+	if info, err := os.Stat(file); err != nil || info.Size() != int64(len(body)) {
+		t.Fatalf("the cited spill file %s: %v, %v", file, info, err)
+	}
+}
+
 // A mistyped dependency fails the component's load and registers nothing.
 func TestComponentFailsOnAMistypedDependency(t *testing.T) {
 	for _, bad := range []string{ops.Key.Name(), htools.Key.Name()} {

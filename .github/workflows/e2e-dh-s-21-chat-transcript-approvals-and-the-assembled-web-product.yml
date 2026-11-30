@@ -74,6 +74,27 @@
 #                   and run as `dsh web --port 0 --no-open` on a temp home prints
 #                   its link only after readiness, and an immediate GET through it
 #                   is the shell page (TC-14s). No browser. Runs under -race.
+#   guarded-two-process-web-scenarios Stage 4.14: DH-E-BOOT-2 (TC-18b) natively --
+#                   this checkout's testhook dsh built into a temp dir, web A and B
+#                   on one home's shared profile and headless C on another; probe1
+#                   reaches B within 2 s and not C, concurrent probe2 edits, one
+#                   file:line:col rejection without restart, and B's edit after A
+#                   is killed holding the layer lock; DH-E-HUMAN-2 planned behind
+#                   the claude-code preflight with an inputs-less run recorded
+#                   "not run", the live index's real-model evidence kind for it and
+#                   the M3 closure refusing a replay or not-run row and accepting a
+#                   real-model passed one; and the guarded entry refusal golden.
+#                   Runs under -race.
+#   lab-wsl-human2  Stage 4.14: DH-E-HUMAN-2 and DH-E-BOOT-2 through the guarded
+#                   batch on the WSL lane machine with the tester's Claude Code
+#                   sign-in and the pinned Chrome for Testing (manual:
+#                   workflow_dispatch with lab); a replay run never counts. Runner
+#                   labels [self-hosted, linux, wsl, dsh-lane-wsl,
+#                   dsh-signed-in-claude, dsh-chrome-cft] and environment
+#                   dsh-m3-guarded-s21 (e2e-scenarios.md Phase 7). That
+#                   environment's secret DSH_LAB_RUNNER_TOKEN (Key Vault
+#                   kv-forge-dsh-lab, entry dsh-lab-runner-token) registers the
+#                   runner host only and is never passed to a step; no model key.
 #
 # Setup type compose, but no containers start (architecture.md test-plan rule 6):
 # the proofs are in-process -- committed goldens, the go tool as the ephemeral
@@ -84,11 +105,17 @@ name: e2e-dh-s-21-chat-transcript-approvals-and-the-assembled-web-product
 
 on:
   workflow_dispatch:
+    inputs:
+      lab:
+        description: also run the lab-wsl-human2 job on the WSL lane machine
+        type: boolean
+        default: false
   pull_request:
     paths:
       # Whole module: archtest rule 1 (TC-10s) scans ./...
       - src/harness/**
       - src/go/cordis/**
+      - tools/harness-gate/**
       - .github/workflows/e2e-dh-s-21-chat-transcript-approvals-and-the-assembled-web-product.yml
 
 permissions:
@@ -535,4 +562,98 @@ jobs:
         with:
           name: e2e-dh-s-21-assembled-web-product-${{ matrix.os }}
           path: artifacts/e2e/
+          if-no-files-found: warn
+
+  guarded-two-process-web-scenarios:
+    name: DH-S-21 guarded two-process web scenarios (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: Guarded two-process web scenarios (must run and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/dh-s-21-guarded-two-process-${{ matrix.os }}.txt
+          echo "commit ${GITHUB_SHA}" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 40m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          for s in Shared-profile_edits_reach_the_peer_and_not_the_other_profile HUMAN-2_is_planned_behind_the_Claude_Code_preflight_and_a_run_without_its_inputs_is_never_passed Guarded_batch_refuses_before_entry; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios/$s " "$log" \
+              || { echo "::error::$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '3 scenarios (3 passed)' || { echo "::error::expected exactly 3 passing scenarios"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-21-guarded-two-process-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  lab-wsl-human2:
+    name: lab (WSL lane, Claude Code sign-in, Chromium) DH-E-HUMAN-2
+    if: github.event_name == 'workflow_dispatch' && inputs.lab
+    runs-on: [self-hosted, linux, wsl, dsh-lane-wsl, dsh-signed-in-claude, dsh-chrome-cft]
+    environment: dsh-m3-guarded-s21
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+      DSH_E2E_LAB: wsl
+      DSH_BROWSER: ${{ vars.DSH_BROWSER }}
+      DSH_SCENARIO_CLAUDE_CODE_MODEL: ${{ vars.DSH_SCENARIO_CLAUDE_CODE_MODEL }}
+      DSH_SCENARIO_PREFLIGHT_LAYER: ${{ vars.DSH_SCENARIO_PREFLIGHT_LAYER }}
+      DSH_SCENARIO_PREFLIGHT_PROMPT: ${{ vars.DSH_SCENARIO_PREFLIGHT_PROMPT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: Inputs declared
+        run: |
+          for n in DSH_BROWSER DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do
+            [ -n "${!n}" ] || { echo "variable $n is not set in environment dsh-m3-guarded-s21"; exit 1; }
+          done
+          command -v claude
+          test -x "$DSH_BROWSER"
+      - name: DH-E-HUMAN-2 lab variant (must run and pass)
+        run: |
+          set -o pipefail
+          # The log lives outside the checkout: the guarded batch needs a clean tree.
+          mkdir -p "$RUNNER_TEMP/e2e-lab"
+          log="$RUNNER_TEMP/e2e-lab/guarded-two-process-lab-wsl.txt"
+          { echo "commit ${GITHUB_SHA}"; uname -a; claude --version; } | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 110m \
+            -run '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios$' \
+            ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -qE -- '--- SKIP|lab scenario not run|^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "the lab scenario did not run in full on the lab"; exit 1; fi
+          grep -qF -- '--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios/Only_the_creator_answers;_with_nobody_the_answer_is_no ' "$log" || { echo "the guarded DH-E-HUMAN-2 lab scenario did not pass"; exit 1; }
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '4 scenarios (4 passed)' || { echo "expected all 4 scenarios to pass on the lab"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-guarded-two-process-lab-wsl
+          path: ${{ runner.temp }}/e2e-lab/
           if-no-files-found: warn

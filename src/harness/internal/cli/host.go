@@ -24,6 +24,7 @@ import (
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -73,10 +74,31 @@ type statusHost struct {
 	hostlaunch.Status
 }
 
+// statusStorage is one refused store of `dsh status --json`: today only the
+// spill store, refused when the home's spill/ is not private (K15).
+type statusStorage struct {
+	Store  string `json:"store"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
+}
+
 // statusDoc is the JSON form of `dsh status --json`.
 type statusDoc struct {
 	Hosts   []statusHost        `json:"hosts"`
 	Unclean []hostclient.Notice `json:"unclean"`
+	Storage []statusStorage     `json:"storage,omitempty"`
+}
+
+// refusedStorage is the stores the home refuses: the spill store when spill/
+// exists and is not private (spill/local refuses to open it, and only the items
+// needing it fail). A spill/ that cannot be read is left to the store.
+func refusedStorage(l home.Layout) []statusStorage {
+	problem, err := home.PrivateProblem(l.Spill())
+	if err != nil || problem == "" {
+		return nil
+	}
+	return []statusStorage{{Store: "spill", State: "refused", Reason: string(spill.ReasonNotPrivate), Detail: problem}}
 }
 
 // runStatus is `dsh status`: the hosts of the home, and the unclean-exit line of
@@ -85,7 +107,8 @@ type statusDoc struct {
 // does not answer is host/unreachable naming its process, and a record that cannot
 // be read host/record or host/bad-record naming its path: the text lines or the
 // JSON document are written first, and the status is the failure's, in both
-// output modes.
+// output modes. A store the home refuses (spill/ not private) is one more line,
+// and the status stays the hosts'.
 func runStatus(st *state, _ *cmdline.Values) error {
 	l, err := st.commandLayout()
 	if err != nil {
@@ -112,6 +135,7 @@ func runStatus(st *state, _ *cmdline.Values) error {
 	if n := explain(l, stale, st.env.Stderr); n != nil {
 		doc.Unclean = n
 	}
+	doc.Storage = refusedStorage(l)
 	if len(doc.Hosts) == 0 {
 		if failure != nil {
 			return failure
@@ -129,6 +153,11 @@ func runStatus(st *state, _ *cmdline.Values) error {
 				line += fmt.Sprintf("\tup %s\tcommands %d", (time.Duration(h.UptimeMS) * time.Millisecond).Round(time.Second), h.Work.Commands)
 			}
 			if err := st.res.Line(line); err != nil {
+				return err
+			}
+		}
+		for _, r := range doc.Storage {
+			if err := st.res.Line(fmt.Sprintf("storage\t%s\t%s\t%s: %s", r.Store, r.State, r.Reason, r.Detail)); err != nil {
 				return err
 			}
 		}

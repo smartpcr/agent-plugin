@@ -361,6 +361,71 @@ func TestGuardedDHS16CarriesEveryStoreInput(t *testing.T) {
 	}
 }
 
+// TestGuardedDHS21CarriesEveryScenarioInput: every HUMAN2 and BOOT2 input
+// DH-E-HUMAN-2 and DH-E-BOOT-2 read (guarded.Inputs) is in guarded-dh-s-21.env
+// exactly once and the file carries no other; BOOT-2 runs on the M3 web profile
+// and provisions both probes of the testhook bundle (testkit/probe.Bundle).
+func TestGuardedDHS21CarriesEveryScenarioInput(t *testing.T) {
+	f, err := Load("guarded-dh-s-21.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	values := map[string]string{}
+	for _, e := range f.Entries {
+		count[e.Name]++
+		values[e.Name] = e.Value
+	}
+	dir := filepath.Join("..", "..", "..", "src", "harness", "internal", "testkit", "scenarios")
+	var want []string
+	for file, test := range map[string]string{
+		"human_creator_scenario_test.go":    "TestOnlyTheCreatorAnswersAndNobodyMeansNo",
+		"boot_two_process_scenario_test.go": "TestTwoProcessesOnOneHomeAndOneProfile",
+	} {
+		src, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := guarded.Inputs(file, src, test)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			if strings.HasPrefix(n, "DSH_SCENARIO_HUMAN2_") || strings.HasPrefix(n, "DSH_SCENARIO_BOOT2_") {
+				want = append(want, n)
+			}
+		}
+	}
+	if len(want) != 13 {
+		t.Fatalf("guarded.Inputs derived %d inputs, want HUMAN-2's 6 and BOOT-2's 7: %q", len(want), want)
+	}
+	for _, n := range want {
+		if count[n] != 1 {
+			t.Errorf("%s is in guarded-dh-s-21.env %d times, want once", n, count[n])
+		}
+	}
+	for n := range values {
+		if !slices.Contains(want, n) {
+			t.Errorf("%s is no input DH-E-HUMAN-2 or DH-E-BOOT-2 reads", n)
+		}
+	}
+	if v := values["DSH_SCENARIO_BOOT2_PROFILE"]; v != "web" {
+		t.Errorf("BOOT2_PROFILE is %q, want the M3 web profile", v)
+	}
+	start := values["DSH_SCENARIO_BOOT2_START"]
+	for _, s := range []string{"testkit-control", "config/testkit.yml", "name: session.testkit-probe", "id: probe1", "id: probe2", " web --no-open --port 0", " headless - "} {
+		if !strings.Contains(start, s) {
+			t.Errorf("BOOT2_START lacks %q: %s", s, start)
+		}
+	}
+	// The control refuses a call without the launch's token (testkit/probe.TokenHeader).
+	for _, n := range []string{"DSH_SCENARIO_BOOT2_HOOK", "DSH_SCENARIO_BOOT2_INSPECT", "DSH_SCENARIO_BOOT2_REJECTION", "DSH_SCENARIO_BOOT2_HOLD"} {
+		if !strings.Contains(values[n], `-H "X-Dsh-Testkit-Token: $(cat $p.token)"`) {
+			t.Errorf("%s does not send the control token: %s", n, values[n])
+		}
+	}
+}
+
 // TestGitHubEnvDelimitsAndKeepsRunnerNames: GitHubEnv writes each entry as
 // NAME<<DELIM, value, DELIM with a fresh delimiter absent from the value, and
 // skips (and logs) a name the environment already sets.

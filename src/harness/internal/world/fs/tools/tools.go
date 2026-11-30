@@ -151,8 +151,10 @@ func Mount(ctx *cordis.Context, svc htools.Service, o *ops.Service, store spill.
 }
 
 // Component is fs.tools: it injects the operation service and the tool
-// registry. No spill store is provided under a service key yet, so the
-// component mounts read without one; a host that has a store calls Mount.
+// registry, and looks up the spill store (spill.Key, the storage.spill item)
+// without injecting it, so fs.tools has no hard dependency on spill: with no
+// store mounted before it, read's footer offers no reference (K16 of
+// DSH-M2-GAPS).
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	o, err := ops.Key.Get(ctx)
 	if err != nil {
@@ -162,7 +164,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	_, err = Mount(ctx, svc, o, nil, cfg)
+	store, _ := spill.Key.Lookup(ctx)
+	_, err = Mount(ctx, svc, o, store, cfg)
 	return err
 }, cordis.WithInject(ops.Key.Name(), htools.Key.Name()))
 

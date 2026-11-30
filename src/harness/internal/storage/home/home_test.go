@@ -5,20 +5,25 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// TC-06b / DH-D-STORAGE-2: an empty home is created private; loosening spill/ makes
-// the next check fail naming spill/.
+// TC-06b / DH-D-STORAGE-2: an empty home is created private, cache/ and
+// cache/request-images/ included (K15 of DSH-M2-GAPS); loosening secrets/ makes
+// the next check fail naming secrets/.
 //
 //dsh:test DH-T-STORAGE-4
 func TestHomeCreatedPrivate(t *testing.T) {
 	l := New(t.TempDir())
 	if err := Ensure(l); err != nil {
 		t.Fatal(err)
+	}
+	if dirs := l.Dirs(); !slices.Contains(dirs, l.Cache()) || !slices.Contains(dirs, l.CacheRequestImages()) {
+		t.Fatalf("Dirs() = %q lacks cache/ or cache/request-images/", dirs)
 	}
 	for _, dir := range l.Dirs() {
 		info, err := os.Stat(dir)
@@ -32,13 +37,80 @@ func TestHomeCreatedPrivate(t *testing.T) {
 	if err := Check(l); err != nil {
 		t.Fatal(err)
 	}
-	loosen(t, l.Spill())
+	loosen(t, l.Secrets())
 	err := Check(l)
-	if !herr.Has(err, ReasonNotPrivate) || !strings.Contains(err.Error(), "spill/") {
-		t.Fatalf("after loosening spill/: %v", err)
+	if !herr.Has(err, ReasonNotPrivate) || !strings.Contains(err.Error(), "secrets/") {
+		t.Fatalf("after loosening secrets/: %v", err)
 	}
 	if err := Ensure(l); !herr.Has(err, ReasonNotPrivate) {
 		t.Fatalf("Ensure repaired or accepted a loosened directory: %v", err)
+	}
+}
+
+// K15 (settled s18-storage6-spill-refusal A): a loosened spill/ is left to the
+// spill store, so Check and Ensure accept the home while CheckPrivate still
+// reports spill/; every other directory, cache/ among them, still refuses it.
+//
+//dsh:test DH-T-STORAGE-4
+func TestCheckLeavesSpillToTheSpillStore(t *testing.T) {
+	l := New(t.TempDir())
+	if err := Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	loosen(t, l.Spill())
+	if err := Check(l); err != nil {
+		t.Fatalf("a loosened spill/ refused the home: %v", err)
+	}
+	if err := Ensure(l); err != nil {
+		t.Fatalf("Ensure over a loosened spill/: %v", err)
+	}
+	if problem, err := PrivateProblem(l.Spill()); err != nil || problem == "" {
+		t.Fatalf("PrivateProblem(spill/) = %q, %v; want the loosening named", problem, err)
+	}
+	if err := CheckPrivate(l.Spill()); !herr.Has(err, ReasonNotPrivate) {
+		t.Fatalf("CheckPrivate(spill/) = %v", err)
+	}
+	for _, dir := range []string{l.Cache(), l.CacheRequestImages()} {
+		other := New(t.TempDir())
+		if err := Ensure(other); err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(l.Root(), dir)
+		loosen(t, filepath.Join(other.Root(), rel))
+		if err := Check(other); !herr.Has(err, ReasonNotPrivate) || !strings.Contains(err.Error(), filepath.ToSlash(rel)+"/") {
+			t.Errorf("after loosening %s/: %v", rel, err)
+		}
+	}
+}
+
+// K15: a home made by the layout before cache/ existed is upgraded in place:
+// Ensure adds cache/ and cache/request-images/ private and leaves what was there.
+//
+//dsh:test DH-T-STORAGE-4
+func TestEnsureAddsTheCacheToAnOlderHome(t *testing.T) {
+	l := New(t.TempDir())
+	if err := Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{l.CacheRequestImages(), l.Cache()} {
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := filepath.Join(l.Secrets(), "keep")
+	if err := os.WriteFile(kept, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{l.Cache(), l.CacheRequestImages()} {
+		if err := CheckPrivate(dir); err != nil {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "kept" {
+		t.Fatalf("the older home's file: %q, %v", b, err)
 	}
 }
 
@@ -114,7 +186,8 @@ func TestLayoutPaths(t *testing.T) {
 		l.Root(): root, l.DB(): filepath.Join(root, "dsh.db"), l.Run(): filepath.Join(root, "run"),
 		l.Spill(): filepath.Join(root, "spill"), l.Blobs(): filepath.Join(root, "blobs"),
 		l.Config(): filepath.Join(root, "config"), l.Reports(): filepath.Join(root, "reports"),
-		l.Secrets(): filepath.Join(root, "secrets"),
+		l.Secrets(): filepath.Join(root, "secrets"), l.Cache(): filepath.Join(root, "cache"),
+		l.CacheRequestImages(): filepath.Join(root, "cache", "request-images"),
 	} {
 		if got != want {
 			t.Errorf("%s, want %s", got, want)
@@ -202,8 +275,8 @@ func TestNewDirectorySyncsItsParent(t *testing.T) {
 	if err := Ensure(l); err != nil {
 		t.Fatal(err)
 	}
-	if len(dirs) != 2 || dirs[0] != filepath.Dir(l.Root()) || dirs[1] != l.Root() {
-		t.Fatalf("Ensure synced %v, want the home's parent and the home", dirs)
+	if len(dirs) != 3 || dirs[0] != filepath.Dir(l.Root()) || dirs[1] != l.Root() || dirs[2] != l.Cache() {
+		t.Fatalf("Ensure synced %v, want the home's parent, the home and cache/", dirs)
 	}
 	fail = errors.New("sync failed")
 	l2 := New(filepath.Join(t.TempDir(), "home"))
@@ -211,8 +284,27 @@ func TestNewDirectorySyncsItsParent(t *testing.T) {
 		t.Fatalf("Ensure with a failing sync = %v", err)
 	}
 	dirs, fail = nil, nil
-	if err := Ensure(l2); err != nil || len(dirs) != 2 {
+	if err := Ensure(l2); err != nil || len(dirs) != 3 {
 		t.Fatalf("Ensure retried over the layout of a failed sync = %v, synced %v", err, dirs)
+	}
+
+	// Only cache/'s sync fails: cache/request-images/ is not yet durable, so
+	// Ensure fails, and the retry that adopts the layout syncs cache/ again.
+	l3 := New(filepath.Join(t.TempDir(), "home"))
+	syncDir = func(d string) error {
+		dirs = append(dirs, filepath.Clean(d))
+		if filepath.Clean(d) == l3.Cache() {
+			return errors.New("sync failed")
+		}
+		return nil
+	}
+	if err := Ensure(l3); !herr.Has(err, ReasonIO) {
+		t.Fatalf("Ensure with a failing cache/ sync = %v", err)
+	}
+	syncDir = func(d string) error { dirs = append(dirs, filepath.Clean(d)); return nil }
+	dirs = nil
+	if err := Ensure(l3); err != nil || !slices.Contains(dirs, l3.Cache()) {
+		t.Fatalf("Ensure retried after a failed cache/ sync = %v, synced %v; want cache/ synced", err, dirs)
 	}
 }
 
@@ -247,7 +339,7 @@ func TestEnsureSyncsNewAncestors(t *testing.T) {
 	if err := Ensure(l); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{base, a, b, l.Root()}
+	want := []string{base, a, b, l.Root(), l.Cache()}
 	if len(dirs) != len(want) {
 		t.Fatalf("synced %v, want %v", dirs, want)
 	}

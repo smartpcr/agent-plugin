@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -23,7 +24,8 @@ const (
 
 // Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
-	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit"}
+	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
+	"human2-sdk", "human2-web", "human2-log"}
 
 type multi []string
 
@@ -44,6 +46,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	verb := args[0]
 	if verb == "fs3-edit" {
 		return editMain(args[1:], stderr)
+	}
+	if slices.Contains(Human2Verbs, verb) {
+		return human2Main(verb, args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)

@@ -4,10 +4,9 @@
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: the timer,
-# session.checkpoint, session.views, session.workdir, attachments, spill store and
-# policy, agent.default-model, llm.retry, llm.meter, llm.routes,
-# llm.deepseek.api-key, human.interactions, human.approval, human.commands,
-# fs.local, fs.ops, subprocess.local, sandbox.policy, jobs.registry and
+# session.checkpoint, attachments, spill store and policy, agent.default-model,
+# llm.retry, llm.meter, llm.routes, llm.deepseek.api-key, human.interactions,
+# human.approval, human.commands, subprocess.local, jobs.registry and
 # host.conversation.
 - insert:
     # Every outbound client, the resolver and child environments (util/egress).
@@ -25,6 +24,19 @@
     # prompt assembly, the model runtime with no route and the preset registry.
     - id: session.core
       name: session.core
+    # The fold registry (DH-D-VIEW-1) and cycle C-3 (DH-S-12, K14 of DSH-M2-GAPS):
+    # the working directory (C31), the filesystem seam fenced by the policy
+    # resolver (C32, C33).
+    - id: session.views
+      name: session.views
+    - id: session.workdir
+      name: session.workdir
+    - id: fs.local
+      name: fs.local
+    - id: sandbox.policy
+      name: sandbox.policy
+    - id: fs.ops
+      name: fs.ops
     - id: agent.registry
       name: agent.registry
     - id: tools.registry
@@ -33,18 +45,24 @@
       name: tools.prompt
     - id: llm.runtime
       name: llm.runtime
+    # The driver attaches each agent's session to its working directory, so it
+    # starts after session.workdir.
     - id: agent.driver
       name: agent.driver
+      inject: [session.workdir.service]
     - id: agent.presets
       name: agent.presets
       config:
         default: standard
-    # The kernel's standard declaration: the default the registry needs, with no
-    # child, so the kernel holds no tool. The shipped presets (DH-D-BUNDLE-5) give
-    # it its children by merge in the layer that ships them.
+    # The kernel's standard declaration: the default the registry needs. Its one
+    # child is the instruction files (DH-D-CONTEXT-2, K13 of DSH-M2-GAPS), not a
+    # tool, so the kernel holds no tool. The shipped presets (DH-D-BUNDLE-5) give
+    # it its other children by merge in the layer that ships them.
     - id: preset.standard
       name: agent.preset
       config:
         id: standard
         name: Standard
         description: The coding agent.
+        children:
+          context.instructions: {}

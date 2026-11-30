@@ -147,8 +147,9 @@ func TestLayerOperations(t *testing.T) {
 			ids = append(ids, e.ID)
 		}
 		admin := []string{"logging", "sharing", "session.store"}
-		core := []string{"watch", "session.scope", "session.core", "agent.registry", "tools.registry", "tools.prompt", "llm.runtime", "agent.driver", "agent.presets", "preset.standard"}
-		if want := slices.Concat(admin, core); !slices.Equal(ids, want) {
+		core := []string{"watch", "session.scope", "session.core", "session.views", "session.workdir", "fs.local", "sandbox.policy", "fs.ops", "agent.registry", "tools.registry", "tools.prompt", "llm.runtime", "agent.driver", "agent.presets", "preset.standard"}
+		base := []string{"session.title"}
+		if want := slices.Concat(admin, core, base); !slices.Equal(ids, want) {
 			t.Errorf("%s: tree = %v, want %v (egress removed)", name, ids, want)
 		}
 		if got := string(r.Tree[0].Config); got != `{"destination":"stderr","level":"debug"}` {
@@ -181,6 +182,9 @@ func TestLayerOperations(t *testing.T) {
 		}
 		for _, id := range core {
 			want[id] = BundleLabel + "core"
+		}
+		for _, id := range base {
+			want[id] = BundleLabel + "base"
 		}
 		if !maps.Equal(owners, want) {
 			t.Errorf("%s: entry owners = %v, want %v", name, owners, want)
@@ -258,6 +262,54 @@ func TestStackErrors(t *testing.T) {
 	}
 	if _, _, err := Stack(Definition{Name: "x", Bundles: []string{"nope"}}, Sources{Home: "h", Read: files(nil)}); herr.Kind(err) != ReasonBadBundle {
 		t.Errorf("missing bundle: %v", err)
+	}
+}
+
+// TestStackTestkitBundle: the testhook bundle file is read once; absent it is no
+// layer, present it is the layer below the profile layer, and any other read
+// failure is ReasonBadLayer rather than a stack without it.
+func TestStackTestkitBundle(t *testing.T) {
+	saved := testkitBundle
+	testkitBundle = "testkit.yml"
+	t.Cleanup(func() { testkitBundle = saved })
+	def, _ := Lookup(Web)
+	bundle := filepath.Join(filepath.Dir(UserLayerPath("h")), testkitBundle)
+	reads := 0
+	counted := func(next ReadFile) ReadFile {
+		return func(p string) ([]byte, error) {
+			if p == bundle {
+				reads++
+			}
+			return next(p)
+		}
+	}
+	labels := func(layers []loader.Layer) []string {
+		var out []string
+		for _, l := range layers {
+			out = append(out, l.Label)
+		}
+		return out
+	}
+
+	layers, _, err := Stack(def, Sources{Home: "h", Read: counted(files(nil))})
+	if err != nil || slices.Contains(labels(layers), TestkitLabel) || reads != 1 {
+		t.Errorf("absent: %v, %q, %d reads", err, labels(layers), reads)
+	}
+	reads = 0
+	layers, _, err = Stack(def, Sources{Home: "h", Read: counted(files(map[string]string{bundle: "- insert:\n    - id: p\n      name: x.y\n"}))})
+	got := labels(layers)
+	at := slices.Index(got, TestkitLabel)
+	if err != nil || at < 0 || got[at+1] != ProfileLabel || reads != 1 {
+		t.Errorf("present: %v, %q, %d reads", err, got, reads)
+	}
+	denied := func(p string) ([]byte, error) {
+		if p == bundle {
+			return nil, fs.ErrPermission
+		}
+		return nil, fs.ErrNotExist
+	}
+	if _, _, err := Stack(def, Sources{Home: "h", Read: denied}); herr.Kind(err) != ReasonBadLayer || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("unreadable: %v, want ReasonBadLayer wrapping the permission error", err)
 	}
 }
 

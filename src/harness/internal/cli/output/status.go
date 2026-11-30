@@ -165,9 +165,10 @@ var codes = map[herr.Reason]int{
 	"settings/overridden": Busy,
 	"settings/unsaved":    Failed,
 
-	"spill/not-found": Invalid,
-	"spill/not-owner": Denied,
-	"spill/too-large": Limit,
+	"spill/not-found":   Invalid,
+	"spill/not-owner":   Denied,
+	"spill/not-private": Denied,
+	"spill/too-large":   Limit,
 
 	"storage/authority":      Config,
 	"storage/busy":           Busy,
