@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
@@ -153,29 +154,21 @@ func UI() []catalog.Item {
 // fences the provider with sandbox.policy. The three families below are the one
 // unit that lands them; each injects only what the others provide plus the
 // process's session service (session.core) and fold registry (session.views).
-//
-// Not yet bootable: this unit is registered in the build catalogue only. No
-// catalogue item and nothing in boot.Real.Tree provides session.views yet, so in
-// the dsh binary session.workdir and sandbox.policy (and fs.ops through them)
-// would wait on inject until Settle's StartupTimeout. cyclec3_test.go provides
-// session.core and session.views by hand on a testkit root; it proves the three
-// items compose from the catalogue, not that they boot through boot. The gap
-// closes when the session.views item (DH-D-VIEW-1, DH-D-VIEW-3) joins Session().
+// The session.views item (context.go) provides the registry, and core.yml
+// mounts the unit in every profile (K14 of DSH-M2-GAPS).
 
 // Session is the session family's items: the store (over the home boot
-// provides), the scope table and the session service of the spine,
-// session.workdir of cycle C-3, and the session titles (C56): session.title
-// and session.title.llm, the model call the sdk profile switches off. Like
-// cycle C-3, session.title injects session.views, so the titles wait on inject
-// in the dsh binary until the session.views item lands; their bundle entries
-// (base.yml) land with it, a follow-up by operator decision (title-boot-wiring),
-// and until then both sit on the optional list.
+// provides), the scope table, the session service of the spine, the fold
+// registry (session.views), session.workdir of cycle C-3, and the session
+// titles (C56): session.title, mounted by base.yml (title-boot-wiring), and
+// session.title.llm, the model call the sdk profile switches off.
 // titles_test.go composes both from the catalogue, with and without the model.
 func Session() []catalog.Item {
 	return []catalog.Item{
 		{Name: sqlite.Name, Component: sqlite.Component, Provides: []string{session.StoreKey.Name()}},
 		{Name: "session.scope", Component: scope.Component, Provides: []string{scope.TableKey.Name()}},
 		{Name: session.Name, Component: session.Component, Provides: []string{session.Key.Name()}},
+		{Name: ViewsName, Component: sessionViews, Provides: []string{ViewsName}},
 		{Name: workdir.Name, Component: workdir.Component, Provides: []string{workdir.Key.Name(), workdir.ServiceKey.Name()}},
 		{Name: title.Name, Component: title.Component, Config: reflect.TypeFor[title.ComponentConfig](), Provides: []string{title.Key.Name()}},
 		{Name: titlemodel.Name, Component: titlemodel.Component},
@@ -184,21 +177,24 @@ func Session() []catalog.Item {
 
 // Agent is the agent family's items: the registry, the driver that fills its
 // factory seat, and the preset registry and its declarations, which read the
-// catalogue and evaluator boot provides (agentpreset.HostKey).
+// catalogue and evaluator boot provides (agentpreset.HostKey), and the persona
+// preset child the shipped standard preset names (presets/standard.yml).
 func Agent() []catalog.Item {
 	return append([]catalog.Item{
 		{Name: agent.Name, Component: agent.Component, Provides: []string{agent.Agents.Name()}},
 		driver.Item(),
+		persona.Item(),
 	}, agentpreset.Items(nil)...)
 }
 
-// LLM is the llm family's items: the runtime, the claude-code route item
-// (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7), which
-// `dsh headless --replay` inserts; no shipped profile mounts either.
+// LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
+// items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
+// which `dsh headless --replay` inserts; no shipped profile mounts any of them.
 func LLM() []catalog.Item {
 	return []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
 		claudeCodeItem(),
+		deepSeekItem(),
 		{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},
 	}
 }
@@ -268,7 +264,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), LLM(), Tools(), FS(), Sandbox(), Human(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

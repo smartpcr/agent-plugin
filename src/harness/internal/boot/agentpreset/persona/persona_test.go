@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
@@ -104,6 +105,9 @@ func newEnv(t *testing.T) *env {
 		fake[fstools.Config](fstools.Name, fstools.ReadName, fstools.WriteName, fstools.EditName,
 			fstools.ApplyPatchName, fstools.GlobName, fstools.GrepName),
 		fake[shtools.OneShotConfig](shtools.Name, shtools.BashName, shtools.PwshName),
+		// The instruction files child registers no tool.
+		{Name: "context.instructions", Component: cordis.Define("context.instructions", func(*cordis.Context, instructions.Config) error { return nil }),
+			Config: reflect.TypeFor[instructions.Config]()},
 	}, agentpreset.Items(func() agentpreset.Host { return agentpreset.Host{Catalogue: e.cat, Version: "test"} }))
 	if err != nil {
 		t.Fatal(err)
