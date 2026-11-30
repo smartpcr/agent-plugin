@@ -35,6 +35,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -276,18 +277,47 @@ func (w *rifWorld) aWorkdirWithNoInstructionFile() error {
 	if err := rifWrite(filepath.Join(w.workdir, "README.md"), "no instructions here\n"); err != nil {
 		return err
 	}
+	// Every home exists and is empty, so the user-global chain is established
+	// as present-but-without-files rather than merely absent.
 	for _, e := range w.env {
 		name, dir, _ := strings.Cut(e, "=")
 		if dir == "" || strings.HasSuffix(name, "KEY") || strings.HasSuffix(name, "TOKEN") {
 			continue
 		}
-		for _, p := range []string{filepath.Join(dir, "AGENTS.md"), filepath.Join(dir, ".agents", "AGENTS.md")} {
-			if _, err := os.Stat(p); err == nil {
-				return fmt.Errorf("a user chain home holds %s", p)
-			}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		if len(ents) != 0 {
+			return fmt.Errorf("the user chain home %s=%s is not empty: holds %s", name, dir, ents[0].Name())
 		}
 	}
+	// No directory from the workdir up to the volume root holds a file the
+	// project chain may read, so a missing block is due to the missing file.
+	d := instructions.Default()
+	names := append(append([]string(nil), d.Candidates...), d.LocalCandidates...)
+	names = append(names, filepath.Join(".github", "copilot-instructions.md"))
+	for dir := w.workdir; ; {
+		for _, n := range names {
+			if p := filepath.Join(dir, n); rifExists(p) {
+				return fmt.Errorf("the workdir chain holds the instruction file %s", p)
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
 	return nil
+}
+
+func rifExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }
 
 // rifScenario writes an authored replay scenario of n text answers under dir.
