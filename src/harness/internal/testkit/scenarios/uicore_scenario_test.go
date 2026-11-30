@@ -210,11 +210,24 @@ func uicore3Tab(t *testing.T, b *browser.Browser, what, pred string) {
 	t.Fatalf("Tab never reaches %s; focus is on %s; %s", what, focused, dbg)
 }
 
+// uicore3ModelOwed is the keyboard gap DH-E-UICORE-3 still owes.
+const uicore3ModelOwed = "OWED (DH-E-UICORE-3): the session's model is selected by a script PUT " +
+	"/sessions/{sid}/model, not by keyboard; the web product mounts no model picker and a new " +
+	"session gets no default route from host.conversation, so a keyboard-only user cannot send"
+
 // uicore3Model selects the session's model from the open page with its form
-// token (PUT /sessions/{sid}/model): the web product mounts no model picker
-// yet, so the replay's model is the session's through the route's own request.
+// token (PUT /sessions/{sid}/model). This is NOT a keyboard action. It works
+// around a product gap: no model picker is mounted, the #nav "new session"
+// form sends no route, conversation.Create selects nothing without one, and
+// the driver's default-model service (agent.DefaultModels) is not wired. Without
+// this call the first send has no model. Until a picker is mounted, or a new
+// session takes host.conversation's route and first model as its default,
+// DH-E-UICORE-3 stays open: a pass of this test does not prove the scenario's
+// "every action by keyboard alone" clause for model selection. Delete this
+// helper and its call when the gap closes.
 func uicore3Model(t *testing.T, b *browser.Browser, path string) {
 	t.Helper()
+	t.Log(uicore3ModelOwed)
 	if _, err := browser.Eval[bool](b, `(() => {
   window.uicore3Status = undefined;
   const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
@@ -251,8 +264,14 @@ func uicore3Model(t *testing.T, b *browser.Browser, path string) {
 // through its #nav row, reloads it and sends again, then
 // every step succeeds: the session opens, the first answer arrives after the
 // approval, the keymap holds Alt+Enter, Ctrl+Enter no longer sends and
-// Alt+Enter does, and the page records no policy violation. The session's model
-// is selected through its route from the page (no model picker is mounted).
+// Alt+Enter does, and the page records no policy violation.
+//
+// Owed: one step is not done by keyboard. The session's model is selected by a
+// script request (uicore3Model), because the product mounts no model picker and
+// gives a new session no default route. A pass therefore leaves DH-E-UICORE-3
+// open, not passed. It closes only when that step is done by keyboard or
+// removed by a default model.
+//
 // Cleanup: the host is stopped and the home deleted.
 //
 // Inputs: DSH_BROWSER, the preflight's Chromium.
@@ -348,6 +367,7 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	until("the new session's page", uicore3Ready)
 	var path string
 	drive.eval(t, `location.pathname`, &path)
+	// Not a keyboard step: the owed gap (uicore3ModelOwed).
 	uicore3Model(t, b, path)
 
 	// The first send, by the default chord, and the approval.
