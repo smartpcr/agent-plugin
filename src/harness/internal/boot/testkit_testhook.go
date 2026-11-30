@@ -7,11 +7,16 @@ package boot
 // (GET /inspect), its last reload rejection (GET /rejection), an edit
 // "<id>.<field>=<value>" applied through config.Service.Apply (POST /hook,
 // form field edit) and the layer lock taken and kept until the process dies
-// (POST /hold), and writes its address to <ControlDir>/<pid>.addr. No release
-// build carries the tag.
+// (POST /hold). Every call carries the launch's token (probe.TokenHeader), a
+// random value written to <ControlDir>/<pid>.token (0600, in the private home)
+// before the address is written to <ControlDir>/<pid>.addr; a call without it is
+// refused 403. No release build carries the tag.
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -31,6 +36,7 @@ func init() { testkitControl = serveTestkitControl }
 
 type testkitCtl struct {
 	svc      *config.Service // nil: the profile does not reload
+	token    string
 	mu       sync.Mutex
 	rejected string
 	held     []*fsx.FileLock
@@ -49,22 +55,53 @@ func serveTestkitControl(ctx context.Context, s *State) {
 			c.rejected = err.Error()
 		})
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	_, stop, err := startTestkitControl(dir, os.Getpid(), c)
 	if err != nil {
 		s.note("dsh: testkit control: %v\n", err)
 		return
 	}
-	srv := &http.Server{Handler: c.mux(), ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
-	addr := filepath.Join(dir, strconv.Itoa(os.Getpid())+".addr")
-	tmp := addr + ".tmp"
-	if err := os.WriteFile(tmp, []byte("http://"+ln.Addr().String()), 0o600); err == nil {
-		err = os.Rename(tmp, addr)
-	}
-	s.OnRelease(func() { _ = srv.Close(); _ = os.Remove(addr) })
+	s.OnRelease(stop)
 }
 
-func (c *testkitCtl) mux() *http.ServeMux {
+// startTestkitControl serves c on loopback and publishes its token, then its
+// address, under dir for pid. When publication fails the server is closed and
+// no file is left, so a waiting test sees the diagnostic rather than a server
+// nobody can find.
+func startTestkitControl(dir string, pid int, c *testkitCtl) (url string, stop func(), err error) {
+	c.token = rand.Text()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	url = "http://" + ln.Addr().String()
+	srv := &http.Server{Handler: c.mux(), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	base := filepath.Join(dir, strconv.Itoa(pid))
+	token, addr := base+".token", base+".addr"
+	remove := func() {
+		_ = os.Remove(token)
+		_ = os.Remove(addr)
+		_ = os.Remove(token + ".tmp")
+		_ = os.Remove(addr + ".tmp")
+	}
+	if err := errors.Join(publish(token, c.token), publish(addr, url)); err != nil {
+		_ = srv.Close()
+		remove()
+		return url, nil, fmt.Errorf("publish the control at %s: %w", url, err)
+	}
+	return url, func() { _ = srv.Close(); remove() }, nil
+}
+
+// publish writes text to path atomically; it stops at the first failure.
+func publish(path, text string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (c *testkitCtl) mux() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /inspect", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, probe.Report()) })
 	m.HandleFunc("GET /rejection", func(w http.ResponseWriter, _ *http.Request) {
@@ -87,7 +124,13 @@ func (c *testkitCtl) mux() *http.ServeMux {
 		}
 		fmt.Fprintln(w, "held")
 	})
-	return m
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(probe.TokenHeader)), []byte(c.token)) != 1 {
+			http.Error(w, "testkit/token: the token does not match this launch's", http.StatusForbidden)
+			return
+		}
+		m.ServeHTTP(w, r)
+	})
 }
 
 // hook applies edit through the one edit path, against the layers on disk now.

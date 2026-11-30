@@ -49,12 +49,19 @@ func TestTwoWebLaunchesShareEditsThroughTheControl(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	tokens := map[string]string{}
 	start := func() (*launcher.Host, string) {
 		h := launcher.Spawn(t, launcher.Program{Argv: []string{bin, "--home", home, "web", "--no-open", "--port", "0"}})
-		file := filepath.Join(home, probe.ControlDir, strconv.Itoa(h.Process.Pid())+".addr")
+		base := filepath.Join(home, probe.ControlDir, strconv.Itoa(h.Process.Pid()))
+		file := base + ".addr"
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			if b, err := os.ReadFile(file); err == nil {
+				tok, err := os.ReadFile(base + ".token")
+				if err != nil {
+					t.Fatalf("the address is published without its token: %v", err)
+				}
+				tokens[string(b)] = string(tok)
 				return h, string(b)
 			}
 			if time.Now().After(deadline) {
@@ -69,6 +76,9 @@ func TestTwoWebLaunchesShareEditsThroughTheControl(t *testing.T) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	call := func(req *http.Request) (int, string) {
 		t.Helper()
+		if tok, ok := tokens[req.URL.Scheme+"://"+req.URL.Host]; ok && req.Header.Get(probe.TokenHeader) == "" {
+			req.Header.Set(probe.TokenHeader, tok)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -109,6 +119,19 @@ func TestTwoWebLaunchesShareEditsThroughTheControl(t *testing.T) {
 		})
 	}
 
+	for _, tok := range []string{"none", tokens[addrB]} {
+		for _, path := range []string{"/hook", "/hold"} {
+			req, _ := http.NewRequest(http.MethodPost, addrA+path, strings.NewReader(url.Values{"edit": {"probe1.value=forged"}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set(probe.TokenHeader, tok)
+			if code, out := call(req); code != http.StatusForbidden {
+				t.Errorf("POST %s with token %q = %d %s, want 403", path, tok, code, out)
+			}
+		}
+	}
+	if b, _ := os.ReadFile(patch); string(b) != "[]\n" {
+		t.Errorf("a refused call changed the profile layer:\n%s", b)
+	}
 	if code, out := post(addrA, "/hook", url.Values{"edit": {"probe1.value=one"}}); code != http.StatusOK {
 		t.Fatalf("A's hook = %d %s", code, out)
 	}

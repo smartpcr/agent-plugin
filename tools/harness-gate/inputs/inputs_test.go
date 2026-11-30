@@ -418,6 +418,12 @@ func TestGuardedDHS21CarriesEveryScenarioInput(t *testing.T) {
 			t.Errorf("BOOT2_START lacks %q: %s", s, start)
 		}
 	}
+	// The control refuses a call without the launch's token (testkit/probe.TokenHeader).
+	for _, n := range []string{"DSH_SCENARIO_BOOT2_HOOK", "DSH_SCENARIO_BOOT2_INSPECT", "DSH_SCENARIO_BOOT2_REJECTION", "DSH_SCENARIO_BOOT2_HOLD"} {
+		if !strings.Contains(values[n], `-H "X-Dsh-Testkit-Token: $(cat $p.token)"`) {
+			t.Errorf("%s does not send the control token: %s", n, values[n])
+		}
+	}
 }
 
 // TestGitHubEnvDelimitsAndKeepsRunnerNames: GitHubEnv writes each entry as

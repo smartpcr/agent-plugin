@@ -22,9 +22,13 @@ import (
 const Name = "session.testkit-probe"
 
 // ControlDir is the home directory whose presence makes a testhook launch serve
-// its control; the launch writes its address (an http:// URL) to
-// <ControlDir>/<pid>.addr.
+// its control; the launch writes its token to <ControlDir>/<pid>.token, then its
+// address (an http:// URL) to <ControlDir>/<pid>.addr.
 const ControlDir = "testkit-control"
+
+// TokenHeader carries a launch's control token, the content of
+// <ControlDir>/<pid>.token, on every control call; a call without it is refused.
+const TokenHeader = "X-Dsh-Testkit-Token"
 
 // BundleFile is the file, in the home's config directory, a testhook launch adds
 // as a bundle layer below the profile layer when it exists, so the probes it

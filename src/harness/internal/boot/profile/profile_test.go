@@ -261,6 +261,54 @@ func TestStackErrors(t *testing.T) {
 	}
 }
 
+// TestStackTestkitBundle: the testhook bundle file is read once; absent it is no
+// layer, present it is the layer below the profile layer, and any other read
+// failure is ReasonBadLayer rather than a stack without it.
+func TestStackTestkitBundle(t *testing.T) {
+	saved := testkitBundle
+	testkitBundle = "testkit.yml"
+	t.Cleanup(func() { testkitBundle = saved })
+	def, _ := Lookup(Web)
+	bundle := filepath.Join(filepath.Dir(UserLayerPath("h")), testkitBundle)
+	reads := 0
+	counted := func(next ReadFile) ReadFile {
+		return func(p string) ([]byte, error) {
+			if p == bundle {
+				reads++
+			}
+			return next(p)
+		}
+	}
+	labels := func(layers []loader.Layer) []string {
+		var out []string
+		for _, l := range layers {
+			out = append(out, l.Label)
+		}
+		return out
+	}
+
+	layers, _, err := Stack(def, Sources{Home: "h", Read: counted(files(nil))})
+	if err != nil || slices.Contains(labels(layers), TestkitLabel) || reads != 1 {
+		t.Errorf("absent: %v, %q, %d reads", err, labels(layers), reads)
+	}
+	reads = 0
+	layers, _, err = Stack(def, Sources{Home: "h", Read: counted(files(map[string]string{bundle: "- insert:\n    - id: p\n      name: x.y\n"}))})
+	got := labels(layers)
+	at := slices.Index(got, TestkitLabel)
+	if err != nil || at < 0 || got[at+1] != ProfileLabel || reads != 1 {
+		t.Errorf("present: %v, %q, %d reads", err, got, reads)
+	}
+	denied := func(p string) ([]byte, error) {
+		if p == bundle {
+			return nil, fs.ErrPermission
+		}
+		return nil, fs.ErrNotExist
+	}
+	if _, _, err := Stack(def, Sources{Home: "h", Read: denied}); herr.Kind(err) != ReasonBadLayer || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("unreadable: %v, want ReasonBadLayer wrapping the permission error", err)
+	}
+}
+
 // Every embedded bundle parses, and every component it inserts is in the catalogue
 // of this binary (bar the carriers on unregistered). A bundle's other operations
 // target entries of the bundles below it, so they are checked in their profiles'
