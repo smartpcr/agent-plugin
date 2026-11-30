@@ -20,11 +20,14 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
   Sampling can miss a short-lived connection and sees no UDP, so the route out
   is also enforced (s510_jail_test.go, testdata/egress/jail): a Linux user and
   network namespace with only loopback, whose one way out is a gateway that
-  dials only the allowed hosts. On Linux the run itself goes in it; on every
-  host its negative controls run on the host's Linux (WSL from Windows): a
+  dials only the allowed hosts. Two claims, kept apart: the jail's negative
+  controls run on the host's Linux (WSL from Windows), proving the mechanism (a
   short-lived direct TCP connection, UDP and DNS fail inside, though the same
   connection succeeds outside, and the recorder's route reaches the model host
-  while another host is refused.
+  while another host is refused); and the model run itself went through it,
+  which only a run on Linux can show. A run that went unjailed (on Windows, or
+  before the operator's signed-in WSL scratch home exists) fails that step: the
+  controls do not stand in for confining this session.
 
   Background:
     Given the browser preflight passes
@@ -36,7 +39,8 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
     Then the DH-E-BUNDLE-3 row reads passed
     And the recorded destinations are a subset of the model route's allowed hosts
     And no process of the run's tree connected off loopback but the recorder, to those hosts
-    And the scratch home's only route out is the recorder
+    And the egress jail's negative controls hold on this host's Linux
+    And the model run itself went through the jail, its gateway dialing only those hosts
 
   Scenario: Asset fetches stay local
     Given the same run

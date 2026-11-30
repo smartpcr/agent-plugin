@@ -45,6 +45,22 @@ func s510Procs() (map[uint32]s510Proc, error) {
 	return out, nil
 }
 
+// s510Created is pid's start time (clock ticks since boot, /proc/<pid>/stat
+// field 22), false when the process is gone.
+func s510Created(pid uint32) (uint64, bool) {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.FormatUint(uint64(pid), 10), "stat"))
+	if err != nil {
+		return 0, false
+	}
+	s := string(stat)
+	f := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
+	if len(f) < 20 {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(f[19], 10, 64)
+	return v, err == nil
+}
+
 // s510TCP is every TCP connection in /proc/net/tcp{,6} with the pid holding
 // its socket (0 when no readable process does); listeners are left out.
 func s510TCP() ([]s510Sock, error) {

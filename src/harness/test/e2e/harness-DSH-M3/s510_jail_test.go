@@ -139,8 +139,8 @@ func s510Lines(path string) []string {
 	return out
 }
 
-// onlyRoute runs the jail's controls, and on Linux judges the real run's gateway log.
-func (s *s510Scenario) onlyRoute() error {
+// jailControls runs the jail's negative controls on this host's Linux.
+func (s *s510Scenario) jailControls() error {
 	if err := s.bridged(); err != nil {
 		return err
 	}
@@ -203,20 +203,35 @@ func (s *s510Scenario) onlyRoute() error {
 	if p := s510JudgeJail(s510Checks(before), s510Checks(after), gw, rl, via); len(p) > 0 {
 		return fmt.Errorf("the jail is not the only route out: %s", strings.Join(p, "; "))
 	}
-	if s510Run.gateway != "" {
-		lines := s510Lines(s510Run.gateway)
-		if len(lines) == 0 {
-			return fmt.Errorf("the run's jail gateway %s dialed nothing", s510Run.gateway)
-		}
-		for _, l := range lines {
-			h, _, _ := strings.Cut(strings.TrimPrefix(l, "DIAL "), ":")
-			if !strings.HasPrefix(l, "DIAL ") || !s510Allowed(h, s510Run.allowed) {
-				return fmt.Errorf("the run's jail gateway logged %q, not a dial of %v", l, s510Run.allowed)
-			}
-		}
-		s510T.Logf("the run went jailed: its gateway dialed only %v, %d times", s510Run.allowed, len(lines))
-	} else {
-		s510T.Logf("this %s run went unjailed (the jail is Linux's); the controls ran on this host's Linux", runtime.GOOS)
+	s510T.Logf("the jail's negative controls held on this host's Linux; they prove the mechanism, not that the model run used it")
+	return nil
+}
+
+// runJailed is the same-run claim: the model session itself ran inside the
+// jail, and its gateway dialed only the allowed hosts. A run that went
+// unjailed fails here; the controls above do not stand in for it.
+func (s *s510Scenario) runJailed() error {
+	if err := s.bridged(); err != nil {
+		return err
 	}
+	if s510Run.gateway == "" {
+		why := "the jail is a Linux user and network namespace"
+		if runtime.GOOS == "windows" {
+			out, err := exec.Command("wsl.exe", "--exec", "sh", "-c", "command -v claude && test -d ~/.claude").CombinedOutput()
+			why += fmt.Sprintf(", and this host's WSL has no signed-in model-route-claude-code to run the session in it (%q: %v)", strings.TrimSpace(string(out)), err)
+		}
+		return fmt.Errorf("the model run went unjailed on %s, so its confinement is unproven: %s; the Linux scratch home with egress capture is the operator-provided dependency of this scenario", runtime.GOOS, why)
+	}
+	lines := s510Lines(s510Run.gateway)
+	if len(lines) == 0 {
+		return fmt.Errorf("the run's jail gateway %s dialed nothing", s510Run.gateway)
+	}
+	for _, l := range lines {
+		h, _, _ := strings.Cut(strings.TrimPrefix(l, "DIAL "), ":")
+		if !strings.HasPrefix(l, "DIAL ") || !s510Allowed(h, s510Run.allowed) {
+			return fmt.Errorf("the run's jail gateway logged %q, not a dial of %v", l, s510Run.allowed)
+		}
+	}
+	s510T.Logf("the run went jailed: its gateway dialed only %v, %d times", s510Run.allowed, len(lines))
 	return nil
 }

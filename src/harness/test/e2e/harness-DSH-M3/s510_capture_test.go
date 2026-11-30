@@ -10,7 +10,9 @@ package e2e
 // the recorder). Only the recorder may hold one, and only to an address of the
 // model route's allowed hosts; a connection of any other process went around
 // the proxy. A connection that opens and closes between two samples is missed;
-// the sampling interval bounds that.
+// the sampling interval bounds that. A process is identified by its pid AND its
+// creation time, so a reused pid (or a stale parent pid) never pulls an
+// unrelated, older process into the tree.
 
 import (
 	"fmt"
@@ -46,7 +48,8 @@ type s510Conn struct {
 type s510Capture struct {
 	stop, done chan struct{}
 	mu         sync.Mutex
-	tree       map[uint32]string // pid -> image name, once seen in the tree
+	tree       map[uint32]s510Member // pid -> identity, once seen in the tree
+	unread     []uint32              // live tree children of the last sample whose creation time was unreadable
 	conns      map[s510Conn]bool
 	samples    int
 	err        error
@@ -54,7 +57,11 @@ type s510Capture struct {
 
 // s510StartCapture samples every s510Interval until Stop, the tree rooted at root.
 func s510StartCapture(root uint32) (*s510Capture, error) {
-	c := &s510Capture{stop: make(chan struct{}), done: make(chan struct{}), tree: map[uint32]string{root: ""}, conns: map[s510Conn]bool{}}
+	t, ok := s510Created(root)
+	if !ok {
+		return nil, fmt.Errorf("the egress capture cannot read the creation time of its root pid %d", root)
+	}
+	c := &s510Capture{stop: make(chan struct{}), done: make(chan struct{}), tree: map[uint32]s510Member{root: {created: t}}, conns: map[s510Conn]bool{}}
 	if err := c.sample(); err != nil {
 		return nil, fmt.Errorf("the egress capture cannot read the process or TCP table: %w", err)
 	}
@@ -80,9 +87,52 @@ func s510StartCapture(root uint32) (*s510Capture, error) {
 	return c, nil
 }
 
+// s510Member is one process identity of the tree: a pid is only the same
+// process while its creation time is.
+type s510Member struct {
+	exe     string
+	created uint64
+}
+
+// s510Grow updates tree from one process table. A member whose pid now
+// carries another creation time was reused and leaves; a member that exited
+// stays, so children it left behind can still be adopted. A process joins
+// only when its parent is a member AND it was created no earlier than that
+// parent: a stale parent pid (Windows keeps them after the parent exits)
+// that a tree process later reused must not pull an older process in. A
+// creation time that cannot be read adopts nothing and is returned.
+func s510Grow(tree map[uint32]s510Member, procs map[uint32]s510Proc, created func(uint32) (uint64, bool)) []uint32 {
+	var unread []uint32
+	for pid, m := range tree {
+		if _, ok := procs[pid]; !ok {
+			continue
+		}
+		if t, ok := created(pid); ok && t != m.created {
+			delete(tree, pid)
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for pid, p := range procs {
+			par, in := tree[p.parent]
+			if _, self := tree[pid]; self || !in || pid == 0 || pid == p.parent {
+				continue
+			}
+			t, ok := created(pid)
+			if !ok {
+				unread = append(unread, pid)
+				continue
+			}
+			if t >= par.created {
+				tree[pid], grew = s510Member{exe: p.exe, created: t}, true
+			}
+		}
+	}
+	return unread
+}
+
 // sample grows the tree from the process table, then records the tree's
-// off-loopback connections. A pid whose image name changed was reused by
-// another process and leaves the tree.
+// off-loopback connections, each owner re-checked against its identity.
 func (c *s510Capture) sample() error {
 	procs, err := s510Procs()
 	if err != nil {
@@ -95,31 +145,17 @@ func (c *s510Capture) sample() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.samples++
-	for pid, name := range c.tree {
-		if p, ok := procs[pid]; ok && name != "" && p.exe != name {
-			delete(c.tree, pid)
-		} else if ok && name == "" {
-			c.tree[pid] = p.exe
-		}
-	}
-	for grew := true; grew; {
-		grew = false
-		for pid, p := range procs {
-			if _, in := c.tree[pid]; in || pid == 0 || pid == p.parent {
-				continue
-			}
-			if _, in := c.tree[p.parent]; in {
-				c.tree[pid], grew = p.exe, true
-			}
-		}
-	}
+	c.unread = s510Grow(c.tree, procs, s510Created)
 	for _, s := range socks {
-		name, in := c.tree[s.pid]
+		m, in := c.tree[s.pid]
 		a := s.remote.Addr()
 		if !in || !a.IsValid() || a.IsUnspecified() || a.IsLoopback() {
 			continue
 		}
-		c.conns[s510Conn{pid: s.pid, exe: name, remote: s.remote}] = true
+		if t, ok := s510Created(s.pid); ok && t != m.created {
+			continue
+		}
+		c.conns[s510Conn{pid: s.pid, exe: m.exe, remote: s.remote}] = true
 	}
 	return nil
 }
@@ -140,6 +176,9 @@ func (c *s510Capture) Stop() ([]s510Conn, int, error) {
 		}
 		return out[i].remote.String() < out[j].remote.String()
 	})
+	if c.err == nil && len(c.unread) > 0 {
+		c.err = fmt.Errorf("the egress capture could not read the creation time of live child pids %v of the run's tree, so it cannot attribute them", c.unread)
+	}
 	return out, c.samples, c.err
 }
 

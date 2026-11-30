@@ -31,6 +31,21 @@ func s510Procs() (map[uint32]s510Proc, error) {
 	return out, nil
 }
 
+// s510Created is pid's creation time (FILETIME ticks), false when it cannot
+// be read (the process is gone, or not this user's to query).
+func s510Created(pid uint32) (uint64, bool) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0, false
+	}
+	defer windows.CloseHandle(h)
+	var c, x, k, u windows.Filetime
+	if windows.GetProcessTimes(h, &c, &x, &k, &u) != nil {
+		return 0, false
+	}
+	return uint64(c.HighDateTime)<<32 | uint64(c.LowDateTime), true
+}
+
 // s510TCP is every TCP connection of the system with its owning pid
 // (TCP_TABLE_OWNER_PID_ALL, IPv4 and IPv6); listeners are left out.
 func s510TCP() ([]s510Sock, error) {

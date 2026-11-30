@@ -14,3 +14,5 @@ func s510Procs() (map[uint32]s510Proc, error) {
 func s510TCP() ([]s510Sock, error) {
 	return nil, errors.New("no process-tree egress capture on " + runtime.GOOS)
 }
+
+func s510Created(uint32) (uint64, bool) { return 0, false }

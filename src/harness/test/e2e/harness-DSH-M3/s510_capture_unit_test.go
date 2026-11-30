@@ -8,6 +8,52 @@ import (
 	"testing"
 )
 
+// The iteration-5 false accusation: Windows keeps a dead parent's pid in its
+// children, so an editor started long before the run, whose parent pid the
+// run's tree later reused, looked like a child of the tree.
+func TestS510GrowIgnoresOlderProcessesOfAReusedParentPid(t *testing.T) {
+	born := map[uint32]uint64{100: 50, 200: 60, 23832: 10, 97340: 12, 300: 0}
+	created := func(pid uint32) (uint64, bool) { v, ok := born[pid]; return v, ok && v != 0 }
+	tree := map[uint32]s510Member{100: {created: 50}}
+	procs := map[uint32]s510Proc{
+		100:   {parent: 1, exe: "e2e.test.exe"},
+		200:   {parent: 100, exe: "go.exe"},      // a real child
+		23832: {parent: 200, exe: "Code.exe"},    // stale parent pid, older than 200
+		97340: {parent: 23832, exe: "codex.exe"}, // its child, older still
+	}
+	if unread := s510Grow(tree, procs, created); len(unread) != 0 {
+		t.Fatalf("unread %v", unread)
+	}
+	if _, in := tree[200]; !in {
+		t.Fatalf("the real child 200 was not adopted: %v", tree)
+	}
+	for _, pid := range []uint32{23832, 97340} {
+		if _, in := tree[pid]; in {
+			t.Fatalf("pid %d, created before its parent pid's tree process, was adopted: %v", pid, tree)
+		}
+	}
+
+	// 200 exits and its pid is reused by an unrelated, newer process: the
+	// new process is not the member, and its children do not join.
+	born[200] = 90
+	procs[200] = s510Proc{parent: 4, exe: "go.exe"}
+	procs[201] = s510Proc{parent: 200, exe: "chrome.exe"}
+	born[201] = 95
+	s510Grow(tree, procs, created)
+	if _, in := tree[200]; in {
+		t.Fatalf("the reused pid 200 kept its membership: %v", tree)
+	}
+	if _, in := tree[201]; in {
+		t.Fatalf("a child of the reused pid 200 was adopted: %v", tree)
+	}
+
+	// A child whose creation time cannot be read is not adopted but reported.
+	procs[300] = s510Proc{parent: 100, exe: "node.exe"}
+	if unread := s510Grow(tree, procs, created); len(unread) != 1 || unread[0] != 300 {
+		t.Fatalf("unread %v, want [300]", unread)
+	}
+}
+
 func TestS510JudgeOnlyTheRecorderReachesTheAllowedHosts(t *testing.T) {
 	model := netip.MustParseAddrPort("160.79.104.10:443")
 	addrs := map[netip.Addr]bool{model.Addr(): true}
