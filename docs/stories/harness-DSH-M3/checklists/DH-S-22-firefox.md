@@ -57,21 +57,48 @@ names an item of another row, leaves a `pass:` or `differs:` line empty, gives a
 
 ## The page's connection state
 
-The rows of the event stream read the page's state from the element `#ui-state`:
-in the Firefox devtools console, `document.querySelector('#ui-state').dataset.state`
-prints `live`, `reconnecting`, `parked` or `reset`.
+The rows of the event stream judge the page's state, the `data-state` of the element
+`#ui-state` (`live`, `reconnecting`, `offline`, `parked`, `reset`, ...). Do not judge
+a transition by switching to a tab and reading its state: focusing a parked tab
+reconnects it at once (`stream.js`, the `focus` handler turns `parked` into
+`reconnecting`), so the live value never shows `parked`. Record the history instead,
+as the Chromium twin does (`tcStateRecorder`, `stream_cut_park_restart_scenario_test.go`).
+
+**Install the recorder** in tab 1 as soon as the session is open, and in tab 2 as
+soon as it is open, before cutting, parking or restarting anything. Paste into that
+tab's devtools console:
+
+```js
+window.dshStates = []; window.dshWindow = [];
+for (const n of ['focus', 'blur']) addEventListener(n, () => dshWindow.push(n));
+document.addEventListener('visibilitychange', () => dshWindow.push(document.visibilityState));
+(() => {
+  const push = (s) => { if (s && dshStates.at(-1) !== s) dshStates.push(s); };
+  const cur = () => document.getElementById('ui-state')?.dataset.state;
+  push(cur());
+  new MutationObserver((rs) => {
+    for (const r of rs) if (r.type === 'attributes' && r.target.id === 'ui-state') push(r.oldValue);
+    push(cur());
+  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['data-state'] });
+})();
+```
+
+The recorder appends every state the tab passes through, whether or not the tab is
+in front, and lives until the page reloads (a reload empties it: the walk of that
+item starts again). **Read the history** after the step, in the same console:
+`dshStates.join(' > ')`, and `dshWindow.join(' > ')` for when the tab was focused.
+Copy both into the walk file as `#` comments under the item.
 
 To **park** a tab (the stream cap, `StreamsPerPeer` = 4 streams per browser): with
-the session open in tab 1, open the same session URL in four more tabs of the same
-Firefox window. The fifth stream exceeds the cap and the longest-open stream, tab 1,
-is parked. Before returning, switch back to tab 1 only long enough to read its state
-in the console and confirm it is `parked`; bringing tab 1 to the front then
-reconnects it, and tab 2 is parked in its place. This is the procedure the Chromium
-twin drives (`stream_cut_park_restart_scenario_test.go`).
+the recorder in tab 1, open the same session URL in four more tabs of the same
+Firefox window, installing the recorder in tab 2 while it is in front. The fifth
+stream exceeds the cap and the longest-open stream, tab 1, is parked while it is in
+the background. Then bring tab 1 to the front: it reconnects, and tab 2 is parked in
+its place. Read both histories afterwards; nothing is judged from a live value.
 
-To **cut** the network, set the devtools network panel to *Offline* for 10 s
-(impl.md 22.4). To **restart**, stop `dsh web` and start it again on the same home
-and port.
+To **cut** the network, set the devtools network panel of tab 1 to *Offline* for 10 s
+(impl.md 22.4), then back to *No throttling*. To **restart**, stop `dsh web` and
+start it again on the same home and port.
 
 ## Items
 
@@ -97,19 +124,23 @@ and port.
 
 - `api1.cut`: Cut the network for 10 s once the reply's first part shows: after
   reconnecting, the rest of the reply shows once, with no part missing or repeated.
-- `api1.park`: Park tab 1 as above and confirm it reads `parked`; bring it to the
-  front: it reads `live` and shows every event once, in order.
-- `api1.restart`: Restart `dsh web`: tab 1 reads `reset` and then `live`, and its
-  transcript equals the session's stored one.
+- `api1.park`: Park tab 1 as above and bring it to the front: its history holds
+  `parked` before `dshWindow` records `focus`, then `reconnecting`, then `live`; the
+  transcript shows every event once, in order.
+- `api1.restart`: Restart `dsh web`: tab 1's history ends `reset` then `live`, and
+  its transcript equals the session's stored one.
 
 ### DH-E-GOUISTACK-1 -- honest connection state
 
-- `gouistack1.cut`: During the cut tab 1 reads `reconnecting`, and `live` once the
-  network is back.
-- `gouistack1.park`: Once the fifth tab opens, tab 1 reads `parked`; after it is
-  brought to the front it reads `live` and tab 2 reads `parked`.
-- `gouistack1.restart`: Across the restart tab 1 reads `reconnecting`, then `reset`,
-  then `live`, without a page reload.
+- `gouistack1.cut`: Tab 1's history across the cut holds `offline` (the browser's
+  offline event) or `reconnecting` while the network is off, then `live`, and never
+  `live` while the network was off.
+- `gouistack1.park`: Tab 1's history holds `live`, then `parked` (recorded while it
+  was in the background, before its `focus`), then `reconnecting`, then `live`; tab
+  2's history ends `parked` once tab 1 took the stream back.
+- `gouistack1.restart`: Across the restart tab 1's history goes from `live`
+  (possibly through `reconnecting` while `dsh web` is down) to `reset`, then `live`,
+  with the recorder still installed (no page reload).
 
 ### DH-E-GOUISTACK-2 -- unsent composer text survives
 
