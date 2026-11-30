@@ -112,6 +112,8 @@ func TestM3ClosureExitCodes(t *testing.T) {
 		{"real_model_replay", s22, 1, []string{"DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6)", "[chromium]"}},
 		{"real_model_replay", milestone, 1, []string{"M3 refused: DH-S-22 is not closed"}},
 		{"manual_row", s22, 1, []string{"DH-E-UIKIT-5 [firefox]", "M3-C-7"}},
+		// Stage 4.15: step 21.1's only proof is the manual Chromium check.
+		{"manual_row", s21, 1, []string{"step 21.1: its only proof is a manual check", "M3-C-7"}},
 		{"multi_browser", s22, 1, []string{"DH-E-WEBAPP-5 [Windows] (venue acceptance, leg required) has no row"}},
 		{"boot1_one_leg", s22, 1, []string{"DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row"}},
 		{"guarded_missing", milestone, 1, []string{"guarded scenarios of DH-S-19", "DH-E-STORAGE-1 [Linux (WSL)]"}},

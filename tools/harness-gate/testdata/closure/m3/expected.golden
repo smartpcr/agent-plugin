@@ -1,8 +1,11 @@
 == real_model_replay: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6); [chromium] (venue acceptance, leg required) has no real-model row that ran
-== real_model_replay: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 0)
-harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): ready; the status line is not read (it reads closed)
+== real_model_replay: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)
+harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): NOT READY, 3 blockers:
+  - no coverage recorded: a "Coverage:" line with each touched package's figure (at least 85%, QG) is owed
+  - no "## Open list" section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)
+  - DH-S-20 is not built (harness-gate ready --story harness:DSH-M3 --stage DH-S-20 --built; tech-spec sec. 3.1 table (b)): no "## Steps" section: --built needs every step with its commit (and 22 more)
 == real_model_replay: ready --story harness:DSH-M3 --stage DH-S-19 --built (exit 0)
 harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): ready; the status line is not read (it reads open)
 == real_model_replay: close --story harness:DSH-M3 --stage DH-S-19 --built (exit 1)
@@ -14,8 +17,9 @@ harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
 == manual_row: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-UIKIT-5 [firefox]: result "manual": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
-== manual_row: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 0)
-harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): ready; the status line is not read (it reads closed)
+== manual_row: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)
+harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): NOT READY, 1 blocker:
+  - step 21.1: its only proof is a manual check ("manual (Chromium check)"); a manual check never closes a step, which owes its merge commit (M3-C-7)
 == manual_row: ready --story harness:DSH-M3 --stage DH-S-19 --built (exit 0)
 harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): ready; the status line is not read (it reads open)
 == manual_row: close --story harness:DSH-M3 --stage DH-S-19 --built (exit 1)
@@ -27,8 +31,11 @@ harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
 == multi_browser: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-WEBAPP-5 [Windows] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
-== multi_browser: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 0)
-harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): ready; the status line is not read (it reads closed)
+== multi_browser: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)
+harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): NOT READY, 3 blockers:
+  - no coverage recorded: a "Coverage:" line with each touched package's figure (at least 85%, QG) is owed
+  - no "## Open list" section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)
+  - DH-S-20 is not built (harness-gate ready --story harness:DSH-M3 --stage DH-S-20 --built; tech-spec sec. 3.1 table (b)): no "## Steps" section: --built needs every step with its commit (and 22 more)
 == multi_browser: ready --story harness:DSH-M3 --stage DH-S-19 --built (exit 0)
 harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): ready; the status line is not read (it reads open)
 == multi_browser: close --story harness:DSH-M3 --stage DH-S-19 --built (exit 1)
@@ -40,8 +47,11 @@ harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
 == boot1_one_leg: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
-== boot1_one_leg: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 0)
-harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): ready; the status line is not read (it reads closed)
+== boot1_one_leg: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)
+harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): NOT READY, 3 blockers:
+  - no coverage recorded: a "Coverage:" line with each touched package's figure (at least 85%, QG) is owed
+  - no "## Open list" section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)
+  - DH-S-20 is not built (harness-gate ready --story harness:DSH-M3 --stage DH-S-20 --built; tech-spec sec. 3.1 table (b)): no "## Steps" section: --built needs every step with its commit (and 22 more)
 == boot1_one_leg: ready --story harness:DSH-M3 --stage DH-S-19 --built (exit 0)
 harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): ready; the status line is not read (it reads open)
 == boot1_one_leg: close --story harness:DSH-M3 --stage DH-S-19 --built (exit 1)
@@ -52,8 +62,11 @@ harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
   - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
 == guarded_missing: ready --story harness:DSH-M3 --stage DH-S-22 (exit 0)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): ready; the status line is not read (it reads closed)
-== guarded_missing: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 0)
-harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): ready; the status line is not read (it reads closed)
+== guarded_missing: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)
+harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): NOT READY, 3 blockers:
+  - no coverage recorded: a "Coverage:" line with each touched package's figure (at least 85%, QG) is owed
+  - no "## Open list" section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)
+  - DH-S-20 is not built (harness-gate ready --story harness:DSH-M3 --stage DH-S-20 --built; tech-spec sec. 3.1 table (b)): no "## Steps" section: --built needs every step with its commit (and 23 more)
 == guarded_missing: ready --story harness:DSH-M3 --stage DH-S-19 --built (exit 1)
 harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): NOT READY, 2 blockers:
   - DH-E-STORAGE-1: listed under DH-S-19 in test/harness/acceptance-index.yaml but has no row in the record; a missing row counts as not run (M2-C-2)
@@ -69,8 +82,11 @@ harness-gate milestone: harness:DSH-M3 M3: REFUSED, 2 blockers:
   - M3 refused: guarded scenarios of DH-S-19: DH-E-STORAGE-1: listed under DH-S-19 in test/harness/acceptance-index.yaml but has no row in the record; a missing row counts as not run (M2-C-2)
 == guarded_bad_leg: ready --story harness:DSH-M3 --stage DH-S-22 (exit 0)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): ready; the status line is not read (it reads closed)
-== guarded_bad_leg: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 0)
-harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): ready; the status line is not read (it reads closed)
+== guarded_bad_leg: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)
+harness-gate ready: DH-S-21 (docs/stories/harness-DSH-M3/evidence/DH-S-21.md, built): NOT READY, 3 blockers:
+  - no coverage recorded: a "Coverage:" line with each touched package's figure (at least 85%, QG) is owed
+  - no "## Open list" section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)
+  - DH-S-20 is not built (harness-gate ready --story harness:DSH-M3 --stage DH-S-20 --built; tech-spec sec. 3.1 table (b)): no "## Steps" section: --built needs every step with its commit (and 23 more)
 == guarded_bad_leg: ready --story harness:DSH-M3 --stage DH-S-19 --built (exit 1)
 harness-gate ready: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, built): NOT READY, 2 blockers:
   - DH-E-STORAGE-1 [Linux (WSL)]: leg "linux" is neither required nor recorded

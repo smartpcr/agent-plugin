@@ -44,6 +44,15 @@ type Obligations struct {
 	// ready --built, as ProofProblems judges built) before this record is (harness:DSH-M3
 	// tech-spec sec. 3.1 table (b)). Prior-story stages are the story entry's.
 	BuiltAfter []string
+	// OpenList, when set, are the held-open items the built record must publish in its
+	// open list, each with the step impl.md sec. 10.3 names to close it (DH-S-21 "Exit
+	// evidence": the open list published for M3).
+	OpenList []HeldItem
+}
+
+// HeldItem is one held-open item of impl.md sec. 10.3 and the step that closes it.
+type HeldItem struct {
+	ID, ClosingStep string
 }
 
 var coveragePercent = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
@@ -71,6 +80,44 @@ func (ob Obligations) builtExtras(rec *Record) []string {
 				if normalDefault(r.Get("default")) == normalDefault(d) && !slices.ContainsFunc(slices.Collect(maps.Values(r.Cells)), func(v string) bool { return strings.Contains(v, ob.DefaultsCite) }) {
 					out = append(out, fmt.Sprintf("owner default %q does not cite %s in %s (M3-DOD-5)", d, ob.DefaultsCite, OwnerDefaultsHeading))
 				}
+			}
+		}
+	}
+	if len(ob.OpenList) > 0 {
+		out = append(out, ob.openListProblems(rec)...)
+	}
+	return out
+}
+
+// openListProblems are the blockers of OpenList: the section and its item and closing
+// step columns, one row per owed item naming the closing step impl.md gives it.
+func (ob Obligations) openListProblems(rec *Record) []string {
+	t := rec.OpenList
+	if !t.Present {
+		return []string{fmt.Sprintf("no %q section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)", OpenListHeading)}
+	}
+	var out []string
+	for _, c := range []string{"item", "closing step"} {
+		if !t.Has(c) {
+			out = append(out, fmt.Sprintf("%s has no %q column", OpenListHeading, c))
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	rows := map[string][]Row{}
+	for _, r := range t.Rows {
+		rows[r.Get("item")] = append(rows[r.Get("item")], r)
+	}
+	for _, h := range ob.OpenList {
+		switch rs := rows[h.ID]; {
+		case len(rs) == 0:
+			out = append(out, fmt.Sprintf("held-open item %s has no row in %s; it closes at step %s", h.ID, OpenListHeading, h.ClosingStep))
+		case len(rs) > 1:
+			out = append(out, fmt.Sprintf("held-open item %s is listed %d times in %s; each item is listed once", h.ID, len(rs), OpenListHeading))
+		default:
+			if got := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(rs[0].Get("closing step")), "step")); got != h.ClosingStep {
+				out = append(out, fmt.Sprintf("held-open item %s: closing step %q, impl.md sec. 10.3 gives step %s", h.ID, rs[0].Get("closing step"), h.ClosingStep))
 			}
 		}
 	}
@@ -288,6 +335,16 @@ var m3Obligations = map[string]Obligations{
 		Scenarios: []ScenarioRow{
 			{"DH-E-HUMAN-2", "Linux (WSL)", "guarded", "required"},
 			{"DH-E-BOOT-2", "Linux (WSL)", "guarded", "required"},
+		},
+		MinCoverage: 85,
+		// impl.md DH-S-21 "Entry": DH-S-19 and DH-S-20 built (DH-S-20 owes DH-S-19 in
+		// turn); DH-S-16 and DH-S-10 are closed by the M3 entry (M3-DEC-1).
+		BuiltAfter: []string{"DH-S-20"},
+		// impl.md DH-S-21 "Exit evidence": H-1 to H-6 and H-8 to H-12, still open at
+		// this stage, with the closing step of impl.md sec. 10.3 (H-7 is withdrawn).
+		OpenList: []HeldItem{
+			{"H-1", "30.7"}, {"H-2", "23.13"}, {"H-3", "23.13"}, {"H-4", "30.7"}, {"H-5", "23.13"}, {"H-6", "25.8"},
+			{"H-8", "41.10"}, {"H-9", "34.8"}, {"H-10", "29.7"}, {"H-11", "36.5"}, {"H-12", "34.8"},
 		},
 	},
 	"DH-S-22": {
