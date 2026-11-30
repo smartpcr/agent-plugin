@@ -287,9 +287,11 @@ func (s *Store) copyTo(ctx context.Context, ref blob.Ref, path string) (bool, er
 		err = os.Rename(tmp, path)
 		// A concurrent request may have published the same bytes first (and
 		// hold them open, which refuses the rename on Windows).
-		if ok, _ := cached(ref, path); err != nil && ok {
-			_ = os.Remove(tmp)
-			return false, nil
+		if err != nil {
+			if ok, _ := cached(ref, path); ok {
+				_ = os.Remove(tmp)
+				return false, nil
+			}
 		}
 	}
 	if err != nil {
