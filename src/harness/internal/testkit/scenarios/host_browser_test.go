@@ -247,8 +247,9 @@ func chromiumKind(r browser.Request) string {
 
 // sevenTabs opens url in seven tabs, waits until each holds an event stream,
 // causes one update from the first (a workspace added through the page) and
-// reports the tabs that received a stream message after it, with the
-// protocol of each tab's document.
+// reports the tabs that showed it: a view event (the nav list's) on the tab's
+// own stream after the add, and the new workspace's group in the tab's nav,
+// with the protocol of each tab's document.
 func (c *chromium) sevenTabs(t *testing.T, url string) browserState {
 	t.Helper()
 	var opened []*browser.Browser
@@ -259,31 +260,62 @@ func (c *chromium) sevenTabs(t *testing.T, url string) browserState {
 		}
 		opened = append(opened, nb)
 	}
-	streams := func(b *browser.Browser) bool {
+	streams := func(b *browser.Browser) map[string]bool {
+		urls := map[string]bool{}
 		for _, r := range b.Evidence().Requests {
 			if r.Type == "EventSource" && r.Status == http.StatusOK {
-				return true
+				urls[r.URL] = true
 			}
 		}
-		return false
+		return urls
 	}
 	for _, b := range opened {
-		waitUntil(t, time.Minute, "an event stream in each of seven tabs", func() bool { return streams(b) })
+		waitUntil(t, time.Minute, "an event stream in each of seven tabs", func() bool { return len(streams(b)) > 0 })
 	}
 	before := make([]int, len(opened))
 	for i, b := range opened {
 		before[i] = len(b.Evidence().Messages)
 	}
-	if status, err := browser.Eval[int](opened[0], fmt.Sprintf(chromiumPost, jsString("/workspaces"), jsString("path="+neturl.QueryEscape(t.TempDir())))); err != nil || status/100 != 2 {
-		t.Fatalf("seven-tabs: adding a workspace through the page: %d %v", status, err)
+	var added struct {
+		Status int    `json:"status"`
+		ID     string `json:"id"`
+	}
+	raw, err := browser.Eval[json.RawMessage](opened[0], fmt.Sprintf(chromiumPostWorkspace, jsString("path="+neturl.QueryEscape(t.TempDir()))))
+	if err == nil {
+		err = json.Unmarshal(raw, &added)
+	}
+	if err != nil || added.Status/100 != 2 || added.ID == "" {
+		t.Fatalf("seven-tabs: adding a workspace through the page: %d %q %v", added.Status, added.ID, err)
+	}
+	// A tab showed the update only when its own stream delivered a view event
+	// (the nav list's topic, ui/nav) after the add and its nav now holds the
+	// new workspace's group: a connect-time frame, a notice or a shell redraw
+	// unrelated to the add satisfies neither.
+	shows := fmt.Sprintf(chromiumShowsWorkspace, jsString(added.ID))
+	updated := func(i int, b *browser.Browser) bool {
+		msgs := b.Evidence().Messages
+		own := streams(b)
+		viewed := false
+		for _, m := range msgs[min(before[i], len(msgs)):] {
+			if m.Event == "view" && own[m.URL] {
+				viewed = true
+				break
+			}
+		}
+		if !viewed {
+			return false
+		}
+		ok, err := browser.Eval[bool](b, shows)
+		return err == nil && ok
 	}
 	var s browserState
 	deadline := time.Now().Add(time.Minute)
 	for i, b := range opened {
-		for time.Now().Before(deadline) && len(b.Evidence().Messages) == before[i] {
+		for time.Now().Before(deadline) && !updated(i, b) {
 			time.Sleep(200 * time.Millisecond)
 		}
-		if len(b.Evidence().Messages) == before[i] {
+		if !updated(i, b) {
+			t.Logf("seven-tabs: tab %d shows no stream update for workspace %s", i+1, added.ID)
 			continue
 		}
 		u, _ := browser.Eval[string](b, `location.href`)
@@ -433,6 +465,16 @@ const chromiumPost = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': `
 const chromiumPostProblem = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
   'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body: %[2]s })
   .then(async (r) => { let code = ''; try { code = (await r.json()).code || ''; } catch (e) {} return { status: r.status, code }; })`
+
+// chromiumPostWorkspace adds a workspace with the form body %s from the page
+// and resolves to {status, id}: the new workspace's id, "" on a refusal.
+const chromiumPostWorkspace = `fetch('/workspaces', { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
+  'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body: %s })
+  .then(async (r) => { let id = ''; try { if (r.ok) id = (await r.json()).id || ''; } catch (e) {} return { status: r.status, id }; })`
+
+// chromiumShowsWorkspace reports whether the page's nav list (ui/nav #nav-list)
+// holds the group of workspace %s, the new-session form naming it.
+const chromiumShowsWorkspace = `((id) => [...document.querySelectorAll('#nav-list input[name="workspace"]')].some((i) => i.value === id))(%s)`
 
 // chromiumNewSession adds the directory %s as a workspace and creates a
 // session in it, resolving to the session id.
