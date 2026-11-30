@@ -310,7 +310,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	}
 
 	// 3. Policy listeners: the strongest verdict wins, whatever the order.
-	dec, by := decide(ctx, ls.policies, call)
+	dec, by, root := decide(ctx, ls.policies, call)
 	switch dec.Verdict {
 	case tools.VerdictDeny:
 		return early(call, stop(tools.StagePolicy, tools.CodeDenied, by, denyText(dec)))
@@ -378,10 +378,11 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	if why := r.busy(ag, d.Name(), ov); why != "" {
 		return early(call, asked(stop(tools.StageBody, tools.CodeBusy, "", why)))
 	}
+	// Only the outside-roots policy's approved Ask widens the body's sandbox:
+	// another policy's subject is an access permission, never a write root.
 	run := tools.Run{CallID: req.ID, Agent: ag}
-	if dec.Verdict == tools.VerdictAsk && approvalSubject(dec.Subject) != nil {
-		s := *dec.Subject
-		run.Approved = &s
+	if dec.Verdict == tools.VerdictAsk && root != nil {
+		run.Approved = root
 	}
 	return prepared{call: call, run: func() ended {
 		return asked(r.execute(ctx, b, d, bd, in, run, ov))
@@ -446,21 +447,91 @@ func strength(v tools.Verdict) int {
 	return 3
 }
 
+// RootsPolicy is the id of the policy (fs.tools' outside-roots) whose approved
+// Ask, alone, hands its directory subject to the body as an extra sandbox
+// write root (tools.Run.Approved).
+const RootsPolicy = "fs.tools/outside-roots"
+
 // decide asks every policy and keeps the strongest verdict, and the first
 // listener to give it; no listener is an Allow. A panicking listener denies.
-func decide(ctx context.Context, ps []named[tools.Policy], c tools.Call) (tools.Decision, string) {
+//
+// When the strongest verdict is Ask, every Ask is merged into one prompt, so
+// none shadows another: the reasons are joined (with each subject's label), and
+// the merged Ask keeps a grant subject only when every Ask names the same valid
+// one, so a session grant never answers an Ask it was not asked for. root is
+// the RootsPolicy's valid directory subject when it asked, nil otherwise.
+func decide(ctx context.Context, ps []named[tools.Policy], c tools.Call) (tools.Decision, string, *tools.Subject) {
 	best, by := tools.Allow(), ""
+	var asks []tools.Decision
+	var root *tools.Subject
 	for _, p := range ps {
 		d := policy(ctx, p, c)
 		if strength(d.Verdict) > 3 || (d.Verdict != tools.VerdictAllow && d.Verdict != tools.VerdictAsk &&
 			d.Verdict != tools.VerdictCancel && d.Verdict != tools.VerdictDeny) {
 			d = tools.Deny(tools.CodeDenied, fmt.Sprintf("unknown verdict %q", d.Verdict))
 		}
+		if d.Verdict == tools.VerdictAsk {
+			asks = append(asks, d)
+			if p.id == RootsPolicy && root == nil && approvalSubject(d.Subject) != nil && d.Subject.Kind == tools.SubjectDirectory {
+				s := *d.Subject
+				root = &s
+			}
+		}
 		if strength(d.Verdict) > strength(best.Verdict) {
 			best, by = d, p.id
 		}
 	}
-	return best, by
+	if best.Verdict != tools.VerdictAsk {
+		return best, by, nil
+	}
+	if len(asks) > 1 {
+		best = mergeAsks(asks)
+	}
+	return best, by, root
+}
+
+// mergeAsks is one Ask standing for all of asks: the first Display and Mode
+// given, every distinct reason (with its subject's label), and the common
+// subject when every Ask names the same valid one, else none.
+func mergeAsks(asks []tools.Decision) tools.Decision {
+	m := asks[0]
+	m.Display, m.Mode, m.Subject = "", "", nil
+	var reasons []string
+	seen := map[string]bool{}
+	same := true
+	for i, a := range asks {
+		if m.Display == "" {
+			m.Display = a.Display
+		}
+		if m.Mode == "" {
+			m.Mode = a.Mode
+		}
+		r := a.Reason
+		if approvalSubject(a.Subject) != nil && a.Subject.Label != "" {
+			if r == "" {
+				r = a.Subject.Label
+			} else {
+				r += " (" + a.Subject.Label + ")"
+			}
+		}
+		if r != "" && !seen[r] {
+			seen[r] = true
+			reasons = append(reasons, r)
+		}
+		if approvalSubject(a.Subject) == nil || (i > 0 && !sameSubject(a.Subject, asks[0].Subject)) {
+			same = false
+		}
+	}
+	m.Reason = strings.Join(reasons, "; ")
+	if same {
+		s := *asks[0].Subject
+		m.Subject = &s
+	}
+	return m
+}
+
+func sameSubject(a, b *tools.Subject) bool {
+	return a != nil && b != nil && a.Kind == b.Kind && a.Name == b.Name
 }
 
 func policy(ctx context.Context, p named[tools.Policy], c tools.Call) (d tools.Decision) {
