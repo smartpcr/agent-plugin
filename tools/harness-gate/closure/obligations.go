@@ -97,7 +97,7 @@ func (ob Obligations) openListProblems(rec *Record) []string {
 		return []string{fmt.Sprintf("no %q section: the stage publishes the items still held open, each with its closing step (impl.md exit evidence)", OpenListHeading)}
 	}
 	var out []string
-	for _, c := range []string{"item", "closing step"} {
+	for _, c := range []string{"item", "closing step", "state"} {
 		if !t.Has(c) {
 			out = append(out, fmt.Sprintf("%s has no %q column", OpenListHeading, c))
 		}
@@ -118,6 +118,9 @@ func (ob Obligations) openListProblems(rec *Record) []string {
 		default:
 			if got := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(rs[0].Get("closing step")), "step")); got != h.ClosingStep {
 				out = append(out, fmt.Sprintf("held-open item %s: closing step %q, impl.md sec. 10.3 gives step %s", h.ID, rs[0].Get("closing step"), h.ClosingStep))
+			}
+			if st := strings.ToLower(strings.Trim(strings.TrimSpace(rs[0].Get("state")), "`")); st != "open" && !strings.HasPrefix(st, "open (") {
+				out = append(out, fmt.Sprintf("held-open item %s: state %q; the open list publishes it still open until step %s closes it", h.ID, rs[0].Get("state"), h.ClosingStep))
 			}
 		}
 	}

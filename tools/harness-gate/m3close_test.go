@@ -186,6 +186,7 @@ func TestM3ReadyBuiltOracleOverFixtures(t *testing.T) {
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"step without commit", "| 19.4 |  | 0a1b2c3 |", "| 19.4 |  |  |", "step 19.4"},
 		{"storage replay", "| real-model | scratch home |", "| replay | scratch home |", "DH-E-STORAGE-1"},
+		{"storage no-model", "| real-model | scratch home |", "| no-model | scratch home |", "DH-E-STORAGE-1"},
 		{"storage not run", "| 0a1b2c3 | passed | run-dh-e-storage-1.txt |", "|  | not run (later) |  |", "DH-E-STORAGE-1"},
 		{"manual check unseen", "| seen as described | operator | 0a1b2c3 | `manual` |\n| 19.2", "|  | operator | 0a1b2c3 | `manual` |\n| 19.2", "the event stream opened"},
 		{"owner default unconfirmed", "| confirmed as is | owner |", "|  | owner |", "The six continuation failure codes"},
@@ -298,11 +299,9 @@ func m3S19Oracle(src string) []m3Condition {
 	if i < 0 {
 		gate(storage+" [Linux (WSL)] guarded row", contains(storage))
 	} else if r := scen[i]; r["result"] != "passed" || r["evidence"] != "real-model" || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
-		what := storage + " [Linux (WSL)] passed with real-model evidence, environment, commit and artifacts"
-		// Only a replay row, an open result or missing run evidence is a gate blocker;
-		// another evidence kind on a passed row is a plan obligation the gate does not read.
-		judged := r["result"] != "passed" || r["evidence"] == "replay" || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == ""
-		out = append(out, m3Condition{what, judged, contains(storage)})
+		// The index gives DH-E-STORAGE-1 real-model evidence, so the gate refuses any
+		// other evidence kind as well as an open result or missing run evidence (M3-C-6).
+		gate(storage+" [Linux (WSL)] passed with real-model evidence, environment, commit and artifacts", contains(storage))
 	}
 
 	manual := m3Table(src, "## Manual checks register")

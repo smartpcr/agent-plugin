@@ -148,6 +148,17 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			flag(id)
 			continue
 		}
+		// A run proves the scenario only with the evidence kind the index gives it; an
+		// entry whose kind is unstated (or replay) takes any row (M3-C-6).
+		if want := evidence[id]; executed(result) && (want == acceptance.EvidenceRealModel || want == acceptance.EvidenceNoModel) && rowEvidence != string(want) {
+			if rowEvidence == "" {
+				add("%s: no evidence kind recorded; %s gives it %s evidence, which a row that ran must record (M3-C-6)", name, acceptance.IndexPath, want)
+			} else {
+				add("%s: evidence %q, but %s gives it %s evidence; the run does not prove the scenario (M3-C-6)", name, r.Get("evidence"), acceptance.IndexPath, want)
+			}
+			flag(id)
+			continue
+		}
 		why, ok := judge(result, r, leg == "recorded")
 		if !ok {
 			add("%s: %s", name, why)
