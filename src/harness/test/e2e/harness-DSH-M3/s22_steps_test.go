@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -57,6 +58,42 @@ const (
 // harness-gate's m3S22Rows owes them. The catalogue maps each id to one feature,
 // so the repeats' manual legs are recorded here, not from their Chromium features.
 var s22Step12Rows = []string{"DH-E-UIKIT-5", "DH-E-UICONV-1", "DH-E-API-1", "DH-E-GOUISTACK-1", "DH-E-GOUISTACK-2", "DH-E-UICORE-2", "DH-E-UICORE-3"}
+
+// s22Checklist is the written checklist the Firefox walk follows, relative to the
+// repository root. It lives outside evidence/: no record may precede the entry.
+var s22Checklist = filepath.Join("docs", "stories", "harness-DSH-M3", "checklists", "DH-S-22-firefox.md")
+
+// s22ChecklistItem is one item of a row's checklist section: "- `<id>`: <text>".
+var s22ChecklistItem = regexp.MustCompile("^- `([a-z0-9]+\\.[a-z0-9-]+)`: \\S")
+
+// s22ChecklistItems returns the item IDs of row's section ("### <row> -- ...") of
+// the checklist src, in order; a row without a section or items, or an ID listed
+// twice in the checklist, is an error.
+func s22ChecklistItems(src, row string) ([]string, error) {
+	var items []string
+	in, seen := false, map[string]bool{}
+	for _, l := range strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(l, "#") {
+			in = strings.HasPrefix(l, "### "+row+" -- ")
+			continue
+		}
+		m := s22ChecklistItem.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		if seen[m[1]] {
+			return nil, fmt.Errorf("the checklist lists item %s twice", m[1])
+		}
+		seen[m[1]] = true
+		if in {
+			items = append(items, m[1])
+		}
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("the checklist has no items for %s", row)
+	}
+	return items, nil
+}
 
 // s22ManualRow refuses a row the manual binding of id does not record.
 func s22ManualRow(id, row string) error {
@@ -195,12 +232,22 @@ func s22CheckInstalled(result, installed string, probeErr error) string {
 }
 
 // s22RecordWalk reads the checklist file the operator wrote and records the
-// Firefox manual row. The file has a "version: Firefox <v>" line and one line
-// per checklist item, "pass: <item>" or "differs: <item> -- <defect or fallback>".
-// An absent Firefox, or an absent, malformed or other-version walk records
-// "not run" and fails the step.
+// Firefox manual row. The file has a "version: Firefox <v>" line and one line per
+// item of the row's checklist section, "pass: <id>" or "differs: <id> -- <defect
+// or fallback>". An absent Firefox, or an absent, malformed, incomplete or
+// other-version walk records "not run" and fails the step.
 func s22RecordWalk(t testing.TB, root string, out io.Writer, id, path, env, installed string, probeErr error) error {
-	result, body := s22ReadWalk(path, env)
+	var result, body string
+	checklist, err := os.ReadFile(filepath.Join(root, s22Checklist))
+	items, itemsErr := s22ChecklistItems(string(checklist), id)
+	switch {
+	case err != nil:
+		result = "not run (the checklist " + brgCell(filepath.ToSlash(s22Checklist)) + " cannot be read)"
+	case itemsErr != nil:
+		result = "not run (" + brgCell(itemsErr.Error()) + ")"
+	default:
+		result, body = s22ReadWalk(path, env, items)
+	}
 	result = s22CheckInstalled(result, installed, probeErr)
 	firefox := installed
 	if probeErr != nil {
@@ -215,7 +262,10 @@ func s22RecordWalk(t testing.TB, root string, out io.Writer, id, path, env, inst
 	return nil
 }
 
-func s22ReadWalk(path, env string) (result, body string) {
+// s22ReadWalk reads a walk file against items, the row's checklist item IDs: every
+// item is named exactly once by a pass or differs line, a differs line says after
+// " -- " what differs, and nothing else but the version, comments and blank lines.
+func s22ReadWalk(path, env string, items []string) (result, body string) {
 	if strings.TrimSpace(path) == "" {
 		return "not run (no Firefox walk recorded: " + env + " is unset)", ""
 	}
@@ -224,34 +274,58 @@ func s22ReadWalk(path, env string) (result, body string) {
 		return "not run (the Firefox walk " + brgCell(path) + " cannot be read)", ""
 	}
 	version, pass, differ := "", 0, 0
+	walked := map[string]bool{}
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
+		item := ""
 		switch {
 		case strings.HasPrefix(line, "version:"):
 			version = strings.TrimSpace(strings.TrimPrefix(line, "version:"))
+			continue
 		case strings.HasPrefix(line, "pass:"):
+			item = strings.TrimSpace(strings.TrimPrefix(line, "pass:"))
 			pass++
 		case strings.HasPrefix(line, "differs:"):
-			if !strings.Contains(line, " -- ") {
+			var why string
+			var ok bool
+			item, why, ok = strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "differs:")), " -- ")
+			if !ok || strings.TrimSpace(why) == "" {
 				return "not run (a differing item names no defect or fallback: " + brgCell(line) + ")", string(data)
 			}
+			item = strings.TrimSpace(item)
 			differ++
 		case line == "" || strings.HasPrefix(line, "#"):
+			continue
 		default:
 			return "not run (the walk holds a line that is no version, pass or differs item: " + brgCell(line) + ")", string(data)
 		}
+		switch {
+		case item == "":
+			return "not run (the walk holds an item line naming no item: " + brgCell(line) + ")", string(data)
+		case !slices.Contains(items, item):
+			return "not run (the walk names " + brgCell(item) + ", no item of this row's checklist)", string(data)
+		case walked[item]:
+			return "not run (the walk names item " + brgCell(item) + " twice)", string(data)
+		}
+		walked[item] = true
 	}
 	if err := sc.Err(); err != nil {
 		// A line past the scanner's limit stops the read; the items after it
 		// were never seen, so the walk is incomplete, not evidence.
 		return "not run (the walk could not be read to its end: " + brgCell(err.Error()) + ")", string(data)
 	}
+	var missing []string
+	for _, it := range items {
+		if !walked[it] {
+			missing = append(missing, it)
+		}
+	}
 	switch {
 	case !strings.HasPrefix(version, "Firefox "):
 		return "not run (the walk names no Firefox version)", string(data)
-	case pass+differ == 0:
-		return "not run (the walk records no checklist item)", string(data)
+	case len(missing) > 0:
+		return "not run (the walk misses checklist items " + brgCell(strings.Join(missing, ", ")) + ")", string(data)
 	}
 	return fmt.Sprintf("manual (%s; %d items: %d pass, %d differ)", brgCell(version), pass+differ, pass, differ), string(data)
 }

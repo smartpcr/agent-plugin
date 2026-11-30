@@ -39,69 +39,94 @@ has no macOS machine. The feature records these rows; the operator does nothing.
 
 ## Walk file
 
-Write one plain-text file per row, using these lines:
+Write one plain-text file per row. Name every item of the row's section below by
+its ID (the code-formatted word that opens the item), each exactly once:
 
 ```text
 version: Firefox 140.0.2
-pass: <item>
-differs: <item> -- <the defect filed, or the fallback seen>
+pass: <item ID>
+differs: <item ID> -- <the defect filed, or the fallback seen>
 # comment
 ```
 
 The version number on the `version:` line must appear in the output of
-`"$DSH_FIREFOX" --version`. A `differs:` line without ` -- `, or a line of any
-other kind, makes the row `not run`. Write one `pass:` or `differs:` line for each
-item below.
+`"$DSH_FIREFOX" --version`. The binding reads the item IDs of the row from this
+file and records the row `not run` when the walk misses an item, names one twice,
+names an item of another row, leaves a `pass:` or `differs:` line empty, gives a
+`differs:` line no text after ` -- `, or holds a line of any other kind.
+
+## The page's connection state
+
+The rows of the event stream read the page's state from the element `#ui-state`:
+in the Firefox devtools console, `document.querySelector('#ui-state').dataset.state`
+prints `live`, `reconnecting`, `parked` or `reset`.
+
+To **park** a tab (the stream cap, `StreamsPerPeer` = 4 streams per browser): with
+the session open in tab 1, open the same session URL in four more tabs of the same
+Firefox window. The fifth stream exceeds the cap and the longest-open stream, tab 1,
+is parked. Before returning, switch back to tab 1 only long enough to read its state
+in the console and confirm it is `parked`; bringing tab 1 to the front then
+reconnects it, and tab 2 is parked in its place. This is the procedure the Chromium
+twin drives (`stream_cut_park_restart_scenario_test.go`).
+
+To **cut** the network, set the devtools network panel to *Offline* for 10 s
+(impl.md 22.4). To **restart**, stop `dsh web` and start it again on the same home
+and port.
 
 ## Items
 
 ### DH-E-UIKIT-5 -- gallery composition
 
-- The no-model banner is hidden once the replay layer answers.
-- The DH-E-UIKIT-1 keyboard steps work: Tab order is correct, the focus ring is
-  visible, and Escape closes.
-- The DH-E-UIKIT-2 scheme steps work: the light, dark and system schemes all
-  render, and contrast holds.
-- A popover and a menu opened near each viewport edge stay inside the viewport.
-- Sprite icons render, with no missing glyphs and no fallback boxes.
-- In a narrow window the layout reflows without horizontal scrolling.
+- `uikit5.banner`: The unsupported-browser banner is hidden.
+- `uikit5.keyboard`: The DH-E-UIKIT-1 keyboard steps match the widget table: Tab
+  order is correct, the focus ring is visible, and Escape closes.
+- `uikit5.scheme`: The DH-E-UIKIT-2 scheme steps match the widget table: the light,
+  dark and system schemes all render, and contrast holds.
+- `uikit5.popover`: A popover and a menu opened near each viewport edge are attached
+  to their opener or, where anchoring is missing, centred and fully visible.
+- `uikit5.icons`: Icons drawn from the sprite file render, with no missing glyphs.
 
 ### DH-E-UICONV-1 -- transcript and streaming
 
-- A reply streams token by token, and the transcript scrolls with it.
-- Tool cards show their real state (running, done or failed) and their arguments.
-- A pasted `<script>` renders as text and never runs.
+- `uiconv1.stream`: A reply streams in parts, and the transcript scrolls with it.
+- `uiconv1.toolcard`: Tool cards show their real state (running, done, failed or
+  denied) and their arguments.
+- `uiconv1.script`: A pasted `<script>` renders as text and never runs.
 
 ### DH-E-API-1 -- the event stream across a cut, a park and a restart
 
-- Cut the network (devtools offline) mid-reply: the stream resumes with no gap and
-  no duplicate.
-- Park the tab (switch away past the park timeout) and return: events resume in
-  order.
-- Restart `dsh web`: the page reconnects and the transcript is complete.
+- `api1.cut`: Cut the network for 10 s once the reply's first part shows: after
+  reconnecting, the rest of the reply shows once, with no part missing or repeated.
+- `api1.park`: Park tab 1 as above and confirm it reads `parked`; bring it to the
+  front: it reads `live` and shows every event once, in order.
+- `api1.restart`: Restart `dsh web`: tab 1 reads `reset` and then `live`, and its
+  transcript equals the session's stored one.
 
 ### DH-E-GOUISTACK-1 -- honest connection state
 
-- The connected, reconnecting and offline states each show while they are true,
-  and only then.
-- After `dsh web` restarts, the state returns to connected without a page reload.
+- `gouistack1.cut`: During the cut tab 1 reads `reconnecting`, and `live` once the
+  network is back.
+- `gouistack1.park`: Once the fifth tab opens, tab 1 reads `parked`; after it is
+  brought to the front it reads `live` and tab 2 reads `parked`.
+- `gouistack1.restart`: Across the restart tab 1 reads `reconnecting`, then `reset`,
+  then `live`, without a page reload.
 
 ### DH-E-GOUISTACK-2 -- unsent composer text survives
 
-- Text typed but not sent survives a network cut.
-- The same text survives a park and a restart of `dsh web`.
+- `gouistack2.cut`: Text typed but not sent is still in the composer after the cut.
+- `gouistack2.park`: It is still there after tab 1 is parked and brought back.
+- `gouistack2.restart`: It is still there after the restart.
 
 ### DH-E-UICORE-2 -- reconnect keeps scroll and pane sizes
 
-- After a reconnect, the transcript keeps its scroll position.
-- Resized panes keep their sizes across the reconnect.
+- `uicore2.scroll`: After a reconnect, the transcript keeps its scroll position.
+- `uicore2.panes`: Resized panes keep their sizes across the reconnect.
 
 ### DH-E-UICORE-3 -- keyboard alone
 
-- Every action of the round trip is reachable with the keyboard alone: new
-  session, send, open a tool card, switch scheme, close.
-- Focus is never lost or trapped.
-
+- `uicore3.roundtrip`: Every action of the round trip is reachable with the
+  keyboard alone: new session, send, open a tool card, switch scheme, close.
+- `uicore3.focus`: Focus is never lost or trapped.
 ## Record
 
 From the repository root, set one variable per row to its walk file, then run the

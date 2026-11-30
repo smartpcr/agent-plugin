@@ -12,20 +12,29 @@ import (
 	"testing"
 )
 
-// TestS22ReadWalk checks that only a complete, well-formed Firefox walk counts
-// as DH-E-UIKIT-5 manual evidence.
+// TestS22ReadWalk checks that only a complete, well-formed Firefox walk of the
+// row's checklist items counts as manual evidence.
 func TestS22ReadWalk(t *testing.T) {
 	const env = "DSH_S22_UIKIT5_FIREFOX_WALK"
-	valid := "version: Firefox 140\npass: theme menu\n# a note\n\ndiffers: dock -- fallback: no drag handle\n"
+	items := []string{"uikit5.banner", "uikit5.popover", "uikit5.icons"}
+	valid := "version: Firefox 140\npass: uikit5.banner\n# a note\n\ndiffers: uikit5.popover -- fallback: centred\npass: uikit5.icons\n"
 	cases := []struct {
 		name, body, want string
 	}{
-		{"valid", valid, "manual (Firefox 140; 2 items: 1 pass, 1 differ)"},
-		{"no version", "pass: theme menu\n", "not run (the walk names no Firefox version)"},
-		{"no items", "version: Firefox 140\n", "not run (the walk records no checklist item)"},
-		{"differs without a reason", "version: Firefox 140\ndiffers: dock\n", "not run (a differing item names no defect or fallback"},
-		{"unknown line", "version: Firefox 140\npass: theme menu\npassed dock\n", "not run (the walk holds a line that is no version, pass or differs item"},
-		{"oversized line", "version: Firefox 140\npass: theme menu\npass: " + strings.Repeat("x", 70<<10) + "\ndiffers: dock\n", "not run (the walk could not be read to its end"},
+		{"valid", valid, "manual (Firefox 140; 3 items: 2 pass, 1 differ)"},
+		{"no version", "pass: uikit5.banner\npass: uikit5.popover\npass: uikit5.icons\n", "not run (the walk names no Firefox version)"},
+		{"no items", "version: Firefox 140\n", "not run (the walk misses checklist items uikit5.banner, uikit5.popover, uikit5.icons)"},
+		{"one arbitrary pass", "version: Firefox 140\npass: uikit5.banner\n", "not run (the walk misses checklist items uikit5.popover, uikit5.icons)"},
+		{"empty pass", "version: Firefox 140\npass:\npass: uikit5.banner\n", "not run (the walk holds an item line naming no item"},
+		{"empty differs item", "version: Firefox 140\ndiffers:  -- broken\n", "not run (a differing item names no defect or fallback"},
+		{"duplicate", strings.Replace(valid, "pass: uikit5.icons", "pass: uikit5.banner", 1), "not run (the walk names item uikit5.banner twice)"},
+		{"pass and differs of one item", valid + "differs: uikit5.icons -- no glyph\n", "not run (the walk names item uikit5.icons twice)"},
+		{"another row's item", valid + "pass: api1.cut\n", "not run (the walk names api1.cut, no item of this row's checklist)"},
+		{"free text item", valid + "pass: theme menu\n", "not run (the walk names theme menu, no item"},
+		{"differs without a reason", "version: Firefox 140\ndiffers: uikit5.banner\n", "not run (a differing item names no defect or fallback"},
+		{"differs with an empty reason", "version: Firefox 140\ndiffers: uikit5.banner -- \n", "not run (a differing item names no defect or fallback"},
+		{"unknown line", valid + "passed uikit5.icons\n", "not run (the walk holds a line that is no version, pass or differs item"},
+		{"oversized line", "version: Firefox 140\npass: uikit5.banner\npass: " + strings.Repeat("x", 70<<10) + "\n", "not run (the walk could not be read to its end"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -33,16 +42,31 @@ func TestS22ReadWalk(t *testing.T) {
 			if err := os.WriteFile(path, []byte(c.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := s22ReadWalk(path, env); !strings.HasPrefix(got, c.want) {
+			if got, _ := s22ReadWalk(path, env, items); !strings.HasPrefix(got, c.want) {
 				t.Errorf("s22ReadWalk = %q, want prefix %q", got, c.want)
 			}
 		})
 	}
-	if got, _ := s22ReadWalk("", env); !strings.HasPrefix(got, "not run (no Firefox walk recorded") {
+	if got, _ := s22ReadWalk("", env, items); !strings.HasPrefix(got, "not run (no Firefox walk recorded") {
 		t.Errorf("unset walk = %q", got)
 	}
-	if got, _ := s22ReadWalk(filepath.Join(t.TempDir(), "absent.txt"), env); !strings.HasPrefix(got, "not run (the Firefox walk") {
+	if got, _ := s22ReadWalk(filepath.Join(t.TempDir(), "absent.txt"), env, items); !strings.HasPrefix(got, "not run (the Firefox walk") {
 		t.Errorf("absent walk = %q", got)
+	}
+}
+
+// TestS22ChecklistItems checks that a row's items are read from its own section
+// only, and that a missing section or an ID listed twice is refused.
+func TestS22ChecklistItems(t *testing.T) {
+	src := "# T\n\n- `x.y`: outside any row\n\n### DH-E-A-1 -- a\n\n- `a1.one`: first\n- `a1.two`: second,\n  wrapped\n\n### DH-E-B-1 -- b\n\n- `b1.one`: other row\n"
+	if got, err := s22ChecklistItems(src, "DH-E-A-1"); err != nil || !slices.Equal(got, []string{"a1.one", "a1.two"}) {
+		t.Errorf("items of DH-E-A-1 = %q, %v", got, err)
+	}
+	if _, err := s22ChecklistItems(src, "DH-E-C-1"); err == nil {
+		t.Error("a row with no section has items")
+	}
+	if _, err := s22ChecklistItems(src+"- `a1.one`: again\n", "DH-E-B-1"); err == nil {
+		t.Error("an item ID listed twice is accepted")
 	}
 }
 
@@ -88,7 +112,7 @@ func TestS22CheckInstalled(t *testing.T) {
 		{"absent before a missing walk", "not run (no Firefox walk recorded: X is unset)", "", errors.New("no binary"), "not run (firefox absent: no binary)"},
 		{"other version", walk, "Mozilla Firefox 141.0", nil, "not run (the walk names Firefox 140.0.2 but DSH_FIREFOX is Mozilla Firefox 141.0)"},
 		{"version prefix only", "manual (Firefox 140; 1 items: 1 pass, 0 differ)", "Mozilla Firefox 140.0.2", nil, "not run (the walk names Firefox 140 but"},
-		{"malformed walk kept", "not run (the walk records no checklist item)", "Mozilla Firefox 140.0.2", nil, "not run (the walk records no checklist item)"},
+		{"malformed walk kept", "not run (the walk misses checklist items uikit5.icons)", "Mozilla Firefox 140.0.2", nil, "not run (the walk misses checklist items uikit5.icons)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -152,7 +176,7 @@ func TestS22Step12Feature(t *testing.T) {
 	if cells := strings.Split(strings.Trim(row, "|"), "|"); len(cells) != 9 || strings.TrimSpace(cells[2]) != "acceptance" || strings.TrimSpace(cells[3]) != "required" {
 		t.Errorf("row %q: want venue acceptance and leg required, the form harness-gate owes", row)
 	}
-	checklist, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "docs", "stories", "harness-DSH-M3", "checklists", "DH-S-22-firefox.md"))
+	checklist, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", s22Checklist))
 	if err != nil {
 		t.Fatalf("the written checklist the walk follows: %v", err)
 	}
@@ -162,8 +186,10 @@ func TestS22Step12Feature(t *testing.T) {
 		}
 	}
 	for _, id := range s22Step12Rows {
-		if !strings.Contains(strings.ReplaceAll(string(checklist), "\r\n", "\n"), "\n### "+id+" -- ") {
-			t.Errorf("the checklist has no items for %s", id)
+		if items, err := s22ChecklistItems(string(checklist), id); err != nil {
+			t.Error(err)
+		} else if len(items) < 2 {
+			t.Errorf("the checklist gives %s %d items, want the flow's steps", id, len(items))
 		}
 	}
 }
