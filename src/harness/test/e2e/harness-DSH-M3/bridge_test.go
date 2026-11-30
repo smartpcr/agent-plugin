@@ -21,7 +21,8 @@ package e2e
 // exactly one pass for <test> and no fail or skip; a skip (a preflight absent)
 // fails the step and its row records "not run". The run's evidence: lines and
 // full output go to docs/stories/harness-DSH-M3/evidence/runs/DH-S-22-<id>-<sha7>.txt,
-// and the bridge prints one row: line, which the operator inserts into
+// where <sha7> is suffixed +dirty, in the file name and the row's Commit cell
+// alike, when the tree has changes; and the bridge prints one row: line, which the operator inserts into
 // evidence/DH-S-22.md: the livedoc is never written here.
 //
 // Every 22.x suite starts with s22Run: harness-gate entry --story harness:DSH-M3
@@ -385,7 +386,13 @@ func brgEvidenceKind(index, id string) (string, error) {
 	return "", fmt.Errorf("%s lists no evidence kind for %s under %s", index, id, brgStage)
 }
 
-// brgCommit is HEAD's seven-character hash and whether the tree has changes.
+// brgDirty marks a commit cell whose run was taken on a tree with changes.
+const brgDirty = "+dirty"
+
+// brgCommit is the build identity a run records: HEAD's seven-character hash,
+// suffixed brgDirty when the tree has changes, so a row: line copied into the
+// livedoc never names a clean commit for an untested build; and whether the
+// tree has changes.
 func brgCommit(dir string) (string, bool, error) {
 	sha, err := brgGit(dir, "rev-parse", "--short=7", "HEAD")
 	if err != nil {
@@ -395,7 +402,49 @@ func brgCommit(dir string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	return strings.TrimSpace(sha), strings.TrimSpace(status) != "", nil
+	commit, dirty := strings.TrimSpace(sha), strings.TrimSpace(status) != ""
+	if dirty {
+		commit += brgDirty
+	}
+	return commit, dirty, nil
+}
+
+// TestBridgeCommitMarksDirtyTree checks that a run on a tree with changes
+// records a commit cell that is not the clean commit's.
+func TestBridgeCommitMarksDirtyTree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git is required: %v", err)
+	}
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		full := append([]string{"-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false"}, args...)
+		out, err := brgGit(dir, full...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	file := filepath.Join(dir, "probe.txt")
+	git("init", "-q")
+	if err := os.WriteFile(file, []byte("clean\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "probe.txt")
+	git("commit", "-q", "-m", "probe")
+	sha := git("rev-parse", "--short=7", "HEAD")
+
+	commit, dirty, err := brgCommit(dir)
+	if err != nil || dirty || commit != sha {
+		t.Fatalf("clean tree: commit %q dirty %v err %v, want %q clean", commit, dirty, err, sha)
+	}
+	if err := os.WriteFile(file, []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commit, dirty, err = brgCommit(dir)
+	if err != nil || !dirty || commit != sha+brgDirty {
+		t.Fatalf("dirty tree: commit %q dirty %v err %v, want %q dirty", commit, dirty, err, sha+brgDirty)
+	}
 }
 
 func brgGit(dir string, args ...string) (string, error) {
