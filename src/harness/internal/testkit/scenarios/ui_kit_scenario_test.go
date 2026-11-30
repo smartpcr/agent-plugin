@@ -356,13 +356,18 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 		if len(ids) == 0 {
 			t.Fatalf("%s: the dialog has no tabbable control", opener)
 		}
-		for i := 0; i <= len(ids)+1; i++ {
+		// Check containment before the first press and after every press, so each
+		// of the len(ids)+2 presses logged below is verified.
+		presses := len(ids) + 2
+		for i := 0; i <= presses; i++ {
 			var inside bool
 			drive.eval(t, `document.querySelector('#dialogs dialog').contains(document.activeElement)`, &inside)
 			if !inside {
 				t.Fatalf("%s: after %d Tab presses focus is on %q, outside the open dialog", opener, i, focusedID(t, drive))
 			}
-			drive.press(t, keyTab)
+			if i < presses {
+				drive.press(t, keyTab)
+			}
 		}
 		// Tab from the last control wraps to the first.
 		var wrapped bool
@@ -385,7 +390,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 			t.Errorf("%s: after Escape focus is on %q, want its opener", opener, id)
 		}
 		t.Logf("evidence: %s: focus stayed inside the open dialog for %d Tab presses over its %d tabbable controls, wrapped from the last control to the first, and after Escape returned to %q",
-			opener, len(ids)+2, len(ids), id)
+			opener, presses, len(ids), id)
 		widgetTable(t, drive, opener+" closed")
 	}
 
