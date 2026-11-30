@@ -11,6 +11,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,21 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 	case "walk":
 		nb := c.tab(t)
 		act(nb, func() error { return nb.Navigate(url) })
+		// A submission navigates the tab and aborts what the page still has in
+		// flight (its event stream, a late script), so it waits for the page's
+		// requests to be answered; off loopback they often are not by load.
+		start := time.Now()
+		ok := settled(nb, from, 15*time.Second)
+		if !ok {
+			t.Logf("walk: %s still had requests in flight after 15s", url)
+		}
+		// The network log at submit time, so a later status 0 can be told
+		// apart: answered here and aborted by the submission, or never answered.
+		var log strings.Builder
+		for _, r := range nb.Evidence().Requests[from:] {
+			fmt.Fprintf(&log, "\n  %s %s %d %s %q", r.Method, r.URL, r.Status, r.Protocol, r.Failed)
+		}
+		t.Logf("walk: %s settled=%v after %s; requests at submit:%s", url, ok, time.Since(start).Round(time.Millisecond), log.String())
 		if _, err := browser.Eval[bool](nb, chromiumSubmit); err != nil {
 			t.Errorf("walk: submitting a form on %s: %v", url, err)
 		}
@@ -207,6 +223,21 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 	s := c.report(t, b, from)
 	t.Logf("%s %s %s: %s %d, %d tabs, %d responses", name, step, url, s.URL, s.Status, len(s.Tabs), len(s.Responses))
 	return s
+}
+
+// settled waits up to limit until every request b made since from has an answer
+// or a failure and no new one started for half a second.
+func settled(b *browser.Browser, from int, limit time.Duration) bool {
+	seen := -1
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		reqs := b.Evidence().Requests[from:]
+		pending := slices.ContainsFunc(reqs, func(r browser.Request) bool { return r.Status == 0 && r.Failed == "" })
+		if !pending && len(reqs) == seen {
+			return true
+		}
+		seen = len(reqs)
+	}
+	return false
 }
 
 // report is what b shows after a step whose requests start at from.

@@ -1,0 +1,11 @@
+- id: host.listen
+  name: host.listen
+  merge:
+    bind: 10.9.0.1
+    port: 47443
+    tls:
+      certFile: !expr '"{tls}" == "on" ? "{cert}" : ""'
+      keyFile: !expr '"{tls}" == "on" ? "{key}" : ""'
+    trustedHosts: [dsh-e5.test]
+    allowedPeers: [10.9.0.1, 10.9.0.2]
+    publicURL: "{public}"

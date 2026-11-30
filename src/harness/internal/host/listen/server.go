@@ -158,6 +158,7 @@ type Server struct {
 	peers   []netip.Prefix // AllowedPeers
 	trusted []string       // TrustedHosts
 	public  string         // PublicURL's origin, or ""
+	link    string         // PublicURL without its trailing slash, or ""
 	csrf    *http.CrossOriginProtection
 	trees   Trees        // nil: the peer rule is not applied
 	rule    atomic.Int32 // rank of the PeerRule
@@ -213,6 +214,9 @@ func StartWithTrees(ctx *cordis.Context, cfg Config, ready <-chan struct{}, tree
 	s := &Server{ctx: ctx, secure: cfg.TLS.CertFile != "", ready: ready, grace: orDefault(cfg.ShutdownGrace, DefaultShutdownGrace),
 		peers: peers, trusted: cfg.TrustedHosts, public: publicOrigin(cfg.PublicURL), csrf: http.NewCrossOriginProtection(), trees: trees,
 		gzip: gz, hijacked: map[*hijackedConn]struct{}{}, served: make(chan struct{}), done: make(chan struct{})}
+	if s.public != "" {
+		s.link = strings.TrimRight(cfg.PublicURL, "/")
+	}
 	s.rule.Store(rank[initialRule(trees)])
 	if cfg.remote() {
 		s.mode = Remote
@@ -310,6 +314,11 @@ func (s *Server) Origin() string {
 	}
 	return "http://" + s.bound.String()
 }
+
+// PublicURL is the configured PublicURL without its trailing slash, or "" when
+// none is set: what a printed link starts with in place of Origin. It changes
+// what is printed, never what is trusted (DH-ADR-HOST-2 (d)).
+func (s *Server) PublicURL() string { return s.link }
 
 // Secure reports whether the listener speaks TLS.
 func (s *Server) Secure() bool { return s.secure }

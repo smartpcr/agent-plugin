@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
@@ -47,7 +48,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if layout, ok := home.Key.Lookup(ctx); ok && cfg.RunDir == "" && layout.Root() != "" {
 		cfg.RunDir = layout.Run()
 	}
-	o := Options{Config: cfg, Origin: l.Origin(), Mint: a.Mint, Ready: l.Ready(), Terminal: terminal(os.Stderr),
+	o := Options{Config: cfg, Origin: l.Origin(), Mint: published(a.Mint, l.Origin(), l.PublicURL()), Ready: l.Ready(), Terminal: terminal(os.Stderr),
 		Warn: ctx.Logger().Warnf}
 	if app, ok := bootlaunch.AppKey.Lookup(ctx); ok {
 		o.Stop = func() { app.Stop(bootlaunch.Requested, 0) }
@@ -82,6 +83,26 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = Key.Provide(ctx, h)
 	return err
 }, cordis.WithInject(listen.Key.Name(), auth.Key.Name()))
+
+// published is mint with each link under public in place of origin, so a host
+// behind a prefix-stripping proxy prints the address the proxy publishes
+// (DH-ADR-HOST-2 (d)); with no public URL it is mint. The token and the session
+// audience stay the listener's own.
+func published(mint func() (string, error), origin, public string) func() (string, error) {
+	if public == "" {
+		return mint
+	}
+	return func() (string, error) {
+		link, err := mint()
+		if err != nil {
+			return "", err
+		}
+		if rest, ok := strings.CutPrefix(link, origin); ok {
+			return public + rest, nil
+		}
+		return link, nil
+	}
+}
 
 // terminal returns f only when it is a character device (a TTY or a console). A
 // redirected stderr (a file, a pipe, a service journal) persists what it receives,
