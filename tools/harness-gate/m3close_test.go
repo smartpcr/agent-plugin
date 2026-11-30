@@ -293,15 +293,8 @@ func m3S19Oracle(src string) []m3Condition {
 
 	const storage = "DH-E-STORAGE-1"
 	scen := m3Table(src, "## Scenarios")
-	i := slices.IndexFunc(scen, func(r map[string]string) bool {
-		return r["scenario"] == storage && r["variant"] == "Linux (WSL)" && r["venue"] == "guarded" && r["leg"] == "required"
-	})
-	if i < 0 {
-		gate(storage+" [Linux (WSL)] guarded row", contains(storage))
-	} else if r := scen[i]; r["result"] != "passed" || r["evidence"] != "real-model" || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
-		// The index gives DH-E-STORAGE-1 real-model evidence, so the gate refuses any
-		// other evidence kind as well as an open result or missing run evidence (M3-C-6).
-		gate(storage+" [Linux (WSL)] passed with real-model evidence, environment, commit and artifacts", contains(storage))
+	if what := m3GuardedRowUnmet(scen, storage, "real-model"); what != "" {
+		gate(what, contains(storage))
 	}
 
 	manual := m3Table(src, "## Manual checks register")
@@ -319,7 +312,7 @@ func m3S19Oracle(src string) []m3Condition {
 
 	const def = "The six continuation failure codes"
 	defaults := m3Table(src, "## Owner defaults")
-	i = slices.IndexFunc(defaults, func(r map[string]string) bool { return r["default"] == def })
+	i := slices.IndexFunc(defaults, func(r map[string]string) bool { return r["default"] == def })
 	if i < 0 || defaults[i]["confirmed"] == "" || defaults[i]["by"] == "" {
 		gate("owner default "+def+" confirmed", func(l string) bool { return strings.Contains(l, def) || strings.Contains(l, "## Owner defaults") })
 	}
@@ -330,6 +323,35 @@ func m3S19Oracle(src string) []m3Condition {
 		out = append(out, m3Condition{"coverage of the touched packages recorded (QG)", false, nil})
 	}
 	return out
+}
+
+// m3GuardedRowUnmet judges every guarded required [Linux (WSL)] row of id in a
+// Scenarios table whose index evidence kind is evidence; "" when the condition holds.
+// A replay row of a real-model scenario is recorded, never counted (M3-C-6), so it
+// neither closes nor blocks the scenario; every other row must have passed with
+// the given evidence, an environment, a commit SHA and artifacts, and at least one
+// such row is owed.
+func m3GuardedRowUnmet(scen []map[string]string, id, evidence string) string {
+	var counted []map[string]string
+	for _, r := range scen {
+		if r["scenario"] != id || r["variant"] != "Linux (WSL)" || r["venue"] != "guarded" || r["leg"] != "required" {
+			continue
+		}
+		if evidence == "real-model" && r["evidence"] == "replay" {
+			continue
+		}
+		counted = append(counted, r)
+	}
+	what := id + " [Linux (WSL)] passed with " + evidence + " evidence, environment, commit and artifacts"
+	if len(counted) == 0 {
+		return what
+	}
+	for _, r := range counted {
+		if r["result"] != "passed" || r["evidence"] != evidence || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
+			return what
+		}
+	}
+	return ""
 }
 
 // m3CoverageRecorded is a coverage figure in the record: "coverage" and a percentage

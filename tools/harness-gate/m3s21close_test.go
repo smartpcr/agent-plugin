@@ -11,6 +11,14 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
+// The 21.13 guarded rows of the ready_s21 DH-S-21 record, and a replay row of
+// DH-E-HUMAN-2 with its own run evidence.
+const (
+	m3S21Human2       = "| DH-E-HUMAN-2 | Linux (WSL) | guarded | required | real-model | scratch home | 0a1b2c3 | passed | runs/DH-S-21-guarded-0a1b2c3.txt |\n"
+	m3S21Human2Replay = "| DH-E-HUMAN-2 | Linux (WSL) | guarded | required | replay | scratch home | 0a1b2c3 | passed | runs/DH-S-21-replay-0a1b2c3.txt |\n"
+	m3S21Boot2        = "| DH-E-BOOT-2 | Linux (WSL) | guarded | required | no-model | scratch home | 0a1b2c3 | passed | runs/DH-S-21-guarded-0a1b2c3.txt |\n"
+)
+
 // m3S21Cmd is `<sub> --story harness:DSH-M3 --stage DH-S-21 --built --root root`.
 func m3S21Cmd(t *testing.T, root, sub string) (int, string, string) {
 	t.Helper()
@@ -57,7 +65,7 @@ func TestM3S21ReadyNamesEachBlocker(t *testing.T) {
 		{"script-tag check unrecorded", "DH-S-21", "| 21.1 | a script tag pasted as a prompt: it is inert | seen as described | operator | 0a1b2c3 | `manual` |\n", "",
 			[]string{`step 21.1: manual check "a script tag pasted as a prompt: it is inert" has no row`}},
 		{"real-model check unseen", "DH-S-21", "what the page showed | seen as described |", "what the page showed |  |", []string{"manual check of step 21.7", "no seen recorded"}},
-		{"HUMAN-2 replayed", "DH-S-21", "| required | real-model | scratch home |", "| required | replay | scratch home |",
+		{"HUMAN-2 replayed only", "DH-S-21", "| required | real-model | scratch home |", "| required | replay | scratch home |",
 			[]string{"DH-E-HUMAN-2: replay evidence cannot close a real-model row (M3-C-6)"}},
 		{"BOOT-2 not run", "DH-S-21", "| no-model | scratch home | 0a1b2c3 | passed |", "| no-model | scratch home |  | not run (lane down) |",
 			[]string{"DH-E-BOOT-2", "not run counts as open"}},
@@ -69,6 +77,8 @@ func TestM3S21ReadyNamesEachBlocker(t *testing.T) {
 			[]string{"DH-E-BOOT-2 [Linux (WSL)]", `evidence "real-model"`, "gives it no-model evidence"}},
 		{"BOOT-2 replay", "DH-S-21", "| no-model | scratch home | 0a1b2c3 | passed |", "| replay | scratch home | 0a1b2c3 | passed |",
 			[]string{"DH-E-BOOT-2 [Linux (WSL)]", `evidence "replay"`, "gives it no-model evidence"}},
+		{"BOOT-2 replay row beside its no-model row", "DH-S-21", m3S21Boot2,
+			strings.Replace(m3S21Boot2, "| no-model |", "| replay |", 1) + m3S21Boot2, []string{"DH-E-BOOT-2 [Linux (WSL)]", `evidence "replay"`, "gives it no-model evidence"}},
 		{"open list section absent", "DH-S-21", "## Open list\n", "## Open items\n", []string{`no "## Open list" section`}},
 		{"open list item missing", "DH-S-21", "| H-12 | 34.8 | open |\n", "", []string{"held-open item H-12 has no row in ## Open list; it closes at step 34.8"}},
 		{"open list wrong closing step", "DH-S-21", "| H-6 | 25.8 |", "| H-6 | 26.1 |", []string{`held-open item H-6: closing step "26.1", impl.md sec. 10.3 gives step 25.8`}},
@@ -92,6 +102,10 @@ func TestM3S21ReadyNamesEachBlocker(t *testing.T) {
 	for _, tc := range []struct{ name, old, new string }{
 		{"a closing step may carry its step prefix", "| H-8 | 41.10 |", "| H-8 | step 41.10 |"},
 		{"a state may carry a note", "| H-10 | 29.7 | open |", "| H-10 | 29.7 | open (held to 29.7) |"},
+		// A replay row of real-model HUMAN-2 is recorded, never counted (M3-C-6): the
+		// real-model row closes the scenario whichever row comes first.
+		{"a HUMAN-2 replay row before the real-model row", m3S21Human2, m3S21Human2Replay + m3S21Human2},
+		{"a HUMAN-2 replay row after the real-model row", m3S21Human2, m3S21Human2 + m3S21Human2Replay},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := m3EnteredTree(t, "ready_s21")
@@ -258,13 +272,8 @@ func m3S21GateOracle(s21, s20, s19 string, s20ok, s19ok bool) []m3Condition {
 
 	scen := m3Table(s21, "## Scenarios")
 	for _, g := range []struct{ id, evidence string }{{"DH-E-HUMAN-2", "real-model"}, {"DH-E-BOOT-2", "no-model"}} {
-		j := slices.IndexFunc(scen, func(r map[string]string) bool {
-			return r["scenario"] == g.id && r["variant"] == "Linux (WSL)" && r["venue"] == "guarded" && r["leg"] == "required"
-		})
-		if j < 0 {
-			add(g.id+" [Linux (WSL)] guarded row", contains(g.id))
-		} else if r := scen[j]; r["result"] != "passed" || r["evidence"] != g.evidence || r["environment"] == "" || !oracleSHA.MatchString(r["commit"]) || r["artifacts"] == "" {
-			add(g.id+" [Linux (WSL)] passed with "+g.evidence+" evidence, environment, commit and artifacts", contains(g.id))
+		if what := m3GuardedRowUnmet(scen, g.id, g.evidence); what != "" {
+			add(what, contains(g.id))
 		}
 	}
 	for _, r := range scen {
