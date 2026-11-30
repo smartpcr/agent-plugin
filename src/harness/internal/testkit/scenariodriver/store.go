@@ -342,7 +342,10 @@ func Delete(ctx context.Context, root, id string, opts ...sqlite.Option) error {
 type Progress struct {
 	Session string `json:"session"`
 	Pid     int    `json:"pid"`
-	Deleted int64  `json:"deleted"`
+	// PidStart is Pid's start identity (subprocess.PidStart), so Kill never ends
+	// another process that reused the pid.
+	PidStart string `json:"pidStart,omitempty"`
+	Deleted  int64  `json:"deleted"`
 }
 
 func progressPath(root, id string) string {
@@ -397,7 +400,7 @@ func DeleteBegin(ctx context.Context, root, id string) (Progress, error) {
 		select {
 		case <-proc.Exited():
 		default:
-			if _, kerr := subprocess.KillPid(proc.Pid()); kerr != nil {
+			if _, kerr := subprocess.KillPid(proc.Pid(), ""); kerr != nil {
 				err = errors.Join(err, kerr)
 			}
 			select {
@@ -434,7 +437,7 @@ func DeleteWorker(ctx context.Context, root, id string) error {
 		if sid != id || werr != nil {
 			return
 		}
-		if werr = writeJSON(progressPath(root, id), Progress{Session: id, Pid: os.Getpid(), Deleted: deleted}); werr != nil {
+		if werr = writeJSON(progressPath(root, id), Progress{Session: id, Pid: os.Getpid(), PidStart: subprocess.PidStart(os.Getpid()), Deleted: deleted}); werr != nil {
 			werr = fmt.Errorf("delete worker progress after %d events: %w", deleted, werr)
 			cancel()
 			return

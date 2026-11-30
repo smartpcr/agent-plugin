@@ -38,9 +38,10 @@ func TestDirectoryGrantLifecycle(t *testing.T) {
 	ask := g.asked(t, g.tabB, first)
 	g.decide(t, g.tabB, ask, "allowed-session")
 	g.lands(t, first)
-	grant := g.decision(t, ask.Call).Grant
+	dec := g.decision(t, ask.Call)
+	grant := dec.Grant
 	if grant == "" {
-		t.Fatalf("the allow-for-session decision names no grant")
+		t.Fatalf("the allow-for-session decision names no grant (%s %s)", dec.Outcome, dec.Detail)
 	}
 	created := g.log(t).Created
 	if len(created) != 1 || created[0].ID != grant || created[0].Principal != "owner" || created[0].Channel != "ui" {
@@ -79,4 +80,5 @@ func TestDirectoryGrantLifecycle(t *testing.T) {
 	if listed = g.grants(t, g.tabA); len(listed) != 0 {
 		t.Errorf("after the restart the grants panel lists %+v, want none", listed)
 	}
+	g.finish(t)
 }

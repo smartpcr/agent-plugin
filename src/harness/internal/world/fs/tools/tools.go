@@ -25,6 +25,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"path/filepath"
@@ -39,6 +40,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Name is the component's catalogue name.
@@ -165,18 +167,56 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	store, _ := spill.Key.Lookup(ctx)
-	_, err = Mount(ctx, svc, o, store, cfg)
+	if _, err = Mount(ctx, svc, o, store, cfg); err != nil {
+		return err
+	}
+	_, err = svc.Decide(ctx, Name+"/outside-roots", outsideRoots(o))
 	return err
 }, cordis.WithInject(ops.Key.Name(), htools.Key.Name()))
+
+// outsideRoots is the policy that asks before write or edit changes a file
+// outside the session's workspace-write roots, instead of the plain
+// fs/sandbox-denied: the subject is the file's directory, so an allow for the
+// session grants it and the session's grant approves the next write there
+// without asking. The approved directory reaches the body as an extra write
+// root of that call only (call); it is fenced like every root.
+func outsideRoots(o *ops.Service) htools.Policy {
+	return func(ctx context.Context, c htools.Call) htools.Decision {
+		var path string
+		switch in := c.Input().(type) {
+		case WriteIn:
+			path = in.FilePath
+		case *WriteIn:
+			path = in.FilePath
+		case EditIn:
+			path = in.FilePath
+		case *EditIn:
+			path = in.FilePath
+		default:
+			return htools.Allow()
+		}
+		dir, err := o.Outside(ctx, ops.Call{Session: c.Agent().Session, CallID: c.ID()}, fs.Ref{Path: path})
+		if err != nil || dir == "" {
+			return htools.Allow()
+		}
+		return htools.AskFor("writes outside the workspace's write roots", "",
+			htools.Subject{Kind: htools.SubjectDirectory, Name: dir, Label: "writes under " + dir}).InMode(string(sandbox.WorkspaceWrite))
+	}
+}
 
 // Item is the fs.tools catalogue item.
 func Item() catalog.Item {
 	return catalog.Item{Name: Name, Component: Component, Config: reflect.TypeFor[Config]()}
 }
 
-// call is the operation-service call of one tool call.
+// call is the operation-service call of one tool call; a directory the call's
+// Ask was approved for is an extra write root of that call.
 func call(run htools.Run) ops.Call {
-	return ops.Call{Session: run.Agent.Session, CallID: run.CallID}
+	c := ops.Call{Session: run.Agent.Session, CallID: run.CallID}
+	if a := run.Approved; a != nil && a.Kind == htools.SubjectDirectory {
+		c.Roots = []string{a.Name}
+	}
+	return c
 }
 
 // pathKey is the overlap key of a path argument: the cleaned path, compared

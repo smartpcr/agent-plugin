@@ -83,7 +83,7 @@ func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Po
 	} else if !m.Valid() {
 		return sandbox.Policy{}, herr.Newf(sandbox.CodeInvalidMode, "%q is not a mode", m)
 	}
-	return r.issue(req.Session, m, nil)
+	return r.issue(req.Session, m, req.Roots)
 }
 
 // Escalate implements sandbox.Resolver.

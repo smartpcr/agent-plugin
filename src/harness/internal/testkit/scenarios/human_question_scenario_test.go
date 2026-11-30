@@ -91,7 +91,9 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	t.Helper()
 	r.evidence(t)
 	drive := newChromium(t)
-	home := filepath.Join(t.TempDir(), "home")
+	// Under a short temp name: the control socket in <home>/run must fit the
+	// system's socket path bound, which t.TempDir under this leg's name exceeds.
+	home := filepath.Join(host4Dir(t), "home")
 	// No entry: the launcher's scrubbed environment holds no credential, and the
 	// client finds the user's own sign-in in its configuration home.
 	var env []string
@@ -104,7 +106,8 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	host := startDshOnTerminal(t, env, bin, args...)
 	page := host.waitFor(t, bound, "readiness with a launch token", human6Link)
 	origin := drive.signIn(t, page)
-	session := drive.newSession(t, origin, workspace)
+	// Named on the page's create form: the host wires no default-model service.
+	session := drive.newSessionOn(t, origin, workspace, r.ID, r.model(t))
 	drive.prompt(t, prompt)
 	vars := func(extra map[string]string) map[string]string {
 		m := map[string]string{"session": session, "home": home}

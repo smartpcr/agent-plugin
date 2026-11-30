@@ -5,6 +5,7 @@ package subprocess
 import (
 	"errors"
 	"fmt"
+	"strconv"
 
 	"golang.org/x/sys/windows"
 )
@@ -12,8 +13,10 @@ import (
 // KillPid hard-kills the process with pid (TerminateProcess: no clean stop),
 // for a caller that holds only a recorded pid, not the Process that started it.
 // It reports whether a running process was killed; a pid with no running
-// process is (false, nil), and any other failure is returned.
-func KillPid(pid int) (bool, error) {
+// process is (false, nil), and any other failure is returned. A non-empty start
+// is the recorded start identity (PidStart): a process whose identity differs is
+// another that reused the pid and is left running, (false, nil).
+func KillPid(pid int, start string) (bool, error) {
 	if pid <= 0 {
 		return false, fmt.Errorf("subprocess: kill pid %d: not a pid", pid)
 	}
@@ -31,6 +34,12 @@ func KillPid(pid int) (bool, error) {
 	}
 	if code != stillActive {
 		return false, nil
+	}
+	if start != "" {
+		var created, exited, kernel, user windows.Filetime
+		if err := windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err == nil && strconv.FormatInt(created.Nanoseconds(), 10) != start {
+			return false, nil
+		}
 	}
 	if err := windows.TerminateProcess(h, 1); err != nil {
 		if windows.GetExitCodeProcess(h, &code) == nil && code != stillActive {

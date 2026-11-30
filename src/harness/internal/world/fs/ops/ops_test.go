@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -222,6 +223,38 @@ func TestPolicyIsResolvedPerCall(t *testing.T) {
 	ro.Mode = sandbox.ReadOnly
 	if _, err := r.ops.Delete(ctx, ro, fs.Ref{Path: "f"}, fs.NoGuard); herr.Kind(err) != fs.CodeSandboxDenied {
 		t.Fatalf("delete with an explicit read-only mode: %v, want %q", err, fs.CodeSandboxDenied)
+	}
+}
+
+// A write outside the workspace-write roots names the directory to approve;
+// that directory, approved for one call, is a write root of that call only.
+func TestOutsideNamesTheDirectoryAndAnApprovedRootWidensOneCall(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, local.New(), sandbox.WorkspaceWrite)
+	if dir, err := r.ops.Outside(ctx, call, fs.Ref{Path: "in.txt"}); err != nil || dir != "" {
+		t.Fatalf("Outside of a write inside the root = %q, %v; want none", dir, err)
+	}
+	s := t.TempDir()
+	target := filepath.Join(s, "a.txt")
+	dir, err := r.ops.Outside(ctx, call, fs.Ref{Path: target})
+	if err != nil || !strings.EqualFold(filepath.Clean(dir), filepath.Clean(s)) {
+		t.Fatalf("Outside of %s = %q, %v; want %s", target, dir, err, s)
+	}
+	approved := call
+	approved.Roots = []string{dir}
+	if _, err := r.ops.Write(ctx, approved, fs.Ref{Path: target}, []byte("x"), fs.NoGuard); err != nil {
+		t.Fatalf("write with the approved root: %v", err)
+	}
+	_, err = r.ops.Write(ctx, call, fs.Ref{Path: filepath.Join(s, "b.txt")}, []byte("x"), fs.NoGuard)
+	if herr.Kind(err) != fs.CodeSandboxDenied {
+		t.Fatalf("the next call without the root: %v, want %q", err, fs.CodeSandboxDenied)
+	}
+	ro := r.res
+	if err := ro.SetMode(ctx, sess, sandbox.ReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := r.ops.Outside(ctx, call, fs.Ref{Path: target}); err != nil || dir != "" {
+		t.Fatalf("Outside under read-only = %q, %v; want none (only workspace-write asks)", dir, err)
 	}
 }
 

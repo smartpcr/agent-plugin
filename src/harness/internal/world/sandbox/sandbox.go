@@ -223,6 +223,10 @@ type Request struct {
 	// Mode is an approved explicit mode for this call; it outranks the session's
 	// last sandbox/mode, which outranks the configured default. "" means none.
 	Mode Mode
+	// Roots are directories a person approved as extra write roots of this one
+	// call; they widen only a workspace-write policy and are checked like every
+	// root.
+	Roots []string
 }
 
 // EscalationRequest is the model's request for one wider call: the two

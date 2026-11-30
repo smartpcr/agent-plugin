@@ -463,11 +463,18 @@ func (c *chromium) newSessionOn(t *testing.T, origin, dir, route, model string) 
 	return sid
 }
 
-// openSession loads the session page at origin in the active tab.
+// openSession loads the session page at origin in the active tab. A navigation
+// another one interrupts (net::ERR_ABORTED, as when the page's own submit is
+// still settling) is tried again, up to three times.
 func (c *chromium) openSession(t *testing.T, origin, sid string) {
 	t.Helper()
 	b := c.active(t)
-	if err := b.Navigate(origin + "/sessions/" + sid); err != nil {
+	err := b.Navigate(origin + "/sessions/" + sid)
+	for i := 0; err != nil && strings.Contains(err.Error(), "ERR_ABORTED") && i < 3; i++ {
+		time.Sleep(500 * time.Millisecond)
+		err = b.Navigate(origin + "/sessions/" + sid)
+	}
+	if err != nil {
 		t.Fatalf("opening session %s: %v", sid, err)
 	}
 	if err := b.WaitVisible("#composer-text"); err != nil {

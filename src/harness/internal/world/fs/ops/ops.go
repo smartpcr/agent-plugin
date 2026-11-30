@@ -39,6 +39,8 @@ type Call struct {
 	CallID string
 	// Mode is an approved explicit mode for this call; "" uses the session's.
 	Mode sandbox.Mode
+	// Roots are directories approved as extra write roots of this one call.
+	Roots []string
 }
 
 // Options are the collaborators of a Service besides the provider and resolver.
@@ -87,11 +89,63 @@ func (s *Service) policy(ctx context.Context, c Call) (sandbox.Policy, error) {
 	if s.resolver == nil {
 		return sandbox.Policy{}, herr.New(sandbox.CodeUnavailable, "no policy resolver")
 	}
-	p, err := s.resolver.Resolve(ctx, sandbox.Request{Session: c.Session, Mode: c.Mode})
+	p, err := s.resolver.Resolve(ctx, sandbox.Request{Session: c.Session, Mode: c.Mode, Roots: c.Roots})
 	if err != nil {
 		return sandbox.Policy{}, err
 	}
 	return p, p.Validate()
+}
+
+// Outside is the directory a person would approve as an extra write root of the
+// call when the session's policy is workspace-write and a write of r is outside
+// its write roots. A write creates missing parents, so this is the nearest
+// existing ancestor of r, and only when that is a real directory (not a
+// symbolic link), as the resolver's root check demands of every root. It is ""
+// when the write is allowed, refused for another reason, the mode is not
+// workspace-write, or no ancestor qualifies (the call stays sandbox-denied).
+func (s *Service) Outside(ctx context.Context, c Call, r fs.Ref) (string, error) {
+	r, err := s.ref(c, r)
+	if err != nil {
+		return "", err
+	}
+	r.NoFollowFinal = false
+	p, err := s.policy(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	if p.Mode() != sandbox.WorkspaceWrite {
+		return "", nil
+	}
+	if _, err := s.target(ctx, p, fs.OpWrite, r); herr.Kind(err) != fs.CodeSandboxDenied {
+		return "", nil
+	}
+	in, err := s.provider.Stat(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	return s.existingDir(ctx, filepath.Dir(in.Target.Display))
+}
+
+// existingDir walks up from dir to the nearest path that exists and returns it
+// when it is a directory that is not a symbolic link, else "".
+func (s *Service) existingDir(ctx context.Context, dir string) (string, error) {
+	for {
+		in, err := s.provider.Stat(ctx, fs.Ref{Path: dir, NoFollowFinal: true})
+		if err != nil {
+			return "", err
+		}
+		if in.Exists {
+			if in.Type != fs.TypeDir {
+				return "", nil
+			}
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", nil
+		}
+		dir = parent
+	}
 }
 
 // target resolves r through the provider; for a mutation the fence then judges

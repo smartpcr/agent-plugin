@@ -60,6 +60,16 @@
   reason: >-
     Preset child of the shipped standard preset (the model-facing file tools);
     mounted once the shipped presets layer lands.
+# tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
+# question to the operator over human.question (C1's ui.interaction.questions);
+# the headless and acp bundles strip it from the shipped presets, and until the
+# shipped presets layer carries it a layer adds it as a preset child, as the
+# DH-E-HUMAN-6 scenario layer does.
+- name: tool.ask-user
+  owner: A03
+  reason: >-
+    Preset child (the model's question tool); mounted once the shipped presets
+    layer carries it, and removed again by the headless and acp bundles.
 # The DeepSeek route (DH-D-LLM, K22 of DSH-M2-GAPS) sends every model request to
 # the DeepSeek API, off the machine, so no shipped profile or preset mounts it
 # (INV-G1): a configuration layer inserts it with its base URL and key.

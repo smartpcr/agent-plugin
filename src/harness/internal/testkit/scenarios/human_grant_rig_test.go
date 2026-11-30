@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ type grantRig struct {
 	tabA, tabB      *browser.Browser
 	sent            int      // prompts sent from tab A
 	last            string   // the path the last prompt named
+	prompted        []string // every path a prompt named, each once
 	denied          []string // paths whose writes were denied, rechecked at the end
 }
 
@@ -66,7 +68,8 @@ func newGrantRig(t *testing.T, promptVar string) *grantRig {
 	g.drive = newChromium(t)
 	g.host = startDshOnTerminal(t, nil, g.bin, g.args...)
 	g.origin = g.drive.signIn(t, g.host.waitFor(t, bound, "readiness with a launch token", human6Link))
-	g.session = g.drive.newSession(t, g.origin, ws)
+	// Named on the page's create form: the host wires no default-model service.
+	g.session = g.drive.newSessionOn(t, g.origin, ws, r.ID, r.model(t))
 	g.tabA = g.drive.active(t)
 	g.tabB = g.drive.tab(t)
 	g.open(t, g.tabB)
@@ -138,6 +141,17 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 	t.Helper()
 	g.settle(t)
 	path := filepath.Join(dir, name)
+	// A denied path the scenario writes again must have stayed absent until
+	// now, with every earlier turn ended; from here its new write decides.
+	kept := g.denied[:0:0]
+	for _, p := range g.denied {
+		if p != path {
+			kept = append(kept, p)
+		} else if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s was written before its next prompt, want it absent (its write was denied)", path)
+		}
+	}
+	g.denied = kept
 	if err := g.tabA.SendKeys("#composer-text", expand(g.prompt, map[string]string{"path": path})); err != nil {
 		t.Fatalf("typing the prompt: %v", err)
 	}
@@ -146,6 +160,9 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 	}
 	g.sent++
 	g.last = path
+	if !slices.Contains(g.prompted, path) {
+		g.prompted = append(g.prompted, path)
+	}
 	return path
 }
 
@@ -200,15 +217,27 @@ func (g *grantRig) toolCards(t *testing.T, b *browser.Browser) []pageToolCard {
 func (g *grantRig) asked(t *testing.T, b *browser.Browser, path string) pageApproval {
 	t.Helper()
 	var got pageApproval
-	waitUntil(t, g.bound, "a pending approval for "+filepath.Base(path), func() bool {
+	deadline := time.Now().Add(g.bound)
+	for {
+		found := false
 		for _, a := range g.approvals(t, b) {
 			if a.State == "pending" && strings.Contains(a.Text, filepath.Base(path)) {
-				got = a
-				return true
+				got, found = a, true
+				break
 			}
 		}
-		return false
-	})
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			// Name what the model did instead: its tool cards and turns.
+			var turns []pageTurn
+			evalIn(t, g.tabA, chromiumTurns, &turns)
+			t.Fatalf("no pending approval for %s within %s; tab A's turns %+v, tool cards %+v",
+				filepath.Base(path), g.bound, turns, g.toolCards(t, g.tabA))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	got.Call, _, _ = strings.Cut(strings.TrimSpace(got.Call), " ")
 	return got
 }
@@ -233,7 +262,14 @@ func (g *grantRig) decide(t *testing.T, b *browser.Browser, a pageApproval, outc
 		return false
 	})
 	if status/100 != 2 {
-		t.Fatalf("answering %s on %s answered %d", outcome, a.ID, status)
+		// Repeat the post raw to name the host's reason; the card is still
+		// pending after a refused answer.
+		var res struct {
+			Status int    `json:"status"`
+			Body   string `json:"body"`
+		}
+		evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome="+outcome)), &res)
+		t.Fatalf("answering %s on %s answered %d (a raw repeat answered %d: %s)", outcome, a.ID, status, res.Status, res.Body)
 	}
 }
 
@@ -301,22 +337,58 @@ func (g *grantRig) absent(t *testing.T, path string) {
 	}
 }
 
-// recheckDenied, at the scenario's end, waits for the last turn to end (when
-// the scenario has not already failed) and requires every denied path still
-// absent.
+// recheckDenied, in a cleanup, requires every denied path still absent; it
+// needs no host, so it runs after finish and after the hosts stop.
 func (g *grantRig) recheckDenied(t *testing.T) {
 	t.Helper()
 	if len(g.denied) == 0 {
 		return
-	}
-	if !t.Failed() {
-		g.settle(t)
 	}
 	for _, path := range g.denied {
 		if _, err := os.Stat(path); err == nil {
 			t.Errorf("%s was written by the end of the scenario, want it absent (its write was denied)", path)
 		}
 	}
+}
+
+// finish ends a scenario while its host still runs: a scenario's last step
+// only requires its write to ask, so that turn waits on the approval; finish
+// denies it so the turn can end (its file joins the ones that must stay
+// absent), then waits for every turn to end, so a denied write the model
+// retried has had its chance to land before recheckDenied looks. It is called
+// from the scenario body, not a cleanup: restart registers the new host's stop
+// after recheckDenied, so cleanups would run against a stopped host.
+func (g *grantRig) finish(t *testing.T) {
+	t.Helper()
+	for _, a := range g.approvals(t, g.tabA) {
+		if a.State == "pending" {
+			var res struct {
+				Status int    `json:"status"`
+				Body   string `json:"body"`
+			}
+			evalIn(t, g.tabA, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome=denied")), &res)
+			if res.Status/100 != 2 {
+				t.Fatalf("denying the pending approval %s answered %d: %s", a.ID, res.Status, res.Body)
+			}
+			// The card names the base name of the file its call writes; every
+			// prompt names a distinct base name, so it identifies the path.
+			var path string
+			for _, p := range g.prompted {
+				if strings.Contains(a.Text, filepath.Base(p)) {
+					path = p
+					break
+				}
+			}
+			if path == "" {
+				t.Errorf("the denied approval %s names none of the prompted paths %v: %q", a.ID, g.prompted, a.Text)
+				continue
+			}
+			if !slices.Contains(g.denied, path) {
+				g.denied = append(g.denied, path)
+			}
+		}
+	}
+	g.settle(t)
 }
 
 // byGrant prompts a write of name in dir and requires it to run by grant with
@@ -413,7 +485,7 @@ func (g *grantRig) revoke(t *testing.T, b *browser.Browser, id string) {
 // human2Facts is what the human2-log hook prints.
 type human2Facts struct {
 	Decisions []struct {
-		Call, Outcome, Channel, Principal, Grant string
+		Call, Outcome, Channel, Principal, Grant, Detail string
 	} `json:"decisions"`
 	Created []struct{ ID, Principal, Channel string }         `json:"grantsCreated"`
 	Ended   []struct{ ID, Principal, Channel, Reason string } `json:"grantsEnded"`
@@ -430,7 +502,7 @@ func (g *grantRig) log(t *testing.T) human2Facts {
 }
 
 // decision waits for call's approval/decided in the log.
-func (g *grantRig) decision(t *testing.T, call string) (d struct{ Call, Outcome, Channel, Principal, Grant string }) {
+func (g *grantRig) decision(t *testing.T, call string) (d struct{ Call, Outcome, Channel, Principal, Grant, Detail string }) {
 	t.Helper()
 	waitUntil(t, g.bound, "the decision of "+call+" in the log", func() bool {
 		for _, x := range g.log(t).Decisions {
@@ -487,7 +559,10 @@ const chromiumDecide = `((iid, outcome) => {
   const f = s && s.querySelector('form');
   const b = f && f.querySelector('button[name=outcome][value="' + CSS.escape(outcome) + '"]');
   if (!b) return '';
-  f.requestSubmit(b);
+  // Click as a person does: htmx posts the outcome of the button it saw
+  // clicked or focused, not the submit event's submitter, so requestSubmit(b)
+  // would post the autofocused default (or no outcome at all).
+  b.click();
   return f.getAttribute('action');
 })(%[1]s, %[2]s)`
 

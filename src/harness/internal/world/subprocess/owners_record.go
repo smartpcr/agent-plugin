@@ -140,6 +140,14 @@ func hostRunning(e ownerEntry) bool {
 	return alive && sameStart(e.HostStart, start)
 }
 
+// PidStart is the start identity of the running process pid (its creation time
+// where the system gives one), "" when pid does not run or has none; KillPid
+// takes it to tell a recorded process from another that reused its pid.
+func PidStart(pid int) string {
+	_, start := procIdentity(pid)
+	return start
+}
+
 func sameStart(recorded, now string) bool { return recorded == "" || now == "" || recorded == now }
 
 // track records p, and removes it again once its tree is gone and its owner
