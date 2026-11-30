@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ type grantRig struct {
 	tabA, tabB      *browser.Browser
 	sent            int      // prompts sent from tab A
 	last            string   // the path the last prompt named
+	prompted        []string // every path a prompt named, each once
 	denied          []string // paths whose writes were denied, rechecked at the end
 }
 
@@ -158,6 +160,9 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 	}
 	g.sent++
 	g.last = path
+	if !slices.Contains(g.prompted, path) {
+		g.prompted = append(g.prompted, path)
+	}
 	return path
 }
 
@@ -365,7 +370,22 @@ func (g *grantRig) finish(t *testing.T) {
 			if res.Status/100 != 2 {
 				t.Fatalf("denying the pending approval %s answered %d: %s", a.ID, res.Status, res.Body)
 			}
-			g.denied = append(g.denied, g.last)
+			// The card names the base name of the file its call writes; every
+			// prompt names a distinct base name, so it identifies the path.
+			var path string
+			for _, p := range g.prompted {
+				if strings.Contains(a.Text, filepath.Base(p)) {
+					path = p
+					break
+				}
+			}
+			if path == "" {
+				t.Errorf("the denied approval %s names none of the prompted paths %v: %q", a.ID, g.prompted, a.Text)
+				continue
+			}
+			if !slices.Contains(g.denied, path) {
+				g.denied = append(g.denied, path)
+			}
 		}
 	}
 	g.settle(t)
