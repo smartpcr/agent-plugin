@@ -74,7 +74,9 @@ func TestGuardedRowNamesLegsNotRun(t *testing.T) {
 			t.Errorf("%s = %q, want %q", id, got[id], r)
 		}
 	}
-} // TestGuardedEvidenceLines: the record keeps each scenario's "evidence:" lines,
+}
+
+// TestGuardedEvidenceLines: the record keeps each scenario's "evidence:" lines,
 // named by the test that logged them, and nothing else of the test output.
 func TestGuardedEvidenceLines(t *testing.T) {
 	out := "=== RUN   TestDeletedSessionLeavesNothingBehind\r\n" +
