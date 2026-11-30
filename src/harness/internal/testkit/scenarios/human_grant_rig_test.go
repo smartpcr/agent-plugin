@@ -139,6 +139,17 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 	t.Helper()
 	g.settle(t)
 	path := filepath.Join(dir, name)
+	// A denied path the scenario writes again must have stayed absent until
+	// now, with every earlier turn ended; from here its new write decides.
+	kept := g.denied[:0:0]
+	for _, p := range g.denied {
+		if p != path {
+			kept = append(kept, p)
+		} else if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s was written before its next prompt, want it absent (its write was denied)", path)
+		}
+	}
+	g.denied = kept
 	if err := g.tabA.SendKeys("#composer-text", expand(g.prompt, map[string]string{"path": path})); err != nil {
 		t.Fatalf("typing the prompt: %v", err)
 	}
