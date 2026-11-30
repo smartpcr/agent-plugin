@@ -37,6 +37,8 @@ type grantRig struct {
 	host            *dshHost
 	origin, session string
 	tabA, tabB      *browser.Browser
+	sent            int    // prompts sent from tab A
+	last            string // the path the last prompt named
 }
 
 func newGrantRig(t *testing.T, promptVar string) *grantRig {
@@ -88,10 +90,49 @@ func (g *grantRig) open(t *testing.T, b *browser.Browser) {
 	}
 }
 
-// write prompts, in tab A's composer, a write of the file name in dir and
-// returns its path.
+// pageTurn is one turn tab A's transcript shows: its number and, once it has
+// ended, its end reason.
+type pageTurn struct {
+	Turn   string `json:"turn"`
+	Reason string `json:"reason"`
+}
+
+// settle waits until tab A's transcript shows at least as many turns as the rig
+// has prompted and every one of them has ended. With a real model the turn of
+// the last prompt is usually still running after its approval is answered (the
+// model reacts to the allow or approval/rejected and may retry the write or try
+// another tool), so a prompt sent before then races a busy session, and asked
+// could match a retry of that turn instead of the new call. The transcript draws
+// a turn's end reason on its node as the end arrives; the composer's waiting
+// line is drawn on a page load only, so it is no witness here.
+func (g *grantRig) settle(t *testing.T) {
+	t.Helper()
+	var turns []pageTurn
+	deadline := time.Now().Add(g.bound)
+	for {
+		evalIn(t, g.tabA, chromiumTurns, &turns)
+		var running []string
+		for _, x := range turns {
+			if x.Reason == "" {
+				running = append(running, x.Turn)
+			}
+		}
+		if len(turns) >= g.sent && len(running) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the turn of the prompt for %s did not end within %s: tab A shows %d turns for %d prompts, still running %v",
+				g.last, g.bound, len(turns), g.sent, running)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// write waits for the previous turn to end, then prompts, in tab A's composer,
+// a write of the file name in dir and returns its path.
 func (g *grantRig) write(t *testing.T, dir, name string) string {
 	t.Helper()
+	g.settle(t)
 	path := filepath.Join(dir, name)
 	if err := g.tabA.SendKeys("#composer-text", expand(g.prompt, map[string]string{"path": path})); err != nil {
 		t.Fatalf("typing the prompt: %v", err)
@@ -99,6 +140,8 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 	if err := g.tabA.Click("#composer-send"); err != nil {
 		t.Fatalf("sending the prompt: %v", err)
 	}
+	g.sent++
+	g.last = path
 	return path
 }
 
@@ -372,11 +415,13 @@ func (g *grantRig) decision(t *testing.T, call string) (d struct{ Call, Outcome,
 	return d
 }
 
-// restart stops the host with grace (0 kills it), starts it on the same home,
+// restart waits for the last prompt's turn to end, stops the host with grace
+// (0 kills it), starts it on the same home,
 // signs in again and reopens the session in tabs A and B, the session resuming
 // on the next prompt.
 func (g *grantRig) restart(t *testing.T, grace time.Duration) {
 	t.Helper()
+	g.settle(t)
 	ctx, cancel := context.WithTimeout(context.Background(), g.bound)
 	defer cancel()
 	if err := g.host.Process.StopTree(ctx, grace); err != nil {
@@ -420,6 +465,12 @@ const chromiumDecide = `((iid, outcome) => {
 // chromiumToolCards lists the page's tool cards.
 const chromiumToolCards = `Array.from(document.querySelectorAll('div.tc')).map((d) => ({ call: d.dataset.call, state: d.dataset.state,
   decision: d.dataset.decision || '', code: ((d.querySelector('.tc-code code') || {}).textContent || '').trim(), text: d.textContent }))`
+
+// chromiumTurns lists the turns tab A's transcript shows, one per turn number,
+// each with its end reason or "" while it runs.
+const chromiumTurns = `(() => { const m = new Map();
+  document.querySelectorAll('#transcript .t-turn').forEach((n) => { const k = n.dataset.turn; m.set(k, (m.get(k) || '') || n.dataset.reason || ''); });
+  return Array.from(m, ([turn, reason]) => ({ turn, reason })); })()`
 
 // chromiumStrip lists the grant ids the page's grant strip shows.
 const chromiumStrip = `Array.from(document.querySelectorAll('#grants li[data-grant]')).map((l) => l.dataset.grant)`
