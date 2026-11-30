@@ -26,10 +26,15 @@ const deepSeekReply = "event: message_start\ndata: {\"type\":\"message_start\",\
 
 // K22 of DSH-M2-GAPS (context2-route-item A): a layer that inserts llm.deepseek
 // over the test's own loopback Anthropic Messages server, with the key a secret
-// reference human.secrets resolves from the home's file store (the only backend
-// built; the test seeds it before the run), answers one headless
+// reference human.secrets resolves from the home's file store, answers one headless
 // turn: the server, not deepseek.BaseURL, gets exactly one POST /v1/messages
 // carrying the resolved key.
+//
+// The plan names human.secrets' env backend, but the release component builds
+// only the file store (interaction-credentials.md sec. 6 orders the launch
+// environment after it). The operator approved this isolated encrypted-file
+// fixture for the test (stale-plan-constraint-deepseek-secret-backend); the
+// test seeds the store before the run.
 func TestReleaseDeepSeekAnswersThroughALayer(t *testing.T) {
 	const key = "dshtest-deepseek-key-value"
 	var mu sync.Mutex

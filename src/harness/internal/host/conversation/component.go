@@ -11,9 +11,10 @@ import (
 // Component is host.conversation: the commands over the agent registry, the
 // session service and store and the preset registry, each injected, so a
 // preset is bound from the first command whatever order the components load
-// in. The fold registry is taken when one is provided: no session.views item
-// provides views.Key in this build (DH-S-14), so the change that adds it adds
-// views.Key to the inject list here.
+// in. The fold registry is taken when one is provided. session.views now
+// provides views.Key in release builds, but it is looked up, not injected:
+// injecting it changes who owns the web host's ContinuationView fold, so that
+// is a follow-up item (host-conversation-views-inject).
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	agents, err := agent.Agents.Get(ctx)
 	if err != nil {
