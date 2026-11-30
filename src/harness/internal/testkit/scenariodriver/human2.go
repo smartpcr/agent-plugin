@@ -34,20 +34,6 @@ type human2Event struct {
 	Channel     string `json:"channel,omitempty"`
 }
 
-// Human2Decision is one approval/decided of a session, as human2-log prints it.
-type Human2Decision struct {
-	Call    string `json:"call"`
-	Outcome string `json:"outcome"`
-	Channel string `json:"channel"`
-}
-
-// Human2Log is what human2-log prints: the session's decisions in log order.
-// Whether a call's body ran is the marks file's (tools.testkit-mark), not the
-// log's: a body that ran and failed still marks.
-type Human2Log struct {
-	Decisions []Human2Decision `json:"decisions"`
-}
-
 // human2Main runs one HUMAN-2 verb; its result goes to stdout, an error to stdout
 // as "error: ..." (exit 1), a usage error to stderr (exit 2).
 func human2Main(verb string, args []string, stdout, stderr io.Writer) int {
@@ -286,28 +272,12 @@ func Human2Web(ctx context.Context, link, interaction string) (Human2Answer, err
 	return ClassifyHuman2Answer(r.Status, r.Body), nil
 }
 
-// Human2ReadLog reads session's approval/decided records on root, in order.
+// Human2ReadLog reads session's approval/decided, grant/created and
+// grant/ended records on root, in order.
 func Human2ReadLog(ctx context.Context, root, session string) (Human2Log, error) {
 	recs, err := readLog(ctx, root, session)
 	if err != nil {
 		return Human2Log{}, err
 	}
-	l := Human2Log{Decisions: []Human2Decision{}}
-	for _, r := range recs {
-		if r.Type != "approval/decided" {
-			continue
-		}
-		var d struct {
-			Call    string `json:"call"`
-			Outcome string `json:"outcome"`
-			By      struct {
-				Channel string `json:"channel"`
-			} `json:"by"`
-		}
-		if err := json.Unmarshal([]byte(r.Payload), &d); err != nil {
-			return Human2Log{}, fmt.Errorf("seq %d approval/decided: %w", r.Seq, err)
-		}
-		l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: d.Outcome, Channel: d.By.Channel})
-	}
-	return l, nil
+	return human2Fold(recs)
 }
