@@ -1,0 +1,16 @@
+exit 1
+harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 14 blockers:
+  - DH-E-UIKIT-5 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-UICONV-1 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-API-1 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-GOUISTACK-1 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-GOUISTACK-2 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-UICORE-2 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-UICORE-3 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - DH-E-UIKIT-5 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-UICONV-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-API-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-GOUISTACK-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-GOUISTACK-2 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-UICORE-2 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-UICORE-3 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
