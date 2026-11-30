@@ -91,7 +91,9 @@ func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt
 	t.Helper()
 	r.evidence(t)
 	drive := newChromium(t)
-	home := filepath.Join(t.TempDir(), "home")
+	// Under a short temp name: the control socket in <home>/run must fit the
+	// system's socket path bound, which t.TempDir under this leg's name exceeds.
+	home := filepath.Join(host4Dir(t), "home")
 	// No entry: the launcher's scrubbed environment holds no credential, and the
 	// client finds the user's own sign-in in its configuration home.
 	var env []string
