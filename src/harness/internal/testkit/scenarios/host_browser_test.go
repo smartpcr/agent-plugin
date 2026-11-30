@@ -449,6 +449,20 @@ func (c *chromium) newSession(t *testing.T, origin, dir string) string {
 	return sid
 }
 
+// newSessionOn is newSession with the session's route and model named in the
+// create form, as the page's model picker sends them: a host wires no
+// default-model service, so a session naming none has no model to call.
+func (c *chromium) newSessionOn(t *testing.T, origin, dir, route, model string) string {
+	t.Helper()
+	b := c.active(t)
+	sid, err := browser.Eval[string](b, fmt.Sprintf(chromiumNewSessionOn, jsString(dir), jsString(route), jsString(model)))
+	if err != nil || sid == "" {
+		t.Fatalf("starting a session on route %s model %s from the page: %q %v", route, model, sid, err)
+	}
+	c.openSession(t, origin, sid)
+	return sid
+}
+
 // openSession loads the session page at origin in the active tab. A navigation
 // another one interrupts (net::ERR_ABORTED, as when the page's own submit is
 // still settling) is tried again, up to three times.
