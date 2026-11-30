@@ -247,6 +247,8 @@ type klState struct {
 	workflow string
 	wfJobs   map[string]string
 	controls []string
+	// laneTests is the sorted lane test list named by the hosted-lane step.
+	laneTests []string
 
 	gh     *klGitHub
 	run    klRunInfo
@@ -655,6 +657,10 @@ func (s *klState) thenHostedPassed(linux, windows string) error {
 
 func (s *klState) thenHostedLane(list string) error {
 	want := slices.Sorted(slices.Values(strings.Fields(list)))
+	if len(want) == 0 {
+		return fmt.Errorf("the step names no lane test")
+	}
+	s.laneTests = want
 	for v, j := range s.hosted {
 		lane, err := klSection(s.logs[v], klLogLane, klLogControls)
 		if err != nil {
@@ -804,6 +810,9 @@ func (s *klState) thenProvided() error {
 	if err != nil {
 		return fmt.Errorf("DSH_BROWSER=%q is provided but names no runnable browser: %v", v, err)
 	}
+	if len(s.laneTests) == 0 {
+		return fmt.Errorf("no lane test list: the hosted-lane step must name the lane tests first")
+	}
 	tags := append([]string{"scenario"}, s.controls...)
 	runs := make([]*klLaneRun, len(tags))
 	errs := make([]error, len(tags))
@@ -823,8 +832,11 @@ func (s *klState) thenProvided() error {
 		return err
 	}
 	lane := runs[0]
-	if lane.code != 0 || len(lane.top("pass")) == 0 || len(lane.top("fail"))+len(lane.top("skip")) != 0 {
+	if lane.code != 0 || len(lane.top("fail"))+len(lane.top("skip")) != 0 {
 		return fmt.Errorf("the lane on the provided browser did not pass:\n%s", lane.describe())
+	}
+	if passed := slices.Sorted(slices.Values(lane.top("pass"))); !slices.Equal(passed, s.laneTests) {
+		return fmt.Errorf("the lane on the provided browser passed %v, want each of %v exactly once:\n%s", passed, s.laneTests, lane.describe())
 	}
 	for _, r := range runs[1:] {
 		if r.code == 0 || len(r.top("fail")) == 0 || len(r.top("skip")) != 0 {
