@@ -95,6 +95,12 @@ func root() *cordis.Context {
 // 127.0.0.1:0, host.auth and host.launch writing under runDir.
 func listening(t *testing.T, runDir string, term *syncBuf, op *opener) (*cordis.Context, *cordis.Fiber) {
 	t.Helper()
+	return listeningWith(t, runDir, term, op, listen.Config{Port: new(uint16(0))})
+}
+
+// listeningWith is listening with the listener configured by lc.
+func listeningWith(t *testing.T, runDir string, term *syncBuf, op *opener, lc listen.Config) (*cordis.Context, *cordis.Fiber) {
+	t.Helper()
 	t.Cleanup(launch.UseOptions(func(o *launch.Options) {
 		o.Terminal, o.Opener = term, op.open
 		o.Getenv = func(k string) string {
@@ -116,7 +122,7 @@ func listening(t *testing.T, runDir string, term *syncBuf, op *opener) (*cordis.
 	if _, err := shellenv.Key.Provide(r, shellenv.NewRegistry(shellenv.Builtins{})); err != nil {
 		t.Fatal(err)
 	}
-	use(t, r, listen.Component, listen.Config{Port: new(uint16(0))})
+	use(t, r, listen.Component, lc)
 	use(t, r, access.Component, cordis.None{})
 	use(t, r, web.Component, web.Config{})
 	use(t, r, auth.Component, auth.Config{})
@@ -169,6 +175,39 @@ func call(t *testing.T, socket, method, params string) map[string]json.RawMessag
 		t.Fatalf("%s: %v in %q", method, err, line)
 	}
 	return reply
+}
+
+// A listener behind a proxy publishing it under PublicURL prints and opens the
+// sign-in link under that URL; the record and DSH_WEB_URL keep the listener's own
+// origin (DH-ADR-HOST-2 (d)).
+func TestPublicURL(t *testing.T) {
+	l := temphome.New(t)
+	term, op := &syncBuf{}, &opener{}
+	const public = "https://dsh.example:8443/dsh"
+	r, _ := listeningWith(t, l.Run(), term, op, listen.Config{Port: new(uint16(0)), PublicURL: public + "/"})
+	l0, err := listen.Key.Get(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the announcement", func() bool { return op.count() == 1 })
+	op.mu.Lock()
+	opened := op.urls[0]
+	op.mu.Unlock()
+	if !strings.HasPrefix(opened, public+"/?token=") || !strings.Contains(term.String(), "dsh: open "+opened) {
+		t.Fatalf("opened %q, printed %q, want one link under %s/", opened, term.String(), public)
+	}
+	if got := records(t, l.Run()); len(got) != 1 {
+		t.Fatalf("records = %v", got)
+	} else if b, err := os.ReadFile(got[0]); err != nil || !strings.Contains(string(b), `"`+l0.Origin()+`"`) {
+		t.Fatalf("record %s = %s %v, want the listener's origin %s", got[0], b, err, l0.Origin())
+	}
+	reg, err := shellenv.Key.Get(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap, err := reg.Snapshot(bg); err != nil || !slices.Contains(snap, launch.WebURL+"="+l0.Origin()) {
+		t.Fatalf("managed snapshot = %v %v, want %s=%s", snap, err, launch.WebURL, l0.Origin())
+	}
 }
 
 // Only a listener profile writes a runtime record; a headless tree, which has no

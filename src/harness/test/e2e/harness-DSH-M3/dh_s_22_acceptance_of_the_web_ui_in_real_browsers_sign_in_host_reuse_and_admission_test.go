@@ -466,6 +466,13 @@ func (s *s53Scenario) runE5() (*brgRun, string, error) {
 	}
 	ctx, cancel := brgContext(s53T)
 	defer cancel()
+	kernel := "unknown kernel"
+	if out, err := exec.CommandContext(ctx, argv[0], append(argv[1:], "-c", "uname -sr")...).Output(); err == nil {
+		kernel = strings.TrimSpace(string(out))
+	}
+	if runtime.GOOS == "windows" {
+		kernel += " (WSL)"
+	}
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], dir+"/e5.sh")...)
 	cmd.Env = append(os.Environ(), "E5_DIR="+dir, "E5_HARNESS="+src, "E5_CHROME="+s53Chrome, "E5_TEST="+s53Admit,
 		"WSLENV="+strings.Trim(os.Getenv("WSLENV")+":E5_DIR:E5_HARNESS:E5_CHROME:E5_TEST", ":"))
@@ -487,8 +494,8 @@ func (s *s53Scenario) runE5() (*brgRun, string, error) {
 	fmt.Fprintf(&doc, "%s %s %s\n", brgStage, r.ID, r.Test)
 	fmt.Fprintf(&doc, "commit: %s\n", r.Commit)
 	fmt.Fprintf(&doc, "command: %s %s/e5.sh (provisioned E5, test/e2e/harness-DSH-M3/testdata/e5)\n", strings.Join(argv, " "), dir)
-	fmt.Fprintf(&doc, "environment: %s; windows-host %s (dsh, scenario, trusted-tls-proxy), second-machine 10.9.0.2 (Chromium %s), one veth link\n",
-		r.Env, s53E5Host, s53Chrome)
+	fmt.Fprintf(&doc, "environment: %s, %s; a stand-in for E5, not the lab and not Windows: a host network namespace %s (dsh, scenario, TLS proxy) and a browser network namespace 10.9.0.2 (Chromium %s) of one Linux kernel, joined by one veth link\n",
+		r.Env, kernel, s53E5Host, s53Chrome)
 	fmt.Fprintf(&doc, "exit: %s\nresult: %s\nrow: %s\n\nevidence:\n", exit, r.Result, r.Row)
 	for _, l := range evidence {
 		doc.WriteString(l + "\n")

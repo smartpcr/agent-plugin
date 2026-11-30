@@ -205,6 +205,8 @@ type Listener interface {
 	// unloads. A prefix already mounted is an error.
 	Mount(owner *cordis.Context, m Mount) error
 	Origin() string
+	// PublicURL is where a proxy publishes the host, without a trailing slash, or "".
+	PublicURL() string
 	Secure() bool
 	Mode() Mode
 	// Ready closes when boot reports the required entries loaded.

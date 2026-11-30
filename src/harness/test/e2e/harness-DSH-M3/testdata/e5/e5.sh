@@ -1,8 +1,9 @@
 #!/bin/bash
 # The provisioned E5 of TC-22s (DH-E-API-2) when no lab is provided: two network
-# namespaces of one rootless user namespace, joined by a veth pair, stand for
-# windows-host (10.9.0.1: dsh, the scenario and the trusted TLS proxy) and
-# second-machine (10.9.0.2: Chromium, its DevTools relayed off its loopback).
+# namespaces of one rootless user namespace, joined by a veth pair, stand in for
+# the lab's two machines: a host namespace (10.9.0.1: dsh, the scenario and the
+# TLS proxy) and a browser namespace (10.9.0.2: Chromium, its DevTools relayed
+# off its loopback). Both are Linux, so this is no Windows host coverage.
 # Nothing in either namespace reaches the other but over that link.
 #
 # Inputs: E5_DIR (cert.pem, key.pem, spki, layer.yaml, proxy/), E5_HARNESS
