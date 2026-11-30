@@ -44,8 +44,11 @@ import (
 // ";"-separated hosts the model route may reach, each exact or "*.domain" for
 // its subdomains; a logged host must equal one (a host that merely contains
 // one, such as api.example.com.attacker.net, is egress); DSH_SCENARIO_BUNDLE3_LAYER, a layer template file
-// ({workspace}) on the signed-in Claude Code route (no API key: tech-spec sec.
-// 4.3). Headless Chromium (internal/testkit/browser, host_browser_test.go) is the
+// ({workspace}, {route}, {model}) on the signed-in Claude Code route (no API key: tech-spec sec.
+// 4.3) that offers {route} with model {model} to the page's sessions
+// (host.conversation); DSH_SCENARIO_CLAUDE_CODE_MODEL, the model the web
+// session and the sdk connection name (no host wires a default model).
+// Headless Chromium (internal/testkit/browser, host_browser_test.go) is the
 // web profile's browser (C86): it signs in through the printed link, starts a
 // session in the workspace, sends the prompt in the composer and waits until
 // the turn settles with the shell tool's card finished and its output (not the
@@ -61,14 +64,17 @@ import (
 func TestProfilesSendOnlyModelRequests(t *testing.T) {
 	scenario.Run(t, "DH-E-BUNDLE-3", scenario.Needs{
 		Bin: true, Deadline: 30 * time.Minute,
-		Env: []string{"DSH_SCENARIO_BUNDLE3_PROXY", "DSH_SCENARIO_BUNDLE3_PROXY_URL", "DSH_SCENARIO_BUNDLE3_MODEL_HOST", "DSH_SCENARIO_BUNDLE3_LAYER"},
+		Env: []string{"DSH_SCENARIO_BUNDLE3_PROXY", "DSH_SCENARIO_BUNDLE3_PROXY_URL", "DSH_SCENARIO_BUNDLE3_MODEL_HOST", "DSH_SCENARIO_BUNDLE3_LAYER", "DSH_SCENARIO_CLAUDE_CODE_MODEL"},
 	}, func(s *scenario.S) {
 		drive := newChromium(t)
-		log := s.TempDir() + string(os.PathSeparator) + "proxy.log"
+		// Under t.TempDir, removed after the proxy tree's cleanup stops it: the
+		// scenario's own directory is removed first, while the proxy holds the log.
+		log := t.TempDir() + string(os.PathSeparator) + "proxy.log"
 		startShellTree(t, expand(need(t, "DSH_SCENARIO_BUNDLE3_PROXY", "the recording proxy"), map[string]string{"log": log}))
 		proxy := need(t, "DSH_SCENARIO_BUNDLE3_PROXY_URL", "the proxy's address")
 		model := needList(t, "DSH_SCENARIO_BUNDLE3_MODEL_HOST", "the hosts the model route may reach")
-		layer := layerInput(t, "DSH_SCENARIO_BUNDLE3_LAYER", "a layer on the signed-in Claude Code route", map[string]string{"workspace": s.Workspace})
+		name := claudeCodeRoute.model(t)
+		layer := layerInput(t, "DSH_SCENARIO_BUNDLE3_LAYER", "a layer on the signed-in Claude Code route", map[string]string{"workspace": s.Workspace, "route": claudeCodeRoute.ID, "model": name})
 		for _, p := range []string{"web", "headless", "sdk"} {
 			profileLayer(t, s.Home, p, layer)
 		}
@@ -78,14 +84,31 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 		h := startDshOnTerminal(t, env, s.Bin, "--home", s.Home, "--layer", writeLayer(t, s19NoOpen), "web")
 		link := h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
 		origin := drive.signIn(t, link)
-		drive.newSession(t, origin, s.Workspace)
+		sid := drive.newSessionOn(t, origin, s.Workspace, claudeCodeRoute.ID, name)
 		drive.prompt(t, prompt)
 		var failure string
+		var last webTurn
+		var reloaded time.Time
+		t.Cleanup(func() {
+			if t.Failed() {
+				var text string
+				drive.eval(t, `(document.querySelector('main') || document.body).innerText.slice(-3000)`, &text)
+				t.Logf("web: the page's last probe: %+v; its text:\n%s", last, storageRedact(text))
+			}
+		})
 		waitUntil(t, 10*time.Minute, "a finished shell call printing bundle3 and a settled turn", func() bool {
 			var turn webTurn
 			drive.eval(t, webTurnProbe, &turn)
+			last = turn
 			done, why := turn.shellRan("bundle3")
 			failure = why
+			// The composer's Stop is drawn with the page (ui/composer Running)
+			// and the stream does not redraw it, so a page whose cards are all
+			// final is reloaded to read whether the turn has ended.
+			if !done && turn.cardsFinal() && time.Since(reloaded) > 15*time.Second {
+				drive.openSession(t, origin, sid)
+				reloaded = time.Now()
+			}
 			return done
 		})
 		if failure != "" {
@@ -94,10 +117,17 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 		if err := terminate(t, h); err != nil || !h.await(time.Minute) {
 			t.Errorf("web: the host did not stop: %v", err)
 		}
-		problems, resourceLog := assetReport(drive.requests(), origin)
+		reqs := drive.requests()
+		problems, resourceLog := assetReport(reqs, origin)
 		for _, p := range problems {
 			t.Errorf("web: %s", p)
 		}
+		// One evidence line per page request (tokens redacted), read by the
+		// DH-S-22 bridge's own check of the resource log.
+		for _, r := range reqs {
+			t.Logf("evidence: web asset %s %s %d %s", r.Method, storageRedact(r.URL), r.Status, r.Type)
+		}
+		t.Logf("evidence: web origin %s, %d page requests", storageRedact(origin), len(reqs))
 		if t.Failed() {
 			t.Logf("page resource log (launch tokens redacted):\n%s", resourceLog)
 		}
@@ -111,7 +141,8 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 		}
 
 		ctx := s.Context()
-		c, err := sdk.Start(ctx, sdk.Options{Bin: s.Bin, Home: s.Home, Dir: s.Workspace, Env: env[1:]})
+		c, err := sdk.Start(ctx, sdk.Options{Bin: s.Bin, Home: s.Home, Dir: s.Workspace, Env: env[1:],
+			Defaults: &protocol.Defaults{Model: &protocol.ModelRoute{Provider: claudeCodeRoute.ID, Model: name}}})
 		if err != nil {
 			t.Fatalf("sdk: %v", err)
 		}
@@ -142,6 +173,9 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 				continue
 			}
 			host, ok := egressHost(line)
+			if ok {
+				t.Logf("evidence: egress %s", host)
+			}
 			switch {
 			case !ok:
 				t.Errorf("the proxy log holds a line naming no host, counted as egress: %q", storageRedact(line))
@@ -149,6 +183,7 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 				t.Errorf("the proxy log holds a request to %s, not one of the model route's hosts %v: %s", host, model, storageRedact(line))
 			}
 		}
+		t.Logf("evidence: egress allowed %s", strings.Join(model, ";"))
 		if t.Failed() {
 			t.Logf("proxy log (tokens redacted):\n%s", storageRedact(string(data)))
 		}
@@ -255,6 +290,10 @@ func sessionEvents(ctx context.Context, sess *sdk.Session) ([]protocol.Event, er
 	}
 }
 
+// shellTools are the shell tools' names: shellexec.tools's one-shot bash and
+// pwsh (the standard preset's), and "shell".
+var shellTools = map[string]bool{"bash": true, "pwsh": true, "shell": true}
+
 // shellCallRan judges a run's stored events: "" when they hold a shell
 // tool/call whose tool/result is no error and holds marker, else a failure
 // naming the calls seen. Only the tool's result counts, never the call's
@@ -290,7 +329,7 @@ func shellCallRan(evs []protocol.Event, marker string) string {
 	}
 	var seen []string
 	for _, c := range order {
-		if c.name == "shell" && c.called && c.done && !c.isError && c.hold {
+		if shellTools[c.name] && c.called && c.done && !c.isError && c.hold {
 			return ""
 		}
 		state := "no result"
@@ -424,7 +463,7 @@ func (w webTurn) shellRan(marker string) (done bool, failure string) {
 		if pendingCardStates[c.State] {
 			return false, ""
 		}
-		if c.Name == "shell" && c.State == "finished" && strings.Contains(c.Output, marker) {
+		if shellTools[c.Name] && c.State == "finished" && strings.Contains(c.Output, marker) {
 			ran = true
 		}
 	}
@@ -441,6 +480,20 @@ func (w webTurn) shellRan(marker string) (done bool, failure string) {
 		seen = append(seen, fmt.Sprintf("%s %s (%s)", c.Call, c.Name, c.State))
 	}
 	return true, fmt.Sprintf("the turn settled with no finished shell call printing %q; tool cards: %s", marker, strings.Join(seen, ", "))
+}
+
+// cardsFinal is a busy page with at least one tool card and none pending: the
+// Stop it shows may be the one drawn when the turn began.
+func (w webTurn) cardsFinal() bool {
+	if !w.Busy || len(w.Cards) == 0 {
+		return false
+	}
+	for _, c := range w.Cards {
+		if pendingCardStates[c.State] {
+			return false
+		}
+	}
+	return true
 }
 
 // requests is every page request the normal and private windows recorded so

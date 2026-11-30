@@ -449,6 +449,20 @@ func (c *chromium) newSession(t *testing.T, origin, dir string) string {
 	return sid
 }
 
+// newSessionOn is newSession with the session's route and model named in the
+// create form, as the page's model picker sends them: a host wires no
+// default-model service, so a session naming none has no model to call.
+func (c *chromium) newSessionOn(t *testing.T, origin, dir, route, model string) string {
+	t.Helper()
+	b := c.active(t)
+	sid, err := browser.Eval[string](b, fmt.Sprintf(chromiumNewSessionOn, jsString(dir), jsString(route), jsString(model)))
+	if err != nil || sid == "" {
+		t.Fatalf("starting a session on route %s model %s from the page: %q %v", route, model, sid, err)
+	}
+	c.openSession(t, origin, sid)
+	return sid
+}
+
 // openSession loads the session page at origin in the active tab.
 func (c *chromium) openSession(t *testing.T, origin, sid string) {
 	t.Helper()
@@ -576,6 +590,18 @@ const chromiumNewSession = `(async (dir) => {
     body: 'workspace=' + encodeURIComponent(ws.id) + '&requestId=c86-' + Date.now() })).json();
   return s.session || '';
 })(%s)`
+
+// chromiumNewSessionOn is chromiumNewSession over (dir, route, model): the
+// create form names the session's route and model.
+const chromiumNewSessionOn = `(async (dir, route, model) => {
+  const h = { 'X-DSH-Token': ` + chromiumToken + `, 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' };
+  const ws = await (await fetch('/workspaces', { method: 'POST', headers: h, body: 'path=' + encodeURIComponent(dir) })).json();
+  const r = await fetch('/sessions', { method: 'POST', headers: h,
+    body: 'workspace=' + encodeURIComponent(ws.id) + '&route=' + encodeURIComponent(route) + '&model=' + encodeURIComponent(model) + '&requestId=c86-' + Date.now() });
+  const text = await r.text();
+  try { const s = JSON.parse(text); if (s.session) return s.session; } catch (e) {}
+  return '';
+})(%s, %s, %s)`
 
 // chromiumAnswer fills question %[1]s's card with %[2]s and submits it,
 // resolving to the form's action, or "" when the card shows no form.

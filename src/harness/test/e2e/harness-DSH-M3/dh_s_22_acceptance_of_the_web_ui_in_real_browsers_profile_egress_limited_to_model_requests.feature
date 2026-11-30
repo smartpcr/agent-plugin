@@ -1,0 +1,29 @@
+@story-harness:DSH-M3 @phase-dh-s-22-acceptance-of-the-web-ui-in-real-browsers @stage-profile-egress-limited-to-model-requests @setup-inline
+@TC-24s @proof:service:linux-scratch-home @proof:service:chromium
+Feature: Profile egress limited to model requests (implementation-plan Stage 5.10)
+  DH-E-BUNDLE-3 through the bridge (bridge_test.go): TestProfilesSendOnlyModelRequests
+  runs a real-model session with one shell tool call on the signed-in Claude Code
+  route under the web profile in Chromium, then under headless and the SDK, every
+  dsh process and the claude child behind a recording proxy. The suite provides
+  what the operator does not: a -tags testhook dsh (the shell tool), the recorder
+  (testdata/egress/recorder, which also keeps the suite's own copy of its log),
+  the layer (testdata/egress/layer.yml), the model route's allowed hosts
+  (api.anthropic.com) and the model (sonnet); a provided input always wins. The
+  scratch home is the scenario's own, on the signed-in host. Nothing skips: a
+  missing sign-in or browser fails the row. When the DH-S-22 entry holds the row
+  is the story's evidence; before it holds the row goes to a scratch tree.
+
+  Background:
+    Given the browser preflight passes
+    And the DH-S-22 entry decides where the rows are recorded
+
+  Scenario: Only model traffic leaves
+    Given a scratch home under an egress recorder
+    When a real-model session with one tool call runs in Chromium
+    Then the DH-E-BUNDLE-3 row reads passed
+    And the recorded destinations are a subset of the model route's allowed hosts
+
+  Scenario: Asset fetches stay local
+    Given the same run
+    When the page's resource log is read
+    Then every asset URL is loopback
