@@ -335,10 +335,11 @@ func (r *fs3Replay) turn(calls ...scriptedCall) {
 	r.step(map[string]any{"kind": "text", "text": map[string]any{"text": "Done."}})
 }
 
-func (r *fs3Replay) step(block map[string]any) {
+// step scripts one model step: one assistant message of blocks.
+func (r *fs3Replay) step(blocks ...map[string]any) {
 	n := len(r.lines)
 	data, err := json.Marshal(map[string]any{
-		"message":        map[string]any{"id": fmt.Sprintf("fs3-%s-msg-%05d", r.name, n), "role": "assistant", "blocks": []any{block}},
+		"message":        map[string]any{"id": fmt.Sprintf("fs3-%s-msg-%05d", r.name, n), "role": "assistant", "blocks": blocks},
 		"request_digest": "authored",
 		"usage":          map[string]int{"input": 1, "output": 1},
 	})
