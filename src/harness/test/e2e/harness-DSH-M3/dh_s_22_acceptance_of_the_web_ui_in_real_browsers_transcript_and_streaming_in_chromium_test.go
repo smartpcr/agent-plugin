@@ -368,13 +368,18 @@ func (s *s58Scenario) runConv() error {
 // s58Splice returns record with its DH-E-UICONV-1 rows replaced by row alone.
 // With strict, the record must hold the three engine rows (the fixture);
 // otherwise any rows the live record holds are replaced, or row is appended
-// to the Scenarios table.
+// to the Scenarios table (after its last DH-E- row, never into a later table).
 func s58Splice(record, row string, strict bool) (string, error) {
 	lines := strings.Split(strings.ReplaceAll(record, "\r\n", "\n"), "\n")
 	var out []string
 	var seen []string
 	last := -1
+	inScenarios, sawScenarios := false, false
 	for _, l := range lines {
+		if strings.HasPrefix(l, "## ") {
+			inScenarios = strings.TrimSpace(l) == "## Scenarios"
+			sawScenarios = sawScenarios || inScenarios
+		}
 		if strings.HasPrefix(l, "| "+s58Conv+" |") {
 			c := strings.Split(strings.Trim(l, "|"), "|")
 			seen = append(seen, strings.TrimSpace(c[1]))
@@ -383,7 +388,7 @@ func s58Splice(record, row string, strict bool) (string, error) {
 			}
 			continue
 		}
-		if strings.HasPrefix(l, "| DH-E-") {
+		if inScenarios && strings.HasPrefix(l, "| DH-E-") {
 			last = len(out)
 		}
 		out = append(out, l)
@@ -392,8 +397,11 @@ func s58Splice(record, row string, strict bool) (string, error) {
 		return "", fmt.Errorf("the fixture's %s rows are %v, want chromium, firefox and safari", s58Conv, seen)
 	}
 	if len(seen) == 0 {
+		if !sawScenarios {
+			return "", errors.New("the record has no ## Scenarios section to add the chromium row to")
+		}
 		if last < 0 {
-			return "", errors.New("the record has no Scenarios table row to add the chromium row after")
+			return "", errors.New("the record's ## Scenarios section has no DH-E- row to add the chromium row after")
 		}
 		out = slices.Insert(out, last+1, row)
 	}
@@ -634,8 +642,15 @@ func TestS58SpliceAndHonest(t *testing.T) {
 	if _, err := s58Splice("| DH-E-UICONV-1 | chromium | old |\n", "r", true); err == nil {
 		t.Fatal("a fixture with only the chromium row was spliced")
 	}
-	if got, err := s58Splice("| H |\n| DH-E-A-1 | x |\nend", "| DH-E-UICONV-1 | chromium | new |", false); err != nil || got != "| H |\n| DH-E-A-1 | x |\n| DH-E-UICONV-1 | chromium | new |\nend" {
+	live := "## Scenarios\n| H |\n| DH-E-A-1 | x |\n## Blockers\n| DH-E-B-1 | y |\nend"
+	if got, err := s58Splice(live, "| DH-E-UICONV-1 | chromium | new |", false); err != nil || got != "## Scenarios\n| H |\n| DH-E-A-1 | x |\n| DH-E-UICONV-1 | chromium | new |\n## Blockers\n| DH-E-B-1 | y |\nend" {
 		t.Fatalf("live splice without a row: %q, %v", got, err)
+	}
+	if _, err := s58Splice("| H |\n| DH-E-A-1 | x |\nend", "r", false); err == nil {
+		t.Fatal("a live record without ## Scenarios was spliced")
+	}
+	if _, err := s58Splice("## Scenarios\n| H |\n## Blockers\n| DH-E-B-1 | y |\n", "r", false); err == nil {
+		t.Fatal("a live record with no Scenarios row was spliced after a later table's row")
 	}
 	for _, c := range []struct {
 		states []string
