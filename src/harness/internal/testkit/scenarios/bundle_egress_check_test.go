@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	//lint:ignore scenarioimport checks DH-E-BUNDLE-3's reading of the browser lane driver's resource log (impl.md Stage 5.1); it reaches no product internals
@@ -123,6 +124,56 @@ func TestLoadedFromNeedsAnAnsweredDocumentOfTheOrigin(t *testing.T) {
 	} {
 		if got := loadedFrom(tc.reqs, origin); got != tc.want {
 			t.Errorf("%s: loadedFrom = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestAssetReportRedactsAPlantedLaunchToken plants a launch token in the
+// resource log -- the sign-in link, an off-loopback asset and a failure text --
+// and checks no failure output the scenario prints carries it.
+func TestAssetReportRedactsAPlantedLaunchToken(t *testing.T) {
+	const planted = "PLANTED-launch-7f3a9c"
+	origin := "http://127.0.0.1:4100"
+	reqs := []browser.Request{
+		{Method: "GET", URL: origin + "/?token=" + planted, Status: 303, Type: "Document"},
+		{Method: "GET", URL: "https://cdn.example/x.js?v=1&token=" + planted, Type: "Script", Failed: "net::ERR_FAILED at ?token=" + planted},
+	}
+	problems, log := assetReport(reqs, origin)
+	if len(problems) != 1 {
+		t.Fatalf("problems = %q, want the off-loopback asset alone", problems)
+	}
+	for _, out := range append(problems, log) {
+		if strings.Contains(out, planted) {
+			t.Errorf("failure output carries the planted token:\n%s", out)
+		}
+	}
+	if !strings.Contains(log, "[launch token redacted]") || !strings.Contains(problems[0], "https://cdn.example/x.js?v=1&[launch token redacted]") {
+		t.Errorf("the redaction left no marker:\n%s\n%s", problems[0], log)
+	}
+}
+
+// TestShellRanNeedsAFinishedShellCardPrintingTheMarker is the bypass the text
+// heuristic let through: an answer repeating the marker with no tool run.
+func TestShellRanNeedsAFinishedShellCardPrintingTheMarker(t *testing.T) {
+	ok := webToolCard{Call: "c1", State: "finished", Name: "shell", Output: "Output bundle3\n"}
+	for _, tc := range []struct {
+		name     string
+		turn     webTurn
+		done     bool
+		failFrag string
+	}{
+		{"the answer repeats the marker with no tool card", webTurn{}, false, ""},
+		{"a finished shell card printing the marker, turn settled", webTurn{Cards: []webToolCard{ok}}, true, ""},
+		{"the turn is still busy", webTurn{Busy: true, Cards: []webToolCard{ok}}, false, ""},
+		{"another card still waits for approval", webTurn{Cards: []webToolCard{ok, {Call: "c2", State: "waiting-approval", Name: "shell"}}}, false, ""},
+		{"the marker only in the arguments, not the output", webTurn{Cards: []webToolCard{{Call: "c1", State: "finished", Name: "shell", Output: "Output\n"}}}, true, "no finished shell call"},
+		{"the shell call failed", webTurn{Cards: []webToolCard{{Call: "c1", State: "failed", Name: "shell", Output: "bundle3"}}}, true, "c1 shell (failed)"},
+		{"the shell call was denied", webTurn{Cards: []webToolCard{{Call: "c1", State: "denied", Name: "shell"}}}, true, "c1 shell (denied)"},
+		{"another tool printed the marker", webTurn{Cards: []webToolCard{{Call: "c1", State: "finished", Name: "read", Output: "bundle3"}}}, true, "c1 read (finished)"},
+	} {
+		done, fail := tc.turn.shellRan("bundle3")
+		if done != tc.done || (tc.failFrag == "") != (fail == "") || !strings.Contains(fail, tc.failFrag) {
+			t.Errorf("%s: shellRan = %v, %q; want %v and a failure holding %q", tc.name, done, fail, tc.done, tc.failFrag)
 		}
 	}
 }

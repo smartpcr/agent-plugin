@@ -43,9 +43,12 @@ import (
 // ({workspace}) on the signed-in Claude Code route (no API key: tech-spec sec.
 // 4.3). Headless Chromium (internal/testkit/browser, host_browser_test.go) is the
 // web profile's browser (C86): it signs in through the printed link, starts a
-// session in the workspace, sends the prompt in the composer and waits for the
-// answer. Chromium itself is not behind the proxy: its requests go to the
-// loopback host only, and the host's own egress is what the log records.
+// session in the workspace, sends the prompt in the composer and waits until
+// the turn settles with the shell tool's card finished and its output (not the
+// answer's text) holding the marker (webTurn.shellRan). Chromium itself is not behind the proxy: its requests go to the
+// loopback host only, and the host's own egress is what the log records. Every
+// URL the failure output prints has its token parameter redacted
+// (storageRedact): the launch link carries the sign-in credential.
 //
 //dsh:scenario DH-E-BUNDLE-3
 func TestProfilesSendOnlyModelRequests(t *testing.T) {
@@ -70,23 +73,26 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 		origin := drive.signIn(t, link)
 		drive.newSession(t, origin, s.Workspace)
 		drive.prompt(t, prompt)
-		waitUntil(t, 10*time.Minute, "the web answer to the prompt", func() bool {
-			var done bool
-			drive.eval(t, `document.body.innerText.split('bundle3').length > 3 && !document.getElementById('composer-cancel')`, &done)
+		var failure string
+		waitUntil(t, 10*time.Minute, "a finished shell call printing bundle3 and a settled turn", func() bool {
+			var turn webTurn
+			drive.eval(t, webTurnProbe, &turn)
+			done, why := turn.shellRan("bundle3")
+			failure = why
 			return done
 		})
+		if failure != "" {
+			t.Errorf("web: %s", failure)
+		}
 		if err := terminate(t, h); err != nil || !h.await(time.Minute) {
 			t.Errorf("web: the host did not stop: %v", err)
 		}
-		reqs := drive.requests()
-		if off := offLoopback(reqs); len(off) > 0 {
-			t.Errorf("web: the page fetched %d asset(s) from off the loopback host:\n%s", len(off), strings.Join(off, "\n"))
-		}
-		if !loadedFrom(reqs, origin) {
-			t.Errorf("web: the page's resource log holds no document from %s: the asset check saw no page", origin)
+		problems, resourceLog := assetReport(drive.requests(), origin)
+		for _, p := range problems {
+			t.Errorf("web: %s", p)
 		}
 		if t.Failed() {
-			t.Logf("page resource log:\n%s", requestLines(reqs))
+			t.Logf("page resource log (launch tokens redacted):\n%s", resourceLog)
 		}
 
 		if r := dshIn(t, s, 10*time.Minute, env, "headless", prompt); r.code != 0 {
@@ -120,13 +126,13 @@ func TestProfilesSendOnlyModelRequests(t *testing.T) {
 			host, ok := egressHost(line)
 			switch {
 			case !ok:
-				t.Errorf("the proxy log holds a line naming no host, counted as egress: %q", line)
+				t.Errorf("the proxy log holds a line naming no host, counted as egress: %q", storageRedact(line))
 			case !egressAllowed(host, model):
-				t.Errorf("the proxy log holds a request to %s, not one of the model route's hosts %v: %s", host, model, line)
+				t.Errorf("the proxy log holds a request to %s, not one of the model route's hosts %v: %s", host, model, storageRedact(line))
 			}
 		}
 		if t.Failed() {
-			t.Logf("proxy log:\n%s", data)
+			t.Logf("proxy log (tokens redacted):\n%s", storageRedact(string(data)))
 		}
 	})
 }
@@ -221,7 +227,7 @@ func offLoopback(reqs []browser.Request) []string {
 			continue
 		}
 		if err != nil || !webScheme(u.Scheme) || !loopbackHost(u.Hostname()) {
-			out = append(out, r.Method+" "+r.URL)
+			out = append(out, r.Method+" "+storageRedact(r.URL))
 		}
 	}
 	return out
@@ -255,13 +261,89 @@ func loadedFrom(reqs []browser.Request, origin string) bool {
 	return false
 }
 
-// requestLines is reqs one per line, for the failure log.
+// requestLines is reqs one per line, for the failure log, each URL's token
+// query parameter redacted (storageRedact): the first request is the launch
+// link, whose ?token= is a sign-in credential, and the scenario log is kept as
+// the run's evidence.
 func requestLines(reqs []browser.Request) string {
 	var b strings.Builder
 	for _, r := range reqs {
-		fmt.Fprintf(&b, "%s %s %d %s %s\n", r.Method, r.URL, r.Status, r.Type, r.Failed)
+		fmt.Fprintf(&b, "%s %s %d %s %s\n", r.Method, storageRedact(r.URL), r.Status, r.Type, storageRedact(r.Failed))
 	}
 	return b.String()
+}
+
+// assetReport is the web profile's asset check over the page's resource log
+// reqs: the problems (assets off the loopback host, or no page of origin) and
+// the log to print on failure. Neither carries a launch token.
+func assetReport(reqs []browser.Request, origin string) (problems []string, log string) {
+	if off := offLoopback(reqs); len(off) > 0 {
+		problems = append(problems, fmt.Sprintf("the page fetched %d asset(s) from off the loopback host:\n%s", len(off), strings.Join(off, "\n")))
+	}
+	if !loadedFrom(reqs, origin) {
+		problems = append(problems, fmt.Sprintf("the page's resource log holds no document from %s: the asset check saw no page", storageRedact(origin)))
+	}
+	return problems, requestLines(reqs)
+}
+
+// webTurnProbe reads the session page: busy while the composer offers Stop
+// (#composer-cancel, ui/composer), and each tool card (ui/toolcard: div.tc with
+// data-call and data-state) with its tool name and its output body's text,
+// which excludes the call's arguments.
+const webTurnProbe = `(() => ({
+  busy: !!document.getElementById('composer-cancel'),
+  cards: [...document.querySelectorAll('div.tc[data-call]')].map((c) => ({
+    call: c.dataset.call || '',
+    state: c.dataset.state || '',
+    name: ((c.querySelector('.tc-name') || {}).textContent || '').trim(),
+    output: (c.querySelector('.tc-output') || {}).textContent || '',
+  })),
+}))()`
+
+// webTurn is what webTurnProbe read.
+type webTurn struct {
+	Busy  bool          `json:"busy"`
+	Cards []webToolCard `json:"cards"`
+}
+
+type webToolCard struct {
+	Call   string `json:"call"`
+	State  string `json:"state"`
+	Name   string `json:"name"`
+	Output string `json:"output"`
+}
+
+// pendingCardStates are the tool card states that are not final.
+var pendingCardStates = map[string]bool{"preparing": true, "waiting-approval": true, "running": true}
+
+// shellRan judges the web turn: done once the turn has settled (no Stop, no
+// card pending) with a shell card finished whose output holds marker. Text in
+// the answer alone never counts: only the tool's own output does. A settled turn
+// whose cards are all final with none such is done with a failure naming them;
+// a page with no card and no Stop yet is not done (the turn may not have begun).
+func (w webTurn) shellRan(marker string) (done bool, failure string) {
+	ran := false
+	for _, c := range w.Cards {
+		if pendingCardStates[c.State] {
+			return false, ""
+		}
+		if c.Name == "shell" && c.State == "finished" && strings.Contains(c.Output, marker) {
+			ran = true
+		}
+	}
+	switch {
+	case w.Busy:
+		return false, ""
+	case ran:
+		return true, ""
+	case len(w.Cards) == 0:
+		return false, ""
+	}
+	var seen []string
+	for _, c := range w.Cards {
+		seen = append(seen, fmt.Sprintf("%s %s (%s)", c.Call, c.Name, c.State))
+	}
+	return true, fmt.Sprintf("the turn settled with no finished shell call printing %q; tool cards: %s", marker, strings.Join(seen, ", "))
 }
 
 // requests is every page request the normal and private windows recorded so
