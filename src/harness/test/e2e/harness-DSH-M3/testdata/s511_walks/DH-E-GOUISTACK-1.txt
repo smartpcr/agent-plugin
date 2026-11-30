@@ -1,0 +1,5 @@
+# fixture walk of DH-E-GOUISTACK-1 (Stage 5.11 e2e): stands in for the operator's file, never evidence
+version: Firefox 140.0.2
+pass: gouistack1.cut
+pass: gouistack1.park
+differs: gouistack1.restart -- fallback: offline is recorded before reconnecting

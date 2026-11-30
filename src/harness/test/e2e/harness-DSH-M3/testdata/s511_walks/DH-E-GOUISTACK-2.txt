@@ -1,0 +1,5 @@
+# fixture walk of DH-E-GOUISTACK-2 (Stage 5.11 e2e): stands in for the operator's file, never evidence
+version: Firefox 140.0.2
+pass: gouistack2.cut
+differs: gouistack2.park -- defect: the caret moves to the end of the text (filed)
+pass: gouistack2.restart

@@ -1,0 +1,6 @@
+# fixture walk of DH-E-UIKIT-5 missing an item
+version: Firefox 140.0.2
+pass: uikit5.banner
+pass: uikit5.keyboard
+pass: uikit5.scheme
+pass: uikit5.popover

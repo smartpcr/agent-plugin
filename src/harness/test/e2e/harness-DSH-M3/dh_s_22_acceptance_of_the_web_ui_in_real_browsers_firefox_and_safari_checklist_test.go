@@ -3,12 +3,14 @@
 package e2e
 
 // The Stage 5.11 suite (implementation-plan Stage 5.11, impl.md step 22.12,
-// TC-25m). The Firefox scenario drives the DH-E-UIKIT-5 manual binding's
-// recorder (s22RecordWalk, s22_steps_test.go) against the provided
-// firefox-geckodriver service of the lane machine -- Firefox from DSH_FIREFOX,
-// geckodriver on PATH -- and the committed written checklist, writing into a
-// scratch git tree so no row reaches the live evidence/ before the M3 entry
-// (M3-DEC-1). The "22.12 stays open" scenario runs the harness-gate built from
+// TC-25m). The Firefox scenarios drive the DH-E-UIKIT-5 manual binding's
+// recorder (s22RecordWalk, s22_steps_test.go) against the committed written
+// checklist, writing into a scratch git tree so no row reaches the live
+// evidence/ before the M3 entry (M3-DEC-1): over committed fixture walks
+// (testdata/s511_walks) for the manual path, and over the operator's own walk
+// file on the lane machine's firefox-geckodriver service -- Firefox from
+// DSH_FIREFOX, geckodriver on PATH -- never a made-up walk. The "22.12 stays
+// open" scenario runs the harness-gate built from
 // this checkout over the committed manual_row fixture with its fourteen 22.12
 // legs in the Stage 5.11 form (golden) and over the live record (state-relative).
 
@@ -63,14 +65,15 @@ type s511Judged struct {
 type s511Scenario struct {
 	repo string
 
-	// The Firefox walk.
-	installed string
+	// The Firefox walk. firefox is the --version line the recorder holds the
+	// walk to: declared by a fixture example, or probed on the lane machine.
+	fixture   bool
+	firefox   string
 	probeErr  error
-	gecko     string
-	geckoErr  error
 	checklist string
 	items     []string
 	row       string
+	walkPath  string
 	walk      string
 	result    string
 	rowLine   string
@@ -82,18 +85,34 @@ type s511Scenario struct {
 	open *s511Judged
 }
 
-func (s *s511Scenario) probe(ctx context.Context) error {
-	s.installed, s.probeErr = s22FirefoxVersion(ctx)
-	s.gecko, s.geckoErr = exec.LookPath("geckodriver")
-	if s.probeErr != nil {
-		s511T.Logf("firefox-geckodriver: Firefox absent (%v); every [firefox] row must read not run", s.probeErr)
-	} else {
-		s511T.Logf("firefox-geckodriver: %s", s.installed)
+// givenFixture takes a committed fixture walk in place of the operator's file,
+// with the Firefox version the example declares. It proves the recorder's
+// manual path; it is never evidence and never reaches the live evidence/.
+func (s *s511Scenario) givenFixture(walk, row, firefox string) error {
+	if !strings.HasPrefix(walk, "testdata/s511_walks/") {
+		return fmt.Errorf("%s is not a committed fixture walk", walk)
 	}
-	if s.geckoErr != nil {
-		s511T.Logf("firefox-geckodriver: geckodriver not on PATH (%v); the scripted parts of the checklist are the operator's", s.geckoErr)
-	} else {
-		s511T.Logf("firefox-geckodriver: geckodriver %s", s.gecko)
+	if _, err := os.Stat(filepath.FromSlash(walk)); err != nil {
+		return err
+	}
+	s.fixture, s.walkPath, s.row, s.firefox, s.probeErr = true, filepath.FromSlash(walk), row, firefox, nil
+	return nil
+}
+
+// probe is the firefox-geckodriver preflight of the lane machine: Firefox from
+// DSH_FIREFOX and geckodriver on PATH. Either missing makes the service absent,
+// so the recorder writes "not run (firefox absent: ...)" whatever the walk says.
+func (s *s511Scenario) probe(ctx context.Context) error {
+	s.firefox, s.probeErr = s22FirefoxVersion(ctx)
+	if s.probeErr == nil {
+		if gecko, err := exec.LookPath("geckodriver"); err != nil {
+			s.probeErr = fmt.Errorf("geckodriver is not on PATH (%v)", err)
+		} else {
+			s511T.Logf("firefox-geckodriver: %s, geckodriver %s", s.firefox, gecko)
+		}
+	}
+	if s.probeErr != nil {
+		s511T.Logf("firefox-geckodriver: absent (%v); every lane [firefox] row must read not run", s.probeErr)
 	}
 	return nil
 }
@@ -101,6 +120,9 @@ func (s *s511Scenario) probe(ctx context.Context) error {
 func (s *s511Scenario) checklistItems(row string) error {
 	if !slices.Contains(s22Step12Rows, row) {
 		return fmt.Errorf("%s is not a step 22.12 row %v", row, s22Step12Rows)
+	}
+	if s.row != "" && s.row != row {
+		return fmt.Errorf("the walk is of %s, not %s", s.row, row)
 	}
 	b, err := os.ReadFile(filepath.Join(s.repo, s22Checklist))
 	if err != nil {
@@ -147,61 +169,41 @@ func (s *s511Scenario) scratchTree() (string, error) {
 	return root, nil
 }
 
-// scriptedWalk writes a walk naming every item once, pass, under the installed
-// Firefox version (or a placeholder when Firefox is absent: the row then reads
-// not run whatever the walk says).
-func (s *s511Scenario) scriptedWalk() (string, error) {
-	version := "140.0.2"
-	if s.probeErr == nil {
-		version = ""
-		for _, f := range strings.Fields(s.installed) {
-			if f != "" && f[0] >= '0' && f[0] <= '9' {
-				version = f
-			}
-		}
-		if version == "" {
-			return "", fmt.Errorf("%s --version printed %q, no version number", s22FirefoxEnv, s.installed)
-		}
+func (s *s511Scenario) recordFixture() error {
+	if !s.fixture {
+		return errors.New("no fixture walk was given")
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "# scripted walk of %s (Stage 5.11 e2e)\nversion: Firefox %s\n", s.row, version)
-	for _, it := range s.items {
-		fmt.Fprintf(&b, "pass: %s\n", it)
-	}
-	dir, err := os.MkdirTemp("", "s511-walk-")
-	if err != nil {
-		return "", err
-	}
-	s.scratch = append(s.scratch, dir)
-	p := filepath.Join(dir, s.row+"-firefox-walk.txt")
-	return p, os.WriteFile(p, []byte(b.String()), 0o644)
+	return s.record("S511_FIXTURE_WALK")
 }
 
-func (s *s511Scenario) recordWalk(row, env string) error {
+// recordLane records the operator's own walk file only; with the variable
+// unset the recorder writes "not run (no Firefox walk recorded ...)".
+func (s *s511Scenario) recordLane(row, env string) error {
 	if row != s.row {
 		return fmt.Errorf("the checklist was read for %s, not %s", s.row, row)
 	}
 	if !strings.Contains(s.checklist, env) {
 		return fmt.Errorf("the checklist does not name the walk file %s", env)
 	}
+	s.walkPath = strings.TrimSpace(os.Getenv(env))
+	if s.walkPath == "" {
+		s511T.Logf("%s is unset: no operator walk of %s exists on this machine", env, row)
+	}
+	return s.record(env)
+}
+
+func (s *s511Scenario) record(env string) error {
 	root, err := s.scratchTree()
 	if err != nil {
 		return err
 	}
-	path := strings.TrimSpace(os.Getenv(env))
-	if path == "" {
-		if path, err = s.scriptedWalk(); err != nil {
-			return err
+	if s.walkPath != "" {
+		if b, err := os.ReadFile(s.walkPath); err == nil {
+			s.walk = strings.ReplaceAll(string(b), "\r\n", "\n")
 		}
-		s511T.Logf("%s is unset: a scripted walk naming every %s item is recorded", env, row)
-	} else {
-		s511T.Logf("the operator's walk of %s is read from %s", row, path)
-	}
-	if b, err := os.ReadFile(path); err == nil {
-		s.walk = strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	var out bytes.Buffer
-	s.recordErr = s22RecordWalk(s511T, root, &out, row, path, env, s.installed, s.probeErr)
+	s.recordErr = s22RecordWalk(s511T, root, &out, s.row, s.walkPath, env, s.firefox, s.probeErr)
 	for _, l := range strings.Split(out.String(), "\n") {
 		if v, ok := strings.CutPrefix(l, "row: "); ok {
 			s.rowLine = strings.TrimSpace(v)
@@ -252,37 +254,71 @@ func (s *s511Scenario) rowForm(row string) error {
 	return nil
 }
 
-func (s *s511Scenario) rowResult(row string) error {
-	if s.probeErr != nil {
-		if want := "not run (firefox absent: "; !strings.HasPrefix(s.result, want) {
-			return fmt.Errorf("Firefox is absent (%v) but %s [firefox] reads %q, want prefix %q", s.probeErr, row, s.result, want)
-		}
-		if s.recordErr == nil {
-			return fmt.Errorf("the walk step of %s passed without Firefox; a not-run row must fail it", row)
-		}
-		return nil
+// rowReads checks the exact result cell; a manual result must also have let
+// the recording step pass.
+func (s *s511Scenario) rowReads(row, want string) error {
+	if row != s.row {
+		return fmt.Errorf("the walk is of %s, not %s", s.row, row)
 	}
-	if s.recordErr != nil {
-		return fmt.Errorf("Firefox is %s but the walk of %s was not recorded manual: %w", s.installed, row, s.recordErr)
+	if s.result != want {
+		return fmt.Errorf("%s [firefox] reads %q, want %q", row, s.result, want)
 	}
-	m := s511Manual.FindStringSubmatch(s.result)
-	if m == nil {
-		return fmt.Errorf("%s [firefox] reads %q, want manual (Firefox <version>; <n> items: <p> pass, <d> differ)", row, s.result)
-	}
-	if !slices.Contains(strings.Fields(s.installed), m[1]) {
-		return fmt.Errorf("%s [firefox] names Firefox %s, the lane machine has %s", row, m[1], s.installed)
-	}
-	n, _ := strconv.Atoi(m[2])
-	p, _ := strconv.Atoi(m[3])
-	d, _ := strconv.Atoi(m[4])
-	if n != len(s.items) || p+d != n {
-		return fmt.Errorf("%s [firefox] reads %q, want one result for each of the %d checklist items", row, s.result, len(s.items))
+	if strings.HasPrefix(want, "manual (") && s.recordErr != nil {
+		return fmt.Errorf("%s [firefox] reads manual but the recording step failed: %w", row, s.recordErr)
 	}
 	return nil
 }
 
-func (s *s511Scenario) runFileHolds() error {
-	firefox := s.installed
+func (s *s511Scenario) recordingFailed() error {
+	if s.recordErr == nil {
+		return fmt.Errorf("the recording step passed with %s [firefox] reading %q", s.row, s.result)
+	}
+	return nil
+}
+
+// laneResult judges the lane row by what the machine provides: the service and
+// the operator's walk present make "manual" the only acceptable result;
+// otherwise the row must be "not run" naming the absent part and the
+// recording step must fail, so no absent walk ever reads as evidence.
+func (s *s511Scenario) laneResult(row string) error {
+	switch {
+	case s.probeErr != nil:
+		if want := "not run (firefox absent: "; !strings.HasPrefix(s.result, want) {
+			return fmt.Errorf("the firefox-geckodriver service is absent (%v) but %s [firefox] reads %q, want prefix %q", s.probeErr, row, s.result, want)
+		}
+	case s.walkPath == "":
+		if want := "not run (no Firefox walk recorded: "; !strings.HasPrefix(s.result, want) {
+			return fmt.Errorf("no operator walk of %s exists but its [firefox] row reads %q, want prefix %q", row, s.result, want)
+		}
+	default:
+		if s.recordErr != nil {
+			return fmt.Errorf("Firefox %s and the operator's walk %s are present but %s was not recorded manual: %w", s.firefox, s.walkPath, row, s.recordErr)
+		}
+		m := s511Manual.FindStringSubmatch(s.result)
+		if m == nil {
+			return fmt.Errorf("%s [firefox] reads %q, want manual (Firefox <version>; <n> items: <p> pass, <d> differ)", row, s.result)
+		}
+		if !slices.Contains(strings.Fields(s.firefox), m[1]) {
+			return fmt.Errorf("%s [firefox] names Firefox %s, the lane machine has %s", row, m[1], s.firefox)
+		}
+		n, _ := strconv.Atoi(m[2])
+		p, _ := strconv.Atoi(m[3])
+		d, _ := strconv.Atoi(m[4])
+		if n != len(s.items) || p+d != n {
+			return fmt.Errorf("%s [firefox] reads %q, want one result for each of the %d checklist items", row, s.result, len(s.items))
+		}
+		return s.itemResults()
+	}
+	if s.recordErr == nil {
+		return fmt.Errorf("%s [firefox] reads %q but the recording step passed", row, s.result)
+	}
+	s511T.Logf("NOT PROVEN on this machine: %s [firefox] reads %q (the operator's walk in Firefox is owed)", row, s.result)
+	return nil
+}
+
+// runFileHolds checks the run file's header, row and walk, with the Firefox
+// line the recorder writes: the --version line, or why the service is absent.
+func (s *s511Scenario) runFileHolds(firefox string) error {
 	if s.probeErr != nil {
 		firefox = "absent (" + s.probeErr.Error() + ")"
 	}
@@ -296,14 +332,29 @@ func (s *s511Scenario) runFileHolds() error {
 			return fmt.Errorf("the run file holds no %q:\n%s", want, s.runFile)
 		}
 	}
-	if s.probeErr == nil {
-		for _, it := range s.items {
-			if !regexp.MustCompile(`(?m)^(pass: ` + regexp.QuoteMeta(it) + `|differs: ` + regexp.QuoteMeta(it) + ` -- .+)$`).MatchString(s.runFile) {
-				return fmt.Errorf("the run file holds no result for checklist item %s", it)
-			}
+	return nil
+}
+
+func (s *s511Scenario) runFileFixture(firefox string) error { return s.runFileHolds(firefox) }
+
+func (s *s511Scenario) runFileLane() error { return s.runFileHolds(s.firefox) }
+
+// itemResults checks the run file holds one pass or differs line per item.
+func (s *s511Scenario) itemResults() error {
+	for _, it := range s.items {
+		re := regexp.MustCompile(`(?m)^(pass: ` + regexp.QuoteMeta(it) + `|differs: ` + regexp.QuoteMeta(it) + ` -- \S.*)$`)
+		if n := len(re.FindAllString(s.runFile, -1)); n != 1 {
+			return fmt.Errorf("the run file holds %d results for checklist item %s, want 1", n, it)
 		}
 	}
 	return nil
+}
+
+func (s *s511Scenario) itemResultsOf(row string) error {
+	if row != s.row {
+		return fmt.Errorf("the walk is of %s, not %s", s.row, row)
+	}
+	return s.itemResults()
 }
 
 // s511Rows are the fourteen 22.12 legs in the record's form (s22Row): each
@@ -528,12 +579,19 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_firefo
 		}
 		return c, err
 	})
-	ctx.Step(`^Firefox from DSH_FIREFOX and geckodriver on PATH are probed on the lane machine$`, s.probe)
+	ctx.Step(`^the committed fixture walk "([^"]*)" stands in for the operator's walk of `+s22RowPattern+` in Firefox "([^"]*)"$`, s.givenFixture)
 	ctx.Step(`^the written checklist lists the items of `+s22RowPattern+`$`, s.checklistItems)
-	ctx.Step(`^the walk of every `+s22RowPattern+` item from (DSH_\w+) is recorded into a scratch record$`, s.recordWalk)
+	ctx.Step(`^the recorder records the walk into a scratch record$`, s.recordFixture)
 	ctx.Step(`^the `+s22RowPattern+` \[firefox\] row is venue acceptance, leg required, with the index's evidence kind$`, s.rowForm)
-	ctx.Step(`^the `+s22RowPattern+` \[firefox\] row reads "manual" with the installed Firefox version and one result per checklist item, or "not run" naming the absent Firefox$`, s.rowResult)
-	ctx.Step(`^the run file names the Firefox of the lane machine and holds the walk$`, s.runFileHolds)
+	ctx.Step(`^the `+s22RowPattern+` \[firefox\] row reads "([^"]*)"$`, s.rowReads)
+	ctx.Step(`^the recording step fails$`, s.recordingFailed)
+	ctx.Step(`^the run file names Firefox "([^"]*)" and holds the walk$`, s.runFileFixture)
+	ctx.Step(`^the run file holds one pass or differs result for each checklist item of `+s22RowPattern+`$`, s.itemResultsOf)
+
+	ctx.Step(`^the firefox-geckodriver service of the lane machine is probed: Firefox from DSH_FIREFOX and geckodriver on PATH$`, s.probe)
+	ctx.Step(`^the operator's walk of `+s22RowPattern+` named by (DSH_\w+) is recorded into a scratch record$`, s.recordLane)
+	ctx.Step(`^with the service and the operator's walk present the `+s22RowPattern+` \[firefox\] row reads "manual" with the installed version and one result per checklist item, else "not run" naming what is absent$`, s.laneResult)
+	ctx.Step(`^the run file names the Firefox of the lane machine and holds the walk$`, s.runFileLane)
 
 	ctx.Step(`^the manual_row fixture's DH-S-22 record with every 22\.12 \[firefox\] leg "manual" and every \[safari\] leg "not run \(macos-return-stage\)"$`, s.givenOpen)
 	ctx.Step(`^"([^"]*)" runs over it$`, s.whenReady)

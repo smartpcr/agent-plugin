@@ -1,0 +1,7 @@
+# fixture walk of DH-E-UIKIT-5 (Stage 5.11 e2e): stands in for the operator's file, never evidence
+version: Firefox 140.0.2
+pass: uikit5.banner
+pass: uikit5.keyboard
+pass: uikit5.scheme
+differs: uikit5.popover -- fallback: no CSS anchor positioning, the popover is centred and fully visible
+pass: uikit5.icons

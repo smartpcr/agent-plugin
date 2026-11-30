@@ -1,0 +1,5 @@
+# fixture walk of DH-E-API-1 (Stage 5.11 e2e): stands in for the operator's file, never evidence
+version: Firefox 140.0.2
+pass: api1.cut
+pass: api1.park
+differs: api1.restart -- fallback: Firefox shows reconnecting for one extra frame before reset
