@@ -302,6 +302,11 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_browse
 	sc.Step(`^the runner refused with harness-gate entry exit (\d+)$`, s.refusedWith)
 	sc.Step(`^the suite body never ran, so no browser was launched$`, s.suiteNeverRan)
 	sc.Step(`^the entry output equals the golden "([^"]*)" of tools/harness-gate$`, s.entryGolden)
+	c := &s22Catalogue{}
+	sc.Step(`^the (\d+) scenario ids of the DH-S-22 rows in the committed acceptance index$`, c.readIndex)
+	sc.Step(`^the catalogue lists the \*\.feature files of this suite$`, c.list)
+	sc.Step(`^each id maps to exactly one feature with one binding file and every scenario opens with the preflight$`, c.eachOnce)
+	sc.Step(`^the catalogue equals the golden "([^"]*)"$`, c.golden)
 }
 
 func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_browser_driven_acceptance_scenario_files(t *testing.T) {

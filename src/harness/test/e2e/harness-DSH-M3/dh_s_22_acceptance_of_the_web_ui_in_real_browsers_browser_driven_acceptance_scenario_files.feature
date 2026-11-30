@@ -7,7 +7,8 @@ Feature: Browser-driven acceptance scenario files: the bridge and the suite entr
   Markdown record is written. Every 22.x suite starts with harness-gate entry
   --story harness:DSH-M3 --stage DH-S-22 and refuses to start when it exits non-zero.
   Proof: service:go-toolchain (the real go tool over testdata/bridgeprobe, a
-  temp evidence tree) and golden (the committed entry fixture and its golden).
+  temp evidence tree) and golden (the committed entry fixture and its golden;
+  the catalogue of the 22.x features against testdata/s22_catalogue.golden).
 
   Scenario: Bridge fails closed on skip and failure
     Given a scratch evidence tree with a DH-S-22 livedoc and an index listing the probe rows
@@ -27,3 +28,9 @@ Feature: Browser-driven acceptance scenario files: the bridge and the suite entr
     Then the runner refused with harness-gate entry exit 1
     And the suite body never ran, so no browser was launched
     And the entry output equals the golden "testdata/entry/m3/m2_closed_s21_open.golden" of tools/harness-gate
+
+  Scenario: Every 22.x row has one feature
+    Given the 20 scenario ids of the DH-S-22 rows in the committed acceptance index
+    When the catalogue lists the *.feature files of this suite
+    Then each id maps to exactly one feature with one binding file and every scenario opens with the preflight
+    And the catalogue equals the golden "testdata/s22_catalogue.golden"
