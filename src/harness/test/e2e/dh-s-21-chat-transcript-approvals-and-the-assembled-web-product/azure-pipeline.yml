@@ -53,6 +53,20 @@
 #                   `dsh web --port 0 --no-open` on a temp home prints its link
 #                   only after readiness, and an immediate GET through it is the
 #                   shell page (TC-14s). No browser. Runs under -race.
+#   guarded_two_process_web_scenarios Stage 4.14: DH-E-BOOT-2 (TC-18b) natively on
+#                   this checkout's testhook dsh build (web A and B on one shared
+#                   profile, headless C on another, on one temp home), DH-E-HUMAN-2
+#                   planned behind the claude-code preflight with an inputs-less run
+#                   recorded "not run", the M3 closure holding its row to real-model
+#                   evidence (replay refused), and the guarded entry refusal golden. Runs
+#                   under -race.
+#   lab_wsl_human2  Stage 4.14: DH-E-HUMAN-2 and DH-E-BOOT-2 through the guarded
+#                   batch on the WSL lane machine of agent pool forge-lab-hw with
+#                   the tester's Claude Code sign-in and the pinned Chrome for
+#                   Testing (parameter lab=true); variable group dsh-m3-lab (Key
+#                   Vault kv-forge-dsh-lab, entry dsh-lab-runner-token, for agent
+#                   registration only, never read by a step; no model key) per
+#                   e2e-scenarios.md Phase 7. A replay run never counts.
 #
 # Manual runs only (no trigger, no pr). Setup "compose" here starts no
 # containers: the proofs are in-process (committed goldens, the go tool as the
@@ -62,6 +76,12 @@
 # undefined (godog Strict) or does not pass.
 trigger: none
 pr: none
+
+parameters:
+  - name: lab
+    displayName: also run lab_wsl_human2 on the WSL lane pool
+    type: boolean
+    default: false
 
 variables:
   - name: GOWORK
@@ -465,3 +485,84 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-assembled-web-product-$(image)
+
+  - job: guarded_two_process_web_scenarios
+    displayName: DH-S-21 guarded two-process web scenarios
+    timeoutInMinutes: 45
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-guarded-two-process.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -race -count=1 -v -timeout 40m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Shared-profile_edits_reach_the_peer_and_not_the_other_profile HUMAN-2_is_planned_behind_the_Claude_Code_preflight_and_a_run_without_its_inputs_is_never_passed Guarded_batch_refuses_before_entry; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '3 scenarios (3 passed)' || { echo "expected exactly 3 passing scenarios"; exit 1; }
+        displayName: Guarded two-process web scenarios (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-guarded-two-process-$(image)
+
+  - job: lab_wsl_human2
+    displayName: lab (WSL lane, Claude Code sign-in, Chromium) DH-E-HUMAN-2
+    condition: and(succeeded(), eq('${{ parameters.lab }}', 'true'), ne(variables['Build.Reason'], 'PullRequest'))
+    timeoutInMinutes: 120
+    pool:
+      name: forge-lab-hw
+      demands:
+        - Agent.OS -equals Linux
+        - dsh-lane-wsl
+        - dsh-signed-in-claude
+        - dsh-chrome-cft
+    variables:
+      - group: dsh-m3-lab
+      - name: DSH_E2E_LAB
+        value: wsl
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios$'
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          for n in DSH_BROWSER DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do
+            [ -n "${!n}" ] || { echo "variable $n is not set in dsh-m3-lab"; exit 1; }
+          done
+          command -v claude
+          test -x "$DSH_BROWSER"
+        displayName: Inputs declared
+      - bash: |
+          set -o pipefail
+          # The log lives outside the checkout: the guarded batch needs a clean tree.
+          log="$(Agent.TempDirectory)/e2e-lab/lab.log"
+          mkdir -p "$(dirname "$log")"
+          { echo "commit $(Build.SourceVersion)"; uname -a; claude --version; } | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 110m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -qE -- '--- SKIP|lab scenario not run|^[0-9]+ steps \(.*(skipped|pending|undefined)' "$log"; then echo "the lab scenario did not run in full on the lab"; exit 1; fi
+          grep -qF -- '--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_guarded_two_process_web_scenarios/Only_the_creator_answers;_with_nobody_the_answer_is_no ' "$log" || { echo "the guarded DH-E-HUMAN-2 lab scenario did not pass"; exit 1; }
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '4 scenarios (4 passed)' || { echo "expected all 4 scenarios to pass on the lab"; exit 1; }
+        displayName: DH-E-HUMAN-2 lab variant (must run and pass)
+      - publish: $(Agent.TempDirectory)/e2e-lab
+        artifact: e2e-guarded-two-process-lab-wsl
+        condition: always()

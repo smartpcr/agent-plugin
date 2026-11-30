@@ -13,3 +13,5 @@ self-hosted-runner:
     - dsh-e2-controller
     - dsh-windows-host
     - dsh-hypervisor
+    - dsh-lane-wsl
+    - dsh-chrome-cft
