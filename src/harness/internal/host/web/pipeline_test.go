@@ -1033,13 +1033,17 @@ func TestPageLayout(t *testing.T) {
 		if failLayout.Load() {
 			return errors.New("layout failed")
 		}
+		if env.Partial {
+			_, err := fmt.Fprintf(w, "partial|%s", p.Main)
+			return err
+		}
 		_, err := fmt.Fprintf(w, "<html>%s|%s|%d|%s|%s</html>", p.Title, p.Session, p.Cursor, env.Lang, p.Main)
 		return err
 	})
 	if rec := get("/page", false); rec.Code != 200 || rec.Body.String() != "<html>T|s1|7|en|<p>&lt;x&gt;</p></html>" {
 		t.Errorf("page: %d %q", rec.Code, rec.Body)
 	}
-	if rec := get("/page", true); rec.Body.String() != "<p>&lt;x&gt;</p>" {
+	if rec := get("/page", true); rec.Body.String() != "partial|<p>&lt;x&gt;</p>" {
 		t.Errorf("htmx page: %q", rec.Body)
 	}
 	if rec := get("/frag", false); rec.Body.String() != "<p>f</p>" {

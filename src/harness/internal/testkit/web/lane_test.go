@@ -206,6 +206,10 @@ type laneProxy struct {
 	mu      sync.Mutex
 	streams map[*laneStream]struct{}
 	opened  int
+	gate    chan struct{}
+	held    int
+
+	resetNext atomic.Bool
 }
 
 func newLaneProxy(t *testing.T, target string) *laneProxy {
@@ -223,6 +227,13 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 				if v := r.In.Header.Get(h); v != "" && strings.HasPrefix(v, p.URL()) {
 					r.Out.Header.Set(h, target+strings.TrimPrefix(v, p.URL()))
 				}
+			}
+			if isStream(r.In) && p.resetNext.CompareAndSwap(true, false) {
+				// A cursor beyond the log: the stream cannot resume and resets.
+				q := r.Out.URL.Query()
+				q.Set("after", "999999999")
+				r.Out.URL.RawQuery = q.Encode()
+				r.Out.Header.Del("Last-Event-ID")
 			}
 		},
 		FlushInterval: -1,
@@ -242,16 +253,69 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
-	p.srv = httptest.NewServer(rp)
+	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isStream(r) {
+			p.mu.Lock()
+			gate := p.gate
+			if gate != nil {
+				p.held++
+			}
+			p.mu.Unlock()
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		rp.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() {
 		// The browser is closed later (Start's cleanup ran first, so it runs
 		// last): end its open streams, or Close waits for them.
+		p.Release()
 		p.Cut()
 		p.srv.CloseClientConnections()
 		p.srv.Close()
 	})
 	return p
 }
+
+// isStream reports whether r opens a live stream (EventSource asks for one).
+func isStream(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+}
+
+// Hold keeps every live stream the page opens from here on waiting at the
+// proxy, as a network that is still down does, until Release.
+func (p *laneProxy) Hold() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.gate == nil {
+		p.gate, p.held = make(chan struct{}), 0
+	}
+}
+
+// Held is the number of live streams held since Hold.
+func (p *laneProxy) Held() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held
+}
+
+// Release lets the held streams through.
+func (p *laneProxy) Release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.gate != nil {
+		close(p.gate)
+		p.gate = nil
+	}
+}
+
+// ResetNext makes the next live stream ask for a cursor beyond the log.
+func (p *laneProxy) ResetNext() { p.resetNext.Store(true) }
 
 // URL is the origin the browser uses.
 func (p *laneProxy) URL() string { return p.srv.URL }
@@ -451,32 +515,154 @@ func TestLaneSendApproveOnceAndReload(t *testing.T) {
 	}
 }
 
-// TestLaneNetworkCut is TC-16s over F5's network cut: the live stream is cut
-// under an open page, the page reconnects by itself and resumes from its
-// cursor, so the next answer arrives on the live tail with no reset, and a
-// reload shows the same transcript.
+// TestLaneNetworkCut is TC-16s over F5's network cut: with a tool call
+// waiting, the live stream is cut and the network stays down while the call is
+// approved and the turn runs to its end, so every event of it is journaled
+// while the page has no stream. Released, the page reconnects by itself from
+// its cursor, on the same document and with no reset: the tool card and the
+// answer arrive once each, and a reload shows the same transcript.
 func TestLaneNetworkCut(t *testing.T) {
-	r := startLane(t, laneText("m1", "First answer."), laneText("m2", "Second answer, after the cut."))
+	const answer = "Second answer, after the cut."
+	r := startLane(t, laneRead("m1", "call_cut_1", "note.txt"), laneText("m2", answer))
 	r.open(t)
-	r.send(t, "First question.")
-	r.waitFor(t, "the first answer", shows("First answer."))
-	r.waitFor(t, "the turn to end", idle)
-	opened := r.proxy.Opened()
+	r.send(t, "What does the note say?")
+	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
+	r.waitFor(t, "the inline approval", `!!document.querySelector('`+pending+`')`)
+	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
+		t.Fatal(err)
+	}
+	r.proxy.Hold()
 	if n := r.proxy.Cut(); n == 0 {
 		t.Fatal("no live stream was open to cut")
 	}
 	deadline := time.Now().Add(laneWait)
-	for r.proxy.Opened() <= opened {
+	for r.proxy.Held() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the page opened no new live stream within %v of the cut", laneWait)
+			t.Fatalf("the page tried no reconnect within %v of the cut", laneWait)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	r.waitFor(t, "the stream to be live again", `document.querySelector('#ui-state')?.dataset.state === 'live'`)
-	r.send(t, "Second question.")
-	r.waitFor(t, "the answer after the cut", shows("Second answer, after the cut."))
-	r.waitFor(t, "the turn to end", idle)
+	if err := r.b.Click(pending); err != nil {
+		t.Fatalf("allow once: %v", err)
+	}
+	r.waitFor(t, "the answer journaled while the network is down", serverShows(answer))
+	if got := r.count(t, answer); got != 0 {
+		t.Fatalf("the page shows the answer %d times before it has a stream", got)
+	}
+	r.proxy.Release()
+	r.waitFor(t, "the answer after the reconnect", shows(answer)+` && `+idle)
+	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+		t.Fatalf("the page was replaced on the reconnect (%v)", err)
+	}
+	if got := r.count(t, answer); got != 1 {
+		t.Errorf("the answer is shown %d times, want once", got)
+	}
+	if n, err := browser.Eval[float64](r.b, `document.querySelectorAll('.tc[data-call="call_cut_1"]').length`); err != nil || n != 1 {
+		t.Errorf("tool cards of call_cut_1: %v (%v), want one", n, err)
+	}
 	r.reloadEquals(t, r.transcript(t))
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// serverShows is the expression true once the session's page, fetched by the
+// open page without navigating (an htmx partial, through the proxy), has text.
+func serverShows(text string) string {
+	q, _ := json.Marshal(text)
+	return `(() => {
+  if (!window.laneProbe) {
+    window.laneProbe = fetch(location.pathname, {headers: {'HX-Request': 'true'}, credentials: 'same-origin', cache: 'no-store'})
+      .then((r) => r.text()).then((t) => { window.laneProbeText = t; }).finally(() => { window.laneProbe = null; });
+  }
+  return (window.laneProbeText || '').includes(` + string(q) + `);
+})()`
+}
+
+// count is the number of transcript nodes whose text has text.
+func (r *laneRun) count(t *testing.T, text string) int {
+	t.Helper()
+	n := 0
+	for _, node := range r.transcript(t) {
+		if strings.Contains(node, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestLaneResetKeepsComposerAndApprovals is TC-16s over F5's reset: a stream
+// that cannot resume resets, and the page refetches #main in place. The
+// composer and the waiting approval come back with it: the approval is
+// answered, the answer arrives live, and a new prompt is sent from the
+// composer. The one reset forced is the only one, and no other tripwire fires.
+func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
+	r := startLane(t, laneRead("m1", "call_reset_1", "note.txt"), laneText("m2", laneAnswer), laneText("m3", "Still here after the reset."))
+	r.open(t)
+	r.send(t, "What does the note say?")
+	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
+	r.waitFor(t, "the inline approval", `!!document.querySelector('`+pending+`')`)
+	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
+		t.Fatal(err)
+	}
+	r.proxy.ResetNext()
+	if n := r.proxy.Cut(); n == 0 {
+		t.Fatal("no live stream was open to cut")
+	}
+	resets := `JSON.parse(sessionStorage.getItem('` + resetsKey + `') || '[]').length`
+	r.waitFor(t, "the reset, refetched and live again", resets+` === 1 && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+		t.Fatalf("the reset replaced the document, not #main (%v)", err)
+	}
+	r.waitFor(t, "the approval after the reset", `!!document.querySelector('#main `+pending+`')`)
+	r.waitFor(t, "the composer after the reset", composerReady)
+	if err := r.b.Click(pending); err != nil {
+		t.Fatalf("allow once after the reset: %v", err)
+	}
+	r.waitFor(t, "the answer on the live tail", shows(laneAnswer)+` && `+idle)
+	r.send(t, "Are you still there?")
+	r.waitFor(t, "the answer to the prompt sent after the reset", shows("Still here after the reset.")+` && `+idle)
+	// The reset this test forced is expected; it is the only one recorded.
+	if n, err := browser.Eval[float64](r.b, `(() => { const n = `+resets+`; sessionStorage.removeItem('`+resetsKey+`'); return n; })()`); err != nil || n != 1 {
+		t.Fatalf("recorded resets %v (%v), want the one forced", n, err)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// laneHostile is model text carrying every hostile shape F7 names.
+const laneHostile = "Hostile <script>window.laneXSS = 1</script> " +
+	`<img src="x" onerror="window.laneXSS = 1"> <a href="javascript:window.laneXSS = 1">link</a> ` +
+	"[md](javascript:window.laneXSS=1) " +
+	`<form action="/lane-x" method="post"><button hx-post="/lane-x" hx-trigger="load">go</button></form> ` +
+	`<div hx-get="/lane-x" hx-trigger="load" data-lane-hostile="1">d</div> <iframe src="/lane-x"></iframe> lane-hostile-end`
+
+// laneInert is the expression true when nothing of laneHostile is live: no
+// script ran, and the transcript holds no script, handler, javascript: link,
+// htmx attribute, form, iframe or data attribute of it.
+const laneInert = `window.laneXSS === undefined && !document.querySelector('#transcript script, #transcript [onerror], #transcript a[href^="javascript:"], #transcript [hx-post], #transcript [hx-get="/lane-x"], #transcript form[action="/lane-x"], #transcript iframe, #transcript [data-lane-hostile]')`
+
+// TestLaneHostileOutputIsInert is TC-16s over F7: hostile model text is drawn
+// on the live tail and after a reload as inert text; nothing of it runs or
+// asks the server, and no tripwire (a CSP report is a console error) fires.
+func TestLaneHostileOutputIsInert(t *testing.T) {
+	r := startLane(t, laneText("m1", laneHostile))
+	r.open(t)
+	r.send(t, "Say something hostile.")
+	r.waitFor(t, "the hostile answer on the live tail", shows("lane-hostile-end")+` && `+idle)
+	r.waitFor(t, "the live answer to be inert", laneInert)
+	r.reloadEquals(t, r.transcript(t))
+	r.waitFor(t, "the reloaded answer to be inert", laneInert)
+	time.Sleep(time.Second) // a load trigger or a broken image would have fired by now
+	if ok, err := browser.Eval[bool](r.b, laneInert); err != nil || !ok {
+		t.Errorf("the hostile answer came alive (%v)", err)
+	}
+	for _, req := range r.b.Evidence().Requests {
+		if strings.Contains(req.URL, "/lane-x") {
+			t.Errorf("hostile output asked the server: %s %s", req.Method, req.URL)
+		}
+	}
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
 	}

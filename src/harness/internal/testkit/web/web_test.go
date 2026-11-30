@@ -3,7 +3,9 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,9 +14,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
 func TestMain(m *testing.M) { dshbin.Main(m) }
@@ -235,6 +240,56 @@ func TestEvidenceRedactsTheLaunchToken(t *testing.T) {
 	got := redact("dsh: open http://127.0.0.1:5/?token=s3cr3t-T_ok\n")
 	if strings.Contains(got, "s3cr3t") || !strings.Contains(got, "?token=REDACTED") {
 		t.Fatalf("redact = %q", got)
+	}
+}
+
+// TestStubTreeAndHomeGoAfterAFailedRun is TC-15s's cleanup and timeout case
+// (DH-T-WEBAPP-12): whether dsh never prints its link within LinkTimeout or the
+// run fails on a tripwire, once the test ends the temp home is removed and no
+// process of dsh's tree, down to a child dsh started, is left running.
+func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
+	for _, c := range []struct {
+		name, env, want string
+	}{
+		{"startup timeout", "DSH_STUBDSH_SILENT=1", "printed no launch link"},
+		{"tripwire failure", "DSH_STUBDSH_PLAY=1", "tripwire UnusedRecordings"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "startup timeout" {
+				old := LinkTimeout
+				LinkTimeout = 3 * time.Second
+				t.Cleanup(func() { LinkTimeout = old })
+			}
+			report := filepath.Join(t.TempDir(), "report")
+			var rec *recordingTB
+			t.Run("run", func(t *testing.T) {
+				stub := overStubs(t, &fakePage{resets: "[]"})
+				rec = &recordingTB{TB: t}
+				rec.run(func(tb testing.TB) {
+					Start(tb, Options{Binary: stub, Replay: recording(t, 2), Env: []string{c.env, "DSH_STUBDSH_REPORT=" + report}}).Stop()
+				})
+			})
+			if got := strings.Join(append(rec.fatals, rec.errs...), "\n"); !strings.Contains(got, c.want) {
+				t.Fatalf("failures %q, want one naming %q", got, c.want)
+			}
+			b, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatalf("the stub dsh reported no tree: %v", err)
+			}
+			home, pidText, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+			pid, err := strconv.Atoi(pidText)
+			if err != nil || home == "" {
+				t.Fatalf("report %q", b)
+			}
+			if _, err := os.Stat(home); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the temp home %s outlived the test: %v", home, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if procwait.Poll(ctx, func() bool { return subprocesstest.Exited(pid) }) != nil {
+				t.Errorf("dsh's child %d still runs after the test", pid)
+			}
+		})
 	}
 }
 

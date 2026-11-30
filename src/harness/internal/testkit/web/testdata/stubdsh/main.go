@@ -4,7 +4,10 @@
 // host.launch does, answers every request with a small page, and plays
 // DSH_STUBDSH_PLAY attempts of the replay layer L: it writes that many request
 // files into the layer's requests directory, as the replay player does. It runs
-// until it is stopped.
+// until it is stopped. With DSH_STUBDSH_REPORT it first starts a child of its
+// own that sleeps, and writes "<home>\n<child pid>\n" to that file, so the
+// harness's test can see the whole tree and the home go; with
+// DSH_STUBDSH_SILENT it never prints the link (a startup that hangs).
 package main
 
 import (
@@ -12,14 +15,20 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"time"
 )
 
 var requestsLine = regexp.MustCompile(`(?m)^\s*requests:\s*(".*")\s*$`)
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "sleep" {
+		time.Sleep(time.Hour)
+		return
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "stubdsh:", err)
 		os.Exit(2)
@@ -27,13 +36,17 @@ func main() {
 }
 
 func run(args []string) error {
-	var layer string
+	var layer, home string
 	web := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--layer":
+		case "--layer", "--home":
 			if i+1 < len(args) {
-				layer = args[i+1]
+				if args[i] == "--layer" {
+					layer = args[i+1]
+				} else {
+					home = args[i+1]
+				}
 				i++
 			}
 		case "web":
@@ -46,15 +59,38 @@ func run(args []string) error {
 	if err := play(layer); err != nil {
 		return err
 	}
+	if err := report(home); err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "dsh: open http://%s/?token=stubtoken\n", ln.Addr())
+	if os.Getenv("DSH_STUBDSH_SILENT") == "" {
+		fmt.Fprintf(os.Stderr, "dsh: open http://%s/?token=stubtoken\n", ln.Addr())
+	}
 	return http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, "<!doctype html><title>stub dsh</title><main id=\"main\">stub</main>")
 	}))
+}
+
+// report starts the sleeping child and writes the home and its pid to
+// DSH_STUBDSH_REPORT.
+func report(home string) error {
+	path := os.Getenv("DSH_STUBDSH_REPORT")
+	if path == "" {
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	child := exec.Command(self, "sleep")
+	if err := child.Start(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(fmt.Sprintf("%s\n%d\n", home, child.Process.Pid)), 0o600)
 }
 
 // play writes DSH_STUBDSH_PLAY request files into the layer's requests directory.

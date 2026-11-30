@@ -1,15 +1,12 @@
 // The dsh stream script (ui/assets, C68; architecture.md F5, §5.4).
 //
-// It opens the page's one stream on EventSource -- /sessions/{sid}/live for a
-// page that shows a session, /events for any other -- applies each event's
-// out-of-band fragments through htmx, and shows the connection in #ui-state as
-// one of eight states: connecting, live, reconnecting, stalled, parked, reset,
-// offline, stopped.
-//
-// Its reconnect plan is the shell's data-reconnect-delays and -give-up
+// It opens the page's one EventSource (/sessions/{sid}/live on a session page,
+// else /events), applies each event's out-of-band fragments through htmx and
+// shows the connection in #ui-state: connecting, live, reconnecting, stalled,
+// parked, reset, offline or stopped. Its reconnect plan is the shell's
 // (assets.ReconnectPlan), counting attempts that delivered no event; once spent
-// it is stalled until "try again" makes one attempt. No code or HTML is made
-// from strings; no build step (NG-M3-1).
+// it is stalled until "try again". No code or HTML is made from strings; no
+// build step (NG-M3-1).
 (() => {
   'use strict';
 
@@ -32,10 +29,9 @@
     .filter((n) => Number.isFinite(n) && n >= 0);
   const declared = parseInt(ui.dataset.reconnectGiveUp || '', 10);
   const giveUp = Number.isFinite(declared) && declared >= 0 ? Math.min(declared, delays.length) : delays.length;
-  // A refused stream (429, 503) waits the plan's longest delay, which covers any
-  // Retry-After host.web gives a stream (operator decision retry-after-eventsource):
-  // EventSource exposes no status or header, so a refusal is read from the
-  // request's resource timing (refused, below).
+  // A refused stream (429, 503) waits the plan's longest delay, covering any
+  // Retry-After (operator decision retry-after-eventsource); EventSource shows no
+  // status, so a refusal is read from resource timing (refused, below).
   const longest = delays.length ? Math.max(...delays) : 0;
   const session = body.dataset.session || '';
   const tab = tabId();
@@ -52,6 +48,7 @@
   let pendingReset = false; // #main could not be refetched; the next stream retries
   let resetGen = 0; // the reset in flight; an older one's answer is dropped
   let resetAbort = null;
+  let held = []; // region frames waiting on a reset
 
   function tabId() {
     try {
@@ -105,6 +102,7 @@
     clearTimeout(timer);
     waiting = null;
     resetGen++;
+    held = [];
     if (resetAbort) {
       resetAbort.abort();
       resetAbort = null;
@@ -148,7 +146,11 @@
       src.addEventListener(name, (e) => {
         if (es === src) {
           seen(e);
-          apply(e.data, name === 'shell');
+          if (pendingReset && name !== 'session') {
+            held.push([e.data, name]);
+          } else {
+            apply(e.data, name === 'shell');
+          }
         }
       });
     }
@@ -166,8 +168,9 @@
     });
   }
 
+  // An event with no id (a region) keeps the cursor; a reset's empty id clears it.
   function seen(e) {
-    if (session) {
+    if (session && (e.lastEventId || e.type === 'reset')) {
       lastId = e.lastEventId || '';
     }
     if (!pendingReset) {
@@ -311,13 +314,11 @@
     }
   }
 
-  // reset refetches #main: the stream could not resume from this page's cursor.
-  // The composer keeps its unsent text. Only the latest reset of the open stream
-  // may touch #main: a newer reset or a closed stream aborts the fetch, and an
-  // answer that still arrives is dropped before any change. A refetch that fails,
-  // in the network or while applied, leaves #main stale, so it is never shown
-  // live: the stream is dropped and counted as a failed attempt, and the next
-  // stream that opens refetches again (stalled once the plan is spent).
+  // reset refetches #main (the stream could not resume from the page's cursor),
+  // keeping unsent text; region frames wait in held. Only the open stream's latest
+  // reset applies: a newer one or a close aborts it. A failed refetch leaves #main
+  // stale: the stream is dropped as a failed attempt and the next one refetches
+  // (stalled once the plan is spent).
   function reset() {
     const src = es;
     const gen = ++resetGen;
@@ -359,6 +360,7 @@
           resetAbort = null;
           pendingReset = false;
           retries = 0;
+          held.splice(0).forEach(([h, n]) => apply(h, n === 'shell'));
           show('live');
         }
       })

@@ -648,8 +648,16 @@ var (
 // stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
-		_, err := io.WriteString(w, p.Main.String())
-		return err
+		// What replaces #main (a reset's refetch): the view and the region beneath it.
+		written := &afterWrite{}
+		below := s.RenderRegion(ctx, rq, RegionMain, Scope{Session: p.Session, Cursor: p.Cursor, written: written}, ui.SafeHTML{})
+		if _, err := io.WriteString(w, p.Main.String()+below.String()); err != nil {
+			return err
+		}
+		if !web.AfterDelivery(ctx, written.run) {
+			written.run()
+		}
+		return nil
 	}
 	if rq.Tab == "" {
 		rq.Tab = s.tabID()

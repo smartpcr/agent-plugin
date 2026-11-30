@@ -120,12 +120,13 @@ func (r *Routes) SetTabs(t Tabs) {
 	r.tabs.Store(&t)
 }
 
-// Layout writes p as one complete document for env; ui.shell installs it. It
-// must write nothing when it fails.
+// Layout writes p as one complete document for env; ui.shell installs it. For
+// an htmx request (env.Partial) it writes only what replaces #main. It must
+// write nothing when it fails.
 type Layout func(ctx context.Context, w io.Writer, env ui.Req, p ui.Page) error
 
 // SetLayout installs the page layout every Page route's full navigation is drawn
-// through (M3-C-4); an htmx request still gets only the route's fragment. nil
+// through (M3-C-4); an htmx request gets the layout's #main content. nil
 // removes it, and a Page route then answers its fragment alone.
 func (r *Routes) SetLayout(l Layout) {
 	if l == nil {
@@ -802,10 +803,12 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		html, err := v.render(env)
 		body := html.String()
 		var d *delivery
-		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page && !env.Partial {
+		if l := r.layout.Load(); err == nil && l != nil && e.route.Kind == Page {
 			p := v.page
 			p.Main = html
-			env.Tab = rq.pageTab()
+			if !env.Partial {
+				env.Tab = rq.pageTab()
+			}
 			var b bytes.Buffer
 			var lctx context.Context
 			lctx, d = withDelivery(rq.ctx)
