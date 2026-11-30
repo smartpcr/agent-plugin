@@ -318,6 +318,15 @@ func (g *grantRig) recheckDenied(t *testing.T) {
 		return
 	}
 	if !t.Failed() {
+		// A scenario's last step only requires its write to ask, so that
+		// turn waits on the approval; deny it so the turn can end, and its
+		// file joins the ones that must stay absent.
+		for _, a := range g.approvals(t, g.tabA) {
+			if a.State == "pending" {
+				g.decide(t, g.tabA, a, "denied")
+				g.denied = append(g.denied, g.last)
+			}
+		}
 		g.settle(t)
 	}
 	for _, path := range g.denied {
