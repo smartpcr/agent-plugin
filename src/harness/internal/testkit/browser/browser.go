@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	cdpbrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/inspector"
 	cdplog "github.com/chromedp/cdproto/log"
@@ -545,6 +546,23 @@ func (b *Browser) SetViewport(width, height int64) error {
 	return chromedp.Do(b.ctx, chromedp.EmulateViewport(width, height))
 }
 
+// SetOffline takes b's page off the network or back on, as a person pulling
+// the cable does: every request fails while offline, and navigator.onLine and
+// the window's offline and online events follow.
+func (b *Browser) SetOffline(offline bool) error {
+	return chromedp.Do(b.ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		rule := []*network.Conditions{{Offline: offline, DownloadThroughput: -1, UploadThroughput: -1}}
+		if !offline {
+			rule = []*network.Conditions{}
+		}
+		if _, err := cdp.Call(ctx, t, network.EmulateNetworkConditionsByRule, network.EmulateNetworkConditionsByRuleParams{MatchedNetworkConditions: rule}); err != nil {
+			return err
+		}
+		_, err := cdp.Call(ctx, t, network.OverrideNetworkState, network.OverrideNetworkStateParams{Offline: offline, DownloadThroughput: -1, UploadThroughput: -1})
+		return err
+	}))
+}
+
 // NewTab opens another page in b's browser, sharing its profile (cookies,
 // cache), with a recorder of its own. Closing the tab leaves b running;
 // closing b ends every tab.
@@ -561,6 +579,45 @@ func (b *Browser) NewTab() (*Browser, error) {
 
 // Reload reloads the page.
 func (b *Browser) Reload() error { return chromedp.Do(b.ctx, chromedp.Reload()) }
+
+// Minimize minimizes b's window, as a person leaving a tab for another does:
+// the page is hidden and loses focus. Headless Chromium gives every tab a
+// window of its own and keeps each focused, so bringing another tab to the
+// front takes focus from none. The tab is activated first: a page focused only
+// by typing into it (SendKeys) keeps its focus through a minimize otherwise.
+func (b *Browser) Minimize() error {
+	if _, err := chromedp.Call(b.ctx, page.BringToFront, cdp.Empty{}); err != nil {
+		return err
+	}
+	return b.windowState(cdpbrowser.WindowStateMinimized)
+}
+
+// BringToFront restores b's window and activates its tab, as a person
+// returning to the tab does: a page that was hidden or unfocused is shown and
+// gains focus (the window's focus event fires).
+func (b *Browser) BringToFront() error {
+	if err := b.windowState(cdpbrowser.WindowStateNormal); err != nil {
+		return err
+	}
+	_, err := chromedp.Call(b.ctx, page.BringToFront, cdp.Empty{})
+	return err
+}
+
+// windowState sets the state of the window that holds b's tab.
+func (b *Browser) windowState(s cdpbrowser.WindowState) error {
+	c := chromedp.FromContext(b.ctx)
+	if c == nil || c.Target == nil {
+		return errors.New("browser: the tab has no target")
+	}
+	w, err := chromedp.Call(b.ctx, cdpbrowser.GetWindowForTarget, cdpbrowser.GetWindowForTargetParams{TargetID: c.Target.TargetID})
+	if err != nil {
+		return fmt.Errorf("browser: the tab's window: %w", err)
+	}
+	if _, err := chromedp.Call(b.ctx, cdpbrowser.SetWindowBounds, cdpbrowser.SetWindowBoundsParams{WindowID: w.WindowID, Bounds: &cdpbrowser.Bounds{WindowState: s}}); err != nil {
+		return fmt.Errorf("browser: set the window %s: %w", s, err)
+	}
+	return nil
+}
 
 // History is the page's navigation history, oldest first.
 func (b *Browser) History() ([]string, error) {

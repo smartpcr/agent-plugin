@@ -202,6 +202,37 @@ func TestPassedScenarioGetsAHomeWorkspaceAndBuildOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestBuiltRecordsTheBinaryItNames(t *testing.T) {
+	p := report(t)
+	t.Setenv(BinEnv, "")
+	bin := filepath.Join(t.TempDir(), "dsh-tagged")
+	if err := os.WriteFile(bin, []byte("binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("tagged", func(t *testing.T) {
+		if got := Built(t, bin); got != bin {
+			t.Errorf("Built = %s, want %s", got, bin)
+		}
+	})
+	// sha256("binary")
+	const sum = "9a3a45d01531a20e89ac6ae10b0b0beb0492acd7216a368aa062d1a5fecaf9cd"
+	if row := one(t, p); row.Result != Passed || row.Build != sum {
+		t.Errorf("row = %+v, want passed with build %s", row, sum)
+	}
+}
+
+func TestBuiltThatIsNotAFileFails(t *testing.T) {
+	p := report(t)
+	var r *recorder
+	t.Run("directory", func(t *testing.T) {
+		r = &recorder{TB: t}
+		r.run(func() { Built(r, t.TempDir()) })
+	})
+	if row := one(t, p); len(r.failures) != 1 || row.Result != Failed || row.Build != "" {
+		t.Errorf("a directory as the binary: failures %q, row %+v; want one failure and a failed row with no build", r.failures, row)
+	}
+}
+
 func TestBinThatIsNotAFileFails(t *testing.T) {
 	p := report(t)
 	t.Setenv(BinEnv, t.TempDir())
