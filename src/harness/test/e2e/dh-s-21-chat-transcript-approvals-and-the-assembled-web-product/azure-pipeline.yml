@@ -53,6 +53,13 @@
 #                   `dsh web --port 0 --no-open` on a temp home prints its link
 #                   only after readiness, and an immediate GET through it is the
 #                   shell page (TC-14s). No browser. Runs under -race.
+#   keyless_browser_lane Stage 4.13: keyless browser lane -- web.Start over the
+#                   stub dsh and stub page fails on UnusedRecordings only and
+#                   never skips (TC-15s); the testhook dsh with the replay model
+#                   in the hosted image's preinstalled Chrome (DSH_BROWSER):
+#                   send, approve once, reload, same transcript, no tripwire
+#                   (TC-16s); harness-browser-lane.yml carries no secret against
+#                   browser-lane.golden. No secret, no model key.
 #   guarded_two_process_web_scenarios Stage 4.14: DH-E-BOOT-2 (TC-18b) natively on
 #                   this checkout's testhook dsh build (web A and B on one shared
 #                   profile, headless C on another, on one temp home), DH-E-HUMAN-2
@@ -485,6 +492,53 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)
           artifact: e2e-dh-s-21-assembled-web-product-$(image)
+
+  - job: keyless_browser_lane
+    displayName: DH-S-21 keyless browser lane
+    timeoutInMinutes: 45
+    variables:
+      - name: SUITE
+        value: '^TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_keyless_browser_lane$'
+    strategy:
+      matrix:
+        linux:
+          image: ubuntu-latest
+        windows:
+          image: windows-latest
+    pool:
+      vmImage: $(image)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: |
+          if [ "$(Agent.OS)" = "Windows_NT" ]; then
+            chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+            test -f "$chrome"
+          else
+            chrome="$(command -v google-chrome || command -v google-chrome-stable)"
+            "$chrome" --version
+          fi
+          echo "##vso[task.setvariable variable=DSH_BROWSER]$chrome"
+        displayName: Export the preinstalled Chrome as DSH_BROWSER
+      - bash: |
+          set -o pipefail
+          log="$(Build.ArtifactStagingDirectory)/dh-s-21-keyless-browser-lane.txt"
+          echo "commit $(Build.SourceVersion)" | tee "$log"
+          go -C src/harness test -tags e2e -count=1 -v -timeout 40m -run "$SUITE" ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+          for s in Harness_over_stubs Keyless_chat_round_trip Lane_carries_no_secret; do
+            grep -qF -- "--- PASS: TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_keyless_browser_lane/$s " "$log" \
+              || { echo "$s did not pass"; exit 1; }
+          done
+          sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF -- '3 scenarios (3 passed)' || { echo "expected exactly 3 passing scenarios"; exit 1; }
+        displayName: Keyless browser lane (must run and pass)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-dh-s-21-keyless-browser-lane-$(image)
 
   - job: guarded_two_process_web_scenarios
     displayName: DH-S-21 guarded two-process web scenarios
