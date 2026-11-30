@@ -144,12 +144,12 @@ pattern (a missing input fails the scenario naming the variable; it never skips)
 | `DSH_SCENARIO_STORAGE1_LAYER`, `_LONG_PROMPT`, `_LIST` | layer template over `{workspace}`, `{route}`, `{model}`; long task; command template over `{home}`, `{bin}` printing `workspace=<id>` lines and `session=<id> workspace=<id> archive=<state>` lines (`archive=none` when unarchived) (plan Stage 2.11: the scenario drives A's C64 routes over HTTP and runs B as `dsh headless` itself, replacing the `_WEB`, `_ADD`, `_CREATE`, `_RUN`, `_PROMPT`, `_ARCHIVE`, `_ARCHIVE_STOP`, `_UNARCHIVE`, `_STOP`, `_REQUESTS` templates) | DH-E-STORAGE-1 | Exported by `harness-gate guarded` with `DSH_SCENARIO_WEB_ARGS` and `DSH_SCENARIO_CLAUDE_CODE_MODEL`; unset fails naming the variable |
 | `DSH_SCENARIO_HUMAN2_*` (`_SDK`, `_WEB`, `_HEADLESS`, `_TERMINAL`, `_LOG`, `_BOUND`) | command templates over `{home}` (new, plan Stage 4.14; committed in `tools/harness-gate/inputs/guarded-dh-s-21.env` as `dsh-scenario-driver human2-sdk`/`human2-web`/`human2-log` verbs and `$DSH_BIN headless` lines); `_SDK` also takes `{workspace}` and `{marks}` (scratch paths) and `{route}`, `{model}` (claude-code, `DSH_SCENARIO_CLAUDE_CODE_MODEL`) and writes the home's layers: that route, the testhook tool `testkit_mark` whose body appends its call id to `{marks}`, and `tools.testkit-ask` before it; `_HEADLESS` also takes `{workspace}`; `_WEB` prints the answer's status and interaction code; `_LOG` prints the session's approval decisions (a body ran exactly when `{marks}` holds its call), `_BOUND` is each wait's bound (a Go duration) | DH-E-HUMAN-2 | Required; unset records every leg `not run` naming the variable |
 | `DSH_SCENARIO_BOOT2_START`, `_HOOK`, `_HOLD`, `_KILL`, `_INSPECT`, `_REJECTION`, `_PROFILE` | templates and profile (existing; committed for M3 in `tools/harness-gate/inputs/guarded-dh-s-21.env`): `_START` provisions `{home}/testkit-control` and `{home}/config/testkit.yml` (probe1, probe2 of the testhook component `session.testkit-probe`, `testkit/probe.Bundle`, below the profile layer) and runs A, B as `dsh web --no-open --port 0` and C as `dsh headless -` on a held fifo; the testhook control each launch serves on loopback (`boot/testkit_testhook.go`) backs `_HOOK` (an edit through `config.Service.Apply`), `_INSPECT`, `_REJECTION` and `_HOLD`, reached by `curl` with the launch's token (`<pid>.token`, header `X-Dsh-Testkit-Token`; a call without it is refused 403) | DH-E-BOOT-2 | Required; `_PROFILE=web` for M3 |
-| `DSH_SCENARIO_HOST1_DRIVER`, `_BROWSERS`, `_DEFAULT`, `_ALIAS`, `_NO_OPEN` | driver, browser list, alias name (existing) | DH-E-HOST-1 | Required |
-| `DSH_SCENARIO_HOST2_ADDR`, `_NAME`, `_PAIR`, `_RENEWED`, `_PROXY`, `_PROXY_URL`, `_DIRS`, `_LAYER`, `_OPEN_IN`, `_DRIVER` | E5 inputs (existing) | DH-E-HOST-2, DH-E-API-2 | Required; absent E5 records `not run (E5 absent)` (M3-R-04) |
+| `DSH_SCENARIO_HOST1_ALIAS` | a host name resolving to 127.0.0.1 that is not a trusted host (existing). The browser is headless Chromium from `DSH_BROWSER`, and every host starts with the committed `s19NoOpen` layer (`host.launch open: false`), so no driver, browser-list, default-browser or no-open input exists | DH-E-HOST-1 | Required |
+| `DSH_SCENARIO_HOST2_ADDR`, `_NAME`, `_PAIR`, `_RENEWED`, `_PROXY`, `_PROXY_URL`, `_DIRS`, `_LAYER`, `_OPEN_IN`, `_BROWSER` | E5 inputs (existing); `_BROWSER` is the DevTools address (`ws://` or `http://host:port`) of Chromium on the second machine and fails the run if it resolves to this machine | DH-E-HOST-2, DH-E-API-2 | Required; absent E5 records `not run (E5 absent)` (M3-R-04) |
 | `DSH_SCENARIO_BOOT1_HTTP`, `_OPTIONAL`, `_LAYER`, `_BOUND`, `_CHILDREN` | inputs (existing) | DH-E-BOOT-1 | Required |
-| `DSH_SCENARIO_HUMAN6_LAYER`, `_PROMPT`, `_BOUND`, `_LIST`, `_ANSWER`, `_SEND`, `_LOG` | inputs (existing) | DH-E-HUMAN-6 | Required |
+| `DSH_SCENARIO_HUMAN6_LAYER`, `_PROMPT`, `_BOUND`, `_LOG` | inputs (existing); headless Chromium (`DSH_BROWSER`) answers the question in the page, so no list, answer or send template exists | DH-E-HUMAN-6 | Required |
 | `DSH_SCENARIO_HUMAN1_PROMPT`, `DSH_SCENARIO_HUMAN7_PROMPT` | prompts naming sibling dir `S` (new) | DH-E-HUMAN-1, DH-E-HUMAN-7 | Required |
-| `DSH_SCENARIO_BUNDLE3_PROXY`, `_PROXY_URL`, `_MODEL_HOST`, `_LAYER`, `_WEB_PROMPT` | egress recorder inputs (existing) | DH-E-BUNDLE-3 | Required |
+| `DSH_SCENARIO_BUNDLE3_PROXY`, `_PROXY_URL`, `_MODEL_HOST`, `_LAYER` | egress recorder inputs (existing); the shell-tool prompt is fixed in the scenario and headless Chromium (`DSH_BROWSER`) sends it in the web profile | DH-E-BUNDLE-3 | Required |
 | `DSH_LAB_EVIDENCE_URL` | artifact container URL | Cleanup clauses that keep a home, export or log | Artifacts stay on the machine; record names the local path |
 
 ### Gate provisioning in one table
@@ -1445,7 +1445,7 @@ its Godog feature under `src/harness/test/e2e/harness-DSH-M3/`; the run output l
 - **Scenario:** A real browser is signed in by dsh, a second dsh reuses the host, and other origins are refused
   ```gherkin
   @DH-E-HOST-1 @TC-21s @proof:service:chromium @proof:service:windows-host @venue:acceptance @evidence:no-model @browser:chromium
-  Given [binding] the built binary on the Windows desktop and on Linux under WSL; a fresh home; Chromium as the default browser (DSH_SCENARIO_HOST1_DEFAULT, DSH_SCENARIO_HOST1_BROWSERS)
+  Given [binding] the built binary on the Windows desktop and on Linux under WSL; a fresh home; headless Chromium (DSH_BROWSER) opening the links dsh prints, with every host started under a layer that sets host.launch open: false
   And a second local web server on another port serving a cross-site form and a script
   And a host name that resolves to the loopback address (DSH_SCENARIO_HOST1_ALIAS)
   When (1) dsh runs
@@ -1759,7 +1759,7 @@ of them is recorded as a separate row and never counts (M3-C-6).
   @DH-E-BUNDLE-3 @TC-24s @proof:service:model-route-claude-code @proof:service:linux-scratch-home @proof:service:chromium @venue:acceptance @evidence:real-model @browser:chromium
   Given the built binary behind a recording proxy that is the only route out (DSH_SCENARIO_BUNDLE3_PROXY); an empty home
   And [binding] the signed-in route and Chromium for the web profile (the M3 row of step 22.11)
-  When the web profile starts, one prompt using a shell tool runs (DSH_SCENARIO_BUNDLE3_WEB_PROMPT), and it stops
+  When the web profile starts, one fixed prompt using a shell tool runs (sent through headless Chromium for web), and it stops
   Then the proxy log holds requests to the model route's hosts only (DSH_SCENARIO_BUNDLE3_MODEL_HOST)
   And every asset URL in the page's resource log is loopback
   # Cleanup: delete the home; keep the proxy log on failure

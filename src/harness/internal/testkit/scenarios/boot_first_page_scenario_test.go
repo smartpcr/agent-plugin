@@ -5,7 +5,6 @@ package scenarios
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -17,9 +16,6 @@ import (
 	"time"
 )
 
-// boot1Ready finds the first page's address with its launch token in the output.
-var boot1Ready = regexp.MustCompile(`https?://[^\s"']+[?&#]token=[^\s"']+`)
-
 // TestFailedLaunchFailsLoudlyAndServingOneServes: a launch that cannot serve fails
 // loudly, and one that can serve does, ending with the UI's first page requested
 // with the launch token (areas/boot.md DH-E-BOOT-1; DH-D-BOOT-5, DH-D-BOOT-3).
@@ -29,7 +25,9 @@ var boot1Ready = regexp.MustCompile(`https?://[^\s"']+[?&#]token=[^\s"']+`)
 // a second program holding the HTTP port the profile uses and an overlay that
 // gives one optional tool entry an invalid config value, when (1) dsh launches
 // with the overlay while the port is held, (2) the port is released and it
-// launches again, (3) the UI's first page is requested with the launch token and
+// launches again, (3) the UI's first page is opened with the launch token in
+// headless Chromium (internal/testkit/browser; the preflight runs first and fails
+// the run without a browser) and
 // (4) the termination signal is sent, then in (1) the process exits 78 within the
 // start-up bound, standard error names the HTTP entry as required with the bind
 // error, names the optional entry with the overlay's file, line and column and
@@ -56,7 +54,7 @@ func TestFailedLaunchFailsLoudlyAndServingOneServes(t *testing.T) {
 		t.Fatalf("DSH_SCENARIO_BOOT1_BOUND: %v", err)
 	}
 	children := need(t, "DSH_SCENARIO_BOOT1_CHILDREN", "command printing {pid}'s live descendants")
-
+	drive := newChromium(t)
 	bin := dshBinary(t)
 	dir := t.TempDir()
 	root := filepath.Join(dir, "home")
@@ -108,10 +106,13 @@ func TestFailedLaunchFailsLoudlyAndServingOneServes(t *testing.T) {
 	if err := holder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	host = startDsh(t, nil, bin, args...)
-	page := host.waitFor(t, bound, "readiness with a launch token", boot1Ready.FindString)
+	// On a terminal of its own (the host prints a launch link only to a terminal,
+	// never to a pipe) and with s19NoOpen, so it prints the link instead of
+	// opening the system browser.
+	host = startDshOnTerminal(t, nil, bin, append(args[:len(args)-1:len(args)-1], "--layer", writeLayer(t, s19NoOpen), "web")...)
+	page := host.waitFor(t, bound, "readiness with a launch token", func(out string) string { return launchLink.FindString(plainText(out)) })
 	warnings := 0
-	for _, line := range strings.Split(host.Stderr.String(), "\n") {
+	for _, line := range strings.Split(plainText(host.Stderr.String()), "\n") {
 		if strings.Contains(strings.ToLower(line), "warn") && strings.Contains(line, optional) {
 			warnings++
 		}
@@ -120,15 +121,10 @@ func TestFailedLaunchFailsLoudlyAndServingOneServes(t *testing.T) {
 		t.Errorf("%d warnings name %s, want 1:\n%s", warnings, optional, host.Stderr.String())
 	}
 
-	// (3) The first page.
-	resp, err := http.Get(page)
-	if err != nil {
-		t.Fatalf("GET the first page: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(body) == 0 {
-		t.Errorf("GET the first page: %s with %d bytes", resp.Status, len(body))
+	// (3) The first page, opened in Chromium with the launch token.
+	first := drive.step(t, "chromium", "open", page)
+	if first.Status != http.StatusOK || !strings.Contains(drive.html(t), "<body") {
+		t.Errorf("Chromium opening the first page: %d at %s", first.Status, first.URL)
 	}
 
 	// (4) The termination signal: SIGTERM on POSIX, closing the console on Windows.

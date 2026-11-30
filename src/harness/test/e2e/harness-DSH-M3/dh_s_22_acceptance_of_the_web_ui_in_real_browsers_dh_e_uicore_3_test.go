@@ -1,0 +1,11 @@
+//go:build e2e
+
+package e2e
+
+import "testing"
+
+// TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_dh_e_uicore_3 runs dh_s_22_acceptance_of_the_web_ui_in_real_browsers_dh_e_uicore_3.feature after the DH-S-22 entry: the DH-E-UICORE-3 row
+// (impl.md step 22.6, TC-20s) bridges TestKeyboardOnlyRoundTrip of the scenario package.
+func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_dh_e_uicore_3(t *testing.T) {
+	s22Run(t, "dh_s_22_acceptance_of_the_web_ui_in_real_browsers_dh_e_uicore_3", s22Bridged(t, "DH-E-UICORE-3"))
+}

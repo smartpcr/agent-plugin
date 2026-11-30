@@ -18,51 +18,48 @@ import (
 // 4.5: authored in DH-S-15, run in DH-S-22 step 22.2): a real browser is signed in
 // by dsh, a second dsh reuses the host, and other origins are refused.
 //
-// Given the binary built from this checkout, a fresh home, each browser of the
-// list as the default in turn, a second local web server on another port serving
+// Given the binary built from this checkout, a fresh home, headless Chromium
+// (internal/testkit/browser; the preflight fails the run without one) standing in
+// for the default browser, a second local web server on another port serving
 // a page with a cross-site form and a script, and a host name resolving to
 // 127.0.0.1,
-// When (1) dsh runs; (2) the page is reloaded and the printed URL pasted into a
-// private window; (3) dsh runs again; (4) the host restarts and the page reloads;
-// (5) the second server's page submits its form and fetches a UI page, and the UI
-// is loaded through the extra host name; (6) one browser signs out; (7) the second
-// server at 127.0.0.1 records the cookies it receives,
+// When (1) dsh runs and Chromium opens the link it prints; (2) the page is
+// reloaded and the printed URL pasted into a private window; (3) dsh runs again
+// and Chromium opens the fresh link the running host prints for it; (4) the host restarts and
+// the page reloads; (5) the second server's page submits its form and fetches a
+// UI page, and the UI is loaded through the extra host name; (6) one browser
+// signs out through the page; (7) the second server at 127.0.0.1 records the
+// cookies it receives,
 // Then (1) the UI shows with no token in the address bar or history; (2) the reload
-// works and the pasted URL is refused; (3) a new tab opens on the same host, no
-// second listener exists and the second process exits zero; (4) the page loads
+// works and the pasted URL is refused; (3) the second process exits zero, the
+// running host prints a link different from the first that answers 200 on the
+// same origin, and no second listener exists; (4) the page loads
 // without a new token; (5) all three are refused with 403; (6) only that browser is
 // signed out; (7) the cookies are logged as the answer to host-telemetry.md sec. 10
 // item 2, not a pass or fail.
-// Cleanup: the hosts and servers stop and the home is deleted here; the browser's
-// site data for the origin is the driver's ("clear" is not a step). If step 5 was
-// not refused, the responses are logged.
+// Cleanup: the hosts, servers and browsers stop and the home and profiles are
+// deleted here. If step 5 was not refused, the responses are logged.
 //
-// Inputs: DSH_SCENARIO_WEB_ARGS (host_web_test.go); DSH_SCENARIO_HOST1_BROWSERS,
-// the ";"-separated browsers to run with; DSH_SCENARIO_HOST1_DEFAULT, a command over
-// {browser} making it the system default; DSH_SCENARIO_HOST1_DRIVER, the browser
-// driver (host_web_test.go browserState); DSH_SCENARIO_HOST1_ALIAS, a host name
-// that resolves to 127.0.0.1 and is not a trusted host; DSH_SCENARIO_HOST1_NO_OPEN,
-// a config layer that turns off the hand-off to the browser (host.launch open:
-// false), used for the restart of step 4.
+// Inputs: DSH_SCENARIO_WEB_ARGS (host_web_test.go); DSH_BROWSER (the preflight's
+// Chromium, else the runner's); DSH_SCENARIO_HOST1_ALIAS, a host name that
+// resolves to 127.0.0.1 and is not a trusted host. Every host starts with
+// s19NoOpen (host.launch open: false): it prints its links and Chromium opens them.
 //
 //dsh:scenario DH-E-HOST-1
 func TestBrowserSignInReuseAndOtherOrigins(t *testing.T) {
-	browsers := needList(t, "DSH_SCENARIO_HOST1_BROWSERS", "browsers to run with, ';'-separated")
-	makeDefault := need(t, "DSH_SCENARIO_HOST1_DEFAULT", "command over {browser} making it the default browser")
-	drive := newBrowserDriver(t, "DSH_SCENARIO_HOST1_DRIVER")
+	drive := newChromium(t)
 	alias := need(t, "DSH_SCENARIO_HOST1_ALIAS", "a host name resolving to 127.0.0.1")
-	noOpen := need(t, "DSH_SCENARIO_HOST1_NO_OPEN", "a layer turning off the hand-off to the browser")
+	noOpen := writeLayer(t, s19NoOpen)
 	bin := dshBinary(t)
-	for _, browser := range browsers {
+	for _, browser := range []string{"chromium"} {
 		t.Run(browser, func(t *testing.T) {
-			mustShell(t, expand(makeDefault, map[string]string{"browser": browser}))
 			root := filepath.Join(t.TempDir(), "home")
 			step := func(name, url string) browserState { return drive.step(t, browser, name, url) }
 
-			// (1) dsh hands the link to the default browser.
-			h := startWebHost(t, bin, root, nil)
+			// (1) The link dsh prints signs the browser in.
+			h := startWebHost(t, bin, root, nil, noOpen)
 			origin := h.origin()
-			first := step("current", "")
+			first := step("open", h.link)
 			if first.Status != http.StatusOK || !strings.HasPrefix(first.URL, origin) {
 				t.Fatalf("(1) the browser shows %s (%d), want the UI at %s", first.URL, first.Status, origin)
 			}
@@ -76,17 +73,22 @@ func TestBrowserSignInReuseAndOtherOrigins(t *testing.T) {
 				t.Errorf("(2) the pasted link answered %d in a private window, want it refused", s.Status)
 			}
 
-			// (3) A second dsh asks the running host to open a new tab and exits zero.
+			// (3) A second dsh asks the running host for a link and exits zero; the
+			// running host (open: false) prints a fresh link, which signs in on the
+			// same origin. The scenario opens that link itself, so the tab count
+			// proves nothing and is not checked.
 			rec := oneRecord(t, root)
-			before := step("tabs", "")
 			second := runDsh(t, time.Minute, []string{"DSH_HOME=" + root}, bin,
 				append([]string{"--home", root}, needList(t, webArgsEnv, "arguments starting a listening host")...)...)
 			if second.code != 0 {
 				t.Errorf("(3) the second dsh exited %d, want 0:\n%s%s", second.code, second.stdout, second.stderr)
 			}
-			after := step("tabs", "")
-			if len(after.Tabs) != len(before.Tabs)+1 || !strings.HasPrefix(after.Tabs[len(after.Tabs)-1], origin) {
-				t.Errorf("(3) tabs went from %v to %v, want one more on %s", before.Tabs, after.Tabs, origin)
+			next := h.nextLink(t, h.link)
+			if next == h.link {
+				t.Errorf("(3) the running host printed the used link %s again, want a fresh one", next)
+			}
+			if s := step("open", next); s.Status != http.StatusOK || !strings.HasPrefix(s.URL, origin) {
+				t.Errorf("(3) the fresh link answered %s %d, want the UI at %s", s.URL, s.Status, origin)
 			}
 			if again := oneRecord(t, root); again.PID != rec.PID || again.Origin != rec.Origin {
 				t.Errorf("(3) the runtime record changed from %+v to %+v: a second listener", rec, again)
@@ -94,7 +96,7 @@ func TestBrowserSignInReuseAndOtherOrigins(t *testing.T) {
 
 			// (4) A restart keeps the browser signed in: the session row is durable.
 			stopHost(t, h.dshHost)
-			h = startWebHost(t, bin, root, nil, writeLayer(t, noOpen))
+			h = startWebHost(t, bin, root, nil, noOpen)
 			if s := step("reload", ""); s.Status != http.StatusOK || !strings.HasPrefix(s.URL, origin) {
 				t.Errorf("(4) after the restart the reload answered %s %d, want the UI without a new token", s.URL, s.Status)
 			} else {
