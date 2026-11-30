@@ -89,6 +89,7 @@ func TestQuestionTimesOutSurvivesRestartAndIsAnsweredOnce(t *testing.T) {
 // questionAnsweredOnce is DH-E-HUMAN-6 on route r.
 func questionAnsweredOnce(t *testing.T, bin string, r clientRoute, layer, prompt, logT string, bound time.Duration) {
 	t.Helper()
+	r.evidence(t)
 	drive := newChromium(t)
 	home := filepath.Join(t.TempDir(), "home")
 	// No entry: the launcher's scrubbed environment holds no credential, and the
