@@ -84,6 +84,26 @@ func (m InboxMessage) Message() (vocab.Message, error) {
 	return vocab.RestoreMessage(m.ID, vocab.RoleUser, &src, append(blocks, vocab.TextBlock(m.Text))...)
 }
 
+// owned is m with its own Images: the inbox and its callers never share a
+// backing array, so a caller's later change cannot alter queued input whose
+// durable splice it does not match.
+func (m InboxMessage) owned() InboxMessage {
+	m.Images = slices.Clone(m.Images)
+	return m
+}
+
+// ownedAll is ms copied, each message owned.
+func ownedAll(ms []InboxMessage) []InboxMessage {
+	if ms == nil {
+		return nil
+	}
+	out := make([]InboxMessage, len(ms))
+	for i, m := range ms {
+		out[i] = m.owned()
+	}
+	return out
+}
+
 func orElse(a, b string) string {
 	if a != "" {
 		return a
@@ -273,7 +293,11 @@ type DiscardedMessage struct {
 func (b *Inbox) Discarded() []DiscardedMessage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.Clone(b.discarded)
+	out := slices.Clone(b.discarded)
+	for i := range out {
+		out[i].Message = out[i].Message.owned()
+	}
+	return out
 }
 
 // apply folds one splice; the caller holds mu or owns b.
@@ -297,7 +321,7 @@ func (b *Inbox) Wake() <-chan struct{} { return b.wake }
 func (b *Inbox) Pending(list List) []InboxMessage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.Clone(b.pending[list])
+	return ownedAll(b.pending[list])
 }
 
 // Seen is the first receipt of id, if the session ever admitted it.
@@ -374,6 +398,7 @@ func (b *Inbox) Hand(ctx context.Context, m InboxMessage, cause string, also ...
 }
 
 func (b *Inbox) admissible(m InboxMessage) (InboxMessage, error) {
+	m = m.owned()
 	if m.ID == "" {
 		m.ID = mintMessageID()
 	}
@@ -482,7 +507,7 @@ func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (InboxMessage, bool, er
 	if len(l) == 0 {
 		return InboxMessage{}, false, nil
 	}
-	m := l[0]
+	m := l[0].owned()
 	start, err := event.TurnStartType.Draft(event.TurnStart{Turn: turn})
 	if err != nil {
 		return InboxMessage{}, false, err
@@ -507,7 +532,7 @@ func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (InboxMessage, bool, er
 func (b *Inbox) ClaimStep(ctx context.Context, turn int) ([]InboxMessage, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l := slices.Clone(b.pending[ListNextStep])
+	l := ownedAll(b.pending[ListNextStep])
 	if len(l) == 0 {
 		return nil, nil
 	}
@@ -617,7 +642,7 @@ func (b *Inbox) Revise(ctx context.Context, id, text string, to List) (Receipt, 
 	if i < 0 {
 		return Receipt{}, errorf(CodeNotQueued, "message %q is not queued", id)
 	}
-	m := l[i]
+	m := l[i].owned()
 	if text != "" {
 		m.Text = text
 	}

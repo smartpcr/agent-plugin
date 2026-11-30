@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color/palette"
+	"image/gif"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -20,7 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 )
 
-func pngFile(t *testing.T, dir, name string, gray uint8) string {
+func pngBytes(t *testing.T, gray uint8) []byte {
 	t.Helper()
 	img := image.NewGray(image.Rect(0, 0, 1, 1))
 	img.Pix[0] = gray
@@ -28,8 +30,18 @@ func pngFile(t *testing.T, dir, name string, gray uint8) string {
 	if err := png.Encode(&b, img); err != nil {
 		t.Fatal(err)
 	}
+	return b.Bytes()
+}
+
+// webpBytes is a lossless 1x1 webp: its RIFF container and VP8L header.
+func webpBytes() []byte {
+	return []byte("RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00")
+}
+
+func pngFile(t *testing.T, dir, name string, gray uint8) string {
+	t.Helper()
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(path, pngBytes(t, gray), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -58,7 +70,8 @@ func TestParseAttach(t *testing.T) {
 	}
 }
 
-// E2E-G7-07: a missing file, a non-image file and a bare --attach end the run
+// E2E-G7-07: a missing file, a non-image file, an image signature without a
+// whole image (png, jpeg, gif, webp) and a bare --attach end the run
 // with status 64 and cli/usage before any route is used (the runner has no
 // route runtime, so reaching one would panic); a relative path is against the
 // scenario's workspace/ under --replay, else the launch's cwd.
@@ -68,12 +81,28 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 	if err := os.WriteFile(notes, []byte("not an image\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, words := range map[string][]string{
+	whole := pngBytes(t, 0)
+	broken := map[string][]byte{
+		"signature.png": whole[:8],
+		"truncated.png": whole[:len(whole)-16],
+		"header.jpg":    {0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 'J', 'F', 'I', 'F', 0},
+		"short.gif":     []byte("GIF89a\x01\x00\x01\x00"),
+		"cut.webp":      webpBytes()[:20],
+	}
+	words := map[string][]string{
 		"missing file": {"--attach", filepath.Join(dir, "absent.png"), "task"},
 		"not an image": {"--attach", notes, "task"},
 		"a directory":  {"--attach", dir, "task"},
 		"no value":     {"task", "--attach"},
-	} {
+	}
+	for name, data := range broken {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		words[name] = []string{"--attach", path, "task"}
+	}
+	for name, words := range words {
 		t.Run(name, func(t *testing.T) {
 			var diag syncBuf
 			r := &runner{diag: &diag, data: launch.Data{Words: words, Cwd: dir}}
@@ -87,6 +116,18 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 	}
 
 	pngFile(t, dir, "a.png", 0)
+	var g bytes.Buffer
+	if err := gif.Encode(&g, image.NewPaletted(image.Rect(0, 0, 1, 1), palette.Plan9), nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"a.gif": g.Bytes(), "a.webp": webpBytes()} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := admit(Args{Attach: []string{name}}, dir); err != nil || !bytes.Equal(got[0].data, data) {
+			t.Fatalf("admit %s: %+v, %v", name, got, err)
+		}
+	}
 	got, err := admit(Args{Attach: []string{"a.png"}}, dir)
 	if err != nil || len(got) != 1 || got[0].path != filepath.Join(dir, "a.png") || got[0].mediaType != "image/png" {
 		t.Fatalf("admit against cwd: %+v, %v", got, err)

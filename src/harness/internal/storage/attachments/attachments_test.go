@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -222,4 +223,130 @@ func TestCopyRequestImages(t *testing.T) {
 	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
 		t.Fatalf("request images %v, want the two copies only", entries)
 	}
+}
+
+// requestImage is a store holding one image, a request carrying it and an
+// empty request-images directory.
+func requestImage(t *testing.T, data string) (*attachments.Store, attachments.FileRef, vocab.Message, string) {
+	t.Helper()
+	s := newStore(t, attachments.Config{})
+	fr, err := s.SaveFile(bg, "a.png", strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := vocab.NewMessage(vocab.RoleUser, vocab.ImageBlock("image/png", fr.Ref.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "request-images")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return s, fr, m, dir
+}
+
+// wantOnly fails unless dir holds exactly the private file name with data.
+func wantOnly(t *testing.T, dir, name, data string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != name {
+		t.Fatalf("request images %v, %v; want %s only", entries, err, name)
+	}
+	path := filepath.Join(dir, name)
+	if got, err := os.ReadFile(path); err != nil || string(got) != data {
+		t.Fatalf("%s = %q, %v; want %q", name, got, err, data)
+	}
+	if err := home.CheckPrivate(path); err != nil {
+		t.Fatalf("the request image is not private: %v", err)
+	}
+}
+
+// K16: a request image is staged and then published whole. A request that
+// runs while another's copy is staged but not published sees no file, writes
+// its own, and is not undone when the first copy then fails.
+func TestCopyRequestImagesPublishesWholeFiles(t *testing.T) {
+	const data = "png bytes, published whole"
+	s, fr, m, dir := requestImage(t, data)
+	path := filepath.Join(dir, fr.Digest)
+	calls := 0
+	attachments.SetBeforePublish(t, func(tmp string) error {
+		calls++
+		if got, err := os.ReadFile(tmp); err != nil || string(got) != data {
+			t.Errorf("staged %q, %v; want the verified bytes", got, err)
+		}
+		if calls > 1 {
+			return nil
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the image is visible before it is published: %v", err)
+		}
+		if n, err := s.CopyRequestImages(bg, dir, []vocab.Message{m}); err != nil || n != 1 {
+			t.Errorf("concurrent copy = %d, %v; want 1 written", n, err)
+		}
+		return errors.New("staging failed")
+	})
+	if n, err := s.CopyRequestImages(bg, dir, []vocab.Message{m}); !herr.Has(err, home.ReasonIO) || n != 0 {
+		t.Fatalf("the failing copy = %d, %v; want home/io", n, err)
+	}
+	wantOnly(t, dir, fr.Digest, data)
+}
+
+// K16: an entry is kept only when it is the image: a truncated, altered,
+// widened or linked entry is rebuilt; a directory at the name is refused.
+func TestCopyRequestImagesRebuildsABadEntry(t *testing.T) {
+	const data = "png bytes, checked on reuse"
+	cases := map[string]func(t *testing.T, path string){
+		"truncated": func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(data[:5]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"altered": func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(strings.ToUpper(data)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"widened": func(t *testing.T, path string) {
+			f, err := home.CreatePrivateFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(data); err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+			widen.Dir(t, path)
+			if home.CheckPrivate(path) == nil {
+				t.Fatal("the entry was not widened")
+			}
+		},
+		"link": func(t *testing.T, path string) {
+			target := filepath.Join(t.TempDir(), "elsewhere")
+			if err := os.WriteFile(target, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Skipf("no symbolic links here: %v", err)
+			}
+		},
+	}
+	for name, plant := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, fr, m, dir := requestImage(t, data)
+			plant(t, filepath.Join(dir, fr.Digest))
+			if n, err := s.CopyRequestImages(bg, dir, []vocab.Message{m}); err != nil || n != 1 {
+				t.Fatalf("CopyRequestImages = %d, %v; want the entry rebuilt", n, err)
+			}
+			wantOnly(t, dir, fr.Digest, data)
+		})
+	}
+	t.Run("directory", func(t *testing.T) {
+		s, fr, m, dir := requestImage(t, data)
+		if err := os.Mkdir(filepath.Join(dir, fr.Digest), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := s.CopyRequestImages(bg, dir, []vocab.Message{m}); !herr.Has(err, blob.ReasonCorrupt) || n != 0 {
+			t.Fatalf("CopyRequestImages over a directory = %d, %v; want attachment/corrupt", n, err)
+		}
+	})
 }

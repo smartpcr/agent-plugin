@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Dir makes dir group-writable, DH-E-STORAGE-6's mode change.
+// Dir makes dir (or a file) group-writable, DH-E-STORAGE-6's mode change.
 func Dir(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.Chmod(dir, 0o770); err != nil {
