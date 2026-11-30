@@ -7,6 +7,9 @@ Feature: Sign-in, host reuse and admission in a real browser (implementation-pla
   When the harness-gate DH-S-22 entry holds, the rows go to the story's
   evidence/runs directory; before it holds (M3-DEC-1) the refusal is asserted
   and the rows go to a scratch tree, so they are never taken for evidence.
+  TC-22s runs on E5 (architecture.md sec. 5.3): the operator's second machine
+  and trusted TLS proxy when DSH_SCENARIO_HOST2_BROWSER and _PROXY are set,
+  else one provisioned here by testdata/e5/e5.sh (Linux, or WSL on Windows).
 
   Background:
     Given the browser preflight passes
@@ -20,8 +23,8 @@ Feature: Sign-in, host reuse and admission in a real browser (implementation-pla
     And after sign-out "/" answers the host's sign-in refusal
 
   Scenario: Second machine admitted only after approval
-    When the bridge runs TestSecondMachineAdmittedOnlyAfterApproval for DH-E-API-2
-    Then with E5 present the DH-E-API-2 row reads passed, and without it the row reads not run naming the absent second machine and proxy
-    When the loopback admission and forgery walks run in Chromium on this machine
-    Then a browser without admission is refused with 401 or 403 and the owner's fresh link reaches the shell
-    And a post without the form token and a post from a foreign origin both answer 403 web/forgery
+    Given E5 is the operator's second machine and trusted TLS proxy when provided, else one provisioned here as two network namespaces joined by one link
+    When TestSecondMachineAdmittedOnlyAfterApproval runs for DH-E-API-2 on E5
+    Then the DH-E-API-2 row reads passed
+    And the second machine's tokenless open is refused with 401 or 403 and the owner's link reaches the shell, on the host and behind the proxy
+    And a post from a page of another origin, cross-site and same-site, is refused 403 by the host

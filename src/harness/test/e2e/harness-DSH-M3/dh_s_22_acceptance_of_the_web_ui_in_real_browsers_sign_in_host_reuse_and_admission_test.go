@@ -3,17 +3,29 @@
 package e2e
 
 // The Stage 5.3 suite (implementation-plan Stage 5.3, impl.md step 22.2):
-// TC-21s, DH-E-HOST-1 in a real Chromium, and TC-22s, DH-E-API-2, bridged to
-// the scenario package (bridge_test.go) with the dsh this checkout builds.
-// Without E5 (no second machine or trusted TLS proxy) the DH-E-API-2 row must
-// read "not run" naming why, and the admission and forgery contract the row
-// proves is walked on this machine's loopback in Chromium instead, so the
-// suite asserts real behaviour either way and never reports a skip as a pass.
+// TC-21s, DH-E-HOST-1 in a real Chromium, and TC-22s, DH-E-API-2, with the dsh
+// this checkout builds. DH-E-API-2 runs on E5: the operator's second machine
+// and trusted TLS proxy when DSH_SCENARIO_HOST2_BROWSER and _PROXY are set
+// (bridged, bridge_test.go), else an E5 provisioned here (testdata/e5/e5.sh):
+// two network namespaces joined by a veth pair, one holding dsh, the scenario
+// and a prefix-stripping TLS proxy, the other a Chromium the scenario drives
+// over DevTools across that link. Either way the row must read passed.
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cucumber/godog"
 )
@@ -31,9 +44,14 @@ const (
 	s53Feature = "dh_s_22_acceptance_of_the_web_ui_in_real_browsers_sign_in_host_reuse_and_admission.feature"
 	s53Host1   = "DH-E-HOST-1"
 	s53API2    = "DH-E-API-2"
-	s53Walks   = "TestS19ManualWalks"
 	s53SignIn  = "TestBrowserSignInReuseAndOtherOrigins"
 	s53Admit   = "TestSecondMachineAdmittedOnlyAfterApproval"
+	// s53Chrome is the Chrome for Testing build the provisioned second machine runs.
+	s53Chrome = "158.0.8127.88"
+	// s53E5Host and s53E5Name are the provisioned host's address and the name its
+	// certificate is for (testdata/e5/layer.yaml trusts it).
+	s53E5Host = "10.9.0.1"
+	s53E5Name = "dsh-e5.test"
 )
 
 // s53Defaults are the scenario inputs a lane machine needs that have a value
@@ -44,12 +62,12 @@ var s53Defaults = map[string]string{
 	"DSH_SCENARIO_HOST1_ALIAS": "dsh-alias.localhost",
 }
 
-// s53E5 are the inputs whose absence means no E5 environment (realenv_test.go needE5).
+// s53E5 are the inputs whose presence means the operator provides E5 (realenv_test.go needE5).
 var s53E5 = []string{"DSH_SCENARIO_HOST2_BROWSER", "DSH_SCENARIO_HOST2_PROXY"}
 
 // s53Step matches one browser step the scenarios log: its name, the URL asked
 // for ("" for a reload), the URL the tab ended at and the document's status.
-var s53Step = regexp.MustCompile(`chromium (\S+) (\S*): (\S+) (\d+), \d+ tabs`)
+var s53Step = regexp.MustCompile(`(?:chromium|remote) (\S+) (\S*): (\S+) (\d+), \d+ tabs`)
 
 type s53BrowserStep struct {
 	name, asked, at string
@@ -90,7 +108,8 @@ type s53Scenario struct {
 	host1    *brgRun
 	host1Out string
 	api2     *brgRun
-	walk     string
+	api2Out  string
+	e5       string // the provisioned E5's work directory, "" when provided
 }
 
 func (s *s53Scenario) setenv(k, v string) {
@@ -305,116 +324,246 @@ func (s *s53Scenario) signedOut() error {
 	return errors.New("the DH-E-HOST-1 run never signed out")
 }
 
-func (s *s53Scenario) runAPI2() error {
-	r, _, err := s.bridge(s53API2, s53Admit)
-	s.api2 = r
-	if r == nil {
+// provideE5 is the operator's E5 when DSH_SCENARIO_HOST2_BROWSER and _PROXY are
+// set; else it provisions one here: a work directory holding testdata/e5 and a
+// fresh certificate pair for s53E5Name and s53E5Host, which e5.sh turns into the
+// two machines. Provisioning needs Linux, or WSL on Windows; without either the
+// step fails, it never skips.
+func (s *s53Scenario) provideE5() error {
+	provided := 0
+	for _, k := range s53E5 {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			provided++
+		}
+	}
+	switch provided {
+	case len(s53E5):
+		return nil
+	case 0:
+	default:
+		return fmt.Errorf("E5 is half provided: set all of %s or none", strings.Join(s53E5, ", "))
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("wsl"); err != nil {
+			return fmt.Errorf("provisioning E5 on Windows needs WSL: %w", err)
+		}
+	} else if runtime.GOOS != "linux" {
+		return fmt.Errorf("provisioning E5 needs Linux or WSL, not %s; provide %s", runtime.GOOS, strings.Join(s53E5, ", "))
+	}
+	dir, err := os.MkdirTemp("", "s53-e5-")
+	if err != nil {
 		return err
+	}
+	s53T.Cleanup(func() { _ = os.RemoveAll(dir) })
+	for _, f := range []string{"e5.sh", "layer.yaml", "proxy/main.go", "proxy/go.mod"} {
+		data, err := os.ReadFile(filepath.Join("testdata", "e5", filepath.FromSlash(f)))
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), 0o755); err != nil {
+			return err
+		}
+	}
+	s.e5 = dir
+	return s53Pair(dir)
+}
+
+// s53Pair writes cert.pem and key.pem, a self-signed P-256 pair for s53E5Name
+// and s53E5Host, and spki, the base64 SHA-256 of its public key, which the
+// second machine's Chromium trusts (--ignore-certificate-errors-spki-list).
+func s53Pair(dir string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: s53E5Name},
+		DNSNames: []string{s53E5Name}, IPAddresses: []net.IP{net.ParseIP(s53E5Host)},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return err
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(spki)
+	for name, data := range map[string][]byte{
+		"cert.pem": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		"key.pem":  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}),
+		"spki":     []byte(base64.StdEncoding.EncodeToString(sum[:]) + "\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// api2Row: with E5 the row must be passed; without it the scenario must have
-// been ended by needE5, so the row reads not run naming E5 and the missing input.
-func (s *s53Scenario) api2Row() error {
-	r := s.api2
-	if r == nil {
-		return errors.New("DH-E-API-2 has not run")
+// runAPI2 runs DH-E-API-2 on E5: bridged on the operator's, else through e5.sh.
+func (s *s53Scenario) runAPI2() error {
+	var err error
+	if s.e5 == "" {
+		s.api2, s.api2Out, err = s.bridge(s53API2, s53Admit)
+	} else {
+		s.api2, s.api2Out, err = s.runE5()
 	}
-	var missing []string
-	for _, k := range s53E5 {
-		if strings.TrimSpace(os.Getenv(k)) == "" {
-			missing = append(missing, k)
-		}
-	}
-	if len(missing) == 0 {
-		if !r.passed() {
-			return fmt.Errorf("with E5 present the DH-E-API-2 row reads %q, want passed; the run's output is in %s", r.Result, r.File)
-		}
+	if s.api2 != nil && s.api2Out != "" {
 		return nil
 	}
-	if !strings.HasPrefix(r.Result, "not run (skipped: ") || !strings.Contains(r.Result, "E5 absent") ||
-		!strings.Contains(r.Result, missing[0]+" is not set") || len(r.Fails) > 0 {
-		return fmt.Errorf("without E5 (%s unset) the DH-E-API-2 row reads %q, want not run naming E5 absent and %s",
-			strings.Join(missing, ", "), r.Result, missing[0])
-	}
-	s53T.Logf("DH-E-API-2 without E5: %s (row %s)", r.Result, r.Row)
-	return nil
+	return err
 }
 
-// runWalks runs DH-E-HOST-1's sign-in walk and the DH-S-19 forgery walk in
-// Chromium on the loopback host. They are not the DH-E-API-2 row (no row is
-// written for them): they prove its admission and forgery contract here.
-func (s *s53Scenario) runWalks() error {
-	if err := s.pre.require(); err != nil {
-		return err
+// runE5 runs DH-E-API-2 on the provisioned E5 and records the run as the
+// bridge does: a run file under the rows' root holding the command, the
+// environment, the verdict (brgRun.verdict), the row and the full output.
+func (s *s53Scenario) runE5() (*brgRun, string, error) {
+	if s.root == "" {
+		return nil, "", errors.New("the DH-S-22 entry must decide where the rows go first")
 	}
 	repo, err := brgRepoRoot()
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	tool, err := exec.LookPath("go")
+	harness := filepath.Join(repo, "src", "harness")
+	r := &brgRun{ID: s53API2, Test: s53Admit, Tests: []string{s53Admit}, Passes: map[string]int{},
+		Variant: brgVariant(s53API2), Env: "linux/amd64"}
+	if r.Evidence, err = brgEvidenceKind(filepath.Join(s.root, filepath.FromSlash(brgIndex)), s53API2); err != nil {
+		return nil, "", err
+	}
+	if r.Commit, _, err = brgCommit(harness); err != nil {
+		return nil, "", err
+	}
+	path := func(p string) (string, error) { return p, nil }
+	argv := []string{"bash"}
+	if runtime.GOOS == "windows" {
+		path = func(p string) (string, error) {
+			out, err := exec.Command("wsl", "-e", "wslpath", "-a", p).Output()
+			return strings.TrimSpace(string(out)), err
+		}
+		argv = []string{"wsl", "-e", "bash"}
+	}
+	dir, err := path(s.e5)
 	if err != nil {
-		return fmt.Errorf("the go tool is required: %w", err)
+		return nil, "", fmt.Errorf("the E5 work directory in WSL: %w", err)
 	}
-	tests := []string{s53SignIn, s53Walks}
+	src, err := path(harness)
+	if err != nil {
+		return nil, "", fmt.Errorf("src/harness in WSL: %w", err)
+	}
 	ctx, cancel := brgContext(s53T)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, brgArgs(brgScenarios, tests)...)
-	cmd.Dir = filepath.Join(repo, "src", "harness")
-	cmd.Env = os.Environ()
-	var stdout strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stdout
-	r := &brgRun{Test: strings.Join(tests, ","), Tests: tests, Passes: map[string]int{}}
+	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], dir+"/e5.sh")...)
+	cmd.Env = append(os.Environ(), "E5_DIR="+dir, "E5_HARNESS="+src, "E5_CHROME="+s53Chrome, "E5_TEST="+s53Admit,
+		"WSLENV="+strings.Trim(os.Getenv("WSLENV")+":E5_DIR:E5_HARNESS:E5_CHROME:E5_TEST", ":"))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	r.Exit = cmd.Run()
-	out, _ := r.read([]byte(stdout.String()))
-	s.walk = out
-	if v := r.verdict(brgScenarios, out); v != "passed" {
-		return fmt.Errorf("the loopback walks %s: %s:\n%s", r.Test, v, out)
+
+	output, evidence := r.read(stdout.Bytes())
+	r.Result = r.verdict(brgScenarios, output)
+	name := brgRunName(s53API2, r.Variant, r.Commit)
+	r.File = filepath.Join(s.root, filepath.FromSlash(brgRuns), name)
+	r.Row = fmt.Sprintf("| %s | %s | acceptance | required | %s | %s | %s | %s | evidence/runs/%s |",
+		r.ID, r.Variant, r.Evidence, r.Env, r.Commit, r.Result, name)
+	exit := "0"
+	if r.Exit != nil {
+		exit = r.Exit.Error()
+	}
+	var doc strings.Builder
+	fmt.Fprintf(&doc, "%s %s %s\n", brgStage, r.ID, r.Test)
+	fmt.Fprintf(&doc, "commit: %s\n", r.Commit)
+	fmt.Fprintf(&doc, "command: %s %s/e5.sh (provisioned E5, test/e2e/harness-DSH-M3/testdata/e5)\n", strings.Join(argv, " "), dir)
+	fmt.Fprintf(&doc, "environment: %s; windows-host %s (dsh, scenario, trusted-tls-proxy), second-machine 10.9.0.2 (Chromium %s), one veth link\n",
+		r.Env, s53E5Host, s53Chrome)
+	fmt.Fprintf(&doc, "exit: %s\nresult: %s\nrow: %s\n\nevidence:\n", exit, r.Result, r.Row)
+	for _, l := range evidence {
+		doc.WriteString(l + "\n")
+	}
+	doc.WriteString("\noutput:\n" + output)
+	if stderr.Len() > 0 {
+		doc.WriteString("\nstderr:\n" + stderr.String())
+	}
+	text := brgToken.ReplaceAllString(doc.String(), "${1}REDACTED")
+	if err := os.MkdirAll(filepath.Dir(r.File), 0o755); err != nil {
+		return r, "", err
+	}
+	if err := os.WriteFile(r.File, []byte(text), 0o644); err != nil {
+		return r, "", err
+	}
+	fmt.Println("row: " + r.Row)
+	s53T.Logf("%s %s on the provisioned E5: %s (%s)", r.ID, r.Test, r.Result, r.File)
+	return r, text, nil
+}
+
+func (s *s53Scenario) api2Row() error {
+	if s.api2 == nil {
+		return errors.New("DH-E-API-2 has not run")
+	}
+	if !s.api2.passed() {
+		return fmt.Errorf("on E5 the DH-E-API-2 row reads %q, want passed; the run's output is in %s:\n%s",
+			s.api2.Result, s.api2.File, s.api2Out)
 	}
 	return nil
 }
 
-// admitted: a browser holding no admission (a fresh profile with a used link)
-// is refused, and the owner's fresh link (launch.open) reaches the shell.
+// admitted: on two origins (the host's own and the proxy's) the second
+// machine's tokenless open in a fresh profile is refused with 401 or 403, and
+// a later open of the owner's link (launch.open) reaches the UI at that origin
+// with no token left in the address bar.
 func (s *s53Scenario) admitted() error {
-	if s.walk == "" {
-		return errors.New("the loopback walks have not run")
+	if err := s.api2Row(); err != nil {
+		return err
 	}
-	steps := s53Steps(s.walk)
-	refused := -1
+	steps := s53Steps(s.api2Out)
+	origins := map[string]bool{}
 	for i, st := range steps {
-		if st.name == "private" && strings.Contains(st.asked, "token=") && (st.status == 401 || st.status == 403) {
-			refused = i
-			break
+		if st.name != "private" || strings.Contains(st.asked, "token=") || (st.status != 401 && st.status != 403) {
+			continue
+		}
+		for _, next := range steps[i+1:] {
+			if strings.Contains(next.asked, "token=") && next.status == 200 &&
+				!strings.Contains(next.at, "token=") && s53Origin(next.at) == s53Origin(st.at) {
+				origins[s53Origin(st.at)] = true
+				break
+			}
 		}
 	}
-	if refused < 0 {
-		return fmt.Errorf("no unadmitted browser was refused with 401 or 403 in the walk:\n%s", s.walk)
+	if len(origins) < 2 {
+		return fmt.Errorf("refused then admitted on %d origins (%v), want the host's and the proxy's:\n%s", len(origins), origins, s.api2Out)
 	}
-	for _, st := range steps[refused+1:] {
-		if st.name == "private" && strings.Contains(st.asked, "token=") && st.status == 200 &&
-			!strings.Contains(st.at, "token=") && s53Origin(st.at) == s53Origin(steps[refused].at) {
-			return nil
-		}
-	}
-	return fmt.Errorf("after the refusal the owner's fresh link never reached the shell in the fresh profile:\n%s", s.walk)
+	return nil
 }
 
-var s53Forgery = []*regexp.Regexp{
-	regexp.MustCompile(`without the form token \(Chromium\): 403 web/forgery`),
-	regexp.MustCompile(`with Origin \S+ \(http\): 403 web/forgery`),
-}
-
+// forgery: each page of another origin, posted as the whole tab, ends on the
+// host's sign-out with 403 (the row's pass holds the web/forgery code it shows).
 func (s *s53Scenario) forgery() error {
-	if s.walk == "" {
-		return errors.New("the loopback walks have not run")
+	if err := s.api2Row(); err != nil {
+		return err
 	}
-	for _, re := range s53Forgery {
-		if !re.MatchString(s.walk) {
-			return fmt.Errorf("the walk shows no %q:\n%s", re.String(), s.walk)
+	pages := map[string]bool{}
+	for _, st := range s53Steps(s.api2Out) {
+		if st.name == "visit" && strings.HasSuffix(st.asked, "/top") && strings.HasSuffix(st.at, "/auth/sign-out") &&
+			st.status == 403 && s53Origin(st.asked) != s53Origin(st.at) {
+			pages[s53Origin(st.asked)] = true
 		}
+	}
+	if len(pages) < 2 {
+		return fmt.Errorf("%d pages of other origins had their post refused 403 (%v), want the cross-site and the same-site page:\n%s",
+			len(pages), pages, s.api2Out)
 	}
 	return nil
 }
@@ -435,11 +584,11 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_sign_i
 	ctx.Step(`^the printed link signed the browser in with no token left in the address bar$`, s.signedIn)
 	ctx.Step(`^the second dsh's fresh link opened the same host$`, s.sameHost)
 	ctx.Step(`^after sign-out "/" answers the host's sign-in refusal$`, s.signedOut)
-	ctx.Step(`^the bridge runs TestSecondMachineAdmittedOnlyAfterApproval for DH-E-API-2$`, s.runAPI2)
-	ctx.Step(`^with E5 present the DH-E-API-2 row reads passed, and without it the row reads not run naming the absent second machine and proxy$`, s.api2Row)
-	ctx.Step(`^the loopback admission and forgery walks run in Chromium on this machine$`, s.runWalks)
-	ctx.Step(`^a browser without admission is refused with 401 or 403 and the owner's fresh link reaches the shell$`, s.admitted)
-	ctx.Step(`^a post without the form token and a post from a foreign origin both answer 403 web/forgery$`, s.forgery)
+	ctx.Step(`^E5 is the operator's second machine and trusted TLS proxy when provided, else one provisioned here as two network namespaces joined by one link$`, s.provideE5)
+	ctx.Step(`^TestSecondMachineAdmittedOnlyAfterApproval runs for DH-E-API-2 on E5$`, s.runAPI2)
+	ctx.Step(`^the DH-E-API-2 row reads passed$`, s.api2Row)
+	ctx.Step(`^the second machine's tokenless open is refused with 401 or 403 and the owner's link reaches the shell, on the host and behind the proxy$`, s.admitted)
+	ctx.Step(`^a post from a page of another origin, cross-site and same-site, is refused 403 by the host$`, s.forgery)
 }
 
 func TestE2E_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_sign_in_host_reuse_and_admission(t *testing.T) {
