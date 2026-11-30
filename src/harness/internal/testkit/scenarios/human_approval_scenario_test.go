@@ -95,4 +95,5 @@ func TestRealModelApprovalsAndSessionGrants(t *testing.T) {
 	if live := g.grants(t, g.tabA); len(live) != 0 {
 		t.Errorf("after the restart the session lists grants %+v, want none", live)
 	}
+	g.finish(t)
 }

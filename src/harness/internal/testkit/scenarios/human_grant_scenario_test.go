@@ -80,4 +80,5 @@ func TestDirectoryGrantLifecycle(t *testing.T) {
 	if listed = g.grants(t, g.tabA); len(listed) != 0 {
 		t.Errorf("after the restart the grants panel lists %+v, want none", listed)
 	}
+	g.finish(t)
 }

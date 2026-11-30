@@ -309,38 +309,43 @@ func (g *grantRig) absent(t *testing.T, path string) {
 	}
 }
 
-// recheckDenied, at the scenario's end, waits for the last turn to end (when
-// the scenario has not already failed) and requires every denied path still
-// absent.
+// recheckDenied, in a cleanup, requires every denied path still absent; it
+// needs no host, so it runs after finish and after the hosts stop.
 func (g *grantRig) recheckDenied(t *testing.T) {
 	t.Helper()
 	if len(g.denied) == 0 {
 		return
-	}
-	if !t.Failed() {
-		// A scenario's last step only requires its write to ask, so that
-		// turn waits on the approval; deny it so the turn can end, and its
-		// file joins the ones that must stay absent.
-		for _, a := range g.approvals(t, g.tabA) {
-			if a.State == "pending" {
-				var res struct {
-					Status int    `json:"status"`
-					Body   string `json:"body"`
-				}
-				evalIn(t, g.tabA, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome=denied")), &res)
-				if res.Status/100 != 2 {
-					t.Fatalf("denying the pending approval %s answered %d: %s", a.ID, res.Status, res.Body)
-				}
-				g.denied = append(g.denied, g.last)
-			}
-		}
-		g.settle(t)
 	}
 	for _, path := range g.denied {
 		if _, err := os.Stat(path); err == nil {
 			t.Errorf("%s was written by the end of the scenario, want it absent (its write was denied)", path)
 		}
 	}
+}
+
+// finish ends a scenario while its host still runs: a scenario's last step
+// only requires its write to ask, so that turn waits on the approval; finish
+// denies it so the turn can end (its file joins the ones that must stay
+// absent), then waits for every turn to end, so a denied write the model
+// retried has had its chance to land before recheckDenied looks. It is called
+// from the scenario body, not a cleanup: restart registers the new host's stop
+// after recheckDenied, so cleanups would run against a stopped host.
+func (g *grantRig) finish(t *testing.T) {
+	t.Helper()
+	for _, a := range g.approvals(t, g.tabA) {
+		if a.State == "pending" {
+			var res struct {
+				Status int    `json:"status"`
+				Body   string `json:"body"`
+			}
+			evalIn(t, g.tabA, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome=denied")), &res)
+			if res.Status/100 != 2 {
+				t.Fatalf("denying the pending approval %s answered %d: %s", a.ID, res.Status, res.Body)
+			}
+			g.denied = append(g.denied, g.last)
+		}
+	}
+	g.settle(t)
 }
 
 // byGrant prompts a write of name in dir and requires it to run by grant with
