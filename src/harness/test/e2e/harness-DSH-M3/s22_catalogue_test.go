@@ -38,6 +38,7 @@ type s22Catalogue struct {
 	listing string
 	feature map[string][]string // id -> features tagged with it
 	what    map[string]string   // feature -> its test, or "manual"
+	pkg     map[string]string   // feature -> the package its tests run in
 	binding map[string]string   // feature -> its binding file
 }
 
@@ -91,7 +92,7 @@ func (c *s22Catalogue) list() error {
 	if err != nil {
 		return err
 	}
-	c.feature, c.what, c.binding = map[string][]string{}, map[string]string{}, map[string]string{}
+	c.feature, c.what, c.pkg, c.binding = map[string][]string{}, map[string]string{}, map[string]string{}, map[string]string{}
 	var errs []error
 	for _, f := range features {
 		data, err := os.ReadFile(f)
@@ -159,10 +160,13 @@ func (c *s22Catalogue) checkSteps(f, id string, manual bool, scenarios [][]strin
 				errs = append(errs, fmt.Errorf("%s: no step of its binding matches %q", f, s))
 			}
 			if m := s22Bridge.FindStringSubmatch(text); m != nil {
-				if m[2] != id {
-					errs = append(errs, fmt.Errorf("%s is tagged %s but bridges %s", f, id, m[2]))
+				if m[3] != id {
+					errs = append(errs, fmt.Errorf("%s is tagged %s but bridges %s", f, id, m[3]))
 				}
-				tests = append(tests, m[1])
+				if _, err := brgRoute(id, m[2]); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", f, err))
+				}
+				tests = append(tests, strings.Split(m[1], ", ")...)
 			}
 		}
 	}
@@ -175,6 +179,7 @@ func (c *s22Catalogue) checkSteps(f, id string, manual bool, scenarios [][]strin
 		errs = append(errs, fmt.Errorf("%s bridges no scenario test", f))
 	default:
 		c.what[f] = strings.Join(slices.Compact(tests), ",")
+		c.pkg[f] = brgPackageOf(id)
 	}
 	return errors.Join(errs...)
 }
@@ -216,10 +221,7 @@ func (c *s22Catalogue) eachOnce() error {
 	if err != nil {
 		return err
 	}
-	decls, err := s22Declared(filepath.Join(root, "src", "harness", "internal", "testkit", "scenarios"))
-	if err != nil {
-		return err
-	}
+	decls := map[string]map[string]string{}
 	var errs []error
 	var b strings.Builder
 	for _, id := range c.ids {
@@ -228,9 +230,19 @@ func (c *s22Catalogue) eachOnce() error {
 			errs = append(errs, fmt.Errorf("%s maps to %d features %v, want exactly one", id, len(fs), fs))
 			continue
 		}
-		state, err := s22Resolve(id, c.what[fs[0]], decls, s22Owed)
+		pkg := c.pkg[fs[0]]
+		if pkg == "" {
+			pkg = "-"
+		} else if decls[pkg] == nil {
+			d, err := s22Declared(filepath.Join(root, "src", "harness", filepath.FromSlash(pkg)), pkg == brgScenarios)
+			if err != nil {
+				return err
+			}
+			decls[pkg] = d
+		}
+		state, err := s22Resolve(id, c.what[fs[0]], decls[pkg], s22Owed)
 		errs = append(errs, err)
-		fmt.Fprintf(&b, "%s %s %s %s %s\n", id, fs[0], c.binding[fs[0]], c.what[fs[0]], state)
+		fmt.Fprintf(&b, "%s %s %s %s %s %s\n", id, fs[0], c.binding[fs[0]], pkg, c.what[fs[0]], state)
 	}
 	c.listing = b.String()
 	return errors.Join(errs...)
@@ -241,7 +253,6 @@ func (c *s22Catalogue) eachOnce() error {
 // bridge records the row `not run (no test ...)`. A row leaves this table in
 // the change that adds its test; s22Resolve refuses a row that is both.
 var s22Owed = map[string]string{
-	"DH-E-WEBAPP-5":    "Stage 5.2",
 	"DH-E-API-2":       "Stage 5.3",
 	"DH-E-API-1":       "Stage 5.5",
 	"DH-E-GOUISTACK-1": "Stage 5.5",
@@ -261,9 +272,14 @@ var s22Owed = map[string]string{
 // the line above the declaration.
 var s22ScenarioDecl = regexp.MustCompile(`(?m)^//dsh:scenario (DH-E-[A-Z0-9]+-\d+)\s*\r?\nfunc (Test\w+)\(t \*testing\.T\)`)
 
-// s22Declared maps each scenario test of dir's *_test.go files to the row id
-// of its //dsh:scenario marker.
-func s22Declared(dir string) (map[string]string, error) {
+// s22TestFunc matches a top-level test declaration.
+var s22TestFunc = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
+
+// s22Declared maps the tests of dir's *_test.go files to a row id. Marked (the
+// scenario package): only a test under a //dsh:scenario marker, to its id.
+// Unmarked (a brgPackages package, which carries no markers): every test of a
+// file the bridge's -tags scenario builds by itself, to "".
+func s22Declared(dir string, marked bool) (map[string]string, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
 		return nil, err
@@ -277,15 +293,40 @@ func s22Declared(dir string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, m := range s22ScenarioDecl.FindAllStringSubmatch(string(data), -1) {
-			decls[m[2]] = m[1]
+		if marked {
+			for _, m := range s22ScenarioDecl.FindAllStringSubmatch(string(data), -1) {
+				decls[m[2]] = m[1]
+			}
+			continue
+		}
+		if !s22BuildsUnderScenario(string(data)) {
+			continue
+		}
+		for _, m := range s22TestFunc.FindAllStringSubmatch(string(data), -1) {
+			decls[m[1]] = ""
 		}
 	}
 	return decls, nil
 }
 
+// s22BuildsUnderScenario says whether a file with this text builds under
+// exactly -tags scenario: no //go:build line, or one that is "scenario" (a
+// lanecontrol_* control file needs a tag the bridge does not set).
+func s22BuildsUnderScenario(text string) bool {
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if c, ok := strings.CutPrefix(line, "//go:build "); ok {
+			return strings.TrimSpace(c) == "scenario"
+		}
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+	}
+	return true
+}
+
 // s22Resolve says whether row id's bridged tests (what, comma-separated, or
-// "manual") exist in the scenario package under id's marker ("authored") or
+// "manual") exist in its package (under id's marker, or unmarked in a
+// brgPackages package: decls maps those to "") ("authored") or
 // are owed by a later stage ("owed:<stage>"), and refuses anything else: a
 // target that is neither declared nor owed, one declared under another row,
 // or an owed row whose test already exists.
@@ -298,12 +339,12 @@ func s22Resolve(id, what string, decls, owed map[string]string) (string, error) 
 	present := 0
 	for _, test := range strings.Split(what, ",") {
 		switch marker, ok := decls[test]; {
-		case ok && marker != id:
+		case ok && marker != "" && marker != id:
 			errs = append(errs, fmt.Errorf("%s bridges %s, which the scenario package marks //dsh:scenario %s", id, test, marker))
 		case ok:
 			present++
 		case !isOwed:
-			errs = append(errs, fmt.Errorf("%s bridges %s, which the scenario package does not declare and no later stage owes (s22Owed)", id, test))
+			errs = append(errs, fmt.Errorf("%s bridges %s, which its package does not declare and no later stage owes (s22Owed)", id, test))
 		}
 	}
 	switch {

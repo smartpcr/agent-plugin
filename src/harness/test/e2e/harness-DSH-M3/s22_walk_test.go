@@ -46,12 +46,14 @@ func TestS22ReadWalk(t *testing.T) {
 // TestS22Resolve checks that the catalogue refuses a bridged target that
 // neither exists under its row's marker nor is owed by a later stage.
 func TestS22Resolve(t *testing.T) {
-	decls := map[string]string{"TestHere": "DH-E-A-1", "TestOther": "DH-E-B-1"}
+	decls := map[string]string{"TestHere": "DH-E-A-1", "TestOther": "DH-E-B-1", "TestUnmarked": ""}
 	owed := map[string]string{"DH-E-C-1": "Stage 5.5", "DH-E-A-1": "Stage 5.6"}
 	cases := []struct {
 		id, what, want, err string
 	}{
 		{"DH-E-B-1", "TestOther", "authored", ""},
+		{"DH-E-W-1", "TestUnmarked,TestOther", "", "marks //dsh:scenario DH-E-B-1"},
+		{"DH-E-W-1", "TestUnmarked", "authored", ""},
 		{"DH-E-X-1", "manual", "manual", ""},
 		{"DH-E-C-1", "TestLater", "owed:Stage-5.5", ""},
 		{"DH-E-B-1", "TestTypo", "", "does not declare and no later stage owes"},

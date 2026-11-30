@@ -7,7 +7,13 @@ package e2e
 // scenarios live in _test.go files): runScenario drives the real toolchain
 // through os/exec, as the M2 suites do. From src/harness it runs
 //
-//	go test -tags scenario -count=1 -json -run '^<test>$' ./internal/testkit/scenarios
+//	go test -tags scenario -count=1 -json -run '^<test>$' ./<package>
+//
+// where <package> is the row's package (brgPackageOf): the scenario package,
+// or, for a row whose acceptance tests live elsewhere, the one brgPackages
+// names (DH-E-WEBAPP-5: the keyless lane's TestLane* of internal/testkit/web).
+// A row may bridge several tests of its package in one run; -run then is
+// '^(?:<a>|<b>)$' and each of them must pass exactly once.
 //
 // with this process's environment, so DSH_BROWSER and the model-route
 // variables (DSH_SCENARIO_ROUTES, DSH_SCENARIO_CLAUDE_CODE_MODEL) pass through.
@@ -49,6 +55,8 @@ const (
 	brgStage = "DH-S-22"
 	// brgScenarios is the scenario package, relative to src/harness.
 	brgScenarios = "./internal/testkit/scenarios"
+	// brgWeb is the browser-lane package, relative to src/harness.
+	brgWeb = "./internal/testkit/web"
 	// brgRuns is where run files go, relative to the repository root; the row
 	// names them relative to the record's directory.
 	brgRuns  = "docs/stories/harness-DSH-M3/evidence/runs"
@@ -70,6 +78,33 @@ var brgOSVariants = map[string]map[string]string{
 	"DH-E-BOOT-1":   {"linux": "Linux", "windows": "Windows 11"},
 }
 
+// brgPackages are the rows whose bridged tests are not in the scenario package,
+// with the package they are in (operator decision webapp5-package).
+var brgPackages = map[string]string{
+	"DH-E-WEBAPP-5": brgWeb,
+}
+
+// brgPackageOf is the package row id's tests run in, relative to src/harness.
+func brgPackageOf(id string) string {
+	if p, ok := brgPackages[id]; ok {
+		return p
+	}
+	return brgScenarios
+}
+
+// brgRoute checks that named, the package a 22.x feature names for row id
+// ("" names the scenario package), is the row's package, and returns it.
+func brgRoute(id, named string) (string, error) {
+	pkg := brgScenarios
+	if named != "" {
+		pkg = "./" + named
+	}
+	if want := brgPackageOf(id); pkg != want {
+		return "", fmt.Errorf("%s runs its tests in %s, not %s", id, want, pkg)
+	}
+	return pkg, nil
+}
+
 var brgRootFlag = flag.String("root", "", "the repository tree harness-gate entry reads before a DH-S-22 suite starts; empty is this checkout")
 
 var (
@@ -87,37 +122,57 @@ type brgBridge struct {
 	out     io.Writer
 }
 
-// brgRun is one bridged run.
+// brgRun is one bridged run of one or more tests; Test is their names joined
+// by commas.
 type brgRun struct {
 	ID, Test, Variant, Evidence, Env, Commit string
 	Result, File, Row                        string
-	Passes                                   int
+	Tests                                    []string
+	Passes                                   map[string]int
 	Fails, Skips                             []string
 	Exit                                     error
 }
 
 func (r *brgRun) passed() bool { return r.Result == "passed" }
 
-// runScenario runs test of the scenario package for the 22.x row id and returns
-// nil only when it passed; it prints the row: line either way.
-func runScenario(t testing.TB, id, test string) error {
+// runScenario runs tests of pkg (relative to src/harness; brgRoute checks it is
+// the row's) for the 22.x row id and returns nil only when every one of them
+// passed; it prints the row: line either way.
+func runScenario(t testing.TB, id, pkg string, tests ...string) error {
 	t.Helper()
 	root, err := brgRepoRoot()
 	if err != nil {
 		return err
 	}
-	b := &brgBridge{harness: filepath.Join(root, "src", "harness"), pkg: brgScenarios, root: root, out: os.Stdout}
-	_, err = b.run(t, id, test)
+	b := &brgBridge{harness: filepath.Join(root, "src", "harness"), pkg: pkg, root: root, out: os.Stdout}
+	_, err = b.run(t, id, tests...)
 	return err
+}
+
+// brgArgs is the go test command line for tests of pkg.
+func brgArgs(pkg string, tests []string) []string {
+	quoted := make([]string, len(tests))
+	for i, test := range tests {
+		quoted[i] = regexp.QuoteMeta(test)
+	}
+	run := "^" + quoted[0] + "$"
+	if len(quoted) > 1 {
+		run = "^(?:" + strings.Join(quoted, "|") + ")$"
+	}
+	return []string{"test", "-tags", "scenario", "-count=1", "-json", "-run", run, pkg}
 }
 
 func brgRepoRoot() (string, error) {
 	return filepath.Abs(filepath.Join("..", "..", "..", "..", ".."))
 }
 
-func (b *brgBridge) run(t testing.TB, id, test string) (*brgRun, error) {
+func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, error) {
 	t.Helper()
-	r := &brgRun{ID: id, Test: test, Variant: brgVariant(id), Env: runtime.GOOS + "/" + runtime.GOARCH}
+	if len(tests) == 0 {
+		return nil, fmt.Errorf("%s: the bridge needs a test to run", id)
+	}
+	test := strings.Join(tests, ",")
+	r := &brgRun{ID: id, Test: test, Tests: tests, Passes: map[string]int{}, Variant: brgVariant(id), Env: runtime.GOOS + "/" + runtime.GOARCH}
 	var err error
 	if r.Evidence, err = brgEvidenceKind(filepath.Join(b.root, filepath.FromSlash(brgIndex)), id); err != nil {
 		return nil, err
@@ -131,7 +186,7 @@ func (b *brgBridge) run(t testing.TB, id, test string) (*brgRun, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the go tool is required: %w", err)
 	}
-	args := []string{"test", "-tags", "scenario", "-count=1", "-json", "-run", "^" + regexp.QuoteMeta(test) + "$", b.pkg}
+	args := brgArgs(b.pkg, tests)
 	ctx, cancel := brgContext(t)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, args...)
@@ -211,8 +266,8 @@ func (r *brgRun) read(stream []byte) (string, []string) {
 		out.WriteString(ev.Output)
 		switch ev.Action {
 		case "pass":
-			if ev.Test == r.Test {
-				r.Passes++
+			if slices.Contains(r.Tests, ev.Test) {
+				r.Passes[ev.Test]++
 			}
 		case "fail":
 			r.Fails = append(r.Fails, ev.Test)
@@ -231,8 +286,8 @@ func (r *brgRun) read(stream []byte) (string, []string) {
 }
 
 // verdict is the row's result: passed only on exit 0 with exactly one pass of
-// the test and no fail or skip anywhere; a test that failed is failed; a skip,
-// a run that never reached the test, or a missing test is not run, with why.
+// each test and no fail or skip anywhere; a test that failed is failed; a skip,
+// a run that never reached the tests, or a missing test is not run, with why.
 func (r *brgRun) verdict(pkg, output string) string {
 	testFails := slices.DeleteFunc(slices.Clone(r.Fails), func(s string) bool { return s == "" })
 	switch {
@@ -242,10 +297,16 @@ func (r *brgRun) verdict(pkg, output string) string {
 		return "not run (skipped: " + brgCell(brgSkipReason(output, r.Skips[0])) + ")"
 	case r.Exit != nil:
 		return "not run (go test exited before " + r.Test + " ran: " + brgCell(r.Exit.Error()) + ")"
-	case r.Passes == 0:
-		return "not run (no test " + r.Test + " in " + pkg + ")"
-	case r.Passes > 1:
-		return fmt.Sprintf("failed (%s passed %d times)", r.Test, r.Passes)
+	}
+	for _, test := range r.Tests {
+		if r.Passes[test] == 0 {
+			return "not run (no test " + test + " in " + pkg + ")"
+		}
+	}
+	for _, test := range r.Tests {
+		if n := r.Passes[test]; n > 1 {
+			return fmt.Sprintf("failed (%s passed %d times)", test, n)
+		}
 	}
 	return "passed"
 }

@@ -36,9 +36,12 @@ const (
 	// The step patterns the bindings register; the catalogue matches every
 	// feature step against them, so a feature cannot drift from its binding.
 	s22PreflightRe = `^the browser preflight passes$`
-	s22BridgeRe    = `^the bridge runs (Test\w+) for ` + s22RowPattern + ` and the row reads passed$`
-	s22WalkRe      = `^the operator's Firefox walk of the checklist for ` + s22RowPattern + ` is recorded manual from (DSH_\w+)$`
-	s22SafariRe    = `^the Safari leg of ` + s22RowPattern + ` is recorded not run \(([a-z-]+)\)$`
+	// s22BridgeRe names one or more tests (comma-separated) and, for a row of
+	// brgPackages, their package: "the bridge runs TestA, TestB of
+	// internal/testkit/web for DH-E-X-1 and the row reads passed".
+	s22BridgeRe = `^the bridge runs (Test\w+(?:, Test\w+)*) (?:of (internal/testkit/\w+) )?for ` + s22RowPattern + ` and the row reads passed$`
+	s22WalkRe   = `^the operator's Firefox walk of the checklist for ` + s22RowPattern + ` is recorded manual from (DSH_\w+)$`
+	s22SafariRe = `^the Safari leg of ` + s22RowPattern + ` is recorded not run \(([a-z-]+)\)$`
 )
 
 // s22Preflight is the per-scenario preflight state.
@@ -69,19 +72,24 @@ func (p *s22Preflight) require() error {
 }
 
 // s22Bridged binds the steps of an automated 22.x feature for the row id: the
-// preflight, then runScenario for the scenario-package test the feature names.
+// preflight, then runScenario for the tests the feature names, in the row's
+// package (brgRoute).
 func s22Bridged(t testing.TB, id string) func(*godog.ScenarioContext) {
 	return func(sc *godog.ScenarioContext) {
 		p := &s22Preflight{}
 		sc.Step(s22PreflightRe, p.step(t))
-		sc.Step(s22BridgeRe, func(test, row string) error {
+		sc.Step(s22BridgeRe, func(tests, pkg, row string) error {
 			if err := p.require(); err != nil {
 				return err
 			}
 			if row != id {
 				return fmt.Errorf("this binding records %s, not %s", id, row)
 			}
-			return runScenario(t, id, test)
+			pkg, err := brgRoute(id, pkg)
+			if err != nil {
+				return err
+			}
+			return runScenario(t, id, pkg, strings.Split(tests, ", ")...)
 		})
 	}
 }

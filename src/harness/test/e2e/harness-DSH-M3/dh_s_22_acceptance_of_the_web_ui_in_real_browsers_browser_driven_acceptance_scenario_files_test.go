@@ -132,7 +132,7 @@ func (s *bafState) stepFailed(want string) error {
 
 func bafResult(r bafRun, want string) error {
 	if r.run.Result != want {
-		return fmt.Errorf("%s: the row result reads %q, want %q (exit %v, passes %d, fails %q, skips %q)",
+		return fmt.Errorf("%s: the row result reads %q, want %q (exit %v, passes %v, fails %q, skips %q)",
 			r.run.Test, r.run.Result, want, r.run.Exit, r.run.Passes, r.run.Fails, r.run.Skips)
 	}
 	return nil
