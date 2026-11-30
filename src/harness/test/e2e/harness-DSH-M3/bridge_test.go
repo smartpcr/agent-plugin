@@ -231,7 +231,7 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 	var head, body strings.Builder
 	fmt.Fprintf(&head, "%s %s %s\n", brgStage, id, test)
 	fmt.Fprintf(&head, "commit: %s (tree %s)\n", commit, tree)
-	fmt.Fprintf(&head, "command: go %s (in src/harness)\n", strings.Join(args, " "))
+	fmt.Fprintf(&head, "command: %sgo %s (in src/harness)\n", brgWrapLine(b.root, b.wrap), strings.Join(args, " "))
 	fmt.Fprintf(&head, "environment: %s; set: %s\n", r.Env, strings.Join(set, ", "))
 	body.WriteString("evidence:\n")
 	for _, l := range evidence {
@@ -249,6 +249,34 @@ func (b *brgBridge) run(t testing.TB, id string, tests ...string) (*brgRun, erro
 		return r, fmt.Errorf("%s %s: %s; the run's output is in %s", id, test, r.Bridged, r.File)
 	}
 	return r, nil
+}
+
+// brgWrapLine is the wrapper the go tool ran under (brgBridge.wrap) as it
+// prefixes the run file's command: line, followed by a space; "" when unwrapped.
+// An absolute path, alone or as a -flag=value value, is written relative to
+// root when inside it and as <base> otherwise, so no host path is recorded.
+func brgWrapLine(root string, wrap []string) string {
+	if len(wrap) == 0 {
+		return ""
+	}
+	redact := func(p string) string {
+		if !filepath.IsAbs(p) {
+			return p
+		}
+		if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+		return "<" + filepath.Base(p) + ">"
+	}
+	words := make([]string, len(wrap))
+	for i, w := range wrap {
+		if k, v, ok := strings.Cut(w, "="); ok && strings.HasPrefix(k, "-") {
+			words[i] = k + "=" + redact(v)
+			continue
+		}
+		words[i] = redact(w)
+	}
+	return strings.Join(words, " ") + " "
 }
 
 // brgPending is a held run's result until finalize records its verdict.
