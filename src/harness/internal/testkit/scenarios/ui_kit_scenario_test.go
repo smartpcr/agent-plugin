@@ -718,7 +718,8 @@ const uikit2Summary = "partial, open: emulated light/dark, scripts-blocked profi
 // list, not the system one; after (2) the <html> tag the host sends already
 // carries the choice and links the stylesheet with no script before it that
 // runs while the page is parsed (only deferred ones and the import map); every kit
-// icon's fill is its text colour; no request of any page leaves the origin;
+// icon's fill is its text colour; after (2) and (5) no cookie, localStorage or
+// sessionStorage entry names or holds the appearance; no request of any page leaves the origin;
 // and no page logged a console error or a policy violation. Cleanup: the host
 // is stopped and the home and profiles deleted; the test log keeps every
 // frame sample and look read.
@@ -892,7 +893,29 @@ func TestDarkAppearanceApplied(t *testing.T) {
 		t.Errorf("the host's page links a stylesheet: %v; scripts before it that run while it is parsed: %q", served.Sheet, served.Blocking)
 	}
 
-	// (3) A reload keeps it: the choice is the principal's, stored by the host.
+	// noClientStore fails step if the page's cookies or web storage hold an
+	// appearance key: the choice is a host preference per principal
+	// (DH-ADR-UIKIT-8), not a cookie or local state.
+	noClientStore := func(p page, step string) {
+		t.Helper()
+		var keys []string
+		p.eval(`(() => {
+			const re = /appearance|theme|text.?size|font/i;
+			const out = [];
+			for (const c of document.cookie.split(';')) { const k = c.split('=')[0].trim(); if (k && re.test(k)) out.push('cookie ' + k); }
+			for (const [n, s] of [['localStorage', localStorage], ['sessionStorage', sessionStorage]]) {
+				for (let i = 0; i < s.length; i++) { const k = s.key(i); if (re.test(k) || re.test(s.getItem(k) || '')) out.push(n + ' ' + k); }
+			}
+			return out;
+		})()`, &keys)
+		if len(keys) != 0 {
+			t.Errorf("%s: the browser stores the appearance itself: %q", step, keys)
+		}
+	}
+	noClientStore(normal, "dark")
+
+	// (3) A reload keeps it. Reload and new tab share this profile's cookies
+	// and storage, so only (5) proves the host stores the choice.
 	var marked bool
 	normal.eval(`(window.dshOld = true)`, &marked)
 	if s := drive.step(t, "chromium", "reload", ""); s.Status != 200 {
@@ -908,7 +931,8 @@ func TestDarkAppearanceApplied(t *testing.T) {
 	normal.await(15*time.Second, "the second tab's htmx and k-dialog", `window.htmx && customElements.get('k-dialog')`)
 	dark(normal, "new tab")
 
-	// (5) And a second profile of the same owner.
+	// (5) And a second profile of the same owner, which shares no cookie or
+	// storage with the first: the choice is the principal's, stored by the host.
 	drive.private = drive.start(t, "private")
 	watch(drive.private, "the second profile")
 	mustControl(t, oneRecord(t, host.home).Socket, "launch.open", map[string]any{"print": true})
@@ -918,6 +942,7 @@ func TestDarkAppearanceApplied(t *testing.T) {
 	second := page{eval: p.eval, await: p.await}
 	second.await(15*time.Second, "the second profile's htmx and k-dialog", `window.htmx && customElements.get('k-dialog')`)
 	dark(second, "second profile")
+	noClientStore(second, "second profile")
 
 	for i, tb := range append(append([]*browser.Browser(nil), drive.tabs...), drive.private) {
 		for _, r := range tb.Evidence().Requests {
