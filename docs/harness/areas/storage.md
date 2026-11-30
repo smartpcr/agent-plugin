@@ -250,6 +250,35 @@ Home layout. This area owns the layout as a whole; the first and last lines hold
 
 Kinds, for backup and cleaning: `config` is configuration; `store`, `blobs`, `spill`, `secrets` and `plugins` are data; `run` is state a restart recreates; `cache` is deletable.
 
+**Implementation note (cache layout and spill wiring, K15/K16 of DSH-M2-GAPS).** `home.Layout` has `Cache()` (`<home>/cache`) and `CacheRequestImages()` (`<home>/cache/request-images`); both are in `Dirs()`, so `home.Ensure` creates them owner-only (mode 0700; a protected owner-only DACL on Windows) and adds them to a home made before they existed. `home.Check` checks every layout directory's privacy except `spill/` (settled answer `s18-storage6-spill-refusal` A): it still requires `spill/` to exist and be a directory. The spill store checks that directory's privacy itself: `spill/local.New` refuses a widened `spill/` (group-writable, or a group ACE on Windows) with `spill/not-private` (exit status `denied`), naming the directory. So only the spill store and the items that inject it fail, while a widened `secrets/`, `cache/` or any other directory still refuses the whole home with `home/not-private`. `home.PrivateProblem` is the check both use. The release catalogue has `storage.spill` (`boot/builtin/storage.go`: a `spill/local` store over the launch's home, with fork lineage and citations from `session.store` when one is mounted, provided under `spill.Key`; config `maxAgeHours`, `maxSaveBytes`) and `storage.spill.policy` (the tool pipeline's spill seat, `spill/policy.Mount` over `spill.Key`; config `maxInlineTokens`, `imageTokenFallback`, `readTool`). No shipped profile mounts either, and each has an `optional.yml` row. `fs.tools` is in the release catalogue as the shipped `standard` preset's file-tools child. Like `agent.persona`, it has an `optional.yml` row until the shipped presets layer is mounted, and the STORAGE-6 seed layer adds it to `standard` itself (operator decision `stale-plan-constraint-standard-preset-mounting`: both stay until a later stage mounts the shipped presets). Its component looks `spill.Key` up without injecting it: with no spill store mounted before it, `read`'s footer cites no saved file.
+
+**Implementation note (attachments, request images and the STORAGE-6 seed, K15/K16 of DSH-M2-GAPS).**
+- *Status.* `dsh status` reports a refused spill store as a line `storage<TAB>spill<TAB>refused<TAB>spill/not-private: <problem>` after the host lines. In `--json` the same report is a `storage` array of `{store, state, reason, detail}`, left out when nothing is refused. The status stays the hosts' status, so a running host still exits 0. `dsh` reads this from the home on the client side, with `home.PrivateProblem` on `spill/`.
+- *`storage.attachments`.* The release catalogue has `storage.attachments` (`boot/builtin/storage.go`; config `maxFileBytes`; an `optional.yml` row, mounted by no shipped profile).
+  - It provides the attachment store over the launch's home under `attachments.Key`.
+  - It also listens outermost on `llm.StreamAround`. Before every model attempt, whether a provider or a replay serves it, `attachments.CopyRequestImages` copies each image the request carries, both image blocks and image parts of tool results, to `<home>/cache/request-images/<digest>`. Each copy is a file private to the current user. The copy is staged in a private temporary file in the same directory, verified against its blob and synced, then renamed over the digest name and published with a directory sync. A concurrent request therefore sees no file or a whole one, and a failed copy removes only its own temporary file. An entry already there is kept only if it is a private regular file of the blob's size and digest. A truncated, altered, widened or linked entry is rebuilt, and a directory at the name fails with `attachment/corrupt`. An image the blob store does not hold fails the attempt with `attachment/not-found`.
+- *`dsh headless --attach FILE`.* The flag is repeatable and keeps its order.
+  - Each file is admitted before any route or replay starts. A relative path resolves against the working directory, or against the scenario's `workspace/` under `--replay`. The file must be a readable regular file, no larger than 512 MiB, whose content is a whole PNG, JPEG, GIF or WebP image. Every format is decoded fully, with at most 2^26 pixels read from the header first: PNG, JPEG and GIF by the standard library, WebP by `golang.org/x/image/webp` (DH-LIB-SHARP). A WebP container or frame header with no decodable image data is refused. A GIF's frame headers are walked before any frame is decoded: more than 1024 frames, or frames whose pixels together exceed 2^26, are refused. The bytes that were validated are the bytes stored. A missing, unreadable, non-image, signature-only or truncated file, a flag with no value, and `--attach` with `--command` all fail with `cli/usage` (exit 64).
+  - An admitted file is saved through `storage.attachments` under its base name. A run without that item exits 1.
+  - The first user message carries the saved images as image blocks, in flag order, before the text.
+- *The DH-E-STORAGE-6 seed.* The seed lives at `src/harness/test/replay/testdata/storage6-seed/`. The replay suite classifies it as `layered`, since it has its own `layer.yml`, so the generic oracle skips it. It holds:
+  - an authored scenario whose model reads `workspace/big.txt` (56,700 bytes, over `read`'s 51,200-byte cut) and then answers
+  - `workspace/pixel.png`, a 1x1 PNG
+  - `layer.yml`, which inserts `storage.attachments`, `storage.spill` and `storage.spill.policy`, and merges the standard preset to children `fs.tools: {}` and `shellexec.tools: null`, so the preset installs usable in a release build
+
+  The seed command (`DSH_SCENARIO_STORAGE6_SEED`), run from the repository root `<root>`, is:
+
+  ```
+  dsh --home {home} --layer <root>/src/harness/test/replay/testdata/storage6-seed/layer.yml headless --replay <root>/src/harness/test/replay/testdata/storage6-seed --attach pixel.png
+  ```
+
+  It exits 0 and leaves the following in `{home}`:
+  - one file in `spill/`, which the session's durable `read` result cites
+  - one attachment (`blobs/v1/names/.../pixel.png`)
+  - one private file in `cache/request-images/`
+
+  `boot/builtin`'s `TestReleaseStorage6Seed` runs this command against a release binary.
+
 **What sharing one home requires of each store** ([DH-ADR-12](../design.md#dh-adr-12)):
 
 | Store | Requirement |

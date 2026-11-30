@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 )
 
 // maxTask bounds a task read from standard input.
@@ -102,6 +103,14 @@ func (r *runner) once(ctx context.Context) int {
 	if err != nil {
 		return r.fail(err, output.Usage)
 	}
+	files, err := admit(args, r.data.Cwd)
+	if err != nil {
+		return r.fail(err, output.Usage)
+	}
+	att, hasAtt := attachments.Key.Lookup(r.owner)
+	if len(files) > 0 && !hasAtt {
+		return r.fail(fmt.Errorf("--attach needs the %s item; add it with a layer", attachments.Key.Name()), output.Failed)
+	}
 	task := args.Task
 	var rp *replayRun
 	if args.Replay != "" {
@@ -177,6 +186,13 @@ func (r *runner) once(ctx context.Context) int {
 			return r.fail(errors.Join(err, h.Dispose(ctx)), output.Failed)
 		}
 	}
+	var images []vocab.Image
+	if len(files) > 0 {
+		if images, err = saveAttachments(ctx, att, files); err != nil {
+			end()
+			return r.fail(errors.Join(err, h.Dispose(ctx)), output.Failed)
+		}
+	}
 	var cmd *command.Result
 	if args.Command != "" {
 		res, err := r.command(ctx, a, args.Command)
@@ -189,7 +205,7 @@ func (r *runner) once(ctx context.Context) int {
 			return r.fail(errors.Join(err, h.Dispose(ctx)), status)
 		}
 		cmd = &res
-	} else if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, By: "cli", Text: task}); err != nil {
+	} else if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, By: "cli", Text: task, Images: images}); err != nil {
 		end()
 		if r.stopping(ctx) {
 			return stopped

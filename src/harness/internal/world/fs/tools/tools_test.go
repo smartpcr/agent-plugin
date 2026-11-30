@@ -73,12 +73,15 @@ type rig struct {
 // rigOptions vary the rig: wrap wraps the local provider, cfg is the tools'
 // configuration, policy mounts the real spill policy as the pipeline's seat,
 // and store, when set, gives the store the tools are mounted with (nil for
-// none) from the rig's local one.
+// none) from the rig's local one. component mounts the tools through
+// fstools.Component instead of Mount, the store provided under spill.Key first
+// (none when it is nil).
 type rigOptions struct {
-	wrap   func(fs.FS) fs.FS
-	cfg    fstools.Config
-	policy bool
-	store  func(spill.Store) spill.Store
+	wrap      func(fs.FS) fs.FS
+	cfg       fstools.Config
+	policy    bool
+	store     func(spill.Store) spill.Store
+	component bool
 }
 
 func newRig(t *testing.T) *rig { return newRigWith(t, rigOptions{}) }
@@ -138,7 +141,9 @@ func newRigWith(t *testing.T, opt rigOptions) *rig {
 	if opt.store != nil {
 		store = opt.store(sp)
 	}
-	if _, err := fstools.Mount(root, svc, o, store, opt.cfg); err != nil {
+	if opt.component {
+		mountComponent(t, root, svc, o, store, opt.cfg)
+	} else if _, err := fstools.Mount(root, svc, o, store, opt.cfg); err != nil {
 		t.Fatal(err)
 	}
 	if opt.policy {
@@ -148,6 +153,30 @@ func newRigWith(t *testing.T, opt rigOptions) *rig {
 	}
 	return &rig{t: t, ws: ws, root: root, svc: svc, st: st, spill: sp,
 		handles: map[session.ID]session.Handle{}, seqs: map[session.ID]event.Seq{}}
+}
+
+// mountComponent mounts fstools.Component over o and svc, with store provided
+// under spill.Key first when it is not nil.
+func mountComponent(t *testing.T, root *cordis.Context, svc htools.Service, o *ops.Service, store spill.Store, cfg fstools.Config) {
+	t.Helper()
+	if _, err := ops.Key.Provide(root, o); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := htools.Key.Provide(root, svc); err != nil {
+		t.Fatal(err)
+	}
+	if store != nil {
+		if _, err := spill.Key.Provide(root, store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(fstools.Component, cfg)
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // run executes one call in a new session step and returns its result and the

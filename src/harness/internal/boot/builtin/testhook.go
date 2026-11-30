@@ -24,7 +24,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
-	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
@@ -311,9 +310,6 @@ func init() {
 		// yet, over the registry above (DH-E-AGENT-3).
 		shelltools.Item(),
 		catalog.Item{Name: TestWorkdirName, Component: testWorkdir, Config: reflect.TypeFor[TestWorkdirConfig](), Provides: []string{workdir.Key.Name()}},
-		// The model-facing file tools (read, write, edit, ...), which no
-		// profile mounts yet, so a built-binary test drives edit (DH-E-FS-3).
-		fstools.Item(),
 		catalog.Item{Name: TestRouteName, Component: testRoute, Config: reflect.TypeFor[TestRouteConfig]()},
 		catalog.Item{Name: TestClaudeCodeName, Component: testClaudeCode, Config: reflect.TypeFor[TestClaudeCodeConfig]()},
 		catalog.Item{Name: TestCommandName, Component: testCommand},

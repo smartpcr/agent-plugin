@@ -85,6 +85,9 @@ require (
 	// The HTML tokenizer bluemonday sanitizes with, held at a current release so its
 	// parser fixes reach the sanitizer; the render tests parse the output with its html
 	// package (DH-T-UICONV-8); BSD-3-Clause.
+	// Image decoding for attachments (DH-LIB-SHARP): chosen by docs/harness/libs/sharp.md;
+	// its webp decoder validates a dsh headless --attach WebP file; BSD-3-Clause.
+	golang.org/x/image v0.48.0
 	golang.org/x/net v0.63.0
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.

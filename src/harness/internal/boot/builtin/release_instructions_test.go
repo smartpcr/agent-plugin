@@ -6,11 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -203,30 +206,145 @@ func TestReleaseNoInstructionFileNoBlock(t *testing.T) {
 	}
 }
 
-// K13 (shared with Stage 2.2): against the release catalogue the shipped
-// standard preset resolves persona and context.instructions, and its only
-// issues are the pre-existing unbuilt fs.tools and shellexec.tools children, so
-// a change to the shipped defaults shows here.
+// K13 and K16: against the release catalogue the shipped standard preset
+// resolves persona, context.instructions and fs.tools (in the release build
+// since Stage 2.2), and its one issue is the unbuilt shellexec.tools child, so
+// the preset is broken by default and a change to the shipped defaults shows
+// here.
 func TestReleaseStandardPresetChildren(t *testing.T) {
 	std, err := agentpreset.Shipped(agentpreset.Standard)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := standardIssues(t, std)
+	text := strings.Join(got, "\n")
+	for _, child := range []string{"persona", builtin.InstructionsName, "fs.tools"} {
+		if strings.Contains(text, "children."+child+":") {
+			t.Errorf("standard's %s child has an issue:\n%s", child, text)
+		}
+	}
+	if len(got) != 1 || !strings.Contains(text, "children.shellexec.tools:") || !strings.Contains(text, "unknown component") {
+		t.Errorf("standard's issues = %q, want exactly the unknown shellexec.tools", got)
+	}
+}
+
+// K16 (E2E-G7-08): composing the committed DH-E-STORAGE-6 seed layer over the
+// headless profile's bundles gives the standard preset entry the fs.tools child
+// and leaves it with no issue against the release catalogue, so the registry
+// installs it usable; without the layer standard has no fs.tools. The build
+// stays covered, with one optional.yml row for each storage item the layer
+// inserts, and the layer inserts nothing else.
+func TestStorage6SeedLayerMakesStandardUsable(t *testing.T) {
+	def, err := profile.Lookup(profile.Headless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundles, err := profile.BundleLayers(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("..", "..", "..", "test", "replay", "testdata", "storage6-seed", "layer.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, issues, err := profile.ParseLayer("storage6-seed", path, data)
+	if err != nil || len(issues) != 0 {
+		t.Fatalf("the seed layer: %v, %v", issues, err)
+	}
+	without := composedStandard(t, def, bundles)
+	if _, ok := without.Children["fs.tools"]; ok {
+		t.Fatalf("standard has fs.tools without the seed layer: %v", without.Children)
+	}
+	std := composedStandard(t, def, append(slices.Clone(bundles), seed))
+	if _, ok := std.Children["fs.tools"]; !ok {
+		t.Fatalf("standard with the seed layer has no fs.tools child: %v", std.Children)
+	}
+	if got := standardIssues(t, std); len(got) != 0 {
+		t.Fatalf("standard with the seed layer has issues %q, want none", got)
+	}
+
+	cat, err := builtin.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, it := range cat.Items() {
+		names = append(names, it.Name)
+	}
+	if err := profile.Coverage(names); err != nil {
+		t.Fatal(err)
+	}
+	optional, err := profile.Optional()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inserted := []string{builtin.AttachmentsName, builtin.SpillName, builtin.SpillPolicyName}
+	for _, name := range append(slices.Clone(inserted), "fs.tools") {
+		if n := countRows(optional, name); n != 1 {
+			t.Errorf("optional.yml has %d rows for %s, want 1", n, name)
+		}
+	}
+	var got []string
+	for _, op := range seed.Ops {
+		for _, e := range op.Entries {
+			got = append(got, e.Name)
+		}
+	}
+	if slices.Sort(got); !slices.Equal(got, inserted) {
+		t.Errorf("the seed layer inserts %v, want %v", got, inserted)
+	}
+}
+
+// composedStandard is the standard preset declaration of def composed from
+// layers.
+func composedStandard(t *testing.T, def profile.Definition, layers []loader.Layer) agentpreset.Declaration {
+	t.Helper()
+	tree, issues, err := profile.Compose(def, layers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bundles' merges of entries other profiles hold are issues here too;
+	// only the seed layer's own are failures.
+	for _, is := range issues {
+		if strings.Contains(fmt.Sprint(is), "storage6-seed") {
+			t.Fatalf("the seed layer composes with issue %v", is)
+		}
+	}
+	for _, e := range tree {
+		if e.ID == "preset.standard" && e.Name == "agent.preset" {
+			d, err := agentpreset.ParseDeclaration("preset.standard", e.Config, agentpreset.Standard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}
+	}
+	t.Fatal("the composed tree has no preset.standard entry")
+	return agentpreset.Declaration{}
+}
+
+// standardIssues is the static issues of decl as the default preset against the
+// release catalogue.
+func standardIssues(t *testing.T, decl agentpreset.Declaration) []string {
+	t.Helper()
 	cat, err := builtin.Catalog()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, is := range agentpreset.Validate(agentpreset.Config{Default: std.ID}, []agentpreset.Declaration{std}, cat) {
+	for _, is := range agentpreset.Validate(agentpreset.Config{Default: decl.ID}, []agentpreset.Declaration{decl}, cat) {
 		got = append(got, fmt.Sprint(is))
 	}
-	text := strings.Join(got, "\n")
-	for _, child := range []string{"persona", builtin.InstructionsName} {
-		if strings.Contains(text, "children."+child+":") {
-			t.Errorf("standard's %s child has an issue:\n%s", child, text)
+	return got
+}
+
+func countRows(rows []profile.OptionalItem, name string) int {
+	n := 0
+	for _, r := range rows {
+		if r.Name == name {
+			n++
 		}
 	}
-	if len(got) != 2 || !strings.Contains(text, "children.fs.tools:") || !strings.Contains(text, "children.shellexec.tools:") {
-		t.Errorf("standard's issues = %q, want exactly the unbuilt fs.tools and shellexec.tools", got)
-	}
+	return n
 }
