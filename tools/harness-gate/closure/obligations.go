@@ -40,6 +40,10 @@ type Obligations struct {
 	// DefaultsCite, when set, is the decision the owner-defaults rows must cite
 	// (M3-DOD-5: m3-unconfirmed-defaults).
 	DefaultsCite string
+	// BuiltAfter are the stages of the same story whose records must be built (pass
+	// ready --built, as ProofProblems judges built) before this record is (harness:DSH-M3
+	// tech-spec sec. 3.1 table (b)). Prior-story stages are the story entry's.
+	BuiltAfter []string
 }
 
 var coveragePercent = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
@@ -269,6 +273,11 @@ var m3Obligations = map[string]Obligations{
 			{"20.15", "the gallery in a Chromium-family browser, Firefox and Safari: each widget by keyboard alone, language and scheme switched, what was seen per browser"},
 		},
 		OwnerDefaults: []string{"On-screen name `dsh` with a neutral mark", "Phones best effort", "F-5 import-map hash sources"},
+		MinCoverage:   85,
+		DefaultsCite:  "m3-unconfirmed-defaults",
+		// impl.md DH-S-20 "Entry": DH-S-19 built; DH-S-14 and DH-S-6 are closed by the
+		// M3 entry, which ready and close check first (M3-DEC-1).
+		BuiltAfter: []string{"DH-S-19"},
 	},
 	"DH-S-21": {
 		Steps: []string{"21.1", "21.2", "21.3", "21.4", "21.5", "21.6", "21.7", "21.8", "21.9", "21.10", "21.11", "21.12", "21.13"},
