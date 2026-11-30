@@ -319,10 +319,18 @@ func startHeadless(ctx context.Context, path string, timeout time.Duration) (str
 }
 
 // allocatorOptions are chromedp's defaults (headless, the DevTools pipe) with
-// the binary and a fresh profile.
+// the binary and a fresh profile. With DSH_BROWSER_LOOPBACK_ONLY set, the
+// browser's proxy is a closed loopback port: Chromium never proxies loopback,
+// so the page still reaches the host, but the browser's own calls home (which
+// --disable-background-networking does not stop) cannot leave the machine; a
+// page request off loopback still reaches the request log, failed.
 func allocatorOptions(path, profile string) []chromedp.ExecAllocatorOption {
-	return append(slices.Clone(chromedp.DefaultExecAllocatorOptions[:]),
+	opts := append(slices.Clone(chromedp.DefaultExecAllocatorOptions[:]),
 		chromedp.ExecPath(path),
 		chromedp.UserDataDir(profile),
 	)
+	if os.Getenv("DSH_BROWSER_LOOPBACK_ONLY") != "" {
+		opts = append(opts, chromedp.ProxyServer("http://127.0.0.1:9"))
+	}
+	return opts
 }
