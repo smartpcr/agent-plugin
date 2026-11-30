@@ -27,6 +27,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 	"github.com/chromedp/chromedp/remote"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -468,6 +469,26 @@ func (b *Browser) Click(sel string) error {
 // SendKeys focuses the first element matching sel and types text into it.
 func (b *Browser) SendKeys(sel, text string) error {
 	return chromedp.Do(b.ctx, chromedp.SendKeys(chromedp.CSS(sel), text))
+}
+
+// The keys Press and SendKeys take, so a caller drives the keyboard without
+// importing chromedp (rule 9).
+const (
+	KeyTab        = kb.Tab
+	KeyEscape     = kb.Escape
+	KeyEnter      = kb.Enter
+	KeyArrowDown  = kb.ArrowDown
+	KeyArrowUp    = kb.ArrowUp
+	KeyArrowLeft  = kb.ArrowLeft
+	KeyArrowRight = kb.ArrowRight
+	KeyHome       = kb.Home
+	KeyEnd        = kb.End
+)
+
+// Viewport sizes the page's layout viewport to width by height CSS pixels,
+// as a desktop window of that size lays it out.
+func (b *Browser) Viewport(width, height int64) error {
+	return chromedp.Do(b.ctx, chromedp.EmulateViewport(width, height))
 }
 
 // Press types text into whatever has focus, moving focus nowhere first; it

@@ -485,6 +485,47 @@ func (c *chromium) eval(t *testing.T, expr string, out any) {
 	}
 }
 
+// press sends key (a browser.Key* or text) to whatever has focus in the
+// active tab.
+func (c *chromium) press(t *testing.T, key string) {
+	t.Helper()
+	if err := c.active(t).Press(key); err != nil {
+		t.Fatalf("pressing %q: %v", key, err)
+	}
+}
+
+// awaitTrue polls the JavaScript condition cond in the active tab until it
+// holds, failing the scenario after within; an evaluation that fails while a
+// navigation replaces the document counts as not yet.
+func (c *chromium) awaitTrue(t *testing.T, within time.Duration, what, cond string) {
+	t.Helper()
+	b := c.active(t)
+	var last error
+	for end := time.Now().Add(within); ; time.Sleep(50 * time.Millisecond) {
+		ok, err := browser.Eval[bool](b, "!!("+cond+")")
+		if err == nil && ok {
+			return
+		}
+		last = err
+		if time.Now().After(end) {
+			t.Fatalf("%s: %s did not hold within %s (last error: %v)", what, cond, within, last)
+		}
+	}
+}
+
+// Keys of the gallery scenarios (ui_kit_scenario_test.go), named so the
+// scenario file imports nothing past the standard library.
+const (
+	keyTab        = browser.KeyTab
+	keyEscape     = browser.KeyEscape
+	keyArrowDown  = browser.KeyArrowDown
+	keyArrowUp    = browser.KeyArrowUp
+	keyArrowLeft  = browser.KeyArrowLeft
+	keyArrowRight = browser.KeyArrowRight
+	keyHome       = browser.KeyHome
+	keyEnd        = browser.KeyEnd
+)
+
 // pageQuestion is one question card of a session page (ui/interaction): its
 // interaction id, asking call and state (open, pending or answered).
 type pageQuestion struct {
