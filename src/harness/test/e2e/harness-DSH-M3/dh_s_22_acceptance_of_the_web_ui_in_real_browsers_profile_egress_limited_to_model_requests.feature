@@ -12,6 +12,11 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
   scratch home is the scenario's own, on the signed-in host. Nothing skips: a
   missing sign-in or browser fails the row. When the DH-S-22 entry holds the row
   is the story's evidence; before it holds the row goes to a scratch tree.
+  The proxy sees only what is sent through it, so the suite also samples the
+  system's TCP table through the run (s510_capture_test.go): every off-loopback
+  connection of the run's process tree must be the recorder's. Chromium runs
+  with DSH_BROWSER_LOOPBACK_ONLY, a refusing proxy for all but loopback, so its
+  own calls home stay on the machine while every page request is still logged.
 
   Background:
     Given the browser preflight passes
@@ -22,6 +27,7 @@ Feature: Profile egress limited to model requests (implementation-plan Stage 5.1
     When a real-model session with one tool call runs in Chromium
     Then the DH-E-BUNDLE-3 row reads passed
     And the recorded destinations are a subset of the model route's allowed hosts
+    And no process of the run's tree connected off loopback but the recorder, to those hosts
 
   Scenario: Asset fetches stay local
     Given the same run

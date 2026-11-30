@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,7 +60,12 @@ var s510Run struct {
 	file    string // the run file's text
 	copy    string // the recorder's own copy of its log; "" when the operator provides the proxy
 	allowed []string
-	err     error
+	// The suite's own capture of the run's process tree (s510_capture_test.go).
+	conns    []s510Conn
+	samples  int
+	recorder string
+	addrs    map[netip.Addr]bool
+	err      error
 }
 
 var s510Entry struct {
@@ -223,6 +229,9 @@ func s510Provide(work string) (copyLog string, err error) {
 		"DSH_SCENARIO_BUNDLE3_LAYER":      layer,
 		"DSH_SCENARIO_BUNDLE3_MODEL_HOST": s510Hosts,
 		"DSH_SCENARIO_CLAUDE_CODE_MODEL":  s510Model,
+		// The capture judges dsh and its children; Chromium's own calls home
+		// are kept on the machine (internal/testkit/browser allocatorOptions).
+		"DSH_BROWSER_LOOPBACK_ONLY": "1",
 	} {
 		set, err := s510Setenv(k, v)
 		if err != nil {
@@ -258,7 +267,28 @@ func (s *s510Scenario) bridged() error {
 			return
 		}
 		b := &brgBridge{harness: filepath.Join(repo, "src", "harness"), pkg: brgScenarios, root: s.root, out: os.Stdout}
+		// Built before the capture starts, so the go tool has nothing left to
+		// fetch while the capture runs.
+		if err := s510Go(b.harness, nil, "test", "-tags", "scenario", "-run", "^$", brgScenarios); err != nil {
+			s510Run.err = fmt.Errorf("building the scenario package before the capture: %w", err)
+			return
+		}
+		s510Run.recorder = s510RecorderName(os.Getenv("DSH_SCENARIO_BUNDLE3_PROXY"))
+		s510Run.addrs = map[netip.Addr]bool{}
+		s510Resolve(s510Run.allowed, s510Run.addrs)
+		capture, err := s510StartCapture(uint32(os.Getpid()))
+		if err != nil {
+			s510Run.err = err
+			return
+		}
 		r, err := b.run(s510T, s510Row, s510Test)
+		conns, samples, cerr := capture.Stop()
+		s510Resolve(s510Run.allowed, s510Run.addrs)
+		s510Run.conns, s510Run.samples = conns, samples
+		if cerr != nil {
+			s510Run.err = fmt.Errorf("the egress capture stopped reading the TCP table: %w", cerr)
+			return
+		}
 		s510Run.run = r
 		if r == nil {
 			s510Run.err = fmt.Errorf("the bridge did not run %s %s: %v", s510Row, s510Test, err)
@@ -302,6 +332,9 @@ func (s *s510Scenario) rowPassed() error {
 		return errors.New("no bridged run of " + s510Test)
 	}
 	if !s.run.passed() || !strings.Contains(s510Run.file, "result: passed\n") {
+		// The run file is in a scratch tree removed with the test; keep its end.
+		lines := strings.Split(s510Run.file, "\n")
+		s510T.Logf("the end of %s:\n%s", s.run.File, strings.Join(lines[max(0, len(lines)-60):], "\n"))
 		return fmt.Errorf("%s reads %q; the run's output is in %s", s510Row, s.run.Result, s.run.File)
 	}
 	if len(s.run.Skips) > 0 {
@@ -421,6 +454,39 @@ func (s *s510Scenario) egressSubset() error {
 	return nil
 }
 
+// s510RecorderName is the image the proxy command starts: its first token,
+// quoted or not.
+func s510RecorderName(cmd string) string {
+	cmd = strings.TrimSpace(cmd)
+	if strings.HasPrefix(cmd, `"`) {
+		if end := strings.Index(cmd[1:], `"`); end >= 0 {
+			return filepath.Base(cmd[1 : end+1])
+		}
+	}
+	if f := strings.Fields(cmd); len(f) > 0 {
+		return filepath.Base(f[0])
+	}
+	return ""
+}
+
+// treeEgress is the suite's own capture's verdict on the run (s510_capture_test.go):
+// every off-loopback TCP connection of the run's process tree was the
+// recorder's, to an address of the allowed hosts.
+func (s *s510Scenario) treeEgress() error {
+	if err := s.bridged(); err != nil {
+		return err
+	}
+	if problems := s510Judge(s510Run.conns, s510Run.recorder, s510Run.allowed, s510Run.addrs); len(problems) > 0 {
+		return fmt.Errorf("the process-tree capture (%d samples): %s", s510Run.samples, strings.Join(problems, "; "))
+	}
+	var remotes []string
+	for _, c := range s510Run.conns {
+		remotes = append(remotes, c.remote.String())
+	}
+	s510T.Logf("process-tree capture: %d samples every %v; off-loopback TCP only from %s, to %v", s510Run.samples, s510Interval, s510Run.recorder, remotes)
+	return nil
+}
+
 func (s *s510Scenario) sameRun() error {
 	if err := s.provided(); err != nil {
 		return err
@@ -510,6 +576,7 @@ func InitializeScenario_dh_s_22_acceptance_of_the_web_ui_in_real_browsers_profil
 	ctx.Step(`^a real-model session with one tool call runs in Chromium$`, s.sessionRuns)
 	ctx.Step(`^the DH-E-BUNDLE-3 row reads passed$`, s.rowPassed)
 	ctx.Step(`^the recorded destinations are a subset of the model route's allowed hosts$`, s.egressSubset)
+	ctx.Step(`^no process of the run's tree connected off loopback but the recorder, to those hosts$`, s.treeEgress)
 	ctx.Step(`^the same run$`, s.sameRun)
 	ctx.Step(`^the page's resource log is read$`, s.readResourceLog)
 	ctx.Step(`^every asset URL is loopback$`, s.assetsLoopback)
