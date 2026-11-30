@@ -90,7 +90,8 @@ func (ob Obligations) builtExtras(rec *Record) []string {
 }
 
 // openListProblems are the blockers of OpenList: the section and its item and closing
-// step columns, one row per owed item naming the closing step impl.md gives it.
+// step columns, one row per owed item naming the closing step impl.md gives it, and no
+// row whose item is blank or not owed (a withdrawn, not-yet-open or mistyped item).
 func (ob Obligations) openListProblems(rec *Record) []string {
 	t := rec.OpenList
 	if !t.Present {
@@ -105,9 +106,20 @@ func (ob Obligations) openListProblems(rec *Record) []string {
 	if len(out) > 0 {
 		return out
 	}
+	owed := map[string]bool{}
+	for _, h := range ob.OpenList {
+		owed[h.ID] = true
+	}
 	rows := map[string][]Row{}
 	for _, r := range t.Rows {
-		rows[r.Get("item")] = append(rows[r.Get("item")], r)
+		switch id := r.Get("item"); {
+		case id == "":
+			out = append(out, fmt.Sprintf("a row of %s has no item; each row names one held-open item of impl.md sec. 10.3", OpenListHeading))
+		case !owed[id]:
+			out = append(out, fmt.Sprintf("open-list item %q is not held open by impl.md sec. 10.3; the open list publishes only the items still held open", id))
+		default:
+			rows[id] = append(rows[id], r)
+		}
 	}
 	for _, h := range ob.OpenList {
 		switch rs := rows[h.ID]; {
