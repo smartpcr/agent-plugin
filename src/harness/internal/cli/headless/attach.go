@@ -3,6 +3,7 @@ package headless
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -28,6 +29,10 @@ var imageTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 // maxAttachPixels bounds an attached image's width times height, checked from
 // its header before it is decoded.
 const maxAttachPixels = 1 << 26
+
+// maxGIFFrames bounds an attached GIF's frames; their pixels together are
+// bounded by maxAttachPixels.
+const maxGIFFrames = 1024
 
 // attachment is one admitted --attach file: its path, sniffed media type and
 // the bytes that were validated, which are the bytes stored.
@@ -102,11 +107,81 @@ func validImage(typ string, data []byte) error {
 		return fmt.Errorf("%dx%d pixels is outside 1..%d", cfg.Width, cfg.Height, maxAttachPixels)
 	}
 	if typ == "image/gif" {
+		// DecodeAll keeps every frame: bound them all before any is decoded.
+		if err := gifWithinBounds(data); err != nil {
+			return err
+		}
 		_, err = gif.DecodeAll(bytes.NewReader(data))
 	} else {
 		_, _, err = image.Decode(bytes.NewReader(data))
 	}
 	return err
+}
+
+// gifWithinBounds walks a GIF's blocks without decoding them and refuses more
+// than maxGIFFrames frames or frames whose pixels sum past maxAttachPixels.
+// A block that runs past the end is an error.
+func gifWithinBounds(data []byte) error {
+	if len(data) < 13 {
+		return errors.New("a truncated GIF header")
+	}
+	at := 13
+	if flags := data[10]; flags&0x80 != 0 {
+		at += 3 << (flags&7 + 1)
+	}
+	// skipSubBlocks moves past a chain of data sub-blocks and its terminator.
+	skipSubBlocks := func() error {
+		for {
+			if at >= len(data) {
+				return errors.New("a truncated GIF block")
+			}
+			n := int(data[at])
+			at += 1 + n
+			if n == 0 {
+				return nil
+			}
+		}
+	}
+	frames, pixels := 0, int64(0)
+	for {
+		if at >= len(data) {
+			return errors.New("a GIF with no trailer")
+		}
+		switch data[at] {
+		case 0x3b:
+			return nil
+		case 0x21:
+			at += 2
+			if err := skipSubBlocks(); err != nil {
+				return err
+			}
+		case 0x2c:
+			if at+10 > len(data) {
+				return errors.New("a truncated GIF frame header")
+			}
+			w := int64(binary.LittleEndian.Uint16(data[at+5:]))
+			h := int64(binary.LittleEndian.Uint16(data[at+7:]))
+			flags := data[at+9]
+			at += 10
+			if flags&0x80 != 0 {
+				at += 3 << (flags&7 + 1)
+			}
+			frames++
+			pixels += w * h
+			if frames > maxGIFFrames {
+				return fmt.Errorf("more than %d frames", maxGIFFrames)
+			}
+			if pixels > maxAttachPixels {
+				return fmt.Errorf("its frames hold more than %d pixels", maxAttachPixels)
+			}
+			at++ // LZW minimum code size
+			if err := skipSubBlocks(); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("an unknown GIF block 0x%02x", data[at])
+		}
+	}
 }
 
 // saveAttachments saves the validated bytes of each admitted file in the

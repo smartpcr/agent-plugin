@@ -3,6 +3,7 @@ package headless
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"image/color/palette"
 	"image/gif"
@@ -37,6 +38,22 @@ func pngBytes(t *testing.T, gray uint8) []byte {
 // encoded pixel.
 func webpBytes() []byte {
 	return []byte("RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00")
+}
+
+// gifFrames is a GIF with an w x h canvas and n frames covering it, each with
+// a minimal (clear, end) LZW stream: small on disk however large the frames.
+func gifFrames(w, h uint16, n int) []byte {
+	b := []byte("GIF89a")
+	b = binary.LittleEndian.AppendUint16(b, w)
+	b = binary.LittleEndian.AppendUint16(b, h)
+	b = append(b, 0x80, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff) // two-colour global table
+	for range n {
+		b = append(b, 0x2c, 0, 0, 0, 0)
+		b = binary.LittleEndian.AppendUint16(b, w)
+		b = binary.LittleEndian.AppendUint16(b, h)
+		b = append(b, 0, 2, 1, 0x44, 0)
+	}
+	return append(b, 0x3b)
 }
 
 func pngFile(t *testing.T, dir, name string, gray uint8) string {
@@ -89,6 +106,10 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 		"header.jpg":    {0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 'J', 'F', 'I', 'F', 0},
 		"short.gif":     []byte("GIF89a\x01\x00\x01\x00"),
 		"cut.webp":      webpBytes()[:len(webpBytes())-4],
+		// Frames that together hold twice maxAttachPixels, in under 60 bytes.
+		"huge.gif": gifFrames(8192, 8192, 2),
+		// One frame more than maxGIFFrames.
+		"frames.gif": gifFrames(1, 1, maxGIFFrames+1),
 		// A VP8L header naming a 1x1 picture with no encoded pixels.
 		"header.webp": []byte("RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00"),
 		// A VP8X extended header with no image frame.
@@ -125,7 +146,12 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 	if err := gif.Encode(&g, image.NewPaletted(image.Rect(0, 0, 1, 1), palette.Plan9), nil); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{"a.gif": g.Bytes(), "a.webp": webpBytes()} {
+	var anim bytes.Buffer
+	frame := image.NewPaletted(image.Rect(0, 0, 2, 2), palette.Plan9)
+	if err := gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{frame, frame, frame}, Delay: []int{0, 0, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"a.gif": g.Bytes(), "anim.gif": anim.Bytes(), "a.webp": webpBytes()} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -189,3 +215,23 @@ func TestAttachmentsStoredInOrder(t *testing.T) {
 		t.Fatalf("the task message blocks: %+v", blocks)
 	}
 }
+
+// An animated GIF is refused for its frames' total before any is decoded,
+// although its canvas alone is within maxAttachPixels; a GIF at the frame
+// limit is not refused for its count.
+func TestAttachGIFFramesBounded(t *testing.T) {
+	for data, want := range map[*[]byte]string{
+		ptr(gifFrames(8192, 8192, 2)):        "pixels",
+		ptr(gifFrames(1, 1, maxGIFFrames+1)): "frames",
+		ptr(gifFrames(8192, 8192, 2)[:30]):   "truncated",
+	} {
+		if err := validImage("image/gif", *data); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("validImage = %v, want a refusal naming %q", err, want)
+		}
+	}
+	if err := gifWithinBounds(gifFrames(1, 1, maxGIFFrames)); err != nil {
+		t.Errorf("a GIF at the frame limit: %v", err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
