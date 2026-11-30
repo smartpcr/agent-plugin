@@ -354,8 +354,7 @@
       })
       .then((snap) => {
         if (snap && current() && state === 'reset') {
-          // The snapshot supersedes held frames up to the last journal frame below
-          // its cut (bar notices); the rest apply, then the reset ends.
+          // #main's snapshot drops held tail/journal frames to the last one under its cut.
           let k = -1;
           held.forEach(([, n, id], i) => {
             if (n === 'session' && seq(id) < snap.cut) {
@@ -363,7 +362,7 @@
             }
           });
           held.splice(0).forEach(([h, n], i) => {
-            if (i > k || n === 'notice') {
+            if (i > k || (n !== 'live' && n !== 'session')) {
               apply(h, n === 'shell');
             }
           });

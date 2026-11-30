@@ -111,9 +111,12 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n")
 			case "reset-frame": // a region frame behind the reset, held until its refetch
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\nevent: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n")
-			case "reset-tail": // a live tail, then the settlement that clears it, both already in the snapshot
+			case "reset-tail": // a live tail, then the settlement that clears it, both already in the snapshot;
+				// a pending approval's baseline and a fresh nav, which it does not hold, come before them
 				_, _ = fmt.Fprint(w, "event: reset\ndata: \n\n"+
 					"event: notice\ndata: <div id=\"announce\" hx-swap-oob=\"true\">dsh-held</div>\n\n"+
+					"event: interaction\ndata: <div id=\"interactions\" hx-swap-oob=\"true\"><form data-state=\"pending\">dsh-approval</form></div>\n\n"+
+					"event: shell\ndata: <nav id=\"nav\" hx-swap-oob=\"true\">dsh-fresh-nav</nav>\n\n"+
 					"event: live\ndata: <p id=\"snap\" hx-swap-oob=\"true\">dsh-stale-tail</p>\n\n"+
 					"event: session\nid: s1:1\ndata: <p id=\"snap\" hx-swap-oob=\"true\">dsh-settled-twice</p>\n\n")
 			}
@@ -181,7 +184,7 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		j := i + strings.IndexByte(body[i:], '>') + 1
 		body = body[:j] + composer + body[j:]
 	} else if partial {
-		body = composer + snap + body
+		body = composer + snap + `<div id="interactions"></div>` + body // the seat's placeholder; the stream fills it
 	}
 	for k, v := range rec.Header() {
 		w.Header()[k] = v
@@ -562,7 +565,9 @@ func TestStreamScriptInABrowser(t *testing.T) {
 
 	// A live tail held behind a reset, then the settlement that cleared it, both
 	// below the snapshot's cut: the snapshot supersedes them, so the settled
-	// state stays and the tail does not come back; a held notice still applies.
+	// state stays and the tail does not come back. Frames for state the
+	// snapshot of #main does not hold (a notice, a pending approval's baseline
+	// in the seat's empty placeholder, the nav) still apply, though held before them.
 	t.Run("reset drops a tail the snapshot settled", func(t *testing.T) {
 		srv, f, _ := serve(t)
 		f.set("open")
@@ -576,6 +581,15 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		}
 		if v, err := b.Text("#announce"); err != nil || v != "dsh-held" {
 			t.Errorf("#announce %q (%v): the held notice was not applied", v, err)
+		}
+		if v, err := b.Text("#interactions form[data-state=pending]"); err != nil || v != "dsh-approval" {
+			t.Errorf("pending approval %q (%v): its held baseline was dropped", v, err)
+		}
+		if v, err := b.Text("#nav"); err != nil || v != "dsh-fresh-nav" {
+			t.Errorf("#nav %q (%v): the held shell frame was dropped", v, err)
+		}
+		if n := eval[int](t, b, `document.querySelectorAll('#snap').length`); n != 1 {
+			t.Errorf("%d #snap nodes, want 1", n)
 		}
 	})
 }

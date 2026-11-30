@@ -125,7 +125,7 @@ var manifest = []Row{
 	{Path: KitMenu, Hash: "d53c2f882073f0565eed1981d08b97ae2d6be626bfe388684007d91c8b99d449", Bytes: 3175, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTabs, Hash: "8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73", Bytes: 1929, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
-	{Path: Stream, Hash: "329aa5a1b766b0e6edaee71a8f1d4b6982a54e87b25516e08a2d9ef13472123b", Bytes: 16374, Source: "dsh", Version: "5", Licence: "MIT"},
+	{Path: Stream, Hash: "f41d1cb75da1d6b5e12c9473f9b14557061198805984d27708ef928bedf6a2f0", Bytes: 16328, Source: "dsh", Version: "5", Licence: "MIT"},
 	{Path: Style, Hash: "caba192755badac577fbcb995b1651fdb081f0acc03e973ce23ef0a7cd407cb2", Bytes: 16593, Source: "dsh", Version: "2", Licence: "MIT"},
 }
 
