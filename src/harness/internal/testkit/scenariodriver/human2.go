@@ -281,4 +281,3 @@ func Human2ReadLog(ctx context.Context, root, session string) (Human2Log, error)
 	}
 	return human2Fold(recs)
 }
-

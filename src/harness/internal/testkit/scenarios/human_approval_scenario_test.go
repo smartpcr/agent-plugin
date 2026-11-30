@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver"
 )
 
 // TestRealModelApprovalsAndSessionGrants: a real model's writes outside the
@@ -62,17 +63,14 @@ func TestRealModelApprovalsAndSessionGrants(t *testing.T) {
 		t.Errorf("the approval's sandbox mode is %q, want workspace-write", ask.Mode)
 	}
 	g.decide(t, g.tabA, ask, "denied")
-	card := g.card(t, ask.Call, "the rejected call's tool card")
-	if card.State != "denied" || card.Decision != "rejected" || card.Code != "approval/rejected" {
-		t.Errorf("the rejected call's card is %+v, want denied, rejected, approval/rejected", card)
-	}
+	g.card(t, ask.Call, "denied", "rejected", "approval/rejected")
 	g.absent(t, a1)
 
 	// (2) Tab B allows once; tab A's same answer finds it settled.
 	ask = g.asked(t, g.tabB, g.write(t, g.s, "human1-a.txt"))
 	g.decide(t, g.tabB, ask, "allowed-once")
-	if status, code := g.again(t, g.tabA, ask, "allowed-once"); status != http.StatusConflict || code != "interaction/settled" {
-		t.Errorf("tab A's same answer answered %d %q, want 409 interaction/settled", status, code)
+	if got := g.again(t, g.tabA, ask, "allowed-once"); got.Status != http.StatusConflict || got.Code != "interaction/settled" {
+		t.Errorf("tab A's same answer answered %+v, want 409 interaction/settled", got)
 	}
 	g.lands(t, a1)
 	d := g.decision(t, ask.Call)
@@ -276,39 +274,43 @@ func (g *grantRig) decide(t *testing.T, b *browser.Browser, a pageApproval, outc
 }
 
 // again posts outcome to approval a's form action from tab b, as a second
-// submission of a card that tab still shows, and returns status and code.
-func (g *grantRig) again(t *testing.T, b *browser.Browser, a pageApproval, outcome string) (int, string) {
+// submission of a card that tab still shows, and reads the host's answer as
+// scenariodriver.ClassifyHuman2Answer does: a settled interaction's 409 names
+// no problem code, only its localized detail, so the request asks for
+// Human2Lang and the classifier maps that detail to interaction/settled.
+func (g *grantRig) again(t *testing.T, b *browser.Browser, a pageApproval, outcome string) scenariodriver.Human2Answer {
 	t.Helper()
 	var res struct {
 		Status int    `json:"status"`
-		Code   string `json:"code"`
+		Body   string `json:"body"`
 	}
-	evalIn(t, b, fmt.Sprintf(chromiumPostProblem, jsString(a.Action), jsString("outcome="+outcome)), &res)
-	return res.Status, res.Code
+	evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome="+outcome)), &res)
+	return scenariodriver.ClassifyHuman2Answer(res.Status, res.Body)
 }
 
-// card waits until tab A shows call's tool card in a final state.
-func (g *grantRig) card(t *testing.T, call, what string) pageToolCard {
+// card waits until tab A shows call's tool card with all of state, decision
+// and code. approval/decided settles the card's state and decision before
+// tool/result brings the code, so a wait for the state alone can return a card
+// whose code has not arrived; on timeout the last card seen is named.
+func (g *grantRig) card(t *testing.T, call, state, decision, code string) pageToolCard {
 	t.Helper()
 	var got pageToolCard
-	waitUntil(t, g.bound, what, func() bool {
+	seen := false
+	deadline := time.Now().Add(g.bound)
+	for {
 		for _, c := range g.toolCards(t, g.tabA) {
-			if c.Call == call && final(c.State) {
-				got = c
-				return true
+			if c.Call == call {
+				got, seen = c, true
 			}
 		}
-		return false
-	})
-	return got
-}
-
-func final(state string) bool {
-	switch state {
-	case "finished", "failed", "denied", "cancelled", "not-started", "outcome-unknown":
-		return true
+		if seen && got.State == state && got.Decision == decision && got.Code == code {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no tool card %s %s/%s/%s within %s (last seen %+v, seen %v)", call, state, decision, code, g.bound, got, seen)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	return false
 }
 
 // lands waits until path exists.
@@ -335,19 +337,17 @@ func (g *grantRig) byGrant(t *testing.T, dir, name, grant string) {
 	before := [2]int{len(g.approvals(t, g.tabA)), len(g.approvals(t, g.tabB))}
 	path := g.write(t, dir, name)
 	g.lands(t, path)
-	var card pageToolCard
+	var call string
 	waitUntil(t, g.bound, "the tool card of the write by grant", func() bool {
 		for _, c := range g.toolCards(t, g.tabA) {
-			if final(c.State) && strings.Contains(c.Text, name) {
-				card = c
+			if strings.Contains(c.Text, name) {
+				call = c.Call
 				return true
 			}
 		}
 		return false
 	})
-	if card.Decision != "allowed-by-grant" {
-		t.Errorf("the write of %s shows decision %q, want allowed-by-grant", name, card.Decision)
-	}
+	card := g.card(t, call, "finished", "allowed-by-grant", "")
 	if d := g.decision(t, card.Call); d.Outcome != "allowed-by-grant" || d.Grant != grant {
 		t.Errorf("the write of %s was decided %+v, want allowed-by-grant by %s", name, d, grant)
 	}
@@ -474,6 +474,13 @@ func (g *grantRig) restart(t *testing.T, grace time.Duration) {
 }
 
 // chromiumApprovals lists the page's approvals (sections .ia that are not
+// chromiumPostRaw posts the form body %[3]s to %[1]s from the page with its
+// token, asking for JSON in language %[2]s, and resolves to {status, body}: the
+// raw answer scenariodriver.ClassifyHuman2Answer reads.
+const chromiumPostRaw = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
+  'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'Accept-Language': %[2]s },
+  body: %[3]s }).then(async (r) => ({ status: r.status, body: await r.text() }))`
+
 // question cards).
 const chromiumApprovals = `Array.from(document.querySelectorAll('section.ia:not(.ia-question)')).map((s) => {
   const fact = (n) => ((s.querySelector('dd[data-fact="' + n + '"]') || {}).textContent || '').trim();

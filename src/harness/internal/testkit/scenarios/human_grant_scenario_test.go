@@ -64,8 +64,8 @@ func TestDirectoryGrantLifecycle(t *testing.T) {
 	}
 	g.strips(t)
 	ended := g.log(t).Ended
-	if len(ended) != 1 || ended[0].ID != grant || ended[0].Reason != "revoked" {
-		t.Errorf("grant/ended records %+v, want one, %s revoked", ended, grant)
+	if len(ended) != 1 || ended[0].ID != grant || ended[0].Reason != "revoked" || ended[0].Principal != "owner" {
+		t.Errorf("grant/ended records %+v, want one, %s revoked by owner", ended, grant)
 	}
 
 	// (4) A third write in S prompts.

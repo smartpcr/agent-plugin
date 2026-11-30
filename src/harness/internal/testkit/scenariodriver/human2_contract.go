@@ -16,6 +16,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -207,7 +208,8 @@ type Human2Decision struct {
 type Human2Grant struct {
 	ID        string `json:"id"`
 	Principal string `json:"principal,omitempty"`
-	Channel   string `json:"channel,omitempty"`
+	// Channel is grant/created's; grant/ended names no channel.
+	Channel string `json:"channel,omitempty"`
 	// Reason is grant/ended's (revoked, session-ended, host-stopped, ...).
 	Reason string `json:"reason,omitempty"`
 }
@@ -222,36 +224,32 @@ type Human2Log struct {
 	Ended     []Human2Grant    `json:"grantsEnded"`
 }
 
-// human2Fold is Human2ReadLog over records already read.
+// human2Fold is Human2ReadLog over records already read. Each record is read
+// through its own event declaration (internal/human/approval): approval/decided
+// and grant/created name who acted as an object {principal, channel}, while
+// grant/ended's by is the principal alone, with no channel.
 func human2Fold(recs []event.Record) (Human2Log, error) {
 	l := Human2Log{Decisions: []Human2Decision{}, Created: []Human2Grant{}, Ended: []Human2Grant{}}
 	for _, r := range recs {
 		switch r.Type {
-		case "approval/decided", "grant/created", "grant/ended":
-		default:
-			continue
-		}
-		var d struct {
-			ID      string `json:"id"`
-			Call    string `json:"call"`
-			Outcome string `json:"outcome"`
-			Grant   string `json:"grant"`
-			Reason  string `json:"reason"`
-			By      struct {
-				Principal string `json:"principal"`
-				Channel   string `json:"channel"`
-			} `json:"by"`
-		}
-		if err := json.Unmarshal([]byte(r.Payload), &d); err != nil {
-			return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
-		}
-		switch r.Type {
-		case "approval/decided":
-			l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: d.Outcome, Channel: d.By.Channel, Principal: d.By.Principal, Grant: d.Grant})
-		case "grant/created":
-			l.Created = append(l.Created, Human2Grant{ID: d.ID, Principal: d.By.Principal, Channel: d.By.Channel})
-		default:
-			l.Ended = append(l.Ended, Human2Grant{ID: d.ID, Principal: d.By.Principal, Channel: d.By.Channel, Reason: d.Reason})
+		case approval.DecidedType.Name():
+			d, err := approval.DecidedType.Decode(r)
+			if err != nil {
+				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
+			}
+			l.Decisions = append(l.Decisions, Human2Decision{Call: d.Call, Outcome: string(d.Outcome), Channel: d.By.Channel, Principal: d.By.Principal, Grant: d.Grant})
+		case approval.GrantCreatedType.Name():
+			g, err := approval.GrantCreatedType.Decode(r)
+			if err != nil {
+				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
+			}
+			l.Created = append(l.Created, Human2Grant{ID: g.ID, Principal: g.By.Principal, Channel: g.By.Channel})
+		case approval.GrantEndedType.Name():
+			g, err := approval.GrantEndedType.Decode(r)
+			if err != nil {
+				return Human2Log{}, fmt.Errorf("seq %d %s: %w", r.Seq, r.Type, err)
+			}
+			l.Ended = append(l.Ended, Human2Grant{ID: g.ID, Principal: g.By, Reason: g.Reason})
 		}
 	}
 	return l, nil
