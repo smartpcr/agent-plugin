@@ -465,13 +465,6 @@ func (g *grantRig) restart(t *testing.T, grace time.Duration) {
 }
 
 // chromiumApprovals lists the page's approvals (sections .ia that are not
-// chromiumPostRaw posts the form body %[3]s to %[1]s from the page with its
-// token, asking for JSON in language %[2]s, and resolves to {status, body}: the
-// raw answer scenariodriver.ClassifyHuman2Answer reads.
-const chromiumPostRaw = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
-  'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'Accept-Language': %[2]s },
-  body: %[3]s }).then(async (r) => ({ status: r.status, body: await r.text() }))`
-
 // question cards).
 const chromiumApprovals = `Array.from(document.querySelectorAll('section.ia:not(.ia-question)')).map((s) => {
   const fact = (n) => ((s.querySelector('dd[data-fact="' + n + '"]') || {}).textContent || '').trim();
@@ -479,6 +472,13 @@ const chromiumApprovals = `Array.from(document.querySelectorAll('section.ia:not(
   return { id: s.dataset.iid, state: s.dataset.state, outcome: s.dataset.outcome || '', call: fact('call'), mode: fact('mode'),
     text: s.textContent, action: f ? f.getAttribute('action') : '' };
 })`
+
+// chromiumPostRaw posts the form body %[3]s to %[1]s from the page with its
+// token, asking for JSON in language %[2]s, and resolves to {status, body}: the
+// raw answer scenariodriver.ClassifyHuman2Answer reads.
+const chromiumPostRaw = `fetch(%[1]s, { method: 'POST', headers: { 'X-DSH-Token': ` + chromiumToken + `,
+  'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'Accept-Language': %[2]s },
+  body: %[3]s }).then(async (r) => ({ status: r.status, body: await r.text() }))`
 
 // chromiumDecide submits outcome %[2]s on approval %[1]s's card, resolving to
 // the form's action, or "" when the card shows no such button.
