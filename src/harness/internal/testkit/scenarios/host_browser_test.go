@@ -120,6 +120,21 @@ func (c *chromium) active(t *testing.T) *browser.Browser {
 	return c.tabs[len(c.tabs)-1]
 }
 
+// violations are the securitypolicyviolation events every page of the normal and
+// private windows recorded so far, each as "<directive> blocked <uri> on <page>".
+func (c *chromium) violations() []string {
+	var out []string
+	for _, b := range append(append([]*browser.Browser(nil), c.tabs...), c.private) {
+		if b == nil {
+			continue
+		}
+		for _, v := range b.Evidence().Violations {
+			out = append(out, fmt.Sprintf("%s blocked %s on %s", v.Directive, v.BlockedURI, v.DocumentURI))
+		}
+	}
+	return out
+}
+
 // html is the active tab's document as Chromium renders it.
 func (c *chromium) html(t *testing.T) string {
 	t.Helper()

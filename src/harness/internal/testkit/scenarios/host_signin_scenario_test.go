@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -153,6 +154,9 @@ func TestBrowserSignInReuseAndOtherOrigins(t *testing.T) {
 			// the browser held before, replayed outside it (checked to work first).
 			if s := step("reload", ""); s.Status != http.StatusUnauthorized && s.Status != http.StatusForbidden {
 				t.Errorf("(6) after sign-out the reload answered %d at %s, want it refused", s.Status, s.URL)
+			} else if s.Status == http.StatusUnauthorized && !strings.Contains(drive.html(t), "auth/unauthorized") {
+				// TC-21s: "/" after sign-out is the host's sign-in prompt, its 401 page.
+				t.Errorf("(6) after sign-out %s answered 401 without the sign-in prompt (auth/unauthorized)", s.URL)
 			}
 			if code := replayCookie(t, origin+"/", held); code != http.StatusUnauthorized && code != http.StatusForbidden {
 				t.Errorf("(6) the signed-out session's cookie %s still answers %d, want it refused", held.Name, code)
@@ -213,24 +217,64 @@ func startOtherOrigin(t *testing.T, target string) *otherOrigin {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	o := &otherOrigin{url: "http://" + ln.Addr().String(), port: port}
+	return serveOtherOrigin(t, ln, "http://"+ln.Addr().String(), crossPage{action: target + "/", fetch: target + "/"})
+}
+
+// crossPage is what a page of another origin does to the host: its form posts
+// to action, its script fetches fetch with credentials and, when socket is not
+// empty, opens a WebSocket to socket, leaving "open" or "refused" in
+// window.dshSocket.
+type crossPage struct{ action, fetch, socket string }
+
+// serveOtherOrigin serves p on ln, reached at base, until cleanup: / is the page
+// (its form posting into an iframe), /top the same form posted by the whole tab,
+// so the tab shows the host's answer, and /cookies records the Cookie header it
+// receives, as every path does.
+func serveOtherOrigin(t *testing.T, ln net.Listener, base string, p crossPage) *otherOrigin {
+	t.Helper()
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &otherOrigin{url: base, port: u.Port()}
+	socket := ""
+	if p.socket != "" {
+		socket = fmt.Sprintf(`window.dshSocket = "pending";
+try {
+  var ws = new WebSocket(%[1]s);
+  ws.onopen = function () { window.dshSocket = "open"; ws.close(); };
+  ws.onerror = ws.onclose = function () { if (window.dshSocket === "pending") window.dshSocket = "refused"; };
+} catch (e) { window.dshSocket = "refused"; }
+`, jsString(p.socket))
+	}
 	page := fmt.Sprintf(`<!doctype html><html><body>
 <iframe name="sink"></iframe>
-<form id="f" method="post" action="%[1]s/" target="sink"><input name="x" value="1"></form>
+<form id="f" method="post" action="%[1]s" target="sink"><input name="x" value="1"></form>
 <script>
 document.getElementById("f").submit();
-fetch("%[1]s/", {credentials: "include"}).catch(function () {});
-</script></body></html>`, target)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("content-type", "text/html")
-		_, _ = w.Write([]byte(page))
-	})
-	mux.HandleFunc("/cookies", func(w http.ResponseWriter, r *http.Request) {
+fetch(%[2]s, {credentials: "include"}).catch(function () {});
+%[3]s</script></body></html>`, p.action, jsString(p.fetch), socket)
+	top := fmt.Sprintf(`<!doctype html><html><body>
+<form id="f" method="post" action="%[1]s"><input name="x" value="1"></form>
+<script>document.getElementById("f").submit();</script></body></html>`, p.action)
+	record := func(r *http.Request) {
 		o.mu.Lock()
 		o.seen = append(o.seen, r.Header.Values("Cookie")...)
 		o.mu.Unlock()
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Header().Set("content-type", "text/html")
+		_, _ = w.Write([]byte(page))
+	})
+	mux.HandleFunc("/top", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Header().Set("content-type", "text/html")
+		_, _ = w.Write([]byte(top))
+	})
+	mux.HandleFunc("/cookies", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
 		_, _ = w.Write([]byte("recorded"))
 	})
 	srv := &http.Server{Handler: mux}
