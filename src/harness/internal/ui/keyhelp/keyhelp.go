@@ -8,6 +8,7 @@
 package keyhelp
 
 import (
+	"context"
 	"embed"
 	"html/template"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
 // Name is the catalogue name of Component.
@@ -180,7 +182,24 @@ func Route(r *keys.Registry) web.Route {
 		}}
 }
 
-// Component is ui.keyhelp: it registers Route over ui.keys' registry.
+// HeaderOrder places the keymap link in #header before the appearance menu
+// (theme.HeaderOrder 100).
+const HeaderOrder = 90
+
+// link is the header's link to the keymap page.
+type link struct{}
+
+func (link) Label() kit.Text { return kit.Msg(msg.KeyhelpTitle) }
+func (link) Href() string    { return KeymapRoutePattern }
+
+var linkView = ui.Register[link]("keyhelp/link", set)
+
+// Link is the header's plain link to the keymap page, reached by Tab and
+// followed by Enter like any link.
+func Link(rq ui.Req) (ui.SafeHTML, error) { return linkView.HTML(rq, link{}) }
+
+// Component is ui.keyhelp: it registers Route and KeymapRoute over ui.keys'
+// registry and contributes Link to #header.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	r, err := keys.Key.Get(ctx)
 	if err != nil {
@@ -190,6 +209,16 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
+	sh, err := shell.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionHeader, ID: "keyhelp.link", Order: HeaderOrder,
+		Render: func(_ context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			return Link(rq)
+		}}); err != nil {
+		return err
+	}
 	_, err = routes.Handle(ctx, Route(r), KeymapRoute(r))
 	return err
-}, cordis.WithInject(keys.Key.Name(), web.Key.Name()))
+}, cordis.WithInject(keys.Key.Name(), web.Key.Name(), shell.Key.Name()))

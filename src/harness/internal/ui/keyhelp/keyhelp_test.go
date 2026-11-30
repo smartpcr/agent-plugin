@@ -109,8 +109,11 @@ func TestShortcutsRoute(t *testing.T) {
 	if _, err := prefs.Key.Provide(root, prefs.NewMemory()); err != nil {
 		t.Fatal(err)
 	}
-	// ui.shell declares its landmarks, shell.head among them, on mount.
+	// ui.shell declares its landmarks, shell.head and shell.header among them, on mount.
 	if err := sh.Declare(root, shell.Region{Name: shell.RegionHead, Kind: shell.List}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sh.Declare(root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []*cordis.Component{keys.Component, keyhelp.Component} {
@@ -167,8 +170,9 @@ func TestKeymapPage(t *testing.T) {
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
 		func() error { _, err := web.Key.Provide(root, routes); return err }(),
 		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),
-		// ui.shell declares its landmarks, shell.head among them, on mount.
+		// ui.shell declares its landmarks, shell.head and shell.header among them, on mount.
 		sh.Declare(root, shell.Region{Name: shell.RegionHead, Kind: shell.List}),
+		sh.Declare(root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -220,6 +224,11 @@ func TestKeymapPage(t *testing.T) {
 	}
 	if err := kit.Lint(h.String()); err != nil {
 		t.Errorf("keymap page: %v\n%s", err, h.String())
+	}
+	// Every page's #header links to the keymap, so a keyboard reaches it by Tab.
+	header := sh.RenderRegion(context.Background(), ui.Req{Lang: "en"}, shell.RegionHeader, shell.Scope{}, ui.SafeHTML{}).String()
+	if want := `<a id="keymap-open" class="k-button" data-variant="ghost" data-size="md" href="/ui/keymap">`; !strings.Contains(header, want) {
+		t.Errorf("#header lacks %s:\n%s", want, header)
 	}
 	if rec := get("nobody"); rec.Code == http.StatusOK || bytes.Contains(rec.Body.Bytes(), []byte(`id="keymap"`)) {
 		t.Errorf("an anonymous GET answered %d %s", rec.Code, rec.Body.String())

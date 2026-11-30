@@ -16,3 +16,6 @@ a text field, posted to keys.rebind; Enter in the field or the button saves it. 
 {{- /**/ -}}
 <button type="submit" class="k-button" id="{{.Elem}}-save" data-variant="secondary" data-size="small"><span class="k-button-label">{{template "kit/text" $.Save}}</span></button></form>{{end -}}
 <p class="k-hint" id="keymap-chord">{{template "kit/text" .Chord}}</p></section>{{end}}
+
+{{- /* The header's link to the keymap page (ui.keymap). */ -}}
+{{define "keyhelp/link"}}<a id="keymap-open" class="k-button" data-variant="ghost" data-size="md" href="{{.Href}}"><span class="k-button-label">{{template "kit/text" .Label}}</span></a>{{end}}

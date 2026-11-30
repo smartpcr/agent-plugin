@@ -3,7 +3,6 @@
 package scenarios
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -243,10 +242,13 @@ func uicore3Model(t *testing.T, b *browser.Browser, path string) {
 // provider answering, the file tools over a folder holding note.txt with read
 // asking once, and headless Chromium signed in through the printed link, when
 // the driver sends keys only (Tab to move focus, Enter to activate, text, and
-// chords): it adds the folder as a workspace from the directory chooser,
+// chords; the driver navigates only to the sign-in link and reloads): it opens
+// the directory chooser from #nav, walks its folder list to the folder and adds
+// it as a workspace,
 // creates a session from the workspace's "new session" button, sends a
 // message with Ctrl+Enter, approves the read once, rebinds "send" to
-// Alt+Enter on the keymap page, reloads the session and sends again, then
+// Alt+Enter on the keymap page opened from #header, returns to the session
+// through its #nav row, reloads it and sends again, then
 // every step succeeds: the session opens, the first answer arrives after the
 // approval, the keymap holds Alt+Enter, Ctrl+Enter no longer sends and
 // Alt+Enter does, and the page records no policy violation. The session's model
@@ -280,7 +282,6 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, scenario)...)...)
 	link := host.waitFor(t, uicoreBound, "readiness with a launch token", human6Link)
 	drive.signIn(t, link)
-	origin := originOf(link)
 	b := drive.active(t)
 	// A desktop window: below 768 px the navigation is a drawer.
 	if err := b.SetViewport(1600, 1000); err != nil {
@@ -306,11 +307,36 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 		}
 	}
 
-	// The workspace: the chooser's "add" button, by Tab and Enter.
-	if err := b.Navigate(origin + "/directories/choose?path=" + url.QueryEscape(wd)); err != nil {
-		t.Fatalf("open the chooser: %v", err)
+	// The workspace: #nav's "add a workspace" link, the chooser's folder list
+	// (one tab stop walked by the arrow keys) down to proj, then its "add"
+	// button, by Tab, arrows and Enter.
+	until("the start page and the live stream", `!!document.querySelector('#dirpick-open') && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+	uicore3Tab(t, b, "#nav's add-a-workspace link", `a.id === 'dirpick-open'`)
+	press("Enter")
+	here := `(document.querySelector('#dirpick-add input[name="path"]')?.value || '')`
+	base := func(p string) string { return `(` + p + `).split(/[\\/]/).filter(Boolean).pop()` }
+	for _, dir := range []string{filepath.Base(work), filepath.Base(wd)} {
+		until("the chooser and the live stream", `document.querySelector('dsh-dirpick')?.dataset.ready === 'yes' && document.querySelector('#ui-state')?.dataset.state === 'live'`)
+		var at bool
+		drive.eval(t, here+` !== '' && `+base(here)+` === `+jsString(dir), &at)
+		if at {
+			continue
+		}
+		uicore3Tab(t, b, "the chooser's folder list", `a.matches('a.dirpick-entry')`)
+		for i := 0; ; i++ {
+			var ok bool
+			drive.eval(t, base(`document.activeElement?.dataset.path || ''`)+` === `+jsString(dir), &ok)
+			if ok {
+				break
+			}
+			if i == 50 {
+				t.Fatalf("the chooser's arrow keys never reach the folder %s", dir)
+			}
+			press("ArrowDown")
+		}
+		press("Enter")
+		until("the chooser in "+dir, here+` !== '' && `+base(here)+` === `+jsString(dir))
 	}
-	until("the chooser and the live stream", `!!document.querySelector('#dirpick-add-button') && document.querySelector('#ui-state')?.dataset.state === 'live'`)
 	uicore3Tab(t, b, "the chooser's add button", `a.id === 'dirpick-add-button'`)
 	press("Enter")
 	group := `[...document.querySelectorAll('#nav .nav-group')].find((g) => g.querySelector('.nav-group-title')?.textContent.trim() === 'proj')`
@@ -336,9 +362,8 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 
 	// The rebinding, on the keymap page: select the chord field's text, type
 	// the new chord over it, Enter.
-	if err := b.Navigate(origin + "/ui/keymap"); err != nil {
-		t.Fatalf("open the keymap page: %v", err)
-	}
+	uicore3Tab(t, b, "#header's keymap link", `a.id === 'keymap-open'`)
+	press("Enter")
 	until("the keymap page and the live stream", `!!document.querySelector('#keymap-composer-send-chord') && document.querySelector('#ui-state')?.dataset.state === 'live'`)
 	uicore3Tab(t, b, "the send command's chord field", `a.id === 'keymap-composer-send-chord'`)
 	press("Ctrl+A")
@@ -347,10 +372,11 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	bound := `(JSON.parse(document.getElementById('ui-keys')?.textContent || '{}').commands || []).find((c) => c.id === 'composer.send')?.chord === ` + jsString(uicore3Chord)
 	until("the rebinding in the page's keymap", bound)
 
-	// After a reload the new chord sends and the old one no longer does.
-	if err := b.Navigate(origin + path); err != nil {
-		t.Fatalf("open the session again: %v", err)
-	}
+	// Back to the session through its #nav row; after a reload the new chord
+	// sends and the old one no longer does.
+	uicore3Tab(t, b, "the session's #nav row", `a.matches('#nav a[href="`+path+`"]')`)
+	press("Enter")
+	until("the session again", uicore3Ready)
 	if err := b.Reload(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}

@@ -479,7 +479,8 @@ func (b *Browser) Press(text string) error {
 
 // PressChord presses chord on whatever has focus, as a person does: its
 // modifiers (Ctrl, Alt, Shift, Meta) held over its one key, a character or
-// Enter, Tab, Escape, Space or Backspace ("Shift+Tab", "Ctrl+Enter").
+// Enter, Tab, Escape, Space, Backspace, ArrowDown or ArrowUp ("Shift+Tab",
+// "Ctrl+Enter").
 func (b *Browser) PressChord(chord string) error {
 	parts := strings.Split(chord, "+")
 	key, mods := parts[len(parts)-1], parts[:len(parts)-1]
@@ -501,7 +502,7 @@ func (b *Browser) PressChord(chord string) error {
 			return fmt.Errorf("browser: chord %q: modifier %q", chord, m)
 		}
 	}
-	named := map[string]string{"enter": kb.Enter, "tab": kb.Tab, "escape": kb.Escape, "space": " ", "backspace": kb.Backspace}
+	named := map[string]string{"enter": kb.Enter, "tab": kb.Tab, "escape": kb.Escape, "space": " ", "backspace": kb.Backspace, "arrowdown": kb.ArrowDown, "arrowup": kb.ArrowUp}
 	if k, ok := named[strings.ToLower(key)]; ok {
 		key = k
 	} else if len([]rune(key)) != 1 {
