@@ -59,6 +59,10 @@ type Service interface {
 	// an error: the error is for a malformed batch, or a log that refused a
 	// tool/call or tool/result.
 	ExecuteBatch(ctx context.Context, b Batch) (BatchResult, error)
+
+	// ScriptCaller turns script calling on and reports the tool endpoint
+	// (DH-D-TOOLS-4).
+	ScriptCaller
 }
 
 // FinalShaper is the optional part of a Service that files a final shaper: one

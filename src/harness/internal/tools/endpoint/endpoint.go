@@ -1,0 +1,310 @@
+// Package endpoint is the tools.endpoint component (DH-D-TOOLS-4, C109): the
+// host's tool endpoint, through which a script started by a hosting tool calls
+// tools back with `dsh tool`. It listens on a Unix socket in a private
+// per-instance directory, takes one JSON-RPC request per connection, and binds
+// every request to its outer call through an in-memory call token. Every nested
+// call enters tools.Service (INV-1); a token is never written anywhere (INV-2).
+package endpoint
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+)
+
+// Name is the component's catalogue name.
+const Name = "tools.endpoint"
+
+// The defaults of Config (areas/tools.md sec. 6.2).
+const (
+	DefaultNestedCallsPerMinute = 1024
+	DefaultMaxNestedCalls       = 8192
+	DefaultMaxPending           = 128
+	DefaultMaxParallelNested    = 10
+	DefaultMaxNestedValueBytes  = 4 << 20
+	DefaultMaxConnections       = 256
+	DefaultRequestTimeout       = 10 * time.Second
+)
+
+// Config is the endpoint's bounds; a zero field takes its default.
+type Config struct {
+	// NestedCallsPerMinute bounds the nested calls one outer call admits in any
+	// minute.
+	NestedCallsPerMinute int `json:"nestedCallsPerMinute,omitempty"`
+	// MaxNestedCalls bounds the nested calls of one outer call.
+	MaxNestedCalls int `json:"maxNestedCalls,omitempty"`
+	// MaxPending bounds one outer call's nested calls admitted and not settled.
+	MaxPending int `json:"maxPending,omitempty"`
+	// MaxParallelNested bounds one outer call's nested bodies that overlap.
+	MaxParallelNested int `json:"maxParallelNested,omitempty"`
+	// MaxNestedValueBytes bounds the encoded value a reply carries.
+	MaxNestedValueBytes int `json:"maxNestedValueBytes,omitempty"`
+	// MaxConnections bounds the connections served at once.
+	MaxConnections int `json:"maxConnections,omitempty"`
+	// RequestTimeout bounds the time to read a connection's request.
+	RequestTimeout time.Duration `json:"requestTimeout,omitempty"`
+	// Dir is the socket's directory, for tests; "" is a fresh private directory
+	// under $XDG_RUNTIME_DIR or the system temporary directory.
+	Dir string `json:"-"`
+}
+
+func (c Config) withDefaults() Config {
+	def := func(v *int, d int) {
+		if *v <= 0 {
+			*v = d
+		}
+	}
+	def(&c.NestedCallsPerMinute, DefaultNestedCallsPerMinute)
+	def(&c.MaxNestedCalls, DefaultMaxNestedCalls)
+	def(&c.MaxPending, DefaultMaxPending)
+	def(&c.MaxParallelNested, DefaultMaxParallelNested)
+	def(&c.MaxNestedValueBytes, DefaultMaxNestedValueBytes)
+	def(&c.MaxConnections, DefaultMaxConnections)
+	if c.RequestTimeout <= 0 {
+		c.RequestTimeout = DefaultRequestTimeout
+	}
+	return c
+}
+
+// Endpoint is one host's tool endpoint and its token table. It is the
+// tools.ScriptHost the registry mints tokens through.
+type Endpoint struct {
+	svc     tools.Service
+	cfg     Config
+	dir     string
+	owned   bool // dir was created here and is removed on Close
+	address string
+	ln      net.Listener
+	conns   chan struct{}
+	ctx     context.Context
+	stop    context.CancelFunc
+	wg      sync.WaitGroup
+
+	mu     sync.Mutex
+	leases map[string]*lease
+}
+
+// New listens on a fresh socket and serves until Close. Nested calls enter svc.
+func New(svc tools.Service, cfg Config) (*Endpoint, error) {
+	cfg = cfg.withDefaults()
+	dir, owned := cfg.Dir, false
+	if dir == "" {
+		base := os.Getenv("XDG_RUNTIME_DIR")
+		if base == "" {
+			base = os.TempDir()
+		}
+		d, err := os.MkdirTemp(base, "dsh-")
+		if err != nil {
+			return nil, fmt.Errorf("tools endpoint: %w", err)
+		}
+		dir, owned = d, true
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("tools endpoint: %w", err)
+	}
+	address := filepath.Join(dir, "t.sock")
+	ln, err := net.Listen("unix", address)
+	if err != nil {
+		if owned {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, fmt.Errorf("tools endpoint: %w", err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	e := &Endpoint{svc: svc, cfg: cfg, dir: dir, owned: owned, address: address, ln: ln,
+		conns: make(chan struct{}, cfg.MaxConnections), ctx: ctx, stop: stop, leases: map[string]*lease{}}
+	e.wg.Add(1)
+	go e.accept()
+	return e, nil
+}
+
+// Address is the socket path, the value of DSH_TOOL_ENDPOINT.
+func (e *Endpoint) Address() string { return e.address }
+
+// Dir is the socket's directory (tools.ScriptHost).
+func (e *Endpoint) Dir() string { return e.dir }
+
+// Limits is the bounds in force (tools.ScriptHost).
+func (e *Endpoint) Limits() tools.ScriptLimits {
+	c := e.cfg
+	return tools.ScriptLimits{NestedCallsPerMinute: c.NestedCallsPerMinute, MaxNestedCalls: c.MaxNestedCalls,
+		MaxPending: c.MaxPending, MaxParallelNested: c.MaxParallelNested, MaxNestedValueBytes: c.MaxNestedValueBytes,
+		MaxConnections: c.MaxConnections, RequestTimeout: c.RequestTimeout}
+}
+
+// Open mints the token of grant g (tools.ScriptHost): 32 bytes of the system
+// generator, held only in this table.
+func (e *Endpoint) Open(g tools.ScriptGrant) (tools.ScriptLease, error) {
+	if g.View == nil || g.Log == nil || g.CallID == "" {
+		return nil, &tools.Error{Code: tools.CodeEndpointUnavailable, Tool: g.Tool, Msg: "a grant needs its outer call, step view and log"}
+	}
+	if e.ctx.Err() != nil {
+		return nil, &tools.Error{Code: tools.CodeEndpointUnavailable, Tool: g.Tool, Msg: "the tool endpoint is closed"}
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, &tools.Error{Code: tools.CodeEndpointUnavailable, Tool: g.Tool, Msg: "no token: " + err.Error()}
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw[:])
+	parent := g.Ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	l := &lease{e: e, token: token, grant: g, ctx: ctx, cancel: cancel, slots: make(chan struct{}, e.cfg.MaxParallelNested)}
+	e.mu.Lock()
+	e.leases[token] = l
+	e.mu.Unlock()
+	return l, nil
+}
+
+// lookup is the live lease of token, nil for none.
+func (e *Endpoint) lookup(token string) *lease {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.leases[token]
+}
+
+// Tokens is how many tokens are live, for diagnostics; never their values.
+func (e *Endpoint) Tokens() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.leases)
+}
+
+// Close stops listening, revokes every token, waits for the connections, and
+// removes the directory it created.
+func (e *Endpoint) Close() error {
+	e.stop()
+	err := e.ln.Close()
+	e.mu.Lock()
+	ls := make([]*lease, 0, len(e.leases))
+	for _, l := range e.leases {
+		ls = append(ls, l)
+	}
+	e.mu.Unlock()
+	for _, l := range ls {
+		l.Revoke()
+	}
+	e.wg.Wait()
+	if e.owned {
+		_ = os.RemoveAll(e.dir)
+	}
+	if errors.Is(err, net.ErrClosed) {
+		err = nil
+	}
+	return err
+}
+
+// lease is one live token: its grant, and the bounds of its outer call.
+type lease struct {
+	e      *Endpoint
+	token  string
+	grant  tools.ScriptGrant
+	ctx    context.Context
+	cancel context.CancelFunc
+	// slots bound the overlapping bodies; an exclusive call takes them all,
+	// under excl so two exclusive calls never hold half each.
+	slots chan struct{}
+	excl  sync.Mutex
+
+	mu      sync.Mutex
+	revoked bool
+	total   int
+	pending int
+	recent  []time.Time // admissions of the last minute
+	seq     int
+	wg      sync.WaitGroup
+}
+
+func (l *lease) Env() []string {
+	return []string{tools.EnvEndpoint + "=" + l.e.address, tools.EnvToken + "=" + l.token}
+}
+
+// Revoke deletes the token, cancels the nested calls in flight and waits until
+// they settled.
+func (l *lease) Revoke() {
+	l.e.mu.Lock()
+	if l.e.leases[l.token] == l {
+		delete(l.e.leases, l.token)
+	}
+	l.e.mu.Unlock()
+	l.mu.Lock()
+	l.revoked = true
+	l.mu.Unlock()
+	l.cancel()
+	l.wg.Wait()
+}
+
+// admit counts one nested call against the bounds, or names the bound that
+// refuses it; ok false with no bound means the token was revoked.
+func (l *lease) admit(now time.Time) (id string, bound string, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.revoked {
+		return "", "", false
+	}
+	cut := now.Add(-time.Minute)
+	i := 0
+	for i < len(l.recent) && !l.recent[i].After(cut) {
+		i++
+	}
+	l.recent = l.recent[i:]
+	cfg := l.e.cfg
+	switch {
+	case l.total >= cfg.MaxNestedCalls:
+		return "", "maxNestedCalls", false
+	case l.pending >= cfg.MaxPending:
+		return "", "maxPending", false
+	case len(l.recent) >= cfg.NestedCallsPerMinute:
+		return "", "nestedCallsPerMinute", false
+	}
+	l.total++
+	l.pending++
+	l.seq++
+	l.recent = append(l.recent, now)
+	l.wg.Add(1)
+	return fmt.Sprintf("%s:sub:%d", l.grant.CallID, l.seq), "", true
+}
+
+func (l *lease) done() {
+	l.mu.Lock()
+	l.pending--
+	l.mu.Unlock()
+	l.wg.Done()
+}
+
+// schedule takes the slots of one nested call: all of them for an exclusive
+// one. The returned release gives them back.
+func (l *lease) schedule(ctx context.Context, exclusive bool) (func(), error) {
+	n := 1
+	if exclusive {
+		n = cap(l.slots)
+		l.excl.Lock()
+		defer l.excl.Unlock()
+	}
+	for got := 0; got < n; got++ {
+		select {
+		case l.slots <- struct{}{}:
+		case <-ctx.Done():
+			for ; got > 0; got-- {
+				<-l.slots
+			}
+			return nil, context.Cause(ctx)
+		}
+	}
+	return func() {
+		for i := 0; i < n; i++ {
+			<-l.slots
+		}
+	}, nil
+}

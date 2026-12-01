@@ -80,6 +80,8 @@ type Run struct {
 	// Approved is the subject of the Ask a person or a session grant approved
 	// for this call, nil when the call passed no Ask naming a valid subject.
 	Approved *Subject
+
+	scripts *scriptSeat
 }
 
 // Overlap classifies one call for the batch scheduler (DH-ADR-AGENT-11): an
@@ -181,6 +183,10 @@ type Spec[In, Out any] struct {
 	Disclosure Disclosure
 	// Effects is the closed set of side effects; empty means unknown.
 	Effects []Effect
+	// HostsScripts says the body starts scripts that may call tools back through
+	// the tool endpoint, with the environment of Run.ScriptEnv; such a call runs
+	// alone in its batch. Only HostsCall is built (M4-C-8).
+	HostsScripts ScriptHosting
 }
 
 // NoDeadline, as a declaration's Timeout, opts the tool out of the call budget
@@ -213,6 +219,8 @@ type DynamicSpec struct {
 	// Disclosure defaults to Full.
 	Disclosure Disclosure
 	Effects    []Effect
+	// HostsScripts: as Spec's.
+	HostsScripts ScriptHosting
 }
 
 // Declaration is the derived, immutable form of one tool. Its zero value is not
@@ -230,6 +238,7 @@ type Declaration struct {
 	grace       time.Duration
 	boundsOwn   bool
 	origin      string
+	hosts       ScriptHosting
 
 	when     func(Target) (bool, error)
 	classify func(json.RawMessage) Overlap
@@ -274,6 +283,9 @@ func (d *Declaration) BoundsOwnOutput() bool { return d.boundsOwn }
 // Origin is "" for a compiled-in tool and the DynamicSpec's origin otherwise.
 func (d *Declaration) Origin() string { return d.origin }
 
+// HostsScripts is whether the body starts scripts that call tools back.
+func (d *Declaration) HostsScripts() ScriptHosting { return d.hosts }
+
 // Err is why the declaration cannot be registered, nil when it can. A declaration
 // not built by Define or Dynamic (a zero value) has no schema and no body, and is
 // refused here rather than by whatever reads it later.
@@ -307,10 +319,10 @@ func (d *Declaration) Active(t Target) (ok bool, err error) {
 }
 
 // Classify is the Overlap of one call with the given raw arguments: Exclusive when
-// they do not decode, when the declaration has no Overlap function, or when it
-// panics.
+// they do not decode, when the declaration has no Overlap function, when it
+// panics, or when the tool hosts scripts (DH-ADR-TOOLS-7).
 func (d *Declaration) Classify(args json.RawMessage) (o Overlap) {
-	if d.classify == nil {
+	if d.classify == nil || d.hosts != HostsNone {
 		return Exclusive
 	}
 	defer func() {
@@ -346,6 +358,7 @@ var namePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 	d := base(spec.Name, spec.Description, spec.Reach, spec.Disclosure, spec.Effects, spec.Timeout, spec.When)
 	d.grace, d.boundsOwn = spec.Grace, spec.BoundsOwnOutput
+	d.hosts = spec.HostsScripts
 	var issues []string
 	if spec.Run == nil {
 		issues = append(issues, "the declaration has no body")
@@ -402,6 +415,7 @@ func Dynamic(spec DynamicSpec) *Declaration {
 	d := base(spec.Name, spec.Description, spec.Reach, spec.Disclosure, spec.Effects, spec.Timeout, spec.When)
 	d.grace, d.boundsOwn = spec.Grace, spec.BoundsOwnOutput
 	d.origin = spec.Origin
+	d.hosts = spec.HostsScripts
 	var issues []string
 	if strings.TrimSpace(spec.Origin) == "" {
 		issues = append(issues, "a dynamic tool needs an origin")
@@ -491,6 +505,11 @@ func (d *Declaration) checkBase() []string {
 	}
 	if d.grace > MaxGrace {
 		issues = append(issues, fmt.Sprintf("the grace of %s is above the most a turn waits, %s", d.grace, MaxGrace))
+	}
+	switch d.hosts {
+	case HostsNone, HostsCall:
+	default:
+		issues = append(issues, fmt.Sprintf("hostsScripts %q is not \"\" or call: a token that outlives its call is not built (M4-C-8)", d.hosts))
 	}
 	return issues
 }

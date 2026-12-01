@@ -47,6 +47,11 @@
       name: tools.registry
     - id: tools.prompt
       name: tools.prompt
+    # The tool endpoint (DH-D-TOOLS-4): a private socket a script calls tools
+    # back through. It mints no token until a preset's script-calling mode
+    # names its hosting tools with AllowScriptCalls.
+    - id: tools.endpoint
+      name: tools.endpoint
     - id: llm.runtime
       name: llm.runtime
     # The driver attaches each agent's session to its working directory, so it

@@ -143,6 +143,8 @@ type listeners struct {
 	shapers  []named[tools.Shaper]
 	finals   []named[tools.Shaper]
 	spill    *named[tools.SpillShaper] // the nearest layer's seat
+	host     tools.ScriptHost          // the nearest layer's endpoint seat
+	scripts  map[string]bool           // the hosting tools the chain allows
 	// at is the scope of the batch's agent, which tools.Settled is about.
 	at scope.Key
 }
@@ -170,6 +172,17 @@ func (r *registry) listenersAt(t tools.Target) listeners {
 		ls.finals = append(ls.finals, collect(l.finals)...)
 		if ls.spill == nil && l.spill != nil {
 			ls.spill = l.spill
+		}
+		if ls.host == nil && l.host != nil {
+			ls.host = l.host.f
+		}
+		for _, allow := range l.scripts {
+			if ls.scripts == nil {
+				ls.scripts = map[string]bool{}
+			}
+			for _, n := range allow.f {
+				ls.scripts[n] = true
+			}
 		}
 		l.mu.RUnlock()
 	}
@@ -384,7 +397,14 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	if dec.Verdict == tools.VerdictAsk && root != nil {
 		run.Approved = root
 	}
+	// A root call of a hosting tool the scope chain allows may mint the one
+	// token of its call; it dies when the body returns or is detached, before
+	// the outer result is appended (DH-ADR-TOOLS-6 items 2 and 6).
+	if d.HostsScripts() != tools.HostsNone && b.Parent == "" && b.Origin != tools.OriginScript && ls.scripts[d.Name()] && ls.host != nil {
+		run = run.WithScripts(ls.host, tools.ScriptGrant{Ctx: ctx, CallID: req.ID, Tool: d.Name(), Agent: ag, View: b.View, Log: b.Log})
+	}
 	return prepared{call: call, run: func() ended {
+		defer run.RevokeScriptEnv()
 		return asked(r.execute(ctx, b, d, bd, in, run, ov))
 	}}
 }

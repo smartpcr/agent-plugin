@@ -124,3 +124,35 @@ func TestOverlap(t *testing.T) {
 		t.Fatal("free/exclusive conflict rule")
 	}
 }
+
+// DH-D-TOOLS-4: a tool that hosts scripts runs alone in its batch whatever its
+// own overlap says, and a hosting kind other than "" or call is refused.
+func TestHostsScriptsDeclaration(t *testing.T) {
+	run := func(context.Context, readIn, tools.Run) (readOut, error) { return readOut{}, nil }
+	free := func(readIn) tools.Overlap { return tools.Free }
+	host := tools.Define(tools.Spec[readIn, readOut]{
+		Name: "hosts_scripts_ok", Description: "Hosts.", Run: run, Overlap: free, HostsScripts: tools.HostsCall,
+	})
+	if host.Err() != nil {
+		t.Fatal(host.Err())
+	}
+	if host.HostsScripts() != tools.HostsCall {
+		t.Fatalf("HostsScripts = %q, want call", host.HostsScripts())
+	}
+	if o := host.Classify(json.RawMessage(`{"path":"a"}`)); !o.IsExclusive() {
+		t.Fatalf("a hosting tool classifies %+v, want exclusive", o)
+	}
+	plain := tools.Define(tools.Spec[readIn, readOut]{
+		Name: "hosts_scripts_none", Description: "Plain.", Run: run, Overlap: free,
+	})
+	if o := plain.Classify(json.RawMessage(`{"path":"a"}`)); !o.IsFree() {
+		t.Fatalf("a plain free tool classifies %+v, want free", o)
+	}
+	bad := tools.Define(tools.Spec[readIn, readOut]{
+		Name: "hosts_scripts_job", Description: "Job.", Run: run, HostsScripts: tools.ScriptHosting("job"),
+	})
+	var te *tools.Error
+	if !errors.As(bad.Err(), &te) || te.Code != tools.CodeInvalidDeclaration || !strings.Contains(bad.Err().Error(), "hostsScripts") {
+		t.Fatalf("job hosting: %v; want tools/invalid-declaration naming hostsScripts", bad.Err())
+	}
+}

@@ -9,13 +9,15 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
 
-// Items are tools.registry and tools.prompt.
+// Items are tools.registry, tools.prompt and tools.endpoint.
 func Items() []catalog.Item {
 	return []catalog.Item{
 		{Name: core.Name, Component: core.Component, Provides: []string{tools.Key.Name()}},
 		{Name: prompt.Name, Component: prompt.Component, Config: reflect.TypeFor[prompt.Config](), Provides: []string{prompt.Key.Name()}},
+		{Name: endpoint.Name, Component: endpoint.Component, Config: reflect.TypeFor[endpoint.Config]()},
 	}
 }
