@@ -122,7 +122,7 @@ func AdmitImage(ctx context.Context, data []byte, lim ImageLimits) (AdmittedImag
 	if w == cfg.Width && h == cfg.Height && len(data) <= lim.TargetBytes && frames == 1 {
 		return AdmittedImage{Data: data, MediaType: typ, Width: w, Height: h}, nil
 	}
-	out, outType, err := reencode(img, w, h, lim.TargetBytes)
+	out, outType, err := reencode(img, cfg.Width, cfg.Height, w, h, lim.TargetBytes)
 	if err != nil {
 		return AdmittedImage{}, err
 	}
@@ -175,12 +175,18 @@ func normalizedSize(w, h int, lim ImageLimits) (int, int) {
 	return max(1, int(float64(w)*s)), max(1, int(float64(h)*s))
 }
 
-// reencode draws img at w×h (CatmullRom) and encodes it: PNG when it has
-// transparency, else JPEG at the first ladder quality within target, or the
-// smallest when none is.
-func reencode(img image.Image, w, h, target int) ([]byte, string, error) {
+// reencode draws img, placed on the sw×sh canvas, at w×h (CatmullRom) and
+// encodes it: PNG when it has transparency, else JPEG at the first ladder
+// quality within target, or the smallest when none is. A GIF's first frame
+// may cover only part of its logical screen; it is scaled into its own
+// scaled rectangle at its scaled offset and the rest stays transparent.
+func reencode(img image.Image, sw, sh, w, h, target int) ([]byte, string, error) {
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Src, nil)
+	src := img.Bounds().Intersect(image.Rect(0, 0, sw, sh))
+	if !src.Empty() {
+		dr := image.Rect(src.Min.X*w/sw, src.Min.Y*h/sh, ceilDiv(src.Max.X*w, sw), ceilDiv(src.Max.Y*h, sh))
+		draw.CatmullRom.Scale(dst, dr, img, src, draw.Src, nil)
+	}
 	var b bytes.Buffer
 	if !dst.Opaque() {
 		if err := png.Encode(&b, dst); err != nil {
@@ -203,6 +209,8 @@ func reencode(img image.Image, w, h, target int) ([]byte, string, error) {
 	}
 	return best, "image/jpeg", nil
 }
+
+func ceilDiv(a, b int) int { return (a + b - 1) / b }
 
 // gifWithinBounds walks a GIF's blocks without decoding them and refuses more
 // than lim.MaxGIFFrames frames or frames whose pixels sum past lim.MaxPixels,
