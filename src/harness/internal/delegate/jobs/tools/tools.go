@@ -160,7 +160,10 @@ func (s *Set) Output(ctx context.Context, in OutputIn, run tools.Run) (OutputOut
 	default:
 		s.mu.Lock()
 		first := !s.told[id]
-		s.told[id] = true
+		if first {
+			s.pruneToldLocked()
+			s.told[id] = true
+		}
 		s.mu.Unlock()
 		if first {
 			out.Result = result(*v.Settled)
@@ -168,6 +171,23 @@ func (s *Set) Output(ctx context.Context, in OutputIn, run tools.Run) (OutputOut
 		out.Output = fmt.Sprintf("%s[status: %s]", text, rd.Status)
 	}
 	return out, nil
+}
+
+// pruneToldLocked drops told entries for jobs the registry has pruned or
+// removed, so told stays bounded by the registry's own record limits.
+func (s *Set) pruneToldLocked() {
+	if len(s.told) == 0 {
+		return
+	}
+	known := map[jobs.ID]struct{}{}
+	for _, v := range s.reg.List(jobs.Caller{Principal: true}) {
+		known[v.ID] = struct{}{}
+	}
+	for id := range s.told {
+		if _, ok := known[id]; !ok {
+			delete(s.told, id)
+		}
+	}
 }
 
 // wait blocks until the job settles, d passes, the user steers or ctx ends.
