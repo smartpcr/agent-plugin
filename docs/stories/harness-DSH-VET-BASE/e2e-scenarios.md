@@ -37,27 +37,56 @@ and at story end.
 `origin/main` plus the stage branch, exactly as `vetGate` in
 `tools/harness-gate/gates.go` does with `vetTagSets`:
 
-```
-GOWORK=off go -C tools/harness-gate build -o "$OUT/hg.exe" .
+The census never stops early, and it never lets one run's result hide
+another's. Every run writes its own output file and its own exit-code
+file. The census runs all 18 runs, even when some exit non-zero. Before
+the last stage, vettool runs are *expected* to exit 1 because of findings
+in other stages' slices. QA judges the result only afterwards, from the
+recorded files.
+
+```bash
+set +e                       # never abort on a failing run; every result is recorded below
+set -u -o pipefail
+OUT=$(mktemp -d); CENSUS="$OUT/census"; mkdir -p "$CENSUS"
+GOWORK=off go -C tools/harness-gate build -o "$OUT/hg.exe" . \
+  || { echo "census: gate build failed" >&2; exit 2; }        # no runs are possible without hg.exe
 for MOD in src/go src/sdk src/harness; do
+  m=${MOD//\//_}
   for TAGS in -tags= -tags=replay,scenario,bench -tags=e2e; do
-    (cd "$MOD" && GOWORK=off go vet $TAGS ./...)                                      # standard run
-    (cd "$MOD" && GOWORK=off HARNESS_GATE_VETTOOL=1 go vet $TAGS -vettool="$OUT/hg.exe" ./...)  # vettool run
+    t=${TAGS#-tags=}; t=${t:-none}; t=${t//,/+}
+    (cd "$MOD" && GOWORK=off go vet $TAGS ./...) \
+      >"$CENSUS/$m.$t.std.out" 2>&1
+    echo $? >"$CENSUS/$m.$t.std.rc"
+    (cd "$MOD" && GOWORK=off HARNESS_GATE_VETTOOL=1 go vet $TAGS -vettool="$OUT/hg.exe" ./...) \
+      >"$CENSUS/$m.$t.vettool.out" 2>&1
+    echo $? >"$CENSUS/$m.$t.vettool.rc"
   done
 done
+ls "$CENSUS"/*.rc | wc -l    # must print 18; fewer means a run was not recorded
 ```
 
-That makes 3 modules x 3 tag sets x 2 kinds, so 18 runs. `$OUT` is a
-temporary directory outside the tree. A *finding* is one diagnostic line,
-`file:line:col: <rule-id> ...`. Findings are de-duplicated by
-`(file, line, col, rule)` across tag sets, because a file without tags is
-reported once per tag set that compiles it.
+The census produces 18 `<module>.<tags>.<kind>.rc` files and 18 matching
+`.out` files. That is 3 modules x 3 tag sets x 2 kinds. `$OUT` is a
+temporary directory outside the tree. The Stage Report copies the 18 exit
+codes as a table, one row per (module, tag set) and one column per kind.
 
-**Slice-scoped zero.** Before the last stage lands, a stage is vet-clean
-when all 9 standard runs exit 0 and no vettool run reports a finding whose
-file matches the stage's predicate (`architecture.md` sec. 7). Findings
-outside the predicate belong to other stages and do not fail this one.
-After the last stage, every one of the 18 runs must exit 0.
+A *finding* is one diagnostic line of the form
+`file:line:col: <rule-id> ...` in a `*.vettool.out` file. Findings are
+de-duplicated by `(file, line, col, rule)` across the three tag sets,
+because a file without tags is reported once per tag set that compiles it.
+If a run exits non-zero but its `.out` file contains no diagnostic line,
+it is a *run error*, such as a type-check or build failure. A run error
+fails the census for every stage, whatever the stage's slice.
+
+**Slice-scoped zero.** QA evaluates this after all 18 runs are recorded.
+Before the last stage lands, a stage is vet-clean when all three hold:
+1. all 9 `*.std.rc` files contain `0`;
+2. no vettool run has a run error;
+3. after de-duplication, no finding in any `*.vettool.out` names a file
+   that matches the stage's predicate (`architecture.md` sec. 7).
+
+A vettool `.rc` of `1` caused only by out-of-slice findings does not fail
+the stage. After the last stage, all 18 `.rc` files must contain `0`.
 
 **Exception line (C2).** Before Stage 1.1 merges, gate 1 (gofmt) fails on
 `internal/delegate/steer/steer.go` and `internal/util/egress/sysproxy_other.go`,
@@ -183,6 +212,29 @@ change.
     non-test file under `src/harness/internal/host/`
   - **And** every finding listed in `censusBefore` is absent from
     `censusAfter`
+  - *Proof*: `service:go-toolchain`
+
+- **Scenario:** Edge -- the census records all 18 runs even when early runs fail
+  - **Given** a tree where `src/go` vettool runs exit 1 because of findings
+    outside the S1 slice, such as the QG-4 finding at
+    `src/go/loader/provenance_test.go:66`
+  - **When** the census script runs under `set +e`
+  - **Then** `ls "$CENSUS"/*.rc | wc -l` prints `18`
+  - **And** the `src/sdk` and `src/harness` results after the failing
+    `src/go` run are recorded with their own exit codes, not masked by it
+  - **And** the S1 verdict is computed afterwards from the recorded files:
+    the 9 `*.std.rc` files are `0`, there is no run error, and there is no
+    S1-predicate finding. A vettool `.rc` of `1` caused only by
+    out-of-slice findings does not fail S1.
+  - *Proof*: `service:go-toolchain`
+
+- **Scenario:** Edge -- a run error fails the census regardless of slice
+  - **Given** a vettool `.rc` that is non-zero while its `.out` file
+    contains no `file:line:col: <rule-id>` diagnostic, for example a
+    type-check error under `-tags=e2e`
+  - **When** QA evaluates slice-scoped zero
+  - **Then** the census is a failure for the stage, even though no
+    in-slice finding exists
   - *Proof*: `service:go-toolchain`
 
 - **Scenario:** A finding that lands on main mid-stage joins the slice
@@ -809,10 +861,14 @@ No stage adds a `//lint:ignore scenarioimport` (pin 1).
   Then `go mod download` in `src/harness`.
 - **Gate provisioning**: This phase has no connection env-var. Each
   dependency is provisioned in-process:
-  - **Stub Chromium.** The facade's `OpenBrowser` is proven against the
-    stub Chromium, built per run by `dshbin.Program` from
+  - **Stub Chromium.** The facade's failure rows (too old, hanging) and
+    the hang-path release are proven against the stub Chromium. It is
+    built per run by `dshbin.Program` from
     `internal/testkit/browser/testdata/stubbrowser`
-    (`service:stub-browser`).
+    (`service:stub-browser`). Each failure case runs the facade under the
+    isolating `recorder`, so the enclosing package run still passes. The
+    stub cannot open a DevTools session, so the success-path release is
+    pending a fixture (see Stage 3.1).
   - **Scenario driver.** `human2-classify` is proven in-process by calling
     the verb's `run`, with body files under `t.TempDir()`. The rig builds
     the driver with `launcher.Build` from the checkout
@@ -869,20 +925,67 @@ their assertions and build tags are unchanged.
   - **Then** it returns an error that satisfies `errors.Is(err, context.Canceled)`
   - *Proof*: `in-process`
 
-- **Scenario:** OpenBrowser registers its release
-  - **Given** the stub Chromium
-  - **When** a sub-test calls `scenario.OpenBrowser(t, t.TempDir())`,
-    evaluates `scenario.Eval[string](b, "...")`, and then ends
-  - **Then** the browser process has exited, and the facade's `t.Cleanup`
-    waited for it
+- **Scenario Outline:** Edge -- OpenBrowser with no usable Chromium fails and does not skip (isolated)
+  - **Given** a `browser.go` start setup of `<setup>`
+  - **And** the existing `recorder` from `internal/testkit/scenario/scenario_test.go`.
+    It embeds the real `testing.TB`, records `Fatal` and `Skip` instead of
+    ending the real test, and ends only its own goroutine through
+    `runtime.Goexit`. This is the same pattern `recordingTB` uses in
+    `internal/testkit/browser/browser_test.go` for
+    `TestRequireFailsAndNeverSkipsWithoutABrowser`.
+  - **When** the outer test calls
+    `rec.run(func() { scenario.OpenBrowser(rec, t.TempDir()); returned = true })`
+    (`run` waits for the goroutine to finish)
+  - **Then** `rec.Failed()` is true, `rec.Skipped()` is false, and the
+    recorded failure message names `<reason>`
+  - **And** `returned` is false, which shows the fatal path ended the
+    goroutine before the call returned
+  - **And** the outer test itself passes, so
+    `go test -race -count=1 ./internal/testkit/scenario/...` still exits 0
+    while the negative case is proven
+  - **Examples:**
+
+    | setup | reason |
+    |---|---|
+    | `DSH_BROWSER` points at a path that does not exist | `browser/unavailable` (`ReasonUnavailable`) |
+    | stub built by `dshbin.Program`, `DSH_STUBBROWSER_VERSION` below the floor | `browser/too-old` (`ReasonTooOld`) |
+    | stub at the floor version with `DSH_STUBBROWSER_HANG=1` | `ReasonStartTimeout` |
+  - *Proof*: `in-process` (row 1); `service:stub-browser` and
+    `service:dsh-build` (rows 2 and 3)
+
+- **Scenario:** Edge -- a Chromium that hangs on start is stopped, not leaked
+  - **Given** the `ReasonStartTimeout` row above, where the stub runs with
+    `DSH_STUBBROWSER_HANG=1`
+  - **When** `rec.run` has returned
+  - **Then** the stub child process has exited. `browser.New` stops it at
+    `StartTimeout`, and `world/subprocess` waits for it.
+  - **And** the outer test's own `t.Cleanup` finds no stub process left
+    under its `t.TempDir()` profile
   - *Proof*: `service:stub-browser`, `service:dsh-build`
 
-- **Scenario:** Edge -- OpenBrowser with no usable Chromium fails and does not skip
-  - **Given** the stub configured with `DSH_STUBBROWSER_*` to report an old
-    version, or to hang
-  - **When** `scenario.OpenBrowser` runs in a sub-test
-  - **Then** the sub-test fails, and its result is FAIL, not SKIP
-  - *Proof*: `service:stub-browser`
+- **Scenario:** OpenBrowser registers its release on the success path (fixture pending)
+  - **Given** a browser that completes a DevTools session
+  - **When** a sub-test calls `scenario.OpenBrowser(t, t.TempDir())`,
+    evaluates `scenario.Eval[string](b, "1+1")`, and then ends
+  - **Then** the browser process has exited, and the facade's `t.Cleanup`
+    waited for it
+  - *Status*: this scenario is not a Stage 3.1 acceptance item yet. The
+    current `internal/testkit/browser/testdata/stubbrowser/main.go`
+    implements no DevTools session: it only prints a version, hangs, or
+    exits 1. So the scenario cannot pass in the gate until the upstream
+    sibling docs approve one of two things:
+    - a stub that answers the DevTools pipe, or
+    - a revised proof contract.
+
+    Until then, two things stand in for it:
+    - the isolated failure rows above, plus the hang-path release
+      scenario;
+    - a diff review showing `OpenBrowser` calls `t.Cleanup` with the
+      browser's `Close`.
+
+    No lane or real-Chromium run is promoted to acceptance (pin 2).
+  - *Proof*: `service:stub-browser` once the fixture exists; until then
+    `golden` (diff review)
 
 - **Scenario:** R2 assets tests become in-package and are no longer treated as foreign imports
   - **Given** `internal/ui/assets/release_test.go` and `testhook_test.go`,
@@ -1068,10 +1171,13 @@ their assertions and build tags are unchanged.
   - **Given** an R3 file that uses a `testkit/browser` symbol not wrapped
     in Stage 3.1
   - **When** the implementer repairs it
-  - **Then** a one-line delegate is added in `internal/testkit/scenario/browser.go`,
-    with a unit case in `browser_test.go`
+  - **Then** a one-line delegate is added in `internal/testkit/scenario/browser.go`
+  - **And** `browser_test.go` gains a unit case for it. The case proves the
+    delegate by compiling it and, where the symbol can fail before a
+    DevTools session exists, by calling it under the isolating `recorder`.
   - **And** the facade imports no product package
-  - *Proof*: `service:stub-browser` (unit case), `service:go-toolchain`
+  - *Proof*: `service:go-toolchain`; `service:stub-browser` for the
+    failure-path case
 
 - **Scenario:** No suppression is added, and the exception line is unchanged
   - **Given** `git diff -U0 <base>` for the stage
