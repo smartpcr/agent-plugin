@@ -11,6 +11,7 @@ package sdkserver
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,12 +29,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -88,6 +91,18 @@ type Options struct {
 	Workdir Workdir
 	// Routes validates a requested route by exact id; nil accepts any.
 	Routes Routes
+	// Catalogue returns the model catalogue (C87) a requested route is validated
+	// against: when it returns one, model.provider must be one of its ids byte
+	// for byte (llm/unknown-route otherwise, with no fallback; H-2) and the
+	// selection is that entry's route and model. nil, or a nil result, validates
+	// against Routes alone. It is called on every request, so a catalogue
+	// provided or replaced after the server started is the one used.
+	Catalogue func() *llm.Catalogue
+	// Attachments returns the attachment store inline image blocks are admitted
+	// into (C88, H-3): each is decoded, admitted by attachments.AdmitImage and
+	// stored once before the message is sent. nil, or a nil result, refuses an
+	// image block with sdk/invalid-content and initialize reports no images.
+	Attachments func() *attachments.Store
 	// Permissions applies a requested permissionMode; nil refuses one with
 	// permission/unavailable. A create or resume without one keeps the
 	// session's preset (a fresh session's is the table's default).
@@ -422,13 +437,18 @@ func (c *Conn) initialize(ctx context.Context, p protocol.InitializeParams) (pro
 		c.defaults = *p.Defaults
 	}
 	c.mu.Unlock()
-	// Images, commands and client tools are held open (H-3) or later stages:
-	// the host offers none of them yet.
+	// Inline images are offered when an attachment store is mounted (H-3);
+	// commands and client tools are later stages.
+	limits := c.s.o.Limits
+	images := c.s.attachments() != nil
+	if images {
+		limits.MaxInlineBytes = c.s.inlineLimit()
+	}
 	return protocol.InitializeResult{
 		ProtocolVersion: v,
 		ServerInfo:      c.s.o.Info,
-		Capabilities:    protocol.HostCapabilities{Commands: []string{}},
-		Limits:          c.s.o.Limits,
+		Capabilities:    protocol.HostCapabilities{Images: images, Commands: []string{}},
+		Limits:          limits,
 	}, nil
 }
 
@@ -733,7 +753,7 @@ func (c *Conn) query(ctx context.Context, p protocol.SessionQueryParams) (protoc
 // send queues content on an owned session's list. A repeated message id appends
 // nothing and answers the first receipt.
 func (c *Conn) send(ctx context.Context, id string, list agent.List, msgID string, content []protocol.ContentBlock) (agent.Receipt, error) {
-	text, err := textOf(content)
+	text, inline, err := c.s.contentOf(content)
 	if err != nil {
 		return agent.Receipt{}, err
 	}
@@ -741,7 +761,14 @@ func (c *Conn) send(ctx context.Context, id string, list agent.List, msgID strin
 	if err != nil {
 		return agent.Receipt{}, err
 	}
-	r, err := agent.Send(ctx, a, list, agent.InboxMessage{ID: msgID, Source: agent.SourceUser, By: c.by(), Client: c.clientRecord(session.ID(id)), Text: text})
+	// Images are admitted and stored only for a session this connection
+	// drives, before the send; an object a failed send leaves unreferenced is
+	// collected by retention.
+	images, err := c.s.admit(ctx, inline)
+	if err != nil {
+		return agent.Receipt{}, err
+	}
+	r, err := agent.Send(ctx, a, list, agent.InboxMessage{ID: msgID, Source: agent.SourceUser, By: c.by(), Client: c.clientRecord(session.ID(id)), Text: text, Images: images})
 	if dup, ok := errors.AsType[*agent.DuplicateError](err); ok {
 		// A retry racing the first send is held to the same watermark.
 		r, err = dup.First, nil
@@ -1010,6 +1037,10 @@ func (c *Conn) cwdOf(ctx context.Context, a agent.Agent) (string, error) {
 // -------------------------------------------------------------------- helpers
 
 // selection is route as an agent selection, validated by exact id; nil is none.
+// With a catalogue, model.provider is a catalogue id compared byte for byte
+// (H-2): an id it does not hold is llm/unknown-route, never a near match or a
+// fallback, and a model.model other than the entry's is refused the same way.
+// Without one, the id must be one of Routes'.
 func (s *Server) selection(route *protocol.ModelRoute) (agent.ModelSelection, error) {
 	if route == nil {
 		return agent.ModelSelection{}, nil
@@ -1018,34 +1049,142 @@ func (s *Server) selection(route *protocol.ModelRoute) (agent.ModelSelection, er
 	if err := id.Validate(); err != nil {
 		return agent.ModelSelection{}, invalidParams("model.provider: " + err.Error())
 	}
+	controls := vocab.Controls{Effort: route.ReasoningEffort, MaxOutputTokens: route.MaxOutputTokens}
+	if cat := s.catalogue(); cat != nil {
+		e, err := cat.Lookup(id)
+		if err != nil {
+			return agent.ModelSelection{}, passed(string(llm.ReasonUnknownRoute), err)
+		}
+		if route.Model != "" && route.Model != e.Model {
+			return agent.ModelSelection{}, fail(string(llm.ReasonUnknownRoute), fmt.Sprintf("model %q is not catalogue entry %q's model %q", route.Model, id, e.Model))
+		}
+		if s.o.Routes != nil && !slices.Contains(s.o.Routes.Routes(), e.Route) {
+			return agent.ModelSelection{}, fail(string(vocab.CodeNoRoute), fmt.Sprintf("catalogue entry %q: no route %q", id, e.Route))
+		}
+		return agent.ModelSelection{Route: e.Route, Model: e.Model, Controls: controls}, nil
+	}
 	if s.o.Routes != nil && !slices.Contains(s.o.Routes.Routes(), id) {
 		return agent.ModelSelection{}, fail(string(vocab.CodeNoRoute), fmt.Sprintf("no route %q", id))
 	}
-	return agent.ModelSelection{Route: id, Model: route.Model, Controls: vocab.Controls{
-		Effort: route.ReasoningEffort, MaxOutputTokens: route.MaxOutputTokens,
-	}}, nil
+	return agent.ModelSelection{Route: id, Model: route.Model, Controls: controls}, nil
 }
 
-// textOf is the text of a prompt's blocks. A type outside text, image and
-// reference is jsonrpc/invalid-params; inline images (H-3) and attachment
-// references are not built: they are sdk/invalid-content.
-func textOf(blocks []protocol.ContentBlock) (string, error) {
+func (s *Server) catalogue() *llm.Catalogue {
+	if s.o.Catalogue == nil {
+		return nil
+	}
+	return s.o.Catalogue()
+}
+
+func (s *Server) attachments() *attachments.Store {
+	if s.o.Attachments == nil {
+		return nil
+	}
+	return s.o.Attachments()
+}
+
+// inlineLimit is the largest decoded inline image accepted: Limits'
+// MaxInlineBytes when set, never above the admission limit.
+func (s *Server) inlineLimit() int64 {
+	limit := attachments.DefaultImageLimits.MaxBytes
+	if n := s.o.Limits.MaxInlineBytes; n > 0 && n < limit {
+		limit = n
+	}
+	return limit
+}
+
+// inlineImage is one decoded image block, not yet admitted.
+type inlineImage struct {
+	index int
+	name  string
+	data  []byte
+}
+
+// contentOf is the text of a prompt's blocks and its decoded inline images, in
+// order. A type outside text, image and reference is jsonrpc/invalid-params;
+// an image block on a host with no attachment store, one that is not base64 or
+// is over the inline limit, and an attachment reference are
+// sdk/invalid-content, as is content with neither text nor an image.
+func (s *Server) contentOf(blocks []protocol.ContentBlock) (string, []inlineImage, error) {
 	var parts []string
+	var images []inlineImage
 	for i, b := range blocks {
 		switch b.Type {
 		case "text":
 			parts = append(parts, b.Text)
-		case "image", "reference":
-			return "", fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: %q blocks are not supported by this host", i, b.Type))
+		case "image":
+			img, err := s.decodeImage(i, b)
+			if err != nil {
+				return "", nil, err
+			}
+			images = append(images, img)
+		case "reference":
+			return "", nil, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: %q blocks are not supported by this host", i, b.Type))
 		default:
-			return "", invalidParams(fmt.Sprintf("content[%d].type: %q is not text, image or reference", i, b.Type))
+			return "", nil, invalidParams(fmt.Sprintf("content[%d].type: %q is not text, image or reference", i, b.Type))
 		}
 	}
 	text := strings.Join(parts, "\n\n")
-	if strings.TrimSpace(text) == "" {
-		return "", fail(protocol.ReasonInvalidContent, "content has no text")
+	if strings.TrimSpace(text) == "" && len(images) == 0 {
+		return "", nil, fail(protocol.ReasonInvalidContent, "content has no text")
 	}
-	return text, nil
+	return text, images, nil
+}
+
+func (s *Server) decodeImage(i int, b protocol.ContentBlock) (inlineImage, error) {
+	if s.attachments() == nil {
+		return inlineImage{}, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: %q blocks are not supported by this host", i, b.Type))
+	}
+	if b.MimeType != "" && !slices.Contains(attachments.ImageTypes, b.MimeType) {
+		return inlineImage{}, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d].mimeType: %q is not one of %s", i, b.MimeType, strings.Join(attachments.ImageTypes, ", ")))
+	}
+	limit := s.inlineLimit()
+	// The decoded length is known before decoding: refuse an oversized block
+	// without allocating it.
+	if int64(base64.StdEncoding.DecodedLen(len(b.Data))) > limit+2 {
+		return inlineImage{}, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: the image is larger than %d bytes", i, limit))
+	}
+	data, err := base64.StdEncoding.DecodeString(b.Data)
+	if err != nil {
+		return inlineImage{}, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d].data: not base64: %v", i, err))
+	}
+	if int64(len(data)) > limit {
+		return inlineImage{}, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: the image is larger than %d bytes", i, limit))
+	}
+	name := orElse(b.Name, "image")
+	return inlineImage{index: i, name: name, data: data}, nil
+}
+
+// admit runs each decoded image through image admission (storage/attachments,
+// the only decoder of untrusted images) and stores its one admitted form; equal
+// admitted bytes are one object. A refused image is sdk/invalid-content naming
+// its block and the admission's reason.
+func (s *Server) admit(ctx context.Context, images []inlineImage) ([]vocab.Image, error) {
+	if len(images) == 0 {
+		return nil, nil
+	}
+	store := s.attachments()
+	if store == nil {
+		return nil, fail(protocol.ReasonInvalidContent, "image blocks are not supported by this host")
+	}
+	lim := attachments.DefaultImageLimits
+	lim.MaxBytes = s.inlineLimit()
+	out := make([]vocab.Image, 0, len(images))
+	for _, img := range images {
+		a, err := attachments.AdmitImage(ctx, img.data, lim)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			return nil, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: the image is refused: %v", img.index, err))
+		}
+		ir, err := store.SaveAdmitted(ctx, img.name, a)
+		if err != nil {
+			return nil, fmt.Errorf("sdkserver: store content[%d]'s image: %w", img.index, err)
+		}
+		out = append(out, vocab.Image{MediaType: ir.MediaType, Ref: ir.Ref.String()})
+	}
+	return out, nil
 }
 
 func (c *Conn) defaultsOf() protocol.Defaults {
