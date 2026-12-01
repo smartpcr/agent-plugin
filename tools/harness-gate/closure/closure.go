@@ -332,6 +332,11 @@ func judgeRow(want acceptance.Evidence, r Row, name string, m4 bool) (rowVerdict
 		return verdictBlocked, []string{fmt.Sprintf("%s: a macOS or Safari row of an M4 stage reads %q; it is recorded %q, never pass or skip (INV-15, D-2)", name, result, ResultMacOSReturnStage)}
 	case label:
 		return verdictBlocked, []string{fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", name, result)}
+	// skip is rejected on every row, a replay row of a real-model entry included, before
+	// that row is neutralised (TEC-5 rule 3, M4-DOD-3).
+	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skip"):
+		why, _ := judge(result, r, false)
+		return verdictBlocked, []string{fmt.Sprintf("%s: %s", name, why)}
 	case want == acceptance.EvidenceRealModel && ev == string(acceptance.EvidenceReplay):
 		return verdictReplayed, nil
 	case ev == "manual" && passedResult(result):

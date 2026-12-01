@@ -480,3 +480,97 @@ func openSteps(s StageState) string {
 	}
 	return " (open: step " + strings.Join(s.OpenSteps, ", step ") + ")"
 }
+
+// StageStory is the story whose evidence directory holds stage's record: DH-S-1..11
+// harness:DSH-M1, 12..18 harness:DSH-M2, 19..22 harness:DSH-M3, 23..48 harness:DSH-M4.
+func StageStory(stage string) (string, bool) {
+	n, ok := acceptance.StageNumber(stage)
+	switch {
+	case !ok || n < 1 || n > 48:
+		return "", false
+	case n <= 11:
+		return "harness:DSH-M1", true
+	case n <= 18:
+		return "harness:DSH-M2", true
+	case n <= 22:
+		return "harness:DSH-M3", true
+	}
+	return "harness:DSH-M4", true
+}
+
+// StageEntryNeeds are the stages whose state CheckStageEntry reads for stage (and
+// step): its built, guarded and closed stages, the step's own, and DH-S-22 for D-1.
+func StageEntryNeeds(stage, step string) []string {
+	e := M4StageEntries[stage]
+	need := slices.Concat(e.Built, e.Closed, e.StepNeeds[step])
+	for _, g := range e.Guarded {
+		need = append(need, guardedStage(g))
+	}
+	if slices.Contains(D1Stages, stage) {
+		need = append(need, d1Prior)
+	}
+	slices.Sort(need)
+	return slices.Compact(need)
+}
+
+// ReadStageStates derives the StageState of each stage from the evidence records
+// under root and the acceptance index x (M4-C-1):
+//   - closed when its record's status line reads closed;
+//   - built when closed, when built-through has reached it, or when its story is
+//     known to the gate, it is a build stage, and its record passes ready --built;
+//   - open steps from its story's obligations (Obligations.OpenSteps). A missing
+//     record owes every row, so its open steps are those of an empty record.
+//
+// A missing record is no error (the stage is neither built nor closed); an
+// unreadable one is.
+func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[string]StageState, error) {
+	through, _ := acceptance.StageNumber(x.BuiltThrough)
+	out := map[string]StageState{}
+	for _, stage := range stages {
+		story, ok := StageStory(stage)
+		if !ok {
+			return nil, fmt.Errorf("%s is not a stage of harness:DSH-M1..M4", stage)
+		}
+		rec, err := readDocument(root, RecordPath(story, stage))
+		if err != nil {
+			return nil, err
+		}
+		var st StageState
+		n, _ := acceptance.StageNumber(stage)
+		s, known := Stories[story]
+		st.Closed = rec != nil && rec.Status == StatusClosed
+		st.Built = st.Closed || n <= through
+		if b, _ := s.Built(stage); !st.Built && known && b && rec != nil {
+			st.Built = len(s.Ready(x, stage, rec, true)) == 0
+		}
+		if !st.Closed && known {
+			if rec == nil {
+				rec = &Record{}
+			}
+			entry, _ := x.Stage(stage)
+			st.OpenSteps = s.Obligations[stage].OpenSteps(entry, rec)
+		}
+		out[stage] = st
+	}
+	return out, nil
+}
+
+// CheckStageEntryAt is CheckStageEntry over the states ReadStageStates derives from
+// the records under root and the acceptance index there.
+func CheckStageEntryAt(root, stage string, scored bool, step string) ([]string, error) {
+	if _, ok := M4StageEntries[stage]; !ok {
+		return nil, fmt.Errorf("%s has no harness:DSH-M4 entry line (DH-S-23..DH-S-48)", stage)
+	}
+	if e := M4StageEntries[stage]; step != "" && guardedStage(step) != stage {
+		return nil, fmt.Errorf("step %q is not a step of %s", step, e.Stage)
+	}
+	x, err := acceptance.ReadIndex(root)
+	if err != nil {
+		return nil, err
+	}
+	states, err := ReadStageStates(root, x, StageEntryNeeds(stage, step))
+	if err != nil {
+		return nil, err
+	}
+	return CheckStageEntry(stage, states, scored, step)
+}

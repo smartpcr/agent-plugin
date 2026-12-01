@@ -1,0 +1,103 @@
+# harness:DSH-M4 enabling table
+
+The release's enabling table (tech-spec sec. 4.4, M4-DOD-7, M4-O-17). The first signed public release
+enables a feature **only on the platforms where its scenarios passed** (impl.md sec. 3.3 M4 row, sec. 1.4
+rule 7). A feature is enabled on a platform only by a recorded `passed` row of its proving scenarios in
+this directory's `DH-S-<n>.md` records; a failed or unrun proving row leaves it disabled with the row id as
+its reason, and keeps its stage open (M4-DIS-8, M4-DOD-3). An acceptance-candidate boot never changes this
+table. Record format: [README.md](README.md).
+
+"Disabled" means no reachable control in the CLI, the API or the UI, and the configuration key, if any,
+refuses to enable it with a message that names the reason (INV-14).
+
+## Disabled at M4 regardless of platform (tech-spec sec. 4.4)
+
+| ID | Disabled at M4 | Because | Lifted by (M5 tech-spec sec. 2.3) |
+|---|---|---|---|
+| M4-DIS-1 | Vendor-account sign-in (DH-D-HUMAN-8, -9) | `DH-E-HUMAN-4` runs in DH-S-51 | M5-L-1 |
+| M4-DIS-2 | The host-status page's update path (DH-D-WEBAPP-5) | `DH-E-WEBAPP-3` runs at 50.9 | M5-L-2 |
+| M4-DIS-3 | Held-open P1 parts: DH-D-HUMAN-10 (H-15), DH-D-UISET-7 (H-16, H-17), DH-D-UIWORK-6 (H-18), DH-D-UISIDE-9 (H-20) | Their P2 halves are M5 | M5-L-3 |
+| M4-DIS-4 | P1 parts proven only together with P2 work: DH-D-HOST-4..6, DH-D-UISET-3, DH-D-HUMAN-10, DH-D-UIWORK-4, -6, -7 | `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2` run in DH-S-58 | M5-L-4 |
+| M4-DIS-5 | P2 features: model-attached plugin, `isolation: worktree` (DH-D-SUBAGENT-10, proven by `DH-E-SUBAGENT-7` at 54.7; ordinary delegation, DH-D-SUBAGENT-6, is not affected -- M4-I-6), `dsh update` | Not part of M4 | M5-L-5 |
+| M4-DIS-6 | Retired (iteration 2): DH-D-SUBAGENT-6 is **not** disabled at M4; see M4-I-6 | -- | -- |
+| M4-DIS-7 | Every feature on macOS, and Safari-specific behaviour | Owner decision D-2: macOS and Safari rows are `not run (macos-return-stage)` (M4-C-3); no macOS asset is published (D-4) | A later owner decision returning macOS |
+| M4-DIS-8 | Not a disabling entry: failed or unrun M4 scenarios | A failed or unrun M4 scenario is **not** handled by disabling: it keeps its stage open (M4-DOD-3), and M4 is not reached | -- |
+
+## Per feature and platform
+
+One row per feature and platform. `pending` until the stage that proves the feature records its rows; it
+then reads `enabled (<scenario ids>, DH-S-<n> record)` or `disabled (<row id>: <result>)`. macOS is fixed to
+`disabled (D-2)` (M4-DIS-7, M4-C-3). DH-S-47's known-limit pages are published rows, not features, and are
+not listed.
+
+| Feature | Built in | Proving rows (tech-spec sec. 2) | Platform | State | Reason |
+|---|---|---|---|---|---|
+| Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | Linux | pending |  |
+| Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | Windows | pending |  |
+| Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| File features, task list and loop reminders | DH-S-24 | S32/S39 scenarios that use them | Linux | pending |  |
+| File features, task list and loop reminders | DH-S-24 | S32/S39 scenarios that use them | Windows | pending |  |
+| File features, task list and loop reminders | DH-S-24 | S32/S39 scenarios that use them | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Linux | pending |  |
+| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Windows | pending |  |
+| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Linux | pending |  |
+| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Windows | pending |  |
+| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Linux | pending |  |
+| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Windows | pending |  |
+| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| The remote world over SSH | DH-S-28 | 28.3 guarded | Linux | pending |  |
+| The remote world over SSH | DH-S-28 | 28.3 guarded | Windows | pending |  |
+| The remote world over SSH | DH-S-28 | 28.3 guarded | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | Linux | pending |  |
+| Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | Windows | pending |  |
+| Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Schedules, goals and plan mode | DH-S-30 | 30.8 guarded | Linux | pending |  |
+| Schedules, goals and plan mode | DH-S-30 | 30.8 guarded | Windows | pending |  |
+| Schedules, goals and plan mode | DH-S-30 | 30.8 guarded | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Linux | pending |  |
+| Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Windows | pending |  |
+| Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Linux | pending |  |
+| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Windows | pending |  |
+| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Linux | pending |  |
+| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Windows | pending |  |
+| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Keychain, vendor account and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Linux | pending |  |
+| Keychain, vendor account and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Windows | pending |  |
+| Keychain, vendor account and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Linux | pending |  |
+| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Windows | pending |  |
+| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Linux | pending |  |
+| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Windows | pending |  |
+| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Linux | pending |  |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Windows | pending |  |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Linux | pending |  |
+| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Windows | pending |  |
+| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | Linux | pending |  |
+| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | Windows | pending |  |
+| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Chat and conversation | DH-S-41 | S48 browser scenarios | Linux | pending |  |
+| Chat and conversation | DH-S-41 | S48 browser scenarios | Windows | pending |  |
+| Chat and conversation | DH-S-41 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; S48 browser scenarios | Linux | pending |  |
+| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; S48 browser scenarios | Windows | pending |  |
+| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; S48 browser scenarios | Linux | pending |  |
+| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; S48 browser scenarios | Windows | pending |  |
+| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Work views | DH-S-44 | S48 browser scenarios | Linux | pending |  |
+| Work views | DH-S-44 | S48 browser scenarios | Windows | pending |  |
+| Work views | DH-S-44 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| The web product (first run, installable window) | DH-S-45 | S48 browser scenarios | Linux | pending |  |
+| The web product (first run, installable window) | DH-S-45 | S48 browser scenarios | Windows | pending |  |
+| The web product (first run, installable window) | DH-S-45 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1 (S48) | Linux | pending |  |
+| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1 (S48) | Windows | pending |  |
+| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1 (S48) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |

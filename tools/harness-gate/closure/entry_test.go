@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
 var m2Entry = Entries["harness:DSH-M2"]
@@ -436,5 +438,58 @@ func TestM4StageEntriesMatchImpl(t *testing.T) {
 				t.Errorf("%s: the table names %s; impl.md's entry does not", stage, s)
 			}
 		}
+	}
+}
+
+// m4Repo is a repository root holding the acceptance index (built-through DH-S-11)
+// and, for each stage of closed, a record of its story reading "Closure status:
+// closed"; DH-S-22 has no record unless closed names it.
+func m4Repo(t *testing.T, closed ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	write := func(rel, text string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(acceptance.IndexPath, "built-through: DH-S-11\nstages:\n  DH-S-22: []\n  DH-S-32: []\n")
+	for _, s := range closed {
+		story, _ := StageStory(s)
+		write(RecordPath(story, s), "# "+s+"\n\nClosure status: closed\n")
+	}
+	return root
+}
+
+// Scenario: Acceptance run refused before M3 closes, read from records on disk: the
+// states come from the evidence records and the index, not from a fixture map.
+func TestM4EntryReadFromRecords(t *testing.T) {
+	root := m4Repo(t, "DH-S-14", "DH-S-16")
+	if got, err := CheckStageEntryAt(root, "DH-S-23", false, ""); err != nil || len(got) != 0 {
+		t.Errorf("DH-S-23 build start: refusals %q (%v), want it admitted", got, err)
+	}
+	got, err := CheckStageEntryAt(root, "DH-S-32", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1 := naming(got, "DH-S-32", "D-1", "DH-S-22", "step 22.12"); len(d1) != 1 {
+		t.Errorf("scored DH-S-32 with no DH-S-22 record: refusals %q, want one D-1 refusal naming step 22.12", got)
+	}
+	got, _ = CheckStageEntryAt(m4Repo(t, "DH-S-14", "DH-S-16", "DH-S-22"), "DH-S-32", true, "")
+	if len(naming(got, "DH-S-22")) != 0 || len(naming(got, "DH-S-23 built")) != 1 {
+		t.Errorf("scored DH-S-32 with DH-S-22 closed: refusals %q, want no DH-S-22 refusal and DH-S-23 not built", got)
+	}
+	if _, err := CheckStageEntryAt(root, "DH-S-22", false, ""); err == nil {
+		t.Error("DH-S-22 is not an M4 stage; want an error")
+	}
+	if _, err := CheckStageEntryAt(root, "DH-S-27", false, "28.3"); err == nil {
+		t.Error("step 28.3 is not a step of DH-S-27; want an error")
+	}
+	// Without DH-S-16's record DH-S-23 may not start.
+	if got, _ := CheckStageEntryAt(m4Repo(t, "DH-S-14"), "DH-S-23", false, ""); len(naming(got, "DH-S-16")) != 1 {
+		t.Errorf("no DH-S-16 record: refusals %q, want one naming DH-S-16", got)
 	}
 }

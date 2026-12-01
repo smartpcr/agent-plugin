@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
 // "harness-gate scenarios --stage DH-S-n --evidence FILE" runs the credentialed
@@ -141,11 +142,20 @@ func runScenarios(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	return cfg.RunEvidence(ctx, evidence, commit, record, gates, stdout, stderr)
 }
 
-// ScenarioGates are the two gates of a scenarios run of stage: preflight, then the
-// planned scenario tests. The second runs only after the first passed (Run).
+// ScenarioGates are the gates of a scenarios run of stage: preflight, then the
+// planned scenario tests. The second runs only after the first passed (Run). A
+// harness:DSH-M4 stage's run is scored, so its stage entry comes first (M4-C-1): a
+// scored run of DH-S-32, DH-S-39 or DH-S-48 never starts while DH-S-22 is not closed
+// (D-1).
 func (c *Config) ScenarioGates(stage string, probe acceptance.SignInProbe) []Gate {
 	var plan acceptance.Plan
-	return []Gate{
+	var gates []Gate
+	if closure.M4Stage(stage) {
+		gates = append(gates, Gate{Name: "entry", Title: "the impl.md entry line of " + stage + " for a scored run (D-1, M4-C-1)", Run: func(ctx context.Context, w io.Writer) error {
+			return scoredEntry(c.Root, stage, w)
+		}})
+	}
+	return append(gates, []Gate{
 		{Name: "preflight", Title: "the index entry of " + stage + ", its scenario tests, built stages and the sign-in of every client it needs", Run: func(ctx context.Context, w io.Writer) error {
 			x, scenarios, err := c.acceptance()
 			if err != nil {
@@ -171,7 +181,23 @@ func (c *Config) ScenarioGates(stage string, probe acceptance.SignInProbe) []Gat
 		{Name: "scenarios", Title: "go test -tags scenario of the planned scenarios; a skip or a planned test that did not pass fails", Run: func(ctx context.Context, w io.Writer) error {
 			return c.runPlan(ctx, w, stage, plan)
 		}},
+	}...)
+}
+
+// scoredEntry is runM4Entry's check of a scored run of stage, as a gate.
+func scoredEntry(root, stage string, w io.Writer) error {
+	refused, err := closure.CheckStageEntryAt(root, stage, true, "")
+	if err != nil {
+		return err
 	}
+	for _, r := range refused {
+		fmt.Fprintf(w, "entry: refused: %s\n", r)
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("%s: a scored run of %s is refused (impl.md %s \"Entry\"; M4-C-1); no scenario may start, %d refusals: %s", m4Story, stage, stage, len(refused), strings.Join(refused, "; "))
+	}
+	fmt.Fprintf(w, "entry: %s: a scored run of %s is admitted\n", m4Story, stage)
+	return nil
 }
 
 // stageOrder is the run order of an acceptance stage whose scenarios must not run in

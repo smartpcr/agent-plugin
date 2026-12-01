@@ -144,3 +144,21 @@ func TestM4HeldOpenRegisterComplete(t *testing.T) {
 		}
 	}
 }
+
+// A skipped replay row of a real-model entry is rejected even beside a passed
+// real-model row of the same key: skip is refused on every row before the replay row
+// is neutralised (TEC-5 rule 3, M4-DOD-3).
+func TestSkipRejectedOnReplayRow(t *testing.T) {
+	s, x := Stories[m3Story], index(t, m3Index)
+	real := m3Row("DH-E-HUMAN-1", "chromium", "acceptance", "real-model", "passed")
+	for _, result := range []string{"skip", "skipped", "Skipped (no browser)"} {
+		skipped := m3Row("DH-E-HUMAN-1", "chromium", "acceptance", "replay", result)
+		b := s.Ready(x, "DH-S-22", m3Record(t, "open", real, skipped), false)
+		if got := naming(b, "DH-E-HUMAN-1 [chromium]", "TEC-5 rule 3", "fail (preflight: <service>)"); len(got) != 1 {
+			t.Errorf("replay row %q beside a passed real-model row: blockers %q, want the TEC-5 rule 3 blocker", result, b)
+		}
+	}
+	if b := s.Ready(x, "DH-S-22", m3Record(t, "open", real, m3Row("DH-E-HUMAN-1", "chromium", "acceptance", "replay", "passed")), false); len(naming(b, "DH-E-HUMAN-1")) != 0 {
+		t.Errorf("a passed replay row beside a passed real-model row: blockers %q, want none", b)
+	}
+}

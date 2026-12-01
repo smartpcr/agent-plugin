@@ -1,0 +1,123 @@
+# harness:DSH-M4 evidence
+
+Evidence of story `harness:DSH-M4` (impl.md stages DH-S-23 to DH-S-48;
+[tech-spec](../tech-spec.md), [implementation-plan](../implementation-plan.md)). Each stage closes on
+one record, `DH-S-<n>.md` in this directory, in the form of
+[impl.md sec. 7.3](../../../harness/impl.md#73-the-evidence-record) (EV-7, M4-DOD-9) and of the
+[M1 evidence runbook](../../harness-DSH-M1/evidence/README.md#the-run-record) for local-lane run records.
+The release's per-feature, per-platform enabling table is [enabling-table.md](enabling-table.md)
+(tech-spec sec. 4.4, M4-DOD-7).
+
+## Entry and closure rules the gate enforces
+
+- **Entry.** `harness-gate entry --story harness:DSH-M4 --stage DH-S-<n> [--step <s>] [--scored]`
+  checks the impl.md entry line of the stage (and of the step, for example 27.8 also needs DH-S-21 and
+  DH-S-24) against the records: a needed stage is *built* when its record reads `Closure status: closed`,
+  when it is at or below the index's `built-through`, or when its build record is ready. The guarded
+  batch of a stage runs once its needs are built (M4-I-7). A **scored** run of DH-S-32, DH-S-39 or
+  DH-S-48 is refused while DH-S-22 has no closed record, naming DH-S-22 and its open steps, among them
+  22.12 (D-1, M4-C-1, M4-I-1). `harness-gate scenarios --stage` of an M4 stage runs this check as its
+  first gate, so no scenario starts before it passes.
+- **Results.** A row's result is `passed` (or `pass`), `fail (<diagnostic>)` or `not run (<reason>)`.
+  `skip` is never a result: a required row whose service is unavailable records
+  `fail (preflight: <service>)` (TEC-5 rule 3, M4-DOD-3), and a `skip` blocks closure on every row,
+  replay rows included.
+- **macOS and Safari.** Every macOS row of 27.8, DH-S-39 and 46.5 and every Safari row of DH-S-48 is
+  recorded `not run (macos-return-stage)` (D-2, M4-C-3). Such a row is excluded: it does not hold its
+  stage open. Any other result on it, `pass` or `skip` included, fails the check (INV-15); the label on a
+  row that is not macOS or Safari is a blocker.
+- **Held open.** Items H-1..H-6, H-8..H-12 and H-22 close at the step that names them; H-15..H-18 and
+  H-20 open in M4 and close at 50.8 or 52.13 (M4-DOD-6; `closure.M4HeldOpen`).
+
+## Record template (EV-7)
+
+Copy the block below to `DH-S-<n>.md`. A build stage fills the steps, the owner defaults and the first
+six evidence fields for its local tests and manual checks; an acceptance stage, and every guarded
+scenario, fills all of them (impl.md sec. 7.3). Keep the headings and table columns: the gate reads them.
+
+```markdown
+# DH-S-<n> evidence
+
+Closure status: open
+
+Evidence record of impl.md DH-S-<n> for story `harness:DSH-M4`.
+
+**Kind.** Build | Acceptance, P0 | P1. Entry: <impl.md entry line>.
+
+## Steps
+
+| Step | Deliverable | Commit | Notes |
+| --- | --- | --- | --- |
+| <n>.1 | DH-D-... | <merge commit> | |
+
+## Scenarios
+
+| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-... | Linux (WSL) | guarded / acceptance | required | <environment id> | <commit> | passed / fail (<diagnostic>) / not run (<reason>) | <log link> |
+| DH-E-... | macOS | guarded / acceptance | required | | | not run (macos-return-stage) | |
+
+## Owner defaults (M4-C-10)
+
+| Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- | --- |
+
+## Evidence record (impl.md sec. 7.3)
+
+### Source commit and build identity
+Commit of the three modules (one commit, three tags), Go version, the binary's SHA-256 and embedded version.
+
+### Environment
+Environment id (impl.md sec. 7.1), OS and version, sandbox backend and reported enforcement, browser and
+version, external program versions, fixture or recorded session.
+
+### Commands
+Gate runner output; the exact `go test` lines; the value of `DSH_REQUIRE_SCENARIOS`.
+
+### Run ids
+CI run and job id, or the local run-record id and its SHA-256; scenario ids; session ids; provider
+request ids.
+
+### Results
+Pass or fail per test and scenario, with the diagnostic of each failure. Skipped, blocked and not run
+count as open, except `not run (macos-return-stage)`.
+
+### Cleanup proof
+The before-and-after comparison the stage names, or what was retained because cleanup failed.
+
+### Credential kind
+Per scenario: `none`, `claude-session` or `copilot-session` (the index's `credential:` line); a
+real-model run never records `none` (M3-C-6).
+
+### Open items
+Held-open items (H-n) of the stage, deliverables waiting on a later scenario, rows left open and why.
+```
+
+## Owner defaults to answer before a stage starts (M4-C-10)
+
+The [impl.md sec. 9.1](../../../harness/impl.md#91-defaults-the-owner-has-not-confirmed) defaults whose
+"Confirm before" is an M4 stage. Each needs an owner answer (confirmed as written, or the holding document
+changed) before its stage starts; the stage's record copies the row into its Owner defaults table with
+the answer, who gave it and the commit.
+
+| Stage | Default (impl.md sec. 9.1) | Raised in | Owner answer |
+| --- | --- | --- | --- |
+| DH-S-23 | A fork remembers its origin in two header fields; provider display names | I1 Q2; U-K2-11 | pending |
+| DH-S-23 | Export carries committed events only, and the quote recogniser has the stated limits | session-views specification | pending |
+| DH-S-25, DH-S-36 | The terminal-location context stays at P2 and off; the Office skill text is rewritten | I1 Q9 | pending |
+| DH-S-26, DH-S-27 | Jobs and terminals end with the host; no supervisor process | core sec. 6.3, host sec. 5.3 | pending |
+| DH-S-28 | The stream multiplexer for SSH is `yamux`, MPL-2.0 | I2 Q9 | pending |
+| DH-S-29 | Subagent slots; a child cannot run on a remote machine | I1 Q10, core sec. 6.2 | pending |
+| DH-S-30 | Schedule wake cap, job and goal caps | I1 Q10 | pending |
+| DH-S-33 | MCP prompt templates become commands, subscriptions later; a fetched PDF is saved; search controls are optional; the two web tools keep minimal arguments; vendor command-line plugins get a contract and no first registrant | U-K1-7, U-K1-8, U-K1-9; core sec. 6.2; connector specification | pending |
+| DH-S-35 | No compatibility version is declared to the vendor's gate; the telemetry exporter has no default destination; vendor account requests carry the client version and language during a user-started sign-in (to be reconciled with DH-ADR-32) | I1 Q6; I2 Q13; interaction specification (I2 Q8) | pending |
+| DH-S-36 | No PDF rasteriser is embedded: page images need LibreOffice | I2 Q12 | pending |
+| DH-S-37 | ACP offers no `session/load` | I3 Q6 | pending |
+| DH-S-41 | A half-typed answer stays in the browser | host sec. 5.3 | pending |
+| DH-S-42 | The session panel docks; arrow keys in the session list | U-K2-7; U-K2-9 | pending |
+| DH-S-44 | A read-only team timeline; starting and renaming a member stay out of scope | U-K2-6 | pending |
+| DH-S-45 | The product installs no per-user service | web-application specification | pending |
+| DH-S-45 | An installable web app manifest without a service worker | I3 Q7 | pending |
+| DH-S-47 | The remaining scope boundaries of both registers that gained a sentence or a small decision, published as known limits | core sec. 6.2, host sec. 5.2 | pending |
+
+The other M4 stages (DH-S-24, -31, -32, -34, -38, -39, -40, -43, -46, -48) have no sec. 9.1 default.
