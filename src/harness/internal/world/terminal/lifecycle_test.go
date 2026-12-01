@@ -45,7 +45,7 @@ func TestOwnerAndHostEndCloseSessions(t *testing.T) {
 	default:
 		t.Error("bob's session survived the host's end")
 	}
-	if _, err := s.Open(ctx, "bob", "fake", size); !herr.Has(err, terminal.ReasonShutdown) {
+	if _, err := s.Open(ctx, "fake", terminal.StartRequest{Owner: "bob", Size: size}); !herr.Has(err, terminal.ReasonShutdown) {
 		t.Errorf("Open after Shutdown = %v; want %s", err, terminal.ReasonShutdown)
 	}
 }

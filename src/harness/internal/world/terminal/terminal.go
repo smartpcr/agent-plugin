@@ -50,9 +50,19 @@ type Conn interface {
 	Close(ctx context.Context) error
 }
 
+// StartRequest is what a backend starts a session with.
+type StartRequest struct {
+	Owner Owner
+	Size  proc.Size
+	// Dir is the program's starting directory; empty is the backend's default.
+	Dir string
+}
+
 // Backend starts terminal programs of one type.
 type Backend interface {
-	Start(ctx context.Context, size proc.Size) (Conn, error)
+	// Start runs the program; ctx carries the opener's values (a tool passes
+	// the call's sandbox policy that way to its own backend).
+	Start(ctx context.Context, req StartRequest) (Conn, error)
 	// Prompt is the prompt text the program prints when it waits for a command
 	// (with the OSC 133;D marker before it); empty when the program has none.
 	// Open publishes a prompting session only once the first prompt is shown.
@@ -118,18 +128,40 @@ func New(backends map[string]Backend, opts Options) *Service {
 	return &Service{opts: opts.withDefaults(), backends: b, sessions: map[string]*session{}}
 }
 
-// Open starts a session of type typ for owner. The session is published (has an
-// id, is listed) only after its backend started it and, for a prompting backend,
-// the first prompt appeared; a failed setup closes what was started.
-func (s *Service) Open(ctx context.Context, owner Owner, typ string, size proc.Size) (Info, error) {
+// Register adds backend b under typ; release removes it (sessions it started
+// stay until they are closed). A type already registered is refused.
+func (s *Service) Register(typ string, b Backend) (release func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.backends[typ]; ok {
+		return nil, herr.Newf(ReasonUnknownType, "terminal backend %q is already registered", typ)
+	}
+	s.backends[typ] = b
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.backends[typ] == b {
+			delete(s.backends, typ)
+		}
+	}, nil
+}
+
+// Open starts a session of type typ for req.Owner. The session is published
+// (has an id, is listed) only after its backend started it and, for a prompting
+// backend, the first prompt appeared; a failed setup closes what was started.
+func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info, error) {
+	s.mu.Lock()
 	b, ok := s.backends[typ]
+	closed := s.closed
+	s.mu.Unlock()
 	if !ok {
 		return Info{}, herr.Newf(ReasonUnknownType, "no terminal backend %q", typ)
 	}
-	if s.isClosed() {
+	if closed {
 		return Info{}, herr.New(ReasonShutdown, "the terminal service has shut down")
 	}
-	conn, err := b.Start(ctx, size)
+	owner, size := req.Owner, req.Size
+	conn, err := b.Start(ctx, req)
 	if err != nil {
 		return Info{}, herr.Wrap(ReasonSetupFailed, err, "start the terminal")
 	}
@@ -147,12 +179,6 @@ func (s *Service) Open(ctx context.Context, owner Owner, typ string, size proc.S
 	s.sessions[ses.id] = ses
 	s.mu.Unlock()
 	return ses.info(), nil
-}
-
-func (s *Service) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
 }
 
 // lookup finds id and refuses a foreign owner.

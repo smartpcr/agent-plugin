@@ -1,0 +1,588 @@
+package tools
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty"
+)
+
+// PersistentName is the persistent tools' component (C115, DH-D-EXEC-10).
+const PersistentName = "shellexec.tools-persistent"
+
+// The persistent outcomes and shell states.
+const (
+	OutcomeExited      = "exited"
+	OutcomeTimedOut    = "timed-out"
+	OutcomeCancelled   = "cancelled"
+	OutcomeShellExited = "shell-exited"
+
+	ShellStarted = "started" // the call opened a new shell
+	ShellKept    = "kept"    // the shell outlives the call
+	ShellReset   = "reset"   // the shell was closed; the next call starts fresh
+)
+
+// PersistentConfig configures one persistent tool (UP-CFG-dsh-tool-*-persistent).
+type PersistentConfig struct {
+	// Backend is the shell: bash or pwsh; it is also the tool's name.
+	Backend string `json:"backend"`
+	// Path is the shell program; empty looks it up on PATH.
+	Path        string        `json:"path,omitempty"`
+	Timeout     time.Duration `json:"timeout,omitempty"`     // 300s
+	MaxTimeout  time.Duration `json:"maxTimeout,omitempty"`  // 600s
+	OutputBytes int           `json:"outputBytes,omitempty"` // 16,000
+	Description string        `json:"description,omitempty"`
+	// Grace is how long an interrupted command has to reach the prompt (3s).
+	Grace time.Duration `json:"grace,omitempty"`
+}
+
+func (c PersistentConfig) withDefaults() PersistentConfig {
+	if c.Timeout <= 0 {
+		c.Timeout = 300 * time.Second
+	}
+	if c.MaxTimeout <= 0 {
+		c.MaxTimeout = 600 * time.Second
+	}
+	c.Timeout = min(c.Timeout, c.MaxTimeout)
+	if c.OutputBytes <= 0 {
+		c.OutputBytes = 16000
+	}
+	if c.Grace <= 0 {
+		c.Grace = 3 * time.Second
+	}
+	return c
+}
+
+// PersistentDeps are what the persistent tool runs with.
+type PersistentDeps struct {
+	Terminals *terminal.Service // required
+	Resolver  sandbox.Resolver  // required
+	Sandbox   sandbox.Service   // required: plans each shell under its owner's policy
+	Workdir   workdir.Lookup    // the shell's starting directory; nil is the host's
+	// Env is the shell's environment; nil is the host's, scrubbed (subprocess.BuildEnv).
+	Env subprocess.Env
+}
+
+// PersistentIn is the input of a persistent tool.
+type PersistentIn struct {
+	Command   string `json:"command" dsh:"required" jsonschema:"the command to run in the persistent shell"`
+	TimeoutMs int64  `json:"timeoutMs,omitempty" dsh:"min=0" jsonschema:"optional timeout in milliseconds"`
+	Restart   bool   `json:"restart,omitempty" jsonschema:"close the shell and start a fresh one before running the command"`
+}
+
+// PersistentResult is the structured outcome of one persistent command.
+type PersistentResult struct {
+	Shell   string `json:"shell"`
+	Command string `json:"command"`
+	// Outcome is exited, timed-out, cancelled or shell-exited.
+	Outcome string `json:"outcome"`
+	// ExitCode is the command's status; -1 when no end line was read.
+	ExitCode int `json:"exitCode"`
+	// Cwd is the shell's directory after the command (the end line's).
+	Cwd string `json:"cwd,omitempty"`
+	// Output is the screen text between the start and end lines, its tail when
+	// longer than OutputBytes.
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated,omitempty"`
+	// ShellState is started, kept or reset.
+	ShellState string `json:"shellState"`
+	Stop       *Stop  `json:"stop,omitempty"`
+	Notice     string `json:"notice,omitempty"`
+	TimeoutMs  int64  `json:"timeoutMs"`
+	DurationMs int64  `json:"durationMs"`
+}
+
+// Persistent is one persistent shell tool: a shell per owner (the calling
+// agent), opened on its first call and kept between calls, with the owner's
+// calls run one at a time in arrival order.
+type Persistent struct {
+	cfg     PersistentConfig
+	deps    PersistentDeps
+	dialect shellpty.Dialect
+	typ     string
+	runDir  string
+	release func()
+
+	mu     sync.Mutex
+	owners map[terminal.Owner]*ownerShell
+	closed bool
+}
+
+type ownerShell struct {
+	tail chan struct{} // closed when the owner's last queued call is done
+	id   string        // the open terminal; "" none
+}
+
+type policyKey struct{}
+
+// NewPersistent registers the shell backend with deps.Terminals.
+func NewPersistent(deps PersistentDeps, cfg PersistentConfig) (*Persistent, error) {
+	cfg = cfg.withDefaults()
+	if deps.Terminals == nil || deps.Resolver == nil || deps.Sandbox == nil {
+		return nil, errors.New("shellexec.tools-persistent: the terminal service, the policy resolver and the sandbox are required")
+	}
+	d := shellpty.Dialect(cfg.Backend)
+	if d != shellpty.Bash && d != shellpty.Pwsh {
+		return nil, fmt.Errorf("shellexec.tools-persistent: backend %q is not bash or pwsh", cfg.Backend)
+	}
+	env := deps.Env
+	if env == nil {
+		env = subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})
+	}
+	dir, err := os.MkdirTemp("", "dsh-run-")
+	if err != nil {
+		return nil, err
+	}
+	p := &Persistent{cfg: cfg, deps: deps, dialect: d, typ: "persistent-" + string(d), runDir: dir, owners: map[terminal.Owner]*ownerShell{}}
+	b, err := shellpty.New(shellpty.Config{Dialect: d, Path: cfg.Path, Env: env, RunDir: dir, Plan: p.plan})
+	if err == nil {
+		p.release, err = deps.Terminals.Register(p.typ, b)
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	return p, nil
+}
+
+// plan is the shell's launch plan under the policy the opening call resolved.
+func (p *Persistent) plan(ctx context.Context, _ terminal.StartRequest, argv []string) (sandbox.Launch, error) {
+	pol, ok := ctx.Value(policyKey{}).(sandbox.Policy)
+	if !ok {
+		return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "a persistent shell starts only from a call")
+	}
+	return p.deps.Sandbox.Prepare(ctx, pol, argv)
+}
+
+// Declaration is the model-facing tool.
+func (p *Persistent) Declaration() *htools.Declaration {
+	return htools.Define(htools.Spec[PersistentIn, PersistentResult]{
+		Name:            p.cfg.Backend,
+		Description:     p.description(),
+		Run:             p.Run,
+		Timeout:         p.cfg.MaxTimeout + 2*p.cfg.Grace + 5*time.Second,
+		Grace:           min(2*p.cfg.Grace+2*time.Second, htools.MaxGrace),
+		BoundsOwnOutput: true,
+		Effects:         []htools.Effect{htools.EffectFiles, htools.EffectProcess, htools.EffectNetwork},
+		HostsScripts:    htools.HostsCall,
+	})
+}
+
+func (p *Persistent) description() string {
+	if p.cfg.Description != "" {
+		return p.cfg.Description
+	}
+	return fmt.Sprintf("Run a %s command in your persistent shell, under the session's sandbox policy. The shell starts in the session's working directory on your first call;"+
+		" the directory, variables and functions carry to your next calls, which run one at a time in order. restart starts a fresh shell first."+
+		" timeoutMs: default %d, at most %d; a command past it is interrupted, and the result says whether the shell was kept or reset."+
+		" The result is JSON: outcome, exitCode, cwd, output (its tail when cut), shellState.", p.cfg.Backend, p.cfg.Timeout.Milliseconds(), p.cfg.MaxTimeout.Milliseconds())
+}
+
+// Run runs in.Command in the owner's shell, with the call's script environment
+// when the pipeline issued one.
+func (p *Persistent) Run(ctx context.Context, in PersistentIn, run htools.Run) (PersistentResult, error) {
+	env, _ := run.ScriptEnv()
+	return p.run(ctx, in, run, env)
+}
+
+func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, env []string) (PersistentResult, error) {
+	if run.Agent.Session == "" {
+		return PersistentResult{}, herr.New(sandbox.CodeUnavailable, "a shell command needs a session")
+	}
+	owner := terminal.Owner(run.Agent.String())
+	budget := time.Duration(min(in.TimeoutMs, p.cfg.MaxTimeout.Milliseconds())) * time.Millisecond
+	if budget <= 0 {
+		budget = p.cfg.Timeout
+	}
+	done, err := p.enqueue(ctx, owner)
+	if err != nil {
+		return PersistentResult{}, err
+	}
+	defer done()
+	start := time.Now()
+	res := PersistentResult{Shell: p.cfg.Backend, Command: in.Command, ExitCode: -1, ShellState: ShellKept, TimeoutMs: budget.Milliseconds()}
+	if in.Restart {
+		if err := p.reset(ctx, owner); err != nil {
+			return PersistentResult{}, err
+		}
+	}
+	id, started, err := p.shell(ctx, owner, run)
+	if err != nil {
+		return PersistentResult{}, err
+	}
+	if started {
+		res.ShellState = ShellStarted
+	}
+	nonce, err := p.deliver(in.Command, env)
+	if err != nil {
+		return PersistentResult{}, err
+	}
+	defer p.discard(nonce)
+	until := ended(nonce, p.prompt())
+	out, err := p.deps.Terminals.Send(ctx, owner, id, terminal.SendRequest{
+		Input:   []byte(shellpty.RunLine(p.dialect, nonce)),
+		Until:   until,
+		Timeout: budget,
+		Idle:    budget + time.Minute, // never cut short by silence
+	})
+	switch {
+	case err != nil && ctx.Err() != nil:
+		res.Outcome, res.Stop = OutcomeCancelled, &Stop{Reason: StopCancelled, BudgetMs: budget.Milliseconds(), Cause: errText(context.Cause(ctx))}
+		out = p.recover(ctx, run, owner, id, nonce, &res)
+	case err != nil:
+		return PersistentResult{}, err
+	case out.Ready == terminal.SessionExit:
+		res.Outcome, res.ShellState = OutcomeShellExited, ShellReset
+		p.forget(ctx, owner)
+	case out.Ready != terminal.Completed:
+		res.Outcome, res.Stop = OutcomeTimedOut, &Stop{Reason: StopTimeout, BudgetMs: budget.Milliseconds()}
+		out = p.recover(ctx, run, owner, id, nonce, &res)
+	default:
+		res.Outcome = OutcomeExited
+	}
+	p.parse(out, nonce, &res)
+	res.DurationMs = time.Since(start).Milliseconds()
+	return res, nil
+}
+
+// enqueue waits for the owner's earlier calls; done lets the next one run.
+func (p *Persistent) enqueue(ctx context.Context, owner terminal.Owner) (done func(), err error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, herr.New(terminal.ReasonShutdown, "the persistent shell tool has unloaded")
+	}
+	st := p.ownerLocked(owner)
+	prev, mine := st.tail, make(chan struct{})
+	st.tail = mine
+	p.mu.Unlock()
+	if prev != nil {
+		select {
+		case <-prev:
+		case <-ctx.Done():
+			go func() { <-prev; close(mine) }()
+			return nil, context.Cause(ctx)
+		}
+	}
+	return func() { close(mine) }, nil
+}
+
+func (p *Persistent) ownerLocked(owner terminal.Owner) *ownerShell {
+	st := p.owners[owner]
+	if st == nil {
+		st = &ownerShell{}
+		p.owners[owner] = st
+	}
+	return st
+}
+
+// shell is the owner's open shell, opened now under the session's policy when
+// it has none.
+func (p *Persistent) shell(ctx context.Context, owner terminal.Owner, run htools.Run) (id string, started bool, err error) {
+	p.mu.Lock()
+	id = p.ownerLocked(owner).id
+	p.mu.Unlock()
+	if id != "" {
+		return id, false, nil
+	}
+	pol, err := p.deps.Resolver.Resolve(ctx, sandbox.Request{Session: run.Agent.Session})
+	if err != nil {
+		return "", false, err
+	}
+	if err := pol.Validate(); err != nil {
+		return "", false, err
+	}
+	var dir string
+	if p.deps.Workdir != nil {
+		a, err := p.deps.Workdir.Access(run.Agent.Session)
+		if err != nil {
+			return "", false, err
+		}
+		if dir, err = a.Path(); err != nil {
+			return "", false, err
+		}
+	}
+	info, err := p.deps.Terminals.Open(context.WithValue(ctx, policyKey{}, pol), p.typ,
+		terminal.StartRequest{Owner: owner, Size: proc.Size{Cols: 160, Rows: 40}, Dir: dir})
+	if err != nil {
+		return "", false, err
+	}
+	p.mu.Lock()
+	p.ownerLocked(owner).id = info.ID
+	p.mu.Unlock()
+	return info.ID, true, nil
+}
+
+// deliver writes the command file and its sidecar of per-call values (the
+// call's script environment, when the pipeline issued one).
+func (p *Persistent) deliver(command string, env []string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	nonce := hex.EncodeToString(b[:])
+	f := filepath.Join(p.runDir, nonce)
+	if len(env) > 0 {
+		if err := os.WriteFile(f+".env", []byte(p.sidecar(env)), 0o600); err != nil {
+			return "", err
+		}
+	}
+	if err := os.WriteFile(f, []byte(command+"\n"), 0o600); err != nil {
+		p.discard(nonce)
+		return "", err
+	}
+	return nonce, nil
+}
+
+// sidecar is env in the form __dsh_run reads: K=V lines for pwsh, a sourced
+// script for bash that exports each value and names them in __dsh_vars. PATH
+// is not among them: __dsh_run unsets every value after the command.
+func (p *Persistent) sidecar(env []string) string {
+	var b strings.Builder
+	var names []string
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if p.dialect == shellpty.Pwsh {
+			fmt.Fprintf(&b, "%s=%s\n", k, v)
+			continue
+		}
+		names = append(names, k)
+		fmt.Fprintf(&b, "export %s='%s'\n", k, strings.ReplaceAll(v, "'", `'\''`))
+	}
+	if p.dialect == shellpty.Bash {
+		fmt.Fprintf(&b, "__dsh_vars='%s'\n", strings.Join(names, " "))
+	}
+	return b.String()
+}
+
+func (p *Persistent) discard(nonce string) {
+	f := filepath.Join(p.runDir, nonce)
+	_ = os.Remove(f)
+	_ = os.Remove(f + ".env")
+}
+
+func (p *Persistent) prompt() string {
+	if p.dialect == shellpty.Pwsh {
+		return strings.TrimSpace(shellpty.PwshPrompt)
+	}
+	return strings.TrimSpace(shellpty.BashPrompt)
+}
+
+// ended matches the screen once the end line is out and the shell is back at
+// its prompt, so nothing of this command reaches the next call's text.
+func ended(nonce, prompt string) func(string) bool {
+	tag := shellpty.EndTag + nonce + " "
+	return func(text string) bool {
+		i := strings.LastIndex(text, "\n"+tag)
+		return i >= 0 && strings.HasSuffix(text[i:], "\n"+prompt)
+	}
+}
+
+// recover interrupts the timed-out or cancelled command and gives it Grace to
+// reach the prompt; a shell that does not is closed. The call's script
+// authority is revoked first.
+func (p *Persistent) recover(ctx context.Context, call htools.Run, owner terminal.Owner, id, nonce string, res *PersistentResult) terminal.Result {
+	call.RevokeScriptEnv()
+	run := context.WithoutCancel(ctx)
+	out, err := p.deps.Terminals.Send(run, owner, id, terminal.SendRequest{
+		Input: []byte{0x03}, Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second,
+	})
+	if err == nil && (out.Ready == terminal.Completed || out.Ready == terminal.Prompt) {
+		res.Notice = "the command was interrupted; the shell was kept"
+		return out
+	}
+	res.ShellState = ShellReset
+	res.Notice = "the command was interrupted and the shell did not return to its prompt; it was closed and the next call starts a fresh shell"
+	if err := p.forget(run, owner); err != nil {
+		res.Notice += ": " + err.Error()
+	}
+	return out
+}
+
+// reset closes the owner's shell for restart.
+func (p *Persistent) reset(ctx context.Context, owner terminal.Owner) error {
+	return p.forget(ctx, owner)
+}
+
+// forget closes and drops the owner's shell; a failed close keeps it known so
+// the next call retries.
+func (p *Persistent) forget(ctx context.Context, owner terminal.Owner) error {
+	p.mu.Lock()
+	st := p.owners[owner]
+	id := ""
+	if st != nil {
+		id = st.id
+	}
+	p.mu.Unlock()
+	if id == "" {
+		return nil
+	}
+	if err := p.deps.Terminals.Close(context.WithoutCancel(ctx), owner, id); err != nil && !herr.Has(err, terminal.ReasonNotFound) {
+		return err
+	}
+	p.mu.Lock()
+	if st.id == id {
+		st.id = ""
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+// parse fills the result from the text between the start and end lines.
+func (p *Persistent) parse(out terminal.Result, nonce string, res *PersistentResult) {
+	lines := strings.Split(out.Text, "\n")
+	from, to := -1, len(lines)
+	for i, l := range lines {
+		switch {
+		case from < 0 && l == shellpty.StartTag+nonce:
+			from = i + 1
+		case from >= 0 && strings.HasPrefix(l, shellpty.EndTag+nonce+" "):
+			to = i
+			code, cwd, _ := strings.Cut(strings.TrimPrefix(l, shellpty.EndTag+nonce+" "), " ")
+			if n, err := strconv.Atoi(code); err == nil {
+				res.ExitCode = n
+			}
+			res.Cwd = cwd
+		}
+	}
+	if from < 0 {
+		if out.Truncated {
+			res.Truncated = true
+		}
+		return
+	}
+	if to < len(lines) && to > from && lines[to-1] == "" {
+		to-- // the end line's leading newline
+	}
+	if to < from {
+		to = from
+	}
+	text := strings.Join(lines[from:to], "\n")
+	if to == len(lines) && len(lines) > from && strings.TrimSpace(lines[len(lines)-1]) == p.prompt() {
+		text = strings.Join(lines[from:len(lines)-1], "\n")
+	}
+	if len(text) > p.cfg.OutputBytes {
+		i := len(text) - p.cfg.OutputBytes
+		for i < len(text) && !utf8.RuneStart(text[i]) {
+			i++
+		}
+		text, res.Truncated = text[i:], true
+	}
+	res.Output = text
+}
+
+// Forget closes the shell of an owner that ended.
+func (p *Persistent) Forget(ctx context.Context, owner terminal.Owner) error {
+	err := p.forget(ctx, owner)
+	p.mu.Lock()
+	if st := p.owners[owner]; st != nil && st.id == "" {
+		delete(p.owners, owner)
+	}
+	p.mu.Unlock()
+	return err
+}
+
+// Close closes every shell, unregisters the backend and removes the run
+// directory; it is the tool's unload.
+func (p *Persistent) Close(ctx context.Context) error {
+	p.mu.Lock()
+	p.closed = true
+	owners := make([]terminal.Owner, 0, len(p.owners))
+	for o := range p.owners {
+		owners = append(owners, o)
+	}
+	p.mu.Unlock()
+	var errs []error
+	for _, o := range owners {
+		errs = append(errs, p.forget(ctx, o))
+	}
+	p.release()
+	errs = append(errs, os.RemoveAll(p.runDir))
+	return errors.Join(errs...)
+}
+
+// PersistentComponent is shellexec.tools-persistent: one persistent tool (its
+// config's backend) over the terminal service. An owner's shell is closed when
+// its agent is disposed, and every shell when the component unloads.
+var PersistentComponent = cordis.Define(PersistentName, func(ctx *cordis.Context, cfg PersistentConfig) error {
+	terms, err := terminal.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	resolver, err := sandbox.ResolverKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	sb, err := sandbox.ServiceKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	wd, err := workdir.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	svc, err := htools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = MountPersistent(ctx, svc, PersistentDeps{Terminals: terms, Resolver: resolver, Sandbox: sb, Workdir: wd}, cfg)
+	return err
+}, cordis.WithInject(terminal.Key.Name(), sandbox.ResolverKey.Name(), sandbox.ServiceKey.Name(), workdir.Key.Name(), htools.Key.Name()))
+
+// MountPersistent builds the tool, closes it when ctx's scope unloads, closes
+// an owner's shell when its agent is disposed and registers the tool in svc.
+func MountPersistent(ctx *cordis.Context, svc htools.Service, deps PersistentDeps, cfg PersistentConfig) (*Persistent, error) {
+	p, err := NewPersistent(deps, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ctx.Effect(PersistentName, func() (cordis.Disposer, error) {
+		return func() error {
+			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return p.Close(cctx)
+		}, nil
+	}); err != nil {
+		_ = p.Close(context.Background())
+		return nil, err
+	}
+	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {
+		return p.Forget(context.Background(), terminal.Owner(n.Ref.String()))
+	}); err != nil {
+		return nil, err
+	}
+	d := p.Declaration()
+	if err := d.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := svc.RegisterSet(ctx, []*htools.Declaration{d}); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// PersistentItem is the shellexec.tools-persistent catalogue item.
+func PersistentItem() catalog.Item {
+	return catalog.Item{Name: PersistentName, Component: PersistentComponent, Config: reflect.TypeFor[PersistentConfig]()}
+}

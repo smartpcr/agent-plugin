@@ -9,7 +9,6 @@ import (
 	"context"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
@@ -44,9 +43,33 @@ type Config struct {
 	Args []string
 	// Env is the shell's whole environment (subprocess.BuildEnv); TERM and the
 	// prompt variables are set on top.
-	Env    subprocess.Env
-	Dir    string
+	Env subprocess.Env
+	// Dir is the starting directory when the StartRequest names none.
+	Dir string
+	// Launch is the sandbox plan of every shell; Plan, when set, makes one per
+	// start instead (the owner's policy).
 	Launch sandbox.Launch
+	Plan   func(ctx context.Context, req terminal.StartRequest, argv []string) (sandbox.Launch, error)
+	// RunDir, when set, installs __dsh_run (DH-ADR-EXEC-6): `__dsh_run <nonce>`
+	// (pwsh: `. __dsh_run <nonce>`) prints StartTag+nonce, applies and removes
+	// the sidecar RunDir/<nonce>.env, runs RunDir/<nonce> in the shell itself,
+	// unsets the sidecar's variables and prints EndTag+nonce, the exit status
+	// and the working directory.
+	RunDir string
+}
+
+// The bracket lines __dsh_run prints around a command.
+const (
+	StartTag = "__DSH_START_"
+	EndTag   = "__DSH_END_"
+)
+
+// RunLine is the line typed to run the command file named nonce.
+func RunLine(d Dialect, nonce string) string {
+	if d == Pwsh {
+		return ". __dsh_run " + nonce + "\r"
+	}
+	return "__dsh_run " + nonce + "\r"
 }
 
 // Backend starts Config's shell.
@@ -82,40 +105,92 @@ func (b *Backend) Argv() ([]string, error) {
 	}
 	args := b.cfg.Args
 	if args == nil {
-		args = launchArgs(b.cfg.Dialect)
+		args = b.launchArgs()
 	}
 	return append([]string{path}, args...), nil
 }
 
 // launchArgs: no profile, no rc, interactive; pwsh's bootstrap uses core types
 // only, so it works whatever modules are installed.
-func launchArgs(d Dialect) []string {
-	if d == Bash {
+func (b *Backend) launchArgs() []string {
+	if b.cfg.Dialect == Bash {
 		return []string{"--noprofile", "--norc", "-i"}
 	}
-	return []string{"-NoLogo", "-NoProfile", "-NoExit", "-Command", pwshBootstrap}
+	boot := pwshBootstrap
+	if b.cfg.RunDir != "" {
+		boot += "; " + pwshRun
+	}
+	return []string{"-NoLogo", "-NoProfile", "-NoExit", "-Command", boot}
 }
 
 const pwshBootstrap = `[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ` +
 	`Remove-Module PSReadLine -ErrorAction SilentlyContinue; ` +
+	pwshCtrlC +
 	`function global:prompt { "$([char]27)]133;D$([char]7)` + PwshPrompt + `" }`
+
+// pwshCtrlC clears the "ignore Ctrl+C" flag Windows hands down from a process
+// started in a new process group, so the Ctrl-C byte interrupts a command
+// (DH-ADR-EXEC-6). Where Add-Type is unavailable it is skipped.
+const pwshCtrlC = `if ([Environment]::OSVersion.Platform -eq 'Win32NT') { try { ` +
+	`Add-Type -Namespace DshConsole -Name Ctrl -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add);' -ErrorAction Stop; ` +
+	`[void][DshConsole.Ctrl]::SetConsoleCtrlHandler([IntPtr]::Zero, $false) } catch { } }; `
+
+// pwshRun is dot-sourced, so the command runs in the global scope and its
+// variables and functions persist; its own variables are removed at the end.
+const pwshRun = `function global:__dsh_run([string]$__dsh_n) { ` +
+	`$__dsh_f = Join-Path $env:DSH_RUN_DIR $__dsh_n; $__dsh_v = @(); $__dsh_s = 0; ` +
+	`Write-Host ('` + StartTag + `' + $__dsh_n); ` +
+	`if (Test-Path -LiteralPath "$__dsh_f.env") { foreach ($__dsh_l in [IO.File]::ReadAllLines("$__dsh_f.env")) { ` +
+	`$__dsh_p = $__dsh_l.Split([char]61, 2); [Environment]::SetEnvironmentVariable($__dsh_p[0], $__dsh_p[1]); $__dsh_v += $__dsh_p[0] }; ` +
+	`[IO.File]::Delete("$__dsh_f.env") }; ` +
+	`$global:LASTEXITCODE = 0; ` +
+	`try { Invoke-Expression ([IO.File]::ReadAllText($__dsh_f)) | Out-Host; if ($global:LASTEXITCODE) { $__dsh_s = $global:LASTEXITCODE } } ` +
+	`catch { $_ | Out-Host; $__dsh_s = 1 }; ` +
+	`[IO.File]::Delete($__dsh_f); foreach ($__dsh_k in $__dsh_v) { [Environment]::SetEnvironmentVariable($__dsh_k, $null) }; ` +
+	`Write-Host ([Environment]::NewLine + '` + EndTag + `' + $__dsh_n + ' ' + $__dsh_s + ' ' + (Get-Location).ProviderPath); ` +
+	`Remove-Variable __dsh_* -ErrorAction SilentlyContinue }`
+
+// bashRun is exported to bash as a function (BASH_FUNC___dsh_run%%), which
+// --norc does not stop. The file is sourced, so cd, exports and functions persist.
+const bashRun = `() { local __dsh_f="$DSH_RUN_DIR/$1" __dsh_s; __dsh_vars=; ` +
+	`printf '%s%s\n' ` + StartTag + ` "$1"; ` +
+	`if [ -f "$__dsh_f.env" ]; then . "$__dsh_f.env"; rm -f "$__dsh_f.env"; fi; ` +
+	`. "$__dsh_f"; __dsh_s=$?; rm -f "$__dsh_f"; ` +
+	`[ -n "$__dsh_vars" ] && unset $__dsh_vars; unset __dsh_vars; ` +
+	`printf '\n%s%s %d %s\n' ` + EndTag + ` "$1" "$__dsh_s" "$PWD"; }`
 
 // env is the shell's environment: TERM, and for bash the controlled prompt.
 func (b *Backend) env() subprocess.Env {
 	e := b.cfg.Env.With("TERM", TermType)
+	if b.cfg.RunDir != "" {
+		e = e.With("DSH_RUN_DIR", b.cfg.RunDir)
+	}
 	if b.cfg.Dialect == Bash {
 		e = e.With("PS1", `\[\e]133;D\a\]`+BashPrompt).With("PS2", "").With("PROMPT_COMMAND", "").With("HISTFILE", "")
+		if b.cfg.RunDir != "" {
+			e = e.With("BASH_FUNC___dsh_run%%", bashRun)
+		}
 	}
 	return e
 }
 
-// Start runs the shell in a PTY of size.
-func (b *Backend) Start(ctx context.Context, size proc.Size) (terminal.Conn, error) {
+// Start runs the shell in a PTY of req.Size, in req.Dir when set.
+func (b *Backend) Start(ctx context.Context, req terminal.StartRequest) (terminal.Conn, error) {
 	argv, err := b.Argv()
 	if err != nil {
 		return nil, err
 	}
-	t, err := subprocess.StartTerminal(ctx, subprocess.Spec{Argv: argv, Env: b.env(), Dir: b.cfg.Dir, Launch: b.cfg.Launch}, size)
+	launch := b.cfg.Launch
+	if b.cfg.Plan != nil {
+		if launch, err = b.cfg.Plan(ctx, req, argv); err != nil {
+			return nil, err
+		}
+	}
+	dir := req.Dir
+	if dir == "" {
+		dir = b.cfg.Dir
+	}
+	t, err := subprocess.StartTerminal(ctx, subprocess.Spec{Argv: argv, Env: b.env(), Dir: dir, Launch: launch}, req.Size)
 	if err != nil {
 		return nil, err
 	}

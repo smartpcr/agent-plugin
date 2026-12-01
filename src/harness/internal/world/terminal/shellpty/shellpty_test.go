@@ -39,7 +39,7 @@ func TestShellSession(t *testing.T) {
 	}
 	s := terminal.New(map[string]terminal.Backend{"shell": b}, terminal.Options{SendTimeout: 30 * time.Second})
 	ctx := context.Background()
-	info, err := s.Open(ctx, "run-1", "shell", proc.Size{Cols: 100, Rows: 30})
+	info, err := s.Open(ctx, "shell", terminal.StartRequest{Owner: "run-1", Size: proc.Size{Cols: 100, Rows: 30}})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

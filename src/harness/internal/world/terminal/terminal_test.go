@@ -95,7 +95,7 @@ type fakeBackend struct {
 }
 
 func (b *fakeBackend) Prompt() string { return b.prompt }
-func (b *fakeBackend) Start(context.Context, proc.Size) (terminal.Conn, error) {
+func (b *fakeBackend) Start(context.Context, terminal.StartRequest) (terminal.Conn, error) {
 	c := newFakeConn()
 	b.mu.Lock()
 	b.conns = append(b.conns, c)
@@ -128,7 +128,7 @@ func newService(t *testing.T, b *fakeBackend) *terminal.Service {
 
 func open(t *testing.T, s *terminal.Service, owner terminal.Owner) terminal.Info {
 	t.Helper()
-	info, err := s.Open(context.Background(), owner, "fake", size)
+	info, err := s.Open(context.Background(), "fake", terminal.StartRequest{Owner: owner, Size: size})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestForeignOwnerRefused(t *testing.T) {
 	if _, _, err := s.Read("alice", "term-99"); !herr.Has(err, terminal.ReasonNotFound) {
 		t.Errorf("Read(unknown) = %v", err)
 	}
-	if _, err := s.Open(ctx, "alice", "nope", size); !herr.Has(err, terminal.ReasonUnknownType) {
+	if _, err := s.Open(ctx, "nope", terminal.StartRequest{Owner: "alice", Size: size}); !herr.Has(err, terminal.ReasonUnknownType) {
 		t.Errorf("Open(unknown type) = %v", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestForeignOwnerRefused(t *testing.T) {
 func TestPublishAfterSetup(t *testing.T) {
 	b := &fakeBackend{prompt: "$ ", start: func(c *fakeConn) { _, _ = c.outW.Write([]byte("booting\r\n")); c.exit() }}
 	s := newService(t, b)
-	if _, err := s.Open(context.Background(), "alice", "fake", size); !herr.Has(err, terminal.ReasonSetupFailed) {
+	if _, err := s.Open(context.Background(), "fake", terminal.StartRequest{Owner: "alice", Size: size}); !herr.Has(err, terminal.ReasonSetupFailed) {
 		t.Fatalf("Open = %v; want %s", err, terminal.ReasonSetupFailed)
 	}
 	if got := s.List("alice"); len(got) != 0 {

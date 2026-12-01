@@ -1,0 +1,274 @@
+package tools_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh"
+	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+)
+
+// script is one dialect's text for the persistent scenarios.
+type script struct {
+	backend, path                string
+	setState, readState, readVar func(string) string
+	sleep, fail, emptyCheck      string
+	echo                         func(string) string
+}
+
+// persistentShell is pwsh on Windows (required there) and bash elsewhere.
+func persistentShell(t *testing.T) script {
+	t.Helper()
+	h := shellexec.LocalHost(os.Environ())
+	if runtime.GOOS == "windows" {
+		p, err := pwsh.Find("", false, h)
+		if err != nil {
+			t.Fatalf("pwsh is required on the Windows lane: %v", err)
+		}
+		return script{
+			backend: "pwsh", path: p.Path,
+			setState: func(dir string) string {
+				return "Set-Location '" + dir + "'; $env:DSH_P = 'one'; function dshf { 'fn-ok' }"
+			},
+			readState:  func(string) string { return "(Get-Location).ProviderPath; $env:DSH_P; dshf" },
+			readVar:    func(name string) string { return "\"[$env:" + name + "]\"" },
+			sleep:      "Start-Sleep -Seconds 60",
+			fail:       "cmd /c exit 3",
+			echo:       func(s string) string { return "Write-Output 'echo-" + s + "'" },
+			emptyCheck: "\"[$env:DSH_P]\"",
+		}
+	}
+	p, err := bash.Find("", h)
+	if err != nil {
+		t.Skipf("no bash on this lane: %v", err)
+	}
+	return script{
+		backend: "bash", path: p.Path,
+		setState:   func(dir string) string { return "cd '" + dir + "' && export DSH_P=one && dshf() { echo fn-ok; }" },
+		readState:  func(string) string { return "pwd; echo \"$DSH_P\"; dshf" },
+		readVar:    func(name string) string { return "echo \"[$" + name + "]\"" },
+		sleep:      "sleep 60",
+		fail:       "(exit 3)",
+		echo:       func(s string) string { return "echo echo-" + s },
+		emptyCheck: "echo \"[$DSH_P]\"",
+	}
+}
+
+func newPersistent(t *testing.T, sh script) (*shelltools.Persistent, *terminal.Service) {
+	t.Helper()
+	terms := terminal.New(nil, terminal.Options{})
+	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
+	wd := dirs{t.TempDir()}
+	p, err := shelltools.NewPersistent(shelltools.PersistentDeps{
+		Terminals: terms,
+		Resolver:  &sandboxtest.Resolver{Default: sandbox.DangerFullAccess, Workdir: wd},
+		Sandbox:   localSandbox(t),
+		Workdir:   wd,
+	}, shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, Grace: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
+	return p, terms
+}
+
+func call(id session.ID, inc uint64) htools.Run {
+	return htools.Run{CallID: "c", Agent: agent.Ref{Session: id, Incarnation: inc}}
+}
+
+func runP(t *testing.T, p *shelltools.Persistent, run htools.Run, in shelltools.PersistentIn) shelltools.PersistentResult {
+	t.Helper()
+	res, err := p.Run(context.Background(), in, run)
+	if err != nil {
+		t.Fatalf("%q: %v", in.Command, err)
+	}
+	return res
+}
+
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// Scenario: Persistent shell keeps state (DH-D-EXEC-10). Given an agent's
+// persistent shell, When one call changes the directory, sets a variable and
+// defines a function, Then the next call sees all three, reports the directory
+// as cwd, and another owner's shell sees none of them; restart starts fresh.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentShellKeepsStatePerOwner(t *testing.T) {
+	sh := persistentShell(t)
+	p, terms := newPersistent(t, sh)
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := call("s-a", 1), call("s-b", 1)
+
+	first := runP(t, p, a, shelltools.PersistentIn{Command: sh.setState(target)})
+	if first.Outcome != shelltools.OutcomeExited || first.ExitCode != 0 || first.ShellState != shelltools.ShellStarted {
+		t.Fatalf("first = %+v", first)
+	}
+	if !samePath(first.Cwd, target) {
+		t.Fatalf("cwd = %q, want %q", first.Cwd, target)
+	}
+	second := runP(t, p, a, shelltools.PersistentIn{Command: sh.readState(target)})
+	if second.ShellState != shelltools.ShellKept || second.ExitCode != 0 || !samePath(second.Cwd, target) {
+		t.Fatalf("second = %+v", second)
+	}
+	lines := strings.Split(second.Output, "\n")
+	if len(lines) != 3 || !samePath(lines[0], target) || lines[1] != "one" || lines[2] != "fn-ok" {
+		t.Fatalf("output = %q, want the directory, one and fn-ok, nothing else", second.Output)
+	}
+	if got := runP(t, p, a, shelltools.PersistentIn{Command: sh.fail}); got.ExitCode != 3 || got.Outcome != shelltools.OutcomeExited {
+		t.Fatalf("failing command = %+v, want exit 3", got)
+	}
+
+	other := runP(t, p, b, shelltools.PersistentIn{Command: sh.emptyCheck})
+	if other.ShellState != shelltools.ShellStarted || other.Output != "[]" {
+		t.Fatalf("other owner = %+v, want a fresh shell without DSH_P", other)
+	}
+	if n := len(terms.List(terminal.Owner(a.Agent.String()))); n != 1 {
+		t.Fatalf("owner a has %d terminals, want 1", n)
+	}
+
+	fresh := runP(t, p, a, shelltools.PersistentIn{Command: sh.emptyCheck, Restart: true})
+	if fresh.ShellState != shelltools.ShellStarted || fresh.Output != "[]" {
+		t.Fatalf("restart = %+v, want a fresh shell without DSH_P", fresh)
+	}
+
+	// The per-call values are set for the command and unset after it.
+	v := "a b'c"
+	withEnv, err := p.RunWithEnv(context.Background(), shelltools.PersistentIn{Command: sh.readVar("DSH_CALL_V")}, a, []string{"DSH_CALL_V=" + v})
+	if err != nil || withEnv.Output != "["+v+"]" {
+		t.Fatalf("with env = %+v, %v", withEnv, err)
+	}
+	if after := runP(t, p, a, shelltools.PersistentIn{Command: sh.readVar("DSH_CALL_V")}); after.Output != "[]" {
+		t.Fatalf("after = %+v, want the per-call value unset", after)
+	}
+	if left, _ := os.ReadDir(p.RunDir()); len(left) != 0 {
+		t.Fatalf("command files left behind: %v", left)
+	}
+}
+
+// Scenario: An owner's calls are queued. Given three calls of one owner
+// arriving together, When the first is still running, Then the second and
+// third wait and finish in arrival order, each in the same shell.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentCallsQueueInOrder(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistent(t, sh)
+	a := call("s-q", 1)
+	runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("0")}) // open the shell first
+
+	slow := map[string]string{"bash": "sleep 1; echo echo-1", "pwsh": "Start-Sleep -Milliseconds 1000; 'echo-1'"}[sh.backend]
+	cmds := []string{slow, sh.echo("2"), sh.echo("3")}
+	var mu sync.Mutex
+	var order []string
+	var wg sync.WaitGroup
+	for i, c := range cmds {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := p.Run(context.Background(), shelltools.PersistentIn{Command: c}, a)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				order = append(order, "error: "+err.Error())
+				return
+			}
+			order = append(order, res.Output)
+			if res.ShellState != shelltools.ShellKept {
+				order = append(order, "state "+res.ShellState)
+			}
+		}()
+		time.Sleep(time.Duration(100*(i+1)) * time.Millisecond) // arrival order
+	}
+	wg.Wait()
+	if strings.Join(order, ",") != "echo-1,echo-2,echo-3" {
+		t.Fatalf("order = %q", order)
+	}
+}
+
+// Scenario: A timed-out persistent command is interrupted. Given a command
+// past its timeout, When the tool interrupts it, Then the result is timed-out,
+// the shell reaches its prompt within the grace and is kept with its state.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentTimeoutInterruptsAndKeepsTheShell(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistent(t, sh)
+	a := call("s-t", 1)
+	runP(t, p, a, shelltools.PersistentIn{Command: map[string]string{"bash": "export DSH_P=kept", "pwsh": "$env:DSH_P = 'kept'"}[sh.backend]})
+	start := time.Now()
+	res := runP(t, p, a, shelltools.PersistentIn{Command: sh.sleep, TimeoutMs: 1500})
+	if res.Outcome != shelltools.OutcomeTimedOut || res.Stop == nil || res.Stop.Reason != shelltools.StopTimeout || res.ShellState != shelltools.ShellKept {
+		t.Fatalf("timed out = %+v", res)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Fatalf("the timed-out call took %v", d)
+	}
+	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.emptyCheck}); next.Output != "[kept]" || next.ShellState != shelltools.ShellKept {
+		t.Fatalf("after the interrupt = %+v, want the same shell", next)
+	}
+}
+
+// Scenario: Owner end closes its shell (M4-C-10). Given the tool mounted in the
+// real pipeline and a call that opened a shell, When the agent is disposed, Then
+// its terminal is closed; When the scope unloads, Then every shell is closed.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
+	sh := persistentShell(t)
+	terms := terminal.New(nil, terminal.Options{})
+	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
+	var root *cordis.Context
+	var p *shelltools.Persistent
+	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
+		var err error
+		root = c
+		p, err = shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+		return err
+	})
+	res, _ := r.run(sh.backend, map[string]any{"command": sh.echo("x")})
+	if res.IsError || !strings.Contains(res.Text, `"output":"echo-x"`) || !strings.Contains(res.Text, `"shellState":"started"`) {
+		t.Fatalf("result = %+v", res)
+	}
+	r.run(sh.backend, map[string]any{"command": sh.echo("y")})
+	first, second := agent.Ref{Session: "s-shell-tools-1", Incarnation: 1}, agent.Ref{Session: "s-shell-tools-2", Incarnation: 1}
+	if len(terms.List(terminal.Owner(first.String()))) != 1 || len(terms.List(terminal.Owner(second.String()))) != 1 {
+		t.Fatal("each call's agent should own one shell")
+	}
+	agent.Disposed.Notify(root, scope.Key{}, agent.DisposedNotice{Ref: first})
+	if n := len(terms.List(terminal.Owner(first.String()))); n != 0 {
+		t.Fatalf("the disposed agent still has %d terminals", n)
+	}
+	root.Dispose()
+	if n := len(terms.List(terminal.Owner(second.String()))); n != 0 {
+		t.Fatalf("after unload %d terminals remain", n)
+	}
+	if _, err := os.Stat(p.RunDir()); !os.IsNotExist(err) {
+		t.Fatalf("the run directory outlived the unload: %v", err)
+	}
+}

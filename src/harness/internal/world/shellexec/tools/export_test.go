@@ -18,3 +18,12 @@ var (
 func RunBash(ctx context.Context, deps Deps, in In, run htools.Run) (Result, error) {
 	return (&shell{name: BashName, dialect: shellexec.Bash, deps: deps}).run(ctx, in, run)
 }
+
+// RunWithEnv runs a persistent call as if the pipeline issued env as its
+// script environment.
+func (p *Persistent) RunWithEnv(ctx context.Context, in PersistentIn, run htools.Run, env []string) (PersistentResult, error) {
+	return p.run(ctx, in, run, env)
+}
+
+// RunDir is the directory the command files are written to.
+func (p *Persistent) RunDir() string { return p.runDir }
