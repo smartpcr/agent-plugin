@@ -39,3 +39,14 @@ func (r *Registry) Redraft(rec Record) (Draft, error) {
 	return Draft{typ: rec.Type, version: rec.Version, ignorable: e.info.Ignorable,
 		sources: slices.Clone(rec.Sources), payload: rec.Payload, cold: rec.Cold}, nil
 }
+
+// Queued is d as a request-table record: unpositioned (seq 0, time 0) with its
+// sources as given. Nothing position-dependent is checked here; the holder
+// checks it when Redraft's draft is stamped at its real position.
+func (d Draft) Queued() (Record, error) {
+	if d.IsZero() {
+		return Record{}, errorf(CodeInvalidEvent, "the draft was not built by a declared type")
+	}
+	return Record{Type: d.typ, Version: d.version, Ignorable: d.ignorable, Op: d.op.Kind, Start: d.op.Start, End: d.op.End,
+		Sources: slices.Clone(d.sources), Payload: d.payload, Cold: d.cold}, nil
+}

@@ -776,6 +776,9 @@ func (s *live) fail(ctx context.Context, err error) {
 func (s *live) finish() {
 	werr := s.w.Close(context.Background())
 	s.svc.remove(s)
+	if werr == nil {
+		s.drainOrphans()
+	}
 	s.mu.Lock()
 	if werr != nil && s.cause == nil {
 		s.cause = fmt.Errorf("session %q: closing the writer: %w", s.id, werr)
@@ -784,6 +787,25 @@ func (s *live) finish() {
 	s.mu.Unlock()
 	Closed.Notify(s.svc.base, s.key, ClosedArgs{ID: s.id, Cause: cause})
 	close(s.finished)
+}
+
+// drainOrphans applies requests filed after the last drain but before the
+// lease was released: their filers saw this holder alive and left them to it.
+// With the lease gone they are applied by a maintenance append, unless another
+// instance took the session meanwhile and drains them itself.
+func (s *live) drainOrphans() {
+	rq, ok := s.svc.store.(store.Requests)
+	if !ok {
+		return
+	}
+	ctx := context.Background()
+	rows, err := rq.Requests(ctx, string(s.id), store.RequestPending)
+	if err == nil && len(rows) > 0 {
+		err = s.svc.drainFree(ctx, s.id)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.svc.base.Logger().Error(fmt.Errorf("session %q: applying log-only changes filed while closing: %w", s.id, err))
+	}
 }
 
 // endErr is the cause the session ended with, nil for an ordinary close; Close

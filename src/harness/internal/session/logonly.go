@@ -118,7 +118,7 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		req.Records = make([]event.Record, len(drafts))
 		for i, d := range drafts {
 			var err error
-			if req.Records[i], err = d.Stamp(event.Seq(i), 0); err != nil {
+			if req.Records[i], err = d.Queued(); err != nil {
 				return LogOnlyOutcome{}, err
 			}
 		}
@@ -126,10 +126,13 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		req.Requester = fmt.Sprintf("pid %d", os.Getpid())
 		req.CreatedAt = time.UnixMilli(v.cfg.Clock()).UTC()
 	}
-	// file files req; a concurrent retry that filed it first is fine, settled
-	// reports its outcome.
-	file := func() error {
-		if err := rq.FileRequest(ctx, req); err != nil && !errors.Is(err, store.ErrExists) {
+	// file files req, with ifHeld only while a live instance holds the
+	// session; a concurrent retry that filed it first is fine, settled reports
+	// its outcome.
+	file := func(ifHeld bool) error {
+		r := req
+		r.IfHeld = ifHeld
+		if err := rq.FileRequest(ctx, r); err != nil && !errors.Is(err, store.ErrExists) {
 			return err
 		}
 		return nil
@@ -146,7 +149,7 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 			}
 			return LogOnlyOutcome{Route: LogOnlyApplied, Receipts: rs}, nil
 		}
-		if err := file(); err != nil {
+		if err := file(false); err != nil {
 			return LogOnlyOutcome{}, err
 		}
 		if err := s.applyRequests(ctx); err != nil {
@@ -155,20 +158,33 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		return v.settled(ctx, id, rq, req.ID, nil)
 	}
 
-	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
-	if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+	var w store.Writer
+	for attempt := 0; ; attempt++ {
+		var err error
+		w, err = v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
+		owned := (*store.OwnedError)(nil)
+		if !errors.As(err, &owned) {
+			if err != nil {
+				return LogOnlyOutcome{}, err
+			}
+			break
+		}
 		holder := owned.Holder
 		if rq == nil {
 			return LogOnlyOutcome{Route: LogOnlyHeldElsewhere, Holder: &holder},
 				errorf(CodeHeldElsewhere, "session %q is held by instance %s (pid %d)", id, holder.Instance, holder.PID)
 		}
-		if err := file(); err != nil {
+		// Filed only while still held, in the store's own transaction: a
+		// holder that left since OpenWrite refused us leaves the session free
+		// to write here, so the change never waits for a consumer that is gone.
+		err = file(true)
+		if errors.Is(err, store.ErrNotHeld) && attempt < maxFilingAttempts {
+			continue
+		}
+		if err != nil {
 			return LogOnlyOutcome{}, err
 		}
 		return v.settled(ctx, id, rq, req.ID, &holder)
-	}
-	if err != nil {
-		return LogOnlyOutcome{}, err
 	}
 	defer func() { _ = w.Close(context.WithoutCancel(ctx)) }()
 	m, err := v.maintain(ctx, id, w)
@@ -187,7 +203,7 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		}
 		return LogOnlyOutcome{Route: LogOnlyApplied, Receipts: rs}, nil
 	}
-	if err := file(); err != nil {
+	if err := file(false); err != nil {
 		return LogOnlyOutcome{}, err
 	}
 	if err := m.applyRequests(ctx); err != nil {
@@ -197,6 +213,29 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		return LogOnlyOutcome{}, err
 	}
 	return v.settled(ctx, id, rq, req.ID, nil)
+}
+
+// maxFilingAttempts bounds how often RecordLogOnly retries a session whose
+// holder kept leaving between the lease probe and the filing.
+const maxFilingAttempts = 4
+
+// drainFree applies the pending requests of session id under a maintenance
+// lease, when nobody holds it; a session someone holds is theirs to drain.
+func (v *service) drainFree(ctx context.Context, id ID) error {
+	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
+	if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = w.Close(context.WithoutCancel(ctx)) }()
+	m, err := v.maintain(ctx, id, w)
+	if err != nil {
+		return err
+	}
+	_, err = m.Flush(ctx)
+	return err
 }
 
 // settled is the outcome of request rid as the table now records it.
@@ -331,6 +370,21 @@ func (s *live) applyRequests(ctx context.Context) error {
 			continue
 		}
 		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return s.closedErr()
+		}
+		// A change the log refuses at its real position (sources, surface
+		// rules, size) will never be admitted: refuse it and go on, so it
+		// does not block every request filed after it. Store failures past
+		// this check leave the request pending for the next drain.
+		if aerr := s.admits(ds); aerr != nil {
+			s.mu.Unlock()
+			if serr := rq.SettleRequest(ctx, r.ID, store.RequestRefused, aerr.Error()); serr != nil && !errors.Is(serr, store.ErrRequestSettled) {
+				return serr
+			}
+			continue
+		}
 		_, err = s.appendWith(ctx, ds, []store.Apply{{Request: r.ID, Seq: s.st.Len()}}, false, false)
 		s.mu.Unlock()
 		if errors.Is(err, store.ErrRequestSettled) {
@@ -340,6 +394,27 @@ func (s *live) applyRequests(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// admits checks that ds would be admitted as the next group, stamping and
+// planning each on a copy of the state as appendWith does; s.mu is held.
+func (s *live) admits(ds []event.Draft) error {
+	st := s.st.Clone()
+	for _, d := range ds {
+		if n := len(d.Raw()) + len(d.ColdRaw()); n > s.svc.cfg.MaxEventBytes {
+			return errorf(CodeTooLarge, "type %q is %d bytes, above the %d byte limit", d.Type(), n, s.svc.cfg.MaxEventBytes)
+		}
+		rec, err := d.Stamp(st.Len(), st.LastTime())
+		if err != nil {
+			return err
+		}
+		p, err := st.Plan(rec, false)
+		if err != nil {
+			return err
+		}
+		st.Apply(p)
 	}
 	return nil
 }

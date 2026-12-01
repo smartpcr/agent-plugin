@@ -33,10 +33,15 @@ type Request struct {
 	// Requester is the filing process's instance or pid, for display.
 	Requester string
 	CreatedAt time.Time
-	// Records are the change's drafts, stamped at seq 0.. and time 0: the
-	// holder gives them their own positions and time.
+	// Records are the change's drafts as event.Draft.Queued gives them,
+	// unpositioned with absolute sources: the holder gives them their own
+	// positions and time, and checks the sources there.
 	Records []Record
-	State   RequestState
+	// IfHeld is a filing condition, not stored: the row is filed only while a
+	// live instance holds the session, checked in the filing transaction, and
+	// refused with session/not-held otherwise (DH-ADR-STORE-12).
+	IfHeld bool
+	State  RequestState
 	// Seq is the seq of the first record the request was applied as; set only
 	// when State is applied.
 	Seq Seq
@@ -57,7 +62,8 @@ type Apply struct {
 // transaction and refuses the whole batch with session/request-settled when a
 // row is missing, of another session, or no longer pending.
 type Requests interface {
-	// FileRequest inserts r as pending; the session must exist.
+	// FileRequest inserts r as pending; the session must exist and, with
+	// r.IfHeld, be held by a live instance.
 	FileRequest(ctx context.Context, r Request) error
 	// Requests is session's rows in state (every state when empty), in filing
 	// order.

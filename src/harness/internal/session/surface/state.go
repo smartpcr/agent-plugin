@@ -94,6 +94,7 @@ type Plan struct {
 	update   *change
 	brackets *Brackets
 	proj     *ProjectionID
+	rewrites []Node
 }
 
 // Plan judges rec as the next record. byCore admits reserved types and the
@@ -146,6 +147,8 @@ func (s *State) Plan(rec event.Record, byCore bool) (Plan, error) {
 	default:
 		if info.Surface {
 			err = s.planSurfaceRecord(&p, rec)
+		} else if s.reg.HasRewrite(rec) {
+			err = s.planRewrite(&p, rec)
 		}
 	}
 	if err != nil {
@@ -308,6 +311,35 @@ func (s *State) planSurfaceRecord(p *Plan, rec event.Record) error {
 	return nil
 }
 
+// planRewrite runs the typed rewrite a log-only record's type declares over
+// the current history (DH-D-SESSION-6): each result is a new revision of its
+// node, same position, type, role and call, with the new content. Live
+// appends, replay and Rebuild all fold through here, so they agree.
+func (s *State) planRewrite(p *Plan, rec event.Record) error {
+	views := make([]event.NodeView, len(s.hist.nodes))
+	for i, n := range s.hist.nodes {
+		m, err := n.Message()
+		if err != nil {
+			return errorf(event.CodeInvalidSurface, "type %q at seq %d: decoding node %d: %v", rec.Type, rec.Seq, n.seq, err)
+		}
+		views[i] = event.NodeView{Seq: n.seq, Type: n.typ, Message: m}
+	}
+	rws, err := s.reg.Rewrite(rec, views)
+	if err != nil {
+		return err
+	}
+	for _, rw := range rws {
+		raw, err := vocab.Encode(rw.Message)
+		if err != nil {
+			return errorf(event.CodeInvalidSurface, "type %q at seq %d: encoding the rewrite of seq %d: %v", rec.Type, rec.Seq, rw.Seq, err)
+		}
+		n := s.hist.nodes[s.hist.index[rw.Seq]]
+		n.rev, n.msg, n.rewritten = n.rev+1, string(raw), true
+		p.rewrites = append(p.rewrites, n)
+	}
+	return nil
+}
+
 // Apply advances the folds by a plan made against this state, after its record
 // committed.
 func (s *State) Apply(p Plan) {
@@ -334,6 +366,9 @@ func (s *State) Apply(p Plan) {
 	}
 	if p.proj != nil {
 		s.proj = *p.proj
+	}
+	if len(p.rewrites) > 0 {
+		s.hist.rewrite(p.rewrites)
 	}
 	s.len, s.lastTime = p.seq+1, p.time
 }

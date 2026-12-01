@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -84,7 +85,15 @@ func testRequests(t *testing.T, s store.Store) {
 	if err := rq.FileRequest(bg, store.Request{ID: "q1", Session: "s2", Records: calls(t, 0, 1)}); err != nil {
 		t.Fatal(err)
 	}
+	// IfHeld files only while a live instance holds the session.
+	if err := rq.FileRequest(bg, store.Request{ID: "q2", Session: "s2", Records: calls(t, 0, 1), IfHeld: true}); err != nil {
+		t.Fatalf("an IfHeld filing on a held session: %v", err)
+	}
 	closeOK(t, w2)
+	wantErr(t, "an IfHeld filing on a free session", rq.FileRequest(bg, store.Request{ID: "q3", Session: "s2", Records: calls(t, 0, 1), IfHeld: true}), store.ErrNotHeld)
+	if _, err := rq.Request(bg, "q3"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a refused IfHeld filing left a row: %v", err)
+	}
 	if err := s.Delete(bg, "s2", store.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}

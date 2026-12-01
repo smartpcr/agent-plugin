@@ -46,8 +46,11 @@ func (s *Store) FileRequest(ctx context.Context, r store.Request) error {
 			return store.Errorf(store.CodeExists, "request %q was already filed", r.ID)
 		}
 	}
+	if r.IfHeld && ss.holder == nil {
+		return store.Errorf(store.CodeNotHeld, "session %q is not held", r.Session)
+	}
 	r = cloneRequest(r)
-	r.State, r.Seq, r.Error = store.RequestPending, 0, ""
+	r.State, r.Seq, r.Error, r.IfHeld = store.RequestPending, 0, "", false
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = s.now()
 	}

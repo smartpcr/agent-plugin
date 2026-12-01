@@ -462,6 +462,9 @@ const (
 	CodeInvalidBatch    Code = "session/invalid-event"
 	// CodeRequestSettled refuses a batch applying a request that is not pending.
 	CodeRequestSettled Code = "session/request-settled"
+	// CodeNotHeld refuses a request filed with IfHeld while no live instance
+	// holds the session: the caller can write it itself.
+	CodeNotHeld Code = "session/not-held"
 )
 
 // Error carries a Code; errors.Is matches a sentinel of the same code.
@@ -505,6 +508,7 @@ var (
 	ErrInvalidBoundary = &Error{Code: CodeInvalidBoundary}
 	ErrInvalidBatch    = &Error{Code: CodeInvalidBatch}
 	ErrRequestSettled  = &Error{Code: CodeRequestSettled}
+	ErrNotHeld         = &Error{Code: CodeNotHeld}
 )
 
 // OwnedError refuses a second writer, naming the holder.

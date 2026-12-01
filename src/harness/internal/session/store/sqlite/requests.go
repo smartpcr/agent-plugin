@@ -44,6 +44,14 @@ func (s *Store) FileRequest(ctx context.Context, r store.Request) error {
 		if n > 0 {
 			return store.Errorf(store.CodeExists, "request %q was already filed", r.ID)
 		}
+		if r.IfHeld {
+			var owned *store.OwnedError
+			if err := s.claimable(ctx, tx, r.Session, row, store.OpenOptions{Takeover: store.IfFree}); err == nil {
+				return store.Errorf(store.CodeNotHeld, "session %q is not held by a live instance", r.Session)
+			} else if !errors.As(err, &owned) {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO log_requests (id, session, kind, drafts, state, created_at, requester)
 			VALUES (?, ?, ?, ?, 'pending', ?, ?)`, r.ID, row.uid, r.Kind, string(drafts), created.UnixNano(), r.Requester)
 		return err
