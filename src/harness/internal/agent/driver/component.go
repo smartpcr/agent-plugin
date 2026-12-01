@@ -23,8 +23,8 @@ const Name = "agent.driver"
 // prompt assembly, and seats it in the registry for as long as its fiber lives.
 // When session.workdir's service is provided it is the factory's Workdir, so each
 // agent's session is attached to its working directory. Once the factory is seated it starts the
-// configured agents (cfg.Agents, configured.go), each in its own goroutine
-// owned by the driver's fiber.
+// configured agents (cfg.Agents, configured.go) once the launch is ready, each
+// in its own goroutine owned by the driver's fiber and bound to its preset.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := agent.Agents.Get(ctx)
 	if err != nil {
@@ -65,7 +65,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := reg.SetFactory(ctx, f); err != nil {
 		return err
 	}
-	startConfigured(ctx, reg, cfg.Agents)
+	whenReady(ctx, reg, sessions, cfg.Agents)
 	return nil
 }, cordis.WithInject(agent.Agents.Name(), session.Key.Name(), scope.TableKey.Name(), llm.RuntimeKey.Name(), tools.Key.Name(), prompt.Key.Name()))
 

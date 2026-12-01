@@ -115,7 +115,7 @@ func TestConfiguredAgentsStart(t *testing.T) {
 		{Label: "again", Start: driver.StartResumeOrCreate, Model: model},
 		{Label: "kept", Start: driver.StartResume, Session: "kept", Model: model},
 		{Label: "gone", Start: driver.StartResume, Session: "gone", Model: model},
-	})
+	}, nil)
 
 	var live []string
 	for _, a := range l.reg.List() {
