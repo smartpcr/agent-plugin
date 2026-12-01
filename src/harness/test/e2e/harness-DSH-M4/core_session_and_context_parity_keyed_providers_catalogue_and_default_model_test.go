@@ -697,13 +697,19 @@ func (s *kpcState) factsEqualGolden(rel string) error {
 	return nil
 }
 
-// bytesEqualGoldenBlob requires the stored bytes to equal the e2e-owned golden
-// blob beside this file byte for byte (the impl's photo-4000x3000.jpg.golden
-// is not the encoding its own metadata golden describes, so it cannot be the
-// fixture).
+// bytesEqualGoldenBlob requires the stored bytes to equal the impl package's
+// committed blob (internal/storage/attachments/<rel>) byte for byte. There is
+// no e2e-owned copy: the blob is read from the impl so the two cannot drift.
+// The blob is first checked against the impl's metadata golden (the sibling
+// file without ".jpg"), so a stale impl blob is reported as such and must be
+// regenerated in the impl package rather than papered over here.
 func (s *kpcState) bytesEqualGoldenBlob(rel string) error {
-	want, err := os.ReadFile(filepath.FromSlash(rel))
+	path := s.attachmentsGolden(rel)
+	want, err := os.ReadFile(path)
 	if err != nil {
+		return err
+	}
+	if err := kpcBlobMatchesMetadata(rel, want, s.attachmentsGolden(strings.TrimSuffix(rel, ".jpg.golden")+".golden")); err != nil {
 		return err
 	}
 	got, err := s.storedBytes()
@@ -713,7 +719,31 @@ func (s *kpcState) bytesEqualGoldenBlob(rel string) error {
 	if !bytes.Equal(got, want) {
 		gs, ws := sha256.Sum256(got), sha256.Sum256(want)
 		return fmt.Errorf("on %s/%s the stored JPEG (%d bytes, sha256 %x) differs from %s (%d bytes, sha256 %x)",
-			runtime.GOOS, runtime.GOARCH, len(got), gs, rel, len(want), ws)
+			runtime.GOOS, runtime.GOARCH, len(got), gs, path, len(want), ws)
+	}
+	return nil
+}
+
+// kpcBlobMatchesMetadata checks that blob has the byte count and sha256 the
+// impl's metadata golden at metaPath records.
+func kpcBlobMatchesMetadata(rel string, blob []byte, metaPath string) error {
+	meta, err := kpcReadLF(metaPath)
+	if err != nil {
+		return err
+	}
+	var wantBytes, wantSum string
+	for _, line := range strings.Split(meta, "\n") {
+		if v, ok := strings.CutPrefix(line, "bytes: "); ok {
+			wantBytes = v
+		} else if v, ok := strings.CutPrefix(line, "sha256: "); ok {
+			wantSum = v
+		}
+	}
+	sum := sha256.Sum256(blob)
+	gotBytes, gotSum := fmt.Sprint(len(blob)), hex.EncodeToString(sum[:])
+	if gotBytes != wantBytes || gotSum != wantSum {
+		return fmt.Errorf("impl blob %s is stale: %s bytes, sha256 %s, but %s records %s bytes, sha256 %s; regenerate it in internal/storage/attachments",
+			rel, gotBytes, gotSum, metaPath, wantBytes, wantSum)
 	}
 	return nil
 }
