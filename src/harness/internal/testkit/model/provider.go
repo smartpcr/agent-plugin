@@ -179,3 +179,43 @@ func ChatStreamError() Response {
 		`{"error":{"message":"The server had an error","type":"server_error","code":null}}`,
 	)
 }
+
+// The recorded Gemini API frames (wire gemini, streamGenerateContent alt=sse).
+
+// GeminiToolCallTurn is a streamed Gemini turn: a thought, text, then two
+// function calls (one with the API's id, one without), and the final usage.
+func GeminiToolCallTurn() Response {
+	return SSE(
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Need the file.","thought":true}]},"index":0}],"responseId":"r1"}`,
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Reading "},{"text":"it."}]},"index":0}],"responseId":"r1"}`,
+		`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_a","name":"read","args":{"path":"a.go"}}},{"functionCall":{"name":"list","args":{}}}]},"index":0}],"responseId":"r1"}`,
+		`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":7,"thoughtsTokenCount":2,"cachedContentTokenCount":5},"responseId":"r1"}`,
+	)
+}
+
+// GeminiText is a streamed Gemini turn answering text.
+func GeminiText(text string) Response {
+	b, _ := json.Marshal(text)
+	return SSE(`{"candidates":[{"content":{"role":"model","parts":[{"text":` + string(b) + `}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2}}`)
+}
+
+// GeminiRateLimited is a 429 RESOURCE_EXHAUSTED the route retries.
+func GeminiRateLimited(retryAfter string) Response {
+	return ErrorReply(http.StatusTooManyRequests, retryAfter,
+		`{"error":{"code":429,"message":"Resource has been exhausted","status":"RESOURCE_EXHAUSTED"}}`)
+}
+
+// GeminiBadKey is the API's 400 for a rejected key, echoing what it was sent.
+func GeminiBadKey(echo string) Response {
+	b, _ := json.Marshal("API key not valid: " + echo)
+	return ErrorReply(http.StatusBadRequest, "",
+		`{"error":{"code":400,"message":`+string(b)+`,"status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}`)
+}
+
+// GeminiStreamError is a stream that fails mid-turn with an in-stream error.
+func GeminiStreamError() Response {
+	return SSE(
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"par"}]},"index":0}]}`,
+		`{"error":{"code":500,"message":"An internal error has occurred","status":"INTERNAL"}}`,
+	)
+}

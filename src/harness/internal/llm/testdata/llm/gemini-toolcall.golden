@@ -1,0 +1,17 @@
+vocab.BlockStart {"Index":0,"Kind":"reasoning"}
+vocab.ReasoningDelta {"Index":0,"Text":"Need the file."}
+vocab.BlockEnd {"Index":0,"Block":{"kind":"reasoning","reasoning":{"text":"Need the file."}}}
+vocab.BlockStart {"Index":1,"Kind":"text"}
+vocab.TextDelta {"Index":1,"Text":"Reading "}
+vocab.TextDelta {"Index":1,"Text":"it."}
+vocab.BlockEnd {"Index":1,"Block":{"kind":"text","text":{"text":"Reading it."}}}
+vocab.BlockStart {"Index":2,"Kind":"tool_use"}
+vocab.ToolCallDelta {"Index":2,"ID":"call_a","Name":"read","ArgsDelta":""}
+vocab.ToolCallDelta {"Index":2,"ID":"","Name":"","ArgsDelta":"{\"path\":\"a.go\"}"}
+vocab.BlockEnd {"Index":2,"Block":{"kind":"tool_use","tool_use":{"id":"call_a","name":"read","args":{"path":"a.go"}}}}
+vocab.BlockStart {"Index":3,"Kind":"tool_use"}
+vocab.ToolCallDelta {"Index":3,"ID":"r1-2","Name":"list","ArgsDelta":""}
+vocab.ToolCallDelta {"Index":3,"ID":"","Name":"","ArgsDelta":"{}"}
+vocab.BlockEnd {"Index":3,"Block":{"kind":"tool_use","tool_use":{"id":"r1-2","name":"list","args":{}}}}
+vocab.UsageChunk {"Usage":{"input":15,"cache_read":5,"cache_write":0,"output":9,"total":29}}
+vocab.Finish {"Reason":"tool_calls","Failure":null,"Replay":null}

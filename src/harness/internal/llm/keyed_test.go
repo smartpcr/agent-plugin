@@ -10,6 +10,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -43,6 +44,11 @@ var keyedWires = []keyedWire{{
 	toolCall: model.ChatToolCallTurn, text: model.ChatText, limited: model.ChatRateLimited,
 	badKey: model.ChatBadKey, broken: model.ChatStreamError,
 	path: "/v1/chat/completions", auth: "Authorization", authVal: "Bearer " + fakeKey,
+}, {
+	wire: llm.WireGemini, route: gemini.Route, id: gemini.RouteID, key: gemini.KeyRef,
+	toolCall: model.GeminiToolCallTurn, text: model.GeminiText, limited: model.GeminiRateLimited,
+	badKey: model.GeminiBadKey, broken: model.GeminiStreamError,
+	path: "/v1/models/" + keyedModel + ":streamGenerateContent", auth: "X-Goog-Api-Key", authVal: fakeKey,
 }}
 
 func keyedStore(ref secret.Ref, key string) *secret.Store {
