@@ -2,7 +2,9 @@ package terminal_test
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -21,7 +23,18 @@ import (
 // change goes through.
 //
 //dsh:test DH-T-EXEC-12
-func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
+type fenceRig struct {
+	root *cordis.Context
+	svc  *terminal.Service
+	r    *policy.Resolver
+	mode func(session.ID) sandbox.Mode
+}
+
+const a, b = session.ID("s-fence-a"), session.ID("s-fence-b")
+
+// newFenceRig is terminal.service beside the real resolver, sessions a and b live.
+func newFenceRig(t *testing.T) fenceRig {
+	t.Helper()
 	ctx := context.Background()
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
@@ -48,7 +61,6 @@ func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
 	}
 
 	sessions := session.NewService(root, memstore.New(), session.Config{})
-	const a, b = session.ID("s-fence-a"), session.ID("s-fence-b")
 	for _, id := range []session.ID{a, b} {
 		h, err := sessions.Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: string(id)}})
 		if err != nil {
@@ -77,6 +89,13 @@ func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
 		return p.Mode()
 	}
 
+	return fenceRig{root: root, svc: svc, r: r, mode: mode}
+}
+
+func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
+	ctx := context.Background()
+	g := newFenceRig(t)
+	svc, r, mode := g.svc, g.r, g.mode
 	info, err := svc.Open(ctx, "fake", terminal.StartRequest{Owner: "agent-1", Session: a, Size: size})
 	if err != nil {
 		t.Fatal(err)
@@ -102,5 +121,64 @@ func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
 	}
 	if got := mode(a); got != sandbox.DangerFullAccess {
 		t.Fatalf("mode after the change = %s", got)
+	}
+}
+
+// Scenario: The fence is ordered with the launch. Given a mode change of A in
+// flight (dispatched, not yet committed), When a launch is admitted for A in
+// that window, Then the policy it gets is the one in force once the change
+// settles (never the superseded one); and while an admitted launch is held, a
+// mode change of A is refused.
+//
+//dsh:test DH-T-EXEC-12
+func TestAdmitOrdersTheLaunchWithAModeChange(t *testing.T) {
+	ctx := context.Background()
+	g := newFenceRig(t)
+	resolve := func(ctx context.Context) (sandbox.Policy, error) {
+		return g.r.Resolve(ctx, sandbox.Request{Session: a})
+	}
+	type admitted struct {
+		pol sandbox.Policy
+		err error
+	}
+	got := make(chan admitted, 1)
+	var once sync.Once
+	if _, err := sandbox.ModeChanging.On(g.root, func(_ *cordis.Context, c sandbox.ModeChange) error {
+		if c.Session == a {
+			once.Do(func() {
+				go func() {
+					pol, release, err := g.svc.Admit(ctx, a, resolve)
+					if err == nil {
+						release()
+					}
+					got <- admitted{pol, err}
+				}()
+				time.Sleep(200 * time.Millisecond) // the launch resolves inside the window
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	from := g.mode(a)
+	setErr := g.r.SetMode(ctx, a, sandbox.DangerFullAccess)
+	res := <-got
+	if res.err != nil {
+		t.Fatalf("Admit: %v", res.err)
+	}
+	if want := g.mode(a); res.pol.Mode() != want {
+		t.Fatalf("admitted under %s while the session is in %s (from %s, SetMode %v): a superseded policy", res.pol.Mode(), want, from, setErr)
+	}
+
+	_, release, err := g.svc.Admit(ctx, a, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.SetMode(ctx, a, sandbox.ReadOnly); !herr.Has(err, terminal.ReasonModeFenced) {
+		t.Fatalf("SetMode while a launch is admitted = %v, want %s", err, terminal.ReasonModeFenced)
+	}
+	release()
+	if err := g.r.SetMode(ctx, a, sandbox.ReadOnly); err != nil {
+		t.Fatalf("SetMode after the launch released: %v", err)
 	}
 }

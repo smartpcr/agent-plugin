@@ -91,14 +91,16 @@ type fakeBackend struct {
 	prompt string
 	mu     sync.Mutex
 	conns  []*fakeConn
+	ctxs   []context.Context // each Start's context: the program's lifetime
 	start  func(*fakeConn)
 }
 
 func (b *fakeBackend) Prompt() string { return b.prompt }
-func (b *fakeBackend) Start(context.Context, terminal.StartRequest) (terminal.Conn, error) {
+func (b *fakeBackend) Start(ctx context.Context, _ terminal.StartRequest) (terminal.Conn, error) {
 	c := newFakeConn()
 	b.mu.Lock()
 	b.conns = append(b.conns, c)
+	b.ctxs = append(b.ctxs, ctx)
 	b.mu.Unlock()
 	if b.start != nil {
 		go b.start(c)

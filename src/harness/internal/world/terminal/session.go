@@ -61,6 +61,7 @@ type session struct {
 	conn    Conn
 	opts    Options
 	sendMu  sync.Mutex
+	kill    context.CancelFunc // ends the program's lifetime context
 
 	// mu is the pump's lock: screen writes, seq, size, attachments and markers.
 	mu      sync.Mutex
@@ -309,6 +310,9 @@ func (s *session) close(ctx context.Context) error {
 		return errors.Join(errors.New("terminal: the pump did not end"), context.Cause(ctx))
 	}
 	s.scr.Close()
+	if s.kill != nil {
+		s.kill()
+	}
 	s.closed = true
 	return nil
 }

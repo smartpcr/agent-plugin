@@ -52,7 +52,8 @@ type Config struct {
 	Plan   func(ctx context.Context, req terminal.StartRequest, argv []string) (sandbox.Launch, error)
 	// RunDir, when set, installs __dsh_run (DH-ADR-EXEC-6): `__dsh_run <nonce>`
 	// (pwsh: `. __dsh_run <nonce>`) prints StartTag+nonce, applies and removes
-	// the sidecar RunDir/<nonce>.env, runs RunDir/<nonce> in the shell itself,
+	// the sidecar RunDir/<nonce>.env, runs RunDir/<nonce> in the shell itself
+	// (RunDir may be read-only to the shell: the opener removes the files too),
 	// unsets the sidecar's variables and prints EndTag+nonce, the exit status
 	// and the working directory.
 	RunDir string
@@ -142,11 +143,11 @@ const pwshRun = `function global:__dsh_run([string]$__dsh_n) { ` +
 	`Write-Host ('` + StartTag + `' + $__dsh_n); ` +
 	`if (Test-Path -LiteralPath "$__dsh_f.env") { foreach ($__dsh_l in [IO.File]::ReadAllLines("$__dsh_f.env")) { ` +
 	`$__dsh_p = $__dsh_l.Split([char]61, 2); [Environment]::SetEnvironmentVariable($__dsh_p[0], $__dsh_p[1]); $__dsh_v += $__dsh_p[0] }; ` +
-	`[IO.File]::Delete("$__dsh_f.env") }; ` +
+	`try { [IO.File]::Delete("$__dsh_f.env") } catch { } }; ` +
 	`$global:LASTEXITCODE = 0; ` +
 	`try { Invoke-Expression ([IO.File]::ReadAllText($__dsh_f)) | Out-Host; if ($global:LASTEXITCODE) { $__dsh_s = $global:LASTEXITCODE } } ` +
 	`catch { $_ | Out-Host; $__dsh_s = 1 }; ` +
-	`[IO.File]::Delete($__dsh_f); foreach ($__dsh_k in $__dsh_v) { [Environment]::SetEnvironmentVariable($__dsh_k, $null) }; ` +
+	`try { [IO.File]::Delete($__dsh_f) } catch { }; foreach ($__dsh_k in $__dsh_v) { [Environment]::SetEnvironmentVariable($__dsh_k, $null) }; ` +
 	`Write-Host ([Environment]::NewLine + '` + EndTag + `' + $__dsh_n + ' ' + $__dsh_s + ' ' + (Get-Location).ProviderPath); ` +
 	`Remove-Variable __dsh_* -ErrorAction SilentlyContinue }`
 
@@ -154,8 +155,8 @@ const pwshRun = `function global:__dsh_run([string]$__dsh_n) { ` +
 // --norc does not stop. The file is sourced, so cd, exports and functions persist.
 const bashRun = `() { local __dsh_f="$DSH_RUN_DIR/$1" __dsh_s; __dsh_vars=; ` +
 	`printf '%s%s\n' ` + StartTag + ` "$1"; ` +
-	`if [ -f "$__dsh_f.env" ]; then . "$__dsh_f.env"; rm -f "$__dsh_f.env"; fi; ` +
-	`. "$__dsh_f"; __dsh_s=$?; rm -f "$__dsh_f"; ` +
+	`if [ -f "$__dsh_f.env" ]; then . "$__dsh_f.env"; rm -f "$__dsh_f.env" 2>/dev/null; fi; ` +
+	`. "$__dsh_f"; __dsh_s=$?; rm -f "$__dsh_f" 2>/dev/null; ` +
 	`[ -n "$__dsh_vars" ] && unset $__dsh_vars; unset __dsh_vars; ` +
 	`printf '\n%s%s %d %s\n' ` + EndTag + ` "$1" "$__dsh_s" "$PWD"; }`
 

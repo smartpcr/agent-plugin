@@ -123,10 +123,30 @@ type Service struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
-	opening  map[hsession.ID]int // starts in progress, fenced like open sessions
+	opening  map[hsession.ID]int        // launches admitted or starting, fenced like open sessions
+	pending  map[*pendingOpen]struct{}  // Opens not yet published
+	changing map[hsession.ID]modeChange // mode changes the fence let through, not yet seen resolved
 	next     int
 	closed   bool
 }
+
+// pendingOpen is an Open in flight: CloseOwner and Shutdown cancel it and wait
+// for done, so nothing is published after they return.
+type pendingOpen struct {
+	owner  Owner
+	cancel context.CancelCauseFunc
+	done   chan struct{}
+}
+
+type modeChange struct {
+	to    sandbox.Mode
+	until time.Time
+}
+
+// ModeSettle bounds how long Admit waits for a mode change the fence let
+// through to show in the resolver; past it the resolver's answer is taken as
+// is (the change was refused by another listener or failed).
+const ModeSettle = 2 * time.Second
 
 // New returns a service over backends, keyed by type name.
 func New(backends map[string]Backend, opts Options) *Service {
@@ -134,7 +154,8 @@ func New(backends map[string]Backend, opts Options) *Service {
 	for k, v := range backends {
 		b[k] = v
 	}
-	return &Service{opts: opts.withDefaults(), backends: b, sessions: map[string]*session{}, opening: map[hsession.ID]int{}}
+	return &Service{opts: opts.withDefaults(), backends: b, sessions: map[string]*session{}, opening: map[hsession.ID]int{},
+		pending: map[*pendingOpen]struct{}{}, changing: map[hsession.ID]modeChange{}}
 }
 
 // Fence is the sandbox mode-change fence (DH-D-EXEC-7, execution.md sec. 6.2):
@@ -150,6 +171,9 @@ func (s *Service) Fence(c sandbox.ModeChange) error {
 			ids = append(ids, id)
 		}
 	}
+	if n == 0 && len(ids) == 0 {
+		s.changing[c.Session] = modeChange{to: c.To, until: time.Now().Add(ModeSettle)}
+	}
 	s.mu.Unlock()
 	if n == 0 && len(ids) == 0 {
 		return nil
@@ -157,6 +181,53 @@ func (s *Service) Fence(c sandbox.ModeChange) error {
 	slices.Sort(ids)
 	return herr.Newf(ReasonModeFenced, "session %s has %d open terminal(s) %v started under %s; close them before changing the sandbox mode to %s",
 		c.Session, len(ids)+n, ids, c.From, c.To)
+}
+
+// Admit reserves a launch under sess's policy and resolves that policy, so the
+// fence and the launch are ordered: a mode change dispatched after Admit is
+// refused until release, and one the fence let through before is awaited
+// until resolve reports its mode, so the launch never runs under a policy
+// the change supersedes. Call release once the terminal is open (or not).
+func (s *Service) Admit(ctx context.Context, sess hsession.ID, resolve func(context.Context) (sandbox.Policy, error)) (sandbox.Policy, func(), error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return sandbox.Policy{}, nil, herr.New(ReasonShutdown, "the terminal service has shut down")
+	}
+	s.opening[sess]++
+	s.mu.Unlock()
+	release := sync.OnceFunc(func() { s.unopen(sess) })
+	for {
+		pol, err := resolve(ctx)
+		if err != nil {
+			release()
+			return sandbox.Policy{}, nil, err
+		}
+		s.mu.Lock()
+		c, ok := s.changing[sess]
+		settled := !ok || pol.Mode() == c.to || time.Now().After(c.until)
+		if ok && settled {
+			delete(s.changing, sess)
+		}
+		s.mu.Unlock()
+		if settled {
+			return pol, release, nil
+		}
+		select {
+		case <-ctx.Done():
+			release()
+			return sandbox.Policy{}, nil, context.Cause(ctx)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Service) unopen(sess hsession.ID) {
+	s.mu.Lock()
+	if s.opening[sess]--; s.opening[sess] <= 0 {
+		delete(s.opening, sess)
+	}
+	s.mu.Unlock()
 }
 
 // Register adds backend b under typ; release removes it (sessions it started
@@ -180,12 +251,19 @@ func (s *Service) Register(typ string, b Backend) (release func(), err error) {
 // Open starts a session of type typ for req.Owner. The session is published
 // (has an id, is listed) only after its backend started it and, for a prompting
 // backend, the first prompt appeared; a failed setup closes what was started.
+// ctx bounds the setup only: the program lives until Close, CloseOwner or
+// Shutdown, whatever happens to ctx afterwards (its values still reach Start).
 func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info, error) {
+	octx, ocancel := context.WithCancelCause(ctx)
+	defer ocancel(nil)
+	op := &pendingOpen{owner: req.Owner, cancel: ocancel, done: make(chan struct{})}
+	defer close(op.done)
 	s.mu.Lock()
 	b, ok := s.backends[typ]
 	closed := s.closed
 	if ok && !closed {
 		s.opening[req.Session]++
+		s.pending[op] = struct{}{}
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -196,25 +274,32 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	}
 	defer func() {
 		s.mu.Lock()
-		if s.opening[req.Session]--; s.opening[req.Session] <= 0 {
-			delete(s.opening, req.Session)
-		}
+		delete(s.pending, op)
 		s.mu.Unlock()
+		s.unopen(req.Session)
 	}()
-	owner, size := req.Owner, req.Size
-	conn, err := b.Start(ctx, req)
+	life, kill := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(octx, kill)
+	conn, err := b.Start(life, req)
 	if err != nil {
+		kill()
 		return Info{}, herr.Wrap(ReasonSetupFailed, err, "start the terminal")
 	}
-	ses := newSession(owner, typ, b.Prompt(), conn, size, s.opts)
-	ses.sess = req.Session
-	if err := ses.awaitPrompt(ctx, s.opts.OpenTimeout); err != nil {
+	ses := newSession(req.Owner, typ, b.Prompt(), conn, req.Size, s.opts)
+	ses.sess, ses.kill = req.Session, kill
+	fail := func(err error) (Info, error) {
 		return Info{}, errors.Join(err, ses.close(context.WithoutCancel(ctx)))
 	}
+	if err := ses.awaitPrompt(octx, s.opts.OpenTimeout); err != nil {
+		return fail(err)
+	}
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || !stop() {
 		s.mu.Unlock()
-		return Info{}, errors.Join(herr.New(ReasonShutdown, "the terminal service has shut down"), ses.close(context.WithoutCancel(ctx)))
+		if s.closed {
+			return fail(herr.New(ReasonShutdown, "the terminal service has shut down"))
+		}
+		return fail(herr.Wrap(ReasonSetupFailed, context.Cause(octx), "open cancelled"))
 	}
 	s.next++
 	ses.id = fmt.Sprintf("term-%d", s.next)
@@ -324,7 +409,9 @@ func (s *Service) closeSession(ctx context.Context, ses *session) error {
 	return nil
 }
 
-// CloseOwner closes every session of owner and awaits them: the owner has ended.
+// CloseOwner closes every session of owner and awaits them: the owner has
+// ended. Its Opens still in flight are cancelled and awaited too, so none is
+// published after CloseOwner returns.
 func (s *Service) CloseOwner(ctx context.Context, owner Owner) error {
 	s.mu.Lock()
 	var mine []*session
@@ -333,12 +420,13 @@ func (s *Service) CloseOwner(ctx context.Context, owner Owner) error {
 			mine = append(mine, ses)
 		}
 	}
+	ops := s.cancelOpens(func(op *pendingOpen) bool { return op.owner == owner }, errors.New("terminal: the owner has ended"))
 	s.mu.Unlock()
-	return s.closeAll(ctx, mine)
+	return errors.Join(s.closeAll(ctx, mine), awaitOpens(ctx, ops))
 }
 
-// Shutdown refuses new sessions and closes every session, awaiting each: the
-// terminals end with the host (M4-C-10).
+// Shutdown refuses new sessions, cancels the Opens in flight and closes every
+// session, awaiting each: the terminals end with the host (M4-C-10).
 func (s *Service) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.closed = true
@@ -346,8 +434,32 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	for _, ses := range s.sessions {
 		all = append(all, ses)
 	}
+	ops := s.cancelOpens(func(*pendingOpen) bool { return true }, herr.New(ReasonShutdown, "the terminal service has shut down"))
 	s.mu.Unlock()
-	return s.closeAll(ctx, all)
+	return errors.Join(s.closeAll(ctx, all), awaitOpens(ctx, ops))
+}
+
+// cancelOpens cancels the matching Opens; s.mu is held.
+func (s *Service) cancelOpens(match func(*pendingOpen) bool, cause error) []*pendingOpen {
+	var ops []*pendingOpen
+	for op := range s.pending {
+		if match(op) {
+			op.cancel(cause)
+			ops = append(ops, op)
+		}
+	}
+	return ops
+}
+
+func awaitOpens(ctx context.Context, ops []*pendingOpen) error {
+	for _, op := range ops {
+		select {
+		case <-op.done:
+		case <-ctx.Done():
+			return errors.Join(errors.New("terminal: an open did not settle"), context.Cause(ctx))
+		}
+	}
+	return nil
 }
 
 func (s *Service) closeAll(ctx context.Context, list []*session) error {

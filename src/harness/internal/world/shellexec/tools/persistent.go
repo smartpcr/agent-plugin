@@ -55,6 +55,10 @@ type PersistentConfig struct {
 	Description string        `json:"description,omitempty"`
 	// Grace is how long an interrupted command has to reach the prompt (3s).
 	Grace time.Duration `json:"grace,omitempty"`
+	// RunDir is where command files are delivered; empty is dsh/run under the
+	// user cache directory. It must be readable inside the sandbox, so it is
+	// never under /tmp or $XDG_RUNTIME_DIR, which confined modes replace.
+	RunDir string `json:"runDir,omitempty"`
 }
 
 func (c PersistentConfig) withDefaults() PersistentConfig {
@@ -132,6 +136,10 @@ type Persistent struct {
 type ownerShell struct {
 	tail chan struct{} // closed when the owner's last queued call is done
 	id   string        // the open terminal; "" none
+	// life ends when the owner does (Forget, Close): its queued and running
+	// calls, and an open in flight, are cancelled.
+	life context.Context
+	end  context.CancelCauseFunc
 }
 
 type policyKey struct{}
@@ -150,7 +158,18 @@ func NewPersistent(deps PersistentDeps, cfg PersistentConfig) (*Persistent, erro
 	if env == nil {
 		env = subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})
 	}
-	dir, err := os.MkdirTemp("", "dsh-run-")
+	parent := cfg.RunDir
+	if parent == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return nil, fmt.Errorf("shellexec.tools-persistent: no run directory: %w", err)
+		}
+		parent = filepath.Join(cache, "dsh", "run")
+	}
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(parent, "dsh-run-")
 	if err != nil {
 		return nil, err
 	}
@@ -215,11 +234,14 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 	if budget <= 0 {
 		budget = p.cfg.Timeout
 	}
-	done, err := p.enqueue(ctx, owner)
+	done, life, err := p.enqueue(ctx, owner)
 	if err != nil {
 		return PersistentResult{}, err
 	}
 	defer done()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(life, func() { cancel(context.Cause(life)) })()
 	start := time.Now()
 	res := PersistentResult{Shell: p.cfg.Backend, Command: in.Command, ExitCode: -1, ShellState: ShellKept, TimeoutMs: budget.Milliseconds()}
 	if in.Restart {
@@ -267,11 +289,12 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 }
 
 // enqueue waits for the owner's earlier calls; done lets the next one run.
-func (p *Persistent) enqueue(ctx context.Context, owner terminal.Owner) (done func(), err error) {
+// life is the owner's lifetime.
+func (p *Persistent) enqueue(ctx context.Context, owner terminal.Owner) (done func(), life context.Context, err error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return nil, herr.New(terminal.ReasonShutdown, "the persistent shell tool has unloaded")
+		return nil, nil, herr.New(terminal.ReasonShutdown, "the persistent shell tool has unloaded")
 	}
 	st := p.ownerLocked(owner)
 	prev, mine := st.tail, make(chan struct{})
@@ -282,16 +305,24 @@ func (p *Persistent) enqueue(ctx context.Context, owner terminal.Owner) (done fu
 		case <-prev:
 		case <-ctx.Done():
 			go func() { <-prev; close(mine) }()
-			return nil, context.Cause(ctx)
+			return nil, nil, context.Cause(ctx)
+		case <-st.life.Done():
+			go func() { <-prev; close(mine) }()
+			return nil, nil, context.Cause(st.life)
 		}
 	}
-	return func() { close(mine) }, nil
+	if err := context.Cause(st.life); err != nil {
+		close(mine)
+		return nil, nil, err
+	}
+	return func() { close(mine) }, st.life, nil
 }
 
 func (p *Persistent) ownerLocked(owner terminal.Owner) *ownerShell {
 	st := p.owners[owner]
 	if st == nil {
 		st = &ownerShell{}
+		st.life, st.end = context.WithCancelCause(context.Background())
 		p.owners[owner] = st
 	}
 	return st
@@ -306,10 +337,14 @@ func (p *Persistent) shell(ctx context.Context, owner terminal.Owner, run htools
 	if id != "" {
 		return id, false, nil
 	}
-	pol, err := p.deps.Resolver.Resolve(ctx, sandbox.Request{Session: run.Agent.Session})
+	// Admit orders the policy and the launch against a mode change (the fence).
+	pol, release, err := p.deps.Terminals.Admit(ctx, run.Agent.Session, func(ctx context.Context) (sandbox.Policy, error) {
+		return p.deps.Resolver.Resolve(ctx, sandbox.Request{Session: run.Agent.Session})
+	})
 	if err != nil {
 		return "", false, err
 	}
+	defer release()
 	if err := pol.Validate(); err != nil {
 		return "", false, err
 	}
@@ -399,16 +434,20 @@ func ended(nonce, prompt string) func(string) bool {
 	}
 }
 
-// recover interrupts the timed-out or cancelled command and gives it Grace to
-// reach the prompt; a shell that does not is closed. The call's script
-// authority is revoked first.
+// recover interrupts the timed-out or cancelled command. The shell is kept
+// only when it proves it reads commands again (DH-ADR-EXEC-6): the command's
+// end line and the prompt, or else a probe __dsh_run of an empty file whose
+// fresh nonce's end line and prompt follow within Grace. A prompt alone is not
+// proof: a foreground program can print one and swallow the next command.
+// A shell that does neither is closed. The call's script authority is revoked
+// first.
 func (p *Persistent) recover(ctx context.Context, call htools.Run, owner terminal.Owner, id, nonce string, res *PersistentResult) terminal.Result {
 	call.RevokeScriptEnv()
 	run := context.WithoutCancel(ctx)
 	out, err := p.deps.Terminals.Send(run, owner, id, terminal.SendRequest{
 		Input: []byte{0x03}, Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second,
 	})
-	if err == nil && (out.Ready == terminal.Completed || out.Ready == terminal.Prompt) {
+	if err == nil && (out.Ready == terminal.Completed || p.probe(run, owner, id)) {
 		res.Notice = "the command was interrupted; the shell was kept"
 		return out
 	}
@@ -418,6 +457,20 @@ func (p *Persistent) recover(ctx context.Context, call htools.Run, owner termina
 		res.Notice += ": " + err.Error()
 	}
 	return out
+}
+
+// probe runs an empty command and reports whether its end line and the prompt
+// came back within Grace.
+func (p *Persistent) probe(ctx context.Context, owner terminal.Owner, id string) bool {
+	nonce, err := p.deliver("", nil)
+	if err != nil {
+		return false
+	}
+	defer p.discard(nonce)
+	out, err := p.deps.Terminals.Send(ctx, owner, id, terminal.SendRequest{
+		Input: []byte(shellpty.RunLine(p.dialect, nonce)), Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second,
+	})
+	return err == nil && out.Ready == terminal.Completed
 }
 
 // reset closes the owner's shell for restart.
@@ -449,34 +502,33 @@ func (p *Persistent) forget(ctx context.Context, owner terminal.Owner) error {
 	return nil
 }
 
-// parse fills the result from the text between the start and end lines.
+// parse fills the result from the text between the start and end lines. The
+// end line is read on its own: when the output outgrew the screen history and
+// the start line is gone, the retained text before the end line is the tail.
 func (p *Persistent) parse(out terminal.Result, nonce string, res *PersistentResult) {
 	lines := strings.Split(out.Text, "\n")
 	from, to := -1, len(lines)
 	for i, l := range lines {
-		switch {
-		case from < 0 && l == shellpty.StartTag+nonce:
+		if from < 0 && l == shellpty.StartTag+nonce {
 			from = i + 1
-		case from >= 0 && strings.HasPrefix(l, shellpty.EndTag+nonce+" "):
+		}
+		if rest, ok := strings.CutPrefix(l, shellpty.EndTag+nonce+" "); ok {
 			to = i
-			code, cwd, _ := strings.Cut(strings.TrimPrefix(l, shellpty.EndTag+nonce+" "), " ")
+			code, cwd, _ := strings.Cut(rest, " ")
 			if n, err := strconv.Atoi(code); err == nil {
 				res.ExitCode = n
 			}
 			res.Cwd = cwd
 		}
 	}
-	if from < 0 {
-		if out.Truncated {
-			res.Truncated = true
+	if from < 0 || from > to {
+		if !out.Truncated {
+			return
 		}
-		return
+		from, res.Truncated = 0, true
 	}
 	if to < len(lines) && to > from && lines[to-1] == "" {
 		to-- // the end line's leading newline
-	}
-	if to < from {
-		to = from
 	}
 	text := strings.Join(lines[from:to], "\n")
 	if to == len(lines) && len(lines) > from && strings.TrimSpace(lines[len(lines)-1]) == p.prompt() {
@@ -492,34 +544,62 @@ func (p *Persistent) parse(out terminal.Result, nonce string, res *PersistentRes
 	res.Output = text
 }
 
-// Forget closes the shell of an owner that ended.
+// Forget closes the shell of an owner that ended. Its queued and running
+// calls, and a shell still opening, are cancelled and awaited first, so no
+// shell of the owner is left behind.
 func (p *Persistent) Forget(ctx context.Context, owner terminal.Owner) error {
+	p.mu.Lock()
+	st := p.owners[owner]
+	p.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	return p.end(ctx, owner, st, errors.New("the shell's owner has ended"))
+}
+
+// end cancels st's calls, awaits them and closes its shell.
+func (p *Persistent) end(ctx context.Context, owner terminal.Owner, st *ownerShell, cause error) error {
+	st.end(herr.Wrap(terminal.ReasonShutdown, cause, "persistent shell"))
+	p.mu.Lock()
+	tail := st.tail
+	p.mu.Unlock()
+	if tail != nil {
+		select {
+		case <-tail:
+		case <-ctx.Done():
+			return errors.Join(errors.New("persistent shell: a call did not settle"), context.Cause(ctx))
+		}
+	}
 	err := p.forget(ctx, owner)
 	p.mu.Lock()
-	if st := p.owners[owner]; st != nil && st.id == "" {
+	if p.owners[owner] == st && st.id == "" {
 		delete(p.owners, owner)
 	}
 	p.mu.Unlock()
 	return err
 }
 
-// Close closes every shell, unregisters the backend and removes the run
-// directory; it is the tool's unload.
+// Close ends every owner as Forget does, unregisters the backend and removes
+// the run directory; it is the tool's unload.
 func (p *Persistent) Close(ctx context.Context) error {
 	p.mu.Lock()
 	p.closed = true
-	owners := make([]terminal.Owner, 0, len(p.owners))
-	for o := range p.owners {
-		owners = append(owners, o)
+	owners := make(map[terminal.Owner]*ownerShell, len(p.owners))
+	for o, st := range p.owners {
+		owners[o] = st
 	}
 	p.mu.Unlock()
-	var errs []error
-	for _, o := range owners {
-		errs = append(errs, p.forget(ctx, o))
+	errs := make(chan error, len(owners))
+	for o, st := range owners {
+		go func() { errs <- p.end(ctx, o, st, errors.New("the persistent shell tool has unloaded")) }()
+	}
+	all := []error{}
+	for range owners {
+		all = append(all, <-errs)
 	}
 	p.release()
-	errs = append(errs, os.RemoveAll(p.runDir))
-	return errors.Join(errs...)
+	all = append(all, os.RemoveAll(p.runDir))
+	return errors.Join(all...)
 }
 
 // PersistentComponent is shellexec.tools-persistent: one persistent tool (its

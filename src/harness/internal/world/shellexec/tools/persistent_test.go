@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash"
@@ -71,14 +73,22 @@ func persistentShell(t *testing.T) script {
 }
 
 func newPersistent(t *testing.T, sh script) (*shelltools.Persistent, *terminal.Service) {
+	return newPersistentWith(t, sh, sandbox.DangerFullAccess, terminal.Options{}, nil)
+}
+
+// newPersistentWith: a nil sb is localSandbox (no confining backend).
+func newPersistentWith(t *testing.T, sh script, mode sandbox.Mode, opts terminal.Options, sb sandbox.Service) (*shelltools.Persistent, *terminal.Service) {
 	t.Helper()
-	terms := terminal.New(nil, terminal.Options{})
+	if sb == nil {
+		sb = localSandbox(t)
+	}
+	terms := terminal.New(nil, opts)
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	wd := dirs{t.TempDir()}
 	p, err := shelltools.NewPersistent(shelltools.PersistentDeps{
 		Terminals: terms,
-		Resolver:  &sandboxtest.Resolver{Default: sandbox.DangerFullAccess, Workdir: wd},
-		Sandbox:   localSandbox(t),
+		Resolver:  &sandboxtest.Resolver{Default: mode, Workdir: wd},
+		Sandbox:   sb,
 		Workdir:   wd,
 	}, shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, Grace: 5 * time.Second})
 	if err != nil {
@@ -255,8 +265,13 @@ func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 	if res.IsError || !strings.Contains(res.Text, `"output":"echo-x"`) || !strings.Contains(res.Text, `"shellState":"started"`) {
 		t.Fatalf("result = %+v", res)
 	}
-	r.run(sh.backend, map[string]any{"command": sh.echo("y")})
 	first, second := agent.Ref{Session: "s-shell-tools-1", Incarnation: 1}, agent.Ref{Session: "s-shell-tools-2", Incarnation: 1}
+	// The pipeline ended the first call's context; the shell outlives it.
+	time.Sleep(200 * time.Millisecond)
+	if again := runP(t, p, htools.Run{CallID: "c2", Agent: first}, shelltools.PersistentIn{Command: sh.echo("again")}); again.ShellState != shelltools.ShellKept || again.Output != "echo-again" {
+		t.Fatalf("the same agent's next call = %+v, want its kept shell", again)
+	}
+	r.run(sh.backend, map[string]any{"command": sh.echo("y")})
 	if len(terms.List(terminal.Owner(first.String()))) != 1 || len(terms.List(terminal.Owner(second.String()))) != 1 {
 		t.Fatal("each call's agent should own one shell")
 	}
@@ -270,5 +285,101 @@ func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 	}
 	if _, err := os.Stat(p.RunDir()); !os.IsNotExist(err) {
 		t.Fatalf("the run directory outlived the unload: %v", err)
+	}
+}
+
+// Scenario: The shell is the owner's, not the call's. Given a call whose
+// context ends once it settled, When the same owner calls again, Then the
+// shell and its state are still there.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentShellOutlivesTheCallContext(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistent(t, sh)
+	a := call("s-life", 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := p.Run(ctx, shelltools.PersistentIn{Command: map[string]string{"bash": "export DSH_P=kept", "pwsh": "$env:DSH_P = 'kept'"}[sh.backend]}, a); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	time.Sleep(300 * time.Millisecond)
+	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.emptyCheck}); next.Output != "[kept]" || next.ShellState != shelltools.ShellKept {
+		t.Fatalf("after the first call's context ended = %+v, want the same shell", next)
+	}
+}
+
+// Scenario: Output past the screen history. Given a command printing more rows
+// than the history keeps (its start line is gone), Then the result still has
+// the exit status, the directory and the retained tail, marked truncated.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentLongOutputKeepsTailAndStatus(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistentWith(t, sh, sandbox.DangerFullAccess, terminal.Options{History: 30}, nil)
+	cmd := map[string]string{
+		"bash": "for i in $(seq 1 300); do echo line-$i; done; (exit 4)",
+		"pwsh": "1..300 | ForEach-Object { \"line-$_\" }; cmd /c exit 4",
+	}[sh.backend]
+	res := runP(t, p, call("s-long", 1), shelltools.PersistentIn{Command: cmd})
+	if res.Outcome != shelltools.OutcomeExited || res.ExitCode != 4 || res.Cwd == "" || !res.Truncated {
+		t.Fatalf("long output = %+v", res)
+	}
+	if !strings.HasSuffix(res.Output, "line-300") || strings.Contains(res.Output, "line-1\n") {
+		t.Fatalf("output is not the tail: %q", res.Output)
+	}
+}
+
+// Scenario: A prompt is not proof of recovery (DH-ADR-EXEC-6). Given a
+// foreground program that ignores the interrupt and prints the controlled
+// prompt, When its command times out, Then the shell is reset rather than kept,
+// and the next call runs in a fresh shell.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentInterruptResetsAForegroundPrompt(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistentWith(t, sh, sandbox.DangerFullAccess, terminal.Options{}, nil)
+	cmd := map[string]string{
+		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\nwhile :; do sleep 0.1; done\nEOF",
+		"pwsh": "[Console]::TreatControlCAsInput = $true; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
+	}[sh.backend]
+	a := call("s-fg", 1)
+	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
+	if res.Outcome != shelltools.OutcomeTimedOut || res.ShellState != shelltools.ShellReset {
+		t.Fatalf("interrupt of a prompting foreground program = %+v, want reset", res)
+	}
+	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("z")}); next.ShellState != shelltools.ShellStarted || next.Output != "echo-z" {
+		t.Fatalf("after the reset = %+v", next)
+	}
+}
+
+// Scenario: Delivery under confinement. Given the workspace-write policy, whose
+// sandbox replaces /tmp with a private one, When a persistent command runs,
+// Then its file is delivered and it runs in the confined shell.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentRunsUnderWorkspaceWrite(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("workspace-write confinement (bubblewrap) is the Linux lane's")
+	}
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skipf("no bubblewrap: %v", err)
+	}
+	sh := persistentShell(t)
+	sb, err := local.New(bg, local.Config{}, local.Platform())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sb.Close() })
+	p, _ := newPersistentWith(t, sh, sandbox.WorkspaceWrite, terminal.Options{}, sb)
+	if strings.HasPrefix(p.RunDir(), os.TempDir()) {
+		t.Fatalf("run directory %s is under the temporary directory the sandbox hides", p.RunDir())
+	}
+	a := call("s-ww", 1)
+	res := runP(t, p, a, shelltools.PersistentIn{Command: "export DSH_P=ww; echo echo-ww; touch " + p.RunDir() + "/x 2>/dev/null || echo ro"})
+	if res.Outcome != shelltools.OutcomeExited || res.ExitCode != 0 || res.Output != "echo-ww\nro" {
+		t.Fatalf("confined command = %+v", res)
+	}
+	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.emptyCheck}); next.Output != "[ww]" {
+		t.Fatalf("confined shell state = %+v", next)
 	}
 }

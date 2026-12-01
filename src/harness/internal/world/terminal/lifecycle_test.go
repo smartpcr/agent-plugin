@@ -179,3 +179,88 @@ func TestHostAnswersCursorQuery(t *testing.T) {
 		t.Errorf("Resize: %v", err)
 	}
 }
+
+// The program's lifetime is not the opening call's: cancelling Open's context
+// after it returned leaves the program running; Close ends it.
+//
+//dsh:test DH-T-EXEC-10
+func TestOpenedSessionOutlivesTheOpenersContext(t *testing.T) {
+	b := &fakeBackend{prompt: "$ "}
+	s := newService(t, b)
+	ctx, cancel := context.WithCancel(context.Background())
+	info, err := s.Open(ctx, "fake", terminal.StartRequest{Owner: "alice", Size: size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	b.mu.Lock()
+	life := b.ctxs[0]
+	b.mu.Unlock()
+	if life.Err() != nil {
+		t.Fatal("the program's context ended with the opener's")
+	}
+	if _, err := s.Send(context.Background(), "alice", info.ID, terminal.SendRequest{Input: []byte("x"), Timeout: 200 * time.Millisecond}); err != nil {
+		t.Fatalf("the session no longer works after the opener's context ended: %v", err)
+	}
+	if err := s.Close(context.Background(), "alice", info.ID); err != nil {
+		t.Fatal(err)
+	}
+	if life.Err() == nil {
+		t.Fatal("Close left the program's context alive")
+	}
+}
+
+// An Open still waiting for its first prompt is cancelled and awaited by the
+// owner's end and by the host's end: neither returns while it may still be
+// published, and nothing is published after.
+//
+//dsh:test DH-T-EXEC-10
+func TestEndsSettleOpensInFlight(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(*terminal.Service) error
+	}{
+		{"CloseOwner", func(s *terminal.Service) error { return s.CloseOwner(context.Background(), "alice") }},
+		{"Shutdown", func(s *terminal.Service) error { return s.Shutdown(context.Background()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &fakeBackend{prompt: "$ ", start: func(*fakeConn) {}} // never prompts
+			s := newService(t, b)
+			errc := make(chan error, 1)
+			go func() {
+				_, err := s.Open(context.Background(), "fake", terminal.StartRequest{Owner: "alice", Size: size})
+				errc <- err
+			}()
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				b.mu.Lock()
+				n := len(b.conns)
+				b.mu.Unlock()
+				if n > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the backend never started")
+				}
+			}
+			if err := tc.end(s); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-errc:
+				if err == nil {
+					t.Fatal("the cancelled Open succeeded")
+				}
+			default:
+				t.Fatalf("%s returned before the Open in flight settled", tc.name)
+			}
+			select {
+			case <-b.conn(0).Exited():
+			default:
+				t.Fatal("the program of the cancelled Open still runs")
+			}
+			if got := s.List("alice"); len(got) != 0 {
+				t.Fatalf("published after the end: %v", got)
+			}
+		})
+	}
+}
