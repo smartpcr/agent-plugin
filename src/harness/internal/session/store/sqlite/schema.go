@@ -287,7 +287,31 @@ CREATE TABLE IF NOT EXISTS log_requests (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS log_requests_session_state ON log_requests (session, state);
 `,
+	// 11: full-text search (session-views.md DH-D-VIEW-6, C92): one search_docs
+	// row per event with searchable text, keyed by doc_id, holding the text and
+	// its case-folded form (literal mode), and the stock FTS5 table event_fts
+	// over the text prepared in Go (internal/session/search.Prepare), whose rowid
+	// is the doc_id (ranked mode). Both are written in the transaction of their
+	// event and removed with their session. Events logged before this layout are
+	// indexed in Go in the same upgrade transaction (layoutSteps). Additive, and
+	// IF NOT EXISTS keeps the step idempotent on a home whose layout number was
+	// lowered by hand.
+	`
+CREATE TABLE IF NOT EXISTS search_docs (
+	doc_id  INTEGER PRIMARY KEY,
+	session INTEGER NOT NULL REFERENCES sessions (uid),
+	seq     INTEGER NOT NULL CHECK (seq >= 0),
+	role    TEXT    NOT NULL,
+	text    TEXT    NOT NULL,
+	folded  TEXT    NOT NULL,
+	UNIQUE (session, seq)
+) STRICT;
+CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (text_prepared, tokenize = 'unicode61 remove_diacritics 2');
+`,
 }
+
+// layoutSearch is the layout that adds search_docs and event_fts.
+const layoutSearch = 11
 
 // layoutBinaryVersion is the first layout whose hosts rows carry
 // binary_version.

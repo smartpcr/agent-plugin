@@ -253,6 +253,9 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 		if err != nil {
 			return err
 		}
+		if err := s.indexRecords(ctx, tx, uid, recs); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET bytes = ? WHERE uid = ?`, size, uid)
 		return err
 	})

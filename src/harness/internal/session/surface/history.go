@@ -2,6 +2,7 @@ package surface
 
 import (
 	"encoding/json"
+	"iter"
 	"slices"
 	"strings"
 
@@ -250,4 +251,38 @@ func (h *historyFold) rewrite(nodes []Node) {
 		next[h.index[n.seq]] = n
 	}
 	h.nodes = next
+}
+
+// view is a history as a rewrite reads it: each node's message is decoded as
+// it is read.
+type view struct{ h historyFold }
+
+func (v view) Len() int { return len(v.h.nodes) }
+
+func (v view) All() iter.Seq2[event.NodeView, error] {
+	return func(yield func(event.NodeView, error) bool) {
+		for _, n := range v.h.nodes {
+			nv, err := n.view()
+			if !yield(nv, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (v view) Find(seq event.Seq) (event.NodeView, bool, error) {
+	i, ok := v.h.index[seq]
+	if !ok {
+		return event.NodeView{}, false, nil
+	}
+	nv, err := v.h.nodes[i].view()
+	return nv, true, err
+}
+
+func (n Node) view() (event.NodeView, error) {
+	m, err := n.Message()
+	if err != nil {
+		return event.NodeView{}, errorf(event.CodeInvalidSurface, "decoding node %d: %v", n.seq, err)
+	}
+	return event.NodeView{Seq: n.seq, Type: n.typ, Message: m}, nil
 }

@@ -43,11 +43,13 @@ session.scope             A01   -                         session.scope         
 session.store             A01   -                         session.store                                    -     all
 session.title             A01   title.ComponentConfig     session.title                                    -     all
 session.title.llm         A01   -                         -                                                -     all
+session.tools             A01   tools.Config              -                                                -     all
 session.views             A01   -                         session.views                                    -     all
 session.workdir           A01   -                         session.workdir,session.workdir.service          -     all
 storage.attachments       A07   builtin.AttachConfig      storage.attachments                              -     all
 storage.db                A07   -                         storage.db                                       -     all
 storage.default-model     A07   -                         storage.default-model                            -     all
+storage.retention         A07   builtin.RetentionConfig   storage.retention                                -     all
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
 tool.ask-user             A03   struct {}                 -                                                -     all

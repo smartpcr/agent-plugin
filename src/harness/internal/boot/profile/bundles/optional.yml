@@ -125,6 +125,11 @@
   reason: >-
     The tool pipeline's spill seat over storage.spill; only a layer that inserts
     the store inserts it.
+- name: storage.retention
+  owner: A07
+  reason: >-
+    The home's collector (DH-D-STORAGE-9) over blobs/ and spill/, run under the
+    session store's duty lease; only a layer inserts it.
 # The user's saved default model (DH-D-AGENT-8) over storage.db. agent.driver
 # reads it only with the model catalogue (llm.catalogue) provided, and no
 # shipped profile provides that until the catalogue facts are settled (M4-C-10).
@@ -141,3 +146,11 @@
   reason: >-
     Script-calling mode of a preset (AllowScriptCalls for its hosting tools and
     the program section); off by default, so only a layer adds it to a preset.
+# The model's session listing tools (DH-D-VIEW-7) are offered per preset: a
+# preset mounts session.tools to give its agents list_session and list_workspace,
+# and one without it pays no prompt tokens for them.
+- name: session.tools
+  owner: A01
+  reason: >-
+    Agent tools list_session and list_workspace (Stage 2.3); mounted by a preset
+    that offers them, so none pays their prompt tokens by default.

@@ -1,0 +1,118 @@
+<!-- scope log -->
+# Session s
+
+Scope: log
+
+## Turn 1 · seq 0 · 2024-01-02T03:04:05Z
+
+### user · seq 1 · 2024-01-02T03:04:06Z
+
+> ship it on Friday
+Read notes.md and summarise it.
+
+### assistant · seq 2 · 2024-01-02T03:04:07Z
+
+**Tool use** `read_file` (c1)
+
+```json
+{"path":"notes.md"}
+```
+
+_Tool call `read_file` (c1) · seq 3_
+
+### tool · seq 4 · 2024-01-02T03:04:09Z
+
+**Tool result** (c1)
+
+````
+# Notes
+```
+code
+```
+````
+
+### assistant · seq 5 · 2024-01-02T03:04:10Z
+
+The notes hold one code block.
+
+_Turn 1 ended (completed) · seq 6_
+
+## Turn 2 · seq 7 · 2024-01-02T03:04:12Z
+
+### user · seq 8 · 2024-01-02T03:04:13Z
+
+And the second file?
+
+---
+
+Cut: 9 committed events (seq 0 to 8).
+
+**Open turn 2** (from seq 7): it has not ended; text not yet committed is not shown.
+
+# Session s.child
+
+Scope: log · origin: subagent
+
+### user · seq 0 · 2024-01-02T03:04:05Z
+
+child task
+
+---
+
+Cut: 1 committed events (seq 0 to 0).
+
+<!-- scope surface -->
+# Session s
+
+Scope: surface
+
+### user · seq 1
+
+> ship it on Friday
+Read notes.md and summarise it.
+
+### assistant · seq 2
+
+**Tool use** `read_file` (c1)
+
+```json
+{"path":"notes.md"}
+```
+
+### tool · seq 4
+
+**Tool result** (c1)
+
+````
+# Notes
+```
+code
+```
+````
+
+### assistant · seq 5
+
+The notes hold one code block.
+
+### user · seq 8
+
+And the second file?
+
+---
+
+Cut: 9 committed events (seq 0 to 8).
+
+**Open turn 2** (from seq 7): it has not ended; text not yet committed is not shown.
+
+# Session s.child
+
+Scope: surface · origin: subagent
+
+### user · seq 0
+
+child task
+
+---
+
+Cut: 1 committed events (seq 0 to 0).
+
