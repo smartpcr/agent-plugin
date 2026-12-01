@@ -1,0 +1,50 @@
+# harness:DSH-M4 Stage 1.1 E2E (entry verification and evidence scaffolding) on Azure
+# Pipelines. Mirrors .github/workflows/e2e-m4-entry-and-gate-scaffolding.yml: one
+# gating job on Microsoft-hosted Linux and Windows agents. Every scenario is
+# in-process or golden; no service, no DSN, no secrets. The compose file
+# tests/e2e/m4-entry-gate-scaffolding/docker-compose.yml is deliberately not created
+# (TEC-2: no docker), so there is no compose job.
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include:
+      - tools/harness-gate
+      - test/harness/acceptance-index.yaml
+      - docs/stories/harness-DSH-M4/evidence
+
+pr:
+  paths:
+    include:
+      - tools/harness-gate
+      - test/harness/acceptance-index.yaml
+      - docs/stories/harness-DSH-M4/evidence
+
+variables:
+  GOWORK: "off"
+
+jobs:
+  - job: e2e
+    displayName: e2e ($(imageName))
+    strategy:
+      matrix:
+        linux:
+          imageName: ubuntu-latest
+        windows:
+          imageName: windows-latest
+    pool:
+      vmImage: $(imageName)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: go -C tools/harness-gate test -race -count=1 ./closure/... ./acceptance/...
+        displayName: Entry and index unit tests
+      - bash: |
+          set -o pipefail
+          go -C tools/harness-gate test -tags e2e -count=1 -v \
+            -run '^TestE2E_m4_entry_and_gate_scaffolding_entry_verification_and_evidence_scaffolding$' \
+            ./test/e2e/harness-DSH-M4/ 2>&1 | tee e2e.log
+          if grep -q -- '--- SKIP' e2e.log; then echo "a required scenario skipped"; exit 1; fi
+        displayName: Godog scenarios

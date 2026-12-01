@@ -1,0 +1,67 @@
+# harness:DSH-M4 Stage 1.1 E2E (entry verification and evidence scaffolding). Mirrors
+# tools/harness-gate/test/e2e/m4-entry-and-gate-scaffolding/azure-pipeline.yml.
+#
+# Every scenario is in-process (closure fixtures built in memory or in t.TempDir())
+# or golden (the committed test/harness/acceptance-index.yaml); no service, no DSN,
+# no secrets. The named compose file is deliberately not created (TEC-2: no docker),
+# so this hosted job is the env-var-set path. No scenario may skip on either runner.
+name: e2e-m4-entry-and-gate-scaffolding
+
+on:
+  pull_request:
+    paths:
+      - tools/harness-gate/**
+      - test/harness/acceptance-index.yaml
+      - docs/stories/harness-DSH-M4/evidence/**
+      - .github/workflows/e2e-m4-entry-and-gate-scaffolding.yml
+  push:
+    branches: [main]
+    paths:
+      - tools/harness-gate/**
+      - test/harness/acceptance-index.yaml
+      - docs/stories/harness-DSH-M4/evidence/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-m4-entry-and-gate-scaffolding-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-gate/go.mod
+          cache-dependency-path: tools/harness-gate/go.sum
+      - name: Entry and index unit tests
+        run: go -C tools/harness-gate test -race -count=1 ./closure/... ./acceptance/...
+      - name: Godog scenarios (no skip)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log=artifacts/e2e/m4-entry-${{ runner.os }}.txt
+          go -C tools/harness-gate test -tags e2e -count=1 -v \
+            -run '^TestE2E_m4_entry_and_gate_scaffolding_entry_verification_and_evidence_scaffolding$' \
+            ./test/e2e/harness-DSH-M4/ 2>&1 | tee "$log"
+          if grep -q -- '--- SKIP' "$log"; then echo "a required scenario skipped"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-m4-entry-${{ matrix.os }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
