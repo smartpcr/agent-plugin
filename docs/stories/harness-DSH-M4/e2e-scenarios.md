@@ -49,7 +49,7 @@ gate e2e phase and a lab e2e phase, following the M3 precedent.
 
 | E2E phase | Plan phase / stages | impl.md | Slice | Setup type | Venue |
 | --- | --- | --- | --- | --- | --- |
-| 1 Entry and gate scaffolding | P1 / 1.1-1.2 | (M4 entry) | - | inline | gate |
+| 1 Entry and gate scaffolding | P1 / 1.1-1.2 | (M4 entry) | - | compose | gate |
 | 2 Core session and context parity | P2 / 2.1-2.8 | DH-S-23..25 | SL-1 | compose | gate |
 | 3 Guarded storage (23.14) | P2 / 2.5 | DH-S-23 | SL-1 | lab-bare-metal | guarded |
 | 4 Jobs, terminals, worlds | P3 / 3.1-3.6 | DH-S-26..28 | SL-1 | compose | gate |
@@ -62,7 +62,7 @@ gate e2e phase and a lab e2e phase, following the M3 precedent.
 | 11 Platform acceptance on real systems | P7 / 7.1-7.5 | DH-S-39 | SL-2 | lab-bare-metal | acceptance |
 | 12 Browser UI at parity (gate half) | P8 / 8.1-8.10 | DH-S-40..45 | SL-3 | compose | gate |
 | 13 Browser lane and guarded UI (42.8, 43.9) | P8 / 8.6-8.10 | DH-S-40..45 | SL-3 | lab-bare-metal | browser-lane, guarded |
-| 14 Release rehearsal, catalogues, known limits | P9 / 9.1, 9.3-9.5 | DH-S-46..47 | SL-3 | inline | gate |
+| 14 Release rehearsal, catalogues, known limits | P9 / 9.1-9.5 (gate rows) | DH-S-46..47 | SL-3 | compose | gate |
 | 15 Signed Windows release and publication (46.6, 46.7) | P9 / 9.2, 9.5 | DH-S-46 | SL-3 | lab-bare-metal | release, guarded |
 | 16 UI and release-candidate acceptance | P10 / 10.1-10.4 | DH-S-48 | SL-3 | lab-bare-metal | acceptance |
 | 17 M4 closure and enabling table | P10 / 10.5 | DH-S-48 | - | inline | gate |
@@ -107,6 +107,11 @@ gate e2e phase and a lab e2e phase, following the M3 precedent.
     `not run (macos-return-stage)` and is excluded: it neither passes nor blocks the
     stage. Every feature is disabled on macOS in M4.
   - **Replay rows.** A replay run never passes a real-model row (M4-C-20).
+  - **Budget calibration is metadata, not a result.** The first reference-runner run of
+    DH-E-UICONV-7 and DH-E-WEBAPP-6 writes the budget file and sets the evidence
+    column `budgets` to `calibrated (run <id>)`. That run's result is still one value
+    from the closed list above, and it cannot close the row. A later run checked
+    against the committed budgets must record `pass` before DH-S-48 closes.
 - **Credential column** (`@cred:`) takes one of four values:
   - `none` is used on the gate.
   - `claude-session` or `copilot-session` is the signed-in CLI route on a lab
@@ -143,7 +148,7 @@ is named by an env-var.
 | `DSH_SCENARIO_REPORT` | Path of the JSON scenario report | report under `t.TempDir()` |
 | `DSH_SCENARIO_CLAUDE_CODE_MODEL` / `DSH_SCENARIO_COPILOT_MODEL` | Model id for the signed-in route | replay layer only |
 | `DSH_OWNER_RUNTIME_KEY` | Owner's run-time API key (DH-S-32/39 only, shell only) | never set in CI; rows needing it are not in the gate |
-| `DSH_SSH_HOST_ALIAS` | ssh config alias of the E3 scratch account | `testkit` fake-ssh server on loopback |
+| `DSH_SSH_HOST_ALIAS` | ssh config alias of the E3 scratch account | the `testkit` fake `ssh` executable on `PATH`, piping stdio to an in-process helper |
 | `DSH_SOFFICE` | LibreOffice `soffice` executable | fake-soffice stub binary |
 | `DSH_MCP_SERVERS` | Path of the MCP server list for acceptance | in-process stub-mcp (mcp-go) |
 | `DSH_ACP_CLIENT` | Path of the ACP client used by ACPSDK-1 | in-process ACP client over pipes |
@@ -152,7 +157,9 @@ is named by an env-var.
 | `DSH_TLS_PROXY_URL`, `DSH_EXTRA_CA_CERTS` | Corporate proxy and extra CA bundle | loopback proxy with a test CA from `t.TempDir()` |
 | `DSH_LAB_EVIDENCE_URL` | Where failed-run artefacts are uploaded | artefacts stay in `t.TempDir()` |
 | `DSH_ACCEPTANCE_RUN` | Acceptance run id stamped into evidence rows | gate does not read it |
-| `DSH_RELEASE_TAG` | Tag of the draft or release under test | goreleaser `--snapshot` |
+| `DSH_RELEASE_TAG` | Tag of the draft or release under test | `harness-gate rehearse` (GoReleaser `--snapshot` over `.goreleaser.dsh.yaml`) |
+| `DSH_UPGRADE_FROM_TAG` | Older signed candidate installed first in the 46.7 upgrade walk | not used on the gate |
+| `DSH_PAGES_URL` | Base URL of the GitHub Pages site under test | not used on the gate; site goldens only |
 
 ## Gate provisioning in one table
 
@@ -167,7 +174,7 @@ helper fails the test, never skips it, when it cannot provision its service.
 | `dsh-process` | `testkit/dshbin` builds `cmd/dsh` once per package; `testkit/launcher` starts it with a scrubbed environment |
 | `stub-mcp` | an `mcp-go` server in-process (stdio pipe or loopback streamable HTTP) |
 | `stub-plugin` | a plugin built from `wire/plugin/kit` into `t.TempDir()` |
-| `fake-ssh` | `golang.org/x/crypto/ssh` server on loopback with a per-test host key |
+| `fake-ssh` | a fake `ssh` test executable built by `internal/testkit` into `t.TempDir()` and put first on `PATH`; it pipes its stdio to an in-process `world/ssh/helper`, so the product's real OpenSSH-child plus yamux transport is exercised (TEC-2; the product never uses `x/crypto/ssh`, M4-C-10). Switches make it exit mid-stream or report another helper version |
 | `otlp-sink` | loopback OTLP/HTTP receiver recording batches |
 | `fake-soffice` | a test binary that writes a fixed PDF and PNG and can be told to hang |
 | `go-toolchain` | Go 1.27.4 from the runner (`go env GOVERSION` asserted) |
@@ -196,7 +203,14 @@ may start once this phase is green. Acceptance stages may not start until the en
 check passes.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m4-entry-gate-scaffolding/docker-compose.yml` is named but
+  deliberately not created (TEC-2: no docker). Its logical services are `go-toolchain`
+  (the six-target cross-build, TC-39, implementation-plan Stage 1.2) and `tempfs`.
+  The phase is `compose`, not `inline`, because the cross-build is a
+  `service:go-toolchain` proof (architecture TEC-1 keeps `inline` for in-process proofs
+  only). The env-var-set path is the hosted CI job, which runs the same tests without
+  containers.
 - **Local**:
   `go -C src/harness test -race ./internal/archtest/...` and
   `go -C tools/harness-gate test -race ./...`, then
@@ -207,11 +221,13 @@ check passes.
   `tools/harness-gate/lanes/win.ps1` and `wsl.sh`.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: no connection env-var exists for this phase. Entry and index
-  checks read golden fixture trees under `tools/harness-gate/testdata/entry/m4/`
-  and `tools/harness-gate/testdata/acceptance/`. The cross-build uses the runner's
-  Go 1.27.4 (`service:go-toolchain`) with `GOOS/GOARCH` set per target and writes to
-  `t.TempDir()`.
+- **Gate provisioning**: no connection env-var exists for this phase, so nothing is
+  ever skipped. Entry and index checks read golden fixture trees under
+  `tools/harness-gate/testdata/entry/m4/` and `tools/harness-gate/testdata/acceptance/`.
+  The `go-toolchain` service is self-provisioned: the test runs the gate's own Go
+  1.27.4 (`go env GOROOT` of the running test, no download) with `GOOS/GOARCH` set per
+  target and writes into `t.TempDir()`. A missing toolchain is
+  `fail (preflight: go-toolchain)`, never a skip.
 
 ### Scenarios
 
@@ -524,8 +540,14 @@ rows are TC-09..TC-14. The darwin sandbox (TC-13) is build-and-golden only (D-2)
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**: `DSH_SSH_HOST_ALIAS` is unset on the gate, so TC-14 uses
-  `service:fake-ssh`, an `x/crypto/ssh` server on loopback with a per-test host key and
-  a per-test `known_hosts` in `t.TempDir()`. Process tests build the binary with
+  `service:fake-ssh`. This is the authoritative seam of architecture TEC-2 and
+  implementation-plan Stage 3.6: `internal/testkit` builds a fake `ssh` executable into
+  `t.TempDir()` and puts it first on `PATH`. The product launches it exactly as it would
+  launch OpenSSH (through `world/subprocess`), and the fake pipes its stdio to an
+  in-process `world/ssh/helper`. So the real yamux multiplexing and JSON-RPC streams
+  are under test, and nothing in the gate dials a network socket or links
+  `x/crypto/ssh`. Fake switches (environment of the fake only) make it exit mid-stream
+  or announce another helper protocol version. Process tests build the binary with
   `testkit/dshbin` and kill it in-test. The pty and screen serializer compare against
   committed goldens.
 
@@ -600,22 +622,44 @@ rows are TC-09..TC-14. The darwin sandbox (TC-13) is build-and-golden only (D-2)
   And no test launches sandbox-exec (D-2)
   ```
 
-#### Feature: ssh helper and remote world (TC-14; SANDBOX-8/9)
+#### Feature: ssh helper and remote world over the fake ssh executable (TC-14; SANDBOX-8/9)
 
-- **Scenario:** An unknown host key is refused
+- **Scenario:** Three concurrent yamux streams over one fake ssh connection
+  ```gherkin
+  @TC-14 @proof:service:fake-ssh @venue:gate
+  Given the testkit fake "ssh" executable first on PATH, piping stdio to an in-process helper
+  And a remote world opened on that connection with a workspace under t.TempDir()
+  When three streams run concurrently: a 1 MiB file read, a process run printing "ok", and a terminal echoing a line
+  Then all three complete with byte-for-byte correct output
+  And the fake records exactly one ssh child process for the three streams (one yamux session)
+  And closing the connection ends the helper and the fake ssh process exits
+  ```
+- **Scenario:** Connection loss mid-stream is a typed error and a reconnect starts a fresh helper
   ```gherkin
   @TC-14 @proof:service:fake-ssh @venue:gate @edge
-  Given a fake-ssh server whose key is not in the test known_hosts
-  When the remote world connects
-  Then it fails "ssh/host-key-unknown" and nothing is sent after the handshake
+  Given the fake ssh switched to exit after 64 KiB of a remote file read
+  When the read is in flight and the fake exits
+  Then the call fails with the typed error "connection-lost", not a hang and not a generic I/O error
+  And the next remote call starts a new fake ssh child with a new helper instance
+  And that call succeeds
   ```
 - **Scenario:** A helper version mismatch is named
   ```gherkin
   @TC-14 @proof:service:fake-ssh @venue:gate @edge
-  Given a fake-ssh server reporting a helper of another protocol version
+  Given the fake ssh switched to announce a helper of another protocol version
   When the remote world starts
   Then it fails "ssh/helper-mismatch" and offers "dsh ssh install"
   ```
+- **Scenario:** The install receipt persists across a reopen
+  ```gherkin
+  @TC-14 @proof:service:sqlite-embedded @proof:service:fake-ssh @venue:gate
+  Given "dsh ssh install" run against the fake ssh on a temp home
+  When the home is closed and reopened
+  Then exactly one receipt row names the host alias, the helper digest and the install time
+  ```
+
+Host-key trust is not a gate row: the fake executable stands in for OpenSSH, which owns
+`known_hosts`. The real host-key prompt is exercised in guarded 28.3 (Phase 5).
 
 # Phase 5: Guarded Worlds (impl.md 27.8, 27.9, 28.3)
 
@@ -778,7 +822,8 @@ endpoint). Gate rows are TC-15..TC-17. The guarded JOBS-2 is Phase 7.
   database file), `dsh-process` (two service instances), `linux-wsl` and
   `windows-host` (plan-mode ceiling).
 - **Local**: `go -C src/harness test -race ./internal/delegate/...`; the plan-mode
-  ceiling rows run in the lanes `win.ps1` and `wsl.sh`.
+  ceiling rows run in the lanes `tools/harness-gate/lanes/win.ps1` (non-elevated) and
+  `tools/harness-gate/lanes/wsl.sh` (bwrap installed).
 - **CI runner**: GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness`.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
@@ -824,6 +869,67 @@ endpoint). Gate rows are TC-15..TC-17. The guarded JOBS-2 is Phase 7.
   Then the target log has one message and there is one delivery row
   And A's late receipt with the old epoch is refused
   And a target held by another live instance is deferred, not delivered twice
+  ```
+
+#### Feature: Plan mode is enforced in the executor, not only in the prompt (TC-16; JOBS-9, INV-16, M4-C-9, DH-T-JOBS-26..28)
+
+Implementation-plan Stage 4.4, step 30.6. These rows make sure that no route to an
+effect bypasses the `plan/read-only` guard: not the direct tool call, not the
+`dsh tool call` endpoint, and not a shell command.
+
+- **Scenario Outline:** Every effect route is denied while plan mode is enforced
+  ```gherkin
+  @TC-16 @proof:in-process @venue:gate
+  Given a session in plan mode "enforced" and a fake sandbox resolver
+  When the effect "<route>" is attempted
+  Then it is denied "plan/read-only" by the executor guard before execution
+  And the denial is a session event and the workspace under t.TempDir() is unchanged
+
+  Examples:
+    | route                                                         |
+    | direct model call of write_file                               |
+    | direct model call of edit_file                                |
+    | dsh tool call write_file through the endpoint with a turn token |
+    | a shell command that needs write access to the workspace      |
+  ```
+- **Scenario:** Read-only tools and read-only commands still run
+  ```gherkin
+  @TC-16 @proof:in-process @venue:gate
+  Given plan mode "enforced" and a fake sandbox resolver that can apply the read-only ceiling
+  When the model calls read_file and runs "git status" as a command
+  Then both run, and the resolver records that the command ran under the read-only ceiling
+  ```
+- **Scenario:** A command is denied when the read-only ceiling cannot be applied
+  ```gherkin
+  @TC-16 @proof:in-process @venue:gate @edge
+  Given plan mode "enforced" and a fake sandbox resolver that reports it cannot apply the read-only ceiling
+  When the model runs "git status"
+  Then the command is denied "plan/read-only" and no process is started
+  ```
+- **Scenario:** Guidance mode denies nothing
+  ```gherkin
+  @TC-16 @proof:in-process @venue:gate @edge
+  Given plan mode "guidance"
+  When the model calls write_file directly, through dsh tool call, and runs a writing command
+  Then none of the three is denied, and the file and the command output exist
+  ```
+- **Scenario:** Leaving plan mode is a typed review interaction
+  ```gherkin
+  @TC-16 @proof:in-process @venue:gate
+  Given plan mode "enforced"
+  When the model calls the plan-exit tool and the review interaction is approved
+  Then the mode reads "off" and the next write_file succeeds
+  And a rejected review keeps the mode "enforced"
+  ```
+- **Scenario:** A write under the read-only ceiling fails on bwrap and on the restricted token
+  ```gherkin
+  @TC-16 @proof:service:linux-wsl @proof:service:windows-host @venue:gate
+  Given plan mode "enforced" on the WSL lane (bwrap) and on the non-elevated Windows lane (restricted token)
+  And the guard is bypassed in the test so only the real sandbox ceiling stands
+  When a command writes a file into the workspace
+  Then on WSL the write fails inside bwrap with a read-only filesystem error
+  And on Windows the write fails with access denied under the restricted token
+  And on both lanes the file does not exist afterwards
   ```
 
 #### Feature: Workflows and the script endpoint (TC-17; PTC-2..5)
@@ -1494,13 +1600,23 @@ their Windows and Linux halves only; MEDIA-2 runs its Windows half only.
   When the wheel is downloaded and installed with pip as a user would
   Then the evidence row lists each wheel file name and its SHA-256, equal to the release asset digest
   ```
-- **Scenario:** A later change to the Python client reopens 39.20
+- **Scenario Outline:** A later change to the wheel's inputs reopens 39.20; a change to the embedded binary does not
   ```gherkin
   @proof:in-process @venue:gate @edge
-  Given a commit diff touching src/sdk/python after 39.20 passed
-  When the closure check evaluates DH-S-39
-  Then step 39.20 is reported reopened, while a diff touching only the Windows signature does not reopen it
+  Given an injected commit list after the S39 closure commit touching "<changed>" and no later 39.20 rerun
+  When the closure check evaluates DH-S-39 and the provenance check of Phase 15 runs
+  Then step 39.20 is "<reopened>", and publication is "<publication>"
+
+  Examples:
+    | changed                                                                  | reopened              | publication                    |
+    | src/sdk/python/harness/session.py (Python client, step 37.3/37.4)        | reopened naming 39.20 | blocked naming step 39.20      |
+    | the step-37.5 Go wheel tool source                                        | reopened naming 39.20 | blocked naming step 39.20      |
+    | the step-37.6 binary lookup, verify_runtime()                            | reopened naming 39.20 | blocked naming step 39.20      |
+    | the Windows signing configuration only (step 46.6)                      | not reopened          | allowed                        |
   ```
+  The path-to-step map (37.3/37.4, 37.5, 37.6) is a committed fixture of the provenance
+  check, so a renamed directory fails the check instead of slipping past it. The
+  publication half of this outline, and the rerun that clears the block, are in Phase 15.
 
 #### Feature: DH-S-39 closes and enables features per platform
 
@@ -1630,7 +1746,12 @@ Firefox is a recorded manual checklist (DH-ADR-39). Safari is
 - **Type**: lab-bare-metal
 - **Local**:
   - **Browser lane:** with `DSH_BROWSER` set to a pinned Chrome for Testing, run
-    `go -C src/harness test -tags lane -count=1 -run TestLane ./internal/testkit/web/...`.
+    `go -C src/harness test -tags scenario -count=1 -json -run '^TestLane' ./internal/testkit/web/... > lane.json`
+    (the `scenario` build tag of `internal/testkit/web/lane_test.go`, the same command
+    as `.github/workflows/harness-browser-lane.yml`). The run counts only if `lane.json`
+    holds at least one `"Action":"pass"` event whose `Test` starts with `TestLane` and no
+    `"Action":"fail"`; zero `TestLane` tests run (for example a wrong build tag, which
+    makes `go test` print "no test files" and exit 0) is a `fail`, never a `pass`.
   - **Guarded batches:** run
     `harness-gate guarded --story harness:DSH-M4 --stage DH-S-42|DH-S-43 --lane wsl|win`.
   - **Firefox:** with `DSH_FIREFOX` set, walk the checklist of
@@ -1683,6 +1804,15 @@ Firefox is a recorded manual checklist (DH-ADR-39). Safari is
     | TC-33 | a job and a workflow are cancelled from the work view             | both end cancelled and the view updates without reload |
     | TC-34 | the first-run flow is completed in the page                       | the app shell loads and first-run does not reappear |
     | TC-35 | the shell loads cold                                              | no CSP violation and the recorder evidence is attached |
+  ```
+- **Scenario:** A lane run that executed no TestLane test is a failure
+  ```gherkin
+  @venue:browser-lane @proof:golden @edge
+  Given the lane's test2json output lane.json
+  When the lane result is computed
+  Then it is "pass" only if lane.json has at least one "pass" event for a test named TestLane* and no "fail" event
+  And the per-TC pass count is attached to the evidence (one TestLane subtest per TC-28..TC-35 row, eight in all)
+  And a lane.json from "go test -tags lane" (the wrong tag), which holds no TestLane event, is recorded "fail", not "pass"
   ```
 - **Scenario:** The Firefox checklist is recorded, never skipped
   ```gherkin
@@ -1786,41 +1916,81 @@ Firefox is a recorded manual checklist (DH-ADR-39). Safari is
 
 # Phase 14: Release Rehearsal, Catalogues and Known Limits (gate)
 
-Implementation-plan Phase 9, Stages 9.1, 9.3-9.5; impl.md DH-S-46 (goreleaser,
-`.github/workflows/release.yml`, operator guide) and DH-S-47 (the 178 known-limit rows,
-vendor debt carried as rows under D-7, catalogues and the website build). Gate rows
-are TC-36, TC-37 (unsigned rehearsal) and TC-38. Signing and publication are Phase 15.
+Implementation-plan Phase 9, Stages 9.1-9.5 (gate rows); impl.md DH-S-46 (GoReleaser over
+`.goreleaser.dsh.yaml`, `.github/workflows/release.yml`, operator guide) and DH-S-47 (the
+known-limit publication set: the 178 ledger rows with `stage: DH-S-47` plus the 2 D-7
+vendor-contract rows, 180 unique ids in all; catalogues and the website build). Gate rows
+are TC-36, TC-37 (unsigned rehearsal, publication checks) and TC-38. Signing, the
+guarded 46.7 batch and the two live Pages deployments are Phase 15.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/release-rehearsal-known-limits/docker-compose.yml` is named
+  but deliberately not created (TEC-2: no docker). Its logical services are
+  `go-toolchain` (the snapshot rehearsal and the Hugo-in-`tools/go.mod` guard, both
+  `service:go-toolchain` proofs in implementation-plan Stages 9.1-9.2, so this phase is
+  not `inline` under architecture TEC-1), `tempfs` and `loopback-http` (the fake vendor
+  endpoint of the D-7 business-code row). The env-var-set path is the hosted CI job and
+  the `release.yml` rehearsal job, which run the same commands without containers.
 - **Local**: run these commands:
   - `go -C src/harness/tools test ./catalog/... ./site/...`
   - `go -C tools/harness-trace run . links docs/harness`
-  - `goreleaser release --snapshot --clean --skip=sign,publish -f tools/goreleaser/.goreleaser.yaml`
-    (into a temp dist directory)
+  - `GOWORK=off go -C tools/harness-gate run . rehearse --root ../.. --out <temp dir>`,
+    which runs the GoReleaser pinned in `tools/goreleaser/go.mod` as
+    `goreleaser release --snapshot --clean -f .goreleaser.dsh.yaml` into `<temp dir>/dist`
+    and verifies each archive against `checksums.txt`. (`.goreleaser.dsh.yaml` is the
+    repository's dsh configuration; `.goreleaser.yaml` is the Go sample's. Step 46.4
+    switches on the dsh release section of `.goreleaser.dsh.yaml`, which is disabled
+    until then.)
 - **CI runner**: GitHub-hosted `ubuntu-latest`, job `harness` of
   `.github/workflows/ci.yml`. The `release.yml` workflow runs its `rehearsal` job on
   pull requests with no environment attached.
 - **Secrets**: none. The rehearsal is unsigned, and the snapshot is not published.
 - **Pre-test bootstrap**: none.
-- **Gate provisioning**: `DSH_RELEASE_TAG` is unset, so goreleaser runs in
-  `--snapshot` mode into `t.TempDir()` with the runner's Go 1.27.4. Hugo runs from
-  the tools module. The known-limits pages and catalogues are compared as goldens.
+- **Gate provisioning**: `DSH_RELEASE_TAG` is unset, so `harness-gate rehearse` runs
+  GoReleaser in `--snapshot` mode into `t.TempDir()` with the gate's own Go 1.27.4 and the
+  GoReleaser module already pinned in `tools/goreleaser/go.mod` (no download, no docker;
+  a missing toolchain is `fail (preflight: go-toolchain)`, never a skip). Hugo runs from
+  the tools module. The fake vendor endpoint is an `httptest.Server` on loopback. The
+  known-limits pages, the publication set and the catalogues are compared as goldens.
   Nothing reaches GitHub Releases or Pages.
 
 ### Scenarios
 
-#### Feature: The release rehearsal builds every artefact (TC-37)
+#### Feature: The release rehearsal compiles six targets but publishes no macOS asset (TC-37, TC-39, D-4, M4-C-11)
 
-- **Scenario:** A snapshot release has the expected artefact set
+- **Scenario:** The snapshot rehearsal compiles every target
   ```gherkin
-  @TC-37 @proof:service:go-toolchain @venue:gate
-  Given the goreleaser configuration and no DSH_RELEASE_TAG
-  When the snapshot release runs
-  Then archives exist for the six targets with a checksums file and an SBOM
-  And the Python wheels for the non-macOS target rows are built
-  And the darwin archives carry the "macOS features disabled" notice (D-2)
+  @TC-37 @TC-39 @proof:service:go-toolchain @venue:gate
+  Given .goreleaser.dsh.yaml and no DSH_RELEASE_TAG
+  When "harness-gate rehearse" runs the snapshot into a temp dist directory
+  Then dsh compiles for the six targets linux, windows and darwin on amd64 and arm64 with CGO_ENABLED=0 (INV-13)
+  And every archive in the dist directory matches its line in checksums.txt
   And no step attempts to sign or publish
+  ```
+- **Scenario:** The public asset manifest is compiled separately and excludes darwin
+  ```gherkin
+  @TC-37 @proof:golden @venue:gate
+  Given the dry-run release build of step 46.4
+  When the public release manifest is generated
+  Then it equals testdata/release/manifest.golden
+  And it lists the windows/amd64, windows/arm64, linux/amd64 and linux/arm64 binaries, each with its SHA-256
+  And it lists the three module tags on one commit, the licence notices, the vulnerability-check result and each non-macOS Python wheel (D-5)
+  And it contains no asset whose name or platform is darwin or macos (D-4, M4-C-11)
+  ```
+- **Scenario:** A darwin asset in the publish list blocks publication
+  ```gherkin
+  @TC-37 @proof:in-process @venue:gate @edge
+  Given a release step whose injected asset list contains dsh_<version>_darwin_arm64.tar.gz and a recording release client
+  When the publish step evaluates
+  Then it returns non-zero naming the darwin asset and the client records no create or upload call
+  ```
+- **Scenario:** Hugo stays out of the product module
+  ```gherkin
+  @TC-36 @proof:service:go-toolchain @venue:gate @edge
+  Given the committed src/harness/go.mod and tools/go.mod
+  When the dependency guard reads them and runs "go list -deps ./cmd/dsh"
+  Then Hugo appears only in tools/go.mod and never in the dsh dependency list (M4-C-17)
   ```
 - **Scenario:** The signing job cannot run outside its protected environment
   ```gherkin
@@ -1828,6 +1998,35 @@ are TC-36, TC-37 (unsigned rehearsal) and TC-38. Signing and publication are Pha
   Given .github/workflows/release.yml
   When the workflow is parsed
   Then the Windows signing job declares environment "release-signing", runs only on tags, and has no macOS notarisation job (46.5 excluded)
+  ```
+
+#### Feature: Wheel provenance gates publication (TC-37, D-5, M4-C-12)
+
+- **Scenario Outline:** A change to a wheel input after S39 closure blocks publication until 39.20 is rerun
+  ```gherkin
+  @TC-37 @proof:in-process @venue:gate @edge
+  Given an injected commit list after the S39 closure commit that touches "<changed>"
+  And "<rerun>"
+  When the release job's provenance check runs before 46.4 is ticked
+  Then the result is "<result>"
+  And when the result is blocked, the injected release client records no create call
+
+  Examples:
+    | changed                                                    | rerun                                                     | result                         |
+    | src/sdk/python/harness/session.py (37.3/37.4)              | no 39.20 rerun after that commit                          | blocked naming step 39.20      |
+    | the step-37.5 Go wheel tool                                | no 39.20 rerun after that commit                          | blocked naming step 39.20      |
+    | the step-37.6 binary lookup verify_runtime()               | no 39.20 rerun after that commit                          | blocked naming step 39.20      |
+    | the step-37.6 binary lookup verify_runtime()               | 39.20 rerun on a fresh acceptance wheel after that commit | allowed                        |
+    | the Windows signing configuration only (46.6)              | no 39.20 rerun                                            | allowed                        |
+  ```
+- **Scenario:** Release-wheel digests are recorded beside the acceptance-wheel digests
+  ```gherkin
+  @TC-37 @proof:golden @venue:gate
+  Given the committed evidence/DH-S-39.md and evidence/DH-S-46.md
+  When the provenance check reads them
+  Then every release wheel in evidence/DH-S-46.md has a file name and SHA-256
+  And beside it the 39.20 acceptance-wheel file name and SHA-256 for the same platform row
+  And a copy of evidence/DH-S-46.md with one platform's acceptance digest missing fails naming that platform
   ```
 
 #### Feature: Catalogues and the website (TC-36)
@@ -1840,15 +2039,44 @@ are TC-36, TC-37 (unsigned rehearsal) and TC-38. Signing and publication are Pha
   Then they equal the committed pages, and the Hugo site builds with no broken internal link
   ```
 
-#### Feature: Known limits are published as rows (TC-38; D-7)
+#### Feature: The known-limit publication set has exactly 180 unique ids (TC-38; D-7, M4-C-24, M4-DOD-5)
 
-- **Scenario:** 178 known-limit rows each link to a source
+- **Scenario:** The publication set is the 178 ledger rows plus the 2 D-7 rows
   ```gherkin
   @TC-38 @proof:golden @venue:gate
-  Given the known-limits data
-  When the site build and the harness-trace link check run
-  Then there are 178 rows, each with an id, area, text and a resolving link into docs/harness
-  And every vendor debt unit carried under D-7 appears as a DH-S-47 row
+  Given the committed merged docs/harness/trace/ledger.jsonl and its fragments
+  When the tools/harness-trace publication-set builder runs
+  Then it yields exactly the 178 rows with stage DH-S-47 (45 platform limits, 133 scope boundaries), including UP-DEBT-found.Q3.1 from Q3.jsonl
+  And it adds exactly the 2 fixed d7Units ids, UP-DEBT-limit.packages.llm.llm-deepseek-account.4 and UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245, under the group "Vendor contract gaps (D-7)"
+  And the set has 180 members, 180 unique ids and no duplicate
+  And the member list equals testdata/limits/set.golden
+  And the ledger still records both D-7 ids with stage DH-S-35 and class unresolved
+  And the per-area counts for 47.1..47.15 are 6, 3, 5, 5, 8, 20, 14, 8, 26, 13, 30, 19, 3, 16, 2
+  ```
+- **Scenario:** A builder fed one fragment, or a duplicated D-7 id, is caught
+  ```gherkin
+  @TC-38 @proof:in-process @venue:gate @edge
+  Given an injected ledger slice of only the K1 fragment
+  When the builder runs
+  Then it reports 179 ids, one short, naming the missing UP-DEBT-found.Q3.1
+  Given an injected d7Units list naming one D-7 id twice
+  When the builder runs
+  Then it fails "duplicate id" instead of reporting 181
+  ```
+- **Scenario:** Every one of the 180 ids resolves to a page anchor
+  ```gherkin
+  @TC-38 @proof:golden @venue:gate
+  Given the generated known-limits pages and the total 180 recorded in evidence/DH-S-47.md
+  When the harness-trace link check runs
+  Then 180 ids resolve and zero are missing
+  And removing the UP-DEBT-found.Q3.1 anchor makes it fail naming that id
+  ```
+- **Scenario:** A vendor business code surfaces as the generic provider error (D-7 row)
+  ```gherkin
+  @TC-38 @proof:service:loopback-http @venue:gate
+  Given a fake vendor endpoint on loopback returning HTTP 200 with business code 40001
+  When a turn calls the provider
+  Then the turn ends with the generic provider error showing 40001 and no code-specific text
   ```
 - **Scenario:** A row without a link fails the build
   ```gherkin
@@ -1860,11 +2088,14 @@ are TC-36, TC-37 (unsigned rehearsal) and TC-38. Signing and publication are Pha
 
 # Phase 15: Signed Windows Release and Publication (impl.md 46.6, 46.7)
 
-Implementation-plan Stage 9.2 and the publication part of Stage 9.5. Step 46.6 signs
-the Windows binaries in the protected environment (D-4). The guarded batch 46.7 runs
-DH-E-ELECTRONBUILDER-2 on a clean Windows VM. Step 46.5 (macOS signing and
-notarisation) is excluded under D-2. GitHub Pages receives the known-limits pages and
-the operator guide.
+Implementation-plan Stage 9.1 (first Pages deployment), Stage 9.2 and Stage 9.5 (Pages
+redeployment). Step 46.6 signs the Windows binaries in the protected environment (D-4).
+The guarded batch 46.7 runs DH-E-ELECTRONBUILDER-2 (install, reinstall-upgrade and
+uninstall) on a clean Windows VM. Step 46.5 (macOS signing and notarisation) is
+`not run (macos-return-stage)` under D-2 and D-4, and no macOS asset is published
+(M4-C-11). GitHub Pages is deployed twice (M4-DOD-4): first at DH-S-46 with the
+catalogues, the protocol reference and the operator guide, without waiting for any
+DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
 
 ### Setup
 - **Type**: lab-bare-metal
@@ -1892,9 +2123,11 @@ the operator guide.
      environment.
   3. The signed draft release is created.
   4. For 46.7, restore the VM snapshot and run the preflights `clean-vm` (no dsh on
-     PATH, no prior Start-menu entry) and `signing-identity` (draft assets downloadable).
-- **Gate provisioning**: not applicable (lab). A missing VM or draft records
-  `fail (preflight: clean-vm|signing-identity)`, and 46.7 stays open.
+     PATH, no prior Start-menu entry) and `signing-identity` (draft assets of both
+     `DSH_UPGRADE_FROM_TAG` and `DSH_RELEASE_TAG` downloadable and signed).
+  5. For the Pages rows, a HEAD request on `DSH_PAGES_URL` (preflight `website-host`).
+- **Gate provisioning**: not applicable (lab). A missing VM, draft or site records
+  `fail (preflight: clean-vm|signing-identity|website-host)`, and the step stays open.
 
 ### Scenarios
 
@@ -1908,7 +2141,7 @@ the operator guide.
   Then the sign-windows job waits for approval before it can read the vault
   And after approval every dsh.exe in the Windows archives passes "signtool verify /pa" with a timestamp
   And the checksums file is regenerated after signing and matches the uploaded assets
-  And no Linux or darwin artefact is signed, and no notarisation step exists
+  And no Linux artefact is signed, no darwin artefact exists in the release, and no notarisation step exists
   ```
 - **Scenario:** The certificate never reaches a log or an artefact
   ```gherkin
@@ -1918,29 +2151,75 @@ the operator guide.
   Then neither is found, and the job used OIDC with no stored client secret
   ```
 
-#### Feature: A signed dsh.exe runs for a standard user (DH-E-ELECTRONBUILDER-2, batch 46.7)
+#### Feature: A signed dsh.exe installs, upgrades and uninstalls for a standard user (DH-E-ELECTRONBUILDER-2, batch 46.7)
 
-- **Scenario:** Download, run, stop and delete leave the harness home untouched
+- **Scenario:** Install the older signed candidate as a standard user
   ```gherkin
   @DH-E-ELECTRONBUILDER-2 @TC-37 @venue:guarded @platform:windows @proof:service:clean-vm @cred:none
-  Given the signed release candidate and a clean Windows VM with a standard account and a harness home holding one session
-  When the tester downloads the dsh archive through a browser, unpacks it in the user's profile, runs "dsh --version", starts the web UI once and stops it, and deletes the directory
-  Then the OS shows the expected publisher and no unknown-publisher warning
-  And no elevation prompt appears
-  And "signtool verify /pa" accepts dsh.exe and reports a timestamp
-  And after deletion no registry entry, Start-menu entry or scheme registration created by dsh exists
-  And the harness home and its session are unchanged
+  Given a clean Windows VM with a standard account and a harness home seeded with one session
+  And the harness-home listing and the session database SHA-256 recorded before install
+  When the tester downloads the DSH_UPGRADE_FROM_TAG Windows archive through a browser and installs it in the user's profile as the operator guide says
+  Then the OS shows the expected publisher and no unknown-publisher warning, and no elevation prompt appears
+  And Get-AuthenticodeSignature reports Valid for dsh.exe, with a timestamp
+  And "dsh --version" prints the DSH_UPGRADE_FROM_TAG version and "dsh session list" shows the seeded session
+  ```
+- **Scenario:** Reinstall-upgrade to the newer signed candidate keeps the session
+  ```gherkin
+  @DH-E-ELECTRONBUILDER-2 @TC-37 @venue:guarded @platform:windows @proof:service:clean-vm @cred:none @edge
+  Given the older candidate installed and its web UI started and stopped once
+  When the tester installs the DSH_RELEASE_TAG archive over it as the operator guide's upgrade section says
+  Then "dsh --version" prints the DSH_RELEASE_TAG version, and only one dsh.exe exists on PATH
+  And Get-AuthenticodeSignature reports Valid for the new dsh.exe
+  And "dsh session list" still shows the seeded session, which opens and shows its earlier messages
+  And no elevation prompt appeared
+  ```
+- **Scenario:** Uninstall removes the program and leaves the harness home
+  ```gherkin
+  @DH-E-ELECTRONBUILDER-2 @TC-37 @venue:guarded @platform:windows @proof:service:clean-vm @cred:none
+  Given the upgraded candidate installed
+  When the tester uninstalls it as the operator guide's uninstall section says
+  Then dsh.exe is gone, and no registry entry, Start-menu entry or scheme registration created by dsh exists
+  And the after-listing of the harness home equals the before-listing apart from the session's own new rows
+  And the seeded session is still present in the session database
+  And the evidence records both release tags' asset checksums, the signing identity and both listings
   ```
 
-#### Feature: Publication to GitHub Releases and Pages (D-4, D-5)
+#### Feature: First GitHub Pages deployment at DH-S-46 (M4-DOD-4, Stage 9.1)
 
-- **Scenario:** The release and site are published from the same commit
+- **Scenario:** The initial site is live without any DH-S-47 page
   ```gherkin
   @venue:guarded @proof:service:website-host
-  Given 46.7 passed on the draft
-  When the draft is published and the Pages deployment runs
-  Then the release lists the signed Windows archives, Linux and darwin archives, checksums, SBOM and the Python wheels as assets (D-5)
-  And the Pages site shows the 178 known-limit rows and the operator guide at the release commit
+  Given the Pages workflow run for the DH-S-46 commit, before any DH-S-47 known-limits page exists
+  When DSH_PAGES_URL is fetched
+  Then it returns 200, the index links the operator guide, the catalogues and the protocol reference
+  And the deployed commit equals the one recorded in evidence/DH-S-46.md
+  And the deployment is not blocked by the missing known-limits pages, which the index does not yet link
+  ```
+
+#### Feature: The public GitHub Release (D-4, D-5, M4-C-11)
+
+- **Scenario:** The release carries exactly the manifest assets and no macOS asset
+  ```gherkin
+  @venue:guarded @proof:service:signing-identity
+  Given 46.7 passed on the draft and the wheel-provenance check passed
+  When the draft is published as the GitHub Release of DSH_RELEASE_TAG
+  Then the asset list equals the dry-run manifest of Phase 14: signed Windows archives, Linux archives, checksums.txt and the non-macOS Python wheels (D-5)
+  And no asset name contains darwin or macos
+  And evidence/DH-S-46.md lists each release wheel's SHA-256 beside its 39.20 acceptance-wheel SHA-256
+  And the draft acceptance release is deleted once 46.4 is ticked
+  ```
+
+#### Feature: Pages redeployment at DH-S-47 (M4-DOD-4, M4-DOD-5, Stage 9.5)
+
+- **Scenario:** The second deployment adds the 180-id known-limits pages
+  ```gherkin
+  @venue:guarded @proof:service:website-host
+  Given the first deployment recorded in evidence/DH-S-46.md and the DH-S-47 known-limits pages built
+  When the Pages workflow redeploys from the DH-S-47 commit
+  Then the known-limits index at DSH_PAGES_URL returns 200 and lists every area group and the "Vendor contract gaps (D-7)" group
+  And the pages carry 180 unique ids, each resolving to an anchor
+  And the deployed commit differs from the first deployment's and equals the one recorded in evidence/DH-S-47.md
+  And the operator guide from the first deployment is still served
   ```
 
 # Phase 16: UI and Release-Candidate Acceptance (DH-S-48)
@@ -1949,8 +2228,9 @@ Implementation-plan Phase 10, Stages 10.1-10.4; impl.md steps 48.1-48.15; TC-53.
 These are the 40 rows of slice SL-3, run against the signed release candidate in real
 browsers. Every row is keyless (D-3): it uses the signed-in route or replay where the
 row says so. ELECTRONBUILDER-1 (macOS signing and notarisation) and every Safari half
-are `not run (macos-return-stage)`. WEBAPP-6 and UICONV-7 run on the reference runner,
-and their first recorded run sets the budgets (calibration).
+are `not run (macos-return-stage)`. WEBAPP-6 and UICONV-7 run on the reference runner.
+Their first recorded run writes the budget file (metadata `budgets: calibrated`, not a
+result), and a second run checked against those budgets must `pass` before closure.
 
 ### Setup
 - **Type**: lab-bare-metal
@@ -2022,7 +2302,7 @@ and their first recorded run sets the budgets (calibration).
     | DH-E-UICONV-2          | Windows, Linux   | none           | hostile model and tool output is visible as text; no requested fetch happens; the stream cursor is intact |
     | DH-E-UICONV-3          | Windows, Linux   | none           | a remote image is fetched once, only after the click, without cookie or referrer; a private address is refused by default |
     | DH-E-UICONV-6          | Windows, Linux   | claude-session | a timed question, a plan review and a goal are handled from the page; no file changes while plan mode is enforced |
-    | DH-E-UICONV-7          | reference runner | none           | timings, element counts, bytes per frame and host CPU are recorded; the first run sets the budgets; later runs fail when one is exceeded |
+    | DH-E-UICONV-7          | reference runner | none           | timings, element counts, bytes per frame and host CPU are recorded; a budget-checked run (after the calibration run, if any) is within every budget; a run over a budget fails |
     | DH-E-UICORE-4          | Windows, Linux   | none           | the UI switches to Chinese with lang set; uploads show progress and survive a reload |
     | DH-E-UIKIT-3           | Windows, Linux   | none           | the centre is never narrower than 400 px; widths persist across reload; the terminal socket is never closed while panes move |
     | DH-E-UISET-6           | Windows, Linux   | claude-session | a preset switch states and revokes the session grant; a workspace skill is listed, updated on disk and called |
@@ -2041,16 +2321,26 @@ and their first recorded run sets the budgets (calibration).
     | DH-E-WEBAPP-6          | reference runner | claude-session | each median is under its DH-ADR-WEBAPP-7 constant; typing overlaps the reply; the page ends after the 241st turn; raw samples are reported |
   ```
 
-#### Feature: Calibrated budgets are recorded once and then enforced
+#### Feature: Calibrated budgets are recorded as metadata and then enforced
 
-- **Scenario:** The first reference run sets budgets; a regression fails a later run
+- **Scenario:** The calibration run records budgets but cannot close the row
   ```gherkin
   @DH-E-UICONV-7 @DH-E-WEBAPP-6 @venue:acceptance @edge
   Given no committed budget file for the reference runner
   When the first run completes
-  Then the budgets are written with the runner's CPU model and governor, and the row says "calibration"
+  Then the budgets are written with the runner's CPU model and governor
+  And the evidence column "budgets" reads "calibrated (run <id>)"
+  And the row's result is a value from the closed result vocabulary, never "calibration"
+  And the closure check reports the row open, "budget-checked pass missing"
+  ```
+- **Scenario:** A later budget-checked run must pass before DH-S-48 closes
+  ```gherkin
+  @DH-E-UICONV-7 @DH-E-WEBAPP-6 @venue:acceptance
+  Given the committed budget file from the calibration run
+  When a later run on the same reference runner stays within every budget
+  Then the row records "pass" with "budgets: checked against run <id>" and the closure check counts it
   When a later run exceeds one budget by more than its tolerance
-  Then the row fails naming the metric, the budget and the measured value
+  Then the row records "fail" naming the metric, the budget and the measured value
   ```
 
 # Phase 17: M4 Closure and Enabling Table
