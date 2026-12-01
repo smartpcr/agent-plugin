@@ -1,0 +1,713 @@
+# harness:DSH-VET-BASE -- Architecture
+
+Story: **dsh base vet repair -- clear main's vet findings so lanes pass gate 2**.
+Kind: repair. No new product behaviour. Story points: 8.
+
+Sibling plan docs (written in parallel, referenced by name, not duplicated):
+`tech-spec.md` (exact code shapes per site), `implementation-plan.md` (stage
+checklists), `e2e-scenarios.md` (acceptance scenarios). This document owns the
+component model, the data model of a finding and a stage, the interfaces
+between the parts, the sequence flows, and the Test & Environment Contract the
+other three must honour.
+
+---
+
+## 0. Binding frame
+
+Two operator decision pins override everything in this story, including this
+document. They are restated here so every section below can be checked
+against them.
+
+| Pin | Rule | Architectural consequence |
+|---|---|---|
+| P-1 | Fix the code, never the check. No change to `tools/harness-gate` (analyzers, gate, gate order, `vetTagSets`, rule text); no baseline or exemption file. `//lint:ignore` only where the analyzer's message offers it and the reason is true: an `unsafe` import naming the Windows API that needs it, or a type assertion that cannot fail by construction. Tests keep their meaning: `time.Sleep` becomes `testing/synctest` or an explicit signal; no deleted test, weakened assertion, `t.Skip`, or build-tag hiding. | `tools/harness-gate/**` is a read-only component (C3). The only directives this story adds are the two `typeassert` directives on `unsafe` imports (sec. 6.4). No `//lint:ignore scenarioimport` is added (the `scenarioimport` message does not offer one). |
+| P-2 | Acceptance per stage = the 18 vet runs exiting 0 for that stage's slice on current main, plus `-race` tests of the touched packages, run in the worktree. Lanes, guarded, S17 and S18 runs are not acceptance. No stage edits any `docs/stories/harness-DSH-*/evidence` record, `closure.md`, built-through or `impl.md` ticks. | C8 (Stage Acceptance Verifier) runs only in-process commands on the gate host (sec. 9). No component writes under `docs/stories/harness-DSH-*/evidence/`. |
+
+The story's own "Done when" adds one quantitative invariant used throughout:
+**the exception total may grow only by the reasoned `unsafe` directives**. With
+P-1 this means a by-construction `//lint:ignore typeassert` on an assertion is
+*permitted by P-1 but excluded by Done-when*; this architecture therefore adds
+**zero** assertion directives and converts every unchecked assertion
+(sec. 6.4, invariant I-4).
+
+---
+
+## 1. Problem, as measured on this tree
+
+Reproduced on `8caba586` (this worktree's base) on Windows with
+`GOWORK=off go -C tools/harness-gate build -o <out>/hg.exe .` and the 18 runs of
+sec. 5.1:
+
+- Standard `go vet`: clean in all 9 (module x tag set) runs.
+- `-vettool=<out>/hg.exe` with `HARNESS_GATE_VETTOOL=1`: exits 1 for `src/go`
+  and `src/harness` in all three tag sets; `src/sdk` exits 0.
+- **255 unique findings in 86 files** after de-duplicating the three tag sets
+  (a finding in an untagged file is reported once per tag set that compiles it).
+
+| Check (analyzer) | Rule id in message | Findings | Files | Story estimate |
+|---|---|---:|---:|---|
+| `nosleep` | QG-4 | 120 | 56 | 120 |
+| `scenarioimport` | DH-D-UTIL-8 | 79 | 18 | ~80 in 18 files |
+| `typeassert` (32 assertions + 2 `unsafe` imports) | DH-ADR-TOOLCHAIN-8 | 34 | 16 | ~30 + 2 |
+| `cleanup` (15 goroutines + 6 listeners) | QG-5 | 21 | 15 | 21 |
+| `onespawn` | SP-12 | 1 | 1 | 1 |
+| **Total** | | **255** | **86** | 255 in 86 |
+
+Exception baseline (computed with the gate's own `analyzers.Exceptions` over
+the same file walk as `printExceptions`, see C2):
+
+```
+exceptions: 101 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 41, typeassert 53)
+```
+
+Two observations from reproduction that shape the design:
+
+1. **The full gate never reaches gate 2 on `8caba586`.** Gate 1 (gofmt) fails
+   on `src/harness/internal/delegate/steer/steer.go` and
+   `src/harness/internal/util/egress/sysproxy_other.go` (both lack a final
+   newline; introduced by #397). The gate's printed `exceptions:` line is
+   therefore unavailable from a full gate run on current main, so C2 defines
+   a probe that prints the identical line without running the gate (sec.
+   5.3). Whether this story also restores gate 1 is open question
+   `gofmt-final-newline`.
+2. **The 18 runs are host-OS scoped.** `go vet` only compiles files whose
+   `GOOS` constraint matches the host, so `*_windows.go` findings
+   (`internal/util/search/source_windows.go:13`,
+   `test/e2e/harness-DSH-M3/s510_capture_windows_test.go:9`) appear only on a
+   Windows host, and `*_linux.go`/`*_darwin.go` findings only on theirs. The
+   WSL lane failed gate 2 as well, so C8 adds an *advisory* (non-acceptance)
+   cross-OS census (sec. 5.1.3).
+
+---
+
+## 2. Architectural invariants
+
+| Id | Invariant | Enforced by |
+|---|---|---|
+| I-1 | `tools/harness-gate/**` is byte-identical at every stage's merge commit to its state on the stage's base. | C8 step `git diff --quiet <base> -- tools/harness-gate` |
+| I-2 | Every one of the 86 finding files is owned by exactly one *(stage, rule-family)* pair; two concurrently open stages never touch the same file. | Slice map, sec. 7 |
+| I-3 | Exception total after the story = baseline + number of `unsafe` imports reported by `typeassert` at story end (2 at `8caba586`). The `scenarioimport` count never grows. | C2 probe before/after every stage |
+| I-4 | No unchecked assertion is replaced by `v, ok := x.(T); if !ok { panic(...) }`. A conversion either removes the assertion structurally (typed container, generic accessor, type switch) or routes the impossible case into an error path the caller already handles. | Review rule in C5; tech-spec per site |
+| I-5 | A scenario file (as `ScenarioImportFindings` classifies it) never gains a new harness-internal import while another rule is being fixed in it. In particular a `nosleep` fix in a scenario file may not import `internal/testkit/procwait` or `internal/testkit/clock` directly. | C6 facade (`scenario.Until`, `scenario.Poll`); C8 census |
+| I-6 | No test is deleted, skipped, weakened, or moved under a build tag; no build tag is *removed* from a file that needs a provided service (Chromium, a real model, a signed-in client), because that would move it into the default `test` gate where the service does not exist. | Review rule; P-1 |
+| I-7 | No product behaviour changes. Non-test edits are limited to: assertion conversions in the 15 non-test `typeassert` files, one generic accessor in `internal/host/web` (C7), and the `os/exec` -> `internal/world/subprocess` swap in `internal/testkit/claudestandin/main.go` (a test-kit command). | Stage scope, sec. 7 |
+| I-8 | Each stage re-runs the census on current main at its start and fixes every finding its slice predicate matches, including findings that appeared after `8caba586`. | SF-1 |
+
+---
+
+## 3. Components
+
+```
+              +-----------------------------+
+              | C1 Finding Census           |  18 vet runs (+ advisory cross-OS)
+              | (go vet, hg.exe vettool)    |------------------+
+              +-------------+---------------+                  |
+                            | Finding[]                        |
+                            v                                  |
++------------------+   +----+-------------------+   +----------+---------+
+| C3 Analyzer Suite|-->| C4 Slice Router        |   | C2 Exception Ledger|
+| (read-only)      |   | (stage slice predicate)|   | (analyzers.        |
++------------------+   +----+-------------------+   |  Exceptions probe) |
+                            | Finding[] of slice    +----------+---------+
+                            v                                  |
+              +-------------+---------------+                  |
+              | C5 Remediation Catalog      |                  |
+              | (per-rule fix patterns)     |                  |
+              +---+-----------+---------+---+                  |
+                  |           |         |                      |
+                  v           v         v                      |
+     +------------+--+  +-----+------+  +---------------------+ |
+     | C6 Scenario   |  | C7 Form     |  | Existing kit:       | |
+     | Kit Facade    |  | Accessor    |  | testkit/clock,      | |
+     | (testkit/     |  | (host/web)  |  | testkit/procwait,   | |
+     |  scenario)    |  +-------------+  | world/subprocess    | |
+     +---------------+                   +---------------------+ |
+                            |                                    |
+                            v                                    v
+              +-------------+------------------------------------+---+
+              | C8 Stage Acceptance Verifier                         |
+              | 18 runs exit 0 for slice, -race of touched pkgs,     |
+              | exceptions before/after, I-1 diff check              |
+              +-------------+----------------------------------------+
+                            |
+                            v
+              +-------------+---------------+
+              | C9 Stage PR / Story Closeout|  (no evidence-record edits)
+              +-----------------------------+
+```
+
+### C1 Finding Census
+- **Responsibility.** Produce the authoritative list of findings for a commit.
+  Builds the gate binary once (`GOWORK=off go -C tools/harness-gate build -o
+  <out>/hg.exe .`) and runs, from each of `src/go`, `src/sdk`, `src/harness`,
+  for each tag set of `vetTagSets` (`-tags=`, `-tags=replay,scenario,bench`,
+  `-tags=e2e`), both `GOWORK=off go vet <tags> ./...` and `GOWORK=off
+  HARNESS_GATE_VETTOOL=1 go vet <tags> -vettool=<out>/hg.exe ./...`. This is
+  exactly `vetGate` in `tools/harness-gate/gates.go`, minus `printExceptions`.
+- **Owns.** The parsing of `file:line:col: message` lines into `Finding`
+  (sec. 4.1) and their de-duplication across tag sets.
+- **Does not own.** Any decision about what is a finding (C3 owns that).
+
+### C2 Exception Ledger
+- **Responsibility.** Print the same `exceptions: N (check n, ...)` line the vet
+  gate prints, before and after each stage.
+- **Mechanism.** `analyzers.Exceptions(paths)` over the files `goFiles` would
+  walk (every `.go` file of the three modules, skipping `testdata`, `vendor`,
+  dot- and underscore-directories and nested modules). Because gate 1 fails on
+  main (sec. 1), the ledger is produced by a **scratch probe** outside the
+  repository: a throw-away module with `replace
+  github.com/smartpcr/agent-plugin/tools/harness-gate => <repo>/tools/harness-gate`
+  whose `main` mirrors `goFiles` and calls `analyzers.Exceptions`. It is never
+  committed (P-1: no new tooling in the gate; I-1). When gate 1 passes, the full
+  gate's own line is used instead and must equal the probe's.
+- **Baseline.** `101 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1,
+  onespawn 1, scenarioimport 41, typeassert 53)`.
+
+### C3 Analyzer Suite (read-only)
+`tools/harness-gate/analyzers`, `All = {nosleep, onespawn, cleanup, fuzzcheck,
+rootcall, typeassert, scenarioimport, lintignore}`. Frozen by P-1. The
+architecture depends on these exact predicate behaviours, read from source:
+
+| Analyzer | Predicate facts this design relies on |
+|---|---|
+| `nosleep` (`nosleep.go`) | Any reference to `time.Sleep` in a `_test.go` file, called or not. Non-test files are not checked. A ticker, timer, `time.After`, `context.WithTimeout` or `synctest` are not findings. |
+| `cleanup` (`cleanup.go`) | Per test function (any func/func-lit with a `*testing.T/B/F` or `testing.TB` param; nested test funcs judged alone): a `go` statement is released by **any** `t.Cleanup` on the same `t`; a `net.Listen*` / `httptest.New*Server` / `os.StartProcess` / `(*exec.Cmd).Start` is released only by a `t.Cleanup` whose argument references the variable (or selector root) that received it. A discarded result can never be released. |
+| `typeassert` (`typeassert.go`) | Non-test files: every `x.(T)` not the sole RHS of a two-value assign/`var`; type switches are fine. Every file incl. tests: every `import "unsafe"`. Message offers `//lint:ignore typeassert <reason>`. |
+| `scenarioimport` (`scenarioimport.go`) | A *scenario file* is a `_test.go` that (a) lies under `internal/testkit/scenarios/`, or (b) has a `//go:build` line that **names** `scenario` (even negated, e.g. `!scenario`), or (c) imports `internal/testkit/scenario`. In a scenario file every import of a `.../src/harness/internal/...` path other than exactly `internal/testkit/scenario` or `internal/testkit/launcher` is a finding. Sub-packages of those two are **not** allowed. Message offers no `//lint:ignore`. An in-package test file does not import its own package, so it produces no finding for it. |
+| `onespawn` (`onespawn.go`) | Non-test file importing `os/exec` outside `internal/world/subprocess`; a `subprocess.Spec` literal without `Launch`. |
+| `lintignore` (`directive.go`) | Every `//lint:ignore` names a known check and has a reason; `//lint:file-ignore` is always a finding. |
+
+### C4 Slice Router
+- **Responsibility.** Map every finding to the stage that owns it, by a *slice
+  predicate* = (path set, rule family). The predicate, not the finding list,
+  is the contract, so findings that appear after `8caba586` route
+  deterministically (I-8).
+- **Fallback.** A finding no predicate matches (a new package) belongs to the
+  open stage with the same rule family whose package group is the nearest
+  ancestor directory; if none is open, to the conditional sweep stage S9
+  (sec. 7).
+
+### C5 Remediation Catalog
+The fix patterns per rule, sec. 6. Owns the decision trees and the review
+rules (I-4, I-5, I-6). Tech-spec instantiates them per site.
+
+### C6 Scenario Kit Facade (`internal/testkit/scenario`)
+- **Responsibility.** Expose, through one of the two packages a scenario file
+  may import, the *test-kit infrastructure* scenario files currently reach
+  through other `internal/testkit/*` packages: the Chromium driver
+  (`internal/testkit/browser`), the bounded poll (`internal/testkit/procwait`)
+  and, if its surface allows (sec. 6.5), the driver used by
+  `human_grant_rig_test.go` (`internal/testkit/scenariodriver`).
+- **Placement.** `internal/testkit/scenario` (new files, e.g. `browser.go`,
+  `wait.go`), not `launcher`: `launcher` is the process starter and stays
+  free of Chromium. `scenario` already imports `launcher`, `dshbin`,
+  `temphome` and `world/subprocess`; adding `testkit/browser` and
+  `testkit/procwait` adds no product package (browser imports only
+  `util/herr`, `world/sandbox`, `world/subprocess`, chromedp).
+- **Boundary rule.** The facade re-exports **test-kit** capabilities only. It
+  never re-exports a product package (`internal/ui/...`, `internal/host/...`,
+  `internal/session/...`, `internal/agent`, `internal/llm/...`,
+  `internal/storage/...`, `internal/human/...`). A product dependency of a
+  scenario is R3 (sec. 6.5) and goes to the operator.
+- **Cycle rule.** Every package the facade adds to `scenario`'s import set
+  must not be (or depend on) a package whose in-package scenario tests import
+  `scenario`. Verified by compiling `-tags=replay,scenario,bench` (C1 does this).
+
+### C7 Form Accessor (`internal/host/web`)
+- **Responsibility.** Replace the twelve `rq.Form().(*xForm)` assertions in
+  `internal/host/routes/sessions`, `internal/host/routes/workspaces`,
+  `internal/ui/composer`, `internal/ui/interaction`, `internal/ui/keys` and
+  `internal/ui/theme` with one tested, typed accessor next to
+  `(*Request).Form() any` (`internal/host/web/pipeline.go:252`).
+- **Why a component.** Twelve hand-written comma-ok branches would add twelve
+  unreachable error branches across six packages (coverage-gate drag) and
+  invite the panic sham I-4 forbids. One generic accessor holds the single
+  comma-ok, its mismatch path returns the pipeline's existing internal-error
+  `*Problem`, and one unit test in `host/web` covers both branches.
+
+### C8 Stage Acceptance Verifier
+Runs SF-4: the 18 runs (C1) on the stage branch rebased on current main, the
+slice-scoped zero check, `-race` tests of every touched package, the C2
+before/after line, the I-1 diff check. Detailed in sec. 9.
+
+### C9 Stage PR / Story Closeout
+- PR body carries the Stage Report (sec. 4.5). It does not edit any
+  `docs/stories/harness-DSH-*/evidence/*`, `closure.md`, built-through or
+  `impl.md` tick (P-2).
+- Story closeout: on the final merged commit the full census is 0 and the
+  ledger equals I-3's target; the operator then retries harness:DSH-M4
+  stage 2.5 (outside this story).
+
+---
+
+## 4. Data model
+
+### 4.1 Finding
+| Field | Type | Source / meaning |
+|---|---|---|
+| `check` | enum `nosleep\|cleanup\|scenarioimport\|typeassert\|onespawn\|lintignore\|...` | Derived from the rule id in the message: QG-4, QG-5, DH-D-UTIL-8, DH-ADR-TOOLCHAIN-8, SP-12 |
+| `kind` | enum | Sub-kind: `goroutine\|listener\|child` (cleanup), `assert\|unsafe` (typeassert), the imported rel path (scenarioimport) |
+| `module` | `src/go\|src/sdk\|src/harness` | Run directory |
+| `file` | repo-relative path, `/` separators | From the diagnostic |
+| `line`, `col` | int | From the diagnostic |
+| `message` | string | Verbatim analyzer message |
+| `tagSets` | set of `none\|layers\|e2e` | Every tag set that reported it |
+| `goos` | `windows\|linux\|darwin` | Host OS of the census |
+| `key` | `(file, line, col, check)` | De-dup key across tag sets |
+| `stage` | stage id | Assigned by C4 |
+
+### 4.2 Scenario file classification (for `scenarioimport` only)
+| Field | Values |
+|---|---|
+| `trigger` | `dir` (under `internal/testkit/scenarios/`), `tag` (build line names `scenario`), `helper` (imports `internal/testkit/scenario`) |
+| `testPackage` | `in-package` / `external (_test)` |
+| `imports` | list of harness-internal rel paths, each tagged `kit` (`internal/testkit/*`) or `product` |
+| `route` | `R1` (kit only -> facade), `R2` (not a scenario in substance / self-import only -> reshape so the analyzer has nothing to report), `R3` (product imports -> operator) |
+
+### 4.3 Slice (stage)
+| Field | Meaning |
+|---|---|
+| `id` | S1..S9 |
+| `predicate` | path globs + rule families (sec. 7) |
+| `files@8caba586` | the files the predicate matched at the base (<= ~20) |
+| `dependsOn` | stage ids / operator answers |
+| `touchedPackages` | packages whose files change (feeds `-race`) |
+
+### 4.4 ExceptionTotals
+Exactly `analyzers.ExceptionTotals{Total int; ByCheck map[string]int}` and its
+`String()` form. Two snapshots per stage: `before` (stage base) and `after`
+(stage head). Allowed delta per stage: `+k` on `typeassert` where `k` is the
+number of `unsafe` imports the stage gives a reasoned directive; 0 elsewhere.
+
+### 4.5 Stage Report (PR body, not a repo file)
+| Field | Content |
+|---|---|
+| `base` | current-main SHA the stage was rebased on |
+| `censusBefore` | count of slice findings at base, by check (including new-since-8caba586) |
+| `censusAfter` | must be 0 for the slice; full-tree count for information |
+| `exceptionsBefore/After` | the two C2 lines |
+| `directivesAdded` | each new `//lint:ignore` with file:line and reason (only `unsafe` allowed) |
+| `raceRuns` | `go test -race` command and result per touched package |
+| `tagCompile` | for tag-only files: the `go vet`/`go test -run '^$'` compile proof per tag set |
+| `gateDiff` | output of `git diff --stat <base> -- tools/harness-gate` (must be empty) |
+
+---
+
+## 5. Interfaces
+
+### 5.1 C1 -> toolchain (command interface)
+#### 5.1.1 Build
+```
+GOWORK=off go -C tools/harness-gate build -o <out>/hg.exe .
+```
+#### 5.1.2 The 18 acceptance runs (from each module directory)
+```
+for MOD in src/go src/sdk src/harness
+  for TAGS in "-tags=" "-tags=replay,scenario,bench" "-tags=e2e"
+    GOWORK=off go vet $TAGS ./...
+    GOWORK=off HARNESS_GATE_VETTOOL=1 go vet $TAGS -vettool=<out>/hg.exe ./...
+```
+Exit codes are the contract: 0 = clean. Diagnostics go to stderr as
+`<abs file>:<line>:<col>: <message>`.
+#### 5.1.3 Advisory cross-OS census (not acceptance, P-2)
+The same vettool runs with `GOOS=linux` and `GOOS=darwin` from the Windows
+worktree (or the reverse from Linux) to surface findings in OS-constrained
+files the host does not compile. A finding found only this way is in scope
+(the WSL lane fails on it) and is routed by C4 like any other; but a stage is
+not failed for not running it. If a package does not type-check for a foreign
+`GOOS` from this host, the census records "not analysable here" rather than
+guessing.
+
+### 5.2 C3 -> C1 (diagnostic interface)
+The analyzer messages are the only interface; they are quoted, never
+re-worded, in stage reports:
+- `time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)`
+- `goroutine|listener|child process started in a test without registering its release with t.Cleanup (QG-5)`
+- `scenario file imports <rel>: a scenario imports only internal/testkit/scenario and internal/testkit/launcher, the standard library and src/sdk/... (DH-D-UTIL-8)`
+- `unchecked type assertion to <T>: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)`
+- `unsafe imported: write //lint:ignore typeassert <reason> naming the API that needs it (DH-ADR-TOOLCHAIN-8)`
+- `os/exec imported outside internal/world/subprocess: start programs through internal/world/subprocess (SP-12)`
+
+### 5.3 C2 probe interface
+Input: the three module roots. Output: one line, byte-identical in format to
+`vetGate`'s `fmt.Fprintf(w, "exceptions: %s\n", totals)`. The probe lives in
+the operator's temp directory, never in the repository.
+
+### 5.4 C6 Scenario Kit Facade API (proposed; tech-spec pins exact signatures)
+In package `internal/testkit/scenario`:
+
+| Symbol | Shape | Delegates to | Used by |
+|---|---|---|---|
+| `Browser` | `type Browser = browser.Browser` (alias, so callers name the type without importing `testkit/browser`) | `internal/testkit/browser` | R1 files, later R3 files if their route allows |
+| `OpenBrowser` | `func OpenBrowser(t testing.TB, profileDir string) *Browser` -- `browser.Require(t)`, `browser.New(ctx, dir)`, close registered with `t.Cleanup` | `browser.Require`, `browser.New` | R1 files |
+| `Eval` | `func Eval[T any](b *Browser, expr string) (T, error)` | `browser.Eval[T]` | R1 files |
+| `Until` | `func Until(t testing.TB, within time.Duration, fact func() bool)` -- fails `t` only if `fact` never holds before the bound | `procwait.Until` with a `context.WithTimeout` | `nosleep` fixes in scenario files (I-5) |
+| `Poll` | `func Poll(ctx context.Context, fact func() bool) error` | `procwait.Poll` | idem, when a context is already in hand |
+
+Contract: every value the facade opens is released through `t.Cleanup`, so a
+caller gains no `cleanup` finding. Browser semantics are unchanged: a missing,
+old or hanging Chromium still fails (never skips) per M3-C-15.
+
+### 5.5 C7 Form Accessor API (proposed; tech-spec pins exact signature)
+In package `internal/host/web`, beside `func (rq *Request) Form() any`:
+
+```
+// FormAs returns the request's decoded form as T, the pointer type the route
+// declared. A route registered with another Form type is a programming error
+// answered as the pipeline's internal-error Problem, never a panic.
+func FormAs[T any](rq *Request) (T, *Problem)
+```
+
+Callers change from `f := rq.Form().(*createForm)` to
+`f, bad := web.FormAs[*createForm](rq); if bad != nil { return bad }` -- the
+`bad != nil` return already exists in each handler (e.g.
+`internal/host/routes/sessions/routes.go:436-438` returns `bad` from admission).
+If a handler's return type cannot carry a `*Problem`, tech-spec chooses the
+equivalent existing error return for that handler.
+
+### 5.6 C9 -> operator
+Open questions in this document's Iteration Summary; Stage Reports in PR
+bodies. Nothing is written to evidence records.
+
+---
+
+## 6. Remediation design per rule (C5)
+
+### 6.1 `nosleep` (QG-4) -- 120 findings, 56 files
+Decision tree per `time.Sleep` site:
+
+```
+What is the sleep waiting for?
+|
++-- an in-process timer/ticker/deadline the code under test arms
+|     (backoff, debounce, idle timeout, reconnect scale, TTL)
+|       -> run the test in a synctest bubble: internal/testkit/clock
+|          clock.Run(t, func(t *testing.T){ ... }), then clock.Advance(d)
+|          and/or clock.Settle() instead of the sleep. (Only when every
+|          goroutine involved is started inside the bubble and no real
+|          I/O -- sockets, pipes, processes, Chromium -- blocks it.)
+|
++-- another goroutine / handler reaching a state the test can observe
+|       -> explicit signal: a channel the code under test or a test double
+|          closes/sends; sync.WaitGroup; a hook already exposed for tests.
+|
++-- an external process, socket, file or browser reaching a state
+|     (e2e, scenario, subprocess, listener tests)
+|       -> bounded poll on the observable fact:
+|          non-scenario file : procwait.Until(ctx, t, fact)
+|          scenario file     : scenario.Until(t, within, fact)   (I-5)
+|          or process exit   : Process.Wait / launcher.Host.Await(within)
+|
++-- "make sure nothing happens for d" (negative assertion)
+        -> synctest if the code is in-process (advance d, Settle, assert
+           still nothing); otherwise a select on the event channel against
+           a time.After(d)/timer -- the same bound, now an explicit wait on
+           the signal that must NOT arrive. Assertion strength unchanged.
+```
+
+Rules: the bound of a poll is never shorter than the sleep it replaces plus
+the test's existing deadline; a negative assertion keeps its window. A file
+that is both `-race` and synctest-converted must not start goroutines outside
+the bubble that the bubble waits on (synctest deadlock).
+
+Heaviest groups at `8caba586`: `internal/delegate/jobs/local` (14),
+`test/e2e/harness-DSH-M2` (12) and `-M3` (14), `internal/ui/shell` (12 incl.
+scenario files), `internal/testkit/scenarios` (20), `internal/ui/composer` (5),
+`internal/boot/builtin/storage_test.go` (4), `internal/testkit/web` (3),
+`src/go/loader/provenance_test.go:66` (1).
+
+### 6.2 `cleanup` (QG-5) -- 21 findings, 15 files
+- **Goroutine.** Give the goroutine an explicit end (a `done` channel it
+  closes, or a context it watches) and register `t.Cleanup(func(){ cancel();
+  <-done })`. The analyzer accepts any `t.Cleanup`; the design requires the
+  cleanup to actually *wait* for the goroutine, so the fix is real, not a
+  token call.
+- **Listener / server.** Assign the result to a named variable and register
+  `t.Cleanup(ln.Close)` / `t.Cleanup(srv.Close)` on the same `t` that started
+  it. Where the start is in a helper taking `t testing.TB`, the cleanup goes
+  in that helper (nested test functions are judged on their own). Where the
+  existing code already `defer`s the close, the `defer` is replaced, not
+  duplicated (a double `Close` on `httptest.Server` is safe, on `net.Listener`
+  returns an error some tests check).
+- Files: `internal/delegate/jobs/local` (4), `internal/testkit/browser/browser_test.go`,
+  `internal/tools/endpoint` (2), `internal/storage/attachments/image_test.go` (2),
+  `internal/host/stream/routes_test.go`, `internal/ui/transcript` (2),
+  `internal/util/search/differential_test.go`, five `internal/testkit/scenarios`
+  files (7), one `test/e2e/harness-DSH-M3` live-tail file.
+
+### 6.3 `onespawn` (SP-12) -- 1 finding
+`internal/testkit/claudestandin/main.go:23` uses `exec.Command(srv.Command,
+srv.Args...)` (line 123) to start the listing MCP server named in
+`--mcp-config`. Replace with `subprocess.Start(ctx, subprocess.Spec{Argv,
+Dir, Env, Stdin/Stdout pipes, Grace, Launch: sandbox.Trusted("claudestandin:
+the listing MCP server the real client starts")})` and `Process.Wait` /
+`Stop` in `srv.close()`. `Launch` is mandatory (DH-D-EXEC-4, the second
+`onespawn` predicate). The stand-in's observable behaviour (stdout stream,
+exit code) is unchanged; the e2e/scenario tests that use it are the proof and
+are compile-proved here, run in lanes (P-2).
+
+### 6.4 `typeassert` (DH-ADR-TOOLCHAIN-8) -- 32 assertions + 2 `unsafe`
+| Site group | Count | Design |
+|---|---:|---|
+| `*Form` assertions: `host/routes/sessions/routes.go` (6), `host/routes/workspaces/routes.go` (6), `.../human.go` (1), `ui/composer/routes.go`, `ui/interaction/questionroutes.go`, `ui/keys/route.go`, `ui/theme/theme.go` (`*form`) | 17 | C7 `web.FormAs[T]` |
+| `sync.Map` caches: `host/conversation/conversation.go:255` (`*ledger`), `ui/view.go:60,67` (`*template.Template`), `host/stream/stream.go:347` (`*hub`), `ui/transcript/service.go:92` (`*sync.Mutex`) | 5 | Replace the untyped `sync.Map` with a typed holder (a small generic `map[K]V` + mutex, or a package-local typed wrapper) so no assertion exists. Behaviour (lazy create, concurrency) preserved. |
+| `container/list` LRU: `util/search/handlecache.go:52,66,101` (`*dirHandle`) | 3 | Store `*dirHandle` in a typed structure (generic list element or index-linked slice), removing `e.Value.(*dirHandle)`. Windows-only package path; vetted on the Windows host. |
+| goldmark renderers: `ui/render/markdown.go:73,85,95,118,135,217` | 6 | Each renderer func receives `ast.Node`; use `v, ok := n.(*ast.Heading)` with `if !ok { return ast.WalkStop, errUnexpectedNode(n) }`, an error goldmark propagates to `render.Markdown`'s existing error return. One shared error constructor, one test feeding a wrong node kind. |
+| `host/dirbrowse/scan.go:176` (`candidate`) | 1 | Type switch or comma-ok per tech-spec; error path into the scan's existing error return. |
+| `unsafe`: `util/search/source_windows.go:13`, `test/e2e/harness-DSH-M3/s510_capture_windows_test.go:9` | 2 | Keep the import; add `//lint:ignore typeassert <reason naming the Windows API>` at the import, matching the 30+ existing precedents (e.g. `world/fs/local/ident_windows.go:10`). Tech-spec reads each file to name the exact API (no invented reason). These are the **only** directives the story adds: ledger `typeassert 53 -> 55`, total `101 -> 103`. |
+
+### 6.5 `scenarioimport` (DH-D-UTIL-8) -- 79 findings, 18 files
+Classification of the 18 files at `8caba586` (trigger / test package / imports):
+
+| Route | File | Trigger | Flagged imports | Design |
+|---|---|---|---|---|
+| R2 | `internal/ui/assets/release_test.go` | tag (`!testhook && !scenario && !e2e` names `scenario`) | `internal/ui/assets` (self) | Convert to in-package test (`package assets`); the self-import disappears, build lines and assertions unchanged. |
+| R2 | `internal/ui/assets/testhook_test.go` | tag | `internal/ui/assets` (self) | Same. |
+| R1 | `internal/ui/nav/nav_scenario_test.go` | tag | `testkit/browser` | C6 `scenario.OpenBrowser/Eval`. |
+| R1 | `internal/testkit/scenarios/ui_kit_scenario_test.go` | dir | `testkit/browser` | C6. |
+| R1 | `internal/testkit/scenarios/s19_walks_scenario_test.go` | dir | `testkit/browser` | C6. |
+| R1* | `internal/testkit/scenarios/human_grant_rig_test.go` | dir | `testkit/browser`, `testkit/scenariodriver` | C6 for browser. `scenariodriver` imports product packages (`agent`, `boot/profile`, `human`, `human/approval`, `session/event`, `ui`, `ui/msg`); re-exporting it from `scenario` would make the facade import product code (violates C6 boundary rule). If the surface `human_grant_rig` uses is kit-only (types/functions of `scenariodriver` itself, not product types), it moves into `scenario`; otherwise the file is R3. Tech-spec decides from the call sites. |
+| R3 | `internal/testkit/scenarios/render_hostile_check_test.go` | dir | `ui`, `ui/render` | operator |
+| R3 | `internal/testkit/scenarios/render_hostile_scenario_test.go` | dir | `ui`, `ui/render` | operator |
+| R3 | `internal/testkit/scenarios/uiconv_approval_scenario_test.go` | dir | `human/approval`, `ui`, `ui/msg` | operator |
+| R3 | `internal/testkit/scenarios/uiconv_check_test.go` | dir | `ui`, `ui/msg` | operator |
+| R3 | `internal/testkit/scenarios/uiconv_toolcards_scenario_test.go` | dir | `ui`, `ui/msg`, `ui/toolcard` | operator |
+| R3 | `internal/testkit/web/lane_test.go` (in-package `web`) | tag | `agent`, `llm/vocab`, `session`, `session/store/sqlite`, `storage/home` + kit `browser`, `dshbin`, `temphome` | operator (kit part via C6 regardless) |
+| R3 | `internal/ui/composer/composer_scenario_test.go` | tag | 14 (host/access, host/assets, host/listen, host/web, session, session/query, session/store/sqlite, testkit, testkit/browser, ui, ui/composer, ui/keys, ui/prefs, ui/shell) | operator |
+| R3 | `internal/ui/dock/layout_scenario_test.go` | tag | 6 (testkit/browser, ui, ui/assets, ui/dock, ui/kit, ui/menu) | operator |
+| R3 | `internal/ui/gallery/gallery_scenario_test.go` | tag | 3 (testkit/browser, ui/assets, ui/gallery) | operator |
+| R3 | `internal/ui/menu/widgets_scenario_test.go` | tag | 6 (testkit/browser, ui, ui/assets, ui/frame, ui/kit, ui/menu) | operator |
+| R3 | `internal/ui/shell/island_scenario_test.go` | tag | 9 | operator |
+| R3 | `internal/ui/shell/stream_scenario_test.go` | tag | 14 | operator |
+
+Why R3 has no sanctioned route (the story's own test for raising a question):
+- **Facade route does not fit.** The six `internal/ui/*` files are in-process
+  component tests that assemble the product's host pipeline and drive the
+  component under test in Chromium. Their product surface is 13 to 62
+  distinct exported symbols per file (e.g. `composer_scenario_test.go` uses 62
+  across 14 packages). A facade would have to re-export the package under
+  test itself, which defeats DH-D-UTIL-8 (a scenario drives the built binary,
+  never the internals) while satisfying the analyzer -- fixing the check in
+  substance, which P-1 forbids.
+- **"Ordinary test" route does not fit.** Removing the `scenario` tag puts them
+  in the default `test` gate, where `browser.Require` fails because Chromium
+  is a provided service the gate host lacks (`testkit/browser` package doc:
+  "Chromium is a provided service, never a gate dependency"; M3-C-15 forbids
+  skipping). Moving them under another tag is build-tag hiding (P-1, I-6).
+- **Directive route is closed by P-1.** The analyzer's doc comment describes a
+  reasoned `//lint:ignore scenarioimport` for scenarios written before the
+  helper (41 such directives exist), but the *message* does not offer it, and
+  Done-when caps the exception total.
+
+So R3 is the open question `scenario-product-imports` (Iteration Summary).
+Architecture keeps R3 isolated in stage S8 so every other stage proceeds
+without waiting for the answer, and S7 removes R3 files' `nosleep`/`cleanup`
+findings first so the remaining work is purely the import question.
+
+---
+
+## 7. Stage decomposition (slices)
+
+Each stage is one PR, <= ~20 files, disjoint from every other open stage
+(I-2). Predicates are path globs relative to the module root. "Files" is
+the count matched at `8caba586`; new findings matched by the predicate
+join the stage (I-8).
+
+| Stage | Rule family | Predicate (slice) | Files @8caba586 | Findings | Depends on |
+|---|---|---|---:|---:|---|
+| S1 | typeassert (host) + C7 | `src/harness/internal/host/**` non-test, `internal/host/web/pipeline.go` (+ its test) | 6 (+1 helper) | 16 | -- |
+| S2 | typeassert (ui, util), unsafe, onespawn | `internal/ui/**` non-test, `internal/util/search/*.go` non-test, `internal/testkit/claudestandin/**`, `test/e2e/**/s510_capture_windows_test.go` | 11 | 19 | S1 (uses `web.FormAs`) |
+| S3 | nosleep + cleanup, back-end packages | `src/go/**/_test.go`, `internal/{boot,delegate,tools,session,storage,world,util}/**/_test.go` | 14 | 37 | -- |
+| S4 | nosleep + cleanup, host/ui non-scenario tests | `internal/{host,ui}/**/_test.go` and `internal/testkit/browser/*_test.go`, excluding scenario files | 12 | 20 | -- |
+| S5 | nosleep + cleanup, e2e | `test/e2e/**/_test.go` except `s510_capture_windows_test.go` | 20 | 37 | -- |
+| S6 | C6 facade + R1/R2 + their nosleep/cleanup | `internal/testkit/scenario/**` (facade), scenario files in `internal/testkit/scenarios/**` that are not R3, `internal/ui/assets/*_test.go`, `internal/ui/nav/nav_scenario_test.go` | 11 (+2 facade) | 34 | -- |
+| S7 | nosleep + cleanup in R3 files | the 7 R3 files with such findings | 7 | 20 | S6 (`scenario.Until`) |
+| S8 | scenarioimport R3 | the 12 R3 files | 12 (5 new + 7 from S7) | 72 | S6, S7, operator answer `scenario-product-imports` |
+| S9 | sweep (conditional) | anything C4 could not route, plus any finding the advisory cross-OS census found | 0 expected | -- | last of S1..S8 |
+
+File assignment at `8caba586` (paths under `src/harness/` unless prefixed):
+
+- **S1:** `internal/host/conversation/conversation.go`, `internal/host/dirbrowse/scan.go`,
+  `internal/host/routes/sessions/routes.go`, `internal/host/routes/workspaces/human.go`,
+  `internal/host/routes/workspaces/routes.go`, `internal/host/stream/stream.go`;
+  helper `internal/host/web/pipeline.go` (+ test).
+- **S2:** `internal/ui/composer/routes.go`, `internal/ui/interaction/questionroutes.go`,
+  `internal/ui/keys/route.go`, `internal/ui/render/markdown.go`, `internal/ui/theme/theme.go`,
+  `internal/ui/transcript/service.go`, `internal/ui/view.go`,
+  `internal/util/search/handlecache.go`, `internal/util/search/source_windows.go`,
+  `test/e2e/harness-DSH-M3/s510_capture_windows_test.go`, `internal/testkit/claudestandin/main.go`.
+- **S3:** `src/go/loader/provenance_test.go`; `internal/boot/builtin/storage_test.go`,
+  `internal/boot/release_instructions_test.go`, `internal/boot/release_standing_test.go`;
+  `internal/delegate/jobs/local/{journal,local,notice}_test.go`,
+  `internal/delegate/jobs/tools/tools_test.go`; `internal/tools/endpoint/endpoint_test.go`;
+  `internal/session/logonly_test.go`; `internal/storage/attachments/image_test.go`;
+  `internal/world/shellexec/tools/tools_test.go`;
+  `internal/util/search/{readahead,differential}_test.go`.
+- **S4:** `internal/host/stream/{conn,peer,routes}_test.go`;
+  `internal/testkit/browser/browser_test.go`;
+  `internal/ui/interaction/{interaction,question_host}_test.go`; `internal/ui/nav/nav_test.go`;
+  `internal/ui/prefs/stream_test.go`; `internal/ui/shell/{contribution,source}_test.go`;
+  `internal/ui/transcript/{live,nodes}_test.go`.
+- **S5:** `test/e2e/harness-DSH-M2/` (6 files), `test/e2e/harness-DSH-M2-GAPS/` (4),
+  `test/e2e/harness-DSH-M3/` (7, all `e2e`-tagged, incl. the live-tail `cleanup` finding),
+  `test/e2e/harness-DSH-M4/` (3). At exactly 20 files; if new findings push it past ~20,
+  split M2+M2-GAPS (S5a) from M3+M4 (S5b).
+- **S6:** facade files in `internal/testkit/scenario/`; `internal/testkit/scenarios/`
+  `{host_browser_test, human_grant_rig_test, s19_walks_scenario_test,
+  storage_workspace_scenario_test, ui_kit_scenario_test, uicore_scenario_test,
+  api_admission_scenario_test, host_signin_scenario_test}.go`;
+  `internal/ui/assets/{release,testhook}_test.go`; `internal/ui/nav/nav_scenario_test.go`.
+  (If `human_grant_rig_test.go` falls to R3 per sec. 6.5, its import findings move to S8; its
+  `nosleep` findings stay in S6.)
+- **S7:** `internal/testkit/scenarios/render_hostile_scenario_test.go` (cleanup),
+  `internal/testkit/web/lane_test.go`, `internal/ui/composer/composer_scenario_test.go`,
+  `internal/ui/gallery/gallery_scenario_test.go`, `internal/ui/menu/widgets_scenario_test.go`,
+  `internal/ui/shell/{island,stream}_scenario_test.go`.
+- **S8:** the 12 R3 files of sec. 6.5.
+
+Finding check: 16 + 19 + 37 + 20 + 37 + 34 + 20 + 72 = **255**. File check: 6 + 11 + 14 + 12 + 20 + 11 + 7 + 5 (R3 files not in S7) = **86**.
+
+Ordering: S1, S3, S4, S5, S6 are mutually independent and can be open
+concurrently (disjoint files). S2 follows S1. S7 follows S6. S8 follows S6,
+S7 and the operator answer. Because DSH-M4 keeps changing main, each stage
+rebases and re-runs SF-1 immediately before merge, not only at start.
+
+---
+
+## 8. Sequence flows
+
+### SF-1 Stage start: census on current main
+```
+Implementer          git            C1 Census          C4 Router        C2 Ledger
+    |  fetch main      |                 |                  |                |
+    |----------------->|                 |                  |                |
+    |  branch from     |                 |                  |                |
+    |  origin/main     |                 |                  |                |
+    |----------------->|                 |                  |                |
+    |  build hg.exe; run 18 runs         |                  |                |
+    |----------------------------------->|                  |                |
+    |                  |   Finding[] (dedup by key)         |                |
+    |                  |                 |----------------->|                |
+    |                  |                 |  slice findings  |                |
+    |<------------------------------------------------------|                |
+    |  run probe -> "exceptions: N (...)" (before)                           |
+    |----------------------------------------------------------------------->|
+    |<-----------------------------------------------------------------------|
+    |  record censusBefore + exceptionsBefore in Stage Report                |
+```
+
+### SF-2 Fix loop for one finding
+```
+finding -> C5 decision tree (sec. 6.x)
+   |
+   +-- nosleep   : synctest bubble | signal | bounded poll (scenario.Until in scenario files)
+   +-- cleanup   : end-able goroutine + t.Cleanup waiting on it | t.Cleanup(x.Close)
+   +-- typeassert: FormAs | typed container | comma-ok -> existing error path | unsafe directive
+   +-- onespawn  : subprocess.Start with Launch
+   +-- scenarioimport: R1 facade | R2 in-package | R3 -> stop, operator
+   |
+   v
+re-run only the affected module x tag set vettool run -> finding gone, no new finding in file
+   |
+   v
+go test -race (touched package, default tags) and tag compile proof if the file is tagged
+```
+
+### SF-3 scenarioimport classification
+```
+file flagged
+  |
+  +-- every flagged import is the file's own package?  -- yes --> R2: in-package test
+  |
+  +-- every flagged import is internal/testkit/* (kit)?
+  |       |-- yes, and the kit package imports no product code --> R1: C6 facade
+  |       |-- yes, but kit package imports product code (scenariodriver) --> R1* check surface
+  |
+  +-- any product import --> R3: record in S8, raise / apply operator answer
+```
+
+### SF-4 Stage acceptance (C8)
+```
+1. git rebase origin/main; repeat SF-1 census (new findings in slice? fix them, loop)
+2. 18 runs: standard go vet exit 0 for all 9; vettool runs report 0 findings
+   whose file matches this stage's predicate (exit 0 for the whole run once the
+   last stage lands; earlier stages compare slice-scoped zero)
+3. go test -race -count=1 <every touched package>   (CGO_ENABLED=1, default tags)
+4. for each touched file behind a tag (scenario, e2e, replay, bench):
+     go vet -tags=<that tag set> <pkg>  (already in step 2)  and
+     go test -race -tags=<tag> -run '^$' <pkg>          (compile + link proof)
+5. probe -> exceptions after; check delta == +k unsafe directives only (I-3)
+6. git diff --quiet <base> -- tools/harness-gate   (I-1)
+7. Stage Report into PR body; merge
+```
+
+### SF-5 R3 resolution (S8), after operator answer
+```
+operator answer --> S8 implementer applies the chosen route to the 12 files
+                --> SF-4 with the 18 runs now fully exit 0 on the tree
+```
+
+### SF-6 Story done
+```
+final merged commit on main
+  -> 18 runs all exit 0 (src/go, src/sdk, src/harness)
+  -> -race passed for every package any stage touched (union of Stage Reports)
+  -> exceptions == 101 + unsafe directives added (103 if nothing new) and
+     scenarioimport stays 41
+  -> operator retries harness:DSH-M4 stage 2.5 (outside this story)
+```
+
+---
+
+## 9. Test & Environment Contract
+
+The gate host has no Docker and no pre-provisioned services. Every acceptance
+area below is provable there. Downstream docs (`implementation-plan.md`,
+`e2e-scenarios.md`) must use these strategies and must not promote a lane,
+guarded, S17 or S18 run to acceptance (P-2).
+
+| # | Acceptance area | Proof strategy | Dependency | How the gate host provides it |
+|---|---|---|---|---|
+| A-1 | 18 vet runs exit 0 for the stage slice (final stage: for the whole tree) | `in-process` | Go toolchain `go1.27.4` (module floor), `tools/harness-gate` built from the tree | `GOWORK=off go -C tools/harness-gate build`; `go vet` needs no network once the module cache is warm, no credentials, no service |
+| A-2 | `-race` tests of every touched package pass | `in-process` | cgo C compiler (race detector) | Same preflight the `test` gate uses (`cCompilerPreflight`); a host without it fails, never skips |
+| A-3 | Tag-only files (scenario, e2e, replay, bench) still compile and link after edits | `in-process` | toolchain only | `go vet -tags=...` (part of A-1) plus `go test -race -tags=<tag> -run '^$' <pkg>`. Running their bodies needs Chromium (`service:chromium`), the built `dsh`, a real model or signed-in client: those are lanes, **out of scope** per P-2, and not a dependency of any acceptance here |
+| A-4 | `nosleep` conversions keep test meaning (same assertions, same windows) | `in-process` | `testing/synctest` (Go >= 1.25; module is 1.27.4) via `internal/testkit/clock`; `internal/testkit/procwait` | Stdlib + in-repo; review rule I-4/I-6; `-race` run of A-2 |
+| A-5 | `cleanup` conversions actually release the goroutine/listener | `in-process` | none | `-race` + `-count=1` run; a leaked listener or goroutine racing a closed resource surfaces under `-race` |
+| A-6 | `typeassert` conversions preserve behaviour; C7 `FormAs` and the markdown wrong-node path are covered | `in-process` | none | New unit tests in `internal/host/web` and `internal/ui/render` for the mismatch branch; existing route tests for the happy path |
+| A-7 | `claudestandin` on `world/subprocess` behaves as before | `in-process` (compile + unit tests of the touched package) | toolchain | Its consumers (claude-code route scenario/e2e tests) need a built `dsh` and run in lanes: out of scope (P-2) |
+| A-8 | Exception total grows only by `unsafe` directives | `golden` | the baseline line `exceptions: 101 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 41, typeassert 53)` recorded in this document as the committed reference | C2 probe (or the gate's own line once gate 1 passes) compared against the golden plus the stage's declared `+k` |
+| A-9 | Analyzers, gate, tag sets, rule text unchanged | `golden` | the stage base commit's `tools/harness-gate/` tree | `git diff --quiet <base> -- tools/harness-gate` |
+| A-10 | Advisory cross-OS census | `in-process` (advisory only) | toolchain with `GOOS=linux/darwin` | Not acceptance; failures route to S9 |
+
+No acceptance area is `service:<name>` or `lab`. `service:chromium` and
+`service:dsh-binary` are named only to state that the bodies of tag-only files
+are exercised outside this story.
+
+---
+
+## 10. Risks and mitigations
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| DSH-M4 and other stories keep merging to main | New findings appear in a slice mid-stage; merge conflicts | I-8 + SF-4 step 1 (re-census at rebase); stages small; slices keyed by predicate, not list |
+| synctest bubble wraps code that does real I/O | Deadlock / "blocked outside bubble" panic | Decision tree sends I/O-bound waits to signal/poll; reviewers check every `clock.Run` body for sockets, pipes, processes |
+| C6 facade creates an import cycle for an in-package scenario test | Tag-set compile fails | C6 cycle rule; A-1 `-tags=replay,scenario,bench` compile catches it at the stage |
+| C7 accessor's mismatch branch lowers coverage in six packages | `coverage` gate (85%/package) regresses (not acceptance, but must not worsen) | One branch, in `host/web`, covered by its own test; callers' `bad != nil` path already exists |
+| Gate 1 (gofmt) fails on main | Lanes stop at gate 1, not 2, even after this story | Open question `gofmt-final-newline` |
+| Host-OS scoping hides `_linux.go` / `_darwin.go` findings | WSL lane still fails gate 2 | Advisory cross-OS census (5.1.3) and S9 |
+| R3 answer arrives late | Story cannot reach Done-when | R3 isolated in S8; S1-S7 merge independently and shrink the census from 255 to 72 |
+
+---
+
+## 11. Cross-document notes
+
+- `tech-spec.md` must pin: `web.FormAs` exact signature and the handler return
+  shapes; the typed-holder shape for each `sync.Map`/`container/list` site;
+  the reason text for both `unsafe` directives (read from the files, naming
+  the Windows API); the exact C6 facade signatures; the `human_grant_rig`
+  R1/R3 call.
+- `implementation-plan.md` must follow the S1..S9 slices and dependencies of
+  sec. 7 and the per-stage SF-4 checklist; it must not include lane or
+  evidence-record steps.
+- `e2e-scenarios.md` must express acceptance as the A-1..A-9 strategies of
+  sec. 9 (in-process and golden only).
