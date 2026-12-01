@@ -396,9 +396,8 @@ func TestRetentionKeepsTheNoticeOfTheLastSettled(t *testing.T) {
 	if _, err := w.reg.Get(first, jobs.AgentCaller(ref)); err != nil {
 		t.Fatalf("the last-settled job was pruned: %v", err)
 	}
-	if _, err := w.reg.Get(second, jobs.AgentCaller(ref)); err == nil {
-		t.Fatal("the earlier-settled job outlived a retention of one")
-	}
+	// first's prune runs once its subscribers return, after its notice.
+	waitGone(t, w, second)
 }
 
 // Retention spares a record whose settlement is still being published: with
@@ -650,11 +649,34 @@ func TestOwedNoticesAreBoundedByAdmission(t *testing.T) {
 	if n := len(notices(t, a2.Agent(), 2)); n != 2 {
 		t.Fatalf("%d notices told on resume, want 2", n)
 	}
-	id, err := w.reg.Start(ctx, block(a2.Agent().Ref()))
-	if err != nil {
-		t.Fatalf("a start after the resume told the backlog: %v", err)
+	// The resume frees both slots and retention keeps one told record, so
+	// filling the slots holds 2 + 1 records, within the caps' bound of 3.
+	ref2 := a2.Agent().Ref()
+	var ids []jobs.ID
+	for end := time.Now().Add(5 * time.Second); len(ids) < 2; time.Sleep(time.Millisecond) {
+		id, err := w.reg.Start(ctx, block(ref2))
+		if err == nil {
+			ids = append(ids, id)
+			continue
+		}
+		if !errors.Is(err, jobs.ErrCapacity) || time.Now().After(end) {
+			t.Fatalf("start %d after the resume told the backlog: %v", len(ids)+1, err)
+		}
 	}
-	_, _ = w.reg.Kill(id, jobs.AgentCaller(a2.Agent().Ref()), "done")
+	t.Cleanup(func() {
+		for _, id := range ids {
+			_, _ = w.reg.Kill(id, jobs.AgentCaller(ref2), "done")
+		}
+	})
+	if _, err := w.reg.Start(ctx, block(ref2)); !errors.Is(err, jobs.ErrCapacity) {
+		t.Fatalf("a start past the freed slots: %v", err)
+	}
+	w.reg.mu.Lock()
+	held = len(w.reg.jobs)
+	w.reg.mu.Unlock()
+	if held > 3 {
+		t.Fatalf("%d records held, want at most MaxConcurrentJobsPerOwner+MaxSettledPerOwner = 3", held)
+	}
 }
 
 // waitOwed waits up to 5s for job id's refused notice to be owed.

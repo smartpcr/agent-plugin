@@ -188,6 +188,10 @@ func (r *Registry) closeOnResume(ctx context.Context, log JobLog, in *agent.Inbo
 			}
 			r.mu.Lock()
 			j.noticeOwed = false
+			// Leaving the owed backlog frees an admission slot, so the record
+			// becomes a retention candidate in the same step (pruneLocked spares
+			// it while its subscribers still run).
+			r.pruneLocked(j.spec.Owner.Session)
 			r.mu.Unlock()
 			if sent {
 				closed = append(closed, s)

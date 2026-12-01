@@ -620,7 +620,9 @@ func (r *Registry) Remove(id jobs.ID, c jobs.Caller) error {
 	return nil
 }
 
-// Wait returns once the job settled, or with ctx's error.
+// Wait returns once the job settled, or with ctx's error. Waiters are released
+// before subscribers are told, and the job keeps its admission slot until they
+// return (liveLocked).
 func (r *Registry) Wait(ctx context.Context, id jobs.ID, c jobs.Caller) (jobs.View, error) {
 	r.mu.Lock()
 	j, err := r.lookupLocked(id, c)

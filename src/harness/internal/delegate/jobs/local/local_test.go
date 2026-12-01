@@ -153,6 +153,25 @@ func (e *env) held(t *testing.T, a *fakeAgent, ignore bool, release chan struct{
 	return id, <-hc
 }
 
+// toldOf waits up to 5s until the settlement of id has been told to the
+// registry's subscribers, which is when its admission slot frees and it
+// becomes a retention candidate (Wait returns before that).
+func toldOf(t *testing.T, r *Registry, id jobs.ID) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		r.mu.Lock()
+		j := r.jobs[id]
+		told := j == nil || j.told
+		r.mu.Unlock()
+		if told {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the settlement of %s was not told", id)
+		}
+	}
+}
+
 // Scenario "Chunk ring stays bounded": a 64 KiB ring, a job writing 5 MiB;
 // a reader peeks and commits in steps. The ring never holds more than its
 // bound, dropped ranges come back as a gap, and no byte is returned twice.
@@ -319,6 +338,8 @@ func TestAdmissionOrder(t *testing.T) {
 	if err := e.reg.Remove(bj, jobs.Caller{Principal: true}); err != nil {
 		t.Fatal(err)
 	}
+	// A Remove while subscribers are told takes effect as they return.
+	toldOf(t, e.reg, bj)
 	ctl.Dispose()
 	if _, err := e.reg.Start(context.Background(), spec("shell", bound.ref)); !errors.Is(err, jobs.ErrNoController) {
 		t.Fatalf("after the controller is gone: %v", err)
@@ -367,6 +388,7 @@ func TestKillGraceAndFirstOutcomeWins(t *testing.T) {
 	if k, _ := e.reg.Kill(id, c, ""); !k.AlreadySettled {
 		t.Fatal("second kill is not already-settled")
 	}
+	toldOf(t, e.reg, id)
 
 	release := make(chan struct{})
 	id2, _ := e.held(t, a, true, release)
@@ -379,7 +401,8 @@ func TestKillGraceAndFirstOutcomeWins(t *testing.T) {
 	if v.Status != jobs.StatusFailed || v.Settled.ProducerReported || !v.Detached {
 		t.Fatalf("forced: %+v detached %v", v.Settled, v.Detached)
 	}
-	// The forced settlement freed the owner's one slot.
+	// The forced settlement freed the owner's one slot once told.
+	toldOf(t, e.reg, id2)
 	id3, _ := e.held(t, a, false, nil)
 	_, _ = e.reg.Kill(id3, c, "")
 	close(release)
@@ -438,6 +461,7 @@ func TestOwnershipTeardownAndRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _ = e.reg.Wait(context.Background(), id, jobs.AgentCaller(b.ref))
+		toldOf(t, e.reg, id)
 	}
 	if n := len(e.reg.List(jobs.AgentCaller(b.ref))); n != 2 {
 		t.Fatalf("%d settled records kept, want 2", n)
