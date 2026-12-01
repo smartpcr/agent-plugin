@@ -219,11 +219,17 @@ func (s *tegState) givenLeakedToken() error {
 	q := s.sh.quote
 	tok, ep, own := q(s.leakPath("token")), q(s.leakPath("endpoint")), q(s.leakPath("own"))
 	env, errf, exit := q(s.leakPath("envelope.json")), q(s.leakPath("stderr.txt")), q(s.leakPath("exit"))
+	kind := q(s.leakPath("endpoint-kind"))
 	call := "dsh tool call read --arg file_path=" + tegNoteFile + " --envelope"
+	// The first script records the endpoint's file kind while its hosting call
+	// is live: pwsh (the Windows lane) has no -S test, so it reads the reparse
+	// tag, IO_REPARSE_TAG_AF_UNIX (0x80000023) marking an AF_UNIX socket.
 	if s.sh.pwsh() {
 		s.scripts = []string{
 			"Set-Content -NoNewline -LiteralPath " + tok + " -Value $env:" + tools.EnvToken + "\n" +
 				"Set-Content -NoNewline -LiteralPath " + ep + " -Value $env:" + tools.EnvEndpoint + "\n" +
+				"$tag = fsutil reparsepoint query $env:" + tools.EnvEndpoint + " 2>&1 | Out-String\n" +
+				"Set-Content -NoNewline -LiteralPath " + kind + " -Value $(if ($tag -match '0x80000023') { 'socket' } else { 'not-socket: ' + $tag })\n" +
 				"exit 0",
 			"Set-Content -NoNewline -LiteralPath " + own + " -Value $env:" + tools.EnvToken + "\n" +
 				"$env:" + tools.EnvToken + " = Get-Content -Raw -LiteralPath " + tok + "\n" +
@@ -234,7 +240,8 @@ func (s *tegState) givenLeakedToken() error {
 	} else {
 		s.scripts = []string{
 			"printf %s \"$" + tools.EnvToken + "\" > " + tok + "\n" +
-				"printf %s \"$" + tools.EnvEndpoint + "\" > " + ep,
+				"printf %s \"$" + tools.EnvEndpoint + "\" > " + ep + "\n" +
+				"if [ -S \"$" + tools.EnvEndpoint + "\" ]; then printf socket > " + kind + "; else printf not-socket > " + kind + "; fi",
 			"printf %s \"$" + tools.EnvToken + "\" > " + own + "\n" +
 				tools.EnvToken + "=\"$(cat " + tok + ")\" " + call + " > " + env + " 2> " + errf + "\n" +
 				"printf %s \"$?\" > " + exit,
@@ -490,8 +497,19 @@ func (s *tegState) endpointUnderRuntime() error {
 	if err != nil {
 		return err
 	}
-	if ep == "" || !strings.Contains(ep, filepath.Base(s.runtime)) {
-		return fmt.Errorf("the leaked endpoint %q is not under the run's runtime directory %s", ep, s.runtime)
+	if ep == "" || !filepath.IsAbs(ep) {
+		return fmt.Errorf("the leaked endpoint %q is not an absolute socket path", ep)
+	}
+	rel, err := filepath.Rel(s.runtime, ep)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("the leaked endpoint %q is not under the run's runtime directory %s (rel %q, %v)", ep, s.runtime, rel, err)
+	}
+	kind, err := s.readLeak("endpoint-kind")
+	if err != nil {
+		return err
+	}
+	if kind != "socket" {
+		return fmt.Errorf("the leaked endpoint %q was not a socket while its hosting call was live: %s", ep, kind)
 	}
 	return nil
 }
