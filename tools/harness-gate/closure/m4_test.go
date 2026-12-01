@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,6 +72,22 @@ func TestM4RecordTemplateReadyBuilt(t *testing.T) {
 	}
 	if b := Ready(index(t, m4BuiltIndex), "DH-S-24", rec, true); len(b) != 0 {
 		t.Errorf("completed template: blockers %q, want none", b)
+	}
+	// The template has the record form the shape check holds every record to: the
+	// status line, the eight impl.md sec. 7.3 fields and the four tables.
+	for name, r := range map[string]*Record{"template": record(t, m4Template(t, false)), "completed template": rec} {
+		if p := ShapeProblems(r); len(p) != 0 {
+			t.Errorf("%s: shape problems %q, want none", name, p)
+		}
+		var fields []string
+		for _, h := range r.Headings {
+			if slices.Contains(Fields713, h) {
+				fields = append(fields, h)
+			}
+		}
+		if !slices.Equal(fields, Fields713) {
+			t.Errorf("%s: sec. 7.3 fields %q, want each once in the order %q", name, fields, Fields713)
+		}
 	}
 	if _, err := ParseRecord("x.md", strings.NewReader("## Owner defaults (M2-C-4)\n\n## Owner defaults (M4-C-10)\n")); err == nil {
 		t.Error("a record giving both owner-defaults headings parsed; want section given twice")

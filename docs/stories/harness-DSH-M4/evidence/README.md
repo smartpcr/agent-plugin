@@ -73,29 +73,26 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 
 ## Evidence record (impl.md sec. 7.3)
 
-### Source commit and build identity
-Commit of the three modules (one commit, three tags), Go version, the binary's SHA-256 and embedded version.
+The eight headings below are the impl.md sec. 7.3 fields (`closure.Fields713`); `harness-gate`'s shape
+check requires each one, spelled exactly.
 
-### Environment
+### Source and build identity
+Source commit: the commit of the three modules (one commit, three tags). Build identity: Go version, the
+binary's SHA-256 and embedded version.
+
+### Environment and fixture
 Environment id (impl.md sec. 7.1), OS and version, sandbox backend and reported enforcement, browser and
 version, external program versions, fixture or recorded session.
 
-### Commands
+### Exact tests and commands
 Gate runner output; the exact `go test` lines; the value of `DSH_REQUIRE_SCENARIOS`.
 
-### Run ids
+### Run identifiers
 CI run and job id, or the local run-record id and its SHA-256; scenario ids; session ids; provider
-request ids.
+request ids; and per scenario run its credential kind (below).
 
-### Results
-Pass or fail per test and scenario, with the diagnostic of each failure. Skipped, blocked and not run
-count as open, except `not run (macos-return-stage)`.
-
-### Cleanup proof
-The before-and-after comparison the stage names, or what was retained because cleanup failed.
-
-### Credential kind
-Per scenario run, the credential kind and account class that ran it, never a credential value:
+**Credential kind.** Per scenario run, the credential kind and account class that ran it, never a
+credential value:
 - `none`: replay and no-model runs, and owner-runtime-key scenarios on every venue where no key may be
   used (they run keyless there);
 - `claude-session` or `copilot-session`: a real-model run on the signed-in Claude Code or Copilot route,
@@ -112,6 +109,18 @@ This is the kind that actually ran, so it may differ from the index's `credentia
 owner-runtime-key entry is indexed `credential: none` and records `owner-runtime-key` only on its
 DH-S-32/DH-S-39 run. A real-model run never records `none` (M3-C-6), and keyless replay never counts
 as an acceptance pass (M4-C-20).
+
+### Results
+Pass or fail per test and scenario, with the diagnostic of each failure. Skipped, blocked and not run
+count as open, except `not run (macos-return-stage)`.
+
+### Manual checks
+What was done, what was seen, by whom, at which commit, marked `manual`; one row each in the Manual
+checks register above.
+
+### Cleanup evidence
+Cleanup proof: the before-and-after comparison the stage names (a home listing, a repository state, an
+access-control listing, a process list), or what was retained because cleanup failed.
 
 ### Open items
 Held-open items (H-n) of the stage, deliverables waiting on a later scenario, rows left open and why.
