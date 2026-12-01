@@ -32,6 +32,11 @@ const (
 	// cannot say that, because HTTPS falls back to the HTTP proxy
 	// (DH-ADR-UNDICI-2), so the HTTP proxy is not used either.
 	ReasonSystemProxyHTTPOnly herr.Reason = "egress/system-proxy-http-only"
+	// ReasonSystemBypassReversed is a system bypass list that names the only hosts
+	// that use the proxy (KDE's ReversedException=true), with every other host
+	// connecting directly. NO_PROXY cannot express an allow-list, so no system
+	// proxy is used.
+	ReasonSystemBypassReversed herr.Reason = "egress/system-bypass-reversed"
 )
 
 // SystemReadBound is how long a SettingsReader may take before the launch goes on
@@ -61,6 +66,10 @@ type SystemProxy struct {
 	// NO_PROXY form; each is left out of Bypass and reported as one
 	// ReasonSystemBypassUnsupported diagnostic that does not quote them.
 	Unsupported int
+	// ReversedBypass means Bypass lists the only hosts that use the proxy and
+	// every other host connects directly (KDE's ReversedException=true); when set,
+	// no system proxy is used (ReasonSystemBypassReversed).
+	ReversedBypass bool
 	// AutoConfig is a proxy auto-configuration address, or "auto-detect" for
 	// automatic detection; when set, no system proxy is used.
 	AutoConfig string
@@ -156,6 +165,10 @@ func (sp SystemProxy) names() (map[string]string, []Diagnostic) {
 	if sp.AutoConfig != "" {
 		return nil, []Diagnostic{{Reason: ReasonSystemProxyPAC, Name: src,
 			Message: "a proxy auto-configuration address is set in the system settings and is not supported; export HTTPS_PROXY"}}
+	}
+	if sp.ReversedBypass {
+		return nil, []Diagnostic{{Reason: ReasonSystemBypassReversed, Name: src + " NO_PROXY",
+			Message: "the system bypass list names the only hosts that use the proxy, which NO_PROXY cannot express; no system proxy is used; export HTTPS_PROXY and NO_PROXY"}}
 	}
 	var diags []Diagnostic
 	out := map[string]string{}
@@ -316,7 +329,9 @@ func readKDEProxy(configDir func() (string, error), readFile func(string) ([]byt
 
 // ParseKDE reads the [Proxy Settings] group of KDE's kioslaverc: ProxyType 1 is
 // the manual proxies (httpProxy, httpsProxy, socksProxy, written "scheme://host
-// port" or "host:port") with the NoProxyFor bypass list; 2 is a PAC address
+// port" or "host:port") with the NoProxyFor bypass list, which
+// ReversedException=true turns into the list of the only proxied hosts
+// (ReversedBypass); 2 is a PAC address
 // ("Proxy Config Script") and 3 automatic detection; 0 and 4 (use the
 // environment, which Resolve already reads) are no system proxy.
 func ParseKDE(text string) SystemProxy {
@@ -356,6 +371,7 @@ func ParseKDE(text string) SystemProxy {
 				sp.Bypass = append(sp.Bypass, b)
 			}
 		}
+		sp.ReversedBypass = strings.EqualFold(vals["ReversedException"], "true")
 	case "2":
 		sp.AutoConfig = vals["Proxy Config Script"]
 		if sp.AutoConfig == "" {
