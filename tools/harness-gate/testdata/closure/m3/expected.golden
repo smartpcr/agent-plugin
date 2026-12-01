@@ -13,7 +13,7 @@ harness-gate close: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, bu
   - the status line reads open; the closing PR changes it to closed only after ready exits 0
 == real_model_replay: milestone --story harness:DSH-M3 (exit 1)
 harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
-  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6); [chromium] (venue acceptance, leg required) has no real-model row that ran
+  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-HUMAN-1: replay evidence cannot close a real-model row (M3-C-6); [chromium] (venue acceptance, leg required) has no real-model row that ran; open steps: 22.9 (DH-E-HUMAN-1 [chromium])
 == manual_row: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-UIKIT-5 [firefox]: result "manual": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
@@ -27,7 +27,7 @@ harness-gate close: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, bu
   - the status line reads open; the closing PR changes it to closed only after ready exits 0
 == manual_row: milestone --story harness:DSH-M3 (exit 1)
 harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
-  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-UIKIT-5 [firefox]: result "manual": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
+  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-UIKIT-5 [firefox]: result "manual": a manual run is recorded, never passed; it leaves its step open (M3-C-7); open steps: 22.12 (DH-E-UIKIT-5 [firefox])
 == multi_browser: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-WEBAPP-5 [Windows] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
@@ -43,7 +43,7 @@ harness-gate close: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, bu
   - the status line reads open; the closing PR changes it to closed only after ready exits 0
 == multi_browser: milestone --story harness:DSH-M3 (exit 1)
 harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
-  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-WEBAPP-5 [Windows] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
+  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-WEBAPP-5 [Windows] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2); open steps: 22.1 (DH-E-WEBAPP-5 [Windows])
 == boot1_one_leg: ready --story harness:DSH-M3 --stage DH-S-22 (exit 1)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): NOT READY, 1 blocker:
   - DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
@@ -59,7 +59,7 @@ harness-gate close: DH-S-19 (docs/stories/harness-DSH-M3/evidence/DH-S-19.md, bu
   - the status line reads open; the closing PR changes it to closed only after ready exits 0
 == boot1_one_leg: milestone --story harness:DSH-M3 (exit 1)
 harness-gate milestone: harness:DSH-M3 M3: REFUSED, 1 blocker:
-  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2)
+  - M3 refused: DH-S-22 is not closed (closed-but-not-ready): DH-E-BOOT-1 [Windows 11] (venue acceptance, leg required) has no row in ## Scenarios; the stage owes it (M2-C-2); open steps: 22.3 (DH-E-BOOT-1 [Windows 11])
 == guarded_missing: ready --story harness:DSH-M3 --stage DH-S-22 (exit 0)
 harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, acceptance): ready; the status line is not read (it reads closed)
 == guarded_missing: ready --story harness:DSH-M3 --stage DH-S-21 --built (exit 1)

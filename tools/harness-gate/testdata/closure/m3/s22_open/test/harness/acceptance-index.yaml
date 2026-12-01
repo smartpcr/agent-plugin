@@ -1,0 +1,120 @@
+# Fixture acceptance index for the DH-S-22 record and M3 closure (m3s22close_test.go):
+# the live index's DH-S-19, DH-S-21 and DH-S-22 entries; built-through is not ahead
+# of the records (no M3 stage is closed).
+built-through: DH-S-11
+
+stages:
+  DH-S-19:
+    - id: DH-E-STORAGE-1
+      authored: DH-S-8
+      credential: claude-session
+      evidence: real-model
+  DH-S-21:
+    - id: DH-E-HUMAN-2
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+    - id: DH-E-BOOT-2
+      authored: DH-S-6
+      credential: none
+      evidence: no-model
+  DH-S-22:
+    - id: DH-E-BOOT-1
+      authored: DH-S-6
+      credential: none
+      evidence: no-model
+    - id: DH-E-HUMAN-6
+      authored: DH-S-10
+      credential: claude-session
+      evidence: real-model
+      requires: [DH-S-11, DH-S-16, DH-S-21]
+    - id: DH-E-HOST-1
+      authored: DH-S-15
+      credential: none
+      evidence: no-model
+      requires: [DH-S-16, DH-S-21]
+    - id: DH-E-HOST-2
+      authored: DH-S-15
+      credential: none
+      evidence: no-model
+      requires: [DH-S-16, DH-S-21]
+    - id: DH-E-BUNDLE-3
+      authored: DH-S-16
+      credential: claude-session
+      evidence: real-model
+      requires: [DH-S-16, DH-S-21]
+    - id: DH-E-WEBAPP-5
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-API-2
+      authored: DH-S-21
+      credential: none
+      evidence: no-model
+      requires: [DH-S-21]
+    - id: DH-E-API-1
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-GOUISTACK-1
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-GOUISTACK-2
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UICORE-1
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UICORE-2
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UICORE-3
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UIKIT-1
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UIKIT-2
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UICONV-1
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-UICHAT-5
+      authored: DH-S-21
+      credential: none
+      evidence: replay
+      requires: [DH-S-21]
+    - id: DH-E-HUMAN-1
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+      requires: [DH-S-21]
+    - id: DH-E-HUMAN-7
+      authored: DH-S-21
+      credential: claude-session
+      evidence: real-model
+      requires: [DH-S-21]
+    - id: DH-E-UIKIT-5
+      authored: DH-S-21
+      credential: none
+      evidence: no-model
+      requires: [DH-S-21]

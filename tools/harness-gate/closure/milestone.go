@@ -71,7 +71,9 @@ func (m Milestone) BuiltThrough() string {
 // (with its evidence and, for a real-model entry, not replay), as do the scenarios the
 // index lists under that stage. It returns the built-through the milestone advances to
 // when it is reached, or the problems that refuse it. records holds the story's stage
-// records by stage ID; a stage with no record is neither closed nor guarded.
+// records by stage ID; a stage with no record is neither closed nor guarded. A stage
+// not closed whose Obligations set StepOf also names its open steps and their rows
+// (M3-DOD-7: the declaration names every open step).
 func (s Story) Check(x *acceptance.Index, records map[string]*Record) (string, []string) {
 	m := s.Milestone
 	if m.Name == "" {
@@ -86,7 +88,12 @@ func (s Story) Check(x *acceptance.Index, records map[string]*Record) (string, [
 		}
 		built, _ := s.Built(stage)
 		if refusal, b := s.CloseAfter(x, stage, rec, built, s.mapReader(records)); refusal != "" {
-			out = append(out, fmt.Sprintf("%s refused: %s is not closed (%s): %s", m.Name, stage, refusal, summarize(b)))
+			line := fmt.Sprintf("%s refused: %s is not closed (%s): %s", m.Name, stage, refusal, summarize(b))
+			entry, _ := x.Stage(stage)
+			if open := s.Obligations[stage].OpenSteps(entry, rec); len(open) > 0 {
+				line += "; open steps: " + strings.Join(open, "; ")
+			}
+			out = append(out, line)
 		}
 	}
 	for _, stage := range m.guardedStages() {

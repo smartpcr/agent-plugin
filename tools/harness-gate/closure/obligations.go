@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
 // ScenarioRow is one scenario row a stage record owes: the scenario, its variant, its
@@ -48,6 +50,57 @@ type Obligations struct {
 	// open list, each with the step impl.md sec. 10.3 names to close it (DH-S-21 "Exit
 	// evidence": the open list published for M3).
 	OpenList []HeldItem
+	// StepOf, when set, is the impl.md step that runs a scenario row (by scenario and
+	// variant), so a refused milestone names the steps still open (M3-DOD-7).
+	StepOf func(scenario, variant string) string
+}
+
+// OpenSteps are the steps (in Steps order) whose owed scenario rows have not all
+// passed in rec, each with those rows: a row missing, or none of its rows counting as
+// Ready counts it against entry (the stage's index entry), so a replay row never
+// closes a real-model scenario's step (M3-C-6) nor a manual run its step (M3-C-7). It
+// is nil when StepOf is unset. It names; ready decides.
+func (ob Obligations) OpenSteps(entry acceptance.Stage, rec *Record) []string {
+	if ob.StepOf == nil || rec == nil {
+		return nil
+	}
+	want := map[string]acceptance.Evidence{}
+	for _, e := range entry.Scenarios {
+		want[e.ID] = e.Evidence
+	}
+	open := map[string][]string{}
+	for _, o := range ob.Scenarios {
+		counted, failed := false, false
+		for _, r := range rec.Scenarios.Rows {
+			if r.Get("scenario") != o.Scenario || !strings.EqualFold(r.Get("variant"), o.Variant) ||
+				!strings.EqualFold(r.Get("venue"), o.Venue) || !strings.EqualFold(r.Get("leg"), o.Leg) {
+				continue
+			}
+			switch ok, neutral := rowCounts(want[o.Scenario], r); {
+			case ok:
+				counted = true
+			case !neutral:
+				failed = true
+			}
+		}
+		if !counted || failed {
+			step := ob.StepOf(o.Scenario, o.Variant)
+			open[step] = append(open[step], o.Scenario+" ["+o.Variant+"]")
+		}
+	}
+	var out []string
+	for _, step := range ob.Steps {
+		if rows := open[step]; len(rows) > 0 {
+			out = append(out, fmt.Sprintf("%s (%s)", step, strings.Join(rows, ", ")))
+		}
+	}
+	// A row whose StepOf is not one of Steps is still named, never dropped (M3-DOD-7).
+	for _, step := range slices.Sorted(maps.Keys(open)) {
+		if !slices.Contains(ob.Steps, step) {
+			out = append(out, fmt.Sprintf("unmapped step %q (%s)", step, strings.Join(open[step], ", ")))
+		}
+	}
+	return out
 }
 
 // HeldItem is one held-open item of impl.md sec. 10.3 and the step that closes it.
@@ -375,7 +428,41 @@ var m3Obligations = map[string]Obligations{
 	"DH-S-22": {
 		Steps:     []string{"22.1", "22.2", "22.3", "22.4", "22.5", "22.6", "22.7", "22.8", "22.9", "22.10", "22.11", "22.12"},
 		Scenarios: m3S22Rows(),
+		StepOf:    m3S22Step,
 	},
+}
+
+// m3S22Step is the impl.md step of DH-S-22 that runs a scenario row: every Firefox
+// and Safari leg is 22.12 (M3-DEC-3, M3-DEC-4); the other rows follow m3S22Rows.
+func m3S22Step(scenario, variant string) string {
+	if v := strings.ToLower(variant); v == "firefox" || v == "safari" {
+		return "22.12"
+	}
+	switch scenario {
+	case "DH-E-WEBAPP-5":
+		return "22.1"
+	case "DH-E-HOST-1", "DH-E-HOST-2", "DH-E-API-2":
+		return "22.2"
+	case "DH-E-BOOT-1":
+		return "22.3"
+	case "DH-E-API-1", "DH-E-GOUISTACK-1", "DH-E-GOUISTACK-2":
+		return "22.4"
+	case "DH-E-UICORE-1":
+		return "22.5"
+	case "DH-E-UICORE-2", "DH-E-UICORE-3":
+		return "22.6"
+	case "DH-E-UIKIT-1", "DH-E-UIKIT-2":
+		return "22.7"
+	case "DH-E-UICONV-1", "DH-E-UICHAT-5":
+		return "22.8"
+	case "DH-E-HUMAN-1":
+		return "22.9"
+	case "DH-E-HUMAN-6", "DH-E-HUMAN-7":
+		return "22.10"
+	case "DH-E-BUNDLE-3":
+		return "22.11"
+	}
+	return ""
 }
 
 // m3S22Rows are the DH-S-22 scenario rows, in step order (tech-spec sec. 4.2): one
