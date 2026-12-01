@@ -94,6 +94,12 @@ func (ob Obligations) OpenSteps(entry acceptance.Stage, rec *Record) []string {
 			out = append(out, fmt.Sprintf("%s (%s)", step, strings.Join(rows, ", ")))
 		}
 	}
+	// A row whose StepOf is not one of Steps is still named, never dropped (M3-DOD-7).
+	for _, step := range slices.Sorted(maps.Keys(open)) {
+		if !slices.Contains(ob.Steps, step) {
+			out = append(out, fmt.Sprintf("unmapped step %q (%s)", step, strings.Join(open[step], ", ")))
+		}
+	}
 	return out
 }
 
