@@ -4,6 +4,7 @@ package scenariodriver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -255,6 +256,9 @@ type Call struct {
 	Verb    string `json:"verb"`
 	Session string `json:"session,omitempty"`
 	Text    string `json:"text,omitempty"`
+	// Image is a file the prompt carries inline after its text (DH-E-STORAGE-2);
+	// serve reads it, so it is a path on serve's machine.
+	Image string `json:"image,omitempty"`
 }
 
 // Reply is serve's answer: Lines on success, or Code and Error on a refusal.
@@ -307,23 +311,31 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 	case "pid":
 		return []string{fmt.Sprintf("pid=%d", s.state.DshPid)}, nil
 	case "create":
+		in, err := input(c)
+		if err != nil {
+			return nil, err
+		}
 		ses, err := s.h.Create(ctx, sdk.CreateOptions{Cwd: s.cwd, Model: s.model})
 		if err != nil {
 			return nil, err
 		}
 		s.keep(ses)
 		lines := []string{"session=" + ses.ID}
-		res, err := ses.Run(ctx, sdk.Input{Text: textOr(c.Text)})
+		res, err := ses.Run(ctx, in)
 		if err != nil {
 			return lines, err
 		}
 		return append(lines, "finish="+res.FinishReason, "reply="+oneLine(res.FinalResponse)), nil
 	case "resume":
+		in, err := input(c)
+		if err != nil {
+			return nil, err
+		}
 		ses, err := s.session(ctx, c.Session)
 		if err != nil {
 			return nil, err
 		}
-		res, err := ses.Run(ctx, sdk.Input{Text: textOr(c.Text)})
+		res, err := ses.Run(ctx, in)
 		if err != nil {
 			return nil, err
 		}
@@ -337,8 +349,11 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 	case "begin":
 		return s.begin(ctx, c)
 	case "prompt":
+		in, err := input(c)
+		if err != nil {
+			return nil, err
+		}
 		var ses *sdk.Session
-		var err error
 		if c.Session == "" {
 			ses, err = s.h.Create(ctx, sdk.CreateOptions{Cwd: s.cwd, Model: s.model})
 			if err == nil {
@@ -350,7 +365,7 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		rc, err := ses.Prompt(ctx, sdk.Input{Text: textOr(c.Text)})
+		rc, err := ses.Prompt(ctx, in)
 		if err != nil {
 			return nil, err
 		}
@@ -453,6 +468,22 @@ func textOr(t string) string {
 		return "Say done."
 	}
 	return t
+}
+
+// input is c's prompt: its text, then c.Image inline as one image block whose
+// type is sniffed from its bytes.
+func input(c Call) (sdk.Input, error) {
+	if c.Image == "" {
+		return sdk.Input{Text: textOr(c.Text)}, nil
+	}
+	data, err := os.ReadFile(c.Image)
+	if err != nil {
+		return sdk.Input{}, Usagef("--image: %v", err)
+	}
+	return sdk.Input{Content: []protocol.ContentBlock{
+		{Type: "text", Text: textOr(c.Text)},
+		{Type: "image", MimeType: http.DetectContentType(data), Name: filepath.Base(c.Image), Data: base64.StdEncoding.EncodeToString(data)},
+	}}, nil
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

@@ -15,3 +15,5 @@ self-hosted-runner:
     - dsh-hypervisor
     - dsh-lane-wsl
     - dsh-chrome-cft
+    - forge-lab-hw
+    - dsh-m4-guarded

@@ -59,6 +59,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	proc := fs.String("proc", "", "the serve to use (session verbs, serve, kill)")
 	session := fs.String("session", "", "the session id")
 	text := fs.String("text", "", "the prompt text (create, resume, begin, prompt)")
+	image := fs.String("image", "", "create, resume, prompt: an image file the prompt carries inline")
 	bin := fs.String("bin", "", "serve: the dsh binary (default $DSH_BIN)")
 	workspace := fs.String("workspace", "", "serve: the dsh child's and its sessions' working directory")
 	route := fs.String("route", "", "serve: the provider route of every session")
@@ -85,9 +86,18 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return ExitUsage
 	}
+	if *image != "" {
+		if *image, err = filepath.Abs(*image); err == nil {
+			_, err = os.Stat(*image)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "usage: --image: %v\n", err)
+			return ExitUsage
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	lines, err := run(ctx, verb, abs, *proc, *session, *text, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	lines, err := run(ctx, verb, abs, *proc, *session, *text, *image, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
 	for _, l := range lines {
 		fmt.Fprintln(stdout, l)
 	}
@@ -113,7 +123,7 @@ func needs(verb string, vals map[string]string) error {
 	return nil
 }
 
-func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
+func run(ctx context.Context, verb, root, proc, session, text, image, bin, workspace, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
 	switch verb {
 	case "serve":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
@@ -124,12 +134,12 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
 		}
-		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text})
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text, Image: image})
 	case "create":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
 		}
-		lines, err := Send(ctx, root, proc, Call{Verb: verb, Text: text})
+		lines, err := Send(ctx, root, proc, Call{Verb: verb, Text: text, Image: image})
 		if err != nil || !seed {
 			return lines, err
 		}
@@ -145,7 +155,10 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 		if verb == "resume" && noTurn {
 			verb = "acquire"
 		}
-		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text})
+		if verb != "resume" {
+			image = ""
+		}
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text, Image: image})
 	case "kill":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err

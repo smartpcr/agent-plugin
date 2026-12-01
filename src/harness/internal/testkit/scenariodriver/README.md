@@ -28,10 +28,10 @@ dsh-scenario-driver <verb> --home <home> [flags]
 |---|---|---|
 | `serve` | `--proc`, `--bin` (default `$DSH_BIN`), `--layer` (repeatable), `--insert llm.testkit-claude-code`, `--replay <n>`, `--route`, `--model`, `--workspace <dir>` (the dsh child's and its sessions' working directory; default the driver's) | nothing; runs in the foreground until dsh exits |
 | `pid` | `--proc` | `pid=<dsh pid>` |
-| `create` | `--proc`, `--text`, `--seed` | `session=`, `finish=`, `reply=` |
-| `resume` | `--proc`, `--session`, `--text`, `--no-turn` | `session=`, plus `finish=` and `reply=` when a turn runs |
+| `create` | `--proc`, `--text`, `--image <file>`, `--seed` | `session=`, `finish=`, `reply=` |
+| `resume` | `--proc`, `--session`, `--text`, `--image <file>`, `--no-turn` | `session=`, plus `finish=` and `reply=` when a turn runs |
 | `begin` | `--proc`, `--session`, `--text` | `session=`, `message=`, `turn-start-seq=` once the turn is recorded |
-| `prompt` | `--proc`, `--session` (empty creates a session), `--text` | `session=`, `message=` |
+| `prompt` | `--proc`, `--session` (empty creates a session), `--text`, `--image <file>` (sent inline after the text as one SDK image block, its type sniffed from its bytes; the serve's dsh needs `storage.attachments`, e.g. a `--layer` inserting it) | `session=`, `message=` |
 | `close` | `--proc`, `--session` | nothing |
 | `kill` | `--proc` | `worker=<pid>` for each delete worker, then `killed=<pid>`, or `killed=none` when no serve is running or its dsh is gone; a worker record is removed only once its process is confirmed gone; a read that the worker's own replacement of the record contends with (a Windows sharing violation) is retried for up to 5 s, and a record that stays unreadable, does not parse or names no pid, or a failed kill, exits 1 and is kept |
 
@@ -59,7 +59,7 @@ over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
 | Verb | Flags | Prints |
 |---|---|---|
 | `fork` | `--session` | `fork=<id>`, `session=<id>`; the fork keeps the first image |
-| `images` | `--session` | `image=<absolute blob path>` per stored image |
+| `images` | `--session` | `image=<absolute blob path>` per stored image a message of the session references (a prompt's image blocks and tool results' image parts), each once |
 | `large` | | `session=<id>`; 10,000 events, the first tool result spilled |
 | `delete` | `--session` | `deleted=<id>`; refused `session/owned` while a host holds the session |
 | `delete-begin` | `--session` | `chunk=1`, `worker=<pid>`, `deleted=<n>`; the worker deletes in chunks of 100, returns after the first committed chunk, and keeps deleting (one chunk every 250 ms, rewriting its progress record, a rename a reader contends with retried for up to 5 s) until it is killed or the deletion finishes; a progress write that still fails ends the worker with that error in `{home}.driver/delete-<session>.log` |
