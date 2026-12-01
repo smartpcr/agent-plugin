@@ -226,3 +226,29 @@ func TestErrorFailure(t *testing.T) {
 		t.Fatalf("401 = %s", f.Code)
 	}
 }
+
+// A surrogate pair split across two content deltas, or two argument deltas,
+// decodes to its character rather than two U+FFFD.
+func TestDecodeJoinsSplitSurrogates(t *testing.T) {
+	stream := sse(
+		`{"choices":[{"index":0,"delta":{"content":"a\ud83d"}}]}`,
+		`{"choices":[{"index":0,"delta":{"content":"\ude00b"}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{\"s\":\"\ud83d"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\ude00\"}"}}]},"finish_reason":"tool_calls"}]}`,
+		`[DONE]`,
+	)
+	chunks, err := decodeAll(t, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []vocab.Block
+	for _, c := range chunks {
+		if e, ok := c.(vocab.BlockEnd); ok {
+			ends = append(ends, e.Block)
+		}
+	}
+	if len(ends) != 2 || ends[0].Text == nil || ends[0].Text.Text != "a😀b" ||
+		ends[1].ToolUse == nil || string(ends[1].ToolUse.Args) != `{"s":"😀"}` {
+		t.Fatalf("blocks = %+v", ends)
+	}
+}

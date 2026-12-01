@@ -179,3 +179,32 @@ func TestDecodeCompletedStop(t *testing.T) {
 		t.Fatalf("finish = %+v", f)
 	}
 }
+
+// A surrogate pair split across two text deltas, or two argument deltas,
+// decodes to its character rather than two U+FFFD.
+func TestDecodeJoinsSplitSurrogates(t *testing.T) {
+	stream := sse(
+		`{"type":"response.output_text.delta","output_index":0,"delta":"a\ud83d"}`,
+		`{"type":"response.output_text.delta","output_index":0,"delta":"\ude00b"}`,
+		`{"type":"response.output_item.done","output_index":0}`,
+		callAdded,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"s\":\"\ud83d"}`,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"delta":"\ude00\"}"}`,
+		`{"type":"response.output_item.done","output_index":1}`,
+		`{"type":"response.completed","response":{"status":"completed"}}`,
+	)
+	chunks, err := decodeAll(t, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []vocab.Block
+	for _, c := range chunks {
+		if e, ok := c.(vocab.BlockEnd); ok {
+			ends = append(ends, e.Block)
+		}
+	}
+	if len(ends) != 2 || ends[0].Text == nil || ends[0].Text.Text != "a😀b" ||
+		ends[1].ToolUse == nil || string(ends[1].ToolUse.Args) != `{"s":"😀"}` {
+		t.Fatalf("blocks = %+v", ends)
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext"
 )
 
 // ErrorClassifier turns an error body (a non-2xx response, or an in-stream error
@@ -90,8 +91,8 @@ type chunkJSON struct {
 		Index   int `json:"index"`
 		Content struct {
 			Parts []struct {
-				Text         *string `json:"text"`
-				Thought      bool    `json:"thought"`
+				Text         json.RawMessage `json:"text"`
+				Thought      bool            `json:"thought"`
 				FunctionCall *struct {
 					ID   string          `json:"id"`
 					Name string          `json:"name"`
@@ -127,6 +128,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 		next, open := 0, -1
 		openKind := vocab.BlockKind("")
 		var text strings.Builder
+		var join jsontext.Joiner
 		var usage vocab.Usage
 		haveUsage, usageSent, calls := false, false, 0
 		reason := ""
@@ -148,6 +150,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 			if open < 0 {
 				return true
 			}
+			text.WriteString(join.Flush())
 			blk := vocab.TextBlock(text.String())
 			if openKind == vocab.KindReasoning {
 				blk = vocab.ReasoningBlock(text.String(), "", false)
@@ -157,7 +160,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 			text.Reset()
 			return yield(vocab.BlockEnd{Index: i, Block: blk}, nil)
 		}
-		appendText := func(kind vocab.BlockKind, s string) bool {
+		appendText := func(kind vocab.BlockKind, raw json.RawMessage) bool {
 			if open >= 0 && openKind != kind && !closeOpen() {
 				return false
 			}
@@ -167,6 +170,14 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 				if !yield(vocab.BlockStart{Index: open, Kind: kind}, nil) {
 					return false
 				}
+			}
+			s, ok := join.Join(raw)
+			if !ok {
+				fault(transport.Fail(vocab.CodeMalformedResponse, "gemini: part text is not a string"))
+				return false
+			}
+			if s == "" {
+				return true
 			}
 			text.WriteString(s)
 			if kind == vocab.KindReasoning {
@@ -248,12 +259,12 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 							!yield(vocab.BlockEnd{Index: i, Block: vocab.ToolUseBlock(id, fc.Name, json.RawMessage(args))}, nil) {
 							return
 						}
-					case p.Text != nil && *p.Text != "":
+					case len(p.Text) > 0 && string(p.Text) != `""` && string(p.Text) != "null":
 						kind := vocab.KindText
 						if p.Thought {
 							kind = vocab.KindReasoning
 						}
-						if !appendText(kind, *p.Text) {
+						if !appendText(kind, p.Text) {
 							return
 						}
 					}

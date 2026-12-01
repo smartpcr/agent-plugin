@@ -13,6 +13,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext"
 )
 
 // ErrorClassifier turns an error body (a non-2xx response, or an in-stream error
@@ -100,14 +101,14 @@ type chunkJSON struct {
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
-			Content          *string `json:"content"`
-			ReasoningContent *string `json:"reasoning_content"`
+			Content          json.RawMessage `json:"content"`
+			ReasoningContent json.RawMessage `json:"reasoning_content"`
 			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
+					Name      string          `json:"name"`
+					Arguments json.RawMessage `json:"arguments"`
 				} `json:"function"`
 			} `json:"tool_calls"`
 		} `json:"delta"`
@@ -129,6 +130,7 @@ type open struct {
 	text     strings.Builder
 	id, name string
 	args     strings.Builder
+	join     jsontext.Joiner
 }
 
 // Decode reads a Chat Completions stream and yields the attempt's chunks. Blocks
@@ -194,6 +196,28 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 			blocks[i] = b
 			return i, yield(vocab.BlockStart{Index: i, Kind: kind}, nil)
 		}
+		// delta joins one raw string delta into block i and yields it.
+		delta := func(i int, raw json.RawMessage, field string) bool {
+			b := blocks[i]
+			s, ok := b.join.Join(raw)
+			if !ok {
+				malformed("openai-chat: %s is not a string", field)
+				return false
+			}
+			if s == "" {
+				return true
+			}
+			switch b.kind {
+			case vocab.KindText:
+				b.text.WriteString(s)
+				return yield(vocab.TextDelta{Index: i, Text: s}, nil)
+			case vocab.KindReasoning:
+				b.text.WriteString(s)
+				return yield(vocab.ReasoningDelta{Index: i, Text: s}, nil)
+			}
+			b.args.WriteString(s)
+			return yield(vocab.ToolCallDelta{Index: i, ArgsDelta: s}, nil)
+		}
 		for ev, err := range transport.Events(body) {
 			if err != nil {
 				if errors.Is(err, transport.ErrTooLarge) {
@@ -256,7 +280,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 					continue
 				}
 				d := ch.Delta
-				if r := d.ReasoningContent; r != nil && *r != "" {
+				if r := d.ReasoningContent; present(r) {
 					if !endAt(&textAt) {
 						return
 					}
@@ -267,12 +291,11 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 						}
 						reasonAt = i
 					}
-					blocks[reasonAt].text.WriteString(*r)
-					if !yield(vocab.ReasoningDelta{Index: reasonAt, Text: *r}, nil) {
+					if !delta(reasonAt, r, "reasoning_content") {
 						return
 					}
 				}
-				if t := d.Content; t != nil && *t != "" {
+				if t := d.Content; present(t) {
 					if !endAt(&reasonAt) {
 						return
 					}
@@ -283,8 +306,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 						}
 						textAt = i
 					}
-					blocks[textAt].text.WriteString(*t)
-					if !yield(vocab.TextDelta{Index: textAt, Text: *t}, nil) {
+					if !delta(textAt, t, "content") {
 						return
 					}
 				}
@@ -312,11 +334,8 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 						malformed("openai-chat: tool call %d continues after it ended", tc.Index)
 						return
 					}
-					if a := tc.Function.Arguments; a != "" {
-						b.args.WriteString(a)
-						if !yield(vocab.ToolCallDelta{Index: i, ArgsDelta: a}, nil) {
-							return
-						}
+					if a := tc.Function.Arguments; present(a) && !delta(i, a, "arguments") {
+						return
 					}
 				}
 				if ch.FinishReason != nil && *ch.FinishReason != "" {
@@ -346,10 +365,11 @@ func finish(reason string) vocab.Finish {
 func (b *open) block() (vocab.Block, bool) {
 	switch b.kind {
 	case vocab.KindText:
-		return vocab.TextBlock(b.text.String()), true
+		return vocab.TextBlock(b.text.String() + b.join.Flush()), true
 	case vocab.KindReasoning:
-		return vocab.ReasoningBlock(b.text.String(), "", false), true
+		return vocab.ReasoningBlock(b.text.String()+b.join.Flush(), "", false), true
 	}
+	b.args.WriteString(b.join.Flush())
 	args := strings.TrimSpace(b.args.String())
 	if args == "" {
 		args = "{}"
@@ -359,4 +379,10 @@ func (b *open) block() (vocab.Block, bool) {
 		return vocab.Block{}, false
 	}
 	return vocab.ToolUseBlock(b.id, b.name, json.RawMessage(args)), true
+}
+
+// present reports whether raw is a JSON value other than null or "".
+func present(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null" && s != `""`
 }

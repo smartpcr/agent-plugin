@@ -194,12 +194,13 @@ func Agent() []catalog.Item {
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
 func LLM() []catalog.Item {
-	return []catalog.Item{
+	items := []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
 		claudeCodeItem(),
 		deepSeekItem(),
 		{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},
 	}
+	return append(items, keyedItems()...)
 }
 
 // Tools is the tools family's items: the tool registry and the prompt assembly.

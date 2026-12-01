@@ -197,3 +197,22 @@ func TestErrorFailure(t *testing.T) {
 		}
 	}
 }
+
+// A surrogate pair split across two text parts decodes to its character; a high
+// half still held when the block ends is one U+FFFD.
+func TestDecodeJoinsSplitSurrogates(t *testing.T) {
+	stream := sse(text(`a\ud83d`, ""), text(`\ude00b\ud83d`, "STOP"))
+	chunks, err := decodeAll(t, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []vocab.Block
+	for _, c := range chunks {
+		if e, ok := c.(vocab.BlockEnd); ok {
+			ends = append(ends, e.Block)
+		}
+	}
+	if len(ends) != 1 || ends[0].Text == nil || ends[0].Text.Text != "a😀b\uFFFD" {
+		t.Fatalf("blocks = %+v", ends)
+	}
+}

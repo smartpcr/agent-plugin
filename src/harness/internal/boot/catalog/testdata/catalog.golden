@@ -28,6 +28,9 @@ human.interactions        A17   -                         human.interactions    
 human.secrets             A17   file.Config               secret.store                                     -     all
 llm.claude-code           A04   builtin.ClaudeCodeConfig  -                                                -     all
 llm.deepseek              A04   builtin.DeepSeekConfig    -                                                -     all
+llm.gemini                A04   builtin.KeyedConfig       -                                                -     all
+llm.openai-chat           A04   builtin.KeyedConfig       -                                                -     all
+llm.openai-responses      A04   builtin.KeyedConfig       -                                                -     all
 llm.replay                A04   replay.Config             -                                                -     all
 llm.runtime               A04   -                         llm.runtime                                      -     all
 permission.presets        A17   permission.Config         permission.presets                               -     all
