@@ -434,6 +434,9 @@ func InitializeScenario_core_session_and_context_parity_proxy_egress_census_and_
 		if s.cancel != nil {
 			s.cancel()
 		}
+		if s.client != nil && s.svc != nil {
+			s.svc.Release(s.client)
+		}
 		if s.svc != nil {
 			s.svc.CloseIdleConnections()
 		}
