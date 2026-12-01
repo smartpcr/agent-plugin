@@ -974,44 +974,47 @@ storyId: "harness:DSH-M4"
 ## Stage 9.3: Known Limit Rows of Tools Sessions and Execution
 
 ### Implementation Steps
-- [ ] 47.1..47.4 copy the register rows of tools (6), llm (3), store (5) and views (4) from `docs/harness/debt/carried-core.md` into `trace/fragments/K1.jsonl` and page text under `docs/harness/limits/` (C160); for 47.1 confirm the detached tool result says "outcome unknown" and add a local test asserting that text.
-- [ ] 47.5 fs (8) and 47.6 exec (21) rows; confirm the text tools refuse non-UTF-8 with a message saying so, and that the jobs and terminals limit ("they end with the host") appears in `dsh job list` help; add a local test per surface.
-- [ ] 47.7 sandbox (12) and 47.8 ptc (8) rows; confirm `dsh sandbox status` reports `partial` and lists each exposure on the running machine; macOS-only rows name the return stage.
-- [ ] Verify each row against the built product (M4-C-21): run the release-candidate binary on one Linux machine, record one observation per row (run id, command, observed text) in the `evidence/DH-S-47.md` table with page anchor, product surface and asserting test; a row that proves wrong is sent back to its area specification, not edited here.
+- [ ] Define the S47 publication set once, in `tools/harness-trace` (C160): every row of the merged `docs/harness/trace/ledger.jsonl` with `stage: DH-S-47` (audited 2026-11-30: 178 rows = 45 platform limits + 133 scope boundaries, matching the impl.md baseline; 177 come from `trace/fragments/K1.jsonl` and 1, `UP-DEBT-found.Q3.1`, from `trace/fragments/Q3.jsonl`), plus the fixed D-7 inclusion list of 9.4; the per-area counts below are the ledger's, not impl.md's first-review counts (impl.md DH-S-47: "the exit-evidence table lists every unit ID as the ledger holds it"); the evidence record states the per-area deltas (views 5 not 4, execution 20 not 21, sandbox 14 not 12, mcp 19 not 17, host 2 not 3; total unchanged at 178).
+- [ ] Add a `platform` column to every publication row, taken from the register's section 6 "Platform or third party" column (`linux`, `windows`, `macos`, `linux+windows`, or `any` for Go-runtime limits and all scope boundaries); write it into the page text and the exit table.
+- [ ] 47.1..47.4 page text for tools (6), llm (3), session store (5) and session views (5) under `docs/harness/limits/` (C160); confirm the detached tool result says "outcome unknown" and add a local test asserting that text.
+- [ ] 47.5 filesystem (8) and 47.6 execution (20); confirm the text tools refuse non-UTF-8 with a message saying so, and that "jobs and terminals end with the host" appears in `dsh job list` help; add a local test per surface.
+- [ ] 47.7 sandbox and SSH (14, including `UP-DEBT-found.Q3.1`: `dsh sandbox status` prints the unaudited statement of DH-ADR-SANDBOX-11) and 47.8 ptc (8); confirm `dsh sandbox status` reports `partial` and lists each exposure on the running machine.
+- [ ] Verify each row against the built product on its own platform (M4-C-21): `any`/`linux` rows on the WSL lane with the release candidate; `windows` rows on the Windows host, or by citing an existing DH-S-32/DH-S-39 Windows run id whose recorded output shows the same behaviour; `linux+windows` rows on both; `macos` rows recorded `not run (macos-return-stage)` with page text only (D-2). Each observation records run id, platform, command and observed text in `evidence/DH-S-47.md`; a row that proves wrong is sent back to its area specification, not edited here.
 
 ### Dependencies
 - phase-signed-release-and-known-limits/stage-signed-release-pipeline-and-operator-lifecycle
 
 ### Test Scenarios
-- [ ] Scenario: Row counts per group -- Given `K1.jsonl`, When rows are counted per group for 47.1..47.8, Then the counts are 6, 3, 5, 4, 8, 21, 12, 8 [proof: golden; deps: committed `trace/fragments/K1.jsonl`]
-- [ ] Scenario: Every row cites a resolvable source -- Given the committed fragment and repository tree, When the validator runs, Then every row has an id, a group, page text and a source reference that resolves to an existing heading in `docs/harness/` [proof: golden; deps: committed fragment and docs tree]
+- [ ] Scenario: Publication set equals the ledger -- Given the committed `ledger.jsonl`, When the publication-set builder runs, Then it yields 178 DH-S-47 rows (45 platform limits, 133 scope boundaries) plus the 2 D-7 rows, includes `UP-DEBT-found.Q3.1`, and the per-area counts for 47.1..47.8 are 6, 3, 5, 5, 8, 20, 14, 8 [proof: golden; deps: committed `docs/harness/trace/ledger.jsonl` and fragments]
+- [ ] Scenario: Builder reads the merged ledger, not one fragment -- Given an injected ledger slice where one DH-S-47 row comes from a non-K1 fragment, When the builder runs, Then that row is in the set; a builder fed only K1 rows reports one row short [proof: in-process; deps: none -- ledger rows injected]
+- [ ] Scenario: Observation platform matches the row -- Given a copy of the exit table in `t.TempDir()` where a `windows` row cites only a WSL run id and a `macos` row cites a run, When the closure check runs, Then it fails naming both rows; with the Windows row citing a Windows run id (new or reused from DH-S-39) and the macOS row reading `not run (macos-return-stage)`, it passes [proof: service:tempfs; deps: `t.TempDir()` exit-table copies]
 - [ ] Scenario: Product states the limit -- Given a detached fake tool that ignores cancellation and a Latin-1 file in `t.TempDir()`, When the tool is cancelled and `read_file` opens the file, Then the tool result contains "outcome unknown" and the read fails with the UTF-8-only message [proof: service:tempfs; deps: `t.TempDir()` fixture files]
-- [ ] Scenario: Sandbox status shows partial on the running machine -- Given the release candidate on the WSL lane, When `dsh sandbox status` runs, Then it prints `partial` and one line per exposure listed on the 47.7 page [proof: service:linux-wsl; deps: `wsl.sh` lane with bwrap installed]
+- [ ] Scenario: Sandbox status shows partial and the unaudited statement -- Given the release candidate on the WSL lane and on the Windows host, When `dsh sandbox status` runs, Then each prints `partial`, one line per exposure listed on the 47.7 page for that platform, and the DH-ADR-SANDBOX-11 statement [proof: service:linux-wsl; deps: `wsl.sh` lane with bwrap installed and `service:windows-host` on `win.ps1`]
 
 ## Stage 9.4: Known Limit Rows of Delegation Context and Connectors
 
 ### Implementation Steps
-- [ ] 47.9 subagent (26) and 47.10 jobs, schedules, goals and plan mode (13) rows.
-- [ ] 47.11 context, compaction and skills (30) rows.
-- [ ] 47.12 mcp (17), 47.13 documents (3), 47.14 interaction (16) and 47.15 host (3) rows; confirm each document tool reports `unavailable` with the missing program's name and the permissions page names the design.md section 6 gaps present on this machine; add a local test per surface.
-- [ ] D-7 reconciliation (M4-C-24): search the register for `UP-DEBT-limit.packages.llm.llm-deepseek-account.4` (reasoning-effort levels not read from the vendor listing; no effort selector exposed) and `protocol.ts:245` (vendor business error codes surface as the generic provider error); add a row only for an id not already present, and write the reconciled total (178 plus 0, 1 or 2) into `evidence/DH-S-47.md`.
-- [ ] Verify each row against the built product as in 9.3 (M4-C-21), including both D-7 rows: no effort selector in the composer, and a vendor business code returns the generic provider error.
+- [ ] 47.9 subagents and teams (26) and 47.10 jobs, schedules, goals and plan mode (13) page text.
+- [ ] 47.11 context, compaction and skills (30) page text.
+- [ ] 47.12 mcp, language servers, web and connectors (19), 47.13 documents (3), 47.14 interactions and credentials (16) and 47.15 host and telemetry (2); confirm each document tool reports `unavailable` with the missing program's name and the permissions page names the design.md section 6 gaps present on this machine; add a local test per surface.
+- [ ] D-7 inclusion (M4-C-24): both ids already exist in the ledger with `stage: DH-S-35`, `class: unresolved` (`UP-DEBT-limit.packages.llm.llm-deepseek-account.4` in `K1.jsonl` line 8: reasoning-effort levels not read from the vendor listing, so no effort selector is exposed; `UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245` line 187: vendor business error codes surface as the generic provider error with the numeric code). Do not add new rows and do not change their ledger stage (DH-S-35 keeps them as unresolved); add them by id to a fixed `d7Units` list in the publication-set builder, published under a "Vendor contract gaps (D-7)" group. Record the publication total 178 + 2 = 180 in `evidence/DH-S-47.md`.
+- [ ] Verify each row against the built product with the 9.3 platform rule (M4-C-21), including both D-7 rows: no effort selector in the composer, and a vendor business code returns the generic provider error carrying the code.
 
 ### Dependencies
 - phase-signed-release-and-known-limits/stage-signed-release-pipeline-and-operator-lifecycle
 
 ### Test Scenarios
-- [ ] Scenario: Row counts per group -- Given `K1.jsonl`, When rows are counted for 47.9..47.15, Then the counts are 26, 13, 30, 17, 3, 16, 3 [proof: golden; deps: committed `trace/fragments/K1.jsonl`]
-- [ ] Scenario: D-7 rows present once with correct descriptions -- Given the committed fragment and evidence record, When the reconciliation check runs, Then `llm-deepseek-account.4` appears exactly once describing reasoning-effort listing fields, `protocol.ts:245` appears exactly once describing vendor business error codes, no id repeats, and the row count equals the recorded reconciled total [proof: golden; deps: committed `K1.jsonl` and `evidence/DH-S-47.md`]
-- [ ] Scenario: Vendor business code surfaces as the generic error -- Given a fake vendor endpoint on loopback returning HTTP 200 with business code `40001`, When a turn calls the provider, Then the turn ends with the generic provider error and no code-specific text [proof: service:loopback-http; deps: `httptest.Server` fake vendor]
+- [ ] Scenario: Per-area counts from the ledger -- Given the committed ledger, When the builder counts 47.9..47.15, Then the counts are 26, 13, 30, 19, 3, 16, 2 [proof: golden; deps: committed `docs/harness/trace/ledger.jsonl`]
+- [ ] Scenario: D-7 rows are members of the publication set exactly once -- Given the committed ledger, When the publication set is built, Then both D-7 ids are members (not merely present in the ledger), each appears once, the ledger still records them `stage: DH-S-35`, the set has 180 unique ids, and their page descriptions are reasoning-effort listing fields and vendor business error codes respectively [proof: golden; deps: committed ledger and generated set listing `testdata/limits/set.golden`]
+- [ ] Scenario: Vendor business code surfaces as the generic error -- Given a fake vendor endpoint on loopback returning HTTP 200 with business code `40001`, When a turn calls the provider, Then the turn ends with the generic provider error showing `40001` and no code-specific text [proof: service:loopback-http; deps: `httptest.Server` fake vendor]
 - [ ] Scenario: Missing program named -- Given a PATH seam without `soffice`, When the document tool runs, Then it reports `unavailable` naming `soffice` [proof: in-process; deps: none -- PATH injected]
 
 ## Stage 9.5: Known Limits Pages Publication
 
 ### Implementation Steps
-- [ ] 47.16 DH-D-TOOLCHAIN-10 (C160): generate the known-limits pages from `K1.jsonl` into the site.
+- [ ] 47.16 DH-D-TOOLCHAIN-10 (C160): generate the known-limits pages from the S47 publication set (not from `K1.jsonl` alone, which would miss `UP-DEBT-found.Q3.1`) into the site.
 - [ ] Redeploy GitHub Pages (second deployment, M4-DOD-4/-5) and record the URL and deployed commit in `evidence/DH-S-47.md`.
-- [ ] Run `tools/harness-trace` link check: every row whose stage is DH-S-47 resolves to a page anchor and the resolved count equals the reconciled total recorded in 9.4; complete the exit table (unit id, page, product surface, asserting test, observation run id); manual check of one observed limit per step; set DH-S-47 `built`.
+- [ ] Run `tools/harness-trace` link check over the publication set: all 180 ids resolve to a page anchor; complete the exit table (unit id, platform, page, product surface, asserting test, observation run id or `not run (macos-return-stage)`); manual check of one observed limit per step; set DH-S-47 `built`.
 
 ### Dependencies
 - phase-signed-release-and-known-limits/stage-catalogues-operator-guide-and-documentation-website
@@ -1020,9 +1023,9 @@ storyId: "harness:DSH-M4"
 - phase-signed-release-and-known-limits/stage-known-limit-rows-of-delegation-context-and-connectors
 
 ### Test Scenarios
-- [ ] Scenario: Every row has a page -- Given `K1.jsonl`, the generated pages and the recorded reconciled total, When the `harness-trace` link check runs, Then the resolved count equals the recorded total and zero rows are missing; removing one page anchor makes it fail naming that unit id [proof: golden; deps: committed fragment, generated pages and evidence record]
-- [ ] Scenario: Every row was observed -- Given the committed exit table, When the closure check runs, Then each row has a page anchor and an observation run id, and each row with a product surface names an asserting test that exists in the repository [proof: golden; deps: committed `evidence/DH-S-47.md`]
-- [ ] Scenario: Pages live -- Given the redeployed site, When the known-limits index is fetched, Then it returns 200 and lists every group [proof: service:website-host; deps: GitHub Pages, preflight HEAD request]
+- [ ] Scenario: Every publication row has a page -- Given the committed ledger, the generated pages and the recorded total 180, When the `harness-trace` link check runs, Then 180 ids resolve and zero are missing; removing the `UP-DEBT-found.Q3.1` anchor makes it fail naming that id [proof: golden; deps: committed ledger, generated pages and evidence record]
+- [ ] Scenario: Every row was observed on its platform -- Given the committed exit table, When the closure check runs, Then each of the 180 rows has a page anchor and either a run id from its own platform or `not run (macos-return-stage)` for a `macos` row, and each row with a product surface names an asserting test that exists in the repository [proof: golden; deps: committed `evidence/DH-S-47.md`]
+- [ ] Scenario: Pages live -- Given the redeployed site, When the known-limits index is fetched, Then it returns 200 and lists every area group and the D-7 group [proof: service:website-host; deps: GitHub Pages, preflight HEAD request]
 
 # Phase 10: UI and Release Candidate Acceptance
 
