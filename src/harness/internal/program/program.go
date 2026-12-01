@@ -2,7 +2,9 @@
 // ptc-workflow.md): the script-calling mode of a preset. Mounted, it lets the
 // configured hosting tools mint a call token (tools.Service.AllowScriptCalls) and
 // registers one prompt section, program, that teaches the model the tool command
-// line. Unmounted, neither exists, so the token and the text cannot disagree.
+// line. Unmounted, neither exists, so the token and the text cannot disagree;
+// mounted without a tool endpoint (tools.endpoint), no token can be minted and
+// the section is empty too.
 //
 // The section's text is Contract, a pure function of the command's usage text,
 // the endpoint bounds in force, the script-reachable tools of the step and the
@@ -89,6 +91,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	example := cfg.Example == nil || *cfg.Example
 	_, err = ps.Section(ctx, prompt.Section{Name: SectionName, Order: prompt.OrderTools, Literal: true,
 		Func: func(in prompt.Input) (string, error) {
+			// No tool endpoint seat: every ScriptEnv fails, so teach nothing.
+			if svc.EndpointDir() == "" {
+				return "", nil
+			}
 			return Contract(FactsOf(in.View, hosts, svc.ScriptLimits(), example)), nil
 		}})
 	return err
