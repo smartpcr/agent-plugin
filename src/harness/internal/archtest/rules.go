@@ -222,11 +222,12 @@ const (
 )
 
 // foreignProtocols fails every harness package but a protocol's owner that
-// directly imports a package of that protocol's module (M4 rule 1).
+// directly imports a package of that protocol's module, from its build or its
+// _test.go files: a test-side client is not an exception (M4 rule 1).
 func foreignProtocols() func([]Package) []string {
 	var checks []func([]Package) []string
 	for _, fp := range ForeignProtocols {
-		checks = append(checks, onlyImporter(fp.Module, fp.Owner))
+		checks = append(checks, onlyImporterWithTests(fp.Module, fp.Owner))
 	}
 	return allOf(checks...)
 }
@@ -346,7 +347,8 @@ func onlyImporter(module, owner string) func([]Package) []string {
 }
 
 // onlyImporterWithTests is onlyImporter that also fails the imports of every
-// other package's _test.go files: a test is not an exception to rule 9.
+// other package's _test.go files: a test is not an exception to rule 9, rule 1
+// or M4 rule 1.
 func onlyImporterWithTests(module, owner string) func([]Package) []string {
 	reportBuild := onlyImporter(module, owner)
 	return func(pkgs []Package) []string {
