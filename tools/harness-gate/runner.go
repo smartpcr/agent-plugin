@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -49,6 +50,20 @@ func Run(ctx context.Context, w io.Writer, gates []Gate) []Result {
 	}
 	fmt.Fprintf(w, "harness-gate: PASSED all %d gates\n", len(gates))
 	return results
+}
+
+// GatesThrough returns the gates of the fixed list from the first up to and
+// including the one named last, in their order (harness-gate --through). An unknown
+// name is an error that lists the gate names.
+func GatesThrough(gates []Gate, last string) ([]Gate, error) {
+	names := make([]string, 0, len(gates))
+	for i, g := range gates {
+		if g.Name == last {
+			return gates[:i+1], nil
+		}
+		names = append(names, g.Name)
+	}
+	return nil, fmt.Errorf("--through %q: no such gate; the gates are %s", last, strings.Join(names, ", "))
 }
 
 // ExitCode is the process exit status for results: 0 when every gate passed, 1
