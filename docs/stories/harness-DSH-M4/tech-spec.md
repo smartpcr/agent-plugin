@@ -83,7 +83,7 @@ a feature is switched on **only on the platforms where its scenarios passed**.
 ### 1.3 Why it is hard
 
 1. **Breadth.** 225 numbered steps across 26 stages, 170 P1 deliverables, 101
-   scenario runs in three acceptance stages (17 + 44 + 40) plus 22 guarded runs
+   scenario runs in three acceptance stages (17 + 44 + 40) plus 23 guarded runs
    inside ten build stages, and 178 published known-limit rows. M1 (about 106 steps, no scenario runs)
    was itself a 13-point story whose top risk was size (M4-R-1).
 2. **Evidence lives outside the gate.** The gate host has no services and no keys
@@ -216,7 +216,7 @@ lists the guarded batch step and its scenarios. "H" lists held-open items closed
 | DH-S-32 | Acceptance of the core at parity | 11 | acceptance | Paired builds built and guarded passed; S17, S18, **S22 closed**; E1, E2 (Linux), E5 | -- | -- |
 | DH-S-33 | MCP servers and web access | 6 | build | S23, S13, S10; real MCP servers; a proxy | -- | -- (pulls forward `TOOLS-6`, 33.3) |
 | DH-S-34 | Plugin processes | 9 | build | S33, S25, S23; a conforming local test plugin (DH-ADR-13) | 34.9 `BOOT-3` | close H-9, H-12 (34.8) |
-| DH-S-35 | Keychain, vendor account and vendor services | 7 | build | S34, S33, S23; S21 for 35.7; a vendor account; a recording collector | 35.7 `STORE-5`, `HUMAN-3`, `LLM-6` | open H-15 (`HUMAN-10`) |
+| DH-S-35 | Keychain, vendor account and vendor services | 7 | build | S34, S33, S23; S21 for 35.7; a vendor account; a recording collector | 35.7 `STORE-5`, `HUMAN-3`, `LLM-6`, `STORE-1` (feedback form, M4-I-7) | open H-15 (`HUMAN-10`) |
 | DH-S-36 | Office documents | 5 | build | S25, S23, S13; LibreOffice per platform | -- | close H-11 (36.5) |
 | DH-S-37 | ACP, the Python SDK and the protocol reference | 8 | build | S33, S15, S16, S26; an ACP client; Python | -- | -- |
 | DH-S-38 | Admin commands and the cleanup watchdog | 4 | build | S34, S28; S21 for 38.4 | 38.4 `CLI-4` | -- (pulls forward `CORDIS-10` in `src/go`, 38.1) |
@@ -231,7 +231,7 @@ lists the guarded batch step and its scenarios. "H" lists held-open items closed
 | DH-S-47 | Known limits and scope boundaries of the core areas | 16 | release | S46 built; **S32 and S39 closed** | -- | -- |
 | DH-S-48 | Acceptance of the UI at parity, and of the release candidate | 15 | acceptance | S46, S47 built; guarded of S42, S43, S46 passed; S39 closed; E1, E2, E5, E7; clean macOS and Windows machines; reference runner | -- | -- |
 
-Totals: 26 stages, 225 steps, 22 guarded scenario runs in ten build stages, 101
+Totals: 26 stages, 225 steps, 23 guarded scenario runs in ten build stages, 101
 acceptance scenario runs (17 in DH-S-32, 44 in DH-S-39, 40 in DH-S-48), twelve
 held-open items closed (H-1..H-6, H-8..H-12, H-22) and five opened (H-15, H-16,
 H-17, H-18, H-20).
@@ -285,8 +285,8 @@ DH-S-46 and DH-S-47 before DH-S-48.
 | ID | Criterion |
 |---|---|
 | M4-DOD-1 | Every step of DH-S-23..DH-S-48 is ticked with its commit, its `manual` check recorded (EV-3) |
-| M4-DOD-2 | Every build stage is **built**: local tests in the gate pass on both gate lanes; its guarded batch passed in the build stage (sec. 3.2) |
-| M4-DOD-3 | DH-S-32, DH-S-39 and DH-S-48 are **closed**: every listed scenario passed in its environment, or is reported "not run" with the reason and its feature stays disabled (EV-4) |
+| M4-DOD-2 | Every build stage is **built**: its TC rows are green on both gate lanes; its guarded batch passed in the build stage (sec. 3.2); and, for every UI step of DH-S-40..DH-S-45 (and any step whose TC row has a browser half), the `browser-lane` half is green as well -- a UI step closes only when its gate half and its browser-lane half are both green, and the browser-lane half is never satisfied on the gate or by the stub browser (architecture.md TEC-1, TEC-5 rule 7; F17) |
+| M4-DOD-3 | DH-S-32, DH-S-39 and DH-S-48 are **closed** only when every scenario in their impl.md sec. 7.5 lists has a `ClosureRecord` with `result=pass` on each required OS (architecture.md F17). A scenario that failed, failed preflight or was not run keeps its stage **open**; disabling the feature it proves does not close the stage, and no scenario is removed from a list without an explicit, recorded owner decision (EV-4, DC-2). macOS rows recorded `out of scope (macos-return-stage)` are not required OS rows while that decision stands (M4-C-3) |
 | M4-DOD-4 | DH-S-46: a signed candidate exists for each target, verified on a clean machine; the website is published; install, reinstall-upgrade and uninstall are proven by `DH-E-ELECTRONBUILDER-2` |
 | M4-DOD-5 | DH-S-47: 178 rows (45 platform limits, 133 scope boundaries) published through DH-D-TOOLCHAIN-10, each checked against the built product |
 | M4-DOD-6 | The held-open register shows H-1..H-6, H-8..H-12 and H-22 closed and H-15..H-18, H-20 open with no reachable control (INV-14) |
@@ -308,8 +308,8 @@ only what each venue may prove.
 | Venue | Runs | May prove | May never prove |
 |---|---|---|---|
 | `gate` | Every commit, both gate lanes (Windows native, Linux under WSL; `platforms-windows-wsl`), `-race -shuffle=on -count=1`, 85% per package | Local tests: unit, composition through the real loader, golden, keyless replay (EV-1) | A real model, a real OS variant other than the two lanes, a browser other than the lane's, an external program |
-| `browser-lane` | `harness-browser-lane.yml` against the built host | UI behaviour in one Chromium-family browser as a regression signal | A DH-S-48 scenario (those run in E5 on the signed candidate); Chromium is never a gate dependency (M3-C-15) |
-| `guarded` | Inside the build stage, on scratch homes, repositories and test accounts (impl.md sec. 7.4) | The 22 guarded scenarios of sec. 3.2 | Anything outside the batch's list |
+| `browser-lane` | `harness-browser-lane.yml` against the built host | The browser half of a UI step's TC row, in one Chromium-family browser. It is a **required check** for closing each UI step of DH-S-40..DH-S-45 (TEC-5 rule 7), never a gate row | A DH-S-48 scenario (those run in E5 on the signed candidate); Chromium is never a gate dependency (M3-C-15) |
+| `guarded` | Inside the build stage, on scratch homes, repositories and test accounts (impl.md sec. 7.4) | The 23 guarded scenarios of sec. 3.2 | Anything outside the batch's list |
 | `acceptance` | DH-S-32, DH-S-39, DH-S-48 runs started from `harness-scenarios.yml` or a tester's shell with `DSH_REQUIRE_SCENARIOS` set | The 101 listed scenarios | A scenario not listed for that stage |
 
 ### 4.2 Scenario runs and environments
@@ -317,8 +317,8 @@ only what each venue may prove.
 | Stage | Scenarios | Environments (impl.md sec. 7.1) | OS coverage required by impl.md | OS coverage the owner decisions allow |
 |---|---|---|---|---|
 | DH-S-32 | 17: `DH-E-LLM-2`, `-4`; `DH-E-VIEW-3`; `DH-E-CONTEXT-1`, `-3`, `-4`, `-5`; `DH-E-UTIL-4`; `DH-E-PTC-1`, `-5`; `DH-E-UICONV-5`; `DH-E-JOBS-3`, `-4`; `DH-E-SUBAGENT-1`, `-2`, `-3`, `-6` | E1, E2 (Linux), E5 for two steps | Linux | Linux under WSL plus hosted Linux |
-| DH-S-39 | 44 (impl.md sec. 7.5 row DH-S-39): ACPSDK, BOOT-4, BUNDLE-5, CLI-3, CONNECT-1/5/6/7, EXEC-2..8, EXT-1/2/4, HOST-7/8/9/11, JOBS-1, MEDIA-1..3, PTC-2..4, PYSDK-1..3, SANDBOX-2/3/5, SDK-2/3, STORAGE-3, TOOLS-2..4, UICONV-4, UTIL-1/2 | E1..E7 | Linux variants, macOS, Windows | Linux variants and Windows; macOS not run (M4-C-3) |
-| DH-S-48 | 40 (impl.md sec. 7.5 row DH-S-48): API-3..5, BUNDLE-1/2/4, ELECTRONBUILDER-1, EXEC-9, FS-6, GOUISTACK-3/4, HOST-6, JOBS-5/6, LEXICAL-1, LLM-5, UICHAT-1..4, UICONV-2/3/6/7, UICORE-4, UIKIT-3, UISET-6, UISIDE-2/3/5, UIWORK-1/3/4/5, UTIL-3, VIEW-6, WEBAPP-1/2/4/6 | E1, E2, E5, E7; clean macOS and Windows machines; reference runner | Chromium-family, Firefox, Safari; clean macOS and Windows | Chromium-family and Firefox on Windows and Linux; Safari not run (M4-C-3) |
+| DH-S-39 | 44 (impl.md sec. 7.5 row DH-S-39): ACPSDK, BOOT-4, BUNDLE-5, CLI-3, CONNECT-1/5/6/7, EXEC-2..8, EXT-1/2/4, HOST-7/8/9/11, JOBS-1, MEDIA-1..3, PTC-2..4, PYSDK-1..3, SANDBOX-2/3/5, SDK-2/3, STORAGE-3, TOOLS-2..4, UICONV-4, UTIL-1/2 | E1..E7 | Linux variants, macOS, Windows | Linux variants and Windows; macOS rows `out of scope (macos-return-stage)` (M4-C-3) |
+| DH-S-48 | 40 (impl.md sec. 7.5 row DH-S-48): API-3..5, BUNDLE-1/2/4, ELECTRONBUILDER-1, EXEC-9, FS-6, GOUISTACK-3/4, HOST-6, JOBS-5/6, LEXICAL-1, LLM-5, UICHAT-1..4, UICONV-2/3/6/7, UICORE-4, UIKIT-3, UISET-6, UISIDE-2/3/5, UIWORK-1/3/4/5, UTIL-3, VIEW-6, WEBAPP-1/2/4/6 | E1, E2, E5, E7; clean macOS and Windows machines; reference runner | Chromium-family, Firefox, Safari; clean macOS and Windows | Chromium-family and Firefox on Windows and Linux; macOS and Safari rows `out of scope (macos-return-stage)` (M4-C-3) |
 
 E3 (SSH) is needed by guarded 28.3 and the remote steps of DH-S-39 although impl.md
 sec. 7.1 lists only stage 38 for it (M4-I-3). E6 (vendor account, keychain,
@@ -328,17 +328,17 @@ recording collector, TLS proxy) is needed by 35.7 and DH-S-39.
 
 These are written and reviewed in M4 (EV-4). All but the last row run after M4 and
 stay open; their features stay disabled at the M4 release. The last row runs inside
-M4 but outside its authoring stage.
+M4 (guarded 35.7) but outside its authoring stage, and is required for DH-S-35 to be
+built.
 
 | Scenario | Authored in | Runs in |
 |---|---|---|
-| `DH-E-SUBAGENT-2` | DH-S-29 | DH-S-58 (impl.md S29 text; but listed in 32.9 -- M4-I-4) |
 | `DH-E-SUBAGENT-7` | DH-S-29 | step 54.7 |
 | `DH-E-CONNECT-2`, `DH-E-UISET-2`, `DH-E-UIWORK-2`, `DH-E-UISIDE-4` | DH-S-33, -43, -44, -42 | DH-S-58 |
 | `DH-E-CONNECT-3`, `DH-E-EXT-3`, `DH-E-UISET-5` | DH-S-33, -34, -43 | step 52.14 |
 | `DH-E-HUMAN-4` | DH-S-35 | DH-S-51 |
 | `DH-E-WEBAPP-3` | DH-S-45 | step 50.9 |
-| `DH-E-STORE-1` (feedback-component form) | DH-S-23 | DH-S-35 per impl.md S23 text, inside M4; absent from the sec. 7.5 index row of DH-S-35 (M4-I-7) |
+| `DH-E-STORE-1` (feedback-component form) | DH-S-23 | Guarded step 35.7, inside M4 (impl.md S23 text; M4-I-7). Counted in the S35 guarded batch of sec. 3.2 |
 
 ### 4.4 The M4 enabling rule
 
@@ -353,10 +353,10 @@ platform:
 | M4-DIS-2 | The host-status page's update path (DH-D-WEBAPP-5) | `DH-E-WEBAPP-3` runs at 50.9 | M5-L-2 |
 | M4-DIS-3 | Held-open P1 parts: DH-D-HUMAN-10 (H-15), DH-D-UISET-7 (H-16, H-17), DH-D-UIWORK-6 (H-18), DH-D-UISIDE-9 (H-20) | Their P2 halves are M5 | M5-L-3 |
 | M4-DIS-4 | P1 parts proven only together with P2 work: DH-D-HOST-4..6, DH-D-UISET-3, DH-D-HUMAN-10, DH-D-UIWORK-4, -6, -7 | `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2` run in DH-S-58 | M5-L-4 |
-| M4-DIS-5 | P2 features: model-attached plugin, `isolation: worktree`, `dsh update` | Not part of M4 | M5-L-5 |
-| M4-DIS-6 | DH-D-SUBAGENT-6 (P1) | `DH-E-SUBAGENT-7` (54.7) proves it; impl.md's M4 list omits it (M4-I-6) | M5-L-5 |
-| M4-DIS-7 | Every feature on macOS, and Safari-specific behaviour | No macOS or Safari run is recorded (M4-C-3) | Owner decision to return macOS |
-| M4-DIS-8 | Any feature whose M4 scenario is reported "not run" | EV-4 | Its scenario passing |
+| M4-DIS-5 | P2 features: model-attached plugin, `isolation: worktree` (DH-D-SUBAGENT-10, proven by `DH-E-SUBAGENT-7` at 54.7; ordinary delegation, DH-D-SUBAGENT-6, is not affected -- M4-I-6), `dsh update` | Not part of M4 | M5-L-5 |
+| M4-DIS-6 | Retired (iteration 2): DH-D-SUBAGENT-6 is **not** disabled at M4; see M4-I-6 | -- | -- |
+| M4-DIS-7 | Every feature on macOS, and Safari-specific behaviour | macOS and Safari rows are `out of scope (macos-return-stage)` (M4-C-3) | Owner decision to return macOS |
+| M4-DIS-8 | Not a disabling entry: failed or unrun M4 scenarios | A failed or unrun M4 scenario is **not** handled by disabling: it keeps its stage open (M4-DOD-3), and M4 is not reached | -- |
 
 "Disabled" means no reachable control in the CLI, the API or the UI, and the
 configuration key, if any, refuses to enable it with a message that names the
@@ -371,7 +371,7 @@ reason (INV-14). Senders stay off until the user opts in, whatever is enabled
 |---|---|---|
 | OOS-1 | Every stage from DH-S-49 onward: cloud sign-ins, external runtimes, browser and computer use, worktree isolation, hooks, inspector, live sharing, translation, importer, `dsh update`, S58 batch, S59 limits | M5 story (harness:DSH-M5) |
 | OOS-2 | Closing M3 step 22.12 and the M3 milestone | harness:DSH-M3; M4 waits for it (sec. 3.1) |
-| OOS-3 | Running the scenarios of sec. 4.3 | Their M5 stages |
+| OOS-3 | Running the scenarios of sec. 4.3 whose "Runs in" stage is DH-S-49 or later. `DH-E-STORE-1` (feedback form) is the exception: it runs in M4 at 35.7 | Their M5 stages |
 | OOS-4 | Closing H-15, H-16, H-17, H-18, H-20 | Steps 50.8 and 52.13 |
 | OOS-5 | P2 deliverables of M4 areas other than the three pulled forward (for example on-demand MCP tool disclosure in S33, the background form of workflows in S31, the session panel's P2 parts in S42) | M5 or later |
 | OOS-6 | macOS runs of any kind, while `macos-return-stage` stands (cross-compiling for macOS remains a gate, QG-8) | A future owner decision |
@@ -393,7 +393,7 @@ M1's NG-1..NG-12 hold unchanged; the M4-specific readings are:
 |---|---|---|---|
 | NG-M4-1 | Format or protocol compatibility with upstream | NG-1; DH-ADR-2 | No upstream session import (that is M5's importer), no upstream MCP/plugin manifest quirks beyond the area specs, no upstream config file reading |
 | NG-M4-2 | Parity on every path | impl.md sec. 3.3 "main paths" | P2 behaviour of M4 areas (OOS-5); parity is judged against the listed scenarios only |
-| NG-M4-3 | Release on a platform where nothing was proven | impl.md sec. 1.4 rule 7 | A "works on macOS" claim, a Safari claim, or an enabled feature with a "not run" scenario |
+| NG-M4-3 | Release on a platform where nothing was proven | impl.md sec. 1.4 rule 7 | A "works on macOS" claim, a Safari claim, or an enabled feature whose scenario has no pass record |
 | NG-M4-4 | A sandbox stronger than design.md sec. 6 claims | NG-10 | No claim of isolation beyond each backend's typed report; the harness stays stated unaudited |
 | NG-M4-5 | Embedding a script interpreter | NG-6; DH-ADR-8 | Workflows and programmatic tool calls run as separate supervised processes calling `dsh tool call` |
 | NG-M4-6 | Plugin or skill download | DH-ADR-13 | Plugins come from local directories the operator placed |
@@ -430,8 +430,8 @@ applies them with these specifics:
 |---|---|---|---|
 | M4-C-1 | Acceptance stages DH-S-32, -39, -48 are not scored before DH-S-22 is closed; build stages start by their own entry lines | impl.md entry lines; M3-DEC-1..7 | Stage evidence record cites the S22 closure commit |
 | M4-C-2 | `cmd/dsh` builds with `CGO_ENABLED=0` for Linux, macOS and Windows on amd64 and arm64, **including** pty and keychain (fact F-3); a module that needs cgo is rejected, not worked around | NG-4; INV-13; impl.md sec. 9.3 F-3 | QG-8 cross-compile gate; 27.x and 35.x build checks |
-| M4-C-3 | macOS is never recorded as pass or skip; every macOS step of 27.8, DH-S-39, 46.5 and Safari in DH-S-48 is recorded "not run: macos-return-stage", and the corresponding features are disabled on macOS in the enabling table | `macos-return-stage`; INV-15 | Evidence records; enabling table |
-| M4-C-4 | No model API key is stored, read from a file, or used by this repository's CI. E1 runs use the signed-in Claude Code or Copilot route; a key-authenticated provider (DH-S-23) is proven by keyless replay in the gate and by a key supplied at run time only on an owner-approved machine, never recorded | `models-signed-in-claude-copilot`; SP-11; EN-3 | Preflight; secret scan; Q `m4-provider-credentials` |
+| M4-C-3 | macOS is never recorded as pass or skip; every macOS step of 27.8, DH-S-39, 46.5 and Safari in DH-S-48 is recorded `out of scope (macos-return-stage)` (architecture.md TEC-5 rule 4) -- an exclusion, not an outstanding run -- and the corresponding features are disabled on macOS in the enabling table | `macos-return-stage`; INV-15 | Evidence records; enabling table |
+| M4-C-4 | No model API key is stored, read from a file, used by this repository's CI, or used by any scenario. E1 runs use the signed-in Claude Code or Copilot route (credential `claude-session` or `copilot-session`). A key-authenticated provider of DH-S-23 is proven in the gate by keyless replay only, which never counts as an acceptance pass (M4-C-20). A real-endpoint run with a key is permitted **only if** the owner answers Q `m4-provider-credentials` by changing the credential policy of decision `models-signed-in-claude-copilot`; approving a machine is not that decision. Until then, a listed scenario that needs a key has no pass record and its stage stays open (M4-DOD-3) | `models-signed-in-claude-copilot`; architecture.md TEC-5 rule 2; SP-11; EN-3 | Preflight; secret scan; e2e-scenarios.md credential column |
 | M4-C-5 | A guarded scenario runs on scratch homes, scratch repositories and test accounts only, with a before-and-after listing as exit evidence; its build stage cannot be built without it | impl.md sec. 7.4 | Evidence record of each guarded batch |
 | M4-C-6 | A feature is enabled at the M4 release only on platforms where every one of its scenarios passed; otherwise it has no reachable control (sec. 4.4) | impl.md sec. 1.4 rule 7, sec. 3.3; INV-14 | Enabling table; DH-S-48 checks on the candidate |
 | M4-C-7 | Held-open items H-15, H-16, H-17, H-18, H-20 ship with no reachable control and are listed open in the release notes | impl.md sec. 10.3; INV-14 | UI/CLI/API route scan in DH-S-48 |
@@ -447,7 +447,7 @@ applies them with these specifics:
 | M4-C-17 | Office features require an operator-installed LibreOffice at or above the minimum version; missing LibreOffice is a typed refusal, not a crash | DH-ADR-20 | `DH-E-MEDIA-*` |
 | M4-C-18 | The composer is a rich-text island; attachments are chips inside the text like mentions | DH-ADR-21 (owner decision 2026-11-19) | DH-S-41 tests; `DH-E-UICHAT-*` |
 | M4-C-19 | Each sandbox backend returns a typed denial report; the open debt `bash-sandbox.2` and `sandbox.3` is closed in S27, not carried | impl.md S27 debt list | S27 local tests; `DH-E-SANDBOX-2/3` |
-| M4-C-20 | Replay never passes a row that needs a real model; a "not run" scenario is never rewritten as replay | M3-C-6; EV-1 | Acceptance index review |
+| M4-C-20 | Replay never passes a row that needs a real model; a failed or unrun scenario is never rewritten as replay | M3-C-6; EV-1 | Acceptance index review |
 | M4-C-21 | DH-S-47 rows describe the built product: each row is checked against a run, not copied from the debt register | impl.md DH-S-47 | DH-S-47 evidence |
 | M4-C-22 | The gate stays 85% per package, no baseline, both lanes, on every M4 commit | QG-1..QG-4; DH-ADR-14 | `tools/harness-gate` |
 | M4-C-23 | Several processes may share one home; the lease rule (SP-9) covers schedules, jobs and the watchdog | DH-ADR-12; SP-9 | S30, S38 tests; 30.8 |
@@ -457,21 +457,21 @@ applies them with these specifics:
 ## 8. Identified risks
 
 L = likelihood, I = impact (High, Medium, Low). No response relaxes a gate or turns a
-"not run" into a pass. architecture.md R-01..R-10 cover design-level risks; these are
+failed or unrun scenario into a pass. architecture.md R-01..R-10 cover design-level risks; these are
 delivery and scope risks.
 
 | ID | Risk | L | I | Trigger | Mitigation (before) | Response (after) |
 |---|---|---|---|---|---|---|
-| M4-R-1 | **Size.** 225 steps, 170+3 deliverables, 123 scenario runs and 178 published rows in one 13-point story | H | H | Half the budget spent before DH-S-32 closes | Four parallel lanes (sec. 3.4); each stage closes on its own record | Split at the DH-S-39 / DH-S-40 boundary (Q `m4-story-split`); never mark a partial stage built |
+| M4-R-1 | **Size.** 225 steps, 170+3 deliverables, 124 scenario runs and 178 published rows in one 13-point story | H | H | Half the budget spent before DH-S-32 closes | Four parallel lanes (sec. 3.4); each stage closes on its own record | Split at the DH-S-39 / DH-S-40 boundary (Q `m4-story-split`); never mark a partial stage built |
 | M4-R-2 | **M3 never closes.** Step 22.12 stays open, so DH-S-32, -39, -48 cannot be scored | M | H | 22.12 still open when the core lane is built | Build stages proceed (M4-C-1); track 22.12 as a blocking dependency | Escalate to the owner; M4 is reported "built, not reached" |
 | M4-R-3 | **Signing and hosting undecided** (impl.md sec. 9.2) | H | H | DH-S-45 built with no certificate or host | Ask at story start (Q `m4-signing-hosting`); prepare the unsigned pipeline and website build | 46.5/46.6 stay open; M4 not reached; no unsigned "public" release |
-| M4-R-4 | **macOS scope conflict.** impl.md requires macOS runs; owner decision excludes macOS | H | M | Planning DH-S-39 or DH-S-48 | M4-C-3: record "not run", disable on macOS | If the owner returns macOS, add E2 macOS and Safari runs; nothing else changes |
-| M4-R-5 | **Real-model access without keys.** Key-authenticated providers of DH-S-23 cannot be exercised against a real endpoint | H | M | DH-S-32 `DH-E-LLM-2/-4` needs a second protocol | Keyless replay in the gate; signed-in routes for E1 (Q `m4-provider-credentials`) | Report the key-only protocols "not run" and keep those providers disabled |
+| M4-R-4 | **macOS scope conflict.** impl.md requires macOS runs; owner decision excludes macOS | H | M | Planning DH-S-39 or DH-S-48 | M4-C-3: record `out of scope (macos-return-stage)`, disable on macOS | If the owner returns macOS, add E2 macOS and Safari runs; nothing else changes |
+| M4-R-5 | **Real-model access without keys.** Key-authenticated providers of DH-S-23 cannot be exercised against a real endpoint | H | M | DH-S-32 `DH-E-LLM-2/-4` needs a second protocol | Keyless replay in the gate; signed-in routes for E1 (Q `m4-provider-credentials`) | DH-S-32 stays open until the owner answers `m4-provider-credentials`; no key is used before that answer |
 | M4-R-6 | **cgo creeps in** through pty or keychain modules (F-3) | M | H | A pinned module imports `C` | Choose pure-Go modules up front; cross-compile gate | Replace the module; never ship with cgo |
 | M4-R-7 | **Tool endpoint unreachable inside a backend** (F-4), breaking `dsh tool call` from confined scripts | M | H | `DH-E-SANDBOX-5` fails on a backend | Prove early in S26/S27 local tests per backend | Disable script tool calls on that backend; record a platform limit row |
 | M4-R-8 | **Sandbox weaker than claimed** on Windows (ACL) or a Linux variant | M | H | 27.9 or `DH-E-SANDBOX-2/3` shows an escape | Typed denial reports (M4-C-19); guarded 27.9 | Fail the stage; disable confinement claims on that platform; publish the limit |
 | M4-R-9 | **Third-party credential leak** (vendor account, SSH key, signing key) into a log, record or child env | M | H | Secret scan or redaction test hits | SP-11; secrets supplied at run time; per-run proxy certificate | Rotate; scrub the record; add a regression test |
-| M4-R-10 | **Environment availability** for E1..E7 (SSH host, vendor account, LibreOffice machines, ACP client, clean VMs, reference runner) | H | H | Preflight fails repeatedly | Inventory and request environments at story start using sec. 4.2 | Scenario "not run", feature disabled (M4-DIS-8); escalate which feature to defer |
+| M4-R-10 | **Environment availability** for E1..E7 (SSH host, vendor account, LibreOffice machines, ACP client, clean VMs, reference runner) | H | H | Preflight fails repeatedly | Inventory and request environments at story start using sec. 4.2 | Record `fail (preflight: <service>)` (TEC-5 rule 3); the stage stays open; escalate to the owner, who may only change a list by a recorded decision |
 | M4-R-11 | **Vendor contract unknowns** (F-8): effort field and business codes; debt `llm-deepseek-account.4`, `protocol.ts:245` have no deliverable yet (gap G-4) | M | M | S35 cannot specify the mapping | Raise G-4 to the owner before S35 (Q list) | Ship without effort selection; record a limit row |
 | M4-R-12 | **Browser engine differences** (import-map hash source, F-5; Safari model picker, Q3.3) | M | M | A DH-S-48 run fails in Firefox | Chromium lane as regression only; Firefox checklist early | Disable the affected control on that engine; publish the limit |
 | M4-R-13 | **Unconfirmed defaults surface late** (M4-C-10) and force a persisted-format change after release | M | H | A default is changed after S23's export or fork headers are written | Owner confirmation before each stage | Version the format; a later release migrates; never silently rewrite |
@@ -502,7 +502,7 @@ question is shared.
 | ID | Question | Why it matters |
 |---|---|---|
 | `m4-entry` | Do acceptance stages wait for M3's 22.12 (impl.md entry), or may M4 proceed as "following harness:DSH-M1"? | M4-C-1; whether M4 can be reached at all |
-| `m4-macos-scope` | Does `macos-return-stage` stand for M4, making every macOS and Safari row "not run" and macOS features disabled at the first public release? | M4-C-3; M4-DIS-7 |
+| `m4-macos-scope` | Does `macos-return-stage` stand for M4, making every macOS and Safari row `out of scope (macos-return-stage)` and macOS features disabled at the first public release? | M4-C-3; M4-DIS-7 |
 | `m4-provider-credentials` | How are key-authenticated providers (DH-S-23) and E1 runs proven when no API key may be used? | M4-C-4; `DH-E-LLM-2/-4` |
 | `m4-signing-hosting` | Who supplies code-signing certificates, key custody and website hosting? | M4-C-11; 46.5, 46.6 |
 | `m4-python-package-names` | What are the Python SDK package names? | M4-C-12; DH-S-37 |
@@ -518,10 +518,10 @@ question is shared.
 | M4-I-1 | The prompt says "following harness:DSH-M1"; impl.md entry lines need DH-S-22 closed (M3), which is not closed | Prompt; impl.md DH-S-32 and DH-S-39 entry; `[impl] DH-S-22 Record and M3 Closure (#383)` | Follow impl.md (M4-C-1); question `m4-entry` |
 | M4-I-2 | impl.md E1 says "The API key, as an environment variable"; decision `models-signed-in-claude-copilot` forbids keys | impl.md sec. 7.1 E1; M1 decisions.md | Follow the decision (M4-C-4) |
 | M4-I-3 | impl.md sec. 7.1 E3 (SSH) lists stage 38 only, but guarded 28.3 and DH-S-39 remote steps need it | impl.md sec. 7.1; DH-S-28 entry | Treat E3 as needed by 28, 38, 39 |
-| M4-I-4 | `DH-E-SUBAGENT-2` is listed in step 32.9 and in sec. 7.5's DH-S-32 row (17 scenarios), but the DH-S-29 text says it uses an SDK-child provider of DH-S-52 and runs in DH-S-58 | impl.md 32.9, sec. 7.5, DH-S-29 "Scenarios" | Report it "not run in DH-S-32: needs DH-S-52"; DH-S-32 closes with 16 of 17, SUBAGENT-2's feature stays disabled |
+| M4-I-4 | impl.md's DH-S-29 "Scenarios" prose says `DH-E-SUBAGENT-2` uses an SDK-child provider of DH-S-52 and runs in DH-S-58. Three sources disagree with it: step 32.9 and sec. 7.5's DH-S-32 row list it among the 17, and the scenario itself (subagent-team.md `DH-E-SUBAGENT-2`, "Given") uses "the in-process `subagent` tool (spawn provider only, so nothing beyond DH-D-SUBAGENT-4 is needed)" | impl.md DH-S-29 "Scenarios", step 32.9, sec. 7.5; areas/subagent-team.md sec. 9.2 | The area spec governs the scenario's needs: it has no S52 dependency, so it **runs and must pass in DH-S-32** (step 32.9; architecture.md TC-40..43). The S29 prose is treated as stale and reported to the owner as a pointer-line fix (DC-2) |
 | M4-I-5 | architecture.md counts "170 P1 + 3 pulled forward" including DH-D-CORDIS-10, whose priority is not verified as P2 | architecture.md sec. 1.1; impl.md 38.1 | Count it as pulled forward until the area spec says otherwise |
-| M4-I-6 | impl.md's M4 "still disabled" list omits DH-D-SUBAGENT-6 (P1), which only `DH-E-SUBAGENT-7` at 54.7 proves (also M5 tech-spec M5-Q-10, architecture.md I-4) | impl.md sec. 3.3; DH-S-54 step 54.7 | Disable it at M4 (M4-DIS-6) |
-| M4-I-7 | DH-S-23 says `DH-E-STORE-1` (feedback form) runs in DH-S-35, but sec. 7.5 lists `STORE-1` only under DH-S-16 and not under DH-S-35's guarded row | impl.md DH-S-23 "Scenarios"; sec. 7.5 | Run it in 35.7 alongside the listed three |
+| M4-I-6 | M5 tech-spec M5-Q-10 and M5-L-5 say DH-D-SUBAGENT-6 (the P1 delegation tools) is proven by `DH-E-SUBAGENT-7` at 54.7 and so should be disabled at M4. The area spec says otherwise: `DH-E-SUBAGENT-1` proves DH-D-SUBAGENT-4, -5 and -6 and runs in DH-S-32; `DH-E-SUBAGENT-7` proves DH-D-SUBAGENT-10, the P2 `isolation: worktree` option | M5 tech-spec sec. 2.3, sec. 8.3; areas/subagent-team.md `DH-E-SUBAGENT-1`, `DH-E-SUBAGENT-7`; architecture.md I-4 | Ordinary delegation (DH-D-SUBAGENT-6) is enabled once `DH-E-SUBAGENT-1` passes in DH-S-32. Only worktree isolation (DH-D-SUBAGENT-10) is disabled at M4 (M4-DIS-5). M5's documents should align |
+| M4-I-7 | DH-S-23 says `DH-E-STORE-1` (feedback form) runs in DH-S-35, but sec. 7.5 lists `STORE-1` only under DH-S-16 and not under DH-S-35's guarded row | impl.md DH-S-23 "Scenarios"; sec. 7.5 | Run it in 35.7 alongside the listed three; the S35 batch is four scenarios and the guarded total 23 (sec. 3.2); OOS-3 excludes it |
 | M4-I-8 | impl.md requires macOS runs (27.8 three OSes, DH-S-39, 46.5, Safari in DH-S-48); owner decision excludes macOS | impl.md; `macos-return-stage` | M4-C-3 |
 | M4-I-9 | `test/harness/acceptance-index.yaml` says `built-through: DH-S-11` while stages through DH-S-21 have code and per-stage workflows | acceptance-index.yaml line 49; `.github/workflows/e2e-dh-s-*` | Not changed by planning; DH-S-23 starts by checking its entry stages |
 
