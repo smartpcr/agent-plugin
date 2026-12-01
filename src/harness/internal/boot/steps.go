@@ -34,9 +34,19 @@ type Real struct{}
 
 var _ Steps = Real{}
 
-// Facts builds the launch facts from the request.
+// Facts builds the launch facts from the request. The operating system's proxy
+// setting is read here once, bounded, and frozen as the launch source "system",
+// below every other source (DH-D-UTIL-9); a request that carries one keeps it.
 func (Real) Facts(_ context.Context, s *State) error {
-	d, env, err := launch.Build(s.Options.Request)
+	req := s.Options.Request
+	if req.SystemProxy == nil {
+		read := s.Options.SystemProxy
+		if read == nil {
+			read = egress.ReadSystemProxy
+		}
+		req.SystemProxy, s.SystemProxy = egress.SystemProxyEnv(read)
+	}
+	d, env, err := launch.Build(req)
 	if err != nil {
 		return err
 	}
@@ -195,6 +205,9 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	}
 	if _, err := egress.LaunchKey.Provide(root, egress.Lookup(s.Env.Trusted().Func())); err != nil {
 		return err
+	}
+	for _, d := range s.SystemProxy {
+		root.Logger().Warnf("%s", d)
 	}
 	// The launch's home (session.store opens its database there) and what
 	// agent.presets resolves its declarations' children in: this tree's catalogue

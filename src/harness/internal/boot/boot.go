@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -82,6 +83,10 @@ type Options struct {
 	// host (web) launch's first Ctrl-C print the running work and stop only on a
 	// second press (DH-ADR-CLI-5).
 	Terminal bool
+	// SystemProxy reads the operating system's proxy setting in step 1, frozen in
+	// the launch environment as the source "system" (DH-D-UTIL-9) unless
+	// Request.SystemProxy is already set; nil is egress.ReadSystemProxy.
+	SystemProxy egress.SettingsReader
 
 	// onHost, set by Process, receives the live tree once the Tree step built it.
 	onHost func(Host)
@@ -108,6 +113,9 @@ type State struct {
 	// Facts
 	Data launch.Data
 	Env  *launch.Snapshot
+	// SystemProxy are the diagnostics of reading the system proxy setting, which
+	// the Tree step logs on the root.
+	SystemProxy []egress.Diagnostic
 	// Home
 	Home home.Layout
 	// Guards

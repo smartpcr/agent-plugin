@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -179,6 +181,51 @@ func TestSystemProxyParsers(t *testing.T) {
 	} {
 		if got := egress.ParseKDE(text); got.AutoConfig != auto || got.HTTP != "" {
 			t.Errorf("ParseKDE(%q) = %+v", text, got)
+		}
+	}
+}
+
+// The Linux reader: a missing kioslaverc is no proxy, while a configuration
+// directory that cannot be found (neither XDG_CONFIG_HOME nor HOME) or a file that
+// cannot be read is an error, so the launch reports it as unread.
+//
+//dsh:test DH-T-UTIL-21
+func TestLinuxDesktopReader(t *testing.T) {
+	cfg := func(dir string, err error) func() (string, error) {
+		return func() (string, error) { return dir, err }
+	}
+	files := func(m map[string]string, err error) func(string) ([]byte, error) {
+		return func(p string) ([]byte, error) {
+			if err != nil {
+				return nil, err
+			}
+			if s, ok := m[filepath.ToSlash(p)]; ok {
+				return []byte(s), nil
+			}
+			return nil, fs.ErrNotExist
+		}
+	}
+	kde := "[Proxy Settings]\nProxyType=1\nhttpsProxy=proxy.test:3128\n"
+	sp, err := egress.ReadKDEProxy(cfg("/c", nil), files(map[string]string{"/c/kioslaverc": kde}, nil))
+	if err != nil || sp.HTTPS != "proxy.test:3128" || sp.Source != "kde-kioslaverc" {
+		t.Errorf("kioslaverc: %+v, %v", sp, err)
+	}
+	if sp, err := egress.ReadKDEProxy(cfg("/c", nil), files(nil, nil)); err != nil || sp.HTTPS != "" || sp.AutoConfig != "" {
+		t.Errorf("no kioslaverc: %+v, %v; want no proxy and no error", sp, err)
+	}
+	noHome := errors.New("neither $XDG_CONFIG_HOME nor $HOME are defined")
+	denied := errors.New("permission denied")
+	for name, read := range map[string]egress.SettingsReader{
+		"no configuration directory": func(context.Context) (egress.SystemProxy, error) {
+			return egress.ReadKDEProxy(cfg("", noHome), files(nil, nil))
+		},
+		"unreadable file": func(context.Context) (egress.SystemProxy, error) {
+			return egress.ReadKDEProxy(cfg("/c", nil), files(nil, denied))
+		},
+	} {
+		names, diags := egress.SystemProxyEnv(read)
+		if len(names) != 0 || len(diags) != 1 || diags[0].Reason != egress.ReasonSystemProxyUnread {
+			t.Errorf("%s: names %v, diagnostics %v; want one %s", name, names, diags, egress.ReasonSystemProxyUnread)
 		}
 	}
 }

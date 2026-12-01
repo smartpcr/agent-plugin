@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -55,30 +57,33 @@ type SettingsReader func(ctx context.Context) (SystemProxy, error)
 // NoSystemProxy is a SettingsReader that finds nothing.
 func NoSystemProxy(context.Context) (SystemProxy, error) { return SystemProxy{}, nil }
 
-// systemNames are the proxy names the system source supplies, in upper case.
-var systemNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+// SystemProxyEnv calls read once, bounded by SystemReadBound, and returns the
+// setting as upper-case proxy names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY,
+// NO_PROXY): what boot freezes in step 1 as the launch source "system", below
+// every other source, so Resolve applies the same validation, bypass list and
+// ChildEnv overlay to it. A reader that fails or is slow, a PAC address, and a
+// value that is not a proxy address each yield one diagnostic and add nothing; a
+// diagnostic never quotes a value. A nil read is NoSystemProxy.
+func SystemProxyEnv(read SettingsReader) (map[string]string, []Diagnostic) {
+	if read == nil {
+		return nil, nil
+	}
+	sp, err := readBounded(read)
+	if err != nil {
+		return nil, []Diagnostic{{Reason: ReasonSystemProxyUnread, Name: "system", Message: err.Error() + "; no system proxy is used"}}
+	}
+	return sp.names()
+}
 
-// WithSystemProxy layers the operating system's proxy setting under env: it calls
-// read once, bounded by SystemReadBound, and returns a lookup in which every name
-// env sets (in either case) is env's, and a proxy name env leaves unset is the
-// system's, at the lowest precedence. The system source supplies the proxy names
-// only (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY), so Resolve applies the same
-// validation, bypass list and ChildEnv overlay to it. A reader that fails or is
-// slow, a PAC address, and a value that is not a proxy address each yield one
-// diagnostic and add nothing; a diagnostic never quotes a value. A nil read is
-// NoSystemProxy.
+// WithSystemProxy layers the operating system's proxy setting under env, for a
+// caller without a launch snapshot: a lookup in which every name env sets (in
+// either case) is env's, and a proxy name env leaves unset is the system's
+// (SystemProxyEnv), at the lowest precedence.
 func WithSystemProxy(env Lookup, read SettingsReader) (Lookup, []Diagnostic) {
 	if env == nil {
 		env = func(string) (string, bool) { return "", false }
 	}
-	if read == nil {
-		return env, nil
-	}
-	sp, err := readBounded(read)
-	if err != nil {
-		return env, []Diagnostic{{Reason: ReasonSystemProxyUnread, Name: "system", Message: err.Error() + "; no system proxy is used"}}
-	}
-	names, diags := sp.names()
+	names, diags := SystemProxyEnv(read)
 	if len(names) == 0 {
 		return env, diags
 	}
@@ -204,6 +209,25 @@ func ParseWinINET(enable uint32, server, override, autoConfig string) SystemProx
 		}
 	}
 	return sp
+}
+
+// readKDEProxy reads kioslaverc in the configuration directory configDir names
+// (ParseKDE). A missing file is no proxy; a configuration directory that cannot
+// be found (neither XDG_CONFIG_HOME nor HOME) or a file that cannot be read is an
+// error, which the launch reports as ReasonSystemProxyUnread.
+func readKDEProxy(configDir func() (string, error), readFile func(string) ([]byte, error)) (SystemProxy, error) {
+	dir, err := configDir()
+	if err != nil {
+		return SystemProxy{}, fmt.Errorf("the configuration directory: %w", err)
+	}
+	data, err := readFile(filepath.Join(dir, "kioslaverc"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return SystemProxy{}, nil
+	}
+	if err != nil {
+		return SystemProxy{}, err
+	}
+	return ParseKDE(string(data)), nil
 }
 
 // ParseKDE reads the [Proxy Settings] group of KDE's kioslaverc: ProxyType 1 is

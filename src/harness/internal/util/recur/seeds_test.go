@@ -18,3 +18,20 @@ func addParseSeeds(f *testing.F) {
 		f.Add(s, true)
 	}
 }
+
+// cronSeeds are the compiled-in seeds of FuzzParseCron: a fixed-hour rule in a
+// zone with clock changes, a wildcard-hour step, names and ranges with a step,
+// and a date that never comes.
+var cronSeeds = [][2]string{
+	{"30 2 * * *", "America/New_York"},
+	{"*/15 * * * *", "Australia/Lord_Howe"},
+	{"0 9-17/4 1,15 JAN-MAR mon-fri", "UTC"},
+	{"0 0 30 2 *", "UTC"},
+}
+
+// addCronSeeds registers each of cronSeeds with f.
+func addCronSeeds(f *testing.F) {
+	for _, s := range cronSeeds {
+		f.Add(s[0], s[1])
+	}
+}

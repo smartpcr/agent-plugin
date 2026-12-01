@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -256,8 +257,20 @@ func areaLocation(name string) bool {
 // none (exists is false); a wall time the zone repeats resolves to the earlier
 // instant. time.Date leaves both undefined.
 func Resolve(l LocalTime, loc *time.Location) (t time.Time, exists bool) {
-	if loc == nil || !l.Valid() {
+	all := ResolveAll(l, loc)
+	if len(all) == 0 {
 		return time.Time{}, false
+	}
+	return all[0], true
+}
+
+// ResolveAll is every instant whose wall time in loc is l, earliest first: none
+// for a wall time the zone skips, two for one it repeats. A rule that matches each
+// real minute against its own local fields (a wildcard-hour cron rule) fires at
+// each of them.
+func ResolveAll(l LocalTime, loc *time.Location) []time.Time {
+	if loc == nil || !l.Valid() {
+		return nil
 	}
 	guess := time.Date(l.Year, time.Month(l.Month), l.Day, l.Hour, l.Minute, l.Second, l.Millisecond*int(time.Millisecond), loc)
 	_, off := guess.Zone()
@@ -272,20 +285,16 @@ func Resolve(l LocalTime, loc *time.Location) (t time.Time, exists bool) {
 		offsets = append(offsets, o)
 	}
 	wall := l.utc()
-	found := false
+	var out []time.Time
 	for _, o := range offsets {
 		c := wall.Add(-time.Duration(o) * time.Second)
-		if Local(c, loc) != l {
+		if Local(c, loc) != l || slices.ContainsFunc(out, c.Equal) {
 			continue
 		}
-		if !found || c.Before(t) {
-			t, found = c, true
-		}
+		out = append(out, c.In(loc))
 	}
-	if !found {
-		return time.Time{}, false
-	}
-	return t.In(loc), true
+	slices.SortFunc(out, func(a, b time.Time) int { return a.Compare(b) })
+	return out
 }
 
 // Gap says what a rule does with a wall time its zone skips.
