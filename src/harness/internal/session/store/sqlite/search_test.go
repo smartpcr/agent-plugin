@@ -264,7 +264,7 @@ func TestSearchIndexFollowsForkDeleteRebuildAndUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	fw.Close(bg)
-	if got := hitKeys(mustSearch(t, s, search.Query{Text: "rollback"})); !slices.Equal(got, []string{"parent/0", "fork/0"}) {
+	if got := hitKeys(mustSearch(t, s, search.Query{Text: "rollback"})); !slices.Equal(got, []string{"fork/0", "parent/0"}) {
 		t.Fatalf("after the fork: %v", got)
 	}
 	if got := hitKeys(mustSearch(t, s, search.Query{Text: "gamma"})); !slices.Equal(got, []string{"parent/2"}) {
@@ -291,7 +291,60 @@ func TestSearchIndexFollowsForkDeleteRebuildAndUpgrade(t *testing.T) {
 	old := dbPath(t)
 	atLayout(t, old, sqlite.LayoutVersion-1)
 	up := open(t, old)
-	if got := hitKeys(mustSearch(t, up, search.Query{Text: "grep"})); len(got) != 3 {
+	if got := hitKeys(mustSearch(t, up, search.Query{Text: "grep", Sessions: []string{"s"}})); len(got) != 3 {
 		t.Fatalf("after the upgrade: %v, want the three tool calls of s", got)
+	}
+}
+
+// DH-T-VIEW-16: a ranked query is one phrase, so its words match only adjacent
+// and in order; and a cursor is a key of one document, so appends between two
+// pages (a long unrelated document, a stronger match in another session) never
+// empty or shift the next page.
+//
+//dsh:test DH-T-VIEW-16
+func TestSearchPhraseAndCursorAcrossAppends(t *testing.T) {
+	s := open(t, dbPath(t))
+	for id, texts := range map[string][]string{
+		"x":   {"rollback plan", "rollback plan"},
+		"y":   {"rollback plan"},
+		"neg": {"plan before rollback", "rollback something else plan"},
+	} {
+		seedSearch(t, s, id, texts...).Close(bg)
+	}
+	if got := hitKeys(mustSearch(t, s, search.Query{Text: "rollback plan", Sessions: []string{"neg"}})); len(got) != 0 {
+		t.Fatalf("the phrase matched words apart or out of order: %v", got)
+	}
+	if got := hitKeys(mustSearch(t, s, search.Query{Text: "rollback", Sessions: []string{"neg"}})); len(got) != 2 {
+		t.Fatalf("one word = %v, want both neg events", got)
+	}
+
+	one := search.Query{Text: "rollback plan", Sessions: []string{"x"}, Limit: 1}
+	all := search.Query{Text: "rollback plan", Limit: 1}
+	p1, a1 := mustSearch(t, s, one), mustSearch(t, s, all)
+	if got := hitKeys(p1); !slices.Equal(got, []string{"x/1"}) || p1.Next == "" {
+		t.Fatalf("first page of x = %v, next %q", got, p1.Next)
+	}
+	if got := hitKeys(a1); len(got) != 1 || a1.Next == "" {
+		t.Fatalf("first grouped page = %v, next %q", got, a1.Next)
+	}
+	seedSearch(t, s, "noise", strings.Repeat("unrelated filler token ", 40)+"rollback plan").Close(bg)
+	seedSearch(t, s, "strong", "rollback plan rollback plan").Close(bg)
+
+	one.Cursor = p1.Next
+	if got := hitKeys(mustSearch(t, s, one)); !slices.Equal(got, []string{"x/0"}) {
+		t.Fatalf("second page of x after appends elsewhere = %v, want [x/0]", got)
+	}
+	var rest []string
+	for all.Cursor = a1.Next; all.Cursor != ""; {
+		p := mustSearch(t, s, all)
+		rest = append(rest, hitKeys(p)...)
+		all.Cursor = p.Next
+	}
+	// The other of x and y follows; the stronger "strong" sorts before the
+	// cursor and is left to a new search; the long "noise" sorts last.
+	firstSession, _, _ := strings.Cut(hitKeys(a1)[0], "/")
+	other := map[string]string{"x": "y/0", "y": "x/1"}[firstSession]
+	if !slices.Equal(rest, []string{other, "noise/0"}) {
+		t.Fatalf("grouped pages after the first %v: %v, want [%s noise/0]", hitKeys(a1), rest, other)
 	}
 }

@@ -15,10 +15,6 @@ import (
 // session. internal/session/search decides what an event contributes and how
 // its text is prepared; this file only stores and queries it.
 
-// snippetWidth is how many runes a hit's snippet shows on each side of the
-// match.
-const snippetWidth = 40
-
 // indexRecords writes the search documents of recs to session uid. A home
 // whose layout predates the index (a test's capped layout) writes none.
 func (s *Store) indexRecords(ctx context.Context, tx *sql.Tx, uid int64, recs []store.Record) error {
@@ -115,59 +111,41 @@ func reindexAll(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// Search runs q over the committed events of active sessions in one read
-// transaction (DH-D-VIEW-6): ranked mode matches every word of the query as a
-// phrase of tokens, ordered by bm25 then document; literal mode matches the
-// case-folded query as a substring, in commit order. Each page is a keyset
-// page after q.Cursor. A query with no word to match returns an empty page.
+// Search runs q over the committed events of active sessions (DH-D-VIEW-6):
+// in one read transaction it reads the newest search.MaxCandidates documents
+// that match (ranked mode: the prepared query as one FTS5 phrase; literal
+// mode: the case-folded query as a substring of the text), then search.Rank
+// orders, groups and pages them on keys of each document. A query with no
+// word to match returns an empty page.
 func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error) {
 	if err := ctx.Err(); err != nil {
 		return search.Page{}, err
 	}
 	if s.layout < layoutSearch {
-		return search.Page{}, store.Errorf(CodeIO, "%s: layout %d has no search index", s.path, s.layout)
+		return search.Page{}, store.Errorf(search.CodeUnsupported, "%s: layout %d has no search index", s.path, s.layout)
 	}
-	cur, after, err := search.ParseCursor(q.Cursor, q.Mode)
-	if err != nil {
+	if _, _, err := search.ParseCursor(q.Cursor, q.Mode); err != nil {
 		return search.Page{}, err
 	}
-	limit := q.PageLimit()
-	var (
-		where []string
-		args  []any
-		from  string
-		order string
-		rank  = "0"
-	)
+	var where []string
+	var args []any
 	switch q.Mode {
 	case search.Ranked:
 		expr, ok := search.Match(q.Text)
 		if !ok {
 			return search.Page{}, nil
 		}
-		from = `(SELECT rowid AS doc, bm25(event_fts) AS r FROM event_fts WHERE event_fts MATCH ?) f
-			JOIN search_docs d ON d.doc_id = f.doc`
+		where = append(where, `d.doc_id IN (SELECT rowid FROM event_fts WHERE event_fts MATCH ?)`)
 		args = append(args, expr)
-		rank, order = "f.r", "f.r, d.doc_id"
-		if after {
-			where = append(where, `(f.r > ? OR (f.r = ? AND d.doc_id > ?))`)
-			args = append(args, cur.Rank, cur.Rank, cur.DocID)
-		}
 	case search.Literal:
 		needle := search.Fold(strings.TrimSpace(q.Text))
 		if needle == "" {
 			return search.Page{}, nil
 		}
-		from = `search_docs d`
 		where = append(where, `instr(d.folded, ?) > 0`)
 		args = append(args, needle)
-		order = "d.doc_id"
-		if after {
-			where = append(where, `d.doc_id > ?`)
-			args = append(args, cur.DocID)
-		}
 	default:
-		return search.Page{}, store.Errorf(search.CodeBadCursor, "search mode %s is unknown", q.Mode)
+		return search.Page{}, store.Errorf(search.CodeUnsupported, "search mode %s is unknown", q.Mode)
 	}
 	where = append(where, `s.state = 'active'`)
 	if len(q.Sessions) > 0 {
@@ -176,38 +154,37 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 			args = append(args, id)
 		}
 	}
-	args = append(args, limit+1)
-	sqlText := `SELECT s.id, d.seq, d.role, d.text, d.doc_id, ` + rank + ` FROM ` + from + `
-		JOIN sessions s ON s.uid = d.session WHERE ` + strings.Join(where, ` AND `) + `
-		ORDER BY ` + order + ` LIMIT ?`
-	var page search.Page
-	err = s.read(ctx, func(tx *sql.Tx) error {
+	args = append(args, search.MaxCandidates+1)
+	sqlText := `SELECT s.id, d.seq, d.role, d.text, e.time FROM search_docs d
+		JOIN sessions s ON s.uid = d.session
+		JOIN events e ON e.session = d.session AND e.seq = d.seq
+		WHERE ` + strings.Join(where, ` AND `) + ` ORDER BY d.doc_id DESC LIMIT ?`
+	var cands []search.Candidate
+	err := s.read(ctx, func(tx *sql.Tx) error {
 		rs, err := tx.QueryContext(ctx, sqlText, args...)
 		if err != nil {
 			return err
 		}
 		defer rs.Close()
 		for rs.Next() {
-			var (
-				h    search.Hit
-				seq  int64
-				text string
-			)
-			if err := rs.Scan(&h.Session, &seq, &h.Role, &text, &h.DocID, &h.Rank); err != nil {
+			var c search.Candidate
+			var seq int64
+			if err := rs.Scan(&c.Session, &seq, &c.Role, &c.Text, &c.Time); err != nil {
 				return err
 			}
-			h.Seq, h.Snippet = store.Seq(seq), search.Snippet(text, q.Text, snippetWidth)
-			page.Hits = append(page.Hits, h)
+			c.Seq = store.Seq(seq)
+			cands = append(cands, c)
 		}
 		return rs.Err()
 	})
 	if err != nil {
 		return search.Page{}, translate(ctx, err)
 	}
-	if len(page.Hits) > limit {
-		page.Hits = page.Hits[:limit]
-		last := page.Hits[limit-1]
-		page.Next = search.Cursor{Mode: q.Mode, Rank: last.Rank, DocID: last.DocID}.Encode()
+	truncated := len(cands) > search.MaxCandidates
+	if truncated {
+		cands = cands[:search.MaxCandidates]
 	}
-	return page, nil
+	// Ranking runs after the read transaction, so a Visible that reads other
+	// state never does so inside it.
+	return search.Rank(q, cands, truncated)
 }
