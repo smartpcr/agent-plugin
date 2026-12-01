@@ -42,7 +42,15 @@ type CollectOptions struct {
 	// dropped: the store refused it or the stream passed the cap. Collection goes
 	// on in memory either way.
 	OnSpillError func(error)
+	// Mask are values replaced by MaskText wherever they appear in the stream,
+	// also across writes, before the ring or the spill keeps a byte. A write
+	// that ends in a part of a value holds that part back until the next write
+	// or Close decides it.
+	Mask []string
 }
+
+// MaskText is what a masked value is replaced with.
+const MaskText = "[masked]"
 
 // Collector is the collect output mode (DH-LIB-NODEPROC-R6, DH-D-EXEC-3): a ring
 // that keeps the tail of a stream within a fixed bound, and, when asked, a bounded
@@ -64,7 +72,8 @@ type Collector struct {
 	closed     bool
 	spillW     spill.Writer
 	spillRef   spill.Ref
-	spillGiven bool // the spill was dropped or closed; no new file is made
+	spillGiven bool   // the spill was dropped or closed; no new file is made
+	pending    []byte // held-back bytes that may begin a masked value
 
 	mu       sync.Mutex
 	ring     ring
@@ -94,11 +103,62 @@ func (c *Collector) Write(p []byte) (int, error) {
 	if c.closed {
 		return 0, errCollectorClosed
 	}
-	c.spillWrite(p)
-	c.mu.Lock()
-	c.ring.write(p)
-	c.mu.Unlock()
+	c.put(c.masked(p, false))
 	return len(p), nil
+}
+
+// put keeps b in the spill and the ring. writeMu is held.
+func (c *Collector) put(b []byte) {
+	c.spillWrite(b)
+	c.mu.Lock()
+	c.ring.write(b)
+	c.mu.Unlock()
+}
+
+// masked is p after the held-back bytes with every masked value replaced; unless
+// final, a trailing part that may begin a value is held back. writeMu is held.
+func (c *Collector) masked(p []byte, final bool) []byte {
+	if len(c.opts.Mask) == 0 {
+		return p
+	}
+	buf := append(c.pending, p...)
+	c.pending = nil
+	out := make([]byte, 0, len(buf))
+	for i := 0; i < len(buf); {
+		if n := maskAt(buf[i:], c.opts.Mask); n > 0 {
+			out = append(out, MaskText...)
+			i += n
+			continue
+		}
+		if !final && partialAt(buf[i:], c.opts.Mask) {
+			c.pending = append([]byte(nil), buf[i:]...)
+			break
+		}
+		out = append(out, buf[i])
+		i++
+	}
+	return out
+}
+
+// maskAt is the length of the longest value b starts with, 0 for none.
+func maskAt(b []byte, mask []string) int {
+	n := 0
+	for _, m := range mask {
+		if m != "" && len(m) > n && len(b) >= len(m) && string(b[:len(m)]) == m {
+			n = len(m)
+		}
+	}
+	return n
+}
+
+// partialAt reports whether all of b is a proper prefix of a value.
+func partialAt(b []byte, mask []string) bool {
+	for _, m := range mask {
+		if len(b) < len(m) && m[:len(b)] == string(b) {
+			return true
+		}
+	}
+	return false
 }
 
 // spillWrite saves p to the spill, starting the file with the whole stream so
@@ -171,6 +231,9 @@ func (c *Collector) finish() (failed bool) {
 	defer c.writeMu.Unlock()
 	if c.closed {
 		return false
+	}
+	if len(c.pending) > 0 {
+		c.put(c.masked(nil, true))
 	}
 	c.closed = true
 	if c.spillW == nil {

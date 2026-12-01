@@ -221,9 +221,9 @@ storyId: "harness:DSH-M4"
 ## Stage 3.2: Tool Endpoint and Tool Command Line
 
 ### Implementation Steps
-- [ ] 26.4 DH-D-TOOLS-4 (C109): add `internal/tools/endpoint` -- a Unix socket per process (loopback with a per-process secret on Windows), one JSON-RPC request per connection, in-memory call tokens bound to the hosting call, outcomes `ok` .. `unavailable`; every call enters `tools.Service.Call` (INV-1, INV-2).
-- [ ] 26.5 DH-D-CLI-6 (C110): add `internal/cli/toolcmd` with `dsh tool call|list|describe`, a JSON-pointer result selector and outcome-to-exit-code mapping.
-- [ ] 26.6 DH-D-PTC-1 (C111): add `internal/program` with `AllowScriptCalls` and `ScriptLimits()` and the generated prompt contract for script-calling mode; no `run_in_background` field exists in any schema (INV-11, M4-C-8).
+- [x] 26.4 DH-D-TOOLS-4 (C109): add `internal/tools/endpoint` -- a Unix socket per process (loopback with a per-process secret on Windows), one JSON-RPC request per connection, in-memory call tokens bound to the hosting call, outcomes `ok` .. `unavailable`; every call enters `tools.Service.Call` (INV-1, INV-2).
+- [x] 26.5 DH-D-CLI-6 (C110): add `internal/cli/toolcmd` with `dsh tool call|list|describe`, a JSON-pointer result selector and outcome-to-exit-code mapping.
+- [x] 26.6 DH-D-PTC-1 (C111): add `internal/program` with `AllowScriptCalls` and `ScriptLimits()` and the generated prompt contract for script-calling mode; no `run_in_background` field exists in any schema (INV-11, M4-C-8).
 - [ ] Record `evidence/DH-S-26.md` part 2 and set DH-S-26 `built`.
 
 ### Dependencies
@@ -231,9 +231,9 @@ storyId: "harness:DSH-M4"
 
 ### Test Scenarios
 - [ ] Scenario: Script calls a tool through its own binary -- Given `dsh headless` on a temp home whose shell tool runs `dsh tool call read_file --arg path=a.txt`, When the turn runs, Then the call is logged once as an endpoint call, its result reaches the script, and `dsh tool list` exits 0 listing the preset's tools (TC-10) [proof: service:dsh-process; deps: `testkit/dshbin` binary, temp home, `t.TempDir()` workspace]
-- [ ] Scenario: Token dies with its hosting call -- Given a shell tool call that leaks its token to a file, When the hosting call ends and a second process uses the token, Then the endpoint answers `token-rejected` and exit code maps to the documented value [proof: service:dsh-process; deps: real `dsh` binary and endpoint socket in `t.TempDir()`]
-- [ ] Scenario: Token never persisted -- Given a session that made ten endpoint calls on a temp home, When every table row and log file of the home is scanned for the token values captured in memory, Then no match is found (INV-2) [proof: service:sqlite-embedded; deps: modernc SQLite home scanned after close]
-- [ ] Scenario: Script-calling prompt contract stable -- Given the `script` preset switch on, When the prompt section is generated, Then it equals `testdata/program/contract.golden` and contains no `run_in_background` [proof: golden; deps: committed contract golden]
+- [x] Scenario: Token dies with its hosting call -- Given a shell tool call that leaks its token to a file, When the hosting call ends and a second process uses the token, Then the endpoint answers `token-rejected` and exit code maps to the documented value [proof: service:dsh-process; deps: real `dsh` binary and endpoint socket in `t.TempDir()`]
+- [x] Scenario: Token never persisted -- Given a session that made ten endpoint calls on a temp home, When every table row and log file of the home is scanned for the token values captured in memory, Then no match is found (INV-2) [proof: service:sqlite-embedded; deps: modernc SQLite home scanned after close]
+- [x] Scenario: Script-calling prompt contract stable -- Given the `script` preset switch on, When the prompt section is generated, Then it equals `testdata/program/contract.golden` and contains no `run_in_background` [proof: golden; deps: committed contract golden]
 
 ## Stage 3.3: Pseudo Terminals Screens and Persistent Shells
 

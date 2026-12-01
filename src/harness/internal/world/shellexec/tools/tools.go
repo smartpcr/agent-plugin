@@ -365,10 +365,20 @@ func (s *shell) run(ctx context.Context, in In, run htools.Run) (Result, error) 
 	// a mounted program.mode names this shell for a root call; otherwise the
 	// command runs without it and `dsh tool` exits 4.
 	scriptEnv, _ := run.ScriptEnv()
+	var mask []string
+	var revoke func(context.Context) error
+	for _, kv := range scriptEnv {
+		if v, ok := strings.CutPrefix(kv, htools.EnvToken+"="); ok {
+			mask = append(mask, v)
+			revoke = func(context.Context) error { run.RevokeScriptEnv(); return nil }
+		}
+	}
 	x, err := e.Start(ctx, shellexec.Request{
 		Shell:       s.dialect,
 		Command:     in.Command,
 		Env:         scriptEnv,
+		Mask:        mask,
+		Revoke:      revoke,
 		Dir:         dir,
 		Timeout:     budget(in.Timeout, e.Limits()),
 		Description: in.Description,

@@ -154,6 +154,12 @@ type Request struct {
 	// Env are extra "NAME=value" entries for this call (the script environment
 	// of a hosting tool); the environment builder still drops secret names.
 	Env []string
+	// Mask are values (a call token) replaced in the captured output, its tail
+	// and its spill, before anything is kept (DH-ADR-TOOLS-6).
+	Mask []string
+	// Revoke is the stop ladder's first rung: it takes back the authority the
+	// command holds (a call token) before the tree is asked to stop.
+	Revoke func(ctx context.Context) error
 }
 
 // Program is a resolved shell program.
