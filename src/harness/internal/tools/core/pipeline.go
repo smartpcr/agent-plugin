@@ -285,7 +285,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	if !ok {
 		return early(call, stop(tools.StageResolve, tools.CodeNotStarted, "", fmt.Sprintf("%q has no body", req.Name)))
 	}
-	draft, err := event.ToolCall.Draft(event.ToolCallPayload{CallID: req.ID, Name: req.Name, Arguments: req.Arguments})
+	draft, err := startDraft(b, req)
 	if err == nil {
 		_, err = b.Log.Append(ctx, draft)
 	}
@@ -869,7 +869,7 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 	if err != nil {
 		return res, fmt.Errorf("tools: result of %s: %w", c.ID(), err)
 	}
-	d, err := event.ToolResult.Draft(event.Append(), event.ToolResultPayload{Message: msg, CallID: c.ID(), IsError: res.IsError, Spill: res.Spill})
+	d, err := resultDraft(b, msg, c.ID(), res.IsError, res.Spill)
 	if err != nil {
 		return res, fmt.Errorf("tools: result of %s: %w", c.ID(), err)
 	}
@@ -886,6 +886,29 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 		tools.Settled.Notify(r.ctx, ls.at, tools.NewSettlement(c, res, d.Raw()))
 	}
 	return res, nil
+}
+
+// nested reports whether b is a script's call through the tool endpoint: its
+// start and result are log-only, since no tool_use block of the model's opened
+// it and its output reaches the script, not the model's history.
+func nested(b tools.Batch) bool { return b.Origin == tools.OriginScript && b.Parent != "" }
+
+// startDraft is the event that records a call's start: tool/call, or
+// tool/nested-call for a nested call.
+func startDraft(b tools.Batch, req tools.CallRequest) (event.Draft, error) {
+	if nested(b) {
+		return tools.NestedCallType.Draft(tools.NestedCall{CallID: req.ID, Parent: b.Parent, Name: req.Name, Arguments: req.Arguments})
+	}
+	return event.ToolCall.Draft(event.ToolCallPayload{CallID: req.ID, Name: req.Name, Arguments: req.Arguments})
+}
+
+// resultDraft is the event that records a call's result: the surface
+// tool/result, or the log-only tool/nested-result for a nested call.
+func resultDraft(b tools.Batch, msg vocab.Message, id string, isError bool, spill *event.Spill) (event.Draft, error) {
+	if nested(b) {
+		return tools.NestedResultType.Draft(tools.NestedResult{Message: msg, CallID: id, Parent: b.Parent, IsError: isError, Spill: spill})
+	}
+	return event.ToolResult.Draft(event.Append(), event.ToolResultPayload{Message: msg, CallID: id, IsError: isError, Spill: spill})
 }
 
 // shape runs one shaper; a panic is an unknown answer, which fails the call.

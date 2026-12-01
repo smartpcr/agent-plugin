@@ -9,6 +9,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 )
 
@@ -162,6 +163,51 @@ type EndpointCall struct {
 	Outcome string `json:"outcome"`
 	Code    Code   `json:"code,omitempty"`
 }
+
+// NestedCall is tool/nested-call: the start of a call a script made through the
+// endpoint. It takes the place of tool/call, which is the model's call and
+// brackets a tool_use block; a nested call has none, so it is log-only.
+type NestedCall struct {
+	CallID    string `json:"call_id"`
+	Parent    string `json:"parent"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// NestedCallType is the tool/nested-call event type.
+var NestedCallType = event.MustDefine(event.Default(), event.Spec[NestedCall]{Name: "tool/nested-call", Version: 1,
+	Validate: func(c NestedCall) error {
+		if c.CallID == "" || c.Parent == "" || c.Name == "" {
+			return errors.New("tool/nested-call: call_id, parent and name are required")
+		}
+		return nil
+	}})
+
+// NestedResult is tool/nested-result: a nested call's settled result. It is
+// tool/result's payload plus the parent, but log-only: what a script reads is
+// the script's own business, and only the hosting call's result reaches the
+// model's history.
+type NestedResult struct {
+	Message vocab.Message `json:"message"`
+	CallID  string        `json:"call_id"`
+	Parent  string        `json:"parent"`
+	IsError bool          `json:"is_error,omitempty"`
+	Spill   *event.Spill  `json:"spill,omitempty"`
+}
+
+// BlobRefs cites the spill file, as tool/result's does.
+func (p NestedResult) BlobRefs() []string {
+	return event.ToolResultPayload{Spill: p.Spill}.BlobRefs()
+}
+
+// NestedResultType is the tool/nested-result event type.
+var NestedResultType = event.MustDefine(event.Default(), event.Spec[NestedResult]{Name: "tool/nested-result", Version: 1,
+	Validate: func(r NestedResult) error {
+		if r.CallID == "" || r.Parent == "" || r.Message.IsZero() {
+			return errors.New("tool/nested-result: call_id, parent and message are required")
+		}
+		return nil
+	}})
 
 // EndpointCallType is the tool/endpoint-call event type.
 var EndpointCallType = event.MustDefine(event.Default(), event.Spec[EndpointCall]{Name: "tool/endpoint-call", Version: 1,

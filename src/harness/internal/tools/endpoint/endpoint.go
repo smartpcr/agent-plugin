@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,13 @@ const (
 	DefaultMaxNestedValueBytes  = 4 << 20
 	DefaultMaxConnections       = 256
 	DefaultRequestTimeout       = 10 * time.Second
+)
+
+// Over MaxConnections, at most MaxRefusals more connections are read, each
+// within RefusalTimeout, to answer limit; any further one is closed unread.
+const (
+	MaxRefusals    = 8
+	RefusalTimeout = 2 * time.Second
 )
 
 // Config is the endpoint's bounds; a zero field takes its default.
@@ -78,16 +86,17 @@ func (c Config) withDefaults() Config {
 // Endpoint is one host's tool endpoint and its token table. It is the
 // tools.ScriptHost the registry mints tokens through.
 type Endpoint struct {
-	svc     tools.Service
-	cfg     Config
-	dir     string
-	owned   bool // dir was created here and is removed on Close
-	address string
-	ln      net.Listener
-	conns   chan struct{}
-	ctx     context.Context
-	stop    context.CancelFunc
-	wg      sync.WaitGroup
+	svc      tools.Service
+	cfg      Config
+	dir      string
+	owned    bool // dir was created here and is removed on Close
+	address  string
+	ln       net.Listener
+	conns    chan struct{}
+	overflow chan struct{}
+	ctx      context.Context
+	stop     context.CancelFunc
+	wg       sync.WaitGroup
 
 	mu     sync.Mutex
 	leases map[string]*lease
@@ -121,7 +130,8 @@ func New(svc tools.Service, cfg Config) (*Endpoint, error) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	e := &Endpoint{svc: svc, cfg: cfg, dir: dir, owned: owned, address: address, ln: ln,
-		conns: make(chan struct{}, cfg.MaxConnections), ctx: ctx, stop: stop, leases: map[string]*lease{}}
+		conns: make(chan struct{}, cfg.MaxConnections), overflow: make(chan struct{}, MaxRefusals),
+		ctx: ctx, stop: stop, leases: map[string]*lease{}}
 	e.wg.Add(1)
 	go e.accept()
 	return e, nil
@@ -160,7 +170,7 @@ func (e *Endpoint) Open(g tools.ScriptGrant) (tools.ScriptLease, error) {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
-	l := &lease{e: e, token: token, grant: g, ctx: ctx, cancel: cancel, slots: make(chan struct{}, e.cfg.MaxParallelNested)}
+	l := &lease{e: e, token: token, grant: g, ctx: ctx, cancel: cancel}
 	e.mu.Lock()
 	e.leases[token] = l
 	e.mu.Unlock()
@@ -212,10 +222,12 @@ type lease struct {
 	grant  tools.ScriptGrant
 	ctx    context.Context
 	cancel context.CancelFunc
-	// slots bound the overlapping bodies; an exclusive call takes them all,
-	// under excl so two exclusive calls never hold half each.
-	slots chan struct{}
-	excl  sync.Mutex
+	// sched admits nested bodies in arrival order: one starts when fewer than
+	// MaxParallelNested run, and it conflicts with none running and none
+	// waiting ahead of it (the batch scheduler's Overlap.Conflicts).
+	sched   sync.Mutex
+	running []*slot
+	waiting []*slot
 
 	mu      sync.Mutex
 	revoked bool
@@ -283,28 +295,63 @@ func (l *lease) done() {
 	l.wg.Done()
 }
 
-// schedule takes the slots of one nested call: all of them for an exclusive
-// one. The returned release gives them back.
-func (l *lease) schedule(ctx context.Context, exclusive bool) (func(), error) {
-	n := 1
-	if exclusive {
-		n = cap(l.slots)
-		l.excl.Lock()
-		defer l.excl.Unlock()
-	}
-	for got := 0; got < n; got++ {
-		select {
-		case l.slots <- struct{}{}:
-		case <-ctx.Done():
-			for ; got > 0; got-- {
-				<-l.slots
-			}
+// slot is one nested body, waiting or running.
+type slot struct {
+	ov    tools.Overlap
+	ready chan struct{}
+}
+
+// schedule waits until the nested call of overlap ov may start. The returned
+// release ends it.
+func (l *lease) schedule(ctx context.Context, ov tools.Overlap) (func(), error) {
+	s := &slot{ov: ov, ready: make(chan struct{})}
+	l.sched.Lock()
+	l.waiting = append(l.waiting, s)
+	l.admitWaiting()
+	l.sched.Unlock()
+	select {
+	case <-s.ready:
+	case <-ctx.Done():
+		l.sched.Lock()
+		started := !slices.Contains(l.waiting, s)
+		l.waiting = slices.DeleteFunc(l.waiting, func(w *slot) bool { return w == s })
+		if !started {
+			l.admitWaiting()
+			l.sched.Unlock()
 			return nil, context.Cause(ctx)
 		}
+		l.sched.Unlock()
 	}
 	return func() {
-		for i := 0; i < n; i++ {
-			<-l.slots
-		}
+		l.sched.Lock()
+		l.running = slices.DeleteFunc(l.running, func(r *slot) bool { return r == s })
+		l.admitWaiting()
+		l.sched.Unlock()
 	}, nil
+}
+
+// admitWaiting starts every waiting slot that may start, in order; a slot that
+// may not start holds back each later one it conflicts with, so a barrier is
+// never overtaken. Callers hold sched.
+func (l *lease) admitWaiting() {
+	var ahead []tools.Overlap
+	kept := l.waiting[:0]
+	for _, w := range l.waiting {
+		ok := len(l.running) < l.e.cfg.MaxParallelNested
+		for _, r := range l.running {
+			ok = ok && !w.ov.Conflicts(r.ov)
+		}
+		for _, o := range ahead {
+			ok = ok && !w.ov.Conflicts(o)
+		}
+		if ok {
+			l.running = append(l.running, w)
+			close(w.ready)
+			continue
+		}
+		ahead = append(ahead, w.ov)
+		kept = append(kept, w)
+	}
+	clear(l.waiting[len(kept):])
+	l.waiting = kept
 }

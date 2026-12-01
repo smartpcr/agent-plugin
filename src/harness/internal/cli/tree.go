@@ -106,6 +106,7 @@ func newTree() *tree {
 				access: adminRead,
 			}},
 		},
+		toolCommand(),
 		{
 			spec: cmdline.Spec{Name: "dsh config", Summary: "Preview and check the composed configuration"},
 			children: []*command{

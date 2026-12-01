@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -44,6 +48,12 @@ func (l *recLog) of(typ string) []string {
 	return out
 }
 
+func (l *recLog) list() []event.Draft {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]event.Draft(nil), l.drafts...)
+}
+
 func (l *recLog) all() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -76,7 +86,7 @@ type env struct {
 	scripts map[string]func(run tools.Run) (string, error)
 }
 
-func newEnv(t *testing.T, cfg endpoint.Config, allow bool) *env {
+func newEnv(t *testing.T, cfg endpoint.Config, allow bool, extra ...*tools.Declaration) *env {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -120,7 +130,7 @@ func newEnv(t *testing.T, cfg endpoint.Config, allow bool) *env {
 		tools.Define(tools.Spec[readIn, readOut]{Name: "secret", Description: "Direct only.", Reach: tools.ReachDirect,
 			Run: func(context.Context, readIn, tools.Run) (readOut, error) { return readOut{}, nil }}),
 	}
-	if _, err := e.svc.RegisterSet(root, decls); err != nil {
+	if _, err := e.svc.RegisterSet(root, append(decls, extra...)); err != nil {
 		t.Fatal(err)
 	}
 	if allow {
@@ -231,8 +241,19 @@ func TestNestedCallThroughEndpoint(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0], `"parent":"outer-1"`) || !strings.Contains(calls[0], `"outcome":"ok"`) {
 		t.Fatalf("endpoint calls = %v", calls)
 	}
-	if n := len(log.of(event.ToolCall.Name())); n != 2 {
-		t.Errorf("tool/call appended %d times, want the outer and the one nested call", n)
+	if n := len(log.of(event.ToolCall.Name())); n != 1 {
+		t.Errorf("tool/call appended %d times, want the outer call's alone", n)
+	}
+	if n, m := len(log.of(tools.NestedCallType.Name())), len(log.of(tools.NestedResultType.Name())); n != 1 || m != 1 {
+		t.Errorf("nested call/result appended %d/%d times, want 1/1", n, m)
+	}
+	// Only the hosting call reaches history: every draft naming the nested
+	// call is log-only (a surface draft would become a history node).
+	for _, d := range log.list() {
+		info, _ := event.Default().Lookup(d.Type())
+		if strings.Contains(d.Raw(), "outer-1:sub:1") && info.Surface {
+			t.Errorf("nested call %s is in history: %s", d.Type(), d.Raw())
+		}
 	}
 	r := send(t, address, scriptwire.MethodCall, scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"a.txt"}`)})
 	if r.Outcome != scriptwire.TokenRejected {
@@ -302,6 +323,9 @@ func TestBoundsAndBadRequests(t *testing.T) {
 		if r := send(t, address, scriptwire.MethodCall, scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`[1]`)}); r.Outcome != scriptwire.BadRequest {
 			t.Errorf("array args = %+v", r)
 		}
+		if r := send(t, address, scriptwire.MethodCall, scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"a"}`), Attach: true}); r.Outcome != scriptwire.BadRequest || !strings.Contains(r.Error.Message, "attach") {
+			t.Errorf("attach = %+v, want bad-request: attachments are refused, not dropped", r)
+		}
 		if r := send(t, address, scriptwire.MethodList, scriptwire.Request{V: 2, Token: token}); r.Outcome != scriptwire.BadRequest {
 			t.Errorf("v 2 = %+v", r)
 		}
@@ -316,5 +340,151 @@ func TestBoundsAndBadRequests(t *testing.T) {
 	})
 	if n := len(log.of(tools.EndpointCallType.Name())); n != 1 {
 		t.Errorf("%d endpoint calls logged, want 1", n)
+	}
+}
+
+type probeIn struct {
+	Mode string `json:"mode" dsh:"required"`
+	Key  string `json:"key,omitempty"`
+}
+
+// tracker watches the probe bodies that overlap.
+type tracker struct {
+	mu        sync.Mutex
+	active    int
+	excl      bool
+	writes    map[string]int
+	violation []string
+}
+
+func (tr *tracker) enter(in probeIn) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.excl || (in.Mode == "excl" && tr.active > 0) {
+		tr.violation = append(tr.violation, in.Mode+" overlapped an exclusive call")
+	}
+	tr.active++
+	switch in.Mode {
+	case "excl":
+		tr.excl = true
+	case "write":
+		if tr.writes[in.Key]++; tr.writes[in.Key] > 1 {
+			tr.violation = append(tr.violation, "two writes of "+in.Key+" overlapped")
+		}
+	}
+}
+
+func (tr *tracker) leave(in probeIn) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.active--
+	tr.excl = tr.excl && in.Mode != "excl"
+	if in.Mode == "write" {
+		tr.writes[in.Key]--
+	}
+}
+
+func (tr *tracker) overlapped(n int) bool {
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tr.mu.Lock()
+		ok := tr.active >= n
+		tr.mu.Unlock()
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// The nested scheduler keeps the batch scheduler's conflicts: independent
+// calls overlap, two writes of one key never do, and an exclusive call runs
+// alone.
+func TestNestedSchedulerKeepsConflicts(t *testing.T) {
+	tr := &tracker{writes: map[string]int{}}
+	probe := tools.Define(tools.Spec[probeIn, readOut]{Name: "probe", Description: "Probes overlap.",
+		Overlap: func(in probeIn) tools.Overlap {
+			switch in.Mode {
+			case "free":
+				return tools.Free
+			case "write":
+				return tools.Writes(in.Key)
+			}
+			return tools.Exclusive
+		},
+		Run: func(_ context.Context, in probeIn, _ tools.Run) (readOut, error) {
+			tr.enter(in)
+			defer tr.leave(in)
+			if in.Mode == "free" && !tr.overlapped(2) {
+				return readOut{}, errors.New("independent calls did not overlap")
+			}
+			time.Sleep(30 * time.Millisecond)
+			return readOut{}, nil
+		}})
+	e := newEnv(t, endpoint.Config{}, true, probe)
+	e.host(t, &recLog{}, func(run tools.Run) (string, error) {
+		env, err := run.ScriptEnv()
+		if err != nil {
+			return "", err
+		}
+		address, token := envOf(t, env)
+		together := func(args ...string) {
+			var wg sync.WaitGroup
+			for _, a := range args {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodCall,
+						scriptwire.Request{Token: token, Name: "probe", Args: json.RawMessage(a)})
+					if err != nil || r.Outcome != scriptwire.OK {
+						tr.mu.Lock()
+						tr.violation = append(tr.violation, fmt.Sprintf("%s: %+v %v", a, r.Error, err))
+						tr.mu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+		}
+		together(`{"mode":"free"}`, `{"mode":"free"}`)
+		together(`{"mode":"write","key":"file:a"}`, `{"mode":"write","key":"file:a"}`, `{"mode":"write","key":"file:a"}`)
+		together(`{"mode":"excl"}`, `{"mode":"write","key":"file:b"}`, `{"mode":"excl"}`, `{"mode":"write","key":"file:c"}`)
+		return "", nil
+	})
+	if len(tr.violation) > 0 {
+		t.Fatal(strings.Join(tr.violation, "; "))
+	}
+}
+
+// Past MaxConnections a few connections are answered limit; past those a
+// connection is closed unread, so served connections stay bounded.
+func TestConnectionsBounded(t *testing.T) {
+	e := newEnv(t, endpoint.Config{MaxConnections: 1, RequestTimeout: 30 * time.Second}, true)
+	address := filepath.Join(e.svc.EndpointDir(), "t.sock")
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			c.Close()
+		}
+	}()
+	dial := func() net.Conn {
+		c, err := net.Dial("unix", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+		return c
+	}
+	dial() // holds the one served connection, idle
+	r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodList, scriptwire.Request{Token: "x"})
+	if err != nil || r.Outcome != scriptwire.Limit || r.Error.Limit != "maxConnections" {
+		t.Fatalf("over the bound: %+v, %v", r, err)
+	}
+	for range endpoint.MaxRefusals {
+		dial()
+	}
+	c := dial()
+	_ = c.SetReadDeadline(time.Now().Add(endpoint.RefusalTimeout / 2))
+	_, err = c.Read(make([]byte, 1))
+	if ne, ok := err.(net.Error); err == nil || (ok && ne.Timeout()) {
+		t.Fatalf("a connection past the refusals read %v, want it closed unread", err)
 	}
 }

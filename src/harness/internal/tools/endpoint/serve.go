@@ -23,32 +23,41 @@ func (e *Endpoint) accept() {
 			}
 			continue
 		}
-		methods := e.methods()
-		counted := true
 		select {
 		case e.conns <- struct{}{}:
 		default:
-			// Over the bound the request is still read, within the request
-			// timeout, so the script gets a reply naming the bound.
-			counted = false
-			methods = refuseAll(scriptwire.Reply{Outcome: scriptwire.Limit,
-				Error: &scriptwire.Error{Code: string(tools.CodeLimit), Limit: "maxConnections", Message: "too many connections to the tool endpoint"}})
+			// Over the bound a few connections still get a reply naming it,
+			// read within a short deadline; past those the connection is
+			// closed unread, so the goroutines and buffers stay bounded.
+			select {
+			case e.overflow <- struct{}{}:
+			default:
+				_ = c.Close()
+				continue
+			}
+			e.wg.Add(1)
+			go func() {
+				defer e.wg.Done()
+				defer func() { <-e.overflow }()
+				e.serve(c, refuseAll(scriptwire.Reply{Outcome: scriptwire.Limit,
+					Error: &scriptwire.Error{Code: string(tools.CodeLimit), Limit: "maxConnections", Message: "too many connections to the tool endpoint"}}),
+					min(e.cfg.RequestTimeout, RefusalTimeout))
+			}()
+			continue
 		}
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			if counted {
-				defer func() { <-e.conns }()
-			}
-			e.serve(c, methods)
+			defer func() { <-e.conns }()
+			e.serve(c, e.methods(), e.cfg.RequestTimeout)
 		}()
 	}
 }
 
-// serve answers the one request of c. The request must arrive within the
-// request timeout; the call it starts is bounded by its outer call instead.
-func (e *Endpoint) serve(c net.Conn, methods map[string]jsonrpc.Handler) {
-	_ = c.SetReadDeadline(time.Now().Add(e.cfg.RequestTimeout))
+// serve answers the one request of c. The request must arrive within timeout;
+// the call it starts is bounded by its outer call instead.
+func (e *Endpoint) serve(c net.Conn, methods map[string]jsonrpc.Handler, timeout time.Duration) {
+	_ = c.SetReadDeadline(time.Now().Add(timeout))
 	wrapped := make(map[string]jsonrpc.Handler, len(methods))
 	for name, h := range methods {
 		wrapped[name] = func(ctx context.Context, params json.RawMessage) (any, error) {
@@ -140,6 +149,11 @@ func (e *Endpoint) describe(_ context.Context, l *lease, req scriptwire.Request)
 // call runs one nested call through tools.Service, attributed to the outer
 // call, and appends tool/endpoint-call once it settled.
 func (e *Endpoint) call(ctx context.Context, l *lease, req scriptwire.Request) scriptwire.Reply {
+	if req.Attach {
+		// Image attachments are not delivered at M4: refuse rather than answer
+		// ok without the images asked for.
+		return scriptwire.Fail(scriptwire.BadRequest, string(tools.CodeBadRequest), "attach is not supported by this endpoint")
+	}
 	args := bytes.TrimSpace(req.Args)
 	if len(args) == 0 {
 		args = []byte("{}")
@@ -168,7 +182,7 @@ func (e *Endpoint) call(ctx context.Context, l *lease, req scriptwire.Request) s
 	defer cancel(nil)
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	defer stop()
-	release, err := l.schedule(cctx, d.Classify(args).IsExclusive())
+	release, err := l.schedule(cctx, d.Classify(args))
 	if err != nil {
 		return scriptwire.Reply{Outcome: scriptwire.Cancelled, Error: &scriptwire.Error{Code: string(tools.CodeAbortedBeforeStart),
 			Tool: req.Name, Message: "cancelled before start: " + err.Error()}}
