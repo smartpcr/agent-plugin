@@ -38,6 +38,10 @@ func main() {
 		hang(os.Args[1] == "tree")
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "home" {
+		fmt.Println(os.Getenv("DSH_HOME"))
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "flood" {
 		_, _ = os.Stdout.WriteString(strings.Repeat("x", 64<<10))
 		return

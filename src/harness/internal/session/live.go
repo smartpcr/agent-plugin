@@ -791,19 +791,8 @@ func (s *live) finish() {
 
 // drainOrphans applies requests filed after the last drain but before the
 // lease was released: their filers saw this holder alive and left them to it.
-// With the lease gone they are applied by a maintenance append, unless another
-// instance took the session meanwhile and drains them itself.
 func (s *live) drainOrphans() {
-	rq, ok := s.svc.store.(store.Requests)
-	if !ok {
-		return
-	}
-	ctx := context.Background()
-	rows, err := rq.Requests(ctx, string(s.id), store.RequestPending)
-	if err == nil && len(rows) > 0 {
-		err = s.svc.drainFree(ctx, s.id)
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.svc.drainPending(context.Background(), s.id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.svc.base.Logger().Error(fmt.Errorf("session %q: applying log-only changes filed while closing: %w", s.id, err))
 	}
 }

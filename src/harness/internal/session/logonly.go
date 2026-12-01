@@ -186,7 +186,7 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		}
 		return v.settled(ctx, id, rq, req.ID, &holder)
 	}
-	defer func() { _ = w.Close(context.WithoutCancel(ctx)) }()
+	defer v.release(context.WithoutCancel(ctx), id, w)
 	m, err := v.maintain(ctx, id, w)
 	if err != nil {
 		return LogOnlyOutcome{}, err
@@ -219,23 +219,56 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 // holder kept leaving between the lease probe and the filing.
 const maxFilingAttempts = 4
 
-// drainFree applies the pending requests of session id under a maintenance
-// lease, when nobody holds it; a session someone holds is theirs to drain.
-func (v *service) drainFree(ctx context.Context, id ID) error {
-	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
-	if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+// release ends a maintenance lease. A filer that saw this lease held left its
+// request to us, possibly after our last drain: once the lease is gone, any
+// request still pending is applied by drainPending, so every queued change
+// keeps a consumer across every way a lease is released.
+func (v *service) release(ctx context.Context, id ID, w store.Writer) {
+	if err := w.Close(ctx); err != nil {
+		v.base.Logger().Error(fmt.Errorf("session %q: releasing the maintenance lease: %w", id, err))
+		return
+	}
+	if err := v.drainPending(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		v.base.Logger().Error(fmt.Errorf("session %q: applying log-only changes filed while it was held: %w", id, err))
+	}
+}
+
+// maxDrainPasses bounds drainPending against filers that keep arriving in
+// each pass's release window; every pass applies what it found.
+const maxDrainPasses = 8
+
+// drainPending applies session id's pending requests under maintenance leases
+// until none is pending, unless another instance takes the session, which
+// then drains them itself. Each pass checks again after releasing its lease.
+func (v *service) drainPending(ctx context.Context, id ID) error {
+	rq, ok := v.store.(store.Requests)
+	if !ok {
 		return nil
 	}
-	if err != nil {
-		return err
+	for pass := 0; pass < maxDrainPasses; pass++ {
+		rows, err := rq.Requests(ctx, string(id), store.RequestPending)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
+		if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		m, err := v.maintain(ctx, id, w)
+		if err == nil {
+			_, err = m.Flush(ctx)
+		}
+		if cerr := w.Close(ctx); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = w.Close(context.WithoutCancel(ctx)) }()
-	m, err := v.maintain(ctx, id, w)
-	if err != nil {
-		return err
-	}
-	_, err = m.Flush(ctx)
-	return err
+	return fmt.Errorf("session %q: requests still pending after %d drain passes", id, maxDrainPasses)
 }
 
 // settled is the outcome of request rid as the table now records it.

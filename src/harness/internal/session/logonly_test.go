@@ -274,7 +274,10 @@ func (h *hookStore) OpenWrite(ctx context.Context, id string, o store.OpenOption
 		h.onOwned = nil
 		f()
 	}
-	return w, err
+	if err != nil {
+		return nil, err
+	}
+	return &hookWriter{Writer: w, h: h}, nil
 }
 
 func (h *hookStore) Create(ctx context.Context, hd store.Header, o store.CreateOptions) (store.Writer, error) {
@@ -440,5 +443,40 @@ func TestLogOnlyFiledWhileHolderClosesApplies(t *testing.T) {
 	}
 	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 1 || got[0] != 1 {
 		t.Fatalf("the log holds changes %v, want [1]", got)
+	}
+}
+
+// Scenario: a change filed while a maintenance append holds S, after its last
+// drain, is applied when the maintenance lease is released: A appends R0 to
+// the free S; just before A releases S, B files R, sees A alive and queues it.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFiledWhileMaintenanceReleasesApplies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	ha := &hookStore{Store: stA, requestTable: stA}
+	a := session.NewService(newRoot(t), ha, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	ha.onClose = func() {
+		out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{Request: "R"})
+		if err != nil || out.Route != session.LogOnlyQueued {
+			t.Errorf("filed while A's maintenance lease is held = %+v, %v; want queued", out, err)
+		}
+	}
+	if out := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R0"})); out.Route != session.LogOnlyApplied {
+		t.Fatalf("R0 = %+v, want applied", out)
+	}
+	if ha.onClose != nil {
+		t.Fatal("the maintenance lease was not released through the hooked writer")
+	}
+	if r := must(stB.Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R = %+v, want applied once A released S", r)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("the log holds changes %v, want [1 2]", got)
 	}
 }
