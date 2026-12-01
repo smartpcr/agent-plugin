@@ -78,14 +78,14 @@ func TestCoreVocabulary(t *testing.T) {
 	surface := map[string]bool{"system/message": true, "developer/message": true, "user/message": true,
 		"assistant/message": true, "tool/result": true}
 	types := event.Default().Types()
-	if len(types) != 14 {
-		t.Fatalf("Default declares %d types, want 14", len(types))
+	if len(types) != 15 {
+		t.Fatalf("Default declares %d types, want 15", len(types))
 	}
 	for _, info := range types {
 		if info.Surface != surface[info.Name] {
 			t.Errorf("%s: surface = %v", info.Name, info.Surface)
 		}
-		if info.Reserved != (info.Name == "session/end-seed") {
+		if info.Reserved != (info.Name == "session/end-seed" || info.Name == "session/projection") {
 			t.Errorf("%s: reserved = %v", info.Name, info.Reserved)
 		}
 		if !strings.HasPrefix(info.Fingerprint(), "sha256:") {

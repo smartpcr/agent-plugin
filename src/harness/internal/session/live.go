@@ -32,6 +32,9 @@ type live struct {
 	header Header
 	key    scope.Key
 	w      store.Writer
+	// drainMu serializes applyRequests between the drain loop and
+	// RecordLogOnly so each pending request is attempted once at a time.
+	drainMu sync.Mutex
 
 	mu      sync.Mutex // the append lock
 	st      *surface.State
@@ -325,6 +328,12 @@ func (s *live) appendDrafts(ctx context.Context, ds []event.Draft, byCore, reuse
 // folds, hands storage one batch and only then applies the plans. Any failure
 // leaves folds, storage and feed unchanged. The caller holds s.mu.
 func (s *live) appendLocked(ctx context.Context, ds []event.Draft, byCore, reuseTime bool) ([]event.Receipt, error) {
+	return s.appendWith(ctx, ds, nil, byCore, reuseTime)
+}
+
+// appendWith is appendLocked marking applies, queued log-only requests the
+// drafts settle, applied in the same storage transaction as the records.
+func (s *live) appendWith(ctx context.Context, ds []event.Draft, applies []store.Apply, byCore, reuseTime bool) ([]event.Receipt, error) {
 	if s.closed {
 		return nil, s.closedErr()
 	}
@@ -362,7 +371,7 @@ func (s *live) appendLocked(ctx context.Context, ds []event.Draft, byCore, reuse
 		recs[i] = rec
 	}
 	last := recs[len(recs)-1].Seq
-	batch := store.Batch{First: first, Records: recs}
+	batch := store.Batch{First: first, Records: recs, Applies: applies}
 	if cfg.Folder != nil {
 		for _, d := range s.fold(st, recs) {
 			batch.Checkpoints = append(batch.Checkpoints, store.Checkpoint{Key: d.Key, StateVersion: d.StateVersion, Seq: last, State: d.State})
@@ -501,14 +510,60 @@ func (s *live) Flush(ctx context.Context) (Offset, error) {
 	return s.Durable(), nil
 }
 
+// NextRequest builds with the projection the log selects. When the configured
+// projection differs, it first appends session/projection naming it, so the
+// request, rebuilt from its log prefix by any process with any configuration,
+// has the same messages and digest (ADR-SESSION-7). Nothing is appended unless
+// this build resolves the configured projection by its id and the request
+// would build: a refused NextRequest leaves the log unchanged, so a bad
+// configuration never makes the session's requests unrebuildable.
 func (s *live) NextRequest() (Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var want surface.ProjectionID
+	if p := s.svc.cfg.Projection; p != nil {
+		want = p.ID()
+	}
+	if want != s.st.Projection() {
+		p, err := resolveProjection(want)
+		if err != nil {
+			return Request{}, err
+		}
+		// Check the build preconditions (header, balanced tool calls, the
+		// projection's shape) before the switch becomes durable.
+		if _, err := surface.BuildWith(s.st, string(s.id), p); err != nil {
+			return Request{}, err
+		}
+		d, err := event.SessionProjection.Draft(event.ProjectionPayload{Name: want.Name, Version: want.Version})
+		if err != nil {
+			return Request{}, err
+		}
+		if _, err := s.appendLocked(context.Background(), []event.Draft{d}, true, false); err != nil {
+			return Request{}, err
+		}
+	}
 	b, err := surface.Build(s.st, string(s.id))
 	if err != nil {
 		return Request{}, err
 	}
 	return Request{b: b}, nil
+}
+
+// resolveProjection is the projection registered under id, which must carry
+// that id, so what the log records is what every later build resolves.
+func resolveProjection(id surface.ProjectionID) (surface.Projection, error) {
+	p, err := surface.LookupProjection(id)
+	if err != nil {
+		return nil, err
+	}
+	var got surface.ProjectionID
+	if p != nil {
+		got = p.ID()
+	}
+	if got != id {
+		return nil, fmt.Errorf("session: projection %s resolves to %s; refusing to record it", id, got)
+	}
+	return p, nil
 }
 
 func (s *live) RequestFrom(seq event.Seq) (Request, error) {
@@ -750,6 +805,9 @@ func (s *live) fail(ctx context.Context, err error) {
 func (s *live) finish() {
 	werr := s.w.Close(context.Background())
 	s.svc.remove(s)
+	if werr == nil {
+		s.drainOrphans()
+	}
 	s.mu.Lock()
 	if werr != nil && s.cause == nil {
 		s.cause = fmt.Errorf("session %q: closing the writer: %w", s.id, werr)
@@ -758,6 +816,14 @@ func (s *live) finish() {
 	s.mu.Unlock()
 	Closed.Notify(s.svc.base, s.key, ClosedArgs{ID: s.id, Cause: cause})
 	close(s.finished)
+}
+
+// drainOrphans applies requests filed after the last drain but before the
+// lease was released: their filers saw this holder alive and left them to it.
+func (s *live) drainOrphans() {
+	if err := s.svc.drainPending(context.Background(), s.id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.svc.base.Logger().Error(fmt.Errorf("session %q: applying log-only changes filed while closing: %w", s.id, err))
+	}
 }
 
 // endErr is the cause the session ended with, nil for an ordinary close; Close

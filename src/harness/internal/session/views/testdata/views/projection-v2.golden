@@ -1,0 +1,89 @@
+[
+  {
+    "blocks": [
+      {
+        "kind": "text",
+        "text": {
+          "text": "What is on this screen?"
+        }
+      },
+      {
+        "kind": "text",
+        "text": {
+          "text": "[image att_0001 (image/png) elided from context; it stays in the session log]"
+        }
+      }
+    ],
+    "id": "u1",
+    "role": "user"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "tool_use",
+        "tool_use": {
+          "args": {},
+          "id": "c1",
+          "name": "screenshot"
+        }
+      }
+    ],
+    "id": "a1",
+    "role": "assistant"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "tool_result",
+        "tool_result": {
+          "call_id": "c1",
+          "parts": [
+            {
+              "text": {
+                "text": "captured"
+              }
+            },
+            {
+              "text": {
+                "text": "[image att_0002 (image/jpeg) elided from context; it stays in the session log]"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "id": "r1",
+    "role": "tool"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "text",
+        "text": {
+          "text": "A terminal."
+        }
+      }
+    ],
+    "id": "a2",
+    "role": "assistant"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "text",
+        "text": {
+          "text": "And this one?"
+        }
+      },
+      {
+        "image": {
+          "media_type": "image/webp",
+          "ref": "att_0003"
+        },
+        "kind": "image"
+      }
+    ],
+    "id": "u2",
+    "role": "user"
+  }
+]

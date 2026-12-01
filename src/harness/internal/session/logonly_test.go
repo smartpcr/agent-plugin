@@ -1,0 +1,531 @@
+package session_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
+)
+
+type logNote struct {
+	N int `json:"n"`
+}
+
+var (
+	// feedbackType may be handed to another process's holder; noteType is
+	// Detached but must be appended by whoever holds the lease.
+	feedbackType = event.MustDefine(event.Default(), event.Spec[logNote]{Name: "ext/log-feedback", Version: 1, Detached: true, Queueable: true, NoSources: true})
+	noteType     = event.MustDefine(event.Default(), event.Spec[logNote]{Name: "ext/log-note", Version: 1, Detached: true, NoSources: true})
+	// citedType is queueable and cites earlier events.
+	citedType = event.MustDefine(event.Default(), event.Spec[logNote]{Name: "ext/log-cited", Version: 1, Detached: true, Queueable: true})
+)
+
+func feedback(t *testing.T, n int) event.Draft { return must(feedbackType.Draft(logNote{N: n})) }
+
+// feedbacks is the N of every ext/log-feedback event in recs, in log order.
+func feedbacks(t *testing.T, recs []event.Record) []int {
+	t.Helper()
+	var out []int
+	for _, r := range recs {
+		if r.Type == feedbackType.Name() {
+			out = append(out, must(feedbackType.Decode(r)).N)
+		}
+	}
+	return out
+}
+
+// DH-T-SESSION-20: RecordLogOnly refuses a type that is not Detached, appends
+// through the live session here, appends to a free session without publishing
+// it (closing its interrupted turn first), and refuses a non-Queueable change
+// while another holder has the session, filing nothing.
+//
+//dsh:test DH-T-SESSION-20
+func TestRecordLogOnlyRoutes(t *testing.T) {
+	e := newEnv(t, session.Config{})
+	var created int
+	must(session.Created.On(e.root, func(*cordis.Context, session.CreatedArgs) error { created++; return nil }))
+
+	h := e.create(t, scope.Key{})
+	if _, err := e.svc.RecordLogOnly(bg, h.ID(), []event.Draft{ctxDraft(t, "x")}, session.LogOnlyOptions{}); !errors.Is(err, session.ErrNotDetachable) {
+		t.Fatalf("a non-detached type = %v, want session/not-detachable", err)
+	}
+	out := must(e.svc.RecordLogOnly(bg, h.ID(), []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{}))
+	if out.Route != session.LogOnlyApplied || len(out.Receipts) != 1 || out.Receipts[0].Seq != h.Len()-1 {
+		t.Fatalf("a live append = %+v at log length %d", out, h.Len())
+	}
+
+	free := e.create(t, scope.Key{})
+	must(free.AppendGroup(bg, []event.Draft{turnStart(t, 1), userDraft(t, "u1", "hi")}))
+	if err := free.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	before := created
+	out = must(e.svc.RecordLogOnly(bg, free.ID(), []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{}))
+	if out.Route != session.LogOnlyApplied || created != before {
+		t.Fatalf("a free-session append = %+v with %d Created, want applied and none", out, created-before)
+	}
+	if _, ok := e.svc.Get(free.ID()); ok {
+		t.Fatal("a maintenance append left the session live")
+	}
+	got := rows(t, e.st, string(free.ID()))
+	if last := got[len(got)-1]; last.Type != feedbackType.Name() || last.Seq != out.Receipts[0].Seq {
+		t.Fatalf("the change is not the last event: %+v", last)
+	}
+	var seed bool
+	for _, r := range got {
+		if r.Type == event.EndSeed.Name() && must(event.EndSeed.Decode(r)).Cause == string(surface.CauseInterrupted) {
+			seed = true
+		}
+	}
+	if !seed {
+		t.Fatal("the interrupted turn was not closed before the maintenance append")
+	}
+	// The session reopens with its turn closed and the change in history.
+	re, rep, err := e.svc.Open(bg, nil, free.ID(), session.OpenOptions{})
+	if err != nil || rep.Interrupted {
+		t.Fatalf("reopen = %v, interrupted %v", err, rep.Interrupted)
+	}
+	_ = re.Close(bg)
+
+	// Another service on the same store stands in for another process.
+	other := session.NewService(newRoot(t), e.st, session.Config{})
+	out, err = other.RecordLogOnly(bg, h.ID(), []event.Draft{must(noteType.Draft(logNote{N: 3}))}, session.LogOnlyOptions{})
+	if !errors.Is(err, session.ErrHeldElsewhere) || out.Route != session.LogOnlyHeldElsewhere || out.Holder == nil {
+		t.Fatalf("a non-queueable change while held = %+v, %v", out, err)
+	}
+	for _, r := range must(e.st.(store.Requests).Requests(bg, string(h.ID()), "")) {
+		if r.Kind == noteType.Name() {
+			t.Fatalf("a held-elsewhere refusal filed request %+v", r)
+		}
+	}
+}
+
+// Scenario: Log-only change applied exactly once across processes. Two stores
+// on one SQLite home stand in for two processes: A holds S, B records three
+// queueable changes (queued), A is killed before applying them and a restarted
+// A takes S over and applies them; a second restart applies nothing again.
+// S's log holds each change once in submission order and the table three
+// applied rows.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyQueuedChangesAppliedExactlyOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA := openSQLite(t, path)
+	stB := openSQLite(t, path)
+	// A never gets to apply: its store hides the request table.
+	a := session.NewService(newRoot(t), struct{ store.Store }{stA}, session.Config{})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	must(s.AppendGroup(bg, []event.Draft{ctxDraft(t, "a")}))
+	if _, err := s.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	for n := 1; n <= 3; n++ {
+		out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, n)}, session.LogOnlyOptions{})
+		if err != nil || out.Route != session.LogOnlyQueued || out.Holder == nil || out.Request == "" {
+			t.Fatalf("change %d = %+v, %v; want queued", n, out, err)
+		}
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 0 {
+		t.Fatalf("queued changes reached the log before the holder applied them: %v", got)
+	}
+
+	// A is killed: its lease is taken over without a close, by a restarted A.
+	restart := func() session.Handle {
+		st := openSQLite(t, path)
+		svc := session.NewService(newRoot(t), st, session.Config{RequestPoll: 10 * time.Millisecond})
+		h, _, err := svc.Open(bg, nil, "S", session.OpenOptions{Takeover: store.Force})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for len(must(stB.Requests(bg, "S", store.RequestPending))) > 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("the restarted holder did not apply the queued changes")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := h.Flush(bg); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := restart()
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close(bg)
+	h = restart()
+	defer func() { _ = h.Close(bg) }()
+
+	recs := rows(t, stB, "S")
+	if got := feedbacks(t, recs); len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
+		t.Fatalf("the log holds changes %v, want [1 2 3] once each", got)
+	}
+	reqs := must(stB.Requests(bg, "S", ""))
+	if len(reqs) != 3 {
+		t.Fatalf("the table holds %d rows, want 3", len(reqs))
+	}
+	for i, r := range reqs {
+		if r.State != store.RequestApplied || recs[r.Seq].Type != feedbackType.Name() || must(feedbackType.Decode(recs[r.Seq])).N != i+1 {
+			t.Fatalf("row %d is %+v", i, r)
+		}
+	}
+}
+
+// Scenario: a retried request returns the first result. R is queued while A
+// holds S, A applies it and closes; B's retry of R on the now-free S returns
+// the first application and appends nothing.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyRetryReturnsFirstResultAcrossRoutes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), stA, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	b := session.NewService(newRoot(t), stB, session.Config{})
+
+	first, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"})
+	if err != nil || first.Route != session.LogOnlyQueued || first.Request != "R" {
+		t.Fatalf("first submit = %+v, %v; want queued as R", first, err)
+	}
+	// A records its own change: it drains R first, in filing order.
+	own := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{}))
+	if own.Route != session.LogOnlyApplied {
+		t.Fatalf("A's own change = %+v", own)
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	r := must(stB.Request(bg, "R"))
+	if r.State != store.RequestApplied {
+		t.Fatalf("R = %+v, want applied", r)
+	}
+
+	again, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"})
+	if err != nil || again.Route != session.LogOnlyApplied || len(again.Receipts) != 1 || again.Receipts[0].Seq != r.Seq {
+		t.Fatalf("retry = %+v, %v; want the first application at seq %d", again, err, r.Seq)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("the log holds changes %v, want [1 2]", got)
+	}
+	// R names S; filing it against another session is refused.
+	if _, err := b.RecordLogOnly(bg, "T", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"}); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("R against another session = %v, want session/exists", err)
+	}
+}
+
+// Scenario: a backlog left by a holder that closed is applied before newer
+// changes. R1 is queued while A holds S and A closes without applying it; B
+// then records R2 on the free S: the log holds R1 then R2, both applied.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFreeSessionDrainsBacklogFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), struct{ store.Store }{stA}, session.Config{})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	if out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R1"})); out.Route != session.LogOnlyQueued {
+		t.Fatalf("R1 = %+v, want queued", out)
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{Request: "R2"}))
+	if out.Route != session.LogOnlyApplied {
+		t.Fatalf("R2 = %+v, want applied", out)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("the log holds changes %v, want [1 2]", got)
+	}
+	r1, r2 := must(stB.Request(bg, "R1")), must(stB.Request(bg, "R2"))
+	if r1.State != store.RequestApplied || r2.State != store.RequestApplied || r1.Seq >= r2.Seq {
+		t.Fatalf("R1 = %+v, R2 = %+v; want both applied, R1 first", r1, r2)
+	}
+	// A retry of R1 that finds it still pending on a free session applies it.
+	if out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R1"})); out.Route != session.LogOnlyApplied || out.Receipts[0].Seq != r1.Seq {
+		t.Fatalf("R1 retry = %+v", out)
+	}
+}
+
+// Scenario: changes filed at every maintenance release keep a consumer. B
+// files a new change just before each of A's maintenance leases is released,
+// twelve times in a row; every one is applied, in filing order, once B stops.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFiledAtEveryMaintenanceReleaseApplies(t *testing.T) {
+	const filings = 12
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	ha := &hookStore{Store: stA, requestTable: stA}
+	a := session.NewService(newRoot(t), ha, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	n := 1
+	var file func()
+	file = func() {
+		n++
+		out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, n)}, session.LogOnlyOptions{})
+		if err != nil || out.Route != session.LogOnlyQueued {
+			t.Errorf("change %d filed while A's maintenance lease is held = %+v, %v; want queued", n, out, err)
+		}
+		if n <= filings {
+			ha.onClose = file
+		}
+	}
+	ha.onClose = file
+	if out := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{})); out.Route != session.LogOnlyApplied {
+		t.Fatalf("change 1 = %+v, want applied", out)
+	}
+	if n != filings+1 || ha.onClose != nil {
+		t.Fatalf("B filed %d changes, want %d", n-1, filings)
+	}
+	if p := must(stB.Requests(bg, "S", store.RequestPending)); len(p) != 0 {
+		t.Fatalf("%d changes left pending on the free session: %+v", len(p), p)
+	}
+	got := feedbacks(t, rows(t, stB, "S"))
+	if len(got) != filings+1 {
+		t.Fatalf("the log holds changes %v, want 1..%d", got, filings+1)
+	}
+	for i, v := range got {
+		if v != i+1 {
+			t.Fatalf("the log holds changes %v, want 1..%d in order", got, filings+1)
+		}
+	}
+}
+
+// hookStore is a store whose request table is visible and whose OpenWrite and
+// writer Close run a hook once, to stage an interleaving deterministically.
+type hookStore struct {
+	store.Store
+	requestTable
+	onOwned func() // after OpenWrite is refused, before the caller sees it
+	onClose func() // before a writer releases its lease
+}
+
+func (h *hookStore) OpenWrite(ctx context.Context, id string, o store.OpenOptions) (store.Writer, error) {
+	w, err := h.Store.OpenWrite(ctx, id, o)
+	if owned := (*store.OwnedError)(nil); errors.As(err, &owned) && h.onOwned != nil {
+		f := h.onOwned
+		h.onOwned = nil
+		f()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &hookWriter{Writer: w, h: h}, nil
+}
+
+func (h *hookStore) Create(ctx context.Context, hd store.Header, o store.CreateOptions) (store.Writer, error) {
+	w, err := h.Store.Create(ctx, hd, o)
+	if err != nil {
+		return nil, err
+	}
+	return &hookWriter{Writer: w, h: h}, nil
+}
+
+// requestTable embeds store.Requests under a name that does not hide its
+// Requests method.
+type requestTable interface{ store.Requests }
+
+type hookWriter struct {
+	store.Writer
+	h *hookStore
+}
+
+func (w *hookWriter) Close(ctx context.Context) error {
+	if f := w.h.onClose; f != nil {
+		w.h.onClose = nil
+		f()
+	}
+	return w.Writer.Close(ctx)
+}
+
+// A queued change the log refuses at its real position is refused, and the
+// changes filed after it still apply.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyInvalidQueuedChangeDoesNotBlockLaterOnes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), stA, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	defer func() { _ = s.Close(bg) }()
+	must(s.AppendGroup(bg, []event.Draft{ctxDraft(t, "a")}))
+
+	// R1 cites a source its NoSources type forbids: it redrafts, but no
+	// position admits it.
+	bad := must(feedback(t, 1).Queued())
+	bad.Sources = []event.Seq{0}
+	if err := stB.FileRequest(bg, store.Request{ID: "R1", Session: "S", Kind: bad.Type, Records: []event.Record{bad}}); err != nil {
+		t.Fatal(err)
+	}
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	if out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{Request: "R2"})); out.Route != session.LogOnlyQueued {
+		t.Fatalf("R2 = %+v, want queued", out)
+	}
+	if out := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 3)}, session.LogOnlyOptions{Request: "R3"})); out.Route != session.LogOnlyApplied {
+		t.Fatalf("R3 = %+v, want applied", out)
+	}
+	if _, err := s.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+	if r1 := must(stB.Request(bg, "R1")); r1.State != store.RequestRefused || r1.Error == "" {
+		t.Fatalf("R1 = %+v, want refused with its error", r1)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 2 || got[1] != 3 {
+		t.Fatalf("the log holds changes %v, want [2 3]", got)
+	}
+	if _, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R1"}); !errors.Is(err, &event.Error{Code: session.CodeRequestRefused}) {
+		t.Fatalf("R1 retry = %v, want session/request-refused", err)
+	}
+}
+
+// A queueable change citing an earlier event is filed with its sources as
+// given and checked where it lands, on every route.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlySourcedChangeOnEveryRoute(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), stA, session.Config{RequestPoll: time.Hour})
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	cited := func(n int) []event.Draft { return []event.Draft{must(citedType.Draft(logNote{N: n}, 0))} }
+	check := func(id string, out session.LogOnlyOutcome) {
+		t.Helper()
+		recs := rows(t, stB, id)
+		if out.Route != session.LogOnlyApplied || len(out.Receipts) != 1 {
+			t.Fatalf("%s: %+v, want applied", id, out)
+		}
+		if r := recs[out.Receipts[0].Seq]; r.Type != citedType.Name() || len(r.Sources) != 1 || r.Sources[0] != 0 {
+			t.Fatalf("%s: landed %+v, want ext/log-cited citing seq 0", id, r)
+		}
+	}
+	for _, id := range []string{"L", "F", "Q"} {
+		h := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: id}}))
+		must(h.AppendGroup(bg, []event.Draft{ctxDraft(t, "a")}))
+		if id == "F" {
+			if err := h.Close(bg); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			defer func() { _ = h.Close(bg) }()
+		}
+	}
+	check("L", must(a.RecordLogOnly(bg, "L", cited(1), session.LogOnlyOptions{})))
+	check("F", must(b.RecordLogOnly(bg, "F", cited(2), session.LogOnlyOptions{})))
+	out := must(b.RecordLogOnly(bg, "Q", cited(3), session.LogOnlyOptions{Request: "RQ"}))
+	if out.Route != session.LogOnlyQueued {
+		t.Fatalf("Q: %+v, want queued", out)
+	}
+	h, _ := a.Get("Q")
+	must(a.RecordLogOnly(bg, "Q", []event.Draft{feedback(t, 4)}, session.LogOnlyOptions{}))
+	if _, err := h.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+	check("Q", must(b.RecordLogOnly(bg, "Q", cited(3), session.LogOnlyOptions{Request: "RQ"})))
+}
+
+// Scenario: the holder exits between the lease probe and the filing. B sees A
+// holding S, A closes, B files: the filing is refused as not held and B
+// applies the change itself instead of leaving it queued with no consumer.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyHolderExitBeforeFilingApplies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), stA, session.Config{})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	hb := &hookStore{Store: stB, requestTable: stB, onOwned: func() {
+		if err := s.Close(bg); err != nil {
+			t.Error(err)
+		}
+	}}
+	b := session.NewService(newRoot(t), hb, session.Config{})
+	out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"})
+	if err != nil || out.Route != session.LogOnlyApplied {
+		t.Fatalf("after the holder left = %+v, %v; want applied", out, err)
+	}
+	if r := must(stB.Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R = %+v, want applied", r)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("the log holds changes %v, want [1]", got)
+	}
+}
+
+// Scenario: a change filed after the holder's last drain, while it still
+// holds S, is applied when the holder releases S.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFiledWhileHolderClosesApplies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	ha := &hookStore{Store: stA, requestTable: stA}
+	a := session.NewService(newRoot(t), ha, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	ha.onClose = func() {
+		out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"})
+		if err != nil || out.Route != session.LogOnlyQueued {
+			t.Errorf("filed while A closes = %+v, %v; want queued", out, err)
+		}
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if r := must(stB.Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R = %+v, want applied once A released S", r)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("the log holds changes %v, want [1]", got)
+	}
+}
+
+// Scenario: a change filed while a maintenance append holds S, after its last
+// drain, is applied when the maintenance lease is released: A appends R0 to
+// the free S; just before A releases S, B files R, sees A alive and queues it.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFiledWhileMaintenanceReleasesApplies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	ha := &hookStore{Store: stA, requestTable: stA}
+	a := session.NewService(newRoot(t), ha, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	ha.onClose = func() {
+		out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{Request: "R"})
+		if err != nil || out.Route != session.LogOnlyQueued {
+			t.Errorf("filed while A's maintenance lease is held = %+v, %v; want queued", out, err)
+		}
+	}
+	if out := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R0"})); out.Route != session.LogOnlyApplied {
+		t.Fatalf("R0 = %+v, want applied", out)
+	}
+	if ha.onClose != nil {
+		t.Fatal("the maintenance lease was not released through the hooked writer")
+	}
+	if r := must(stB.Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R = %+v, want applied once A released S", r)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("the log holds changes %v, want [1 2]", got)
+	}
+}

@@ -219,6 +219,15 @@ type RequestContextPayload struct {
 	Value string `json:"value"`
 }
 
+// ProjectionPayload is session/projection: the message projection the requests
+// after it are built with (DH-D-SESSION-6). The core writes it when the selected
+// projection changes, so a request rebuilds from its log prefix alone; an empty
+// name is the identity.
+type ProjectionPayload struct {
+	Name    string `json:"name,omitempty"`
+	Version int    `json:"version,omitempty"`
+}
+
 // EndSeedPayload is session/end-seed: the core writes it at a fork cut and at each
 // write-open, with the lease epoch.
 type EndSeedPayload struct {
@@ -304,7 +313,14 @@ var (
 			return nil
 		}})
 
-	EndSeed = mustCore(Spec[EndSeedPayload]{Name: "session/end-seed", Version: 1, NoSources: true})
+	EndSeed           = mustCore(Spec[EndSeedPayload]{Name: "session/end-seed", Version: 1, NoSources: true})
+	SessionProjection = mustCore(Spec[ProjectionPayload]{Name: "session/projection", Version: 1, NoSources: true,
+		Validate: func(p ProjectionPayload) error {
+			if (p.Name == "") != (p.Version == 0) || p.Version < 0 {
+				return errors.New("name and a version of at least 1 go together")
+			}
+			return nil
+		}})
 )
 
 // upgradeAddedServedBy is the identity: version 2 only adds the optional

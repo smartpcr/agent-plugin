@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli"
@@ -23,7 +24,17 @@ var version string
 // exit is os.Exit; a test replaces it.
 var exit = os.Exit
 
+// hidden are the hidden modes a tagged build adds (testhook); a release build
+// has none. Each serves args when they ask for it and reports its status.
+var hidden []func(args []string, stdout, stderr io.Writer) (int, bool)
+
 func main() {
+	for _, serve := range hidden {
+		if code, ok := serve(os.Args[1:], os.Stdout, os.Stderr); ok {
+			exit(code)
+			return
+		}
+	}
 	// The sandbox launch stage (DH-D-SANDBOX-2) is the first hidden mode: it runs
 	// between "start" and "confined", so nothing else of the harness runs first.
 	if code, ok := launch.ServeIfAsked(os.Args[1:], os.Stderr); ok {

@@ -13,14 +13,19 @@ import (
 // message text or schemas: Restore reads the cited events back. Version 2 adds
 // each unanswered call's Held approval (plan 16.1.4); a version-1 checkpoint is
 // refused, so the session folds its log from the start and finds the holds.
+// Version 3 adds the selected projection and the content of nodes a typed
+// rewrite changed, which their own events no longer hold; an older binary
+// refuses it and replays instead of restoring the events' content.
 const (
 	CheckpointKey     = "core/surface"
-	CheckpointVersion = 2
+	CheckpointVersion = 3
 )
 
 type cpNode struct {
 	Seq event.Seq `json:"seq"`
 	Rev int       `json:"rev,omitempty"`
+	// Msg is a rewritten node's content; absent, its event's.
+	Msg string `json:"msg,omitempty"`
 }
 
 type cpChange struct {
@@ -39,6 +44,8 @@ type cpState struct {
 	Changes  []cpChange  `json:"changes,omitempty"`
 	Replaced bool        `json:"replaced,omitempty"`
 	Brackets Brackets    `json:"brackets"`
+	// Projection is the selected message projection; absent is the identity.
+	Projection *ProjectionID `json:"projection,omitempty"`
 }
 
 // Checkpoint is the folds' structure as of Len()-1, as canonical JSON.
@@ -46,11 +53,18 @@ func (s *State) Checkpoint() (string, error) {
 	cp := cpState{Len: s.len, LastTime: s.lastTime, Nodes: make([]cpNode, len(s.hist.nodes)),
 		Series: slices.Clone(s.tools.order), Replaced: s.tools.replaced, Brackets: s.br.clone()}
 	for i, n := range s.hist.nodes {
-		cp.Nodes[i] = cpNode{n.seq, n.rev}
+		cp.Nodes[i] = cpNode{Seq: n.seq, Rev: n.rev}
+		if n.rewritten {
+			cp.Nodes[i].Msg = n.msg
+		}
 	}
 	if s.hasHead {
 		h := s.header.Seq
 		cp.Header = &h
+	}
+	if !s.proj.IsZero() {
+		p := s.proj
+		cp.Projection = &p
 	}
 	for _, ch := range s.tools.changes {
 		c := cpChange{Seq: ch.seq, Header: ch.header, Removed: slices.Clone(ch.removed)}
@@ -80,6 +94,9 @@ func Restore(ctx context.Context, reg *event.Registry, version int, state string
 	}
 	s := NewState(reg)
 	s.len, s.lastTime, s.br = cp.Len, cp.LastTime, cp.Brackets.clone()
+	if cp.Projection != nil {
+		s.proj = *cp.Projection
+	}
 
 	seqs := make([]event.Seq, 0, len(cp.Nodes)+len(cp.Series)+1)
 	for _, n := range cp.Nodes {
@@ -115,6 +132,9 @@ func Restore(ctx context.Context, reg *event.Registry, version int, state string
 			return nil, errorf(CodeCheckpoint, "checkpoint names seq %d, which produces no node", rec.Seq)
 		}
 		sp.node.rev = n.Rev
+		if n.Msg != "" {
+			sp.node.msg, sp.node.rewritten = n.Msg, true
+		}
 		s.hist.apply(sp)
 	}
 	series := recs[len(cp.Nodes) : len(cp.Nodes)+len(cp.Series)]

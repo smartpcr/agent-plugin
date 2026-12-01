@@ -238,6 +238,7 @@ func (s *Store) finish(ctx context.Context, t tomb) error {
 			{`DELETE FROM lineage WHERE session = ?`, t.uid},
 			{`DELETE FROM checkpoints WHERE session = ?`, t.uid},
 			{`DELETE FROM requests WHERE session = ?`, t.id},
+			{`DELETE FROM log_requests WHERE session = ?`, t.uid},
 			{`DELETE FROM sessions WHERE uid = ?`, t.uid},
 		} {
 			if _, err := tx.ExecContext(ctx, q.sql, q.arg); err != nil {
@@ -660,6 +661,7 @@ func (s *Store) Check(ctx context.Context) (CheckReport, error) {
 			{"events", `SELECT count(*) FROM events WHERE session NOT IN (SELECT uid FROM sessions)`},
 			{"checkpoints", `SELECT count(*) FROM checkpoints WHERE session NOT IN (SELECT uid FROM sessions)`},
 			{"requests", `SELECT count(*) FROM requests WHERE session NOT IN (SELECT id FROM sessions)`},
+			{"log-only requests", `SELECT count(*) FROM log_requests WHERE session NOT IN (SELECT uid FROM sessions)`},
 		} {
 			var n int64
 			if err := tx.QueryRowContext(ctx, q.sql).Scan(&n); err != nil {
