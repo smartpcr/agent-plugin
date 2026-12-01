@@ -944,9 +944,10 @@ No stage adds a `//lint:ignore scenarioimport` (pin 1).
     (`service:stub-browser`). Each failure case runs the facade under the
     isolating `recorder`, so the enclosing package run still passes. The
     hang path is released by the preflight's chromedp allocator
-    (`startHeadless`), not by `browser.New`. Its exit is proven through
-    the stub's opt-in `DSH_STUBBROWSER_EXITSIGNAL` connection to a
-    `127.0.0.1:0` listener that the test owns. The stub cannot open a
+    (`startHeadless`), not by `browser.New`. Its release is proven by
+    the bounded return of `rec.run`, with the stub unchanged (I-7). A
+    per-process exit signal would need a stub change, so it is pending
+    scope approval (see Stage 3.1). The stub cannot open a
     DevTools session, so the success-path release is pending a fixture
     (see Stage 3.1).
   - **Scenario driver.** `human2-classify` is proven in-process by calling
@@ -1054,48 +1055,60 @@ their assertions and build tags are unchanged.
       the allocator goroutine, which waits on `cmd.Wait()`. So the stub
       is killed and reaped before `Require` reports
       `browser/start-timeout`.
-  - **And** a test-owned exit signal. The stub fixture
-    `internal/testkit/browser/testdata/stubbrowser/main.go` gains one
-    opt-in hook, so it no longer only hangs. When
-    `DSH_STUBBROWSER_EXITSIGNAL=<addr>` is set, it hangs in this order:
-    1. it dials `<addr>` over TCP;
-    2. it writes `pid <os.Getpid()>\n`;
-    3. it hangs, holding the connection open.
-
-    With the variable unset, its behaviour is unchanged, so
-    `TestPreflightVersionFloorAndStartTimeout` keeps its meaning. The
-    fixture is under `testdata`, so `go vet ./...` neither builds nor
-    analyses it. The hook adds no finding and changes no check.
-  - **And** the outer test owns the other end of the signal:
-    - it opens `ln, _ := net.Listen("tcp", "127.0.0.1:0")`;
-    - it registers `t.Cleanup(func() { ln.Close() })` (QG-5);
-    - it calls `t.Setenv("DSH_STUBBROWSER_EXITSIGNAL", ln.Addr().String())`.
-
-    The chromedp allocator appends `os.Environ()` to the child's
-    environment, so the variable reaches the stub.
-  - **When** `rec.run(func() { scenario.OpenBrowser(rec, t.TempDir()); returned = true })`
-    has returned with `browser/start-timeout` recorded
-  - **Then** the test accepts the stub's connection (a TCP listener
-    deadline of `StartTimeout`) and reads the line `pid <n>`, with
-    `n > 0`. That is the test-owned identifier of the very process the
-    preflight started. A run where no connection arrives fails with
-    "stub never started", not a pass.
-  - **And** the next `Read` on that connection, with a read deadline of
-    5s, returns `io.EOF` or a connection-reset error. The OS closes the
-    stub's socket only when the process has ended, so this is the exit
-    signal. A read that times out instead
-    (`errors.Is(err, os.ErrDeadlineExceeded)`) fails the test with
-    "stub pid <n> still running after the preflight returned". That is
-    the leak this scenario guards against.
+  - **And** only facilities that `architecture.md` invariant I-7 already
+    authorizes are used:
+    - the new test file `internal/testkit/scenario/browser_test.go`,
+      which I-7 names for S6;
+    - the existing stub `internal/testkit/browser/testdata/stubbrowser`,
+      **unchanged**. I-7 does not list it, so no stage edits it;
+    - the existing `recorder`.
+  - **When** the outer test starts a clock, then calls
+    `rec.run(func() { scenario.OpenBrowser(rec, t.TempDir()); returned = true })`
+  - **Then** `rec.Failed()` is true, the recorded message names
+    `browser/start-timeout`, and `returned` is false
+  - **And** `rec.run` returns within `browser.StartTimeout` plus 1s, the
+    same 11s bound that `TestPreflightVersionFloorAndStartTimeout`
+    already uses. This is the observable release signal. `Require`
+    cannot report until `startHeadless` has run its deferred `acancel`.
+    In the pinned chromedp v0.24.0, `acancel` is `cancelWait`: it
+    cancels the allocator, which kills the stub, and then blocks in
+    `Allocator.Wait()` until the allocator goroutine has returned from
+    `cmd.Wait()`. So a bounded return means the stub was killed and
+    reaped. A stub that was never reaped would leave `rec.run` blocked,
+    and the test fails on the bound instead of passing.
+  - **And** the outer test still passes, under
+    `go test -race -count=1 ./internal/testkit/scenario/...`
+  - **And** a diff check keeps that chain intact:
+    - `git diff --quiet <base> -- src/harness/internal/testkit/browser/preflight.go src/harness/internal/testkit/browser/testdata`
+      exits 0, so the deferred `acancel` and the stub are untouched;
+    - `grep -F 'github.com/chromedp/chromedp v0.24.0' src/harness/go.mod`
+      prints one line.
   - **And** nothing here searches a profile directory. The preflight's
     `dsh-preflight-*` profile is removed by `startHeadless` itself, and
     it is not evidence that the process ended.
-  - **And** the outer test still passes, under
-    `go test -race -count=1 ./internal/testkit/scenario/...`.
-  - *Proof*: `service:stub-browser`, `service:dsh-build`. The fixture
-    hook adds one file, `stubbrowser/main.go`, to the Stage 3.1 slice
-    (see the Iteration Summary note about `implementation-plan.md`).
+  - *Proof*: `service:stub-browser`, `service:dsh-build` (the bounded
+    return); `golden` (the diff and `go.mod` check)
 
+- **Scenario:** Edge -- per-process exit signal for the hung stub (pending scope approval; not Stage 3.1 acceptance)
+  - **Given** a stub that reports its own process identity to the test,
+    for example an opt-in `DSH_STUBBROWSER_EXITSIGNAL=<addr>` under which
+    the stub dials a `127.0.0.1:0` listener owned by the test, writes
+    `pid <n>`, and then hangs holding the connection
+  - **When** the hang row of the outline runs with that variable set
+  - **Then** the test reads `pid <n>` with `n > 0`, and its next `Read`
+    returns `io.EOF` or a reset within 5s, because the OS closes the
+    socket only when the process ends. A read deadline instead fails
+    with "stub pid <n> still running".
+  - *Status*: pending. This scenario needs a change to
+    `internal/testkit/browser/testdata/stubbrowser/main.go`. That file
+    is outside `architecture.md` I-7 and outside
+    `implementation-plan.md` Stage 3.1. This document does not authorize
+    the change and does not make it a step of any stage. The scenario
+    becomes acceptance only if the operator answers
+    `stub-exit-signal-scope` with approval and the sibling docs add the
+    fixture to S6. Until then, the bounded-return scenario above is the
+    acceptance proof.
+  - *Proof*: `service:stub-browser` once approved; none until then
 - **Scenario:** OpenBrowser registers its release on the success path (fixture pending)
   - **Given** a browser that completes a DevTools session
   - **When** a sub-test calls `scenario.OpenBrowser(t, t.TempDir())`,
