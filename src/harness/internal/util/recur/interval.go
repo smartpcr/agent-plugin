@@ -24,13 +24,16 @@ type intervalRule struct {
 // zone the anchor's location. Arithmetic is on Unix milliseconds (int64), not
 // time.Duration, so no occurrence is lost to its 292-year range: the anchor and
 // the span count in whole milliseconds, a span under one millisecond never fires,
-// and occurrences end after year 9999.
+// and occurrences end after year 9999. The text shows the truncated span the rule
+// actually fires on (1.5ms reads "every 1ms", 500µs reads "every 0s"), so
+// Expression always matches the schedule.
 func Interval(anchor time.Time, every time.Duration) Rule {
 	anchor = time.UnixMilli(anchor.UnixMilli()).In(anchor.Location())
+	ms := every.Milliseconds()
 	return &intervalRule{
-		text:   fmt.Sprintf("every %s from %s", every, anchor.UTC().Format(time.RFC3339Nano)),
+		text:   fmt.Sprintf("every %s from %s", time.Duration(ms)*time.Millisecond, anchor.UTC().Format(time.RFC3339Nano)),
 		anchor: anchor,
-		every:  every.Milliseconds(),
+		every:  ms,
 	}
 }
 
