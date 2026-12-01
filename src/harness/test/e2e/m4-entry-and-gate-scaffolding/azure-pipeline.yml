@@ -1,0 +1,55 @@
+# harness:DSH-M4 Stage 1.2 E2E (boundary rules and the cross-build matrix) on Azure
+# Pipelines. Mirrors the Stage 1.2 steps of
+# .github/workflows/e2e-m4-entry-and-gate-scaffolding.yml: one gating job on
+# Microsoft-hosted Linux and Windows agents.
+#
+# The one-importer scenario is in-process (the committed archtest/testdata/protocols
+# graph loaded in memory). The cross-build and Hugo scenarios are
+# service:go-toolchain proofs: the agent's Go 1.27.4 builds cmd/dsh for six targets
+# with CGO_ENABLED=0 and runs go list -deps over a t.TempDir() scratch module. No
+# DSN, no secrets. The compose file
+# tests/e2e/m4-entry-gate-scaffolding/docker-compose.yml is deliberately not created
+# (TEC-2: no docker), so there is no compose job; no scenario may skip.
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include:
+      - src/harness
+      - tools/harness-gate/gates.go
+
+pr:
+  paths:
+    include:
+      - src/harness
+      - tools/harness-gate/gates.go
+
+variables:
+  GOWORK: "off"
+
+jobs:
+  - job: e2e
+    displayName: e2e ($(imageName))
+    timeoutInMinutes: 60
+    strategy:
+      matrix:
+        linux:
+          imageName: ubuntu-latest
+        windows:
+          imageName: windows-latest
+    pool:
+      vmImage: $(imageName)
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - bash: go -C src/harness test -race -count=1 ./internal/archtest/...
+        displayName: Boundary rules unit tests
+      - bash: |
+          set -o pipefail
+          go -C src/harness test -tags e2e -count=1 -v \
+            -run '^TestE2E_m4_entry_and_gate_scaffolding_boundary_rules_and_cross_build_matrix$' \
+            ./test/e2e/harness-DSH-M4/ 2>&1 | tee e2e.log
+          if grep -q -- '--- SKIP' e2e.log; then echo "a required scenario skipped"; exit 1; fi
+        displayName: Godog scenarios
