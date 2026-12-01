@@ -85,12 +85,12 @@ Two observations from reproduction that shape the design:
 | Id | Invariant | Enforced by |
 |---|---|---|
 | I-1 | `tools/harness-gate/**` is byte-identical at every stage's merge commit to its state on the stage's base. | C8 step `git diff --quiet <base> -- tools/harness-gate` |
-| I-2 | Every one of the 86 finding files is owned by exactly one *(stage, rule-family)* pair; two concurrently open stages never touch the same file. | Slice map, sec. 7 |
+| I-2 | Ownership is unique per **finding**: each of the 255 findings, keyed by its *(file, rule-family)* pair, belongs to exactly one stage. A file may carry findings of several rule families and so appear in more than one stage (the 7 R3 files are in S7 for `nosleep`/`cleanup` and in S8 for `scenarioimport`). Where that happens the stages are ordered by a hard dependency (S8 starts only after S7 merges), so two concurrently open stages never edit the same file. | Slice map and dependency column, sec. 7 |
 | I-3 | Exception total after the story = baseline + number of `unsafe` imports reported by `typeassert` at story end (2 at `8caba586`). The `scenarioimport` count never grows. | C2 probe before/after every stage |
 | I-4 | No unchecked assertion is replaced by `v, ok := x.(T); if !ok { panic(...) }`. A conversion either removes the assertion structurally (typed container, generic accessor, type switch) or routes the impossible case into an error path the caller already handles. | Review rule in C5; tech-spec per site |
 | I-5 | A scenario file (as `ScenarioImportFindings` classifies it) never gains a new harness-internal import while another rule is being fixed in it. In particular a `nosleep` fix in a scenario file may not import `internal/testkit/procwait` or `internal/testkit/clock` directly. | C6 facade (`scenario.Until`, `scenario.Poll`); C8 census |
 | I-6 | No test is deleted, skipped, weakened, or moved under a build tag; no build tag is *removed* from a file that needs a provided service (Chromium, a real model, a signed-in client), because that would move it into the default `test` gate where the service does not exist. | Review rule; P-1 |
-| I-7 | No product behaviour changes. Non-test edits are limited to: assertion conversions in the 15 non-test `typeassert` files, one generic accessor in `internal/host/web` (C7), and the `os/exec` -> `internal/world/subprocess` swap in `internal/testkit/claudestandin/main.go` (a test-kit command). | Stage scope, sec. 7 |
+| I-7 | No product behaviour changes. Non-test source edits are limited to exactly: (a) assertion conversions in the 15 non-test `typeassert` files; (b) one generic accessor in `internal/host/web` (C7); (c) the `os/exec` -> `internal/world/subprocess` swap in `internal/testkit/claudestandin/main.go` (a test-kit command); (d) the C6 facade's new test-kit source files in `internal/testkit/scenario` (`browser.go`, `wait.go`: thin wrappers over `testkit/browser` and `testkit/procwait`, no product import). New `_test.go` files are allowed only as proofs this document names: the C7 test in `internal/host/web`, the wrong-node test in `internal/ui/render`, the C6 facade tests in `internal/testkit/scenario`, and the claudestandin tests of sec. 6.3. | Stage scope, sec. 7 |
 | I-8 | Each stage re-runs the census on current main at its start and fixes every finding its slice predicate matches, including findings that appeared after `8caba586`. | SF-1 |
 
 ---
@@ -214,12 +214,14 @@ rules (I-4, I-5, I-6). Tech-spec instantiates them per site.
   `scenario`. Verified by compiling `-tags=replay,scenario,bench` (C1 does this).
 
 ### C7 Form Accessor (`internal/host/web`)
-- **Responsibility.** Replace the twelve `rq.Form().(*xForm)` assertions in
-  `internal/host/routes/sessions`, `internal/host/routes/workspaces`,
-  `internal/ui/composer`, `internal/ui/interaction`, `internal/ui/keys` and
-  `internal/ui/theme` with one tested, typed accessor next to
+- **Responsibility.** Replace the 17 `rq.Form().(*xForm)` assertions (the
+  same 17 sites listed in sec. 6.4: `host/routes/sessions/routes.go` 6,
+  `host/routes/workspaces/routes.go` 6, `host/routes/workspaces/human.go` 1,
+  `ui/composer/routes.go` 1, `ui/interaction/questionroutes.go` 1,
+  `ui/keys/route.go` 1, `ui/theme/theme.go:266` 1 -- theme's `*form` is also
+  read through `rq.Form()`) with one tested, typed accessor next to
   `(*Request).Form() any` (`internal/host/web/pipeline.go:252`).
-- **Why a component.** Twelve hand-written comma-ok branches would add twelve
+- **Why a component.** 17 hand-written comma-ok branches would add 17
   unreachable error branches across six packages (coverage-gate drag) and
   invite the panic sham I-4 forbids. One generic accessor holds the single
   comma-ok, its mismatch path returns the pipeline's existing internal-error
@@ -418,10 +420,11 @@ scenario files), `internal/testkit/scenarios` (20), `internal/ui/composer` (5),
 
 ### 6.2 `cleanup` (QG-5) -- 21 findings, 15 files
 - **Goroutine.** Give the goroutine an explicit end (a `done` channel it
-  closes, or a context it watches) and register `t.Cleanup(func(){ cancel();
-  <-done })`. The analyzer accepts any `t.Cleanup`; the design requires the
-  cleanup to actually *wait* for the goroutine, so the fix is real, not a
-  token call.
+  closes on return, plus a context it watches) and register a `t.Cleanup`
+  that cancels and then waits on `done` with a deadline, reporting
+  `t.Error("goroutine not released")` on timeout (A-5). The analyzer accepts
+  any `t.Cleanup`; the design requires the cleanup to observably *wait* for
+  the goroutine, so the fix is real, not a token call.
 - **Listener / server.** Assign the result to a named variable and register
   `t.Cleanup(ln.Close)` / `t.Cleanup(srv.Close)` on the same `t` that started
   it. Where the start is in a helper taking `t testing.TB`, the cleanup goes
@@ -443,8 +446,32 @@ Dir, Env, Stdin/Stdout pipes, Grace, Launch: sandbox.Trusted("claudestandin:
 the listing MCP server the real client starts")})` and `Process.Wait` /
 `Stop` in `srv.close()`. `Launch` is mandatory (DH-D-EXEC-4, the second
 `onespawn` predicate). The stand-in's observable behaviour (stdout stream,
-exit code) is unchanged; the e2e/scenario tests that use it are the proof and
-are compile-proved here, run in lanes (P-2).
+exit code, the listing child started and stopped) must be unchanged.
+
+**Preservation proof (in scope, S2).** `internal/testkit/claudestandin` has
+no test files today, so compilation proves nothing about behaviour, and its
+e2e/scenario consumers run only in lanes (P-2, not acceptance). S2 therefore
+adds a focused `main_test.go` in package `main` (non-scenario: no tag, no
+`testkit/scenario` import), following the repository precedent of
+`claudestandin/standin/standin_test.go`, whose `TestMain` re-executes the test
+binary as a stub server:
+- `TestMain` dispatches on an env var to a tiny stub MCP server (JSON-RPC over
+  stdin/stdout answering `initialize` and `tools/list` with a fixed tool set,
+  and recording to a file under `t.TempDir()` that it started and saw stdin
+  close).
+- `TestListingChild` writes an `--mcp-config` in `t.TempDir()` naming
+  `os.Args[0]` as the server command, calls `run(args)` in-process with stdout
+  captured, and asserts: exit code (`run`'s return) equals the pre-change
+  value, the stream-JSON lines match the committed golden
+  `testdata/listing.golden.jsonl` (captured from the pre-change code in the
+  same PR before the swap, so the golden is the before-state), and the stub's
+  record shows it started and exited (proves `srv.close()` stops the child via
+  `Process.Stop`/`Wait`).
+- `TestStartFailure` names a nonexistent command and asserts the same
+  non-zero exit code and stderr prefix as before (captured in the golden).
+The test is written and the golden recorded on the pre-swap code first, then
+the swap lands; the test passing unchanged on both is the preservation proof
+(A-7).
 
 ### 6.4 `typeassert` (DH-ADR-TOOLCHAIN-8) -- 32 assertions + 2 `unsafe`
 | Site group | Count | Design |
@@ -452,8 +479,8 @@ are compile-proved here, run in lanes (P-2).
 | `*Form` assertions: `host/routes/sessions/routes.go` (6), `host/routes/workspaces/routes.go` (6), `.../human.go` (1), `ui/composer/routes.go`, `ui/interaction/questionroutes.go`, `ui/keys/route.go`, `ui/theme/theme.go` (`*form`) | 17 | C7 `web.FormAs[T]` |
 | `sync.Map` caches: `host/conversation/conversation.go:255` (`*ledger`), `ui/view.go:60,67` (`*template.Template`), `host/stream/stream.go:347` (`*hub`), `ui/transcript/service.go:92` (`*sync.Mutex`) | 5 | Replace the untyped `sync.Map` with a typed holder (a small generic `map[K]V` + mutex, or a package-local typed wrapper) so no assertion exists. Behaviour (lazy create, concurrency) preserved. |
 | `container/list` LRU: `util/search/handlecache.go:52,66,101` (`*dirHandle`) | 3 | Store `*dirHandle` in a typed structure (generic list element or index-linked slice), removing `e.Value.(*dirHandle)`. Windows-only package path; vetted on the Windows host. |
-| goldmark renderers: `ui/render/markdown.go:73,85,95,118,135,217` | 6 | Each renderer func receives `ast.Node`; use `v, ok := n.(*ast.Heading)` with `if !ok { return ast.WalkStop, errUnexpectedNode(n) }`, an error goldmark propagates to `render.Markdown`'s existing error return. One shared error constructor, one test feeding a wrong node kind. |
-| `host/dirbrowse/scan.go:176` (`candidate`) | 1 | Type switch or comma-ok per tech-spec; error path into the scan's existing error return. |
+| goldmark renderers: `ui/render/markdown.go:73,85,95,118,135,217` | 6 | Each renderer func has goldmark's `renderer.NodeRendererFunc` signature `(w, source, n ast.Node, entering) (ast.WalkStatus, error)`. Use `v, ok := n.(*ast.Heading)` with `if !ok { return ast.WalkStop, errUnexpectedNode(n) }`. Goldmark's `Renderer().Render` returns that error to the unexported `(*Renderer).html` (`render.go:129`: `if err := r.md.Renderer().Render(...); err != nil { return nil, false, err }`), and `(*Renderer).Markdown` (`render.go:78-94`) already maps any `html` error to escaped `<pre>` text before the sanitizer. The public `Markdown(req, src) ui.SafeHTML` signature and its "never fails, shows escaped text" contract are unchanged; the mismatch is unreachable because goldmark dispatches by the registered `ast.Kind*`. One shared error constructor; one in-package test calls a renderer func directly with a wrong node kind and asserts the error, and one drives `(*Renderer).html` through it to assert the escaped fallback. |
+| `host/dirbrowse/scan.go:176` (`candidate`) | 1 | Structural removal: `Push(x any)` is a `heap.Interface` method and cannot return an error, so no error route exists. The scan only uses `heap.Push(h, c)` (line 80) and `heap.Fix(h, 0)` (line 83), never `heap.Pop`; replace `container/heap` for `largest` with two typed methods on `*largest`, `push(c candidate)` (append + sift-up) and `fixTop()` (sift-down from 0), using the same `Less` (`before(h[j], h[i])`) and `Swap`. `Push(any)`/`Pop() any` are deleted, so no assertion remains and no candidate can be dropped. Contents and ordering are preserved because the kept window is the same max-heap invariant and `scan.go:100` already sorts `kept` with `slices.SortFunc` before use; proof: existing `scan_test.go` under `-race` plus one in-package test pushing more than `keep` candidates in shuffled order and asserting the kept set equals the sorted first-`keep` slice. |
 | `unsafe`: `util/search/source_windows.go:13`, `test/e2e/harness-DSH-M3/s510_capture_windows_test.go:9` | 2 | Keep the import; add `//lint:ignore typeassert <reason naming the Windows API>` at the import, matching the 30+ existing precedents (e.g. `world/fs/local/ident_windows.go:10`). Tech-spec reads each file to name the exact API (no invented reason). These are the **only** directives the story adds: ledger `typeassert 53 -> 55`, total `101 -> 103`. |
 
 ### 6.5 `scenarioimport` (DH-D-UTIL-8) -- 79 findings, 18 files
@@ -515,14 +542,14 @@ join the stage (I-8).
 
 | Stage | Rule family | Predicate (slice) | Files @8caba586 | Findings | Depends on |
 |---|---|---|---:|---:|---|
-| S1 | typeassert (host) + C7 | `src/harness/internal/host/**` non-test, `internal/host/web/pipeline.go` (+ its test) | 6 (+1 helper) | 16 | -- |
-| S2 | typeassert (ui, util), unsafe, onespawn | `internal/ui/**` non-test, `internal/util/search/*.go` non-test, `internal/testkit/claudestandin/**`, `test/e2e/**/s510_capture_windows_test.go` | 11 | 19 | S1 (uses `web.FormAs`) |
+| S1 | typeassert (host) + C7 | `src/harness/internal/host/**` non-test, `internal/host/web/pipeline.go` (+ its test) | 6 (+1 helper; proof tests in `host/web`, `host/dirbrowse`) | 16 | -- |
+| S2 | typeassert (ui, util), unsafe, onespawn | `internal/ui/**` non-test, `internal/util/search/*.go` non-test, `internal/testkit/claudestandin/**`, `test/e2e/**/s510_capture_windows_test.go` | 11 (proof tests in `ui/render`; `claudestandin/main_test.go` + `testdata/listing.golden.jsonl`) | 19 | S1 (uses `web.FormAs`) |
 | S3 | nosleep + cleanup, back-end packages | `src/go/**/_test.go`, `internal/{boot,delegate,tools,session,storage,world,util}/**/_test.go` | 14 | 37 | -- |
 | S4 | nosleep + cleanup, host/ui non-scenario tests | `internal/{host,ui}/**/_test.go` and `internal/testkit/browser/*_test.go`, excluding scenario files | 12 | 20 | -- |
 | S5 | nosleep + cleanup, e2e | `test/e2e/**/_test.go` except `s510_capture_windows_test.go` | 20 | 37 | -- |
 | S6 | C6 facade + R1/R2 + their nosleep/cleanup | `internal/testkit/scenario/**` (facade), scenario files in `internal/testkit/scenarios/**` that are not R3, `internal/ui/assets/*_test.go`, `internal/ui/nav/nav_scenario_test.go` | 11 (+2 facade) | 34 | -- |
 | S7 | nosleep + cleanup in R3 files | the 7 R3 files with such findings | 7 | 20 | S6 (`scenario.Until`) |
-| S8 | scenarioimport R3 | the 12 R3 files | 12 (5 new + 7 from S7) | 72 | S6, S7, operator answer `scenario-product-imports` |
+| S8 | scenarioimport R3 | the 12 R3 files | 12 (5 new + 7 already in S7; per I-2 S7 owns their `nosleep`/`cleanup` findings, S8 their `scenarioimport` findings, and S8 opens only after S7 merges) | 72 | S6, S7, operator answer `scenario-product-imports` |
 | S9 | sweep (conditional) | anything C4 could not route, plus any finding the advisory cross-OS census found | 0 expected | -- | last of S1..S8 |
 
 File assignment at `8caba586` (paths under `src/harness/` unless prefixed):
@@ -666,22 +693,47 @@ area below is provable there. Downstream docs (`implementation-plan.md`,
 `e2e-scenarios.md`) must use these strategies and must not promote a lane,
 guarded, S17 or S18 run to acceptance (P-2).
 
-| # | Acceptance area | Proof strategy | Dependency | How the gate host provides it |
-|---|---|---|---|---|
-| A-1 | 18 vet runs exit 0 for the stage slice (final stage: for the whole tree) | `in-process` | Go toolchain `go1.27.4` (module floor), `tools/harness-gate` built from the tree | `GOWORK=off go -C tools/harness-gate build`; `go vet` needs no network once the module cache is warm, no credentials, no service |
-| A-2 | `-race` tests of every touched package pass | `in-process` | cgo C compiler (race detector) | Same preflight the `test` gate uses (`cCompilerPreflight`); a host without it fails, never skips |
-| A-3 | Tag-only files (scenario, e2e, replay, bench) still compile and link after edits | `in-process` | toolchain only | `go vet -tags=...` (part of A-1) plus `go test -race -tags=<tag> -run '^$' <pkg>`. Running their bodies needs Chromium (`service:chromium`), the built `dsh`, a real model or signed-in client: those are lanes, **out of scope** per P-2, and not a dependency of any acceptance here |
-| A-4 | `nosleep` conversions keep test meaning (same assertions, same windows) | `in-process` | `testing/synctest` (Go >= 1.25; module is 1.27.4) via `internal/testkit/clock`; `internal/testkit/procwait` | Stdlib + in-repo; review rule I-4/I-6; `-race` run of A-2 |
-| A-5 | `cleanup` conversions actually release the goroutine/listener | `in-process` | none | `-race` + `-count=1` run; a leaked listener or goroutine racing a closed resource surfaces under `-race` |
-| A-6 | `typeassert` conversions preserve behaviour; C7 `FormAs` and the markdown wrong-node path are covered | `in-process` | none | New unit tests in `internal/host/web` and `internal/ui/render` for the mismatch branch; existing route tests for the happy path |
-| A-7 | `claudestandin` on `world/subprocess` behaves as before | `in-process` (compile + unit tests of the touched package) | toolchain | Its consumers (claude-code route scenario/e2e tests) need a built `dsh` and run in lanes: out of scope (P-2) |
-| A-8 | Exception total grows only by `unsafe` directives | `golden` | the baseline line `exceptions: 101 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 41, typeassert 53)` recorded in this document as the committed reference | C2 probe (or the gate's own line once gate 1 passes) compared against the golden plus the stage's declared `+k` |
-| A-9 | Analyzers, gate, tag sets, rule text unchanged | `golden` | the stage base commit's `tools/harness-gate/` tree | `git diff --quiet <base> -- tools/harness-gate` |
-| A-10 | Advisory cross-OS census | `in-process` (advisory only) | toolchain with `GOOS=linux/darwin` | Not acceptance; failures route to S9 |
+The contract separates two kinds of proof. `in-process` is reserved for
+proofs with **zero external I/O** (no files, sockets, child processes or
+built binaries). Every proof that touches such a resource is classed
+`service:<name>` and names an **ephemeral, test-provisioned** resource that
+the gate host creates and destroys inside the test run itself. None needs
+Docker, a DSN, network beyond loopback, credentials, or a lane.
 
-No acceptance area is `service:<name>` or `lab`. `service:chromium` and
-`service:dsh-binary` are named only to state that the bodies of tag-only files
-are exercised outside this story.
+### 9.1 Ephemeral local resources (provisioning register)
+
+| Resource name | What it is | How the gate host provides it | Released by |
+|---|---|---|---|
+| `service:go-toolchain` | `go` `1.27.4` plus the `hg.exe` vettool built from the tree | `GOWORK=off go -C tools/harness-gate build -o <tmp>/hg.exe .`; warm module cache, no network | process exit |
+| `service:cgo-race` | C compiler for `-race` | same `cCompilerPreflight` the `test` gate uses; missing compiler fails, never skips | n/a |
+| `service:tempdir` | per-test scratch files (profiles, configs, journals, goldens read) | `t.TempDir()` | testing package removes it |
+| `service:loopback-net` | TCP listeners / HTTP servers on `127.0.0.1:0` | `net.Listen("tcp","127.0.0.1:0")`, `httptest.NewServer` | `t.Cleanup(ln.Close)` / `t.Cleanup(srv.Close)` |
+| `service:stub-browser` | `internal/testkit/browser/testdata/stubbrowser`, a Go stub of Chromium's CLI | built per run by `dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")` (`browser_test.go:172`) and launched through `world/subprocess`; driven by `DSH_STUBBROWSER_*` env | process exit, awaited in `t.Cleanup` |
+| `service:self-reexec` | the test binary re-executed as a stub child (stub MCP server for claudestandin) | `os.Args[0]` + env switch in `TestMain`, precedent `claudestandin/standin/standin_test.go` | stdin close -> child exit, awaited |
+
+Real Chromium, a built `dsh`, a real model or a signed-in client are **not**
+in this register: they are only needed to run tag-only file bodies, which are
+lanes and out of scope (P-2).
+
+### 9.2 Acceptance areas
+
+| # | Acceptance area | Proof strategy | Dependency | How the gate host provides it / observable check |
+|---|---|---|---|---|
+| A-1 | 18 vet runs exit 0 for the stage slice (final stage: whole tree) | `service:go-toolchain` | toolchain, `hg.exe` built from the tree | SF-4 runs the 18 commands; each exit code is recorded in the stage report |
+| A-2 | `-race` tests of every touched package pass | per package: `in-process` for pure-logic packages, otherwise the `service:*` resources the package's tests already use (below) | `service:cgo-race` + those resources | `go test -race -count=1 <touched pkgs>` on the gate host |
+| A-3 | Tag-only files (scenario, e2e, replay, bench) still compile and link | `service:go-toolchain` | toolchain only | `go vet -tags=...` (A-1) plus `go test -race -tags=<tag> -run '^$' <pkg>`; bodies are lanes, out of scope (P-2) |
+| A-4a | `nosleep` conversions in pure-logic tests keep meaning (same assertions, same windows) | `in-process` | `testing/synctest` via `internal/testkit/clock` (`Run`, `Advance`, `Settle`) | Virtual time only; no file, socket or process inside the bubble (risk table) |
+| A-4b | `nosleep` conversions in tests that wait on files, sockets or processes (e.g. `delegate/jobs/local`, `boot/builtin/storage_test.go`, `testkit/browser`, `ui/transcript`, `util/search`) keep meaning | `service:tempdir`, `service:loopback-net`, `service:stub-browser` as the test already uses them | `internal/testkit/procwait` (`Poll`/`Until` with a deadline), channels, process exit | The sleep is replaced by waiting on the observable fact the sleep stood in for, bounded by the same deadline; assertions unchanged (I-6) |
+| A-5 | `cleanup` conversions actually release the goroutine / listener | `service:loopback-net` (listeners), `in-process` (goroutines with no I/O) | none beyond 9.1 | **Observable release, not the race detector:** (1) goroutine: it closes a `done` channel on return; `t.Cleanup` cancels its context and then waits on `done` with a deadline (`select { case <-done: case <-time.After(d): t.Error("goroutine not released") }`), so a leak fails the test; (2) listener: the cleanup references the listener (`t.Cleanup(func() { ln.Close(); ... })`, which the analyzer accepts), closes it, and then waits with a deadline for the serving goroutine's `Accept` to return an error satisfying `errors.Is(err, net.ErrClosed)`, so a listener that was never closed fails the test; `httptest.Server` uses `t.Cleanup(func() { srv.Close(); ... })`: `Close` blocks until outstanding requests finish, and the same cleanup then asserts a `net.Dial` to `srv.Listener.Addr()` fails (precedent: `browser_test.go:191-198` asserts a dial where nothing listens fails). `-race -count=1` (A-2) runs alongside and only proves absence of data races. |
+| A-6 | `typeassert` conversions preserve behaviour; C7 `FormAs`, markdown wrong-node path, dirbrowse typed heap covered | `in-process` | none | New unit tests in `internal/host/web` (both `FormAs` branches), `internal/ui/render` (renderer func error + `html` escaped fallback), `internal/host/dirbrowse` (typed heap order); existing route tests for the happy path |
+| A-7 | `claudestandin` on `world/subprocess` behaves as before | `golden` + `service:self-reexec` + `service:tempdir` | `testdata/listing.golden.jsonl` recorded on the pre-swap code | New `main_test.go` (sec. 6.3): stream lines equal the golden, exit code equal, stub child recorded started and exited; passes before and after the swap in the same PR |
+| A-8 | Exception total grows only by `unsafe` directives | `golden` | the baseline line `exceptions: 101 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 41, typeassert 53)` recorded in this document | C2 probe (or the gate's own line once gate 1 passes) compared against the golden plus the stage's declared `+k` |
+| A-9 | Analyzers, gate, tag sets, rule text unchanged | `golden` | the stage base commit's `tools/harness-gate/` tree | `git diff --quiet <base> -- tools/harness-gate` |
+| A-10 | Advisory cross-OS census | `service:go-toolchain` (advisory only) | toolchain with `GOOS=linux/darwin` | Not acceptance; failures route to S9 |
+
+No acceptance area is `lab` and none needs a non-ephemeral service.
+`service:chromium` and `service:dsh-binary` are named only to state that the
+bodies of tag-only files are exercised outside this story.
 
 ---
 
@@ -710,4 +762,5 @@ are exercised outside this story.
   sec. 7 and the per-stage SF-4 checklist; it must not include lane or
   evidence-record steps.
 - `e2e-scenarios.md` must express acceptance as the A-1..A-9 strategies of
-  sec. 9 (in-process and golden only).
+  sec. 9 (`in-process`, `golden`, and the ephemeral `service:*` resources of
+  sec. 9.1 only; no Docker, DSN or lane).
