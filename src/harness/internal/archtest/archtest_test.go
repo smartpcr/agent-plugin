@@ -3,11 +3,14 @@ package archtest
 import (
 	"bytes"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -285,12 +288,13 @@ func ruleNamed(t *testing.T, prefix string) Rule {
 }
 
 // TestSeededTreeFailsTheOneImporterRule loads the committed testdata/protocols
-// module, where internal/world/terminal imports a creack/pty stand-in beside its
-// owner internal/world/proc, and runs every harness rule over it: exactly one
-// violation, of M4 rule 1 ("one importer"), names internal/world/terminal. The
-// committed tree is TestImportDirection.
+// module in memory (loadFixture; no go tool), where internal/world/terminal
+// imports a creack/pty stand-in beside its owner internal/world/proc, and runs
+// every harness rule over it: exactly one violation, of M4 rule 1 ("one
+// importer"), names internal/world/terminal. The committed tree is
+// TestImportDirection.
 func TestSeededTreeFailsTheOneImporterRule(t *testing.T) {
-	pkgs := goListDir(t, filepath.Join("testdata", "protocols"), "GOWORK=off")
+	pkgs := loadFixture(t, filepath.Join("testdata", "protocols"))
 	var got []string
 	for _, r := range Rules {
 		if r.Module != HarnessModule {
@@ -305,6 +309,83 @@ func TestSeededTreeFailsTheOneImporterRule(t *testing.T) {
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("violations over testdata/protocols:\n got  %q\n want [%q]", got, want)
 	}
+}
+
+// loadFixture builds the package graph of the committed fixture tree under root in
+// memory, without the go tool: each go.mod names the module of its directory
+// tree, each directory with non-test .go files is one package, and its imports
+// are read with go/parser. Packages outside the root module are DepOnly, as in a
+// `go list -deps` listing.
+func loadFixture(t *testing.T, root string) []Package {
+	t.Helper()
+	modules := map[string]string{}
+	files := map[string][]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		dir := filepath.Dir(path)
+		switch name := d.Name(); {
+		case name == "go.mod":
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				if f := strings.Fields(line); len(f) == 2 && f[0] == "module" {
+					modules[dir] = f[1]
+				}
+			}
+		case strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go"):
+			files[dir] = append(files[dir], name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootModule := modules[filepath.Clean(root)]
+	if rootModule == "" {
+		t.Fatalf("%s has no go.mod", root)
+	}
+	var pkgs []Package
+	for dir, names := range files {
+		modDir := dir
+		for modules[modDir] == "" {
+			modDir = filepath.Dir(modDir)
+		}
+		rel, err := filepath.Rel(modDir, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod := modules[modDir]
+		p := Package{ImportPath: mod, DepOnly: mod != rootModule, Module: &struct{ Path string }{mod}}
+		if rel != "." {
+			p.ImportPath += "/" + filepath.ToSlash(rel)
+		}
+		seen := map[string]bool{}
+		for _, name := range names {
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Name = f.Name.Name
+			p.GoFiles = append(p.GoFiles, name)
+			for _, spec := range f.Imports {
+				imp, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !seen[imp] {
+					seen[imp] = true
+					p.Imports = append(p.Imports, imp)
+				}
+			}
+		}
+		slices.Sort(p.Imports)
+		pkgs = append(pkgs, p)
+	}
+	return pkgs
 }
 
 // hugoRule is the M4 rule 1 entry that keeps Hugo out of cmd/dsh (C158, TC-39).
@@ -550,6 +631,19 @@ func TestRulesCatchViolations(t *testing.T) {
 			imports(pkg(HarnessModule+"/internal/delegate/workflow/engine", "engine", false, "a.go"), HarnessModule+"/internal/delegate/subagent/tools"),
 			imports(pkg(HarnessModule+"/internal/delegate/subagent/tools", "tools", false, "a.go"), HarnessModule+"/internal/human/question/tool"),
 		}, 5},
+		{"M4 rule 2: an entry reaches a tool body through an adapter", HarnessModule, []Package{
+			imports(pkg(ToolsEndpointPackage, "endpoint", false, "a.go"), ToolsPackage+"/adapter"),
+			imports(pkg(ToolsPackage+"/adapter", "adapter", false, "a.go"), ToolsBodyPackage),
+			pkg(ToolsBodyPackage, "body", false, "a.go"),
+			imports(pkg(HarnessModule+"/internal/connect/mcp", "mcp", false, "a.go"), HarnessModule+"/internal/connect/bridge"),
+			imports(pkg(HarnessModule+"/internal/connect/bridge", "bridge", false, "a.go"), HarnessModule+"/internal/connect/relay"),
+			imports(pkg(HarnessModule+"/internal/connect/relay", "relay", false, "a.go"), HarnessModule+"/internal/world/fs/tools"),
+		}, 2},
+		{"M4 rule 2: the service is the door, so the walk stops there", HarnessModule, []Package{
+			imports(pkg(ToolsEndpointPackage, "endpoint", false, "a.go"), HarnessModule+"/internal/connect/bridge"),
+			imports(pkg(HarnessModule+"/internal/connect/bridge", "bridge", false, "a.go"), ToolsPackage),
+			imports(pkg(ToolsPackage, "tools", false, "a.go"), ToolsBodyPackage, ToolsCorePackage),
+		}, 0},
 		{"M4 rule 3: stores reach the tools contract but not the token table", HarnessModule, []Package{
 			imports(pkg(SQLitePackage, "sqlite", false, "a.go"), EventPackage, ToolsPackage),
 			imports(pkg(StoragePackage+"/kv", "kv", false, "a.go"), ToolsPackage),

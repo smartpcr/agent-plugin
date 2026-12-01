@@ -101,7 +101,7 @@ var Rules = []Rule{
 	{HarnessModule, "rule 6: internal/host/stream imports internal/ui and depends on no internal/ui/<feature> package, and internal/ui does not depend on internal/host/stream: the stream draws through stream.Renderer only (C60, C67)", allOf(mustImport(StreamPackage, UIPackage), dependsOnNoneBelow(StreamPackage, UIPackage), dependsOnNone(UIPackage, StreamPackage))},
 	{HarnessModule, "M4 rule 1: one importer per foreign protocol: mcp-go only in internal/connect/mcp/conn, acp-go-sdk only in internal/wire/acpwire, coder/websocket only in internal/host/wsconn, creack/pty only in internal/world/proc, go-keyring only in internal/human/secret/keychain, yamux only in internal/world/ssh (architecture.md §3.4)", foreignProtocols()},
 	{HarnessModule, "M4 rule 1: cmd/dsh depends on no Hugo package: the documentation website stays in the tools module (C158, TC-39)", dependsOnNone(DshCommand, HugoModule)},
-	{HarnessModule, "M4 rule 2: internal/tools/endpoint, internal/connect/mcp, internal/wire/plugin, internal/delegate/workflow and internal/delegate/subagent/tools reach a tool body only through tools.Service: none imports the registry, the body seat or another area's tool package (INV-1, architecture.md §3.4)", allOf(onePipeline(ToolEntryPackages...)...)},
+	{HarnessModule, "M4 rule 2: internal/tools/endpoint, internal/connect/mcp, internal/wire/plugin, internal/delegate/workflow and internal/delegate/subagent/tools reach a tool body only through tools.Service: none reaches the registry, the body seat or another area's tool package, directly or through any other package (INV-1, architecture.md §3.4)", allOf(onePipeline(ToolEntryPackages...)...)},
 	{HarnessModule, "M4 rule 3: no package at or below internal/session/event, internal/session/store or internal/storage depends on internal/tools/endpoint, so no call token type is persisted (INV-2, architecture.md §3.4)", allOf(belowDependsOnNone(EventPackage, ToolsEndpointPackage), belowDependsOnNone(StorePackage, ToolsEndpointPackage), belowDependsOnNone(StoragePackage, ToolsEndpointPackage))},
 }
 
@@ -232,17 +232,68 @@ func foreignProtocols() func([]Package) []string {
 }
 
 // onePipeline returns, per entry, the check that no package at or below it
-// directly imports the tool registry, the body seat, or a tool package (one
-// named tool or tools) outside the entry's own tree: the entry reaches a tool
-// body only through tools.Service (M4 rule 2, INV-1).
+// reaches the tool registry, the body seat, or a tool package (one named tool or
+// tools) outside the entry's own tree, directly or through any chain of harness
+// packages: the entry reaches a tool body only through tools.Service (M4 rule 2,
+// INV-1). The walk does not pass through internal/tools, the contract whose
+// Service is the one door to the bodies; an intermediary such as an adapter that
+// reaches a body is a bypass however it is named.
 func onePipeline(entries ...string) []func([]Package) []string {
 	var checks []func([]Package) []string
 	for _, e := range entries {
-		checks = append(checks, belowImportsNoneMatching(e, "a tool runs only through tools.Service", func(imp string) bool {
-			return within(imp, ToolsCorePackage) || within(imp, ToolsBodyPackage) || (isToolPackage(imp) && !within(imp, e))
-		}))
+		checks = append(checks, reachesNoToolBody(e))
 	}
 	return checks
+}
+
+// reachesNoToolBody is one onePipeline check for the entry e. Each package below
+// e is a root of its own walk, so the walk does not re-enter e's tree and one
+// violation is reported once, with its chain.
+func reachesNoToolBody(e string) func([]Package) []string {
+	bad := func(path string) bool {
+		return within(path, ToolsCorePackage) || within(path, ToolsBodyPackage) || (isToolPackage(path) && !within(path, e))
+	}
+	return func(pkgs []Package) []string {
+		byPath := make(map[string]Package, len(pkgs))
+		for _, p := range pkgs {
+			byPath[p.ImportPath] = p
+		}
+		var found []string
+		for _, root := range pkgs {
+			if !within(root.ImportPath, e) {
+				continue
+			}
+			via := map[string]string{root.ImportPath: ""}
+			queue := []string{root.ImportPath}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, imp := range byPath[cur].Imports {
+					if _, seen := via[imp]; seen || !within(imp, HarnessModule) || (within(imp, e) && !bad(imp)) {
+						continue
+					}
+					via[imp] = cur
+					if bad(imp) {
+						found = append(found, fmt.Sprintf("%s reaches %s (%s); a tool runs only through tools.Service", root.ImportPath, imp, chain(via, imp)))
+						continue
+					}
+					if imp != ToolsPackage {
+						queue = append(queue, imp)
+					}
+				}
+			}
+		}
+		return found
+	}
+}
+
+// chain renders the import chain from the walk's root to to, as recorded in via.
+func chain(via map[string]string, to string) string {
+	path := []string{to}
+	for p := via[to]; p != ""; p = via[p] {
+		path = append([]string{p}, path...)
+	}
+	return strings.Join(path, " -> ")
 }
 
 // isToolPackage reports whether path is a harness package that declares tools by
@@ -254,25 +305,6 @@ func isToolPackage(path string) bool {
 	}
 	last := path[strings.LastIndex(path, "/")+1:]
 	return last == "tool" || last == "tools"
-}
-
-// belowImportsNoneMatching fails every package at or below under that directly
-// imports a package matching bad, with why appended to each message.
-func belowImportsNoneMatching(under, why string, bad func(imp string) bool) func([]Package) []string {
-	return func(pkgs []Package) []string {
-		var found []string
-		for _, p := range pkgs {
-			if !within(p.ImportPath, under) {
-				continue
-			}
-			for _, imp := range p.Imports {
-				if bad(imp) {
-					found = append(found, fmt.Sprintf("%s imports %s; %s", p.ImportPath, imp, why))
-				}
-			}
-		}
-		return found
-	}
 }
 
 // belowDependsOnNone is dependsOnNone for every listed package at or below under.

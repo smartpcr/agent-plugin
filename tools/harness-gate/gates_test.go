@@ -442,27 +442,51 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 		t.Errorf("binaries = %v, want %v", got, want)
 	}
 	for _, tgt := range Targets {
-		line := fmt.Sprintf("no cgo file in cmd/dsh's graph (%s/%s)", tgt.GOOS, tgt.GOARCH)
+		line := fmt.Sprintf("no unreviewed cgo file in cmd/dsh's graph (%s/%s)", tgt.GOOS, tgt.GOARCH)
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
 	}
 }
 
+// TestCrossCompileRejectsAHiddenCgoDependency runs the gate on testdata/cross-cgo,
+// whose cmd/dsh links a package with a cgo file beside a pure-Go fallback: all six
+// CGO_ENABLED=0 builds succeed, and the gate still fails on every target, naming
+// the package and its cgo file (INV-13, M4-C-2).
+func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
+	cfg := newTestConfig(t, scratch(t, "cross-cgo"))
+	cfg.CrossOut = t.TempDir()
+	var out bytes.Buffer
+	err := cfg.crossCompileGate(context.Background(), &out)
+	if err == nil {
+		t.Fatalf("cross-compile gate passed, want example.com/crosscgo/internal/fast rejected:\n%s", out.String())
+	}
+	if entries, rerr := os.ReadDir(cfg.CrossOut); rerr != nil || len(entries) != len(Targets) {
+		t.Errorf("built %d binaries (%v), want %d: the builds themselves must pass", len(entries), rerr, len(Targets))
+	}
+	for _, tgt := range Targets {
+		want := fmt.Sprintf("%s/%s: cmd/dsh must build without cgo: example.com/crosscgo/internal/fast has cgo files fast_cgo.go", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+	}
+}
+
 // TestCgoPackagesNamesThePackage is the cgo-file listing of the cross-compile gate
-// (INV-13, M4-C-2): a package reporting a cgo file is named with its files, and
-// empty records and go tool notices are not.
+// (INV-13, M4-C-2): a package reporting a cgo file is named with its files, while
+// a reviewed fallback, empty records and go tool notices are not.
 func TestCgoPackagesNamesThePackage(t *testing.T) {
 	listing := "go: downloading example.com/x v1.0.0\n" +
-		"runtime []\n" +
+		"\n" +
 		"example.com/pty [pty_cgo.go helper_cgo.go]\r\n" +
+		"example.com/reviewed [r_cgo.go]\n" +
 		"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh []\n"
-	got := cgoPackages(listing)
+	got := cgoPackages(listing, map[string]string{"example.com/reviewed": "r.go"})
 	want := []string{"example.com/pty has cgo files pty_cgo.go, helper_cgo.go"}
 	if !slices.Equal(got, want) {
 		t.Errorf("cgoPackages = %q, want %q", got, want)
 	}
-	if got := cgoPackages("runtime []\nnet []\n"); len(got) != 0 {
+	if got := cgoPackages("example.com/a []\nexample.com/b []\n", nil); len(got) != 0 {
 		t.Errorf("cgoPackages over an empty listing = %q, want none", got)
 	}
 }
