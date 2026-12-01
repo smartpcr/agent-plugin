@@ -604,8 +604,8 @@ func (s *jrhState) inbox() (*agent.Inbox, error) {
 }
 
 // nextTurnStarts waits for the real driver to open the turn the notice wakes:
-// its model request, then the driver idle again; then it waits once more for a
-// duplicate to wake a second turn.
+// its model request, then the driver idle again. exactlyOneNotice proves no
+// second delivery can follow.
 func (s *jrhState) nextTurnStarts() error {
 	if s.drv == nil || s.tr == nil {
 		return errors.New("no driver runs for the agent")
@@ -618,12 +618,12 @@ func (s *jrhState) nextTurnStarts() error {
 	if err := s.drv.WaitIdle(c); err != nil {
 		return fmt.Errorf("the driver never went idle: %w", err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if err := s.drv.WaitIdle(c); err != nil {
-		return err
-	}
 	return s.drv.Err()
 }
+
+// jrhQuietWindow is how long exactlyOneNotice watches for a late second
+// delivery after the deterministic dedupe checks pass.
+const jrhQuietWindow = 2 * time.Second
 
 func (s *jrhState) claims() []agent.InboxMessage {
 	s.claimMu.Lock()
@@ -636,20 +636,10 @@ func (s *jrhState) exactlyOneNotice(kind string) error {
 	if !strings.HasPrefix(want, kind+":") {
 		return fmt.Errorf("notice id %q is not a %s message", want, kind)
 	}
-	claimed := s.claims()
-	n := 0
-	for _, m := range claimed {
-		if m.ID == want && m.Source == local.NoticeSource {
-			n++
-		}
-	}
-	if n != 1 || len(claimed) != 1 {
-		return fmt.Errorf("the driver claimed %+v, want exactly one %s", claimed, want)
+	if err := s.oneDelivery(want); err != nil {
+		return err
 	}
 	at := s.tr.Attempts()
-	if len(at) != 1 {
-		return fmt.Errorf("the model got %d requests, want the one turn the notice woke", len(at))
-	}
 	msgs, err := at[0].Request.Messages()
 	if err != nil {
 		return err
@@ -665,11 +655,49 @@ func (s *jrhState) exactlyOneNotice(kind string) error {
 	if err != nil {
 		return err
 	}
-	if p := in.Pending(agent.ListNextTurn); len(p) != 0 {
-		return fmt.Errorf("still pending after the turn: %+v", p)
+	// Deterministic: the inbox recorded the notice id as admitted and refuses
+	// any further send of it, so no settle/notify path can redeliver it.
+	if _, ok := in.Seen(want); !ok {
+		return fmt.Errorf("the inbox never recorded %s as admitted", want)
 	}
-	if p := in.Pending(agent.ListNextStep); len(p) != 0 {
-		return fmt.Errorf("pending as an injection: %+v", p)
+	dup := agent.InboxMessage{ID: want, Source: local.NoticeSource, Text: "duplicate"}
+	if _, err := in.Send(s.ctx, agent.ListNextTurn, dup); !errors.Is(err, agent.ErrDuplicateMessage) {
+		return fmt.Errorf("a re-send of %s was not refused as a duplicate: %v", want, err)
+	}
+	// Bounded watch for any late second delivery (e.g. a racing notice with
+	// another id): claims, model requests and pending lists must stay at one.
+	for end := time.Now().Add(jrhQuietWindow); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if err := s.oneDelivery(want); err != nil {
+			return err
+		}
+		if p := in.Pending(agent.ListNextTurn); len(p) != 0 {
+			return fmt.Errorf("still pending after the turn: %+v", p)
+		}
+		if p := in.Pending(agent.ListNextStep); len(p) != 0 {
+			return fmt.Errorf("pending as an injection: %+v", p)
+		}
+		if err := s.drv.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// oneDelivery checks the driver claimed only notice want and called the model
+// for exactly the one turn it woke.
+func (s *jrhState) oneDelivery(want string) error {
+	claimed := s.claims()
+	n := 0
+	for _, m := range claimed {
+		if m.ID == want && m.Source == local.NoticeSource {
+			n++
+		}
+	}
+	if n != 1 || len(claimed) != 1 {
+		return fmt.Errorf("the driver claimed %+v, want exactly one %s", claimed, want)
+	}
+	if at := s.tr.Attempts(); len(at) != 1 {
+		return fmt.Errorf("the model got %d requests, want the one turn the notice woke", len(at))
 	}
 	return nil
 }
