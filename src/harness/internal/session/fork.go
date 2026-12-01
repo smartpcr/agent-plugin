@@ -108,6 +108,9 @@ func (v *service) Fork(ctx context.Context, owner *cordis.Context, o ForkOptions
 		s.restoreFolds(ctx, r)
 	}
 	if err := v.publish(ctx, owner, s); err != nil {
+		// publish released the lease; a vetoed child must not stay stored, or a
+		// retry under the same id finds it taken.
+		_ = v.store.Delete(context.WithoutCancel(ctx), string(id), store.DeleteOptions{})
 		return nil, ForkReport{}, err
 	}
 	return s, report, nil

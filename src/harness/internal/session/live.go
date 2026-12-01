@@ -325,6 +325,12 @@ func (s *live) appendDrafts(ctx context.Context, ds []event.Draft, byCore, reuse
 // folds, hands storage one batch and only then applies the plans. Any failure
 // leaves folds, storage and feed unchanged. The caller holds s.mu.
 func (s *live) appendLocked(ctx context.Context, ds []event.Draft, byCore, reuseTime bool) ([]event.Receipt, error) {
+	return s.appendWith(ctx, ds, nil, byCore, reuseTime)
+}
+
+// appendWith is appendLocked marking applies, queued log-only requests the
+// drafts settle, applied in the same storage transaction as the records.
+func (s *live) appendWith(ctx context.Context, ds []event.Draft, applies []store.Apply, byCore, reuseTime bool) ([]event.Receipt, error) {
 	if s.closed {
 		return nil, s.closedErr()
 	}
@@ -362,7 +368,7 @@ func (s *live) appendLocked(ctx context.Context, ds []event.Draft, byCore, reuse
 		recs[i] = rec
 	}
 	last := recs[len(recs)-1].Seq
-	batch := store.Batch{First: first, Records: recs}
+	batch := store.Batch{First: first, Records: recs, Applies: applies}
 	if cfg.Folder != nil {
 		for _, d := range s.fold(st, recs) {
 			batch.Checkpoints = append(batch.Checkpoints, store.Checkpoint{Key: d.Key, StateVersion: d.StateVersion, Seq: last, State: d.State})

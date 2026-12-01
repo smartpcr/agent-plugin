@@ -107,6 +107,7 @@ func Run(t *testing.T, factory Factory, opts ...Option) {
 		{"IgnorableKeptByteIdentical", testIgnorable},
 		{"ClosedHandles", testClosed},
 		{"Fork", testFork},
+		{"Requests", testRequests},
 		{"Immutability", testImmutability},
 		{"Concurrent", testConcurrent},
 		{"CancelledContext", testCancelled},

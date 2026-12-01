@@ -16,9 +16,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 )
 
-// Service owns every live session of this process. AppendLogOnly
-// (DH-D-SESSION-9) is a later step and not yet a member.
+// Service owns every live session of this process.
 type Service interface {
+	// RecordLogOnly appends Detached log-only drafts to a session this process
+	// may not drive: applied when it is live here or nobody holds it, queued
+	// for the holder when another process does (DH-D-SESSION-9).
+	RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft, o LogOnlyOptions) (LogOnlyOutcome, error)
 	// Fork copies a stored session's prefix into a new leased session with a
 	// lineage header (DH-D-SESSION-7).
 	Fork(ctx context.Context, owner *cordis.Context, o ForkOptions) (Handle, ForkReport, error)
@@ -57,6 +60,10 @@ type Config struct {
 	// with (DH-D-SESSION-6), recorded on each request; nil sends derived
 	// history as it is. views holds the versioned projections.
 	Projection surface.Projection
+	// RequestPoll is how often a live session applies log-only changes other
+	// processes queued for it; 0 is DefaultRequestPoll and a negative value
+	// applies them only when the session is published.
+	RequestPoll time.Duration
 }
 
 // The defaults.
@@ -97,6 +104,9 @@ func NewService(base *cordis.Context, st store.Store, cfg Config) Service {
 	}
 	if cfg.FeedPage <= 0 {
 		cfg.FeedPage = DefaultFeedPage
+	}
+	if cfg.RequestPoll == 0 {
+		cfg.RequestPoll = DefaultRequestPoll
 	}
 	return &service{base: base, store: st, cfg: cfg, live: map[ID]*live{}}
 }
@@ -196,6 +206,9 @@ func (v *service) publish(ctx context.Context, owner *cordis.Context, s *live) e
 	v.order = append(v.order, s)
 	v.mu.Unlock()
 	go s.deliver()
+	if _, ok := v.store.(store.Requests); ok {
+		go s.drainLoop()
+	}
 	if owner != nil {
 		if _, err := owner.Effect("session "+string(s.id), func() (cordis.Disposer, error) {
 			return func() error { return s.Close(context.Background()) }, nil

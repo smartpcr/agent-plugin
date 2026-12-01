@@ -291,6 +291,9 @@ func (w *writer) appendLocked(ctx context.Context, b store.Batch) (dropped error
 			last = rec.Time
 		}
 		total := next + store.Seq(len(b.Records))
+		if err := store.CheckApplies(w.id, b); err != nil {
+			return err
+		}
 		for _, c := range b.Checkpoints {
 			if c.Key == "" || c.Seq >= total {
 				return store.Errorf(store.CodeInvalidBatch, "session %q: checkpoint %q at seq %d is outside the log", w.id, c.Key, c.Seq)
@@ -317,6 +320,9 @@ func (w *writer) appendLocked(ctx context.Context, b store.Batch) (dropped error
 			return err
 		} else if n != 1 {
 			return store.Errorf(store.CodeLeaseLost, "session %q changed under the append", w.id)
+		}
+		if err := s.markApplied(ctx, tx, w.id, b.Applies); err != nil {
+			return err
 		}
 		dropped, err = derivedInSavepoint(ctx, tx, w.uid, b.Checkpoints)
 		return err

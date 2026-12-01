@@ -17,6 +17,9 @@ const (
 	CodeInvalidSurface     Code = "session/invalid-surface"
 	CodeReservedType       Code = "session/reserved-type"
 	CodeInvalidDeclaration Code = "session/invalid-declaration"
+	// CodeNotDetachable refuses a log-only append of a type not declared
+	// Detached (DH-ADR-SESSION-12).
+	CodeNotDetachable Code = "session/not-detachable"
 )
 
 // Error is an error carrying a Code. errors.Is matches any *Error of the same code
@@ -47,6 +50,7 @@ var (
 	ErrInvalidSurface     = &Error{Code: CodeInvalidSurface}
 	ErrReservedType       = &Error{Code: CodeReservedType}
 	ErrInvalidDeclaration = &Error{Code: CodeInvalidDeclaration}
+	ErrNotDetachable      = &Error{Code: CodeNotDetachable}
 )
 
 // ErrSealed is wrapped by the declaration error of a type declared after Seal.

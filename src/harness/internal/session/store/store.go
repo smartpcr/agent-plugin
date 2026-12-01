@@ -13,8 +13,9 @@
 // event, and a derived row is written forward without the lease. FoldRows
 // counts derived rows against the logs, for the fold status and the rebuild.
 //
-// Not yet in this contract (later deliverables): FileRequest, Requests and
-// WatchRequest (DH-D-STORE-11), Follow and Changes (DH-D-STORE-8), Instances
+// The optional interface Requests is the log-only request table (DH-D-STORE-11,
+// requests.go). Not yet in this contract (later deliverables): WatchRequest
+// (the holder polls), Follow and Changes (DH-D-STORE-8), Instances
 // (DH-D-STORE-3) and the derived rows of a batch other than checkpoints
 // (DH-D-VIEW-2).
 package store
@@ -107,6 +108,9 @@ type Batch struct {
 	First       Seq
 	Records     []Record
 	Checkpoints []Checkpoint
+	// Applies are the log-only requests this batch applies (DH-D-STORE-11),
+	// marked applied in the same transaction as its records.
+	Applies []Apply
 }
 
 // Holder identifies a lease holder.
@@ -456,6 +460,8 @@ const (
 	CodeClosed          Code = "session/closed"
 	CodeInvalidBoundary Code = "session/invalid-boundary"
 	CodeInvalidBatch    Code = "session/invalid-event"
+	// CodeRequestSettled refuses a batch applying a request that is not pending.
+	CodeRequestSettled Code = "session/request-settled"
 )
 
 // Error carries a Code; errors.Is matches a sentinel of the same code.
@@ -498,6 +504,7 @@ var (
 	ErrClosed          = &Error{Code: CodeClosed}
 	ErrInvalidBoundary = &Error{Code: CodeInvalidBoundary}
 	ErrInvalidBatch    = &Error{Code: CodeInvalidBatch}
+	ErrRequestSettled  = &Error{Code: CodeRequestSettled}
 )
 
 // OwnedError refuses a second writer, naming the holder.

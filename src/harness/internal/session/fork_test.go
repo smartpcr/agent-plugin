@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -195,5 +196,37 @@ func TestForkLiveSourceAndBoundaries(t *testing.T) {
 	}
 	if _, err := e.st.Stat(bg, "too-far"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a refused fork left a child behind: %v", err)
+	}
+}
+
+// A fork whose Created is vetoed leaves no child stored or live, so a retry
+// under the same id succeeds.
+//
+//dsh:test DH-T-SESSION-16
+func TestForkVetoedPublicationLeavesNoChild(t *testing.T) {
+	e := newEnv(t, session.Config{})
+	parent := e.create(t, scope.Key{})
+	must(parent.AppendGroup(bg, []event.Draft{ctxDraft(t, "a")}))
+	veto := true
+	must(session.Created.On(e.root, func(*cordis.Context, session.CreatedArgs) error {
+		if veto {
+			return errors.New("not now")
+		}
+		return nil
+	}))
+	o := session.ForkOptions{Source: parent.ID(), Through: 0, Header: session.Header{ID: "vetoed"}}
+	if _, _, err := e.svc.Fork(bg, nil, o); err == nil {
+		t.Fatal("a vetoed fork succeeded")
+	}
+	if _, err := e.st.Stat(bg, "vetoed"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a vetoed fork left its child stored: %v", err)
+	}
+	if _, ok := e.svc.Get("vetoed"); ok {
+		t.Fatal("a vetoed fork left its child live")
+	}
+	veto = false
+	child, _ := mustFork(t, e.svc, o)
+	if child.ID() != "vetoed" {
+		t.Fatalf("the retried fork is %s", child.ID())
 	}
 }
