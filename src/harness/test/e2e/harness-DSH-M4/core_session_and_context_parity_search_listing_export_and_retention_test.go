@@ -118,11 +118,14 @@ func (s *slerState) close() {
 func (s *slerState) tempHome() home.Layout {
 	dir := slerMust(os.MkdirTemp("", "sler-e2e-*"))
 	s.cleanup(func() {
+		// Up to 40 tries 50 ms apart: a just-exited child may still hold a file.
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
 		for range 40 {
 			if os.RemoveAll(dir) == nil {
 				return
 			}
-			time.Sleep(50 * time.Millisecond)
+			<-tick.C
 		}
 	})
 	l := home.New(filepath.Join(dir, "home"))

@@ -437,7 +437,9 @@ func (s *mpfState) program(role string) launcher.Program {
 }
 
 func mpfWaitFor(h *launcher.Host, line string) error {
-	for deadline := time.Now().Add(60 * time.Second); !strings.Contains(h.Stdout.String(), line+"\n"); time.Sleep(10 * time.Millisecond) {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(60 * time.Second); !strings.Contains(h.Stdout.String(), line+"\n"); <-tick.C {
 		if time.Now().After(deadline) || h.Await(0) {
 			return fmt.Errorf("no %q: stdout %q, stderr %q", line, h.Stdout.String(), h.Stderr.String())
 		}

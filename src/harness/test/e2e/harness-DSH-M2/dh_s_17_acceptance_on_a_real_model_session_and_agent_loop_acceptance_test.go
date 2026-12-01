@@ -47,6 +47,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
@@ -1033,8 +1034,16 @@ func (s *s17aState) whenCancelAfterFirstChunk() error {
 	case <-time.After(time.Minute):
 		return errors.New("the route was asked for no answer within 1m")
 	}
-	// Loopback delivery of a flushed chunk takes far less than this.
-	time.Sleep(500 * time.Millisecond)
+	// Loopback delivery of a flushed chunk takes far less than 500 ms, and dsh
+	// reports no receipt the test can wait on: hold that window, failing
+	// early if dsh exits.
+	delivered := time.NewTimer(500 * time.Millisecond)
+	defer delivered.Stop()
+	select {
+	case <-s.host.done:
+		return fmt.Errorf("dsh exited (%v) before the turn was cancelled\nstderr:\n%s", s.host.cmd.ProcessState, s.host.stderr)
+	case <-delivered.C:
+	}
 	var c protocol.SessionCancelResult
 	if err := s.host.call("session/cancel", protocol.SessionCancelParams{SessionID: s.session, Scope: "turn", Inbox: "keep"}, &c); err != nil {
 		return err
@@ -1155,12 +1164,15 @@ func (s *s17aState) thenChildGone() error {
 		return errors.New("no shell child recorded its pid")
 	}
 	pid := s.children[len(s.children)-1]
+	// Each check runs the system's process lister, so it is re-run on a 100 ms tick.
 	deadline := time.Now().Add(3 * time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
 	for s17aAlive(pid) {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the shell command (pid %d) outlived the stopped host", pid)
 		}
-		time.Sleep(100 * time.Millisecond)
+		<-tick.C
 	}
 	return nil
 }
@@ -1218,7 +1230,20 @@ func (s *s17aState) whenRunBKills(_ string) error {
 	if s.resumed, err = s.resume(); err != nil {
 		return err
 	}
-	time.Sleep(500 * time.Millisecond) // a continued turn would ask the route by now
+	// A continued turn would ask the route within 500 ms: hold that window,
+	// ending it early once the route is asked or dsh exits.
+	asked := len(s.route.received())
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	// Poll's error is the window passing with no request: the expected case.
+	_ = procwait.Poll(ctx, func() bool {
+		select {
+		case <-s.host.done:
+			return true
+		default:
+		}
+		return len(s.route.received()) > asked
+	})
 	if s.after, err = s.host.history(s.session); err != nil {
 		return err
 	}

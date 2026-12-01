@@ -548,9 +548,11 @@ func gsmMust(err error) {
 	}
 }
 
-// gsmWait polls ok every 20 ms for at most within.
+// gsmWait checks ok on a 20 ms tick for at most within.
 func gsmWait(within time.Duration, ok func() (bool, error)) error {
 	deadline := time.Now().Add(within)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		done, err := ok()
 		if err != nil || done {
@@ -559,7 +561,7 @@ func gsmWait(within time.Duration, ok func() (bool, error)) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("not within %s", within)
 		}
-		time.Sleep(20 * time.Millisecond)
+		<-tick.C
 	}
 }
 

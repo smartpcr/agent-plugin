@@ -350,12 +350,10 @@ func (w *ssWorld) awaitState(id string, st cordis.FiberState) error {
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for f.State() != st && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if f.State() != st {
-		return fmt.Errorf("%s is %s (%v), want %s", id, f.State(), f.Err(), st)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool { return f.State() == st }); err != nil && f.State() != st {
+		return fmt.Errorf("%s is %s (%v), want %s: %w", id, f.State(), f.Err(), st, err)
 	}
 	return nil
 }
@@ -376,7 +374,16 @@ func (w *ssWorld) spillPolicyPending() error {
 		return err
 	}
 	// Still pending a beat later: it waits on spill.Key, it is not merely slow.
-	time.Sleep(200 * time.Millisecond)
+	// Hold the 200 ms window, ending it early if the fiber leaves Pending; the
+	// awaitState below judges either way.
+	f, err := w.fiber("storage-spill-policy")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	// Poll's error is the window passing with the fiber still Pending.
+	_ = procwait.Poll(ctx, func() bool { return f.State() != cordis.Pending })
 	return w.awaitState("storage-spill-policy", cordis.Pending)
 }
 

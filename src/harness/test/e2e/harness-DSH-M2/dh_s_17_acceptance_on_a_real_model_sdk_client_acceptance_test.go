@@ -697,8 +697,11 @@ func (s *scaState) thenExited() error {
 	if len(s.tree) == 0 {
 		return errors.New("no process tree of the held turn was recorded")
 	}
-	// A tree stop may take a moment to be reflected in the process table.
+	// A tree stop may take a moment to be reflected in the process table. Each
+	// check lists the system's processes, so it is re-run on a 200 ms tick.
 	deadline := time.Now().Add(10 * time.Second)
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		alive, err := scaAlive(s.tree)
 		if err != nil {
@@ -710,7 +713,7 @@ func (s *scaState) thenExited() error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("after dsh exited, processes of the held turn's tree remain: %+v", alive)
 		}
-		time.Sleep(200 * time.Millisecond)
+		<-tick.C
 	}
 }
 
