@@ -10,9 +10,11 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
@@ -35,6 +37,7 @@ type keyedWire struct {
 	path     string
 	auth     string // canonical header name
 	authVal  string // the header's value for fakeKey
+	model    string // "" is keyedModel
 }
 
 const keyedModel = "test-model"
@@ -49,7 +52,31 @@ var keyedWires = []keyedWire{{
 	toolCall: model.GeminiToolCallTurn, text: model.GeminiText, limited: model.GeminiRateLimited,
 	badKey: model.GeminiBadKey, broken: model.GeminiStreamError,
 	path: "/v1/models/" + keyedModel + ":streamGenerateContent", auth: "X-Goog-Api-Key", authVal: fakeKey,
+}, {
+	wire: llm.WireOpenAIResponses, route: openairesp.Route, id: openairesp.RouteID, key: openairesp.KeyRef,
+	toolCall: model.RespToolCallTurn, text: model.RespText, limited: model.RespRateLimited,
+	badKey: model.RespBadKey, broken: model.RespStreamError,
+	path: "/v1/responses", auth: "Authorization", authVal: "Bearer " + fakeKey,
+}, {
+	// The Anthropic Messages wire's keyed route is DeepSeek's, whose model list
+	// is its own catalogue.
+	wire: llm.WireAnthropic, route: deepSeekRoute, id: deepseek.RouteID, key: deepseek.KeyRef, model: dsModel,
+	toolCall: model.MsgToolCallTurn, text: model.MsgText, limited: model.MsgRateLimited,
+	badKey: model.MsgBadKey, broken: model.MsgStreamError,
+	path: "/v1/v1/messages", auth: "X-Api-Key", authVal: fakeKey,
 }}
+
+func deepSeekRoute(c keyed.Config) (llm.Route, error) {
+	return deepseek.Route(deepseek.Config{BaseURL: c.BaseURL, Secrets: c.Secrets, Transport: c.Transport, Retry: c.Retry})
+}
+
+// modelName is the model the row's turns run on.
+func (w keyedWire) modelName() string {
+	if w.model != "" {
+		return w.model
+	}
+	return keyedModel
+}
 
 func keyedStore(ref secret.Ref, key string) *secret.Store {
 	return secret.NewStore(secret.EnvSource(func(name string) (string, bool) {
@@ -92,7 +119,7 @@ func TestKeyedWireStreamsToolCall(t *testing.T) {
 			h, _ := routeSession(t, w.id)
 			p := model.NewProvider(t, w.toolCall())
 			rt := keyedRuntime(t, w, p, keyedStore(w.key, fakeKey))
-			prep := must(rt.Prepare(bg, w.id, keyedModel, vocab.Controls{}))
+			prep := must(rt.Prepare(bg, w.id, w.modelName(), vocab.Controls{}))
 			sink := &recordingSink{h: h}
 			chunks, fins := drain(prep.Stream(bg, must(h.NextRequest()), sink))
 			if len(fins) != 1 || fins[0].Reason != vocab.FinishToolCalls || len(sink.records) != 1 || !sink.records[0].Succeeded() {
@@ -154,7 +181,7 @@ func TestKeyedWireFailuresHoldNoKey(t *testing.T) {
 			} {
 				h, _ := routeSession(t, w.id)
 				p := model.NewProvider(t, tc.Response)
-				a := settleOnce(t, keyedRuntime(t, w, p, keyedStore(w.key, fakeKey)), w.id, h)
+				a := settleOnce(t, keyedRuntime(t, w, p, keyedStore(w.key, fakeKey)), w, h)
 				f := a.Finish.Failure
 				if f == nil || f.Code != tc.code {
 					t.Fatalf("%s: failure = %+v, want %s", name, f, tc.code)
@@ -165,7 +192,7 @@ func TestKeyedWireFailuresHoldNoKey(t *testing.T) {
 			}
 			h, _ := routeSession(t, w.id)
 			p := model.NewProvider(t)
-			a := settleOnce(t, keyedRuntime(t, w, p, keyedStore(w.key, "")), w.id, h)
+			a := settleOnce(t, keyedRuntime(t, w, p, keyedStore(w.key, "")), w, h)
 			if f := a.Finish.Failure; f == nil || f.Code != vocab.CodeMissingCredential {
 				t.Fatalf("missing key: failure = %+v", f)
 			}
@@ -176,9 +203,9 @@ func TestKeyedWireFailuresHoldNoKey(t *testing.T) {
 	}
 }
 
-func settleOnce(t *testing.T, rt *llm.Runtime, id vocab.RouteID, h session.Handle) llm.Attempt {
+func settleOnce(t *testing.T, rt *llm.Runtime, w keyedWire, h session.Handle) llm.Attempt {
 	t.Helper()
-	prep := must(rt.Prepare(bg, id, keyedModel, vocab.Controls{}))
+	prep := must(rt.Prepare(bg, w.id, w.modelName(), vocab.Controls{}))
 	sink := &recordingSink{h: h}
 	drain(prep.Stream(bg, must(h.NextRequest()), sink))
 	if len(sink.records) != 1 {

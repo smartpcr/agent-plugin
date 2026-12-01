@@ -219,3 +219,135 @@ func GeminiStreamError() Response {
 		`{"error":{"code":500,"message":"An internal error has occurred","status":"INTERNAL"}}`,
 	)
 }
+
+// The recorded OpenAI Responses frames (wire openai-responses, stream true).
+
+// RespToolCallTurn is a streamed Responses turn: a reasoning summary, text, then
+// two function calls, and the completed response with usage.
+func RespToolCallTurn() Response {
+	return SSE(
+		`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`,
+		`{"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_1","delta":"Need the file."}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant"}}`,
+		`{"type":"response.output_text.delta","output_index":1,"item_id":"msg_1","delta":"Reading "}`,
+		`{"type":"response.output_text.delta","output_index":1,"item_id":"msg_1","delta":"it."}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1"}}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_a","name":"read","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":2,"item_id":"fc_1","delta":"{\"path\":"}`,
+		`{"type":"response.function_call_arguments.delta","output_index":2,"item_id":"fc_1","delta":"\"a.go\"}"}`,
+		`{"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_a","name":"read","arguments":"{\"path\":\"a.go\"}"}}`,
+		`{"type":"response.output_item.added","output_index":3,"item":{"type":"function_call","id":"fc_2","call_id":"call_b","name":"list","arguments":""}}`,
+		`{"type":"response.output_item.done","output_index":3,"item":{"type":"function_call","id":"fc_2","call_id":"call_b","name":"list","arguments":"{}"}}`,
+		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":5},"output_tokens":9}}}`,
+	)
+}
+
+// RespText is a streamed Responses turn answering text.
+func RespText(text string) Response {
+	b, _ := json.Marshal(text)
+	return SSE(
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant"}}`,
+		`{"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":`+string(b)+`}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1"}}`,
+		`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":2}}}`,
+	)
+}
+
+// RespRateLimited is a 429 the route retries.
+func RespRateLimited(retryAfter string) Response {
+	return ErrorReply(http.StatusTooManyRequests, retryAfter,
+		`{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}`)
+}
+
+// RespBadKey is the API's 401 for a rejected key, echoing what it was sent.
+func RespBadKey(echo string) Response {
+	b, _ := json.Marshal("Incorrect API key provided: " + echo)
+	return ErrorReply(http.StatusUnauthorized, "",
+		`{"error":{"message":`+string(b)+`,"type":"invalid_request_error","code":"invalid_api_key"}}`)
+}
+
+// RespStreamError is a stream that fails mid-turn with response.failed.
+func RespStreamError() Response {
+	return SSE(
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant"}}`,
+		`{"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":"par"}`,
+		`{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"The server had an error"}}}`,
+	)
+}
+
+// The recorded Anthropic Messages frames (wire anthropic-messages; DeepSeek's
+// Anthropic-compatible endpoint is the keyed route on this wire).
+
+func msgEvent(data string) string {
+	var e struct{ Type string }
+	_ = json.Unmarshal([]byte(data), &e)
+	return "event: " + e.Type + "\ndata: " + data + "\n\n"
+}
+
+func messages(events ...string) Response {
+	var b strings.Builder
+	for _, e := range events {
+		b.WriteString(msgEvent(e))
+	}
+	return Response{Status: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: b.String()}
+}
+
+// MsgToolCallTurn is a streamed Messages turn: thinking, text, then two tool
+// calls, with usage on message_start and message_delta.
+func MsgToolCallTurn() Response {
+	return messages(
+		`{"type":"message_start","message":{"usage":{"input_tokens":15,"cache_read_input_tokens":5,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Need the file."}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Reading "}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"it."}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call_a","name":"read","input":{}}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.go\"}"}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"call_b","name":"list","input":{}}}`,
+		`{"type":"content_block_stop","index":3}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}`,
+		`{"type":"message_stop"}`,
+	)
+}
+
+// MsgText is a streamed Messages turn answering text.
+func MsgText(text string) Response {
+	b, _ := json.Marshal(text)
+	return messages(
+		`{"type":"message_start","message":{"usage":{"input_tokens":3,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":`+string(b)+`}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+		`{"type":"message_stop"}`,
+	)
+}
+
+// MsgRateLimited is a 429 the route retries.
+func MsgRateLimited(retryAfter string) Response {
+	return ErrorReply(http.StatusTooManyRequests, retryAfter,
+		`{"type":"error","error":{"type":"rate_limit_error","message":"Rate limited"}}`)
+}
+
+// MsgBadKey is the API's 401 for a rejected key, echoing what it was sent.
+func MsgBadKey(echo string) Response {
+	b, _ := json.Marshal("invalid x-api-key: " + echo)
+	return ErrorReply(http.StatusUnauthorized, "",
+		`{"type":"error","error":{"type":"authentication_error","message":`+string(b)+`}}`)
+}
+
+// MsgStreamError is a stream that fails mid-turn with an error event.
+func MsgStreamError() Response {
+	return messages(
+		`{"type":"message_start","message":{"usage":{"input_tokens":3,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"par"}}`,
+		`{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`,
+	)
+}
