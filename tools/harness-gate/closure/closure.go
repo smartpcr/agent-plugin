@@ -134,6 +134,13 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			continue
 		}
 		if built && venue != "guarded" {
+			// A row a build stage does not judge still obeys the invariants every row
+			// obeys: no skip, and an M4 macOS or Safari row only labelled (INV-15).
+			if why := rowInvariants(r, name, m4); why != "" {
+				add("%s", why)
+				flag(id)
+				continue
+			}
 			if listed[id] {
 				// The index lists the stage's guarded scenarios; another venue would leave
 				// the row's result unjudged while it still covers the index entry.
@@ -324,19 +331,12 @@ const (
 func judgeRow(want acceptance.Evidence, r Row, name string, m4 bool) (rowVerdict, []string) {
 	result := r.Get("result")
 	ev := strings.ToLower(r.Get("evidence"))
-	label := strings.EqualFold(strings.TrimSpace(result), ResultMacOSReturnStage)
+	if why := rowInvariants(r, name, m4); why != "" {
+		return verdictBlocked, []string{why}
+	}
 	switch {
-	case m4 && macOSRow(r) && label:
-		return verdictExcluded, nil
 	case m4 && macOSRow(r):
-		return verdictBlocked, []string{fmt.Sprintf("%s: a macOS or Safari row of an M4 stage reads %q; it is recorded %q, never pass or skip (INV-15, D-2)", name, result, ResultMacOSReturnStage)}
-	case label:
-		return verdictBlocked, []string{fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", name, result)}
-	// skip is rejected on every row, a replay row of a real-model entry included, before
-	// that row is neutralised (TEC-5 rule 3, M4-DOD-3).
-	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skip"):
-		why, _ := judge(result, r, false)
-		return verdictBlocked, []string{fmt.Sprintf("%s: %s", name, why)}
+		return verdictExcluded, nil
 	case want == acceptance.EvidenceRealModel && ev == string(acceptance.EvidenceReplay):
 		return verdictReplayed, nil
 	case ev == "manual" && passedResult(result):
@@ -364,6 +364,26 @@ func judgeRow(want acceptance.Evidence, r Row, name string, m4 bool) (rowVerdict
 		return verdictBlocked, out
 	}
 	return verdictRan, nil
+}
+
+// rowInvariants are the checks every scenario row obeys whatever its venue, leg or
+// evidence kind, so no filter or neutralisation may run before them: an M4 macOS or
+// Safari row reads only ResultMacOSReturnStage (INV-15, D-2), that label belongs on no
+// other row, and skip is never a result (TEC-5 rule 3, M4-DOD-3). It returns the
+// violation prefixed with name, or "".
+func rowInvariants(r Row, name string, m4 bool) string {
+	result := r.Get("result")
+	label := strings.EqualFold(strings.TrimSpace(result), ResultMacOSReturnStage)
+	switch {
+	case m4 && macOSRow(r) && !label:
+		return fmt.Sprintf("%s: a macOS or Safari row of an M4 stage reads %q; it is recorded %q, never pass or skip (INV-15, D-2)", name, result, ResultMacOSReturnStage)
+	case label && !(m4 && macOSRow(r)):
+		return fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", name, result)
+	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skip"):
+		why, _ := judge(result, r, false)
+		return fmt.Sprintf("%s: %s", name, why)
+	}
+	return ""
 }
 
 // rowCounts is judgeRow's verdict for OpenSteps: counts when the row ran and counts

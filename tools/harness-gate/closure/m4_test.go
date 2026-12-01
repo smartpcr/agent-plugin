@@ -1,9 +1,103 @@
 package closure
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// m4Template is the EV-7 record template of docs/stories/harness-DSH-M4/evidence/
+// README.md, completed: commit placeholders become a SHA, every other placeholder a
+// value, and its example scenario rows are replaced by rows.
+func m4Template(t *testing.T, fill bool, rows ...string) string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "stories", "harness-DSH-M4", "evidence", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(string(src), "\r\n", "\n")
+	_, after, ok := strings.Cut(doc, "```markdown\n")
+	tmpl, _, ok2 := strings.Cut(after, "\n```\n")
+	if !ok || !ok2 {
+		t.Fatal("README.md has no ```markdown record template")
+	}
+	if !fill {
+		return tmpl
+	}
+	var out []string
+	for _, l := range strings.Split(tmpl, "\n") {
+		if strings.HasPrefix(l, "| DH-E-") {
+			continue
+		}
+		out = append(out, l)
+		if strings.HasPrefix(l, "| --- | --- | --- | --- | --- | --- | --- | --- |") {
+			out = append(out, rows...)
+		}
+	}
+	filled := strings.NewReplacer("<merge commit>", "0123abc", "<commit>", "0123abc").Replace(strings.Join(out, "\n"))
+	return regexp.MustCompile(`<[^>]+>`).ReplaceAllString(filled, "x")
+}
+
+const m4BuiltIndex = `built-through: DH-S-11
+stages:
+  DH-S-24:
+    - id: DH-E-FS-9
+      authored: DH-S-24
+      credential: none
+`
+
+func m4Guarded(id, variant, venue, result string) string {
+	return "| " + id + " | " + variant + " | " + venue + " | required | scratch home | 0123abc | " + result + " | run.txt |"
+}
+
+// The README template is the gate's record format: as written it has every section
+// and column --built reads (owner defaults under the M4 heading, the manual checks
+// register), and a completed copy is ready --built.
+func TestM4RecordTemplateReadyBuilt(t *testing.T) {
+	for _, b := range builtBlockers(record(t, m4Template(t, false))) {
+		if strings.Contains(b, "no \"") || strings.Contains(b, "has no \"") {
+			t.Errorf("template is missing a section or column the gate reads: %s", b)
+		}
+	}
+	rec := record(t, m4Template(t, true,
+		m4Guarded("DH-E-FS-9", "Linux (WSL)", "guarded", "passed"),
+		m4Guarded("DH-E-FS-9", "macOS", "guarded", ResultMacOSReturnStage),
+		m4Guarded("DH-E-CLI-1", "macOS", "later", ResultMacOSReturnStage),
+	))
+	if !rec.OwnerDefaults.Present || !rec.ManualChecks.Present {
+		t.Fatalf("completed template: owner defaults %v, manual checks %v; want both read", rec.OwnerDefaults.Present, rec.ManualChecks.Present)
+	}
+	if b := Ready(index(t, m4BuiltIndex), "DH-S-24", rec, true); len(b) != 0 {
+		t.Errorf("completed template: blockers %q, want none", b)
+	}
+	if _, err := ParseRecord("x.md", strings.NewReader("## Owner defaults (M2-C-4)\n\n## Owner defaults (M4-C-10)\n")); err == nil {
+		t.Error("a record giving both owner-defaults headings parsed; want section given twice")
+	}
+}
+
+// With --built, a row the build stage does not judge (venue later or acceptance, not
+// indexed) still may not read skip, and an M4 macOS or Safari row still reads only
+// the D-2 label: the venue filter runs after the every-row invariants.
+func TestM4BuiltRowInvariantsBeforeVenueFilter(t *testing.T) {
+	x := index(t, m4BuiltIndex)
+	pass := m4Guarded("DH-E-FS-9", "Linux (WSL)", "guarded", "passed")
+	for _, tc := range []struct {
+		row, name, want string
+	}{
+		{m4Guarded("DH-E-CLI-1", "Linux (WSL)", "later", "skip"), "DH-E-CLI-1 [Linux (WSL)]", "TEC-5 rule 3"},
+		{m4Guarded("DH-E-CLI-1", "Windows", "acceptance", "skipped"), "DH-E-CLI-1 [Windows]", "TEC-5 rule 3"},
+		{m4Guarded("DH-E-EXEC-4", "macOS", "acceptance", "pass"), "DH-E-EXEC-4 [macOS]", "INV-15"},
+		{m4Guarded("DH-E-EXEC-4", "Safari", "later", "skip"), "DH-E-EXEC-4 [Safari]", "INV-15"},
+		{m4Guarded("DH-E-EXEC-4", "Linux (WSL)", "later", ResultMacOSReturnStage), "DH-E-EXEC-4 [Linux (WSL)]", "excludes only a macOS or Safari row"},
+	} {
+		b := Ready(x, "DH-S-24", record(t, m4Template(t, true, pass, tc.row)), true)
+		if got := naming(b, tc.name, tc.want); len(got) != 1 || len(b) != 1 {
+			t.Errorf("--built with %s: blockers %q, want exactly one naming %q", tc.row, b, tc.want)
+		}
+	}
+}
 
 // m4Index indexes three DH-S-39 scenarios: one with a macOS row, one run only on
 // macOS and one run on Linux.

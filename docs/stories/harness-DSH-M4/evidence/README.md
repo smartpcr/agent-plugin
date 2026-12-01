@@ -61,6 +61,15 @@ Evidence record of impl.md DH-S-<n> for story `harness:DSH-M4`.
 
 | Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- | --- |
+| <default> | <raised in> | <impl.md sec. 9.1 text> | <yes, as written / changed in (document)> | <owner> | <commit> |
+
+## Manual checks register
+
+Every manual check of the stage's steps; a manual check never closes a step (M3-C-7).
+
+| Step | Check | Seen | Operator | Commit | Label |
+| --- | --- | --- | --- | --- | --- |
+| <n>.1 | <what was done> | <what was seen> | <who> | <commit> | manual |
 
 ## Evidence record (impl.md sec. 7.3)
 
@@ -86,8 +95,23 @@ count as open, except `not run (macos-return-stage)`.
 The before-and-after comparison the stage names, or what was retained because cleanup failed.
 
 ### Credential kind
-Per scenario: `none`, `claude-session` or `copilot-session` (the index's `credential:` line); a
-real-model run never records `none` (M3-C-6).
+Per scenario run, the credential kind and account class that ran it, never a credential value:
+- `none`: replay and no-model runs, and owner-runtime-key scenarios on every venue where no key may be
+  used (they run keyless there);
+- `claude-session` or `copilot-session`: a real-model run on the signed-in Claude Code or Copilot route,
+  the only real-model credential of the gate, every guarded batch (23.14 .. 46.7), DH-S-48, manual
+  checks and CI (`models-signed-in-claude-copilot`);
+- `owner-runtime-key`: only for a scenario run of **DH-S-32 or DH-S-39** on an owner-approved machine,
+  with the model API key the owner supplied at run time as an environment variable of the tester's
+  shell (D-3, M4-C-4). The record names the account class (for example "owner's DeepSeek API account")
+  and the kind `owner-runtime-key`; the key itself never appears in a record, log, file, configuration
+  layer, child environment or CI secret (SP-11, EN-3). On any other stage or venue this kind is a
+  violation.
+
+This is the kind that actually ran, so it may differ from the index's `credential:` line: an
+owner-runtime-key entry is indexed `credential: none` and records `owner-runtime-key` only on its
+DH-S-32/DH-S-39 run. A real-model run never records `none` (M3-C-6), and keyless replay never counts
+as an acceptance pass (M4-C-20).
 
 ### Open items
 Held-open items (H-n) of the stage, deliverables waiting on a later scenario, rows left open and why.

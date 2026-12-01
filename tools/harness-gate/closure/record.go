@@ -13,7 +13,7 @@
 //	| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 //	## Manual checks register
 //	| Step | Check | Seen | Operator | Commit | Label |
-//	## Owner defaults (M2-C-4)
+//	## Owner defaults (M2-C-4)                (or, in a harness:DSH-M4 record, (M4-C-10))
 //	| Default | Raised in | Confirmed | By | Commit |
 //	## Open list
 //	| Item | Closing step | State |
@@ -37,9 +37,12 @@ const (
 	ScenariosHeading     = "## Scenarios"
 	ManualChecksHeading  = "## Manual checks register"
 	OwnerDefaultsHeading = "## Owner defaults (M2-C-4)"
-	OpenListHeading      = "## Open list"
-	statusPrefix         = "Closure status:"
-	coveragePrefix       = "Coverage:"
+	// OwnerDefaultsHeadingM4 is the harness:DSH-M4 spelling of OwnerDefaultsHeading
+	// (M4-C-10); it reads the same table, and a record may give only one of the two.
+	OwnerDefaultsHeadingM4 = "## Owner defaults (M4-C-10)"
+	OpenListHeading        = "## Open list"
+	statusPrefix           = "Closure status:"
+	coveragePrefix         = "Coverage:"
 )
 
 // ResultMacOSReturnStage is the result of a macOS or Safari row of an M4 stage
@@ -159,11 +162,12 @@ func ParseRecord(path string, r io.Reader) (*Record, error) {
 func ParseDocument(path string, r io.Reader, extra ...string) (*Record, error) {
 	rec := &Record{Path: path, Extra: map[string]*Table{}}
 	tables := map[string]*Table{
-		StepsHeading:         &rec.Steps,
-		ScenariosHeading:     &rec.Scenarios,
-		ManualChecksHeading:  &rec.ManualChecks,
-		OwnerDefaultsHeading: &rec.OwnerDefaults,
-		OpenListHeading:      &rec.OpenList,
+		StepsHeading:           &rec.Steps,
+		ScenariosHeading:       &rec.Scenarios,
+		ManualChecksHeading:    &rec.ManualChecks,
+		OwnerDefaultsHeading:   &rec.OwnerDefaults,
+		OwnerDefaultsHeadingM4: &rec.OwnerDefaults,
+		OpenListHeading:        &rec.OpenList,
 	}
 	for _, h := range extra {
 		t := &Table{}

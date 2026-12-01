@@ -476,7 +476,12 @@ closed record, naming DH-S-22 and its open steps (22.12 among them; M4-I-1). It 
 `--step` and `--scored` with another story exit 2. `harness-gate scenarios --stage`
 of an M4 stage runs the scored check as its first gate (`entry`), so preflight and
 the scenarios never start while it fails. Evidence rules:
-`docs/stories/harness-DSH-M4/evidence/README.md`.
+`docs/stories/harness-DSH-M4/evidence/README.md`, whose record template an M4 record
+copies: its owner defaults sit under `## Owner defaults (M4-C-10)`, which the parser
+reads as the `(M2-C-4)` table (a record gives one of the two). Every scenario row, with
+`--built` also a later or acceptance row the build stage does not judge, is held to
+the row invariants first: no `skip`, and an M4 macOS or Safari row reads only `not run
+(macos-return-stage)` (TEC-5 rule 3, INV-15).
 
 ## Sandbox policy text (M2-C-6)
 
