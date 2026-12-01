@@ -88,8 +88,7 @@ Windows workstation, PowerShell 7 as the hosting shell, local sandbox backend un
 - `DSH_REQUIRE_SCENARIOS`: unset (no scenario gate run).
 
 ### Run identifiers
-No CI run and no local run record yet. Credential kind: 
-one` (no model is called).
+No CI run and no local run record yet. Credential kind: `none` (no model is called).
 
 ### Results
 - Every package in the first command: `ok`.

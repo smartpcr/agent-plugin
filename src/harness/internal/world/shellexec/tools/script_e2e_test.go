@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -120,6 +121,9 @@ func scanRows(t *testing.T, l home.Layout, tokens map[string]bool, seen string) 
 			}
 			tables = append(tables, n)
 		}
+		if err := q.Err(); err != nil {
+			return err
+		}
 		if err := q.Close(); err != nil {
 			return err
 		}
@@ -159,6 +163,9 @@ func scanRows(t *testing.T, l home.Layout, tokens map[string]bool, seen string) 
 						}
 					}
 				}
+			}
+			if err := q.Err(); err != nil {
+				return fmt.Errorf("table %s: %w", tab, err)
 			}
 			if err := q.Close(); err != nil {
 				return err
