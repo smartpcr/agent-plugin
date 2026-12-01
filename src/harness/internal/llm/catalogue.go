@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -135,6 +136,10 @@ type Catalogue struct {
 	order   []vocab.RouteID
 	def     vocab.RouteID
 }
+
+// CatalogueKey is the model catalogue's service key. A tree that provides it
+// gives each new agent the catalogue's (or the user's saved) default model.
+var CatalogueKey = cordis.NewServiceKey[*Catalogue]("llm.catalogue")
 
 // NewCatalogue is the catalogue of entries with def as its default. An invalid
 // entry, a repeated id or a default that is not one of the ids fails.

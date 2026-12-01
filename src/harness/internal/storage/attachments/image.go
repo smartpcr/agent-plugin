@@ -78,9 +78,13 @@ type AdmittedImage struct {
 // form or the target size, a deterministic downscale (never enlarging, aspect
 // kept) and re-encode (PNG when it has transparency, else the JPEG ladder),
 // whose output is decoded once more before it is returned. A file within every
-// limit is returned byte for byte. The package is the only decoder of
-// untrusted images (archtest.ImageDecoders).
-func AdmitImage(data []byte, lim ImageLimits) (AdmittedImage, error) {
+// limit is returned byte for byte, except an animated GIF, whose first frame
+// alone is re-encoded (DH-LIB-SHARP-R7). The decode, scale and re-encode run
+// only once decodeGate admits their pixels, so concurrent admissions together
+// hold a bounded number of decoded pixels (DH-LIB-SHARP-R4); a cancelled wait
+// is ctx's error. The package is the only decoder of untrusted images
+// (archtest.ImageDecoders).
+func AdmitImage(ctx context.Context, data []byte, lim ImageLimits) (AdmittedImage, error) {
 	if int64(len(data)) > lim.MaxBytes {
 		return AdmittedImage{}, herr.Newf(blob.ReasonTooLarge, "the image is larger than %d bytes", lim.MaxBytes)
 	}
@@ -99,17 +103,23 @@ func AdmitImage(data []byte, lim ImageLimits) (AdmittedImage, error) {
 		int64(cfg.Width)*int64(cfg.Height) > lim.MaxPixels {
 		return AdmittedImage{}, herr.Newf(blob.ReasonTooLarge, "%dx%d pixels is outside 1..%d pixels, %d a side", cfg.Width, cfg.Height, lim.MaxPixels, lim.MaxSide)
 	}
+	frames := 1
 	if typ == "image/gif" {
-		if err := gifWithinBounds(data, lim); err != nil {
+		if frames, err = gifWithinBounds(data, lim); err != nil {
 			return AdmittedImage{}, err
 		}
 	}
+	w, h := normalizedSize(cfg.Width, cfg.Height, lim)
+	weight := int64(cfg.Width)*int64(cfg.Height) + int64(w)*int64(h)
+	if err := decodeGate.acquire(ctx, weight); err != nil {
+		return AdmittedImage{}, err
+	}
+	defer decodeGate.release(weight)
 	img, err := decodeSafely(typ, data)
 	if err != nil {
 		return AdmittedImage{}, herr.Wrap(ReasonInvalidImage, err, "not a valid "+typ)
 	}
-	w, h := normalizedSize(cfg.Width, cfg.Height, lim)
-	if w == cfg.Width && h == cfg.Height && len(data) <= lim.TargetBytes {
+	if w == cfg.Width && h == cfg.Height && len(data) <= lim.TargetBytes && frames == 1 {
 		return AdmittedImage{Data: data, MediaType: typ, Width: w, Height: h}, nil
 	}
 	out, outType, err := reencode(img, w, h, lim.TargetBytes)
@@ -195,12 +205,13 @@ func reencode(img image.Image, w, h, target int) ([]byte, string, error) {
 }
 
 // gifWithinBounds walks a GIF's blocks without decoding them and refuses more
-// than lim.MaxGIFFrames frames or frames whose pixels sum past lim.MaxPixels.
-// A block that runs past the end is an error.
-func gifWithinBounds(data []byte, lim ImageLimits) error {
+// than lim.MaxGIFFrames frames or frames whose pixels sum past lim.MaxPixels,
+// and returns how many frames it holds. A block that runs past the end is an
+// error.
+func gifWithinBounds(data []byte, lim ImageLimits) (int, error) {
 	invalid := func(msg string) error { return herr.New(ReasonInvalidImage, "not a valid image/gif: "+msg) }
 	if len(data) < 13 {
-		return invalid("a truncated GIF header")
+		return 0, invalid("a truncated GIF header")
 	}
 	at := 13
 	if flags := data[10]; flags&0x80 != 0 {
@@ -222,19 +233,19 @@ func gifWithinBounds(data []byte, lim ImageLimits) error {
 	frames, pixels := 0, int64(0)
 	for {
 		if at >= len(data) {
-			return invalid("a GIF with no trailer")
+			return 0, invalid("a GIF with no trailer")
 		}
 		switch data[at] {
 		case 0x3b:
-			return nil
+			return frames, nil
 		case 0x21:
 			at += 2
 			if err := skipSubBlocks(); err != nil {
-				return err
+				return 0, err
 			}
 		case 0x2c:
 			if at+10 > len(data) {
-				return invalid("a truncated GIF frame header")
+				return 0, invalid("a truncated GIF frame header")
 			}
 			w := int64(binary.LittleEndian.Uint16(data[at+5:]))
 			h := int64(binary.LittleEndian.Uint16(data[at+7:]))
@@ -246,17 +257,17 @@ func gifWithinBounds(data []byte, lim ImageLimits) error {
 			frames++
 			pixels += w * h
 			if frames > lim.MaxGIFFrames {
-				return herr.Newf(blob.ReasonTooLarge, "a GIF of more than %d frames", lim.MaxGIFFrames)
+				return 0, herr.Newf(blob.ReasonTooLarge, "a GIF of more than %d frames", lim.MaxGIFFrames)
 			}
 			if pixels > lim.MaxPixels {
-				return herr.Newf(blob.ReasonTooLarge, "a GIF whose frames hold more than %d pixels", lim.MaxPixels)
+				return 0, herr.Newf(blob.ReasonTooLarge, "a GIF whose frames hold more than %d pixels", lim.MaxPixels)
 			}
 			at++ // LZW minimum code size
 			if err := skipSubBlocks(); err != nil {
-				return err
+				return 0, err
 			}
 		default:
-			return invalid(fmt.Sprintf("an unknown GIF block 0x%02x", data[at]))
+			return 0, invalid(fmt.Sprintf("an unknown GIF block 0x%02x", data[at]))
 		}
 	}
 }
@@ -277,7 +288,7 @@ func (s *Store) SaveImage(ctx context.Context, name string, r io.Reader, lim Ima
 	if err != nil {
 		return ImageRef{}, herr.Wrap(blob.ReasonReadFailed, err, "attachments: read the image "+name)
 	}
-	a, err := AdmitImage(data, lim)
+	a, err := AdmitImage(ctx, data, lim)
 	if err != nil {
 		return ImageRef{}, err
 	}

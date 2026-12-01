@@ -29,3 +29,11 @@ func SetDecodeFull(t testing.TB, f func(typ string, data []byte) (image.Image, e
 
 // DecodeFull is the production full decode.
 var DecodeFull = decodeFull
+
+// SetDecodePixels replaces the process-wide decode gate with one of n pixels,
+// for one test.
+func SetDecodePixels(t testing.TB, n int64) {
+	old := decodeGate
+	decodeGate = newPixelGate(n)
+	t.Cleanup(func() { decodeGate = old })
+}

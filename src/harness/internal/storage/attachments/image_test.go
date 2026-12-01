@@ -2,24 +2,28 @@ package attachments_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"hash/crc32"
 	"image"
-	"image/color"
-	"image/jpeg"
+	"image/color/palette"
+	"image/gif"
 	"image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -32,37 +36,6 @@ func countDecodes(t *testing.T) *int {
 		return attachments.DecodeFull(typ, data)
 	})
 	return n
-}
-
-// bombPNG is a whole 1x1 PNG whose header is rewritten to claim w x h pixels
-// (with a valid header checksum): a decompression bomb's header in 70 bytes.
-func bombPNG(t *testing.T, w, h uint32) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
-	data := b.Bytes()
-	binary.BigEndian.PutUint32(data[16:], w)
-	binary.BigEndian.PutUint32(data[20:], h)
-	binary.BigEndian.PutUint32(data[29:], crc32.ChecksumIEEE(data[12:29]))
-	return data
-}
-
-// photoJPEG is a deterministic w x h opaque JPEG: a colour gradient.
-func photoJPEG(t *testing.T, w, h int) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			img.Set(x, y, color.RGBA{uint8(x * 255 / w), uint8(y * 255 / h), uint8((x + y) % 256), 0xff})
-		}
-	}
-	var b bytes.Buffer
-	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
 }
 
 // gifFrames is a GIF with an w x h canvas and n frames covering it, each with
@@ -104,14 +77,15 @@ func storedObjects(t *testing.T, s *attachments.Store, ref blob.Ref) int {
 	return n
 }
 
-// DH-D-STORAGE-4 scenario: a decompression-bomb PNG and a 4000x3000 JPEG are
-// admitted into a fresh home. The PNG is refused as too large from its header,
-// before any full decode; the JPEG is stored once, downscaled to the
-// normalized form, its bytes equal to the committed golden digest.
+// DH-D-STORAGE-4 scenario: a decompression-bomb PNG and a 4000x3000 JPEG from
+// testkit/corpus are admitted into a fresh home. The PNG is refused as too
+// large from its header, before any full decode; the JPEG is stored once,
+// downscaled to the normalized form, its bytes equal to the committed golden
+// blob testdata/attachments/photo-4000x3000.jpg.golden.
 func TestAdmitImageBombRefusedAndPhotoStoredOnceDownscaled(t *testing.T) {
 	decodes := countDecodes(t)
 	s := newStore(t, attachments.Config{})
-	for _, bomb := range [][]byte{bombPNG(t, 100_000, 100_000), bombPNG(t, 70_000, 1), bombPNG(t, 9_000, 9_000)} {
+	for _, bomb := range [][]byte{corpus.BombPNG(100_000, 100_000), corpus.BombPNG(70_000, 1), corpus.BombPNG(9_000, 9_000)} {
 		_, err := s.SaveImage(bg, "bomb.png", bytes.NewReader(bomb), attachments.DefaultImageLimits)
 		if !herr.Has(err, blob.ReasonTooLarge) {
 			t.Fatalf("the bomb: %v, want %s", err, blob.ReasonTooLarge)
@@ -121,7 +95,7 @@ func TestAdmitImageBombRefusedAndPhotoStoredOnceDownscaled(t *testing.T) {
 		t.Fatalf("a refused bomb reached %d full decodes", *decodes)
 	}
 
-	photo := photoJPEG(t, 4000, 3000)
+	photo := corpus.PhotoJPEG(4000, 3000)
 	first, err := s.SaveImage(bg, "photo.jpg", bytes.NewReader(photo), attachments.DefaultImageLimits)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +124,7 @@ func TestAdmitImageBombRefusedAndPhotoStoredOnceDownscaled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	golden.Assert(t, "attachments/photo-4000x3000.jpg", stored)
 	sum := sha256.Sum256(stored)
 	golden.Assert(t, "attachments/photo-4000x3000", fmt.Sprintf(
 		"name: %s\nmedia_type: %s\nsize: %dx%d\ndownscaled_from: %dx%d\nbytes: %d\nsha256: %s\n",
@@ -175,7 +150,7 @@ func TestAdmitImagePassThroughAndTransparentDownscale(t *testing.T) {
 	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 3, 2))); err != nil {
 		t.Fatal(err)
 	}
-	a, err := attachments.AdmitImage(b.Bytes(), attachments.DefaultImageLimits)
+	a, err := attachments.AdmitImage(bg, b.Bytes(), attachments.DefaultImageLimits)
 	if err != nil || !bytes.Equal(a.Data, b.Bytes()) || a.MediaType != "image/png" || a.Width != 3 || a.DownscaledFrom != (image.Point{}) {
 		t.Fatalf("a clean PNG: %+v, %v", a, err)
 	}
@@ -206,22 +181,100 @@ func TestAdmitImageRefusals(t *testing.T) {
 		msg    string
 	}{
 		"text":             {[]byte("not an image\n"), lim, attachments.ReasonUnsupportedType, "text/plain"},
-		"over the bytes":   {bombPNG(t, 1, 1), small, blob.ReasonTooLarge, "bytes"},
-		"a cut png":        {bombPNG(t, 1, 1)[:40], lim, attachments.ReasonInvalidImage, ""},
+		"over the bytes":   {corpus.BombPNG(1, 1), small, blob.ReasonTooLarge, "bytes"},
+		"a cut png":        {corpus.BombPNG(1, 1)[:40], lim, attachments.ReasonInvalidImage, ""},
 		"gif frame pixels": {gifFrames(6000, 6000, 2), lim, blob.ReasonTooLarge, "pixels"},
 		"gif frames":       {gifFrames(1, 1, lim.MaxGIFFrames+1), lim, blob.ReasonTooLarge, "frames"},
 		"a cut gif":        {gifFrames(6000, 6000, 2)[:30], lim, attachments.ReasonInvalidImage, "truncated"},
 	} {
-		_, err := attachments.AdmitImage(tc.data, tc.lim)
+		_, err := attachments.AdmitImage(bg, tc.data, tc.lim)
 		if !herr.Has(err, tc.reason) || !strings.Contains(fmt.Sprint(err), tc.msg) {
 			t.Errorf("%s: %v, want %s naming %q", name, err, tc.reason, tc.msg)
 		}
 	}
-	if _, err := attachments.AdmitImage(gifFrames(1, 1, lim.MaxGIFFrames), lim); err != nil {
+	if _, err := attachments.AdmitImage(bg, gifFrames(1, 1, lim.MaxGIFFrames), lim); err != nil {
 		t.Errorf("a GIF at the frame limit: %v", err)
 	}
 	attachments.SetDecodeFull(t, func(string, []byte) (image.Image, error) { panic("boom") })
-	if _, err := attachments.AdmitImage(bombPNG(t, 1, 1), lim); !herr.Has(err, attachments.ReasonInvalidImage) {
+	if _, err := attachments.AdmitImage(bg, corpus.BombPNG(1, 1), lim); !herr.Has(err, attachments.ReasonInvalidImage) {
 		t.Errorf("a decoder panic: %v", err)
+	}
+}
+
+// An animated GIF is stored as its first frame alone, re-encoded, however
+// small (DH-LIB-SHARP-R7); a one-frame GIF within the limits is kept verbatim.
+func TestAdmitImageAnimatedGIFKeepsTheFirstFrame(t *testing.T) {
+	first := image.NewPaletted(image.Rect(0, 0, 4, 2), palette.Plan9)
+	second := image.NewPaletted(image.Rect(0, 0, 4, 2), palette.Plan9)
+	for i := range second.Pix {
+		second.Pix[i] = 0xff
+	}
+	var anim, still bytes.Buffer
+	if err := gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{first, second}, Delay: []int{0, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gif.Encode(&still, first, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := attachments.AdmitImage(bg, anim.Bytes(), attachments.DefaultImageLimits)
+	if err != nil || bytes.Equal(a.Data, anim.Bytes()) || a.MediaType == "image/gif" || a.Width != 4 || a.Height != 2 || a.DownscaledFrom != (image.Point{}) {
+		t.Fatalf("an animated GIF: %s %dx%d from %v, %v", a.MediaType, a.Width, a.Height, a.DownscaledFrom, err)
+	}
+	img, _, err := image.Decode(bytes.NewReader(a.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, g, b, _ := img.At(0, 0).RGBA(); r>>8 > 8 || g>>8 > 8 || b>>8 > 8 {
+		t.Fatalf("the stored frame is not the first: pixel %d,%d,%d", r>>8, g>>8, b>>8)
+	}
+	if a, err := attachments.AdmitImage(bg, still.Bytes(), attachments.DefaultImageLimits); err != nil || !bytes.Equal(a.Data, still.Bytes()) {
+		t.Fatalf("a still GIF: %v", err)
+	}
+}
+
+// Concurrent admissions together hold at most DecodePixels decoded pixels: a
+// second image waits while the first holds the gate, runs once it is released,
+// and a cancelled wait fails with its context's error and never decodes.
+func TestAdmitImageDecodesShareAPixelBudget(t *testing.T) {
+	photo := corpus.PhotoJPEG(40, 30) // 1200 source + 1200 normalized pixels
+	attachments.SetDecodePixels(t, 3000)
+	var inside, peak atomic.Int32
+	release := make(chan struct{})
+	entered := make(chan struct{}, 4)
+	attachments.SetDecodeFull(t, func(typ string, data []byte) (image.Image, error) {
+		n := inside.Add(1)
+		defer inside.Add(-1)
+		if n > peak.Load() {
+			peak.Store(n)
+		}
+		entered <- struct{}{}
+		<-release
+		return attachments.DecodeFull(typ, data)
+	})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := attachments.AdmitImage(bg, photo, attachments.DefaultImageLimits); done <- err }()
+	}
+	<-entered
+	select {
+	case <-entered:
+		t.Fatal("a second decode started while the first held the pixel budget")
+	case <-time.After(50 * time.Millisecond):
+	}
+	ctx, cancel := context.WithCancel(bg)
+	cancelled := make(chan error, 1)
+	go func() { _, err := attachments.AdmitImage(ctx, photo, attachments.DefaultImageLimits); cancelled <- err }()
+	cancel()
+	if err := <-cancelled; !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled wait: %v", err)
+	}
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if peak.Load() != 1 {
+		t.Fatalf("%d decodes ran at once", peak.Load())
 	}
 }

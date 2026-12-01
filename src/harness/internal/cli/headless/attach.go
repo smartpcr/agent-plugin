@@ -25,10 +25,11 @@ type attachment struct {
 // readable regular file admitted by attachments.AdmitImage under
 // attachments.DefaultImageLimits (sniffed as png, jpeg, gif or webp, within the
 // byte, pixel and side limits before it is decoded, decoded whole, and
-// downscaled when larger than the normalized form). A relative path is against the run's working directory: the
+// downscaled when larger than the normalized form; an animated GIF keeps its
+// first frame). A relative path is against the run's working directory: the
 // scenario's workspace/ for --replay (the run works in a copy of it), else the
 // launch's. Every refusal is a usage error (status 64).
-func admit(args Args, cwd string) ([]attachment, error) {
+func admit(ctx context.Context, args Args, cwd string) ([]attachment, error) {
 	base := cwd
 	if args.Replay != "" {
 		base = filepath.Join(absAgainst(args.Replay, cwd), replay.WorkspaceDir)
@@ -40,7 +41,7 @@ func admit(args Args, cwd string) ([]attachment, error) {
 		if err != nil {
 			return nil, output.Usagef("--attach %s: %v", name, err)
 		}
-		img, err := attachments.AdmitImage(data, attachments.DefaultImageLimits)
+		img, err := attachments.AdmitImage(ctx, data, attachments.DefaultImageLimits)
 		if err != nil {
 			return nil, output.Usagef("--attach %s is refused: %v", name, err)
 		}

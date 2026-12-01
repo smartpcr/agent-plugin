@@ -151,21 +151,27 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 	if err := gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{frame, frame, frame}, Delay: []int{0, 0, 0}}); err != nil {
 		t.Fatal(err)
 	}
+	// A still image within the limits is kept byte for byte; an animated GIF
+	// is stored as its first frame, re-encoded (DH-LIB-SHARP-R7).
 	for name, data := range map[string][]byte{"a.gif": g.Bytes(), "anim.gif": anim.Bytes(), "a.webp": webpBytes()} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := admit(Args{Attach: []string{name}}, dir); err != nil || !bytes.Equal(got[0].Data, data) {
-			t.Fatalf("admit %s: %+v, %v", name, got, err)
+		got, err := admit(context.Background(), Args{Attach: []string{name}}, dir)
+		if verbatim := name != "anim.gif"; err != nil || bytes.Equal(got[0].Data, data) != verbatim {
+			t.Fatalf("admit %s: %+v, %v; want verbatim %v", name, got, err, verbatim)
+		}
+		if name == "anim.gif" && (got[0].MediaType == "image/gif" || got[0].Width != 2 || got[0].Height != 2) {
+			t.Fatalf("admit %s: %s %dx%d, want the 2x2 first frame re-encoded", name, got[0].MediaType, got[0].Width, got[0].Height)
 		}
 	}
-	got, err := admit(Args{Attach: []string{"a.png"}}, dir)
+	got, err := admit(context.Background(), Args{Attach: []string{"a.png"}}, dir)
 	if err != nil || len(got) != 1 || got[0].path != filepath.Join(dir, "a.png") || got[0].MediaType != "image/png" {
 		t.Fatalf("admit against cwd: %+v, %v", got, err)
 	}
 	scenario := seed(t, goodManifest)
 	pngFile(t, filepath.Join(scenario, "workspace"), "pixel.png", 0)
-	got, err = admit(Args{Replay: scenario, Attach: []string{"pixel.png"}}, dir)
+	got, err = admit(context.Background(), Args{Replay: scenario, Attach: []string{"pixel.png"}}, dir)
 	if err != nil || len(got) != 1 || got[0].path != filepath.Join(scenario, "workspace", "pixel.png") {
 		t.Fatalf("admit against the scenario's workspace: %+v, %v", got, err)
 	}
@@ -177,7 +183,7 @@ func TestAttachmentsStoredInOrder(t *testing.T) {
 	dir := t.TempDir()
 	pngFile(t, dir, "a.png", 0)
 	pngFile(t, dir, "b.png", 0xff)
-	files, err := admit(Args{Attach: []string{"a.png", "b.png"}}, dir)
+	files, err := admit(context.Background(), Args{Attach: []string{"a.png", "b.png"}}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

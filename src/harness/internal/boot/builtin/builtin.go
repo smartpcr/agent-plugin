@@ -44,6 +44,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
@@ -115,11 +116,12 @@ func Dirbrowse() []catalog.Item {
 }
 
 // Storage is the storage family's items: the home database handle, shared with
-// session.store, and the spill store and the pipeline's spill seat over it
+// session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
 // (storage.go, K16 of DSH-M2-GAPS), which no shipped profile mounts.
 func Storage() []catalog.Item {
 	return append([]catalog.Item{
 		{Name: kv.Name, Component: kv.Component, Provides: []string{kv.DBKey.Name()}},
+		{Name: settings.DefaultModelName, Component: settings.DefaultModelComponent, Provides: []string{settings.DefaultModelKey.Name()}},
 	}, storageItems()...)
 }
 

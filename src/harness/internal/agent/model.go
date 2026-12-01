@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -86,6 +88,31 @@ type DefaultModelsFunc func(at scope.Key) (ModelSelection, bool)
 
 // Current calls f.
 func (f DefaultModelsFunc) Current(at scope.Key) (ModelSelection, bool) { return f(at) }
+
+// SavedDefault is the user's saved default model as the agent reads it: a
+// catalogue id, false when none is saved (storage/settings.DefaultModel).
+type SavedDefault interface {
+	Saved() (vocab.RouteID, bool, error)
+}
+
+// CatalogueDefaults is the default-model service over the model catalogue
+// (DH-D-AGENT-8): the saved default when one is saved and the catalogue holds
+// it, else the catalogue's default. A saved id the catalogue no longer holds,
+// or one that cannot be read, falls back rather than leaving the agent without
+// a model. The saved default is the user's, so it is the same on every scope.
+func CatalogueDefaults(cat *llm.Catalogue, saved SavedDefault) DefaultModels {
+	return DefaultModelsFunc(func(scope.Key) (ModelSelection, bool) {
+		e := cat.Default()
+		if saved != nil {
+			if id, ok, err := saved.Saved(); err == nil && ok {
+				if s, err := cat.Lookup(id); err == nil {
+					e = s
+				}
+			}
+		}
+		return ModelSelection{Route: e.Route, Model: e.Model}, true
+	})
+}
 
 // ModelLog is the session Model reads and Select appends to.
 type ModelLog interface {

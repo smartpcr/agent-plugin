@@ -8,6 +8,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
@@ -52,6 +53,16 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	// attaches no session.
 	if wd, ok := workdir.ServiceKey.Lookup(ctx); ok && wd != nil {
 		o.Workdir = wd
+	}
+	// The default model is optional too: with the catalogue provided, a new
+	// agent with no selection of its own gets the user's saved default
+	// (storage.default-model, when mounted) or else the catalogue's.
+	if cat, ok := llm.CatalogueKey.Lookup(ctx); ok && cat != nil {
+		var saved agent.SavedDefault
+		if d, ok := settings.DefaultModelKey.Lookup(ctx); ok && d != nil {
+			saved = d
+		}
+		o.Defaults = agent.CatalogueDefaults(cat, saved)
 	}
 	f, err := NewFactory(o)
 	if err != nil {

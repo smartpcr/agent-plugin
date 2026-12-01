@@ -103,7 +103,7 @@ func (r *runner) once(ctx context.Context) int {
 	if err != nil {
 		return r.fail(err, output.Usage)
 	}
-	files, err := admit(args, r.data.Cwd)
+	files, err := admit(ctx, args, r.data.Cwd)
 	if err != nil {
 		return r.fail(err, output.Usage)
 	}
