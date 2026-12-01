@@ -96,7 +96,7 @@ Two observations from reproduction that shape the design:
 | I-4 | No unchecked assertion is replaced by `v, ok := x.(T); if !ok { panic(...) }`. A conversion either removes the assertion structurally (typed container, generic accessor, type switch) or routes the impossible case into an error path the caller already handles. | Review rule in C5; tech-spec per site |
 | I-5 | A scenario file (as `ScenarioImportFindings` classifies it) never gains a new harness-internal import while another rule is being fixed in it. In particular a `nosleep` fix in a scenario file may not import `internal/testkit/procwait` or `internal/testkit/clock` directly. | C6 facade (`scenario.Until`, `scenario.Poll`); C8 census |
 | I-6 | No test is deleted, skipped, weakened, or moved under a build tag; no build tag is *removed* from a file that needs a provided service (Chromium, a real model, a signed-in client), because that would move it into the default `test` gate where the service does not exist. | Review rule; P-1 |
-| I-7 | No product behaviour changes. Non-test source edits are limited to exactly: (a) assertion conversions in the 15 non-test `typeassert` files; (b) one generic accessor in `internal/host/web` (C7); (c) the `os/exec` -> `internal/world/subprocess` swap in `internal/testkit/claudestandin/main.go` (a test-kit command); (d) the C6 facade's new test-kit source files in `internal/testkit/scenario` (`browser.go`, `wait.go`: thin wrappers over `testkit/browser` and `testkit/procwait`, no product import); (e) the final-newline-only fix in `internal/delegate/steer/steer.go` and `internal/util/egress/sysproxy_other.go` (operator answer, S1). New test files are allowed only as proofs this document names, exhaustively: `internal/host/web/formas_test.go` (C7, S1); `internal/host/dirbrowse/scan_internal_test.go` in **package `dirbrowse`** (the typed-heap proof needs the unexported `largest`, which the existing external `scan_test.go`, package `dirbrowse_test`, cannot reach; S1); `internal/ui/render/markdown_internal_test.go` in package `render` (renderer-func error, `html` propagation, `Markdown` fallback; S2); `internal/testkit/claudestandin/main_test.go` plus `internal/testkit/claudestandin/testdata/stream.golden.jsonl` and `testdata/start_failure.golden.txt` (sec. 6.3; S2); C6 facade tests `internal/testkit/scenario/{browser,wait}_test.go` (S6). | Stage scope, sec. 7 | Stage scope, sec. 7 |
+| I-7 | No product behaviour changes. Non-test source edits are limited to exactly: (a) assertion conversions in the 15 non-test `typeassert` files; (b) one generic accessor in `internal/host/web` (C7); (c) the `os/exec` -> `internal/world/subprocess` swap in `internal/testkit/claudestandin/main.go` (a test-kit command); (d) the C6 facade's new test-kit source files in `internal/testkit/scenario` (`browser.go`, `wait.go`: thin wrappers over `testkit/browser` and `testkit/procwait`, no product import); (e) the final-newline-only fix in `internal/delegate/steer/steer.go` and `internal/util/egress/sysproxy_other.go` (operator answer, S1). New test files are allowed only as proofs this document names, exhaustively: `internal/host/web/formas_test.go` (C7, S1); `internal/host/dirbrowse/scan_internal_test.go` in **package `dirbrowse`** (the typed-heap proof needs the unexported `largest`, which the existing external `scan_test.go`, package `dirbrowse_test`, cannot reach; S1); `internal/ui/render/markdown_internal_test.go` in package `render` (renderer-func error, `html` propagation, `Markdown` fallback; S2); `internal/testkit/claudestandin/main_test.go` plus `internal/testkit/claudestandin/testdata/stream.golden.jsonl` and `testdata/start_failure.golden.txt` (sec. 6.3; S2); C6 facade tests `internal/testkit/scenario/{browser,wait}_test.go` (S6). | Stage scope, sec. 7 |
 | I-8 | Each stage re-runs the census on current main at its start and fixes every finding its slice predicate matches, including findings that appeared after `8caba586`. | SF-1 |
 
 ---
@@ -285,7 +285,12 @@ before/after line, the I-1 diff check. Detailed in sec. 9.
 Exactly `analyzers.ExceptionTotals{Total int; ByCheck map[string]int}` and its
 `String()` form. Two snapshots per stage: `before` (stage base) and `after`
 (stage head). Allowed delta per stage: `+k` on `typeassert` where `k` is the
-number of `unsafe` imports the stage gives a reasoned directive; 0 elsewhere.
+number of `unsafe` imports the stage gives a reasoned directive; in S8 only,
+`+d` on `scenarioimport` where `d` is the number of P-1a directives S8
+adds, every one in one of the 12 R3 paths of sec. 6.5 (`d <= 72` at
+`8caba586`). Every other check, and `scenarioimport` in every stage other than
+S8 or on any path outside the 12, must have delta 0; C8 fails the stage
+otherwise.
 
 ### 4.5 Stage Report (PR body, not a repo file)
 | Field | Content |
@@ -294,7 +299,7 @@ number of `unsafe` imports the stage gives a reasoned directive; 0 elsewhere.
 | `censusBefore` | count of slice findings at base, by check (including new-since-8caba586) |
 | `censusAfter` | must be 0 for the slice; full-tree count for information |
 | `exceptionsBefore/After` | the two C2 lines |
-| `directivesAdded` | each new `//lint:ignore` with file:line and reason (only `unsafe` allowed) |
+| `directivesAdded` | each new `//lint:ignore` with check, file:line and reason. Allowed: `typeassert` on an `unsafe` import naming the Windows API (any stage that owns one); `scenarioimport` per P-1a, S8 only, file in the 12-path closed list of sec. 6.5. Any other new directive fails C8 |
 | `raceRuns` | `go test -race` command and result per touched package |
 | `tagCompile` | for tag-only files: the `go vet`/`go test -run '^$'` compile proof per tag set |
 | `gateDiff` | output of `git diff --stat <base> -- tools/harness-gate` (must be empty) |
@@ -526,7 +531,7 @@ Classification of the 18 files at `8caba586` (trigger / test package / imports):
 | R1 | `internal/ui/nav/nav_scenario_test.go` | tag | `testkit/browser` | C6 `scenario.OpenBrowser/Eval`. |
 | R1 | `internal/testkit/scenarios/ui_kit_scenario_test.go` | dir | `testkit/browser` | C6. |
 | R1 | `internal/testkit/scenarios/s19_walks_scenario_test.go` | dir | `testkit/browser` | C6. |
-| R1* | `internal/testkit/scenarios/human_grant_rig_test.go` | dir | `testkit/browser`, `testkit/scenariodriver` | C6 for browser. `scenariodriver` imports product packages (`agent`, `boot/profile`, `human`, `human/approval`, `session/event`, `ui`, `ui/msg`); re-exporting it from `scenario` would make the facade import product code (violates C6 boundary rule). If the surface `human_grant_rig` uses is kit-only (types/functions of `scenariodriver` itself, not product types), it moves into `scenario`; otherwise the file is R3. Tech-spec decides from the call sites. |
+| R1* | `internal/testkit/scenarios/human_grant_rig_test.go` | dir | `testkit/browser`, `testkit/scenariodriver` | C6 for browser. `scenariodriver` imports product packages (`agent`, `boot/profile`, `human`, `human/approval`, `session/event`, `ui`, `ui/msg`); re-exporting it from `scenario` would make the facade import product code (violates C6 boundary rule). If the surface `human_grant_rig` uses is kit-only (types/functions of `scenariodriver` itself, not product types), it moves into `scenario`. It is **not** one of the 12 P-1a paths: if the surface is not kit-only, S9 raises a new operator question; it never gets a directive. Tech-spec decides from the call sites. |
 | R3 | `internal/testkit/scenarios/render_hostile_check_test.go` | dir | `ui`, `ui/render` | P-1a directive per flagged import |
 | R3 | `internal/testkit/scenarios/render_hostile_scenario_test.go` | dir | `ui`, `ui/render` | P-1a directive per flagged import |
 | R3 | `internal/testkit/scenarios/uiconv_approval_scenario_test.go` | dir | `human/approval`, `ui`, `ui/msg` | P-1a directive per flagged import |
@@ -609,7 +614,7 @@ join the stage (I-8).
 | S6 | C6 facade + R1/R2 + their nosleep/cleanup | `internal/testkit/scenario/**` (facade), scenario files in `internal/testkit/scenarios/**` that are not R3, `internal/ui/assets/*_test.go`, `internal/ui/nav/nav_scenario_test.go` | 11 (+2 facade) | 34 | -- |
 | S7 | nosleep + cleanup in R3 files | the 7 R3 files with such findings | 7 | 20 | S6 (`scenario.Until`) |
 | S8 | scenarioimport R3 (P-1a directives) | the 12 R3 files | 12 (5 new + 7 already in S7; per I-2 S7 owns their `nosleep`/`cleanup` findings, S8 their `scenarioimport` findings, and S8 opens only after S7 merges) | 72 | S6, S7 (operator answer received: P-1a) |
-| S9 | sweep (conditional) | anything C4 could not route, plus any finding the advisory cross-OS census found | 0 expected | -- | last of S1..S8 |
+| S9 | sweep (conditional) | anything C4 could not route (including `human_grant_rig_test.go` imports if not kit-only: new operator question, no directive), plus any finding the advisory cross-OS census found | 0 expected | -- | last of S1..S8 |
 
 File assignment at `8caba586` (paths under `src/harness/` unless prefixed):
 
@@ -645,8 +650,11 @@ File assignment at `8caba586` (paths under `src/harness/` unless prefixed):
   storage_workspace_scenario_test, ui_kit_scenario_test, uicore_scenario_test,
   api_admission_scenario_test, host_signin_scenario_test}.go`;
   `internal/ui/assets/{release,testhook}_test.go`; `internal/ui/nav/nav_scenario_test.go`.
-  (If `human_grant_rig_test.go` falls to R3 per sec. 6.5, its import findings move to S8; its
-  `nosleep` findings stay in S6.)
+  `human_grant_rig_test.go` stays wholly in S6 (R1, sec. 6.5): it is not one of the
+  12 P-1a paths, so its import findings never move to S8. If tech-spec finds its
+  `scenariodriver` surface is not kit-only, S6 merges without that file's import
+  fix and S9 raises a new operator question for it (no directive, no guess);
+  its `nosleep` findings stay in S6 either way.
 - **S7:** `internal/testkit/scenarios/render_hostile_scenario_test.go` (cleanup),
   `internal/testkit/web/lane_test.go`, `internal/ui/composer/composer_scenario_test.go`,
   `internal/ui/gallery/gallery_scenario_test.go`, `internal/ui/menu/widgets_scenario_test.go`,
@@ -692,7 +700,7 @@ finding -> C5 decision tree (sec. 6.x)
    +-- cleanup   : end-able goroutine + t.Cleanup waiting on it | t.Cleanup(x.Close)
    +-- typeassert: FormAs | typed container | comma-ok -> existing error path | unsafe directive
    +-- onespawn  : subprocess.Start with Launch
-   +-- scenarioimport: R1 facade | R2 in-package | R3 -> stop, operator
+   +-- scenarioimport: R1 facade | R2 in-package
    |
    v
 re-run only the affected module x tag set vettool run -> finding gone, no new finding in file
