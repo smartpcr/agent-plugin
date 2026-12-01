@@ -306,6 +306,9 @@ func (w *writer) appendLocked(ctx context.Context, b store.Batch) (dropped error
 		if err != nil {
 			return err
 		}
+		if err := s.indexRecords(ctx, tx, w.uid, b.Records); err != nil {
+			return err
+		}
 		lastAt := ss.last
 		if n := len(b.Records); n > 0 {
 			lastAt = s.eventNanos(b.Records[n-1].Time)

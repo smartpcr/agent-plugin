@@ -229,6 +229,11 @@ func (s *Store) finish(ctx context.Context, t tomb) error {
 		if state != "deleting" {
 			return store.Errorf(CodeCorrupt, "session %q: tombstone lost (state %q)", t.id, state)
 		}
+		if s.layout >= layoutSearch {
+			if err := deleteDocs(ctx, tx, t.uid); err != nil {
+				return err
+			}
+		}
 		for _, q := range []struct {
 			sql string
 			arg any
@@ -740,8 +745,9 @@ type RebuildReport struct {
 // (keys under "core/") are selected, compared, deleted and rewritten; o.Refold
 // must not return any other key. A06's view rows share the checkpoints table
 // under their own keys and are left as they are: a view whose stored row is
-// stale or of an old version refolds itself on the next open. The search
-// documents join this operation when their table exists.
+// stale or of an old version refolds itself on the next open. Without o.Verify
+// it also rewrites the session's search documents from its log (DH-D-VIEW-6):
+// there is no separate reindex.
 func (s *Store) Rebuild(ctx context.Context, o RebuildOptions) (RebuildReport, error) {
 	if err := ctx.Err(); err != nil {
 		return RebuildReport{}, err
@@ -796,7 +802,7 @@ func (s *Store) Rebuild(ctx context.Context, o RebuildOptions) (RebuildReport, e
 		}
 		diff := diffCheckpoints(id, stored, got)
 		rep.Sessions++
-		if o.Verify || len(diff) == 0 {
+		if o.Verify {
 			rep.Differences = append(rep.Differences, diff...)
 			continue
 		}
@@ -804,6 +810,16 @@ func (s *Store) Rebuild(ctx context.Context, o RebuildOptions) (RebuildReport, e
 			cur, err := liveByUID(ctx, tx, r.uid, id)
 			if err != nil {
 				return err
+			}
+			// The documents are read from the log in this transaction, so they
+			// are right however much the session grew since the refold.
+			if s.layout >= layoutSearch {
+				if err := reindexSession(ctx, tx, r.uid); err != nil {
+					return err
+				}
+			}
+			if len(diff) == 0 {
+				return nil
 			}
 			if cur.sum.NextSeq != r.sum.NextSeq {
 				return store.Errorf(store.CodeSeqConflict, "rebuild %q: it grew from %d to %d records during the refold",

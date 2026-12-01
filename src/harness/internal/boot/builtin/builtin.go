@@ -43,6 +43,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/program"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	qtools "github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
@@ -170,7 +171,9 @@ func UI() []catalog.Item {
 // provides), the scope table, the session service of the spine, the fold
 // registry (session.views), session.workdir of cycle C-3, and the session
 // titles (C56): session.title, mounted by base.yml (title-boot-wiring), and
-// session.title.llm, the model call the sdk profile switches off.
+// session.title.llm, the model call the sdk profile switches off; and the
+// model's list_session and list_workspace (session.tools, DH-D-VIEW-7), which a
+// preset mounts to offer them.
 // titles_test.go composes both from the catalogue, with and without the model.
 func Session() []catalog.Item {
 	return []catalog.Item{
@@ -181,6 +184,7 @@ func Session() []catalog.Item {
 		{Name: workdir.Name, Component: workdir.Component, Provides: []string{workdir.Key.Name(), workdir.ServiceKey.Name()}},
 		{Name: title.Name, Component: title.Component, Config: reflect.TypeFor[title.ComponentConfig](), Provides: []string{title.Key.Name()}},
 		{Name: titlemodel.Name, Component: titlemodel.Component},
+		{Name: qtools.Name, Component: qtools.Component, Config: reflect.TypeFor[qtools.Config]()},
 	}
 }
 

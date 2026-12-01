@@ -24,6 +24,7 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -139,6 +140,55 @@ func (s *Store) change(ctx context.Context, who access.Principal, id session.ID,
 func clone(d Draft) Draft {
 	d.Attachments = slices.Clone(d.Attachments)
 	return d
+}
+
+// Referenced reports whether any principal's draft in any session lists an
+// attachment naming ref ("<kind>:<digest>", or the digest alone): an upload
+// not yet sent is cited only here. It is a reference source of the retention
+// collector (storage/retention, DH-D-STORAGE-9), so an aged upload on an
+// unsent draft is kept. It reads what other instances committed first.
+func (s *Store) Referenced(ctx context.Context, ref string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	names := func(d Draft) bool {
+		return slices.ContainsFunc(d.Attachments, func(a Attachment) bool { return sameRef(a.Ref, ref) })
+	}
+	if s.ns == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, d := range s.mem {
+			if names(d) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if err := s.ns.Fresh(ctx); err != nil {
+		return false, err
+	}
+	for _, k := range s.ns.Keys() {
+		d, ok, err := s.ns.Get(k)
+		if err != nil {
+			return true, err // an unreadable draft keeps what it may cite
+		}
+		if ok && names(d) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// sameRef reports whether two references name one object: equal, or equal
+// digests after an optional "<kind>:".
+func sameRef(a, b string) bool {
+	digest := func(s string) string {
+		if _, d, ok := strings.Cut(s, ":"); ok {
+			return d
+		}
+		return s
+	}
+	return a == b || (digest(a) != "" && digest(a) == digest(b))
 }
 
 // MintRequestID is a new random request id: 16 bytes, hex.
