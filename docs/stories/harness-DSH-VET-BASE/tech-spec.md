@@ -19,14 +19,20 @@ referenced by name from `architecture.md`. Stage checklists live in
 |---|---|---|---|
 | PIN-1 | Operator decision pin 1 | Fix the code, never the check. No change to the harness-gate analyzers, the gate, its tag sets, rule text; no baseline/exemption file. `//lint:ignore` only where the analyzer message offers it and the reason is true (an `unsafe` import naming the Windows API it needs; a type assertion that cannot fail by construction). Tests keep their meaning: `time.Sleep` -> `testing/synctest` or an explicit signal; never delete a test, weaken an assertion, add `t.Skip`, or hide a file behind a build tag. | HC-1..HC-6 (sec. 5). |
 | PIN-2 | Operator decision pin 2 | Acceptance per stage = the 18 vet runs exiting 0 for that stage's slice on current main + `-race` tests of the touched packages, in the worktree. Lanes, guarded, S17, S18 are not acceptance. No stage edits any `docs/stories/harness-DSH-*/evidence` record, `closure.md`, built-through or `impl.md` ticks. | HC-7, HC-8 (sec. 5); sec. 8. |
-| P-1a | Operator answer to `scenario-product-imports`, as recorded in merged `architecture.md` sec. 0 | "Allow a reasoned `//lint:ignore scenarioimport` on these 12 files only (amend pin 1 and Done-when)." | HC-2b. **Conflict flagged:** PIN-1 as restated in this iteration's brief carries no amendment, and the `scenarioimport` message does not offer a directive (only its doc comment does, `tools/harness-gate/analyzers/scenarioimport.go:34-37`). This spec treats P-1a as the operator's own amendment of PIN-1 (operator authority, not sibling-doc authority) and asks for re-confirmation in open question `p1a-still-binding`. Until answered, S8 (the only stage that uses P-1a) does not start; S1..S7 are unaffected. |
+**No `scenarioimport` directive.** The analyzer's emitted message
+(`scenario file imports <rel>: a scenario imports only ... (DH-D-UTIL-8)`)
+offers no `//lint:ignore`, so PIN-1 closes the directive route for every
+`scenarioimport` finding. That holds whatever the analyzer's doc comment says
+and whatever a sibling doc records. `architecture.md` sec. 0, 6.5 and 7 (S8)
+still describe such directives on 12 files; under the pins that text is
+superseded and will be corrected separately (sec. 10). This spec repairs all
+79 findings in code (sec. 6.5).
 
-Done-when (story description), as amended by P-1a: on the story's final merged
-commit all 18 vet runs exit 0 for `src/go`, `src/sdk`, `src/harness`; the
-`-race` tests of every touched package pass; the exception total has not grown
-except by the reasoned `unsafe` directives (and, under P-1a, the reasoned
-`scenarioimport` directives on the 12 listed files). The operator then retries
-harness:DSH-M4 stage 2.5.
+Done-when (story description, unamended): on the story's final merged commit
+all 18 vet runs exit 0 for `src/go`, `src/sdk`, `src/harness`; the `-race`
+tests of every touched package pass; the exception total has not grown except
+by the reasoned `unsafe` directives. The operator then retries harness:DSH-M4
+stage 2.5.
 
 ---
 
@@ -161,7 +167,8 @@ moved). Stages key on the slice predicate, not on line numbers.
 `internal/testkit/scenarios/{ui_kit_scenario_test, s19_walks_scenario_test}.go`,
 `internal/ui/assets/{release_test, testhook_test}.go`,
 `internal/ui/nav/nav_scenario_test.go` 1 each.
-The 12 R3 files (`architecture.md` sec. 6.5) account for 72 of the 79.
+The 12 files that import product packages (sec. 6.5 groups O, L and P;
+`architecture.md` calls them R3) account for 72 of the 79.
 
 **SP-12 `onespawn` -- 1:** `internal/testkit/claudestandin/main.go:23`
 imports `os/exec` (used at `main.go:123`, `exec.Command(srv.Command, srv.Args...)`).
@@ -194,14 +201,15 @@ imports `os/exec` (used at `main.go:123`, `exec.Command(srv.Command, srv.Args...
 |---|---|---|
 | IS-1 | Remove every QG-4 `time.Sleep` reference in test files of `src/go` and `src/harness` (120 at `03198dca`, plus any new ones in a stage's slice at its start). | "QG-4 nosleep, 120 findings" |
 | IS-2 | Register the release of every goroutine (15) and listener (6) a test starts, with a `t.Cleanup` that observably waits for or closes it. | "QG-5 cleanup, 21 findings" |
-| IS-3 | Resolve the 79 `scenarioimport` findings: R1 through a test-kit facade in `internal/testkit/scenario`; R2 by making the file an in-package test; R3 (12 files) per P-1a. | "DH-D-UTIL-8 scenarioimport, about 80 findings in 18 files" |
+| IS-3 | Resolve all 79 `scenarioimport` findings in code, with no directive: R1 through a test-kit facade in `internal/testkit/scenario`; R2 by making the file an in-package test; the 12 product-importing files by moving the product-dependent work into programs the scenario builds and runs through `internal/testkit/launcher` (groups O, L, P of sec. 6.5). | "DH-D-UTIL-8 scenarioimport, about 80 findings in 18 files"; "move what a scenario needs behind internal/testkit/scenario or internal/testkit/launcher" |
 | IS-4 | Convert all 32 unchecked assertions to a form with no assertion or with a comma-ok routed to an existing error path; add reasoned directives to the 2 `unsafe` imports naming the Windows API. | "DH-ADR-TOOLCHAIN-8 typeassert, about 30 findings ... and 2 unsafe imports" |
 | IS-5 | Start the listing MCP server in `internal/testkit/claudestandin/main.go` through `internal/world/subprocess` instead of `os/exec`, with a preservation test. | "SP-12, 1 finding" |
 | IS-6 | One typed accessor `web.FormAs[T]` in `internal/host/web` replacing the 17 `rq.Form().(*xForm)` sites. | Needed by IS-4 (the "*Form assertions in internal/host/routes/workspaces and internal/ui") |
 | IS-7 | Final newline in `internal/delegate/steer/steer.go` and `internal/util/egress/sysproxy_other.go` (S1). | Operator answer `gofmt-final-newline`; lets the full gate reach gate 2 and print its own exception total |
 | IS-8 | Each stage re-runs the 18 vet commands on current main at its start and again before merge, and fixes every finding its slice predicate matches, including findings that appeared after `8caba586`. | "Each stage re-runs the vet commands on current main at its start ..." |
 | IS-9 | Each stage reports the gate's printed exception total before and after. | "Report the gate's printed exception total before and after in each stage" |
-| IS-10 | New proof tests named exhaustively in `architecture.md` I-7 (`host/web/formas_test.go`, `host/dirbrowse/scan_internal_test.go`, `ui/render/markdown_internal_test.go`, `testkit/claudestandin/main_test.go` + 2 goldens, `testkit/scenario/{browser,wait}_test.go`). | "the tests of every touched package pass with -race" -- a touched package with no test of the changed path proves nothing |
+| IS-10 | New proof tests named exhaustively in `architecture.md` I-7 (`host/web/formas_test.go`, `host/dirbrowse/scan_internal_test.go`, `ui/render/markdown_internal_test.go`, `testkit/claudestandin/main_test.go` + 2 goldens, `testkit/scenario/{browser,wait}_test.go`), plus the tests of the new test-kit code of IS-11 (sec. 6.5). | "the tests of every touched package pass with -race" -- a touched package with no test of the changed path proves nothing |
+| IS-11 | New **test-kit** (never product) code that the scenarioimport repair needs: driver verbs in `internal/testkit/scenariodriver` (group O, L); a page-server plumbing package `internal/testkit/pageserve` and six page-server `main` packages, one per `internal/ui/*` scenario file (group P); `scenario.Page`/`scenario.Driver` in the facade. | "move what a scenario needs behind internal/testkit/scenario or internal/testkit/launcher" |
 
 ## 3. Out of scope
 
@@ -215,19 +223,27 @@ imports `os/exec` (used at `main.go:123`, `exec.Command(srv.Command, srv.Args...
 | OS-6 | Editing `docs/stories/harness-DSH-*/evidence/*`, any milestone `closure.md`, built-through markers or `impl.md` ticks. | PIN-2 |
 | OS-7 | Retrying harness:DSH-M4 stage 2.5. | Operator action after this story's final merge |
 | OS-8 | `src/sdk`: clean in all 6 of its runs; touched only if a stage-start census shows a new finding there. | Measured (sec. 1.2) |
-| OS-9 | Rewriting R3 scenario files to drive the built binary instead of in-process product packages. | A redesign of 12 component tests, not a repair; P-1a chose directives instead |
+| OS-9 | Re-tagging a scenario file from `scenario` to another tag to escape the analyzer. | `harness-scenarios.yml` and `harness-browser-lane.yml` select these files with `-tags scenario`; a re-tag silently drops them from the workflow that runs them (build-tag hiding, PIN-1), and fixing that means editing CI (OS-4) |
+| OS-10 | Any `//lint:ignore scenarioimport` directive. | PIN-1: the analyzer's message offers none |
 
 ## 4. Non-goals
 
-- **No product behaviour change.** Non-test edits are limited to the list in
-  `architecture.md` I-7. A route still answers the same status, body and
-  headers for every request it answered before; a renderer still renders the
-  same HTML; a cache still holds the same values.
-- **No new abstraction beyond the two the repetition count justifies:**
-  `web.FormAs[T]` (17 identical sites) and the scenario facade (R1 files +
-  every `nosleep` fix in a scenario file). The `sync.Map`, `container/list`
-  and `container/heap` sites are fixed locally, one typed holder per site,
-  not a shared generic cache package (each site has one caller).
+- **No product behaviour change.** Non-test product edits are limited to the
+  list in `architecture.md` I-7 items (a), (b), (e). Everything else this
+  story adds is test-kit code (I-7 (c), (d) and IS-11). A route still
+  answers the same status, body and headers for every request it answered
+  before. A renderer still renders the same HTML. A cache still holds the
+  same values.
+- **No new abstraction except where the repetition count justifies one:**
+  - `web.FormAs[T]`: 17 identical sites.
+  - The scenario facade: the R1 files plus every `nosleep` fix in a scenario
+    file.
+  - `internal/testkit/pageserve` and `scenario.Page`: 6 page-server programs.
+  - `scenario.Driver`: 7 files that need driver facts.
+
+  The `sync.Map`, `container/list` and `container/heap` sites are fixed
+  locally, one typed holder per site, not through a shared generic cache
+  package (each site has one caller).
 - **No coverage chase.** Proof tests exist only where a changed path has no
   existing test (IS-10).
 - **No test-speed work.** A converted wait may be faster (synctest) or equal
@@ -244,7 +260,7 @@ imports `os/exec` (used at `main.go:123`, `exec.Command(srv.Command, srv.Args...
 |---|---|---|
 | HC-1 | `tools/harness-gate/**` is byte-identical to the stage base at every stage merge. | `git diff --quiet <base> -- tools/harness-gate` exits 0 |
 | HC-2a | New `//lint:ignore typeassert` directives: only on the 2 `unsafe` imports (plus any new `unsafe` import found in a slice at stage start), each naming the Windows API that needs it (sec. 6.3). **Zero** by-construction assertion directives, although PIN-1 permits them, because Done-when allows the total to grow only by the `unsafe` directives. | Stage Report lists every new directive; ledger `typeassert` grows by exactly that number |
-| HC-2b | New `//lint:ignore scenarioimport` directives: only in S8, only in the 12 R3 paths of sec. 6.5, one per remaining flagged import spec, each with the per-file reason of sec. 6.5. Conditional on P-1a (open question `p1a-still-binding`). | Ledger `scenarioimport` = 41 + d; every new directive's file is in the list |
+| HC-2b | **Zero** new `//lint:ignore scenarioimport` directives (the analyzer's message offers none). The `scenarioimport` bucket of the exception line stays at 41 at every stage. | Ledger `scenarioimport` = 41; `git diff` adds no `//lint:ignore scenarioimport` |
 | HC-2c | No `//lint:file-ignore` (always a finding, `directive.go:30-31`); no directive of any other check. | Census + ledger |
 | HC-3 | No `v, ok := x.(T); if !ok { panic(...) }` and no `ok` that is discarded. An assertion is removed structurally or its failure goes to an error path the caller already handles (`architecture.md` I-4). | Review of each diff hunk |
 | HC-4 | Tests keep their meaning: no deleted test, no weakened or removed assertion, no new `t.Skip`/`SkipNow`/`Skipf`, no new or widened build tag, no removed build tag from a file that needs Chromium, a model, or a signed-in client (it would land in the default `test` gate). | Diff review; `git diff --stat` shows no deleted `Test*` func |
@@ -308,7 +324,7 @@ match and the mismatch branch (status 500, `CodeInternal`, request id carried).
 | `host/conversation/conversation.go:251-256` | `var ledgers sync.Map`; `LoadOrStore(r, &ledger{...}).(*ledger)` | `var ledgers struct { mu sync.Mutex; m map[agent.Registry]*ledger }`; `ledgerOf` locks, returns the existing entry or stores and returns a new one. Same key, same lazy create, same sharing across `Commands` rebuilt over the same registry. `agent.Registry` is already used as a `sync.Map` key, so it is comparable. |
 | `ui/view.go:58-68` | `byLang sync.Map` of `*template.Template` | a closure-local `struct { mu sync.Mutex; m map[string]*template.Template }`; lookup, on miss `set.Clone()` + `Funcs(...)`, store-if-absent under the lock. Clone errors still return `fmt.Errorf("ui: view %q: %w", ...)`. |
 | `ui/transcript/service.go:90-93` | `s.locks sync.Map` of `*sync.Mutex` | `locksMu sync.Mutex; locks map[string]*sync.Mutex` on `Service`, initialised where `Service` is built; `lock(sid)` returns the existing or a new mutex. |
-| `host/stream/stream.go:347` | `New(Options{...}).(*hub)` where `New(opts ...Options) Hub` returns `&hub{...}` (line 195) | Move the body of `New` to unexported `func newHub(o Options) *hub`; `New` becomes `return newHub(o)` after its option defaulting; line 347 calls `newHub(...)` directly. `architecture.md` sec. 6.4 lists this site under "sync.Map caches"; it is not one (see sec. 10). |
+| `host/stream/stream.go:347` | `New(Options{...}).(*hub)` where `New(opts ...Options) Hub` (line 181) defaults `Access` (`access.NewService(nil)`), `Now` (`time.Now`) and `Log` (no-op) at lines 186-194, then returns `&hub{...}` (line 195) | Move **the whole body of `New`, defaulting included**, into unexported `func newHub(o Options) *hub`: it applies the three nil-defaults, then builds the `&hub{...}` literal with `cfg: o.Config.WithDefaults()` as today. `New` becomes `var o Options; if len(opts) > 0 { o = opts[0] }; return newHub(o)`, so it keeps only the variadic unpacking. Line 347 becomes `h := newHub(Options{Config: cfg.over(routes.Config()), Access: acc})`, so the component path still gets `Now = time.Now` and the no-op `Log` (which the hub calls at line 294) exactly as before. Proof: the package's existing tests under `-race`, plus one case in `stream_test.go` that reaches `newHub` through an alias added to the existing `export_test.go` (package `stream`) and asserts that `newHub(Options{})` has non-nil `opts.Now`, `opts.Log` and `opts.Access`. `architecture.md` sec. 6.4 lists this site under "sync.Map caches"; it is not one (see sec. 10). |
 | `util/search/handlecache.go` (52, 66, 101) | `byKey map[string]*list.Element`, `lru list.List`, `e.Value.(*dirHandle)` | Intrusive list: add `prev, next *dirHandle` to `dirHandle`; `byKey map[string]*dirHandle`; `handleCache` keeps `head, tail *dirHandle` and `n int` with `moveToFront`, `pushFront`, `remove` methods. LRU order, `max`, eviction from the back and the `refs`/`gone` close rule are unchanged; covered by the package's existing tests under `-race` on Windows. |
 | `host/dirbrowse/scan.go:176` | `largest` implements `heap.Interface`; `Push(x any)` asserts `candidate` | As `architecture.md` sec. 6.4: delete `Push`/`Pop`, add `(*largest).push(c candidate)` (append + sift-up) and `(*largest).fixTop()` (sift-down from 0) with the same `Less`/`Swap`; drop `container/heap`. Proof `scan_internal_test.go` (package `dirbrowse`). |
 | `ui/render/markdown.go` (73, 85, 95, 118, 135, 217) | `n.(*ast.Heading)` etc. inside goldmark `NodeRendererFunc`s | `v, ok := n.(*ast.Heading); if !ok { return ast.WalkStop, errUnexpectedNode(n) }` with one package-level `errUnexpectedNode(n ast.Node) error` wrapping a sentinel `errNodeKind`. The error reaches `(*Renderer).html` and then `(*Renderer).Markdown`'s existing escaped-`<pre>` fallback (`render.go:78-94`). Proof `markdown_internal_test.go` at the three points `architecture.md` sec. 6.4 names. |
@@ -356,6 +372,38 @@ and constructor. Cycle rule: `testkit/browser` imports only `util/herr`,
 `world/sandbox`, `world/subprocess` and chromedp; `testkit/procwait` imports
 only the standard library; neither imports `testkit/scenario`, so no cycle.
 
+Two more facade files serve the product-importing scenario files of sec. 6.5.
+Both go through `internal/testkit/launcher`, and neither imports a product
+package:
+
+```go
+// driver.go -- the built dsh-scenario-driver as an oracle process.
+// Driver builds internal/testkit/scenariodriver/cmd/dsh-scenario-driver once
+// per test binary (launcher.Build, from the module root scenario.Bin already
+// resolves), writes in to a file under t.TempDir() when non-nil, runs
+// `driver <verb> [--in <file>] args...` with launcher.Run bounded by within,
+// fails t on a non-zero exit (stderr quoted), and decodes stdout as JSON into out.
+func Driver(t testing.TB, within time.Duration, out any, in []byte, verb string, args ...string)
+
+// page.go -- a page-server program as the component under test.
+// Page builds the main package pkg (launcher.Build), starts it with
+// launcher.Start (fresh temp home, tree stopped and awaited at cleanup), and
+// asks it for its URL over the JSON-RPC client launcher.Session already holds.
+type PageHost struct {
+	URL string
+	s   *launcher.Session
+}
+func Page(t testing.TB, pkg string, args ...string) *PageHost
+// Call is one rig request: a switch to set or an observation to read.
+func (p *PageHost) Call(t testing.TB, method string, params, result any)
+// TempHome is temphome.New, re-exported (scenario already imports temphome).
+func TempHome(t testing.TB) string
+```
+
+`launcher` already imports `src/sdk/jsonrpc`, which a scenario may import
+directly. `scenario` already imports `launcher`, `dshbin` and `temphome`, so
+neither file adds an import edge and no cycle is possible.
+
 ### 6.5 `scenarioimport` per file
 
 **R2 (in-package):** `internal/ui/assets/release_test.go`,
@@ -367,50 +415,143 @@ self-import and its qualifier go; build lines and assertions unchanged.
 `internal/testkit/scenarios/s19_walks_scenario_test.go`: `testkit/browser`
 -> `scenario.OpenBrowser` / `scenario.Eval` / `*scenario.Browser`.
 
-**R1\* `internal/testkit/scenarios/human_grant_rig_test.go` -- finding: its
-`scenariodriver` surface is NOT kit-only.** The rig uses
-`browser.Browser`, `browser.Eval` (facade-able) and
-`scenariodriver.Human2Lang`, `scenariodriver.Human2Answer`,
-`scenariodriver.ClassifyHuman2Answer`
-(`internal/testkit/scenariodriver/human2_contract.go:139-192`).
-`ClassifyHuman2Answer` matches a refusal's detail against the product's
-message catalogue (`ui.Req.T` over `msg.WorkspacesHumanNotYours`, ...) and
-maps it to `human.Code`, so moving it into `scenario` would make the facade
-import `ui`, `ui/msg` and `human` (violates C6's boundary rule). It is not one
-of the 12 P-1a paths. Per `architecture.md` sec. 6.5 this is a new operator
-question, raised here as `human-grant-rig-route`. Until answered, S6 merges
-the rig's `browser` switch and its `nosleep` fixes (lines 134, 239, 312) and
-leaves its one `scenariodriver` finding open; the story is not done until it
-is resolved.
+**Product-importing files: 13 files, all repaired in code.** These are the 12
+files `architecture.md` calls R3, plus `human_grant_rig_test.go`'s
+`scenariodriver` import. Each one imports product packages either for an
+**oracle fact** (a value computed by product code that the test compares the
+page with) or to **assemble the component under test** in-process. The
+compliant route is the one the story names: "move what a scenario needs
+behind `internal/testkit/scenario` or `internal/testkit/launcher`". The
+product-dependent work moves into a **built program** that the scenario runs
+through `launcher`. This is DH-D-UTIL-8's own model: a scenario drives built
+binaries, never the internals. The programs are non-test test-kit code. They
+may import product packages because `scenarioimport` judges only test files.
+`onespawn` and `typeassert` do apply to them, and the facade starts
+everything through `launcher`/`world/subprocess`.
 
-**R3 (P-1a directives), the 12 files.** Kit imports the facade covers without
-a cycle are switched first (only `testkit/browser` in files outside
-`internal/ui/*`, none at `03198dca` -- the five `testkit/scenarios` R3 files
-import product packages only). Every remaining flagged import gets one
-directive directly above its spec:
-`//lint:ignore scenarioimport <pkg>: <why> (operator-approved P-1a, DSH-VET-BASE)`.
-The per-file `<why>` (true for each import in the file, read from its
-header comments) is pinned:
+Why the other routes are closed:
+- **Directive:** PIN-1 forbids it (OS-10).
+- **Re-tag:** this is build-tag hiding (OS-9).
+- **Facade re-export of product packages:** it violates C6's boundary rule and
+  satisfies the analyzer without meeting DH-D-UTIL-8.
 
-| File | Pinned `<why>` |
-|---|---|
-| `testkit/scenarios/render_hostile_check_test.go` | `the hostile-markdown oracle compares the page with the product renderer's own output (render.Markdown, default config)` |
-| `testkit/scenarios/render_hostile_scenario_test.go` | `the TC-11g sanitizer corpus scenario renders each case through the product renderer to bound what the browser may show` |
-| `testkit/scenarios/uiconv_approval_scenario_test.go` | `the DH-E-UICONV-4 two-browser approval scenario reads approval outcomes and catalogue text the oracle checks` |
-| `testkit/scenarios/uiconv_check_test.go` | `the DH-E-UICONV-4 oracle compares the reported text with the product catalogue` |
-| `testkit/scenarios/uiconv_toolcards_scenario_test.go` | `the DH-E-UICONV-5 tool-card scenario checks card kinds and states against the product's toolcard and catalogue definitions` |
-| `testkit/web/lane_test.go` | `TC-16s keyless browser lane seeds and reads the session store and home the built dsh web serves` |
-| `ui/composer/composer_scenario_test.go` | `in-process Chromium component test of the composer assembles the host pipeline it is served by` |
-| `ui/dock/layout_scenario_test.go` | `in-process Chromium layout test of the dock renders the kit regions the frame page draws` |
-| `ui/gallery/gallery_scenario_test.go` | `in-process Chromium test of the served gallery composed as the product composes the kit` |
-| `ui/menu/widgets_scenario_test.go` | `in-process Chromium test of the kit's partials rendered by their Go views under the real stylesheet` |
-| `ui/shell/island_scenario_test.go` | `in-process Chromium test of shell islands served by the real assets and frame policy` |
-| `ui/shell/stream_scenario_test.go` | `in-process Chromium test of the stream script against the real host/assets, host/stream hub and shell source (DH-E-UICORE-2 step 7)` |
+**Group O -- oracle facts via the built driver (6 files).** New verbs in
+`internal/testkit/scenariodriver` (added to the verb list at `main.go:28`,
+following the existing pattern: flags in, JSON on stdout, error on stderr
+with exit 1). Each verb's body is code moved **verbatim** from the scenario
+file, so it computes what the test computed before:
 
-The S8 implementer confirms each import is in fact used for the stated
-purpose; an import whose use does not match its file's `<why>` gets a
-reason written for it, never the copied one. Ledger:
-`scenarioimport 41 -> 41 + d`, `d <= 72`.
+| Verb | Computes (moved from) | Product imports it carries |
+|---|---|---|
+| `render-markdown --in <src> [--config <json>]` | `render.Markdown(ui.Req{...}, src)` under the default or the given `render.Config` (from `render_hostile_{check,scenario}_test.go`) | `ui`, `ui/render` |
+| `facts --lang <l>` | one JSON object holding every product constant and catalogue text the scenarios read: `approval.OutcomeAllowedByGrant`; `ui.Req{Lang}.T(k)` for `msg.ToolcardAllowedByGrant`, `msg.ToolcardReturnedLater`, `msg.ToolcardReturnedFailed`; `toolcard.Failed`, `toolcard.Finished`, `toolcard.OutcomeUnknown`; `Human2Lang` (from the `uiconv_*` files and the rig) | `human/approval`, `ui`, `ui/msg`, `ui/toolcard` |
+| `human2-classify --status <n> --in <body>` | `ClassifyHuman2Answer(status, body)` as `Human2Answer` JSON (the rig's `again`, `human_grant_rig_test.go:281-288`) | already in `scenariodriver` |
+
+| File | Flagged imports at `03198dca` | Repair |
+|---|---|---|
+| `testkit/scenarios/render_hostile_check_test.go` | `ui`, `ui/render` | `scenario.Driver(t, d, &html, src, "render-markdown")`; `shownText` keeps its normalisation and assertions. |
+| `testkit/scenarios/render_hostile_scenario_test.go` | `ui`, `ui/render` | Same verb, with `--config` carrying the `render.Config` the corpus case used (as JSON). Its `cleanup` listener (line 91) is fixed per sec. 6.7. |
+| `testkit/scenarios/uiconv_approval_scenario_test.go` | `human/approval`, `ui`, `ui/msg` | `facts` decoded once per test into a local struct. |
+| `testkit/scenarios/uiconv_check_test.go` | `ui`, `ui/msg` | `facts`. |
+| `testkit/scenarios/uiconv_toolcards_scenario_test.go` | `ui`, `ui/msg`, `ui/toolcard` | `facts`. |
+| `testkit/scenarios/human_grant_rig_test.go` | `testkit/browser`, `testkit/scenariodriver` | `browser` goes to the facade (R1). `Human2Lang` comes from `facts`. `ClassifyHuman2Answer` becomes `human2-classify`. A local `human2Answer` struct mirrors the three JSON fields of `Human2Answer`, and `Accepted()` keeps its status-range rule. |
+
+Meaning is preserved because the values come from the same product code,
+built from the same checkout, in a child process instead of the test
+process. No literal duplicates a product constant, so a rename in the
+product still breaks the test loudly: the driver fails to compile, or `facts`
+reports an empty value that the test's existing assertions reject.
+
+**Group L -- `internal/testkit/web/lane_test.go` (8 findings).** The TC-16s
+lane already drives the **built** `dsh web` in Chromium. Its imports fall
+into two parts:
+- **Seeding:** `agent`, `llm/vocab`, `session`, `session/store/sqlite` and
+  `storage/home` write the session the replay serves (`session.NewService`,
+  `sqlite.OpenHome`, `home.New`, `agent.SelectionRecord`,
+  `vocab.RestoreMessage`, ...). That seeding function moves verbatim into a
+  driver verb `lane-seed --home <dir> --in <spec>`. Its input is the same
+  values the test passes today (messages, selection, config), as JSON. The
+  test calls `scenario.Driver(t, d, &seeded, spec, "lane-seed", "--home", h)`
+  and keeps every assertion on what the browser shows.
+- **Kit:** `testkit/browser` goes to the facade. `dshbin.Path(t, tags...)`
+  becomes `scenario.BinTagged(t, tags...)` (`scenario.go:446`), which builds
+  the same `dsh` with the same tags. `temphome.New` becomes
+  `scenario.TempHome`.
+
+`harness-browser-lane.yml` keeps running `-tags scenario -run '^TestLane'
+./internal/testkit/web/...` unchanged.
+
+**Group P -- six in-process component tests to page-server programs.** Each
+file has exactly one page-server factory that assembles product packages, and
+a rig of switches and observations:
+
+| File | Factory / rig | Findings |
+|---|---|---|
+| `ui/composer/composer_scenario_test.go` | `composerPage` (line 99), `rig.held/sent` | 14 |
+| `ui/shell/stream_scenario_test.go` | `serve` (line 211), `faults.set/partials/requests`, `appendMessage` | 14 |
+| `ui/shell/island_scenario_test.go` | `islandPage` (line 67), `hits` | 9 |
+| `ui/dock/layout_scenario_test.go` | `frameStates` (line 47), `frameServer` (line 80) | 6 |
+| `ui/menu/widgets_scenario_test.go` | `serveWidgets` (line 82), `widgets.choices`, `modelPick`, `confirmDelete` | 6 |
+| `ui/gallery/gallery_scenario_test.go` | inline mux (line 69) | 3 |
+
+Repair, per file:
+1. The factory and every product-typed helper it uses move **verbatim** into
+   a new `main` package under `internal/testkit/pages/<name>` (`composer`,
+   `streamscript`, `islands`, `dockframe`, `widgets`, `gallery`).
+2. The `main` calls a new plumbing package `internal/testkit/pageserve`
+   (non-test, kit-only; 6 users justify it). `pageserve` serves the factory's
+   handler on `127.0.0.1:0` and answers JSON-RPC on stdin/stdout with
+   `src/sdk/jsonrpc.Serve`: `page.url`, plus one method per rig switch or
+   observation (for example `rig.held`, `rig.sent`, `faults.set`,
+   `faults.requests`, `session.append`, `frame.states`, `widgets.choices`).
+   Values cross as JSON. Where the test asserts on a product type (for example
+   `dock.State` from `frameStates`), it decodes into a local mirror struct of
+   the asserted fields.
+3. The scenario file keeps its `//go:build scenario` line, its test functions,
+   its browser helpers (`eval`, `await`, `focused`, ...) and **every
+   assertion**. It replaces the factory call with
+   `p := scenario.Page(t, ".../internal/testkit/pages/<name>")`, opens Chromium
+   with `scenario.OpenBrowser`, and reads or sets the rig with `p.Call`. Its
+   imports become stdlib, `internal/testkit/scenario` and
+   `src/sdk/jsonrpc`/`src/sdk/...` only.
+4. Test-kit tests (default tags, keyless, `-race`): each `pages/<name>` gets a
+   `main_test.go` that starts it with `launcher.Start`, asserts that
+   `page.url` answers, that one GET of the page returns 200 with the
+   component's root element, and that each rig method round-trips. These are
+   ordinary tests, not scenario files: no tag, no scenario import, not in
+   `testkit/scenarios/`. `pageserve` gets a unit test of its RPC dispatch.
+
+This preserves meaning: the component under test is the same product code,
+assembled by the same moved factory. The fault switches, the held requests
+and the observed requests are the same rig values, now read over RPC. The
+browser steps and assertions are unchanged.
+
+**Cost ceiling and fail-closed rule.** The repair adds about 9 new small
+packages (6 pages, `pageserve`, 2 facade files) and 4 driver verbs. Each
+Group P file is its own stage of at most 4 files (scenario file, page
+`main`, its test, and `pageserve` the first time).
+
+If a stage finds an in-process assertion that cannot cross the RPC boundary
+without weakening it (for example, one that needs pointer identity of a
+product object), that stage stops before merge. It raises a named operator
+question for that file only. It does not add a directive, re-tag the file or
+drop the assertion.
+
+The rig types at `03198dca` all serialise. They are:
+- `[]url.Values`: composer `posts`, widgets `chosen`;
+- `[]time.Time`: stream `at`;
+- `atomic.Int32`/`atomic.Bool` counters and switches: composer
+  `saves`/`slowSave`, island `late`/`shaky`/`loader`/`shakyDown`;
+- strings and ints: stream `mode`/`queue`/`refetch`/`partial`;
+- channels: the test closes stream `hold`/`kick` (an RPC `faults.release`
+  that closes them), and the test waits on composer `landed` (an RPC
+  `rig.landed` that returns when it is closed, bounded by the caller's
+  `within`).
+
+The one product object the test drives directly is stream's
+`session.Handle` (`appendMessage`, line 283), which becomes
+`session.append`. The remaining risk is per-assertion and is caught by the
+fail-closed rule above.
 
 ### 6.6 `claudestandin` on `world/subprocess`
 
@@ -447,11 +588,12 @@ Per `architecture.md` sec. 6.1 and 6.2; additionally pinned:
 |---|---|
 | Baseline (`8caba586`/`03198dca`) | `101 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 41, typeassert 53)` |
 | After S2 (both `unsafe` directives) | `103`, `typeassert 55`, all else unchanged |
-| After S8 (P-1a) | `103 + d`, `scenarioimport 41 + d`, `d <= 72` |
-| Story end | `103 + d` plus one per new `unsafe` import found in a slice at its start; every other bucket equal to baseline |
+| After the `scenarioimport` stages | still `103`; `scenarioimport 41` (no directive; findings removed in code, sec. 6.5) |
+| Story end | `103` plus one per new `unsafe` import found in a slice at its start; every other bucket equal to baseline |
 
-Any stage whose after-line differs from its expected line by anything other
-than these declared directives fails acceptance. Until S1 merges, the line
+The ceiling is the story's own: growth **only** by reasoned `unsafe`
+directives. Any stage whose after-line differs from its expected line by
+anything else fails acceptance. Until S1 merges, the line
 comes from the `architecture.md` C2 scratch probe (never committed); from S1
 on, the full gate's own line is used and must equal the probe's.
 
@@ -488,10 +630,10 @@ Story end: on the final merged commit all 18 runs exit 0 for `src/go`,
 | R-6 | Replacing `sync.Map` with mutex + map changes concurrency behaviour (contention, ordering). | Low / low | Each holder is lock-short; `-race` of the touched packages; semantics (load-or-store once) preserved. |
 | R-7 | Intrusive LRU in `util/search/handlecache.go` mis-links and leaks or double-closes a handle. | Low / high (Windows-only path) | Existing package tests run under `-race` on the Windows host (the file is Windows-scoped); `refs`/`gone` rule unchanged. |
 | R-8 | Host-OS scoping hides `_linux.go`/`_darwin.go` findings; WSL lane still fails gate 2 after story end. | Medium / medium | Advisory cross-OS census (`architecture.md` 5.1.3) routes such findings to S9; not acceptance (PIN-2). |
-| R-9 | P-1a is not re-confirmed (PIN-1 restated without the amendment). | Medium / high (72 findings have no other route) | Open question `p1a-still-binding`; S8 waits; S1..S7 proceed. |
-| R-10 | `human_grant_rig_test.go`'s `scenariodriver` import has no sanctioned route. | Certain (measured) / low (1 finding) | Open question `human-grant-rig-route`; S6 merges everything else in the file. |
+| R-9 | A page-server or driver move weakens an assertion (for example one that needed in-process identity), or the 13-file `scenarioimport` repair outgrows the 8-point budget. | Medium / high | Factories and oracle bodies move verbatim; assertions stay in the scenario file untouched; each Group P file is its own stage of at most 4 files; fail-closed rule of sec. 6.5 (stop that stage and raise a file-specific operator question, never a directive, re-tag or dropped assertion). |
+| R-10 | Group O/L/P scenario bodies run only in the scenario lanes (out of scope, PIN-2), so a broken RPC wiring is not caught by acceptance. | Medium / medium | The new kit code has keyless default-tag tests under `-race`: each `pages/<name>/main_test.go` round-trips `page.url` and every rig method; the driver verbs get ordinary tests in `scenariodriver` asserting they return the same values the product functions return in-process; the scenario files compile under `-tags=replay,scenario,bench` (A-3). |
 | R-11 | Gate 1 (gofmt) regresses on main again after S1 (a later PR drops a final newline). | Medium / medium | SF-4 re-checks `gofmt -l`; a new gofmt finding in a later stage's touched files is fixed in that stage; outside them it is reported, not fixed (OS-3 spirit). |
-| R-12 | P-1a directive reasons become boilerplate. | Medium / medium | Per-file `<why>` pinned in sec. 6.5; per-import confirmation by the S8 implementer. |
+| R-12 | A new page or driver program trips another analyzer (`onespawn`, `typeassert`, `errdiscard`) because it is non-test code. | Medium / low | Programs start nothing themselves (`launcher` starts them); listeners via `net.Listen` are allowed in non-test code; every assertion in moved code is converted per sec. 6.2 rules as it moves; the stage census covers them. |
 
 ---
 
@@ -502,11 +644,25 @@ Story end: on the final merged commit all 18 runs exit 0 for `src/go`,
   `func New(opts ...Options) Hub`; sec. 6.2 above pins the unexported
   `newHub` fix. The architecture row should move it to its own row.
 - **`architecture.md` sec. 6.5 / S6** expects `human_grant_rig_test.go` to
-  take R1 if its `scenariodriver` surface is kit-only. It is not
-  (`ClassifyHuman2Answer` depends on `ui`, `ui/msg`, `human`); raised as
-  `human-grant-rig-route`.
-- **PIN-1 vs P-1a:** the brief's PIN-1 restates the unamended rule; the merged
-  architecture records the amendment. Raised as `p1a-still-binding`.
+  take R1 if its `scenariodriver` surface is kit-only. It is not:
+  `ClassifyHuman2Answer` depends on `ui`, `ui/msg` and `human`. This spec
+  resolves it in code with the `human2-classify` and `facts` driver verbs
+  (sec. 6.5, Group O), so no operator question is needed.
+- **`architecture.md` sec. 0 (P-1a), I-3, 6.5, 7 (S8), SF-5, SF-6, A-8**
+  prescribe up to 72 `//lint:ignore scenarioimport` directives and a ledger of
+  `101 + 2 + d`. Under PIN-1 these are superseded: the `scenarioimport`
+  message offers no directive. This spec replaces them with the code repair of
+  sec. 6.5 (Groups O, L, P) and the unsafe-only ceiling of sec. 7. The
+  architecture's I-7 exhaustive list of new non-test files must also add:
+  - the driver verbs;
+  - `internal/testkit/pageserve`;
+  - `internal/testkit/pages/*`;
+  - `scenario/{driver,page}.go`.
+
+  Its S8 must split into one Group O + L stage and six Group P stages
+  (dependent on S6 for the facade and on S7 for the files' `nosleep`/`cleanup`
+  fixes).
 - `implementation-plan.md` and `e2e-scenarios.md` did not exist when this
-  iteration was written; they should take the stage slices of
-  `architecture.md` sec. 7 and the ledger targets of sec. 7 here.
+  iteration was written. They should take the stage slices of
+  `architecture.md` sec. 7, with S8 replaced as above, and the ledger targets
+  of sec. 7 here.
