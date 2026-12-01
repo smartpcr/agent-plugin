@@ -1,16 +1,24 @@
 package builtin
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen"
@@ -155,5 +163,73 @@ func TestWidenedSpillFailsOnlyTheSpillItems(t *testing.T) {
 	}
 	if _, ok := attachments.Key.Lookup(root); !ok {
 		t.Error("storage.attachments provides no store")
+	}
+}
+
+// DH-D-STORAGE-9: storage.retention runs a round, registered steps included,
+// under the session store's duty lease: two instances of one home mount it,
+// each registers a step on its collector, and exactly one round runs.
+func TestRetentionItemRunsOneRoundPerHome(t *testing.T) {
+	first := retentionFirst
+	retentionFirst = 50 * time.Millisecond
+	t.Cleanup(func() { retentionFirst = first })
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu  sync.Mutex
+		ran [2]int
+	)
+	for i := range 2 {
+		st, err := sqlite.Open(t.Context(), filepath.Join(l.Root(), "sessions.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close(context.Background()) })
+		root := cordis.New()
+		root.Loggers().ClearExporters()
+		root.Loggers().AddExporter(&cordis.MemoryExporter{})
+		t.Cleanup(root.Dispose)
+		if _, err := home.Key.Provide(root, l); err != nil {
+			t.Fatal(err)
+		}
+		session.StoreKey.Provide(root, store.Store(st))
+		kv.DBKey.Provide(root, kv.DB(st))
+		f, err := root.Use(retentionStore, RetentionConfig{})
+		if err == nil {
+			err = f.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, ok := retention.Key.Lookup(root)
+		if !ok {
+			t.Fatalf("storage.retention provides no %s", retention.Key.Name())
+		}
+		if err := c.Register("count", func(context.Context) error {
+			mu.Lock()
+			defer mu.Unlock()
+			ran[i]++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	total := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return ran[0] + ran[1]
+	}
+	for deadline := time.Now().Add(10 * time.Second); total() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no instance ran a retention round")
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if ran[0]+ran[1] != 1 {
+		t.Fatalf("rounds per instance = %v, want one round in all", ran)
 	}
 }

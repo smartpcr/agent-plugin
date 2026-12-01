@@ -3,6 +3,7 @@ package tools_test
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -22,16 +23,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 )
 
-// mounted is a tree with an executor, a home store (sessions "me", "a1", the
-// archived "a2", and "a1"'s subagent "sub"; one workspace holding a1 and a2)
-// and session.tools mounted with cfg.
+// mounted is a tree with an executor, a home store and session.tools mounted
+// with cfg. Workspace alpha holds "me", "a1" and the archived "a2"; workspace
+// beta holds "b1" and the archived "b2"; "sub" is a1's subagent and "loose" a
+// session no workspace holds.
 type mounted struct {
-	root *cordis.Context
-	fork *cordis.Fiber
-	h    session.Handle
-	svc  htools.Service
-	ws   workspace.Workspace
-	step int
+	root        *cordis.Context
+	fork        *cordis.Fiber
+	h           session.Handle
+	svc         htools.Service
+	alpha, beta workspace.Workspace
+	step        int
 }
 
 func mount(t *testing.T, cfg tools.Config) *mounted {
@@ -46,26 +48,20 @@ func mount(t *testing.T, cfg tools.Config) *mounted {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close(bg) })
-	for _, h := range []store.Header{{ID: "a1", Cwd: home}, {ID: "a2", Cwd: home}, {ID: "sub", Creator: "a1", Origin: "subagent"}} {
-		if err := st.Seed(bg, h, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
 	reg, err := workspace.Open(bg, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws, err := reg.Add(bg, home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []session.ID{"a1", "a2"} {
-		if err := reg.Attach(bg, ws.ID, id); err != nil {
+	dirs := map[string]string{}
+	wss := map[string]workspace.Workspace{}
+	for _, name := range []string{"alpha", "beta"} {
+		dirs[name] = filepath.Join(home, name)
+		if err := os.MkdirAll(dirs[name], 0o700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := reg.SetArchive(bg, "a2", workspace.ArchiveArchived); err != nil {
-		t.Fatal(err)
+		if wss[name], err = reg.Add(bg, dirs[name]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	session.StoreKey.Provide(root, store.Store(st))
 	kv.DBKey.Provide(root, kv.DB(st))
@@ -78,12 +74,30 @@ func mount(t *testing.T, cfg tools.Config) *mounted {
 	if err := f.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	h, err := session.NewService(root, st, session.Config{}).Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "me"}})
+	h, err := session.NewService(root, st, session.Config{}).Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "me", Cwd: dirs["alpha"]}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { h.Close(bg) })
-	return &mounted{root: root, fork: f, h: h, svc: svc, ws: ws}
+	in := map[string]string{"a1": "alpha", "a2": "alpha", "b1": "beta", "b2": "beta"}
+	for _, hd := range []store.Header{{ID: "a1"}, {ID: "a2"}, {ID: "b1"}, {ID: "b2"}, {ID: "loose"}, {ID: "sub", Creator: "a1", Origin: "subagent"}} {
+		hd.Cwd = dirs[in[hd.ID]]
+		if err := st.Seed(bg, hd, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in["me"] = "alpha"
+	for id, name := range in {
+		if err := reg.Attach(bg, wss[name].ID, session.ID(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []session.ID{"a2", "b2"} {
+		if err := reg.SetArchive(bg, id, workspace.ArchiveArchived); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &mounted{root: root, fork: f, h: h, svc: svc, alpha: wss["alpha"], beta: wss["beta"]}
 }
 
 // call has the model of "me" call name with args through the executor, as
@@ -142,6 +156,19 @@ func (m *mounted) append(t *testing.T, mks ...func() (event.Draft, error)) {
 	}
 }
 
+func workspaces(t *testing.T, text string) []string {
+	t.Helper()
+	var out tools.WorkspaceOut
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("%v in %s", err, text)
+	}
+	var ids []string
+	for _, it := range out.Items {
+		ids = append(ids, it.ID)
+	}
+	return ids
+}
+
 func listed(t *testing.T, text string) []string {
 	t.Helper()
 	var out tools.SessionOut
@@ -163,28 +190,39 @@ func listed(t *testing.T, text string) []string {
 func TestSessionToolsComponent(t *testing.T) {
 	m := mount(t, tools.Config{})
 	me := agent.Ref{Session: "me", Incarnation: 1}
-	if got := listed(t, m.call(t, me, tools.ListSession, `{"include_blank":true}`)); fmt.Sprint(got) != "[a1 me]" {
-		t.Fatalf("list_session = %v, want [a1 me] (no archived, no subagent)", got)
+	for _, c := range []struct {
+		as         session.ID
+		args, want string
+	}{
+		{"me", `{"include_blank":true}`, "[a1 me]"}, // its workspace, no archived, no subagent
+		{"me", `{"include_blank":true,"archived":true}`, "[]"},
+		{"b1", `{"include_blank":true}`, "[b1]"},       // another workspace's agent
+		{"sub", `{"include_blank":true}`, "[a1 me]"},   // a subagent: its creator's workspace
+		{"loose", `{"include_blank":true}`, "[loose]"}, // no workspace: the ungrouped ones
+		{"", `{"include_blank":true}`, "[]"},           // attributed to no agent
+		{"me", `{"include_blank":true,"workspace_id":"` + m.beta.ID + `"}`, "[]"},
+	} {
+		if got := listed(t, m.call(t, agent.Ref{Session: c.as}, tools.ListSession, c.args)); fmt.Sprint(got) != c.want {
+			t.Fatalf("list_session %s as %q = %v, want %s", c.args, c.as, got, c.want)
+		}
 	}
-	if got := listed(t, m.call(t, me, tools.ListSession, `{"include_blank":true,"archived":true}`)); len(got) != 0 {
-		t.Fatalf("archived listing for a viewer = %v, want none", got)
-	}
-	if got := listed(t, m.call(t, agent.Ref{}, tools.ListSession, `{"include_blank":true}`)); len(got) != 0 {
-		t.Fatalf("a call attributed to no agent listed %v", got)
-	}
-	var wo tools.WorkspaceOut
-	if err := json.Unmarshal([]byte(m.call(t, me, tools.ListWorkspace, `{}`)), &wo); err != nil {
-		t.Fatal(err)
-	}
-	if len(wo.Items) != 1 || wo.Items[0].ID != m.ws.ID {
-		t.Fatalf("list_workspace = %+v, want %s", wo.Items, m.ws.ID)
+	for as, want := range map[session.ID]string{"me": "[" + m.alpha.ID + "]", "b1": "[" + m.beta.ID + "]", "loose": "[]"} {
+		if got := workspaces(t, m.call(t, agent.Ref{Session: as}, tools.ListWorkspace, `{}`)); fmt.Sprint(got) != want {
+			t.Fatalf("list_workspace as %q = %v, want %s", as, got, want)
+		}
 	}
 
 	hidden := mount(t, tools.Config{Hidden: true})
 	if got := listed(t, hidden.call(t, me, tools.ListSession, `{"include_blank":true,"archived":true}`)); fmt.Sprint(got) != "[a2]" {
-		t.Fatalf("archived listing with hidden = %v, want [a2]", got)
+		t.Fatalf("archived listing with hidden = %v, want [a2] (not beta's b2)", got)
 	}
-
+	wide := mount(t, tools.Config{AllWorkspaces: true})
+	if got := listed(t, wide.call(t, me, tools.ListSession, `{"include_blank":true}`)); fmt.Sprint(got) != "[a1 b1 loose me]" {
+		t.Fatalf("listing with all_workspaces = %v", got)
+	}
+	if got := workspaces(t, wide.call(t, me, tools.ListWorkspace, `{}`)); len(got) != 2 {
+		t.Fatalf("list_workspace with all_workspaces = %v", got)
+	}
 	v, err := m.svc.Resolve(bg, htools.Target{Agent: me})
 	if err != nil {
 		t.Fatal(err)

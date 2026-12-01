@@ -13,8 +13,8 @@
 // parent's objects live on in its forks) and for the attachments messages name;
 // another area registers its own (task lists, drafts). The walk never follows a
 // symbolic link and skips anything that is not a file the stores create. The
-// caller runs Run under the duty lease, after the session store retired the
-// expired sessions.
+// storage.retention component runs it under the duty lease (RunDuty,
+// Schedule), after the session store retired the expired sessions.
 package retention
 
 import (
@@ -24,8 +24,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
@@ -86,6 +90,10 @@ func (f SourceFunc) Referenced(ctx context.Context, ref string) (bool, error) { 
 // Step is a sweep another area registers; it runs after the collection.
 type Step func(ctx context.Context) error
 
+// Key is the home's collector, provided by storage.retention; an area adds its
+// sweep with Register.
+var Key = cordis.NewServiceKey[*Collector]("storage.retention")
+
 // Report counts what a run removed.
 type Report struct {
 	Objects, Spill, Dirs, Staging int
@@ -100,8 +108,10 @@ type Collector struct {
 	blobs   *blob.Store
 	cfg     Config
 	sources []Source
-	steps   []named
 	now     func() time.Time
+
+	mu    sync.Mutex
+	steps []named
 }
 
 type named struct {
@@ -137,6 +147,8 @@ func (c *Collector) Register(name string, step Step) error {
 	if name == "" || step == nil {
 		return errors.New("retention: a step needs a name and a function")
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, n := range c.steps {
 		if n.name == name {
 			return fmt.Errorf("retention: step %q is registered twice", name)
@@ -161,7 +173,10 @@ func (c *Collector) Run(ctx context.Context) (Report, error) {
 	if err := c.staging(ctx, &r); err != nil {
 		return r, err
 	}
-	for _, n := range c.steps {
+	c.mu.Lock()
+	steps := slices.Clone(c.steps)
+	c.mu.Unlock()
+	for _, n := range steps {
 		if err := n.step(ctx); err != nil {
 			return r, fmt.Errorf("retention: step %q: %w", n.name, err)
 		}

@@ -18,25 +18,68 @@ import (
 const Name = "session.tools"
 
 // Config is session.tools' configuration: the policy part of the callers'
-// visibility (DH-D-VIEW-7).
+// visibility (DH-D-VIEW-7). Its fields only widen what the scope of the
+// initiating agent allows.
 type Config struct {
-	// Hidden lets the tools list pending and archived sessions too; by default
-	// an agent sees what the session list shows (query.Viewer).
+	// Hidden lets the tools list pending and archived sessions too, within the
+	// caller's scope.
 	Hidden bool `json:"hidden,omitempty"`
+	// AllWorkspaces lifts the scope to the whole home (query.Viewer, or
+	// query.Operator with Hidden); by default an agent sees its own workspace.
+	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
-// Configured is the policy of cfg: a call attributed to an agent sees as
-// query.Viewer, or query.Operator with Hidden; a call attributed to no agent
-// sees nothing.
-func Configured(cfg Config) Policy {
-	return func(_ context.Context, run htools.Run) (query.Caller, error) {
-		if run.Agent.Session == "" {
+// maxCreators bounds the walk from a subagent session to the session that
+// created it, the one a workspace holds.
+const maxCreators = 16
+
+// ScopeOf reports the workspace a session is attached to ("" and false when
+// none); (*workspace.Registry).WorkspaceOf is one.
+type ScopeOf func(ctx context.Context, id session.ID) (string, bool, error)
+
+// CreatorOf reports a session's direct creator ("" for a top-level session).
+type CreatorOf func(ctx context.Context, id string) (string, error)
+
+// Scoped is the policy of cfg: a call attributed to no agent sees nothing; a
+// call attributed to an agent sees the sessions of the workspace its session,
+// or the nearest session that created it, is attached to, and nothing of any
+// other workspace (DH-T-VIEW-14). An agent whose session no workspace holds
+// sees only the ungrouped sessions; so does every agent when scope is nil (no
+// workspace registry). cfg.AllWorkspaces widens this to the whole home.
+func Scoped(cfg Config, scope ScopeOf, creator CreatorOf) Policy {
+	return func(ctx context.Context, run htools.Run) (query.Caller, error) {
+		id := string(run.Agent.Session)
+		switch {
+		case id == "":
 			return query.Caller{}, nil
-		}
-		if cfg.Hidden {
+		case cfg.AllWorkspaces && cfg.Hidden:
 			return query.Operator(), nil
+		case cfg.AllWorkspaces:
+			return query.Viewer(), nil
 		}
-		return query.Viewer(), nil
+		c := query.Caller{Ungrouped: true, Hidden: cfg.Hidden}
+		if scope == nil {
+			return c, nil
+		}
+		for range maxCreators {
+			ws, ok, err := scope(ctx, session.ID(id))
+			if err != nil {
+				return query.Caller{}, err
+			}
+			if ok {
+				return query.Caller{Projects: []string{ws}, Hidden: cfg.Hidden}, nil
+			}
+			if creator == nil {
+				break
+			}
+			if id, err = creator(ctx, id); err != nil {
+				return query.Caller{}, err
+			}
+			if id == "" {
+				break
+			}
+		}
+		return c, nil
 	}
 }
 
@@ -56,7 +99,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	t := &tree{ctx: ctx}
-	_, err = reg.RegisterSet(ctx, Declare(t.sessions, t.workspaces, Configured(cfg), time.Now))
+	_, err = reg.RegisterSet(ctx, Declare(t.sessions, t.workspaces, t.policy(cfg), time.Now))
 	return err
 }, cordis.WithInject(htools.Key.Name()))
 
@@ -84,6 +127,39 @@ func (t *tree) sessions(ctx context.Context, c query.Caller, o query.ListOptions
 		opts = append(opts, query.WithWorkspaces(reg))
 	}
 	return Over(query.New(st, opts...))(ctx, c, o)
+}
+
+// policy is Scoped over the tree's workspace registry and session store,
+// looked up on each call.
+func (t *tree) policy(cfg Config) Policy {
+	scoped := func(ctx context.Context, run htools.Run) (Policy, error) {
+		reg, err := t.registry(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var scope ScopeOf
+		if reg != nil {
+			scope = reg.WorkspaceOf
+		}
+		var creator CreatorOf
+		if st, ok := session.StoreKey.Lookup(t.ctx); ok && st != nil {
+			creator = func(ctx context.Context, id string) (string, error) {
+				sum, err := st.Stat(ctx, id)
+				if err != nil {
+					return "", err
+				}
+				return sum.Header.Creator, nil
+			}
+		}
+		return Scoped(cfg, scope, creator), nil
+	}
+	return func(ctx context.Context, run htools.Run) (query.Caller, error) {
+		p, err := scoped(ctx, run)
+		if err != nil {
+			return query.Caller{}, err
+		}
+		return p(ctx, run)
+	}
 }
 
 func (t *tree) workspaces(ctx context.Context) ([]workspace.Workspace, error) {

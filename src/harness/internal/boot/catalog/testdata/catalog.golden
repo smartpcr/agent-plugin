@@ -49,6 +49,7 @@ session.workdir           A01   -                         session.workdir,sessio
 storage.attachments       A07   builtin.AttachConfig      storage.attachments                              -     all
 storage.db                A07   -                         storage.db                                       -     all
 storage.default-model     A07   -                         storage.default-model                            -     all
+storage.retention         A07   builtin.RetentionConfig   storage.retention                                -     all
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
