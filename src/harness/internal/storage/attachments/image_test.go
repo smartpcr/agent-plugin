@@ -3,9 +3,7 @@ package attachments_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -80,8 +78,9 @@ func storedObjects(t *testing.T, s *attachments.Store, ref blob.Ref) int {
 // DH-D-STORAGE-4 scenario: a decompression-bomb PNG and a 4000x3000 JPEG from
 // testkit/corpus are admitted into a fresh home. The PNG is refused as too
 // large from its header, before any full decode; the JPEG is stored once,
-// downscaled to the normalized form, its bytes equal to the committed golden
-// blob testdata/attachments/photo-4000x3000.jpg.golden.
+// downscaled to the normalized form, its name, type and sizes equal to the golden
+// facts in testdata/attachments/photo-4000x3000.golden and its pixels within
+// a tolerance of a box downscale of the source.
 func TestAdmitImageBombRefusedAndPhotoStoredOnceDownscaled(t *testing.T) {
 	decodes := countDecodes(t)
 	s := newStore(t, attachments.Config{})
@@ -124,14 +123,121 @@ func TestAdmitImageBombRefusedAndPhotoStoredOnceDownscaled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden.Assert(t, "attachments/photo-4000x3000.jpg", stored)
-	sum := sha256.Sum256(stored)
-	golden.Assert(t, "attachments/photo-4000x3000", fmt.Sprintf(
-		"name: %s\nmedia_type: %s\nsize: %dx%d\ndownscaled_from: %dx%d\nbytes: %d\nsha256: %s\n",
-		first.Name, first.MediaType, first.Width, first.Height, first.DownscaledFrom.X, first.DownscaledFrom.Y,
-		len(stored), hex.EncodeToString(sum[:])))
+	// The admitted bytes come from a float scaler (CatmullRom, where the
+	// compiler may fuse FMA) and a lossy JPEG encoder, so they are not
+	// byte-stable across platforms and CPUs: the golden holds the portable facts
+	// of the admission exactly, and the pixels are checked within a tolerance of
+	// an integer-only box-filter downscale of the same source.
+	meta := fmt.Sprintf("name: %s\nmedia_type: %s\nsize: %dx%d\ndownscaled_from: %dx%d\n",
+		first.Name, first.MediaType, first.Width, first.Height, first.DownscaledFrom.X, first.DownscaledFrom.Y)
+	if want := portableLines(t, "attachments/photo-4000x3000"); meta != want {
+		t.Errorf("the admitted photo differs from its golden\n%s", golden.Diff(want, meta))
+	}
+	src, _, err := image.Decode(bytes.NewReader(photo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := image.Decode(bytes.NewReader(stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mean, peak := pixelDiff(t, boxDownscale(src, first.Width, first.Height), got); mean > photoMeanTolerance || peak > photoPeakTolerance {
+		t.Errorf("the admitted photo is %.3f mean, %d peak 8-bit levels from a box downscale of its source, want at most %.1f and %d",
+			mean, peak, photoMeanTolerance, photoPeakTolerance)
+	}
 }
 
+// photoMeanTolerance and photoPeakTolerance bound how far, in 8-bit levels per
+// channel, the admitted photo may decode from an integer box downscale of its
+// source: the mean over every channel of every pixel, and the largest single
+// difference. Measured on windows/amd64 at 0.48 and 6, they leave room for the
+// filter difference (CatmullRom against a box), float rounding and JPEG
+// quantization on other platforms, and still fail a wrong frame, mirror or
+// colour (a mirrored frame is 67 and 255).
+const (
+	photoMeanTolerance = 1.5
+	photoPeakTolerance = 16
+)
+
+// portableLines returns the lines of the golden called name that hold the
+// platform-independent facts of an admission; bytes and sha256 lines, which
+// describe one platform's encoding alone, are ignored.
+func portableLines(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(golden.Path(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, line := range strings.SplitAfter(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if key, _, _ := strings.Cut(line, ":"); key != "bytes" && key != "sha256" && line != "" {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+// boxDownscale averages src onto a w x h RGBA image with integer arithmetic
+// alone, so the reference is the same on every platform.
+func boxDownscale(src image.Image, w, h int) *image.RGBA {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	rgb := make([]uint8, 3*sw*sh)
+	for y := range sh {
+		for x := range sw {
+			r, g, b, _ := src.At(sb.Min.X+x, sb.Min.Y+y).RGBA()
+			i := 3 * (y*sw + x)
+			rgb[i], rgb[i+1], rgb[i+2] = uint8(r>>8), uint8(g>>8), uint8(b>>8)
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		y0, y1 := y*sh/h, max((y+1)*sh/h, y*sh/h+1)
+		for x := range w {
+			x0, x1 := x*sw/w, max((x+1)*sw/w, x*sw/w+1)
+			var sum [3]int
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					i := 3 * (sy*sw + sx)
+					sum[0] += int(rgb[i])
+					sum[1] += int(rgb[i+1])
+					sum[2] += int(rgb[i+2])
+				}
+			}
+			n := (y1 - y0) * (x1 - x0)
+			o := dst.PixOffset(x, y)
+			for c := range 3 {
+				dst.Pix[o+c] = uint8((sum[c] + n/2) / n)
+			}
+			dst.Pix[o+3] = 0xff
+		}
+	}
+	return dst
+}
+
+// pixelDiff returns the mean and largest absolute per-channel difference, in
+// 8-bit levels, between two images of one size.
+func pixelDiff(t *testing.T, want, got image.Image) (float64, int) {
+	t.Helper()
+	if want.Bounds().Size() != got.Bounds().Size() {
+		t.Fatalf("the admitted form is %v, want %v", got.Bounds().Size(), want.Bounds().Size())
+	}
+	wb, gb := want.Bounds(), got.Bounds()
+	var sum, n int64
+	peak := 0
+	for y := range wb.Dy() {
+		for x := range wb.Dx() {
+			r1, g1, b1, _ := want.At(wb.Min.X+x, wb.Min.Y+y).RGBA()
+			r2, g2, b2, _ := got.At(gb.Min.X+x, gb.Min.Y+y).RGBA()
+			for _, d := range [3]int{int(r1>>8) - int(r2>>8), int(g1>>8) - int(g2>>8), int(b1>>8) - int(b2>>8)} {
+				sum += int64(abs(d))
+				peak = max(peak, abs(d))
+				n++
+			}
+		}
+	}
+	return float64(sum) / float64(n), peak
+}
 func abs(n int) int { return max(n, -n) }
 
 func mustHostPath(t *testing.T, s *attachments.Store, fr attachments.FileRef) string {
