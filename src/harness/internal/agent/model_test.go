@@ -82,7 +82,7 @@ func TestModelSelectionLoggedPerStep(t *testing.T) {
 	h := openTurn(t, a, 1)
 	def := agent.ModelSelection{Route: "r/a", Model: "m-a"}
 	m := must(agent.OpenModel(bg, h, agent.ModelOptions{Scope: a.ScopeKey(),
-		Defaults: agent.DefaultModelsFunc(func(scope.Key) (agent.ModelSelection, bool) { return def, true })}))
+		Defaults: agent.DefaultModelsFunc(func(scope.Key) (agent.ModelSelection, bool, error) { return def, true, nil })}))
 
 	first := runStep(t, e.root, a, h, m, 1, 1, nil)
 	def = agent.ModelSelection{Route: "r/b", Model: "m-b"}
@@ -137,11 +137,11 @@ func TestModelSelectionPrecedence(t *testing.T) {
 		t.Fatalf("capture with no source: %v", err)
 	}
 
-	defaults := agent.DefaultModelsFunc(func(k scope.Key) (agent.ModelSelection, bool) {
+	defaults := agent.DefaultModelsFunc(func(k scope.Key) (agent.ModelSelection, bool, error) {
 		if k != a.ScopeKey() {
 			t.Fatalf("default read with %v", k)
 		}
-		return agent.ModelSelection{Route: "r/default"}, true
+		return agent.ModelSelection{Route: "r/default"}, true, nil
 	})
 	m := must(agent.OpenModel(bg, h, agent.ModelOptions{Defaults: defaults, Scope: a.ScopeKey()}))
 	check := func(route vocab.RouteID, src agent.SelectionSource) {

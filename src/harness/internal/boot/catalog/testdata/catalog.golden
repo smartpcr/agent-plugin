@@ -1,5 +1,5 @@
 NAME                      AREA  CONFIG                    PROVIDES                                         VIEW  PLATFORMS
-agent.driver              A02   -                         -                                                -     all
+agent.driver              A02   driver.Config             -                                                -     all
 agent.persona             A02   persona.Config            -                                                -     all
 agent.preset              A02   agentpreset.Declaration   -                                                -     all
 agent.presets             A02   agentpreset.Config        agent.presets                                    -     all

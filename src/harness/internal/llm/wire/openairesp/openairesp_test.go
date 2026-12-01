@@ -180,17 +180,17 @@ func TestDecodeEndings(t *testing.T) {
 		code   vocab.Code
 		finish bool // the failure arrives as a Finish, not an error
 	}{
-		"no terminal":    {sse(textDelta), vocab.CodeStreamClosed, false},
-		"not json":       {sse(`{oops`), vocab.CodeMalformedResponse, false},
-		"anonymous call": {sse(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call"}}`), vocab.CodeMalformedResponse, false},
-		"stray args":     {sse(`{"type":"response.function_call_arguments.delta","output_index":3,"delta":"{"}`), vocab.CodeMalformedResponse, false},
-		"bad args":       {sse(callAdded, callArgs, `{"type":"response.output_item.done","output_index":1}`, `{"type":"response.completed","response":{"status":"completed"}}`), vocab.CodeMalformedResponse, false},
-		"kind change":    {sse(textDelta, `{"type":"response.reasoning_text.delta","output_index":0,"delta":"y"}`), vocab.CodeMalformedResponse, false},
-		"error event":    {sse(`{"type":"error","code":"rate_limit_exceeded","message":"slow"}`), vocab.CodeRateLimit, true},
-		"failed":         {sse(`{"type":"response.failed","response":{"error":{"code":"server_error","message":"x"}}}`), vocab.CodeServer, true},
-		"refusal":        {sse(`{"type":"response.refusal.delta","output_index":0,"delta":"no"}`), vocab.CodeContentRefused, true},
-		"content filter": {sse(incomplete("content_filter")), vocab.CodeContentRefused, true},
-		"odd incomplete": {sse(incomplete("weird")), vocab.CodeMalformedResponse, true},
+		"no terminal":          {sse(textDelta), vocab.CodeStreamClosed, false},
+		"not json":             {sse(`{oops`), vocab.CodeMalformedResponse, false},
+		"anonymous call":       {sse(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call"}}`), vocab.CodeMalformedResponse, false},
+		"stray args":           {sse(`{"type":"response.function_call_arguments.delta","output_index":3,"delta":"{"}`), vocab.CodeMalformedResponse, false},
+		"bad args":             {sse(callAdded, callArgs, `{"type":"response.output_item.done","output_index":1}`, `{"type":"response.completed","response":{"status":"completed"}}`), vocab.CodeMalformedResponse, false},
+		"kind change":          {sse(textDelta, `{"type":"response.reasoning_text.delta","output_index":0,"delta":"y"}`), vocab.CodeMalformedResponse, false},
+		"error event":          {sse(`{"type":"error","code":"rate_limit_exceeded","message":"slow"}`), vocab.CodeRateLimit, true},
+		"failed":               {sse(`{"type":"response.failed","response":{"error":{"code":"server_error","message":"x"}}}`), vocab.CodeServer, true},
+		"refusal, no terminal": {sse(`{"type":"response.refusal.delta","output_index":0,"delta":"no"}`), vocab.CodeStreamClosed, false},
+		"content filter":       {sse(incomplete("content_filter")), vocab.CodeContentRefused, true},
+		"odd incomplete":       {sse(incomplete("weird")), vocab.CodeMalformedResponse, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			chunks, err := decodeAll(t, tc.stream)
@@ -205,6 +205,9 @@ func TestDecodeEndings(t *testing.T) {
 			}
 			if f == nil || f.Code != tc.code {
 				t.Fatalf("failure = %+v; want %s", f, tc.code)
+			}
+			if strings.HasPrefix(name, "refusal") && !strings.Contains(f.Error(), "refused") {
+				t.Fatalf("failure = %v; want the refusal kept in its message", f)
 			}
 		})
 	}

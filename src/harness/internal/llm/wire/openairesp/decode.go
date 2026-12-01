@@ -84,8 +84,9 @@ type open struct {
 // item's arguments. A block ends at its response.output_item.done. The stream's
 // terminal event is response.completed, response.incomplete or response.failed;
 // an "error" event ends it with its classified failure, and a stream that ends
-// before a terminal event is llm/stream-closed. A refusal part is
-// llm/content-refused. Usage comes from the terminal response.
+// before a terminal event is llm/stream-closed, even after a refusal part. A
+// refusal part with a terminal event is llm/content-refused. Usage comes from
+// the terminal response.
 func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, error] {
 	if classify == nil {
 		classify = ErrorFailure
@@ -292,8 +293,10 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 				return
 			}
 		}
+		// A refusal seen before the stream closed early is kept in the message,
+		// but the stream did not complete, so the failure is still stream-closed.
 		if refused {
-			yield(refusal, nil)
+			yield(nil, transport.Fail(vocab.CodeStreamClosed, "openai-responses: the stream ended before the response completed, after the model refused"))
 			return
 		}
 		yield(nil, transport.Fail(vocab.CodeStreamClosed, "openai-responses: the stream ended before the response completed"))

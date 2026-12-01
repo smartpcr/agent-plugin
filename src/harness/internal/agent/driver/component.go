@@ -1,6 +1,8 @@
 package driver
 
 import (
+	"reflect"
+
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
@@ -20,9 +22,10 @@ const Name = "agent.driver"
 // session service, the scope table, the model runtime, the tool service and the
 // prompt assembly, and seats it in the registry for as long as its fiber lives.
 // When session.workdir's service is provided it is the factory's Workdir, so each
-// agent's session is attached to its working directory. It starts no agent: a
-// configured agent is a later deliverable's.
-var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+// agent's session is attached to its working directory. Once the factory is seated it starts the
+// configured agents (cfg.Agents, configured.go), each in its own goroutine
+// owned by the driver's fiber.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := agent.Agents.Get(ctx)
 	if err != nil {
 		return err
@@ -54,24 +57,41 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if wd, ok := workdir.ServiceKey.Lookup(ctx); ok && wd != nil {
 		o.Workdir = wd
 	}
-	// The default model is optional too: with the catalogue provided, a new
-	// agent with no selection of its own gets the user's saved default
-	// (storage.default-model, when mounted) or else the catalogue's.
-	if cat, ok := llm.CatalogueKey.Lookup(ctx); ok && cat != nil {
-		var saved agent.SavedDefault
-		if d, ok := settings.DefaultModelKey.Lookup(ctx); ok && d != nil {
-			saved = d
-		}
-		o.Defaults = agent.CatalogueDefaults(cat, saved)
-	}
+	o.Defaults = ServiceDefaults(ctx)
 	f, err := NewFactory(o)
 	if err != nil {
 		return err
 	}
-	_, err = reg.SetFactory(ctx, f)
-	return err
+	if _, err := reg.SetFactory(ctx, f); err != nil {
+		return err
+	}
+	startConfigured(ctx, reg, cfg.Agents)
+	return nil
 }, cordis.WithInject(agent.Agents.Name(), session.Key.Name(), scope.TableKey.Name(), llm.RuntimeKey.Name(), tools.Key.Name(), prompt.Key.Name()))
+
+// ServiceDefaults is the factory's default-model service over the tree of ctx:
+// with the model catalogue (llm.catalogue) provided, an agent with no selection
+// of its own gets the user's saved default (storage.default-model, when
+// mounted) or else the catalogue's. Both services are optional and are looked
+// up on every read rather than once at load, so one mounted after the driver,
+// or replaced while it runs, is the one the next read sees, without reloading
+// the driver and the agents it seats.
+func ServiceDefaults(ctx *cordis.Context) agent.DefaultModels {
+	return agent.DefaultModelsFunc(func(at scope.Key) (agent.ModelSelection, bool, error) {
+		cat, ok := llm.CatalogueKey.Lookup(ctx)
+		if !ok || cat == nil {
+			return agent.ModelSelection{}, false, nil
+		}
+		var saved agent.SavedDefault
+		if d, ok := settings.DefaultModelKey.Lookup(ctx); ok && d != nil {
+			saved = d
+		}
+		return agent.CatalogueDefaults(cat, saved).Current(at)
+	})
+}
 
 // Item is the agent.driver catalogue item. Nothing outside this package imports
 // it (DH-T-AGENT-27), so the catalogue takes the item from here.
-func Item() catalog.Item { return catalog.Item{Name: Name, Component: Component} }
+func Item() catalog.Item {
+	return catalog.Item{Name: Name, Component: Component, Config: reflect.TypeFor[Config]()}
+}
