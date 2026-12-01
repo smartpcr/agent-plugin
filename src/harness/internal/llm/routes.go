@@ -42,9 +42,38 @@ type Model struct {
 	Efforts []string
 }
 
+// Wire is the HTTP request and streamed response format a keyed route speaks
+// (docs/harness/areas/llm.md sec. 2); the set is closed. A route has exactly one
+// wire (DH-ADR-LLM-6); a signed-in client route speaks none of them.
+type Wire string
+
+// The four wire protocols in scope.
+const (
+	WireAnthropic       Wire = "anthropic-messages"
+	WireOpenAIChat      Wire = "openai-chat"
+	WireOpenAIResponses Wire = "openai-responses"
+	WireGemini          Wire = "gemini"
+)
+
+// Wires is every wire protocol, in a fixed order.
+func Wires() []Wire {
+	return []Wire{WireAnthropic, WireOpenAIChat, WireOpenAIResponses, WireGemini}
+}
+
+// Validate checks that w is one of Wires.
+func (w Wire) Validate() error {
+	if !slices.Contains(Wires(), w) {
+		return fmt.Errorf("llm: wire protocol %q is not one of %v", string(w), Wires())
+	}
+	return nil
+}
+
 // Route is one registered route.
 type Route struct {
 	ID vocab.RouteID
+	// Wire is the protocol a keyed route speaks; empty for a route that speaks
+	// none of the four (a signed-in client route, replay, a test fake).
+	Wire Wire
 	// Models is the route's catalogue; the first is the default model, used by
 	// Complete. Empty admits any model name and has no default.
 	Models []Model
@@ -72,6 +101,11 @@ func (r Route) validate() error {
 	}
 	if r.Adapter == nil {
 		return fmt.Errorf("llm: route %q has no adapter", r.ID)
+	}
+	if r.Wire != "" {
+		if err := r.Wire.Validate(); err != nil {
+			return fmt.Errorf("llm: route %q: %w", r.ID, err)
+		}
 	}
 	if r.MaxConcurrent < 0 {
 		return fmt.Errorf("llm: route %q has a negative concurrency cap", r.ID)
