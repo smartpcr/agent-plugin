@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
 var m2Entry = Entries["harness:DSH-M2"]
@@ -298,5 +301,195 @@ func TestM3EntryDeliverablesAreTheM2Set(t *testing.T) {
 	}
 	if !slices.Equal(m3Entry.Requires, []string{"harness:DSH-M2"}) || !m3Entry.PriorMilestone || m2Entry.PriorMilestone || len(m2Entry.Requires) != 0 {
 		t.Errorf("M3 entry must require harness:DSH-M2 and the prior milestone; the M2 entry neither")
+	}
+}
+
+// m4States is an in-memory closure fixture: DH-S-1..DH-S-21 built and closed except
+// DH-S-22, which is open with step 22.12 (M4-I-1).
+func m4States() map[string]StageState {
+	st := map[string]StageState{}
+	for n := 1; n <= 21; n++ {
+		st[fmt.Sprintf("DH-S-%d", n)] = StageState{Built: true, Closed: true}
+	}
+	st["DH-S-22"] = StageState{OpenSteps: []string{"22.12"}}
+	return st
+}
+
+// Scenario: Acceptance run refused before M3 closes (D-1, M4-C-1).
+func TestM4AcceptanceRefusedBeforeM3Closes(t *testing.T) {
+	st := m4States()
+	for _, s := range []string{"DH-S-23", "DH-S-24", "DH-S-25", "DH-S-26", "DH-S-29", "DH-S-30", "DH-S-31"} {
+		st[s] = StageState{Built: true}
+	}
+	got, err := CheckStageEntry("DH-S-32", st, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !containsAll(got[0], "DH-S-32", "DH-S-22", "step 22.12", "D-1", "M4-C-1") {
+		t.Errorf("scored DH-S-32: refusals %q, want one naming DH-S-22 and step 22.12 under D-1", got)
+	}
+	if got, err := CheckStageEntry("DH-S-23", m4States(), false, ""); err != nil || len(got) != 0 {
+		t.Errorf("DH-S-23 build start: refusals %q (%v), want it admitted", got, err)
+	}
+	// Each D-1 stage is refused when scored; once DH-S-22 closes the D-1 refusal goes.
+	for _, s := range D1Stages {
+		got, _ := CheckStageEntry(s, m4States(), true, "")
+		if n := len(naming(got, "D-1", "DH-S-22")); n != 1 {
+			t.Errorf("scored %s: refusals %q, want one D-1 refusal", s, got)
+		}
+		closed := m4States()
+		closed["DH-S-22"] = StageState{Built: true, Closed: true}
+		got, _ = CheckStageEntry(s, closed, true, "")
+		if n := len(naming(got, "DH-S-22")); n != 0 {
+			t.Errorf("scored %s with DH-S-22 closed: refusals %q name DH-S-22", s, got)
+		}
+	}
+}
+
+// Step 27.8 also needs DH-S-21 and DH-S-24; the rest of DH-S-27 does not.
+func TestM4StepEntry(t *testing.T) {
+	st := m4States()
+	st["DH-S-21"] = StageState{}
+	st["DH-S-26"] = StageState{Built: true}
+	if got, _ := CheckStageEntry("DH-S-27", st, false, ""); len(got) != 0 {
+		t.Errorf("DH-S-27: refusals %q, want none", got)
+	}
+	got, _ := CheckStageEntry("DH-S-27", st, false, "27.8")
+	if len(got) != 2 || len(naming(got, "DH-S-21")) != 1 || len(naming(got, "DH-S-24")) != 1 {
+		t.Errorf("DH-S-27 step 27.8: refusals %q, want DH-S-21 and DH-S-24", got)
+	}
+	if _, err := CheckStageEntry("DH-S-49", st, false, ""); err == nil {
+		t.Error("DH-S-49 has an M4 entry line")
+	}
+}
+
+var (
+	entryHeading = regexp.MustCompile(`^### (DH-S-\d+):`)
+	entryLink    = regexp.MustCompile(`\[(DH-S-(\d+))\]\(#dh-s-\d+\)(?: to \[DH-S-(\d+)\]\(#dh-s-\d+\))?`)
+)
+
+// M4StageEntries agrees with impl.md: every stage an entry paragraph links (up to
+// "External") is in the table, and a build or release stage's table names no other.
+func TestM4StageEntriesMatchImpl(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "harness", "impl.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paragraph := map[string]string{}
+	var cur string
+	var in bool
+	for _, line := range strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n") {
+		if m := entryHeading.FindStringSubmatch(line); m != nil {
+			cur, in = m[1], false
+			continue
+		}
+		if strings.HasPrefix(line, "**Entry.**") && paragraph[cur] == "" {
+			in = true
+		}
+		if in && strings.TrimSpace(line) == "" {
+			in = false
+		}
+		if in {
+			paragraph[cur] += " " + line
+		}
+	}
+	if len(M4StageEntries) != 26 {
+		t.Errorf("%d M4 entry lines, want 26 (DH-S-23..DH-S-48)", len(M4StageEntries))
+	}
+	for n := 23; n <= 48; n++ {
+		stage := fmt.Sprintf("DH-S-%d", n)
+		e, ok := M4StageEntries[stage]
+		if !ok || e.Stage != stage {
+			t.Errorf("%s: no entry line", stage)
+			continue
+		}
+		text, _, _ := strings.Cut(paragraph[stage], "External")
+		var doc []string
+		for _, m := range entryLink.FindAllStringSubmatch(text, -1) {
+			from, _ := strconv.Atoi(m[2])
+			to := from
+			if m[3] != "" {
+				to, _ = strconv.Atoi(m[3])
+			}
+			for i := from; i <= to; i++ {
+				doc = append(doc, fmt.Sprintf("DH-S-%d", i))
+			}
+		}
+		if len(doc) == 0 {
+			t.Errorf("%s: impl.md entry paragraph links no stage", stage)
+		}
+		table := append(slices.Clone(e.Built), e.Closed...)
+		for _, g := range e.Guarded {
+			table = append(table, guardedStage(g))
+		}
+		for _, need := range e.StepNeeds {
+			table = append(table, need...)
+		}
+		for _, d := range doc {
+			if !slices.Contains(table, d) {
+				t.Errorf("%s: impl.md entry names %s; the table does not", stage, d)
+			}
+		}
+		if e.Kind == AcceptanceStage {
+			continue // "the paired build stages" are named by the pairing, not linked
+		}
+		for _, s := range table {
+			if !slices.Contains(doc, s) {
+				t.Errorf("%s: the table names %s; impl.md's entry does not", stage, s)
+			}
+		}
+	}
+}
+
+// m4Repo is a repository root holding the acceptance index (built-through DH-S-11)
+// and, for each stage of closed, a record of its story reading "Closure status:
+// closed"; DH-S-22 has no record unless closed names it.
+func m4Repo(t *testing.T, closed ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	write := func(rel, text string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(acceptance.IndexPath, "built-through: DH-S-11\nstages:\n  DH-S-22: []\n  DH-S-32: []\n")
+	for _, s := range closed {
+		story, _ := StageStory(s)
+		write(RecordPath(story, s), "# "+s+"\n\nClosure status: closed\n")
+	}
+	return root
+}
+
+// Scenario: Acceptance run refused before M3 closes, read from records on disk: the
+// states come from the evidence records and the index, not from a fixture map.
+func TestM4EntryReadFromRecords(t *testing.T) {
+	root := m4Repo(t, "DH-S-14", "DH-S-16")
+	if got, err := CheckStageEntryAt(root, "DH-S-23", false, ""); err != nil || len(got) != 0 {
+		t.Errorf("DH-S-23 build start: refusals %q (%v), want it admitted", got, err)
+	}
+	got, err := CheckStageEntryAt(root, "DH-S-32", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1 := naming(got, "DH-S-32", "D-1", "DH-S-22", "step 22.12"); len(d1) != 1 {
+		t.Errorf("scored DH-S-32 with no DH-S-22 record: refusals %q, want one D-1 refusal naming step 22.12", got)
+	}
+	got, _ = CheckStageEntryAt(m4Repo(t, "DH-S-14", "DH-S-16", "DH-S-22"), "DH-S-32", true, "")
+	if len(naming(got, "DH-S-22")) != 0 || len(naming(got, "DH-S-23 built")) != 1 {
+		t.Errorf("scored DH-S-32 with DH-S-22 closed: refusals %q, want no DH-S-22 refusal and DH-S-23 not built", got)
+	}
+	if _, err := CheckStageEntryAt(root, "DH-S-22", false, ""); err == nil {
+		t.Error("DH-S-22 is not an M4 stage; want an error")
+	}
+	if _, err := CheckStageEntryAt(root, "DH-S-27", false, "28.3"); err == nil {
+		t.Error("step 28.3 is not a step of DH-S-27; want an error")
+	}
+	// Without DH-S-16's record DH-S-23 may not start.
+	if got, _ := CheckStageEntryAt(m4Repo(t, "DH-S-14"), "DH-S-23", false, ""); len(naming(got, "DH-S-16")) != 1 {
+		t.Errorf("no DH-S-16 record: refusals %q, want one naming DH-S-16", got)
 	}
 }

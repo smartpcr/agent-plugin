@@ -108,6 +108,37 @@ type HeldItem struct {
 	ID, ClosingStep string
 }
 
+// M4HeldItem is one item of the harness:DSH-M4 held-open register: closed by an M4
+// step (OpeningStep empty), or opened by an M4 step (the build step of the dependent
+// that waits) and closed by a harness:DSH-M5 step.
+type M4HeldItem struct {
+	ID, OpeningStep, ClosingStep string
+}
+
+// M4HeldOpen is the harness:DSH-M4 held-open register (impl.md sec. 10.3; M4-DOD-6):
+// the items an M4 step closes, and the items an M4 step opens and a harness:DSH-M5
+// step (50.8 or 52.13) closes. A stage that holds a closing step closes only once
+// its item is closed; an opened item stays open at the M4 milestone.
+var M4HeldOpen = []M4HeldItem{
+	{ID: "H-1", ClosingStep: "30.7"},                        // SDK-4: the session-activation hook for schedules (JOBS-5)
+	{ID: "H-2", ClosingStep: "23.13"},                       // SDK-4: exact-id route validation beyond one provider (LLM-4)
+	{ID: "H-3", ClosingStep: "23.13"},                       // SDK-4: admission of inline images (STORAGE-4)
+	{ID: "H-4", ClosingStep: "30.7"},                        // SDK-5: a goal's stop signal in run results (JOBS-8)
+	{ID: "H-5", ClosingStep: "23.13"},                       // API-5: the model catalogue (LLM-4)
+	{ID: "H-6", ClosingStep: "25.8"},                        // API-5: the skill catalogue (CONTEXT-9)
+	{ID: "H-8", ClosingStep: "41.10"},                       // UICONV-1: the user-text view with chips and masked credentials (UICHAT-5)
+	{ID: "H-9", ClosingStep: "34.8"},                        // HOST-10: plugin rows of the inventory (EXT-4)
+	{ID: "H-10", ClosingStep: "29.7"},                       // UTIL-7: replay of a session that has children (SUBAGENT-2)
+	{ID: "H-11", ClosingStep: "36.5"},                       // CONTEXT-8: the Office skill text (MEDIA-4)
+	{ID: "H-12", ClosingStep: "34.8"},                       // CONTEXT-8: plugin-provided skills (EXT-5)
+	{ID: "H-22", ClosingStep: "43.2"},                       // UIKIT-3: the appearance controls of General settings (UISET-2)
+	{ID: "H-15", OpeningStep: "35.6", ClosingStep: "50.8"},  // HUMAN-10: a confirmed session upload attached to feedback (VIEW-9)
+	{ID: "H-16", OpeningStep: "43.6", ClosingStep: "52.13"}, // UISET-7: account linking for a protected MCP server (CONNECT-4)
+	{ID: "H-17", OpeningStep: "43.6", ClosingStep: "52.13"}, // UISET-7: connectors (CONNECT-9)
+	{ID: "H-18", OpeningStep: "44.4", ClosingStep: "52.13"}, // UIWORK-6: the job of a background run (PTC-6)
+	{ID: "H-20", OpeningStep: "42.7", ClosingStep: "50.8"},  // UISIDE-9: "Open in" (HOST-9)
+}
+
 var coveragePercent = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
 
 // builtExtras are the blockers of MinCoverage and DefaultsCite.

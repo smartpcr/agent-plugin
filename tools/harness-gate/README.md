@@ -462,6 +462,27 @@ scenario row that ran must record the evidence kind the index gives a `real-mode
 is a blocker (M3-C-6), and entries with no stated kind or `replay` take any row.
 Fixtures: `ready_s21/` passes. `manual_row/` reports 21.1 (M3-C-7).
 
+### M4 entry (D-1, M4-C-1)
+
+harness:DSH-M4 implementation-plan Stage 1.1. `harness-gate entry --story
+harness:DSH-M4 --stage DH-S-<n> [--step <s>] [--scored]` (n in 23..48; `--stage` is
+required) checks the impl.md entry line of the stage (`closure.M4StageEntries`), and
+of the step with `--step` (for example 27.8 also needs DH-S-21 and DH-S-24), against
+the records: a needed stage is built when its record reads `Closure status: closed`,
+when it is at or below `built-through`, or when its M2/M3 build record is ready. With
+`--scored`, a run of DH-S-32, DH-S-39 or DH-S-48 is refused while DH-S-22 has no
+closed record, naming DH-S-22 and its open steps (22.12 among them; M4-I-1). It exits
+0 admitted, 1 refused (one line per unmet need) and 2 on a usage or read error;
+`--step` and `--scored` with another story exit 2. `harness-gate scenarios --stage`
+of an M4 stage runs the scored check as its first gate (`entry`), so preflight and
+the scenarios never start while it fails. Evidence rules:
+`docs/stories/harness-DSH-M4/evidence/README.md`, whose record template an M4 record
+copies: its owner defaults sit under `## Owner defaults (M4-C-10)`, which the parser
+reads as the `(M2-C-4)` table (a record gives one of the two). Every scenario row, with
+`--built` also a later or acceptance row the build stage does not judge, is held to
+the row invariants first: no `skip`, and an M4 macOS or Safari row reads only `not run
+(macos-return-stage)` (TEC-5 rule 3, INV-15).
+
 ## Sandbox policy text (M2-C-6)
 
 The prompt builder adds a sandbox policy section only from a shipped

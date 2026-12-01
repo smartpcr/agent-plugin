@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -524,5 +525,76 @@ func TestEnviron(t *testing.T) {
 	env := Environ([]string{"A=1", "B=x=y", "=C:=C:\\", "bad"})
 	if env["A"] != "1" || env["B"] != "x=y" || len(env) != 2 {
 		t.Errorf("Environ = %v", env)
+	}
+}
+
+// The stage-status section gives a listed stage open or closed; anything else names
+// its line (harness:DSH-M4 implementation-plan Stage 1.1).
+func TestParseIndexStageStatus(t *testing.T) {
+	const base = "built-through: DH-S-11\nstages:\n  DH-S-23:\n    - id: DH-E-STORAGE-2\n      authored: DH-S-8\n      credential: none\n  DH-S-24: []\n"
+	x, err := ParseIndex(strings.NewReader(base + "stage-status:\n  DH-S-23: open\n  DH-S-24: closed\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := x.Stage("DH-S-23"); s.Status != StageStatusOpen || len(s.Scenarios) != 1 {
+		t.Errorf("DH-S-23 = %+v, want open with one scenario", s)
+	}
+	if s, _ := x.Stage("DH-S-24"); s.Status != StageStatusClosed {
+		t.Errorf("DH-S-24 = %+v, want closed", s)
+	}
+	if x, err := ParseIndex(strings.NewReader(base)); err != nil || x.Stages[0].Status != StageStatusUnstated {
+		t.Errorf("no stage-status section: %v, %+v; want every stage unstated", err, x)
+	}
+	for src, want := range map[string]string{
+		base + "stage-status:\n  DH-S-23: done\n":                  "line 9: DH-S-23: status \"done\" is neither open nor closed",
+		base + "stage-status:\n  DH-S-23: open\n  DH-S-23: open\n": "line 10: stage-status gives DH-S-23 twice",
+		base + "stage-status:\n  DH-S-25: open\n":                  "line 9: stage-status gives DH-S-25, which stages does not list",
+		base + "stage-status:\n  stage: open\n":                    "line 9: \"stage\" is not a stage ID",
+		base + "stage-status:\nstage-status:\n":                    "line 9: stage-status given twice",
+		base + "stage-status:\n  DH-S-23: open\nstages:\n":         "line 10: stages given twice",
+		base + "stage-status:\n    - id: DH-E-STORAGE-3\n":         "line 9: unexpected",
+	} {
+		if _, err := ParseIndex(strings.NewReader(src)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseIndex(...%q) = %v, want an error containing %q", src[len(base):], err, want)
+		}
+	}
+}
+
+// The committed index carries every harness:DSH-M4 stage open, with the impl.md
+// sec. 7.5 scenario lists of the three acceptance stages, and built-through untouched
+// (implementation-plan Stage 1.1, M4-I-9).
+func TestLiveIndexListsM4(t *testing.T) {
+	x, err := ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.BuiltThrough != "DH-S-11" {
+		t.Errorf("built-through = %s, want DH-S-11", x.BuiltThrough)
+	}
+	var stated []string
+	for _, s := range x.Stages {
+		if s.Status != StageStatusUnstated {
+			stated = append(stated, s.ID)
+			if s.Status != StageStatusOpen {
+				t.Errorf("%s is %q, want open", s.ID, s.Status)
+			}
+		}
+	}
+	var want []string
+	for n := 23; n <= 48; n++ {
+		want = append(want, fmt.Sprintf("DH-S-%d", n))
+	}
+	if !slices.Equal(stated, want) {
+		t.Errorf("stages with a status = %v, want exactly DH-S-23..DH-S-48", stated)
+	}
+	for id, n := range map[string]int{"DH-S-32": 17, "DH-S-39": 44, "DH-S-48": 40} {
+		if s, ok := x.Stage(id); !ok || len(s.Scenarios) != n {
+			t.Errorf("%s lists %d scenarios, want %d (impl.md sec. 7.5)", id, len(s.Scenarios), n)
+		}
+	}
+	for id, n := range map[string]int{"DH-S-23": 1, "DH-S-27": 5, "DH-S-28": 3, "DH-S-30": 1, "DH-S-34": 1, "DH-S-35": 3, "DH-S-38": 1, "DH-S-42": 2, "DH-S-43": 4, "DH-S-46": 1} {
+		if s, ok := x.Stage(id); !ok || len(s.Scenarios) != n {
+			t.Errorf("%s lists %d guarded or reserved scenarios, want %d", id, len(s.Scenarios), n)
+		}
 	}
 }

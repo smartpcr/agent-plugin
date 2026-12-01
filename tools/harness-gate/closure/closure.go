@@ -54,8 +54,11 @@ func Ready(x *acceptance.Index, stage string, rec *Record, built bool) []string 
 	add := func(format string, args ...any) { blockers = append(blockers, fmt.Sprintf(format, args...)) }
 
 	entry, indexed := x.Stage(stage)
-	if !indexed && !built {
-		add("%s has no entry in %s: an acceptance close needs its scenario list (a build stage closes with --built)", stage, acceptance.IndexPath)
+	if !indexed {
+		entry.ID = stage
+		if !built {
+			add("%s has no entry in %s: an acceptance close needs its scenario list (a build stage closes with --built)", stage, acceptance.IndexPath)
+		}
 	}
 	blockers = append(blockers, scenarioBlockers(entry, rec, built)...)
 	if built {
@@ -99,6 +102,11 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 	// recorded leg that failed. An "out of scope (<decision>)" row is not a blocker, but
 	// it did not run, so it never covers a scenario or the table on its own.
 	ran := map[string]bool{}
+	// excluded marks a scenario with a macOS or Safari row of an M4 stage recorded
+	// ResultMacOSReturnStage: it did not run, but D-2 excludes it, so it does not hold
+	// the stage open (M4-I-10).
+	excluded := map[string]bool{}
+	m4 := M4Stage(entry.ID)
 	// flagged marks a scenario with a row-level blocker; its coverage is already refused
 	// and is not reported twice.
 	flagged := map[string]bool{}
@@ -126,6 +134,13 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			continue
 		}
 		if built && venue != "guarded" {
+			// A row a build stage does not judge still obeys the invariants every row
+			// obeys: no skip, and an M4 macOS or Safari row only labelled (INV-15).
+			if why := rowInvariants(r, name, m4); why != "" {
+				add("%s", why)
+				flag(id)
+				continue
+			}
 			if listed[id] {
 				// The index lists the stage's guarded scenarios; another venue would leave
 				// the row's result unjudged while it still covers the index entry.
@@ -135,7 +150,9 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			continue
 		}
 		key := ScenarioRow{id, r.Get("variant"), venue, leg}
-		switch v, why := judgeRow(evidence[id], r, name); v {
+		switch v, why := judgeRow(evidence[id], r, name, m4); v {
+		case verdictExcluded:
+			excluded[id] = true
 		case verdictReplayed:
 			if !slices.Contains(replayed, key) {
 				replayed = append(replayed, key)
@@ -159,7 +176,7 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 		switch {
 		case !seen[e.ID]:
 			add("%s: listed under %s in %s but has no row in the record; a missing row counts as not run (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
-		case !ran[e.ID] && !flagged[e.ID]:
+		case !ran[e.ID] && !flagged[e.ID] && !excluded[e.ID]:
 			add("%s: listed under %s in %s but no in-scope row ran; out of scope covers a variant, not the scenario (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
 		}
 	}
@@ -180,10 +197,18 @@ func executed(result string) bool {
 	return passedResult(result) || strings.HasPrefix(lower, "failed")
 }
 
-// passedResult reports whether a result reads passed.
+// passedResult reports whether a result reads passed ("pass" is the harness:DSH-M4
+// spelling of it).
 func passedResult(result string) bool {
 	lower := strings.ToLower(strings.TrimSpace(result))
-	return lower == "passed" || strings.HasPrefix(lower, "passed (")
+	return lower == "passed" || lower == "pass" || strings.HasPrefix(lower, "passed (")
+}
+
+// M4Stage reports whether stage is one of harness:DSH-M4's, DH-S-23..DH-S-48, whose
+// macOS and Safari rows decision D-2 holds to ResultMacOSReturnStage (INV-15).
+func M4Stage(stage string) bool {
+	n, ok := acceptance.StageNumber(stage)
+	return ok && n >= 23 && n <= 48
 }
 
 // evidenceBlockers are the evidence a row that ran must carry: the environment, the
@@ -292,15 +317,26 @@ const (
 	// verdictOutOfScope is "out of scope (<decision>)" with an applicable decision: not a
 	// blocker, but it did not run, so it never covers a scenario (M2-C-2).
 	verdictOutOfScope
+	// verdictExcluded is a macOS or Safari row of an M4 stage recorded
+	// ResultMacOSReturnStage: not a blocker, did not run, and does not hold its
+	// scenario open (D-2, M4-I-10).
+	verdictExcluded
 )
 
 // judgeRow is the one per-row rule Ready (scenarioBlockers) and OpenSteps (rowCounts)
 // share, so the two cannot diverge: the verdict on row r of an entry of evidence kind
-// want, and with verdictBlocked the blockers, each prefixed with name.
-func judgeRow(want acceptance.Evidence, r Row, name string) (rowVerdict, []string) {
+// want, and with verdictBlocked the blockers, each prefixed with name. With m4 the
+// row belongs to an M4 stage, whose macOS and Safari rows read only
+// ResultMacOSReturnStage (INV-15, D-2).
+func judgeRow(want acceptance.Evidence, r Row, name string, m4 bool) (rowVerdict, []string) {
 	result := r.Get("result")
 	ev := strings.ToLower(r.Get("evidence"))
+	if why := rowInvariants(r, name, m4); why != "" {
+		return verdictBlocked, []string{why}
+	}
 	switch {
+	case m4 && macOSRow(r):
+		return verdictExcluded, nil
 	case want == acceptance.EvidenceRealModel && ev == string(acceptance.EvidenceReplay):
 		return verdictReplayed, nil
 	case ev == "manual" && passedResult(result):
@@ -330,13 +366,36 @@ func judgeRow(want acceptance.Evidence, r Row, name string) (rowVerdict, []strin
 	return verdictRan, nil
 }
 
-// rowCounts is judgeRow's verdict for OpenSteps: counts when the row ran and counts
-// (verdictRan); neutral when it is neither counted nor a blocker on its own (a replay row
-// of a real-model entry, M3-C-6, or an applicable "out of scope (<decision>)", which
-// did not run and so never closes its step, M2-C-2).
-func rowCounts(want acceptance.Evidence, r Row) (counts, neutral bool) {
-	v, _ := judgeRow(want, r, "")
-	return v == verdictRan, v == verdictReplayed || v == verdictOutOfScope
+// rowInvariants are the checks every scenario row obeys whatever its venue, leg or
+// evidence kind, so no filter or neutralisation may run before them: an M4 macOS or
+// Safari row reads only ResultMacOSReturnStage (INV-15, D-2), that label belongs on no
+// other row, and skip is never a result (TEC-5 rule 3, M4-DOD-3). It returns the
+// violation prefixed with name, or "".
+func rowInvariants(r Row, name string, m4 bool) string {
+	result := r.Get("result")
+	label := strings.EqualFold(strings.TrimSpace(result), ResultMacOSReturnStage)
+	switch {
+	case m4 && macOSRow(r) && !label:
+		return fmt.Sprintf("%s: a macOS or Safari row of an M4 stage reads %q; it is recorded %q, never pass or skip (INV-15, D-2)", name, result, ResultMacOSReturnStage)
+	case label && !(m4 && macOSRow(r)):
+		return fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", name, result)
+	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skip"):
+		why, _ := judge(result, r, false)
+		return fmt.Sprintf("%s: %s", name, why)
+	}
+	return ""
+}
+
+// rowCounts is judgeRow's verdict for OpenSteps on a row of stage (the stage's index
+// entry ID, so an M4 stage's macOS and Safari rows are judged as Ready judges them,
+// INV-15): counts when the row ran and counts (verdictRan), or when it is an M4 macOS
+// or Safari row recorded ResultMacOSReturnStage (verdictExcluded), which D-2 excludes
+// and Ready does not hold open (M4-I-10); neutral when it is neither counted nor a
+// blocker on its own (a replay row of a real-model entry, M3-C-6, or an applicable
+// "out of scope (<decision>)", which did not run and so never closes its step, M2-C-2).
+func rowCounts(stage string, want acceptance.Evidence, r Row) (counts, neutral bool) {
+	v, _ := judgeRow(want, r, "", M4Stage(stage))
+	return v == verdictRan || v == verdictExcluded, v == verdictReplayed || v == verdictOutOfScope
 }
 
 // judge decides one result cell of row r: ok, or why it is not passed.
@@ -345,12 +404,18 @@ func judge(result string, r Row, recorded bool) (string, bool) {
 	switch {
 	case lower == "":
 		return "no result recorded; an empty result counts as not run (M2-C-2)", false
-	case lower == "passed" || strings.HasPrefix(lower, "passed ("):
+	case passedResult(lower):
 		return "", true
 	case strings.HasPrefix(lower, "out of scope"):
 		return scopeDecision(strings.TrimSpace(result), r)
-	case strings.HasPrefix(lower, "skipped"):
-		return fmt.Sprintf("result %q: skipped is not passed (M2-DEC-3)", result), false
+	case strings.HasPrefix(lower, "skip"):
+		return fmt.Sprintf("result %q: skipped is not passed (M2-DEC-3); a row whose service is missing records %q (TEC-5 rule 3, M4-DOD-3)", result, PreflightFailure("<service>")), false
+	case strings.HasPrefix(lower, "fail ("):
+		m := preflightResult.FindStringSubmatch(lower)
+		if m == nil || m[1] == "" {
+			return fmt.Sprintf("result %q: a failed preflight reads %q (TEC-5 rule 3)", result, PreflightFailure("<service>")), false
+		}
+		return fmt.Sprintf("result %q: the preflight found %s missing, so the row did not run and stays open (TEC-5 rule 3, M4-DOD-3)", result, m[1]), false
 	case strings.HasPrefix(lower, "not run"):
 		if strings.TrimSpace(lower[len("not run"):]) == "" {
 			return "result \"not run\" with no reason: not run counts as open, and its reason must be recorded (M2-C-2)", false
@@ -368,7 +433,7 @@ func judge(result string, r Row, recorded bool) (string, bool) {
 	case isManual(lower):
 		return fmt.Sprintf("result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", result), false
 	}
-	return fmt.Sprintf("unknown result %q; want passed, failed, not run (<reason>), skipped, blocked, manual or out of scope (<decision>)", result), false
+	return fmt.Sprintf("unknown result %q; want passed, failed, fail (preflight: <service>), not run (<reason>), blocked, manual or out of scope (<decision>)", result), false
 }
 
 // isManual reports whether a cell names a manual run: "manual", "manual (<what>)" or

@@ -39,15 +39,25 @@ var stageEntries = map[string]map[string]stageEntry{
 // index. --stage (harness:DSH-M3 DH-S-22 only; any other value is a usage error) also
 // checks the stage's own entry. The gate venue does not call it.
 func runEntry(args []string, stdout, stderr io.Writer) int {
-	var story, stage string
+	var story, stage, step string
+	var scored bool
 	root, ok := subcommandFlags("entry", args, stderr, func(fs *flag.FlagSet) {
 		fs.StringVar(&story, "story", closure.DefaultStory, "the story whose entry condition is checked")
-		fs.StringVar(&stage, "stage", "", "also check this stage's own entry (harness:DSH-M3: DH-S-22)")
+		fs.StringVar(&stage, "stage", "", "also check this stage's own entry (harness:DSH-M3: DH-S-22; harness:DSH-M4: DH-S-23..DH-S-48)")
+		fs.BoolVar(&scored, "scored", false, "harness:DSH-M4: the run is a scored acceptance run (D-1, M4-C-1)")
+		fs.StringVar(&step, "step", "", "harness:DSH-M4: one step started on its own, e.g. 27.8")
 	})
 	if !ok {
 		return 2
 	}
-	story, stage = strings.TrimSpace(story), strings.TrimSpace(stage)
+	story, stage, step = strings.TrimSpace(story), strings.TrimSpace(stage), strings.TrimSpace(step)
+	if story == m4Story {
+		return runM4Entry(root, stage, scored, step, stdout, stderr)
+	}
+	if scored || step != "" {
+		fmt.Fprintf(stderr, "harness-gate entry: --scored and --step are harness:DSH-M4 flags, not %s's\n", story)
+		return 2
+	}
 	e, known := closure.Entries[story]
 	if !known {
 		fmt.Fprintf(stderr, "harness-gate entry: story %q has no entry condition\n", story)
@@ -114,4 +124,44 @@ func stageEntryBlockers(root string, e closure.Entry, stage string, se stageEntr
 		out = append(out, fmt.Sprintf("%s entry: %s closed: %s reads %q; want closed", stage, se.closed, rel, "Closure status: "+r.StatusValue))
 	}
 	return out
+}
+
+// m4Story is harness:DSH-M4, whose entry is per stage: no story-wide entry holds its
+// build stages, and rule D-1 holds its scored acceptance runs (M4-C-1).
+const m4Story = "harness:DSH-M4"
+
+// runM4Entry is "harness-gate entry --story harness:DSH-M4 --stage DH-S-n [--scored]
+// [--step n.m]" (implementation-plan Stage 1.1): the stage's impl.md entry line
+// (closure.M4StageEntries) over the states the evidence records and the acceptance
+// index give (closure.CheckStageEntryAt); a scored run of DH-S-32, DH-S-39 or
+// DH-S-48 is refused while DH-S-22 has no closed record (D-1). Exit 0 admits the
+// run, 1 names each refusal, 2 is a usage error or an unreadable record or index.
+func runM4Entry(root, stage string, scored bool, step string, stdout, stderr io.Writer) int {
+	if stage == "" {
+		fmt.Fprintf(stderr, "harness-gate entry: %s has no story-wide entry; --stage DH-S-23..DH-S-48 is required\n", m4Story)
+		return 2
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate entry: %v\n", err)
+		return 2
+	}
+	refused, err := closure.CheckStageEntryAt(abs, stage, scored, step)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate entry: %s: %v\n", m4Story, err)
+		return 2
+	}
+	run := stage + " build start"
+	if scored {
+		run = "scored run of " + stage
+	}
+	if step != "" {
+		run += " (step " + step + ")"
+	}
+	if len(refused) > 0 {
+		printBlockers(stdout, fmt.Sprintf("harness-gate entry: %s: %s refused (impl.md %s \"Entry\"; M4-C-1); no run may start", m4Story, run, stage), refused)
+		return 1
+	}
+	fmt.Fprintf(stdout, "harness-gate entry: %s: %s admitted: the impl.md %s entry line holds\n", m4Story, run, stage)
+	return 0
 }

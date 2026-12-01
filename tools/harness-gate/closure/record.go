@@ -13,7 +13,7 @@
 //	| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 //	## Manual checks register
 //	| Step | Check | Seen | Operator | Commit | Label |
-//	## Owner defaults (M2-C-4)
+//	## Owner defaults (M2-C-4)                (or, in a harness:DSH-M4 record, (M4-C-10))
 //	| Default | Raised in | Confirmed | By | Commit |
 //	## Open list
 //	| Item | Closing step | State |
@@ -37,10 +37,36 @@ const (
 	ScenariosHeading     = "## Scenarios"
 	ManualChecksHeading  = "## Manual checks register"
 	OwnerDefaultsHeading = "## Owner defaults (M2-C-4)"
-	OpenListHeading      = "## Open list"
-	statusPrefix         = "Closure status:"
-	coveragePrefix       = "Coverage:"
+	// OwnerDefaultsHeadingM4 is the harness:DSH-M4 spelling of OwnerDefaultsHeading
+	// (M4-C-10); it reads the same table, and a record may give only one of the two.
+	OwnerDefaultsHeadingM4 = "## Owner defaults (M4-C-10)"
+	OpenListHeading        = "## Open list"
+	statusPrefix           = "Closure status:"
+	coveragePrefix         = "Coverage:"
 )
+
+// ResultMacOSReturnStage is the result of a macOS or Safari row of an M4 stage
+// (harness:DSH-M4 decision D-2, M4-I-10): the row is excluded from the stage's
+// closure until the macOS return stage, and is never recorded pass or skip (INV-15).
+const ResultMacOSReturnStage = "not run (macos-return-stage)"
+
+// preflightResult matches "fail (preflight: <service>)", the result of a row whose
+// preflight found a provided service missing (architecture.md TEC-5 rule 3,
+// M4-DOD-3); group 1 is the service.
+var preflightResult = regexp.MustCompile(`^fail \(preflight:\s*([^()]*?)\s*\)$`)
+
+// PreflightFailure is the result a row records when its preflight finds service
+// missing, in place of skip (TEC-5 rule 3).
+func PreflightFailure(service string) string {
+	return "fail (preflight: " + service + ")"
+}
+
+// macOSRow reports whether a scenario row's variant names macOS or Safari, the rows
+// harness:DSH-M4 decision D-2 holds to ResultMacOSReturnStage.
+func macOSRow(r Row) bool {
+	v := strings.ToLower(r.Get("variant"))
+	return strings.Contains(v, "macos") || strings.Contains(v, "safari")
+}
 
 // Status is the value of a record's status line.
 type Status int
@@ -136,11 +162,12 @@ func ParseRecord(path string, r io.Reader) (*Record, error) {
 func ParseDocument(path string, r io.Reader, extra ...string) (*Record, error) {
 	rec := &Record{Path: path, Extra: map[string]*Table{}}
 	tables := map[string]*Table{
-		StepsHeading:         &rec.Steps,
-		ScenariosHeading:     &rec.Scenarios,
-		ManualChecksHeading:  &rec.ManualChecks,
-		OwnerDefaultsHeading: &rec.OwnerDefaults,
-		OpenListHeading:      &rec.OpenList,
+		StepsHeading:           &rec.Steps,
+		ScenariosHeading:       &rec.Scenarios,
+		ManualChecksHeading:    &rec.ManualChecks,
+		OwnerDefaultsHeading:   &rec.OwnerDefaults,
+		OwnerDefaultsHeadingM4: &rec.OwnerDefaults,
+		OpenListHeading:        &rec.OpenList,
 	}
 	for _, h := range extra {
 		t := &Table{}
