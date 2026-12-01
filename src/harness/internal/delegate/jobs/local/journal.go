@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -114,10 +115,22 @@ func OpenJobs(ctx context.Context, log JobLog) ([]jobs.ID, error) {
 	return out, nil
 }
 
+// The live host retries a notice group the log or inbox refused: first after
+// noticeRetryFirst, doubling up to noticeRetryMost. A group whose job holds
+// no admission slot (no resume can tell it) is retried noticeRetryUnheld times.
+const (
+	noticeRetryFirst  = time.Second
+	noticeRetryMost   = time.Minute
+	noticeRetryUnheld = 5
+)
+
 // endJournal appends j's job/settled; when a notice is due the two are one
-// log group. A group the log refuses leaves the job open with its notice owed,
-// so the closer of a later resume writes both (or host-exit and its notice on
-// another host): a completion is never settled in the log yet untold.
+// log group. A group the log refuses is retried by this host (retryNotice).
+// While the job's job/registered is in the log it stays open with its notice
+// owed, holding its admission slot until a retry or the closer of a later
+// resume writes both (or host-exit and its notice on another host): a
+// completion is never settled in the log yet untold. A job no resume can
+// find (no log, or job/registered missing) is retried without holding a slot.
 func (r *Registry) endJournal(j *job, v jobs.View, awaited, ownerKilled bool) {
 	if !r.noticeDue(v, awaited, ownerKilled) {
 		r.journalSettled(j, *v.Settled)
@@ -135,12 +148,94 @@ func (r *Registry) endJournal(j *job, v jobs.View, awaited, ownerKilled bool) {
 	sent, err := r.sendNotice(j, v, nil, also...)
 	switch {
 	case err != nil:
-		r.mu.Lock()
-		j.noticeOwed = true
-		r.mu.Unlock()
-		slog.Error("jobs: job/settled and its notice not appended; owed to the next resume", "job", j.id, "err", err)
+		held := r.resumable(j)
+		if held {
+			r.mu.Lock()
+			j.noticeOwed = true
+			r.mu.Unlock()
+		}
+		slog.Error("jobs: job/settled and its notice not appended; retrying", "job", j.id, "owed", held, "err", err)
+		r.retryNotice(j, held, 1, noticeRetryFirst)
 	case !sent:
 		r.journalSettled(j, *v.Settled)
+	}
+}
+
+// resumable reports whether a resume closer can find j: its owner has a log
+// holding j's job/registered. A log that cannot be read counts as holding it.
+// It reads the whole log, but only on the refused-group path.
+func (r *Registry) resumable(j *job) bool {
+	s, ok := r.logOf(j.spec.Owner)
+	if !ok {
+		return false
+	}
+	ctx := context.Background()
+	const page = 256
+	for from, n := event.Offset(0), s.Len(); from < n; from += page {
+		evs, err := s.Read(ctx, from, page)
+		if err != nil {
+			return true
+		}
+		for _, ev := range evs {
+			if ev.Type() != jobs.RegisteredType.Name() {
+				continue
+			}
+			if v, err := jobs.RegisteredType.As(ev); err == nil && v.JobID == j.id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// retryNotice schedules attempt n of j's refused notice group after d.
+func (r *Registry) retryNotice(j *job, held bool, n int, d time.Duration) {
+	r.clock.AfterFunc(d, func() { r.redeliver(j, held, n, d) })
+}
+
+// redeliver resends j's notice (with its job/settled when held). It stops
+// once the registry closed, the record is gone, or a resume closer already
+// paid the owed notice. Sent, an owed notice frees its admission slot; with
+// no live owner to tell, it stays owed for the next incarnation's closer.
+func (r *Registry) redeliver(j *job, held bool, n int, d time.Duration) {
+	r.mu.Lock()
+	gone := r.closed || r.jobs[j.id] != j || (held && !j.noticeOwed)
+	var v jobs.View
+	if !gone {
+		v = j.viewLocked()
+	}
+	r.mu.Unlock()
+	if gone || v.Settled == nil {
+		return
+	}
+	var also []event.Draft
+	if held {
+		if _, ok := r.logOf(j.spec.Owner); ok {
+			dr, err := jobs.SettledType.Draft(jobs.SettledOf(j.id, *v.Settled))
+			if err != nil {
+				slog.Error("jobs: job/settled draft", "job", j.id, "err", err)
+				return
+			}
+			also = append(also, dr)
+		}
+	}
+	sent, err := r.sendNotice(j, v, nil, also...)
+	switch {
+	case err != nil:
+		if !held && n >= noticeRetryUnheld {
+			slog.Error("jobs: notice not delivered; giving up", "job", j.id, "attempts", n, "err", err)
+			return
+		}
+		r.retryNotice(j, held, n+1, min(2*d, noticeRetryMost))
+		return
+	case !sent && held:
+		return
+	}
+	if held {
+		r.mu.Lock()
+		j.noticeOwed = false
+		r.pruneLocked(j.spec.Owner.Session)
+		r.mu.Unlock()
 	}
 }
 
