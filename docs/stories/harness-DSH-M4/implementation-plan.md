@@ -368,6 +368,7 @@ storyId: "harness:DSH-M4"
 
 ### Dependencies
 - phase-delegation-schedules-and-workflows/stage-durable-schedules-and-delivery-authority
+- phase-jobs-terminals-and-execution-worlds/stage-seatbelt-and-windows-restricted-token-backends
 
 ### Test Scenarios
 - [ ] Scenario: Plan mode denies effects in the executor -- Given plan mode `enforced` and a fake sandbox resolver, When the model calls `write_file` directly and through `dsh tool call`, and a command that needs write access, Then all three are denied `plan/read-only`; with mode `guidance` nothing is denied; a child inherits `enforced` and has no exit tool [proof: in-process; deps: none -- fake resolver]
@@ -402,7 +403,7 @@ storyId: "harness:DSH-M4"
 ## Stage 5.1: Core Acceptance Preflight and Credentials
 
 ### Implementation Steps
-- [ ] Confirm the DH-S-32 entry in `evidence/DH-S-32.md`: DH-S-23..DH-S-31 built with their guarded batches passed, DH-S-17 and DH-S-18 built, and the DH-S-22 closure commit cited (M4-C-1, D-1); the run does not start otherwise.
+- [ ] Confirm the DH-S-32 entry in `evidence/DH-S-32.md`: DH-S-23..DH-S-31 built with their guarded batches passed, DH-S-17, DH-S-18 and DH-S-22 **closed** (each with its closure commit cited from its `ClosureRecord`, tech-spec section 3.1) (M4-C-1, D-1); a prerequisite that is only `built` refuses the run before any scenario starts.
 - [ ] Add DH-S-32 preflights to `tools/harness-gate/acceptance`: `service:linux-wsl`, `service:model-route-claude-code` or `service:model-route-copilot` (one tiny completion), `service:chromium` for 32.6 and 32.10 (E5), and the D-3 owner-runtime-key preflight for `DH-E-LLM-2`/`-4` that reads the key only from the tester's shell and fails, never skips, when absent.
 - [ ] Add a secret scan over DH-S-32 run records and logs that fails if any key, session token or call token value appears (M4-C-4, SP-11).
 - [ ] Wire the 17 DH-S-32 scenario runners (from e2e-scenarios.md) into `.github/workflows/harness-scenarios.yml` under `DSH_REQUIRE_SCENARIOS`, with the credential column `none`, `claude-session`, `copilot-session` or `owner-runtime-key`.
@@ -414,6 +415,7 @@ storyId: "harness:DSH-M4"
 - [ ] Scenario: Missing key fails the preflight -- Given the DH-S-32 runner with no key in the environment, When `DH-E-LLM-4` is selected, Then its row records `fail (preflight: owner-runtime-key)` and the stage stays open [proof: in-process; deps: none -- environment injected]
 - [ ] Scenario: Secret scan catches a leaked key -- Given a synthetic run record in `t.TempDir()` containing a key-shaped value equal to the injected test key, When the scan runs, Then it fails naming the file and line; on a clean record it passes [proof: service:tempfs; deps: `t.TempDir()` record files]
 - [ ] Scenario: Entry refuses a run before S22 closes -- Given the committed acceptance index with DH-S-22 not closed, When the DH-S-32 runner starts, Then it exits non-zero naming step 22.12 before running any scenario [proof: golden; deps: committed `test/harness/acceptance-index.yaml` and closure fixtures]
+- [ ] Scenario: Entry refuses built-but-not-closed prerequisites -- Given closure fixtures where DH-S-17 is `built` with no `ClosureRecord` and DH-S-18 is `closed`, When the DH-S-32 entry check runs, Then it exits non-zero naming DH-S-17 as `built, not closed`; with both `closed` and S22 closed the check passes [proof: golden; deps: committed closure fixtures under `tools/harness-gate/closure/testdata`]
 
 ## Stage 5.2: Provider Session and Context Scenarios
 
@@ -594,6 +596,7 @@ storyId: "harness:DSH-M4"
 - [ ] 37.1 DH-D-SDK-9 (C143): `internal/wire/acpwire` and `wire/acpserver` -- ACP over stdio in both directions, per-session record, memoised close; no `session/load` (owner default).
 - [ ] 37.2 DH-D-SDK-10 (C144): `wire/protoschema` writes the Markdown protocol reference and the generated TypeScript client in `src/sdk`.
 - [ ] 37.7 DH-D-BUNDLE-9 and 37.8 DH-D-BUNDLE-8 (C146): fill `boot/profile/bundles/acp.yml`, `minimal.yml` and a new `script.yml`; the `acp` and `sdk-minimal` profiles stay disabled until `DH-E-BUNDLE-5` passes in DH-S-39.
+- [ ] Acceptance-candidate path for disabled profiles: the boot loader admits a disabled profile only when `DSH_ACCEPTANCE_RUN` names a run id present in the acceptance runner's run ledger for a stage that lists the profile's enabling scenario (DH-S-39 for `DH-E-BUNDLE-5`) and `DSH_HOME` is that run's scratch home; the session is labelled `acceptance-candidate` in its log and status, and the enabling table is never changed by such a boot -- only by a recorded `pass`.
 
 ### Dependencies
 - phase-connectors-plugins-credentials-and-operations/stage-mcp-client-and-server-fleet
@@ -603,6 +606,7 @@ storyId: "harness:DSH-M4"
 - [ ] Scenario: ACP round trip over pipes -- Given `acpserver` and an in-memory ACP client over `io.Pipe`, When the client initializes, opens a session, prompts and closes twice, Then responses follow the ACP schema and the second close is a no-op (TC-24) [proof: in-process; deps: none -- in-memory pipes]
 - [ ] Scenario: Protocol reference and TS client stable -- Given the committed `src/sdk/protocol` schema, When the generators run, Then the Markdown reference and TypeScript client equal their committed goldens [proof: golden; deps: committed generated files]
 - [ ] Scenario: Profiles gated until BUNDLE-5 passes -- Given the boot loader with `--profile acp`, When no `DH-E-BUNDLE-5` pass is recorded in the enabling table, Then boot refuses with a message naming the scenario [proof: in-process; deps: none -- enabling table fixture]
+- [ ] Scenario: Acceptance-candidate boot is scoped to the runner -- Given an injected enabling table without a BUNDLE-5 pass and an injected run ledger holding run `r39` for DH-S-39 with scratch home `/h/r39`, When boot runs `--profile acp` with (a) no `DSH_ACCEPTANCE_RUN`, (b) `DSH_ACCEPTANCE_RUN=r39` and home `/h/r39`, (c) `DSH_ACCEPTANCE_RUN=r39` and the user's real home, (d) an unknown run id, Then only (b) boots, its status reads `acceptance-candidate`, and the enabling table is unchanged in every case [proof: in-process; deps: none -- enabling table, run ledger and environment injected]
 
 ## Stage 6.9: Python SDK and Acceptance Wheel
 
@@ -662,7 +666,7 @@ storyId: "harness:DSH-M4"
 
 ### Implementation Steps
 - [ ] Confirm the DH-S-39 entry in `evidence/DH-S-39.md`: guarded 27.8, 27.9, 28.3, 34.9, 35.7, 38.4 passed; DH-S-22 and DH-S-32 closed (M4-C-1).
-- [ ] Add preflights for every provided service of TEC-3 used by DH-S-39 to `tools/harness-gate/acceptance`: `windows-host`, `linux-wsl`, `ssh-scratch-account`, `libreoffice`, `mcp-servers`, `os-keychain`, `acp-client`, `python-runtime`, `clean-vm`, and a TLS-intercepting proxy for 39.15; each failure records `fail (preflight: <service>)`.
+- [ ] Add preflights for every provided service of TEC-3 used by DH-S-39 to `tools/harness-gate/acceptance`: `windows-host`, `linux-wsl`, `ssh-scratch-account`, `libreoffice`, `mcp-servers`, `os-keychain`, `acp-client`, `python-runtime`, `clean-vm`, `chromium` (two browser instances for `DH-E-UICONV-4` in 39.11, pinned Chrome via `DSH_BROWSER` on Linux and Windows), and a TLS-intercepting proxy for 39.15; each failure records `fail (preflight: <service>)`.
 - [ ] Write the E1..E7 environment inventory (machine, OS build, program versions, owner) into the evidence record; E3 (SSH) is listed for stages 28, 38 and 39 (M4-I-3); macOS rows are pre-filled `not run (macos-return-stage)`.
 - [ ] Wire the 44 DH-S-39 scenario runners into `harness-scenarios.yml` with their credential column (D-3 key only where a scenario needs a keyed provider).
 
@@ -695,13 +699,14 @@ storyId: "harness:DSH-M4"
 - [ ] 39.7 run `DH-E-TOOLS-2`, `-3`, `-4` and `DH-E-CLI-3` on every non-macOS backend; 39.8 run `DH-E-STORAGE-3` (five-megabyte output bounded) on Linux and Windows.
 - [ ] 39.9 run `DH-E-JOBS-1` (background jobs across a host kill) and 39.10 `DH-E-PTC-2`, `-3`, `-4` (workflows on every backend, cancel, budget, host kill).
 - [ ] 39.11 run `DH-E-UICONV-4` (two browsers answer one approval) on Linux and Windows; 39.12 `DH-E-SDK-2`; 39.13 `DH-E-BOOT-4` (watchdog).
-- [ ] 39.14 run `DH-E-BUNDLE-5` (`acp` and `sdk-minimal` send only model requests; minimal profile confined) and, on pass, enable those profiles in the enabling table; 39.15 run `DH-E-UTIL-1` through a real TLS-intercepting proxy.
+- [ ] 39.14 run `DH-E-BUNDLE-5` (`acp` and `sdk-minimal` send only model requests; minimal profile confined) through the Stage 6.8 acceptance-candidate path (`DSH_ACCEPTANCE_RUN` plus the run's scratch home) and, on pass, enable those profiles in the enabling table; 39.15 run `DH-E-UTIL-1` through a real TLS-intercepting proxy.
 
 ### Dependencies
 - phase-platform-acceptance-on-real-systems/stage-platform-acceptance-preflight-and-environment-inventory
 
 ### Test Scenarios
 - [ ] Scenario: Tool deadlines and jobs pass on every backend -- Given Linux and Windows machines, When 39.7..39.10 run, Then the TOOLS, CLI-3, STORAGE-3, JOBS-1 and PTC-2..4 rows record `pass` per backend with run ids [proof: service:windows-host; deps: provided Windows and `service:linux-wsl` machines, signed-in model route preflight]
+- [ ] Scenario: Two browsers answer one approval -- Given the release candidate and two Chrome instances attached to one session on Linux and on Windows, When both answer the same approval, Then exactly one answer is accepted, the other browser shows it as already answered, and `DH-E-UICONV-4` records `pass` per platform [proof: service:chromium; deps: pinned Chrome via `DSH_BROWSER` checked by the 7.1 `chromium` preflight, `service:windows-host` and `service:linux-wsl`]
 - [ ] Scenario: All traffic through the TLS proxy -- Given a TLS-intercepting proxy with a per-run certificate, When `DH-E-UTIL-1` runs, Then the proxy log lists every outbound connection of the run and none bypassed it [proof: service:linux-wsl; deps: operator-provided intercepting proxy, preflight fetches a probe URL through it]
 - [ ] Scenario: Profiles enabled only after BUNDLE-5 passes -- Given `DH-E-BUNDLE-5` recorded `pass` on Linux and Windows, When the enabling table is regenerated, Then `acp` and `sdk-minimal` are enabled on those platforms and disabled on macOS [proof: golden; deps: committed `evidence/enabling-table.md`]
 
@@ -929,80 +934,94 @@ storyId: "harness:DSH-M4"
 - phase-browser-ui-at-parity
 - phase-platform-acceptance-on-real-systems
 
-## Stage 9.1: Catalogues and Documentation Website
+## Stage 9.1: Catalogues Operator Guide and Documentation Website
 
 ### Implementation Steps
-- [ ] 46.1 DH-D-DOCS-7 (C158): `dsh` commands list skills, plugins, MCP servers, agents and settings with source (`catalog/...`); output byte-stable.
-- [ ] 46.2 DH-D-DOCS-8 (C158): `docs/site` documentation website built with Hugo pinned in `tools/go.mod` (M4-C-17), never in `src/harness/go.mod`.
-- [ ] 46.3 first GitHub Pages deployment through the Pages workflow (D-4); record the URL in `evidence/DH-S-46.md`.
+- [ ] 46.1 DH-D-TOOLCHAIN-7 (C158, DH-ADR-TOOLCHAIN-10, `DH-T-TOOLCHAIN-10`): `src/harness/tools/catalog` generates the catalogues of tools, events, configuration, services, commands and persisted types from the running registries into committed files under `docs/`; a gate test regenerates them and fails on any difference.
+- [ ] 46.2 DH-D-TOOLCHAIN-8 (C158, DH-ADR-TOOLCHAIN-15, DH-ADR-10, `DH-T-TOOLCHAIN-13`): the documentation website built from `docs/` with Hugo pinned in `tools/go.mod` only (M4-C-17), never in `src/harness/go.mod`; the site embeds the 46.1 catalogues and the protocol reference.
+- [ ] 46.3 DH-D-TOOLCHAIN-9 (C159): the operator guide and safety page -- install, first start, upgrade, uninstall (the program goes, the harness home stays), the runtime prerequisites of impl.md section 3.4 (bwrap, LibreOffice, Git, PowerShell), and what replaced each desktop duty (from 45.5).
+- [ ] First GitHub Pages deployment of the site with the catalogues, protocol reference and operator guide through the Pages workflow (D-4, M4-DOD-4); record the URL and deployed commit in `evidence/DH-S-46.md`.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
-- [ ] Scenario: Catalogue output stable -- Given a temp home with fixture skills, plugins, servers and agents, When each catalogue command runs, Then stdout equals its golden and lists every source (TC-36) [proof: golden; deps: committed `testdata/catalog/*.golden`]
-- [ ] Scenario: Hugo stays out of the product module -- Given `src/harness/go.mod` and `tools/go.mod`, When the dependency guard runs, Then Hugo appears only in `tools/go.mod` [proof: in-process; deps: none -- parses committed go.mod files]
-- [ ] Scenario: Site published -- Given the Pages deployment, When the site URL is fetched, Then it returns 200 and the index links the user guide [proof: service:website-host; deps: GitHub Pages provided by the repository, preflight HEAD request on the URL]
+- [ ] Scenario: Six catalogues equal the committed files -- Given the registries of the built binary, When `tools/catalog` regenerates tools, events, configuration, services, commands and persisted types, Then each output equals its committed file byte for byte; adding a fake tool to the registry makes the tools catalogue differ [proof: golden; deps: committed catalogue files under `docs/`]
+- [ ] Scenario: Hugo stays out of the product module -- Given the committed `src/harness/go.mod` and `tools/go.mod`, When the dependency guard reads them and runs `go list -deps ./cmd/dsh`, Then Hugo appears only in `tools/go.mod` and never in the `dsh` dependency list [proof: service:go-toolchain; deps: gate's Go toolchain over the committed modules]
+- [ ] Scenario: Operator guide covers the lifecycle -- Given the built site, When the guide page is rendered, Then it equals its golden and contains the sections install, first start, upgrade, uninstall and runtime prerequisites, and the uninstall section states that the harness home is kept [proof: golden; deps: committed `testdata/site/operator-guide.golden`]
+- [ ] Scenario: First deployment live -- Given the Pages deployment, When the site URL is fetched, Then it returns 200, the index links the operator guide and the catalogues, and the deployed commit equals the recorded one [proof: service:website-host; deps: GitHub Pages provided by the repository, preflight HEAD request on the URL]
 
 ## Stage 9.2: Signed Release Pipeline and Operator Lifecycle
 
 ### Implementation Steps
-- [ ] 46.4 DH-D-BOOT-6 (C159): `release.yml` publishes a GitHub Release with Linux archives, SHA-256 checksums and the Python wheels; the draft acceptance release from 37.6 is deleted after publication (D-5).
-- [ ] 46.5 macOS signing and notarisation: recorded `not run (macos-return-stage)` (D-2, D-4).
-- [ ] 46.6 Windows Authenticode signing in a protected environment holding the certificate; unsigned Windows builds never publish (M4-C-16).
-- [ ] 46.7 guarded runner: batch `46.7` runs `DH-E-ELECTRONBUILDER-2` (install, upgrade, uninstall) on a clean Windows VM; record and set DH-S-46 `built`.
+- [ ] 46.4 DH-D-TOOLCHAIN-6 (C159, DH-ADR-TOOLCHAIN-13, DH-ADR-26, DH-ADR-24): `tools/goreleaser` and `release.yml` publish a GitHub Release with one binary per platform and architecture, SHA-256 checksums, the three module tags on one commit, licence notices and the vulnerability check, plus the Python wheels built by the 37.5 tool from the release commit (D-5); no macOS asset.
+- [ ] Wheel provenance (M4-C-12): before 46.4 is ticked, the release job lists each release wheel's file name and SHA-256 in `evidence/DH-S-46.md` beside the 39.20 acceptance-wheel values, and refuses to publish if any commit after the S39 closure commit touches `src/sdk/python` (37.3, 37.4), the wheel tool (37.5) or the binary lookup (37.6) unless 39.20 has been rerun against a fresh acceptance wheel after that commit; delete the draft acceptance release once 46.4 is ticked.
+- [ ] 46.5 DH-D-ELECTRONBUILDER-1 macOS signing and notarisation: recorded `not run (macos-return-stage)` (D-2, D-4).
+- [ ] 46.6 part of DH-D-ELECTRONBUILDER-1 (DH-ADR-ELECTRONBUILDER-3): Windows Authenticode signing of `dsh.exe` in a protected environment holding the certificate; unsigned Windows builds never publish (M4-C-16).
+- [ ] 46.7 guarded runner: batch `46.7` runs `DH-E-ELECTRONBUILDER-2` on a scratch Windows machine -- the signed binary runs for a standard user; install, reinstall-upgrade and uninstall; uninstall removes the program and leaves the harness home; record the release asset checksums, the signing identity and the harness-home listing before and after, then set DH-S-46 `built`.
+- [ ] Manual check: follow the operator guide word for word on a clean Linux and a clean Windows machine from download to first answer and to uninstall; record every place the guide was wrong (`manual`).
 
 ### Dependencies
-- phase-signed-release-and-known-limits/stage-catalogues-and-documentation-website
+- phase-signed-release-and-known-limits/stage-catalogues-operator-guide-and-documentation-website
 
 ### Test Scenarios
-- [ ] Scenario: Release manifest complete -- Given a dry-run release build, When the manifest is generated, Then it equals its golden listing each archive, its SHA-256 and each wheel, and has no macOS asset [proof: golden; deps: committed `testdata/release/manifest.golden`]
-- [ ] Scenario: Unsigned Windows build cannot publish -- Given a release job whose signing step fails, When the publish step evaluates, Then it exits non-zero and no release is created [proof: in-process; deps: none -- release-step function with a failing signer fake]
-- [ ] Scenario: Signed installer lifecycle on a clean VM -- Given a clean Windows VM, When `DH-E-ELECTRONBUILDER-2` installs, upgrades and uninstalls, Then `Get-AuthenticodeSignature` reports `Valid` and nothing remains after uninstall [proof: service:clean-vm; deps: guarded venue on a fresh Windows VM, `service:signing-identity` in the protected environment]
+- [ ] Scenario: Release manifest complete -- Given a dry-run release build, When the manifest is generated, Then it equals its golden listing each binary per platform and architecture with its SHA-256, the three module tags on one commit, the licence notices, the vulnerability-check result and each wheel, and has no macOS asset [proof: golden; deps: committed `testdata/release/manifest.golden`]
+- [ ] Scenario: Unsigned Windows build cannot publish -- Given a release step whose injected signer returns an error, When the publish step evaluates, Then it returns non-zero and the injected release client records no create call [proof: in-process; deps: none -- release-step function with a failing signer fake and a recording client]
+- [ ] Scenario: Python change after S39 blocks publication -- Given an injected commit list after the S39 closure commit that touches `src/sdk/python/harness/session.py` and no later 39.20 rerun, When the provenance check runs, Then it fails naming step 39.20; with a list touching only the Windows signing config it passes [proof: in-process; deps: none -- commit list and evidence values injected]
+- [ ] Scenario: Wheel provenance recorded -- Given the committed S39 and S46 evidence records, When the provenance check reads them, Then every release wheel has a SHA-256 listed beside the acceptance-wheel SHA-256 for the same platform [proof: golden; deps: committed `evidence/DH-S-39.md` and `evidence/DH-S-46.md`]
+- [ ] Scenario: Signed binary lifecycle keeps the home -- Given a scratch Windows machine with a seeded harness home containing one session, When `DH-E-ELECTRONBUILDER-2` installs, upgrades and uninstalls as a standard user, Then `Get-AuthenticodeSignature` reports `Valid`, `dsh.exe` is gone after uninstall, and the before-and-after listing shows the harness home and its session database unchanged [proof: service:clean-vm; deps: guarded venue on a fresh Windows VM, `service:signing-identity` in the protected environment]
 
 ## Stage 9.3: Known Limit Rows of Tools Sessions and Execution
 
 ### Implementation Steps
-- [ ] 47.1..47.4 write the known-limit rows for tools (6), llm (3), store (5) and views (4) as `trace/fragments/K1.jsonl` entries with page text.
-- [ ] 47.5 and 47.6 write the fs (8) and exec (21) rows.
-- [ ] 47.7 and 47.8 write the sandbox (12) and ptc (8) rows; macOS-only rows name the return stage.
+- [ ] 47.1..47.4 copy the register rows of tools (6), llm (3), store (5) and views (4) from `docs/harness/debt/carried-core.md` into `trace/fragments/K1.jsonl` and page text under `docs/harness/limits/` (C160); for 47.1 confirm the detached tool result says "outcome unknown" and add a local test asserting that text.
+- [ ] 47.5 fs (8) and 47.6 exec (21) rows; confirm the text tools refuse non-UTF-8 with a message saying so, and that the jobs and terminals limit ("they end with the host") appears in `dsh job list` help; add a local test per surface.
+- [ ] 47.7 sandbox (12) and 47.8 ptc (8) rows; confirm `dsh sandbox status` reports `partial` and lists each exposure on the running machine; macOS-only rows name the return stage.
+- [ ] Verify each row against the built product (M4-C-21): run the release-candidate binary on one Linux machine, record one observation per row (run id, command, observed text) in the `evidence/DH-S-47.md` table with page anchor, product surface and asserting test; a row that proves wrong is sent back to its area specification, not edited here.
 
 ### Dependencies
-- _none -- start stage_
+- phase-signed-release-and-known-limits/stage-signed-release-pipeline-and-operator-lifecycle
 
 ### Test Scenarios
 - [ ] Scenario: Row counts per group -- Given `K1.jsonl`, When rows are counted per group for 47.1..47.8, Then the counts are 6, 3, 5, 4, 8, 21, 12, 8 [proof: golden; deps: committed `trace/fragments/K1.jsonl`]
-- [ ] Scenario: Every row cites a source -- Given each row, When validated, Then it has an id, a group, page text and a source reference that resolves in the repo [proof: in-process; deps: none -- reads the committed fragment]
+- [ ] Scenario: Every row cites a resolvable source -- Given the committed fragment and repository tree, When the validator runs, Then every row has an id, a group, page text and a source reference that resolves to an existing heading in `docs/harness/` [proof: golden; deps: committed fragment and docs tree]
+- [ ] Scenario: Product states the limit -- Given a detached fake tool that ignores cancellation and a Latin-1 file in `t.TempDir()`, When the tool is cancelled and `read_file` opens the file, Then the tool result contains "outcome unknown" and the read fails with the UTF-8-only message [proof: service:tempfs; deps: `t.TempDir()` fixture files]
+- [ ] Scenario: Sandbox status shows partial on the running machine -- Given the release candidate on the WSL lane, When `dsh sandbox status` runs, Then it prints `partial` and one line per exposure listed on the 47.7 page [proof: service:linux-wsl; deps: `wsl.sh` lane with bwrap installed]
 
 ## Stage 9.4: Known Limit Rows of Delegation Context and Connectors
 
 ### Implementation Steps
-- [ ] 47.9 and 47.10 write the subagent (26) and jobs (13) rows.
-- [ ] 47.11 write the context (30) rows.
-- [ ] 47.12..47.15 write the mcp (17), docs (3), interaction (16) and host (3) rows.
-- [ ] Add the two D-7 vendor rows: `llm-deepseek-account.4` and the `protocol.ts:245` reasoning-effort row.
+- [ ] 47.9 subagent (26) and 47.10 jobs, schedules, goals and plan mode (13) rows.
+- [ ] 47.11 context, compaction and skills (30) rows.
+- [ ] 47.12 mcp (17), 47.13 documents (3), 47.14 interaction (16) and 47.15 host (3) rows; confirm each document tool reports `unavailable` with the missing program's name and the permissions page names the design.md section 6 gaps present on this machine; add a local test per surface.
+- [ ] D-7 reconciliation (M4-C-24): search the register for `UP-DEBT-limit.packages.llm.llm-deepseek-account.4` (reasoning-effort levels not read from the vendor listing; no effort selector exposed) and `protocol.ts:245` (vendor business error codes surface as the generic provider error); add a row only for an id not already present, and write the reconciled total (178 plus 0, 1 or 2) into `evidence/DH-S-47.md`.
+- [ ] Verify each row against the built product as in 9.3 (M4-C-21), including both D-7 rows: no effort selector in the composer, and a vendor business code returns the generic provider error.
 
 ### Dependencies
-- _none -- start stage_
+- phase-signed-release-and-known-limits/stage-signed-release-pipeline-and-operator-lifecycle
 
 ### Test Scenarios
-- [ ] Scenario: Row counts per group -- Given `K1.jsonl`, When rows are counted for 47.9..47.15, Then the counts are 26, 13, 30, 17, 3, 16, 3 and both D-7 rows are present [proof: golden; deps: committed `trace/fragments/K1.jsonl`]
-- [ ] Scenario: No duplicate ids -- Given all rows from 9.3 and 9.4, When ids are collected, Then no id repeats [proof: in-process; deps: none]
+- [ ] Scenario: Row counts per group -- Given `K1.jsonl`, When rows are counted for 47.9..47.15, Then the counts are 26, 13, 30, 17, 3, 16, 3 [proof: golden; deps: committed `trace/fragments/K1.jsonl`]
+- [ ] Scenario: D-7 rows present once with correct descriptions -- Given the committed fragment and evidence record, When the reconciliation check runs, Then `llm-deepseek-account.4` appears exactly once describing reasoning-effort listing fields, `protocol.ts:245` appears exactly once describing vendor business error codes, no id repeats, and the row count equals the recorded reconciled total [proof: golden; deps: committed `K1.jsonl` and `evidence/DH-S-47.md`]
+- [ ] Scenario: Vendor business code surfaces as the generic error -- Given a fake vendor endpoint on loopback returning HTTP 200 with business code `40001`, When a turn calls the provider, Then the turn ends with the generic provider error and no code-specific text [proof: service:loopback-http; deps: `httptest.Server` fake vendor]
+- [ ] Scenario: Missing program named -- Given a PATH seam without `soffice`, When the document tool runs, Then it reports `unavailable` naming `soffice` [proof: in-process; deps: none -- PATH injected]
 
 ## Stage 9.5: Known Limits Pages Publication
 
 ### Implementation Steps
 - [ ] 47.16 DH-D-TOOLCHAIN-10 (C160): generate the known-limits pages from `K1.jsonl` into the site.
-- [ ] Redeploy GitHub Pages (second deployment) and record the URL in `evidence/DH-S-47.md`.
-- [ ] Run `tools/harness-trace` link check: all 178 rows resolve to a page anchor; set DH-S-47 `built`.
+- [ ] Redeploy GitHub Pages (second deployment, M4-DOD-4/-5) and record the URL and deployed commit in `evidence/DH-S-47.md`.
+- [ ] Run `tools/harness-trace` link check: every row whose stage is DH-S-47 resolves to a page anchor and the resolved count equals the reconciled total recorded in 9.4; complete the exit table (unit id, page, product surface, asserting test, observation run id); manual check of one observed limit per step; set DH-S-47 `built`.
 
 ### Dependencies
-- phase-signed-release-and-known-limits/stage-catalogues-and-documentation-website
+- phase-signed-release-and-known-limits/stage-catalogues-operator-guide-and-documentation-website
+- phase-signed-release-and-known-limits/stage-signed-release-pipeline-and-operator-lifecycle
 - phase-signed-release-and-known-limits/stage-known-limit-rows-of-tools-sessions-and-execution
 - phase-signed-release-and-known-limits/stage-known-limit-rows-of-delegation-context-and-connectors
 
 ### Test Scenarios
-- [ ] Scenario: Every row has a page -- Given `K1.jsonl` and the generated pages, When `harness-trace` link check runs, Then 178 rows resolve and zero are missing [proof: golden; deps: committed fragment and generated pages]
+- [ ] Scenario: Every row has a page -- Given `K1.jsonl`, the generated pages and the recorded reconciled total, When the `harness-trace` link check runs, Then the resolved count equals the recorded total and zero rows are missing; removing one page anchor makes it fail naming that unit id [proof: golden; deps: committed fragment, generated pages and evidence record]
+- [ ] Scenario: Every row was observed -- Given the committed exit table, When the closure check runs, Then each row has a page anchor and an observation run id, and each row with a product surface names an asserting test that exists in the repository [proof: golden; deps: committed `evidence/DH-S-47.md`]
 - [ ] Scenario: Pages live -- Given the redeployed site, When the known-limits index is fetched, Then it returns 200 and lists every group [proof: service:website-host; deps: GitHub Pages, preflight HEAD request]
 
 # Phase 10: UI and Release Candidate Acceptance
