@@ -26,6 +26,7 @@ not run on the evidence commit.
 | Token never persisted (ten calls, closed home) | Windows | local | required | dev workstation, modernc SQLite | `c3b828a8` + test-only diff | passed (`TestShellRunsDshToolThroughTheEndpoint`: every column of every row of every table, read back through SQLite after close, plus every home file and log line; see note 2) | |
 | Script-calling prompt contract stable | any | local | required | dev workstation | `c3b828a8` | passed (`internal/program` golden) | |
 | All rows | Linux (WSL) | local lane | required | | | not run (lanes start on the evidence commit only) | |
+| All rows | macOS | | required | | | not run (macos-return-stage) | |
 
 Note 1 (TC-10). The plan's wording names `read_file --arg path=a.txt`; the release tool is `read` with
 argument `file_path`, so the script runs `dsh tool call read --arg file_path=note.txt --text` and then
@@ -45,7 +46,6 @@ returns it, so a value split across overflow pages is seen whole. The scan must 
 file's name in some row, or it fails as vacuous. Injecting that name into the token set makes it report
 `table events column data holds a token` (checked once). The raw file scan stays for the journal and
 spill files.
-| All rows | macOS | | required | | | not run (macos-return-stage) | |
 
 ## Owner defaults (M4-C-10)
 
