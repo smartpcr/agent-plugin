@@ -134,6 +134,7 @@ func (e *Executor) Resolve(req Request) (Request, error) {
 	}
 	req.Description = strings.TrimSpace(req.Description)
 	req.Env = slices.Clone(req.Env)
+	req.Mask = slices.DeleteFunc(slices.Clone(req.Mask), func(s string) bool { return s == "" })
 	return req, nil
 }
 
@@ -171,6 +172,7 @@ func (e *Executor) Start(ctx context.Context, req Request) (*Execution, error) {
 			SpillOwner: r.Owner,
 			SpillName:  string(r.Shell) + "-" + name + ".txt",
 			SpillBytes: e.limits.SpillBytes,
+			Mask:       r.Mask,
 		})
 	}
 	x.stdout, x.stderr = collect("stdout"), collect("stderr")
@@ -192,6 +194,7 @@ func (e *Executor) Start(ctx context.Context, req Request) (*Execution, error) {
 		Stdout: x.stdout,
 		Stderr: x.stderr,
 		Grace:  e.limits.Grace,
+		Stop:   subprocess.StopPlan{Revoke: r.Revoke},
 		Drain:  e.limits.Drain,
 		Launch: plan,
 		Limits: e.limits.Resources.Spec(),

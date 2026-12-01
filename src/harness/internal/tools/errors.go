@@ -61,6 +61,21 @@ const (
 	// failed answerer, a set timeout, a stopping host) or the approval could not
 	// be audited; no means no (SP-7).
 	CodeApprovalUnavailable Code = "approval/unavailable"
+
+	// CodeTokenRejected: a tool-endpoint request whose call token is unknown or
+	// was revoked; it never reaches stage 0.
+	CodeTokenRejected Code = "tools/token-rejected"
+	// CodeEndpointUnavailable: the tool endpoint cannot be reached, or the call
+	// cannot host scripts.
+	CodeEndpointUnavailable Code = "tools/endpoint-unavailable"
+	// CodeLimit: a bound of the tool endpoint refused one nested call; the
+	// script may go on.
+	CodeLimit Code = "tools/limit"
+	// CodeUnknownTool: a tool-endpoint request names no script-reachable tool of
+	// the outer call's step view.
+	CodeUnknownTool Code = "tools/unknown-tool"
+	// CodeBadRequest: a tool-endpoint request that is not one the endpoint takes.
+	CodeBadRequest Code = "tools/bad-request"
 )
 
 // Error carries a Code, the tool it concerns and, for schema failures, every

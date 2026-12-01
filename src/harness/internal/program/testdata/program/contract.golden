@@ -1,0 +1,63 @@
+# Calling tools from a script
+
+A script you start with `bash` or `pwsh` in this turn can call your tools with the `dsh tool` command:
+
+```
+dsh tool list [--json]
+dsh tool describe <name> [--json]
+dsh tool call <name> [--arg field=value]... [--arg field:=json]... [--args json | --args-file file | --args -] [--text | --envelope | --pick json-pointer [--lines]]
+dsh tool pick <json-pointer> [--file path] [--lines]
+```
+
+- `dsh tool list` prints the tools a script may call and `dsh tool describe <name>` one tool's input schema; read them before calling a tool you have not used.
+- Pass arguments with `--arg field=value` (a string) and `--arg field:=json` (a number, boolean, array or object), or a whole document with `--args-file <file>` or `--args -` (standard input). Never build JSON by joining strings: quoting breaks on the first odd value.
+- `dsh tool call` prints the result's JSON value; `--text` prints what you would read, `--pick /a/0` one value (a string prints raw) and `--lines` an array one element per line.
+- `dsh tool pick <json-pointer> --file "$DSH_WORKFLOW_ARGS"` reads one value of a JSON document, such as a workflow's arguments.
+
+Exit statuses:
+
+- 0: ok: the result was printed
+- 1: the tool ran and failed
+- 3: denied by a check or a person: do not retry it
+- 4: no endpoint or token here, the token was revoked, or the tool is not reachable from a script
+- 5: invalid call: unknown tool, bad arguments, or a bad pointer
+- 6: too many calls in flight: wait, then try again
+- 7: a bound or a time limit was reached
+- 8: cancelled: the turn or the hosting call ended
+
+A denied call (3) was refused on purpose: do not retry it in a loop; report it or choose another way.
+
+Every call is checked like your own calls, may wait for a person to approve it, and is logged.
+
+Bounds per hosting call:
+
+- at most 200 calls in all, 120 per minute, 4 running at once and 16 waiting;
+- at most 1048576 bytes of result value per call;
+- at most 8 open connections, and 5m0s per request.
+
+Only what the script prints comes back to you, cut to the hosting tool's output bound; the results of the calls it makes do not. Print only what you need.
+
+`dsh tool` works only inside a script a hosting tool started in this turn: not in a background job, not on a remote host, and not after the hosting call ends (status 4). Nothing is kept between scripts except files.
+
+Tools a script may call: glob, grep, read.
+
+Example (bash):
+
+```bash
+dsh tool describe grep
+files=$(dsh tool call grep --arg pattern=TODO --arg include='*.go' --arg output=files --text)
+status=$?
+if [ "$status" -eq 3 ]; then echo "grep was denied; not retrying"; exit 3; fi
+[ "$status" -eq 0 ] || exit "$status"
+printf '%s\n' "$files" | head -n 20
+```
+
+Example (pwsh):
+
+```pwsh
+dsh tool describe grep
+$files = dsh tool call grep --arg pattern=TODO --arg include='*.go' --arg output=files --text
+if ($LASTEXITCODE -eq 3) { Write-Output 'grep was denied; not retrying'; exit 3 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$files | Select-Object -First 20
+```

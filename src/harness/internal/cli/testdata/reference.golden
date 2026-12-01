@@ -19,6 +19,7 @@ Commands:
   completion  Print a shell completion script
   secret      Manage the stored secrets
   sandbox     Show how commands are confined on this machine
+  tool        Call a tool from a script through the tool endpoint
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
   crash       Print the path of the newest crash report
@@ -187,6 +188,112 @@ Options:
   -h, --help  Show this help
 ```
 
+## dsh tool
+
+```text
+Usage: dsh tool [options] <command>...
+
+Call a tool from a script through the tool endpoint
+
+Commands:
+  call      Call one tool and print its result
+  list      List the tools a script may call
+  describe  Print one tool's description and input schema
+  pick      Print one value of a JSON document
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh tool call
+
+```text
+Usage: dsh tool call [options] <name>
+
+Call one tool and print its result
+
+Builds the argument object from --args, --args-file or --args - (standard
+input), then each --arg in order: field=value is a string, field:=json a typed
+value. Prints the result's JSON value, or --text, --envelope or --pick.
+Statuses: 0 ok, 1 the tool failed, 3 denied (do not retry), 4 unavailable,
+5 invalid call, 6 busy, 7 limit, 8 cancelled. Works only inside a script a hosting tool started in this turn: it reads
+DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN and exits 4 without them.
+
+Arguments:
+  name  The tool's name
+
+Options:
+      --args <json>          The argument document; - reads standard input
+      --args-file <file>     Read the argument document from a file
+      --arg <field=value>    Set one field: field=value (a string) or field:=json (repeatable)
+      --text                 Print the text the model would read
+      --envelope             Print the whole reply
+      --pick <json-pointer>  Print one value of the result; a string prints raw
+      --lines                With --pick: print an array one element per line
+      --attach               Ask for the result's images; this endpoint refuses it (status 5)
+  -h, --help                 Show this help
+
+Examples:
+  dsh tool call read_file --arg path=a.txt --pick /text
+  dsh tool call grep --arg pattern=TODO --arg limit:=20
+```
+
+## dsh tool list
+
+```text
+Usage: dsh tool list [options]
+
+List the tools a script may call
+
+Works only inside a script a hosting tool started in this turn: it reads
+DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN and exits 4 without them.
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+```
+
+## dsh tool describe
+
+```text
+Usage: dsh tool describe [options] <name>
+
+Print one tool's description and input schema
+
+Works only inside a script a hosting tool started in this turn: it reads
+DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN and exits 4 without them.
+
+Arguments:
+  name  The tool's name
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+```
+
+## dsh tool pick
+
+```text
+Usage: dsh tool pick [options] <json-pointer>
+
+Print one value of a JSON document
+
+Reads one JSON document from --file or standard input and prints the value
+at the JSON pointer (RFC 6901); a string prints raw. Exits 5 when there is no
+such value or the input is not JSON.
+
+Arguments:
+  json-pointer  The value to print, such as /items/0
+
+Options:
+      --file <path>  Read the document from a file
+      --lines        Print an array one element per line
+  -h, --help         Show this help
+
+Examples:
+  dsh tool pick /phase --file "$DSH_WORKFLOW_ARGS"
+```
+
 ## dsh config
 
 ```text
@@ -322,4 +429,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `sandbox`, `sandbox-launch`, `secret`, `ssh-helper`, `status`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `sandbox`, `sandbox-launch`, `secret`, `ssh-helper`, `status`, `tool`, `version`.

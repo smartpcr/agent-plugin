@@ -177,6 +177,38 @@ func TestCollectorSpillCap(t *testing.T) {
 	}
 }
 
+// A masked value never reaches the ring or the spill, written whole or split
+// at any byte across writes; a part of it that never completes is kept as is.
+//
+//dsh:test DH-T-TOOLS-10
+func TestCollectorMasksValuesAcrossWrites(t *testing.T) {
+	const tok = "tok-0123456789abcdef"
+	for cut := 0; cut <= len(tok); cut++ {
+		store, l := newSpillStore(t)
+		c := subprocess.NewCollector(subprocess.CollectOptions{TailBytes: 32, Spill: store, SpillOwner: spillOwner, Mask: []string{tok}})
+		for _, w := range []string{"head " + tok[:cut], tok[cut:] + " mid " + strings.Repeat("x", 40), " " + tok + tok, " end tok-01"} {
+			if _, err := c.Write([]byte(w)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		col := c.Collected()
+		if col.Spill == nil {
+			t.Fatalf("cut %d: no spill", cut)
+		}
+		data, err := os.ReadFile(filepath.Join(l.Spill(), filepath.FromSlash(col.Spill.Path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "head [masked] mid " + strings.Repeat("x", 40) + " [masked][masked] end tok-01"
+		if string(data) != want || !strings.HasSuffix(want, string(col.Tail)) || col.Written != int64(len(want)) {
+			t.Fatalf("cut %d: spill %q tail %q written %d; want %q", cut, data, col.Tail, col.Written, want)
+		}
+	}
+}
+
 // failingStore refuses every file.
 type failingStore struct{ spill.Store }
 

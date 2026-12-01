@@ -133,3 +133,11 @@
   reason: >-
     Saved default model over the home database, provided under
     storage.default-model; only a layer inserts it.
+# The script-calling mode (C111, DH-D-PTC-1): a preset child that lets the shell
+# tools mint a call token and adds the program prompt section. Script calling is
+# off by default, so no shipped preset names it; a layer adds it to a preset.
+- name: program.mode
+  owner: A11
+  reason: >-
+    Script-calling mode of a preset (AllowScriptCalls for its hosting tools and
+    the program section); off by default, so only a layer adds it to a preset.

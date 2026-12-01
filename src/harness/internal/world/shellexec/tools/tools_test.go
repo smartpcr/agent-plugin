@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -25,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	spilllocal "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -46,7 +50,7 @@ func TestMain(m *testing.M) {
 	if code, ok := launch.ServeIfAsked(os.Args[1:], os.Stderr); ok {
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	os.Exit(dshbin.Run(m))
 }
 
 // dirs is every session's working directory.
@@ -92,11 +96,14 @@ func builder() shellexec.Environment {
 // rig is the real tool pipeline with the shell tools mounted, and a SQLite
 // session log in a temp home.
 type rig struct {
-	t    *testing.T
-	root *cordis.Context
-	svc  htools.Service
-	st   *sqlite.Store
-	n    int
+	t       *testing.T
+	root    *cordis.Context
+	svc     htools.Service
+	st      *sqlite.Store
+	logs    *cordis.MemoryExporter
+	handles []session.Handle
+	last    []string // the last run's session events, each "type raw"
+	n       int
 }
 
 func newRig(t *testing.T, shells *shellexec.Registry, mode sandbox.Mode) *rig {
@@ -110,9 +117,20 @@ func newRig(t *testing.T, shells *shellexec.Registry, mode sandbox.Mode) *rig {
 // newRigMounted is newRig with the tools registered by mount.
 func newRigMounted(t *testing.T, shells *shellexec.Registry, mode sandbox.Mode, mount func(*cordis.Context, htools.Service, shelltools.Deps) error) *rig {
 	t.Helper()
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	return newRigAt(t, l, shells, mode, mount)
+}
+
+// newRigAt is newRigMounted with its session store in the home l.
+func newRigAt(t *testing.T, l home.Layout, shells *shellexec.Registry, mode sandbox.Mode, mount func(*cordis.Context, htools.Service, shelltools.Deps) error) *rig {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
-	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	logs := &cordis.MemoryExporter{}
+	root.Loggers().AddExporter(logs)
 	t.Cleanup(root.Dispose)
 	f, err := root.Use(scope.Component, cordis.None{})
 	if err == nil {
@@ -134,10 +152,6 @@ func newRigMounted(t *testing.T, shells *shellexec.Registry, mode sandbox.Mode, 
 		t.Fatal(err)
 	}
 	svc := core.NewWith(root, tab, core.Config{Checkpoint: checkpoint.Default{}})
-	l := home.New(t.TempDir())
-	if err := home.Ensure(l); err != nil {
-		t.Fatal(err)
-	}
 	st, err := sqlite.OpenHome(bg, l)
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +162,7 @@ func newRigMounted(t *testing.T, shells *shellexec.Registry, mode sandbox.Mode, 
 	if err := mount(root, svc, deps); err != nil {
 		t.Fatal(err)
 	}
-	return &rig{t: t, root: root, svc: svc, st: st}
+	return &rig{t: t, root: root, svc: svc, st: st, logs: logs}
 }
 
 // run executes one call in a new session step and returns its result and the
@@ -179,6 +193,10 @@ func (r *rig) run(name string, args map[string]any) (htools.Result, string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.last = r.last[:0]
+	for _, ev := range evs {
+		r.last = append(r.last, ev.Type()+" "+ev.Raw())
+	}
 	for _, ev := range evs {
 		if ev.Type() == "tool/result" {
 			return res.Results[0], ev.Raw()
@@ -195,6 +213,7 @@ func (r *rig) openStep(id session.ID, c htools.CallRequest) session.Handle {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = h.Close(context.Background()) })
+	r.handles = append(r.handles, h)
 	user, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("go"))
 	if err != nil {
 		r.t.Fatal(err)
@@ -571,19 +590,47 @@ type fakeTree struct {
 	owner subprocess.Owner
 	lim   subprocess.LimitsReport
 	specs []subprocess.Spec
+	// write, when set, replaces the "hi" the command prints.
+	write func(stdout, stderr io.Writer)
+	// settle, when set, makes the command run until its run context ends;
+	// it then runs the stop plan's revoke rung, calls settle while the command
+	// is still running, and exits.
+	settle func()
 }
 
-func (f *fakeTree) start(_ context.Context, s subprocess.Spec) (shellexec.Process, error) {
+func (f *fakeTree) start(ctx context.Context, s subprocess.Spec) (shellexec.Process, error) {
 	f.specs = append(f.specs, s)
-	return &fakeProc{tree: f, spec: s}, nil
+	return &fakeProc{tree: f, spec: s, ctx: ctx}, nil
 }
 
 type fakeProc struct {
 	tree *fakeTree
 	spec subprocess.Spec
+	ctx  context.Context
 }
 
 func (p *fakeProc) Wait() error {
+	// Like subprocess.Start, the streams are closed once drained, which
+	// makes a spill reference valid.
+	defer func() {
+		for _, w := range []io.Writer{p.spec.Stdout, p.spec.Stderr} {
+			if c, ok := w.(io.Closer); ok {
+				_ = c.Close()
+			}
+		}
+	}()
+	if p.tree.settle != nil {
+		<-p.ctx.Done()
+		if p.spec.Stop.Revoke != nil {
+			_ = p.spec.Stop.Revoke(context.Background())
+		}
+		p.tree.settle()
+		return nil
+	}
+	if p.tree.write != nil {
+		p.tree.write(p.spec.Stdout, p.spec.Stderr)
+		return nil
+	}
 	_, _ = p.spec.Stdout.Write([]byte("hi\n"))
 	return nil
 }
@@ -756,5 +803,170 @@ func TestRealOwnerRungOnTheGateHost(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Fatalf("the logged result lacks %s: %s", want, logged)
 		}
+	}
+}
+
+type fakeLease struct{ revoked *atomic.Int32 }
+
+func (fakeLease) Env() []string {
+	return []string{"DSH_TOOL_ENDPOINT=/run/dsh/ep.sock", "DSH_TOOL_TOKEN=tok-under-test"}
+}
+func (l fakeLease) Revoke() { l.revoked.Add(1) }
+
+type fakeHost struct{ opened, revoked atomic.Int32 }
+
+func (h *fakeHost) Open(htools.ScriptGrant) (htools.ScriptLease, error) {
+	h.opened.Add(1)
+	return fakeLease{&h.revoked}, nil
+}
+func (*fakeHost) Limits() htools.ScriptLimits { return htools.ScriptLimits{} }
+func (*fakeHost) Dir() string                 { return "/run/dsh" }
+
+// scriptRig is a rig whose bash executor starts tree, with a spill store of
+// its own under a ring of ring bytes, and whose script host is a fakeHost;
+// allow says whether script calls are allowed for the bash tool.
+func scriptRig(t *testing.T, tree *fakeTree, allow bool, ring int) (*rig, *fakeHost, home.Layout) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spilllocal.New(l, spilllocal.DefaultConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := bash.New(bash.Config{Path: exe, TailBytes: ring}, shellexec.LocalHost(os.Environ()),
+		shellexec.Options{Sandbox: localSandbox(t), Env: builder(), Spill: sp, Start: tree.start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := shellexec.NewRegistry()
+	if _, err := reg.Register(e); err != nil {
+		t.Fatal(err)
+	}
+	host := &fakeHost{}
+	r := newRigMounted(t, reg, sandbox.DangerFullAccess, func(root *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
+		if _, err := shelltools.Mount(root, svc, deps, shelltools.OneShotConfig{}); err != nil {
+			return err
+		}
+		if _, err := svc.SetScriptHost(root, "test", host); err != nil {
+			return err
+		}
+		if allow {
+			_, err := svc.AllowScriptCalls(root, shelltools.BashName)
+			return err
+		}
+		return nil
+	})
+	return r, host, l
+}
+
+// TestShellHandsScriptEnvironment (DH-D-PTC-1, DH-D-TOOLS-4): a shell is a
+// hosting tool; when script calling is allowed for it, its command's
+// environment carries exactly the call's DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN,
+// and the token is revoked when the call ends. Not allowed, neither is set.
+func TestShellHandsScriptEnvironment(t *testing.T) {
+	for _, allow := range []bool{true, false} {
+		tree := &fakeTree{}
+		r, host, _ := scriptRig(t, tree, allow, 0)
+		got, _ := r.run(shelltools.BashName, map[string]any{"command": "echo hi"})
+		if got.IsError {
+			t.Fatalf("allow=%v: %s", allow, got.Text)
+		}
+		if len(tree.specs) != 1 {
+			t.Fatalf("allow=%v: %d specs", allow, len(tree.specs))
+		}
+		env := tree.specs[0].Env
+		ep, tok := env.Get("DSH_TOOL_ENDPOINT"), env.Get("DSH_TOOL_TOKEN")
+		if allow && (ep != "/run/dsh/ep.sock" || tok != "tok-under-test" || host.opened.Load() != 1 || host.revoked.Load() != 1) {
+			t.Errorf("allowed: endpoint %q token %q opened %d revoked %d", ep, tok, host.opened.Load(), host.revoked.Load())
+		}
+		if !allow && (env.Has("DSH_TOOL_ENDPOINT") || env.Has("DSH_TOOL_TOKEN") || host.opened.Load() != 0) {
+			t.Errorf("not allowed: endpoint %q token %q opened %d", ep, tok, host.opened.Load())
+		}
+		if strings.Contains(got.Text, "tok-under-test") {
+			t.Error("the result's text carries the token")
+		}
+	}
+}
+
+// TestShellMasksTheTokenInCapturedOutput (DH-ADR-TOOLS-6): a command that
+// prints its DSH_TOOL_TOKEN, whole or split across writes, on stdout and
+// stderr, past its ring, leaves the value in neither the result, the logged
+// tool/result nor the spill files; the masked text stands in its place.
+//
+//dsh:test DH-T-TOOLS-10
+func TestShellMasksTheTokenInCapturedOutput(t *testing.T) {
+	const tok = "tok-under-test"
+	tree := &fakeTree{write: func(stdout, stderr io.Writer) {
+		for _, w := range []string{"t=" + tok[:5], tok[5:] + "\n", strings.Repeat("x", 200), "\n" + tok + "\n"} {
+			_, _ = stdout.Write([]byte(w))
+		}
+		_, _ = stderr.Write([]byte("err " + tok[:1]))
+		_, _ = stderr.Write([]byte(tok[1:] + "\n"))
+	}}
+	r, _, l := scriptRig(t, tree, true, 64)
+	got, logged := r.run(shelltools.BashName, map[string]any{"command": "env"})
+	out, ok := got.Value.(shelltools.Result)
+	if got.IsError || !ok {
+		t.Fatalf("result = %+v", got)
+	}
+	if out.Stdout.Spill == nil || !strings.Contains(out.Stdout.Tail, subprocess.MaskText) || !strings.Contains(out.Stderr.Tail, subprocess.MaskText) {
+		t.Fatalf("stdout %+v stderr %+v: want a spilled stdout and both tails masked", out.Stdout, out.Stderr)
+	}
+	for what, s := range map[string]string{"result text": got.Text, "logged result": logged, "stdout tail": out.Stdout.Tail, "stderr tail": out.Stderr.Tail} {
+		if strings.Contains(s, tok) {
+			t.Errorf("the %s carries the token: %s", what, s)
+		}
+	}
+	spilled := 0
+	err := filepath.WalkDir(l.Spill(), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		spilled++
+		if strings.Contains(string(b), tok) || !strings.Contains(string(b), subprocess.MaskText) {
+			t.Errorf("spill %s: %q", p, b)
+		}
+		return nil
+	})
+	if err != nil || spilled == 0 {
+		t.Fatalf("spill walk: %d files, %v", spilled, err)
+	}
+}
+
+// TestShellStopRevokesTheTokenFirst (DH-ADR-TOOLS-6, DH-T-TOOLS-12): when a
+// hosting shell's timeout stops it, the token is revoked by the stop ladder's
+// first rung, while the command is still settling, not only when the call
+// returns.
+//
+//dsh:test DH-T-TOOLS-12
+func TestShellStopRevokesTheTokenFirst(t *testing.T) {
+	var host *fakeHost
+	revokedWhileRunning := int32(-1)
+	tree := &fakeTree{settle: func() {
+		revokedWhileRunning = host.revoked.Load()
+		time.Sleep(50 * time.Millisecond)
+	}}
+	r, h, _ := scriptRig(t, tree, true, 0)
+	host = h
+	got, _ := r.run(shelltools.BashName, map[string]any{"command": "sleep 60", "timeout": 100})
+	out, ok := got.Value.(shelltools.Result)
+	if !ok || out.Outcome != string(shellexec.TimedOut) {
+		t.Fatalf("result = %+v; want timed out", got)
+	}
+	if tree.specs[0].Stop.Revoke == nil {
+		t.Fatal("the hosting shell's stop plan has no revoke rung")
+	}
+	if revokedWhileRunning != 1 || host.revoked.Load() != 1 {
+		t.Fatalf("revoked %d times while the command settled, %d in all; want 1 and 1", revokedWhileRunning, host.revoked.Load())
 	}
 }

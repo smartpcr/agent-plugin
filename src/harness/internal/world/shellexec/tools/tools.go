@@ -23,7 +23,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -316,6 +319,7 @@ func (s *shell) declare() *htools.Declaration {
 		Grace:           min(ladder, htools.MaxGrace),
 		BoundsOwnOutput: true,
 		Effects:         []htools.Effect{htools.EffectFiles, htools.EffectProcess, htools.EffectNetwork},
+		HostsScripts:    htools.HostsCall,
 	})
 }
 
@@ -360,9 +364,27 @@ func (s *shell) run(ctx context.Context, in In, run htools.Run) (Result, error) 
 			return Result{}, err
 		}
 	}
+	// The script environment (DSH_TOOL_ENDPOINT, DSH_TOOL_TOKEN) exists only when
+	// a mounted program.mode names this shell for a root call; otherwise the
+	// command runs without it and `dsh tool` exits 4.
+	scriptEnv, _ := run.ScriptEnv()
+	if len(scriptEnv) > 0 {
+		scriptEnv = withSelfOnPath(scriptEnv)
+	}
+	var mask []string
+	var revoke func(context.Context) error
+	for _, kv := range scriptEnv {
+		if v, ok := strings.CutPrefix(kv, htools.EnvToken+"="); ok {
+			mask = append(mask, v)
+			revoke = func(context.Context) error { run.RevokeScriptEnv(); return nil }
+		}
+	}
 	x, err := e.Start(ctx, shellexec.Request{
 		Shell:       s.dialect,
 		Command:     in.Command,
+		Env:         scriptEnv,
+		Mask:        mask,
+		Revoke:      revoke,
 		Dir:         dir,
 		Timeout:     budget(in.Timeout, e.Limits()),
 		Description: in.Description,
@@ -387,6 +409,24 @@ func (s *shell) run(ctx context.Context, in In, run htools.Run) (Result, error) 
 		return Result{}, o.Err
 	}
 	return s.result(x.Request(), x.Program(), pol, o, e.Limits().TailBytes), nil
+}
+
+// withSelfOnPath adds to a hosting command's script environment a PATH whose
+// first entry is the running dsh binary's directory, so the script's `dsh
+// tool` runs this dsh even where dsh is not otherwise on PATH (DH-D-TOOLS-4,
+// DH-D-EXEC-4). It is an entry like the others, so the environment builder
+// still drops any secret name; when the executable cannot be found, env is
+// returned unchanged.
+func withSelfOnPath(env []string) []string {
+	exe, err := os.Executable()
+	if err != nil {
+		return env
+	}
+	path := filepath.Dir(exe)
+	if host := os.Getenv("PATH"); host != "" {
+		path += string(os.PathListSeparator) + host
+	}
+	return append(slices.Clone(env), "PATH="+path)
 }
 
 // policy is the call's sandbox policy: the session's, or, when the call sets
