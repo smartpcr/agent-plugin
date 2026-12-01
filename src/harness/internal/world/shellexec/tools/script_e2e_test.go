@@ -3,6 +3,7 @@ package tools_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	spilllocal "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
@@ -90,6 +92,85 @@ func hostShell(t *testing.T, l home.Layout) (*shellexec.Executor, string, func(a
 			q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 		}
 		return strings.Join(q, " ")
+	}
+}
+
+// scanRows reopens the closed home's database and reads every column of every
+// row of every table as SQLite returns it, so a value stored across overflow
+// pages is seen whole; no value may hold a token. A row must hold seen (a
+// value the session did log) or the scan proves nothing.
+func scanRows(t *testing.T, l home.Layout, tokens map[string]bool, seen string) {
+	t.Helper()
+	st, err := sqlite.OpenHome(bg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close(bg) }()
+	rows, found := 0, false
+	err = st.ReadTx(bg, func(tx *sql.Tx) error {
+		var tables []string
+		q, err := tx.Query(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+		if err != nil {
+			return err
+		}
+		for q.Next() {
+			var n string
+			if err := q.Scan(&n); err != nil {
+				return err
+			}
+			tables = append(tables, n)
+		}
+		if err := q.Close(); err != nil {
+			return err
+		}
+		for _, tab := range tables {
+			q, err := tx.Query(`SELECT * FROM "` + strings.ReplaceAll(tab, `"`, `""`) + `"`)
+			if err != nil {
+				return err
+			}
+			cols, err := q.Columns()
+			if err != nil {
+				return err
+			}
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			for q.Next() {
+				if err := q.Scan(ptrs...); err != nil {
+					return err
+				}
+				rows++
+				for i, v := range vals {
+					var s string
+					switch v := v.(type) {
+					case []byte:
+						s = string(v)
+					case string:
+						s = v
+					default:
+						continue
+					}
+					found = found || strings.Contains(s, seen)
+					for tok := range tokens {
+						if strings.Contains(s, tok) {
+							t.Errorf("table %s column %s holds a token", tab, cols[i])
+						}
+					}
+				}
+			}
+			if err := q.Close(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows == 0 || !found {
+		t.Fatalf("row scan: %d rows, %q found %v; the scan read nothing the session wrote", rows, seen, found)
 	}
 }
 
@@ -234,6 +315,7 @@ func TestShellRunsDshToolThroughTheEndpoint(t *testing.T) {
 	if _, err := os.Stat(l.DB()); err != nil {
 		t.Fatalf("the session database was not scanned: %v", err)
 	}
+	scanRows(t, l, tokens, filepath.Base(file))
 	for _, m := range r.logs.Messages() {
 		line := m.Name + " " + m.Text
 		if m.Err != nil {
