@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,10 +13,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
@@ -23,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -231,5 +235,91 @@ func TestRetentionItemRunsOneRoundPerHome(t *testing.T) {
 	defer mu.Unlock()
 	if ran[0]+ran[1] != 1 {
 		t.Fatalf("rounds per instance = %v, want one round in all", ran)
+	}
+}
+
+// DH-D-STORAGE-9: a durable draft names its uploads whether or not storage.db
+// is mounted. storage.retention reads the drafts from the session store's own
+// database: past the grace period it collects the unreferenced upload and
+// keeps the one an earlier session's draft lists. With no database for the
+// drafts at all it refuses to load instead of collecting without them.
+func TestRetentionItemKeepsDraftedUploadsWithoutStorageDB(t *testing.T) {
+	first := retentionFirst
+	retentionFirst = 10 * time.Millisecond
+	t.Cleanup(func() { retentionFirst = first })
+	ctx := t.Context()
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	st, err := sqlite.Open(ctx, filepath.Join(l.Root(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close(context.Background()) })
+	bs, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	as, err := attachments.New(bs, attachments.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for i, body := range []string{"drafted upload", "dropped upload"} {
+		fr, err := as.SaveFile(ctx, "f.txt", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			drafts, err := composer.Open(ctx, st)
+			if err == nil {
+				_, err = drafts.Attach(ctx, access.Principal{Kind: "owner", ID: "me"}, "s1", composer.Attachment{Ref: fr.Ref.String(), Name: "f.txt"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		path, _ := bs.Path(fr.Ref)
+		old := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	mount := func(s store.Store) (*cordis.Context, error) {
+		root := cordis.New()
+		root.Loggers().ClearExporters()
+		root.Loggers().AddExporter(&cordis.MemoryExporter{})
+		t.Cleanup(root.Dispose)
+		if _, err := home.Key.Provide(root, l); err != nil {
+			t.Fatal(err)
+		}
+		session.StoreKey.Provide(root, s)
+		f, err := root.Use(retentionStore, RetentionConfig{})
+		if err == nil {
+			err = f.Wait()
+		}
+		return root, err
+	}
+	if _, err := mount(struct {
+		store.Store
+		retentionDuty
+	}{st, st}); err == nil || !strings.Contains(err.Error(), "drafts") {
+		t.Fatalf("storage.retention without a drafts database loaded (%v), want a refusal", err)
+	}
+	if _, err := mount(st); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(paths[1]); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no retention round removed the unreferenced upload")
+		}
+	}
+	if _, err := os.Stat(paths[0]); err != nil {
+		t.Fatalf("the drafted upload was collected without storage.db: %v", err)
 	}
 }

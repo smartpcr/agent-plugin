@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -36,8 +37,19 @@ type mounted struct {
 	step        int
 }
 
-func mount(t *testing.T, cfg tools.Config) *mounted {
+// mountOpts varies what else the tree provides: noDB leaves storage.db
+// unmounted; opaque hides that the session store is a database.
+type mountOpts struct{ noDB, opaque bool }
+
+// opaqueStore is a session store that is no kv.DB.
+type opaqueStore struct{ store.Store }
+
+func mount(t *testing.T, cfg tools.Config, opts ...mountOpts) *mounted {
 	t.Helper()
+	var o mountOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
@@ -63,8 +75,14 @@ func mount(t *testing.T, cfg tools.Config) *mounted {
 			t.Fatal(err)
 		}
 	}
-	session.StoreKey.Provide(root, store.Store(st))
-	kv.DBKey.Provide(root, kv.DB(st))
+	if o.opaque {
+		session.StoreKey.Provide(root, store.Store(opaqueStore{st}))
+	} else {
+		session.StoreKey.Provide(root, store.Store(st))
+	}
+	if !o.noDB {
+		kv.DBKey.Provide(root, kv.DB(st))
+	}
 	svc := core.NewWith(root, scope.NewTable(root), core.Config{})
 	htools.Key.Provide(root, svc)
 	f, err := root.Use(tools.Component, cfg)
@@ -104,6 +122,16 @@ func mount(t *testing.T, cfg tools.Config) *mounted {
 // a turn does, and returns the result's text.
 func (m *mounted) call(t *testing.T, as agent.Ref, name, args string) string {
 	t.Helper()
+	text, failed := m.try(t, as, name, args)
+	if failed {
+		t.Fatalf("%s: %s", name, text)
+	}
+	return text
+}
+
+// try is call reporting whether the result is an error.
+func (m *mounted) try(t *testing.T, as agent.Ref, name, args string) (string, bool) {
+	t.Helper()
 	user, err := vocab.RestoreMessage(fmt.Sprintf("u-%s", name), vocab.RoleUser, nil, vocab.TextBlock("list"))
 	if err != nil {
 		t.Fatal(err)
@@ -137,10 +165,7 @@ func (m *mounted) call(t *testing.T, as agent.Ref, name, args string) string {
 		t.Fatal(err)
 	}
 	r := res.Results[0]
-	if r.IsError {
-		t.Fatalf("%s: %s", name, r.Text)
-	}
-	return r.Text
+	return r.Text, r.IsError
 }
 
 func (m *mounted) append(t *testing.T, mks ...func() (event.Draft, error)) {
@@ -237,6 +262,37 @@ func TestSessionToolsComponent(t *testing.T) {
 	for _, name := range []string{tools.ListSession, tools.ListWorkspace} {
 		if _, ok := v.Lookup(name); ok {
 			t.Fatalf("%s still registered after the component was unloaded", name)
+		}
+	}
+}
+
+// DH-T-VIEW-14: the scope does not depend on storage.db being mounted. Without
+// it the tools read the workspace rows of the session store's own database;
+// a store that is no database, with no storage.db, refuses every call instead
+// of listing the home's sessions as ungrouped and unarchived.
+func TestSessionToolsScopeWithoutStorageDB(t *testing.T) {
+	m := mount(t, tools.Config{}, mountOpts{noDB: true})
+	for _, c := range []struct{ as, args, want string }{
+		{"me", `{"include_blank":true}`, "[a1 me]"},
+		{"me", `{"include_blank":true,"archived":true}`, "[]"},
+		{"b1", `{"include_blank":true}`, "[b1]"},
+		{"loose", `{"include_blank":true}`, "[loose]"},
+	} {
+		if got := listed(t, m.call(t, agent.Ref{Session: session.ID(c.as)}, tools.ListSession, c.args)); fmt.Sprint(got) != c.want {
+			t.Fatalf("list_session %s as %q without storage.db = %v, want %s", c.args, c.as, got, c.want)
+		}
+	}
+	if got := workspaces(t, m.call(t, agent.Ref{Session: "b1"}, tools.ListWorkspace, `{}`)); fmt.Sprint(got) != "["+m.beta.ID+"]" {
+		t.Fatalf("list_workspace as b1 without storage.db = %v", got)
+	}
+
+	for _, cfg := range []tools.Config{{}, {AllWorkspaces: true, Hidden: true}} {
+		o := mount(t, cfg, mountOpts{noDB: true, opaque: true})
+		for name, args := range map[string]string{tools.ListSession: `{"include_blank":true}`, tools.ListWorkspace: `{}`} {
+			text, failed := o.try(t, agent.Ref{Session: "loose"}, name, args)
+			if !failed || !strings.Contains(text, "no workspace registry") {
+				t.Fatalf("%s with %+v and no workspace metadata = %q (error %v), want a refusal", name, cfg, text, failed)
+			}
 		}
 	}
 }

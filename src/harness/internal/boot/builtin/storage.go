@@ -198,8 +198,10 @@ type retentionDuty interface {
 // retentionStore is storage.retention (DH-D-STORAGE-9): the collector of the
 // launch's home (home.Key, required) over its blobs, judging references by the
 // session store (session.StoreKey, required: a store with duties, as the
-// SQLite one) and by the composer's durable drafts in the home database
-// (kv.DBKey, when mounted), whether or not a composer is mounted. It provides
+// SQLite one) and by the composer's durable drafts, read from the session
+// store's own database (the SQLite store is one) or else the home database
+// (kv.DBKey), whether or not a composer is mounted; with neither it refuses
+// to load rather than collect without them. It provides
 // the collector under retention.Key, for areas to register their sweeps, and
 // runs a round under the duty lease, on one instance of the home at a time,
 // at most once per interval, until the item is unloaded.
@@ -217,13 +219,20 @@ var retentionStore = cordis.Define(RetentionName, func(ctx *cordis.Context, cfg 
 		return fmt.Errorf("%s: the session store %T runs no duties", RetentionName, st)
 	}
 	sources := []retention.Source{duty}
-	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
-		drafts, err := composer.Open(ctx.Lifetime(), db)
-		if err != nil {
-			return err
+	db, _ := st.(kv.DB)
+	if db == nil {
+		if d, ok := kv.DBKey.Lookup(ctx); ok && d != nil {
+			db = d
 		}
-		sources = append(sources, drafts)
 	}
+	if db == nil {
+		return fmt.Errorf("%s: no database holds the composer's drafts: the session store %T is none and %s is not mounted", RetentionName, st, kv.DBKey.Name())
+	}
+	drafts, err := composer.Open(ctx.Lifetime(), db)
+	if err != nil {
+		return err
+	}
+	sources = append(sources, drafts)
 	blobs, err := blob.New(layout)
 	if err != nil {
 		return err

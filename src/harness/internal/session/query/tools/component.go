@@ -44,23 +44,23 @@ type CreatorOf func(ctx context.Context, id string) (string, error)
 // call attributed to an agent sees the sessions of the workspace its session,
 // or the nearest session that created it, is attached to, and nothing of any
 // other workspace (DH-T-VIEW-14). An agent whose session no workspace holds
-// sees only the ungrouped sessions; so does every agent when scope is nil (no
-// workspace registry). cfg.AllWorkspaces widens this to the whole home.
+// sees only the ungrouped sessions. cfg.AllWorkspaces widens this to the whole
+// home. Without workspace metadata (scope nil) an agent's call fails with
+// ErrNoWorkspaces rather than seeing every session as ungrouped.
 func Scoped(cfg Config, scope ScopeOf, creator CreatorOf) Policy {
 	return func(ctx context.Context, run htools.Run) (query.Caller, error) {
 		id := string(run.Agent.Session)
 		switch {
 		case id == "":
 			return query.Caller{}, nil
+		case scope == nil:
+			return query.Caller{}, ErrNoWorkspaces
 		case cfg.AllWorkspaces && cfg.Hidden:
 			return query.Operator(), nil
 		case cfg.AllWorkspaces:
 			return query.Viewer(), nil
 		}
 		c := query.Caller{Ungrouped: true, Hidden: cfg.Hidden}
-		if scope == nil {
-			return c, nil
-		}
 		for range maxCreators {
 			ws, ok, err := scope(ctx, session.ID(id))
 			if err != nil {
@@ -86,13 +86,17 @@ func Scoped(cfg Config, scope ScopeOf, creator CreatorOf) Policy {
 // ErrNoStore is a call made while the tree provides no session store.
 var ErrNoStore = errors.New("session.tools: no session store is mounted")
 
+// ErrNoWorkspaces is a call made while no workspace metadata can be read: the
+// tools refuse it, since the caller's scope and the archive flags are unknown.
+var ErrNoWorkspaces = errors.New("session.tools: no workspace registry: the session store is no database and storage.db is not mounted")
+
 // Component is session.tools: it registers list_session and list_workspace on
 // the tool registry (tools.Key) as its effects, so unloading it removes them.
 // It is a separate component from the query so that a preset without the
 // tools pays no prompt tokens. Each call reads the session store
-// (session.StoreKey) and the home database's workspace registry (kv.DBKey) the
-// tree provides then; without a database the sessions are listed ungrouped
-// and no workspace is listed.
+// (session.StoreKey) and the workspace registry of the store's own database
+// (the SQLite store is one), else of the home database (kv.DBKey), the tree
+// provides then; with neither, every call fails with ErrNoWorkspaces.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := htools.Key.Get(ctx)
 	if err != nil {
@@ -122,23 +126,19 @@ func (t *tree) sessions(ctx context.Context, c query.Caller, o query.ListOptions
 	if err != nil {
 		return query.Page{}, err
 	}
-	var opts []query.Option
-	if reg != nil {
-		opts = append(opts, query.WithWorkspaces(reg))
-	}
-	return Over(query.New(st, opts...))(ctx, c, o)
+	return Over(query.New(st, query.WithWorkspaces(reg)))(ctx, c, o)
 }
 
 // policy is Scoped over the tree's workspace registry and session store,
 // looked up on each call.
 func (t *tree) policy(cfg Config) Policy {
 	scoped := func(ctx context.Context, run htools.Run) (Policy, error) {
-		reg, err := t.registry(ctx)
-		if err != nil {
-			return nil, err
-		}
 		var scope ScopeOf
-		if reg != nil {
+		switch reg, err := t.registry(ctx); {
+		case errors.Is(err, ErrNoWorkspaces):
+		case err != nil:
+			return nil, err
+		default:
 			scope = reg.WorkspaceOf
 		}
 		var creator CreatorOf
@@ -164,16 +164,27 @@ func (t *tree) policy(cfg Config) Policy {
 
 func (t *tree) workspaces(ctx context.Context) ([]workspace.Workspace, error) {
 	reg, err := t.registry(ctx)
-	if err != nil || reg == nil {
+	if err != nil {
 		return nil, err
 	}
 	return reg.List(ctx)
 }
 
+// registry is the workspace registry of the database holding the sessions:
+// the session store's own when it is one, else storage.db's; ErrNoWorkspaces
+// when neither is mounted.
 func (t *tree) registry(ctx context.Context) (*workspace.Registry, error) {
-	db, ok := kv.DBKey.Lookup(t.ctx)
-	if !ok || db == nil {
-		return nil, nil
+	var db kv.DB
+	if st, ok := session.StoreKey.Lookup(t.ctx); ok && st != nil {
+		db, _ = st.(kv.DB)
+	}
+	if db == nil {
+		if d, ok := kv.DBKey.Lookup(t.ctx); ok && d != nil {
+			db = d
+		}
+	}
+	if db == nil {
+		return nil, ErrNoWorkspaces
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
