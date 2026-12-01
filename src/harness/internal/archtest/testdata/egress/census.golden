@@ -1,0 +1,44 @@
+# The egress census (DH-D-UTIL-10, DH-T-UTIL-22, INV-8): every package of the dsh
+# import graph (`go list -deps ./cmd/dsh`, the union over linux, windows and darwin)
+# outside the standard library that imports net, net/http, crypto/tls or another
+# dial-capable package (archtest.DialPackages). Each line is
+#   import/path<TAB>how egress supplies its client, or why it never dials
+# The list is reviewed on change: a package added to the graph without a line here,
+# a line with no supply path, or a line for a package that left the graph fails
+# TestEgressCensus. It states which packages can dial, not that they do; the
+# recording transport of testkit/egresstest still proves what is sent.
+github.com/google/uuid	never dials: imports net only for net.Interfaces, to read a hardware address for version 1 identifiers
+github.com/klauspost/compress/gzhttp	never dials: server-side response compression wrapping an http.Handler of host/listen
+github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	local only: dials the host's control endpoint over a unix socket under the run directory, never a network address
+github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	never dials: serves embedded assets as an http.Handler
+github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	never dials: checks the access of inbound http.Requests
+github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	local only: listens on and accepts the host's unix control socket
+github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	never dials: owns the host's inbound listener and its TLS configuration (net.Listen, tls.Config), outbound clients are egress's
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	never dials: writes server-sent events to an inbound http.ResponseWriter
+github.com/smartpcr/agent-plugin/src/harness/internal/host/web	never dials: the inbound mux and its security headers
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	supplied by egress: the model transport over the client egress.Service.Client hands out; builds no client of its own (archtest HTTPClients)
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	never dials: builds requests and reads responses that llm/transport sends
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	never dials: builds requests and reads responses that llm/transport sends
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	never dials: builds requests and reads responses that llm/transport sends
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	never dials: builds requests and reads responses that llm/transport sends
+github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never dials: imports net/http only for http.DetectContentType
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	the supplier: the one owner of outbound clients, proxy policy, extra certificate authorities and the dial guard (DH-D-UTIL-2)
+github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	local only: dials the session bus over a unix socket on Linux
+github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	never dials: reads the peer process of an accepted local connection (net.Conn, net.Addr)
+github.com/spf13/pflag	never dials: imports net only for net.IP and net.IPNet flag values
+golang.org/x/sys/windows	never dials: imports net only for socket address types of its system calls

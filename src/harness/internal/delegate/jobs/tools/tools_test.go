@@ -33,7 +33,8 @@ type stub struct {
 func newStub(out string) *stub { return &stub{out: out, done: make(chan struct{}), label: "make"} }
 
 func (s *stub) view() jobs.View {
-	v := jobs.View{ID: "j1", Kind: "shell", Label: s.label, Status: jobs.StatusRunning, Settled: s.settled}
+	v := jobs.View{ID: "j1", Kind: "shell", Label: s.label, Status: jobs.StatusRunning, Settled: s.settled,
+		Written: int64(len(s.out)), Unread: int64(len(s.out) - s.cursor)}
 	if s.settled != nil {
 		v.Status = s.settled.Status
 	}
@@ -52,7 +53,7 @@ func (s *stub) Peek(id jobs.ID, _ jobs.Caller) (jobs.Read, jobs.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	from, to := int64(s.cursor), int64(len(s.out))
-	return jobs.Read{From: from, To: to, Text: []byte(s.out[from:])}, jobs.Token{ID: id, From: from, To: to}, nil
+	return jobs.Read{From: from, To: to, Text: []byte(s.out[from:]), Status: s.view().Status}, jobs.Token{ID: id, From: from, To: to}, nil
 }
 
 func (s *stub) Commit(_ jobs.ID, t jobs.Token) error {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 
@@ -34,9 +35,19 @@ type Real struct{}
 
 var _ Steps = Real{}
 
-// Facts builds the launch facts from the request.
+// Facts builds the launch facts from the request. The operating system's proxy
+// setting is read here once, bounded, and frozen as the launch source "system",
+// below every other source (DH-D-UTIL-9); a request that carries one keeps it.
 func (Real) Facts(_ context.Context, s *State) error {
-	d, env, err := launch.Build(s.Options.Request)
+	req := s.Options.Request
+	if req.SystemProxy == nil {
+		read := s.Options.SystemProxy
+		if read == nil {
+			read = egress.ReadSystemProxy
+		}
+		req.SystemProxy, s.SystemProxy = egress.SystemProxyEnv(read)
+	}
+	d, env, err := launch.Build(req)
 	if err != nil {
 		return err
 	}
@@ -91,7 +102,24 @@ func (Real) Guards(_ context.Context, s *State) error {
 		_, _ = fmt.Fprintf(s.Ring, "boot: crash output not installed: %v\n", err)
 	}
 	s.OnRelease(uninstall)
+	printSystemProxy(s)
 	return nil
+}
+
+// printSystemProxy writes each diagnostic of the system proxy read in step 1 (an
+// unsupported PAC address, a failed or slow reader, a value that is not a proxy
+// address) once to the diagnostic stream, where the launch prints it before any
+// entry loads (DH-ADR-UTIL-10), and to the ring for a later report.
+func printSystemProxy(s *State) {
+	for _, d := range s.SystemProxy {
+		line := "dsh: proxy: " + d.String() + "\n"
+		if s.Stderr != nil {
+			_, _ = io.WriteString(s.Stderr, line)
+		}
+		if s.Ring != nil {
+			_, _ = io.WriteString(s.Ring, line)
+		}
+	}
 }
 
 // Layers reads and parses every layer of the profile, keeping the bytes read as

@@ -197,7 +197,9 @@ func (s *Set) wait(ctx context.Context, id jobs.ID, c jobs.Caller, ref agent.Ref
 	var sig <-chan struct{}
 	if s.steer != nil && s.inboxes != nil {
 		if in := s.inboxes(ref); in != nil {
-			sig = s.steer.Signal(in)
+			var release func()
+			sig, release = s.steer.Signal(in)
+			defer release()
 		}
 	}
 	var mu sync.Mutex

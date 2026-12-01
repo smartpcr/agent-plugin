@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -256,8 +257,20 @@ func areaLocation(name string) bool {
 // none (exists is false); a wall time the zone repeats resolves to the earlier
 // instant. time.Date leaves both undefined.
 func Resolve(l LocalTime, loc *time.Location) (t time.Time, exists bool) {
-	if loc == nil || !l.Valid() {
+	all := ResolveAll(l, loc)
+	if len(all) == 0 {
 		return time.Time{}, false
+	}
+	return all[0], true
+}
+
+// ResolveAll is every instant whose wall time in loc is l, earliest first: none
+// for a wall time the zone skips, two for one it repeats. A rule that matches each
+// real minute against its own local fields (a wildcard-hour cron rule) fires at
+// each of them.
+func ResolveAll(l LocalTime, loc *time.Location) []time.Time {
+	if loc == nil || !l.Valid() {
+		return nil
 	}
 	guess := time.Date(l.Year, time.Month(l.Month), l.Day, l.Hour, l.Minute, l.Second, l.Millisecond*int(time.Millisecond), loc)
 	_, off := guess.Zone()
@@ -272,20 +285,79 @@ func Resolve(l LocalTime, loc *time.Location) (t time.Time, exists bool) {
 		offsets = append(offsets, o)
 	}
 	wall := l.utc()
-	found := false
+	var out []time.Time
 	for _, o := range offsets {
 		c := wall.Add(-time.Duration(o) * time.Second)
-		if Local(c, loc) != l {
+		if Local(c, loc) != l || slices.ContainsFunc(out, c.Equal) {
 			continue
 		}
-		if !found || c.Before(t) {
-			t, found = c, true
+		out = append(out, c.In(loc))
+	}
+	slices.SortFunc(out, func(a, b time.Time) int { return a.Compare(b) })
+	return out
+}
+
+// Gap says what a rule does with a wall time its zone skips.
+type Gap int
+
+const (
+	// GapSkip is no instant: that date's occurrence is skipped (DH-LIB-TEMPORAL-R4).
+	GapSkip Gap = iota
+	// GapLater moves the wall time forward by the length of the gap, as RFC 5545
+	// section 3.3.5 and Temporal's "compatible" disambiguation do: 02:30 on a
+	// spring-forward day at 02:00 is 03:30.
+	GapLater
+)
+
+// String is the gap rule's name in a rule's text.
+func (g Gap) String() string {
+	if g == GapLater {
+		return "later"
+	}
+	return "skip"
+}
+
+// ResolveGap is Resolve with the gap rule g: a wall time the zone repeats is the
+// earlier instant; one it skips has none under GapSkip and, under GapLater, is the
+// instant the offset before the transition gives, which the wall shows as l moved
+// forward by the gap. moved reports that.
+func ResolveGap(l LocalTime, loc *time.Location, g Gap) (t time.Time, moved, exists bool) {
+	if t, ok := Resolve(l, loc); ok {
+		return t, false, true
+	}
+	if g != GapLater || loc == nil || !l.Valid() {
+		return time.Time{}, false, false
+	}
+	wall := l.utc()
+	// Each offset near the gap read against the wall time gives an instant; the
+	// offset in force before the transition is the one that lands after the gap,
+	// and the nearest such instant is l moved forward by the gap.
+	guess := time.Date(l.Year, time.Month(l.Month), l.Day, l.Hour, l.Minute, l.Second, l.Millisecond*int(time.Millisecond), loc)
+	_, off := guess.Zone()
+	offsets := []int{off}
+	start, end := guess.ZoneBounds()
+	if !start.IsZero() {
+		_, o := start.Add(-time.Nanosecond).Zone()
+		offsets = append(offsets, o)
+	}
+	if !end.IsZero() {
+		_, o := end.Zone()
+		offsets = append(offsets, o)
+	}
+	var best time.Time
+	for _, o := range offsets {
+		c := wall.Add(-time.Duration(o) * time.Second)
+		if !Local(c, loc).utc().After(wall) {
+			continue
+		}
+		if !moved || Local(c, loc).utc().Before(Local(best, loc).utc()) {
+			best, moved = c, true
 		}
 	}
-	if !found {
-		return time.Time{}, false
+	if !moved {
+		return time.Time{}, false, false
 	}
-	return t.In(loc), true
+	return best.In(loc), true, true
 }
 
 // FormatLocal shows t in loc as local date and time with the numeric offset; a nil

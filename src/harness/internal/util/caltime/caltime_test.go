@@ -233,3 +233,41 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// ResolveGap: under GapLater a skipped wall time moves forward by the gap (an hour
+// in America/New_York, half an hour on Lord Howe); under GapSkip it has none; a
+// wall time that exists, or one that is repeated, is Resolve's answer.
+//
+//dsh:test DH-T-UTIL-7
+func TestResolveGap(t *testing.T) {
+	for _, tc := range []struct {
+		zone, date, clock string
+		gap               Gap
+		want              string // "" is no instant
+		moved             bool
+	}{
+		{"America/New_York", "2021-03-14", "02:30", GapLater, "2021-03-14T03:30:00-04:00", true},
+		{"America/New_York", "2021-03-14", "02:00", GapLater, "2021-03-14T03:00:00-04:00", true},
+		{"America/New_York", "2021-03-14", "02:30", GapSkip, "", false},
+		{"America/New_York", "2021-03-14", "03:30", GapLater, "2021-03-14T03:30:00-04:00", false},
+		{"America/New_York", "2021-11-07", "01:30", GapLater, "2021-11-07T01:30:00-04:00", false},
+		{"Australia/Lord_Howe", "2021-10-03", "02:15", GapLater, "2021-10-03T02:45:00+11:00", true},
+	} {
+		loc, r := LoadZone(tc.zone)
+		if r != OK {
+			t.Fatal(r)
+		}
+		l, r := ParseLocal(tc.date, tc.clock)
+		if r != OK {
+			t.Fatal(r)
+		}
+		got, moved, ok := ResolveGap(l, loc, tc.gap)
+		s := ""
+		if ok {
+			s = FormatLocal(got, loc)
+		}
+		if s != tc.want || moved != tc.moved {
+			t.Errorf("ResolveGap(%s %s %s, %s) = %q moved %v, want %q moved %v", tc.zone, tc.date, tc.clock, tc.gap, s, moved, tc.want, tc.moved)
+		}
+	}
+}
