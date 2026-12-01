@@ -27,6 +27,11 @@ const (
 	// equivalent (WinINET "<local>" or an inner wildcard such as "*.corp.*"); the
 	// proxy is still used, and the hosts it names go through it.
 	ReasonSystemBypassUnsupported herr.Reason = "egress/system-bypass-unsupported"
+	// ReasonSystemProxyHTTPOnly is a system setting that proxies http but sends
+	// https directly (a WinINET per-scheme list without "https="). The proxy names
+	// cannot say that, because HTTPS falls back to the HTTP proxy
+	// (DH-ADR-UNDICI-2), so the HTTP proxy is not used either.
+	ReasonSystemProxyHTTPOnly herr.Reason = "egress/system-proxy-http-only"
 )
 
 // SystemReadBound is how long a SettingsReader may take before the launch goes on
@@ -44,6 +49,9 @@ type SystemProxy struct {
 	Source string
 	// HTTP and HTTPS are the proxies of their schemes.
 	HTTP, HTTPS string
+	// HTTPSDirect means a blank (or refused) HTTPS connects directly rather than
+	// through the HTTP proxy, as in a WinINET per-scheme list without "https=".
+	HTTPSDirect bool
 	// SOCKS is a SOCKS5 proxy for every scheme without a proxy of its own.
 	SOCKS string
 	// Bypass lists hosts, domains and addresses that connect directly, in the
@@ -168,6 +176,12 @@ func (sp SystemProxy) names() (map[string]string, []Diagnostic) {
 	add("HTTP_PROXY", sp.HTTP, "http")
 	add("HTTPS_PROXY", sp.HTTPS, "http")
 	add("ALL_PROXY", sp.SOCKS, "socks5")
+	if _, https := out["HTTPS_PROXY"]; sp.HTTPSDirect && !https && out["ALL_PROXY"] == "" && out["HTTP_PROXY"] != "" {
+		// Resolve would send https through the HTTP proxy, which the system does not.
+		delete(out, "HTTP_PROXY")
+		diags = append(diags, Diagnostic{Reason: ReasonSystemProxyHTTPOnly, Name: src + " HTTP_PROXY",
+			Message: "the system proxy is set for http only and https goes direct, which the proxy names cannot express; it is not used; export HTTP_PROXY and HTTPS_PROXY"})
+	}
 	if len(out) == 0 {
 		return nil, diags
 	}
@@ -198,7 +212,9 @@ func (sp SystemProxy) names() (map[string]string, []Diagnostic) {
 // scheme, or "http=host:port;https=host:port;socks=host:port"), the ProxyOverride
 // bypass list (";"-separated, translated by winINETBypass) and AutoConfigURL. A disabled setting with no AutoConfigURL is no proxy. A
 // "socks=" entry is SOCKS4 in WinINET, which no client of egress speaks, so it is
-// dropped.
+// dropped. In the per-scheme form a scheme without an entry connects directly, so
+// HTTPSDirect is set: "http=p:80" alone is not used (ReasonSystemProxyHTTPOnly)
+// rather than sending https through p:80.
 func ParseWinINET(enable uint32, server, override, autoConfig string) SystemProxy {
 	sp := SystemProxy{Source: "windows-internet-settings", AutoConfig: strings.TrimSpace(autoConfig)}
 	if enable == 0 || strings.TrimSpace(server) == "" {
@@ -207,6 +223,7 @@ func ParseWinINET(enable uint32, server, override, autoConfig string) SystemProx
 	if !strings.Contains(server, "=") {
 		sp.HTTP, sp.HTTPS = strings.TrimSpace(server), strings.TrimSpace(server)
 	} else {
+		sp.HTTPSDirect = true
 		for _, part := range strings.Split(server, ";") {
 			k, v, ok := strings.Cut(part, "=")
 			if !ok {
