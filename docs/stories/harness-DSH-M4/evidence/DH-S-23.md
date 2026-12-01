@@ -36,6 +36,8 @@ DH-S-14 built; `closure.M4StageEntries`).
 | DH-E-STORAGE-2 replay diagnostic (not acceptance; `no replay row counts`) | Windows | local | diagnostic | dev workstation, `testkit/temphome` scratch home, `llm.replay` route, inputs `diagnostic-dh-e-storage-2.env` | iteration 5 tree (`src/` identical to `b7b22501`) | passed, 47.06 s (`TestImageSurvivesCrashRestartAndCollection`; kill at the upload hold, restart, collection, forked-parent delete). Counts toward no closure | |
 | All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt (`win-9d533fc-20261201T2035Z.txt`, sha256 `13f0fae0…`): `delegate/steer/steer.go` and `util/egress/sysproxy_other.go` are not gofmt-formatted. Both come from base commit `670506f6` (#397), outside this diff; open question. No later gate ran | |
 | All rows | Linux (WSL) | local lane | required | Ubuntu-24.04 ext4 clone, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt, the same two files (`wsl-9d533fc-20261201T2035Z.txt`, sha256 `ce369cc2…`); the release rehearsal passed (`…-rehearse.txt`). No later gate ran | |
+| All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `e434d808` | gofmt passed; failed at gate 2/14 vet (`win-e434d80-20261201T2041Z.txt`, sha256 `76DE9056…`). Of 87 flagged files, this branch introduced only `boot/builtin/release_catalogue_test.go:201,275` (`time.Sleep`, QG-4); iteration 9 replaces both with ticker/exit/deadline waits. The rest (for example `routes/sessions/routes.go:444` and `host/conversation/conversation.go:268`, typeassert; `delegate/jobs/local`, QG-4/QG-5; `loader/provenance_test.go:66`) are on lines unchanged from base `8caba586` (`git blame`); open question. No later gate ran | |
+| All rows | Linux (WSL) | local lane | required | Ubuntu-24.04 ext4 clone, go1.27.4 | `e434d808` | gofmt passed; failed at gate 2/14 vet with the same findings (`wsl-e434d80-20261201T2041Z.txt`, sha256 `26661A0D…`); the rehearsal passed. No later gate ran | |
 | All rows | macOS | | required | | | not run (macos-return-stage) | |
 
 ## Owner defaults (M4-C-10)
@@ -110,5 +112,6 @@ H-2 and H-3 in `internal/wire/sdkserver`, and H-5 in `internal/host/conversation
 - the 23.14 guarded record (job `s23`, operator-triggered);
 - passing lane runs on the evidence commit. The `9d533fc2` lanes stopped at gofmt on two base files. Iteration 7
   adds the missing final newline to each file, a formatting-only change with no code change (`gofmt -l` on both is
-  now empty). `origin/main` (`8caba586`) still lacks it. The lanes re-run on the commit that carries this fix;
+  now empty). `origin/main` (`8caba586`) still lacks it. The `e434d808` lanes then passed gofmt and stopped at
+  vet, which reports base findings in 80+ files outside this diff. Closure waits until those are fixed on the base;
 - the owner answers above.

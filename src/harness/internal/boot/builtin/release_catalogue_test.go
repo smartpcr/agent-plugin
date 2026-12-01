@@ -194,11 +194,13 @@ func (t shortTB) TempDir() string {
 	}
 	t.Cleanup(func() {
 		// A just-stopped dsh (or, on Windows, a scanner) may still hold a file.
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
 		for range 40 {
 			if os.RemoveAll(dir) == nil {
 				return
 			}
-			time.Sleep(50 * time.Millisecond)
+			<-tick.C
 		}
 	})
 	return dir
@@ -272,12 +274,20 @@ func TestReleaseWebServesTheCatalogue(t *testing.T) {
 		Env:  releaseHome(root, "DSH_HOME="+h.Root()),
 	})
 	link := ""
-	for deadline := time.Now().Add(2 * time.Minute); link == "" && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		link = launchLink.FindString(host.Stderr.String() + host.Stdout.String())
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	for waiting := true; waiting; {
+		if link = launchLink.FindString(host.Stderr.String() + host.Stdout.String()); link != "" {
+			break
+		}
 		select {
 		case <-host.Process.Exited():
 			t.Fatalf("dsh web exited before printing a launch link:\n%s\n%s", host.Stdout.String(), host.Stderr.String())
-		default:
+		case <-deadline.C:
+			waiting = false
+		case <-tick.C:
 		}
 	}
 	if link == "" {
