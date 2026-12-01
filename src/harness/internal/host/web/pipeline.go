@@ -254,12 +254,17 @@ func (rq *Request) Form() any { return rq.form }
 // FormAs is the request's decoded form as T, the pointer type its route
 // declared in Route.Form. A route whose declared Form is not a T is a
 // programming error; it is answered as the pipeline's internal-error Problem,
-// never a panic.
+// never a panic, whose Detail names the route and both form types.
 func FormAs[T any](rq *Request) (T, *Problem) {
 	f, ok := rq.form.(T)
 	if !ok {
 		var zero T
-		return zero, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID}
+		route := ""
+		if rq.route != nil {
+			route = rq.route.Name
+		}
+		return zero, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID,
+			Detail: fmt.Sprintf("route %q: form %T, want %T", route, rq.form, zero)}
 	}
 	return f, nil
 }
