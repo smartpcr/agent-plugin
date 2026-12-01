@@ -36,19 +36,21 @@ const (
 	SpillPolicyName = policy.SeatID
 )
 
-// SpillConfig configures storage.spill; a zero field is its default
+// SpillConfig configures storage.spill; an unset field is its default
 // (spill/local.DefaultConfig).
 type SpillConfig struct {
-	// MaxAgeHours is how long a file is kept, in hours.
-	MaxAgeHours int `json:"maxAgeHours,omitempty"`
+	// MaxAgeHours is how long a file is kept, in hours, even while cited; 0
+	// keeps it while it is referenced. storage.retention enforces it unless
+	// its own spillMaxAgeHours is set.
+	MaxAgeHours *int `json:"maxAgeHours,omitempty"`
 	// MaxSaveBytes bounds every file.
 	MaxSaveBytes int64 `json:"maxSaveBytes,omitempty"`
 }
 
 func (c SpillConfig) local() spilllocal.Config {
 	cfg := spilllocal.DefaultConfig
-	if c.MaxAgeHours > 0 {
-		cfg.MaxAge = time.Duration(c.MaxAgeHours) * time.Hour
+	if c.MaxAgeHours != nil {
+		cfg.MaxAge = time.Duration(*c.MaxAgeHours) * time.Hour
 	}
 	if c.MaxSaveBytes > 0 {
 		cfg.MaxSaveBytes = c.MaxSaveBytes
@@ -154,28 +156,42 @@ var attachmentStore = cordis.Define(AttachmentsName, func(ctx *cordis.Context, c
 const RetentionName = "storage.retention"
 
 // RetentionConfig configures storage.retention; a zero field is its default
-// (retention.DefaultConfig).
+// (retention.DefaultConfig), except SpillMaxAgeHours, which is unset when nil.
 type RetentionConfig struct {
 	// IntervalHours is how often one instance of the home collects.
 	IntervalHours int `json:"intervalHours,omitempty"`
 	// GraceHours is the least age of an unreferenced item before it goes; at
 	// least one.
 	GraceHours int `json:"graceHours,omitempty"`
-	// SpillMaxAgeHours removes a spill file this old even while cited.
-	SpillMaxAgeHours int `json:"spillMaxAgeHours,omitempty"`
+	// SpillMaxAgeHours removes a spill file this old even while cited; 0
+	// keeps it while it is referenced. Unset, it is storage.spill's MaxAge
+	// when the spill store is mounted, else the default.
+	SpillMaxAgeHours *int `json:"spillMaxAgeHours,omitempty"`
 	// Batch is the number of objects judged under one hold of gc.lock.
 	Batch int `json:"batch,omitempty"`
 }
 
-func (c RetentionConfig) config() retention.Config {
+// spillMaxAger is the spill store whose Config records the MaxAge the
+// collector enforces (spill/local.Store).
+type spillMaxAger interface{ Config() spilllocal.Config }
+
+// config builds the collector's config; store is the mounted spill store, or
+// nil. An explicit SpillMaxAgeHours wins over the store's MaxAge.
+func (c RetentionConfig) config(store spill.Store) retention.Config {
 	cfg := retention.DefaultConfig()
 	for _, f := range []struct {
 		hours int
 		to    *time.Duration
-	}{{c.IntervalHours, &cfg.Interval}, {c.GraceHours, &cfg.UnreferencedGrace}, {c.SpillMaxAgeHours, &cfg.SpillMaxAge}} {
+	}{{c.IntervalHours, &cfg.Interval}, {c.GraceHours, &cfg.UnreferencedGrace}} {
 		if f.hours > 0 {
 			*f.to = time.Duration(f.hours) * time.Hour
 		}
+	}
+	switch s, ok := store.(spillMaxAger); {
+	case c.SpillMaxAgeHours != nil:
+		cfg.SpillMaxAge = time.Duration(*c.SpillMaxAgeHours) * time.Hour
+	case ok:
+		cfg.SpillMaxAge = s.Config().MaxAge
 	}
 	if c.Batch > 0 {
 		cfg.Batch = c.Batch
@@ -237,7 +253,8 @@ var retentionStore = cordis.Define(RetentionName, func(ctx *cordis.Context, cfg 
 	if err != nil {
 		return err
 	}
-	c, err := retention.New(layout, blobs, cfg.config(), sources)
+	spills, _ := spill.Key.Lookup(ctx)
+	c, err := retention.New(layout, blobs, cfg.config(spills), sources)
 	if err != nil {
 		return err
 	}
