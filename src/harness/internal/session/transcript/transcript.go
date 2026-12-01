@@ -41,6 +41,29 @@ type TranscriptOptions struct {
 	Visible Visible
 	// Registry judges the events; nil is event.Default().
 	Registry *event.Registry
+	// Cut is the committed end of session id, read before its first event:
+	// the export holds events below it only, so what is appended while it
+	// runs is never in it and it always ends. Committed events below a cut
+	// never change, so the paged reads see what one read transaction would.
+	// Required; StatCut takes it from the store.
+	Cut func(ctx context.Context, id string) (store.Seq, error)
+}
+
+// ErrMoved is a session whose events below its cut went away during the
+// export (deleted or retired), so its transcript would not be whole.
+var ErrMoved = errors.New("transcript: the session changed below its cut during the export")
+
+// Statter is the store's summary of a session (store.Store.Stat).
+type Statter interface {
+	Stat(ctx context.Context, id string) (store.Summary, error)
+}
+
+// StatCut is the cut of a session as the store's committed next seq.
+func StatCut(s Statter) func(ctx context.Context, id string) (store.Seq, error) {
+	return func(ctx context.Context, id string) (store.Seq, error) {
+		sum, err := s.Stat(ctx, id)
+		return sum.NextSeq, err
+	}
 }
 
 // page is the number of events a writer reads at a time.
@@ -60,6 +83,9 @@ func WriteTranscript(ctx context.Context, w io.Writer, sessions []store.Reader, 
 	}
 	if o.Registry == nil {
 		o.Registry = event.Default()
+	}
+	if o.Cut == nil {
+		return errors.New("transcript: no cut source; a transcript is of a pinned cut")
 	}
 	bw := bufio.NewWriter(w)
 	for i, r := range sessions {
@@ -96,6 +122,10 @@ type turn struct {
 
 func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o TranscriptOptions) error {
 	h := r.Header()
+	cut, err := o.Cut(ctx, h.ID)
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(w, "# Session %s\n\nScope: %s", h.ID, o.Scope)
 	if h.Origin != "" {
 		fmt.Fprintf(w, " · origin: %s", h.Origin)
@@ -106,12 +136,18 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 		open turn
 		n    store.Seq
 	)
-	for {
-		recs, err := r.Read(ctx, n, page, store.ReadOptions{})
+	for n < cut {
+		recs, err := r.Read(ctx, n, int(min(cut-n, page)), store.ReadOptions{})
 		if err != nil {
 			return err
 		}
+		if len(recs) == 0 {
+			return fmt.Errorf("%w: session %q ends at %d, its cut is %d", ErrMoved, h.ID, n, cut)
+		}
 		for _, rec := range recs {
+			if rec.Seq != n {
+				return fmt.Errorf("%w: session %q read seq %d at %d", ErrMoved, h.ID, rec.Seq, n)
+			}
 			open = track(open, rec)
 			if o.Scope == Surface {
 				if err := st.Fold(rec, true); err != nil {
@@ -121,9 +157,6 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 				return fmt.Errorf("transcript: session %q seq %d: %w", h.ID, rec.Seq, err)
 			}
 			n = rec.Seq + 1
-		}
-		if len(recs) < page {
-			break
 		}
 	}
 	if o.Scope == Surface {

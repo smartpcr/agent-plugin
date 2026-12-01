@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -119,7 +121,7 @@ func write(t *testing.T, s *memstore.Store, scope transcript.Scope) string {
 	t.Helper()
 	var buf bytes.Buffer
 	err := transcript.WriteTranscript(bg, &buf, readers(t, s, "s", "s.child", "s.hidden"),
-		transcript.TranscriptOptions{Scope: scope, Visible: except("s.hidden")})
+		transcript.TranscriptOptions{Scope: scope, Visible: except("s.hidden"), Cut: transcript.StatCut(s)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,8 +173,8 @@ func TestWriteTranscriptBothScopes(t *testing.T) {
 func TestWriteTranscriptRefuses(t *testing.T) {
 	s, _ := fixture(t)
 	for name, o := range map[string]transcript.TranscriptOptions{
-		"no visibility":  {},
-		"hidden session": {Visible: except("s")},
+		"no visibility":  {Cut: transcript.StatCut(s)},
+		"hidden session": {Visible: except("s"), Cut: transcript.StatCut(s)},
 	} {
 		var buf bytes.Buffer
 		err := transcript.WriteTranscript(bg, &buf, readers(t, s, "s"), o)
@@ -181,7 +183,7 @@ func TestWriteTranscriptRefuses(t *testing.T) {
 		}
 	}
 	err := transcript.WriteTranscript(bg, &bytes.Buffer{}, readers(t, s, "s"),
-		transcript.TranscriptOptions{Scope: "raw", Visible: except()})
+		transcript.TranscriptOptions{Scope: "raw", Visible: except(), Cut: transcript.StatCut(s)})
 	if err == nil {
 		t.Error("an unknown scope was accepted")
 	}
@@ -204,7 +206,7 @@ func TestWriteTranscriptPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if err := transcript.WriteTranscript(bg, &buf, readers(t, s, "long"), transcript.TranscriptOptions{Visible: except()}); err != nil {
+	if err := transcript.WriteTranscript(bg, &buf, readers(t, s, "long"), transcript.TranscriptOptions{Visible: except(), Cut: transcript.StatCut(s)}); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -213,5 +215,93 @@ func TestWriteTranscriptPages(t *testing.T) {
 	}
 	if n := strings.Count(out, "### user"); n != 599 {
 		t.Fatalf("%d user messages, want 599", n)
+	}
+}
+
+// growing is a reader of a session that a writer keeps appending to: before
+// every read it commits another page of events holding "late".
+type growing struct {
+	store.Reader
+	t     *testing.T
+	w     store.Writer
+	reads int
+}
+
+func (g *growing) Read(ctx context.Context, from store.Seq, limit int, o store.ReadOptions) ([]store.Record, error) {
+	g.reads++
+	next := g.next(ctx)
+	var recs []store.Record
+	for i := 0; i < 256; i++ {
+		d, derr := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(g.t, vocab.RoleUser, vocab.TextBlock("late"))})
+		recs = append(recs, stamp(g.t, d, derr, next+store.Seq(i)))
+	}
+	err := g.w.Append(ctx, store.Batch{First: next, Records: recs})
+	if err == nil {
+		err = g.w.Flush(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return g.Reader.Read(ctx, from, limit, o)
+}
+
+func (g *growing) next(ctx context.Context) store.Seq {
+	recs, err := g.Reader.Read(ctx, 0, 0, store.ReadOptions{})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return store.Seq(len(recs))
+}
+
+// The cut is pinned before the first read: a session appended to between
+// every page (forever, here) exports exactly its events at the start, states
+// that cut, never shows what came later, and ends. Without a cut source the
+// export is refused; a session cut short during the export is ErrMoved.
+func TestWriteTranscriptPinsItsCut(t *testing.T) {
+	var recs []store.Record
+	for i := 0; i < 600; i++ {
+		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser, vocab.TextBlock("early"))})
+		recs = append(recs, stamp(t, d, err, store.Seq(i)))
+	}
+	s := memstore.New()
+	if err := s.Seed(bg, store.Header{ID: "live"}, recs); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.OpenWrite(bg, "live", store.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close(bg)
+	g := &growing{Reader: readers(t, s, "live")[0], t: t, w: w}
+	for _, scope := range []transcript.Scope{transcript.Log, transcript.Surface} {
+		var buf bytes.Buffer
+		ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+		cut := store.Seq(len(recs))
+		if scope == transcript.Surface {
+			cut = g.next(bg)
+		}
+		err := transcript.WriteTranscript(ctx, &buf, []store.Reader{g}, transcript.TranscriptOptions{Scope: scope, Visible: except(), Cut: transcript.StatCut(s)})
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: %v", scope, err)
+		}
+		out := buf.String()
+		if n := strings.Count(out, "late"); n != int(cut)-len(recs) {
+			t.Fatalf("%s: %d events appended before the cut shown, want %d; one appended during the export is in it", scope, n, int(cut)-len(recs))
+		}
+		if want := fmt.Sprintf("Cut: %d committed events (seq 0 to %d).", cut, cut-1); !strings.Contains(out, want) {
+			t.Fatalf("%s: tail %q, want %q", scope, out[max(0, len(out)-120):], want)
+		}
+		if g.reads < 2 {
+			t.Fatalf("%s: %d reads; the export did not cross a page", scope, g.reads)
+		}
+	}
+	if err := transcript.WriteTranscript(bg, &bytes.Buffer{}, readers(t, s, "live"), transcript.TranscriptOptions{Visible: except()}); err == nil {
+		t.Fatal("an export without a cut source was accepted")
+	}
+	short := func(context.Context, string) (store.Seq, error) { return 1 << 20, nil }
+	err = transcript.WriteTranscript(bg, &bytes.Buffer{}, readers(t, s, "live"), transcript.TranscriptOptions{Visible: except(), Cut: short})
+	if !errors.Is(err, transcript.ErrMoved) {
+		t.Fatalf("a session ending below its cut: %v, want ErrMoved", err)
 	}
 }

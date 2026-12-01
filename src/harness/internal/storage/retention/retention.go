@@ -194,8 +194,37 @@ func (c *Collector) old(info fs.FileInfo, age time.Duration, dir bool) bool {
 	return !info.ModTime().After(c.now().Add(-age))
 }
 
-// entries lists dir without following links; a missing dir has none.
-func entries(dir string) ([]fs.DirEntry, error) {
+// confined reports whether dir is a real directory inside the home: every
+// component from the home's root down to dir itself is a directory, not a
+// symbolic link, junction or other reparse point. A linked ancestor (say
+// blobs/v1/file pointing elsewhere) would carry the walk, and its deletions,
+// out of the stores; such a tree is skipped whole.
+func (c *Collector) confined(dir string) bool {
+	root := filepath.Clean(c.layout.Root())
+	rel, err := filepath.Rel(root, filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	at := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." {
+			continue
+		}
+		at = filepath.Join(at, part)
+		info, err := os.Lstat(at)
+		if err != nil || info.Mode().Type() != fs.ModeDir {
+			return false
+		}
+	}
+	return true
+}
+
+// entries lists dir without following links; a missing dir, or one not
+// confined to the home, has none.
+func (c *Collector) entries(dir string) ([]fs.DirEntry, error) {
+	if !c.confined(dir) {
+		return nil, nil
+	}
 	es, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -204,8 +233,8 @@ func entries(dir string) ([]fs.DirEntry, error) {
 }
 
 // realDirs is the entries of dir that are directories, not links to one.
-func realDirs(dir string) ([]string, error) {
-	es, err := entries(dir)
+func (c *Collector) realDirs(dir string) ([]string, error) {
+	es, err := c.entries(dir)
 	var out []string
 	for _, e := range es {
 		if e.Type().IsDir() {
@@ -220,7 +249,7 @@ func (c *Collector) objects(ctx context.Context, r *Report) error {
 	var batch []blob.Ref
 	for _, kind := range []blob.Kind{blob.KindImage, blob.KindFile, blob.KindData} {
 		kdir := filepath.Join(c.blobs.Dir(), string(kind))
-		prefixes, err := realDirs(kdir)
+		prefixes, err := c.realDirs(kdir)
 		if err != nil {
 			return err
 		}
@@ -228,7 +257,7 @@ func (c *Collector) objects(ctx context.Context, r *Report) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			es, err := entries(filepath.Join(kdir, p))
+			es, err := c.entries(filepath.Join(kdir, p))
 			if err != nil {
 				return err
 			}
@@ -283,10 +312,10 @@ func (c *Collector) collect(ctx context.Context, batch []blob.Ref, r *Report) er
 		// The name links are hard links to the object: they go first, or
 		// they would keep its bytes on disk.
 		names := filepath.Join(c.blobs.Dir(), attachments.NamesDir, ref.Digest[:2], ref.Digest)
-		if err := removeNames(names); err != nil {
+		if err := c.removeNames(names); err != nil {
 			return err
 		}
-		if err := remove(path); err != nil {
+		if err := c.remove(path); err != nil {
 			return err
 		}
 		r.Objects++
@@ -297,17 +326,14 @@ func (c *Collector) collect(ctx context.Context, batch []blob.Ref, r *Report) er
 
 // removeNames removes an object's name links, the regular files directly in
 // dir, and dir once empty. A link or anything else there stays.
-func removeNames(dir string) error {
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-		return nil
-	}
-	es, err := entries(dir)
+func (c *Collector) removeNames(dir string) error {
+	es, err := c.entries(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range es {
 		if e.Type().IsRegular() {
-			if err := remove(filepath.Join(dir, e.Name())); err != nil {
+			if err := c.remove(filepath.Join(dir, e.Name())); err != nil {
 				return err
 			}
 		}
@@ -318,7 +344,13 @@ func removeNames(dir string) error {
 
 // remove deletes a file the stores made read-only (Windows refuses to delete
 // a read-only file).
-func remove(path string) error {
+func (c *Collector) remove(path string) error {
+	if !c.confined(filepath.Dir(path)) {
+		return nil
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
 	_ = os.Chmod(path, 0o600)
 	err := os.Remove(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -331,7 +363,7 @@ func remove(path string) error {
 // past the grace period; then each directory left empty past the grace period.
 func (c *Collector) spill(ctx context.Context, r *Report) error {
 	root := c.layout.Spill()
-	dirs, err := realDirs(root)
+	dirs, err := c.realDirs(root)
 	if err != nil {
 		return err
 	}
@@ -340,7 +372,7 @@ func (c *Collector) spill(ctx context.Context, r *Report) error {
 			return err
 		}
 		dir := filepath.Join(root, d)
-		es, err := entries(dir)
+		es, err := c.entries(dir)
 		if err != nil {
 			return err
 		}
@@ -359,14 +391,14 @@ func (c *Collector) spill(ctx context.Context, r *Report) error {
 					continue
 				}
 			}
-			if err := remove(filepath.Join(dir, e.Name())); err != nil {
+			if err := c.remove(filepath.Join(dir, e.Name())); err != nil {
 				return err
 			}
 			r.Spill++
 			r.Bytes += info.Size()
 		}
-		if info, err := os.Lstat(dir); err == nil && c.old(info, c.cfg.UnreferencedGrace, true) {
-			if left, err := entries(dir); err == nil && len(left) == 0 && os.Remove(dir) == nil {
+		if info, err := os.Lstat(dir); err == nil && c.confined(dir) && c.old(info, c.cfg.UnreferencedGrace, true) {
+			if left, err := c.entries(dir); err == nil && len(left) == 0 && os.Remove(dir) == nil {
 				r.Dirs++
 			}
 		}
@@ -378,7 +410,7 @@ func (c *Collector) spill(ctx context.Context, r *Report) error {
 // that died before publishing; only names the store stages under.
 func (c *Collector) staging(ctx context.Context, r *Report) error {
 	dir := filepath.Join(c.layout.Blobs(), blob.TmpDir)
-	es, err := entries(dir)
+	es, err := c.entries(dir)
 	if err != nil {
 		return err
 	}
@@ -393,7 +425,7 @@ func (c *Collector) staging(ctx context.Context, r *Report) error {
 		if err != nil || !c.old(info, c.cfg.UnreferencedGrace, false) {
 			continue
 		}
-		if err := remove(filepath.Join(dir, e.Name())); err != nil {
+		if err := c.remove(filepath.Join(dir, e.Name())); err != nil {
 			return err
 		}
 		r.Staging++

@@ -295,6 +295,43 @@ func TestCollectorSpillStagingAndLinks(t *testing.T) {
 	}
 }
 
+// A linked ancestor directory is not walked: with blobs/v1/data and spill/<dir>
+// pointing outside the home at files named like old, unreferenced objects and
+// spill files, the collector reads and deletes nothing through them.
+func TestCollectorSkipsLinkedAncestorDirectories(t *testing.T) {
+	f := setup(t)
+	old := f.now.Add(-30 * 24 * time.Hour)
+	outside := t.TempDir()
+	digest := strings.Repeat("ab", 32)
+	victim := filepath.Join(outside, digest[:2], digest)
+	write(t, victim, old)
+	spillVictim := filepath.Join(outside, "out.txt")
+	write(t, spillVictim, old)
+
+	kdir := filepath.Join(f.bs.Dir(), string(blob.KindData))
+	if err := os.Remove(kdir); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("data kind directory is not empty: %v", err)
+	}
+	if err := linkDir(outside, kdir); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkDir(outside, filepath.Join(f.l.Spill(), "linked")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := f.collector(t, retention.DefaultConfig()).Run(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{victim, spillVictim, kdir, filepath.Join(f.l.Spill(), "linked")} {
+		if !exists(p) {
+			t.Errorf("%s was deleted through a linked directory", p)
+		}
+	}
+	if rep.Objects != 1 || rep.Spill != 0 {
+		t.Fatalf("Report = %+v; want only the expired object", rep)
+	}
+}
+
 func TestConfigValidate(t *testing.T) {
 	for _, c := range []retention.Config{
 		{UnreferencedGrace: time.Minute, Batch: 1},
