@@ -195,6 +195,8 @@ func Start(t testing.TB, o Options) *Tree {
 		// A composed test tree never asks the developer's user service manager for
 		// a delegated scope: on Linux the provider takes the process-group rung.
 		UserManager: noUserManager{},
+		// Nor reads the developer's operating system proxy setting.
+		SystemProxy: egress.NoSystemProxy,
 	}
 	done := make(chan int, 1)
 	go func() { done <- boot.Run(context.WithoutCancel(t.Context()), opts) }()
