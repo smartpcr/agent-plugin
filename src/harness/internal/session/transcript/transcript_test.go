@@ -49,46 +49,71 @@ func msg(t testing.TB, role vocab.Role, blocks ...vocab.Block) vocab.Message {
 const draftText = "half-written answer that is still streaming"
 
 // fixture is session "s": a completed turn with a tool round trip and a quote,
-// then an open turn whose assistant message is still a draft. It returns the
-// draft too, so a test can prove it is absent.
+// then an open turn whose assistant message is still a draft; its subagent
+// s.child; and s.hidden, which the callers do not see. It returns the draft
+// too, so a test can prove it is absent.
 func fixture(t *testing.T) (*memstore.Store, event.Draft) {
 	t.Helper()
+	s := memstore.New()
+	return s, seed(t, s)
+}
+
+// seeder is a store that takes fixture rows as they are: memstore, sqlite.
+type seeder interface {
+	Seed(ctx context.Context, h store.Header, recs []store.Record) error
+}
+
+// seed writes fixture's sessions into s, each created at base.
+func seed(t *testing.T, s seeder) event.Draft {
+	t.Helper()
+	created := time.UnixMilli(base).UTC()
+	// Fixed message ids: the store's export files carry them, so the archive
+	// golden is stable.
+	n := 0
+	m := func(role vocab.Role, blocks ...vocab.Block) vocab.Message {
+		t.Helper()
+		n++
+		msg, err := vocab.RestoreMessage(fmt.Sprintf("msg_%02d", n), role, nil, blocks...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
 	var recs []store.Record
 	add := func(d event.Draft, err error) {
 		recs = append(recs, stamp(t, d, err, store.Seq(len(recs))))
 	}
 	args := json.RawMessage(`{"path":"notes.md"}`)
 	add(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
-	add(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser,
+	add(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m(vocab.RoleUser,
 		vocab.TextBlock(transcript.Quote("ship it on Friday")+"\nRead notes.md and summarise it."))}))
-	add(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(t, vocab.RoleAssistant,
+	add(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m(vocab.RoleAssistant,
 		vocab.ToolUseBlock("c1", "read_file", args))}))
 	add(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "read_file", Arguments: string(args)}))
-	add(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c1", Message: msg(t, vocab.RoleTool,
+	add(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c1", Message: m(vocab.RoleTool,
 		vocab.ToolResultBlock("c1", false, vocab.Part{Text: &vocab.Text{Text: "# Notes\n```\ncode\n```"}}))}))
-	add(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(t, vocab.RoleAssistant,
+	add(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m(vocab.RoleAssistant,
 		vocab.TextBlock("The notes hold one code block."))}))
 	add(event.TurnEndType.Draft(event.TurnEnd{Turn: 1, Reason: event.Reason{Kind: event.ReasonCompleted}}))
 	add(event.TurnStartType.Draft(event.TurnStart{Turn: 2}))
-	add(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser,
+	add(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m(vocab.RoleUser,
 		vocab.TextBlock("And the second file?"))}))
 	first := func(d event.Draft, err error) []store.Record { return []store.Record{stamp(t, d, err, 0)} }
-	s := memstore.New()
-	if err := s.Seed(bg, store.Header{ID: "s"}, recs); err != nil {
+	if err := s.Seed(bg, store.Header{ID: "s", CreatedAt: created}, recs); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Seed(bg, store.Header{ID: "s.child", Origin: "subagent"}, first(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser, vocab.TextBlock("child task"))}))); err != nil {
+	if err := s.Seed(bg, store.Header{ID: "s.child", CreatedAt: created, Origin: "subagent", Creator: "s"}, first(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m(vocab.RoleUser, vocab.TextBlock("child task"))}))); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Seed(bg, store.Header{ID: "s.hidden"}, first(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser, vocab.TextBlock("secret"))}))); err != nil {
+	if err := s.Seed(bg, store.Header{ID: "s.hidden", CreatedAt: created}, first(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m(vocab.RoleUser, vocab.TextBlock("secret"))}))); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(t, vocab.RoleAssistant,
+	draft, err := event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m(vocab.RoleAssistant,
 		vocab.TextBlock(draftText))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, draft
+	return draft
 }
 
 func readers(t *testing.T, s *memstore.Store, ids ...string) []store.Reader {

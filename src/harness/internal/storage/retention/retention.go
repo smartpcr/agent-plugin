@@ -325,8 +325,13 @@ func (c *Collector) collect(ctx context.Context, batch []blob.Ref, r *Report) er
 }
 
 // removeNames removes an object's name links, the regular files directly in
-// dir, and dir once empty. A link or anything else there stays.
+// dir, and dir once empty. A link or anything else there stays; so does dir
+// when it, or an ancestor, is a link: removing it would delete the link, or a
+// directory outside the home.
 func (c *Collector) removeNames(dir string) error {
+	if !c.confined(dir) {
+		return nil
+	}
 	es, err := c.entries(dir)
 	if err != nil {
 		return err

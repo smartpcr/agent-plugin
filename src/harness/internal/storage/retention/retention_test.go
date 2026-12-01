@@ -3,6 +3,7 @@ package retention_test
 import (
 	"bytes"
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -329,6 +330,57 @@ func TestCollectorSkipsLinkedAncestorDirectories(t *testing.T) {
 	}
 	if rep.Objects != 1 || rep.Spill != 0 {
 		t.Fatalf("Report = %+v; want only the expired object", rep)
+	}
+}
+
+// The attachment-name cleanup removes neither a linked digest directory nor,
+// through a linked names/<2 hex> ancestor, an empty directory outside the home;
+// the expired object itself still goes.
+func TestCollectorKeepsLinkedAttachmentNameDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		link func(f *fixture) (at string)
+	}{
+		{"digest", func(f *fixture) string {
+			return filepath.Join(f.bs.Dir(), attachments.NamesDir, f.x.Digest[:2], f.x.Digest)
+		}},
+		{"ancestor", func(f *fixture) string {
+			return filepath.Join(f.bs.Dir(), attachments.NamesDir, f.x.Digest[:2])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			at := tc.link(f)
+			unlock := func(path string, _ fs.DirEntry, _ error) error { _ = os.Chmod(path, 0o700); return nil }
+			_ = filepath.WalkDir(at, unlock)
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			outside := t.TempDir()
+			empty := outside // the digest link's target
+			if tc.name == "ancestor" {
+				empty = filepath.Join(outside, f.x.Digest)
+				if err := os.Mkdir(empty, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := linkDir(outside, at); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := f.collector(t, retention.DefaultConfig()).Run(bg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Objects != 1 || exists(f.object(t, f.x)) {
+				t.Fatalf("Report = %+v; want the expired object removed", rep)
+			}
+			if !exists(at) {
+				t.Errorf("the linked names directory %s was removed", at)
+			}
+			if !exists(empty) {
+				t.Errorf("%s outside the home was removed through a link", empty)
+			}
+		})
 	}
 }
 
