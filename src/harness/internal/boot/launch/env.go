@@ -21,13 +21,14 @@ const (
 	SourceProject Source = "project-file"
 	SourceHome    Source = "home-file"
 	// SourceSystem is the operating system's proxy setting: proxy names only,
-	// below every other source.
+	// below every other source, and dropped whole when any other source sets a
+	// proxy name.
 	SourceSystem Source = "system"
 )
 
 // Env is the launch environment: the process environment, then the working
-// directory's .env, then the home's .env, then (proxy names only) the system
-// proxy setting.
+// directory's .env, then the home's .env, then (proxy names only, and only when
+// no other source sets one) the system proxy setting.
 type Env interface {
 	Lookup(name string) (value string, from Source, ok bool)
 }
@@ -47,14 +48,36 @@ type Snapshot struct {
 
 var _ Env = (*Snapshot)(nil)
 
+// newSnapshot keeps the system layer only when no higher layer names a proxy: the
+// system setting is one policy, used whole or not at all, so a launch never pairs
+// a user's proxy with the system's bypass list or splits schemes between the two.
 func newSnapshot(goos string, layers ...map[string]entry) *Snapshot {
 	s := &Snapshot{goos: goos}
+	proxied := false
 	for _, l := range layers {
-		if len(l) > 0 {
-			s.layers = append(s.layers, l)
+		if len(l) == 0 {
+			continue
 		}
+		if sourceOf(l) == SourceSystem {
+			if proxied {
+				continue
+			}
+		} else if hasProxyName(l) {
+			proxied = true
+		}
+		s.layers = append(s.layers, l)
 	}
 	return s
+}
+
+// hasProxyName reports whether l sets a proxy name, even to the empty value.
+func hasProxyName(l map[string]entry) bool {
+	for _, e := range l {
+		if IsProxyName(e.name) {
+			return true
+		}
+	}
+	return false
 }
 
 // NewSnapshot returns a snapshot of the process environment environ only, for a
