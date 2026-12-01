@@ -248,11 +248,23 @@ type ledger struct {
 
 // ledgers holds one ledger per agent registry, so Commands rebuilt over the
 // same services share it.
-var ledgers sync.Map
+var ledgers struct {
+	mu sync.Mutex
+	m  map[agent.Registry]*ledger
+}
 
 func ledgerOf(r agent.Registry) *ledger {
-	v, _ := ledgers.LoadOrStore(r, &ledger{epochs: map[session.ID]uint64{}})
-	return v.(*ledger)
+	ledgers.mu.Lock()
+	defer ledgers.mu.Unlock()
+	if l, ok := ledgers.m[r]; ok {
+		return l
+	}
+	if ledgers.m == nil {
+		ledgers.m = map[agent.Registry]*ledger{}
+	}
+	l := &ledger{epochs: map[session.ID]uint64{}}
+	ledgers.m[r] = l
+	return l
 }
 
 // New is the commands over o.
