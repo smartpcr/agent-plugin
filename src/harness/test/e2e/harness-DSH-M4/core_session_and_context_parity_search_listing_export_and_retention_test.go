@@ -251,6 +251,17 @@ func TestE2E_core_session_and_context_parity_search_listing_export_and_retention
 // ---------------------------------------------------------------------------
 // Scenario: Export bytes stable. The fixture is the one the committed goldens
 // of internal/session/transcript were recorded from.
+//
+// KEEP IN SYNC: this fixture is a deliberate copy of the unit-test fixture
+// that records those goldens. slerSeedTranscript mirrors seed() and
+// slerBase/slerDraftText mirror its constants in
+// internal/session/transcript/transcript_test.go; writeArchiveAndTranscript
+// mirrors archive() in archive_test.go and write() in transcript_test.go.
+// Any change to those helpers (followed by re-recording with -update) must be
+// applied here in the same change, or this scenario fails for reasons
+// unrelated to the product. Moving the fixture into a shared non-test
+// package (for example internal/session/transcript/transcripttest) would
+// remove the copy.
 // ---------------------------------------------------------------------------
 
 const (
