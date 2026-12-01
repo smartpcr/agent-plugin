@@ -2,6 +2,7 @@ package inputs
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -526,14 +527,52 @@ func TestGuardedDHS23CarriesEveryScenarioInput(t *testing.T) {
 			t.Errorf("%s is in guarded-dh-s-23.env %d times, want once", n, count[n])
 		}
 	}
-	for n := range values {
-		if !slices.Contains(want, n) {
-			t.Errorf("%s is no input DH-E-STORAGE-2 reads", n)
+	pre, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(guarded.PreflightFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := guarded.PreflightInputs(pre, guarded.RoutePreflight["DH-E-STORAGE-2"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range preflight {
+		if count[n] != 1 {
+			t.Errorf("the route preflight's %s is in guarded-dh-s-23.env %d times, want once", n, count[n])
 		}
 	}
-	for _, s := range []string{"--insert storage.testkit-upload-hold", "--replay "} {
-		if !strings.Contains(values["DSH_SCENARIO_STORAGE2_START"], s) {
-			t.Errorf("STORAGE2_START lacks %q: %s", s, values["DSH_SCENARIO_STORAGE2_START"])
+	for n := range values {
+		if !slices.Contains(want, n) && !slices.Contains(preflight, n) {
+			t.Errorf("%s is no input DH-E-STORAGE-2 or its route preflight reads", n)
 		}
+	}
+	start := values["DSH_SCENARIO_STORAGE2_START"]
+	for _, s := range []string{"--insert storage.testkit-upload-hold", "--insert llm.testkit-claude-code", "--route claude-code", "$DSH_SCENARIO_CLAUDE_CODE_MODEL"} {
+		if !strings.Contains(start, s) {
+			t.Errorf("STORAGE2_START lacks %q: %s", s, start)
+		}
+	}
+	lookup := func(n string) (string, bool) { v, ok := values[n]; return v, ok }
+	if replay := guarded.Replays(want, lookup); len(replay) > 0 {
+		t.Errorf("guarded-dh-s-23.env selects the replay provider in %q; DH-E-STORAGE-2 counts no replay row", replay)
+	}
+	// The replay diagnostic carries the same inputs, START on the replay
+	// provider, and is what the guarded gate refuses.
+	d, err := Load("diagnostic-dh-e-storage-2.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diag := map[string]string{}
+	for _, e := range d.Entries {
+		diag[e.Name] = e.Value
+	}
+	if got := slices.Sorted(maps.Keys(diag)); !slices.Equal(got, want) {
+		t.Errorf("diagnostic-dh-e-storage-2.env holds %q, want %q", got, want)
+	}
+	dlookup := func(n string) (string, bool) { v, ok := diag[n]; return v, ok }
+	if replay := guarded.Replays(want, dlookup); !slices.Equal(replay, []string{"DSH_SCENARIO_STORAGE2_START"}) {
+		t.Errorf("the diagnostic selects the replay provider in %q, want START only", replay)
+	}
+	if _, ok := guarded.NoReplay["DH-E-STORAGE-2"]; !ok {
+		t.Error("guarded.NoReplay does not name DH-E-STORAGE-2, so the gate would record a replay run")
 	}
 }

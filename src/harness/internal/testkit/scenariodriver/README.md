@@ -70,7 +70,7 @@ STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
 (`spill/`). It appends the matching image-part and spilled tool/result events
 through the SQLite writer.
 
-## STORAGE-2 verbs and flags (DH-E-STORAGE-2, `tools/harness-gate/inputs/guarded-dh-s-23.env`)
+## STORAGE-2 verbs and flags (DH-E-STORAGE-2: `tools/harness-gate/inputs/guarded-dh-s-23.env` on the signed-in claude-code route, the guarded record; `diagnostic-dh-e-storage-2.env` on `--replay`, a diagnostic the guarded gate refuses)
 
 | Verb or flag | Does |
 |---|---|

@@ -19,7 +19,7 @@ DH-S-14 built; `closure.M4StageEntries`).
 | 23.13 | H-2, H-3: DH-D-SDK-4 over C87/C88, `internal/wire/sdkserver` | `d3589447` (branch `ws/harness-DSH-M4/phase-core-session-and-context-parity-stage-provider-held-open-closure-and-storage-guarded-batch`, not merged) | exact-id route check against `llm.catalogue`; inline images admitted through `storage/attachments` (`AdmitImage`, `SaveAdmitted`) |
 | 23.13 | `llm.catalogue` boot item (C87 provider) | iteration 2 of the branch above | `internal/boot/builtin/catalogue.go`; listed in `optional.yml` (a layer inserts it, M4-C-10) |
 | 23.13 | H-5: DH-D-API-5 over C87, `internal/host/conversation`, `internal/host/routes/sessions` | iteration 2 of the branch above | `ResolveModel` and `Catalogue` on the commands; `GET /models` (`session.models`); `PUT /sessions/{sid}/model` answers 400 `conversation.unknown-model` naming the id |
-| 23.14 | DH-E-STORAGE-2 guarded runner and `harness-scenarios.yml` entry | iteration 4 (not merged) | built: `tools/harness-gate/inputs/guarded-dh-s-23.env` (nine templates, checked by `TestGuardedDHS23CarriesEveryScenarioInput`), driver verbs `upload-begin` and `maintain` and flags `--sent`, `--gen-jpeg`, `--await-serve`, testhook item `storage.testkit-upload-hold` (holds an upload after its object is published, before its record), workflow job `s23`. The scenario passed locally on Windows against real `dsh` (43.7 s); that is not the guarded record. |
+| 23.14 | DH-E-STORAGE-2 guarded runner and `harness-scenarios.yml` entry | `b7b22501` (iteration 4) and iteration 5 (not merged) | built: driver verbs `upload-begin` and `maintain` and flags `--sent`, `--gen-jpeg`, `--await-serve`; testhook item `storage.testkit-upload-hold` (holds an upload after its object is published, before its record); workflow job `s23` (WSL lab runner, signed-in claude). `tools/harness-gate/inputs/guarded-dh-s-23.env` serves the signed-in claude-code route, as the contract requires; the guarded gate refuses replay inputs for DH-E-STORAGE-2 (`guarded.NoReplay`, `TestGuardedStorage2RefusesReplayInputs`). The replay templates are `inputs/diagnostic-dh-e-storage-2.env`, which no workflow loads. |
 
 ## Scenarios
 
@@ -32,7 +32,8 @@ DH-S-14 built; `closure.M4StageEntries`).
 | Web routes serve the catalogue (loopback HTTP, in-process host) | Windows | local | required | dev workstation, real listener on 127.0.0.1 | iteration 2 | passed (`routes/sessions` `TestModelRoutesServeTheCatalogue`) | |
 | SDK refuses an inexact route and admits an inline image (`dsh` over stdio, 2 MB PNG) | Windows | local | required | dev workstation, built `dsh` (`testkit/dshbin`) on a `testkit/temphome` home, modernc SQLite | iteration 3 | passed (`boot/builtin` `TestReleaseSDKCatalogueAndInlineImage`: `vendor/model-` refused `llm/unknown-route`; one `big.png` name, one object, one log row naming its digest and `image/png`) | |
 | Web host serves the catalogue (`dsh web` on loopback) | Windows | local | required | dev workstation, built `dsh web --port 0` under `testkit/termhost` on a short temp home | iteration 3 | passed (`boot/builtin` `TestReleaseWebServesTheCatalogue`: `GET /models` equals both entries and the default; `PUT` model `vendor/model-` is 400 naming the id; `vendor/model-b` is 200) | |
-| DH-E-STORAGE-2 | Linux (WSL) | guarded | required | | | not run (runner built; the operator triggers job `s23` on the lab venue. The route is `llm.replay`, not a signed-in claude route, because the claude-code route renders no images. Maintenance is the product collector run by the driver, because no profile mounts `storage.retention`) | |
+| DH-E-STORAGE-2 | Linux (WSL) | guarded | required | | | not run. The operator triggers job `s23` on the lab venue, on the signed-in claude-code route. The claude-code route renders an image as a text placeholder (`clientroute` render), so this row cannot read passed until that route carries images or the owner approves an exception (open question). Maintenance is the product collector run by the driver, because no profile mounts `storage.retention` | |
+| DH-E-STORAGE-2 replay diagnostic (not acceptance; `no replay row counts`) | Windows | local | diagnostic | dev workstation, `testkit/temphome` scratch home, `llm.replay` route, inputs `diagnostic-dh-e-storage-2.env` | iteration 5 tree (`src/` identical to `b7b22501`) | passed, 47.06 s (`TestImageSurvivesCrashRestartAndCollection`; kill at the upload hold, restart, collection, forked-parent delete). Counts toward no closure | |
 | All rows | Linux (WSL) | local lane | required | | | not run (lanes start on the evidence commit only) | |
 | All rows | macOS | | required | | | not run (macos-return-stage) | |
 
@@ -52,20 +53,38 @@ DH-S-14 built; `closure.M4StageEntries`).
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Source: commit `d3589447` and the iteration-2 commit of the branch above (not merged). No binary is
-recorded yet: the process proofs build `dsh` per test run (`testkit/dshbin`) and record no digest, and the lanes have not run.
+Source: branch commits `d3589447` (iteration 1), `04802089` (iteration 2), `5f9bff2d` (iteration 3),
+`b7b22501` (iteration 4) and the iteration-5 tree, whose `src/` equals `b7b22501` (`git diff --stat HEAD -- src`
+is empty). None is merged. The process proofs build `dsh` per test run (`testkit/dshbin`) and record no digest.
+The replay diagnostic ran these builds, go1.27.4 windows/amd64:
+- `dsh`: `go build -tags testhook ./cmd/dsh`, SHA-256 prefix `1A21DE901EF5938F`.
+- `dsh-scenario-driver`: `go build -tags=testhook,e2e ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver`, SHA-256 prefix `EC855BF6F1DC336E`.
+
+No lane or guarded binary is recorded yet.
 
 ### Environment and fixture
-Windows workstation; the in-process tests run on a memstore (SDK) or on a modernc SQLite file under
-`t.TempDir()` (conversation, web routes).
+Windows workstation. The in-process tests run on a memstore (SDK) or on a modernc SQLite file under
+`t.TempDir()` (conversation, web routes). The replay diagnostic runs real `dsh` on a `testkit/temphome`
+scratch home, using the driver's generated 20 MP GPS-EXIF JPEGs.
 
 ### Exact tests and commands
 From `src/harness`:
 `go test ./internal/wire/sdkserver/ ./internal/boot/builtin/ ./internal/boot/catalog/ ./internal/boot/profile/ ./internal/host/conversation/ ./internal/host/routes/sessions/ ./internal/ui/product/`;
-`DSH_REQUIRE_SCENARIOS` is unset (no scenario ran).
+`DSH_REQUIRE_SCENARIOS` is unset for that command (it runs no scenario).
+
+The replay diagnostic, iteration 5, from `src/harness`:
+1. Build the two binaries above into one directory.
+2. Put that directory first on `PATH` and set `DSH_BIN` to its `dsh`.
+3. Export the nine `DSH_SCENARIO_STORAGE2_*` values of `tools/harness-gate/inputs/diagnostic-dh-e-storage-2.env`.
+4. Run `go test -count=1 -tags scenario ./internal/testkit/scenarios/ -run '^TestImageSurvivesCrashRestartAndCollection$' -v`.
+
+The guarded command, which has not run, is job `s23`:
+`harness-gate inputs --file tools/harness-gate/inputs/guarded-dh-s-23.env --github-env`, then
+`harness-gate guarded --story harness:DSH-M4 --stage DH-S-23 --lane wsl --evidence artifacts/harness/DH-S-23-guarded-<sha>.txt`.
 
 ### Run identifiers
-No CI run and no local run record yet. Credential kind: `none` (no model was called).
+No CI run and no guarded run. The replay diagnostic is a local console run with no run id. Credential kind: `none`
+(no real model was called; `llm.replay`). The guarded record will be `claude` (signed-in claude-code).
 
 ### Results
 The combined package command above does not pass as a whole. Every package passes except `internal/boot/builtin`,
