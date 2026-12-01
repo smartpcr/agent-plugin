@@ -202,11 +202,11 @@ func (s *msbState) agentWithDefault(route string) error {
 	s.def = agent.ModelSelection{Route: vocab.RouteID(route), Model: fakemodel.ModelName}
 	key := sc.Key()
 	s.model, err = agent.OpenModel(ctx, h, agent.ModelOptions{Scope: key,
-		Defaults: agent.DefaultModelsFunc(func(at scope.Key) (agent.ModelSelection, bool) {
+		Defaults: agent.DefaultModelsFunc(func(at scope.Key) (agent.ModelSelection, bool, error) {
 			if at != key {
-				return agent.ModelSelection{}, false
+				return agent.ModelSelection{}, false, nil
 			}
-			return s.def, true
+			return s.def, true, nil
 		})})
 	if err != nil {
 		return fmt.Errorf("open the model: %w", err)
