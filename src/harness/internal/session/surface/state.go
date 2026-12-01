@@ -316,11 +316,11 @@ func (s *State) planSurfaceRecord(p *Plan, rec event.Record) error {
 // node, same position, type, role and call, with the new content. Live
 // appends, replay and Rebuild all fold through here, so they agree.
 func (s *State) planRewrite(p *Plan, rec event.Record) error {
-	rws, err := s.reg.Rewrite(rec, view{s.hist})
-	if err != nil {
+	var rws event.Collected
+	if err := s.reg.Rewrite(rec, view{s.hist}, &rws); err != nil {
 		return err
 	}
-	for _, rw := range rws {
+	for _, rw := range rws.Out {
 		raw, err := vocab.Encode(rw.Message)
 		if err != nil {
 			return errorf(event.CodeInvalidSurface, "type %q at seq %d: encoding the rewrite of seq %d: %v", rec.Type, rec.Seq, rw.Seq, err)

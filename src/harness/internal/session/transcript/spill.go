@@ -17,21 +17,24 @@ type Scratch interface {
 	Close() error
 }
 
-// spill is a surface.Table in a scratch database, one table per session.
+// spill is a surface.Table in a scratch database, two tables per session: the
+// rows, and the stage of a typed rewrite's outputs, keyed by seq so that the
+// database, not memory, finds a node named twice.
 type spill struct {
-	db   *sql.DB
-	name string
+	db          *sql.DB
+	name, stage string
 }
 
 func newSpill(ctx context.Context, db *sql.DB, n int) (*spill, error) {
-	s := &spill{db: db, name: fmt.Sprintf("nodes_%d", n)}
+	s := &spill{db: db, name: fmt.Sprintf("nodes_%d", n), stage: fmt.Sprintf("staged_%d", n)}
 	_, err := db.ExecContext(ctx, `CREATE TABLE `+s.name+` (ord INTEGER PRIMARY KEY, seq INTEGER NOT NULL UNIQUE,
-		rev INTEGER NOT NULL, type TEXT NOT NULL, role TEXT NOT NULL, call TEXT NOT NULL, msg TEXT NOT NULL)`)
+		rev INTEGER NOT NULL, type TEXT NOT NULL, role TEXT NOT NULL, call TEXT NOT NULL, msg TEXT NOT NULL);
+		CREATE TABLE `+s.stage+` (seq INTEGER PRIMARY KEY, msg TEXT NOT NULL)`)
 	return s, err
 }
 
 func (s *spill) drop(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DROP TABLE `+s.name)
+	_, err := s.db.ExecContext(ctx, `DROP TABLE `+s.name+`; DROP TABLE `+s.stage)
 	return err
 }
 
@@ -81,5 +84,29 @@ func (s *spill) Put(ctx context.Context, r surface.Row) error {
 
 func (s *spill) Delete(ctx context.Context, from, to event.Seq) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM `+s.name+` WHERE ord BETWEEN ? AND ?`, int64(from), int64(to))
+	return err
+}
+
+func (s *spill) Stage(ctx context.Context, seq event.Seq, msg string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO `+s.stage+` (seq, msg) VALUES (?, ?)`, int64(seq), msg)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *spill) Commit(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE `+s.name+` SET rev = rev + 1,
+		msg = (SELECT msg FROM `+s.stage+` st WHERE st.seq = `+s.name+`.seq)
+		WHERE seq IN (SELECT seq FROM `+s.stage+`)`)
+	if err != nil {
+		return err
+	}
+	return s.Discard(ctx)
+}
+
+func (s *spill) Discard(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM `+s.stage)
 	return err
 }

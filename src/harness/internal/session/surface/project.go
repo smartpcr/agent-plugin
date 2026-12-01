@@ -51,6 +51,15 @@ type Table interface {
 	Put(ctx context.Context, r Row) error
 	// Delete removes the rows with Ord from from to to, inclusive.
 	Delete(ctx context.Context, from, to event.Seq) error
+	// Stage holds msg, a typed rewrite's new content for the row from seq,
+	// apart from the rows until Commit or Discard; it reports false, holding
+	// nothing, when content for seq is held already.
+	Stage(ctx context.Context, seq event.Seq, msg string) (bool, error)
+	// Commit gives each row with staged content that content and its next
+	// revision, and empties the stage.
+	Commit(ctx context.Context) error
+	// Discard empties the stage.
+	Discard(ctx context.Context) error
 }
 
 // projectPage is the rows a Projector reads, and the events it reads back, at
@@ -166,26 +175,32 @@ func (p *Projector) surface(rec event.Record) error {
 	return p.t.Put(p.ctx, *node)
 }
 
+// rewrite runs rec's typed rewrite, staging its outputs in the table as they are
+// emitted and checked, and applies them only once the rewrite succeeds: a
+// rewrite of every node holds one node at a time.
 func (p *Projector) rewrite(rec event.Record) error {
-	rws, err := p.reg.Rewrite(rec, projView{p})
+	err := p.reg.Rewrite(rec, projView{p}, stage{p, rec})
+	if err == nil {
+		return p.t.Commit(p.ctx)
+	}
+	if derr := p.t.Discard(p.ctx); derr != nil {
+		return derr
+	}
+	return err
+}
+
+// stage is the event.Staging of a rewrite into the projector's table.
+type stage struct {
+	p   *Projector
+	rec event.Record
+}
+
+func (s stage) Stage(rw event.NodeRewrite) (bool, error) {
+	raw, err := vocab.Encode(rw.Message)
 	if err != nil {
-		return err
+		return false, errorf(event.CodeInvalidSurface, "type %q at seq %d: encoding the rewrite of seq %d: %v", s.rec.Type, s.rec.Seq, rw.Seq, err)
 	}
-	for _, rw := range rws {
-		r, _, err := p.t.Get(p.ctx, rw.Seq)
-		if err != nil {
-			return err
-		}
-		raw, err := vocab.Encode(rw.Message)
-		if err != nil {
-			return errorf(event.CodeInvalidSurface, "type %q at seq %d: encoding the rewrite of seq %d: %v", rec.Type, rec.Seq, rw.Seq, err)
-		}
-		r.Rev, r.Msg = r.Rev+1, string(raw)
-		if err := p.t.Put(p.ctx, r); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.p.t.Stage(s.p.ctx, rw.Seq, string(raw))
 }
 
 // rows is the rows with Ord from from to to, a page at a time.

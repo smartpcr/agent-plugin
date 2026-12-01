@@ -18,21 +18,24 @@ type elision struct {
 // elideType is a log-only event whose rewrite replaces the content of the node
 // at Target with a placeholder.
 var elideType = event.MustDefine(event.Default(), event.Spec[elision]{Name: "ext/elide", Version: 1,
-	Rewrites: map[int]event.RewriteFunc{1: func(ev event.Event, h event.HistoryView) ([]event.NodeRewrite, error) {
+	Rewrites: map[int]event.RewriteFunc{1: func(ev event.Event, h event.HistoryView, emit func(event.NodeRewrite) error) error {
 		var p elision
 		if err := json.Unmarshal([]byte(ev.Raw()), &p); err != nil {
-			return nil, err
+			return err
 		}
 		for n, err := range h.All() {
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if n.Seq == p.Target {
 				m, err := vocab.RestoreMessage(n.Message.ID(), n.Message.Role(), nil, vocab.TextBlock("[elided]"))
-				return []event.NodeRewrite{{Seq: n.Seq, Message: m}}, err
+				if err != nil {
+					return err
+				}
+				return emit(event.NodeRewrite{Seq: n.Seq, Message: m})
 			}
 		}
-		return []event.NodeRewrite{{Seq: p.Target}}, nil
+		return emit(event.NodeRewrite{Seq: p.Target})
 	}}})
 
 func historyOf(h surface.History) []string {

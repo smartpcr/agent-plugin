@@ -71,11 +71,40 @@ func (ns Nodes) Find(seq Seq) (NodeView, bool, error) {
 	return NodeView{}, false, nil
 }
 
-// RewriteFunc is the rewrite of one payload version of a type: the new content
-// of some of the nodes of h, decided from ev alone. It must judge the whole
-// decision before returning, and return an error h yields; an error changes
-// nothing.
-type RewriteFunc func(ev Event, h HistoryView) ([]NodeRewrite, error)
+// RewriteFunc is the rewrite of one payload version of a type: it emits the new
+// content of some of the nodes of h, one at a time, decided from ev alone, and
+// returns the first error emit or h gives it. Nothing it emits applies unless
+// it returns nil, so it need neither hold its outputs nor judge them all before
+// emitting the first: a rewrite of every node of a history held outside memory
+// holds one node at a time (DH-T-VIEW-19).
+type RewriteFunc func(ev Event, h HistoryView, emit func(NodeRewrite) error) error
+
+// Staging holds a rewrite's checked outputs until the rewrite returns; its
+// owner applies them only when Rewrite succeeds, and drops them otherwise.
+type Staging interface {
+	// Stage holds rw; it reports false, holding nothing, when a rewrite of
+	// rw.Seq is held already.
+	Stage(rw NodeRewrite) (bool, error)
+}
+
+// Collected is a Staging in memory, for a history held in memory.
+type Collected struct {
+	Out  []NodeRewrite
+	seen map[Seq]bool
+}
+
+// Stage appends rw unless its seq is staged.
+func (c *Collected) Stage(rw NodeRewrite) (bool, error) {
+	if c.seen == nil {
+		c.seen = map[Seq]bool{}
+	}
+	if c.seen[rw.Seq] {
+		return false, nil
+	}
+	c.seen[rw.Seq] = true
+	c.Out = append(c.Out, rw)
+	return true, nil
+}
 
 // HasRewrite reports whether the record's type declares a rewrite for the
 // record's payload version.
@@ -96,55 +125,78 @@ func (r *Registry) rewriteOf(rec Record) (RewriteFunc, bool) {
 }
 
 // Rewrite runs the rewrite rec's type declares for rec's payload version over
-// h, the current model history, and checks the result (CheckRewrites). A
-// record of version 1 runs the version-1 function even when the type is now at a
-// later version, so an old log derives the history it always did. A record whose
-// type declares no rewrite for its version yields none. A panic in the function
-// is returned as an error.
-func (r *Registry) Rewrite(rec Record, h HistoryView) (out []NodeRewrite, err error) {
+// h, the current model history, checks each output as it is emitted
+// (CheckRewrite) and stages it in st; a node named twice is refused. A record
+// of version 1 runs the version-1 function even when the type is now at a later
+// version, so an old log derives the history it always did. A record whose type
+// declares no rewrite for its version stages none. A panic in the function is
+// returned as an error. After an error, what st holds must not be applied.
+func (r *Registry) Rewrite(rec Record, h HistoryView, st Staging) (err error) {
 	fn, ok := r.rewriteOf(rec)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			out, err = nil, errorf(CodeInvalidSurface, "the rewrite of %q version %d at seq %d panicked: %v", rec.Type, rec.Version, rec.Seq, p)
+			err = errorf(CodeInvalidSurface, "the rewrite of %q version %d at seq %d panicked: %v", rec.Type, rec.Version, rec.Seq, p)
 		}
 	}()
-	out, err = fn(Of(rec), h)
+	var bad error
+	emit := func(rw NodeRewrite) error {
+		if bad != nil {
+			return bad
+		}
+		if bad = CheckRewrite(h, rw); bad == nil {
+			var fresh bool
+			if fresh, bad = st.Stage(rw); bad == nil && !fresh {
+				bad = errorf(CodeInvalidSurface, "a rewrite targets seq %d twice", rw.Seq)
+			}
+		}
+		return bad
+	}
+	err = fn(Of(rec), h, emit)
+	if bad != nil {
+		err = bad
+	}
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("type %q version %d at seq %d: %w", rec.Type, rec.Version, rec.Seq, err)
 	}
-	if err := CheckRewrites(h, out); err != nil {
-		return nil, fmt.Errorf("type %q version %d at seq %d: %w", rec.Type, rec.Version, rec.Seq, err)
-	}
-	return out, nil
+	return nil
 }
 
-// CheckRewrites is the identity rule of a rewrite: each target is a current
-// node, named once, and its new message keeps the node's message id and role.
+// CheckRewrites checks rws, a rewrite's outputs, as Rewrite does: each by
+// CheckRewrite, and no node named twice.
 func CheckRewrites(h HistoryView, rws []NodeRewrite) error {
-	seen := make(map[Seq]bool, len(rws))
+	var c Collected
 	for _, rw := range rws {
-		n, ok, err := h.Find(rw.Seq)
-		switch {
-		case err != nil:
+		if err := CheckRewrite(h, rw); err != nil {
 			return err
-		case !ok:
-			return errorf(CodeInvalidSurface, "a rewrite targets seq %d, which is not a current node", rw.Seq)
-		case seen[rw.Seq]:
+		}
+		if fresh, _ := c.Stage(rw); !fresh {
 			return errorf(CodeInvalidSurface, "a rewrite targets seq %d twice", rw.Seq)
-		case rw.Message.IsZero():
-			return errorf(CodeInvalidSurface, "a rewrite of seq %d has no message", rw.Seq)
-		case rw.Message.ID() != n.Message.ID():
-			return errorf(CodeInvalidSurface, "a rewrite of seq %d changes the message id %q to %q: only content may change", rw.Seq, n.Message.ID(), rw.Message.ID())
-		case rw.Message.Role() != n.Message.Role():
-			return errorf(CodeInvalidSurface, "a rewrite of seq %d changes the role %q to %q: only content may change", rw.Seq, n.Message.Role(), rw.Message.Role())
 		}
-		if err := rw.Message.Validate(); err != nil {
-			return errorf(CodeInvalidSurface, "a rewrite of seq %d: %v", rw.Seq, err)
-		}
-		seen[rw.Seq] = true
+	}
+	return nil
+}
+
+// CheckRewrite is the identity rule of one output of a rewrite: its target is a
+// current node and its new message keeps the node's message id and role.
+func CheckRewrite(h HistoryView, rw NodeRewrite) error {
+	n, ok, err := h.Find(rw.Seq)
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return errorf(CodeInvalidSurface, "a rewrite targets seq %d, which is not a current node", rw.Seq)
+	case rw.Message.IsZero():
+		return errorf(CodeInvalidSurface, "a rewrite of seq %d has no message", rw.Seq)
+	case rw.Message.ID() != n.Message.ID():
+		return errorf(CodeInvalidSurface, "a rewrite of seq %d changes the message id %q to %q: only content may change", rw.Seq, n.Message.ID(), rw.Message.ID())
+	case rw.Message.Role() != n.Message.Role():
+		return errorf(CodeInvalidSurface, "a rewrite of seq %d changes the role %q to %q: only content may change", rw.Seq, n.Message.Role(), rw.Message.Role())
+	}
+	if err := rw.Message.Validate(); err != nil {
+		return errorf(CodeInvalidSurface, "a rewrite of seq %d: %v", rw.Seq, err)
 	}
 	return nil
 }

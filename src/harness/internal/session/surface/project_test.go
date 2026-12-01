@@ -16,39 +16,76 @@ import (
 
 type elision struct {
 	Target event.Seq `json:"target"`
+	// Again names the target a second time, which refuses the rewrite.
+	Again bool `json:"again,omitempty"`
 }
 
 // elide rewrites the node at Target to a placeholder, reading the history as
 // a typed rewrite does: every node through All, the target through Find.
 var elide = event.MustDefine(event.Default(), event.Spec[elision]{Name: "surface-test/elide", Version: 1,
-	Rewrites: map[int]event.RewriteFunc{1: func(ev event.Event, h event.HistoryView) ([]event.NodeRewrite, error) {
+	Rewrites: map[int]event.RewriteFunc{1: func(ev event.Event, h event.HistoryView, emit func(event.NodeRewrite) error) error {
 		var p elision
 		if err := json.Unmarshal([]byte(ev.Raw()), &p); err != nil {
-			return nil, err
+			return err
 		}
 		n := 0
 		for v, err := range h.All() {
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if v.Message.ID() == "" {
-				return nil, errors.New("a node reached the rewrite without its message")
+				return errors.New("a node reached the rewrite without its message")
 			}
 			n++
 		}
 		if n != h.Len() {
-			return nil, fmt.Errorf("All gave %d nodes, Len is %d", n, h.Len())
+			return fmt.Errorf("All gave %d nodes, Len is %d", n, h.Len())
 		}
 		v, ok, err := h.Find(p.Target)
 		if err != nil || !ok {
-			return nil, fmt.Errorf("finding %d: %v, %v", p.Target, ok, err)
+			return fmt.Errorf("finding %d: %v, %v", p.Target, ok, err)
 		}
 		m, err := vocab.RestoreMessage(v.Message.ID(), v.Message.Role(), nil, vocab.TextBlock("[elided]"))
-		return []event.NodeRewrite{{Seq: v.Seq, Message: m}}, err
+		if err != nil {
+			return err
+		}
+		if err := emit(event.NodeRewrite{Seq: v.Seq, Message: m}); err != nil {
+			return err
+		}
+		if p.Again {
+			return emit(event.NodeRewrite{Seq: v.Seq, Message: m})
+		}
+		return nil
 	}}})
 
 // memTable is a surface.Table in a slice, ordered by Ord.
-type memTable struct{ rows []surface.Row }
+type memTable struct {
+	rows   []surface.Row
+	staged map[event.Seq]string
+}
+
+func (m *memTable) Stage(_ context.Context, seq event.Seq, msg string) (bool, error) {
+	if _, ok := m.staged[seq]; ok {
+		return false, nil
+	}
+	if m.staged == nil {
+		m.staged = map[event.Seq]string{}
+	}
+	m.staged[seq] = msg
+	return true, nil
+}
+
+func (m *memTable) Commit(context.Context) error {
+	for i, r := range m.rows {
+		if msg, ok := m.staged[r.Seq]; ok {
+			m.rows[i].Rev, m.rows[i].Msg = r.Rev+1, msg
+		}
+	}
+	m.staged = nil
+	return nil
+}
+
+func (m *memTable) Discard(context.Context) error { m.staged = nil; return nil }
 
 func (m *memTable) at(ord event.Seq) (int, bool) {
 	return slices.BinarySearchFunc(m.rows, ord, func(r surface.Row, o event.Seq) int { return int(r.Ord) - int(o) })
@@ -142,6 +179,36 @@ func TestProjectorEqualsFold(t *testing.T) {
 	l.add(elide.Draft(elision{Target: seqs[699]}))
 	l.add(user(t, "after", "after"))
 	projectEqual(t, l.recs, l.st)
+}
+
+// A rewrite refused after it emitted a valid output applies none of it: the
+// stage is discarded and the rows are as they were.
+func TestProjectorAppliesNoRefusedRewrite(t *testing.T) {
+	l := newLog(t)
+	l.add(user(t, "m1", "one"))
+	target := l.add(user(t, "m2", "two"))
+	t2 := &memTable{}
+	p := surface.NewProjector(context.Background(), nil, t2, readSeqs(l.recs))
+	for _, rec := range l.recs {
+		if err := p.Fold(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := slices.Clone(t2.rows)
+	d, err := elide.Draft(elision{Target: target, Again: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := d.Stamp(event.Seq(len(l.recs)), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Fold(rec); !errors.Is(err, event.ErrInvalidSurface) {
+		t.Fatalf("a rewrite naming a node twice: %v, want invalid-surface", err)
+	}
+	if !slices.Equal(t2.rows, before) || t2.staged != nil {
+		t.Fatalf("a refused rewrite changed the table: %+v, staged %v", t2.rows, t2.staged)
+	}
 }
 
 // A projector whose reader returns other events than the ones asked for
