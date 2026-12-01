@@ -182,7 +182,9 @@ var (
 	staLightDark   = regexp.MustCompile(`^light-dark\(var\(--ui-static-[a-z0-9-]+\), var\(--ui-static-[a-z0-9-]+\)\)$`)
 )
 
-func staLiteral(v string) bool { return staColourLiteral.MatchString(staVarRef.ReplaceAllString(v, "var(")) }
+func staLiteral(v string) bool {
+	return staColourLiteral.MatchString(staVarRef.ReplaceAllString(v, "var("))
+}
 
 // staLayers indexes the layer blocks of rules by name.
 func staLayers(rules []*staRule) map[string]*staRule {

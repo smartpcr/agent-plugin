@@ -228,7 +228,7 @@ type pmcState struct {
 
 	// golden
 	partial composer.Form
-	html string
+	html    string
 }
 
 func (s *pmcState) do(req *http.Request, signed bool) (int, string) {
@@ -392,7 +392,10 @@ func (s *pmcState) loopbackHost() error {
 		func() error { _, err := agent.Agents.Provide(r, reg); return err },
 		func() error { _, err := kv.DBKey.Provide(r, kv.DB(st)); return err },
 		func() error { _, err := title.Key.Provide(r, titles); return err },
-		func() error { _, err := sessions.DraftsKey.Provide(r, sessions.Drafts(composer.Hook{S: drafts})); return err },
+		func() error {
+			_, err := sessions.DraftsKey.Provide(r, sessions.Drafts(composer.Hook{S: drafts}))
+			return err
+		},
 	} {
 		pmcCheck(provide())
 	}

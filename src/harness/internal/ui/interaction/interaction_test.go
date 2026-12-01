@@ -199,13 +199,13 @@ type fakeSub struct {
 	calls   map[string]int
 }
 
-func (s *fakeSub) Context() context.Context      { return s.ctx }
-func (s *fakeSub) Principal() access.Principal   { return access.OwnerPrincipal() }
-func (s *fakeSub) Env() ui.Req                   { return en }
-func (s *fakeSub) Key() string                   { return "" }
-func (s *fakeSub) Session() session.ID           { return "" }
-func (s *fakeSub) Delivered() (event.Seq, bool)  { return 0, false }
-func (s *fakeSub) Notify(stream.Event)           {}
+func (s *fakeSub) Context() context.Context     { return s.ctx }
+func (s *fakeSub) Principal() access.Principal  { return access.OwnerPrincipal() }
+func (s *fakeSub) Env() ui.Req                  { return en }
+func (s *fakeSub) Key() string                  { return "" }
+func (s *fakeSub) Session() session.ID          { return "" }
+func (s *fakeSub) Delivered() (event.Seq, bool) { return 0, false }
+func (s *fakeSub) Notify(stream.Event)          {}
 func (s *fakeSub) Replace(region string, render func() (ui.SafeHTML, error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

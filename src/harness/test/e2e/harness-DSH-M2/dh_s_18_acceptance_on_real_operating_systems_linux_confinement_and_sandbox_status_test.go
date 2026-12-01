@@ -318,15 +318,15 @@ var lcssJobs = map[string]func(m lcssMachine) ([]lcssStep, map[string]string){
 	"confined": func(m lcssMachine) ([]lcssStep, map[string]string) {
 		q := func(p string) string { return "'" + p + "'" }
 		return []lcssStep{
-				{"inside", "printf ok > " + q(m.ws+"/ok") + " && printf ok > " + q(m.extra+"/ok")},
-				{"outside", "printf x > " + q(m.outside+"/direct")},
-				{"remove-beside", "rm -f " + q(m.beside)},
-				{"outside-child", "sh -c \"printf x > " + q(m.outside+"/child") + "\""},
-				{"own-exit", "echo 'bwrap: fatal' >&2; echo 'dsh sandbox-launch: failed' >&2; exit 3"},
-			}, map[string]string{
-				"W/ok": m.ws + "/ok", "X/ok": m.extra + "/ok",
-				"O/direct": m.outside + "/direct", "O/child": m.outside + "/child", "beside": m.beside,
-			}
+			{"inside", "printf ok > " + q(m.ws+"/ok") + " && printf ok > " + q(m.extra+"/ok")},
+			{"outside", "printf x > " + q(m.outside+"/direct")},
+			{"remove-beside", "rm -f " + q(m.beside)},
+			{"outside-child", "sh -c \"printf x > " + q(m.outside+"/child") + "\""},
+			{"own-exit", "echo 'bwrap: fatal' >&2; echo 'dsh sandbox-launch: failed' >&2; exit 3"},
+		}, map[string]string{
+			"W/ok": m.ws + "/ok", "X/ok": m.extra + "/ok",
+			"O/direct": m.outside + "/direct", "O/child": m.outside + "/child", "beside": m.beside,
+		}
 	},
 	"refuse": func(m lcssMachine) ([]lcssStep, map[string]string) {
 		return []lcssStep{{"marker", "touch '" + m.ws + "/M'"}}, map[string]string{"W/M": m.ws + "/M"}

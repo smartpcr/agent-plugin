@@ -67,7 +67,9 @@ func (c *counting) Settled(id human.ID) bool {
 }
 
 func (c *counting) Root(ref agent.Ref) (agent.Ref, bool) {
-	r, ok := c.Registry.(interface{ Root(agent.Ref) (agent.Ref, bool) })
+	r, ok := c.Registry.(interface {
+		Root(agent.Ref) (agent.Ref, bool)
+	})
 	if !ok {
 		return agent.Ref{}, false
 	}

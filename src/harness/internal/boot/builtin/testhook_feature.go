@@ -42,7 +42,7 @@ type testFeatureView struct{ Island ui.SafeHTML }
 
 var (
 	testFeatureNav = ui.Register[testFeatureView]("testkit-feature/nav", template.Must(ui.Template("testkit-feature.nav").Parse(
-		`{{define "testkit-feature/nav"}}<p id="` + TestFeatureNavID + `"><a href="#main">testkit feature</a></p>{{.Island.HTML}}{{end}}`)))
+		`{{define "testkit-feature/nav"}}<p id="`+TestFeatureNavID+`"><a href="#main">testkit feature</a></p>{{.Island.HTML}}{{end}}`)))
 	testFeatureFallback = ui.Register[struct{}]("testkit-feature/fallback", template.Must(ui.Template("testkit-feature.fallback").Parse(
 		`{{define "testkit-feature/fallback"}}<span class="testkit-feature">testkit island</span>{{end}}`)))
 )
