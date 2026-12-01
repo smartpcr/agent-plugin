@@ -34,7 +34,8 @@ DH-S-14 built; `closure.M4StageEntries`).
 | Web host serves the catalogue (`dsh web` on loopback) | Windows | local | required | dev workstation, built `dsh web --port 0` under `testkit/termhost` on a short temp home | iteration 3 | passed (`boot/builtin` `TestReleaseWebServesTheCatalogue`: `GET /models` equals both entries and the default; `PUT` model `vendor/model-` is 400 naming the id; `vendor/model-b` is 200) | |
 | DH-E-STORAGE-2 | Linux (WSL) | guarded | required | | | not run. The operator triggers job `s23` on the lab venue, on the signed-in claude-code route. The claude-code route renders an image as a text placeholder (`clientroute` render), so this row cannot read passed until that route carries images or the owner approves an exception (open question). Maintenance is the product collector run by the driver, because no profile mounts `storage.retention` | |
 | DH-E-STORAGE-2 replay diagnostic (not acceptance; `no replay row counts`) | Windows | local | diagnostic | dev workstation, `testkit/temphome` scratch home, `llm.replay` route, inputs `diagnostic-dh-e-storage-2.env` | iteration 5 tree (`src/` identical to `b7b22501`) | passed, 47.06 s (`TestImageSurvivesCrashRestartAndCollection`; kill at the upload hold, restart, collection, forked-parent delete). Counts toward no closure | |
-| All rows | Linux (WSL) | local lane | required | | | not run (lanes start on the evidence commit only) | |
+| All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt (`win-9d533fc-20261201T2035Z.txt`, sha256 `13f0fae0…`): `delegate/steer/steer.go` and `util/egress/sysproxy_other.go` are not gofmt-formatted. Both come from base commit `670506f6` (#397), outside this diff; open question. No later gate ran | |
+| All rows | Linux (WSL) | local lane | required | Ubuntu-24.04 ext4 clone, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt, the same two files (`wsl-9d533fc-20261201T2035Z.txt`, sha256 `ce369cc2…`); the release rehearsal passed (`…-rehearse.txt`). No later gate ran | |
 | All rows | macOS | | required | | | not run (macos-return-stage) | |
 
 ## Owner defaults (M4-C-10)
@@ -107,5 +108,5 @@ H-2, H-3 and H-5 close at step 23.13 (`closure.M4HeldOpen`). Their code and loca
 H-2 and H-3 in `internal/wire/sdkserver`, and H-5 in `internal/host/conversation` and
 `internal/host/routes/sessions`. They are recorded closed only when this record closes. Still owed:
 - the 23.14 guarded record (job `s23`, operator-triggered);
-- the lane runs on the evidence commit;
+- passing lane runs on the evidence commit (the `9d533fc2` lanes stopped at gofmt on two base files);
 - the owner answers above.
