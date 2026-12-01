@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -167,6 +169,52 @@ var testSleep = cordis.Define(TestSleepName, func(ctx *cordis.Context, _ struct{
 	return err
 }, cordis.WithInject(tools.Key.Name()))
 
+// TestJobName is the catalogue name of the testhook job tool item: it registers
+// the job kind testkit and the tool testkit_job, whose body starts a job of
+// that kind that runs 60 seconds unless stopped, writes JobStarted and the job
+// id on standard error and returns, so a built-binary test can kill the host
+// while a job runs (DH-D-JOBS-2). No shipped tool starts a job yet.
+const TestJobName = "tools.testkit-job"
+
+// JobStarted is the line testkit_job writes on standard error, followed by the
+// job id, once its job is admitted.
+const JobStarted = "testkit_job: started"
+
+var testJob = cordis.Define(TestJobName, func(ctx *cordis.Context, _ struct{}) error {
+	reg, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	jr, err := jobs.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := jr.RegisterKind(ctx, "testkit"); err != nil {
+		return err
+	}
+	_, err = reg.Register(ctx, tools.Define(tools.Spec[sleepIn, sleepOut]{
+		Name: "testkit_job", Description: "Starts a 60-second background job. Takes no input.",
+		Effects: []tools.Effect{tools.EffectNone},
+		Run: func(c context.Context, _ sleepIn, r tools.Run) (sleepOut, error) {
+			id, err := jr.Start(c, jobs.Spec{Kind: "testkit", Label: "sleep 60", Owner: r.Agent,
+				Run: func(jc context.Context, _ jobs.Handle) jobs.Outcome {
+					select {
+					case <-jc.Done():
+						return jobs.Outcome{Status: jobs.StatusFailed, Detail: "stopped"}
+					case <-time.After(time.Minute):
+						return jobs.Outcome{Status: jobs.StatusCompleted}
+					}
+				}})
+			if err != nil {
+				return sleepOut{}, err
+			}
+			fmt.Fprintln(os.Stderr, JobStarted, id)
+			return sleepOut{Text: string(id)}, nil
+		},
+	}))
+	return err
+}, cordis.WithInject(tools.Key.Name(), jobs.Key.Name()))
+
 // TestMarkName is the catalogue name of the testhook marker tool item: it
 // registers the tool testkit_mark, whose body's first act is to append its call
 // id as one line to the configured file, so a built-binary test sees which
@@ -314,6 +362,7 @@ func init() {
 		catalog.Item{Name: TestClaudeCodeName, Component: testClaudeCode, Config: reflect.TypeFor[TestClaudeCodeConfig]()},
 		catalog.Item{Name: TestCommandName, Component: testCommand},
 		catalog.Item{Name: TestSleepName, Component: testSleep},
+		catalog.Item{Name: TestJobName, Component: testJob},
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
 		catalog.Item{Name: TestMarkName, Component: testMark, Config: reflect.TypeFor[TestMarkConfig]()},
 		// The probe of the two-process edits (DH-E-BOOT-2): records each start.

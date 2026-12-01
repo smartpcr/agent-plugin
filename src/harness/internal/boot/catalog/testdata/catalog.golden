@@ -26,6 +26,7 @@ host.web                  A18   web.Config                host.web              
 human.approval            A17   -                         human.approval                                   -     all
 human.interactions        A17   -                         human.interactions                               -     all
 human.secrets             A17   file.Config               secret.store                                     -     all
+jobs.registry             A13   local.Config              jobs.registry                                    -     all
 llm.claude-code           A04   builtin.ClaudeCodeConfig  -                                                -     all
 llm.deepseek              A04   builtin.DeepSeekConfig    -                                                -     all
 llm.gemini                A04   builtin.KeyedConfig       -                                                -     all
@@ -49,6 +50,7 @@ storage.default-model     A07   -                         storage.default-model 
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
+tool.jobs                 A03   jobtools.Config           -                                                -     all
 tools.prompt              A03   prompt.Config             tools.prompt                                     -     all
 tools.registry            A03   -                         tools                                            -     all
 ui.brand                  C1    brand.Config              ui.brand                                         -     all
