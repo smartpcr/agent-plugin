@@ -1,8 +1,10 @@
 // Fixture for TestSeededTreeFailsTheOneImporterRule: M4 rule 1 over a tree where
 // internal/world/terminal imports creack/pty beside its owner internal/world/proc.
-// It shares the harness module path so the rules apply; GOWORK=off keeps it out of
-// the workspace, and the replace points creack/pty at the local stub so nothing is
-// downloaded.
+// The test reads it with loadFixture (go/parser only, no go tool): only the module
+// line is used, and it shares the harness module path so the rules apply. The
+// require and replace are not read by the test; they only keep the tree a coherent
+// module. This nested go.mod also keeps the tree out of the harness module's ./...
+// listing.
 module github.com/smartpcr/agent-plugin/src/harness
 
 go 1.27.4
