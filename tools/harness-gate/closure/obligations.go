@@ -76,7 +76,7 @@ func (ob Obligations) OpenSteps(entry acceptance.Stage, rec *Record) []string {
 				!strings.EqualFold(r.Get("venue"), o.Venue) || !strings.EqualFold(r.Get("leg"), o.Leg) {
 				continue
 			}
-			switch ok, neutral := rowCounts(want[o.Scenario], r); {
+			switch ok, neutral := rowCounts(entry.ID, want[o.Scenario], r); {
 			case ok:
 				counted = true
 			case !neutral:
