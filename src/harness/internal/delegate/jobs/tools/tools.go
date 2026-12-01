@@ -143,12 +143,21 @@ func (s *Set) Output(ctx context.Context, in OutputIn, run tools.Run) (OutputOut
 	if v, err = s.reg.Get(id, c); err != nil {
 		return OutputOut{}, err
 	}
-	out.Status, out.DroppedBytes = string(v.Status), rd.Gap
+	// rd.Status was taken under the same lock as rd.Text, so a settlement
+	// that lands after Peek is reported by the next read, never ahead of
+	// output still unread. A settled job appends nothing more, so v.Written
+	// is final whenever rd.Status is terminal.
+	out.Status, out.DroppedBytes = string(rd.Status), rd.Gap
 	text := string(rd.Text)
 	if text == "" {
 		text = "(no new output)\n"
 	}
-	if v.Settled != nil {
+	switch {
+	case !rd.Status.Terminal():
+		out.Output = fmt.Sprintf("%s[status: %s]", text, rd.Status)
+	case rd.To != v.Written || v.Settled == nil:
+		out.Output = text + "[more output unread]"
+	default:
 		s.mu.Lock()
 		first := !s.told[id]
 		s.told[id] = true
@@ -156,8 +165,8 @@ func (s *Set) Output(ctx context.Context, in OutputIn, run tools.Run) (OutputOut
 		if first {
 			out.Result = result(*v.Settled)
 		}
+		out.Output = fmt.Sprintf("%s[status: %s]", text, rd.Status)
 	}
-	out.Output = fmt.Sprintf("%s[status: %s]", text, v.Status)
 	return out, nil
 }
 
