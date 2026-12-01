@@ -20,6 +20,10 @@
 // Scripted (scripted.go) is the chunk-level scripted model: an llm.Adapter that
 // plays vocab chunks, a failure, or a block until cancelled, with no wire at
 // all, for tests that script exactly what a driver yields.
+//
+// Provider (provider.go) is the keyed drivers' fake: a loopback httptest server
+// serving each wire's recorded frames (stream, tool call, error, retry) and
+// recording where the key arrived (TC-01, service:loopback-http).
 package model
 
 import (

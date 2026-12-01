@@ -211,9 +211,14 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 				if !endAt(&reasonAt) || !endAt(&textAt) {
 					return
 				}
-				for _, i := range slices.Sorted(maps.Keys(blocks)) {
-					if !end(i) {
-						return
+				// An output-cap finish leaves its tool calls open: their
+				// arguments may be cut short, and the runtime drops every
+				// tool call of a max-tokens finish anyway.
+				if reason != "length" {
+					for _, i := range slices.Sorted(maps.Keys(blocks)) {
+						if !end(i) {
+							return
+						}
 					}
 				}
 				if emitUsage() {

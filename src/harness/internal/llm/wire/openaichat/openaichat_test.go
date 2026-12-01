@@ -133,6 +133,25 @@ func TestDecodeTurnWithToolCalls(t *testing.T) {
 	}
 }
 
+// An output-cap finish whose tool arguments were cut short still ends as
+// max-tokens: the truncated call is left open, never closed as malformed.
+func TestDecodeLengthKeepsTruncatedToolCallOpen(t *testing.T) {
+	got, err := decodeAll(t, sse(
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"f","arguments":"{\"pa"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`, `[DONE]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range got {
+		if _, ok := c.(vocab.BlockEnd); ok {
+			t.Fatalf("a truncated tool call was closed: %+v", c)
+		}
+	}
+	if f := got[len(got)-1].(vocab.Finish); f.Reason != vocab.FinishMaxTokens || f.Failure != nil {
+		t.Fatalf("finish = %+v; want max-tokens", f)
+	}
+}
+
 func TestDecodeFinishReasons(t *testing.T) {
 	for reason, want := range map[string]vocab.FinishReason{
 		"stop": vocab.FinishStop, "length": vocab.FinishMaxTokens, "content_filter": vocab.FinishError, "odd": vocab.FinishError,
