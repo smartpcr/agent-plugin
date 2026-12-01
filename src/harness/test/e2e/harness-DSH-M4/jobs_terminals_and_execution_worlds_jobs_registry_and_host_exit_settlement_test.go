@@ -174,8 +174,11 @@ func (t *jrhTB) dispose() error {
 const jrhRoute vocab.RouteID = "r/jrh"
 
 // jrhRetainSlack is what the live heap may grow beyond the ring's bound while a
-// job writes: the ring's chunk headers and allocator rounding, not output.
-const jrhRetainSlack = 192 << 10
+// job writes: one 4 KiB chunk in flight past the 64 KiB window, ~16 chunk
+// headers, allocator size-class rounding and runtime noise, not output.
+// Measured growth beyond 64 KiB was 5.5-22.6 KiB; a leak of even half a ring
+// (32 KiB) more output than the window fails.
+const jrhRetainSlack = 32 << 10
 
 // jrhProc is a started dsh process.
 type jrhProc struct {
@@ -408,7 +411,7 @@ func (s *jrhState) heapBounded(kib int) error {
 		return errors.New("the heap was never sampled")
 	}
 	if s.heapGrowth > bound {
-		return fmt.Errorf("the live heap grew %d bytes while %d were written, bound %d", s.heapGrowth, s.total, bound)
+		return fmt.Errorf("the live heap grew %d bytes while %d were written, bound %d (%d KiB ring + %d bookkeeping slack)", s.heapGrowth, s.total, bound, kib, jrhRetainSlack)
 	}
 	// The probe itself must see a retention of what was written, or a ring that
 	// kept everything would pass it.
