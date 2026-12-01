@@ -65,7 +65,7 @@ func (r *Registry) refusal(s jobs.Spec) error {
 		return jobs.Errorf(jobs.CodeClosed, "registry is closed")
 	}
 	if n := r.liveLocked(s); n >= r.cfg.MaxConcurrentJobsPerOwner {
-		return jobs.Errorf(jobs.CodeCapacity, "%s runs %d jobs, the cap", s.Owner.Session, n)
+		return jobs.Errorf(jobs.CodeCapacity, "%s holds %d running or untold jobs, the cap", s.Owner.Session, n)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -396,6 +397,122 @@ func TestRetentionKeepsTheNoticeOfTheLastSettled(t *testing.T) {
 	}
 	if _, err := w.reg.Get(second, jobs.AgentCaller(ref)); err == nil {
 		t.Fatal("the earlier-settled job outlived a retention of one")
+	}
+}
+
+// Retention spares a record whose settlement is still being published: with
+// one settled record kept, another job settling while the first is between
+// its settlement and its notice must not prune the first, or its notice would
+// be lost.
+func TestRetentionSparesARecordStillPublishing(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	w.reg.cfg.MaxSettledPerOwner = 1
+	paused, resume := make(chan struct{}), make(chan struct{})
+	w.reg.publishHook = func(j *job) {
+		if j.spec.Label == "first" {
+			close(paused)
+			<-resume
+		}
+	}
+	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-publishing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Dispose(ctx) })
+	ref := a.Agent().Ref()
+	in, _ := agent.InboxOf(a.Agent())
+	first, err := w.reg.Start(ctx, jobs.Spec{Kind: "shell", Label: "first", Owner: ref,
+		Run: func(_ context.Context, h jobs.Handle) jobs.Outcome {
+			h.Append(jobs.Stdout, []byte("first out\n"))
+			return jobs.Outcome{Status: jobs.StatusCompleted}
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-paused
+	second := finished(t, w, ref, "second out\n")
+	listOf(t, in, second)
+	close(resume)
+	listOf(t, in, first)
+	var text string
+	for _, m := range in.Pending(agent.ListNextTurn) {
+		if m.ID == NoticeID(first) {
+			text = m.Text
+		}
+	}
+	if !strings.Contains(text, "first out") {
+		t.Fatalf("the notice of the job pruned while publishing %q lacks its output", text)
+	}
+	// Once published, first is the earliest settled and the one forgotten.
+	if _, err := w.reg.Get(first, jobs.AgentCaller(ref)); err == nil {
+		t.Fatal("the earliest-settled published job outlived a retention of one")
+	}
+	if _, err := w.reg.Get(second, jobs.AgentCaller(ref)); err != nil {
+		t.Fatalf("the later-settled job was pruned: %v", err)
+	}
+}
+
+// Records whose settlement and notice the log refused are kept for the resume
+// but hold admission slots, so repeated refusals cannot grow the backlog past
+// MaxConcurrentJobsPerOwner; the resume that tells them frees the slots.
+func TestOwedNoticesAreBoundedByAdmission(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	w.reg.cfg.MaxSettledPerOwner = 1
+	w.reg.cfg.MaxConcurrentJobsPerOwner = 2
+	a1, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-backlog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := a1.Agent().Ref()
+	w.refuse.Store(true)
+	for range 2 {
+		waitOwed(t, w, finished(t, w, ref, "out\n"))
+	}
+	for range 2 {
+		if _, err := w.reg.Start(ctx, block(ref)); !errors.Is(err, jobs.ErrCapacity) {
+			t.Fatalf("a start past an owed backlog of 2: %v", err)
+		}
+	}
+	w.reg.mu.Lock()
+	held := len(w.reg.jobs)
+	w.reg.mu.Unlock()
+	if held != 2 {
+		t.Fatalf("%d records held, want the 2 owed", held)
+	}
+	w.refuse.Store(false)
+	if err := a1.Dispose(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a2, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-backlog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a2.Dispose(ctx) })
+	if n := len(notices(t, a2.Agent(), 2)); n != 2 {
+		t.Fatalf("%d notices told on resume, want 2", n)
+	}
+	id, err := w.reg.Start(ctx, block(a2.Agent().Ref()))
+	if err != nil {
+		t.Fatalf("a start after the resume told the backlog: %v", err)
+	}
+	_, _ = w.reg.Kill(id, jobs.AgentCaller(a2.Agent().Ref()), "done")
+}
+
+// waitOwed waits up to 5s for job id's refused notice to be owed.
+func waitOwed(t *testing.T, w *world, id jobs.ID) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		w.reg.mu.Lock()
+		owed := w.reg.jobs[id] != nil && w.reg.jobs[id].noticeOwed
+		w.reg.mu.Unlock()
+		if owed {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the refused notice of %s is not owed", id)
+		}
 	}
 }
 

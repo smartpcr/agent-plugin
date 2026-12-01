@@ -123,6 +123,9 @@ type Registry struct {
 
 	// acquireHook, when set by a test, runs inside a job's effect acquisition.
 	acquireHook func(*job)
+	// publishHook, when set by a test, runs as a settled job starts publishing
+	// its settlement and notice, outside the lock.
+	publishHook func(*job)
 }
 
 type sub struct {
@@ -161,6 +164,9 @@ type job struct {
 	ownerKilled bool
 	// noticeOwed: the log refused job/settled with its notice (endJournal).
 	noticeOwed bool
+	// published: endJournal has returned, so the notice no longer reads the
+	// record and retention may forget it.
+	published bool
 }
 
 var _ jobs.Registry = (*Registry)(nil)
@@ -348,10 +354,12 @@ func (r *Registry) discard(j *job) {
 	close(j.done)
 }
 
+// liveLocked counts the owner's jobs that hold an admission slot: the running
+// ones and the settled ones whose settlement and notice the log refused.
 func (r *Registry) liveLocked(s jobs.Spec) int {
 	n := 0
 	for _, j := range r.jobs {
-		if j.spec.Owner.Session == s.Owner.Session && !j.status.Terminal() {
+		if j.spec.Owner.Session == s.Owner.Session && (!j.status.Terminal() || j.noticeOwed) {
 			n++
 		}
 	}
@@ -423,10 +431,15 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	r.endSeq++
 	j.endSeq = r.endSeq
 	r.mu.Unlock()
-	// Prune only after the notice has read j's output: j may be the oldest
-	// record, and a notice cut from a pruned job would be lost.
+	if r.publishHook != nil {
+		r.publishHook(j)
+	}
+	// Retention forgets only published records: a notice cut from a record
+	// pruned while it was being written (by this or another settlement) would
+	// be lost.
 	r.endJournal(j, v, awaited, ownerKilled)
 	r.mu.Lock()
+	j.published = true
 	r.pruneLocked(j.spec.Owner.Session)
 	r.mu.Unlock()
 	close(j.done)
@@ -436,13 +449,15 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	r.emitEvent(jobs.Event{Kind: jobs.EventSettled, View: v, Awaited: awaited, OwnerKilled: ownerKilled})
 }
 
-// pruneLocked keeps at most MaxSettledPerOwner settled records of an owner,
-// forgetting the earliest settled; a job whose notice is owed is kept for the
-// resume that writes it.
+// pruneLocked keeps at most MaxSettledPerOwner published records of an owner,
+// forgetting the earliest settled. A record still publishing is not yet a
+// candidate; one whose notice is owed is kept for the resume that writes it,
+// and counts against admission instead (liveLocked), so that backlog is
+// bounded by MaxConcurrentJobsPerOwner.
 func (r *Registry) pruneLocked(owner session.ID) {
 	var settled []*job
 	for _, j := range r.jobs {
-		if j.settled != nil && !j.noticeOwed && j.spec.Owner.Session == owner {
+		if j.published && !j.noticeOwed && j.spec.Owner.Session == owner {
 			settled = append(settled, j)
 		}
 	}
@@ -571,7 +586,7 @@ func (r *Registry) Kill(id jobs.ID, c jobs.Caller, reason string) (jobs.KillResu
 	return jobs.KillResult{View: j.viewLocked(), AlreadySettled: already}, nil
 }
 
-// Remove forgets a settled job.
+// Remove forgets a settled job once its settlement and notice are published.
 func (r *Registry) Remove(id jobs.ID, c jobs.Caller) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -579,7 +594,7 @@ func (r *Registry) Remove(id jobs.ID, c jobs.Caller) error {
 	if err != nil {
 		return err
 	}
-	if j.settled == nil {
+	if j.settled == nil || !j.published {
 		return jobs.Errorf(jobs.CodeNotSettled, "job %s is %s", id, j.status)
 	}
 	delete(r.jobs, id)
