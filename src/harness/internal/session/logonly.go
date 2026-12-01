@@ -111,9 +111,9 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		// A retry of a settled request reports its first outcome; one still
 		// pending takes the route below, which applies it if it can.
 		if r, err := rq.Request(ctx, req.ID); err == nil && (r.State != store.RequestPending || r.Session != string(id)) {
-			return v.settled(ctx, id, rq, req.ID, nil)
+			return withRequest(v.settled(ctx, id, rq, req.ID, nil))(req.ID, "")
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return LogOnlyOutcome{}, err
+			return LogOnlyOutcome{Request: req.ID}, err
 		}
 		req.Records = make([]event.Record, len(drafts))
 		for i, d := range drafts {
@@ -125,6 +125,12 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		req.Session, req.Kind = string(id), drafts[0].Type()
 		req.Requester = fmt.Sprintf("pid %d", os.Getpid())
 		req.CreatedAt = time.UnixMilli(v.cfg.Clock()).UTC()
+	}
+	// filed reports an error once req may be in the table: the row stays
+	// pending and is applied later, so the caller gets its id to retry with
+	// instead of filing the change a second time under a new one.
+	filed := func(out LogOnlyOutcome, err error) (LogOnlyOutcome, error) {
+		return withRequest(out, err)(req.ID, LogOnlyQueued)
 	}
 	// file files req, with ifHeld only while a live instance holds the
 	// session; a concurrent retry that filed it first is fine, settled reports
@@ -150,12 +156,12 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 			return LogOnlyOutcome{Route: LogOnlyApplied, Receipts: rs}, nil
 		}
 		if err := file(false); err != nil {
-			return LogOnlyOutcome{}, err
+			return LogOnlyOutcome{Request: req.ID}, err
 		}
 		if err := s.applyRequests(ctx); err != nil {
-			return LogOnlyOutcome{}, err
+			return filed(LogOnlyOutcome{}, err)
 		}
-		return v.settled(ctx, id, rq, req.ID, nil)
+		return filed(v.settled(ctx, id, rq, req.ID, nil))
 	}
 
 	var w store.Writer
@@ -182,9 +188,13 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 			continue
 		}
 		if err != nil {
-			return LogOnlyOutcome{}, err
+			return LogOnlyOutcome{Request: req.ID}, err
 		}
-		return v.settled(ctx, id, rq, req.ID, &holder)
+		out, err := filed(v.settled(ctx, id, rq, req.ID, &holder))
+		if err != nil && out.Holder == nil {
+			out.Holder = &holder
+		}
+		return out, err
 	}
 	defer v.release(context.WithoutCancel(ctx), id, w)
 	m, err := v.maintain(ctx, id, w)
@@ -204,15 +214,30 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		return LogOnlyOutcome{Route: LogOnlyApplied, Receipts: rs}, nil
 	}
 	if err := file(false); err != nil {
-		return LogOnlyOutcome{}, err
+		return LogOnlyOutcome{Request: req.ID}, err
 	}
 	if err := m.applyRequests(ctx); err != nil {
-		return LogOnlyOutcome{}, err
+		return filed(LogOnlyOutcome{}, err)
 	}
 	if _, err := m.Flush(ctx); err != nil {
-		return LogOnlyOutcome{}, err
+		return filed(LogOnlyOutcome{}, err)
 	}
-	return v.settled(ctx, id, rq, req.ID, nil)
+	return filed(v.settled(ctx, id, rq, req.ID, nil))
+}
+
+// withRequest fills an error outcome that names no request with request rid
+// and, when given, route: a filed change's id must reach the caller on every
+// path so a retry under it settles the same row rather than filing another.
+func withRequest(out LogOnlyOutcome, err error) func(rid string, route LogOnlyRoute) (LogOnlyOutcome, error) {
+	return func(rid string, route LogOnlyRoute) (LogOnlyOutcome, error) {
+		if err != nil && out.Request == "" {
+			out.Request = rid
+			if out.Route == "" {
+				out.Route = route
+			}
+		}
+		return out, err
+	}
 }
 
 // maxFilingAttempts bounds how often RecordLogOnly retries a session whose
