@@ -251,6 +251,24 @@ func (rq *Request) from(kind access.FromKind, name string) string {
 // Form is the decoded form: a pointer of the route's Form type; nil without one.
 func (rq *Request) Form() any { return rq.form }
 
+// FormAs is the request's decoded form as T, the pointer type its route
+// declared in Route.Form. A route whose declared Form is not a T is a
+// programming error; it is answered as the pipeline's internal-error Problem,
+// never a panic, whose Detail names the route and both form types.
+func FormAs[T any](rq *Request) (T, *Problem) {
+	f, ok := rq.form.(T)
+	if !ok {
+		var zero T
+		route := ""
+		if rq.route != nil {
+			route = rq.route.Name
+		}
+		return zero, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID,
+			Detail: fmt.Sprintf("route %q: form %T, want %T", route, rq.form, zero)}
+	}
+	return f, nil
+}
+
 // Multipart is an Upload's body after its _token part; nil on other kinds.
 func (rq *Request) Multipart() *multipart.Reader { return rq.multipart }
 

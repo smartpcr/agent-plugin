@@ -38,3 +38,18 @@ func TestSourcesAreEffectsOfTheirOwner(t *testing.T) {
 		t.Errorf("topics after the owner unloaded = %v", got)
 	}
 }
+
+// The component path builds its hub through newHub, so newHub itself, not only
+// New, defaults a nil Now, Log and Access.
+func TestNewHubDefaultsNowLogAndAccess(t *testing.T) {
+	o := stream.NewHubOptions(stream.Options{})
+	if o.Now == nil {
+		t.Error("newHub left Now nil")
+	}
+	if o.Log == nil {
+		t.Error("newHub left Log nil")
+	}
+	if o.Access == nil {
+		t.Error("newHub left Access nil")
+	}
+}
