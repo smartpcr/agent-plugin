@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -35,13 +36,10 @@ type brxState struct {
 	pkgs       []archtest.Package
 	violations []string // "rule name: violation"
 
-	targets  []brxTarget
-	format   string
-	reviewed map[string]bool
-	outDir   string
-	built    []string
-	buildErr []string
-	cgo      []string
+	targets []brxTarget
+	format  string
+	outDir  string
+	gate    brxGateReport
 
 	scratch string
 	hugo    []string
@@ -275,17 +273,15 @@ func (s *brxState) committedTreeYieldsNone() error {
 
 // ---- Scenario: Release targets build without cgo ----
 
-// gateDecls reads Targets, cgoListFormat and the keys of CgoFallbacks from
-// tools/harness-gate/gates.go, so the scenario runs the gate's own matrix,
-// listing template and reviewed fallbacks rather than a copy of them.
-func gateDecls(path string) ([]brxTarget, string, map[string]bool, error) {
+// gateDecls reads Targets and cgoListFormat from tools/harness-gate/gates.go, so
+// the Given step checks the gate's own declared matrix and listing template.
+func gateDecls(path string) ([]brxTarget, string, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", err
 	}
 	var targets []brxTarget
 	format := ""
-	reviewed := map[string]bool{}
 	str := func(e ast.Expr) string {
 		if b, ok := e.(*ast.BasicLit); ok && b.Kind == token.STRING {
 			if v, err := strconv.Unquote(b.Value); err == nil {
@@ -311,21 +307,15 @@ func gateDecls(path string) ([]brxTarget, string, map[string]bool, error) {
 				switch n.Name {
 				case "cgoListFormat":
 					format = str(vs.Values[i])
-				case "Targets", "CgoFallbacks":
+				case "Targets":
 					cl, ok := vs.Values[i].(*ast.CompositeLit)
 					if !ok {
-						return nil, "", nil, fmt.Errorf("%s in %s is not a composite literal", n.Name, path)
+						return nil, "", fmt.Errorf("Targets in %s is not a composite literal", path)
 					}
 					for _, elt := range cl.Elts {
-						if n.Name == "CgoFallbacks" {
-							if kv, ok := elt.(*ast.KeyValueExpr); ok {
-								reviewed[str(kv.Key)] = true
-							}
-							continue
-						}
 						pair, ok := elt.(*ast.CompositeLit)
 						if !ok || len(pair.Elts) != 2 {
-							return nil, "", nil, fmt.Errorf("Targets entry in %s is not a {GOOS, GOARCH} pair", path)
+							return nil, "", fmt.Errorf("Targets entry in %s is not a {GOOS, GOARCH} pair", path)
 						}
 						targets = append(targets, brxTarget{str(pair.Elts[0]), str(pair.Elts[1])})
 					}
@@ -334,21 +324,29 @@ func gateDecls(path string) ([]brxTarget, string, map[string]bool, error) {
 		}
 	}
 	if len(targets) == 0 || format == "" {
-		return nil, "", nil, fmt.Errorf("%s: Targets (%d) or cgoListFormat (%q) not found", path, len(targets), format)
+		return nil, "", fmt.Errorf("%s: Targets (%d) or cgoListFormat (%q) not found", path, len(targets), format)
 	}
-	return targets, format, reviewed, nil
+	return targets, format, nil
+}
+
+// brxGateDir is tools/harness-gate, the module of the cross-compile gate.
+func brxGateDir() (string, error) {
+	root, err := brxModuleRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "..", "..", "tools", "harness-gate"), nil
 }
 
 func (s *brxState) repoAndTargetMatrix() error {
 	if _, err := brxGoTool(); err != nil {
 		return err
 	}
-	root, err := brxModuleRoot()
+	dir, err := brxGateDir()
 	if err != nil {
 		return err
 	}
-	gates := filepath.Join(root, "..", "..", "tools", "harness-gate", "gates.go")
-	s.targets, s.format, s.reviewed, err = gateDecls(gates)
+	s.targets, s.format, err = gateDecls(filepath.Join(dir, "gates.go"))
 	if err != nil {
 		return err
 	}
@@ -367,60 +365,170 @@ func (s *brxState) repoAndTargetMatrix() error {
 	return nil
 }
 
-// cross-builds each target with the gate's environments: CGO_ENABLED=0 for the
-// release build, CGO_ENABLED=1 for the cgo-file listing (the go tool drops cgo
-// files from a CGO_ENABLED=0 listing).
+// brxGateDriver is a test file added to package main of tools/harness-gate only
+// through "go test -overlay" (the source tree is not touched). It runs the real
+// Config.crossCompileGate on the repository with CrossOut set and writes the gate's
+// output, its error and the Targets it ran to a JSON report.
+const brxGateDriver = `package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestDSHM4E2ECrossCompileGate(t *testing.T) {
+	root, out, report := os.Getenv("DSH_M4_E2E_ROOT"), os.Getenv("DSH_M4_E2E_CROSS_OUT"), os.Getenv("DSH_M4_E2E_CROSS_REPORT")
+	if root == "" || out == "" || report == "" {
+		t.Fatal("DSH_M4_E2E_ROOT, DSH_M4_E2E_CROSS_OUT and DSH_M4_E2E_CROSS_REPORT are required")
+	}
+	cfg, err := NewConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.CrossOut = out
+	var buf bytes.Buffer
+	var r struct {
+		Output, Error string
+		Targets       []string
+	}
+	if gerr := cfg.crossCompileGate(context.Background(), &buf); gerr != nil {
+		r.Error = gerr.Error()
+	}
+	r.Output = buf.String()
+	for _, tg := range Targets {
+		r.Targets = append(r.Targets, tg.GOOS+"/"+tg.GOARCH)
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(report, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+
+// brxGateReport is what brxGateDriver writes.
+type brxGateReport struct {
+	Output, Error string
+	Targets       []string
+}
+
+// crossCompileRuns runs the cross-compile gate itself (Config.crossCompileGate of
+// tools/harness-gate, through brxGateDriver) on the repository, keeping the six
+// binaries in a temp dir: the gate's own build and listing environments, listing
+// template and CgoFallbacks are exercised, not a copy of them.
 func (s *brxState) crossCompileRuns() error {
-	root, err := brxModuleRoot()
+	dir, err := brxGateDir()
 	if err != nil {
 		return err
 	}
-	s.outDir = brxOuterT.TempDir()
-	s.built, s.buildErr, s.cgo = nil, nil, nil
+	if dir, err = filepath.Abs(dir); err != nil {
+		return err
+	}
+	repo := filepath.Join(dir, "..", "..")
+	work := brxOuterT.TempDir()
+	s.outDir = filepath.Join(work, "bin")
+	if err := os.Mkdir(s.outDir, 0o755); err != nil {
+		return err
+	}
+	driver := filepath.Join(work, "driver_test.go")
+	if err := os.WriteFile(driver, []byte(brxGateDriver), 0o644); err != nil {
+		return err
+	}
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(dir, "zz_dsh_m4_e2e_cross_test.go"): driver}})
+	if err != nil {
+		return err
+	}
+	overlayFile := filepath.Join(work, "overlay.json")
+	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
+		return err
+	}
+	reportFile := filepath.Join(work, "report.json")
+	env := brxEnv("DSH_M4_E2E_ROOT="+repo, "DSH_M4_E2E_CROSS_OUT="+s.outDir, "DSH_M4_E2E_CROSS_REPORT="+reportFile)
+	stdout, stderr, err := brxGo(dir, env, "test", "-overlay", overlayFile, "-run", "^TestDSHM4E2ECrossCompileGate$", "-count=1", "-timeout", "30m", ".")
+	if err != nil {
+		return fmt.Errorf("go test of the cross-compile gate driver in %s: %v\n%s%s", dir, err, stdout, stderr)
+	}
+	data, err := os.ReadFile(reportFile)
+	if err != nil {
+		return fmt.Errorf("cross-compile gate driver wrote no report: %v\n%s%s", err, stdout, stderr)
+	}
+	s.gate = brxGateReport{}
+	if err := json.Unmarshal(data, &s.gate); err != nil {
+		return fmt.Errorf("cross-compile gate report: %v", err)
+	}
+	var ran []string
 	for _, t := range s.targets {
-		bin := filepath.Join(s.outDir, "dsh-"+t.GOOS+"-"+t.GOARCH)
-		if t.GOOS == "windows" {
-			bin += ".exe"
-		}
-		_, stderr, err := brxGo(root, brxEnv("CGO_ENABLED=0", "GOOS="+t.GOOS, "GOARCH="+t.GOARCH), "build", "-o", bin, "./cmd/dsh")
-		if err != nil {
-			s.buildErr = append(s.buildErr, fmt.Sprintf("%s/%s: %v\n%s", t.GOOS, t.GOARCH, err, stderr))
-			continue
-		}
-		if fileExists(bin) {
-			s.built = append(s.built, bin)
-		}
-		listing, stderr, err := brxGo(root, brxEnv("CGO_ENABLED=1", "GOOS="+t.GOOS, "GOARCH="+t.GOARCH), "list", "-deps", "-f", s.format, "./cmd/dsh")
-		if err != nil {
-			s.cgo = append(s.cgo, fmt.Sprintf("%s/%s: go list -deps: %v\n%s", t.GOOS, t.GOARCH, err, stderr))
-			continue
-		}
-		for _, line := range strings.Split(listing, "\n") {
-			path, files, ok := strings.Cut(strings.TrimSpace(line), " [")
-			if !ok || !strings.HasSuffix(files, "]") || strings.ContainsAny(path, " \t") {
-				continue
-			}
-			if files = strings.TrimSuffix(files, "]"); files != "" && !s.reviewed[path] {
-				s.cgo = append(s.cgo, fmt.Sprintf("%s/%s: %s has cgo files %s", t.GOOS, t.GOARCH, path, files))
-			}
-		}
+		ran = append(ran, t.GOOS+"/"+t.GOARCH)
+	}
+	if !slices.Equal(s.gate.Targets, ran) {
+		return fmt.Errorf("the gate ran Targets %v, gates.go declares %v", s.gate.Targets, ran)
 	}
 	return nil
 }
 
-func (s *brxState) buildsSucceed(n int, pkg string) error {
-	if len(s.buildErr) > 0 {
-		return fmt.Errorf("CGO_ENABLED=0 builds of %s failed:\n%s", pkg, strings.Join(s.buildErr, "\n"))
+func brxHasLine(out, prefix, suffix string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, prefix) && strings.HasSuffix(line, suffix) {
+			return true
+		}
 	}
-	if len(s.built) != n {
-		return fmt.Errorf("built %d binaries of %s, want %d", len(s.built), pkg, n)
+	return false
+}
+
+func (s *brxState) buildsSucceed(n int, pkg string) error {
+	if pkg != "cmd/dsh" {
+		return fmt.Errorf("unexpected package %q", pkg)
+	}
+	if n != len(s.targets) {
+		return fmt.Errorf("scenario expects %d builds, the gate's matrix has %d targets", n, len(s.targets))
+	}
+	var want, missing []string
+	for _, t := range s.targets {
+		name := "dsh-" + t.GOOS + "-" + t.GOARCH
+		if t.GOOS == "windows" {
+			name += ".exe"
+		}
+		want = append(want, name)
+		step := ": go build -o " + filepath.Join(s.outDir, name) + " ./" + pkg
+		if !brxHasLine(s.gate.Output, "ok   ", step) {
+			missing = append(missing, t.GOOS+"/"+t.GOARCH)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the gate reported no passing CGO_ENABLED=0 build of %s for %v (gate error: %s):\n%s", pkg, missing, s.gate.Error, s.gate.Output)
+	}
+	entries, err := os.ReadDir(s.outDir)
+	if err != nil {
+		return err
+	}
+	var got []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			got = append(got, e.Name())
+		}
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("gate CrossOut holds %v, want the %d binaries %v", got, n, want)
 	}
 	return nil
 }
 
 func (s *brxState) cgoListingEmpty() error {
-	if len(s.cgo) > 0 {
-		return fmt.Errorf("unreviewed cgo files in cmd/dsh's graph:\n%s", strings.Join(s.cgo, "\n"))
+	if s.gate.Error != "" {
+		return fmt.Errorf("cross-compile gate failed: %s\n%s", s.gate.Error, s.gate.Output)
+	}
+	for _, t := range s.targets {
+		line := fmt.Sprintf(": no unreviewed cgo file in cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=1)", t.GOOS, t.GOARCH)
+		if !brxHasLine(s.gate.Output, "ok   ", line) {
+			return fmt.Errorf("the gate did not report %q:\n%s", strings.TrimPrefix(line, ": "), s.gate.Output)
+		}
 	}
 	return nil
 }
