@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire"
 )
 
 // Name is the component's catalogue name.
@@ -35,6 +36,14 @@ const (
 	DefaultMaxConnections       = 256
 	DefaultRequestTimeout       = 10 * time.Second
 )
+
+// MaxNestedValueBytesCeiling is the largest MaxNestedValueBytes New accepts. A
+// reply is one frame of at most scriptwire.MaxFrameBytes, and it carries the
+// value beside the result's text (JSON-escaped, so possibly several times its
+// raw size) and the envelope; half the frame is kept for those, so an admitted
+// value always fits a frame both ends accept rather than failing as unavailable
+// after the nested call has run.
+const MaxNestedValueBytesCeiling = scriptwire.MaxFrameBytes / 2
 
 // Over MaxConnections, at most MaxRefusals more connections are read, each
 // within RefusalTimeout, to answer limit; any further one is closed unread.
@@ -54,7 +63,8 @@ type Config struct {
 	MaxPending int `json:"maxPending,omitempty"`
 	// MaxParallelNested bounds one outer call's nested bodies that overlap.
 	MaxParallelNested int `json:"maxParallelNested,omitempty"`
-	// MaxNestedValueBytes bounds the encoded value a reply carries.
+	// MaxNestedValueBytes bounds the encoded value a reply carries; it may not
+	// exceed MaxNestedValueBytesCeiling.
 	MaxNestedValueBytes int `json:"maxNestedValueBytes,omitempty"`
 	// MaxConnections bounds the connections served at once.
 	MaxConnections int `json:"maxConnections,omitempty"`
@@ -83,6 +93,14 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
+func (c Config) validate() error {
+	if c.MaxNestedValueBytes > MaxNestedValueBytesCeiling {
+		return fmt.Errorf("tools endpoint: maxNestedValueBytes %d is over the %d-byte ceiling (half of the %d-byte reply frame)",
+			c.MaxNestedValueBytes, MaxNestedValueBytesCeiling, scriptwire.MaxFrameBytes)
+	}
+	return nil
+}
+
 // Endpoint is one host's tool endpoint and its token table. It is the
 // tools.ScriptHost the registry mints tokens through.
 type Endpoint struct {
@@ -105,6 +123,9 @@ type Endpoint struct {
 // New listens on a fresh socket and serves until Close. Nested calls enter svc.
 func New(svc tools.Service, cfg Config) (*Endpoint, error) {
 	cfg = cfg.withDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	dir, owned := cfg.Dir, false
 	if dir == "" {
 		base := os.Getenv("XDG_RUNTIME_DIR")
