@@ -134,45 +134,18 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			}
 			continue
 		}
-		result := r.Get("result")
-		rowEvidence := strings.ToLower(r.Get("evidence"))
 		key := ScenarioRow{id, r.Get("variant"), venue, leg}
-		if evidence[id] == acceptance.EvidenceRealModel && rowEvidence == string(acceptance.EvidenceReplay) {
+		switch v, why := judgeRow(evidence[id], r, name); v {
+		case verdictReplayed:
 			if !slices.Contains(replayed, key) {
 				replayed = append(replayed, key)
 			}
-			continue
-		}
-		if rowEvidence == "manual" && passedResult(result) {
-			add("%s: evidence manual reads %q; a manual run is recorded, never passed, and leaves its step open (M3-C-7)", name, result)
+		case verdictBlocked:
+			blockers = append(blockers, why...)
 			flag(id)
-			continue
-		}
-		// A run proves the scenario only with the evidence kind the index gives it; an
-		// entry whose kind is unstated (or replay) takes any row (M3-C-6).
-		if want := evidence[id]; executed(result) && (want == acceptance.EvidenceRealModel || want == acceptance.EvidenceNoModel) && rowEvidence != string(want) {
-			if rowEvidence == "" {
-				add("%s: no evidence kind recorded; %s gives it %s evidence, which a row that ran must record (M3-C-6)", name, acceptance.IndexPath, want)
-			} else {
-				add("%s: evidence %q, but %s gives it %s evidence; the run does not prove the scenario (M3-C-6)", name, r.Get("evidence"), acceptance.IndexPath, want)
-			}
-			flag(id)
-			continue
-		}
-		why, ok := judge(result, r, leg == "recorded")
-		if !ok {
-			add("%s: %s", name, why)
-			flag(id)
-		}
-		if executed(result) {
-			if ev := evidenceBlockers(name, r); len(ev) > 0 {
-				blockers = append(blockers, ev...)
-				flag(id)
-			}
-			if ok {
-				ran[id] = true
-				ranRow[key] = true
-			}
+		case verdictRan:
+			ran[id] = true
+			ranRow[key] = true
 		}
 	}
 	for _, k := range replayed {
@@ -304,26 +277,66 @@ func scopeDecision(result string, r Row) (string, bool) {
 	return fmt.Sprintf("result %q names unknown decision %q; known: %s (M2-C-2)", result, id, strings.Join(known, ", ")), false
 }
 
-// rowCounts is Ready's verdict on one row for an entry of evidence kind want, without
-// the messages: neutral for a replay row of a real-model entry (recorded, never
-// counted, M3-C-6), else whether the row counts as passed: judged passed, not a manual
-// run (M3-C-7), with the evidence kind the index gives it when it ran (M3-C-6), and
-// with its environment, commit and artifacts (M2-DEC-5).
-func rowCounts(want acceptance.Evidence, r Row) (counts, neutral bool) {
+// rowVerdict is the verdict on one scenario row whose ID, leg and venue are valid.
+type rowVerdict int
+
+const (
+	// verdictBlocked is a blocker: not passed, the wrong evidence kind, a manual run or
+	// missing evidence.
+	verdictBlocked rowVerdict = iota
+	// verdictRan ran and counts: passed, or a recorded leg that failed, with its evidence.
+	verdictRan
+	// verdictReplayed is a replay row of a real-model entry: recorded, never counted; it is
+	// a blocker only when no row of the same key ran (M3-C-6).
+	verdictReplayed
+	// verdictOutOfScope is "out of scope (<decision>)" with an applicable decision: not a
+	// blocker, but it did not run, so it never covers a scenario (M2-C-2).
+	verdictOutOfScope
+)
+
+// judgeRow is the one per-row rule Ready (scenarioBlockers) and OpenSteps (rowCounts)
+// share, so the two cannot diverge: the verdict on row r of an entry of evidence kind
+// want, and with verdictBlocked the blockers, each prefixed with name.
+func judgeRow(want acceptance.Evidence, r Row, name string) (rowVerdict, []string) {
 	result := r.Get("result")
 	ev := strings.ToLower(r.Get("evidence"))
 	switch {
 	case want == acceptance.EvidenceRealModel && ev == string(acceptance.EvidenceReplay):
-		return false, true
+		return verdictReplayed, nil
 	case ev == "manual" && passedResult(result):
-		return false, false
+		return verdictBlocked, []string{fmt.Sprintf("%s: evidence manual reads %q; a manual run is recorded, never passed, and leaves its step open (M3-C-7)", name, result)}
+	// A run proves the scenario only with the evidence kind the index gives it; an
+	// entry whose kind is unstated (or replay) takes any row (M3-C-6).
 	case executed(result) && (want == acceptance.EvidenceRealModel || want == acceptance.EvidenceNoModel) && ev != string(want):
-		return false, false
+		if ev == "" {
+			return verdictBlocked, []string{fmt.Sprintf("%s: no evidence kind recorded; %s gives it %s evidence, which a row that ran must record (M3-C-6)", name, acceptance.IndexPath, want)}
+		}
+		return verdictBlocked, []string{fmt.Sprintf("%s: evidence %q, but %s gives it %s evidence; the run does not prove the scenario (M3-C-6)", name, r.Get("evidence"), acceptance.IndexPath, want)}
 	}
-	if _, ok := judge(result, r, strings.EqualFold(r.Get("leg"), "recorded")); !ok {
-		return false, false
+	var out []string
+	why, ok := judge(result, r, strings.EqualFold(r.Get("leg"), "recorded"))
+	if !ok {
+		out = append(out, fmt.Sprintf("%s: %s", name, why))
 	}
-	return !executed(result) || len(evidenceBlockers("", r)) == 0, false
+	if !executed(result) {
+		if ok {
+			return verdictOutOfScope, nil
+		}
+		return verdictBlocked, out
+	}
+	if out = append(out, evidenceBlockers(name, r)...); len(out) > 0 {
+		return verdictBlocked, out
+	}
+	return verdictRan, nil
+}
+
+// rowCounts is judgeRow's verdict for OpenSteps: counts when the row ran and counts
+// (verdictRan); neutral when it is neither counted nor a blocker on its own (a replay row
+// of a real-model entry, M3-C-6, or an applicable "out of scope (<decision>)", which
+// did not run and so never closes its step, M2-C-2).
+func rowCounts(want acceptance.Evidence, r Row) (counts, neutral bool) {
+	v, _ := judgeRow(want, r, "")
+	return v == verdictRan, v == verdictReplayed || v == verdictOutOfScope
 }
 
 // judge decides one result cell of row r: ok, or why it is not passed.
