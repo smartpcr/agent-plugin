@@ -441,6 +441,30 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("binaries = %v, want %v", got, want)
 	}
+	for _, tgt := range Targets {
+		line := fmt.Sprintf("no cgo file in cmd/dsh's graph (%s/%s)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+}
+
+// TestCgoPackagesNamesThePackage is the cgo-file listing of the cross-compile gate
+// (INV-13, M4-C-2): a package reporting a cgo file is named with its files, and
+// empty records and go tool notices are not.
+func TestCgoPackagesNamesThePackage(t *testing.T) {
+	listing := "go: downloading example.com/x v1.0.0\n" +
+		"runtime []\n" +
+		"example.com/pty [pty_cgo.go helper_cgo.go]\r\n" +
+		"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh []\n"
+	got := cgoPackages(listing)
+	want := []string{"example.com/pty has cgo files pty_cgo.go, helper_cgo.go"}
+	if !slices.Equal(got, want) {
+		t.Errorf("cgoPackages = %q, want %q", got, want)
+	}
+	if got := cgoPackages("runtime []\nnet []\n"); len(got) != 0 {
+		t.Errorf("cgoPackages over an empty listing = %q, want none", got)
+	}
 }
 
 func TestCrossCompileNamesFailingTarget(t *testing.T) {

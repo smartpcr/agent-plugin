@@ -272,6 +272,90 @@ func TestSeededTreeFailsRule6(t *testing.T) {
 	}
 }
 
+// ruleNamed returns the harness rule whose name starts with prefix.
+func ruleNamed(t *testing.T, prefix string) Rule {
+	t.Helper()
+	for _, r := range Rules {
+		if strings.HasPrefix(r.Name, prefix) {
+			return r
+		}
+	}
+	t.Fatalf("Rules has no rule %q", prefix)
+	return Rule{}
+}
+
+// TestSeededTreeFailsTheOneImporterRule loads the committed testdata/protocols
+// module, where internal/world/terminal imports a creack/pty stand-in beside its
+// owner internal/world/proc, and runs every harness rule over it: exactly one
+// violation, of M4 rule 1 ("one importer"), names internal/world/terminal. The
+// committed tree is TestImportDirection.
+func TestSeededTreeFailsTheOneImporterRule(t *testing.T) {
+	pkgs := goListDir(t, filepath.Join("testdata", "protocols"), "GOWORK=off")
+	var got []string
+	for _, r := range Rules {
+		if r.Module != HarnessModule {
+			continue
+		}
+		for _, v := range r.Check(pkgs) {
+			got = append(got, r.Name+": "+v)
+		}
+	}
+	terminal := HarnessModule + "/internal/world/terminal"
+	want := ruleNamed(t, "M4 rule 1: one importer").Name + ": " + terminal + " imports " + PtyModule + "; only " + ProcPackage + " may"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("violations over testdata/protocols:\n got  %q\n want [%q]", got, want)
+	}
+}
+
+// hugoRule is the M4 rule 1 entry that keeps Hugo out of cmd/dsh (C158, TC-39).
+func hugoRule(t *testing.T) Rule {
+	t.Helper()
+	return ruleNamed(t, "M4 rule 1: cmd/dsh depends on no Hugo package")
+}
+
+// TestDshDependsOnNoHugo is the Hugo rule over `go list -deps ./cmd/dsh` of the
+// real module: it passes, while the goldmark extension module of the same owner
+// (github.com/gohugoio/hugo-goldmark-extensions) is not mistaken for Hugo.
+func TestDshDependsOnNoHugo(t *testing.T) {
+	deps := goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh")
+	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
+		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
+	}
+	for _, v := range hugoRule(t).Check(deps) {
+		t.Error(v)
+	}
+}
+
+// TestScratchDshWithHugoFailsTheHugoRule writes a scratch module in t.TempDir()
+// whose cmd/dsh imports a Hugo package (a local stand-in, so nothing is
+// downloaded) and runs the Hugo rule over its `go list -deps ./cmd/dsh`: it fails
+// naming the Hugo import path.
+func TestScratchDshWithHugoFailsTheHugoRule(t *testing.T) {
+	dir := t.TempDir()
+	hugolib := HugoModule + "/hugolib"
+	files := map[string]string{
+		"go.mod":              "module " + HarnessModule + "\n\ngo 1.27.4\n\nrequire " + HugoModule + " v0.150.0\n\nreplace " + HugoModule + " => ./hugo\n",
+		"cmd/dsh/main.go":     "package main\n\nimport (\n\t_ \"time/tzdata\"\n\n\t\"" + hugolib + "\"\n)\n\nfunc main() { _ = hugolib.Name }\n",
+		"hugo/go.mod":         "module " + HugoModule + "\n\ngo 1.27.4\n",
+		"hugo/hugolib/lib.go": "package hugolib\n\n// Name is the stand-in's one symbol.\nconst Name = \"hugolib\"\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deps := goListDeps(t, dir, "./cmd/dsh", "GOWORK=off", "GOFLAGS=-mod=mod", "GOPROXY=off")
+	got := hugoRule(t).Check(deps)
+	want := []string{DshCommand + " depends on " + hugolib + " through " + DshCommand + " -> " + hugolib}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Hugo rule over the scratch module:\n got  %q\n want %q", got, want)
+	}
+}
+
 func TestParse(t *testing.T) {
 	pkgs, err := Parse(strings.NewReader(`{"ImportPath":"fmt","Standard":true}
 {"ImportPath":"` + SDKModule + `/jsonrpc","Name":"jsonrpc","GoFiles":["a.go"],"Module":{"Path":"` + SDKModule + `"}}`))
@@ -435,6 +519,47 @@ func TestRulesCatchViolations(t *testing.T) {
 		{"rule 7: the route packages import each other", HarnessModule, []Package{
 			imports(pkg(RoutesSessionsPackage, "sessions", false, "a.go"), RoutesWorkspacesPackage),
 			imports(pkg(RoutesWorkspacesPackage+"/views", "views", false, "a.go"), RoutesSessionsPackage+"/fold"),
+		}, 2},
+		{"M4 rule 1: each foreign protocol through its owner", HarnessModule, []Package{
+			imports(pkg(MCPConnPackage, "conn", false, "a.go"), MCPModule+"/client"),
+			imports(pkg(ACPWirePackage, "acpwire", false, "a.go"), ACPModule),
+			imports(pkg(WSConnPackage, "wsconn", false, "a.go"), WebsocketModule),
+			imports(pkg(ProcPackage, "proc", false, "a.go"), PtyModule),
+			imports(pkg(KeychainPackage, "keychain", false, "a.go"), KeyringModule),
+			imports(pkg(SSHPackage, "ssh", false, "a.go"), YamuxModule),
+			imports(pkg(HarnessModule+"/internal/host/web", "web", false, "a.go"), "github.com/coder/websocketx"),
+		}, 0},
+		{"M4 rule 1: a second importer of each foreign protocol", HarnessModule, []Package{
+			imports(pkg(HarnessModule+"/internal/connect/mcp", "mcp", false, "a.go"), MCPModule+"/mcp"),
+			imports(pkg(HarnessModule+"/internal/wire/sdkserver", "sdkserver", false, "a.go"), ACPModule),
+			imports(pkg(WSConnPackage+"/frames", "frames", false, "a.go"), WebsocketModule),
+			imports(pkg(HarnessModule+"/internal/world/terminal", "terminal", false, "a.go"), PtyModule),
+			imports(pkg(HumanPackage+"/secret", "secret", false, "a.go"), KeyringModule),
+			imports(pkg(HarnessModule+"/internal/world/ssh/helper", "helper", false, "a.go"), YamuxModule),
+		}, 6},
+		{"M4 rule 2: the entries reach tools through the service", HarnessModule, []Package{
+			imports(pkg(ToolsEndpointPackage, "endpoint", false, "a.go"), ToolsPackage),
+			imports(pkg(HarnessModule+"/internal/delegate/workflow", "workflow", false, "a.go"), ToolsPackage, HarnessModule+"/internal/delegate/workflow/tools"),
+			imports(pkg(HarnessModule+"/internal/delegate/subagent/tools", "tools", false, "a.go"), ToolsPackage, HarnessModule+"/internal/delegate/subagent"),
+			imports(pkg(HarnessModule+"/internal/connect/web", "web", false, "a.go"), HarnessModule+"/internal/world/fs/tools"),
+		}, 0},
+		{"M4 rule 2: an entry reaches a tool body directly", HarnessModule, []Package{
+			imports(pkg(ToolsEndpointPackage, "endpoint", false, "a.go"), ToolsCorePackage),
+			imports(pkg(HarnessModule+"/internal/connect/mcp/fleet", "fleet", false, "a.go"), HarnessModule+"/internal/world/fs/tools"),
+			imports(pkg(HarnessModule+"/internal/wire/plugin/host", "host", false, "a.go"), ToolsBodyPackage),
+			imports(pkg(HarnessModule+"/internal/delegate/workflow/engine", "engine", false, "a.go"), HarnessModule+"/internal/delegate/subagent/tools"),
+			imports(pkg(HarnessModule+"/internal/delegate/subagent/tools", "tools", false, "a.go"), HarnessModule+"/internal/human/question/tool"),
+		}, 5},
+		{"M4 rule 3: stores reach the tools contract but not the token table", HarnessModule, []Package{
+			imports(pkg(SQLitePackage, "sqlite", false, "a.go"), EventPackage, ToolsPackage),
+			imports(pkg(StoragePackage+"/kv", "kv", false, "a.go"), ToolsPackage),
+			imports(pkg(ToolsPackage, "tools", false, "a.go"), SchemaPackage),
+		}, 0},
+		{"M4 rule 3: a store depends on the token table", HarnessModule, []Package{
+			imports(pkg(SQLitePackage, "sqlite", false, "a.go"), ToolsPackage+"/conform"),
+			imports(pkg(StoragePackage+"/spill/tool", "tool", false, "a.go"), ToolsPackage+"/conform"),
+			imports(pkg(ToolsPackage+"/conform", "conform", false, "a.go"), ToolsEndpointPackage),
+			pkg(ToolsEndpointPackage, "endpoint", false, "a.go"),
 		}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
