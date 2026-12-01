@@ -94,6 +94,10 @@
     "name": "agent.registry"
   },
   {
+    "id": "jobs.registry",
+    "name": "jobs.registry"
+  },
+  {
     "id": "tools.registry",
     "name": "tools.registry"
   },
@@ -193,6 +197,10 @@
   {
     "id": "agent.registry",
     "name": "agent.registry"
+  },
+  {
+    "id": "jobs.registry",
+    "name": "jobs.registry"
   },
   {
     "id": "tools.registry",
@@ -434,6 +442,10 @@
     "name": "agent.registry"
   },
   {
+    "id": "jobs.registry",
+    "name": "jobs.registry"
+  },
+  {
     "id": "tools.registry",
     "name": "tools.registry"
   },
@@ -542,6 +554,10 @@
   {
     "id": "agent.registry",
     "name": "agent.registry"
+  },
+  {
+    "id": "jobs.registry",
+    "name": "jobs.registry"
   },
   {
     "id": "tools.registry",
@@ -658,6 +674,10 @@
     "name": "agent.registry"
   },
   {
+    "id": "jobs.registry",
+    "name": "jobs.registry"
+  },
+  {
     "id": "tools.registry",
     "name": "tools.registry"
   },
@@ -764,6 +784,10 @@
   {
     "id": "agent.registry",
     "name": "agent.registry"
+  },
+  {
+    "id": "jobs.registry",
+    "name": "jobs.registry"
   },
   {
     "id": "tools.registry",
