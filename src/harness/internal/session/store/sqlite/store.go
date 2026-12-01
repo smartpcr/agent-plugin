@@ -44,6 +44,7 @@ func (s *Store) Create(ctx context.Context, h store.Header, o store.CreateOption
 			next, last int64
 			prompt     int64
 			size       int64
+			inherited  []store.Record
 			fork       = o.ForkOf
 		)
 		if fork != nil {
@@ -59,7 +60,7 @@ func (s *Store) Create(ctx context.Context, h store.Header, o store.CreateOption
 					fork.ID, fork.Through, parent.sum.NextSeq)
 			}
 			through = fork.Through
-			inherited, err := selectRecords(ctx, tx, parent.uid, 0, int64(through)+1, true)
+			inherited, err = selectRecords(ctx, tx, parent.uid, 0, int64(through)+1, true)
 			if err != nil {
 				return err
 			}
@@ -103,6 +104,9 @@ func (s *Store) Create(ctx context.Context, h store.Header, o store.CreateOption
 			// fork's own, so the fork keeps its objects after the parent goes.
 			if _, err = tx.ExecContext(ctx, `INSERT INTO blob_refs (session, seq, ref)
 				SELECT ?, seq, ref FROM blob_refs WHERE session = ? AND seq <= ?`, uid, parent.uid, int64(through)); err != nil {
+				return err
+			}
+			if err = s.indexRecords(ctx, tx, uid, inherited); err != nil {
 				return err
 			}
 			err = recordLineage(ctx, tx, uid, fork.ID)
@@ -571,6 +575,9 @@ func (s *Store) Seed(ctx context.Context, h store.Header, recs []store.Record) e
 		}
 		size, err := insertRecords(ctx, tx, s.reg, uid, recs)
 		if err != nil {
+			return err
+		}
+		if err := s.indexRecords(ctx, tx, uid, recs); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET bytes = ? WHERE uid = ?`, size, uid)

@@ -160,6 +160,12 @@ func (s *Store) upgrade(ctx context.Context, from int) error {
 					step = v + 1
 					return err
 				}
+				if v+1 == layoutSearch {
+					if err := reindexAll(ctx, tx); err != nil {
+						step = v + 1
+						return err
+					}
+				}
 			}
 			if from == 0 {
 				if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA application_id = %d`, ApplicationID)); err != nil {
