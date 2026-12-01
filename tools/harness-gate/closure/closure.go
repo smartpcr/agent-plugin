@@ -386,13 +386,16 @@ func rowInvariants(r Row, name string, m4 bool) string {
 	return ""
 }
 
-// rowCounts is judgeRow's verdict for OpenSteps: counts when the row ran and counts
-// (verdictRan); neutral when it is neither counted nor a blocker on its own (a replay row
-// of a real-model entry, M3-C-6, or an applicable "out of scope (<decision>)", which
-// did not run and so never closes its step, M2-C-2).
-func rowCounts(want acceptance.Evidence, r Row) (counts, neutral bool) {
-	v, _ := judgeRow(want, r, "", false)
-	return v == verdictRan, v == verdictReplayed || v == verdictOutOfScope
+// rowCounts is judgeRow's verdict for OpenSteps on a row of stage (the stage's index
+// entry ID, so an M4 stage's macOS and Safari rows are judged as Ready judges them,
+// INV-15): counts when the row ran and counts (verdictRan), or when it is an M4 macOS
+// or Safari row recorded ResultMacOSReturnStage (verdictExcluded), which D-2 excludes
+// and Ready does not hold open (M4-I-10); neutral when it is neither counted nor a
+// blocker on its own (a replay row of a real-model entry, M3-C-6, or an applicable
+// "out of scope (<decision>)", which did not run and so never closes its step, M2-C-2).
+func rowCounts(stage string, want acceptance.Evidence, r Row) (counts, neutral bool) {
+	v, _ := judgeRow(want, r, "", M4Stage(stage))
+	return v == verdictRan || v == verdictExcluded, v == verdictReplayed || v == verdictOutOfScope
 }
 
 // judge decides one result cell of row r: ok, or why it is not passed.
