@@ -23,6 +23,10 @@ const (
 	// detection) in the system settings; it is never fetched or evaluated, and no
 	// system proxy is used.
 	ReasonSystemProxyPAC herr.Reason = "egress/system-proxy-pac"
+	// ReasonSystemBypassUnsupported is a system bypass entry with no NO_PROXY
+	// equivalent (WinINET "<local>" or an inner wildcard such as "*.corp.*"); the
+	// proxy is still used, and the hosts it names go through it.
+	ReasonSystemBypassUnsupported herr.Reason = "egress/system-bypass-unsupported"
 )
 
 // SystemReadBound is how long a SettingsReader may take before the launch goes on
@@ -45,6 +49,10 @@ type SystemProxy struct {
 	// Bypass lists hosts, domains and addresses that connect directly, in the
 	// NO_PROXY forms ("example.com", ".example.com", "*.example.com", "10.0.0.0/8").
 	Bypass []string
+	// Unsupported counts the bypass entries a reader could not express in a
+	// NO_PROXY form; each is left out of Bypass and reported as one
+	// ReasonSystemBypassUnsupported diagnostic that does not quote them.
+	Unsupported int
 	// AutoConfig is a proxy auto-configuration address, or "auto-detect" for
 	// automatic detection; when set, no system proxy is used.
 	AutoConfig string
@@ -164,13 +172,23 @@ func (sp SystemProxy) names() (map[string]string, []Diagnostic) {
 		return nil, diags
 	}
 	var bypass []string
+	unsupported := sp.Unsupported
 	for _, b := range sp.Bypass {
-		if b = strings.TrimSpace(b); b != "" && !strings.ContainsAny(b, ", ") {
-			bypass = append(bypass, b)
+		if b = strings.TrimSpace(b); b == "" {
+			continue
 		}
+		if strings.ContainsAny(b, ", ") {
+			unsupported++
+			continue
+		}
+		bypass = append(bypass, b)
 	}
 	if len(bypass) > 0 {
 		out["NO_PROXY"] = strings.Join(bypass, ",")
+	}
+	if unsupported > 0 {
+		diags = append(diags, Diagnostic{Reason: ReasonSystemBypassUnsupported, Name: src + " NO_PROXY",
+			Message: strconv.Itoa(unsupported) + " bypass entries have no NO_PROXY form and go through the proxy; export NO_PROXY to send them direct"})
 	}
 	return out, diags
 }
@@ -178,8 +196,7 @@ func (sp SystemProxy) names() (map[string]string, []Diagnostic) {
 // ParseWinINET reads the static proxy values of the Windows Internet Settings
 // (WinINET): the ProxyEnable flag, the ProxyServer list ("host:port" for every
 // scheme, or "http=host:port;https=host:port;socks=host:port"), the ProxyOverride
-// bypass list (";"-separated; "<local>" is dropped, loopback is always direct)
-// and AutoConfigURL. A disabled setting with no AutoConfigURL is no proxy. A
+// bypass list (";"-separated, translated by winINETBypass) and AutoConfigURL. A disabled setting with no AutoConfigURL is no proxy. A
 // "socks=" entry is SOCKS4 in WinINET, which no client of egress speaks, so it is
 // dropped.
 func ParseWinINET(enable uint32, server, override, autoConfig string) SystemProxy {
@@ -204,11 +221,61 @@ func ParseWinINET(enable uint32, server, override, autoConfig string) SystemProx
 		}
 	}
 	for _, b := range strings.Split(override, ";") {
-		if b = strings.TrimSpace(b); b != "" && !strings.EqualFold(b, "<local>") {
-			sp.Bypass = append(sp.Bypass, b)
+		if b = strings.TrimSpace(b); b == "" {
+			continue
+		}
+		if nb, ok := winINETBypass(b); ok {
+			sp.Bypass = append(sp.Bypass, nb)
+		} else {
+			sp.Unsupported++
 		}
 	}
 	return sp
+}
+
+// winINETBypass translates one WinINET ProxyOverride entry into a NO_PROXY form:
+// an entry without a wildcard, "*" and a leading "*." (subdomains) are kept; an
+// IPv4 prefix ("10.*", "192.168.*", "10.1.*.*") becomes its CIDR block. Any other
+// wildcard, and "<local>" (every host name without a dot), has no equivalent and
+// reports false.
+func winINETBypass(b string) (string, bool) {
+	if strings.EqualFold(b, "<local>") || strings.Contains(b, "://") {
+		return "", false
+	}
+	if b == "*" || !strings.Contains(b, "*") {
+		return b, true
+	}
+	if rest, ok := strings.CutPrefix(b, "*."); ok && rest != "" && !strings.Contains(rest, "*") {
+		return b, true
+	}
+	labels := strings.Split(b, ".")
+	if len(labels) > 4 {
+		return "", false
+	}
+	var octets []string
+	for i, l := range labels {
+		if l == "*" {
+			for _, r := range labels[i:] {
+				if r != "*" {
+					return "", false
+				}
+			}
+			break
+		}
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 0 || n > 255 || l != strconv.Itoa(n) {
+			return "", false
+		}
+		octets = append(octets, l)
+	}
+	if len(octets) == 0 || len(octets) == 4 {
+		return "", false
+	}
+	bits := 8 * len(octets)
+	for len(octets) < 4 {
+		octets = append(octets, "0")
+	}
+	return strings.Join(octets, ".") + "/" + strconv.Itoa(bits), true
 }
 
 // readKDEProxy reads kioslaverc in the configuration directory configDir names
