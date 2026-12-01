@@ -10,9 +10,12 @@
 // never served.
 //
 // CopyRequestImages copies the images a model request carries to
-// <home>/cache/request-images/, one private file per object. Not yet here: image
-// resizing and Crop (DH-D-STORAGE-4), the draft record and quarantine
-// (DH-D-STORAGE-10).
+// <home>/cache/request-images/, one private file per object. AdmitImage and
+// SaveImage (image.go) admit an untrusted image under fixed limits and store its
+// one form, downscaled when it is larger than the normalized size
+// (DH-D-STORAGE-4); this package is the only decoder of untrusted images. Not
+// yet here: EXIF orientation, metadata stripping, colour conversion and Crop
+// (DH-D-STORAGE-4), the draft record and quarantine (DH-D-STORAGE-10).
 package attachments
 
 import (

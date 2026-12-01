@@ -44,6 +44,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
@@ -115,11 +116,12 @@ func Dirbrowse() []catalog.Item {
 }
 
 // Storage is the storage family's items: the home database handle, shared with
-// session.store, and the spill store and the pipeline's spill seat over it
+// session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
 // (storage.go, K16 of DSH-M2-GAPS), which no shipped profile mounts.
 func Storage() []catalog.Item {
 	return append([]catalog.Item{
 		{Name: kv.Name, Component: kv.Component, Provides: []string{kv.DBKey.Name()}},
+		{Name: settings.DefaultModelName, Component: settings.DefaultModelComponent, Provides: []string{settings.DefaultModelKey.Name()}},
 	}, storageItems()...)
 }
 
@@ -194,12 +196,13 @@ func Agent() []catalog.Item {
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
 func LLM() []catalog.Item {
-	return []catalog.Item{
+	items := []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
 		claudeCodeItem(),
 		deepSeekItem(),
 		{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},
 	}
+	return append(items, keyedItems()...)
 }
 
 // Tools is the tools family's items: the tool registry and the prompt assembly.

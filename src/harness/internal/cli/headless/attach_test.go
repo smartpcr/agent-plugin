@@ -106,10 +106,10 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 		"header.jpg":    {0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 'J', 'F', 'I', 'F', 0},
 		"short.gif":     []byte("GIF89a\x01\x00\x01\x00"),
 		"cut.webp":      webpBytes()[:len(webpBytes())-4],
-		// Frames that together hold twice maxAttachPixels, in under 60 bytes.
-		"huge.gif": gifFrames(8192, 8192, 2),
-		// One frame more than maxGIFFrames.
-		"frames.gif": gifFrames(1, 1, maxGIFFrames+1),
+		// Frames that together hold more than MaxPixels, each within it, in under 60 bytes.
+		"huge.gif": gifFrames(6000, 6000, 2),
+		// One frame more than MaxGIFFrames.
+		"frames.gif": gifFrames(1, 1, attachments.DefaultImageLimits.MaxGIFFrames+1),
 		// A VP8L header naming a 1x1 picture with no encoded pixels.
 		"header.webp": []byte("RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00"),
 		// A VP8X extended header with no image frame.
@@ -151,21 +151,27 @@ func TestAttachRefusedBeforeAnyRoute(t *testing.T) {
 	if err := gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{frame, frame, frame}, Delay: []int{0, 0, 0}}); err != nil {
 		t.Fatal(err)
 	}
+	// A still image within the limits is kept byte for byte; an animated GIF
+	// is stored as its first frame, re-encoded (DH-LIB-SHARP-R7).
 	for name, data := range map[string][]byte{"a.gif": g.Bytes(), "anim.gif": anim.Bytes(), "a.webp": webpBytes()} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := admit(Args{Attach: []string{name}}, dir); err != nil || !bytes.Equal(got[0].data, data) {
-			t.Fatalf("admit %s: %+v, %v", name, got, err)
+		got, err := admit(context.Background(), Args{Attach: []string{name}}, dir)
+		if verbatim := name != "anim.gif"; err != nil || bytes.Equal(got[0].Data, data) != verbatim {
+			t.Fatalf("admit %s: %+v, %v; want verbatim %v", name, got, err, verbatim)
+		}
+		if name == "anim.gif" && (got[0].MediaType == "image/gif" || got[0].Width != 2 || got[0].Height != 2) {
+			t.Fatalf("admit %s: %s %dx%d, want the 2x2 first frame re-encoded", name, got[0].MediaType, got[0].Width, got[0].Height)
 		}
 	}
-	got, err := admit(Args{Attach: []string{"a.png"}}, dir)
-	if err != nil || len(got) != 1 || got[0].path != filepath.Join(dir, "a.png") || got[0].mediaType != "image/png" {
+	got, err := admit(context.Background(), Args{Attach: []string{"a.png"}}, dir)
+	if err != nil || len(got) != 1 || got[0].path != filepath.Join(dir, "a.png") || got[0].MediaType != "image/png" {
 		t.Fatalf("admit against cwd: %+v, %v", got, err)
 	}
 	scenario := seed(t, goodManifest)
 	pngFile(t, filepath.Join(scenario, "workspace"), "pixel.png", 0)
-	got, err = admit(Args{Replay: scenario, Attach: []string{"pixel.png"}}, dir)
+	got, err = admit(context.Background(), Args{Replay: scenario, Attach: []string{"pixel.png"}}, dir)
 	if err != nil || len(got) != 1 || got[0].path != filepath.Join(scenario, "workspace", "pixel.png") {
 		t.Fatalf("admit against the scenario's workspace: %+v, %v", got, err)
 	}
@@ -177,7 +183,7 @@ func TestAttachmentsStoredInOrder(t *testing.T) {
 	dir := t.TempDir()
 	pngFile(t, dir, "a.png", 0)
 	pngFile(t, dir, "b.png", 0xff)
-	files, err := admit(Args{Attach: []string{"a.png", "b.png"}}, dir)
+	files, err := admit(context.Background(), Args{Attach: []string{"a.png", "b.png"}}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,23 +221,3 @@ func TestAttachmentsStoredInOrder(t *testing.T) {
 		t.Fatalf("the task message blocks: %+v", blocks)
 	}
 }
-
-// An animated GIF is refused for its frames' total before any is decoded,
-// although its canvas alone is within maxAttachPixels; a GIF at the frame
-// limit is not refused for its count.
-func TestAttachGIFFramesBounded(t *testing.T) {
-	for data, want := range map[*[]byte]string{
-		ptr(gifFrames(8192, 8192, 2)):        "pixels",
-		ptr(gifFrames(1, 1, maxGIFFrames+1)): "frames",
-		ptr(gifFrames(8192, 8192, 2)[:30]):   "truncated",
-	} {
-		if err := validImage("image/gif", *data); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("validImage = %v, want a refusal naming %q", err, want)
-		}
-	}
-	if err := gifWithinBounds(gifFrames(1, 1, maxGIFFrames)); err != nil {
-		t.Errorf("a GIF at the frame limit: %v", err)
-	}
-}
-
-func ptr[T any](v T) *T { return &v }

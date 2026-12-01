@@ -44,6 +44,12 @@ const dsModel = "deepseek-chat"
 // dsSession is a session on deepseek-official with one user message, and its store.
 func dsSession(t *testing.T) (session.Handle, store.Store) {
 	t.Helper()
+	return routeSession(t, deepseek.RouteID)
+}
+
+// routeSession is a session on route with one user message, and its store.
+func routeSession(t *testing.T, route vocab.RouteID) (session.Handle, store.Store) {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
@@ -57,7 +63,7 @@ func dsSession(t *testing.T) (session.Handle, store.Store) {
 	must(h.AppendGroup(bg, []event.Draft{
 		must(event.TurnStartType.Draft(event.TurnStart{Turn: 1})),
 		must(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1})),
-		must(event.RequestHeader.Draft(event.RequestHeaderPayload{Route: deepseek.RouteID})),
+		must(event.RequestHeader.Draft(event.RequestHeaderPayload{Route: route})),
 		must(event.SystemMessage.Draft(event.Append(), event.MessagePayload{Message: sys})),
 		must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user})),
 	}))

@@ -89,6 +89,7 @@ func Route(cfg Config) (llm.Route, error) {
 	copy(models, Models)
 	return llm.Route{
 		ID:            RouteID,
+		Wire:          llm.WireAnthropic,
 		Models:        models,
 		Defaults:      vocab.Controls{MaxOutputTokens: DefaultMaxTokens},
 		MaxConcurrent: cfg.MaxConcurrent,

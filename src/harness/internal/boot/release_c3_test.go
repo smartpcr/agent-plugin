@@ -136,7 +136,8 @@ func TestReleaseProfilesMountNoModelRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"llm.replay", builtin.ClaudeCodeName, builtin.DeepSeekName} {
+	for _, name := range []string{"llm.replay", builtin.ClaudeCodeName, builtin.DeepSeekName,
+		builtin.OpenAIChatName, builtin.OpenAIResponsesName, builtin.GeminiName} {
 		if where := mounted[name]; len(where) > 0 {
 			t.Errorf("%s is mounted by %v", name, where)
 		}

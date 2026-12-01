@@ -78,6 +78,25 @@
   reason: >-
     Model route over the DeepSeek Anthropic-compatible API; a default dsh sends
     nothing off the machine, so only a layer the user adds inserts it.
+# The keyed routes (DH-D-LLM-4) send every model request to a vendor API (OpenAI
+# Chat Completions, OpenAI Responses, Gemini), off the machine, so no shipped
+# profile or preset mounts them (INV-G1): a layer inserts one with its models
+# and key reference.
+- name: llm.openai-chat
+  owner: A04
+  reason: >-
+    Keyed model route over the OpenAI Chat Completions API; only a layer the
+    user adds inserts it.
+- name: llm.openai-responses
+  owner: A04
+  reason: >-
+    Keyed model route over the OpenAI Responses API; only a layer the user adds
+    inserts it.
+- name: llm.gemini
+  owner: A04
+  reason: >-
+    Keyed model route over the Gemini generateContent API; only a layer the user
+    adds inserts it.
 # The attachment store, the spill store and the pipeline's spill seat
 # (DH-D-STORAGE-3/5, K16 of DSH-M2-GAPS) keep attached images and save a tool
 # result too large to send inline; no shipped profile mounts them yet, so a
@@ -98,3 +117,11 @@
   reason: >-
     The tool pipeline's spill seat over storage.spill; only a layer that inserts
     the store inserts it.
+# The user's saved default model (DH-D-AGENT-8) over storage.db. agent.driver
+# reads it only with the model catalogue (llm.catalogue) provided, and no
+# shipped profile provides that until the catalogue facts are settled (M4-C-10).
+- name: storage.default-model
+  owner: A07
+  reason: >-
+    Saved default model over the home database, provided under
+    storage.default-model; only a layer inserts it.

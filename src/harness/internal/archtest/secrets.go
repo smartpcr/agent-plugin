@@ -18,6 +18,9 @@ import (
 var RevealCallers = []string{
 	"internal/human/secret",
 	"internal/llm/provider/deepseek",
+	// The keyed routes (DH-D-LLM-4): Reveal() is called once, in keyed.call,
+	// straight into the wire's auth header; the wire packages never see a Value.
+	"internal/llm/provider/keyed",
 }
 
 // EnvWriter is the directory, relative to the harness module root, below which

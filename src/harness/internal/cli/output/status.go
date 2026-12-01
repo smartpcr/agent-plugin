@@ -77,10 +77,14 @@ var codes = map[herr.Reason]int{
 	"profile/bad-optional":     Config,
 	"profile/bad-sharing":      Config,
 
-	"attachment/corrupt":     Failed,
-	"attachment/not-found":   Invalid,
-	"attachment/read-failed": Failed,
-	"attachment/too-large":   Limit,
+	"attachment/corrupt":          Failed,
+	"attachment/invalid-image":    Invalid,
+	"attachment/not-found":        Invalid,
+	"attachment/read-failed":      Failed,
+	"attachment/too-large":        Limit,
+	"attachment/unsupported-type": Invalid,
+
+	"llm/unknown-route": Config,
 
 	"boot/required":         Config,
 	"boot/host-preparation": Fatal,

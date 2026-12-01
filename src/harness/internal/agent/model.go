@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -76,16 +78,49 @@ func validSelection(r SelectionRecord) error {
 var SelectionType = event.MustDefine(event.Default(), event.Spec[SelectionRecord]{Name: "model/selection", Version: 1, Validate: validSelection})
 
 // DefaultModels is the default-model service as the agent reads it: the default
-// registered nearest on a scope chain (DH-ADR-AGENT-10).
+// registered nearest on a scope chain (DH-ADR-AGENT-10). ok is false when it
+// holds no default; an error is a default it holds but cannot read, which the
+// agent reports rather than reading as none.
 type DefaultModels interface {
-	Current(at scope.Key) (ModelSelection, bool)
+	Current(at scope.Key) (sel ModelSelection, ok bool, err error)
 }
 
 // DefaultModelsFunc adapts a function to DefaultModels.
-type DefaultModelsFunc func(at scope.Key) (ModelSelection, bool)
+type DefaultModelsFunc func(at scope.Key) (ModelSelection, bool, error)
 
 // Current calls f.
-func (f DefaultModelsFunc) Current(at scope.Key) (ModelSelection, bool) { return f(at) }
+func (f DefaultModelsFunc) Current(at scope.Key) (ModelSelection, bool, error) { return f(at) }
+
+// SavedDefault is the user's saved default model as the agent reads it: a
+// catalogue id, false when none is saved (storage/settings.DefaultModel).
+type SavedDefault interface {
+	Saved() (vocab.RouteID, bool, error)
+}
+
+// CatalogueDefaults is the default-model service over the model catalogue
+// (DH-D-AGENT-8): the saved default when one is saved and the catalogue holds
+// it, else the catalogue's default. A saved id the catalogue no longer holds
+// (a retired model) falls back to the catalogue's default; a saved default
+// that cannot be read is an error, so the agent never silently switches to
+// another model while the user's choice is unreadable. The saved default is
+// the user's, so it is the same on every scope.
+func CatalogueDefaults(cat *llm.Catalogue, saved SavedDefault) DefaultModels {
+	return DefaultModelsFunc(func(scope.Key) (ModelSelection, bool, error) {
+		e := cat.Default()
+		if saved != nil {
+			id, ok, err := saved.Saved()
+			if err != nil {
+				return ModelSelection{}, false, fmt.Errorf("agent: the saved default model cannot be read: %w", err)
+			}
+			if ok {
+				if s, err := cat.Lookup(id); err == nil {
+					e = s
+				}
+			}
+		}
+		return ModelSelection{Route: e.Route, Model: e.Model}, true, nil
+	})
+}
 
 // ModelLog is the session Model reads and Select appends to.
 type ModelLog interface {
@@ -254,7 +289,11 @@ func (m *Model) currentLocked() (ModelSelection, SelectionSource, *event.Seq, er
 		return cloneSelection(m.opts.Initial), SourceOptions, nil, nil
 	}
 	if m.opts.Defaults != nil {
-		if sel, ok := m.opts.Defaults.Current(m.opts.Scope); ok && sel.Route != "" {
+		sel, ok, err := m.opts.Defaults.Current(m.opts.Scope)
+		if err != nil {
+			return ModelSelection{}, "", nil, err
+		}
+		if ok && sel.Route != "" {
 			return cloneSelection(sel), SourceDefault, nil, nil
 		}
 	}
