@@ -639,6 +639,13 @@ func TestRulesCatchViolations(t *testing.T) {
 			imports(pkg(HarnessModule+"/internal/connect/bridge", "bridge", false, "a.go"), HarnessModule+"/internal/connect/relay"),
 			imports(pkg(HarnessModule+"/internal/connect/relay", "relay", false, "a.go"), HarnessModule+"/internal/world/fs/tools"),
 		}, 2},
+		{"M4 rule 2: an entry reaches a tool body through a tool's subpackage", HarnessModule, []Package{
+			imports(pkg(ToolsEndpointPackage, "endpoint", false, "a.go"), HarnessModule+"/internal/world/fs/tools/adapter"),
+			imports(pkg(HarnessModule+"/internal/world/fs/tools/adapter", "adapter", false, "a.go"), HarnessModule+"/internal/world/fs/body"),
+			imports(pkg(HarnessModule+"/internal/wire/plugin", "plugin", false, "a.go"), HarnessModule+"/internal/wire/bridge"),
+			imports(pkg(HarnessModule+"/internal/wire/bridge", "bridge", false, "a.go"), HarnessModule+"/internal/human/question/tool/internal/run"),
+			imports(pkg(HarnessModule+"/internal/delegate/workflow/engine", "engine", false, "a.go"), HarnessModule+"/internal/delegate/workflow/tools/adapter"),
+		}, 2},
 		{"M4 rule 2: the service is the door, so the walk stops there", HarnessModule, []Package{
 			imports(pkg(ToolsEndpointPackage, "endpoint", false, "a.go"), HarnessModule+"/internal/connect/bridge"),
 			imports(pkg(HarnessModule+"/internal/connect/bridge", "bridge", false, "a.go"), ToolsPackage),

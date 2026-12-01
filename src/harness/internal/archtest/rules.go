@@ -296,15 +296,21 @@ func chain(via map[string]string, to string) string {
 	return strings.Join(path, " -> ")
 }
 
-// isToolPackage reports whether path is a harness package that declares tools by
-// the tree's convention: its last element is tool or tools. The contract package
-// internal/tools is not one.
+// isToolPackage reports whether path is a harness package of a tool tree by the
+// tree's convention: a tool package is one whose element is tool or tools, and
+// every package below it (an adapter, a helper) belongs to it, since a subpackage
+// can reach the bodies its parent declares. The contract tree internal/tools is
+// not one by its own first element; a tool tree nested inside it still is.
 func isToolPackage(path string) bool {
-	if path == ToolsPackage || !within(path, HarnessModule+"/internal") {
+	rest, ok := strings.CutPrefix(path, HarnessModule+"/internal/")
+	if !ok {
 		return false
 	}
-	last := path[strings.LastIndex(path, "/")+1:]
-	return last == "tool" || last == "tools"
+	elems := strings.Split(rest, "/")
+	if within(path, ToolsPackage) {
+		elems = elems[1:]
+	}
+	return slices.ContainsFunc(elems, func(e string) bool { return e == "tool" || e == "tools" })
 }
 
 // belowDependsOnNone is dependsOnNone for every listed package at or below under.
