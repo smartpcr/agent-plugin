@@ -6,7 +6,8 @@ Evidence record of impl.md DH-S-23 for story `harness:DSH-M4`. This file holds *
 implementation plan: steps 23.13 (held-open items H-2, H-3 and H-5) and 23.14 (the guarded
 `DH-E-STORAGE-2` batch). The other DH-S-23 steps (23.1..23.12) are recorded by their own workstreams.
 DH-S-23 is **not** `built`. Still missing: the 23.14 guarded record (the runner is built), the owner
-answers, and gate lane runs on the evidence commit. The process-level proofs passed in iteration 3.
+confirmation of the quote recogniser limits, gate lane runs that pass on the evidence commit, and reviewer
+approval. The process-level proofs passed in iteration 3.
 `test/harness/acceptance-index.yaml` keeps `DH-S-23: open`.
 
 **Kind.** Build, P0. Entry: impl.md DH-S-23 entry line (DH-S-16, DH-S-7, DH-S-8, DH-S-9, DH-S-11 and
@@ -32,11 +33,11 @@ DH-S-14 built; `closure.M4StageEntries`).
 | Web routes serve the catalogue (loopback HTTP, in-process host) | Windows | local | required | dev workstation, real listener on 127.0.0.1 | iteration 2 | passed (`routes/sessions` `TestModelRoutesServeTheCatalogue`) | |
 | SDK refuses an inexact route and admits an inline image (`dsh` over stdio, 2 MB PNG) | Windows | local | required | dev workstation, built `dsh` (`testkit/dshbin`) on a `testkit/temphome` home, modernc SQLite | iteration 3 | passed (`boot/builtin` `TestReleaseSDKCatalogueAndInlineImage`: `vendor/model-` refused `llm/unknown-route`; one `big.png` name, one object, one log row naming its digest and `image/png`) | |
 | Web host serves the catalogue (`dsh web` on loopback) | Windows | local | required | dev workstation, built `dsh web --port 0` under `testkit/termhost` on a short temp home | iteration 3 | passed (`boot/builtin` `TestReleaseWebServesTheCatalogue`: `GET /models` equals both entries and the default; `PUT` model `vendor/model-` is 400 naming the id; `vendor/model-b` is 200) | |
-| DH-E-STORAGE-2 | Linux (WSL) | guarded | required | | | not run. The operator triggers job `s23` on the lab venue, on the signed-in claude-code route. The claude-code route renders an image as a text placeholder (`clientroute` render), so this row cannot read passed until that route carries images or the owner approves an exception (open question). Maintenance is the product collector run by the driver, because no profile mounts `storage.retention` | |
+| DH-E-STORAGE-2 | Linux (WSL) | guarded | required | | | not run. The operator triggers job `s23` on the lab venue, on the signed-in claude-code route. The claude-code route renders an image as a text placeholder (`clientroute` render), so this row cannot read passed until that route carries images; the operator assigned that to a separate workstream (`storage2-signed-in-images`). Maintenance is the product collector run by the driver, because no profile mounts `storage.retention` | |
 | DH-E-STORAGE-2 replay diagnostic (not acceptance; `no replay row counts`) | Windows | local | diagnostic | dev workstation, `testkit/temphome` scratch home, `llm.replay` route, inputs `diagnostic-dh-e-storage-2.env` | iteration 5 tree (`src/` identical to `b7b22501`) | passed, 47.06 s (`TestImageSurvivesCrashRestartAndCollection`; kill at the upload hold, restart, collection, forked-parent delete). Counts toward no closure | |
-| All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt (`win-9d533fc-20261201T2035Z.txt`, sha256 `13f0fae0…`): `delegate/steer/steer.go` and `util/egress/sysproxy_other.go` are not gofmt-formatted. Both come from base commit `670506f6` (#397), outside this diff; open question. No later gate ran | |
+| All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt (`win-9d533fc-20261201T2035Z.txt`, sha256 `13f0fae0…`): `delegate/steer/steer.go` and `util/egress/sysproxy_other.go` are not gofmt-formatted. Both come from base commit `670506f6` (#397), outside this diff; the operator kept the fix in this stage (`base-gofmt-fix`). No later gate ran | |
 | All rows | Linux (WSL) | local lane | required | Ubuntu-24.04 ext4 clone, go1.27.4 | `9d533fc2` | failed at gate 1/14 gofmt, the same two files (`wsl-9d533fc-20261201T2035Z.txt`, sha256 `ce369cc2…`); the release rehearsal passed (`…-rehearse.txt`). No later gate ran | |
-| All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `e434d808` | gofmt passed; failed at gate 2/14 vet (`win-e434d80-20261201T2041Z.txt`, sha256 `76DE9056…`). Of 87 flagged files, this branch introduced only `boot/builtin/release_catalogue_test.go:201,275` (`time.Sleep`, QG-4); iteration 9 replaces both with ticker/exit/deadline waits. The rest (for example `routes/sessions/routes.go:444` and `host/conversation/conversation.go:268`, typeassert; `delegate/jobs/local`, QG-4/QG-5; `loader/provenance_test.go:66`) are on lines unchanged from base `8caba586` (`git blame`); open question. No later gate ran | |
+| All rows | Windows | local lane | required | dev workstation, detached worktree, go1.27.4 | `e434d808` | gofmt passed; failed at gate 2/14 vet (`win-e434d80-20261201T2041Z.txt`, sha256 `76DE9056…`). Of 87 flagged files, this branch introduced only `boot/builtin/release_catalogue_test.go:201,275` (`time.Sleep`, QG-4); iteration 9 replaces both with ticker/exit/deadline waits. The rest (for example `routes/sessions/routes.go:444` and `host/conversation/conversation.go:268`, typeassert; `delegate/jobs/local`, QG-4/QG-5; `loader/provenance_test.go:66`) are on lines unchanged from base `8caba586` (`git blame`); the operator paused for a base fix (`base-vet-findings`). No later gate ran | |
 | All rows | Linux (WSL) | local lane | required | Ubuntu-24.04 ext4 clone, go1.27.4 | `e434d808` | gofmt passed; failed at gate 2/14 vet with the same findings (`wsl-e434d80-20261201T2041Z.txt`, sha256 `26661A0D…`); the rehearsal passed. No later gate ran | |
 | All rows | macOS | | required | | | not run (macos-return-stage) | |
 
@@ -44,8 +45,22 @@ DH-S-14 built; `closure.M4StageEntries`).
 
 | Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- | --- |
-| A fork remembers its origin in two header fields; provider display names | I1 Q2; U-K2-11 | as in impl.md sec. 9.1 | pending | | |
-| Export carries committed events only, and the quote recogniser has the stated limits | session-views specification | as in impl.md sec. 9.1 | pending | | |
+| A fork remembers its origin in two header fields; provider display names | I1 Q2; U-K2-11 | as in impl.md sec. 9.1 | yes, 2026-12-01 | operator, Forge answer `owner-defaults` ("Confirm all defaults") | none: an operator answer, not a commit |
+| Export carries committed events only | session-views specification | as in impl.md sec. 9.1 | yes, 2026-12-01 | operator, Forge answer `owner-defaults` ("Confirm all defaults") | none: an operator answer, not a commit |
+| The quote recogniser has the stated limits | session-views specification | as in impl.md sec. 9.1 | pending: the `owner-defaults` question did not name it | | |
+
+## Operator decisions (Forge answers, 2026-12-01)
+
+| Question | Answer | Effect on this record |
+| --- | --- | --- |
+| `base-gofmt-fix` | Keep the fix in this stage | The newline fix to `delegate/steer/steer.go` and `util/egress/sysproxy_other.go` stays (iteration 7) |
+| `base-vet-findings` | Pause until a base fix for the vet findings merges | Lanes are re-run after the base fix; until then no lane can pass gate 2 |
+| `catalogue-boot-provider` | Add a config-driven catalogue component in this workstream | Done: `boot/builtin/catalogue.go` (`llm.catalogue`, iteration 2) |
+| `dhs23-preexisting-failures` | Their owning workstreams fix them | `TestReleaseStorage6Seed` (`pixel.png`), archtest and `ui/msg` gallery keys are not fixed here |
+| `preexisting-test-failures` | Fix them in a separate repair workstream | sdkserver `TestComponentWaitsForTheRuntimeAndChecksRoutesAgainstIt`, archtest `TestEgressCensus` and `TestNoSetenvOutsideTheStarter` are not fixed here |
+| `storage2-maintenance-driver-side` | Accept driver-side collection | The 23.14 runner keeps running the product collector from the driver |
+| `storage2-signed-in-images` | Add image support to the claude-code route (separate workstream) | The guarded `s23` record waits on that workstream; replay stays diagnostic only |
+| `human-review-auth` | Pause until a reviewer approves | Not approved yet: `host/routes/sessions/routes.go` (GET /models `access.On()`) and the sign-in handling in `boot/builtin/release_catalogue_test.go` |
 
 ## Manual checks register
 
@@ -93,11 +108,11 @@ No CI run and no guarded run. The replay diagnostic is a local console run with 
 The combined package command above does not pass as a whole. Every package passes except `internal/boot/builtin`,
 where `TestReleaseStorage6Seed` fails at `release_storage_test.go:34` with `pixel.png ... png: invalid
 format: not a PNG file`. The fixture `test/replay/testdata/storage6-seed/workspace/pixel.png` is not a valid
-PNG, and neither it nor the test differs from the branch base. It is outside this diff and raised as an open
-question. The other `boot/builtin` tests pass, the process proofs among them. The driver package passes.
+PNG, and neither it nor the test differs from the branch base. It is outside this diff; the operator assigned
+it to its owning workstream (`dhs23-preexisting-failures`). The other `boot/builtin` tests pass, the process proofs among them. The driver package passes.
 `internal/ui/msg` `TestEveryKeyHasBothLanguages` fails on untyped
-`gallery.*` entries, and it fails the same way on the branch base without this stage's diff. Raised as
-an open question.
+`gallery.*` entries, and it fails the same way on the branch base without this stage's diff. Also assigned to
+its owning workstream.
 
 ### Manual checks
 None.
@@ -109,9 +124,10 @@ Not recorded yet: the before-and-after home listing belongs to the 23.14 guarded
 H-2, H-3 and H-5 close at step 23.13 (`closure.M4HeldOpen`). Their code and local tests are in place:
 H-2 and H-3 in `internal/wire/sdkserver`, and H-5 in `internal/host/conversation` and
 `internal/host/routes/sessions`. They are recorded closed only when this record closes. Still owed:
-- the 23.14 guarded record (job `s23`, operator-triggered);
+- the 23.14 guarded record (job `s23`, operator-triggered), after the claude-code image workstream lands;
 - passing lane runs on the evidence commit. The `9d533fc2` lanes stopped at gofmt on two base files. Iteration 7
   adds the missing final newline to each file, a formatting-only change with no code change (`gofmt -l` on both is
   now empty). `origin/main` (`8caba586`) still lacks it. The `e434d808` lanes then passed gofmt and stopped at
   vet, which reports base findings in 80+ files outside this diff. Closure waits until those are fixed on the base;
-- the owner answers above.
+- the owner confirmation of the quote recogniser limits (the other owner defaults are confirmed above);
+- reviewer approval of the access and sign-in files named under Operator decisions.
