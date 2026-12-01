@@ -26,7 +26,7 @@ dsh-scenario-driver <verb> --home <home> [flags]
 
 | Verb | Flags | Prints |
 |---|---|---|
-| `serve` | `--proc`, `--bin` (default `$DSH_BIN`), `--layer` (repeatable), `--insert llm.testkit-claude-code`, `--replay <n>`, `--route`, `--model`, `--workspace <dir>` (the dsh child's and its sessions' working directory; default the driver's) | nothing; runs in the foreground until dsh exits |
+| `serve` | `--proc`, `--bin` (default `$DSH_BIN`), `--layer` (repeatable), `--insert llm.testkit-claude-code` or `--insert storage.testkit-upload-hold`, `--replay <n>`, `--route`, `--model`, `--workspace <dir>` (the dsh child's and its sessions' working directory; default the driver's) | nothing; runs in the foreground until dsh exits |
 | `pid` | `--proc` | `pid=<dsh pid>` |
 | `create` | `--proc`, `--text`, `--image <file>`, `--seed` | `session=`, `finish=`, `reply=` |
 | `resume` | `--proc`, `--session`, `--text`, `--image <file>`, `--no-turn` | `session=`, plus `finish=` and `reply=` when a turn runs |
@@ -69,6 +69,17 @@ over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.
 STORE-6 seeding saves two PNG attachments (`blobs/`) and one spill file
 (`spill/`). It appends the matching image-part and spilled tool/result events
 through the SQLite writer.
+
+## STORAGE-2 verbs and flags (DH-E-STORAGE-2, `tools/harness-gate/inputs/guarded-dh-s-23.env`)
+
+| Verb or flag | Does |
+|---|---|
+| `serve --insert storage.testkit-upload-hold` | Writes `{home}.driver/{proc}.hold.yml`, inserting `storage.attachments` and the testhook upload hold over `{home}.driver/{proc}.hold/`. Once armed, the hold keeps the next stored image's upload after its object and named link are published and before it returns to be recorded, until the host ends. |
+| `upload-begin` (`--proc`, `--session`, `--image` or `--gen-jpeg`, `--text`) | Arms the hold and sends a prompt carrying the image that stays in flight. Prints `session=` and `object=<absolute object path>` once the host holds the published object. Refused `driver/no-hold` without the insert. |
+| `maintain` | Runs one pass of the home's collector (`storage/retention`) over the session store and the composer's drafts, the sources `storage.retention` uses, with its clock one hour past the grace period. It takes `gc.lock` as the host's pass does. Prints `collected=<n>`, `advanced=<duration>`. |
+| `--gen-jpeg <seed>` (`create`, `resume`, `upload-begin`) | Carries `{home}.driver/jpeg-<seed>.jpg`, written once: a 5472x3648 (20 MP) JPEG whose picture depends on the seed, with an EXIF GPS block. |
+| `--sent` (`create`, `resume`) | After the verb, prints `image_seen=true` and `image_sha256=<digest>` for the last image that the model requests the verb caused carried; the stored object's bytes are hashed and must match. Prints `image_seen=false` when none carried one. |
+| `--await-serve` (session verbs) | Waits up to 30 s for the serve of `--proc` to write its state file, instead of refusing `driver/no-serve`. |
 
 ## HUMAN-2 verbs (DH-E-HUMAN-2, `tools/harness-gate/inputs/guarded-dh-s-21.env`)
 

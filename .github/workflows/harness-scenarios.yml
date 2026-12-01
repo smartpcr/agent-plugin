@@ -231,10 +231,10 @@ jobs:
     # DH-S-23, on the lab WSL runner only (e2e-scenarios.md Phase 3). Dispatch of
     # DH-S-23 only; never a required check. Without an online runner carrying
     # these labels the job is never scheduled and 23.14 stays open. It reads no
-    # secret: the runner's registration is the lab's, the model its signed-in
-    # Claude Code session.
+    # secret and needs no sign-in: the runner's registration is the lab's, the
+    # model the replay provider (credential none; inputs/guarded-dh-s-23.env).
     if: github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-23'
-    runs-on: [self-hosted, forge-lab-hw, linux, wsl, dsh-m4-guarded, dsh-signed-in-claude]
+    runs-on: [self-hosted, forge-lab-hw, linux, wsl, dsh-m4-guarded]
     environment: dsh-m4-guarded
     timeout-minutes: 120
     defaults:

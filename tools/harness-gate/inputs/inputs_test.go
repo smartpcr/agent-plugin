@@ -494,3 +494,46 @@ func TestResolveRewritesCommittedFilesOnly(t *testing.T) {
 		t.Errorf("Resolve changed its receiver: %q", got)
 	}
 }
+
+// TestGuardedDHS23CarriesEveryScenarioInput: every STORAGE2 input DH-E-STORAGE-2
+// reads (guarded.Inputs) is in guarded-dh-s-23.env exactly once and the file
+// carries no other; START inserts the upload hold the mid-upload kill needs.
+func TestGuardedDHS23CarriesEveryScenarioInput(t *testing.T) {
+	f, err := Load("guarded-dh-s-23.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	values := map[string]string{}
+	for _, e := range f.Entries {
+		count[e.Name]++
+		values[e.Name] = e.Value
+	}
+	file := "storage_image_scenario_test.go"
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "src", "harness", "internal", "testkit", "scenarios", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := guarded.Inputs(file, src, "TestImageSurvivesCrashRestartAndCollection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 9 {
+		t.Fatalf("guarded.Inputs derived %d inputs, want STORAGE-2's 9: %q", len(want), want)
+	}
+	for _, n := range want {
+		if count[n] != 1 {
+			t.Errorf("%s is in guarded-dh-s-23.env %d times, want once", n, count[n])
+		}
+	}
+	for n := range values {
+		if !slices.Contains(want, n) {
+			t.Errorf("%s is no input DH-E-STORAGE-2 reads", n)
+		}
+	}
+	for _, s := range []string{"--insert storage.testkit-upload-hold", "--replay "} {
+		if !strings.Contains(values["DSH_SCENARIO_STORAGE2_START"], s) {
+			t.Errorf("STORAGE2_START lacks %q: %s", s, values["DSH_SCENARIO_STORAGE2_START"])
+		}
+	}
+}

@@ -312,7 +312,14 @@ func (s *Store) SaveAdmitted(ctx context.Context, name string, a AdmittedImage) 
 	if err != nil {
 		return ImageRef{}, err
 	}
-	return ImageRef{FileRef: fr, MediaType: a.MediaType, Width: a.Width, Height: a.Height, DownscaledFrom: a.DownscaledFrom}, nil
+	ir := ImageRef{FileRef: fr, MediaType: a.MediaType, Width: a.Width, Height: a.Height, DownscaledFrom: a.DownscaledFrom}
+	if f := s.published.Load(); f != nil {
+		object, _ := s.blobs.Path(fr.Ref)
+		if err := (*f)(ctx, ir, object); err != nil {
+			return ImageRef{}, err
+		}
+	}
+	return ir, nil
 }
 
 func extOf(mediaType string) string {

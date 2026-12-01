@@ -105,10 +105,15 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		argv = append(argv, "--layer", l)
 	}
 	for _, item := range o.Insert {
-		if item != ClaudeCodeItem {
-			return Usagef("serve --insert knows only %s, not %q", ClaudeCodeItem, item)
+		var path string
+		switch item {
+		case ClaudeCodeItem:
+			path, err = writeClaudeLayer(root, o.Proc, env)
+		case UploadHoldItem:
+			path, err = writeHoldLayer(root, o.Proc)
+		default:
+			return Usagef("serve --insert knows only %s and %s, not %q", ClaudeCodeItem, UploadHoldItem, item)
 		}
-		path, err := writeClaudeLayer(root, o.Proc, env)
 		if err != nil {
 			return err
 		}
@@ -348,6 +353,8 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return []string{"session=" + ses.ID}, nil
 	case "begin":
 		return s.begin(ctx, c)
+	case "upload-begin":
+		return s.uploadBegin(ctx, c)
 	case "prompt":
 		in, err := input(c)
 		if err != nil {

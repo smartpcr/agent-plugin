@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -351,6 +352,55 @@ var testShells = cordis.Define(TestShellsName, func(ctx *cordis.Context, _ struc
 	return err
 }, cordis.WithInject(sandbox.ServiceKey.Name()))
 
+// TestUploadHoldName is the catalogue name of the testhook upload-hold item: once
+// armed, it holds the next image an upload stores after its object and named
+// link are published and before the upload returns to be recorded, until the
+// host ends, so a built-binary test can kill the host mid-upload
+// (DH-E-STORAGE-2). It arms when the file Dir/UploadHoldArm exists, which it
+// removes, and writes the held object's path to Dir/UploadHoldHeld.
+const TestUploadHoldName = "storage.testkit-upload-hold"
+
+// The upload-hold item's files under its Dir.
+const (
+	UploadHoldArm  = "arm"
+	UploadHoldHeld = "held"
+)
+
+// TestUploadHoldConfig is the upload-hold item's configuration: its directory,
+// an absolute path.
+type TestUploadHoldConfig struct {
+	Dir string `json:"dir"`
+}
+
+var testUploadHold = cordis.Define(TestUploadHoldName, func(ctx *cordis.Context, cfg TestUploadHoldConfig) error {
+	if !filepath.IsAbs(cfg.Dir) {
+		return fmt.Errorf("%s: dir %q is not an absolute path", TestUploadHoldName, cfg.Dir)
+	}
+	store, err := attachments.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	life := ctx.Lifetime()
+	_, err = ctx.Effect(TestUploadHoldName+".hook", func() (cordis.Disposer, error) {
+		store.OnImagePublished(func(_ context.Context, _ attachments.ImageRef, object string) error {
+			if os.Remove(filepath.Join(cfg.Dir, UploadHoldArm)) != nil {
+				return nil
+			}
+			held := filepath.Join(cfg.Dir, UploadHoldHeld)
+			if err := os.WriteFile(held+".tmp", []byte(object), 0o600); err != nil {
+				return err
+			}
+			if err := os.Rename(held+".tmp", held); err != nil {
+				return err
+			}
+			<-life.Done()
+			return life.Err()
+		})
+		return func() error { store.OnImagePublished(nil); return nil }, nil
+	})
+	return err
+}, cordis.WithInject(attachments.Key.Name()))
+
 func init() {
 	extra = append(extra,
 		catalog.Item{Name: TestShellsName, Component: testShells, Provides: []string{shellexec.Key.Name()}},
@@ -365,6 +415,7 @@ func init() {
 		catalog.Item{Name: TestJobName, Component: testJob},
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
 		catalog.Item{Name: TestMarkName, Component: testMark, Config: reflect.TypeFor[TestMarkConfig]()},
+		catalog.Item{Name: TestUploadHoldName, Component: testUploadHold, Config: reflect.TypeFor[TestUploadHoldConfig]()},
 		// The probe of the two-process edits (DH-E-BOOT-2): records each start.
 		catalog.Item{Name: probe.Name, Component: probe.Component, Config: reflect.TypeFor[probe.Config]()},
 		// The crash component of the HOST-4 legs: fails at load, or panics or
