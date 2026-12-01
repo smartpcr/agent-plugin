@@ -70,18 +70,65 @@ The census produces 18 `<module>.<tags>.<kind>.rc` files and 18 matching
 temporary directory outside the tree. The Stage Report copies the 18 exit
 codes as a table, one row per (module, tag set) and one column per kind.
 
-A *finding* is one diagnostic line of the form
-`file:line:col: <rule-id> ...` in a `*.vettool.out` file. Findings are
-de-duplicated by `(file, line, col, rule)` across the three tag sets,
-because a file without tags is reported once per tag set that compiles it.
-If a run exits non-zero but its `.out` file contains no diagnostic line,
-it is a *run error*, such as a type-check or build failure. A run error
-fails the census for every stage, whatever the stage's slice.
+A *finding* is one line of a `*.vettool.out` file that matches `$FIND`
+below. Every own analyzer in `tools/harness-gate/analyzers` builds its
+message so that it ends in its rule ID in parentheses, for example
+`... an explicit signal (QG-4)` in `nosleep.go`, `... (SP-12)` in
+`onespawn.go`, and `... (DH-D-UTIL-8)` in `scenarioimport.go`. Findings
+are de-duplicated by `(file, line, col, rule)` across the three tag
+sets, because a file without tags is reported once per tag set that
+compiles it.
+
+A *run error* is any failure of the build, type-check or tool rather
+than an analyzer finding. It is detected line by line, so it is found
+**even when the same run also prints findings**. A run is a run error
+when any of these holds:
+- its `.out` has a line that is not a finding (`$FIND`) and not benign
+  (`$BENIGN`: a `# <package>` header that go vet prints before a
+  package's diagnostics, or a `go: downloading` line). A type-check
+  error such as `x.go:3:2: undefined: y`, a `vet:` line, a
+  `cannot find package` line, or a panic trace from `hg.exe` all fail
+  this test, because none ends in a rule ID;
+- it is a standard run whose `.rc` is not `0`;
+- it is a vettool run whose `.rc` is not `0` or `1`;
+- it is a vettool run whose `.rc` is `1` but whose `.out` has no
+  finding, so nothing explains the failure;
+- it is a vettool run whose `.rc` is `0` but whose `.out` has a finding.
+
+A run error fails the census for every stage, whatever the stage's
+slice. The classifier runs after the census, over all 18 results:
+
+```bash
+FIND='^[^ ]+\.go:[0-9]+:[0-9]+: .* \((QG|SP|DH)-[A-Z0-9-]+\)$'
+BENIGN='^(# [^ ]+( \[[^]]+\])?|go: downloading [^ ]+ [^ ]+)$'
+RUNERR=0
+for rc in "$CENSUS"/*.rc; do
+  out=${rc%.rc}.out; code=$(cat "$rc")
+  other=$(grep -Ev "$FIND|$BENIGN" "$out" | grep -c .)   # lines that are neither
+  finds=$(grep -Ec "$FIND" "$out")
+  bad=0
+  [ "$other" -ne 0 ] && bad=1                        # build/type-check/tool output, even beside findings
+  case "$rc" in
+    *.std.rc)     [ "$code" -ne 0 ] && bad=1 ;;
+    *.vettool.rc) case "$code" in
+                    0) [ "$finds" -ne 0 ] && bad=1 ;;
+                    1) [ "$finds" -eq 0 ] && bad=1 ;;
+                    *) bad=1 ;;
+                  esac ;;
+  esac
+  [ "$bad" -eq 1 ] && { echo "RUN-ERROR $out (rc=$code, findings=$finds, other=$other)"; RUNERR=1; }
+done
+echo "run errors: $RUNERR"     # must print 0 for any stage to pass
+```
+
+The Stage Report quotes the `run errors:` line and every `RUN-ERROR`
+line, if there is one.
 
 **Slice-scoped zero.** QA evaluates this after all 18 runs are recorded.
 Before the last stage lands, a stage is vet-clean when all three hold:
 1. all 9 `*.std.rc` files contain `0`;
-2. no vettool run has a run error;
+2. the classifier prints `run errors: 0`, so no run, standard or
+   vettool, has a run error;
 3. after de-duplication, no finding in any `*.vettool.out` names a file
    that matches the stage's predicate (`architecture.md` sec. 7).
 
@@ -228,13 +275,42 @@ change.
     out-of-slice findings does not fail S1.
   - *Proof*: `service:go-toolchain`
 
-- **Scenario:** Edge -- a run error fails the census regardless of slice
-  - **Given** a vettool `.rc` that is non-zero while its `.out` file
-    contains no `file:line:col: <rule-id>` diagnostic, for example a
-    type-check error under `-tags=e2e`
-  - **When** QA evaluates slice-scoped zero
-  - **Then** the census is a failure for the stage, even though no
-    in-slice finding exists
+- **Scenario Outline:** Edge -- a run error fails the census regardless of slice
+  - **Given** a recorded census result of `<kind>` with `.rc` `<rc>` and
+    `.out` content `<out>`
+  - **When** the run-error classifier from Shared definitions runs
+  - **Then** it prints a `RUN-ERROR` line for that file and
+    `run errors: 1`
+  - **And** the stage fails, even though no in-slice finding exists
+  - **Examples:**
+
+    | kind | rc | out |
+    |---|---|---|
+    | vettool, `-tags=e2e` | `1` | only `# <pkg>` and `x_e2e_test.go:3:2: undefined: y` (type-check error, no finding) |
+    | vettool | `2` | empty (tool crash or bad `-vettool` path) |
+    | standard | `1` | `x.go:9:2: unreachable code` (a standard vet report) |
+  - *Proof*: `service:go-toolchain` (the classifier runs on the recorded
+    files; the rows can be fixed `.out`/`.rc` pairs in a scratch
+    `$CENSUS`)
+
+- **Scenario:** Edge -- mixed output: an out-of-slice finding beside a build error is still a run error
+  - **Given** a vettool run under `-tags=e2e` in `src/harness` whose `.rc`
+    is `1`
+  - **And** its `.out` holds an out-of-slice finding,
+    `src/go/loader/provenance_test.go:66:5: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)`
+    (or any other non-slice finding)
+  - **And** the same `.out` also holds a type-check error from another
+    package, such as
+    `internal/ui/shell/shell_e2e_test.go:12:5: undefined: shellHarness`,
+    or a `vet: ` line from `hg.exe`
+  - **When** the classifier runs
+  - **Then** `finds` is at least 1 and `other` is at least 1 for that file
+  - **And** the classifier prints `RUN-ERROR` for it and
+    `run errors: 1`, because the line test runs whatever the finding
+    count is
+  - **And** the stage fails, even though its own slice has no finding and
+    a `.rc` of `1` alone would have looked like "out-of-slice findings
+    only"
   - *Proof*: `service:go-toolchain`
 
 - **Scenario:** A finding that lands on main mid-stage joins the slice
@@ -867,8 +943,12 @@ No stage adds a `//lint:ignore scenarioimport` (pin 1).
     `internal/testkit/browser/testdata/stubbrowser`
     (`service:stub-browser`). Each failure case runs the facade under the
     isolating `recorder`, so the enclosing package run still passes. The
-    stub cannot open a DevTools session, so the success-path release is
-    pending a fixture (see Stage 3.1).
+    hang path is released by the preflight's chromedp allocator
+    (`startHeadless`), not by `browser.New`. Its exit is proven through
+    the stub's opt-in `DSH_STUBBROWSER_EXITSIGNAL` connection to a
+    `127.0.0.1:0` listener that the test owns. The stub cannot open a
+    DevTools session, so the success-path release is pending a fixture
+    (see Stage 3.1).
   - **Scenario driver.** `human2-classify` is proven in-process by calling
     the verb's `run`, with body files under `t.TempDir()`. The rig builds
     the driver with `launcher.Build` from the checkout
@@ -953,15 +1033,68 @@ their assertions and build tags are unchanged.
   - *Proof*: `in-process` (row 1); `service:stub-browser` and
     `service:dsh-build` (rows 2 and 3)
 
-- **Scenario:** Edge -- a Chromium that hangs on start is stopped, not leaked
+- **Scenario:** Edge -- a Chromium that hangs on start is stopped by the preflight, not leaked
   - **Given** the `ReasonStartTimeout` row above, where the stub runs with
     `DSH_STUBBROWSER_HANG=1`
-  - **When** `rec.run` has returned
-  - **Then** the stub child process has exited. `browser.New` stops it at
-    `StartTimeout`, and `world/subprocess` waits for it.
-  - **And** the outer test's own `t.Cleanup` finds no stub process left
-    under its `t.TempDir()` profile
-  - *Proof*: `service:stub-browser`, `service:dsh-build`
+  - **And** the actual release path, which is the preflight, not the
+    browser session. `scenario.OpenBrowser` calls `browser.Require`
+    first. `Require` calls `Probe.Preflight`, and `Preflight` calls
+    `startHeadless` (`internal/testkit/browser/preflight.go`). So the
+    hanging stub fails there, and `browser.New` never runs.
+    `startHeadless` does three things:
+    - it starts the stub through `chromedp.NewExecAllocator` on a
+      throwaway profile from `os.MkdirTemp("", "dsh-preflight-")`.
+      It does not use `world/subprocess` or the `profileDir` that
+      `OpenBrowser` was given;
+    - it bounds the start with `context.WithTimeout(parent, StartTimeout)`;
+    - on return it runs its deferred `bcancel`, `acancel`, `cancel` and
+      `os.RemoveAll(profile)`. In the pinned chromedp v0.24.0,
+      `acancel` is `cancelWait`: it cancels the allocator context, which
+      kills the child, and then calls `Allocator.Wait()`. That waits for
+      the allocator goroutine, which waits on `cmd.Wait()`. So the stub
+      is killed and reaped before `Require` reports
+      `browser/start-timeout`.
+  - **And** a test-owned exit signal. The stub fixture
+    `internal/testkit/browser/testdata/stubbrowser/main.go` gains one
+    opt-in hook, so it no longer only hangs. When
+    `DSH_STUBBROWSER_EXITSIGNAL=<addr>` is set, it hangs in this order:
+    1. it dials `<addr>` over TCP;
+    2. it writes `pid <os.Getpid()>\n`;
+    3. it hangs, holding the connection open.
+
+    With the variable unset, its behaviour is unchanged, so
+    `TestPreflightVersionFloorAndStartTimeout` keeps its meaning. The
+    fixture is under `testdata`, so `go vet ./...` neither builds nor
+    analyses it. The hook adds no finding and changes no check.
+  - **And** the outer test owns the other end of the signal:
+    - it opens `ln, _ := net.Listen("tcp", "127.0.0.1:0")`;
+    - it registers `t.Cleanup(func() { ln.Close() })` (QG-5);
+    - it calls `t.Setenv("DSH_STUBBROWSER_EXITSIGNAL", ln.Addr().String())`.
+
+    The chromedp allocator appends `os.Environ()` to the child's
+    environment, so the variable reaches the stub.
+  - **When** `rec.run(func() { scenario.OpenBrowser(rec, t.TempDir()); returned = true })`
+    has returned with `browser/start-timeout` recorded
+  - **Then** the test accepts the stub's connection (a TCP listener
+    deadline of `StartTimeout`) and reads the line `pid <n>`, with
+    `n > 0`. That is the test-owned identifier of the very process the
+    preflight started. A run where no connection arrives fails with
+    "stub never started", not a pass.
+  - **And** the next `Read` on that connection, with a read deadline of
+    5s, returns `io.EOF` or a connection-reset error. The OS closes the
+    stub's socket only when the process has ended, so this is the exit
+    signal. A read that times out instead
+    (`errors.Is(err, os.ErrDeadlineExceeded)`) fails the test with
+    "stub pid <n> still running after the preflight returned". That is
+    the leak this scenario guards against.
+  - **And** nothing here searches a profile directory. The preflight's
+    `dsh-preflight-*` profile is removed by `startHeadless` itself, and
+    it is not evidence that the process ended.
+  - **And** the outer test still passes, under
+    `go test -race -count=1 ./internal/testkit/scenario/...`.
+  - *Proof*: `service:stub-browser`, `service:dsh-build`. The fixture
+    hook adds one file, `stubbrowser/main.go`, to the Stage 3.1 slice
+    (see the Iteration Summary note about `implementation-plan.md`).
 
 - **Scenario:** OpenBrowser registers its release on the success path (fixture pending)
   - **Given** a browser that completes a DevTools session
