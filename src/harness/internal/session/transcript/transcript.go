@@ -132,7 +132,9 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 	}
 	w.WriteString("\n")
 	var (
-		st   = surface.NewState(o.Registry)
+		st = surface.NewLeanState(ctx, o.Registry, func(ctx context.Context, seqs []event.Seq) ([]event.Record, error) {
+			return r.ReadSeqs(ctx, seqs, store.ReadOptions{})
+		})
 		open turn
 		n    store.Seq
 	)
@@ -160,15 +162,8 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 		}
 	}
 	if o.Scope == Surface {
-		hist := st.History()
-		for i := 0; i < hist.Len(); i++ {
-			node := hist.At(i)
-			m, err := node.Message()
-			if err != nil {
-				return fmt.Errorf("transcript: session %q seq %d: %w", h.ID, node.Seq(), err)
-			}
-			fmt.Fprintf(w, "\n### %s · seq %d\n\n", node.Role(), node.Seq())
-			writeMessage(w, m)
+		if err := writeSurface(ctx, w, r, h.ID, st.History()); err != nil {
+			return err
 		}
 	}
 	fmt.Fprintf(w, "\n---\n\nCut: %d committed events", n)
@@ -181,6 +176,42 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 	}
 	w.WriteString("\n")
 	return ctx.Err()
+}
+
+// writeSurface writes the surviving nodes of a lean fold a page at a time,
+// reading each page's events back by seq: memory holds one page of messages,
+// whatever the history's size (DH-T-VIEW-19).
+func writeSurface(ctx context.Context, w *bufio.Writer, r store.Reader, id string, hist surface.History) error {
+	for from := 0; from < hist.Len(); from += page {
+		to := min(from+page, hist.Len())
+		var seqs []store.Seq
+		for i := from; i < to; i++ {
+			if node := hist.At(i); !node.Rewritten() {
+				seqs = append(seqs, node.Seq())
+			}
+		}
+		recs, err := r.ReadSeqs(ctx, seqs, store.ReadOptions{})
+		if err != nil {
+			return err
+		}
+		if len(recs) != len(seqs) {
+			return fmt.Errorf("%w: session %q read %d of its %d surface events", ErrMoved, id, len(recs), len(seqs))
+		}
+		for i := from; i < to; i++ {
+			node := hist.At(i)
+			var rec store.Record
+			if !node.Rewritten() {
+				rec, recs = recs[0], recs[1:]
+			}
+			m, err := node.MessageFrom(rec)
+			if err != nil {
+				return fmt.Errorf("transcript: session %q seq %d: %w", id, node.Seq(), err)
+			}
+			fmt.Fprintf(w, "\n### %s · seq %d\n\n", node.Role(), node.Seq())
+			writeMessage(w, m)
+		}
+	}
+	return nil
 }
 
 func track(t turn, rec store.Record) turn {

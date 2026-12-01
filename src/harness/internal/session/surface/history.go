@@ -43,6 +43,24 @@ func (n Node) Role() vocab.Role { return n.role }
 // Raw is the message as canonical JSON.
 func (n Node) Raw() string { return n.msg }
 
+// Rewritten reports whether a typed rewrite gave the node its content, which
+// its event no longer holds.
+func (n Node) Rewritten() bool { return n.rewritten }
+
+// MessageFrom is the node's message given rec, its event: the content it
+// holds, or, for a lean state's node (which holds none unless rewritten),
+// the message of rec.
+func (n Node) MessageFrom(rec event.Record) (vocab.Message, error) {
+	if n.msg != "" {
+		return n.Message()
+	}
+	if rec.Seq != n.seq || rec.Type != n.typ {
+		return vocab.Message{}, errorf(CodeBrokenStore, "node %d (%s) read back as seq %d (%s)", n.seq, n.typ, rec.Seq, rec.Type)
+	}
+	m, _, err := surfaceMessage(rec)
+	return m, err
+}
+
 // Message decodes a fresh message.
 func (n Node) Message() (vocab.Message, error) {
 	var m vocab.Message
