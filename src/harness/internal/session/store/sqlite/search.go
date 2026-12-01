@@ -116,7 +116,9 @@ func reindexAll(ctx context.Context, tx *sql.Tx) error {
 // Search runs q over the committed events of active sessions (DH-D-VIEW-6):
 // it reads the documents that match (ranked mode: the prepared query as one
 // FTS5 phrase; literal mode: the case-folded query as a substring of the text)
-// newest first, in batches each in its own read transaction, drops those of
+// newest first by event time, then doc_id (doc_id alone is insertion order into
+// the index, which a fork, Rebuild or the layout-11 upgrade resets for old
+// events), in batches each in its own read transaction, drops those of
 // sessions q.Visible refuses between batches (never inside a transaction),
 // and stops at search.MaxCandidates permitted documents, so the cut and
 // Page.Truncated depend only on what the reader may see. search.Rank then
@@ -162,17 +164,19 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 	sqlText := `SELECT d.doc_id, s.id, d.seq, d.role, d.text, e.time FROM search_docs d
 		JOIN sessions s ON s.uid = d.session
 		JOIN events e ON e.session = d.session AND e.seq = d.seq
-		WHERE ` + strings.Join(where, ` AND `) + ` AND d.doc_id < ? ORDER BY d.doc_id DESC LIMIT ?`
+		WHERE ` + strings.Join(where, ` AND `) + ` AND (e.time < ? OR (e.time = ? AND d.doc_id < ?))
+		ORDER BY e.time DESC, d.doc_id DESC LIMIT ?`
 	visible := map[string]bool{}
 	var cands []search.Candidate
-	for before, full := int64(math.MaxInt64), true; full && len(cands) <= search.MaxCandidates; {
-		batch, err := s.searchBatch(ctx, sqlText, append(slices.Clip(args), before, batchSize))
+	beforeTime, beforeDoc := int64(math.MaxInt64), int64(math.MaxInt64)
+	for full := true; full && len(cands) <= search.MaxCandidates; {
+		batch, err := s.searchBatch(ctx, sqlText, append(slices.Clip(args), beforeTime, beforeTime, beforeDoc, batchSize))
 		if err != nil {
 			return search.Page{}, err
 		}
 		full = len(batch) == batchSize
 		for _, c := range batch {
-			before = c.doc
+			beforeTime, beforeDoc = c.Time, c.doc
 			if q.Visible != nil {
 				ok, known := visible[c.Session]
 				if !known {
@@ -205,7 +209,7 @@ type searchRow struct {
 	doc int64
 }
 
-// searchBatch reads one batch of Search's matches, newest first, in its own
+// searchBatch reads one batch of Search's matches, newest event first, in its own
 // read transaction.
 func (s *Store) searchBatch(ctx context.Context, sqlText string, args []any) ([]searchRow, error) {
 	var out []searchRow
