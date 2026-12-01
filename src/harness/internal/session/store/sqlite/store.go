@@ -309,6 +309,34 @@ func (s *Store) Cites(ctx context.Context, id, ref string) (bool, error) {
 	return n == 1, nil
 }
 
+// Referenced reports whether any session the store still holds, active or being
+// deleted, cites ref ("<kind>:<id>"): a blob_refs row names it, which covers a
+// fork's copied rows after its parent goes, or, for a stored object, an event's
+// payload names its digest, as an attachment in a message does without writing a
+// row. It is the retention collector's reference source (storage/retention) and
+// errs on the side of keeping: any mention of the digest keeps the object.
+func (s *Store) Referenced(ctx context.Context, ref string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	kind, id, ok := strings.Cut(ref, ":")
+	if !ok || kind == "" || id == "" {
+		return false, store.Errorf(store.CodeInvalidBatch, "reference %q is not <kind>:<id>", ref)
+	}
+	var n int
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM blob_refs WHERE ref = ?)`, ref).Scan(&n); err != nil || n == 1 || kind == "spill" {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events
+			WHERE instr(data, ?) > 0 OR instr(coalesce(cold, ''), ?) > 0)`, id, id).Scan(&n)
+	})
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // List implements store.Store: most recent first (LastEventAt, then CreatedAt,
 // then id), paged by a keyset cursor.
 func (s *Store) List(ctx context.Context, q store.Query) (store.Page, error) {

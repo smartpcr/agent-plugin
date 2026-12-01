@@ -21,7 +21,7 @@
 // references as blob_refs rows in the event's transaction, and ReferencedBy
 // answers from those rows through an Index.
 //
-// Not yet here (a later step): the collector itself (DH-D-STORAGE-9).
+// The collector itself (DH-D-STORAGE-9) is storage/retention.
 package blob
 
 import (
