@@ -37,6 +37,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
 )
 
 // tegOuterT is the suite's *testing.T: temp homes and the dsh build live in it.
@@ -758,8 +763,9 @@ func (s *tegState) noFileHoldsToken() error {
 }
 
 // programSwitchOn mounts program.mode over the real registry, prompt and
-// endpoint, with the endpoint's bounds and the tool set the committed contract
-// golden was written for: hosting tools bash and pwsh, reachable glob, grep and
+// endpoint, with the endpoint's bounds pinned to the committed contract golden
+// and the golden's tool set built from the shipped declarations
+// (tegContractTools): hosting tools bash and pwsh, reachable glob, grep and
 // read.
 func (s *tegState) programSwitchOn() error {
 	root := cordis.New()
@@ -807,26 +813,69 @@ func (s *tegState) programSwitchOn() error {
 	if err := g.Wait(); err != nil {
 		return err
 	}
-	type in struct {
-		Command string `json:"command"`
+	set, err := tegContractTools(root)
+	if err != nil {
+		return err
 	}
-	type out struct{}
-	// The golden's facts: the hosting shells are called directly only, and the
-	// script reaches glob, grep and read.
-	decl := func(name string, hosts tools.ScriptHosting) *tools.Declaration {
-		reach := tools.ReachBoth
-		if hosts != tools.HostsNone {
-			reach = tools.ReachDirect
-		}
-		return tools.Define(tools.Spec[in, out]{Name: name, Description: "Tool " + name + ".", HostsScripts: hosts, Reach: reach,
-			Run: func(context.Context, in, tools.Run) (out, error) { return out{}, nil }})
-	}
-	set := []*tools.Declaration{decl("bash", tools.HostsCall), decl("pwsh", tools.HostsCall),
-		decl("glob", tools.HostsNone), decl("grep", tools.HostsNone), decl("read", tools.HostsNone)}
 	if _, err := s.tools.RegisterSet(root, set); err != nil {
 		return err
 	}
 	return use(program.Component, program.Config{})
+}
+
+// tegNoResolver satisfies shellexec.tools' required resolver: declaring the
+// shell tools reads no policy, and no call runs here.
+type tegNoResolver struct{ sandbox.Resolver }
+
+// tegContractTools is the golden's tool set built from the shipped
+// declarations, so drift in them fails the scenario: glob, grep and read are
+// fs.tools' own declarations, registered as shipped (a read that stops
+// reaching scripts, or that starts hosting them, changes the section), and the
+// hosting tools bash and pwsh must be shellexec.tools' declarations hosting
+// scripts per call. The one fact pinned rather than read is the shells' reach:
+// the golden lists only glob, grep and read as script-callable, while the
+// shipped shells keep the default reach (scenario 1 lists the lane's shell in
+// `dsh tool list`), so each shell is registered under its shipped name,
+// description and hosting with the golden's direct-only reach. fs.tools'
+// write, edit and apply_patch are not in the golden's set and are left out.
+func tegContractTools(root *cordis.Context) ([]*tools.Declaration, error) {
+	fsDecls, err := fstools.Declarations(ops.New(root, nil, nil, ops.Options{}), nil, fstools.Config{})
+	if err != nil {
+		return nil, err
+	}
+	shDecls, err := shelltools.Declarations(shelltools.Deps{Shells: shellexec.NewRegistry(), Resolver: tegNoResolver{}}, shelltools.OneShotConfig{})
+	if err != nil {
+		return nil, err
+	}
+	shipped := map[string]*tools.Declaration{}
+	for _, d := range append(fsDecls, shDecls...) {
+		shipped[d.Name()] = d
+	}
+	var set []*tools.Declaration
+	for _, name := range []string{fstools.GlobName, fstools.GrepName, fstools.ReadName} {
+		d, ok := shipped[name]
+		if !ok {
+			return nil, fmt.Errorf("fs.tools no longer declares %q", name)
+		}
+		set = append(set, d)
+	}
+	type in struct {
+		Command string `json:"command"`
+	}
+	type out struct{}
+	for _, name := range []string{shelltools.BashName, shelltools.PwshName} {
+		d, ok := shipped[name]
+		if !ok {
+			return nil, fmt.Errorf("shellexec.tools no longer declares %q", name)
+		}
+		if d.HostsScripts() != tools.HostsCall {
+			return nil, fmt.Errorf("shellexec.tools' %q hosts scripts %q, not per call (%q)", name, d.HostsScripts(), tools.HostsCall)
+		}
+		set = append(set, tools.Define(tools.Spec[in, out]{Name: d.Name(), Description: d.Description(),
+			HostsScripts: d.HostsScripts(), Reach: tools.ReachDirect,
+			Run: func(context.Context, in, tools.Run) (out, error) { return out{}, nil }}))
+	}
+	return set, nil
 }
 
 func (s *tegState) generateSection() error {
