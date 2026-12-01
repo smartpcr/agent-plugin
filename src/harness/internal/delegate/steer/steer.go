@@ -10,7 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 )
 
-// Watches keeps one watch per inbox. Its zero value is ready to use.
+// Watches keeps one watch per inbox while at least one wait holds it. Its
+// zero value is ready to use.
 type Watches struct {
 	mu sync.Mutex
 	by map[*agent.Inbox]*watch
@@ -18,14 +19,17 @@ type Watches struct {
 
 type watch struct {
 	stop func()
+	refs int // waits holding the watch; guarded by Watches.mu
 	mu   sync.Mutex
 	ch   chan struct{}
 }
 
 // Signal is closed when the next user message is queued on in after the
 // call; a wait selects on it. Each user message closes the current channel
-// and arms a fresh one for later waits.
-func (w *Watches) Signal(in *agent.Inbox) <-chan struct{} {
+// and arms a fresh one for later waits. The caller must call release once
+// its wait ends; the last release drops the inbox subscription so a finished
+// agent's inbox is not kept alive by the watch.
+func (w *Watches) Signal(in *agent.Inbox) (sig <-chan struct{}, release func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.by == nil {
@@ -45,9 +49,25 @@ func (w *Watches) Signal(in *agent.Inbox) <-chan struct{} {
 		})
 		w.by[in] = x
 	}
+	x.refs++
+	var once sync.Once
+	release = func() { once.Do(func() { w.release(in, x) }) }
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.ch
+	return x.ch, release
+}
+
+func (w *Watches) release(in *agent.Inbox, x *watch) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.by[in] != x {
+		return // already removed by Close
+	}
+	if x.refs--; x.refs > 0 {
+		return
+	}
+	x.stop()
+	delete(w.by, in)
 }
 
 // Close removes every subscription; a later Signal subscribes again.
@@ -58,4 +78,11 @@ func (w *Watches) Close() {
 		x.stop()
 		delete(w.by, in)
 	}
+}
+
+// Len reports how many inboxes are currently watched.
+func (w *Watches) Len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.by)
 }
