@@ -11,6 +11,7 @@ Feature: Jobs registry and host exit settlement
     And a running job owned by the session "s-ring"
     When the job writes 5 MiB in 4 KiB chunks while a reader peeks and commits every 160 KiB
     Then the ring never retained more than 64 KiB
+    And the live heap never grew by more than the ring's 64 KiB while the job wrote
     And the lagging reader was told of dropped ranges with a gap marker
     And no committed byte was returned twice
     And a second commit of the same token is refused as stale

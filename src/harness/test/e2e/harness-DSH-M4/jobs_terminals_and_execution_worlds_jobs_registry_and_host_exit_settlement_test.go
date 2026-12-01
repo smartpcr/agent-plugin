@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -22,11 +23,14 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	// The event types dsh declares, so the reader of its session log knows them.
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -35,7 +39,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
 
 // jrhOuterT is the suite's *testing.T: temp homes and the dsh build live in it.
@@ -81,23 +89,93 @@ func (c *jrhClock) AfterFunc(d time.Duration, f func()) func() bool {
 	}
 }
 
-// jrhAgent is a stub agent over a real session and a real inbox: the inbox the
-// driver claims from at the start of each turn.
+// jrhAgent is an agent over a real session and a real inbox; in the notice
+// scenario the real driver runs its turns on that inbox.
 type jrhAgent struct {
 	ref agent.Ref
 	h   session.Handle
 	sc  *scope.Scope
 	in  *agent.Inbox
+	drv *driver.Driver
 }
 
-func (a *jrhAgent) Inbox() *agent.Inbox             { return a.in }
-func (a *jrhAgent) Ref() agent.Ref                  { return a.ref }
-func (a *jrhAgent) Session() session.ReadSession    { return a.h }
-func (a *jrhAgent) Scope() *cordis.Context          { return a.sc.Ctx() }
-func (a *jrhAgent) ScopeKey() scope.Key             { return a.sc.Key() }
-func (a *jrhAgent) Status() agent.Status            { return agent.StatusIdle }
-func (a *jrhAgent) State() agent.State              { return agent.StateLive }
-func (a *jrhAgent) Close(ctx context.Context) error { _ = a.sc.Close(); return a.h.Close(ctx) }
+func (a *jrhAgent) Inbox() *agent.Inbox          { return a.in }
+func (a *jrhAgent) Ref() agent.Ref               { return a.ref }
+func (a *jrhAgent) Session() session.ReadSession { return a.h }
+func (a *jrhAgent) Scope() *cordis.Context       { return a.sc.Ctx() }
+func (a *jrhAgent) ScopeKey() scope.Key          { return a.sc.Key() }
+func (a *jrhAgent) Status() agent.Status {
+	if a.drv != nil {
+		return a.drv.Status()
+	}
+	return agent.StatusIdle
+}
+func (a *jrhAgent) State() agent.State { return agent.StateLive }
+func (a *jrhAgent) Close(ctx context.Context) error {
+	if a.drv != nil {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_ = a.drv.Close(c)
+		cancel()
+	}
+	_ = a.sc.Close()
+	return a.h.Close(ctx)
+}
+
+// jrhTB is a testing.TB for one scenario: the model kit's cleanups run when the
+// scenario ends and its errors (an unscripted request: a second turn) fail it.
+type jrhTB struct {
+	testing.TB
+	mu       sync.Mutex
+	cleanups []func()
+	errs     []string
+}
+
+func (t *jrhTB) Helper() {}
+func (t *jrhTB) Cleanup(f func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cleanups = append(t.cleanups, f)
+}
+func (t *jrhTB) Errorf(format string, args ...any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.errs = append(t.errs, fmt.Sprintf(format, args...))
+}
+func (t *jrhTB) Error(args ...any) { t.Errorf("%s", fmt.Sprint(args...)) }
+func (t *jrhTB) Fatalf(format string, args ...any) {
+	t.Errorf(format, args...)
+	panic(fmt.Sprintf(format, args...))
+}
+func (t *jrhTB) Fatal(args ...any) { t.Fatalf("%s", fmt.Sprint(args...)) }
+func (t *jrhTB) Failed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.errs) > 0
+}
+
+// dispose runs the cleanups last first and reports the errors recorded.
+func (t *jrhTB) dispose() error {
+	t.mu.Lock()
+	cs := t.cleanups
+	t.cleanups = nil
+	t.mu.Unlock()
+	for i := len(cs) - 1; i >= 0; i-- {
+		cs[i]()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.errs) > 0 {
+		return errors.New(strings.Join(t.errs, "; "))
+	}
+	return nil
+}
+
+// jrhRoute is the scripted model route the notice scenario's driver calls.
+const jrhRoute vocab.RouteID = "r/jrh"
+
+// jrhRetainSlack is what the live heap may grow beyond the ring's bound while a
+// job writes: the ring's chunk headers and allocator rounding, not output.
+const jrhRetainSlack = 192 << 10
 
 // jrhProc is a started dsh process.
 type jrhProc struct {
@@ -128,9 +206,19 @@ type jrhState struct {
 	maxHeld, total, seen, gaps int64
 	gapped, repeat, stale      bool
 	ringErr                    error
+	heapBase, heapGrowth       uint64
+	heapSamples                int
 
-	// Notice scenario.
-	claimed []agent.InboxMessage
+	// Notice scenario: a real driver per agent on a scripted model.
+	drive    bool
+	tb       *jrhTB
+	droot    *cordis.Context
+	svc      tools.Service
+	prompter *prompt.Service
+	tr       *fakemodel.Scripted
+	drv      *driver.Driver
+	claimMu  sync.Mutex
+	claimed  []agent.InboxMessage
 
 	// Host-exit scenario.
 	home    string
@@ -170,7 +258,15 @@ func (s *jrhState) newRegistry(opts ...local.Option) error {
 		if err != nil {
 			return nil, err
 		}
-		return &jrhAgent{ref: ref, h: h, sc: sc, in: in}, nil
+		a := &jrhAgent{ref: ref, h: h, sc: sc, in: in}
+		if s.drive {
+			if err := s.startDriver(a); err != nil {
+				_ = sc.Close()
+				_ = h.Close(s.ctx)
+				return nil, err
+			}
+		}
+		return a, nil
 	})); err != nil {
 		return err
 	}
@@ -263,22 +359,70 @@ func (s *jrhState) writeAndRead(mib, chunkKiB, everyKiB int) error {
 		next = rd.To
 		return nil
 	}
+	s.heapBase = jrhLiveHeap()
+	sample := func() {
+		s.heapSamples++
+		if h := jrhLiveHeap(); h > s.heapBase {
+			s.heapGrowth = max(s.heapGrowth, h-s.heapBase)
+		}
+	}
 	for i := 0; i < total/step; i++ {
 		s.handle.Append(jobs.Stdout, chunk)
 		// The retained window, read by an observer, is everything the ring holds.
-		or, err := s.reg.ReadAt(s.jobID, 0, c)
+		held, err := func() (int, error) {
+			or, err := s.reg.ReadAt(s.jobID, 0, c)
+			return len(or.Text), err
+		}()
 		if err != nil {
 			return err
 		}
-		s.maxHeld = max(s.maxHeld, int64(len(or.Text)))
+		s.maxHeld = max(s.maxHeld, int64(held))
 		if i%every == every-1 {
 			if err := read(); err != nil {
 				return err
 			}
+			sample()
 		}
 	}
 	s.total = int64(total)
-	return read()
+	if err := read(); err != nil {
+		return err
+	}
+	sample()
+	return nil
+}
+
+// jrhLiveHeap is the live heap after a full collection: what everything
+// reachable, the ring's chunks included, holds.
+func jrhLiveHeap() uint64 {
+	var m runtime.MemStats
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc
+}
+
+func (s *jrhState) heapBounded(kib int) error {
+	bound := uint64(kib<<10) + jrhRetainSlack
+	if s.heapSamples == 0 {
+		return errors.New("the heap was never sampled")
+	}
+	if s.heapGrowth > bound {
+		return fmt.Errorf("the live heap grew %d bytes while %d were written, bound %d", s.heapGrowth, s.total, bound)
+	}
+	// The probe itself must see a retention of what was written, or a ring that
+	// kept everything would pass it.
+	base := jrhLiveHeap()
+	kept := make([]byte, s.total)
+	for i := range kept {
+		kept[i] = 'x'
+	}
+	grew := int64(jrhLiveHeap()) - int64(base)
+	runtime.KeepAlive(kept)
+	if grew < s.total {
+		return fmt.Errorf("the heap probe saw %d bytes for a %d-byte retention", grew, s.total)
+	}
+	return nil
 }
 
 func (s *jrhState) ringNeverAbove(kib int) error {
@@ -329,11 +473,95 @@ func (s *jrhState) everyByteAccounted() error {
 // --- Scenario: Model notified on job finish ------------------------------------
 
 func (s *jrhState) noticeRegistry() error {
+	s.drive = true
+	s.tb = &jrhTB{TB: jrhOuterT}
+	if err := s.bootDriverRoot(); err != nil {
+		return err
+	}
 	if err := s.newRegistry(); err != nil {
 		return err
 	}
 	_, err := s.reg.Notify(s.root)
 	return err
+}
+
+// bootDriverRoot composes the tools and prompt services the driver steps with,
+// as the M1 driver e2e does, on a root of their own.
+func (s *jrhState) bootDriverRoot() error {
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	s.tb.Cleanup(root.Dispose)
+	for _, c := range []*cordis.Component{scope.Component, core.Component} {
+		f, err := root.Use(c, cordis.None{})
+		if err != nil {
+			return err
+		}
+		if err := f.Wait(); err != nil {
+			return err
+		}
+	}
+	f, err := root.Use(prompt.Component, prompt.Defaults())
+	if err != nil {
+		return err
+	}
+	if err := f.Wait(); err != nil {
+		return err
+	}
+	g, err := root.Inject([]string{tools.Key.Name(), prompt.Key.Name()}, func(c *cordis.Context) (err error) {
+		if s.svc, err = tools.Key.Get(c); err != nil {
+			return err
+		}
+		s.prompter, err = prompt.Key.Get(c)
+		return err
+	})
+	if err == nil {
+		err = g.Wait()
+	}
+	if err != nil {
+		return err
+	}
+	s.droot = root
+	return nil
+}
+
+// jrhDriverAgent is the agent the driver runs for: the registry's agent, seen
+// without its scope so tools resolve on the driver root's defaults.
+type jrhDriverAgent struct {
+	agent.Agent
+	ref agent.Ref
+}
+
+func (a jrhDriverAgent) Ref() agent.Ref               { return a.ref }
+func (a jrhDriverAgent) ScopeKey() scope.Key          { return scope.Key{} }
+func (a jrhDriverAgent) Scope() *cordis.Context       { return nil }
+func (a jrhDriverAgent) Session() session.ReadSession { return nil }
+
+// startDriver runs the real agent driver on a's session and inbox, against a
+// model scripted for exactly one turn: a second request fails the scenario.
+func (s *jrhState) startDriver(a *jrhAgent) error {
+	s.tr = fakemodel.NewScripted(s.tb, fakemodel.Answer("noted"))
+	rt := llm.New()
+	fakemodel.RegisterScripted(s.tb, rt, jrhRoute, s.tr)
+	mod, err := agent.OpenModel(s.ctx, a.h, agent.ModelOptions{Initial: agent.ModelSelection{Route: jrhRoute}})
+	if err != nil {
+		return err
+	}
+	// What the driver claims at the start of its turns.
+	a.in.OnClaim(func(ms []agent.InboxMessage) {
+		s.claimMu.Lock()
+		defer s.claimMu.Unlock()
+		s.claimed = append(s.claimed, ms...)
+	})
+	drv, err := driver.Start(driver.Options{
+		Context: s.droot, Agent: jrhDriverAgent{ref: a.ref},
+		Session: a.h, Inbox: a.in, Model: mod, Models: rt, Tools: s.svc, Prompt: s.prompter,
+	})
+	if err != nil {
+		return fmt.Errorf("start the driver: %w", err)
+	}
+	a.drv, s.drv = drv, drv
+	return nil
 }
 
 func (s *jrhState) finishingJob(out string) error {
@@ -372,31 +600,32 @@ func (s *jrhState) inbox() (*agent.Inbox, error) {
 	return in, nil
 }
 
-// nextTurnStarts claims the next-turn list the way the driver does at the start
-// of each turn, until it is empty; the notice is sent after Wait returns, so
-// the first claim waits for it to arrive.
+// nextTurnStarts waits for the real driver to open the turn the notice wakes:
+// its model request, then the driver idle again; then it waits once more for a
+// duplicate to wake a second turn.
 func (s *jrhState) nextTurnStarts() error {
-	in, err := s.inbox()
-	if err != nil {
+	if s.drv == nil || s.tr == nil {
+		return errors.New("no driver runs for the agent")
+	}
+	c, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	defer cancel()
+	if err := s.tr.WaitAttempts(c, 1); err != nil {
+		return fmt.Errorf("the driver never called the model: %w", err)
+	}
+	if err := s.drv.WaitIdle(c); err != nil {
+		return fmt.Errorf("the driver never went idle: %w", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := s.drv.WaitIdle(c); err != nil {
 		return err
 	}
-	for end := time.Now().Add(10 * time.Second); len(in.Pending(agent.ListNextTurn)) == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(end) {
-			return errors.New("nothing was delivered to the owner's next turn")
-		}
-	}
-	// A duplicate would have arrived by now.
-	time.Sleep(50 * time.Millisecond)
-	for turn := 1; ; turn++ {
-		m, ok, err := in.ClaimTurn(s.ctx, turn)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return nil
-		}
-		s.claimed = append(s.claimed, m)
-	}
+	return s.drv.Err()
+}
+
+func (s *jrhState) claims() []agent.InboxMessage {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	return append([]agent.InboxMessage(nil), s.claimed...)
 }
 
 func (s *jrhState) exactlyOneNotice(kind string) error {
@@ -404,21 +633,37 @@ func (s *jrhState) exactlyOneNotice(kind string) error {
 	if !strings.HasPrefix(want, kind+":") {
 		return fmt.Errorf("notice id %q is not a %s message", want, kind)
 	}
+	claimed := s.claims()
 	n := 0
-	for _, m := range s.claimed {
+	for _, m := range claimed {
 		if m.ID == want && m.Source == local.NoticeSource {
 			n++
 		}
 	}
-	if n != 1 || len(s.claimed) != 1 {
-		return fmt.Errorf("claimed %+v, want exactly one %s", s.claimed, want)
+	if n != 1 || len(claimed) != 1 {
+		return fmt.Errorf("the driver claimed %+v, want exactly one %s", claimed, want)
+	}
+	at := s.tr.Attempts()
+	if len(at) != 1 {
+		return fmt.Errorf("the model got %d requests, want the one turn the notice woke", len(at))
+	}
+	msgs, err := at[0].Request.Messages()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(msgs)
+	if err != nil {
+		return err
+	}
+	if b := string(raw); strings.Count(b, string(s.jobID)) == 0 || strings.Count(b, "built ok") != 1 {
+		return fmt.Errorf("the model request does not carry the notice once for %s: %s", s.jobID, b)
 	}
 	in, err := s.inbox()
 	if err != nil {
 		return err
 	}
 	if p := in.Pending(agent.ListNextTurn); len(p) != 0 {
-		return fmt.Errorf("still pending after the claim: %+v", p)
+		return fmt.Errorf("still pending after the turn: %+v", p)
 	}
 	if p := in.Pending(agent.ListNextStep); len(p) != 0 {
 		return fmt.Errorf("pending as an injection: %+v", p)
@@ -427,7 +672,7 @@ func (s *jrhState) exactlyOneNotice(kind string) error {
 }
 
 func (s *jrhState) noticeInline() error {
-	t := s.claimed[0].Text
+	t := s.claims()[0].Text
 	if !strings.Contains(t, "finished: completed") || !strings.Contains(t, "built ok") || !strings.Contains(t, string(s.jobID)) {
 		return fmt.Errorf("notice text %q", t)
 	}
@@ -628,6 +873,13 @@ func InitializeScenario_jobs_terminals_and_execution_worlds_jobs_registry_and_ho
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
 		s.close()
+		if s.tb != nil {
+			// The model kit's checks: no unscripted (second) request, no
+			// scripted turn left unrequested.
+			if derr := s.tb.dispose(); derr != nil {
+				return c, derr
+			}
+		}
 		return c, nil
 	})
 
@@ -635,6 +887,7 @@ func InitializeScenario_jobs_terminals_and_execution_worlds_jobs_registry_and_ho
 	ctx.Step(`^a running job owned by the session "([^"]+)"$`, s.runningJob)
 	ctx.Step(`^the job writes (\d+) MiB in (\d+) KiB chunks while a reader peeks and commits every (\d+) KiB$`, s.writeAndRead)
 	ctx.Step(`^the ring never retained more than (\d+) KiB$`, s.ringNeverAbove)
+	ctx.Step(`^the live heap never grew by more than the ring's (\d+) KiB while the job wrote$`, s.heapBounded)
 	ctx.Step(`^the lagging reader was told of dropped ranges with a gap marker$`, s.gapReported)
 	ctx.Step(`^no committed byte was returned twice$`, s.noRepeat)
 	ctx.Step(`^a second commit of the same token is refused as stale$`, s.staleRefused)
