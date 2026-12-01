@@ -37,7 +37,10 @@ func TestUserMessageReleasesEveryWaiter(t *testing.T) {
 	}
 	var w steer.Watches
 	t.Cleanup(w.Close)
-	a, b := w.Signal(in), w.Signal(in)
+	a, relA := w.Signal(in)
+	b, relB := w.Signal(in)
+	defer relA()
+	defer relB()
 	for i, src := range []string{"job", "schedule"} {
 		if _, err := in.Send(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "n" + string(rune('0'+i)), Source: src, Text: "x"}); err != nil {
 			t.Fatal(err)
@@ -52,7 +55,9 @@ func TestUserMessageReleasesEveryWaiter(t *testing.T) {
 	if !closed(a) || !closed(b) {
 		t.Fatal("a user message did not release every waiter")
 	}
-	if c := w.Signal(in); closed(c) {
+	c, relC := w.Signal(in)
+	defer relC()
+	if closed(c) {
 		t.Fatal("a later wait starts released")
 	}
 }
