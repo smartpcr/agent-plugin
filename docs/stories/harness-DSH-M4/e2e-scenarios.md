@@ -877,49 +877,66 @@ Implementation-plan Stage 4.4, step 30.6. These rows make sure that no route to 
 effect bypasses the `plan/read-only` guard: not the direct tool call, not the
 `dsh tool call` endpoint, and not a shell command.
 
+The first five rows are `in-process` in the architecture TEC-1 sense: zero external I/O.
+The executor runs against three recording fakes and never touches a disk or starts a
+process:
+- a **fake filesystem seam** (in-memory `world/fs` provider that records every write call);
+- a **fake process starter** (`world/proc` seam that records every start request with its
+  sandbox ceiling and returns a canned exit status and output);
+- a **fake sandbox resolver** (answers whether the read-only ceiling can be applied).
+
+The `dsh tool call` route is driven through the endpoint handler function with an
+injected turn token, not over a socket. Real writes and real sandboxes are proved only
+by the last row, which declares its `service:` proofs.
+
 - **Scenario Outline:** Every effect route is denied while plan mode is enforced
   ```gherkin
   @TC-16 @proof:in-process @venue:gate
-  Given a session in plan mode "enforced" and a fake sandbox resolver
+  Given a session in plan mode "enforced" with the fake filesystem seam, the fake process starter and the fake sandbox resolver
   When the effect "<route>" is attempted
   Then it is denied "plan/read-only" by the executor guard before execution
-  And the denial is a session event and the workspace under t.TempDir() is unchanged
+  And the denial is a session event
+  And the fake filesystem seam records zero write calls and the fake process starter records zero starts
 
   Examples:
-    | route                                                         |
-    | direct model call of write_file                               |
-    | direct model call of edit_file                                |
-    | dsh tool call write_file through the endpoint with a turn token |
-    | a shell command that needs write access to the workspace      |
+    | route                                                           |
+    | direct model call of write_file                                 |
+    | direct model call of edit_file                                  |
+    | dsh tool call write_file through the endpoint handler with a turn token |
+    | a shell command that needs write access to the workspace        |
   ```
-- **Scenario:** Read-only tools and read-only commands still run
+- **Scenario:** Read-only tools and read-only commands are still dispatched
   ```gherkin
   @TC-16 @proof:in-process @venue:gate
-  Given plan mode "enforced" and a fake sandbox resolver that can apply the read-only ceiling
+  Given plan mode "enforced" and the fake sandbox resolver answering that the read-only ceiling can be applied
   When the model calls read_file and runs "git status" as a command
-  Then both run, and the resolver records that the command ran under the read-only ceiling
+  Then the fake filesystem seam records one read call and no write call
+  And the fake process starter records exactly one start request for "git status" carrying the read-only ceiling
+  And the tool results equal the fakes' canned content and canned output
   ```
 - **Scenario:** A command is denied when the read-only ceiling cannot be applied
   ```gherkin
   @TC-16 @proof:in-process @venue:gate @edge
-  Given plan mode "enforced" and a fake sandbox resolver that reports it cannot apply the read-only ceiling
+  Given plan mode "enforced" and the fake sandbox resolver answering that it cannot apply the read-only ceiling
   When the model runs "git status"
-  Then the command is denied "plan/read-only" and no process is started
+  Then the command is denied "plan/read-only" and the fake process starter records zero starts
   ```
 - **Scenario:** Guidance mode denies nothing
   ```gherkin
   @TC-16 @proof:in-process @venue:gate @edge
-  Given plan mode "guidance"
-  When the model calls write_file directly, through dsh tool call, and runs a writing command
-  Then none of the three is denied, and the file and the command output exist
+  Given plan mode "guidance" with the same three fakes
+  When the model calls write_file directly, calls write_file through the dsh tool call endpoint handler, and runs a writing command
+  Then none of the three is denied
+  And the fake filesystem seam records two write calls with the requested paths and bytes
+  And the fake process starter records one start request whose ceiling is the session's normal policy, not the read-only ceiling
   ```
 - **Scenario:** Leaving plan mode is a typed review interaction
   ```gherkin
   @TC-16 @proof:in-process @venue:gate
-  Given plan mode "enforced"
+  Given plan mode "enforced" with the fake filesystem seam
   When the model calls the plan-exit tool and the review interaction is approved
-  Then the mode reads "off" and the next write_file succeeds
-  And a rejected review keeps the mode "enforced"
+  Then the mode reads "off" and the next write_file is dispatched: the fake filesystem seam records one write call
+  And a rejected review keeps the mode "enforced" and the next write_file is denied "plan/read-only"
   ```
 - **Scenario:** A write under the read-only ceiling fails on bwrap and on the restricted token
   ```gherkin
@@ -2086,6 +2103,58 @@ guarded 46.7 batch and the two live Pages deployments are Phase 15.
   Then it fails naming the row id
   ```
 
+#### Feature: Every one of the 180 rows is observed on its own platform before DH-S-47 is built (TC-38; M4-C-21, M4-DOD-5)
+
+Publication (the set, the anchors and the Pages deployment) is not enough to close
+DH-S-47. The closure check in `tools/harness-gate/closure` reads the DH-S-47 exit table
+(`evidence/DH-S-47.md`): one row per id with unit id, `platform`
+(`linux`, `windows`, `macos`, `linux+windows`, `any`), page anchor, product surface,
+asserting test, and observation run id(s) or `not run (macos-return-stage)`. It also reads
+the run index of `evidence/DH-S-32.md`, `evidence/DH-S-39.md` and `evidence/DH-S-47.md`,
+which maps each run id to the platform it ran on. The rows below run on copies of the
+exit table in `t.TempDir()` (`service:tempfs`, already listed in this phase's compose
+services) and on the committed table (`golden`).
+
+- **Scenario:** The committed exit table closes DH-S-47 only with complete own-platform evidence
+  ```gherkin
+  @TC-38 @proof:golden @venue:gate
+  Given the committed evidence/DH-S-47.md exit table and the committed run indexes
+  When the closure check evaluates DH-S-47
+  Then the table has exactly the 180 ids of testdata/limits/set.golden, each once
+  And every linux and any row cites a run id whose run index platform is the WSL lane
+  And every windows row cites a run id whose platform is the Windows host, either new or reused from DH-S-32/DH-S-39 with the cited output showing the same behaviour
+  And every linux+windows row cites one Linux run id and one Windows run id
+  And every macos row reads "not run (macos-return-stage)", cites no run id, and is excluded rather than counted as a pass (D-2)
+  And every row with a product surface names an asserting test that "go test -list" finds in the repository
+  And both D-7 rows cite their own observation run ids
+  And only then is DH-S-47 reported closable
+  ```
+- **Scenario Outline:** Missing or wrong-platform evidence keeps DH-S-47 open
+  ```gherkin
+  @TC-38 @proof:service:tempfs @venue:gate @edge
+  Given a copy of the committed exit table in t.TempDir() changed so that "<defect>"
+  When the closure check evaluates DH-S-47
+  Then it reports DH-S-47 open, naming "<named>"
+  And DH-S-47 may not be set built, and DH-S-48 may not start
+
+  Examples:
+    | defect                                                                     | named                                            |
+    | a windows row cites only a WSL run id                                      | the row id and "wrong platform: linux for windows" |
+    | a linux+windows row cites only a Windows run id                            | the row id and "missing platform: linux"         |
+    | a linux row has no observation run id                                      | the row id and "missing observation"             |
+    | a macos row cites a run id instead of not run (macos-return-stage)        | the row id and "macos row must be not run"       |
+    | a row's asserting test is renamed so it no longer exists                   | the row id and the missing test name             |
+    | a cited run id is absent from every run index                              | the row id and the unknown run id                |
+    | one D-7 row is deleted from the table (179 rows)                           | the missing D-7 id                               |
+  ```
+- **Scenario:** Corrected evidence reopens nothing and closes the stage
+  ```gherkin
+  @TC-38 @proof:service:tempfs @venue:gate
+  Given the copy where the windows row cited only a WSL run id
+  When that row is changed to cite a Windows-host run id reused from DH-S-39, and the macos row to "not run (macos-return-stage)"
+  Then the closure check reports DH-S-47 closable
+  ```
+
 # Phase 15: Signed Windows Release and Publication (impl.md 46.6, 46.7)
 
 Implementation-plan Stage 9.1 (first Pages deployment), Stage 9.2 and Stage 9.5 (Pages
@@ -2108,6 +2177,10 @@ DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
     reviewers.
   - **46.7:** ADO agent pool `forge-lab-hw`; GitHub self-hosted labels
     `[self-hosted, forge-lab-hw, windows, clean-vm, standard-user, dsh-m4-guarded]`.
+  - **DH-S-47 observations:** the same `forge-lab-hw` pool, labels
+    `[self-hosted, forge-lab-hw, windows, dsh-m4-guarded]` for the Windows host, and
+    `[self-hosted, forge-lab-hw, linux, wsl, dsh-m4-guarded]` for the WSL lane with bwrap;
+    each run is started with `harness-gate guarded --story harness:DSH-M4 --stage DH-S-47 --lane win|wsl --release $DSH_RELEASE_TAG`.
 - **Secrets**:
   - Azure Key Vault `kv-forge-dsh-m4`, entries `dsh-m4-signing-cert` (the Authenticode
     certificate, used through the vault's signing operation and never exported) and
@@ -2127,7 +2200,7 @@ DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
      `DSH_UPGRADE_FROM_TAG` and `DSH_RELEASE_TAG` downloadable and signed).
   5. For the Pages rows, a HEAD request on `DSH_PAGES_URL` (preflight `website-host`).
 - **Gate provisioning**: not applicable (lab). A missing VM, draft or site records
-  `fail (preflight: clean-vm|signing-identity|website-host)`, and the step stays open.
+  `fail (preflight: clean-vm|signing-identity|website-host|windows-host|linux-wsl)`, and the step stays open.
 
 ### Scenarios
 
@@ -2209,6 +2282,35 @@ DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
   And the draft acceptance release is deleted once 46.4 is ticked
   ```
 
+#### Feature: Known-limit rows are observed against the release candidate on their own platform (M4-C-21, Stages 9.3-9.4)
+
+- **Scenario:** Each observation run records its platform, command and observed text
+  ```gherkin
+  @TC-38 @venue:guarded @proof:service:linux-wsl @proof:service:windows-host @cred:none
+  Given the release candidate DSH_RELEASE_TAG installed on the WSL lane with bwrap and on the Windows host
+  When the DH-S-47 observation batch runs one check per row whose platform is that machine's
+  Then each observation in evidence/DH-S-47.md records the run id, the platform, the command and the observed text
+  And "dsh sandbox status" prints "partial", one line per exposure on the 47.7 page for that platform, and the DH-ADR-SANDBOX-11 statement on both machines
+  And a cancelled detached tool reports "outcome unknown" and read_file of a Latin-1 file fails with the UTF-8-only message
+  And the composer offers no reasoning-effort selector, and a vendor business code returns the generic provider error carrying the code (both D-7 rows)
+  ```
+- **Scenario:** A wrong limit text is sent back, not edited, and the stage stays open
+  ```gherkin
+  @TC-38 @venue:guarded @edge
+  Given an observation whose observed text differs from the row's page text
+  When the observation is recorded
+  Then the row's observation is "fail" naming its area specification, the page text is not edited in DH-S-47
+  And the closure check reports DH-S-47 open until the area specification is corrected and the row is observed again
+  ```
+- **Scenario:** An unreachable observation machine fails the preflight, never skips
+  ```gherkin
+  @TC-38 @venue:guarded @edge
+  Given the Windows host runner is offline
+  When the DH-S-47 observation batch starts
+  Then every windows and linux+windows row records "fail (preflight: windows-host)" unless it cites an existing DH-S-32/DH-S-39 Windows run id
+  And DH-S-47 stays open
+  ```
+
 #### Feature: Pages redeployment at DH-S-47 (M4-DOD-4, M4-DOD-5, Stage 9.5)
 
 - **Scenario:** The second deployment adds the 180-id known-limits pages
@@ -2220,6 +2322,7 @@ DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
   And the pages carry 180 unique ids, each resolving to an anchor
   And the deployed commit differs from the first deployment's and equals the one recorded in evidence/DH-S-47.md
   And the operator guide from the first deployment is still served
+  And DH-S-47 is set built only after this deployment AND the Phase 14 closure check reports every one of the 180 rows observed on its own platform (or macos rows not run)
   ```
 
 # Phase 16: UI and Release-Candidate Acceptance (DH-S-48)
