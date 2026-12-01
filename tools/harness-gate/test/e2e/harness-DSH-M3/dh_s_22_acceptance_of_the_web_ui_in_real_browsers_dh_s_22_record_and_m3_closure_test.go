@@ -424,6 +424,10 @@ func (s *s512State) liveFollows() error {
 		if src, err := s512Read(s512Record(s.repo, "closure.md")); err != nil || !s512Reached.MatchString(src) {
 			return fmt.Errorf("live milestone exits 0 but closure.md does not declare \"M3 reached: yes\"\n%s", ms.stdout)
 		}
+	} else if src, err := s512Read(s512Record(s.repo, "closure.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else if err == nil && s512Reached.MatchString(src) {
+		return fmt.Errorf("live closure.md declares \"M3 reached: yes\" but milestone exits %d\n%s", ms.code, ms.stdout)
 	}
 	if _, err := os.Stat(s512Record(s.repo, "DH-S-22.md")); errors.Is(err, os.ErrNotExist) {
 		entry, err := s512Gate(s.repo, "entry", "--story", "harness:DSH-M3", "--stage", "DH-S-22")
