@@ -102,7 +102,9 @@ func fold(t *testing.T, evs []event.Event) Facts {
 // record; preparing is the live stream's, so no history folds to it.
 var histories = map[State]func() []event.Event{
 	WaitingApproval: func() []event.Event { return events(callDraft(), askedDraft()) },
-	Running:         func() []event.Event { return events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce)) },
+	Running: func() []event.Event {
+		return events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce))
+	},
 	Finished: func() []event.Event {
 		return events(callDraft(), resultDraft(false, `{"stage":"shape"}`, "README.md\n/home/me/repo/src/main.go\n<b>not markup</b>"))
 	},
@@ -119,7 +121,9 @@ var histories = map[State]func() []event.Event{
 	NotStarted: func() []event.Event {
 		return events(resultDraft(true, `{"code":"tools/not-started","stage":"resolve"}`, `tools/not-started: "shell" is not a tool of this step`))
 	},
-	OutcomeUnknown: func() []event.Event { return events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce), closerDraft(true)) },
+	OutcomeUnknown: func() []event.Event {
+		return events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce), closerDraft(true))
+	},
 }
 
 // Every state pinned: a card in each of the nine states, drawn in en and zh,

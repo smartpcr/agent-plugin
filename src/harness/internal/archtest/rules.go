@@ -99,6 +99,32 @@ var Rules = []Rule{
 	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporterWithTests(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
 	{HarnessModule, "rule 1: only internal/ui/render imports goldmark, its passthrough extension or bluemonday: one sanitizer turns model and tool text into HTML (C76, DH-D-UICONV-2, M3-C-1)", allOf(onlyImporterWithTests(GoldmarkModule, RenderPackage), onlyImporterWithTests(PassthroughModule, RenderPackage), onlyImporterWithTests(BluemondayModule, RenderPackage))},
 	{HarnessModule, "rule 6: internal/host/stream imports internal/ui and depends on no internal/ui/<feature> package, and internal/ui does not depend on internal/host/stream: the stream draws through stream.Renderer only (C60, C67)", allOf(mustImport(StreamPackage, UIPackage), dependsOnNoneBelow(StreamPackage, UIPackage), dependsOnNone(UIPackage, StreamPackage))},
+	{HarnessModule, "M4 rule 1: one importer per foreign protocol: mcp-go only in internal/connect/mcp/conn, acp-go-sdk only in internal/wire/acpwire, coder/websocket only in internal/host/wsconn, creack/pty only in internal/world/proc, go-keyring only in internal/human/secret/keychain, yamux only in internal/world/ssh (architecture.md §3.4)", foreignProtocols()},
+	{HarnessModule, "M4 rule 1: cmd/dsh depends on no Hugo package: the documentation website stays in the tools module (C158, TC-39)", dependsOnNone(DshCommand, HugoModule)},
+	{HarnessModule, "M4 rule 2: internal/tools/endpoint, internal/connect/mcp, internal/wire/plugin, internal/delegate/workflow and internal/delegate/subagent/tools reach a tool body only through tools.Service: none reaches the registry, the body seat or another area's tool package, directly or through any other package (INV-1, architecture.md §3.4)", allOf(onePipeline(ToolEntryPackages...)...)},
+	{HarnessModule, "M4 rule 3: no package at or below internal/session/event, internal/session/store or internal/storage depends on internal/tools/endpoint, so no call token type is persisted (INV-2, architecture.md §3.4)", allOf(belowDependsOnNone(EventPackage, ToolsEndpointPackage), belowDependsOnNone(StorePackage, ToolsEndpointPackage), belowDependsOnNone(StoragePackage, ToolsEndpointPackage))},
+}
+
+// ForeignProtocols maps each foreign-protocol module to its one importer (M4 rule
+// 1). A rule is active before its module enters go.mod, so the first import lands
+// under it.
+var ForeignProtocols = []struct{ Module, Owner string }{
+	{MCPModule, MCPConnPackage},
+	{ACPModule, ACPWirePackage},
+	{WebsocketModule, WSConnPackage},
+	{PtyModule, ProcPackage},
+	{KeyringModule, KeychainPackage},
+	{YamuxModule, SSHPackage},
+}
+
+// ToolEntryPackages are the entries other than the model that run a tool: each
+// enters tools.Service (M4 rule 2, INV-1).
+var ToolEntryPackages = []string{
+	ToolsEndpointPackage,
+	HarnessModule + "/internal/connect/mcp",
+	HarnessModule + "/internal/wire/plugin",
+	HarnessModule + "/internal/delegate/workflow",
+	HarnessModule + "/internal/delegate/subagent/tools",
 }
 
 // Packages the rules name.
@@ -160,6 +186,15 @@ const (
 	SandboxtestPackage   = SandboxPackage + "/sandboxtest"
 	WorkdirPackage       = SessionPackage + "/workdir"
 	WorkdirtestPackage   = WorkdirPackage + "/workdirtest"
+
+	ToolsBodyPackage = ToolsPackage + "/internal/body"
+	StoragePackage   = HarnessModule + "/internal/storage"
+	MCPConnPackage   = HarnessModule + "/internal/connect/mcp/conn"
+	ACPWirePackage   = HarnessModule + "/internal/wire/acpwire"
+	WSConnPackage    = HarnessModule + "/internal/host/wsconn"
+	ProcPackage      = HarnessModule + "/internal/world/proc"
+	KeychainPackage  = HumanPackage + "/secret/keychain"
+	SSHPackage       = HarnessModule + "/internal/world/ssh"
 )
 
 // Third-party modules with a single importer.
@@ -174,7 +209,123 @@ const (
 	GoldmarkModule    = "github.com/yuin/goldmark"
 	PassthroughModule = "github.com/gohugoio/hugo-goldmark-extensions/passthrough"
 	BluemondayModule  = "github.com/microcosm-cc/bluemonday"
+	// The foreign protocols of M4 rule 1, each with one importer.
+	MCPModule       = "github.com/mark3labs/mcp-go"
+	ACPModule       = "github.com/coder/acp-go-sdk"
+	WebsocketModule = "github.com/coder/websocket"
+	PtyModule       = "github.com/creack/pty"
+	KeyringModule   = "github.com/zalando/go-keyring"
+	YamuxModule     = "github.com/hashicorp/yamux"
+	// HugoModule is the documentation website's generator (C158); within matches
+	// it and its packages, not the goldmark extension module beside it.
+	HugoModule = "github.com/gohugoio/hugo"
 )
+
+// foreignProtocols fails every harness package but a protocol's owner that
+// directly imports a package of that protocol's module, from its build or its
+// _test.go files: a test-side client is not an exception (M4 rule 1).
+func foreignProtocols() func([]Package) []string {
+	var checks []func([]Package) []string
+	for _, fp := range ForeignProtocols {
+		checks = append(checks, onlyImporterWithTests(fp.Module, fp.Owner))
+	}
+	return allOf(checks...)
+}
+
+// onePipeline returns, per entry, the check that no package at or below it
+// reaches the tool registry, the body seat, or a tool package (one named tool or
+// tools) outside the entry's own tree, directly or through any chain of harness
+// packages: the entry reaches a tool body only through tools.Service (M4 rule 2,
+// INV-1). The walk does not pass through internal/tools, the contract whose
+// Service is the one door to the bodies; an intermediary such as an adapter that
+// reaches a body is a bypass however it is named.
+func onePipeline(entries ...string) []func([]Package) []string {
+	var checks []func([]Package) []string
+	for _, e := range entries {
+		checks = append(checks, reachesNoToolBody(e))
+	}
+	return checks
+}
+
+// reachesNoToolBody is one onePipeline check for the entry e. Each package below
+// e is a root of its own walk, so the walk does not re-enter e's tree and one
+// violation is reported once, with its chain.
+func reachesNoToolBody(e string) func([]Package) []string {
+	bad := func(path string) bool {
+		return within(path, ToolsCorePackage) || within(path, ToolsBodyPackage) || (isToolPackage(path) && !within(path, e))
+	}
+	return func(pkgs []Package) []string {
+		byPath := make(map[string]Package, len(pkgs))
+		for _, p := range pkgs {
+			byPath[p.ImportPath] = p
+		}
+		var found []string
+		for _, root := range pkgs {
+			if !within(root.ImportPath, e) {
+				continue
+			}
+			via := map[string]string{root.ImportPath: ""}
+			queue := []string{root.ImportPath}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, imp := range byPath[cur].Imports {
+					if _, seen := via[imp]; seen || !within(imp, HarnessModule) || (within(imp, e) && !bad(imp)) {
+						continue
+					}
+					via[imp] = cur
+					if bad(imp) {
+						found = append(found, fmt.Sprintf("%s reaches %s (%s); a tool runs only through tools.Service", root.ImportPath, imp, chain(via, imp)))
+						continue
+					}
+					if imp != ToolsPackage {
+						queue = append(queue, imp)
+					}
+				}
+			}
+		}
+		return found
+	}
+}
+
+// chain renders the import chain from the walk's root to to, as recorded in via.
+func chain(via map[string]string, to string) string {
+	path := []string{to}
+	for p := via[to]; p != ""; p = via[p] {
+		path = append([]string{p}, path...)
+	}
+	return strings.Join(path, " -> ")
+}
+
+// isToolPackage reports whether path is a harness package of a tool tree by the
+// tree's convention: a tool package is one whose element is tool or tools, and
+// every package below it (an adapter, a helper) belongs to it, since a subpackage
+// can reach the bodies its parent declares. The contract tree internal/tools is
+// not one by its own first element; a tool tree nested inside it still is.
+func isToolPackage(path string) bool {
+	rest, ok := strings.CutPrefix(path, HarnessModule+"/internal/")
+	if !ok {
+		return false
+	}
+	elems := strings.Split(rest, "/")
+	if within(path, ToolsPackage) {
+		elems = elems[1:]
+	}
+	return slices.ContainsFunc(elems, func(e string) bool { return e == "tool" || e == "tools" })
+}
+
+// belowDependsOnNone is dependsOnNone for every listed package at or below under.
+func belowDependsOnNone(under string, mods ...string) func([]Package) []string {
+	return func(pkgs []Package) []string {
+		var bad []string
+		for _, p := range pkgs {
+			if within(p.ImportPath, under) {
+				bad = append(bad, dependsOnNone(p.ImportPath, mods...)(pkgs)...)
+			}
+		}
+		return bad
+	}
+}
 
 // onlyImporter fails every harness package other than owner that directly imports a
 // package of module.
@@ -196,7 +347,8 @@ func onlyImporter(module, owner string) func([]Package) []string {
 }
 
 // onlyImporterWithTests is onlyImporter that also fails the imports of every
-// other package's _test.go files: a test is not an exception to rule 9.
+// other package's _test.go files: a test is not an exception to rule 9, rule 1
+// or M4 rule 1.
 func onlyImporterWithTests(module, owner string) func([]Package) []string {
 	reportBuild := onlyImporter(module, owner)
 	return func(pkgs []Package) []string {

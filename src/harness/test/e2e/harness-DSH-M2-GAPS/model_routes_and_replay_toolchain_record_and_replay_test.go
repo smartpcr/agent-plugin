@@ -285,7 +285,6 @@ func trrSameTree(a, b map[string][]byte) error {
 	return nil
 }
 
-
 // trrTrees snapshots every dir into one map keyed by dir-relative path.
 func trrTrees(dirs ...string) (map[string][]byte, error) {
 	all := map[string][]byte{}

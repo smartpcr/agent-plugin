@@ -89,8 +89,8 @@ type kckState struct {
 	formErr      error
 	formStored   keys.Chord
 	httpCode     int
-	httpProb  kckProblem
-	httpBody  string
+	httpProb     kckProblem
+	httpBody     string
 
 	// Keymap JSON pinned
 	ownerKeys string

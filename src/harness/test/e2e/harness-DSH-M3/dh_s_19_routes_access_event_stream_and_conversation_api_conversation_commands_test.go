@@ -676,6 +676,7 @@ func (s *ccmState) thenChildContinues() (err error) {
 	}
 	return nil
 }
+
 // ---------------------------------------------------------------- M3-C-10
 
 func (s *ccmState) givenSixCodes(tbl *godog.Table) error {

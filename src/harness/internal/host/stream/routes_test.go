@@ -3,8 +3,8 @@ package stream_test
 import (
 	"bufio"
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -576,6 +576,7 @@ func TestResume(t *testing.T) {
 		}
 	}
 }
+
 // The config reads durations as their text, as the web bundle writes them.
 func TestConfigDecodesDurationText(t *testing.T) {
 	var c stream.Config

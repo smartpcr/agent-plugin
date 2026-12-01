@@ -21,8 +21,8 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/archtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -191,7 +191,7 @@ func shiRule6() (archtest.Rule, error) {
 // shiFixture is the seeded rule 6 violation: a module with the harness module
 // path where internal/host/stream imports internal/ui/shell beside internal/ui.
 var shiFixture = map[string]string{
-	"go.mod": "module " + archtest.HarnessModule + "\n\ngo 1.24\n",
+	"go.mod":            "module " + archtest.HarnessModule + "\n\ngo 1.24\n",
 	"internal/ui/ui.go": "package ui\n\ntype SafeHTML struct{ s string }\n",
 	"internal/ui/shell/shell.go": "package shell\n\nimport \"" + archtest.UIPackage + "\"\n\n" +
 		"func Page() ui.SafeHTML { return ui.SafeHTML{} }\n",

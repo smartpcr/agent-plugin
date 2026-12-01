@@ -51,7 +51,7 @@ const rpsPartial = "written before the failure"
 // rpsHalfway is a registered view whose template fails after writing rpsPartial.
 var rpsHalfway = ui.Register[string]("e2e.rps.halfway", template.Must(ui.Template("e2e.rps").Funcs(template.FuncMap{
 	"boom": func() (string, error) { return "", errors.New("boom: the template failed halfway") },
-}).Parse(`{{define "e2e.rps.halfway"}}<section>` + rpsPartial + ` {{.}} {{boom}}</section>{{end}}`)))
+}).Parse(`{{define "e2e.rps.halfway"}}<section>`+rpsPartial+` {{.}} {{boom}}</section>{{end}}`)))
 
 var rpsLandmarks = []string{"notices", "nav", "header", "main", "aside", "dialogs", "announce", "ui-state", "ui-keys"}
 

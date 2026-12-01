@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 )
 
 // First answer wins across tabs (TC-13s): one pending approval is drawn in two
@@ -204,4 +204,3 @@ func TestChildApprovalInRootRegion(t *testing.T) {
 		t.Fatalf("grants: child %v, parent %v; want the child's only", c, p)
 	}
 }
-
