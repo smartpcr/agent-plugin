@@ -13,6 +13,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
+	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
@@ -190,6 +192,15 @@ func Agent() []catalog.Item {
 	}, agentpreset.Items(nil)...)
 }
 
+// Jobs is the jobs family's items: the one registry of long-running work
+// (jobs.registry, DH-D-JOBS-1), which journals every job to its owner's session
+// and closes, on each agent created, the jobs a dead host left open (DH-D-JOBS-2).
+func Jobs() []catalog.Item {
+	return []catalog.Item{
+		{Name: jobslocal.Name, Component: jobslocal.Component, Config: reflect.TypeFor[jobslocal.Config](), Provides: []string{jobs.Key.Name()}},
+	}
+}
+
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
@@ -275,7 +286,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

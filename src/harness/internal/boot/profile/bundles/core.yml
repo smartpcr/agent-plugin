@@ -6,8 +6,7 @@
 # of the others adds its entry here in the same change: the timer,
 # session.checkpoint, attachments, spill store and policy, agent.default-model,
 # llm.retry, llm.meter, llm.routes, llm.deepseek.api-key, human.interactions,
-# human.approval, human.commands, subprocess.local, jobs.registry and
-# host.conversation.
+# human.approval, human.commands, subprocess.local and host.conversation.
 - insert:
     # Every outbound client, the resolver and child environments (util/egress).
     - id: egress
@@ -39,6 +38,11 @@
       name: fs.ops
     - id: agent.registry
       name: agent.registry
+    # The one registry of long-running work (DH-D-JOBS-1/2): it journals each
+    # job to its owner's session and, on every agent created, settles the jobs a
+    # dead host left open with host-exit.
+    - id: jobs.registry
+      name: jobs.registry
     - id: tools.registry
       name: tools.registry
     - id: tools.prompt

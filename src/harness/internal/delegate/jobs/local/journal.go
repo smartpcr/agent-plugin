@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -158,7 +159,27 @@ func (r *Registry) Bind(root *cordis.Context) (*cordis.EffectHandle, error) {
 		closed, err := r.CloseOnResume(context.Background(), s)
 		if len(closed) > 0 {
 			slog.Info("jobs: closed jobs left open by an earlier host", "session", n.Agent.Ref().Session, "jobs", len(closed))
+			r.noticeHostExit(n.Agent, closed)
 		}
 		return err
 	})
+}
+
+// noticeHostExit queues one notice for the jobs a resume closed with
+// host-exit; the inbox refuses its id a second time.
+func (r *Registry) noticeHostExit(a agent.Agent, closed []jobs.Settled) {
+	var exited []jobs.Settled
+	for _, s := range closed {
+		if s.Cause == jobs.CauseHostExit {
+			exited = append(exited, s)
+		}
+	}
+	in, ok := agent.InboxOf(a)
+	if len(exited) == 0 || !ok {
+		return
+	}
+	m := agent.InboxMessage{ID: HostExitNoticeID(exited), Source: NoticeSource, Text: hostExitText(exited)}
+	if _, err := in.Send(context.Background(), agent.ListNextTurn, m); err != nil && !errors.Is(err, agent.ErrDuplicateMessage) {
+		slog.Error("jobs: host-exit notice not delivered", "session", a.Ref().Session, "err", err)
+	}
 }

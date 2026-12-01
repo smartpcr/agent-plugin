@@ -68,6 +68,16 @@ type fakeAgent struct {
 	ref   agent.Ref
 	sc    *scope.Scope
 	state agent.State
+	// send, when set, receives what agent.Send queues.
+	send func(agent.InboxMessage)
+}
+
+func (a *fakeAgent) Send(_ context.Context, _ agent.List, m agent.InboxMessage) (agent.Receipt, error) {
+	if a.send == nil {
+		return agent.Receipt{}, errors.New("takes no input")
+	}
+	a.send(m)
+	return agent.Receipt{MessageID: m.ID}, nil
 }
 
 func (a *fakeAgent) Ref() agent.Ref               { return a.ref }

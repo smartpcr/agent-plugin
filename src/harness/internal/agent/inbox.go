@@ -212,6 +212,8 @@ type Inbox struct {
 	// discarded is the input a turn claimed but never admitted, as found when
 	// the inbox was opened.
 	discarded []DiscardedMessage
+	// claimers are called with the messages each claim takes.
+	claimers map[*func([]InboxMessage)]struct{}
 	// dirty: a flush failed, so folded changes may not be durable yet; owed: a
 	// next-turn admission among them has not signalled Wake. The next flush that
 	// succeeds (any write, or Sync) clears both and pays the wake.
@@ -500,14 +502,19 @@ func (b *Inbox) Durable() bool {
 // turn; it must retry Sync until the claim is durable and then run the item,
 // because the item is no longer pending and is never handed out again. With
 // false, nothing was claimed and the item is still pending.
-func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (InboxMessage, bool, error) {
+func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (m InboxMessage, ok bool, err error) {
+	defer func() {
+		if ok {
+			b.claimed([]InboxMessage{m})
+		}
+	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	l := b.pending[ListNextTurn]
 	if len(l) == 0 {
 		return InboxMessage{}, false, nil
 	}
-	m := l[0].owned()
+	m = l[0].owned()
 	start, err := event.TurnStartType.Draft(event.TurnStart{Turn: turn})
 	if err != nil {
 		return InboxMessage{}, false, err
@@ -529,7 +536,12 @@ func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (InboxMessage, bool, er
 // claimed items together with the error: they are taken, so the driver must
 // retry Sync and then run them. A nil slice with an error means nothing was
 // claimed.
-func (b *Inbox) ClaimStep(ctx context.Context, turn int) ([]InboxMessage, error) {
+func (b *Inbox) ClaimStep(ctx context.Context, turn int) (out []InboxMessage, err error) {
+	defer func() {
+		if len(out) > 0 {
+			b.claimed(out)
+		}
+	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	l := ownedAll(b.pending[ListNextStep])
@@ -578,6 +590,32 @@ func (b *Inbox) claimLocked(ctx context.Context, list List, n, turn int, lead ..
 		return true, fmt.Errorf("agent: claim: flush: %w", err)
 	}
 	return true, nil
+}
+
+// OnClaim calls fn with the messages each claim takes, once the claim is
+// folded, outside the inbox's lock; a discarded message is never passed. stop
+// unregisters fn.
+func (b *Inbox) OnClaim(fn func([]InboxMessage)) (stop func()) {
+	k := &fn
+	b.mu.Lock()
+	if b.claimers == nil {
+		b.claimers = map[*func([]InboxMessage)]struct{}{}
+	}
+	b.claimers[k] = struct{}{}
+	b.mu.Unlock()
+	return func() { b.mu.Lock(); delete(b.claimers, k); b.mu.Unlock() }
+}
+
+func (b *Inbox) claimed(ms []InboxMessage) {
+	b.mu.Lock()
+	fns := make([]func([]InboxMessage), 0, len(b.claimers))
+	for k := range b.claimers {
+		fns = append(fns, *k)
+	}
+	b.mu.Unlock()
+	for _, fn := range fns {
+		fn(ownedAll(ms))
+	}
 }
 
 // Discard removes the pending item id from list with cause, logged; it never

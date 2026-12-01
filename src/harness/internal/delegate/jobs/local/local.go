@@ -28,6 +28,8 @@ type Config struct {
 	SettledRetainBytes        int           `json:"settledRetainBytes,omitempty"`
 	MaxSettledPerOwner        int           `json:"maxSettledPerOwner,omitempty"`
 	StopGrace                 time.Duration `json:"stopGrace,omitempty"`
+	// InlineOutputBytes is the most output a job-finished notice carries.
+	InlineOutputBytes int `json:"inlineOutputBytes,omitempty"`
 }
 
 // The defaults; recommended, not confirmed by the owner (sec. 10).
@@ -48,6 +50,7 @@ func (c Config) withDefaults() Config {
 	or(&c.MaxConcurrentJobsPerOwner, DefaultMaxConcurrentJobsPerOwner)
 	or(&c.RetainBytes, DefaultRetainBytes)
 	or(&c.SettledRetainBytes, DefaultSettledRetainBytes)
+	or(&c.InlineOutputBytes, DefaultInlineOutputBytes)
 	or(&c.MaxSettledPerOwner, DefaultMaxSettledPerOwner)
 	if c.StopGrace <= 0 {
 		c.StopGrace = DefaultStopGrace
@@ -97,6 +100,9 @@ type Registry struct {
 	subs        map[*sub]struct{}
 	jobs        map[jobs.ID]*job
 	seq         uint64
+
+	// acquireHook, when set by a test, runs inside a job's effect acquisition.
+	acquireHook func(*job)
 }
 
 type sub struct {
@@ -125,6 +131,13 @@ type job struct {
 	announced chan struct{}
 	timers    []func() bool
 	effect    *cordis.EffectHandle
+	// launched is set once the owner effect is acquired; disposedEarly when
+	// its cleanup ran before that.
+	launched      bool
+	disposedEarly bool
+	// waiters counts live Waits; ownerKilled: the owner's agent killed it.
+	waiters     int
+	ownerKilled bool
 }
 
 var _ jobs.Registry = (*Registry)(nil)
@@ -184,7 +197,10 @@ func (r *Registry) Subscribe(owner *cordis.Context, f jobs.Filter, fn func(jobs.
 	})
 }
 
-func (r *Registry) emit(k jobs.EventKind, v jobs.View) {
+func (r *Registry) emit(k jobs.EventKind, v jobs.View) { r.emitEvent(jobs.Event{Kind: k, View: v}) }
+
+func (r *Registry) emitEvent(ev jobs.Event) {
+	v := ev.View
 	r.mu.Lock()
 	var fns []func(jobs.Event)
 	for s := range r.subs {
@@ -194,7 +210,7 @@ func (r *Registry) emit(k jobs.EventKind, v jobs.View) {
 	}
 	r.mu.Unlock()
 	for _, fn := range fns {
-		fn(jobs.Event{Kind: k, View: v})
+		fn(ev)
 	}
 }
 
@@ -231,8 +247,21 @@ func (r *Registry) Start(_ context.Context, s jobs.Spec) (jobs.ID, error) {
 func (r *Registry) launch(ctx context.Context, a agent.Agent, j *job) error {
 	s := j.spec
 	h, err := a.Scope().Effect("job "+string(j.id), func() (cordis.Disposer, error) {
+		if r.acquireHook != nil {
+			r.acquireHook(j)
+		}
 		return func() error {
 			r.stop(j, jobs.CauseTeardown, "")
+			// A scope disposed during the acquisition runs this cleanup on
+			// the acquisition's own stack, before launch can run the job:
+			// waiting there would never return, so leave it to launch.
+			r.mu.Lock()
+			if !j.launched {
+				j.disposedEarly = true
+				r.mu.Unlock()
+				return nil
+			}
+			r.mu.Unlock()
 			<-j.done
 			return nil
 		}, nil
@@ -242,9 +271,15 @@ func (r *Registry) launch(ctx context.Context, a agent.Agent, j *job) error {
 		return jobs.Errorf(jobs.CodeOwnerInactive, "owner %s: %v", s.Owner, err)
 	}
 	r.mu.Lock()
+	j.launched = true
+	early := j.disposedEarly
 	j.effect = h
 	v := j.viewLocked()
 	r.mu.Unlock()
+	if early {
+		r.discard(j)
+		return jobs.Errorf(jobs.CodeOwnerInactive, "owner %s: scope closed while the job was starting", s.Owner)
+	}
 	r.journalRegistered(j)
 	r.emit(jobs.EventStarted, v)
 	close(j.announced)
@@ -360,6 +395,7 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	j.timers = nil
 	v := j.viewLocked()
 	h := j.effect
+	awaited, ownerKilled := j.waiters > 0, j.ownerKilled
 	r.pruneLocked(j.spec.Owner.Session)
 	r.mu.Unlock()
 	r.journalSettled(j, *v.Settled)
@@ -367,7 +403,7 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	if h != nil {
 		go h.Dispose()
 	}
-	r.emit(jobs.EventSettled, v)
+	r.emitEvent(jobs.Event{Kind: jobs.EventSettled, View: v, Awaited: awaited, OwnerKilled: ownerKilled})
 }
 
 // pruneLocked keeps at most MaxSettledPerOwner settled records of an owner,
@@ -491,6 +527,9 @@ func (r *Registry) Kill(id jobs.ID, c jobs.Caller, reason string) (jobs.KillResu
 	r.mu.Lock()
 	j, err := r.lookupLocked(id, c)
 	already := err == nil && j.settled != nil
+	if err == nil && j.status == jobs.StatusRunning && !c.Principal {
+		j.ownerKilled = true
+	}
 	r.mu.Unlock()
 	if err != nil {
 		return jobs.KillResult{}, err
@@ -520,6 +559,9 @@ func (r *Registry) Remove(id jobs.ID, c jobs.Caller) error {
 func (r *Registry) Wait(ctx context.Context, id jobs.ID, c jobs.Caller) (jobs.View, error) {
 	r.mu.Lock()
 	j, err := r.lookupLocked(id, c)
+	if err == nil {
+		j.waiters++
+	}
 	r.mu.Unlock()
 	if err != nil {
 		return jobs.View{}, err
@@ -532,6 +574,7 @@ func (r *Registry) Wait(ctx context.Context, id jobs.ID, c jobs.Caller) (jobs.Vi
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	j.waiters--
 	return j.viewLocked(), err
 }
 

@@ -53,10 +53,14 @@ func TestStartedPrecedesSettled(t *testing.T) {
 	a := e.agent(t, "s1")
 	var mu sync.Mutex
 	seen := map[jobs.ID][]jobs.EventKind{}
+	settled := make(chan jobs.ID, 64)
 	if _, err := e.reg.Subscribe(e.root, jobs.Filter{}, func(ev jobs.Event) {
 		mu.Lock()
 		seen[ev.View.ID] = append(seen[ev.View.ID], ev.Kind)
 		mu.Unlock()
+		if ev.Kind == jobs.EventSettled {
+			settled <- ev.View.ID
+		}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +73,16 @@ func TestStartedPrecedesSettled(t *testing.T) {
 		}
 		if _, err := e.reg.Wait(context.Background(), id, jobs.AgentCaller(a.ref)); err != nil {
 			t.Fatal(err)
+		}
+		// Wait returns once the job is settled; the settled event is
+		// delivered after that, so wait for its receipt too.
+		select {
+		case got := <-settled:
+			if got != id {
+				t.Fatalf("settled event for %s, want %s", got, id)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no settled event for %s", id)
 		}
 		ids = append(ids, id)
 	}
@@ -146,11 +160,73 @@ func TestLaunchOnClosedOwnerLeavesNothing(t *testing.T) {
 	}
 }
 
+// An owner scope disposed while the job's effect is being acquired runs the
+// job's cleanup on the acquisition's stack: Start refuses the job instead of
+// waiting there for a job it has not launched, and the disposal returns.
+func TestOwnerDisposedDuringAcquisition(t *testing.T) {
+	e := newEnv(t, Config{})
+	a := e.agent(t, "s1")
+	var events atomic.Int32
+	if _, err := e.reg.Subscribe(e.root, jobs.Filter{}, func(jobs.Event) { events.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	disposed := make(chan error, 1)
+	e.reg.acquireHook = func(j *job) {
+		var h *cordis.EffectHandle
+		for _, eh := range a.Scope().Fiber().Effects() {
+			if eh.Label() == "job "+string(j.id) {
+				h = eh
+			}
+		}
+		if h == nil {
+			t.Error("the job's effect is not on the owner's fiber")
+			return
+		}
+		go func() { disposed <- a.sc.Close() }()
+		for h.Alive() {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	ran := atomic.Bool{}
+	started := make(chan error, 1)
+	go func() {
+		_, err := e.reg.Start(context.Background(), jobs.Spec{Kind: "shell", Owner: a.ref,
+			Run: func(context.Context, jobs.Handle) jobs.Outcome { ran.Store(true); return jobs.Outcome{} }})
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if !errors.Is(err, jobs.ErrOwnerInactive) {
+			t.Fatalf("Start on a scope closed during acquisition: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start hung on a scope closed during acquisition")
+	}
+	select {
+	case <-disposed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the owner's disposal hung")
+	}
+	if l := e.reg.List(jobs.AgentCaller(a.ref)); len(l) != 0 {
+		t.Fatalf("list after refusal: %v", l)
+	}
+	e.reg.Close()
+	if ran.Load() || events.Load() != 0 {
+		t.Fatalf("ran %v, events %d", ran.Load(), events.Load())
+	}
+}
+
 // lifeAgent is a stub agent whose session is the real one of its id.
 type lifeAgent struct {
 	ref agent.Ref
 	h   session.Handle
 	sc  *scope.Scope
+	in  *agent.Inbox
+}
+
+func (a *lifeAgent) Inbox() *agent.Inbox { return a.in }
+func (a *lifeAgent) Send(ctx context.Context, l agent.List, m agent.InboxMessage) (agent.Receipt, error) {
+	return a.in.Send(ctx, l, m)
 }
 
 func (a *lifeAgent) Ref() agent.Ref               { return a.ref }
@@ -209,7 +285,11 @@ func newWorld(t *testing.T, st *memstore.Store, wrap func(session.Service) Sessi
 		if err != nil {
 			return nil, err
 		}
-		w.last = &lifeAgent{ref: ref, h: h, sc: sc}
+		in, err := agent.OpenInbox(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		w.last = &lifeAgent{ref: ref, h: h, sc: sc, in: in}
 		return w.last, nil
 	})); err != nil {
 		t.Fatal(err)
@@ -224,6 +304,7 @@ func newWorld(t *testing.T, st *memstore.Store, wrap func(session.Service) Sessi
 		func() error { _, err := w.reg.RegisterKind(root, "shell"); return err }(),
 		func() error { _, err := w.reg.AttachController(root, "test"); return err }(),
 		func() error { _, err := w.reg.Bind(root); return err }(),
+		func() error { _, err := w.reg.Notify(root, 0); return err }(),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -426,6 +507,9 @@ func TestResumeSettlesOpenJobsHostExit(t *testing.T) {
 	if got := jobEvents(t, next, "s-crash"); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("log after resume\n got %v\nwant %v", got, want)
 	}
+	if n := hostExitNotices(t, b.Agent()); n != 1 {
+		t.Fatalf("%d host-exit notices after resume, want 1", n)
+	}
 	if err := b.Dispose(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -437,4 +521,23 @@ func TestResumeSettlesOpenJobsHostExit(t *testing.T) {
 	if got := jobEvents(t, next, "s-crash"); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("a second resume appended: %v", got)
 	}
+	if n := hostExitNotices(t, c.Agent()); n != 1 {
+		t.Fatalf("%d host-exit notices after a second resume, want 1", n)
+	}
+}
+
+// hostExitNotices counts the host-exit notices pending in a's inbox.
+func hostExitNotices(t *testing.T, a agent.Agent) int {
+	t.Helper()
+	in, ok := agent.InboxOf(a)
+	if !ok {
+		t.Fatal("the agent keeps no inbox")
+	}
+	n := 0
+	for _, m := range in.Pending(agent.ListNextTurn) {
+		if m.Source == NoticeSource && strings.HasPrefix(m.ID, "jobs-host-exit:") {
+			n++
+		}
+	}
+	return n
 }

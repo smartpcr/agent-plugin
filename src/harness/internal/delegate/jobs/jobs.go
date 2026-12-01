@@ -177,6 +177,9 @@ const (
 type Event struct {
 	Kind EventKind
 	View View
+	// Awaited: the settlement released a live Wait. OwnerKilled: the owner's
+	// agent, not a principal, killed the job. Both only on a settlement.
+	Awaited, OwnerKilled bool
 }
 
 // Filter selects events; zero fields match all.
