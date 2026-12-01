@@ -85,9 +85,10 @@ func WithClock(c Clock) Option { return func(r *Registry) { r.clock = c } }
 
 // Registry is the in-process jobs.Registry.
 type Registry struct {
-	cfg    Config
-	clock  Clock
-	agents Agents
+	cfg      Config
+	clock    Clock
+	agents   Agents
+	sessions Sessions
 
 	mu          sync.Mutex
 	closed      bool
@@ -120,8 +121,10 @@ type job struct {
 	detached bool
 	cancel   context.CancelCauseFunc
 	done     chan struct{}
-	timers   []func() bool
-	effect   *cordis.EffectHandle
+	// announced is closed once job/registered and the started event are out.
+	announced chan struct{}
+	timers    []func() bool
+	effect    *cordis.EffectHandle
 }
 
 var _ jobs.Registry = (*Registry)(nil)
@@ -202,19 +205,31 @@ func mintID(kind string) jobs.ID {
 }
 
 // Start admits s (admission.go), registers it as an effect of its owner's
-// scope, then runs it on a goroutine the registry owns.
+// scope, appends job/registered, tells subscribers it started, and only then
+// runs it on a goroutine the registry owns.
 func (r *Registry) Start(_ context.Context, s jobs.Spec) (jobs.ID, error) {
 	a, err := r.admit(s)
 	if err != nil {
 		return "", err
 	}
-	j := r.reserve(s)
+	j, ctx := r.reserve(s)
 	if j == nil {
 		if err := r.refusal(s); err != nil {
 			return "", err
 		}
 		return "", jobs.Errorf(jobs.CodeCapacity, "%s is at the cap", s.Owner.Session)
 	}
+	if err := r.launch(ctx, a, j); err != nil {
+		return "", err
+	}
+	return j.id, nil
+}
+
+// launch ties a reserved job to its owner's scope, announces it, and runs it.
+// A stop that reached the job after reserve already cancelled ctx, so Run
+// returns at once and the job settles with that stop's cause.
+func (r *Registry) launch(ctx context.Context, a agent.Agent, j *job) error {
+	s := j.spec
 	h, err := a.Scope().Effect("job "+string(j.id), func() (cordis.Disposer, error) {
 		return func() error {
 			r.stop(j, jobs.CauseTeardown, "")
@@ -223,36 +238,55 @@ func (r *Registry) Start(_ context.Context, s jobs.Spec) (jobs.ID, error) {
 		}, nil
 	})
 	if err != nil {
-		r.mu.Lock()
-		delete(r.jobs, j.id)
-		r.mu.Unlock()
-		return "", jobs.Errorf(jobs.CodeOwnerInactive, "owner %s: %v", s.Owner, err)
+		r.discard(j)
+		return jobs.Errorf(jobs.CodeOwnerInactive, "owner %s: %v", s.Owner, err)
 	}
-	ctx, cancel := context.WithCancelCause(context.Background())
 	r.mu.Lock()
-	j.effect, j.cancel = h, cancel
-	if s.Deadline > 0 {
-		j.timers = append(j.timers, r.clock.AfterFunc(s.Deadline, func() { r.stop(j, jobs.CauseDeadline, "deadline") }))
-	}
+	j.effect = h
 	v := j.viewLocked()
 	r.mu.Unlock()
-	go r.run(ctx, j)
+	r.journalRegistered(j)
 	r.emit(jobs.EventStarted, v)
-	return j.id, nil
+	close(j.announced)
+	go r.run(ctx, j)
+	return nil
 }
 
 // reserve inserts the record when the owner has a free slot; nil when not.
-func (r *Registry) reserve(s jobs.Spec) *job {
+// The record is stoppable from the moment it is visible: its context, cancel
+// and deadline exist before anyone can reach it.
+func (r *Registry) reserve(s jobs.Spec) (*job, context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.liveLocked(s) >= r.cfg.MaxConcurrentJobsPerOwner {
-		return nil
+		return nil, nil
 	}
 	r.seq++
+	ctx, cancel := context.WithCancelCause(context.Background())
 	j := &job{r: r, spec: s, id: mintID(s.Kind), seq: r.seq, started: r.clock.Now(), status: jobs.StatusRunning,
-		ring: newRing(r.cfg.RetainBytes), done: make(chan struct{})}
+		ring: newRing(r.cfg.RetainBytes), cancel: cancel, done: make(chan struct{}), announced: make(chan struct{})}
+	if s.Deadline > 0 {
+		j.timers = append(j.timers, r.clock.AfterFunc(s.Deadline, func() { r.stop(j, jobs.CauseDeadline, "deadline") }))
+	}
 	r.jobs[j.id] = j
-	return j
+	return j, ctx
+}
+
+// discard undoes a reservation whose owner scope refused the job: no record,
+// no event, no goroutine; anyone already waiting on it is released.
+func (r *Registry) discard(j *job) {
+	r.mu.Lock()
+	j.settled = &jobs.Settlement{Status: jobs.StatusFailed, Detail: "owner inactive", At: r.clock.Now()}
+	j.status = jobs.StatusFailed
+	for _, stop := range j.timers {
+		stop()
+	}
+	j.timers = nil
+	delete(r.jobs, j.id)
+	r.mu.Unlock()
+	j.cancel(errors.New("discarded"))
+	close(j.announced)
+	close(j.done)
 }
 
 func (r *Registry) liveLocked(s jobs.Spec) int {
@@ -281,7 +315,7 @@ func (r *Registry) run(ctx context.Context, j *job) {
 // returns or, failing that, after StopGrace.
 func (r *Registry) stop(j *job, cause jobs.Cause, reason string) {
 	r.mu.Lock()
-	if j.status != jobs.StatusRunning || j.cancel == nil {
+	if j.status != jobs.StatusRunning {
 		r.mu.Unlock()
 		return
 	}
@@ -295,8 +329,12 @@ func (r *Registry) stop(j *job, cause jobs.Cause, reason string) {
 }
 
 // settle records the first terminal outcome; a later one only clears the
-// detached flag of a forced settlement.
+// detached flag of a forced settlement. The order is the spec's: record, trim
+// the ring, append job/settled, release waiters, notify subscribers. It waits
+// for Start to have announced the job, so job/registered and the started
+// event always precede the settlement.
 func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
+	<-j.announced
 	r.mu.Lock()
 	if j.settled != nil {
 		if reported {
@@ -324,6 +362,7 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	h := j.effect
 	r.pruneLocked(j.spec.Owner.Session)
 	r.mu.Unlock()
+	r.journalSettled(j, *v.Settled)
 	close(j.done)
 	if h != nil {
 		go h.Dispose()

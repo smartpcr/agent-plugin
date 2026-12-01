@@ -39,6 +39,11 @@ func (r *ring) append(p []byte) {
 		}
 		off += int64(cut)
 		p = p[cut:]
+		// The kept tail does not start where the held chunks end: drop them
+		// all, so the retained chunks stay contiguous and the cut range is a
+		// gap below start, never a hole inside the window.
+		clear(r.chunks)
+		r.chunks, r.held = r.chunks[:0], 0
 	}
 	if len(p) > 0 {
 		r.chunks = append(r.chunks, chunk{off: off, b: bytes.Clone(p)})
@@ -47,6 +52,8 @@ func (r *ring) append(p []byte) {
 	r.trim(r.budget, r.end)
 	if len(r.chunks) == 0 {
 		r.start = r.end
+	} else {
+		r.start = r.chunks[0].off
 	}
 }
 
