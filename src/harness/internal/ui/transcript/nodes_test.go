@@ -280,11 +280,20 @@ func TestRegistrationDuringRead(t *testing.T) {
 	r.turns(t)
 	s := r.svc(r.st)
 	other := make(chan string, 1)
+	released := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-released:
+		case <-time.After(5 * time.Second):
+			t.Error("goroutine not released: the concurrent page did not return")
+		}
+	})
 	s.beforeRead = func(string) {
 		s.beforeRead = nil
 		ok(s.Define(echo()))
 		started := make(chan struct{})
 		go func() {
+			defer close(released)
 			close(started)
 			p, err := s.Page(bg, ui.Req{}, "s1")
 			if err != nil {
@@ -294,7 +303,14 @@ func TestRegistrationDuringRead(t *testing.T) {
 			other <- p.Main.String()
 		}()
 		<-started
-		time.Sleep(20 * time.Millisecond)
+		// The concurrent page waits for the session this page holds: it cannot
+		// return within the window.
+		select {
+		case h := <-other:
+			t.Errorf("the concurrent page returned while the session was held:\n%s", h)
+			other <- h
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	first := ok(s.Page(bg, ui.Req{}, "s1"))
 	if first.Cursor != 6 || len(ids(first.Main.String())) != 5 {

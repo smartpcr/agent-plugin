@@ -207,7 +207,19 @@ func follow(t *testing.T, url string, header ...string) *reader {
 		t.Fatalf("GET %s: %d %s", url, resp.StatusCode, b)
 	}
 	r := &reader{resp: resp, events: make(chan sse, 4096), beats: make(chan struct{}, 64)}
+	stop, done := make(chan struct{}), make(chan struct{})
+	// Closing the body ends the scan; stop frees a send to a full events channel.
+	t.Cleanup(func() {
+		close(stop)
+		resp.Body.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("goroutine not released: the reader of %s did not end", url)
+		}
+	})
 	go func() {
+		defer close(done)
 		defer close(r.events)
 		sc := bufio.NewScanner(resp.Body)
 		var ev sse
@@ -218,7 +230,11 @@ func follow(t *testing.T, url string, header ...string) *reader {
 			case line == "":
 				if ev.name != "" {
 					ev.data = strings.Join(data, "\n")
-					r.events <- ev
+					select {
+					case r.events <- ev:
+					case <-stop:
+						return
+					}
 				}
 				ev, data = sse{}, nil
 			case strings.HasPrefix(line, ":"):
@@ -488,11 +504,13 @@ func TestWriteTimeoutClosesStuckStream(t *testing.T) {
 
 	var c *stream.Connection
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
 	for c == nil && time.Now().Before(deadline) {
 		if open := stream.Open(h.hub); len(open) == 1 {
 			c = open[0]
 		}
-		time.Sleep(5 * time.Millisecond)
+		<-tick.C
 	}
 	if c == nil {
 		raw.SetReadDeadline(time.Now().Add(time.Second))
