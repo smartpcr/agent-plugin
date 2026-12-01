@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -112,6 +114,13 @@ func TestTerminalProgramSeesItsSizeAndAResize(t *testing.T) {
 	if err := term.Wait(ctx); err != nil {
 		t.Fatalf("probe exited with %v; output:\n%q", err, out.String())
 	}
+	// Exited, not yet closed: input and sizes are refused with the stable error.
+	if _, err := term.Write([]byte("x")); !herr.Has(err, proc.ReasonExited) {
+		t.Fatalf("Write after exit = %v; want %s", err, proc.ReasonExited)
+	}
+	if err := term.Resize(proc.Size{Cols: 90, Rows: 20}); !herr.Has(err, proc.ReasonExited) {
+		t.Fatalf("Resize after exit = %v; want %s", err, proc.ReasonExited)
+	}
 	select {
 	case <-out.done:
 		if !errors.Is(out.err, io.EOF) {
@@ -183,5 +192,43 @@ func TestTerminalRefusals(t *testing.T) {
 	}
 	if _, err := subprocess.StartTerminal(context.Background(), subprocesstest.Spec(t, subprocesstest.RoleExit), proc.Size{}); !herr.Has(err, proc.ReasonBadSize) {
 		t.Errorf("zero size: StartTerminal = %v; want %s", err, proc.ReasonBadSize)
+	}
+}
+
+// A PTY that was closed before the start is refused with subprocess/terminal and
+// nothing starts: the program never runs outside its terminal.
+//
+//dsh:test DH-T-NODEPTY-1
+func TestStartRefusesAClosedTerminal(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	pty, err := proc.Open(proc.Size{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pty.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	spec := markerSpec(t, marker)
+	spec.Terminal = pty
+	p, err := subprocess.Start(context.Background(), spec)
+	if !herr.Has(err, subprocess.ReasonTerminal) || !herr.Has(err, proc.ReasonClosed) || p != nil {
+		if p != nil {
+			_ = p.StopTree(context.Background(), 0)
+		}
+		t.Fatalf("Start with a closed terminal = %v, %v; want %s and %s", p, err, subprocess.ReasonTerminal, proc.ReasonClosed)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the program ran: %s exists (%v)", marker, err)
+	}
+	// The same spec without the terminal does run, so the marker proves a start.
+	spec.Terminal = nil
+	spec.Stdout, spec.Stderr = io.Discard, io.Discard
+	if res, err := subprocess.Run(context.Background(), spec, subprocess.RunOptions{}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("marker program: %+v, %v", res, err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the marker program wrote nothing: %v", err)
 	}
 }

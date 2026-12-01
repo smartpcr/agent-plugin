@@ -3,6 +3,7 @@
 package subprocess
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 
@@ -10,17 +11,31 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 )
 
+// termEnd is the terminal's end a child gets: the tty it opens as its standard
+// streams and controlling terminal.
+type termEnd = *os.File
+
+// terminalEnd takes the PTY's child end. A PTY that was closed, or whose child
+// end was already handed to a program, has none, and the start is refused before
+// anything is created.
+func terminalEnd(t *proc.PTY) (termEnd, error) {
+	tty := t.Child()
+	if tty == nil {
+		return nil, herr.Wrap(ReasonTerminal, herr.New(proc.ReasonClosed, "the terminal is closed or already in use"), "start in a terminal")
+	}
+	return tty, nil
+}
+
 // attachTerminal makes the PTY's child end the program's standard streams and
 // marks the command for a session whose controlling terminal it is; the owner's
 // start keeps the mark (ttyAttr).
-func attachTerminal(cmd *exec.Cmd, t *proc.PTY) {
-	tty := t.Child()
+func attachTerminal(cmd *exec.Cmd, tty termEnd) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 }
 
 // bindTerminal has nothing to do on POSIX: the streams carry the terminal.
-func bindTerminal(treeOwner, *proc.PTY) {}
+func bindTerminal(treeOwner, termEnd) error { return nil }
 
 // ttyAttr is the owner's attributes a for cmd. For a terminal program the new
 // process group becomes a new session (which is also a process group, led by the

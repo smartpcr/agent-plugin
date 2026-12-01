@@ -15,14 +15,15 @@ import (
 
 const termType = "xterm-256color"
 
-func shellSpec(t *testing.T, script string) subprocess.Spec {
+func shellSpec(t *testing.T, script string, args ...string) subprocess.Spec {
 	t.Helper()
 	env := subprocess.Env{"PATH=" + os.Getenv("PATH"), "TERM=" + termType}
 	sh, err := subprocess.Lookup("sh", env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return subprocess.Spec{Argv: []string{sh, "-c", script}, Env: env, Launch: subprocesstest.Launch}
+	argv := append([]string{sh, "-c", script, "sh"}, args...)
+	return subprocess.Spec{Argv: argv, Env: env, Launch: subprocesstest.Launch}
 }
 
 // sizeProbe reports its terminal type and size, then the size after the first
@@ -36,6 +37,11 @@ while :; do sleep 0.05; done`)
 
 func sleeper(t *testing.T) subprocess.Spec {
 	return shellSpec(t, `echo ready; sleep 60 & wait`)
+}
+
+// markerSpec creates the file path when it runs.
+func markerSpec(t *testing.T, path string) subprocess.Spec {
+	return shellSpec(t, `: > "$1"`+"\n", path)
 }
 
 func checkTerminalType(t *testing.T, out *screenLog) {

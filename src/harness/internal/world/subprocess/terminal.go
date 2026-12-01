@@ -3,7 +3,6 @@ package subprocess
 import (
 	"context"
 	"errors"
-	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
@@ -29,9 +28,6 @@ const (
 type Terminal struct {
 	proc *Process
 	pty  *proc.PTY
-
-	closeOnce sync.Once
-	closeErr  error
 }
 
 // StartTerminal allocates a PTY of size, starts spec in it (Spec.Terminal is set
@@ -87,11 +83,38 @@ func (t *Terminal) Pid() int { return t.proc.Pid() }
 // Read reads the program's output bytes; io.EOF after it has gone.
 func (t *Terminal) Read(b []byte) (int, error) { return t.pty.Read(b) }
 
-// Write types b into the terminal.
-func (t *Terminal) Write(b []byte) (int, error) { return t.pty.Write(b) }
+// Write types b into the terminal. Once the direct child has exited it fails
+// with proc/program-exited (DH-LIB-NODEPTY-R4), even before the PTY has heard.
+func (t *Terminal) Write(b []byte) (int, error) {
+	if err := t.exitedRefusal("write to"); err != nil {
+		return 0, err
+	}
+	return t.pty.Write(b)
+}
 
-// Resize sets the terminal's size; the program is told.
-func (t *Terminal) Resize(size proc.Size) error { return t.pty.Resize(size) }
+// Resize sets the terminal's size; the program is told. Once the direct child has
+// exited it fails with proc/program-exited (DH-LIB-NODEPTY-R5).
+func (t *Terminal) Resize(size proc.Size) error {
+	if err := t.exitedRefusal("resize"); err != nil {
+		return err
+	}
+	return t.pty.Resize(size)
+}
+
+// exitedRefusal is proc/program-exited once the direct child has exited. The PTY
+// is hung up by the exit watcher; this closes the window before it runs. A closed
+// PTY gives its own proc/pty-closed.
+func (t *Terminal) exitedRefusal(op string) error {
+	if t.pty.Closed() {
+		return nil
+	}
+	select {
+	case <-t.proc.Exited():
+		return herr.Newf(proc.ReasonExited, "%s a terminal whose program has exited", op)
+	default:
+		return nil
+	}
+}
 
 // ForegroundGroup is the terminal's foreground process group (POSIX only).
 func (t *Terminal) ForegroundGroup() (int, error) { return t.pty.ForegroundGroup() }
@@ -113,12 +136,12 @@ func (t *Terminal) Wait(ctx context.Context) error {
 func (t *Terminal) Signal(sig TermSignal) error { return signalTerminal(t, sig) }
 
 // Close stops the whole tree with the Spec's stop plan, then closes the PTY. Past
-// the settle deadline it returns subprocess/tree-survivors and keeps the PTY, so
-// a later Close retries; once the tree is gone it is idempotent.
+// the settle deadline it returns subprocess/tree-survivors and keeps the PTY; a
+// PTY whose output reader could not be released returns that error. Either way a
+// later Close retries what is left; once both are done it returns nil.
 func (t *Terminal) Close(ctx context.Context) error {
 	if err := t.proc.Stop(ctx, nil); err != nil {
 		return err
 	}
-	t.closeOnce.Do(func() { t.closeErr = t.pty.Close(ctx) })
-	return t.closeErr
+	return t.pty.Close(ctx)
 }

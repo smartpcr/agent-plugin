@@ -37,6 +37,10 @@ const (
 	ReasonUnavailable herr.Reason = "proc/pty-unavailable"
 	// ReasonClosed: the PTY was closed, so it takes no more input or sizes.
 	ReasonClosed herr.Reason = "proc/pty-closed"
+	// ReasonExited: the program has exited (Hangup), so the PTY takes no more
+	// input or sizes; its output can still be read to the end
+	// (DH-LIB-NODEPTY-R4, R5).
+	ReasonExited herr.Reason = "proc/program-exited"
 	// ReasonBadSize: a size outside 1..MaxSide columns or rows.
 	ReasonBadSize herr.Reason = "proc/bad-size"
 	// ReasonUnsupported: the operation does not exist on this system, such as the
@@ -45,7 +49,7 @@ const (
 )
 
 // Reasons lists every reason, for the declaration test.
-var Reasons = []herr.Reason{ReasonUnavailable, ReasonClosed, ReasonBadSize, ReasonUnsupported}
+var Reasons = []herr.Reason{ReasonUnavailable, ReasonClosed, ReasonExited, ReasonBadSize, ReasonUnsupported}
 
 // MaxSide is the largest number of columns or rows a PTY takes: a pseudoconsole's
 // size is a pair of int16.
@@ -91,21 +95,48 @@ func (p *PTY) Size() Size {
 }
 
 // Resize sets the PTY's size; the program sees it at once (SIGWINCH on POSIX, a
-// window-size event on Windows). A closed PTY refuses with proc/pty-closed.
+// window-size event on Windows). A closed PTY refuses with proc/pty-closed, one
+// whose program has exited with proc/program-exited.
 func (p *PTY) Resize(size Size) error {
 	if err := checkSize(size); err != nil {
 		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
-		return herr.New(ReasonClosed, "resize a closed terminal")
+	if err := p.refusal("resize"); err != nil {
+		return err
 	}
 	if err := p.resize(size); err != nil {
 		return err
 	}
 	p.size = size
 	return nil
+}
+
+// Closed reports whether Close has run.
+func (p *PTY) Closed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
+// refusal is the stable error for input or a size once the PTY is closed or its
+// program has exited (Hangup); nil while the program runs. It runs under p.mu.
+func (p *PTY) refusal(op string) error {
+	if p.closed {
+		return herr.Newf(ReasonClosed, "%s a closed terminal", op)
+	}
+	if p.hungUp.Load() {
+		return herr.Newf(ReasonExited, "%s a terminal whose program has exited", op)
+	}
+	return nil
+}
+
+// inputRefusal is refusal for Write, which does not hold p.mu.
+func (p *PTY) inputRefusal() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refusal("write to")
 }
 
 // closeDeadline is when Close gives up waiting: ctx's deadline when it is earlier

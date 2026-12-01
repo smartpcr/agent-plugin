@@ -2,6 +2,7 @@ package subprocess_test
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -34,6 +35,11 @@ $w = $r.WindowSize; "size=$($w.Width)x$($w.Height)"`)
 
 func sleeper(t *testing.T) subprocess.Spec {
 	return shellSpec(t, `"ready"; Start-Sleep -Seconds 60`)
+}
+
+// markerSpec creates the file path when it runs.
+func markerSpec(t *testing.T, path string) subprocess.Spec {
+	return shellSpec(t, `New-Item -ItemType File -Path '`+strings.ReplaceAll(path, "'", "''")+`' | Out-Null`)
 }
 
 // A pseudoconsole has no TERM: the console host speaks VT to the host.

@@ -5,6 +5,7 @@ package proc
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -14,6 +15,7 @@ type PTY struct {
 	mu     sync.Mutex
 	size   Size
 	closed bool
+	hungUp atomic.Bool
 }
 
 func open(Size) (*PTY, error) {

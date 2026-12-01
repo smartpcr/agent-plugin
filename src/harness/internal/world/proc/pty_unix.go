@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/creack/pty"
@@ -22,6 +23,7 @@ type PTY struct {
 	mu     sync.Mutex
 	size   Size
 	closed bool
+	hungUp atomic.Bool // the program has exited: no more input or sizes
 
 	master *os.File
 	tty    *os.File // the child's end; nil once ReleaseChild closed the host's copy
@@ -95,8 +97,12 @@ func (p *PTY) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// Write types b into the terminal.
+// Write types b into the terminal; after Hangup it fails with
+// proc/program-exited, after Close with proc/pty-closed.
 func (p *PTY) Write(b []byte) (int, error) {
+	if err := p.inputRefusal(); err != nil {
+		return 0, err
+	}
 	n, err := p.master.Write(b)
 	if errors.Is(err, os.ErrClosed) {
 		err = herr.New(ReasonClosed, "write to a closed terminal")
@@ -136,9 +142,13 @@ func (p *PTY) control(f func(fd int) error) error {
 	return ferr
 }
 
-// Hangup does nothing on POSIX: the output ends by itself once every holder of
-// the child's end has gone.
-func (p *PTY) Hangup(context.Context) error { return nil }
+// Hangup records that the program has exited, so Write and Resize refuse with
+// proc/program-exited. The output is left alone: it ends by itself once every
+// holder of the child's end has gone.
+func (p *PTY) Hangup(context.Context) error {
+	p.hungUp.Store(true)
+	return nil
+}
 
 // Close releases the master and the child's end; a pending Read returns io.EOF.
 // It does not stop the program: its tree owner does, and a program still holding

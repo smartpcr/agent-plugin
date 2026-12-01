@@ -333,6 +333,14 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 	if err := checkTerminal(spec); err != nil {
 		return nil, err
 	}
+	var term termEnd // the terminal's end the child gets; zero without a Terminal
+	if spec.Terminal != nil {
+		end, err := terminalEnd(spec.Terminal)
+		if err != nil {
+			return nil, err
+		}
+		term = end
+	}
 	var input *inputGate
 	stdin := stdinOf(spec.Stdin)
 	if !spec.Detach {
@@ -359,7 +367,7 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		setCmdLine(cmd, l.cmdLine)
 		addExtra(cmd, spec.Extra)
 		if spec.Terminal != nil {
-			attachTerminal(cmd, spec.Terminal)
+			attachTerminal(cmd, term)
 		}
 		return cmd
 	}
@@ -371,7 +379,10 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		return nil, herr.Wrap(ReasonTreeOwner, err, "create the tree owner")
 	}
 	if spec.Terminal != nil {
-		bindTerminal(owner, spec.Terminal)
+		if err := bindTerminal(owner, term); err != nil {
+			owner.release()
+			return nil, err
+		}
 	}
 	cmd, err := owner.start(build)
 	if err != nil {

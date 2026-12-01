@@ -86,6 +86,36 @@ func TestResizeAndClose(t *testing.T) {
 	}
 }
 
+// After Hangup (the program has exited) input and sizes are refused with the
+// stable proc/program-exited while the output can still be read; after Close the
+// reason is proc/pty-closed.
+//
+//dsh:test DH-T-NODEPTY-3
+func TestHangupRefusesInputAndSizes(t *testing.T) {
+	p := open(t, proc.Size{Cols: 80, Rows: 24})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { _, _ = io.Copy(io.Discard, p) }() // older ConPTY waits for a reader
+	if err := p.Hangup(ctx); err != nil {
+		t.Fatalf("Hangup: %v", err)
+	}
+	if _, err := p.Write([]byte("x")); !herr.Has(err, proc.ReasonExited) {
+		t.Fatalf("Write after Hangup = %v; want %s", err, proc.ReasonExited)
+	}
+	if err := p.Resize(proc.Size{Cols: 100, Rows: 30}); !herr.Has(err, proc.ReasonExited) {
+		t.Fatalf("Resize after Hangup = %v; want %s", err, proc.ReasonExited)
+	}
+	if got := p.Size(); got != (proc.Size{Cols: 80, Rows: 24}) {
+		t.Fatalf("size after a refused resize = %v; want 80x24", got)
+	}
+	if err := p.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Write([]byte("x")); !herr.Has(err, proc.ReasonClosed) {
+		t.Fatalf("Write after Close = %v; want %s", err, proc.ReasonClosed)
+	}
+}
+
 func open(t *testing.T, s proc.Size) *proc.PTY {
 	t.Helper()
 	p, err := proc.Open(s)

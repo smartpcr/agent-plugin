@@ -28,9 +28,15 @@ type PTY struct {
 	in      windows.Handle // the host's write end of the program's input
 	out     windows.Handle // the host's read end of the program's output
 
-	// writing counts Writes in progress, so Close releases in only when none is.
+	// writeMu is held shared by each Write, so Close releases in only when none is.
 	writeMu sync.RWMutex
-	hungUp  atomic.Bool
+	hungUp  atomic.Bool // the console is closing or closed: no more input or sizes
+
+	// closeMu serializes Close; released records that both pipes are gone. A Close
+	// that could not release the reader leaves released false, so the next Close
+	// tries again.
+	closeMu  sync.Mutex
+	released bool
 
 	chunks   chan []byte   // the reader's chunks, handed to Read one at a time
 	taken    chan struct{} // Read took the last chunk
@@ -63,6 +69,13 @@ func open(size Size) (*PTY, error) {
 	go p.readLoop()
 	return p, nil
 }
+
+// closeConsole and cancelIO are the system calls Hangup and Close depend on to end
+// the output; tests replace them to make the reader's release fail.
+var (
+	closeConsole = windows.ClosePseudoConsole
+	cancelIO     = windows.CancelIoEx
+)
 
 func coord(s Size) windows.Coord { return windows.Coord{X: int16(s.Cols), Y: int16(s.Rows)} }
 
@@ -139,25 +152,28 @@ func (p *PTY) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// Write types b into the pseudoconsole.
+// Write types b into the pseudoconsole; after Hangup it fails with
+// proc/program-exited, after Close with proc/pty-closed.
 func (p *PTY) Write(b []byte) (int, error) {
 	p.writeMu.RLock()
 	defer p.writeMu.RUnlock()
-	if p.hungUp.Load() {
-		return 0, herr.New(ReasonClosed, "write to a closed terminal")
+	if err := p.inputRefusal(); err != nil {
+		return 0, err
 	}
 	var n uint32
 	err := windows.WriteFile(p.in, b, &n, nil)
 	if err != nil && p.hungUp.Load() {
-		err = herr.Wrap(ReasonClosed, err, "write to a closed terminal")
+		if rerr := p.inputRefusal(); rerr != nil {
+			err = errors.Join(rerr, err)
+		}
 	}
 	return int(n), err
 }
 
-// resize runs under p.mu.
+// resize runs under p.mu, after refusal.
 func (p *PTY) resize(s Size) error {
 	if p.console == 0 {
-		return herr.New(ReasonClosed, "resize a terminal whose console has closed")
+		return herr.New(ReasonExited, "resize a terminal whose console has closed")
 	}
 	return windows.ResizePseudoConsole(p.console, coord(s))
 }
@@ -184,7 +200,7 @@ func (p *PTY) Hangup(ctx context.Context) error {
 	p.mu.Unlock()
 	closed := make(chan struct{})
 	go func() {
-		windows.ClosePseudoConsole(console)
+		closeConsole(console)
 		close(closed)
 	}()
 	t := time.NewTimer(time.Until(deadline))
@@ -206,7 +222,7 @@ func (p *PTY) awaitOutput(deadline time.Time) error {
 		return nil
 	case <-t.C:
 	}
-	_ = windows.CancelIoEx(p.out, nil)
+	_ = cancelIO(p.out, nil)
 	p.stopReading()
 	select {
 	case <-p.done:
@@ -221,28 +237,38 @@ func (p *PTY) stopReading() { p.stopOnce.Do(func() { close(p.stop) }) }
 // Close hangs the pseudoconsole up if Hangup has not, stops Read (a pending Read
 // returns io.EOF), lets the reader drain to end of stream within the deadline,
 // and releases both pipes. It does not stop the program: its job object does.
+//
+// Close is awaited and repeatable (DH-LIB-NODEPTY-R9): concurrent calls wait for
+// one another, and once both pipes are released it returns nil. When the reader
+// cannot be released by the deadline, the output pipe is kept (closing it under a
+// pending ReadFile could close a reused handle) and the error is returned; the
+// next Close cancels the read again and finishes the release.
 func (p *PTY) Close(ctx context.Context) error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
+	p.closeMu.Lock()
+	defer p.closeMu.Unlock()
+	if p.released {
 		return nil
 	}
+	p.mu.Lock()
 	p.closed = true
 	p.mu.Unlock()
 	p.stopReading()
 	err := p.Hangup(ctx)
-	// A Write blocked on a full input pipe fails once the console host has gone;
-	// cancel it in case the host has not.
-	_ = windows.CancelIoEx(p.in, nil)
-	p.writeMu.Lock()
-	closeHandles(p.in)
-	p.writeMu.Unlock()
+	if p.in != 0 {
+		// A Write blocked on a full input pipe fails once the console host has
+		// gone; cancel it in case the host has not.
+		_ = cancelIO(p.in, nil)
+		p.writeMu.Lock()
+		closeHandles(p.in)
+		p.in = 0
+		p.writeMu.Unlock()
+	}
 	if err != nil {
-		// The reader is still inside ReadFile: closing its handle under it could
-		// close a reused handle, so the pipe is left open and the error says so.
 		return err
 	}
 	<-p.done
 	closeHandles(p.out)
+	p.out = 0
+	p.released = true
 	return nil
 }
