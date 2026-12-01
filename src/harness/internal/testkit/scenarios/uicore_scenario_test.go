@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -17,6 +18,7 @@ import (
 
 	//lint:ignore scenarioimport the C86 operator-step scenarios drive headless Chromium through the browser lane's driver (impl.md Stage 5.1); it reaches no product internals
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // uicoreBound bounds each wait of the UICORE scenarios but the 2 s live bound.
@@ -38,9 +40,9 @@ func uicoreHome(t *testing.T) string {
 	}
 	t.Cleanup(func() {
 		// Windows releases a stopped host's handles on the home shortly after it exits.
-		for i := 0; i < 20 && os.RemoveAll(dir) != nil; i++ {
-			time.Sleep(100 * time.Millisecond)
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = scenario.Poll(ctx, func() bool { return os.RemoveAll(dir) == nil })
+		cancel()
 		if _, err := os.Stat(dir); err == nil {
 			t.Errorf("the home %s survives the test", dir)
 		}
@@ -349,7 +351,7 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 		t.Fatalf("setting the browser offline: %v", err)
 	}
 	until(b, "the offline state", `document.querySelector('#ui-state')?.dataset.state === 'offline'`)
-	time.Sleep(uicore2Offline)
+	hold(t, uicore2Offline)
 	if err := b.SetOffline(false); err != nil {
 		t.Fatalf("setting the browser online: %v", err)
 	}
@@ -707,7 +709,7 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	notSent("after the press")
 	// A settle so a send that is not synchronous with the keydown would still
 	// land inside the watched interval.
-	time.Sleep(1500 * time.Millisecond)
+	hold(t, 1500*time.Millisecond)
 	notSent("just before the rebound chord")
 	press(uicore3Chord)
 	until("the message the rebound chord sent", uicore3Shows(second))

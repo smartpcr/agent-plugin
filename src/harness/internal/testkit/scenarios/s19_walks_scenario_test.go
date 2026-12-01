@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // s19WalkOutEnv names the file TestS19ManualWalks writes its report (s19Walk)
@@ -113,14 +113,13 @@ type s19Refusal struct {
 // The report is written to DSH_S19_WALK_OUT when set. Cleanup: the host stops,
 // the browser closes and the scratch home is removed.
 func TestS19ManualWalks(t *testing.T) {
-	info := browser.Require(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	home := filepath.Join(t.TempDir(), "home")
 	h := startDshOnTerminal(t, []string{"DSH_HOME=" + home}, dshBinary(t), "--home", home, "--layer", writeLayer(t, s19NoOpen), "web")
 	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
 	c := storageSignIn(t, ctx, storageLaunchLink(t, h, 2*time.Minute))
-	walk := s19Walk{Browser: info.Version}
+	var walk s19Walk
 
 	dir := filepath.Join(t.TempDir(), "workspace")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -164,11 +163,7 @@ func TestS19ManualWalks(t *testing.T) {
 	second.close()
 
 	// (1) Chromium: the page's own stream, cut by closing it, resumed by the page.
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatalf("starting Chromium: %v", err)
-	}
-	t.Cleanup(func() { _ = b.Close() })
+	b := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))
 	u, _ := url.Parse(c.origin)
 	for _, ck := range c.http.Jar.Cookies(u) {
 		if err := b.SetCookie(c.origin+"/", ck.Name, ck.Value); err != nil {
@@ -181,9 +176,10 @@ func TestS19ManualWalks(t *testing.T) {
 	if err := b.Navigate(c.origin + sessionPath); err != nil {
 		t.Fatalf("Chromium opening the session page: %v", err)
 	}
+	walk.Browser = s19Version(b)
 	var streamURL string
 	s19Await(t, "the page's session stream", func() bool {
-		urls, _ := browser.Eval[[]string](b, `window.__s19.urls`)
+		urls, _ := scenario.Eval[[]string](b, `window.__s19.urls`)
 		for _, x := range urls {
 			if strings.Contains(x, "/live") {
 				streamURL = x
@@ -191,11 +187,18 @@ func TestS19ManualWalks(t *testing.T) {
 		}
 		return streamURL != ""
 	})
-	seen := func() []string { ids, _ := browser.Eval[[]string](b, `window.__s19.ids`); return ids }
+	seen := func() []string { ids, _ := scenario.Eval[[]string](b, `window.__s19.ids`); return ids }
 	prompt()
 	s19Await(t, "Chromium receiving the new events", func() bool { return len(seen()) > 0 })
-	time.Sleep(time.Second)
-	if _, err := browser.Eval[bool](b, `(window.__s19.sources.forEach((s) => s.close()), true)`); err != nil {
+	// The prompt's events have all arrived once a second passes without a new one.
+	count, changed := -1, time.Now()
+	scenario.Until(t, 30*time.Second, func() bool {
+		if n := len(seen()); n != count {
+			count, changed = n, time.Now()
+		}
+		return time.Since(changed) >= time.Second
+	})
+	if _, err := scenario.Eval[bool](b, `(window.__s19.sources.forEach((s) => s.close()), true)`); err != nil {
 		t.Fatalf("cutting the page's stream: %v", err)
 	}
 	cBefore := seen()
@@ -204,7 +207,7 @@ func TestS19ManualWalks(t *testing.T) {
 		Status int      `json:"status"`
 		IDs    []string `json:"ids"`
 	}
-	resumed, err = browser.Eval[struct {
+	resumed, err := scenario.Eval[struct {
 		Status int      `json:"status"`
 		IDs    []string `json:"ids"`
 	}](b, fmt.Sprintf(s19Resume, streamURL, cBefore[len(cBefore)-1]))
@@ -218,7 +221,7 @@ func TestS19ManualWalks(t *testing.T) {
 		Status int    `json:"status"`
 		Body   string `json:"body"`
 	}
-	if forged, err = browser.Eval[struct {
+	if forged, err = scenario.Eval[struct {
 		Status int    `json:"status"`
 		Body   string `json:"body"`
 	}](b, fmt.Sprintf(s19NoToken, sessionPath+"/prompt")); err != nil {
@@ -277,12 +280,28 @@ func s19Code(body string) string {
 
 func s19Await(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for end := time.Now().Add(30 * time.Second); !cond(); time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("no %s within 30s", what)
-		}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if scenario.Poll(ctx, cond) != nil {
+		t.Fatalf("no %s within 30s", what)
 	}
 }
+
+// s19Version is the browser's full version, such as "158.0.8127.37", read from
+// the page (the reduced user agent string carries only the major version, so it
+// is the fallback).
+func s19Version(b *scenario.Browser) string {
+	if v, err := scenario.Eval[string](b, `navigator.userAgentData.getHighEntropyValues(['fullVersionList']).then((d) => (d.fullVersionList.find((x) => /Chrom/.test(x.brand)) || {}).version || '')`); err == nil && v != "" {
+		return v
+	}
+	ua, _ := scenario.Eval[string](b, `navigator.userAgent`)
+	if m := s19UserAgentVersion.FindStringSubmatch(ua); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+var s19UserAgentVersion = regexp.MustCompile(`Chrome/([\d.]+)`)
 
 // s19JSON posts form to path and decodes the 2xx JSON answer into out.
 func s19JSON(t *testing.T, c *storageClient, path string, form url.Values, out any) {
@@ -348,7 +367,18 @@ func s19Follow(t *testing.T, c *storageClient, path, lastID string) *s19Stream {
 		t.Fatalf("GET %s: %d %s", path, resp.StatusCode, b)
 	}
 	s := &s19Stream{resp: resp, events: make(chan [2]string, 256)}
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		resp.Body.Close()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("the event stream reader was not released")
+		}
+	})
 	go func() {
+		defer close(done)
 		defer close(s.events)
 		sc := bufio.NewScanner(resp.Body)
 		var name, id string
@@ -356,7 +386,11 @@ func s19Follow(t *testing.T, c *storageClient, path, lastID string) *s19Stream {
 			switch l := sc.Text(); {
 			case l == "":
 				if name != "" {
-					s.events <- [2]string{name, id}
+					select {
+					case s.events <- [2]string{name, id}:
+					case <-stop:
+						return
+					}
 				}
 				name, id = "", ""
 			case strings.HasPrefix(l, "event: "):

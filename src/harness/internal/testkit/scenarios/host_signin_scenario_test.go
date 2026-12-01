@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -217,8 +218,13 @@ func startOtherOrigin(t *testing.T, target string) *otherOrigin {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(closing(ln))
 	return serveOtherOrigin(t, ln, "http://"+ln.Addr().String(), crossPage{action: target + "/", fetch: target + "/"})
 }
+
+// closing is a cleanup that closes c, bound to c's value now, so a variable
+// reassigned later still has each of its values closed.
+func closing(c io.Closer) func() { return func() { _ = c.Close() } }
 
 // crossPage is what a page of another origin does to the host: its form posts
 // to action, its script fetches fetch with credentials and, when socket is not

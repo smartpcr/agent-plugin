@@ -25,7 +25,7 @@ const (
 // Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
-	"human2-sdk", "human2-web", "human2-log", "human6-log"}
+	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log"}
 
 type multi []string
 
@@ -46,6 +46,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	verb := args[0]
 	if verb == "fs3-edit" {
 		return editMain(args[1:], stderr)
+	}
+	if verb == "human2-classify" {
+		return human2ClassifyMain(args[1:], stdout, stderr)
 	}
 	if verb == "human6-log" {
 		return human6Main(args[1:], stdout, stderr)

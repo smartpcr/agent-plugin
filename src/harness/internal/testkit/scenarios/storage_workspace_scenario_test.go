@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -262,14 +263,15 @@ func storageVisibleWithin(within, every time.Duration, list func(left time.Durat
 		if last = got; ok(got) {
 			return got, nil
 		}
-		time.Sleep(min(every, max(time.Until(deadline), 0)))
+		<-time.After(min(every, max(time.Until(deadline), 0)))
 	}
 }
 
 // TestStorageVisibleWithinRejectsLateListing: a registry listing seen only after
 // the visibility bound fails it -- the slow listing that pollUntil, which
 // checks its condition once more after its timer, would pass -- and each
-// listing is given no more than the time left. It starts no dsh.
+// listing is given no more than the time left. It starts no dsh; each case runs
+// on synctest's virtual clock, so the listings' delays take no real time.
 func TestStorageVisibleWithinRejectsLateListing(t *testing.T) {
 	const within = 300 * time.Millisecond
 	want := storageListing{Workspaces: []string{"w1"}}
@@ -287,26 +289,28 @@ func TestStorageVisibleWithinRejectsLateListing(t *testing.T) {
 		{"never seen", []time.Duration{10 * time.Millisecond}, 1 << 30, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			start := time.Now()
-			_, err := storageVisibleWithin(within, 20*time.Millisecond, func(left time.Duration) (storageListing, error) {
-				if left > within {
-					t.Errorf("a listing was given %s, more than the %s bound", left, within)
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				start := time.Now()
+				_, err := storageVisibleWithin(within, 20*time.Millisecond, func(left time.Duration) (storageListing, error) {
+					if left > within {
+						t.Errorf("a listing was given %s, more than the %s bound", left, within)
+					}
+					d := tc.delay[min(calls, len(tc.delay)-1)]
+					calls++
+					<-time.After(d)
+					if calls >= tc.seen {
+						return want, nil
+					}
+					return storageListing{}, nil
+				}, ok)
+				if (err == nil) != tc.pass {
+					t.Fatalf("pass=%v after %d listings, want %v: %v", err == nil, calls, tc.pass, err)
 				}
-				d := tc.delay[min(calls, len(tc.delay)-1)]
-				calls++
-				time.Sleep(d)
-				if calls >= tc.seen {
-					return want, nil
+				if tc.pass && time.Since(start) > within {
+					t.Fatalf("passed after %s, past the %s bound", time.Since(start), within)
 				}
-				return storageListing{}, nil
-			}, ok)
-			if (err == nil) != tc.pass {
-				t.Fatalf("pass=%v after %d listings, want %v: %v", err == nil, calls, tc.pass, err)
-			}
-			if tc.pass && time.Since(start) > within {
-				t.Fatalf("passed after %s, past the %s bound", time.Since(start), within)
-			}
+			})
 		})
 	}
 }
@@ -350,7 +354,7 @@ const storageSurvivorEnv = "DSH_SCENARIO_STORAGE1_SURVIVOR"
 func init() {
 	if tok := os.Getenv(storageSurvivorEnv); tok != "" {
 		fmt.Fprintf(os.Stderr, "dsh web: open http://127.0.0.1:1/%s%s to sign in\n", tokenMark, tok)
-		time.Sleep(10 * time.Minute)
+		<-time.After(10 * time.Minute)
 		os.Exit(0)
 	}
 }
@@ -369,12 +373,10 @@ func TestStorageHostCleanupLogsNoCredential(t *testing.T) {
 	t.Run("survivor", func(st *testing.T) {
 		rec = &storageLogRecorder{TB: st}
 		h := storageHost(st, rec, []string{storageSurvivorEnv + "=" + launch}, self)
-		deadline := time.Now().Add(time.Minute)
-		for !strings.Contains(h.Stderr.String(), launch) {
-			if time.Now().After(deadline) {
-				st.Fatalf("the survivor printed no launch link: %q", storageRedact(h.Stderr.String(), launch))
-			}
-			time.Sleep(20 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(st.Context(), time.Minute)
+		defer cancel()
+		if scenario.Poll(ctx, func() bool { return strings.Contains(h.Stderr.String(), launch) }) != nil {
+			st.Fatalf("the survivor printed no launch link: %q", storageRedact(h.Stderr.String(), launch))
 		}
 		if h.await(0) {
 			st.Fatal("the survivor exited before its test ended")
@@ -435,11 +437,15 @@ func TestStorageClientLogsNoCredential(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
+	t.Cleanup(srv.Close)
 	link := srv.URL + "/" + tokenMark + launch
 	rec := &storageLogRecorder{TB: t}
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
 	run := func(f func()) {
 		done := make(chan struct{})
-		go func() { defer close(done); f() }()
+		running.Add(1)
+		go func() { defer running.Done(); defer close(done); f() }()
 		<-done
 	}
 	var c *storageClient
