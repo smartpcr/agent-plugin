@@ -15,6 +15,11 @@ require (
 	// internal/util/search (DH-D-FS-3: chosen by docs/harness/libs/vscode-ripgrep.md
 	// and picomatch.md); MIT, no dependencies (RM-10), no cgo.
 	github.com/bmatcuk/doublestar/v4 v4.10.4
+	// The POSIX half of the pseudo-terminal in internal/world/proc (DH-D-EXEC-5, C112):
+	// docs/harness/libs/node-pty.md names it the drop-in for the POSIX allocation; the
+	// Windows half is own ConPTY code on golang.org/x/sys/windows. Imported only by
+	// internal/world/proc (archtest M4 rule 1); MIT, no requirements, no cgo (RM-10, F-3).
+	github.com/creack/pty v1.1.24
 	// test-only: DH-D-WEBAPP-6 keyless browser lane (C85)
 	// The DevTools protocol types chromedp v0.24.0 requires, at its pinned version;
 	// imported only by internal/testkit/browser with chromedp (archtest rule 9); MIT.
