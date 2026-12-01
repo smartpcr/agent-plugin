@@ -513,7 +513,10 @@ func (s *live) Flush(ctx context.Context) (Offset, error) {
 // NextRequest builds with the projection the log selects. When the configured
 // projection differs, it first appends session/projection naming it, so the
 // request, rebuilt from its log prefix by any process with any configuration,
-// has the same messages and digest (ADR-SESSION-7).
+// has the same messages and digest (ADR-SESSION-7). Nothing is appended unless
+// this build resolves the configured projection by its id and the request
+// would build: a refused NextRequest leaves the log unchanged, so a bad
+// configuration never makes the session's requests unrebuildable.
 func (s *live) NextRequest() (Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -522,6 +525,15 @@ func (s *live) NextRequest() (Request, error) {
 		want = p.ID()
 	}
 	if want != s.st.Projection() {
+		p, err := resolveProjection(want)
+		if err != nil {
+			return Request{}, err
+		}
+		// Check the build preconditions (header, balanced tool calls, the
+		// projection's shape) before the switch becomes durable.
+		if _, err := surface.BuildWith(s.st, string(s.id), p); err != nil {
+			return Request{}, err
+		}
 		d, err := event.SessionProjection.Draft(event.ProjectionPayload{Name: want.Name, Version: want.Version})
 		if err != nil {
 			return Request{}, err
@@ -535,6 +547,23 @@ func (s *live) NextRequest() (Request, error) {
 		return Request{}, err
 	}
 	return Request{b: b}, nil
+}
+
+// resolveProjection is the projection registered under id, which must carry
+// that id, so what the log records is what every later build resolves.
+func resolveProjection(id surface.ProjectionID) (surface.Projection, error) {
+	p, err := surface.LookupProjection(id)
+	if err != nil {
+		return nil, err
+	}
+	var got surface.ProjectionID
+	if p != nil {
+		got = p.ID()
+	}
+	if got != id {
+		return nil, fmt.Errorf("session: projection %s resolves to %s; refusing to record it", id, got)
+	}
+	return p, nil
 }
 
 func (s *live) RequestFrom(seq event.Seq) (Request, error) {
