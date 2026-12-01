@@ -316,6 +316,7 @@ func (s *shell) declare() *htools.Declaration {
 		Grace:           min(ladder, htools.MaxGrace),
 		BoundsOwnOutput: true,
 		Effects:         []htools.Effect{htools.EffectFiles, htools.EffectProcess, htools.EffectNetwork},
+		HostsScripts:    htools.HostsCall,
 	})
 }
 
@@ -360,9 +361,14 @@ func (s *shell) run(ctx context.Context, in In, run htools.Run) (Result, error) 
 			return Result{}, err
 		}
 	}
+	// The script environment (DSH_TOOL_ENDPOINT, DSH_TOOL_TOKEN) exists only when
+	// a mounted program.mode names this shell for a root call; otherwise the
+	// command runs without it and `dsh tool` exits 4.
+	scriptEnv, _ := run.ScriptEnv()
 	x, err := e.Start(ctx, shellexec.Request{
 		Shell:       s.dialect,
 		Command:     in.Command,
+		Env:         scriptEnv,
 		Dir:         dir,
 		Timeout:     budget(in.Timeout, e.Limits()),
 		Description: in.Description,

@@ -35,6 +35,7 @@ llm.openai-responses      A04   builtin.KeyedConfig       -                     
 llm.replay                A04   replay.Config             -                                                -     all
 llm.runtime               A04   -                         llm.runtime                                      -     all
 permission.presets        A17   permission.Config         permission.presets                               -     all
+program.mode              A11   program.Config            -                                                -     all
 sandbox.local             A10   local.Config              sandbox                                          -     all
 sandbox.policy            A10   policy.Config             sandbox.policy                                   -     all
 session.core              A01   -                         session.core                                     -     all

@@ -53,6 +53,9 @@ type ScriptGrant struct {
 	Agent  agent.Ref
 	View   StepView
 	Log    Log
+	// ForceExclusive are the tools the operator forced exclusive: the endpoint
+	// schedules them as Exclusive across nested calls, as a batch does.
+	ForceExclusive []string
 }
 
 // ScriptLease is one minted token. Env is the script environment that carries

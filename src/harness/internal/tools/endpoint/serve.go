@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -182,7 +183,11 @@ func (e *Endpoint) call(ctx context.Context, l *lease, req scriptwire.Request) s
 	defer cancel(nil)
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	defer stop()
-	release, err := l.schedule(cctx, d.Classify(args))
+	ov := d.Classify(args)
+	if slices.Contains(l.grant.ForceExclusive, req.Name) {
+		ov = tools.Exclusive
+	}
+	release, err := l.schedule(cctx, ov)
 	if err != nil {
 		return scriptwire.Reply{Outcome: scriptwire.Cancelled, Error: &scriptwire.Error{Code: string(tools.CodeAbortedBeforeStart),
 			Tool: req.Name, Message: "cancelled before start: " + err.Error()}}

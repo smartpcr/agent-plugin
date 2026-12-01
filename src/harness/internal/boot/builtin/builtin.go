@@ -41,6 +41,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/program"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -236,6 +237,11 @@ func FS() []catalog.Item {
 // which optional.yml covers until the shipped presets layer carries it.
 func Tool() []catalog.Item { return []catalog.Item{qtool.Item(), jobtools.Item()} }
 
+// Program is the program family's items: the script-calling mode (program.mode,
+// DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a
+// shipped preset does.
+func Program() []catalog.Item { return []catalog.Item{program.Item()} }
+
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
 // `dsh sandbox status` reads.
@@ -290,7 +296,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

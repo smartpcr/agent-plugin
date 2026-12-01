@@ -48,6 +48,31 @@ type CallOptions struct {
 	Attach bool
 }
 
+// Synopsis is the usage text of the tool command line, one form per line; the
+// script-calling prompt contract (internal/program) teaches exactly these.
+const Synopsis = `dsh tool list [--json]
+dsh tool describe <name> [--json]
+dsh tool call <name> [--arg field=value]... [--arg field:=json]... [--args json | --args-file file | --args -] [--text | --envelope | --pick json-pointer [--lines]]
+dsh tool pick <json-pointer> [--file path] [--lines]`
+
+// ExitStatus is one row of the closed exit table.
+type ExitStatus struct {
+	Status  int
+	Meaning string
+}
+
+// Statuses is the closed exit table of `dsh tool` (app-cli.md), in order.
+var Statuses = []ExitStatus{
+	{output.OK, "ok: the result was printed"},
+	{output.Failed, "the tool ran and failed"},
+	{output.Denied, "denied by a check or a person: do not retry it"},
+	{output.Unavailable, "no endpoint or token here, the token was revoked, or the tool is not reachable from a script"},
+	{output.Invalid, "invalid call: unknown tool, bad arguments, or a bad pointer"},
+	{output.Busy, "too many calls in flight: wait, then try again"},
+	{output.Limit, "a bound or a time limit was reached"},
+	{output.Cancelled, "cancelled: the turn or the hosting call ended"},
+}
+
 // codeStatus is app-cli.md's table from error code to status; a code with no row
 // falls back to its outcome's class.
 var codeStatus = map[string]int{

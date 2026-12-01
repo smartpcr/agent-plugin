@@ -230,7 +230,7 @@ Options:
       --envelope             Print the whole reply
       --pick <json-pointer>  Print one value of the result; a string prints raw
       --lines                With --pick: print an array one element per line
-      --attach               Add the result's images to the hosting call
+      --attach               Ask for the result's images; this endpoint refuses it (status 5)
   -h, --help                 Show this help
 
 Examples:

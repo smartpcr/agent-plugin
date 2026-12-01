@@ -233,14 +233,14 @@ func TestListAndDescribe(t *testing.T) {
 }
 
 func TestPointer(t *testing.T) {
-	doc := []byte(`{"a/b":1,"m~n":2,"arr":[10,20],"":3}`)
-	for p, want := range map[string]string{"/a~1b": "1", "/m~0n": "2", "/arr/1": "20", "/": "3"} {
+	doc := []byte(`{"a/b":1,"m~n":2,"arr":[10,20],"":3,"~1":4}`)
+	for p, want := range map[string]string{"/a~1b": "1", "/m~0n": "2", "/arr/1": "20", "/arr/0": "10", "/": "3", "/~01": "4"} {
 		v, err := Select(doc, p)
 		if err != nil || render(v) != want {
 			t.Errorf("%s = %v, %v", p, v, err)
 		}
 	}
-	for _, p := range []string{"/arr/01", "/arr/2", "/arr/-", "/a~1b/x", "nope"} {
+	for _, p := range []string{"/arr/01", "/arr/2", "/arr/-", "/arr/+1", "/arr/-0", "/arr/ 1", "/arr/1e0", "/a~1b/x", "nope", "/m~2n", "/m~", "/a~b"} {
 		if _, err := Select(doc, p); err == nil {
 			t.Errorf("%s: no error", p)
 		}

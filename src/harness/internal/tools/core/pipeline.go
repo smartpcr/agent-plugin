@@ -401,7 +401,8 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	// token of its call; it dies when the body returns or is detached, before
 	// the outer result is appended (DH-ADR-TOOLS-6 items 2 and 6).
 	if d.HostsScripts() != tools.HostsNone && b.Parent == "" && b.Origin != tools.OriginScript && ls.scripts[d.Name()] && ls.host != nil {
-		run = run.WithScripts(ls.host, tools.ScriptGrant{Ctx: ctx, CallID: req.ID, Tool: d.Name(), Agent: ag, View: b.View, Log: b.Log})
+		run = run.WithScripts(ls.host, tools.ScriptGrant{Ctx: ctx, CallID: req.ID, Tool: d.Name(), Agent: ag, View: b.View, Log: b.Log,
+			ForceExclusive: slices.Clone(r.cfg.ForceExclusive)})
 	}
 	return prepared{call: call, run: func() ended {
 		defer run.RevokeScriptEnv()

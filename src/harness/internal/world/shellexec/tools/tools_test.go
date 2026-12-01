@@ -758,3 +758,74 @@ func TestRealOwnerRungOnTheGateHost(t *testing.T) {
 		}
 	}
 }
+
+type fakeLease struct{ revoked *atomic.Int32 }
+
+func (fakeLease) Env() []string {
+	return []string{"DSH_TOOL_ENDPOINT=/run/dsh/ep.sock", "DSH_TOOL_TOKEN=tok-under-test"}
+}
+func (l fakeLease) Revoke() { l.revoked.Add(1) }
+
+type fakeHost struct{ opened, revoked atomic.Int32 }
+
+func (h *fakeHost) Open(htools.ScriptGrant) (htools.ScriptLease, error) {
+	h.opened.Add(1)
+	return fakeLease{&h.revoked}, nil
+}
+func (*fakeHost) Limits() htools.ScriptLimits { return htools.ScriptLimits{} }
+func (*fakeHost) Dir() string                 { return "/run/dsh" }
+
+// TestShellHandsScriptEnvironment (DH-D-PTC-1, DH-D-TOOLS-4): a shell is a
+// hosting tool; when script calling is allowed for it, its command's
+// environment carries exactly the call's DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN,
+// and the token is revoked when the call ends. Not allowed, neither is set.
+func TestShellHandsScriptEnvironment(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []bool{true, false} {
+		tree := &fakeTree{}
+		e, err := bash.New(bash.Config{Path: exe}, shellexec.LocalHost(os.Environ()),
+			shellexec.Options{Sandbox: localSandbox(t), Env: builder(), Start: tree.start})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := shellexec.NewRegistry()
+		if _, err := reg.Register(e); err != nil {
+			t.Fatal(err)
+		}
+		host := &fakeHost{}
+		r := newRigMounted(t, reg, sandbox.DangerFullAccess, func(root *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
+			if _, err := shelltools.Mount(root, svc, deps, shelltools.OneShotConfig{}); err != nil {
+				return err
+			}
+			if _, err := svc.SetScriptHost(root, "test", host); err != nil {
+				return err
+			}
+			if allow {
+				_, err := svc.AllowScriptCalls(root, shelltools.BashName)
+				return err
+			}
+			return nil
+		})
+		got, _ := r.run(shelltools.BashName, map[string]any{"command": "echo hi"})
+		if got.IsError {
+			t.Fatalf("allow=%v: %s", allow, got.Text)
+		}
+		if len(tree.specs) != 1 {
+			t.Fatalf("allow=%v: %d specs", allow, len(tree.specs))
+		}
+		env := tree.specs[0].Env
+		ep, tok := env.Get("DSH_TOOL_ENDPOINT"), env.Get("DSH_TOOL_TOKEN")
+		if allow && (ep != "/run/dsh/ep.sock" || tok != "tok-under-test" || host.opened.Load() != 1 || host.revoked.Load() != 1) {
+			t.Errorf("allowed: endpoint %q token %q opened %d revoked %d", ep, tok, host.opened.Load(), host.revoked.Load())
+		}
+		if !allow && (env.Has("DSH_TOOL_ENDPOINT") || env.Has("DSH_TOOL_TOKEN") || host.opened.Load() != 0) {
+			t.Errorf("not allowed: endpoint %q token %q opened %d", ep, tok, host.opened.Load())
+		}
+		if strings.Contains(got.Text, "tok-under-test") {
+			t.Error("the result's text carries the token")
+		}
+	}
+}

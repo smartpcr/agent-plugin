@@ -28,7 +28,10 @@ func Select(doc []byte, pointer string) (any, error) {
 	}
 	at := ""
 	for _, tok := range strings.Split(pointer[1:], "/") {
-		tok = strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		tok, ok := unescape(tok)
+		if !ok {
+			return nil, fmt.Errorf("%q is not a JSON pointer: ~ must be followed by 0 or 1", pointer)
+		}
 		at += "/" + tok
 		switch c := v.(type) {
 		case map[string]any:
@@ -39,7 +42,7 @@ func Select(doc []byte, pointer string) (any, error) {
 			v = next
 		case []any:
 			i, err := strconv.Atoi(tok)
-			if err != nil || i < 0 || i >= len(c) || (len(tok) > 1 && tok[0] == '0') {
+			if !isIndex(tok) || err != nil || i >= len(c) {
 				return nil, fmt.Errorf("no element at %s", at)
 			}
 			v = c[i]
@@ -48,4 +51,38 @@ func Select(doc []byte, pointer string) (any, error) {
 		}
 	}
 	return v, nil
+}
+
+// isIndex reports whether tok is RFC 6901's array-index: 0, or digits without a
+// leading zero; no sign.
+func isIndex(tok string) bool {
+	if tok == "" || (len(tok) > 1 && tok[0] == '0') {
+		return false
+	}
+	for _, r := range tok {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// unescape decodes ~1 to / and ~0 to ~; any other ~ is malformed.
+func unescape(tok string) (string, bool) {
+	if !strings.Contains(tok, "~") {
+		return tok, true
+	}
+	var b strings.Builder
+	for i := 0; i < len(tok); i++ {
+		if tok[i] != '~' {
+			b.WriteByte(tok[i])
+			continue
+		}
+		if i+1 >= len(tok) || (tok[i+1] != '0' && tok[i+1] != '1') {
+			return "", false
+		}
+		b.WriteByte(map[byte]byte{'0': '~', '1': '/'}[tok[i+1]])
+		i++
+	}
+	return b.String(), true
 }

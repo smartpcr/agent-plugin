@@ -87,6 +87,11 @@ type env struct {
 }
 
 func newEnv(t *testing.T, cfg endpoint.Config, allow bool, extra ...*tools.Declaration) *env {
+	return newEnvWith(t, cfg, core.Config{}, allow, extra...)
+}
+
+// newEnvWith is newEnv over a registry configured by rc.
+func newEnvWith(t *testing.T, cfg endpoint.Config, rc core.Config, allow bool, extra ...*tools.Declaration) *env {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -102,7 +107,15 @@ func newEnv(t *testing.T, cfg endpoint.Config, allow bool, extra ...*tools.Decla
 		}
 	}
 	use(scope.Component, cordis.None{})
-	use(core.Component, cordis.None{})
+	use(cordis.Define(core.Name, func(ctx *cordis.Context, _ cordis.None) error {
+		tab, err := scope.TableKey.Get(ctx)
+		if err != nil {
+			return err
+		}
+		tab.Declare(tools.Key.Name(), scope.Layered)
+		_, err = tools.Key.Provide(ctx, core.NewWith(ctx, tab, rc))
+		return err
+	}, cordis.WithInject(scope.TableKey.Name())), cordis.None{})
 	use(endpoint.Component, cfg)
 	e := &env{root: root, scripts: map[string]func(tools.Run) (string, error){}}
 	g, err := root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) error {
@@ -451,6 +464,51 @@ func TestNestedSchedulerKeepsConflicts(t *testing.T) {
 	})
 	if len(tr.violation) > 0 {
 		t.Fatal(strings.Join(tr.violation, "; "))
+	}
+}
+
+// A tool the operator forced exclusive stays exclusive across nested calls,
+// although each nested call is its own one-call batch.
+func TestNestedForcedExclusive(t *testing.T) {
+	var mu sync.Mutex
+	active, most := 0, 0
+	free := tools.Define(tools.Spec[readIn, readOut]{Name: "forced", Description: "Declares itself free.",
+		Overlap: func(readIn) tools.Overlap { return tools.Free },
+		Run: func(context.Context, readIn, tools.Run) (readOut, error) {
+			mu.Lock()
+			active++
+			most = max(most, active)
+			mu.Unlock()
+			time.Sleep(40 * time.Millisecond)
+			mu.Lock()
+			active--
+			mu.Unlock()
+			return readOut{}, nil
+		}})
+	e := newEnvWith(t, endpoint.Config{}, core.Config{ForceExclusive: []string{"forced"}}, true, free)
+	e.host(t, &recLog{}, func(run tools.Run) (string, error) {
+		env, err := run.ScriptEnv()
+		if err != nil {
+			return "", err
+		}
+		address, token := envOf(t, env)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodCall,
+					scriptwire.Request{Token: token, Name: "forced", Args: json.RawMessage(`{"path":"a"}`)})
+				if err != nil || r.Outcome != scriptwire.OK {
+					t.Errorf("forced call: %+v %v", r.Error, err)
+				}
+			}()
+		}
+		wg.Wait()
+		return "", nil
+	})
+	if most != 1 {
+		t.Errorf("%d forced-exclusive nested calls ran together", most)
 	}
 }
 

@@ -30,7 +30,7 @@ func toolCommand() *command {
 						{Name: "envelope", Kind: cmdline.Bool, Help: "Print the whole reply"},
 						{Name: "pick", Kind: cmdline.String, Value: "json-pointer", Help: "Print one value of the result; a string prints raw"},
 						{Name: "lines", Kind: cmdline.Bool, Help: "With --pick: print an array one element per line"},
-						{Name: "attach", Kind: cmdline.Bool, Help: "Add the result's images to the hosting call"},
+						{Name: "attach", Kind: cmdline.Bool, Help: "Ask for the result's images; this endpoint refuses it (status 5)"},
 					},
 					Rules: []cmdline.Rule{{Kind: cmdline.OneOf, Names: []string{"args", "args-file"}},
 						{Kind: cmdline.OneOf, Names: []string{"text", "envelope", "pick"}}},
