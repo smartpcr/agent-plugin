@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"time"
@@ -204,8 +205,12 @@ func (e *Endpoint) call(ctx context.Context, l *lease, req scriptwire.Request) s
 			Error: &scriptwire.Error{Code: string(tools.CodeEndpointUnavailable), Tool: req.Name, Call: id, Message: msg}}
 	}
 	reply := e.reply(br.Results[0], id)
+	code := br.Results[0].Code
+	if code == "" && reply.Error != nil {
+		code = tools.Code(reply.Error.Code)
+	}
 	draft, err := tools.EndpointCallType.Draft(tools.EndpointCall{CallID: id, Parent: l.grant.CallID, Tool: req.Name,
-		Outcome: string(reply.Outcome), Code: br.Results[0].Code})
+		Outcome: string(reply.Outcome), Code: code})
 	if err == nil {
 		_, err = l.grant.Log.Append(context.WithoutCancel(cctx), draft)
 	}
@@ -229,7 +234,13 @@ func (e *Endpoint) reply(r tools.Result, id string) scriptwire.Reply {
 		switch {
 		case err != nil:
 		case len(v) > e.cfg.MaxNestedValueBytes:
-			out.Truncated = true
+			// A shortened result must be visible (DH-ADR-TOOLS-4): a script asking
+			// for the typed value must not silently get the text as a string, so the
+			// reply is a limit naming the bound; Text stays for --envelope readers.
+			out.Outcome, out.Truncated = scriptwire.Limit, true
+			out.Error = &scriptwire.Error{Code: string(tools.CodeLimit), Tool: r.Name, Call: id,
+				Message: fmt.Sprintf("value truncated at maxNestedValueBytes: the typed value is %d bytes, over the %d-byte bound",
+					len(v), e.cfg.MaxNestedValueBytes)}
 		default:
 			out.Value = v
 		}
