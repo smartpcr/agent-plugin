@@ -475,7 +475,22 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 		req.Header.Set("Accept", "text/event-stream")
 		done := make(chan struct{})
 		go func() { defer close(done); h.routes.ServeHTTP(rec, req) }()
-		t.Cleanup(func() { cancel(); <-done })
+		// joined reports whether ServeHTTP returned within 5 s of (virtual) time
+		// after cancel; the bubble only advances it once everything else blocks.
+		joined := func() bool {
+			select {
+			case <-done:
+				return true
+			case <-time.After(5 * time.Second):
+				return false
+			}
+		}
+		t.Cleanup(func() {
+			cancel()
+			if !joined() {
+				t.Error("goroutine not released: ServeHTTP did not return after cancel")
+			}
+		})
 		clock.Settle()
 		start := time.Now()
 		frames, end, text := replay()
@@ -497,7 +512,9 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 			t.Fatalf("observed until %v, want %v", time.Since(start), horizon.Sub(start))
 		}
 		cancel()
-		<-done
+		if !joined() {
+			t.Fatal("goroutine not released: ServeHTTP did not return after cancel")
+		}
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body)
 		}
