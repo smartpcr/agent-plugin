@@ -39,6 +39,8 @@ type cpState struct {
 	Changes  []cpChange  `json:"changes,omitempty"`
 	Replaced bool        `json:"replaced,omitempty"`
 	Brackets Brackets    `json:"brackets"`
+	// Projection is the selected message projection; absent is the identity.
+	Projection *ProjectionID `json:"projection,omitempty"`
 }
 
 // Checkpoint is the folds' structure as of Len()-1, as canonical JSON.
@@ -51,6 +53,10 @@ func (s *State) Checkpoint() (string, error) {
 	if s.hasHead {
 		h := s.header.Seq
 		cp.Header = &h
+	}
+	if !s.proj.IsZero() {
+		p := s.proj
+		cp.Projection = &p
 	}
 	for _, ch := range s.tools.changes {
 		c := cpChange{Seq: ch.seq, Header: ch.header, Removed: slices.Clone(ch.removed)}
@@ -80,6 +86,9 @@ func Restore(ctx context.Context, reg *event.Registry, version int, state string
 	}
 	s := NewState(reg)
 	s.len, s.lastTime, s.br = cp.Len, cp.LastTime, cp.Brackets.clone()
+	if cp.Projection != nil {
+		s.proj = *cp.Projection
+	}
 
 	seqs := make([]event.Seq, 0, len(cp.Nodes)+len(cp.Series)+1)
 	for _, n := range cp.Nodes {

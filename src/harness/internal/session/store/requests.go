@@ -62,6 +62,10 @@ type Requests interface {
 	// Requests is session's rows in state (every state when empty), in filing
 	// order.
 	Requests(ctx context.Context, session string, state RequestState) ([]Request, error)
+	// Request is the row filed under id, of any session; session/not-found
+	// when there is none or its session was deleted. A retried filing reads
+	// its first outcome here.
+	Request(ctx context.Context, id string) (Request, error)
 	// SettleRequest moves a pending row to refused or expired with a reason.
 	SettleRequest(ctx context.Context, id string, state RequestState, reason string) error
 }

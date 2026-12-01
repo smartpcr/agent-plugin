@@ -32,6 +32,9 @@ type live struct {
 	header Header
 	key    scope.Key
 	w      store.Writer
+	// drainMu serializes applyRequests between the drain loop and
+	// RecordLogOnly so each pending request is attempted once at a time.
+	drainMu sync.Mutex
 
 	mu      sync.Mutex // the append lock
 	st      *surface.State
@@ -507,10 +510,27 @@ func (s *live) Flush(ctx context.Context) (Offset, error) {
 	return s.Durable(), nil
 }
 
+// NextRequest builds with the projection the log selects. When the configured
+// projection differs, it first appends session/projection naming it, so the
+// request, rebuilt from its log prefix by any process with any configuration,
+// has the same messages and digest (ADR-SESSION-7).
 func (s *live) NextRequest() (Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b, err := surface.BuildWith(s.st, string(s.id), s.svc.cfg.Projection)
+	var want surface.ProjectionID
+	if p := s.svc.cfg.Projection; p != nil {
+		want = p.ID()
+	}
+	if want != s.st.Projection() {
+		d, err := event.SessionProjection.Draft(event.ProjectionPayload{Name: want.Name, Version: want.Version})
+		if err != nil {
+			return Request{}, err
+		}
+		if _, err := s.appendLocked(context.Background(), []event.Draft{d}, true, false); err != nil {
+			return Request{}, err
+		}
+	}
+	b, err := surface.Build(s.st, string(s.id))
 	if err != nil {
 		return Request{}, err
 	}

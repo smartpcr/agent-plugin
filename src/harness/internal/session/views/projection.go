@@ -50,6 +50,14 @@ func (m messages) Project(h surface.History) ([]vocab.Message, error) {
 	return m.fn(in)
 }
 
+func init() {
+	for v := MessagesV1; v <= MessagesLatest; v++ {
+		if err := surface.RegisterProjection(must(MessageProjection(v))); err != nil {
+			panic(err)
+		}
+	}
+}
+
 // MessageProjection is version v of the message projection.
 func MessageProjection(v int) (surface.Projection, error) {
 	switch v {

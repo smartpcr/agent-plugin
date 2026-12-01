@@ -72,6 +72,32 @@ func testRequests(t *testing.T, s store.Store) {
 	if got := requests(t, rq, store.RequestApplied); len(got) != 2 || got[1].ID != "r2" || got[1].Seq != 4 {
 		t.Fatalf("applied requests = %+v", got)
 	}
+	if r, err := rq.Request(bg, "r2"); err != nil || r.Session != "s1" || r.State != store.RequestApplied || r.Seq != 4 || len(r.Records) != 2 {
+		t.Fatalf("Request(r2) = %+v, %v", r, err)
+	}
+	_, err = rq.Request(bg, "zz")
+	wantErr(t, "an unknown request", err, store.ErrNotFound)
+
+	// A deleted session's rows go with it: a session created again under its
+	// id sees none of them, and the id can be filed again.
+	w2 := create(t, s, "s2", calls(t, 0, 1)...)
+	if err := rq.FileRequest(bg, store.Request{ID: "q1", Session: "s2", Records: calls(t, 0, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	closeOK(t, w2)
+	if err := s.Delete(bg, "s2", store.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = rq.Request(bg, "q1")
+	wantErr(t, "a deleted session's request", err, store.ErrNotFound)
+	w2 = create(t, s, "s2", calls(t, 0, 1)...)
+	defer closeOK(t, w2)
+	if got, err := rq.Requests(bg, "s2", ""); err != nil || len(got) != 0 {
+		t.Fatalf("the recreated session has requests %+v, %v", got, err)
+	}
+	if err := rq.FileRequest(bg, store.Request{ID: "q1", Session: "s2", Records: calls(t, 0, 1)}); err != nil {
+		t.Fatalf("filing q1 again after its session was deleted: %v", err)
+	}
 }
 
 func requests(t *testing.T, rq store.Requests, state store.RequestState) []store.Request {

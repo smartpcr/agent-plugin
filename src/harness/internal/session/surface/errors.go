@@ -21,11 +21,14 @@ import (
 
 // The codes this package raises; invalid-event and invalid-surface are event's.
 const (
-	CodeUnbalanced  event.Code = "session/unbalanced"
-	CodeNoHeader    event.Code = "session/no-header"
-	CodeNoBuilder   event.Code = "session/no-builder"
-	CodeBrokenStore event.Code = "session/broken-store"
-	CodeCheckpoint  event.Code = "session/checkpoint-version"
+	CodeUnbalanced event.Code = "session/unbalanced"
+	CodeNoHeader   event.Code = "session/no-header"
+	CodeNoBuilder  event.Code = "session/no-builder"
+	// CodeUnknownProjection is a log selecting a projection this build has
+	// not registered.
+	CodeUnknownProjection event.Code = "session/unknown-projection"
+	CodeBrokenStore       event.Code = "session/broken-store"
+	CodeCheckpoint        event.Code = "session/checkpoint-version"
 )
 
 // Sentinels for errors.Is.

@@ -265,14 +265,17 @@ CREATE TABLE IF NOT EXISTS transcript_fold (
 	// one row per change a non-holder filed, when and by whom, its drafts, its
 	// state, the seq it was applied at, why it was refused or expired and when
 	// it settled, and the (session, state) index the holder scans. Filing order
-	// is the rowid. Layout 1's requests table had none of the settlement
-	// columns and no build ever wrote it; it is left as it is rather than
-	// altered or dropped. Additive, and IF NOT EXISTS keeps the step idempotent
-	// on a home whose layout number was lowered by hand.
+	// is the rowid. session is the sessions row's uid, not its id, so a row
+	// can never reach a later session created under a deleted one's id; a
+	// deletion's finish removes the rows with the events. Layout 1's requests
+	// table had none of the settlement columns and no build ever wrote it; it
+	// is left as it is rather than altered or dropped. Additive, and IF NOT
+	// EXISTS keeps the step idempotent on a home whose layout number was
+	// lowered by hand.
 	`
 CREATE TABLE IF NOT EXISTS log_requests (
 	id         TEXT    PRIMARY KEY CHECK (id <> ''),
-	session    TEXT    NOT NULL,
+	session    INTEGER NOT NULL,
 	created_at INTEGER NOT NULL DEFAULT 0,
 	requester  TEXT    NOT NULL DEFAULT '',
 	kind       TEXT    NOT NULL DEFAULT '',

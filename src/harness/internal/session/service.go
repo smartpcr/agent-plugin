@@ -57,8 +57,10 @@ type Config struct {
 	// Folder is A06's fold hook; nil is none.
 	Folder Folder
 	// Projection is the message projection NextRequest builds loop requests
-	// with (DH-D-SESSION-6), recorded on each request; nil sends derived
-	// history as it is. views holds the versioned projections.
+	// with (DH-D-SESSION-6), recorded on each request and, when it changes,
+	// in the log (session/projection) so requests rebuild from the log alone;
+	// nil sends derived history as it is. It must be registered
+	// (surface.RegisterProjection); views registers its versions.
 	Projection surface.Projection
 	// RequestPoll is how often a live session applies log-only changes other
 	// processes queued for it; 0 is DefaultRequestPoll and a negative value

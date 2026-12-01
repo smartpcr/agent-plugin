@@ -321,7 +321,7 @@ func (w *writer) appendLocked(ctx context.Context, b store.Batch) (dropped error
 		} else if n != 1 {
 			return store.Errorf(store.CodeLeaseLost, "session %q changed under the append", w.id)
 		}
-		if err := s.markApplied(ctx, tx, w.id, b.Applies); err != nil {
+		if err := s.markApplied(ctx, tx, w.uid, w.id, b.Applies); err != nil {
 			return err
 		}
 		dropped, err = derivedInSavepoint(ctx, tx, w.uid, b.Checkpoints)

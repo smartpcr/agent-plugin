@@ -3,6 +3,7 @@ package surface
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -99,11 +100,51 @@ func BuildWith(s *State, session string, p Projection) (Built, error) {
 	return b, nil
 }
 
-// RebuildWith is Rebuild for a request built with p.
+// RebuildWith is Rebuild for a request built with p, whatever the log selects.
 func RebuildWith(ctx context.Context, reg *event.Registry, read ReadFunc, session string, asOf event.Seq, p Projection) (Built, error) {
 	s, _, err := ReplayPrefix(ctx, reg, read, asOf)
 	if err != nil {
 		return Built{}, err
 	}
 	return BuildWith(s, session, p)
+}
+
+var projections struct {
+	sync.RWMutex
+	m map[ProjectionID]Projection
+}
+
+// RegisterProjection makes p resolvable by its id, so a log that selects it
+// builds and rebuilds its requests with it. Registering a second projection
+// under a taken id is refused.
+func RegisterProjection(p Projection) error {
+	id := p.ID()
+	if id.Name == "" || id.Version < 1 {
+		return fmt.Errorf("surface: projection %q has no name or a version below 1", id)
+	}
+	projections.Lock()
+	defer projections.Unlock()
+	if _, ok := projections.m[id]; ok {
+		return fmt.Errorf("surface: projection %s is already registered", id)
+	}
+	if projections.m == nil {
+		projections.m = map[ProjectionID]Projection{}
+	}
+	projections.m[id] = p
+	return nil
+}
+
+// LookupProjection is the registered projection id names; the zero id is the
+// identity, nil.
+func LookupProjection(id ProjectionID) (Projection, error) {
+	if id.IsZero() {
+		return nil, nil
+	}
+	projections.RLock()
+	defer projections.RUnlock()
+	p, ok := projections.m[id]
+	if !ok {
+		return nil, errorf(CodeUnknownProjection, "the log selects projection %s, which this build does not have", id)
+	}
+	return p, nil
 }

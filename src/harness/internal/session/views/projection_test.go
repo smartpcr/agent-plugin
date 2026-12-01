@@ -158,10 +158,65 @@ func TestRequestRecordsProjectionVersion(t *testing.T) {
 		t.Fatalf("the rebuilt request's digest %s differs from %s", again.Digest(), req.Digest())
 	}
 	plain := must(surface.Rebuild(bg, event.Default(), read, "s", req.AsOf()))
-	if plain.Digest() == req.Digest() || strings.Contains(plain.Canonical(), `"projection"`) || !plain.Projection().IsZero() {
-		t.Fatalf("an unprojected request records a projection: %s", plain.Canonical())
+	if plain.Digest() != req.Digest() || plain.Projection() != p2.ID() {
+		t.Fatalf("Rebuild from the log alone = %s (%s), want %s", plain.Digest(), plain.Projection(), req.Digest())
 	}
 	if _, err := surface.RebuildWith(bg, event.Default(), read, "s", req.AsOf(), renamer{}); !errors.Is(err, event.ErrInvalidSurface) {
 		t.Fatalf("a projection that changes a role = %v, want session/invalid-surface", err)
+	}
+}
+
+// The projection a request was built with is in the log, not the process: the
+// session reopened by a service configured without a projection rebuilds the
+// old request with its original digest, and its own next request records the
+// change, so both requests rebuild from their prefixes.
+func TestProjectionSelectionSurvivesReopenWithOtherConfig(t *testing.T) {
+	mem := memstore.New()
+	read := func(ctx context.Context, from event.Offset, limit int) ([]event.Record, error) {
+		r, err := mem.OpenRead(ctx, "s")
+		if err != nil {
+			return nil, err
+		}
+		defer r.Close(ctx)
+		return r.Read(ctx, from, limit, store.ReadOptions{WithAux: true})
+	}
+	p2 := must(views.MessageProjection(views.MessagesV2))
+	rootA := cordis.New()
+	defer rootA.Dispose()
+	a := session.NewService(rootA, mem, session.Config{Projection: p2})
+	h := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s"}}))
+	must(h.AppendGroup(bg, projectionLog()))
+	first := must(h.NextRequest())
+	if again := must(h.NextRequest()); again.Digest() != first.Digest() {
+		t.Fatal("an unchanged selection appended to the log")
+	}
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	rootB := cordis.New()
+	defer rootB.Dispose()
+	b := session.NewService(rootB, mem, session.Config{})
+	h, _, err := b.Open(bg, nil, "s", session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(bg)
+	if re := must(surface.Rebuild(bg, event.Default(), read, "s", first.AsOf())); re.Digest() != first.Digest() || re.Projection() != p2.ID() {
+		t.Fatalf("after reopening without a projection, the v2 request rebuilds as %s (%s), want %s", re.Digest(), re.Projection(), first.Digest())
+	}
+	second := must(h.NextRequest())
+
+	if _, err := h.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+	if !second.Projection().IsZero() || second.AsOf() <= first.AsOf() {
+		t.Fatalf("the identity request = %s at %d", second.Projection(), second.AsOf())
+	}
+	if re := must(surface.Rebuild(bg, event.Default(), read, "s", second.AsOf())); re.Digest() != second.Digest() {
+		t.Fatalf("the identity request rebuilds as %s, want %s", re.Digest(), second.Digest())
+	}
+	if _, err := surface.LookupProjection(surface.ProjectionID{Name: "nope", Version: 1}); !errors.Is(err, &event.Error{Code: surface.CodeUnknownProjection}) {
+		t.Fatalf("an unregistered projection = %v", err)
 	}
 }

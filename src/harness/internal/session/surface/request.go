@@ -161,20 +161,15 @@ func (b *Built) seal() error {
 }
 
 // Build is the loop request of s: the header in force, the derived history and
-// the tool history, as of s.Len()-1. It is refused before any request/header and
-// while a tool call is unanswered.
+// the tool history, as of s.Len()-1, with the messages projected by the
+// projection the log selects (session/projection). It is refused before any
+// request/header and while a tool call is unanswered.
 func Build(s *State, session string) (Built, error) {
-	b, err := build(s, session)
+	p, err := LookupProjection(s.Projection())
 	if err != nil {
 		return Built{}, err
 	}
-	for _, n := range s.hist.nodes {
-		b.messages = append(b.messages, n.msg)
-	}
-	if err := b.seal(); err != nil {
-		return Built{}, err
-	}
-	return b, nil
+	return BuildWith(s, session, p)
 }
 
 // build is a loop request of s without its messages, unsealed.

@@ -75,6 +75,21 @@ func (s *Store) Requests(ctx context.Context, session string, state store.Reques
 	return out, nil
 }
 
+// Request implements store.Requests.
+func (s *Store) Request(ctx context.Context, id string) (store.Request, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Request{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ss := range s.sessions {
+		if r := ss.request(id); r != nil && !ss.deleted {
+			return cloneRequest(*r), nil
+		}
+	}
+	return store.Request{}, store.Errorf(store.CodeNotFound, "request %q", id)
+}
+
 // SettleRequest implements store.Requests.
 func (s *Store) SettleRequest(ctx context.Context, id string, state store.RequestState, reason string) error {
 	if err := ctx.Err(); err != nil {

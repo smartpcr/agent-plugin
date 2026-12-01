@@ -98,8 +98,10 @@ func TestRecordLogOnlyRoutes(t *testing.T) {
 	if !errors.Is(err, session.ErrHeldElsewhere) || out.Route != session.LogOnlyHeldElsewhere || out.Holder == nil {
 		t.Fatalf("a non-queueable change while held = %+v, %v", out, err)
 	}
-	if reqs := must(e.st.(store.Requests).Requests(bg, string(h.ID()), "")); len(reqs) != 0 {
-		t.Fatalf("a held-elsewhere refusal filed %d requests", len(reqs))
+	for _, r := range must(e.st.(store.Requests).Requests(bg, string(h.ID()), "")) {
+		if r.Kind == noteType.Name() {
+			t.Fatalf("a held-elsewhere refusal filed request %+v", r)
+		}
 	}
 }
 
@@ -174,5 +176,81 @@ func TestLogOnlyQueuedChangesAppliedExactlyOnce(t *testing.T) {
 		if r.State != store.RequestApplied || recs[r.Seq].Type != feedbackType.Name() || must(feedbackType.Decode(recs[r.Seq])).N != i+1 {
 			t.Fatalf("row %d is %+v", i, r)
 		}
+	}
+}
+
+// Scenario: a retried request returns the first result. R is queued while A
+// holds S, A applies it and closes; B's retry of R on the now-free S returns
+// the first application and appends nothing.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyRetryReturnsFirstResultAcrossRoutes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), stA, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	b := session.NewService(newRoot(t), stB, session.Config{})
+
+	first, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"})
+	if err != nil || first.Route != session.LogOnlyQueued || first.Request != "R" {
+		t.Fatalf("first submit = %+v, %v; want queued as R", first, err)
+	}
+	// A records its own change: it drains R first, in filing order.
+	own := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{}))
+	if own.Route != session.LogOnlyApplied {
+		t.Fatalf("A's own change = %+v", own)
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	r := must(stB.Request(bg, "R"))
+	if r.State != store.RequestApplied {
+		t.Fatalf("R = %+v, want applied", r)
+	}
+
+	again, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"})
+	if err != nil || again.Route != session.LogOnlyApplied || len(again.Receipts) != 1 || again.Receipts[0].Seq != r.Seq {
+		t.Fatalf("retry = %+v, %v; want the first application at seq %d", again, err, r.Seq)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("the log holds changes %v, want [1 2]", got)
+	}
+	// R names S; filing it against another session is refused.
+	if _, err := b.RecordLogOnly(bg, "T", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R"}); !errors.Is(err, store.ErrExists) {
+		t.Fatalf("R against another session = %v, want session/exists", err)
+	}
+}
+
+// Scenario: a backlog left by a holder that closed is applied before newer
+// changes. R1 is queued while A holds S and A closes without applying it; B
+// then records R2 on the free S: the log holds R1 then R2, both applied.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFreeSessionDrainsBacklogFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	a := session.NewService(newRoot(t), struct{ store.Store }{stA}, session.Config{})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	if out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R1"})); out.Route != session.LogOnlyQueued {
+		t.Fatalf("R1 = %+v, want queued", out)
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 2)}, session.LogOnlyOptions{Request: "R2"}))
+	if out.Route != session.LogOnlyApplied {
+		t.Fatalf("R2 = %+v, want applied", out)
+	}
+	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("the log holds changes %v, want [1 2]", got)
+	}
+	r1, r2 := must(stB.Request(bg, "R1")), must(stB.Request(bg, "R2"))
+	if r1.State != store.RequestApplied || r2.State != store.RequestApplied || r1.Seq >= r2.Seq {
+		t.Fatalf("R1 = %+v, R2 = %+v; want both applied, R1 first", r1, r2)
+	}
+	// A retry of R1 that finds it still pending on a free session applies it.
+	if out := must(b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{Request: "R1"})); out.Route != session.LogOnlyApplied || out.Receipts[0].Seq != r1.Seq {
+		t.Fatalf("R1 retry = %+v", out)
 	}
 }

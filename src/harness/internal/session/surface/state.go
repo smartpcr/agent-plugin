@@ -22,6 +22,7 @@ type State struct {
 	hasHead  bool
 	tools    toolFold
 	br       Brackets
+	proj     ProjectionID
 }
 
 // NewState is the folds of an empty log, judged against reg (nil is
@@ -62,6 +63,10 @@ func (s *State) RequestHeader() (RequestHeader, bool) { return s.header.clone(),
 // ToolHistory is the tool state of the current request series.
 func (s *State) ToolHistory() ToolHistory { return s.tools.history() }
 
+// Projection is the message projection the log selects for its requests,
+// zero for the identity.
+func (s *State) Projection() ProjectionID { return s.proj }
+
 // Open is the brackets.
 func (s *State) Open() Brackets { return s.br.clone() }
 
@@ -88,6 +93,7 @@ type Plan struct {
 	tools    []vocab.ToolSchema
 	update   *change
 	brackets *Brackets
+	proj     *ProjectionID
 }
 
 // Plan judges rec as the next record. byCore admits reserved types and the
@@ -128,6 +134,11 @@ func (s *State) Plan(rec event.Record, byCore bool) (Plan, error) {
 		err = planBracket(&p, rec, event.ToolCall, func(v event.ToolCallPayload) (Brackets, error) { return s.br.planToolCall(rec, v) })
 	case event.RequestHeader.Name():
 		err = s.planHeader(&p, rec)
+	case event.SessionProjection.Name():
+		var v event.ProjectionPayload
+		if v, err = event.SessionProjection.Decode(rec); err == nil {
+			p.proj = &ProjectionID{Name: v.Name, Version: v.Version}
+		}
 	case ApprovalAskedType, ApprovalDecidedType:
 		if b, ok := s.br.planApproval(rec); ok {
 			p.brackets = &b
@@ -320,6 +331,9 @@ func (s *State) Apply(p Plan) {
 	}
 	if p.brackets != nil {
 		s.br = *p.brackets
+	}
+	if p.proj != nil {
+		s.proj = *p.proj
 	}
 	s.len, s.lastTime = p.seq+1, p.time
 }

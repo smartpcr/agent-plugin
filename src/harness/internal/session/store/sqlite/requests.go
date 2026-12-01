@@ -33,7 +33,8 @@ func (s *Store) FileRequest(ctx context.Context, r store.Request) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	return s.writeLocked(ctx, func(tx *sql.Tx) error {
-		if _, err := liveByID(ctx, tx, r.Session); err != nil {
+		row, err := liveByID(ctx, tx, r.Session)
+		if err != nil {
 			return err
 		}
 		var n int
@@ -43,10 +44,33 @@ func (s *Store) FileRequest(ctx context.Context, r store.Request) error {
 		if n > 0 {
 			return store.Errorf(store.CodeExists, "request %q was already filed", r.ID)
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO log_requests (id, session, kind, drafts, state, created_at, requester)
-			VALUES (?, ?, ?, ?, 'pending', ?, ?)`, r.ID, r.Session, r.Kind, string(drafts), created.UnixNano(), r.Requester)
+		_, err = tx.ExecContext(ctx, `INSERT INTO log_requests (id, session, kind, drafts, state, created_at, requester)
+			VALUES (?, ?, ?, ?, 'pending', ?, ?)`, r.ID, row.uid, r.Kind, string(drafts), created.UnixNano(), r.Requester)
 		return err
 	})
+}
+
+const requestCols = `r.id, s.id, r.kind, r.requester, r.created_at, r.drafts, r.state, r.seq, r.error, r.settled_at`
+
+func scanRequest(sc interface{ Scan(...any) error }) (store.Request, error) {
+	var r store.Request
+	var created, settled int64
+	var drafts, st string
+	var seq sql.NullInt64
+	if err := sc.Scan(&r.ID, &r.Session, &r.Kind, &r.Requester, &created, &drafts, &st, &seq, &r.Error, &settled); err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal([]byte(drafts), &r.Records); err != nil {
+		return r, fmt.Errorf("request %q: drafts: %w", r.ID, err)
+	}
+	r.State, r.Seq = store.RequestState(st), store.Seq(seq.Int64)
+	if created > 0 {
+		r.CreatedAt = time.Unix(0, created).UTC()
+	}
+	if settled > 0 {
+		r.SettledAt = time.Unix(0, settled).UTC()
+	}
+	return r, nil
 }
 
 // Requests implements store.Requests.
@@ -57,36 +81,42 @@ func (s *Store) Requests(ctx context.Context, session string, state store.Reques
 	var out []store.Request
 	err := s.read(ctx, func(tx *sql.Tx) error {
 		out = nil
-		if _, err := liveByID(ctx, tx, session); err != nil {
+		row, err := liveByID(ctx, tx, session)
+		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id, kind, requester, created_at, drafts, state, seq, error, settled_at
-			FROM log_requests WHERE session = ? AND (? = '' OR state = ?) ORDER BY rowid`, session, string(state), string(state))
+		rows, err := tx.QueryContext(ctx, `SELECT `+requestCols+` FROM log_requests r JOIN sessions s ON s.uid = r.session
+			WHERE r.session = ? AND (? = '' OR r.state = ?) ORDER BY r.rowid`, row.uid, string(state), string(state))
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			r := store.Request{Session: session}
-			var created, settled int64
-			var drafts, st string
-			var seq sql.NullInt64
-			if err := rows.Scan(&r.ID, &r.Kind, &r.Requester, &created, &drafts, &st, &seq, &r.Error, &settled); err != nil {
+			r, err := scanRequest(rows)
+			if err != nil {
 				return err
-			}
-			if err := json.Unmarshal([]byte(drafts), &r.Records); err != nil {
-				return fmt.Errorf("request %q: drafts: %w", r.ID, err)
-			}
-			r.State, r.Seq = store.RequestState(st), store.Seq(seq.Int64)
-			if created > 0 {
-				r.CreatedAt = time.Unix(0, created).UTC()
-			}
-			if settled > 0 {
-				r.SettledAt = time.Unix(0, settled).UTC()
 			}
 			out = append(out, r)
 		}
 		return rows.Err()
+	})
+	return out, err
+}
+
+// Request implements store.Requests: a row of a deleted session is not found.
+func (s *Store) Request(ctx context.Context, id string) (store.Request, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Request{}, err
+	}
+	var out store.Request
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		r, err := scanRequest(tx.QueryRowContext(ctx, `SELECT `+requestCols+` FROM log_requests r
+			JOIN sessions s ON s.uid = r.session WHERE r.id = ? AND s.state = 'active'`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.Errorf(store.CodeNotFound, "request %q", id)
+		}
+		out = r
+		return err
 	})
 	return out, err
 }
@@ -121,10 +151,10 @@ func (s *Store) SettleRequest(ctx context.Context, id string, state store.Reques
 
 // markApplied marks the batch's requests applied inside its transaction; a row
 // missing, of another session or no longer pending refuses the whole batch.
-func (s *Store) markApplied(ctx context.Context, tx *sql.Tx, session string, as []store.Apply) error {
+func (s *Store) markApplied(ctx context.Context, tx *sql.Tx, uid int64, session string, as []store.Apply) error {
 	for _, a := range as {
 		res, err := tx.ExecContext(ctx, `UPDATE log_requests SET state = 'applied', seq = ?, settled_at = ?
-			WHERE id = ? AND session = ? AND state = 'pending'`, int64(a.Seq), s.now().UnixNano(), a.Request, session)
+			WHERE id = ? AND session = ? AND state = 'pending'`, int64(a.Seq), s.now().UnixNano(), a.Request, uid)
 		if err != nil {
 			return err
 		}
