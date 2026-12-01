@@ -133,6 +133,47 @@ func TestDecodeMaxTokensLeavesCallOpen(t *testing.T) {
 	}
 }
 
+// A cut-short function call whose item ends before response.incomplete is held,
+// not failed: the output-cap finish drops it like one still streaming.
+func TestDecodeMaxTokensDropsEndedCutCall(t *testing.T) {
+	chunks, err := decodeAll(t, sse(callAdded, callArgs, `{"type":"response.output_item.done","output_index":1}`, incomplete("max_output_tokens")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range chunks {
+		if _, ok := c.(vocab.BlockEnd); ok {
+			t.Fatalf("a cut call ended: %+v", c)
+		}
+	}
+	if fin := chunks[len(chunks)-1].(vocab.Finish); fin.Reason != vocab.FinishMaxTokens {
+		t.Fatalf("finish = %+v", fin)
+	}
+}
+
+// A refusal keeps reading to the terminal event, so its usage is reported before
+// the content-refused Finish.
+func TestDecodeRefusalKeepsTerminalUsage(t *testing.T) {
+	chunks, err := decodeAll(t, sse(
+		`{"type":"response.refusal.delta","output_index":0,"delta":"no"}`,
+		`{"type":"response.refusal.done","output_index":0}`,
+		`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":2}}}`,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) < 2 {
+		t.Fatalf("chunks = %+v", chunks)
+	}
+	u, ok := chunks[len(chunks)-2].(vocab.UsageChunk)
+	if !ok || u.Usage.Input != 7 || u.Usage.Output != 2 {
+		t.Fatalf("usage = %+v", chunks[len(chunks)-2])
+	}
+	fin := chunks[len(chunks)-1].(vocab.Finish)
+	if fin.Reason != vocab.FinishError || fin.Failure == nil || fin.Failure.Code != vocab.CodeContentRefused {
+		t.Fatalf("finish = %+v", fin)
+	}
+}
+
 func TestDecodeEndings(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stream string
@@ -143,7 +184,7 @@ func TestDecodeEndings(t *testing.T) {
 		"not json":       {sse(`{oops`), vocab.CodeMalformedResponse, false},
 		"anonymous call": {sse(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call"}}`), vocab.CodeMalformedResponse, false},
 		"stray args":     {sse(`{"type":"response.function_call_arguments.delta","output_index":3,"delta":"{"}`), vocab.CodeMalformedResponse, false},
-		"bad args":       {sse(callAdded, callArgs, `{"type":"response.output_item.done","output_index":1}`), vocab.CodeMalformedResponse, false},
+		"bad args":       {sse(callAdded, callArgs, `{"type":"response.output_item.done","output_index":1}`, `{"type":"response.completed","response":{"status":"completed"}}`), vocab.CodeMalformedResponse, false},
 		"kind change":    {sse(textDelta, `{"type":"response.reasoning_text.delta","output_index":0,"delta":"y"}`), vocab.CodeMalformedResponse, false},
 		"error event":    {sse(`{"type":"error","code":"rate_limit_exceeded","message":"slow"}`), vocab.CodeRateLimit, true},
 		"failed":         {sse(`{"type":"response.failed","response":{"error":{"code":"server_error","message":"x"}}}`), vocab.CodeServer, true},

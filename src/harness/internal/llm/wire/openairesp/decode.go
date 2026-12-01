@@ -72,6 +72,10 @@ type open struct {
 	id, name string
 	args     strings.Builder
 	join     jsontext.Joiner
+	// done marks a function call whose item ended with arguments that are not
+	// a JSON object; it is held until the terminal event decides: an output-cap
+	// finish drops it, any other ending fails it as malformed.
+	done bool
 }
 
 // Decode reads a Responses event stream and yields the attempt's chunks. Each
@@ -90,17 +94,25 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 		blocks := map[int]*open{} // block index -> open block
 		at := map[int]int{}       // output index -> block index
 		next, calls := 0, 0
+		refused := false
+		refusal := vocab.Finish{Reason: vocab.FinishError, Failure: transport.Fail(vocab.CodeContentRefused, "the model refused")}
 		malformed := func(format string, args ...any) {
 			yield(nil, transport.Fail(vocab.CodeMalformedResponse, format, args...))
 		}
-		end := func(out int) bool {
+		// end ends output item out's block; hold keeps a function call whose
+		// arguments are cut short open for the terminal event.
+		end := func(out int, hold bool) bool {
 			i, ok := at[out]
 			if !ok || blocks[i] == nil {
 				return true
 			}
 			b := blocks[i]
-			delete(blocks, i)
 			blk, ok := b.block()
+			if !ok && hold {
+				b.done = true
+				return true
+			}
+			delete(blocks, i)
 			if !ok {
 				malformed("openai-responses: function call %q has arguments that are not a JSON object", b.id)
 				return false
@@ -115,7 +127,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 					continue
 				}
 				for out, bi := range at {
-					if bi == i && !end(out) {
+					if bi == i && !end(out, false) {
 						return false
 					}
 				}
@@ -165,6 +177,9 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 			return yield(vocab.TextDelta{Index: i, Text: text}, nil)
 		}
 		terminal := func(fin vocab.Finish, u *usageJSON) {
+			if refused {
+				fin = refusal
+			}
 			if u != nil {
 				if !yield(vocab.UsageChunk{Usage: usage(u)}, nil) {
 					return
@@ -213,12 +228,12 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 					return
 				}
 			case "response.refusal.delta", "response.refusal.done":
-				yield(vocab.Finish{Reason: vocab.FinishError, Failure: transport.Fail(vocab.CodeContentRefused, "the model refused")}, nil)
-				return
+				// The terminal event still carries the attempt's usage.
+				refused = true
 			case "response.function_call_arguments.delta":
 				i, seen := at[e.OutputIndex]
 				b := blocks[i]
-				if !seen || b == nil || b.kind != vocab.KindToolUse {
+				if !seen || b == nil || b.kind != vocab.KindToolUse || b.done {
 					malformed("openai-responses: arguments for output %d, which is not an open function call", e.OutputIndex)
 					return
 				}
@@ -235,7 +250,7 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 					}
 				}
 			case "response.output_item.done":
-				if !end(e.OutputIndex) {
+				if !end(e.OutputIndex, true) {
 					return
 				}
 			case "response.completed":
@@ -276,6 +291,10 @@ func Decode(body io.Reader, classify ErrorClassifier) iter.Seq2[vocab.Chunk, err
 				terminal(vocab.Finish{Reason: vocab.FinishError, Failure: classify(0, nil, body)}, respUsage(e))
 				return
 			}
+		}
+		if refused {
+			yield(refusal, nil)
+			return
 		}
 		yield(nil, transport.Fail(vocab.CodeStreamClosed, "openai-responses: the stream ended before the response completed"))
 	}
