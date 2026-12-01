@@ -38,7 +38,7 @@
 | What M4 proves | Build stages close on gate rows (in-process, golden, ephemeral services) and their guarded batches (23.14, 27.8, 27.9, 28.3, 30.8, 34.9, 35.7, 38.4, 42.8, 43.9, 46.7). Three acceptance stages run real-environment scenarios: DH-S-32 (17 scenarios, Linux, real model), DH-S-39 (44 scenarios, three OSes, external programs), DH-S-48 (40 scenarios, real browsers, the signed candidate) |
 | What M4 enables | **The first signed public release** (impl.md sec. 3.3): each feature may be enabled on the platforms its scenarios passed on. Still disabled at M4: vendor-account sign-in (`DH-E-HUMAN-4`, S51), the host-status update path (`DH-E-WEBAPP-3`, S50), H-15..H-18 and H-20, the P1 parts proven only with P2 work (`DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2`), `isolation: worktree` (`DH-E-SUBAGENT-7`, 54.7) |
 | Entry prerequisite | M3 reached (DH-S-22 closed). **Today it is not**: the M3 story ended with "M3 reached: no" because step 22.12 (Firefox `manual`, Safari `not run`) stays open (M3 tech-spec M3-DOD-7, M3-DEC-2), and `test/harness/acceptance-index.yaml` still reads `built-through: DH-S-11` (R-01) |
-| Owner decisions in force | `platforms-windows-wsl` (gate lanes Windows native and Linux under WSL), **`macos-return-stage` (macOS out of scope for the whole `dsh` story, never recorded as pass or skip)**, `models-signed-in-claude-copilot` (real-model checks only on the signed-in Claude Code or Copilot route; no API key), `go-floor-1-27-4`; DH-ADR-8 (scripts call tools through `dsh tool call`), DH-ADR-12 (several processes on one home), DH-ADR-13 (plugins from local directories only), DH-ADR-20 (operator-installed LibreOffice), DH-ADR-21 (composer island, attachments as chips), DH-ADR-29 (only `workflow` may hand its token to a job), DH-ADR-34 (plan mode enforced) |
+| Owner decisions in force | `platforms-windows-wsl` (gate lanes Windows native and Linux under WSL), **`macos-return-stage` (macOS out of scope for the whole `dsh` story, never recorded as pass or skip)**, `models-signed-in-claude-copilot` (real-model checks only on the signed-in Claude Code or Copilot route; no API key), `go-floor-1-27-4`; DH-ADR-8 (scripts call tools through `dsh tool call`), DH-ADR-12 (several processes on one home), DH-ADR-13 (plugins from local directories only), DH-ADR-20 (operator-installed LibreOffice), DH-ADR-21 (composer island, attachments as chips), DH-ADR-29 (only `workflow` may hand its token to a job -- that form is PTC-6, P2; at M4 every token dies with its foreground hosting call), DH-ADR-34 (plan mode enforced) |
 | Tension the operator must settle | Four M4 obligations collide with owner decisions or with items still open in design.md sec. 9.3: the macOS rows (Q `m4-macos-scope`), key-authenticated providers and the vendor account under "no API key" (Q `m4-provider-credentials`), code-signing certificates and website hosting (Q `m4-signing-hosting`), and entry while M3 is not reached (Q `m4-entry`). Sec. 8 lists them; the Test & Environment Contract states how each row behaves under each answer |
 
 ---
@@ -120,7 +120,7 @@ is unreachable in the M4 binary (sec. 7, INV-14).
 - A plugin registry (DH-ADR-13), bundled office software (DH-ADR-20), a desktop
   application (DH-ADR-18), an embedded script interpreter (DH-ADR-8).
 - **macOS as an executed platform**, by `macos-return-stage`, unless the operator
-  answers Q `m4-macos-scope` otherwise. The macOS code paths (Seatbelt backend C99, the
+  answers Q `m4-macos-scope` otherwise. The macOS code paths (Seatbelt backend C116, the
   darwin pseudo-terminal, notarisation step 46.5) are still built and cross-compiled,
   because impl.md schedules them and the release must carry a darwin binary only if the
   operator says so; their scenarios are recorded "out of scope (macos-return-stage)",
@@ -267,7 +267,7 @@ correct it before the step starts.
 
 Every process on a home shares the store; a session is driven by its lease holder only.
 A process that does not hold a session hands the holder a *log-only change* (C91);
-schedules are delivered once across processes by a receipt transaction (C126).
+schedules are claimed per occurrence and sent only by a process that can write the target (C126, DH-ADR-JOBS-7).
 
 ### 3.3 Component table
 
@@ -315,7 +315,7 @@ schedules are delivered once across processes by a receipt transaction (C126).
 | C126 | Schedules | `delegate/schedule`, `schedule/tools`, `delegate/authority` | JOBS-4, JOBS-5, JOBS-6 | `Resolve(committed, now)`; two schedule tables; receipt transaction (delivered once); `Activator` (H-1) | jobs-schedule-goal-plan.md |
 | C127 | Goals | `delegate/goal`, `goal/tools`, `goal/command`, `goal/rounds` | JOBS-7, JOBS-8 | Goal fold and service; rounds driver with fence and budget (H-4) | same |
 | C128 | Plan mode | `delegate/plan` | JOBS-9 | Plan fold, guard, exit with a typed review interaction | same |
-| C129 | Workflows | `delegate/workflow`, `workflow/engine`, `workflow/tools` | PTC-2..PTC-5 | Start/List/Lookup; `workflow.runs` fold with four v1 event types; `workflow_agent`; only `workflow` hands its token to a job (DH-ADR-29) | ptc-workflow.md |
+| C129 | Workflows | `delegate/workflow`, `workflow/engine`, `workflow/tools` | PTC-2..PTC-5 | Start/List/Lookup; `workflow.runs` fold with four v1 event types; `workflow_agent`. M4 runs are **foreground only**: the `workflow` call is the hosting call, its orchestration script receives the call token, and the token is revoked when that call leaves execution (or earlier by `Run.RevokeScriptEnv()` on stop). The job-owned token of DH-ADR-29 / DH-ADR-PTC-7 (`run_in_background`) is PTC-6, P2, not built | ptc-workflow.md |
 | C130 | MCP fleet | `connect/mcp/conn`, `connect/mcp`, `mcp/fleet`, `mcp/resources` | CONNECT-1, -2, -3 | `Dial`/`Serve`; servers map with a status cell per entry; tools via `tools.Dynamic`; prompts and resources | mcp-lsp-web-connector.md |
 | C131 | On-demand disclosure | `tools` | TOOLS-6 (P2, pulled forward) | Tools disclosed on demand (large MCP sets) | tools.md |
 | C132 | Web access | `connect/web`, `web/tools`, `web/guard`, `web/httpfetch` | CONNECT-6, CONNECT-7 | `web_search`, `web_fetch`; egress guard with an address classifier | mcp-lsp-web-connector.md |
@@ -343,7 +343,7 @@ schedules are delivered once across processes by a receipt transaction (C126).
 | C154 | Sidebar and side panel | `ui/side*` (*proposed*) + xterm island | UISIDE-2..7, -9 | Files, previews, terminals, session panel (H-20) | ui-sidebar-workspace.md |
 | C155 | Settings pages | `ui/settings`, `ui/accountpage`, `ui/skillui` | UISET-1..4, -6..9 | Settings, providers, plugins, permissions, skills, connections (H-16, H-17) | ui-settings-plugins.md |
 | C156 | Work views | `ui/work`, `ui/work/board` | UIWORK-1, -4..-10 | Jobs, tree, board, schedules, goals, workflow node (H-18) | ui-work.md |
-| C157 | Web product | `ui/*`, `host/web` | WEBAPP-3, -4, -5, -7, -8 | First run, product shell at parity | webapp.md |
+| C157 | Web product | `ui/*`, `host/web` | WEBAPP-3, -4, -5, -7, -8 | First run, product shell at parity | app-web.md |
 | C158 | Catalogues and website | `src/harness/tools/catalog`, website (Hugo) | TOOLCHAIN-7, TOOLCHAIN-8 | Generate catalogues from running registries; build the site | build-test-toolchain.md |
 | C159 | Release and operator guide | `tools/goreleaser`, `.github/workflows/release.yml`, docs | TOOLCHAIN-6, TOOLCHAIN-9, ELECTRONBUILDER-1 | Signed archives, checksums, notarisation (46.5), Windows signing (46.6), operator lifecycle | build-test-toolchain.md |
 | C160 | Known limits and closure records | `docs/harness/limits/*` (*proposed*), `test/harness/acceptance-index.yaml` | TOOLCHAIN-10 | 178 carried rows as pages; per-stage closure records | build-test-toolchain.md |
@@ -405,16 +405,17 @@ the full schema and its migration.
 
 | Entity | Kind / home | Key fields | Owner | Notes |
 |---|---|---|---|---|
-| Job | registry + events | `job_id`, `kind` (`shell`, `subagent`, `workflow`, `goal-round`), `owner_session`, `state` (`running`, `done`, `failed`, `cancelled`, `lost`), `deadline`, `chunk_ring_cursor` | C108 | `lost` set by host-exit settlement |
+| Job | registry + events | `job_id`, `kind` (`shell`, `terminal`, `subagent`) -- at M4 no workflow job (PTC-6, P2) and goal rounds are inbox messages, not jobs, `owner_session`, `state` (`running`, `done`, `failed`, `cancelled`, `lost`), `deadline`, `chunk_ring_cursor` | C108 | `lost` set by host-exit settlement |
 | CallToken | **memory only** | `token` (random), `session_id`, `call_id`, `tool_allowlist`, `expires_at`, `limits` | C109 | Never persisted (rule 3) |
 | EndpointCall | log event | `call_id`, `tool`, `outcome` (`ok`, `tool-failed`, `refused`, `limit`, `cancelled`, `token-rejected`, `bad-request`, `unavailable`) | C109, C110 | Every call logged (owner decision) |
 | LineageRecord | fold (ledger) | `child_session`, `parent_session`, `depth`, `preset`, `published`, `state` | C121 | Unpublished child deletable (STORE-6) |
 | AgentMessage | event | `from_session`, `to_session`, `text`, `source=agent-message` | C123 | Durable receipt, wakes during cancellation |
 | TeamBoardItem | fold `teamBoard` | `item_id`, `title`, `assignee`, `state`, `actor_principal` | C125 | Owner principal as actor in the UI |
-| Schedule | two tables | `schedule_id`, `rule` (rrule, zone), `target_session`, `next_due`; occurrence table `schedule_id`, `occurrence_at`, `receipt_by`, `delivered_seq` | C126 | Receipt transaction = delivered once across processes (`DH-E-JOBS-2`) |
+| Schedule | schedule table | `schedule_id`, `revision`, `status`, `rule` (rrule/cron, zone), `target` (`session` \| `new_once` \| `new`), `reserved_session_id`, `next_at`, `retry_at`, `attempt_generation`, **claim** `claim_instance`, `claim_occurrence`, `claim_epoch` | C126 | Compare-and-set claim; dead-claim takeover (DH-ADR-JOBS-7) |
+| ScheduleDelivery | delivery history table | `schedule_id`, `occurrence_at`, `message_id` = `sch:<schedule id>:<occurrence>:<attempt generation>`, `state` (`enqueued`, `ran{turn}`, `discarded{cause}`, `skipped`), `missed`, `late_by` | C126 | Inserted only by the epoch-guarded receipt transaction, after the send is durable |
 | Goal | fold | `goal_id`, `text`, `budget`, `rounds_used`, `fence`, `stop_reason` | C127 | Stop reason reaches SDK results (H-4) |
-| PlanState | fold | `mode` (`off`, `planning`, `review`), `plan_text`, `review_interaction_id` | C128 | Guard refuses write tools in `planning` |
-| WorkflowRun | fold `workflow.runs` (4 event types) | `run_id`, `workflow`, `state`, `members[] {agent, child_session}`, `token_job_id` | C129 | Only `workflow` hands its token to a job |
+| PlanState | `plan/mode` event (log-only, appended at once) + fold | `mode` (`off`, `planning`, `review`), `enforcement` (`enforced` default \| `guidance`), `allow_tools[]`, `inherited_from` (parent session or null), `exit_offered`, `plan_text`, `review_interaction_id` | C128 | Captured once per step; enforcement in sec. 6 F5 (DH-ADR-JOBS-11) |
+| WorkflowRun | fold `workflow.runs` (4 event types: run start/end, member start/end) | `run_id`, `workflow`, `hosting_call_id`, `state`, `limits` (`enforced` \| `partial` \| `unavailable`), `members[] {agent, child_session, outcome}` | C129 | Token owned by `hosting_call_id` (the foreground `workflow` call); no job id at M4 -- a job-owned run (`run_in_background`) is PTC-6, P2 |
 
 ### 4.3 Execution world entities
 
@@ -459,10 +460,10 @@ the full schema and its migration.
 |---|---|---|---|
 | Route catalogue | C87 | `wire/sdkserver`, `host/conversation`, C103, C124 | `Lookup(routeID) (Entry, error)` exact id; `List()` |
 | Image admission | C88 | sdkserver, C97, C151 | `Admit(ctx, r io.Reader, hint) (Ref, error)` |
-| Log-only hand-off | C91 | C126, C141, host routes | `Submit(ctx, sid, change) (requestID, error)`; holder drains in order |
+| Log-only hand-off | C91 | C141, host routes (never C126: schedules defer to the holder) | `Submit(ctx, sid, change) (requestID, error)`; holder drains in order |
 | Tool endpoint | C109 | C110 (client), C118 | one JSON-RPC 2.0 request per connection via `src/sdk/jsonrpc` one-shot; methods `call`, `list`, `describe`; reply `outcome` from the closed list |
-| Token minting | C109 | `world/shellexec`, C129 | `Mint(sessionID, callID, limits) Token`; `Revoke(token)` at call end |
-| Jobs registry | C108 | C114, C124, C126, C127, C129, C150 | `Start`, `Peek(cursor)`, `Commit(cursor)`, `Cancel`, `Deadline(in)` |
+| Token minting | C109 | hosting tools only: `world/shellexec` tools and `workflow` (C129), when C111's switch is on | `Mint(sessionID, hostingCallID, limits) Token`; `Revoke(token)` when the hosting call leaves execution; a command started by a nested call gets no token (DH-ADR-TOOLS-6). No job-owned token at M4 |
+| Jobs registry | C108 | C114, C115, C124, C150 (C129 only from PTC-6, P2) | `Start`, `Peek(cursor)`, `Commit(cursor)`, `Cancel`, `Deadline(in)` |
 | Schedule activation | C126 | `wire/sdkserver` (H-1), C108 | `Activator.Activate(sessionID)`; `Resolve(committed, now)` |
 | Terminal attach | C114 | C150, C115 | `Attach(ctx, terminalID) (Stream, ack func(n int))`, bounded queues |
 | Sandbox backend | C116, C117 (and M1 bwrap/Landlock) | `world/sandbox/launch` | `Prepare(policy) (Launch, error)`; `EndpointDir()` bound in (C118) |
@@ -537,20 +538,48 @@ says so; this is the design.md sec. 9.3 fact proven per backend in TC-12 / 39.x.
 3. It appends a `CompactionGroup` with `AppendGroup` (C90 rewrite types); the surface
    view shadows the replaced nodes; C104 prunes oversized results and offloads images.
 4. The next request is built from the surface; a replayed session reproduces it (golden).
+5. The log is append-only: the original nodes stay in the store and are only shadowed on
+   the surface; after a close and reopen they read back byte-identical (TC-07, INV-10).
 On an `AttemptFailed` with a repairable class (image budget), C104 prunes and retries once.
 
 ### F3. A schedule fires with two processes on one home -- JOBS-4..6, DH-E-JOBS-2
 
+Anchored on jobs-schedule-goal-plan.md "Firing a due occurrence" and DH-ADR-JOBS-7.
+Every process whose `schedule.service` has `fire: true` runs the same steps; "live" is
+area A05's instance record.
+
 ```
-proc A (dsh web)              store                          proc B (dsh headless)
-  C126 tick: Resolve(now) -> occurrence O due       C126 tick: same O due
-  BEGIN; INSERT receipt(O, A) -- wins               BEGIN; INSERT receipt(O, B) -- conflict, rollback
-  holder of target session? yes -> inbox message    (nothing)
-  no  -> C91 Submit log-only change; holder applies once
-  Activator.Activate(session) for SDK sessions (H-1)
+proc A (holds target session T's lease)          store                 proc B (fire: true)
+ 1 select rows: status=active, next_at|retry_at <= now          1 same rows
+ 2 T held by a live process other than me? no                    2 T held by live A -> skip,
+                                                                   row shows waiting: target-held
+ 3 CLAIM (one txn): SET claim_instance=A, claim_occurrence=O,
+   claim_epoch=e+1 WHERE revision unchanged AND
+   (claim empty OR claim holder not live)          -> A wins (epoch e+1)
+ 4 resolve target (missing -> pause target-missing; archived -> target-archived;
+   new_once/new: reserved id stored in the claim txn; "exists" on retry = success)
+ 5 SEND one follow-up to T's inbox, message_id = sch:<id>:<O>:<generation>,
+   source {kind: schedule}; inbox refuses any id T has ever seen -> duplicate = delivered
+   Activator.Activate(T) for SDK sessions (H-1)
+ 6 RECEIPT (one txn) WHERE claim_epoch = e+1: insert delivery row (enqueued), set next_at
+   (or ended), clear claim, prune history.  Stale epoch -> 0 rows -> A abandons silently.
+ 7 follow: turn claims the message -> ran{turn}; discard -> discarded{cause};
+   discard by disposal -> due again under generation+1
 ```
-Exactly one delivery per occurrence; a crash after receipt and before delivery is
-recovered by the holder reading `delivered_seq IS NULL`.
+
+Crash windows, all closed by the deterministic id plus the epoch fence:
+
+| Crash point | What the next firing host sees | Result |
+|---|---|---|
+| after 3, before 5 | claim held by a dead instance | takeover (step 3 with holder-not-live), sends once |
+| after 5 (send durable), before 6 | claim held by a dead instance, message already in T's log | takeover, step 5 re-sends the **same** id, inbox refuses it as a duplicate, step 6 records the receipt: one message, one delivery row (`DH-T-JOBS-15`) |
+| A is slow, not dead, and B took over after A was marked dead | A's step 6 carries epoch e+1, B's claim is e+2 | A's receipt matches 0 rows and is dropped; B's stands (`DH-T-JOBS-14`) |
+| send failed (target error) | no receipt | `retry_at` by `retryBackoff`; pause after `maxDeliveryAttempts` |
+
+There is **no hand-off through another process**: a host never claims a row whose target
+another live process holds (step 2), so C91's log-only request table is not used for
+schedules. A session held by a process without `fire: true` delays its schedules until
+the lease is free (carried tradeoff of DH-ADR-JOBS-7).
 
 ### F4. Subagent with a host kill -- SUBAGENT-2..6
 
@@ -566,17 +595,50 @@ recovered by the holder reading `delivered_seq IS NULL`.
 
 `/goal <text> --budget n` -> C127 records the goal -> each round is an **inbox message**
 to the one driver (no second driver) -> fence checked before a round -> budget exhausted
-or goal met -> `stop_reason` -> SDK run result (H-4). `/plan` sets `PlanState=planning`;
-the guard (C128) refuses write tools with `refused`; the exit raises a typed review
-interaction; approve -> `off` and the plan text is the next user turn.
+or goal met -> `stop_reason` -> SDK run result (H-4). The driver sends no round while plan
+mode is on.
+
+**Plan mode (DH-ADR-JOBS-11, owner decision DH-ADR-34).** Only a person enters it
+(`/plan` or the session-creation option); `plan/mode` is appended at once, with or
+without an open turn, and captured once per step. With `enforcement: enforced` (default),
+three layers apply to every call, whether from the model or from `dsh tool call`:
+
+1. **Deny-only guard** (C128, a pipeline decider): a tool with effects is denied with
+   `plan/read-only`; reads pass; a tool in `allow_tools` passes.
+2. **Read-only sandbox ceiling for commands**: a shell, terminal or workflow command is
+   launched only under a policy capped at read-only (`world/sandbox/policy` takes the
+   minimum of the session policy and the ceiling) on bwrap/Landlock, the restricted
+   token (C117) and Seatbelt (C116). Where the backend is `partial`, the run is reported
+   `partial`.
+3. **Denial when the ceiling cannot be applied**: no backend, a remote world without a
+   confining helper, or a resolver error -> the command is denied with `plan/read-only`
+   and never runs unconfined.
+
+**Children inherit it.** A subagent (C122) or workflow member created while the parent is
+in plan mode starts in plan mode (`inherited_from` set), gets the same ceiling, and has no
+`exit_plan_mode` tool; its plan returns to the parent. **Leaving** happens only through
+the typed review interaction (approve, keep planning, dismiss); with no answerer the
+mode stays. `enforcement: guidance` denies nothing and is labelled advice-only.
 
 ### F6. Workflow with cancel -- PTC-2..5
 
-C129 `Start(workflow, args)` -> run record `started` -> members start through the
-subagent tools (C124) as `workflow_agent` -> a member's shell gets the workflow's token
-(only `workflow` may, DH-ADR-29) -> person cancels in the work view (C156) -> engine
-closers cancel members in reverse start order -> `workflow.runs` shows `cancelled` with
-each member's end.
+```
+model --workflow call (hosting call H, foreground)--> C129 Start -> run-start event
+  C109.Mint(session, H) -> token + endpoint address in the script's ScriptEnv only
+  orchestration script (child of H, under the launch plan's sandbox)
+     dsh tool call workflow_agent ... --token--> C109 -> pipeline -> C124 starts member child
+       (member child sessions get NO token from the script; a member that runs its own
+        shell is a new hosting call with its own token, bounded by the subagent depth limit)
+  person cancels in the work view (C156) or the turn is cancelled
+     stop ladder: (1) record cause, admit no member (2) Run.RevokeScriptEnv() -> token dead
+     (3) script tree killed, nested calls cancelled (4) each member disposed, member-end
+     (5) settle within settleTimeout (6) run dir removed, run-end{cancelled}
+  H leaves execution -> token deleted by C109 even if (2) was skipped
+```
+No token outlives H at M4. `run_in_background` and its job-owned token
+(DH-ADR-PTC-7, DH-ADR-29) are PTC-6, P2: the argument is not offered because the
+pipeline issues no `HostsScripts: job` token in the M4 binary (TC-17 asserts it is
+absent from the tool schema).
 
 ### F7. MCP server crash mid-call -- CONNECT-1..3
 
@@ -666,14 +728,15 @@ is recorded; S32, S39 and S48 close when every scenario in their lists has a
 | INV-1 | Every tool call, whatever its entry (model, endpoint, MCP, plugin, workflow), passes the one pipeline and is logged | archtest rule 2; TC-10 |
 | INV-2 | A call token is never persisted and dies with its call | TC-10 (in-process) |
 | INV-3 | A session has one writer; non-holder changes are applied once | TC-02, `DH-E-STORE-5` |
-| INV-4 | A schedule occurrence is delivered at most once and at least once after recovery | TC-16, `DH-E-JOBS-2` |
+| INV-4 | A schedule occurrence produces at most one message in the target's log (deterministic id + inbox dedup) and exactly one delivery row (epoch-fenced receipt); a dead claim is taken over | TC-16 (`DH-T-JOBS-14`, `-15`), `DH-E-JOBS-2` |
 | INV-5 | A Windows ACL grant is journalled before it is applied and is undoable | TC-12, `DH-E-SANDBOX-4` |
 | INV-6 | A plain secret never reaches a child environment or a log | TC-21, `DH-E-HUMAN-3` |
 | INV-7 | A plugin runs only from its approved copy with granted capabilities | TC-20, `DH-E-BOOT-3` |
 | INV-8 | Every package that can dial is in the egress census | TC-04 |
 | INV-9 | A blob is removed only when no reference kind holds it | TC-03 |
-| INV-10 | Compaction never loses a node from the log; it only shadows it on the surface | TC-07 |
-| INV-11 | Only `workflow` hands its token to a job | TC-17 |
+| INV-10 | Compaction never loses a node from the log; it only shadows it on the surface; the stored events survive a close and reopen byte-identical | TC-07 (`service:sqlite-embedded` half) |
+| INV-16 | In plan mode (enforced) no effectful tool runs and no command runs outside the read-only ceiling; a child inherits the mode | TC-16 (`DH-T-JOBS-26..28`) |
+| INV-11 | At M4 a call token lives exactly as long as its foreground hosting call (shell tool or `workflow`); no token is handed to a job, and `run_in_background` is not offered (PTC-6, P2) | TC-10, TC-17 |
 | INV-12 | The published command surface and catalogues equal the binary | TC-26, TC-36 |
 | INV-13 | `dsh` builds with `CGO_ENABLED=0` on every release target | TC-39 |
 | INV-14 | A held-open feature (H-15..H-18, H-20) has no reachable control for its waiting part | TC-32, TC-33 |
@@ -697,8 +760,23 @@ gate must provide.
 | `service:<name>` | Needs a live backing service. **Never inline**: it is either *ephemeral* (started and torn down by the test itself from bundled code) or *provided* (operator supplies it; a preflight proves it before the row runs and the row fails, not skips, when the preflight fails) | lane or real-environment run (impl.md sec. 7.2) |
 | `lab` | Physical or OS-specific machine not available to the gate | recorded per impl.md sec. 7.2 run procedure |
 
-Venue column: `gate` (closes a build step), `guarded` (named batch, scratch home, the
-operator triggers it), `acceptance` (S32, S39, S48 lists).
+Venue column: `gate` (closes a build step; the gate host has no browser, no docker, no
+services), `browser-lane` (the M3 hosted-runner workflow
+`.github/workflows/harness-browser-lane.yml`, a **required check** for closing the UI
+stages, never a gate row -- M3-C-15), `guarded` (named batch, scratch home, the operator
+triggers it), `acceptance` (S32, S39, S48 lists).
+
+**How a browser is provided.** The gate never needs one: `internal/testkit/browser`
+says "Chromium is a provided service, never a gate dependency; the gate runs only the
+preflight's tests, against the stub browser in testdata/stubbrowser". Provisioning is
+the browser-lane workflow's job: on the hosted `ubuntu-latest` and `windows-latest`
+images it resolves the image's preinstalled Chrome, prints its version, exports it as
+`DSH_BROWSER`, builds `dsh`, and runs `go test -tags scenario -run '^TestLane'`;
+`browser.Require` fails (never skips) when the binary is missing, older than
+`MinMajor`, or hangs. M4 extends that workflow with one job step per UI stage
+(`TestLane` suites under `internal/testkit/web/...` for S40..S45) rather than adding
+browsers to the gate. Firefox has no automated driver (DH-ADR-39): its rows are the
+manual checklist of the S48 run, executed on an operator machine. Safari is macOS.
 
 ### TEC-2 Ephemeral services (bundled; no install, no docker)
 
@@ -731,7 +809,8 @@ operator triggers it), `acceptance` (S32, S39, S48 lists).
 | `service:acp-client` | An ACP-speaking editor or the reference client (E7) | `initialize` round trip | S39 ACP scenarios |
 | `service:python-runtime` | CPython 3 with `pip` on the lane (E7) | `python -m pip --version` | PYSDK scenarios |
 | `service:clean-vm` | Fresh Windows / Linux VM without Go (E7) | no `go` on PATH | 46.7, install scenarios |
-| `service:chromium`, `service:firefox` | Browsers on the lanes (`testkit/browser`, M3 lane) | version probe | S48 |
+| `service:chromium` | The hosted runner image's preinstalled Chrome, exported as `DSH_BROWSER` by `harness-browser-lane.yml` (ubuntu-latest, windows-latest); on an operator machine for S48, a pinned Chrome for Testing path in `DSH_BROWSER` | `browser.Require`: binary resolves, major >= `MinMajor`, starts headless within its deadline; fails, never skips | `browser-lane` halves of TC-28..TC-35; S48 |
+| `service:firefox` | Operator-installed Firefox on the S48 run machine; manual checklist (no second driver, DH-ADR-39) | `firefox --version` recorded in the closure record | S48 manual rows |
 | `service:signing-identity` | Authenticode certificate (and Apple Developer ID if macOS is in) -- **open, design.md sec. 9.3**, Q `m4-signing-hosting` | sign a probe file | 46.5, 46.6 |
 | `service:website-host` | Hosting for the documentation site -- **open**, Q `m4-signing-hosting` | publish a probe page | 46.2 / TOOLCHAIN-8 publication |
 | macOS host | none: **out of scope (`macos-return-stage`)** unless Q `m4-macos-scope` changes it | -- | SANDBOX-5 run, darwin pty run, 46.5, Safari |
@@ -746,7 +825,7 @@ operator triggers it), `acceptance` (S32, S39, S48 lists).
 | TC-04 | Proxy, egress census, time (UTIL-9/10/11) | in-process + `golden` (census list) | census compared to `go list -deps` | gate |
 | TC-05 | File features (FS-5/7/10) | in-process + `service:tempfs` | temp workspace | gate |
 | TC-06 | Changed files, loop reminders, task list (FS-9, TOOLS-7/8) | `service:git` + in-process | lane `git` on a temp repo | gate |
-| TC-07 | Compaction, pruning, `/compact` (CONTEXT-5/6/7) | in-process + `golden` (request after compaction) | recorded model via `testkit/model` | gate |
+| TC-07 | Compaction, pruning, `/compact` (CONTEXT-5/6/7) | in-process (threshold, group shape) + `golden` (request rebuilt after compaction equals the committed request) + **`service:sqlite-embedded`** (persisted preservation: record a session on a temp home, dump every stored event row, compact, close the store, reopen it, assert every pre-compaction row is still present byte-identical and only the new `CompactionGroup` rows were added; the surface view hides the shadowed nodes and the full log view does not) | recorded model via `testkit/model`; modernc in-process on a `t.TempDir()` home | gate |
 | TC-08 | Clock, mentions, skills (CONTEXT-3/4/8/9; H-6) | in-process + `service:tempfs` | skill files in a temp dir | gate |
 | TC-09 | Jobs registry (JOBS-1/2/3) | in-process + `service:dsh-process` (host-exit settlement) | kill the process in test | gate |
 | TC-10 | Endpoint, tokens, `dsh tool`, preset switch (TOOLS-4, CLI-6, PTC-1) | `service:dsh-process` | real binary calls its own endpoint | gate |
@@ -755,8 +834,8 @@ operator triggers it), `acceptance` (S32, S39, S48 lists).
 | TC-13 | Seatbelt profile (SANDBOX-5) | in-process + `golden` (generated profile) | text only; run = macOS host, out of scope | gate (build); acceptance per Q `m4-macos-scope` |
 | TC-14 | SSH and remote world (SANDBOX-8/9) | in-process + `service:fake-ssh` on gate; `service:ssh-scratch-account` guarded | see TEC-2/TEC-3 | gate; 28.3 guarded |
 | TC-15 | Subagents, team board (SUBAGENT-2..6, -9; H-10; DH-T-SUBAGENT-3/4/14) | in-process + `service:dsh-process` + `golden` (replay with children) | recorded model | gate |
-| TC-16 | Schedules, goals, plan mode (JOBS-4..9; H-1, H-4) | `service:dsh-process` (two processes) + in-process (fake clock) | temp home | gate; 30.8 guarded |
-| TC-17 | Workflows (PTC-2..5) | in-process + `service:dsh-process` | recorded model | gate |
+| TC-16 | Schedules, goals, plan mode (JOBS-4..9; H-1, H-4) | **Schedules:** `service:sqlite-embedded` + `service:dsh-process` -- two service instances on one temp-home database file race one occurrence (one claim wins; dead-claim takeover; stale-epoch receipt refused, `DH-T-JOBS-14`); fault injected after send and before receipt, then a second instance: one message in the target's log, one delivery row (`DH-T-JOBS-15`); target held by another live instance is deferred (`-16`). **Plan mode:** in-process with a fake sandbox resolver -- effectful tool denied `plan/read-only` through the executor and through `dsh tool call`; command runs only under the read-only ceiling; denied when the fake resolver cannot apply it; `guidance` denies nothing; child inherits and has no exit tool (`DH-T-JOBS-26..28`); plus `service:linux-wsl` / `service:windows-host` lane run proving a write under the ceiling fails on bwrap and on the restricted token. Goals: in-process, fake clock | temp home; both gate lanes | gate; 30.8 guarded |
+| TC-17 | Workflows (PTC-2..5) | in-process + `service:dsh-process`: the script's token is rejected (`token-rejected`) after `RevokeScriptEnv` and after the hosting call ends; `run_in_background` is absent from the tool schema; stop ladder order | recorded model | gate |
 | TC-18 | MCP fleet, disclosure (CONNECT-1/2/3, TOOLS-6) | `service:stub-mcp` | built in `testkit` | gate |
 | TC-19 | Web access and guard (CONNECT-6/7) | `service:loopback-http` + in-process (address classifier) | `httptest` | gate |
 | TC-20 | Plugins (EXT-1..6, BOOT-9; H-9, H-12) | `service:stub-plugin` + `service:tempfs` | built in `testkit` | gate; 34.9 guarded |
@@ -767,14 +846,14 @@ operator triggers it), `acceptance` (S32, S39, S48 lists).
 | TC-25 | Python SDK, presets (PYSDK-1..4, BUNDLE-8/9) | `golden` (generated Python) + `service:python-runtime` (wheel install test) | lane CPython; preflight fails the row if absent | gate (golden); acceptance (install) |
 | TC-26 | Cleanup observer, watchdog, admin commands (CORDIS-10, BOOT-8, CLI-7) | in-process + `golden` (command surface) | none | gate; 38.4 guarded |
 | TC-27 | UI services (API-7..10) | `service:dsh-process` + `service:loopback-http` client | real `dsh web` on loopback | gate |
-| TC-28 | Kit and core additions (UICORE-8, UIKIT-6..8, UTIL-12) | in-process + `golden` (rendered HTML) + `service:chromium` (island) | M3 browser lane | gate |
-| TC-29 | Chat at parity (UICHAT-2..8; H-8) | `golden` + `service:chromium` | M3 browser lane | gate |
-| TC-30 | Conversation at parity (UICONV-5/7/8) | `golden` + `service:chromium` | M3 browser lane | gate |
-| TC-31 | Sidebar, panel, files, terminals (UISIDE-2..7, -9) | `service:chromium` + `service:dsh-process` | M3 browser lane | gate; 42.8 guarded |
-| TC-32 | Settings pages (UISET-*; H-16/17 absent; H-22) | `golden` + `service:chromium` | M3 browser lane | gate; 43.9 guarded |
-| TC-33 | Work views (UIWORK-*; H-18 absent) | `golden` + `service:chromium` | M3 browser lane | gate |
-| TC-34 | Web product first run (WEBAPP-3/4/5) | `service:dsh-process` + `service:chromium` | temp home | gate |
-| TC-35 | Web product at parity (WEBAPP-7/8) | `service:chromium` | M3 browser lane | gate |
+| TC-28 | Kit and core additions (UICORE-8, UIKIT-6..8, UTIL-12) | gate: in-process (pick-list filter, shortcut map, streaming argument reader) + `golden` (rendered HTML, island hash list); browser-lane: `service:chromium` (drop/paste upload, two-pane tabs, context menu) | gate: none; browser-lane: `DSH_BROWSER` from the hosted image | gate + browser-lane |
+| TC-29 | Chat at parity (UICHAT-2..8; H-8) | gate: `golden` (server-rendered composer, `usertext` view) + in-process (completion candidates); browser-lane: `service:chromium` (Lexical island typing, chips, menus) | as TC-28 | gate + browser-lane |
+| TC-30 | Conversation at parity (UICONV-5/7/8) | gate: `golden` (transcript and card HTML); browser-lane: `service:chromium` (live stream rendering) | as TC-28 | gate + browser-lane |
+| TC-31 | Sidebar, panel, files, terminals (UISIDE-2..7, -9) | gate: `service:dsh-process` + `service:loopback-http` (files and terminal routes, WebSocket attach/reattach from a Go client) + `golden` (panel HTML); browser-lane: `service:chromium` (xterm island survives reload) | as TC-28 | gate + browser-lane; 42.8 guarded |
+| TC-32 | Settings pages (UISET-*; H-16/17 absent; H-22) | gate: `golden` (pages; no control for the H-16/H-17 waiting parts) + `service:dsh-process` (version-preconditioned PUT); browser-lane: `service:chromium` (edit and live update) | as TC-28 | gate + browser-lane; 43.9 guarded |
+| TC-33 | Work views (UIWORK-*; H-18 absent) | gate: `golden` (views; no background-run job id) + in-process (folds to view model); browser-lane: `service:chromium` (cancel a job and a workflow) | as TC-28 | gate + browser-lane |
+| TC-34 | Web product first run (WEBAPP-3/4/5) | gate: `service:dsh-process` on a temp home + `service:loopback-http` client (first-run redirects and state); browser-lane: `service:chromium` (first-run flow in a page) | as TC-28 | gate + browser-lane |
+| TC-35 | Web product at parity (WEBAPP-7/8) | gate: `golden` (shell HTML, CSP header); browser-lane: `service:chromium` (CSP-violation-free load, recorder evidence) | as TC-28 | gate + browser-lane |
 | TC-36 | Catalogues and website build (TOOLCHAIN-7/8) | `golden` (catalogues equal the binary) + `service:go-toolchain` | Hugo run in tools module | gate; publication = `service:website-host` |
 | TC-37 | Release, signing, operator guide (TOOLCHAIN-6/9, ELECTRONBUILDER-1) | `service:go-toolchain` (unsigned rehearsal) on gate; `service:signing-identity`, `service:clean-vm` for 46.5/46.6/46.7 | provided | gate (rehearsal); 46.7 guarded |
 | TC-38 | Known-limits pages (TOOLCHAIN-10, 178 rows) | `golden` + `tools/harness-trace` link check | none | gate |
@@ -798,6 +877,8 @@ operator triggers it), `acceptance` (S32, S39, S48 lists).
    same commit; a golden that changes without a reason line fails review.
 6. Real-model runs use the signed-in routes; replay (`llm/replay`) is the gate's stand-in
    and never counts as an acceptance pass.
+7. A `browser-lane` half is never satisfied on the gate and never by the stub browser;
+   a UI step closes only when its gate half and its browser-lane half are both green.
 
 ---
 
