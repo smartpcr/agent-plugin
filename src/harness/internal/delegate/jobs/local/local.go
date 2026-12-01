@@ -5,6 +5,7 @@
 package local
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -117,6 +118,7 @@ type Registry struct {
 	subs        map[*sub]struct{}
 	jobs        map[jobs.ID]*job
 	seq         uint64
+	endSeq      uint64
 	nt          noticeState
 
 	// acquireHook, when set by a test, runs inside a job's effect acquisition.
@@ -133,6 +135,7 @@ type job struct {
 	spec     jobs.Spec
 	id       jobs.ID
 	seq      uint64
+	endSeq   uint64 // settlement order, for pruning
 	started  time.Time
 	status   jobs.Status
 	progress string
@@ -190,7 +193,7 @@ func (r *Registry) RegisterKind(owner *cordis.Context, kind string) (*cordis.Eff
 }
 
 // AttachController attaches a controller at owner: it serves every agent whose
-// scope is within owner's fiber.
+// scope is within owner's fiber or encloses owner's scope (admission.go).
 func (r *Registry) AttachController(owner *cordis.Context, name string) (*cordis.EffectHandle, error) {
 	return owner.Effect("jobs.controller "+name, func() (cordis.Disposer, error) {
 		r.mu.Lock()
@@ -417,9 +420,15 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	v := j.viewLocked()
 	h := j.effect
 	awaited, ownerKilled := j.waiters > 0, j.ownerKilled
+	r.endSeq++
+	j.endSeq = r.endSeq
+	r.mu.Unlock()
+	// Prune only after the notice has read j's output: j may be the oldest
+	// record, and a notice cut from a pruned job would be lost.
+	r.endJournal(j, v, awaited, ownerKilled)
+	r.mu.Lock()
 	r.pruneLocked(j.spec.Owner.Session)
 	r.mu.Unlock()
-	r.endJournal(j, v, awaited, ownerKilled)
 	close(j.done)
 	if h != nil {
 		go h.Dispose()
@@ -428,15 +437,16 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 }
 
 // pruneLocked keeps at most MaxSettledPerOwner settled records of an owner,
-// forgetting the oldest.
+// forgetting the earliest settled; a job whose notice is owed is kept for the
+// resume that writes it.
 func (r *Registry) pruneLocked(owner session.ID) {
 	var settled []*job
 	for _, j := range r.jobs {
-		if j.settled != nil && j.spec.Owner.Session == owner {
+		if j.settled != nil && !j.noticeOwed && j.spec.Owner.Session == owner {
 			settled = append(settled, j)
 		}
 	}
-	slices.SortFunc(settled, func(a, b *job) int { return int(a.seq - b.seq) })
+	slices.SortFunc(settled, func(a, b *job) int { return cmp.Compare(a.endSeq, b.endSeq) })
 	for len(settled) > r.cfg.MaxSettledPerOwner {
 		delete(r.jobs, settled[0].id)
 		settled = settled[1:]

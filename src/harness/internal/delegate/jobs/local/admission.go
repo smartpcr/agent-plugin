@@ -3,6 +3,7 @@ package local
 import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 )
 
 // admit runs the admission checks of DH-D-JOBS-1 in their fixed order:
@@ -34,13 +35,22 @@ func (r *Registry) admit(s jobs.Spec) (agent.Agent, error) {
 	return a, nil
 }
 
-// controlled reports whether a controller is attached above a's scope.
+// controlled reports whether a controller is attached on a's scope chain: at
+// or above a's scope context, or in a scope a's scope encloses (the preset
+// scope tool.jobs is mounted in, which Bind makes the agent's enclosing one).
 func (r *Registry) controlled(a agent.Agent) bool {
 	sc := a.Scope()
+	if sc == nil {
+		return false
+	}
+	reach := scope.Filter(scope.Of(sc))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for c := range r.controllers {
 		if sc == c || sc.Within(c.Fiber()) {
+			return true
+		}
+		if !scope.Of(c).IsZero() && reach(c) {
 			return true
 		}
 	}

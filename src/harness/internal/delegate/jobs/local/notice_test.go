@@ -354,6 +354,51 @@ func TestRefusedHostExitGroupKeepsNothing(t *testing.T) {
 	}
 }
 
+// Retention prunes by settlement, after the notice: with one settled record
+// kept, a job started first and finished last is still told with its output,
+// and the earlier-settled record is the one forgotten.
+func TestRetentionKeepsTheNoticeOfTheLastSettled(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	w.reg.cfg.MaxSettledPerOwner = 1
+	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-prune"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Dispose(ctx) })
+	ref := a.Agent().Ref()
+	in, _ := agent.InboxOf(a.Agent())
+	release := make(chan struct{})
+	first, err := w.reg.Start(ctx, jobs.Spec{Kind: "shell", Owner: ref,
+		Run: func(_ context.Context, h jobs.Handle) jobs.Outcome {
+			<-release
+			h.Append(jobs.Stdout, []byte("first out\n"))
+			return jobs.Outcome{Status: jobs.StatusCompleted}
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := finished(t, w, ref, "second out\n")
+	listOf(t, in, second)
+	close(release)
+	listOf(t, in, first)
+	var text string
+	for _, m := range in.Pending(agent.ListNextTurn) {
+		if m.ID == NoticeID(first) {
+			text = m.Text
+		}
+	}
+	if !strings.Contains(text, "first out") {
+		t.Fatalf("the last-settled job's notice %q lacks its output", text)
+	}
+	if _, err := w.reg.Get(first, jobs.AgentCaller(ref)); err != nil {
+		t.Fatalf("the last-settled job was pruned: %v", err)
+	}
+	if _, err := w.reg.Get(second, jobs.AgentCaller(ref)); err == nil {
+		t.Fatal("the earlier-settled job outlived a retention of one")
+	}
+}
+
 // DH-ADR-JOBS-3: notices wake (next-turn) while the owner's wake budget
 // lasts and are injected (next-step) once it is spent; one wake returns per
 // refill interval, a claimed user message restores the budget, and quiet

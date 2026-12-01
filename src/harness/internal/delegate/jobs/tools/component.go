@@ -14,7 +14,8 @@ import (
 // Name is the component's catalogue name.
 const Name = "tool.jobs"
 
-// Component is tool.jobs: it registers job_output, job_list and job_kill in
+// Component is tool.jobs: it attaches a jobs controller at its context and
+// registers job_output, job_list and job_kill in
 // the tool registry over the jobs registry, with one steer watch for its
 // scope. The agent registry is looked up at each call; without one a wait is
 // released by settlement or timeout only.
@@ -31,6 +32,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	if _, err := ctx.Effect("tool.jobs.steer", func() (cordis.Disposer, error) {
 		return func() error { w.Close(); return nil }, nil
 	}); err != nil {
+		return err
+	}
+	// The controller serves every agent whose scope chain reaches ctx: the
+	// agents bound to the preset that mounts this child (DH-ADR-JOBS-1).
+	if _, err := reg.AttachController(ctx, Name); err != nil {
 		return err
 	}
 	inboxes := func(ref agent.Ref) *agent.Inbox {

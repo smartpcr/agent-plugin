@@ -283,6 +283,46 @@ func TestAdmissionOrder(t *testing.T) {
 	if _, err := e.reg.Start(context.Background(), spec("shell", stray.ref)); !errors.Is(err, jobs.ErrNoController) {
 		t.Fatalf("uncontrolled owner: %v", err)
 	}
+	// A controller in a scope the owner's scope encloses (a preset's) serves it
+	// while attached.
+	ptab := scope.NewTable(other)
+	psc, err := ptab.New(other, "preset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asc, err := ptab.New(other, "bound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := &fakeAgent{ref: agent.Ref{Session: "bound"}, sc: asc, state: agent.StateLive}
+	e.agents[bound.ref] = bound
+	ctl, err := e.reg.AttachController(psc.Ctx(), "preset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.reg.Start(context.Background(), spec("shell", bound.ref)); !errors.Is(err, jobs.ErrNoController) {
+		t.Fatalf("owner not yet enclosing the controller's scope: %v", err)
+	}
+	if err := asc.SetEnclosing(psc.Key()); err != nil {
+		t.Fatal(err)
+	}
+	bj, err := e.reg.Start(context.Background(), spec("shell", bound.ref))
+	if err != nil {
+		t.Fatalf("owner enclosing the controller's scope: %v", err)
+	}
+	if _, err := e.reg.Kill(bj, jobs.Caller{Principal: true}, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.reg.Wait(context.Background(), bj, jobs.Caller{Principal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reg.Remove(bj, jobs.Caller{Principal: true}); err != nil {
+		t.Fatal(err)
+	}
+	ctl.Dispose()
+	if _, err := e.reg.Start(context.Background(), spec("shell", bound.ref)); !errors.Is(err, jobs.ErrNoController) {
+		t.Fatalf("after the controller is gone: %v", err)
+	}
 
 	if _, err := e.reg.Start(context.Background(), spec("shell", a.ref)); err != nil {
 		t.Fatal(err)
