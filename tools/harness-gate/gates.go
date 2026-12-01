@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"maps"
@@ -750,10 +753,22 @@ func BudgetEnv(parent []string) []string {
 }
 
 // cgoListFormat is the go list template of the cgo-file listing: one line per
-// non-standard package of dsh's graph, its import path and its cgo files. The
-// standard library is left out: its cgo files (net, os/user, runtime/cgo) are the
-// toolchain's own, with the pure-Go fallback CGO_ENABLED=0 selects.
-const cgoListFormat = "{{if not .Standard}}{{.ImportPath}} {{.CgoFiles}}{{end}}"
+// non-standard package of dsh's graph, its import path, its cgo files, the files
+// the build ignored and its directory. The listing runs with CGO_ENABLED=0, like
+// the release build, so the go tool moves a cgo file it drops from CgoFiles to
+// IgnoredGoFiles; cgoPackages finds it there. The standard library is left out:
+// its cgo files (net, os/user, runtime/cgo) are the toolchain's own, with the
+// pure-Go fallback CGO_ENABLED=0 selects.
+const cgoListFormat = "{{if not .Standard}}{{.ImportPath}} {{.CgoFiles}} {{.IgnoredGoFiles}} {{.Dir}}{{end}}"
+
+// crossTarget is one entry of Targets.
+type crossTarget = struct{ GOOS, GOARCH string }
+
+// crossEnv is the environment of a target's build and of its cgo-file listing:
+// cgo disabled, as the release build runs (INV-13).
+func crossEnv(t crossTarget) []string {
+	return []string{"CGO_ENABLED=0", "GOOS=" + t.GOOS, "GOARCH=" + t.GOARCH}
+}
 
 // CgoFallbacks are the non-standard packages of dsh's graph allowed to carry cgo
 // files, each with the reviewed pure-Go fallback the CGO_ENABLED=0 build takes
@@ -763,32 +778,70 @@ var CgoFallbacks = map[string]string{
 	"kernel.org/pub/linux/libs/security/libcap/psx": "psx.go (linux && !cgo); reached through github.com/landlock-lsm/go-landlock from internal/world/sandbox/launch",
 }
 
-// cgoPackages returns one message per package of a cgoListFormat listing that
-// reports a cgo file and is not a key of allowed. Lines that are not listing
-// records (a go tool notice) are ignored.
-func cgoPackages(listing string, allowed map[string]string) []string {
+// cgoPackages returns one message per package of a cgoListFormat listing for
+// target t that has a cgo file and is not a key of allowed. A cgo file is one the
+// listing reports in CgoFiles, or an ignored file that imports "C" and that t's
+// build constraints select once cgo is on: the file a CGO_ENABLED=0 build drops
+// for its pure-Go fallback. Lines that are not listing records (a go tool notice)
+// are ignored.
+func cgoPackages(listing string, t crossTarget, allowed map[string]string) []string {
+	ctxt := build.Default
+	ctxt.GOOS, ctxt.GOARCH, ctxt.CgoEnabled = t.GOOS, t.GOARCH, true
 	var bad []string
 	for _, line := range strings.Split(listing, "\n") {
 		line = strings.TrimSpace(line)
-		path, files, ok := strings.Cut(line, " [")
-		if !ok || !strings.HasSuffix(files, "]") || strings.ContainsAny(path, " \t") {
+		path, rest, ok := strings.Cut(line, " [")
+		if !ok || strings.ContainsAny(path, " \t") {
 			continue
 		}
-		if files = strings.TrimSuffix(files, "]"); files != "" {
-			if _, ok := allowed[path]; !ok {
-				bad = append(bad, fmt.Sprintf("%s has cgo files %s", path, strings.Join(strings.Fields(files), ", ")))
+		cgo, rest, ok := strings.Cut(rest, "] [")
+		if !ok {
+			continue
+		}
+		ignored, dir, ok := strings.Cut(rest, "] ")
+		if !ok {
+			continue
+		}
+		files := strings.Fields(cgo)
+		for _, name := range strings.Fields(ignored) {
+			if droppedCgoFile(&ctxt, dir, name) {
+				files = append(files, name)
 			}
+		}
+		if _, ok := allowed[path]; len(files) > 0 && !ok {
+			bad = append(bad, fmt.Sprintf("%s has cgo files %s", path, strings.Join(files, ", ")))
 		}
 	}
 	return bad
 }
 
+// droppedCgoFile reports whether the non-test file name in dir imports "C" and is
+// selected by ctxt, the target's build context with cgo on. Test files are never
+// linked into dsh.
+func droppedCgoFile(ctxt *build.Context, dir, name string) bool {
+	if strings.HasSuffix(name, "_test.go") {
+		return false
+	}
+	if ok, err := ctxt.MatchFile(dir, name); err != nil || !ok {
+		return false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.ImportsOnly)
+	if err != nil {
+		return false
+	}
+	for _, imp := range f.Imports {
+		if imp.Path.Value == `"C"` {
+			return true
+		}
+	}
+	return false
+}
+
 // crossCompileGate builds cmd/dsh for every target with CGO_ENABLED=0 and the
-// workspace off (QG-8). Then, per target, it lists dsh's graph with cgo enabled
-// (the go tool drops cgo files from a CGO_ENABLED=0 listing, so only an enabled
-// listing can see them) and fails, naming the package, when a package outside
-// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). Every target is
-// attempted; each failure names its target.
+// workspace off (QG-8). Then, per target, it lists dsh's graph in the same
+// CGO_ENABLED=0 environment and fails, naming the package, when a package outside
+// CgoFallbacks has a cgo file, reported or dropped for a pure-Go fallback (INV-13,
+// M4-C-2, fact F-3). Every target is attempted; each failure names its target.
 func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 	mod, err := c.dshModule()
 	if err != nil {
@@ -809,24 +862,24 @@ func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 		if t.GOOS == "windows" {
 			bin += ".exe"
 		}
-		env := c.env("CGO_ENABLED=0", "GOOS="+t.GOOS, "GOARCH="+t.GOARCH)
+		env := c.env(crossEnv(t)...)
 		if err := c.goStep(ctx, w, mod, env, "build", "-o", bin, "./cmd/dsh"); err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", t.GOOS, t.GOARCH, err))
 			continue
 		}
-		listEnv := c.env("CGO_ENABLED=1", "GOOS="+t.GOOS, "GOARCH="+t.GOARCH)
-		listing, err := c.command(ctx, mod, listEnv, c.Go, "list", "-deps", "-f", cgoListFormat, "./cmd/dsh")
+		listing, err := c.command(ctx, mod, env, c.Go, "list", "-deps", "-f", cgoListFormat, "./cmd/dsh")
+		listed := fmt.Sprintf("%s/%s, listed with CGO_ENABLED=%s", t.GOOS, t.GOARCH, lookupEnv(env, "CGO_ENABLED"))
 		if err != nil {
-			fmt.Fprintf(w, "FAIL %s: go list -deps (%s/%s)\n%s", c.rel(mod), t.GOOS, t.GOARCH, listing)
+			fmt.Fprintf(w, "FAIL %s: go list -deps (%s)\n%s", c.rel(mod), listed, listing)
 			errs = append(errs, fmt.Errorf("%s/%s: go list -deps ./cmd/dsh: %w", t.GOOS, t.GOARCH, err))
 			continue
 		}
-		if bad := cgoPackages(listing, CgoFallbacks); len(bad) > 0 {
-			fmt.Fprintf(w, "FAIL %s: cgo files in cmd/dsh's graph (%s/%s)\n", c.rel(mod), t.GOOS, t.GOARCH)
+		if bad := cgoPackages(listing, t, CgoFallbacks); len(bad) > 0 {
+			fmt.Fprintf(w, "FAIL %s: cgo files in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
 			errs = append(errs, fmt.Errorf("%s/%s: cmd/dsh must build without cgo: %s", t.GOOS, t.GOARCH, strings.Join(bad, "; ")))
 			continue
 		}
-		fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s/%s)\n", c.rel(mod), t.GOOS, t.GOARCH)
+		fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
 	}
 	return errors.Join(errs...)
 }

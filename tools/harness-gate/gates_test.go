@@ -442,7 +442,7 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 		t.Errorf("binaries = %v, want %v", got, want)
 	}
 	for _, tgt := range Targets {
-		line := fmt.Sprintf("no unreviewed cgo file in cmd/dsh's graph (%s/%s)", tgt.GOOS, tgt.GOARCH)
+		line := fmt.Sprintf("no unreviewed cgo file in cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=0)", tgt.GOOS, tgt.GOARCH)
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
@@ -452,9 +452,12 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 // TestCrossCompileRejectsAHiddenCgoDependency runs the gate on testdata/cross-cgo,
 // whose cmd/dsh links a package with a cgo file beside a pure-Go fallback: all six
 // CGO_ENABLED=0 builds succeed, and the gate still fails on every target, naming
-// the package and its cgo file (INV-13, M4-C-2).
+// the package and the cgo file its CGO_ENABLED=0 listing reports as dropped
+// (INV-13, M4-C-2). The parent environment enables cgo, so the listing must set
+// CGO_ENABLED=0 itself.
 func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 	cfg := newTestConfig(t, scratch(t, "cross-cgo"))
+	cfg.Environ = setEnv(cfg.Environ, "CGO_ENABLED=1")
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer
 	err := cfg.crossCompileGate(context.Background(), &out)
@@ -469,25 +472,56 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not contain %q:\n%v", want, err)
 		}
+		line := fmt.Sprintf(": cgo files in cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=0)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
 	}
 }
 
 // TestCgoPackagesNamesThePackage is the cgo-file listing of the cross-compile gate
-// (INV-13, M4-C-2): a package reporting a cgo file is named with its files, while
-// a reviewed fallback, empty records and go tool notices are not.
+// (INV-13, M4-C-2): a package with a cgo file, reported or dropped by the
+// CGO_ENABLED=0 listing for the target, is named with its files, while a reviewed
+// fallback, a dropped test file, a dropped file of another target or without
+// import "C", empty records and go tool notices are not.
 func TestCgoPackagesNamesThePackage(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"fast_cgo.go":    "//go:build cgo\n\npackage fast\n\nimport \"C\"\n",
+		"fast_darwin.go": "//go:build cgo\n\npackage fast\n\nimport \"C\"\n",
+		"fast_tag.go":    "//go:build cgo\n\npackage fast\n",
+		"fast_c_test.go": "//go:build cgo\n\npackage fast\n\nimport \"C\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linux := crossTarget{GOOS: "linux", GOARCH: "amd64"}
 	listing := "go: downloading example.com/x v1.0.0\n" +
 		"\n" +
-		"example.com/pty [pty_cgo.go helper_cgo.go]\r\n" +
-		"example.com/reviewed [r_cgo.go]\n" +
-		"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh []\n"
-	got := cgoPackages(listing, map[string]string{"example.com/reviewed": "r.go"})
-	want := []string{"example.com/pty has cgo files pty_cgo.go, helper_cgo.go"}
+		"example.com/pty [pty_cgo.go helper_cgo.go] [] /m/pty\r\n" +
+		"example.com/fast [] [fast_cgo.go fast_darwin.go fast_tag.go fast_c_test.go] " + dir + "\n" +
+		"example.com/reviewed [] [fast_cgo.go] " + dir + "\n" +
+		"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh [] [] /m/dsh\n"
+	got := cgoPackages(listing, linux, map[string]string{"example.com/reviewed": "r.go"})
+	want := []string{"example.com/pty has cgo files pty_cgo.go, helper_cgo.go", "example.com/fast has cgo files fast_cgo.go"}
 	if !slices.Equal(got, want) {
 		t.Errorf("cgoPackages = %q, want %q", got, want)
 	}
-	if got := cgoPackages("example.com/a []\nexample.com/b []\n", nil); len(got) != 0 {
+	if got := cgoPackages("example.com/a [] [] /a\nexample.com/b [] [] /b\n", linux, nil); len(got) != 0 {
 		t.Errorf("cgoPackages over an empty listing = %q, want none", got)
+	}
+}
+
+// TestCrossEnvDisablesCgo: every target's build and cgo-file listing run with
+// CGO_ENABLED=0, overriding a parent that enables cgo (operator decision
+// cgo-listing-env).
+func TestCrossEnvDisablesCgo(t *testing.T) {
+	cfg := &Config{Environ: []string{"CGO_ENABLED=1"}}
+	for _, tgt := range Targets {
+		if got := lookupEnv(cfg.env(crossEnv(tgt)...), "CGO_ENABLED"); got != "0" {
+			t.Errorf("%s/%s: CGO_ENABLED = %q, want 0", tgt.GOOS, tgt.GOARCH, got)
+		}
 	}
 }
 
