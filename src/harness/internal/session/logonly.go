@@ -233,22 +233,34 @@ func (v *service) release(ctx context.Context, id ID, w store.Writer) {
 	}
 }
 
-// maxDrainPasses bounds drainPending against filers that keep arriving in
-// each pass's release window; every pass applies what it found.
-const maxDrainPasses = 8
-
 // drainPending applies session id's pending requests under maintenance leases
 // until none is pending, unless another instance takes the session, which
-// then drains them itself. Each pass checks again after releasing its lease.
+// then drains them itself. Each pass checks again after releasing its lease,
+// so a request filed against that lease is never left without a consumer.
+//
+// There is no pass limit: a further pass runs only when the previous one
+// settled every row it found and new ones were filed since, so the loop ends
+// once filers stop, each pass consuming at least one filing. A pass that
+// leaves a row it found still pending is an error, not a spin.
 func (v *service) drainPending(ctx context.Context, id ID) error {
 	rq, ok := v.store.(store.Requests)
 	if !ok {
 		return nil
 	}
-	for pass := 0; pass < maxDrainPasses; pass++ {
+	var seen map[string]bool
+	for {
 		rows, err := rq.Requests(ctx, string(id), store.RequestPending)
 		if err != nil || len(rows) == 0 {
 			return err
+		}
+		for _, r := range rows {
+			if seen[r.ID] {
+				return fmt.Errorf("session %q: request %q is still pending after a drain pass", id, r.ID)
+			}
+		}
+		seen = make(map[string]bool, len(rows))
+		for _, r := range rows {
+			seen[r.ID] = true
 		}
 		w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
 		if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
@@ -268,7 +280,6 @@ func (v *service) drainPending(ctx context.Context, id ID) error {
 			return err
 		}
 	}
-	return fmt.Errorf("session %q: requests still pending after %d drain passes", id, maxDrainPasses)
 }
 
 // settled is the outcome of request rid as the table now records it.

@@ -258,6 +258,55 @@ func TestLogOnlyFreeSessionDrainsBacklogFirst(t *testing.T) {
 	}
 }
 
+// Scenario: changes filed at every maintenance release keep a consumer. B
+// files a new change just before each of A's maintenance leases is released,
+// twelve times in a row; every one is applied, in filing order, once B stops.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyFiledAtEveryMaintenanceReleaseApplies(t *testing.T) {
+	const filings = 12
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	stA, stB := openSQLite(t, path), openSQLite(t, path)
+	ha := &hookStore{Store: stA, requestTable: stA}
+	a := session.NewService(newRoot(t), ha, session.Config{RequestPoll: time.Hour})
+	s := must(a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}}))
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	b := session.NewService(newRoot(t), stB, session.Config{})
+	n := 1
+	var file func()
+	file = func() {
+		n++
+		out, err := b.RecordLogOnly(bg, "S", []event.Draft{feedback(t, n)}, session.LogOnlyOptions{})
+		if err != nil || out.Route != session.LogOnlyQueued {
+			t.Errorf("change %d filed while A's maintenance lease is held = %+v, %v; want queued", n, out, err)
+		}
+		if n <= filings {
+			ha.onClose = file
+		}
+	}
+	ha.onClose = file
+	if out := must(a.RecordLogOnly(bg, "S", []event.Draft{feedback(t, 1)}, session.LogOnlyOptions{})); out.Route != session.LogOnlyApplied {
+		t.Fatalf("change 1 = %+v, want applied", out)
+	}
+	if n != filings+1 || ha.onClose != nil {
+		t.Fatalf("B filed %d changes, want %d", n-1, filings)
+	}
+	if p := must(stB.Requests(bg, "S", store.RequestPending)); len(p) != 0 {
+		t.Fatalf("%d changes left pending on the free session: %+v", len(p), p)
+	}
+	got := feedbacks(t, rows(t, stB, "S"))
+	if len(got) != filings+1 {
+		t.Fatalf("the log holds changes %v, want 1..%d", got, filings+1)
+	}
+	for i, v := range got {
+		if v != i+1 {
+			t.Fatalf("the log holds changes %v, want 1..%d in order", got, filings+1)
+		}
+	}
+}
+
 // hookStore is a store whose request table is visible and whose OpenWrite and
 // writer Close run a hook once, to stage an interleaving deterministically.
 type hookStore struct {
