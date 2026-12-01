@@ -280,8 +280,10 @@ func TestM3S22ClosureLiveRecord(t *testing.T) {
 		if p := m3S22EntryRefusalProblem(code, stdout, stderr); p != "" {
 			t.Fatal(p)
 		}
-		t.Logf("no live DH-S-22 record; the M3 entry refuses, as M3-DEC-1 requires")
-		return
+		// The live record is a Stage 5.12 deliverable; without it the closure
+		// assertions below have not run, so report SKIP (stage open), never PASS.
+		t.Skipf("Stage 5.12 OPEN: docs/stories/harness-DSH-M3/evidence/DH-S-22.md and closure.md are not committed; " +
+			"the M3 entry refuses as M3-DEC-1 requires, but the live closure assertions (ready/close/milestone/closure.md) did not run")
 	}
 	codes := map[string]int{}
 	outs := map[string]string{}
