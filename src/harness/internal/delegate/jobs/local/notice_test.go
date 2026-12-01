@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -422,6 +423,33 @@ func TestRetentionSparesARecordStillPublishing(t *testing.T) {
 	t.Cleanup(func() { _ = a.Dispose(ctx) })
 	ref := a.Agent().Ref()
 	in, _ := agent.InboxOf(a.Agent())
+	// Each settlement's subscriber reads the job's output (plan sec. 6.3:
+	// still readable through ReadAt when subscribers are told).
+	var readMu sync.Mutex
+	reads := map[jobs.ID]string{}
+	inSub, release := make(chan struct{}), make(chan struct{})
+	if _, err := w.reg.Subscribe(w.root, jobs.Filter{Owner: ref.Session}, func(ev jobs.Event) {
+		if ev.Kind != jobs.EventSettled {
+			return
+		}
+		if ev.View.Label == "first" {
+			close(inSub)
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		or, err := w.reg.ReadAt(ev.View.ID, 0, jobs.AgentCaller(ref))
+		readMu.Lock()
+		defer readMu.Unlock()
+		if err != nil {
+			reads[ev.View.ID] = "error: " + err.Error()
+			return
+		}
+		reads[ev.View.ID] = string(or.Text)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	first, err := w.reg.Start(ctx, jobs.Spec{Kind: "shell", Label: "first", Owner: ref,
 		Run: func(_ context.Context, h jobs.Handle) jobs.Outcome {
 			h.Append(jobs.Stdout, []byte("first out\n"))
@@ -444,12 +472,141 @@ func TestRetentionSparesARecordStillPublishing(t *testing.T) {
 	if !strings.Contains(text, "first out") {
 		t.Fatalf("the notice of the job pruned while publishing %q lacks its output", text)
 	}
-	// Once published, first is the earliest settled and the one forgotten.
-	if _, err := w.reg.Get(first, jobs.AgentCaller(ref)); err == nil {
-		t.Fatal("the earliest-settled published job outlived a retention of one")
+	// While first's subscriber runs, a third settlement prunes second (told),
+	// not first, whose subscriber still reads its output.
+	<-inSub
+	third := finished(t, w, ref, "third out\n")
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		w.reg.mu.Lock()
+		done := w.reg.jobs[third] != nil && w.reg.jobs[third].told
+		w.reg.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("job %s was not told", third)
+		}
 	}
-	if _, err := w.reg.Get(second, jobs.AgentCaller(ref)); err != nil {
-		t.Fatalf("the later-settled job was pruned: %v", err)
+	waitGone(t, w, second)
+	close(release)
+	// Once told, first is the earliest settled and the one forgotten.
+	waitGone(t, w, first)
+	if _, err := w.reg.Get(third, jobs.AgentCaller(ref)); err != nil {
+		t.Fatalf("the last-settled job was pruned: %v", err)
+	}
+	readMu.Lock()
+	defer readMu.Unlock()
+	if reads[first] != "first out\n" || reads[second] != "second out\n" || reads[third] != "third out\n" {
+		t.Fatalf("subscribers read %q, want each job's output", reads)
+	}
+}
+
+// waitGone waits up to 5s for retention to forget job id.
+func waitGone(t *testing.T, w *world, id jobs.ID) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		w.reg.mu.Lock()
+		held := w.reg.jobs[id] != nil
+		w.reg.mu.Unlock()
+		if !held {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("job %s outlived a retention of one", id)
+		}
+	}
+}
+
+// A settled job holds its admission slot while it publishes and while its
+// subscribers run, and keeps it if the log refuses its notice: with one slot
+// and one retained record, overlapping publications and refusals never admit
+// a start nor hold more than the two records the caps allow.
+func TestPublishingHoldsAdmission(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	w.reg.cfg.MaxSettledPerOwner = 1
+	w.reg.cfg.MaxConcurrentJobsPerOwner = 1
+	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-holding"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Dispose(ctx) })
+	ref := a.Agent().Ref()
+	paused, resume := make(chan jobs.ID, 1), make(chan struct{})
+	telling, told := make(chan jobs.ID, 1), make(chan struct{})
+	// After the test ends (or fails) no hook blocks, so cleanup can settle.
+	var over atomic.Bool
+	t.Cleanup(func() { over.Store(true); close(resume); close(told) })
+	w.reg.publishHook = func(j *job) {
+		if over.Load() {
+			return
+		}
+		select {
+		case paused <- j.id:
+			<-resume
+		case <-resume:
+		}
+	}
+	if _, err := w.reg.Subscribe(w.root, jobs.Filter{Owner: ref.Session}, func(ev jobs.Event) {
+		if ev.Kind == jobs.EventSettled && !over.Load() {
+			select {
+			case telling <- ev.View.ID:
+				<-told
+			case <-told:
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	held := func(want int) {
+		t.Helper()
+		if _, err := w.reg.Start(ctx, block(ref)); !errors.Is(err, jobs.ErrCapacity) {
+			t.Fatalf("a start while a settled job holds the slot: %v", err)
+		}
+		w.reg.mu.Lock()
+		n := len(w.reg.jobs)
+		w.reg.mu.Unlock()
+		if n != want {
+			t.Fatalf("%d records held, want %d", n, want)
+		}
+	}
+	// Publishing, then telling subscribers, then retained: the slot frees
+	// only at the last.
+	ok := finished(t, w, ref, "ok\n")
+	<-paused
+	held(1)
+	resume <- struct{}{}
+	<-telling
+	held(1)
+	told <- struct{}{}
+	waitAdmits := func() jobs.ID {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			id, err := w.reg.Start(ctx, jobs.Spec{Kind: "shell", Owner: ref,
+				Run: func(context.Context, jobs.Handle) jobs.Outcome { return jobs.Outcome{Status: jobs.StatusCompleted} }})
+			if err == nil {
+				return id
+			}
+			if !errors.Is(err, jobs.ErrCapacity) || time.Now().After(end) {
+				t.Fatalf("a start once the settled job was told: %v", err)
+			}
+		}
+	}
+	// The next job's publication overlaps a refused log: it is owed, so it
+	// keeps the slot, and the told record of ok is the one retained.
+	w.refuse.Store(true)
+	owed := waitAdmits()
+	<-paused
+	held(2)
+	resume <- struct{}{}
+	waitOwed(t, w, owed)
+	<-telling
+	told <- struct{}{}
+	for range 3 {
+		held(2)
+	}
+	if _, err := w.reg.Get(ok, jobs.AgentCaller(ref)); err != nil {
+		t.Fatalf("the told record was forgotten: %v", err)
 	}
 }
 
