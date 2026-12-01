@@ -165,8 +165,35 @@ func TestIntervalIsElapsedTime(t *testing.T) {
 			t.Errorf("every %s fired", every)
 		}
 	}
-	if _, ok := Interval(anchor, time.Hour).Next(anchor.AddDate(300, 0, 0)); ok {
-		t.Error("an occurrence beyond the duration range was not exhausted")
+	if _, ok := Interval(anchor, 500*time.Microsecond).Next(anchor); ok {
+		t.Error("a span under one millisecond fired")
+	}
+
+	// Beyond time.Duration's 292 years the rule still fires and resolves: the
+	// arithmetic is on Unix milliseconds.
+	hourly := Interval(anchor, time.Hour)
+	late := time.Date(2400, 7, 1, 12, 30, 0, 0, time.UTC)
+	if next, ok := hourly.Next(late); !ok || !next.Equal(time.Date(2400, 7, 1, 13, 0, 0, 0, time.UTC)) {
+		t.Errorf("Next 379 years on = %s, %v", next, ok)
+	}
+	occ, err := hourly.Resolve(anchor, late)
+	if err != nil || !occ.At.Equal(time.Date(2400, 7, 1, 12, 0, 0, 0, time.UTC)) ||
+		!occ.Next.Equal(time.Date(2400, 7, 1, 13, 0, 0, 0, time.UTC)) || occ.At.Location() != loc {
+		t.Errorf("Resolve 379 years on = %+v, %v", occ, err)
+	}
+
+	// Year 9999 is the end: its last hour is the last occurrence, and a decision
+	// past it resolves to that hour with no next one.
+	last := time.Date(9999, 12, 31, 23, 0, 0, 0, time.UTC)
+	if next, ok := hourly.Next(last.Add(-time.Minute)); !ok || !next.Equal(last) {
+		t.Errorf("Next before the last hour = %s, %v", next, ok)
+	}
+	if next, ok := hourly.Next(last); ok {
+		t.Errorf("an occurrence after year 9999: %s", next)
+	}
+	occ, err = hourly.Resolve(anchor, time.Date(10500, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil || !occ.At.Equal(last) || !occ.Next.IsZero() {
+		t.Errorf("Resolve past year 9999 = %+v, %v", occ, err)
 	}
 }
 

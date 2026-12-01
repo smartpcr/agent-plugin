@@ -2,56 +2,79 @@ package recur
 
 import (
 	"fmt"
-	"math"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime"
 )
+
+// lastMillis is the last instant an occurrence may have: 9999-12-31T23:59:59.999Z.
+const lastMillis = 253402300799999
 
 // intervalRule fires every fixed span of elapsed time from an anchor.
 type intervalRule struct {
 	text   string
 	anchor time.Time
-	every  time.Duration
+	every  int64 // milliseconds
 }
 
 // Interval is the elapsed-time rule of a schedule's "every": the anchor and every
 // whole multiple of every after it, in real time, so a clock change moves the
 // wall time and never the spacing (every 24h from 12:00 EST is 13:00 EDT after
 // the spring change). Its text is "every <span> from <anchor in UTC>" and its
-// zone the anchor's location. A span that is not positive never fires; an
-// occurrence beyond the range of time.Duration from the anchor (about 292 years)
-// is exhausted.
+// zone the anchor's location. Arithmetic is on Unix milliseconds (int64), not
+// time.Duration, so no occurrence is lost to its 292-year range: the anchor and
+// the span count in whole milliseconds, a span under one millisecond never fires,
+// and occurrences end after year 9999.
 func Interval(anchor time.Time, every time.Duration) Rule {
+	anchor = time.UnixMilli(anchor.UnixMilli()).In(anchor.Location())
 	return &intervalRule{
 		text:   fmt.Sprintf("every %s from %s", every, anchor.UTC().Format(time.RFC3339Nano)),
 		anchor: anchor,
-		every:  every,
+		every:  every.Milliseconds(),
 	}
 }
 
 func (r *intervalRule) Expression() string { return r.text }
 func (r *intervalRule) Zone() string       { return r.anchor.Location().String() }
 
+// at is the occurrence offset milliseconds after the anchor, in the anchor's zone.
+func (r *intervalRule) at(offset int64) (time.Time, bool) {
+	t, ok := caltime.AddMillis(r.anchor, offset)
+	if !ok {
+		return time.Time{}, false
+	}
+	return t.In(r.anchor.Location()), true
+}
+
+// floor is the offset of the latest occurrence at or before t, which must not be
+// before the anchor, and no later than year 9999.
+func (r *intervalRule) floor(t time.Time) int64 {
+	span := t.UnixMilli() - r.anchor.UnixMilli()
+	if limit := lastMillis - r.anchor.UnixMilli(); span > limit {
+		span = limit
+	}
+	return span - span%r.every
+}
+
 func (r *intervalRule) Next(after time.Time) (time.Time, bool) {
-	if r.every <= 0 {
+	if r.every <= 0 || r.anchor.UnixMilli() > lastMillis {
 		return time.Time{}, false
 	}
 	if after.Before(r.anchor) {
 		return r.anchor, true
 	}
-	span := after.Sub(r.anchor)
-	if span > math.MaxInt64-r.every {
+	if after.UnixMilli() >= lastMillis {
 		return time.Time{}, false
 	}
-	return r.anchor.Add((span/r.every + 1) * r.every), true
+	return r.at(r.floor(after) + r.every)
 }
 
 // atOrBefore is the latest occurrence at or before decision.
 func (r *intervalRule) atOrBefore(decision time.Time) (time.Time, bool) {
-	if r.every <= 0 || decision.Before(r.anchor) {
+	if r.every <= 0 || decision.Before(r.anchor) || r.anchor.UnixMilli() > lastMillis {
 		return time.Time{}, false
 	}
-	span := decision.Sub(r.anchor)
-	return r.anchor.Add(span / r.every * r.every), true
+	return r.at(r.floor(decision))
 }
 
 func (r *intervalRule) Resolve(committed, decision time.Time) (Occurrence, error) {

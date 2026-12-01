@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 
@@ -101,7 +102,24 @@ func (Real) Guards(_ context.Context, s *State) error {
 		_, _ = fmt.Fprintf(s.Ring, "boot: crash output not installed: %v\n", err)
 	}
 	s.OnRelease(uninstall)
+	printSystemProxy(s)
 	return nil
+}
+
+// printSystemProxy writes each diagnostic of the system proxy read in step 1 (an
+// unsupported PAC address, a failed or slow reader, a value that is not a proxy
+// address) once to the diagnostic stream, where the launch prints it before any
+// entry loads (DH-ADR-UTIL-10), and to the ring for a later report.
+func printSystemProxy(s *State) {
+	for _, d := range s.SystemProxy {
+		line := "dsh: proxy: " + d.String() + "\n"
+		if s.Stderr != nil {
+			_, _ = io.WriteString(s.Stderr, line)
+		}
+		if s.Ring != nil {
+			_, _ = io.WriteString(s.Ring, line)
+		}
+	}
 }
 
 // Layers reads and parses every layer of the profile, keeping the bytes read as
@@ -205,9 +223,6 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	}
 	if _, err := egress.LaunchKey.Provide(root, egress.Lookup(s.Env.Trusted().Func())); err != nil {
 		return err
-	}
-	for _, d := range s.SystemProxy {
-		root.Logger().Warnf("%s", d)
 	}
 	// The launch's home (session.store opens its database there) and what
 	// agent.presets resolves its declarations' children in: this tree's catalogue

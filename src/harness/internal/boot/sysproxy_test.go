@@ -2,9 +2,11 @@ package boot
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
@@ -50,5 +52,38 @@ func TestFactsFreezesSystemProxy(t *testing.T) {
 	}
 	if _, _, ok := s.Env.Lookup("HTTPS_PROXY"); ok || len(s.SystemProxy) != 1 || s.SystemProxy[0].Reason != egress.ReasonSystemProxyUnread {
 		t.Fatalf("failed read: proxy set %v, diagnostics %v", ok, s.SystemProxy)
+	}
+}
+
+// A launch prints the system proxy's diagnostic once on its diagnostic stream,
+// before readiness: an unsupported PAC address is visible, not only in the ring
+// (DH-ADR-UTIL-10).
+//
+//dsh:test DH-T-UTIL-21
+func TestLaunchPrintsSystemProxyDiagnosticOnce(t *testing.T) {
+	opts, _ := fixture(t, "[]\n")
+	opts.SystemProxy = func(context.Context) (egress.SystemProxy, error) {
+		return egress.SystemProxy{Source: "test", AutoConfig: "http://wpad.test/proxy.pac"}, nil
+	}
+	app := launch.NewApp()
+	var stderr testkit.Buffer
+	opts.App, opts.Stderr = app, &stderr
+	done := runJoined(t, app, func() int { return Run(context.Background(), opts) })
+	select {
+	case <-app.Ready():
+	case status := <-done:
+		t.Fatalf("boot ended with %d before ready:\n%s", status, stderr.String())
+	}
+	app.Stop(launch.Completed, 0)
+	<-done
+	got := stderr.String()
+	if n := strings.Count(got, "dsh: proxy: "); n != 1 || strings.Count(got, string(egress.ReasonSystemProxyPAC)) != 1 {
+		t.Fatalf("%d proxy lines, want one PAC warning:\n%s", n, got)
+	}
+	if strings.Contains(got, "wpad.test") {
+		t.Errorf("the warning quotes the PAC address:\n%s", got)
+	}
+	if strings.Index(got, "dsh: proxy: ") > strings.Index(got, "dsh: audit:") {
+		t.Errorf("the warning follows the audit:\n%s", got)
 	}
 }
