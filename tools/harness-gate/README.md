@@ -15,6 +15,11 @@ gates then run on that one module; the seeded modules of `testdata/` are run thi
 way). Exit status: `0` every gate passed, `1` a gate failed, `2` usage or setup
 error. Every child runs on the go floor (a toolchain that is not the floor is a
 setup error), and `--evidence FILE` records the run; see [Lanes](#lanes).
+`--through NAME` runs the same gates in the same order only up to and including
+gate `NAME` (an unknown name exits 2 listing the gates). It is a partial run, never
+a full pass: it is refused with `--evidence`, and a passing run ends with
+`--through NAME ran N of M gates; this is not a full gate pass`. The `gofmt-vet`
+job of `ci.yml` runs `--through vet` as a fast check meant to be required on main.
 
 The module has its own `go.mod` and is not part of the root `go.work`; run it with
 `GOWORK=off` (RM-2).

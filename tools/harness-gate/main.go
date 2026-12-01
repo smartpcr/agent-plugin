@@ -14,6 +14,11 @@
 // (performance budgets) and
 // cross-compile (cmd/dsh for six targets). See README.md.
 //
+// --through NAME runs the same list only up to and including gate NAME, in the same
+// order, and stops there; CI uses "--through vet" as a fast required check of
+// gofmt and vet. It is a partial run, never "this commit passes", so it is refused
+// with --evidence and its last line says how many gates it ran.
+//
 // When --root holds a go.mod, the gates run on that one module (the seeded-violation
 // modules of testdata/ are run this way); otherwise they run on the three product
 // modules src/go, src/sdk and src/harness.
@@ -193,12 +198,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	root := flags.String("root", ".", "repository root, or the directory of a single module to gate")
 	evidence := flags.String("evidence", "", "write an evidence record of the run (header, full output, exit status, SHA-256) to this file; refused on a tree that is not clean")
+	through := flags.String("through", "", "run the gates in their fixed order only up to and including this one (for example vet); a partial run, never a full pass, and refused with --evidence")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintf(stderr, "harness-gate: unexpected arguments %q\n", flags.Args())
 		return 2
+	}
+	if *through != "" {
+		if *evidence != "" {
+			fmt.Fprintln(stderr, "harness-gate: --through cannot be used with --evidence: an evidence record is a run of every gate")
+			return 2
+		}
+		if _, err := GatesThrough(Gates(&Config{}), *through); err != nil {
+			fmt.Fprintf(stderr, "harness-gate: %v\n", err)
+			return 2
+		}
 	}
 	if *evidence != "" {
 		return runEvidence(ctx, *root, *evidence, args, stdout, stderr)
@@ -209,7 +225,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	printToolchain(stdout, cfg)
-	return ExitCode(Run(ctx, stdout, Gates(cfg)))
+	gates := Gates(cfg)
+	if *through == "" {
+		return ExitCode(Run(ctx, stdout, gates))
+	}
+	prefix, _ := GatesThrough(gates, *through)
+	code := ExitCode(Run(ctx, stdout, prefix))
+	if code == 0 {
+		fmt.Fprintf(stdout, "harness-gate: --through %s ran %d of %d gates; this is not a full gate pass\n", *through, len(prefix), len(gates))
+	}
+	return code
 }
 
 // runEvidence is "harness-gate --root dir --evidence file": the clean-tree check
