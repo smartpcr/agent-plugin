@@ -1,0 +1,260 @@
+package egress
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Reasons the system proxy source reports (DH-D-UTIL-9, DH-ADR-UTIL-10). Each is a
+// diagnostic: the system source can only add a proxy, never stop a launch.
+const (
+	// ReasonSystemProxyUnread is a reader that failed, exceeded its bound or does
+	// not exist on this platform; no system proxy is used.
+	ReasonSystemProxyUnread herr.Reason = "egress/system-proxy-unread"
+	// ReasonSystemProxyPAC is a proxy auto-configuration address (or automatic
+	// detection) in the system settings; it is never fetched or evaluated, and no
+	// system proxy is used.
+	ReasonSystemProxyPAC herr.Reason = "egress/system-proxy-pac"
+)
+
+// SystemReadBound is how long a SettingsReader may take before the launch goes on
+// without the system proxy.
+const SystemReadBound = 2 * time.Second
+
+// ErrNoSystemReader is what a platform without a system proxy reader returns.
+var ErrNoSystemReader = errors.New("system proxy settings are not read on this platform")
+
+// SystemProxy is the operating system's static proxy setting, as a reader found
+// it. Values are proxy addresses ("host:port" or a URL); blank is unset.
+type SystemProxy struct {
+	// Source names where the setting was read ("windows-internet-settings",
+	// "kde-kioslaverc"); diagnostics name it.
+	Source string
+	// HTTP and HTTPS are the proxies of their schemes.
+	HTTP, HTTPS string
+	// SOCKS is a SOCKS5 proxy for every scheme without a proxy of its own.
+	SOCKS string
+	// Bypass lists hosts, domains and addresses that connect directly, in the
+	// NO_PROXY forms ("example.com", ".example.com", "*.example.com", "10.0.0.0/8").
+	Bypass []string
+	// AutoConfig is a proxy auto-configuration address, or "auto-detect" for
+	// automatic detection; when set, no system proxy is used.
+	AutoConfig string
+}
+
+// SettingsReader reads the operating system's proxy setting: ReadSystemProxy on a
+// launch, a fake in tests. A zero SystemProxy is "no proxy set".
+type SettingsReader func(ctx context.Context) (SystemProxy, error)
+
+// NoSystemProxy is a SettingsReader that finds nothing.
+func NoSystemProxy(context.Context) (SystemProxy, error) { return SystemProxy{}, nil }
+
+// systemNames are the proxy names the system source supplies, in upper case.
+var systemNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+
+// WithSystemProxy layers the operating system's proxy setting under env: it calls
+// read once, bounded by SystemReadBound, and returns a lookup in which every name
+// env sets (in either case) is env's, and a proxy name env leaves unset is the
+// system's, at the lowest precedence. The system source supplies the proxy names
+// only (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY), so Resolve applies the same
+// validation, bypass list and ChildEnv overlay to it. A reader that fails or is
+// slow, a PAC address, and a value that is not a proxy address each yield one
+// diagnostic and add nothing; a diagnostic never quotes a value. A nil read is
+// NoSystemProxy.
+func WithSystemProxy(env Lookup, read SettingsReader) (Lookup, []Diagnostic) {
+	if env == nil {
+		env = func(string) (string, bool) { return "", false }
+	}
+	if read == nil {
+		return env, nil
+	}
+	sp, err := readBounded(read)
+	if err != nil {
+		return env, []Diagnostic{{Reason: ReasonSystemProxyUnread, Name: "system", Message: err.Error() + "; no system proxy is used"}}
+	}
+	names, diags := sp.names()
+	if len(names) == 0 {
+		return env, diags
+	}
+	return func(name string) (string, bool) {
+		upper := strings.ToUpper(name)
+		v, own := names[upper]
+		if !own {
+			return env(name)
+		}
+		for _, n := range []string{strings.ToLower(name), upper} {
+			if ev, ok := env(n); ok && strings.TrimSpace(ev) != "" {
+				return env(name)
+			}
+		}
+		if name != upper {
+			// The system value answers the upper-case name only, so Resolve
+			// reads it once.
+			return "", false
+		}
+		return v, true
+	}, diags
+}
+
+func readBounded(read SettingsReader) (SystemProxy, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), SystemReadBound)
+	defer cancel()
+	type result struct {
+		sp  SystemProxy
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		sp, err := read(ctx)
+		done <- result{sp, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return SystemProxy{}, fmt.Errorf("system proxy settings could not be read: %w", r.err)
+		}
+		return r.sp, nil
+	case <-ctx.Done():
+		return SystemProxy{}, fmt.Errorf("system proxy settings were not read within %s", SystemReadBound)
+	}
+}
+
+// names turns the setting into proxy names, dropping each value that is not a
+// proxy address with a diagnostic naming the source and not the value.
+func (sp SystemProxy) names() (map[string]string, []Diagnostic) {
+	src := sp.Source
+	if src == "" {
+		src = "system"
+	}
+	if sp.AutoConfig != "" {
+		return nil, []Diagnostic{{Reason: ReasonSystemProxyPAC, Name: src,
+			Message: "a proxy auto-configuration address is set in the system settings and is not supported; export HTTPS_PROXY"}}
+	}
+	var diags []Diagnostic
+	out := map[string]string{}
+	add := func(name, v, scheme string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if !strings.Contains(v, "://") {
+			v = scheme + "://" + v
+		}
+		if _, why := parseProxy(v); why != "" {
+			diags = append(diags, Diagnostic{Reason: ReasonRefusedProxyValue, Name: src + " " + name, Message: why + "; it is not used"})
+			return
+		}
+		out[name] = v
+	}
+	add("HTTP_PROXY", sp.HTTP, "http")
+	add("HTTPS_PROXY", sp.HTTPS, "http")
+	add("ALL_PROXY", sp.SOCKS, "socks5")
+	if len(out) == 0 {
+		return nil, diags
+	}
+	var bypass []string
+	for _, b := range sp.Bypass {
+		if b = strings.TrimSpace(b); b != "" && !strings.ContainsAny(b, ", ") {
+			bypass = append(bypass, b)
+		}
+	}
+	if len(bypass) > 0 {
+		out["NO_PROXY"] = strings.Join(bypass, ",")
+	}
+	return out, diags
+}
+
+// ParseWinINET reads the static proxy values of the Windows Internet Settings
+// (WinINET): the ProxyEnable flag, the ProxyServer list ("host:port" for every
+// scheme, or "http=host:port;https=host:port;socks=host:port"), the ProxyOverride
+// bypass list (";"-separated; "<local>" is dropped, loopback is always direct)
+// and AutoConfigURL. A disabled setting with no AutoConfigURL is no proxy. A
+// "socks=" entry is SOCKS4 in WinINET, which no client of egress speaks, so it is
+// dropped.
+func ParseWinINET(enable uint32, server, override, autoConfig string) SystemProxy {
+	sp := SystemProxy{Source: "windows-internet-settings", AutoConfig: strings.TrimSpace(autoConfig)}
+	if enable == 0 || strings.TrimSpace(server) == "" {
+		return sp
+	}
+	if !strings.Contains(server, "=") {
+		sp.HTTP, sp.HTTPS = strings.TrimSpace(server), strings.TrimSpace(server)
+	} else {
+		for _, part := range strings.Split(server, ";") {
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "http":
+				sp.HTTP = strings.TrimSpace(v)
+			case "https":
+				sp.HTTPS = strings.TrimSpace(v)
+			}
+		}
+	}
+	for _, b := range strings.Split(override, ";") {
+		if b = strings.TrimSpace(b); b != "" && !strings.EqualFold(b, "<local>") {
+			sp.Bypass = append(sp.Bypass, b)
+		}
+	}
+	return sp
+}
+
+// ParseKDE reads the [Proxy Settings] group of KDE's kioslaverc: ProxyType 1 is
+// the manual proxies (httpProxy, httpsProxy, socksProxy, written "scheme://host
+// port" or "host:port") with the NoProxyFor bypass list; 2 is a PAC address
+// ("Proxy Config Script") and 3 automatic detection; 0 and 4 (use the
+// environment, which Resolve already reads) are no system proxy.
+func ParseKDE(text string) SystemProxy {
+	sp := SystemProxy{Source: "kde-kioslaverc"}
+	vals := map[string]string{}
+	in := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == "[Proxy Settings]"
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); in && ok {
+			vals[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	kdeAddr := func(v string) string {
+		if h, p, ok := strings.Cut(v, " "); ok {
+			if _, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+				return strings.TrimSpace(h) + ":" + strings.TrimSpace(p)
+			}
+		}
+		return v
+	}
+	switch vals["ProxyType"] {
+	case "1":
+		sp.HTTP = kdeAddr(vals["httpProxy"])
+		sp.HTTPS = kdeAddr(vals["httpsProxy"])
+		if s := kdeAddr(vals["socksProxy"]); s != "" {
+			if _, rest, ok := strings.Cut(s, "://"); ok {
+				s = rest
+			}
+			sp.SOCKS = s
+		}
+		for _, b := range strings.Split(vals["NoProxyFor"], ",") {
+			if b = strings.TrimSpace(b); b != "" {
+				sp.Bypass = append(sp.Bypass, b)
+			}
+		}
+	case "2":
+		sp.AutoConfig = vals["Proxy Config Script"]
+		if sp.AutoConfig == "" {
+			sp.AutoConfig = "auto-config"
+		}
+	case "3":
+		sp.AutoConfig = "auto-detect"
+	}
+	return sp
+}

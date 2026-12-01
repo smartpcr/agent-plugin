@@ -80,6 +80,10 @@ type Config struct {
 	// A guard refusal of a resolved address comes later, in the dialler. nil
 	// observes nothing; egresstest records and refuses requests here.
 	Observe func(*http.Request) error `json:"-"`
+	// SystemProxy reads the operating system's proxy setting, which Component
+	// layers under the launch lookup at the lowest precedence (WithSystemProxy);
+	// nil is ReadSystemProxy. Resolve and New do not read it.
+	SystemProxy SettingsReader `json:"-"`
 
 	// roots is the pool Resolve builds from ExtraCACerts; nil uses the system's.
 	roots *x509.CertPool

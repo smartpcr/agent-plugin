@@ -1,9 +1,11 @@
 package archtest
 
 import (
+	"bufio"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"io"
 	"io/fs"
 	"path"
 	"slices"
@@ -227,4 +229,128 @@ func eachSource(fsys fs.FS, exempt []string, visit func(fset *token.FileSet, fil
 		return fmt.Errorf("archtest: no Go source to check")
 	}
 	return nil
+}
+
+// DialPackages are the packages whose import lets a package open a connection
+// (DH-D-UTIL-10): the standard library's connection packages and the
+// golang.org/x/net packages that dial on their own.
+var DialPackages = []string{
+	"crypto/tls",
+	"net",
+	"net/http",
+	"net/http/httputil",
+	"net/rpc",
+	"net/smtp",
+	"golang.org/x/net/http2",
+	"golang.org/x/net/proxy",
+	"golang.org/x/net/websocket",
+}
+
+// CensusOS are the operating systems whose dsh import graphs the census covers:
+// it is their union, so the golden is the same on every lane.
+var CensusOS = []string{"linux", "windows", "darwin"}
+
+// CensusFile is the reviewed census, relative to this package's directory.
+const CensusFile = "testdata/egress/census.golden"
+
+// Dialer is a package of the dsh import graph that can open a connection.
+type Dialer struct {
+	Package string
+	Via     []string // the DialPackages it imports
+}
+
+// DialCapable lists the packages of pkgs outside the standard library that
+// import one of DialPackages, sorted by import path. The standard library's own
+// packages are the dial primitives themselves and are not listed.
+func DialCapable(pkgs []Package) []Dialer {
+	byPath := map[string]*Dialer{}
+	for _, p := range pkgs {
+		if p.Standard {
+			continue
+		}
+		for _, imp := range p.Imports {
+			if !slices.Contains(DialPackages, imp) {
+				continue
+			}
+			d := byPath[p.ImportPath]
+			if d == nil {
+				d = &Dialer{Package: p.ImportPath}
+				byPath[p.ImportPath] = d
+			}
+			if !slices.Contains(d.Via, imp) {
+				d.Via = append(d.Via, imp)
+			}
+		}
+	}
+	out := make([]Dialer, 0, len(byPath))
+	for _, d := range byPath {
+		slices.Sort(d.Via)
+		out = append(out, *d)
+	}
+	slices.SortFunc(out, func(a, b Dialer) int { return strings.Compare(a.Package, b.Package) })
+	return out
+}
+
+// CensusEntry is one reviewed line of the census: a package and how its
+// connections are supplied by egress, or why it never dials.
+type CensusEntry struct {
+	Package string
+	Supply  string
+	Line    int
+}
+
+// ParseCensus reads the census: one "import/path<TAB>supply" line per package;
+// blank lines and lines starting with # are comments. A repeated package or a
+// line with no package is an error; an entry with no supply is returned for
+// CheckCensus to refuse.
+func ParseCensus(r io.Reader) ([]CensusEntry, error) {
+	var out []CensusEntry
+	seen := map[string]int{}
+	sc := bufio.NewScanner(r)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		pkg, supply, _ := strings.Cut(line, "\t")
+		pkg = strings.TrimSpace(pkg)
+		if pkg == "" || strings.ContainsAny(pkg, " ") {
+			return nil, fmt.Errorf("census line %d: want \"import/path<TAB>supply\"", n)
+		}
+		if first, dup := seen[pkg]; dup {
+			return nil, fmt.Errorf("census line %d: %s is already listed on line %d", n, pkg, first)
+		}
+		seen[pkg] = n
+		out = append(out, CensusEntry{Package: pkg, Supply: strings.TrimSpace(supply), Line: n})
+	}
+	return out, sc.Err()
+}
+
+// CheckCensus is the import-graph gate of DH-T-UTIL-22 (INV-8): every package of
+// graph needs a census entry with a stated supply path, and every entry must name a
+// package still in graph. Each violation names the package.
+func CheckCensus(graph []Dialer, census []CensusEntry) []string {
+	var bad []string
+	listed := map[string]CensusEntry{}
+	for _, e := range census {
+		listed[e.Package] = e
+	}
+	inGraph := map[string]bool{}
+	for _, d := range graph {
+		inGraph[d.Package] = true
+		e, ok := listed[d.Package]
+		switch {
+		case !ok:
+			bad = append(bad, fmt.Sprintf("%s can open a connection (imports %s) and has no entry in %s: add a line naming how egress supplies its client or why it never dials",
+				d.Package, strings.Join(d.Via, ", "), CensusFile))
+		case e.Supply == "":
+			bad = append(bad, fmt.Sprintf("%s:%d: the entry for %s states no supply path", CensusFile, e.Line, d.Package))
+		}
+	}
+	for _, e := range census {
+		if !inGraph[e.Package] {
+			bad = append(bad, fmt.Sprintf("%s:%d: %s is no longer a dial-capable package of the dsh import graph: remove its entry", CensusFile, e.Line, e.Package))
+		}
+	}
+	return bad
 }
