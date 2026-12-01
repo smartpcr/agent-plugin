@@ -7,6 +7,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Name is the component's catalogue name.
@@ -22,7 +23,9 @@ type Config struct {
 
 // Component is terminal.service: it provides the Service under Key and, when it
 // unloads (the host stops), shuts it down, closing and awaiting every session
-// (M4-C-10). Backends and their consumers inject Key, so they unload first.
+// (M4-C-10). It listens to sandbox.ModeChanging with Service.Fence, so a
+// session's mode cannot change under its open terminals. Backends and their
+// consumers inject Key, so they unload first.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	svc := New(nil, Options{SendTimeout: cfg.SendTimeout, IdleSilence: cfg.IdleSilence})
 	wait := cfg.CloseTimeout
@@ -35,6 +38,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			defer cancel()
 			return svc.Shutdown(sctx)
 		}, nil
+	}); err != nil {
+		return err
+	}
+	if _, err := sandbox.ModeChanging.On(ctx, func(_ *cordis.Context, c sandbox.ModeChange) error {
+		return svc.Fence(c)
 	}); err != nil {
 		return err
 	}

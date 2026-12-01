@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen"
@@ -55,6 +56,7 @@ type Result struct {
 type session struct {
 	id, typ string
 	owner   Owner
+	sess    hsession.ID
 	prompt  string
 	conn    Conn
 	opts    Options
@@ -266,7 +268,7 @@ func (s *session) resize(size proc.Size) error {
 func (s *session) info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Info{ID: s.id, Type: s.typ, Owner: s.owner, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate()}
+	return Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate()}
 }
 
 func (s *session) attach(limit int) *Attachment {

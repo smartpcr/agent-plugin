@@ -9,12 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -29,10 +32,11 @@ const (
 	ReasonSendBusy     herr.Reason = "terminal/send-busy"
 	ReasonSetupFailed  herr.Reason = "terminal/setup-failed"
 	ReasonShutdown     herr.Reason = "terminal/service-closed"
+	ReasonModeFenced   herr.Reason = "terminal/mode-fenced"
 )
 
 // Reasons lists every reason, for the declaration test.
-var Reasons = []herr.Reason{ReasonUnknownType, ReasonNotFound, ReasonForeignOwner, ReasonSendBusy, ReasonSetupFailed, ReasonShutdown}
+var Reasons = []herr.Reason{ReasonUnknownType, ReasonNotFound, ReasonForeignOwner, ReasonSendBusy, ReasonSetupFailed, ReasonShutdown, ReasonModeFenced}
 
 // Owner is who a session belongs to (a run or a session id); only its owner may
 // use a session, and the owner's end closes it.
@@ -53,7 +57,10 @@ type Conn interface {
 // StartRequest is what a backend starts a session with.
 type StartRequest struct {
 	Owner Owner
-	Size  proc.Size
+	// Session is the dsh session whose sandbox policy the program runs under;
+	// a mode change of that session is refused while the terminal is open (Fence).
+	Session hsession.ID
+	Size    proc.Size
 	// Dir is the program's starting directory; empty is the backend's default.
 	Dir string
 }
@@ -102,6 +109,7 @@ type Info struct {
 	ID        string
 	Type      string
 	Owner     Owner
+	Session   hsession.ID
 	Size      proc.Size
 	Seq       uint64
 	Exited    bool
@@ -115,6 +123,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
+	opening  map[hsession.ID]int // starts in progress, fenced like open sessions
 	next     int
 	closed   bool
 }
@@ -125,7 +134,29 @@ func New(backends map[string]Backend, opts Options) *Service {
 	for k, v := range backends {
 		b[k] = v
 	}
-	return &Service{opts: opts.withDefaults(), backends: b, sessions: map[string]*session{}}
+	return &Service{opts: opts.withDefaults(), backends: b, sessions: map[string]*session{}, opening: map[hsession.ID]int{}}
+}
+
+// Fence is the sandbox mode-change fence (DH-D-EXEC-7, execution.md sec. 6.2):
+// it refuses c while a terminal started under c.Session's policy is open or
+// opening, since that program keeps the launch authority of the old mode. The
+// terminal must be closed first. Component subscribes it to sandbox.ModeChanging.
+func (s *Service) Fence(c sandbox.ModeChange) error {
+	s.mu.Lock()
+	n := s.opening[c.Session]
+	var ids []string
+	for id, ses := range s.sessions {
+		if ses.sess == c.Session {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	if n == 0 && len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	return herr.Newf(ReasonModeFenced, "session %s has %d open terminal(s) %v started under %s; close them before changing the sandbox mode to %s",
+		c.Session, len(ids)+n, ids, c.From, c.To)
 }
 
 // Register adds backend b under typ; release removes it (sessions it started
@@ -153,6 +184,9 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	s.mu.Lock()
 	b, ok := s.backends[typ]
 	closed := s.closed
+	if ok && !closed {
+		s.opening[req.Session]++
+	}
 	s.mu.Unlock()
 	if !ok {
 		return Info{}, herr.Newf(ReasonUnknownType, "no terminal backend %q", typ)
@@ -160,12 +194,20 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	if closed {
 		return Info{}, herr.New(ReasonShutdown, "the terminal service has shut down")
 	}
+	defer func() {
+		s.mu.Lock()
+		if s.opening[req.Session]--; s.opening[req.Session] <= 0 {
+			delete(s.opening, req.Session)
+		}
+		s.mu.Unlock()
+	}()
 	owner, size := req.Owner, req.Size
 	conn, err := b.Start(ctx, req)
 	if err != nil {
 		return Info{}, herr.Wrap(ReasonSetupFailed, err, "start the terminal")
 	}
 	ses := newSession(owner, typ, b.Prompt(), conn, size, s.opts)
+	ses.sess = req.Session
 	if err := ses.awaitPrompt(ctx, s.opts.OpenTimeout); err != nil {
 		return Info{}, errors.Join(err, ses.close(context.WithoutCancel(ctx)))
 	}

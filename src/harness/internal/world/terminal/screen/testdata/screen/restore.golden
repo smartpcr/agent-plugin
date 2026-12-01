@@ -5,4 +5,4 @@ a line longer than twenty columns wraps\r\n
 four\r\n
 five\r\n
 six\r\n
-seven\e[?1049h\e[1;1H\e[0;32malt page\e[0m\e[2;1H\e[3;1H    \e[0;38;2;1;2;3mrgb\e[0m\e[4;1H\e[5;1H\e[6;1H\e[?2004h\e[2;2H\e[?25l
+seven\e[2;6H\e[0;35m\e[?1049h\e[0m\e[1;1H\e[0;32malt page\e[0m\e[2;1H\e[3;1H    \e[0;38;2;1;2;3mrgb\e[0m\e[4;1H\e[5;1H\e[6;1H\e[?2004h\e[2;2H\e[0;36m\e[?25l

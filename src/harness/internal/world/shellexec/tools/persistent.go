@@ -324,7 +324,7 @@ func (p *Persistent) shell(ctx context.Context, owner terminal.Owner, run htools
 		}
 	}
 	info, err := p.deps.Terminals.Open(context.WithValue(ctx, policyKey{}, pol), p.typ,
-		terminal.StartRequest{Owner: owner, Size: proc.Size{Cols: 160, Rows: 40}, Dir: dir})
+		terminal.StartRequest{Owner: owner, Session: run.Agent.Session, Size: proc.Size{Cols: 160, Rows: 40}, Dir: dir})
 	if err != nil {
 		return "", false, err
 	}

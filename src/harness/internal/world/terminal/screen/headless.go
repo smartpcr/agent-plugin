@@ -19,31 +19,79 @@ type headless struct {
 	// primary is the primary screen copied as the alternate screen is entered: the
 	// module exposes only the showing buffer, and the snapshot needs both.
 	primary []row
-	err     error
+	// pen mirrors the module's drawing attributes, which it keeps private: a 1x1
+	// emulator fed the same SGR, save, restore and reset calls; penCell reads it.
+	pen *ht.Terminal
+	// saved is the DECSC slot (also filled by entering the alternate screen),
+	// which leaving the alternate screen or a DECRC restores.
+	saved *savedCursor
+	err   error
+}
+
+// savedCursor is the cursor position and pen of the save slot.
+type savedCursor struct {
+	row, col int
+	pen      Cell
 }
 
 // New returns a screen of the given size over the emulator module.
 func New(o Options) Screen {
 	o = o.withDefaults()
 	s := &headless{hist: &history{max: o.History}, replies: replyBuf{limit: o.ReplyLimit}}
+	s.pen = ht.New(ht.WithSize(1, 1))
 	swap := ansicode.TerminalModeSwapScreenAndSetRestoreCursor
 	mw := &ht.Middleware{
 		SetMode: func(m ansicode.TerminalMode, next func(ansicode.TerminalMode)) {
 			if m == swap && !s.term.IsAlternateScreen() {
 				s.primary = s.gridRows()
+				s.save()
 			}
 			next(m)
 		},
 		UnsetMode: func(m ansicode.TerminalMode, next func(ansicode.TerminalMode)) {
 			if m == swap {
+				if s.term.IsAlternateScreen() {
+					s.pen.RestoreCursorPosition()
+				}
 				s.primary = nil
 			}
 			next(m)
+		},
+		SetTerminalCharAttribute: func(a ansicode.TerminalCharAttribute, next func(ansicode.TerminalCharAttribute)) {
+			next(a)
+			s.pen.SetTerminalCharAttribute(a)
+		},
+		SaveCursorPosition: func(next func()) {
+			s.save()
+			next()
+		},
+		RestoreCursorPosition: func(next func()) {
+			next()
+			s.pen.RestoreCursorPosition()
+		},
+		ResetState: func(next func()) {
+			next()
+			s.pen.ResetState()
 		},
 	}
 	s.term = ht.New(ht.WithSize(o.Rows, o.Cols), ht.WithScrollback(s.hist),
 		ht.WithPTYWriter(&s.replies), ht.WithMiddleware(mw))
 	return s
+}
+
+// save records the save slot as the module is about to fill it.
+func (s *headless) save() {
+	r, c := s.term.CursorPos()
+	s.saved = &savedCursor{row: r, col: c, pen: s.penCell()}
+	s.pen.SaveCursorPosition()
+}
+
+// penCell is the current drawing attributes, read by drawing a cell on the mirror.
+func (s *headless) penCell() Cell {
+	s.pen.Goto(0, 0)
+	s.pen.Input('x')
+	c := cellOf(s.pen.Cell(0, 0))
+	return Cell{Fg: c.Fg, Bg: c.Bg, Attrs: c.Attrs}
 }
 
 func (s *headless) Write(p []byte) (replies []byte, err error) {
@@ -192,6 +240,7 @@ func (s *headless) Snapshot() []byte {
 		v.alt = s.gridRows()
 	}
 	v.curRow, v.curCol = s.term.CursorPos()
+	v.pen, v.saved = s.penCell(), s.saved
 	for _, m := range modeSeqs {
 		if s.term.HasMode(m.m) {
 			v.modes = append(v.modes, m.seq)
@@ -211,7 +260,7 @@ func (s *headless) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.err = errClosed
-	s.term, s.hist, s.primary = nil, nil, nil
+	s.term, s.hist, s.primary, s.pen, s.saved = nil, nil, nil, nil, nil
 }
 
 // droppedReplies is the count of reply bytes dropped over the bound.

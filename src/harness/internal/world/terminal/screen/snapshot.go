@@ -13,6 +13,8 @@ type view struct {
 	curCol       int
 	cursorHidden bool
 	modes        []string // complete set-mode sequences, in a fixed order
+	pen          Cell     // the drawing attributes later output is written with
+	saved        *savedCursor
 }
 
 // serialize writes v as a byte stream that, fed to a fresh terminal of the same size,
@@ -29,8 +31,18 @@ func serialize(v view) []byte {
 		writeCells(&b, &cur, r.cells, !next)
 	}
 	resetSGR(&b, &cur)
+	// The save slot is rebuilt first: entering the alternate screen saves the
+	// primary cursor and pen, which leaving it restores.
+	if v.saved != nil {
+		b.WriteString("\x1b[" + strconv.Itoa(v.saved.row+1) + ";" + strconv.Itoa(v.saved.col+1) + "H")
+		setPen(&b, &cur, v.saved.pen)
+		if v.alt == nil {
+			b.WriteString("\x1b7")
+		}
+	}
 	if v.alt != nil {
 		b.WriteString("\x1b[?1049h")
+		resetSGR(&b, &cur)
 		for i, r := range v.alt {
 			b.WriteString("\x1b[" + strconv.Itoa(i+1) + ";1H")
 			writeCells(&b, &cur, r.cells, true)
@@ -40,7 +52,9 @@ func serialize(v view) []byte {
 	for _, m := range v.modes {
 		b.WriteString(m)
 	}
+	resetSGR(&b, &cur)
 	b.WriteString("\x1b[" + strconv.Itoa(v.curRow+1) + ";" + strconv.Itoa(v.curCol+1) + "H")
+	setPen(&b, &cur, v.pen)
 	if v.cursorHidden {
 		b.WriteString("\x1b[?25l")
 	}
@@ -69,6 +83,14 @@ func writeCells(b *bytes.Buffer, cur *Cell, cells []Cell, trim bool) {
 		} else {
 			b.WriteRune(c.Ch)
 		}
+	}
+}
+
+// setPen makes c's attributes the current ones.
+func setPen(b *bytes.Buffer, cur *Cell, c Cell) {
+	if c.Fg != cur.Fg || c.Bg != cur.Bg || c.Attrs != cur.Attrs {
+		writeSGR(b, c)
+		cur.Fg, cur.Bg, cur.Attrs = c.Fg, c.Bg, c.Attrs
 	}
 }
 

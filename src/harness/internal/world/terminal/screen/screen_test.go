@@ -27,15 +27,16 @@ func readable(b []byte) string {
 }
 
 // restoreStream has history, colours (palette, bright, 256, RGB), attributes, a
-// wrapped line, cursor moves, bracketed paste, a hidden cursor and the alternate screen.
+// wrapped line, cursor moves, bracketed paste, a hidden cursor and the alternate
+// screen, entered with a magenta pen at (2,6) and left with a cyan pen active.
 const restoreStream = "\x1b[31mred\x1b[0m plain\r\n" +
 	"\x1b[1;44mbold on blue\x1b[0m\r\n" +
 	"a line longer than twenty columns wraps\r\n" +
 	"\x1b[93mbright\x1b[0m \x1b[5;38;5;200m\x1b[4mix\x1b[0m\r\n" +
 	"four\r\nfive\r\nsix\r\nseven" +
-	"\x1b[2;3H\x1b[7mrev\x1b[0m\x1b[?2004h" +
-	"\x1b[?1049h\x1b[H\x1b[32malt page\x1b[0m\x1b[3;5H\x1b[38;2;1;2;3mrgb\x1b[0m" +
-	"\x1b[2;2H\x1b[?25l"
+	"\x1b[2;3H\x1b[7mrev\x1b[0m\x1b[?2004h\x1b[35m" +
+	"\x1b[?1049h\x1b[0m\x1b[H\x1b[32malt page\x1b[0m\x1b[3;5H\x1b[38;2;1;2;3mrgb\x1b[0m" +
+	"\x1b[2;2H\x1b[?25l\x1b[36m"
 
 //dsh:test DH-T-XTERM-4
 func TestSnapshotRestoresAView(t *testing.T) {
@@ -56,8 +57,17 @@ func TestSnapshotRestoresAView(t *testing.T) {
 	if !r.Alternate() {
 		t.Fatal("restored screen is not showing the alternate screen")
 	}
+	// Later output lands where, and in the colours, it would on the original: Q in
+	// the active cyan pen at the alternate cursor; after leaving, Z in the saved
+	// magenta pen at the saved primary cursor.
 	for _, sc := range []Screen{s, r} {
-		write(t, sc, "\x1b[?1049l")
+		write(t, sc, "Q\x1b[?1049lZ")
+	}
+	if got, want := r.Snapshot(), s.Snapshot(); string(got) != string(want) {
+		t.Fatalf("after later output the restored screen differs:\n%s\nwant:\n%s", readable(got), readable(want))
+	}
+	if got := s.CursorPrefix(); got != "brrevZ" {
+		t.Fatalf("the original resumed at %q, want \"brrevZ\"", got)
 	}
 	want, _ := s.Lines(Mark{})
 	got, _ := r.Lines(Mark{})
