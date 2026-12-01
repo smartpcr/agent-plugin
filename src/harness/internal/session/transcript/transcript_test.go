@@ -146,7 +146,7 @@ func write(t *testing.T, s *memstore.Store, scope transcript.Scope) string {
 	t.Helper()
 	var buf bytes.Buffer
 	err := transcript.WriteTranscript(bg, &buf, readers(t, s, "s", "s.child", "s.hidden"),
-		transcript.TranscriptOptions{Scope: scope, Visible: except("s.hidden"), Cut: transcript.StatCut(s)})
+		transcript.TranscriptOptions{Scope: scope, Visible: except("s.hidden"), Cut: transcript.StatCut(s), Scratch: scratch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +211,11 @@ func TestWriteTranscriptRefuses(t *testing.T) {
 		transcript.TranscriptOptions{Scope: "raw", Visible: except(), Cut: transcript.StatCut(s)})
 	if err == nil {
 		t.Error("an unknown scope was accepted")
+	}
+	err = transcript.WriteTranscript(bg, &bytes.Buffer{}, readers(t, s, "s"),
+		transcript.TranscriptOptions{Scope: transcript.Surface, Visible: except(), Cut: transcript.StatCut(s)})
+	if err == nil {
+		t.Error("a surface transcript without a scratch database was accepted")
 	}
 }
 
@@ -305,7 +310,7 @@ func TestWriteTranscriptPinsItsCut(t *testing.T) {
 		if scope == transcript.Surface {
 			cut = g.next(bg)
 		}
-		err := transcript.WriteTranscript(ctx, &buf, []store.Reader{g}, transcript.TranscriptOptions{Scope: scope, Visible: except(), Cut: transcript.StatCut(s)})
+		err := transcript.WriteTranscript(ctx, &buf, []store.Reader{g}, transcript.TranscriptOptions{Scope: scope, Visible: except(), Cut: transcript.StatCut(s), Scratch: scratch})
 		cancel()
 		if err != nil {
 			t.Fatalf("%s: %v", scope, err)

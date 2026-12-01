@@ -2,7 +2,7 @@ package event
 
 import (
 	"fmt"
-	"slices"
+	"iter"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 )
@@ -31,10 +31,51 @@ type NodeRewrite struct {
 	Message vocab.Message
 }
 
+// HistoryView is the current model history as a rewrite reads it
+// (DH-ADR-SESSION-6): a node at a time, so that a reader whose history lives
+// outside memory, such as a transcript export, need not hold it whole
+// (DH-T-VIEW-19). A view must not be used after the rewrite returns.
+type HistoryView interface {
+	// Len is the number of current nodes.
+	Len() int
+	// All is the current nodes in order; an error ends it.
+	All() iter.Seq2[NodeView, error]
+	// Find is the current node produced by the surface event at seq.
+	Find(seq Seq) (NodeView, bool, error)
+}
+
+// Nodes is a history held as a slice.
+type Nodes []NodeView
+
+// Len is the number of nodes.
+func (ns Nodes) Len() int { return len(ns) }
+
+// All is the nodes in order.
+func (ns Nodes) All() iter.Seq2[NodeView, error] {
+	return func(yield func(NodeView, error) bool) {
+		for _, n := range ns {
+			if !yield(n, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Find is the node from seq.
+func (ns Nodes) Find(seq Seq) (NodeView, bool, error) {
+	for _, n := range ns {
+		if n.Seq == seq {
+			return n, true, nil
+		}
+	}
+	return NodeView{}, false, nil
+}
+
 // RewriteFunc is the rewrite of one payload version of a type: the new content
-// of some of nodes, decided from ev alone. It must judge the whole decision
-// before returning; an error changes nothing.
-type RewriteFunc func(ev Event, nodes []NodeView) ([]NodeRewrite, error)
+// of some of the nodes of h, decided from ev alone. It must judge the whole
+// decision before returning, and return an error h yields; an error changes
+// nothing.
+type RewriteFunc func(ev Event, h HistoryView) ([]NodeRewrite, error)
 
 // HasRewrite reports whether the record's type declares a rewrite for the
 // record's payload version.
@@ -55,27 +96,26 @@ func (r *Registry) rewriteOf(rec Record) (RewriteFunc, bool) {
 }
 
 // Rewrite runs the rewrite rec's type declares for rec's payload version over
-// nodes, the current model history, and checks the result (CheckRewrites). A
+// h, the current model history, and checks the result (CheckRewrites). A
 // record of version 1 runs the version-1 function even when the type is now at a
 // later version, so an old log derives the history it always did. A record whose
 // type declares no rewrite for its version yields none. A panic in the function
 // is returned as an error.
-func (r *Registry) Rewrite(rec Record, nodes []NodeView) (out []NodeRewrite, err error) {
+func (r *Registry) Rewrite(rec Record, h HistoryView) (out []NodeRewrite, err error) {
 	fn, ok := r.rewriteOf(rec)
 	if !ok {
 		return nil, nil
 	}
-	in := slices.Clone(nodes)
 	defer func() {
 		if p := recover(); p != nil {
 			out, err = nil, errorf(CodeInvalidSurface, "the rewrite of %q version %d at seq %d panicked: %v", rec.Type, rec.Version, rec.Seq, p)
 		}
 	}()
-	out, err = fn(Of(rec), in)
+	out, err = fn(Of(rec), h)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckRewrites(nodes, out); err != nil {
+	if err := CheckRewrites(h, out); err != nil {
 		return nil, fmt.Errorf("type %q version %d at seq %d: %w", rec.Type, rec.Version, rec.Seq, err)
 	}
 	return out, nil
@@ -83,15 +123,13 @@ func (r *Registry) Rewrite(rec Record, nodes []NodeView) (out []NodeRewrite, err
 
 // CheckRewrites is the identity rule of a rewrite: each target is a current
 // node, named once, and its new message keeps the node's message id and role.
-func CheckRewrites(nodes []NodeView, rws []NodeRewrite) error {
-	at := make(map[Seq]NodeView, len(nodes))
-	for _, n := range nodes {
-		at[n.Seq] = n
-	}
+func CheckRewrites(h HistoryView, rws []NodeRewrite) error {
 	seen := make(map[Seq]bool, len(rws))
 	for _, rw := range rws {
-		n, ok := at[rw.Seq]
+		n, ok, err := h.Find(rw.Seq)
 		switch {
+		case err != nil:
+			return err
 		case !ok:
 			return errorf(CodeInvalidSurface, "a rewrite targets seq %d, which is not a current node", rw.Seq)
 		case seen[rw.Seq]:

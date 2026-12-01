@@ -1,7 +1,6 @@
 package surface
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,9 +23,6 @@ type State struct {
 	tools    toolFold
 	br       Brackets
 	proj     ProjectionID
-	// lean, when set, reads nodes' events back: the nodes keep no content
-	// but a typed rewrite's (NewLeanState).
-	lean func(seqs []event.Seq) ([]event.Record, error)
 }
 
 // NewState is the folds of an empty log, judged against reg (nil is
@@ -37,22 +33,6 @@ func NewState(reg *event.Registry) *State {
 	}
 	return &State{reg: reg, hist: newHistoryFold(), tools: newToolFold()}
 }
-
-// NewLeanState is NewState whose nodes keep structure only, as a checkpoint
-// does: a node's content is its own event's, which read gives back, unless a
-// typed rewrite changed it. Its retained memory grows with the number of
-// surviving nodes, not their text, so an export can fold a history of any
-// size (DH-T-VIEW-19). A typed rewrite reads the nodes' events through read
-// for the rewrite's call. A lean state builds no request; render its nodes
-// with Node.MessageFrom over their events.
-func NewLeanState(ctx context.Context, reg *event.Registry, read ReadSeqsFunc) *State {
-	s := NewState(reg)
-	s.lean = func(seqs []event.Seq) ([]event.Record, error) { return read(ctx, seqs) }
-	return s
-}
-
-// Lean reports whether s is a NewLeanState.
-func (s *State) Lean() bool { return s.lean != nil }
 
 // Clone is an independent copy; a group is planned and applied on a clone that
 // replaces the original only when the whole group committed.
@@ -336,19 +316,7 @@ func (s *State) planSurfaceRecord(p *Plan, rec event.Record) error {
 // node, same position, type, role and call, with the new content. Live
 // appends, replay and Rebuild all fold through here, so they agree.
 func (s *State) planRewrite(p *Plan, rec event.Record) error {
-	views := make([]event.NodeView, len(s.hist.nodes))
-	content, err := s.leanContent(s.hist.nodes)
-	if err != nil {
-		return errorf(event.CodeInvalidSurface, "type %q at seq %d: %v", rec.Type, rec.Seq, err)
-	}
-	for i, n := range s.hist.nodes {
-		m, err := n.MessageFrom(content[n.seq])
-		if err != nil {
-			return errorf(event.CodeInvalidSurface, "type %q at seq %d: decoding node %d: %v", rec.Type, rec.Seq, n.seq, err)
-		}
-		views[i] = event.NodeView{Seq: n.seq, Type: n.typ, Message: m}
-	}
-	rws, err := s.reg.Rewrite(rec, views)
+	rws, err := s.reg.Rewrite(rec, view{s.hist})
 	if err != nil {
 		return err
 	}
@@ -364,38 +332,6 @@ func (s *State) planRewrite(p *Plan, rec event.Record) error {
 	return nil
 }
 
-// leanContent reads back the events of a lean state's nodes that hold no
-// content, by seq; nil for a state that is not lean.
-func (s *State) leanContent(nodes []Node) (map[event.Seq]event.Record, error) {
-	if s.lean == nil {
-		return nil, nil
-	}
-	var seqs []event.Seq
-	for _, n := range nodes {
-		if !n.rewritten {
-			seqs = append(seqs, n.seq)
-		}
-	}
-	if len(seqs) == 0 {
-		return nil, nil
-	}
-	recs, err := s.lean(seqs)
-	if err != nil {
-		return nil, err
-	}
-	if len(recs) != len(seqs) {
-		return nil, errorf(CodeBrokenStore, "reading the nodes back read %d of %d records", len(recs), len(seqs))
-	}
-	out := make(map[event.Seq]event.Record, len(recs))
-	for i, r := range recs {
-		if r.Seq != seqs[i] {
-			return nil, errorf(CodeBrokenStore, "reading node %d back read seq %d", seqs[i], r.Seq)
-		}
-		out[r.Seq] = r
-	}
-	return out, nil
-}
-
 // Apply advances the folds by a plan made against this state, after its record
 // committed.
 func (s *State) Apply(p Plan) {
@@ -403,13 +339,7 @@ func (s *State) Apply(p Plan) {
 		panic("surface: a plan applied out of order")
 	}
 	if p.surface != nil {
-		sp := *p.surface
-		if s.lean != nil && sp.node != nil && !sp.node.rewritten {
-			n := *sp.node
-			n.msg = ""
-			sp.node = &n
-		}
-		s.hist.apply(sp)
+		s.hist.apply(*p.surface)
 		if p.surface.op == event.OpReplace {
 			s.tools.replaced = true
 		}

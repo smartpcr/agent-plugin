@@ -2,6 +2,7 @@ package surface
 
 import (
 	"encoding/json"
+	"iter"
 	"slices"
 	"strings"
 
@@ -42,24 +43,6 @@ func (n Node) Role() vocab.Role { return n.role }
 
 // Raw is the message as canonical JSON.
 func (n Node) Raw() string { return n.msg }
-
-// Rewritten reports whether a typed rewrite gave the node its content, which
-// its event no longer holds.
-func (n Node) Rewritten() bool { return n.rewritten }
-
-// MessageFrom is the node's message given rec, its event: the content it
-// holds, or, for a lean state's node (which holds none unless rewritten),
-// the message of rec.
-func (n Node) MessageFrom(rec event.Record) (vocab.Message, error) {
-	if n.msg != "" {
-		return n.Message()
-	}
-	if rec.Seq != n.seq || rec.Type != n.typ {
-		return vocab.Message{}, errorf(CodeBrokenStore, "node %d (%s) read back as seq %d (%s)", n.seq, n.typ, rec.Seq, rec.Type)
-	}
-	m, _, err := surfaceMessage(rec)
-	return m, err
-}
 
 // Message decodes a fresh message.
 func (n Node) Message() (vocab.Message, error) {
@@ -268,4 +251,38 @@ func (h *historyFold) rewrite(nodes []Node) {
 		next[h.index[n.seq]] = n
 	}
 	h.nodes = next
+}
+
+// view is a history as a rewrite reads it: each node's message is decoded as
+// it is read.
+type view struct{ h historyFold }
+
+func (v view) Len() int { return len(v.h.nodes) }
+
+func (v view) All() iter.Seq2[event.NodeView, error] {
+	return func(yield func(event.NodeView, error) bool) {
+		for _, n := range v.h.nodes {
+			nv, err := n.view()
+			if !yield(nv, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (v view) Find(seq event.Seq) (event.NodeView, bool, error) {
+	i, ok := v.h.index[seq]
+	if !ok {
+		return event.NodeView{}, false, nil
+	}
+	nv, err := v.h.nodes[i].view()
+	return nv, true, err
+}
+
+func (n Node) view() (event.NodeView, error) {
+	m, err := n.Message()
+	if err != nil {
+		return event.NodeView{}, errorf(event.CodeInvalidSurface, "decoding node %d: %v", n.seq, err)
+	}
+	return event.NodeView{Seq: n.seq, Type: n.typ, Message: m}, nil
 }

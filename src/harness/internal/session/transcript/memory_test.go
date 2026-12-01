@@ -1,6 +1,9 @@
 package transcript_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -15,8 +18,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript"
 )
 
-// heapProbe is an output that samples the live heap, after a collection,
-// every half MiB written: what the export retains while it writes.
+func scratch(ctx context.Context) (transcript.Scratch, error) {
+	return sqlite.OpenScratch(ctx, "")
+}
+
+// heapProbe samples the live heap, after a collection: on every half MiB
+// written, and on every read of the store, while the history is folded,
+// rewritten and rendered.
 type heapProbe struct {
 	since, peak uint64
 }
@@ -36,10 +44,60 @@ func (p *heapProbe) sample() {
 	p.peak = max(p.peak, m.HeapAlloc)
 }
 
+// probed is a reader that samples the heap before every read.
+type probed struct {
+	store.Reader
+	p *heapProbe
+}
+
+func (r probed) Read(ctx context.Context, from store.Seq, limit int, o store.ReadOptions) ([]store.Record, error) {
+	r.p.sample()
+	return r.Reader.Read(ctx, from, limit, o)
+}
+
+func (r probed) ReadSeqs(ctx context.Context, seqs []store.Seq, o store.ReadOptions) ([]store.Record, error) {
+	r.p.sample()
+	return r.Reader.ReadSeqs(ctx, seqs, o)
+}
+
+type restatement struct {
+	From, To event.Seq
+	Size     int
+}
+
+// restate rewrites the nodes from From to To with new text of Size bytes,
+// after reading every node of the history, as a typed rewrite may.
+var restate = event.MustDefine(event.Default(), event.Spec[restatement]{Name: "transcript-test/restate", Version: 1,
+	Rewrites: map[int]event.RewriteFunc{1: func(ev event.Event, h event.HistoryView) ([]event.NodeRewrite, error) {
+		var p restatement
+		if err := json.Unmarshal([]byte(ev.Raw()), &p); err != nil {
+			return nil, err
+		}
+		var rws []event.NodeRewrite
+		for v, err := range h.All() {
+			if err != nil {
+				return nil, err
+			}
+			if v.Seq >= p.From && v.Seq <= p.To {
+				m, err := vocab.RestoreMessage(v.Message.ID(), v.Message.Role(), nil, vocab.TextBlock(filler(int(v.Seq), "restated", p.Size)))
+				if err != nil {
+					return nil, err
+				}
+				rws = append(rws, event.NodeRewrite{Seq: v.Seq, Message: m})
+			}
+		}
+		return rws, nil
+	}}})
+
+func filler(i int, what string, size int) string {
+	return strings.Repeat(fmt.Sprintf("%s %d of the history ", what, i), size/16+1)[:size]
+}
+
 // surfacePeak writes the surface transcript of a session of n messages of
-// size bytes each, stored in SQLite, and returns the most heap it held above
-// what it started with.
-func surfacePeak(t *testing.T, n, size int) uint64 {
+// size bytes each, stored in SQLite; every 100th event after the first 100,
+// when restating, rewrites the 50 messages before it. It returns the most heap
+// the export held above what it started with.
+func surfacePeak(t *testing.T, n, size int, restating bool) uint64 {
 	t.Helper()
 	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "sessions.db"))
 	if err != nil {
@@ -48,8 +106,10 @@ func surfacePeak(t *testing.T, n, size int) uint64 {
 	t.Cleanup(func() { _ = st.Close(bg) })
 	recs := make([]store.Record, n)
 	for i := range recs {
-		text := strings.Repeat(fmt.Sprintf("message %d of the history ", i), size/24)[:size]
-		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser, vocab.TextBlock(text))})
+		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(t, vocab.RoleUser, vocab.TextBlock(filler(i, "message", size)))})
+		if restating && i >= 100 && i%100 == 0 {
+			d, err = restate.Draft(restatement{From: store.Seq(i - 50), To: store.Seq(i - 1), Size: size})
+		}
 		recs[i] = stamp(t, d, err, store.Seq(i))
 	}
 	if err := st.Seed(bg, store.Header{ID: "big"}, recs); err != nil {
@@ -65,13 +125,16 @@ func surfacePeak(t *testing.T, n, size int) uint64 {
 	p.sample()
 	base := p.peak
 	var out countingDiscard
-	err = transcript.WriteTranscript(bg, io.MultiWriter(&out, &p), []store.Reader{r},
-		transcript.TranscriptOptions{Scope: transcript.Surface, Visible: except(), Cut: transcript.StatCut(st)})
+	err = transcript.WriteTranscript(bg, io.MultiWriter(&out, &p), []store.Reader{probed{r, &p}},
+		transcript.TranscriptOptions{Scope: transcript.Surface, Visible: except(), Cut: transcript.StatCut(st), Scratch: scratch})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(n * size); out.n < want {
-		t.Fatalf("transcript of %d bytes, want at least the %d bytes of the messages", out.n, want)
+	if want := int64(n * size * 9 / 10); out.n < want {
+		t.Fatalf("transcript of %d bytes, want at least %d bytes of messages", out.n, want)
+	}
+	if restating && out.restated < n/3 {
+		t.Fatal("the restatements are not in the transcript")
 	}
 	if p.peak < base {
 		return 0
@@ -79,24 +142,44 @@ func surfacePeak(t *testing.T, n, size int) uint64 {
 	return p.peak - base
 }
 
-type countingDiscard struct{ n int64 }
+// countingDiscard counts what is written, and the restated text in it.
+type countingDiscard struct {
+	n        int64
+	restated int
+}
 
-func (c *countingDiscard) Write(b []byte) (int, error) { c.n += int64(len(b)); return len(b), nil }
+func (c *countingDiscard) Write(b []byte) (int, error) {
+	c.n += int64(len(b))
+	c.restated += bytes.Count(b, []byte("restated"))
+	return len(b), nil
+}
 
 // DH-T-VIEW-19: a surface transcript holds memory independent of the
-// history's size. Quadrupling the history (2.4 MiB to 9.6 MiB of message text)
-// grows the heap the export holds while it writes by less than a fixed budget,
-// where folding every message before rendering grows it by the added text.
+// history's size, while it folds the history, runs typed rewrites over it and
+// writes it. Quadrupling the history grows the most heap the export holds by
+// less than a fixed budget: for many small messages, for large ones, and for
+// large ones of which half are rewritten by rewrites that read every node.
+// Keeping the nodes in memory grows it by the added nodes or text.
 func TestWriteTranscriptSurfaceMemoryIsBounded(t *testing.T) {
 	if testing.Short() {
-		t.Skip("writes about 12 MiB of history")
+		t.Skip("writes about 40 MiB of history")
 	}
-	const size = 4 << 10
-	small := surfacePeak(t, 600, size)
-	large := surfacePeak(t, 2400, size)
-	const budget = 2 << 20
-	t.Logf("held %d KiB for 600 messages, %d KiB for 2400", small>>10, large>>10)
-	if large > small+budget {
-		t.Fatalf("the export held %d KiB for 2400 messages and %d KiB for 600: it grows with the history (budget %d KiB)", large>>10, small>>10, budget>>10)
+	const budget = 1 << 20
+	for _, c := range []struct {
+		name      string
+		n, size   int
+		restating bool
+	}{
+		{"small messages", 10000, 64, false},
+		{"large messages", 600, 4 << 10, false},
+		{"rewritten history", 600, 4 << 10, true},
+	} {
+		small := surfacePeak(t, c.n, c.size, c.restating)
+		large := surfacePeak(t, 4*c.n, c.size, c.restating)
+		t.Logf("%s: held %d KiB for %d messages, %d KiB for %d", c.name, small>>10, c.n, large>>10, 4*c.n)
+		if large > small+budget {
+			t.Errorf("%s: the export held %d KiB for %d messages and %d KiB for %d: it grows with the history (budget %d KiB)",
+				c.name, large>>10, 4*c.n, small>>10, c.n, budget>>10)
+		}
 	}
 }

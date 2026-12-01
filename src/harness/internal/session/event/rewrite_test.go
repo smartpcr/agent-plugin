@@ -17,12 +17,15 @@ type offload struct {
 // relabel is a rewrite that sets the target node's text to prefix+label,
 // keeping its id and role.
 func relabel(prefix string) event.RewriteFunc {
-	return func(ev event.Event, nodes []event.NodeView) ([]event.NodeRewrite, error) {
+	return func(ev event.Event, h event.HistoryView) ([]event.NodeRewrite, error) {
 		var p offload
 		if err := json.Unmarshal([]byte(ev.Raw()), &p); err != nil {
 			return nil, err
 		}
-		for _, n := range nodes {
+		for n, err := range h.All() {
+			if err != nil {
+				return nil, err
+			}
 			if n.Seq == p.Target {
 				m, err := vocab.RestoreMessage(n.Message.ID(), n.Message.Role(), nil, vocab.TextBlock(prefix+p.Label))
 				return []event.NodeRewrite{{Seq: n.Seq, Message: m}}, err
@@ -60,7 +63,7 @@ func TestRewriteBoundToPayloadVersion(t *testing.T) {
 	if !ty.Info().Rewrites {
 		t.Fatal("Info.Rewrites is false for a type that declares rewrites")
 	}
-	nodes := []event.NodeView{
+	nodes := event.Nodes{
 		{Seq: 1, Type: event.UserMessage.Name(), Message: msg(t, vocab.RoleUser, "hello")},
 		{Seq: 3, Type: event.ToolResult.Name(), Message: must(vocab.NewMessage(vocab.RoleTool, vocab.ToolResultBlock("c1", false, vocab.TextPart("big"))))},
 	}
@@ -96,7 +99,7 @@ func TestRewriteBoundToPayloadVersion(t *testing.T) {
 	// A rewrite whose function breaks the rule, or panics, changes nothing.
 	r2 := event.NewRegistry()
 	must(event.Define(r2, event.Spec[offload]{Name: "ext/offload", Version: 1, Rewrites: map[int]event.RewriteFunc{
-		1: func(event.Event, []event.NodeView) ([]event.NodeRewrite, error) {
+		1: func(event.Event, event.HistoryView) ([]event.NodeRewrite, error) {
 			return []event.NodeRewrite{{Seq: 3, Message: user}}, nil
 		}}}))
 	if _, err := r2.Rewrite(offloadRecord(t, 1, 3), nodes); !errors.Is(err, event.ErrInvalidSurface) {
@@ -104,7 +107,7 @@ func TestRewriteBoundToPayloadVersion(t *testing.T) {
 	}
 	r3 := event.NewRegistry()
 	must(event.Define(r3, event.Spec[offload]{Name: "ext/offload", Version: 1, Rewrites: map[int]event.RewriteFunc{
-		1: func(event.Event, []event.NodeView) ([]event.NodeRewrite, error) { panic("boom") }}}))
+		1: func(event.Event, event.HistoryView) ([]event.NodeRewrite, error) { panic("boom") }}}))
 	if _, err := r3.Rewrite(offloadRecord(t, 1, 3), nodes); !errors.Is(err, event.ErrInvalidSurface) {
 		t.Fatalf("a panicking rewrite = %v, want session/invalid-surface", err)
 	}

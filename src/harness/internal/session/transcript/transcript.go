@@ -3,6 +3,7 @@ package transcript
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,10 @@ type TranscriptOptions struct {
 	// never change, so the paged reads see what one read transaction would.
 	// Required; StatCut takes it from the store.
 	Cut func(ctx context.Context, id string) (store.Seq, error)
+	// Scratch opens the private database the surface scope projects each
+	// session's history into, so that its memory does not grow with the
+	// history (DH-T-VIEW-19); sqlite.OpenScratch is one. Required for Surface.
+	Scratch func(ctx context.Context) (Scratch, error)
 }
 
 // ErrMoved is a session whose events below its cut went away during the
@@ -87,6 +92,18 @@ func WriteTranscript(ctx context.Context, w io.Writer, sessions []store.Reader, 
 	if o.Cut == nil {
 		return errors.New("transcript: no cut source; a transcript is of a pinned cut")
 	}
+	var db *sql.DB
+	if o.Scope == Surface {
+		if o.Scratch == nil {
+			return errors.New("transcript: no scratch database; the surface scope projects history outside memory")
+		}
+		sc, err := o.Scratch(ctx)
+		if err != nil {
+			return err
+		}
+		defer sc.Close()
+		db = sc.DB()
+	}
 	bw := bufio.NewWriter(w)
 	for i, r := range sessions {
 		ok, err := sees(ctx, o.Visible, r.Header().ID)
@@ -99,7 +116,7 @@ func WriteTranscript(ctx context.Context, w io.Writer, sessions []store.Reader, 
 			}
 			continue
 		}
-		if err := writeSession(ctx, bw, r, o); err != nil {
+		if err := writeSession(ctx, bw, r, o, db, i); err != nil {
 			return err
 		}
 	}
@@ -120,11 +137,22 @@ type turn struct {
 	open bool
 }
 
-func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o TranscriptOptions) error {
+func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o TranscriptOptions, db *sql.DB, idx int) error {
 	h := r.Header()
 	cut, err := o.Cut(ctx, h.ID)
 	if err != nil {
 		return err
+	}
+	var proj *surface.Projector
+	if o.Scope == Surface {
+		t, err := newSpill(ctx, db, idx)
+		if err != nil {
+			return err
+		}
+		defer t.drop(ctx)
+		proj = surface.NewProjector(ctx, o.Registry, t, func(ctx context.Context, seqs []event.Seq) ([]event.Record, error) {
+			return r.ReadSeqs(ctx, seqs, store.ReadOptions{})
+		})
 	}
 	fmt.Fprintf(w, "# Session %s\n\nScope: %s", h.ID, o.Scope)
 	if h.Origin != "" {
@@ -132,9 +160,6 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 	}
 	w.WriteString("\n")
 	var (
-		st = surface.NewLeanState(ctx, o.Registry, func(ctx context.Context, seqs []event.Seq) ([]event.Record, error) {
-			return r.ReadSeqs(ctx, seqs, store.ReadOptions{})
-		})
 		open turn
 		n    store.Seq
 	)
@@ -152,7 +177,7 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 			}
 			open = track(open, rec)
 			if o.Scope == Surface {
-				if err := st.Fold(rec, true); err != nil {
+				if err := proj.Fold(rec); err != nil {
 					return fmt.Errorf("transcript: session %q seq %d: %w", h.ID, rec.Seq, err)
 				}
 			} else if err := logEvent(w, rec); err != nil {
@@ -162,7 +187,15 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 		}
 	}
 	if o.Scope == Surface {
-		if err := writeSurface(ctx, w, r, h.ID, st.History()); err != nil {
+		err := proj.Each(func(node surface.Row, m vocab.Message) error {
+			fmt.Fprintf(w, "\n### %s · seq %d\n\n", node.Role, node.Seq)
+			writeMessage(w, m)
+			return nil
+		})
+		if errors.Is(err, surface.ErrBrokenStore) {
+			err = fmt.Errorf("%w: session %q: %v", ErrMoved, h.ID, err)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -176,42 +209,6 @@ func writeSession(ctx context.Context, w *bufio.Writer, r store.Reader, o Transc
 	}
 	w.WriteString("\n")
 	return ctx.Err()
-}
-
-// writeSurface writes the surviving nodes of a lean fold a page at a time,
-// reading each page's events back by seq: memory holds one page of messages,
-// whatever the history's size (DH-T-VIEW-19).
-func writeSurface(ctx context.Context, w *bufio.Writer, r store.Reader, id string, hist surface.History) error {
-	for from := 0; from < hist.Len(); from += page {
-		to := min(from+page, hist.Len())
-		var seqs []store.Seq
-		for i := from; i < to; i++ {
-			if node := hist.At(i); !node.Rewritten() {
-				seqs = append(seqs, node.Seq())
-			}
-		}
-		recs, err := r.ReadSeqs(ctx, seqs, store.ReadOptions{})
-		if err != nil {
-			return err
-		}
-		if len(recs) != len(seqs) {
-			return fmt.Errorf("%w: session %q read %d of its %d surface events", ErrMoved, id, len(recs), len(seqs))
-		}
-		for i := from; i < to; i++ {
-			node := hist.At(i)
-			var rec store.Record
-			if !node.Rewritten() {
-				rec, recs = recs[0], recs[1:]
-			}
-			m, err := node.MessageFrom(rec)
-			if err != nil {
-				return fmt.Errorf("transcript: session %q seq %d: %w", id, node.Seq(), err)
-			}
-			fmt.Fprintf(w, "\n### %s · seq %d\n\n", node.Role(), node.Seq())
-			writeMessage(w, m)
-		}
-	}
-	return nil
 }
 
 func track(t turn, rec store.Record) turn {

@@ -174,9 +174,6 @@ func Build(s *State, session string) (Built, error) {
 
 // build is a loop request of s without its messages, unsealed.
 func build(s *State, session string) (Built, error) {
-	if s.Lean() {
-		return Built{}, errorf(event.CodeInvalidSurface, "a lean state holds no message content to build a request from")
-	}
 	h, ok := s.RequestHeader()
 	if !ok {
 		return Built{}, errorf(CodeNoHeader, "no request/header has been appended")
@@ -275,9 +272,6 @@ func HasBuilder(typ string) bool {
 // BuildFrom is the auxiliary request described by rec, the last record folded
 // into s (s.Len()-1 == rec.Seq).
 func BuildFrom(s *State, session string, rec event.Record) (b Built, err error) {
-	if s.Lean() {
-		return Built{}, errorf(event.CodeInvalidSurface, "a lean state holds no message content to build a request from")
-	}
 	if rec.Seq+1 != s.len {
 		return Built{}, fmt.Errorf("surface: the builder event %d is not the last folded event %d", rec.Seq, s.len-1)
 	}
