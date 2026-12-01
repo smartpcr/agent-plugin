@@ -594,14 +594,36 @@ func (s *kpcState) bothAdmitted() error {
 	return nil
 }
 
+// kpcImageTooLarge is the stable code of the plan's image-too-large refusal:
+// the design defines one code per error and names this one attachment/too-large
+// (docs/harness/areas/storage.md §6.2).
+const kpcImageTooLarge = blob.ReasonTooLarge
+
 func (s *kpcState) pngRefusedBeforeDecode() error {
-	if s.bombErr == nil || !herr.Has(s.bombErr, blob.ReasonTooLarge) {
-		return fmt.Errorf("the bomb: %v; want reason %s", s.bombErr, blob.ReasonTooLarge)
+	if kpcImageTooLarge != "attachment/too-large" {
+		return fmt.Errorf("the image-too-large code is %q; the design names attachment/too-large", kpcImageTooLarge)
+	}
+	if s.bombErr == nil || !herr.Has(s.bombErr, kpcImageTooLarge) {
+		return fmt.Errorf("the bomb: %v; want image-too-large (%s)", s.bombErr, kpcImageTooLarge)
 	}
 	// A full decode of a 100000x100000 picture would allocate tens of GiB; a
 	// header-only refusal allocates on the order of the file.
 	if s.bombAlloc > 64<<20 {
 		return fmt.Errorf("refusing the bomb allocated %d bytes; it was decoded", s.bombAlloc)
+	}
+	return nil
+}
+
+// refusalIsImageSize proves the refusal is the image one: the bomb is far
+// under the byte limit, so only the header's pixel size can have refused it,
+// and the message names that size.
+func (s *kpcState) refusalIsImageSize(size string) error {
+	if int64(len(s.bomb)) >= attachments.DefaultImageLimits.MaxBytes {
+		return fmt.Errorf("the bomb is %d bytes, not under the %d byte limit", len(s.bomb), attachments.DefaultImageLimits.MaxBytes)
+	}
+	msg := s.bombErr.Error()
+	if !strings.Contains(msg, size+" pixels") || strings.Contains(msg, "bytes") {
+		return fmt.Errorf("the refusal %q does not name the image's %s pixels", msg, size)
 	}
 	return nil
 }
@@ -654,15 +676,8 @@ func (s *kpcState) storedBytes() ([]byte, error) {
 	return b.Bytes(), err
 }
 
-// kpcByteStable reports whether the admitted JPEG's bytes are reproducible on
-// this architecture. The scaler is float (CatmullRom); Go fuses FMA on arm64,
-// ppc64, s390x and riscv64 but never on amd64, so amd64 hosts (the Windows and
-// WSL lanes) produce the committed bytes exactly.
-func kpcByteStable() bool { return runtime.GOARCH == "amd64" }
-
-// factsEqualGolden compares the admission's facts with the impl's metadata
-// golden: name, type and sizes always; the byte count and sha256 on hosts
-// where the encoding is byte-stable.
+// factsEqualGolden compares the admission's facts, byte count and sha256
+// included, with the impl's metadata golden.
 func (s *kpcState) factsEqualGolden(rel string) error {
 	data, err := kpcReadLF(s.attachmentsGolden(rel))
 	if err != nil {
@@ -676,30 +691,16 @@ func (s *kpcState) factsEqualGolden(rel string) error {
 	got := fmt.Sprintf("name: %s\nmedia_type: %s\nsize: %dx%d\ndownscaled_from: %dx%d\nbytes: %d\nsha256: %s\n",
 		s.first.Name, s.first.MediaType, s.first.Width, s.first.Height, s.first.DownscaledFrom.X, s.first.DownscaledFrom.Y,
 		len(stored), hex.EncodeToString(sum[:]))
-	if !kpcByteStable() {
-		data, got = kpcPortable(data), kpcPortable(got)
-	}
 	if got != data {
 		return fmt.Errorf("the admitted photo differs from %s\n--- want\n%s--- got\n%s", rel, data, got)
 	}
 	return nil
 }
 
-func kpcPortable(s string) string {
-	var b strings.Builder
-	for _, line := range strings.SplitAfter(s, "\n") {
-		if key, _, _ := strings.Cut(line, ":"); key != "bytes" && key != "sha256" && line != "" {
-			b.WriteString(line)
-		}
-	}
-	return b.String()
-}
-
-// bytesEqualGoldenBlob compares the stored bytes with the e2e-owned golden
-// blob beside this file (the impl's photo-4000x3000.jpg.golden is not the
-// encoding its own metadata golden describes, so it cannot be the fixture).
-// Off amd64 the encoding is not byte-stable, and the stored picture must
-// instead decode within the impl's documented tolerance of the golden's.
+// bytesEqualGoldenBlob requires the stored bytes to equal the e2e-owned golden
+// blob beside this file byte for byte (the impl's photo-4000x3000.jpg.golden
+// is not the encoding its own metadata golden describes, so it cannot be the
+// fixture).
 func (s *kpcState) bytesEqualGoldenBlob(rel string) error {
 	want, err := os.ReadFile(filepath.FromSlash(rel))
 	if err != nil {
@@ -709,37 +710,10 @@ func (s *kpcState) bytesEqualGoldenBlob(rel string) error {
 	if err != nil {
 		return err
 	}
-	if kpcByteStable() {
-		if !bytes.Equal(got, want) {
-			gs, ws := sha256.Sum256(got), sha256.Sum256(want)
-			return fmt.Errorf("the stored JPEG (%d bytes, sha256 %x) differs from %s (%d bytes, sha256 %x)", len(got), gs, rel, len(want), ws)
-		}
-		return nil
-	}
-	gi, _, err := image.Decode(bytes.NewReader(got))
-	if err != nil {
-		return err
-	}
-	wi, _, err := image.Decode(bytes.NewReader(want))
-	if err != nil {
-		return err
-	}
-	if gi.Bounds() != wi.Bounds() {
-		return fmt.Errorf("the stored JPEG is %v, the golden %v", gi.Bounds(), wi.Bounds())
-	}
-	var sum, n, peak int
-	for y := gi.Bounds().Min.Y; y < gi.Bounds().Max.Y; y++ {
-		for x := gi.Bounds().Min.X; x < gi.Bounds().Max.X; x++ {
-			r1, g1, b1, _ := gi.At(x, y).RGBA()
-			r2, g2, b2, _ := wi.At(x, y).RGBA()
-			for _, d := range []int{int(r1>>8) - int(r2>>8), int(g1>>8) - int(g2>>8), int(b1>>8) - int(b2>>8)} {
-				d = max(d, -d)
-				sum, n, peak = sum+d, n+1, max(peak, d)
-			}
-		}
-	}
-	if mean := float64(sum) / float64(n); mean > 1.5 || peak > 16 {
-		return fmt.Errorf("on %s the stored JPEG is %.3f mean, %d peak levels from %s", runtime.GOARCH, mean, peak, rel)
+	if !bytes.Equal(got, want) {
+		gs, ws := sha256.Sum256(got), sha256.Sum256(want)
+		return fmt.Errorf("on %s/%s the stored JPEG (%d bytes, sha256 %x) differs from %s (%d bytes, sha256 %x)",
+			runtime.GOOS, runtime.GOARCH, len(got), gs, rel, len(want), ws)
 	}
 	return nil
 }
@@ -893,7 +867,8 @@ func InitializeScenario_core_session_and_context_parity_keyed_providers_catalogu
 	ctx.Step(`^a fresh attachment store in a temp home$`, s.aFreshAttachmentStore)
 	ctx.Step(`^a decompression-bomb PNG and a 4000x3000 JPEG from testkit/corpus$`, s.aBombAndAPhoto)
 	ctx.Step(`^both images are admitted into the store$`, s.bothAdmitted)
-	ctx.Step(`^the PNG is refused with the too-large reason before any full decode$`, s.pngRefusedBeforeDecode)
+	ctx.Step(`^the PNG is refused with image-too-large before any full decode$`, s.pngRefusedBeforeDecode)
+	ctx.Step(`^the image-too-large refusal names the PNG's header size "([^"]*)", not the byte limit$`, s.refusalIsImageSize)
 	ctx.Step(`^the JPEG is stored once, downscaled from 4000x3000$`, s.jpegStoredOnceDownscaled)
 	ctx.Step(`^the stored JPEG's facts equal the impl golden "([^"]*)"$`, s.factsEqualGolden)
 	ctx.Step(`^the stored JPEG's bytes equal the committed golden blob "([^"]*)"$`, s.bytesEqualGoldenBlob)

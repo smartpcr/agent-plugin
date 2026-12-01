@@ -28,7 +28,10 @@ Feature: Keyed providers, the model catalogue and the saved default model
     Given a fresh attachment store in a temp home
     And a decompression-bomb PNG and a 4000x3000 JPEG from testkit/corpus
     When both images are admitted into the store
-    Then the PNG is refused with the too-large reason before any full decode
+    # image-too-large is the plan's name for the image-size refusal; the design's
+    # stable code for it is attachment/too-large (docs/harness/areas/storage.md §6.2).
+    Then the PNG is refused with image-too-large before any full decode
+    And the image-too-large refusal names the PNG's header size "100000x100000", not the byte limit
     And the JPEG is stored once, downscaled from 4000x3000
     And the stored JPEG's facts equal the impl golden "testdata/attachments/photo-4000x3000.golden"
     And the stored JPEG's bytes equal the committed golden blob "testdata/attachments/photo-4000x3000.jpg.golden"
