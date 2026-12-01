@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/search"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -78,5 +79,52 @@ func TestSearchSeesOnlyWhatTheCallerMay(t *testing.T) {
 
 	if _, err := query.New(memstore.New()).Search(bg, search.Query{Text: "x"}); !errors.Is(err, &store.Error{Code: search.CodeUnsupported}) {
 		t.Fatalf("search on the memory store = %v, want %s", err, search.CodeUnsupported)
+	}
+}
+
+// The candidate cut counts only what the caller may see: more than
+// search.MaxCandidates newer matches in a hidden session neither push an older
+// visible match off the page nor mark the page truncated, in either mode.
+//
+//dsh:test DH-T-VIEW-16
+func TestSearchCutCountsOnlyVisibleMatches(t *testing.T) {
+	st := must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
+	t.Cleanup(func() { _ = st.Close(bg) })
+	e := newEnvOn(t, st)
+	for _, id := range []string{"v1", "hid"} {
+		h := must(e.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: id}}))
+		if err := h.Close(bg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.appendTo("v1", promptDraft(t, "the rollback plan")); err != nil {
+		t.Fatal(err)
+	}
+	var drafts []event.Draft
+	for range search.MaxCandidates + 1 {
+		drafts = append(drafts, promptDraft(t, "rollback plan again"))
+	}
+	if err := e.appendTo("hid", drafts...); err != nil {
+		t.Fatal(err)
+	}
+	marks := workspace.NewMemoryMarks()
+	if err := marks.SetArchive(bg, "hid", workspace.ArchiveArchived); err != nil {
+		t.Fatal(err)
+	}
+	q := query.New(st, query.WithMarks(marks))
+	for _, sq := range []search.Query{
+		{Text: "rollback plan"},
+		{Text: "ROLLBACK PLAN", Mode: search.Literal},
+	} {
+		p, err := q.As(query.Viewer()).Search(bg, sq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Hits) != 1 || p.Hits[0].Session != "v1" || p.Truncated {
+			t.Errorf("%+v: hits %+v, truncated %v; want v1 only, not truncated", sq, p.Hits, p.Truncated)
+		}
+		if p, err = q.As(query.Operator()).Search(bg, sq); err != nil || !p.Truncated {
+			t.Errorf("%+v as operator: truncated %v, err %v; want truncated", sq, p.Truncated, err)
+		}
 	}
 }

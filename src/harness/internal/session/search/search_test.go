@@ -30,7 +30,9 @@ func TestMatchIsOneQuotedPhrase(t *testing.T) {
 	for in, want := range map[string]string{
 		"rollback plan":      `"rollback plan"`,
 		"  回滚计划 ":            `" 回滚 滚计 计划 "`,
-		"計":                  `"計"*`,
+		"計":                  `" 計 "*`,
+		"plan 計":             `"plan  計 "*`,
+		"回滚计划 now":           `" 回滚 滚计 计划 划  now"`,
 		"a 計 b":              `"a  計  b"`,
 		`a OR b NOT c*`:      `"a OR b NOT c*"`,
 		`say "hi" NEAR(x y)`: `"say ""hi"" NEAR(x y)"`,
@@ -199,6 +201,8 @@ func TestRankCountsOccurrences(t *testing.T) {
 		{search.Query{Text: "rollback plan"}, "plan before rollback", 1},
 		{search.Query{Text: "回滚"}, "回滚计划和回滚", 2},
 		{search.Query{Text: "滚"}, "回滚计划和回滚", 2},
+		{search.Query{Text: "回滚计划 now"}, "回滚计划 now, 回滚计划 later", 1},
+		{search.Query{Text: "plan 計"}, "plan 計画 and plan 計", 2},
 		{search.Query{Text: "ab", Mode: search.Literal}, "abcAB ab", 3},
 	} {
 		p := must(search.Rank(tc.q, []search.Candidate{{Session: "s", Text: tc.text}}, false))

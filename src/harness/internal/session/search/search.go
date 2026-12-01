@@ -279,11 +279,15 @@ func IsCJK(r rune) bool {
 // Prepare is the text the FTS5 table holds for text: each run of CJK
 // characters stands apart, written as its overlapping two-character pieces
 // and then its last character; everything else is left to the tokenizer.
-func Prepare(text string) string { return prepare(text, true) }
+func Prepare(text string) string {
+	s, _ := prepare(text, false)
+	return s
+}
 
-// prepare is Prepare; last writes a run's last character after its pieces (a
-// one-character run is always that character).
-func prepare(text string, last bool) string {
+// prepare is Prepare; for a query (query set) the run that ends the query
+// omits its last character, since the text's run may go on past it, and when
+// that run is one character, prefix says the phrase's last token is a prefix.
+func prepare(text string, query bool) (s string, prefix bool) {
 	rs := []rune(text)
 	var b strings.Builder
 	b.Grow(len(text) * 2)
@@ -297,19 +301,20 @@ func prepare(text string, last bool) string {
 		for j < len(rs) && IsCJK(rs[j]) {
 			j++
 		}
-		run := rs[i:j]
+		run, ends := rs[i:j], query && !slices.ContainsFunc(rs[j:], isWord)
 		b.WriteByte(' ')
 		for k := 0; k+1 < len(run); k++ {
 			b.WriteString(string(run[k : k+2]))
 			b.WriteByte(' ')
 		}
-		if last || len(run) == 1 {
+		if !ends || len(run) == 1 {
 			b.WriteRune(run[len(run)-1])
 			b.WriteByte(' ')
 		}
+		prefix = ends && len(run) == 1
 		i = j
 	}
-	return b.String()
+	return b.String(), prefix
 }
 
 // Fold is the case-folded form literal mode compares.
@@ -317,27 +322,23 @@ func Fold(s string) string { return strings.ToLower(s) }
 
 func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
 
-// prefixRune is the character of a query that is one CJK character, which is
-// matched as a prefix of the pieces.
-func prefixRune(q string) (rune, bool) {
-	r, n := utf8.DecodeRuneInString(q)
-	return r, n > 0 && n == len(q) && IsCJK(r)
-}
-
 // Match is the FTS5 expression of a ranked query: the prepared query bound as
 // one quoted phrase, so its words match only adjacent and in order, and every
-// FTS5 operator (AND, OR, NOT, NEAR, *, ^, :, parentheses) is literal text. A
-// query that is one CJK character is a prefix query on it. ok is false when
-// the query has no letter or digit.
+// FTS5 operator (AND, OR, NOT, NEAR, *, ^, :, parentheses) is literal text.
+// A query that ends in a one-character CJK run is a prefix phrase (its last
+// token a prefix), so a one-character query finds every piece it starts. ok is
+// false when the query has no letter or digit.
 func Match(q string) (expr string, ok bool) {
 	q = strings.TrimSpace(q)
 	if !strings.ContainsFunc(q, isWord) {
 		return "", false
 	}
-	if _, one := prefixRune(q); one {
-		return `"` + q + `"*`, true
+	p, prefix := prepare(q, true)
+	expr = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
+	if prefix {
+		expr += "*"
 	}
-	return `"` + strings.ReplaceAll(prepare(q, false), `"`, `""`) + `"`, true
+	return expr, true
 }
 
 // tokens approximates the unicode61 tokens of prepared text: case-folded runs
@@ -347,33 +348,24 @@ func tokens(s string) []string {
 }
 
 // counter is how often q occurs in a document's text: in ranked mode the
-// phrase occurrences in its prepared tokens (prefix matches for a one-character
-// query), in literal mode the case-folded substring occurrences. A matched
-// document counts at least once.
+// phrase occurrences in its prepared tokens (the last token as a prefix when
+// Match made it one), in literal mode the case-folded substring occurrences.
+// A matched document counts at least once.
 func counter(q Query) func(text string) int {
 	text := strings.TrimSpace(q.Text)
 	var count func(string) int
-	switch r, one := prefixRune(text); {
-	case q.Mode == Literal:
+	if q.Mode == Literal {
 		needle := Fold(text)
 		count = func(t string) int { return strings.Count(Fold(t), needle) }
-	case one:
-		p := Fold(string(r))
-		count = func(t string) int {
-			n := 0
-			for _, tok := range tokens(Prepare(t)) {
-				if strings.HasPrefix(tok, p) {
-					n++
-				}
-			}
-			return n
-		}
-	default:
-		phrase := tokens(prepare(text, false))
+	} else {
+		p, prefix := prepare(text, true)
+		phrase := tokens(p)
 		count = func(t string) int {
 			doc, n := tokens(Prepare(t)), 0
 			for i := 0; len(phrase) > 0 && i+len(phrase) <= len(doc); i++ {
-				if slices.Equal(doc[i:i+len(phrase)], phrase) {
+				last := len(phrase) - 1
+				if slices.Equal(doc[i:i+last], phrase[:last]) &&
+					(doc[i+last] == phrase[last] || prefix && strings.HasPrefix(doc[i+last], phrase[last])) {
 					n++
 				}
 			}

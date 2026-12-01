@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/search"
@@ -112,9 +114,12 @@ func reindexAll(ctx context.Context, tx *sql.Tx) error {
 }
 
 // Search runs q over the committed events of active sessions (DH-D-VIEW-6):
-// in one read transaction it reads the newest search.MaxCandidates documents
-// that match (ranked mode: the prepared query as one FTS5 phrase; literal
-// mode: the case-folded query as a substring of the text), then search.Rank
+// it reads the documents that match (ranked mode: the prepared query as one
+// FTS5 phrase; literal mode: the case-folded query as a substring of the text)
+// newest first, in batches each in its own read transaction, drops those of
+// sessions q.Visible refuses between batches (never inside a transaction),
+// and stops at search.MaxCandidates permitted documents, so the cut and
+// Page.Truncated depend only on what the reader may see. search.Rank then
 // orders, groups and pages them on keys of each document. A query with no
 // word to match returns an empty page.
 func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error) {
@@ -154,12 +159,56 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 			args = append(args, id)
 		}
 	}
-	args = append(args, search.MaxCandidates+1)
-	sqlText := `SELECT s.id, d.seq, d.role, d.text, e.time FROM search_docs d
+	sqlText := `SELECT d.doc_id, s.id, d.seq, d.role, d.text, e.time FROM search_docs d
 		JOIN sessions s ON s.uid = d.session
 		JOIN events e ON e.session = d.session AND e.seq = d.seq
-		WHERE ` + strings.Join(where, ` AND `) + ` ORDER BY d.doc_id DESC LIMIT ?`
+		WHERE ` + strings.Join(where, ` AND `) + ` AND d.doc_id < ? ORDER BY d.doc_id DESC LIMIT ?`
+	visible := map[string]bool{}
 	var cands []search.Candidate
+	for before, full := int64(math.MaxInt64), true; full && len(cands) <= search.MaxCandidates; {
+		batch, err := s.searchBatch(ctx, sqlText, append(slices.Clip(args), before, batchSize))
+		if err != nil {
+			return search.Page{}, err
+		}
+		full = len(batch) == batchSize
+		for _, c := range batch {
+			before = c.doc
+			if q.Visible != nil {
+				ok, known := visible[c.Session]
+				if !known {
+					if ok, err = q.Visible(c.Session); err != nil {
+						return search.Page{}, err
+					}
+					visible[c.Session] = ok
+				}
+				if !ok {
+					continue
+				}
+			}
+			cands = append(cands, c.Candidate)
+		}
+	}
+	truncated := len(cands) > search.MaxCandidates
+	if truncated {
+		cands = cands[:search.MaxCandidates]
+	}
+	q.Visible = nil
+	return search.Rank(q, cands, truncated)
+}
+
+// batchSize is how many matching documents one read transaction of Search
+// reads.
+const batchSize = 256
+
+type searchRow struct {
+	search.Candidate
+	doc int64
+}
+
+// searchBatch reads one batch of Search's matches, newest first, in its own
+// read transaction.
+func (s *Store) searchBatch(ctx context.Context, sqlText string, args []any) ([]searchRow, error) {
+	var out []searchRow
 	err := s.read(ctx, func(tx *sql.Tx) error {
 		rs, err := tx.QueryContext(ctx, sqlText, args...)
 		if err != nil {
@@ -167,24 +216,15 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 		}
 		defer rs.Close()
 		for rs.Next() {
-			var c search.Candidate
+			var r searchRow
 			var seq int64
-			if err := rs.Scan(&c.Session, &seq, &c.Role, &c.Text, &c.Time); err != nil {
+			if err := rs.Scan(&r.doc, &r.Session, &seq, &r.Role, &r.Text, &r.Time); err != nil {
 				return err
 			}
-			c.Seq = store.Seq(seq)
-			cands = append(cands, c)
+			r.Seq = store.Seq(seq)
+			out = append(out, r)
 		}
 		return rs.Err()
 	})
-	if err != nil {
-		return search.Page{}, translate(ctx, err)
-	}
-	truncated := len(cands) > search.MaxCandidates
-	if truncated {
-		cands = cands[:search.MaxCandidates]
-	}
-	// Ranking runs after the read transaction, so a Visible that reads other
-	// state never does so inside it.
-	return search.Rank(q, cands, truncated)
+	return out, translate(ctx, err)
 }

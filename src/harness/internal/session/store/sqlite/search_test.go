@@ -348,3 +348,26 @@ func TestSearchPhraseAndCursorAcrossAppends(t *testing.T) {
 		t.Fatalf("grouped pages after the first %v: %v, want [%s noise/0]", hitKeys(a1), rest, other)
 	}
 }
+
+// A CJK run inside a query keeps its last character, so a phrase that mixes
+// scripts matches the text it was cut from; a trailing one-character run is a
+// prefix of the next piece.
+//
+//dsh:test DH-T-VIEW-16
+func TestSearchMixedScriptPhrase(t *testing.T) {
+	s := open(t, dbPath(t))
+	seedSearch(t, s, "m", "回滚计划 now", "plan 計画 today", "now 回滚计划").Close(bg)
+	for q, want := range map[string]string{
+		"回滚计划 now": "[m/0]",
+		"now 回滚计划": "[m/2]",
+		"plan 計":   "[m/1]",
+		"计划 now":   "[m/0]",
+		"回滚 now":   "[]",
+	} {
+		for _, mode := range []search.Mode{search.Ranked, search.Literal} {
+			if got := fmt.Sprint(hitKeys(mustSearch(t, s, search.Query{Text: q, Mode: mode, Sessions: []string{"m"}}))); got != want {
+				t.Errorf("%s %q = %s, want %s", mode, q, got, want)
+			}
+		}
+	}
+}
