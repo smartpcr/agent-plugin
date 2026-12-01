@@ -108,5 +108,7 @@ H-2, H-3 and H-5 close at step 23.13 (`closure.M4HeldOpen`). Their code and loca
 H-2 and H-3 in `internal/wire/sdkserver`, and H-5 in `internal/host/conversation` and
 `internal/host/routes/sessions`. They are recorded closed only when this record closes. Still owed:
 - the 23.14 guarded record (job `s23`, operator-triggered);
-- passing lane runs on the evidence commit (the `9d533fc2` lanes stopped at gofmt on two base files);
+- passing lane runs on the evidence commit. The `9d533fc2` lanes stopped at gofmt on two base files. Iteration 7
+  adds the missing final newline to each file, a formatting-only change with no code change (`gofmt -l` on both is
+  now empty). `origin/main` (`8caba586`) still lacks it. The lanes re-run on the commit that carries this fix;
 - the owner answers above.
