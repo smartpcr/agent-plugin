@@ -212,8 +212,10 @@ type Inbox struct {
 	// discarded is the input a turn claimed but never admitted, as found when
 	// the inbox was opened.
 	discarded []DiscardedMessage
-	// claimers are called with the messages each claim takes.
+	// claimers are called with the messages each claim takes; senders with
+	// each message a send queues.
 	claimers map[*func([]InboxMessage)]struct{}
+	senders  map[*func(List, InboxMessage)]struct{}
 	// dirty: a flush failed, so folded changes may not be durable yet; owed: a
 	// next-turn admission among them has not signalled Wake. The next flush that
 	// succeeds (any write, or Sync) clears both and pays the wake.
@@ -353,6 +355,12 @@ func (b *Inbox) SendWith(ctx context.Context, list List, m InboxMessage, also ..
 	if err != nil {
 		return Receipt{}, err
 	}
+	var folded bool
+	defer func() {
+		if folded {
+			b.sent(list, m)
+		}
+	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if first, ok := b.seen[m.ID]; ok {
@@ -360,8 +368,9 @@ func (b *Inbox) SendWith(ctx context.Context, list List, m InboxMessage, also ..
 	}
 	s := Splice{List: list, Position: len(b.pending[list]), Inserted: []InboxMessage{m}}
 	r, err := b.groupLocked(ctx, "send", []Splice{s}, also)
+	_, folded = b.seen[m.ID]
 	if list == ListNextTurn {
-		if _, folded := b.seen[m.ID]; folded && err != nil {
+		if folded && err != nil {
 			b.owed = true // admitted, not yet durable: wake once it is
 		} else if err == nil {
 			b.signal()
@@ -604,6 +613,32 @@ func (b *Inbox) OnClaim(fn func([]InboxMessage)) (stop func()) {
 	b.claimers[k] = struct{}{}
 	b.mu.Unlock()
 	return func() { b.mu.Lock(); delete(b.claimers, k); b.mu.Unlock() }
+}
+
+// OnSend calls fn with each message a Send or SendWith queues, once it is
+// folded, outside the inbox's lock (a steer watch, DH-ADR-JOBS-3). stop
+// removes it.
+func (b *Inbox) OnSend(fn func(List, InboxMessage)) (stop func()) {
+	k := &fn
+	b.mu.Lock()
+	if b.senders == nil {
+		b.senders = map[*func(List, InboxMessage)]struct{}{}
+	}
+	b.senders[k] = struct{}{}
+	b.mu.Unlock()
+	return func() { b.mu.Lock(); delete(b.senders, k); b.mu.Unlock() }
+}
+
+func (b *Inbox) sent(l List, m InboxMessage) {
+	b.mu.Lock()
+	fns := make([]func(List, InboxMessage), 0, len(b.senders))
+	for k := range b.senders {
+		fns = append(fns, *k)
+	}
+	b.mu.Unlock()
+	for _, fn := range fns {
+		fn(l, m.owned())
+	}
 }
 
 func (b *Inbox) claimed(ms []InboxMessage) {

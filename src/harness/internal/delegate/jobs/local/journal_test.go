@@ -251,6 +251,29 @@ type world struct {
 	agents   agent.Registry
 	reg      *Registry
 	last     *lifeAgent
+	notify   *cordis.EffectHandle
+	// refuse fails every append of an agent's inbox while set.
+	refuse atomic.Bool
+}
+
+// refusingLog is an inbox log whose appends fail while on is set.
+type refusingLog struct {
+	session.Handle
+	on *atomic.Bool
+}
+
+func (l refusingLog) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
+	if l.on.Load() {
+		return event.Receipt{}, errors.New("injected inbox append failure")
+	}
+	return l.Handle.Append(ctx, d)
+}
+
+func (l refusingLog) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
+	if l.on.Load() {
+		return nil, errors.New("injected inbox append failure")
+	}
+	return l.Handle.AppendGroup(ctx, ds)
 }
 
 // deadHost finds no session once dead is set: a host that died writes nothing.
@@ -285,7 +308,7 @@ func newWorld(t *testing.T, st *memstore.Store, wrap func(session.Service) Sessi
 		if err != nil {
 			return nil, err
 		}
-		in, err := agent.OpenInbox(ctx, h)
+		in, err := agent.OpenInbox(ctx, refusingLog{h, &w.refuse})
 		if err != nil {
 			return nil, err
 		}
@@ -304,7 +327,7 @@ func newWorld(t *testing.T, st *memstore.Store, wrap func(session.Service) Sessi
 		func() error { _, err := w.reg.RegisterKind(root, "shell"); return err }(),
 		func() error { _, err := w.reg.AttachController(root, "test"); return err }(),
 		func() error { _, err := w.reg.Bind(root); return err }(),
-		func() error { _, err := w.reg.Notify(root, 0); return err }(),
+		func() (err error) { w.notify, err = w.reg.Notify(root); return err }(),
 	} {
 		if err != nil {
 			t.Fatal(err)

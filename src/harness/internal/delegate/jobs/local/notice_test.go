@@ -3,11 +3,13 @@ package local
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 )
 
@@ -41,7 +43,7 @@ func notices(t *testing.T, a agent.Agent, want int) []agent.InboxMessage {
 func TestModelNotifiedOnJobFinish(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
-	if _, err := w.reg.Notify(w.root, 0); err != nil {
+	if _, err := w.reg.Notify(w.root); err != nil {
 		t.Fatal(err)
 	}
 	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-note"})
@@ -181,25 +183,220 @@ func TestNoticeSuppression(t *testing.T) {
 		t.Fatalf("principal-killed job %+v", userKill)
 	}
 
-	n := &notifier{r: e.reg, inline: DefaultInlineOutputBytes, tokens: map[string]jobs.Token{}, hooked: map[*agent.Inbox]func(){}}
-	sent := 0
-	a.send = func(agent.InboxMessage) { sent++ }
-	settled := func(c jobs.Cause) jobs.Event {
-		return jobs.Event{Kind: jobs.EventSettled, View: jobs.View{ID: byUser, Owner: a.ref,
-			Settled: &jobs.Settlement{Status: jobs.StatusKilled, Cause: c}}}
+	if _, err := e.reg.Notify(e.root); err != nil {
+		t.Fatal(err)
+	}
+	settled := func(c jobs.Cause) jobs.View {
+		return jobs.View{ID: byUser, Owner: a.ref, Settled: &jobs.Settlement{Status: jobs.StatusKilled, Cause: c}}
 	}
 	for _, ev := range []jobs.Event{
-		{Kind: jobs.EventSettled, View: settled("").View, Awaited: true},
-		{Kind: jobs.EventSettled, View: settled(jobs.CauseKilled).View, OwnerKilled: true},
-		settled(jobs.CauseTeardown), settled(jobs.CauseHostExit),
+		{View: settled(""), Awaited: true},
+		{View: settled(jobs.CauseKilled), OwnerKilled: true},
+		{View: settled(jobs.CauseTeardown)}, {View: settled(jobs.CauseHostExit)},
 	} {
-		n.settled(ev)
+		if e.reg.noticeDue(ev.View, ev.Awaited, ev.OwnerKilled) {
+			t.Fatalf("a notice is due for %+v", ev)
+		}
 	}
-	if sent != 0 {
-		t.Fatalf("%d notices for suppressed settlements", sent)
+	if !e.reg.noticeDue(userKill.View, userKill.Awaited, userKill.OwnerKilled) {
+		t.Fatal("no notice is due for a principal's kill")
 	}
-	n.settled(userKill)
-	if sent != 1 {
-		t.Fatalf("%d notices for a principal's kill, want 1", sent)
+}
+
+// finished starts a job of owner that writes out and completes.
+func finished(t *testing.T, w *world, owner agent.Ref, out string) jobs.ID {
+	t.Helper()
+	id, err := w.reg.Start(context.Background(), jobs.Spec{Kind: "shell", Owner: owner,
+		Run: func(_ context.Context, h jobs.Handle) jobs.Outcome {
+			h.Append(jobs.Stdout, []byte(out))
+			return jobs.Outcome{Status: jobs.StatusCompleted}
+		}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return id
+}
+
+// listOf is the inbox list job id's notice is pending on, waiting up to 5s.
+func listOf(t *testing.T, in *agent.Inbox, id jobs.ID) agent.List {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		for _, l := range []agent.List{agent.ListNextTurn, agent.ListNextStep} {
+			for _, m := range in.Pending(l) {
+				if m.ID == NoticeID(id) {
+					return l
+				}
+			}
+		}
+	}
+	t.Fatalf("no notice of %s", id)
+	return ""
+}
+
+// Reloading the notifier with a notice pending loses no output: the token
+// lives with the registry, so the claim commits through the new instance
+// (jobs-schedule-goal-plan.md sec. 6.4).
+//
+//dsh:test DH-T-JOBS-7
+func TestPendingNoticeCommitsAfterNotifierReload(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-reload"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Dispose(ctx) })
+	ref := a.Agent().Ref()
+	id := finished(t, w, ref, "out\n")
+	notices(t, a.Agent(), 1)
+	w.notify.Dispose()
+	if _, err := w.reg.Notify(w.root); err != nil {
+		t.Fatal(err)
+	}
+	in, _ := agent.InboxOf(a.Agent())
+	if m, ok, err := in.ClaimTurn(ctx, 1); err != nil || !ok || m.ID != NoticeID(id) {
+		t.Fatalf("claim %+v %v %v", m, ok, err)
+	}
+	if v, _ := w.reg.Get(id, jobs.AgentCaller(ref)); v.Unread != 0 {
+		t.Fatalf("unread %d after the claim through a reloaded notifier, want 0", v.Unread)
+	}
+}
+
+// A job's job/settled and its notice are one log group. When the log refuses
+// it, neither is kept and the job stays open with its notice owed; the next
+// incarnation writes the real settlement and the notice together, once.
+func TestRefusedSettlementIsToldOnResume(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	a1, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-owed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.refuse.Store(true)
+	id := finished(t, w, a1.Agent().Ref(), "out\n")
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		w.reg.mu.Lock()
+		owed := w.reg.jobs[id].noticeOwed
+		w.reg.mu.Unlock()
+		if owed {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the refused notice is not owed")
+		}
+	}
+	w.refuse.Store(false)
+	if got := strings.Join(jobEvents(t, w, "s-owed"), ","); got != "registered:"+string(id) {
+		t.Fatalf("log after a refused group %s", got)
+	}
+	if err := a1.Dispose(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := "registered:" + string(id) + ",settled:" + string(id) + ":"
+	for i := range 2 {
+		a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-owed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(jobEvents(t, w, "s-owed"), ","); got != want {
+			t.Fatalf("resume %d: log %s, want %s", i, got, want)
+		}
+		in, _ := agent.InboxOf(a.Agent())
+		if i == 0 {
+			if m, ok, err := in.ClaimTurn(ctx, 1); err != nil || !ok || m.ID != NoticeID(id) || !strings.Contains(m.Text, "out") {
+				t.Fatalf("claim %+v %v %v", m, ok, err)
+			}
+		} else if p := in.Pending(agent.ListNextTurn); len(p) != 0 {
+			t.Fatalf("a second resume queued %+v", p)
+		}
+		if err := a.Dispose(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The host-exit settlements and their notice are one group: a resume whose
+// group the log refuses keeps neither and fails, and the next writes both once.
+func TestRefusedHostExitGroupKeepsNothing(t *testing.T) {
+	ctx := context.Background()
+	st := memstore.New()
+	var dead atomic.Bool
+	crashed := newWorld(t, st, func(s session.Service) Sessions { return deadHost{s, &dead} })
+	a, err := crashed.agents.Create(crashed.root, agent.CreateOptions{Session: "s-exit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := crashed.reg.Start(ctx, block(a.Agent().Ref()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead.Store(true)
+	if err := crashed.last.h.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	next := newWorld(t, st, nil)
+	next.refuse.Store(true)
+	if _, err := next.agents.Create(next.root, agent.CreateOptions{Session: "s-exit"}); err == nil {
+		t.Fatal("a resume whose host-exit group was refused succeeded")
+	}
+	next.refuse.Store(false)
+	b, err := next.agents.Create(next.root, agent.CreateOptions{Session: "s-exit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Dispose(ctx) })
+	want := "registered:" + string(j) + ",settled:" + string(j) + ":host-exit"
+	if got := strings.Join(jobEvents(t, next, "s-exit"), ","); got != want {
+		t.Fatalf("log %s, want %s", got, want)
+	}
+	if n := hostExitNotices(t, b.Agent()); n != 1 {
+		t.Fatalf("%d host-exit notices, want 1", n)
+	}
+}
+
+// DH-ADR-JOBS-3: notices wake (next-turn) while the owner's wake budget
+// lasts and are injected (next-step) once it is spent; one wake returns per
+// refill interval, a claimed user message restores the budget, and quiet
+// delivery never wakes.
+//
+//dsh:test DH-T-JOBS-8
+func TestWakeBudget(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, memstore.New(), nil)
+	clock := newFakeClock()
+	two := 2
+	w.reg.clock, w.reg.cfg.MaxConsecutiveWakes = clock, &two
+	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-wake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Dispose(ctx) })
+	ref := a.Agent().Ref()
+	in, _ := agent.InboxOf(a.Agent())
+	expect := func(step string, want agent.List) {
+		t.Helper()
+		if got := listOf(t, in, finished(t, w, ref, "")); got != want {
+			t.Fatalf("%s: notice on %s, want %s", step, got, want)
+		}
+	}
+	expect("first wake", agent.ListNextTurn)
+	expect("second wake", agent.ListNextTurn)
+	expect("budget spent", agent.ListNextStep)
+	clock.Advance(w.reg.cfg.WakeRefillInterval)
+	expect("refilled one", agent.ListNextTurn)
+	expect("spent again", agent.ListNextStep)
+	for _, m := range in.Pending(agent.ListNextTurn) {
+		if _, err := in.Discard(ctx, agent.ListNextTurn, m.ID, "cancelled"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := in.Send(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "u1", Source: agent.SourceUser, Text: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok, err := in.ClaimTurn(ctx, 1); err != nil || !ok || m.ID != "u1" {
+		t.Fatalf("claim %+v %v %v", m, ok, err)
+	}
+	expect("restored by a user message", agent.ListNextTurn)
+	w.reg.cfg.CompletionDelivery = DeliveryQuiet
+	expect("quiet", agent.ListNextStep)
 }

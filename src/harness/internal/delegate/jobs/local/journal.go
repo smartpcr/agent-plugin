@@ -2,7 +2,6 @@ package local
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -115,28 +114,87 @@ func OpenJobs(ctx context.Context, log JobLog) ([]jobs.ID, error) {
 	return out, nil
 }
 
+// endJournal appends j's job/settled; when a notice is due the two are one
+// log group. A group the log refuses leaves the job open with its notice owed,
+// so the closer of a later resume writes both (or host-exit and its notice on
+// another host): a completion is never settled in the log yet untold.
+func (r *Registry) endJournal(j *job, v jobs.View, awaited, ownerKilled bool) {
+	if !r.noticeDue(v, awaited, ownerKilled) {
+		r.journalSettled(j, *v.Settled)
+		return
+	}
+	var also []event.Draft
+	if _, ok := r.logOf(j.spec.Owner); ok {
+		d, err := jobs.SettledType.Draft(jobs.SettledOf(j.id, *v.Settled))
+		if err != nil {
+			slog.Error("jobs: job/settled draft", "job", j.id, "err", err)
+			return
+		}
+		also = append(also, d)
+	}
+	sent, err := r.sendNotice(j, v, nil, also...)
+	switch {
+	case err != nil:
+		r.mu.Lock()
+		j.noticeOwed = true
+		r.mu.Unlock()
+		slog.Error("jobs: job/settled and its notice not appended; owed to the next resume", "job", j.id, "err", err)
+	case !sent:
+		r.journalSettled(j, *v.Settled)
+	}
+}
+
 // CloseOnResume appends one job/settled for each job log leaves open, so a
 // session opened after a crash shows every job ended (DH-D-JOBS-2, M4-C-10).
 // A job this registry still holds settled (its own append failed) gets its
 // real settlement; any other gets host-exit. Running it twice appends nothing
 // the second time. It returns the jobs it closed.
 func (r *Registry) CloseOnResume(ctx context.Context, log JobLog) ([]jobs.Settled, error) {
+	return r.closeOnResume(ctx, log, nil)
+}
+
+// closeOnResume is CloseOnResume that, given the owner's inbox in, also
+// tells it: a job whose notice is owed gets its notice with its settlement,
+// and the host-exit settlements go with their one notice, each as one group.
+func (r *Registry) closeOnResume(ctx context.Context, log JobLog, in *agent.Inbox) ([]jobs.Settled, error) {
 	open, err := OpenJobs(ctx, log)
 	if err != nil {
 		return nil, err
 	}
-	var closed []jobs.Settled
+	var closed, exited []jobs.Settled
 	for _, id := range open {
 		s := HostExit(id)
 		r.mu.Lock()
 		j, ok := r.jobs[id]
 		running := ok && j.settled == nil
+		owed := ok && j.noticeOwed && in != nil
+		var v jobs.View
 		if ok && j.settled != nil {
-			s = jobs.SettledOf(id, *j.settled)
+			s, v = jobs.SettledOf(id, *j.settled), j.viewLocked()
 		}
 		r.mu.Unlock()
-		if running {
+		switch {
+		case running:
 			// Still running in this host: its own settlement will be written.
+			continue
+		case owed:
+			d, err := jobs.SettledType.Draft(s)
+			if err != nil {
+				return closed, err
+			}
+			sent, err := r.sendNotice(j, v, in, d)
+			if err != nil {
+				return closed, err
+			}
+			r.mu.Lock()
+			j.noticeOwed = false
+			r.mu.Unlock()
+			if sent {
+				closed = append(closed, s)
+				continue
+			}
+		case s.Cause == jobs.CauseHostExit && in != nil:
+			exited = append(exited, s)
 			continue
 		}
 		if err := appendSettled(log, s); err != nil {
@@ -144,42 +202,53 @@ func (r *Registry) CloseOnResume(ctx context.Context, log JobLog) ([]jobs.Settle
 		}
 		closed = append(closed, s)
 	}
+	if len(exited) > 0 {
+		if err := r.sendHostExit(ctx, in, exited); err != nil {
+			return closed, err
+		}
+		closed = append(closed, exited...)
+	}
 	return closed, nil
 }
 
-// Bind runs CloseOnResume on every agent created under root (a new or a
+// sendHostExit appends the host-exit settlements with their one notice as one
+// group: a crash keeps both or neither, and the next resume finds the same
+// open jobs and sends the same notice id.
+func (r *Registry) sendHostExit(ctx context.Context, in *agent.Inbox, exited []jobs.Settled) error {
+	also := make([]event.Draft, 0, len(exited))
+	for _, s := range exited {
+		d, err := jobs.SettledType.Draft(s)
+		if err != nil {
+			return err
+		}
+		also = append(also, d)
+	}
+	m := agent.InboxMessage{ID: HostExitNoticeID(exited), Source: NoticeSource, Text: hostExitText(exited)}
+	_, err := in.SendWith(ctx, r.wakeList(in), m, also...)
+	if _, folded := in.Seen(m.ID); err == nil || folded {
+		return nil
+	}
+	return fmt.Errorf("jobs: host-exit settlements and notice: %w", err)
+}
+
+// Bind runs the resume closer on every agent created under root (a new or a
 // resumed incarnation) before it accepts input; a failed close fails the
-// creation. The handle unbinds.
+// creation. While notices are on (Notify), the agent is told through its
+// inbox. The handle unbinds.
 func (r *Registry) Bind(root *cordis.Context) (*cordis.EffectHandle, error) {
 	return agent.Created.On(root, func(_ *cordis.Context, n agent.CreatedNotice) error {
 		s, ok := r.logOf(n.Agent.Ref())
 		if !ok {
 			return nil
 		}
-		closed, err := r.CloseOnResume(context.Background(), s)
+		var in *agent.Inbox
+		if r.noticesOn() {
+			in, _ = agent.InboxOf(n.Agent)
+		}
+		closed, err := r.closeOnResume(context.Background(), s, in)
 		if len(closed) > 0 {
 			slog.Info("jobs: closed jobs left open by an earlier host", "session", n.Agent.Ref().Session, "jobs", len(closed))
-			r.noticeHostExit(n.Agent, closed)
 		}
 		return err
 	})
-}
-
-// noticeHostExit queues one notice for the jobs a resume closed with
-// host-exit; the inbox refuses its id a second time.
-func (r *Registry) noticeHostExit(a agent.Agent, closed []jobs.Settled) {
-	var exited []jobs.Settled
-	for _, s := range closed {
-		if s.Cause == jobs.CauseHostExit {
-			exited = append(exited, s)
-		}
-	}
-	in, ok := agent.InboxOf(a)
-	if len(exited) == 0 || !ok {
-		return
-	}
-	m := agent.InboxMessage{ID: HostExitNoticeID(exited), Source: NoticeSource, Text: hostExitText(exited)}
-	if _, err := in.Send(context.Background(), agent.ListNextTurn, m); err != nil && !errors.Is(err, agent.ErrDuplicateMessage) {
-		slog.Error("jobs: host-exit notice not delivered", "session", a.Ref().Session, "err", err)
-	}
 }

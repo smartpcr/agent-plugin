@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
+	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
@@ -105,6 +106,7 @@ func newEnv(t *testing.T) *env {
 		fake[fstools.Config](fstools.Name, fstools.ReadName, fstools.WriteName, fstools.EditName,
 			fstools.ApplyPatchName, fstools.GlobName, fstools.GrepName),
 		fake[shtools.OneShotConfig](shtools.Name, shtools.BashName, shtools.PwshName),
+		fake[jobtools.Config](jobtools.Name, jobtools.OutputName, jobtools.ListName, jobtools.KillName),
 		// The instruction files child registers no tool.
 		{Name: "context.instructions", Component: cordis.Define("context.instructions", func(*cordis.Context, instructions.Config) error { return nil }),
 			Config: reflect.TypeFor[instructions.Config]()},
@@ -184,7 +186,7 @@ func preset(id, cfg string) agentpreset.Declaration {
 }
 
 // TC-09b, DH-D-BUNDLE-5: the committed standard.yml declares exactly the six file
-// tools and the two one-shot shell tools, and an agent bound to it sees exactly
+// tools, the two one-shot shell tools and the three job tools, and an agent bound to it sees exactly
 // those and the preset's persona.
 func TestStandardPreset(t *testing.T) {
 	std, err := agentpreset.Shipped(agentpreset.Standard)
@@ -207,7 +209,7 @@ func TestStandardPreset(t *testing.T) {
 	for _, ts := range a.Tools {
 		got = append(got, ts.Name)
 	}
-	want := []string{"read", "write", "edit", "apply_patch", "glob", "grep", "bash", "pwsh"}
+	want := []string{"read", "write", "edit", "apply_patch", "glob", "grep", "bash", "pwsh", "job_output", "job_list", "job_kill"}
 	if !reflect.DeepEqual(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("standard's tools = %v, want exactly %v", got, want)
 	}

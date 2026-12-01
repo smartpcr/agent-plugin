@@ -34,7 +34,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	if _, err := r.Bind(ctx); err != nil {
 		return err
 	}
-	if _, err := r.Notify(ctx, c.InlineOutputBytes); err != nil {
+	if _, err := r.Notify(ctx); err != nil {
 		return err
 	}
 	_, err = jobs.Key.Provide(ctx, r)

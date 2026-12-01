@@ -60,6 +60,14 @@
   reason: >-
     Preset child of the shipped standard preset (the model-facing file tools);
     mounted once the shipped presets layer lands.
+# tool.jobs (DH-D-JOBS-3) is job_output, job_list and job_kill over jobs.registry,
+# a child of the shipped standard preset; like fs.tools it waits on the shipped
+# presets layer.
+- name: tool.jobs
+  owner: A03
+  reason: >-
+    Preset child of the shipped standard preset (the model's job controls);
+    mounted once the shipped presets layer lands.
 # tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
 # question to the operator over human.question (C1's ui.interaction.questions);
 # the headless and acp bundles strip it from the shipped presets, and until the

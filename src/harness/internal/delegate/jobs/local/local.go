@@ -30,6 +30,13 @@ type Config struct {
 	StopGrace                 time.Duration `json:"stopGrace,omitempty"`
 	// InlineOutputBytes is the most output a job-finished notice carries.
 	InlineOutputBytes int `json:"inlineOutputBytes,omitempty"`
+	// CompletionDelivery is DeliveryWakeup ("", the default) or DeliveryQuiet.
+	CompletionDelivery string `json:"completionDelivery,omitempty"`
+	// MaxConsecutiveWakes is an owner's wake budget; nil is the default and 0,
+	// which must be written, is unlimited.
+	MaxConsecutiveWakes *int `json:"maxConsecutiveWakes,omitempty"`
+	// WakeRefillInterval restores one wake.
+	WakeRefillInterval time.Duration `json:"wakeRefillInterval,omitempty"`
 }
 
 // The defaults; recommended, not confirmed by the owner (sec. 10).
@@ -54,6 +61,16 @@ func (c Config) withDefaults() Config {
 	or(&c.MaxSettledPerOwner, DefaultMaxSettledPerOwner)
 	if c.StopGrace <= 0 {
 		c.StopGrace = DefaultStopGrace
+	}
+	if c.WakeRefillInterval <= 0 {
+		c.WakeRefillInterval = DefaultWakeRefillInterval
+	}
+	if c.CompletionDelivery == "" {
+		c.CompletionDelivery = DeliveryWakeup
+	}
+	if c.MaxConsecutiveWakes == nil || *c.MaxConsecutiveWakes < 0 {
+		c.MaxConsecutiveWakes = new(int)
+		*c.MaxConsecutiveWakes = DefaultMaxConsecutiveWakes
 	}
 	c.SettledRetainBytes = min(c.SettledRetainBytes, c.RetainBytes)
 	return c
@@ -100,6 +117,7 @@ type Registry struct {
 	subs        map[*sub]struct{}
 	jobs        map[jobs.ID]*job
 	seq         uint64
+	nt          noticeState
 
 	// acquireHook, when set by a test, runs inside a job's effect acquisition.
 	acquireHook func(*job)
@@ -138,6 +156,8 @@ type job struct {
 	// waiters counts live Waits; ownerKilled: the owner's agent killed it.
 	waiters     int
 	ownerKilled bool
+	// noticeOwed: the log refused job/settled with its notice (endJournal).
+	noticeOwed bool
 }
 
 var _ jobs.Registry = (*Registry)(nil)
@@ -145,7 +165,8 @@ var _ jobs.Registry = (*Registry)(nil)
 // New is a registry whose owners are resolved through agents.
 func New(agents Agents, opts ...Option) *Registry {
 	r := &Registry{cfg: Config{}.withDefaults(), clock: realClock{}, agents: agents,
-		kinds: map[string]bool{}, controllers: map[*cordis.Context]int{}, subs: map[*sub]struct{}{}, jobs: map[jobs.ID]*job{}}
+		kinds: map[string]bool{}, controllers: map[*cordis.Context]int{}, subs: map[*sub]struct{}{}, jobs: map[jobs.ID]*job{},
+		nt: noticeState{tokens: map[string]jobs.Token{}, hooked: map[*agent.Inbox]func(){}, wakes: map[*agent.Inbox]*bucket{}}}
 	for _, o := range opts {
 		o(r)
 	}
@@ -398,7 +419,7 @@ func (r *Registry) settle(j *job, out jobs.Outcome, reported bool) {
 	awaited, ownerKilled := j.waiters > 0, j.ownerKilled
 	r.pruneLocked(j.spec.Owner.Session)
 	r.mu.Unlock()
-	r.journalSettled(j, *v.Settled)
+	r.endJournal(j, v, awaited, ownerKilled)
 	close(j.done)
 	if h != nil {
 		go h.Dispose()
@@ -596,6 +617,7 @@ func (r *Registry) Close() {
 	for _, j := range live {
 		<-j.done
 	}
+	r.unhook()
 }
 
 // handle is a producer's write side.

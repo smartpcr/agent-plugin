@@ -46,6 +46,7 @@ storage.db                A07   -                         storage.db            
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
+tool.jobs                 A03   jobtools.Config           -                                                -     all
 tools.prompt              A03   prompt.Config             tools.prompt                                     -     all
 tools.registry            A03   -                         tools                                            -     all
 ui.brand                  C1    brand.Config              ui.brand                                         -     all
