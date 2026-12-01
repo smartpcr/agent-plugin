@@ -340,3 +340,143 @@ func (e Entry) Summary() string {
 	fmt.Fprintf(&b, ", built-through is at least %s", e.BuiltThrough)
 	return b.String()
 }
+
+// StageKind is what a stage of harness:DSH-M4 does when it starts: builds, runs a
+// scored acceptance, or prepares a release.
+type StageKind string
+
+const (
+	BuildStage      StageKind = "build"
+	AcceptanceStage StageKind = "acceptance"
+	ReleaseStage    StageKind = "release"
+)
+
+// StageEntry is the impl.md entry line of one stage: the stages that must be built,
+// the guarded steps whose rows must have passed (a build stage is not built until
+// they pass, impl.md sec. 7.4, so each names its stage as built), the stages whose
+// ClosureRecord must read closed, and the stages one step alone needs.
+type StageEntry struct {
+	Stage     string
+	Kind      StageKind
+	Built     []string
+	Guarded   []string
+	Closed    []string
+	StepNeeds map[string][]string
+}
+
+// StageState is what the entry check knows of one stage: built, closed (its
+// ClosureRecord reads closed), and the steps still open.
+type StageState struct {
+	Built, Closed bool
+	OpenSteps     []string
+}
+
+// d1Prior is the stage whose closure rule D-1 waits for (M4-C-1): step 22.12 of
+// DH-S-22 is open at M4 entry (M4-I-1).
+const d1Prior = "DH-S-22"
+
+// D1Stages are the acceptance stages rule D-1 holds: no scored run of them while
+// DH-S-22 has no closed ClosureRecord (M4-C-1).
+var D1Stages = []string{"DH-S-32", "DH-S-39", "DH-S-48"}
+
+func stages(ns ...int) []string {
+	out := make([]string, len(ns))
+	for i, n := range ns {
+		out[i] = fmt.Sprintf("DH-S-%d", n)
+	}
+	return out
+}
+
+// M4StageEntries are the entry lines of DH-S-23..DH-S-48 (impl.md, each stage's
+// "Entry." paragraph; harness:DSH-M4 tech-spec sec. 3.1).
+var M4StageEntries = map[string]StageEntry{
+	"DH-S-23": {Stage: "DH-S-23", Kind: BuildStage, Built: stages(16, 7, 8, 9, 11, 14)},
+	"DH-S-24": {Stage: "DH-S-24", Kind: BuildStage, Built: stages(23, 12, 13)},
+	"DH-S-25": {Stage: "DH-S-25", Kind: BuildStage, Built: stages(23, 24, 13, 14)},
+	"DH-S-26": {Stage: "DH-S-26", Kind: BuildStage, Built: stages(16, 10, 8)},
+	"DH-S-27": {Stage: "DH-S-27", Kind: BuildStage, Built: stages(26, 13), StepNeeds: map[string][]string{"27.8": stages(21, 24)}},
+	"DH-S-28": {Stage: "DH-S-28", Kind: BuildStage, Built: stages(27)},
+	"DH-S-29": {Stage: "DH-S-29", Kind: BuildStage, Built: stages(23, 11, 14)},
+	"DH-S-30": {Stage: "DH-S-30", Kind: BuildStage, Built: stages(29, 26, 8)},
+	"DH-S-31": {Stage: "DH-S-31", Kind: BuildStage, Built: stages(26, 29, 13)},
+	"DH-S-32": {Stage: "DH-S-32", Kind: AcceptanceStage, Built: stages(23, 24, 25, 26, 29, 30, 31),
+		Guarded: []string{"23.14", "30.8"}, Closed: stages(17, 18, 22)},
+	"DH-S-33": {Stage: "DH-S-33", Kind: BuildStage, Built: stages(23, 13, 10)},
+	"DH-S-34": {Stage: "DH-S-34", Kind: BuildStage, Built: stages(33, 25, 23)},
+	"DH-S-35": {Stage: "DH-S-35", Kind: BuildStage, Built: stages(34, 33, 23), StepNeeds: map[string][]string{"35.7": stages(21)}},
+	"DH-S-36": {Stage: "DH-S-36", Kind: BuildStage, Built: stages(25, 23, 13)},
+	"DH-S-37": {Stage: "DH-S-37", Kind: BuildStage, Built: stages(33, 15, 16, 26)},
+	"DH-S-38": {Stage: "DH-S-38", Kind: BuildStage, Built: stages(34, 28), StepNeeds: map[string][]string{"38.4": stages(21)}},
+	"DH-S-39": {Stage: "DH-S-39", Kind: AcceptanceStage, Built: stages(27, 28, 33, 34, 35, 36, 37, 38),
+		Guarded: []string{"27.8", "27.9", "28.3", "34.9", "35.7", "38.4"}, Closed: stages(22, 32)},
+	"DH-S-40": {Stage: "DH-S-40", Kind: BuildStage, Built: stages(26, 27, 19, 20)},
+	"DH-S-41": {Stage: "DH-S-41", Kind: BuildStage, Built: stages(40, 25, 30, 33, 35, 24, 21)},
+	"DH-S-42": {Stage: "DH-S-42", Kind: BuildStage, Built: stages(40, 41, 36, 23)},
+	"DH-S-43": {Stage: "DH-S-43", Kind: BuildStage, Built: stages(40, 41, 42, 34, 33, 25)},
+	"DH-S-44": {Stage: "DH-S-44", Kind: BuildStage, Built: stages(41, 42, 29, 30, 31, 24)},
+	"DH-S-45": {Stage: "DH-S-45", Kind: BuildStage, Built: stages(21, 23, 43)},
+	"DH-S-46": {Stage: "DH-S-46", Kind: ReleaseStage, Built: stages(45), Closed: stages(39)},
+	"DH-S-47": {Stage: "DH-S-47", Kind: ReleaseStage, Built: stages(46), Closed: stages(32, 39)},
+	"DH-S-48": {Stage: "DH-S-48", Kind: AcceptanceStage, Built: stages(46, 47),
+		Guarded: []string{"42.8", "43.9", "46.7"}, Closed: stages(39)},
+}
+
+// guardedStage is the stage of a guarded step "n.m": DH-S-n.
+func guardedStage(step string) string {
+	n, _, _ := strings.Cut(step, ".")
+	return "DH-S-" + n
+}
+
+// CheckStageEntry reports why stage may not start, nothing when it may: a scored
+// run (an acceptance whose rows count) or a build start, and step when one step is
+// started on its own (for example 27.8, which also needs DH-S-21 and DH-S-24).
+// states holds what is known of each stage; a stage it lacks is neither built nor
+// closed. A scored run of DH-S-32, DH-S-39 or DH-S-48 is refused while DH-S-22 has
+// no closed ClosureRecord, naming its open steps (D-1, M4-C-1, M4-I-1).
+func CheckStageEntry(stage string, states map[string]StageState, scored bool, step string) ([]string, error) {
+	e, ok := M4StageEntries[stage]
+	if !ok {
+		return nil, fmt.Errorf("%s has no harness:DSH-M4 entry line (DH-S-23..DH-S-48)", stage)
+	}
+	var out []string
+	built := slices.Clone(e.Built)
+	guarded := map[string][]string{}
+	for _, g := range e.Guarded {
+		s := guardedStage(g)
+		if !slices.Contains(built, s) {
+			built = append(built, s)
+		}
+		guarded[s] = append(guarded[s], g)
+	}
+	if step != "" {
+		built = append(built, e.StepNeeds[step]...)
+	}
+	for _, s := range built {
+		if states[s].Built {
+			continue
+		}
+		msg := fmt.Sprintf("%s: entry needs %s built; it is not", stage, s)
+		if g := guarded[s]; len(g) > 0 {
+			msg += " (the guarded rows of step " + strings.Join(g, ", step ") + " have not passed)"
+		}
+		out = append(out, msg)
+	}
+	d1 := scored && slices.Contains(D1Stages, stage)
+	for _, s := range e.Closed {
+		if states[s].Closed || (d1 && s == d1Prior) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s: entry needs %s closed; it is not%s", stage, s, openSteps(states[s])))
+	}
+	if d1 && !states[d1Prior].Closed {
+		out = append(out, fmt.Sprintf("%s: a scored run is refused while %s has no closed ClosureRecord%s (D-1, M4-C-1, M4-I-1)", stage, d1Prior, openSteps(states[d1Prior])))
+	}
+	return out, nil
+}
+
+func openSteps(s StageState) string {
+	if len(s.OpenSteps) == 0 {
+		return ""
+	}
+	return " (open: step " + strings.Join(s.OpenSteps, ", step ") + ")"
+}

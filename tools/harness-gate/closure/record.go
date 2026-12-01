@@ -42,6 +42,29 @@ const (
 	coveragePrefix       = "Coverage:"
 )
 
+// ResultMacOSReturnStage is the result of a macOS or Safari row of an M4 stage
+// (harness:DSH-M4 decision D-2, M4-I-10): the row is excluded from the stage's
+// closure until the macOS return stage, and is never recorded pass or skip (INV-15).
+const ResultMacOSReturnStage = "not run (macos-return-stage)"
+
+// preflightResult matches "fail (preflight: <service>)", the result of a row whose
+// preflight found a provided service missing (architecture.md TEC-5 rule 3,
+// M4-DOD-3); group 1 is the service.
+var preflightResult = regexp.MustCompile(`^fail \(preflight:\s*([^()]*?)\s*\)$`)
+
+// PreflightFailure is the result a row records when its preflight finds service
+// missing, in place of skip (TEC-5 rule 3).
+func PreflightFailure(service string) string {
+	return "fail (preflight: " + service + ")"
+}
+
+// macOSRow reports whether a scenario row's variant names macOS or Safari, the rows
+// harness:DSH-M4 decision D-2 holds to ResultMacOSReturnStage.
+func macOSRow(r Row) bool {
+	v := strings.ToLower(r.Get("variant"))
+	return strings.Contains(v, "macos") || strings.Contains(v, "safari")
+}
+
 // Status is the value of a record's status line.
 type Status int
 

@@ -28,6 +28,8 @@
 #         credential: none            # none | claude-session | copilot-session
 #         evidence: replay            # optional: replay | real-model | no-model
 #         requires: [DH-S-<n>, ...]   # optional: stages that must be built first
+#   stage-status:                     # optional
+#     DH-S-<n>: open                  # open | closed; the stage must be listed above
 #
 # credential (required, M1-G-TOOL-16) is the signed-in session the scenario needs.
 # Under OWNER-2 there is no API key: claude-session is the user's own signed-in
@@ -425,6 +427,9 @@ stages:
     - id: DH-E-STORAGE-2
       authored: DH-S-8
       credential: none
+  DH-S-24: []
+  DH-S-25: []
+  DH-S-26: []
   # Venue: later (DH-S-27, after harness:DSH-M2; step 27.8 needs the web UI and the
   # macOS and Windows backends). M2 authors DH-E-CLI-1 and DH-E-CLI-2 for it in
   # DH-S-16; they are guarded by their specification ("a stop can lose work").
@@ -443,6 +448,37 @@ stages:
       authored: DH-S-16
       credential: claude-session
       requires: [DH-S-13, DH-S-16, DH-S-27]
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-FS-4
+      authored: DH-S-27
+      credential: claude-session
+    - id: DH-E-SANDBOX-4
+      authored: DH-S-27
+      credential: claude-session
+    - id: DH-E-VIEW-2
+      authored: DH-S-27
+      credential: claude-session
+  DH-S-28:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-FS-5
+      authored: DH-S-28
+      credential: claude-session
+    - id: DH-E-SANDBOX-6
+      authored: DH-S-28
+      credential: claude-session
+    - id: DH-E-STORAGE-4
+      authored: DH-S-28
+      credential: claude-session
+  DH-S-29: []
+  DH-S-30:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-JOBS-2
+      authored: DH-S-30
+      credential: claude-session
+  DH-S-31: []
   # Venue: later (DH-S-32). harness:DSH-M3 authors DH-E-UICONV-5 for it (tech-spec
   # sec. 4.5).
   DH-S-32:
@@ -453,11 +489,84 @@ stages:
       credential: none
       evidence: replay
       requires: [DH-S-21, DH-S-32]
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands. owner-runtime-key entries read none (D-3).
+    - id: DH-E-CONTEXT-1
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-CONTEXT-3
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-CONTEXT-4
+      authored: DH-S-32
+      credential: none
+    - id: DH-E-CONTEXT-5
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-JOBS-3
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-JOBS-4
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-LLM-2
+      authored: DH-S-32
+      credential: none
+    - id: DH-E-LLM-4
+      authored: DH-S-32
+      credential: none
+    - id: DH-E-PTC-1
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-PTC-5
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-SUBAGENT-1
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-SUBAGENT-2
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-SUBAGENT-3
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-SUBAGENT-6
+      authored: DH-S-32
+      credential: claude-session
+    - id: DH-E-UTIL-4
+      authored: DH-S-32
+      credential: none
+    - id: DH-E-VIEW-3
+      authored: DH-S-32
+      credential: claude-session
+  DH-S-33: []
+  DH-S-34:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-BOOT-3
+      authored: DH-S-34
+      credential: claude-session
   DH-S-35:
     # A non-holder follows a session and hands its holder requests (impl.md step
     # 35.7); authored by Stage 7.3 (impl.md step 7.5), which builds the follow.
     - id: DH-E-STORE-5
       authored: DH-S-7
+      credential: none
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-HUMAN-3
+      authored: DH-S-35
+      credential: none
+    - id: DH-E-LLM-6
+      authored: DH-S-35
+      credential: none
+  DH-S-36: []
+  DH-S-37: []
+  DH-S-38:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-CLI-4
+      authored: DH-S-38
       credential: none
   # Venue: later (DH-S-39, after harness:DSH-M2). M2 authors DH-E-SANDBOX-2,
   # DH-E-EXEC-7, DH-E-EXEC-8, DH-E-HOST-7, DH-E-HOST-8, DH-E-HOST-9, DH-E-SDK-2 and
@@ -546,6 +655,139 @@ stages:
       credential: none
       evidence: replay
       requires: [DH-S-21, DH-S-27, DH-S-39]
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands. owner-runtime-key entries read none (D-3).
+    - id: DH-E-ACPSDK-1
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-BOOT-4
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-BUNDLE-5
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-CLI-3
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-CONNECT-1
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-CONNECT-5
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-CONNECT-6
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-CONNECT-7
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-EXEC-2
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-EXEC-3
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-EXEC-4
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-EXEC-5
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-EXEC-6
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-EXT-1
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-EXT-2
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-EXT-4
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-HOST-11
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-JOBS-1
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-MEDIA-1
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-MEDIA-2
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-MEDIA-3
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-PTC-2
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-PTC-3
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-PTC-4
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-PYSDK-1
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-PYSDK-2
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-PYSDK-3
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-SANDBOX-3
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-SANDBOX-5
+      authored: DH-S-39
+      credential: claude-session
+    - id: DH-E-SDK-3
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-TOOLS-2
+      authored: DH-S-39
+      credential: none
+    - id: DH-E-TOOLS-4
+      authored: DH-S-39
+      credential: none
+  DH-S-40: []
+  DH-S-41: []
+  DH-S-42:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-UIKIT-4
+      authored: DH-S-42
+      credential: none
+    - id: DH-E-UISIDE-1
+      authored: DH-S-42
+      credential: none
+  DH-S-43:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-STORAGE-5
+      authored: DH-S-43
+      credential: none
+    - id: DH-E-UISET-1
+      authored: DH-S-43
+      credential: none
+    - id: DH-E-UISET-3
+      authored: DH-S-43
+      credential: none
+    - id: DH-E-UISET-4
+      authored: DH-S-43
+      credential: claude-session
+  DH-S-44: []
+  DH-S-45: []
+  DH-S-46:
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-ELECTRONBUILDER-2
+      authored: DH-S-46
+      credential: none
+  DH-S-47: []
   # Venue: later (DH-S-48, after harness:DSH-M2: the browser preset choice, the
   # settings page and the release archive). M2 authors DH-E-BUNDLE-1, DH-E-BUNDLE-2,
   # DH-E-BUNDLE-4 and DH-E-API-5 for it (tech-spec sec. 4.5).
@@ -587,3 +829,140 @@ stages:
       credential: none
       evidence: replay
       requires: [DH-S-21, DH-S-48]
+    # impl.md sec. 7.5 placement (harness:DSH-M4 Stage 1.1); authored by this stage
+    # until the change that writes its test lands.
+    - id: DH-E-API-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-API-4
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-ELECTRONBUILDER-1
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-EXEC-9
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-FS-6
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-GOUISTACK-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-GOUISTACK-4
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-HOST-6
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-JOBS-5
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-JOBS-6
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-LEXICAL-1
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-LLM-5
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-UICHAT-1
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UICHAT-2
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UICHAT-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UICHAT-4
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UICONV-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UICONV-6
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-UICONV-7
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UICORE-4
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UIKIT-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UISET-6
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-UISIDE-2
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UISIDE-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UISIDE-5
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UIWORK-1
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-UIWORK-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-UIWORK-4
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-UIWORK-5
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-UTIL-3
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-VIEW-6
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-WEBAPP-1
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-WEBAPP-2
+      authored: DH-S-48
+      credential: claude-session
+    - id: DH-E-WEBAPP-4
+      authored: DH-S-48
+      credential: none
+    - id: DH-E-WEBAPP-6
+      authored: DH-S-48
+      credential: claude-session
+
+# Stage status of harness:DSH-M4 (implementation-plan Stage 1.1): every stage stays
+# open until its ClosureRecord closes.
+stage-status:
+  DH-S-23: open
+  DH-S-24: open
+  DH-S-25: open
+  DH-S-26: open
+  DH-S-27: open
+  DH-S-28: open
+  DH-S-29: open
+  DH-S-30: open
+  DH-S-31: open
+  DH-S-32: open
+  DH-S-33: open
+  DH-S-34: open
+  DH-S-35: open
+  DH-S-36: open
+  DH-S-37: open
+  DH-S-38: open
+  DH-S-39: open
+  DH-S-40: open
+  DH-S-41: open
+  DH-S-42: open
+  DH-S-43: open
+  DH-S-44: open
+  DH-S-45: open
+  DH-S-46: open
+  DH-S-47: open
+  DH-S-48: open

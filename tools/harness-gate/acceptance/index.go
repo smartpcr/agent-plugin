@@ -25,6 +25,12 @@
 //	      credential: claude-session
 //	      evidence: real-model
 //	  DH-S-22: []
+//	stage-status:
+//	  DH-S-22: open
+//
+// The optional stage-status section gives a listed stage's status, open or closed
+// (harness:DSH-M4 implementation-plan Stage 1.1); a stage it does not name is
+// unstated, as every stage before harness:DSH-M4 is.
 //
 // built-through is the last stage built at the commit: every indexed scenario
 // authored at or before it must have its scenario test. Every entry states the
@@ -43,6 +49,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -121,11 +128,24 @@ func checkEvidence(e *Entry) error {
 	return nil
 }
 
-// Stage is one executing stage of the index and the scenarios it runs.
+// Stage is one executing stage of the index, the scenarios it runs and, when the
+// index's stage-status section names it, its status.
 type Stage struct {
 	ID        string
+	Status    StageStatus
 	Scenarios []Entry
 }
+
+// StageStatus is a stage's line in the stage-status section (harness:DSH-M4
+// implementation-plan Stage 1.1): open until its record closes. A stage the section
+// does not name is unstated, as every stage before harness:DSH-M4 is.
+type StageStatus string
+
+const (
+	StageStatusUnstated StageStatus = ""
+	StageStatusOpen     StageStatus = "open"
+	StageStatusClosed   StageStatus = "closed"
+)
 
 // Index is the parsed acceptance index, stages in file order.
 type Index struct {
@@ -202,12 +222,17 @@ func ReadIndex(root string) (*Index, error) {
 func ParseIndex(r io.Reader) (*Index, error) {
 	x := &Index{}
 	var (
-		inStages bool
-		stage    *Stage
-		entry    *Entry
-		evLine   int
-		seen     = map[string]bool{}
-		lineNo   int
+		inStages   bool
+		inStatus   bool
+		stagesSeen bool
+		statusSeen bool
+		status     = map[string]StageStatus{}
+		statusAt   = map[string]int{}
+		stage      *Stage
+		entry      *Entry
+		evLine     int
+		seen       = map[string]bool{}
+		lineNo     int
 	)
 	closeEntry := func() error {
 		if entry != nil && entry.Authored == "" {
@@ -251,10 +276,32 @@ func ParseIndex(r io.Reader) (*Index, error) {
 			}
 			x.BuiltThrough = value
 		case indent == 0 && key == "stages" && hasColon && value == "":
-			if inStages {
+			if stagesSeen {
 				return nil, fmt.Errorf("line %d: stages given twice", lineNo)
 			}
-			inStages = true
+			if err := closeEntry(); err != nil {
+				return nil, err
+			}
+			inStages, inStatus, stage, stagesSeen = true, false, nil, true
+		case indent == 0 && key == "stage-status" && hasColon && value == "":
+			if statusSeen {
+				return nil, fmt.Errorf("line %d: stage-status given twice", lineNo)
+			}
+			if err := closeEntry(); err != nil {
+				return nil, err
+			}
+			inStatus, inStages, stage, statusSeen = true, false, nil, true
+		case indent == 2 && inStatus && hasColon:
+			if _, ok := StageNumber(key); !ok {
+				return nil, fmt.Errorf("line %d: %q is not a stage ID (DH-S-n)", lineNo, key)
+			}
+			if _, dup := status[key]; dup {
+				return nil, fmt.Errorf("line %d: stage-status gives %s twice", lineNo, key)
+			}
+			if s := StageStatus(value); s != StageStatusOpen && s != StageStatusClosed {
+				return nil, fmt.Errorf("line %d: %s: status %q is neither open nor closed", lineNo, key, value)
+			}
+			status[key], statusAt[key] = StageStatus(value), lineNo
 		case indent == 2 && inStages && hasColon && (value == "" || value == "[]"):
 			if err := closeEntry(); err != nil {
 				return nil, err
@@ -330,8 +377,15 @@ func ParseIndex(r io.Reader) (*Index, error) {
 	if x.BuiltThrough == "" {
 		return nil, fmt.Errorf("no built-through stage")
 	}
-	if !inStages {
+	if !stagesSeen {
 		return nil, fmt.Errorf("no stages")
+	}
+	for _, id := range slices.Sorted(maps.Keys(status)) {
+		i := slices.IndexFunc(x.Stages, func(s Stage) bool { return s.ID == id })
+		if i < 0 {
+			return nil, fmt.Errorf("line %d: stage-status gives %s, which stages does not list", statusAt[id], id)
+		}
+		x.Stages[i].Status = status[id]
 	}
 	return x, nil
 }
