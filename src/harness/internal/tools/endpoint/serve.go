@@ -17,14 +17,30 @@ import (
 
 func (e *Endpoint) accept() {
 	defer e.wg.Done()
+	var delay time.Duration
 	for {
 		c, err := e.ln.Accept()
 		if err != nil {
 			if e.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
+			// A persistent error such as EMFILE would otherwise spin a core;
+			// back off as net/http.Server does until an accept succeeds.
+			if delay == 0 {
+				delay = 5 * time.Millisecond
+			} else {
+				delay = min(2*delay, time.Second)
+			}
+			t := time.NewTimer(delay)
+			select {
+			case <-e.ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
 			continue
 		}
+		delay = 0
 		select {
 		case e.conns <- struct{}{}:
 		default:
