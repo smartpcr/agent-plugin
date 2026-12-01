@@ -16,9 +16,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 )
 
-// Service owns every live session of this process. Fork (DH-D-SESSION-7) and
-// AppendLogOnly (DH-D-SESSION-9) are later steps and not yet members.
+// Service owns every live session of this process. AppendLogOnly
+// (DH-D-SESSION-9) is a later step and not yet a member.
 type Service interface {
+	// Fork copies a stored session's prefix into a new leased session with a
+	// lineage header (DH-D-SESSION-7).
+	Fork(ctx context.Context, owner *cordis.Context, o ForkOptions) (Handle, ForkReport, error)
 	// Prepare builds and leases a session that no one can see; Publish or
 	// Discard it.
 	Prepare(ctx context.Context, owner *cordis.Context, o CreateOptions) (*Pending, error)
@@ -50,6 +53,10 @@ type Config struct {
 	FeedPage int
 	// Folder is A06's fold hook; nil is none.
 	Folder Folder
+	// Projection is the message projection NextRequest builds loop requests
+	// with (DH-D-SESSION-6), recorded on each request; nil sends derived
+	// history as it is. views holds the versioned projections.
+	Projection surface.Projection
 }
 
 // The defaults.

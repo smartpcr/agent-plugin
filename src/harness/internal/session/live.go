@@ -504,7 +504,7 @@ func (s *live) Flush(ctx context.Context) (Offset, error) {
 func (s *live) NextRequest() (Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b, err := surface.Build(s.st, string(s.id))
+	b, err := surface.BuildWith(s.st, string(s.id), s.svc.cfg.Projection)
 	if err != nil {
 		return Request{}, err
 	}
