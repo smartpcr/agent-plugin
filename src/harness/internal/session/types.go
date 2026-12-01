@@ -172,6 +172,10 @@ func (r Request) Digest() string { return r.b.Digest() }
 // Canonical is the canonical encoding.
 func (r Request) Canonical() string { return r.b.Canonical() }
 
+// Projection is the message projection the request was built with, zero when
+// none; it is part of Canonical and so of Digest.
+func (r Request) Projection() surface.ProjectionID { return r.b.Projection() }
+
 // CreatedArgs is Created's argument.
 type CreatedArgs struct{ Session Session }
 

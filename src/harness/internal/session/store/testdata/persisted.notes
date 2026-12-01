@@ -9,6 +9,7 @@ developer/message 0->1 sha256:0a45a9cc3ab72f1b017f35613329a2dd89d875f94110b3a21f
 request/context 0->1 sha256:9f5b246881c61862d6112eed368e1e427444a31a7e9b2ee6ea8d19d8801213ad initial shape
 request/header 0->1 sha256:f0fe72b42bd5a4df2293afc2d4a6cd5a6d8c9ce7c3a84fa3b38cc50ba3eb0228 initial shape
 session/end-seed 0->1 sha256:195c10bf93e2ff493dd9bf52803cb4f3159d3dc90ecb67bcf90a0d1d641bbca1 initial shape
+session/projection 0->1 sha256:890869cde4e44b64a01f5b320208f48951f888ac2872abd7976f9b7f6eec8ec8 initial shape
 step/end 0->1 sha256:febf2e23826b30ae309db16be41bdafaeb156993a2efa8b0ba190e510d6f9241 initial shape
 step/start 0->1 sha256:febf2e23826b30ae309db16be41bdafaeb156993a2efa8b0ba190e510d6f9241 initial shape
 system/message 0->1 sha256:0a45a9cc3ab72f1b017f35613329a2dd89d875f94110b3a21ff27c26958bf4ed initial shape

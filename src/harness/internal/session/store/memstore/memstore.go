@@ -143,6 +143,8 @@ type session struct {
 	// records; a rollback falls back to it when the surviving last record has no
 	// time of its own.
 	durableAt time.Time
+	// requests are the session's log-only request rows, in filing order.
+	requests []*store.Request
 }
 
 // markDurable makes every accepted record and checkpoint durable; s.mu held.
@@ -161,6 +163,13 @@ func (ss *session) rollback() {
 	}
 	ss.records = ss.records[:ss.durable]
 	ss.checkpoints = maps(ss.durableCk)
+	// A request applied by a lost record is pending again, as a rolled-back
+	// transaction would leave it.
+	for _, r := range ss.requests {
+		if r.State == store.RequestApplied && r.Seq >= store.Seq(ss.durable) {
+			r.State, r.Seq, r.SettledAt = store.RequestPending, 0, time.Time{}
+		}
+	}
 	switch n := len(ss.records); {
 	case n == 0:
 		ss.lastEventAt = time.Time{}
@@ -748,6 +757,20 @@ func (w *writer) appendLocked(b store.Batch) (dropped, err error) {
 		if c.Key == "" || c.Seq >= store.Seq(total) {
 			return nil, store.Errorf(store.CodeInvalidBatch, "session %q: checkpoint %q at seq %d is outside the log", w.id, c.Key, c.Seq)
 		}
+	}
+	if err := store.CheckApplies(w.id, b); err != nil {
+		return nil, err
+	}
+	var applied []*store.Request
+	for _, a := range b.Applies {
+		r := ss.request(a.Request)
+		if r == nil || r.State != store.RequestPending {
+			return nil, store.Errorf(store.CodeRequestSettled, "session %q: request %q is not pending", w.id, a.Request)
+		}
+		applied = append(applied, r)
+	}
+	for i, r := range applied {
+		r.State, r.Seq, r.SettledAt = store.RequestApplied, b.Applies[i].Seq, w.s.now()
 	}
 	for _, rec := range b.Records {
 		ss.records = append(ss.records, rec.Clone())

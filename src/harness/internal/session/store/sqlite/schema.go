@@ -261,6 +261,32 @@ CREATE TABLE IF NOT EXISTS transcript_fold (
 	defs     TEXT    NOT NULL DEFAULT ''
 ) STRICT, WITHOUT ROWID;
 `,
+	// 10: the log-only request table (session-store.md §6.2, DH-D-STORE-11):
+	// one row per change a non-holder filed, when and by whom, its drafts, its
+	// state, the seq it was applied at, why it was refused or expired and when
+	// it settled, and the (session, state) index the holder scans. Filing order
+	// is the rowid. session is the sessions row's uid, not its id, so a row
+	// can never reach a later session created under a deleted one's id; a
+	// deletion's finish removes the rows with the events. Layout 1's requests
+	// table had none of the settlement columns and no build ever wrote it; it
+	// is left as it is rather than altered or dropped. Additive, and IF NOT
+	// EXISTS keeps the step idempotent on a home whose layout number was
+	// lowered by hand.
+	`
+CREATE TABLE IF NOT EXISTS log_requests (
+	id         TEXT    PRIMARY KEY CHECK (id <> ''),
+	session    INTEGER NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	requester  TEXT    NOT NULL DEFAULT '',
+	kind       TEXT    NOT NULL DEFAULT '',
+	drafts     TEXT    NOT NULL,
+	state      TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'applied', 'refused', 'expired')),
+	seq        INTEGER CHECK (seq IS NULL OR seq >= 0),
+	error      TEXT    NOT NULL DEFAULT '',
+	settled_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS log_requests_session_state ON log_requests (session, state);
+`,
 }
 
 // layoutBinaryVersion is the first layout whose hosts rows carry

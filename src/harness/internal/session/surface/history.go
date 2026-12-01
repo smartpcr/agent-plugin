@@ -19,6 +19,8 @@ type Node struct {
 	role vocab.Role
 	call string // the call a tool/result node answers
 	msg  string
+	// rewritten: msg is a typed rewrite's, not the event's at seq.
+	rewritten bool
 }
 
 // Seq is the position of the surface event that produced the node.
@@ -28,7 +30,8 @@ func (n Node) Seq() event.Seq { return n.seq }
 // content rewrite is a replacement of exactly one node by an event of the same
 // type (a tool result's new content, a new system prompt): the new node's
 // revision is the old one's plus one. A replacement over several nodes, or by
-// another type, builds a new node at revision 0.
+// another type, builds a new node at revision 0. A typed rewrite (a log-only
+// event whose type declares one) also adds one, keeping the node's position.
 func (n Node) Revision() int { return n.rev }
 
 // Type is the surface event type.
@@ -237,4 +240,14 @@ func (h *historyFold) apply(p surfacePlan) {
 			h.index[n.seq] = i
 		}
 	}
+}
+
+// rewrite replaces nodes in place of position, in a new array so that no
+// snapshot changes.
+func (h *historyFold) rewrite(nodes []Node) {
+	next := slices.Clone(h.nodes)
+	for _, n := range nodes {
+		next[h.index[n.seq]] = n
+	}
+	h.nodes = next
 }

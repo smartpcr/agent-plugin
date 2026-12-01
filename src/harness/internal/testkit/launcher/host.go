@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -59,6 +61,35 @@ func Spawn(t testing.TB, p Program) *Host {
 		}
 	})
 	return h
+}
+
+// Shared is one temp home that several programs run on at once, as two dsh
+// processes sharing one DSH_HOME and its session database do (TC-02).
+type Shared struct {
+	// Home is the shared temp home, removed when the test ends.
+	Home home.Layout
+}
+
+// SharedHome creates the temp home that Shared.Spawn starts programs on.
+func SharedHome(t testing.TB) *Shared {
+	t.Helper()
+	return &Shared{Home: temphome.New(t)}
+}
+
+// Spawn is launcher.Spawn with DSH_HOME naming the shared home; a DSH_HOME entry
+// in p.Env is overridden. Programs spawned later, a restart included, see the
+// same home and everything the earlier ones left in it.
+func (s *Shared) Spawn(t testing.TB, p Program) *Host {
+	t.Helper()
+	p.Env = append(append([]string(nil), p.Env...), "DSH_HOME="+s.Home.Root())
+	return Spawn(t, p)
+}
+
+// SpawnPair starts a and b on one fresh shared home.
+func SpawnPair(t testing.TB, a, b Program) (*Shared, *Host, *Host) {
+	t.Helper()
+	s := SharedHome(t)
+	return s, s.Spawn(t, a), s.Spawn(t, b)
 }
 
 // Run spawns p and waits up to within for the program to exit and its output to

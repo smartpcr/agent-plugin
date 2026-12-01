@@ -35,16 +35,24 @@ func (m Meta) Labels() vocab.Meta { return vocab.Meta{Session: m.Session, Purpos
 // digest. It has unexported fields only; package session wraps it in
 // session.Request, which is the one type of a request (ADR-7).
 type Built struct {
-	route     vocab.RouteID
-	controls  vocab.Controls
-	messages  []string
-	tools     []vocab.ToolSchema
-	toolHist  ToolHistory
-	meta      Meta
-	asOf      event.Seq
-	canonical string
-	digest    string
+	route    vocab.RouteID
+	controls vocab.Controls
+	messages []string
+	tools    []vocab.ToolSchema
+	toolHist ToolHistory
+	meta     Meta
+	asOf     event.Seq
+	// projection is the message projection the request was built with; zero
+	// when none (the nodes as they are).
+	projection ProjectionID
+	canonical  string
+	digest     string
 }
+
+// Projection is the message projection the request was built with (its
+// version is part of the canonical encoding); zero when the request carries
+// derived history unprojected.
+func (b Built) Projection() ProjectionID { return b.projection }
 
 // Route is the route id from the header in force.
 func (b Built) Route() vocab.RouteID { return b.route }
@@ -110,6 +118,9 @@ type canonicalRequest struct {
 	Tools     []vocab.ToolSchema `json:"tools"`
 	Base      *event.Seq         `json:"tool_base,omitempty"`
 	Changes   []canonicalTool    `json:"tool_changes,omitempty"`
+	// Projection is absent for an unprojected request, so a request built
+	// before projections existed keeps its digest.
+	Projection *ProjectionID `json:"projection,omitempty"`
 }
 
 func (b *Built) seal() error {
@@ -133,6 +144,10 @@ func (b *Built) seal() error {
 	for _, ch := range b.toolHist.Changes {
 		c.Changes = append(c.Changes, canonicalTool(ch))
 	}
+	if !b.projection.IsZero() {
+		p := b.projection
+		c.Projection = &p
+	}
 	raw, err := vocab.Encode(c)
 	if err != nil {
 		return err
@@ -146,9 +161,19 @@ func (b *Built) seal() error {
 }
 
 // Build is the loop request of s: the header in force, the derived history and
-// the tool history, as of s.Len()-1. It is refused before any request/header and
-// while a tool call is unanswered.
+// the tool history, as of s.Len()-1, with the messages projected by the
+// projection the log selects (session/projection). It is refused before any
+// request/header and while a tool call is unanswered.
 func Build(s *State, session string) (Built, error) {
+	p, err := LookupProjection(s.Projection())
+	if err != nil {
+		return Built{}, err
+	}
+	return BuildWith(s, session, p)
+}
+
+// build is a loop request of s without its messages, unsealed.
+func build(s *State, session string) (Built, error) {
 	h, ok := s.RequestHeader()
 	if !ok {
 		return Built{}, errorf(CodeNoHeader, "no request/header has been appended")
@@ -156,15 +181,8 @@ func Build(s *State, session string) (Built, error) {
 	if len(s.br.Calls) > 0 {
 		return Built{}, errorf(CodeUnbalanced, "%d tool calls are unanswered", len(s.br.Calls))
 	}
-	b := Built{route: h.Route, controls: h.Controls, tools: h.Tools, toolHist: s.ToolHistory(),
-		meta: Meta{Session: session, Purpose: PurposeStep}, asOf: s.len - 1}
-	for _, n := range s.hist.nodes {
-		b.messages = append(b.messages, n.msg)
-	}
-	if err := b.seal(); err != nil {
-		return Built{}, err
-	}
-	return b, nil
+	return Built{route: h.Route, controls: h.Controls, tools: h.Tools, toolHist: s.ToolHistory(),
+		meta: Meta{Session: session, Purpose: PurposeStep}, asOf: s.len - 1}, nil
 }
 
 // View is the folds a builder reads, as of its event.

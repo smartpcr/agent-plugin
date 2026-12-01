@@ -243,3 +243,21 @@ func TestStartCleanupStopsAProgramThatIgnoresItsInput(t *testing.T) {
 		t.Fatalf("pid %d outlived its cleanup", pid)
 	}
 }
+
+// Two programs spawned as a pair, and a third spawned later on the same Shared
+// as a restart would be, all run on one home, whatever DSH_HOME their own
+// Program.Env names (TC-02).
+func TestSpawnPairRunsBothProgramsOnOneHome(t *testing.T) {
+	bin := launcher.Build(t, ".", "./testdata/echo")
+	p := launcher.Program{Argv: []string{bin, "home"}, Env: []string{"DSH_HOME=" + t.TempDir()}}
+	s, a, b := launcher.SpawnPair(t, p, p)
+	again := s.Spawn(t, p)
+	for i, h := range []*launcher.Host{a, b, again} {
+		if !h.Await(30 * time.Second) {
+			t.Fatalf("program %d did not exit", i)
+		}
+		if got := strings.TrimSpace(h.Stdout.String()); got != s.Home.Root() {
+			t.Errorf("program %d runs on %q, want the shared home %q", i, got, s.Home.Root())
+		}
+	}
+}

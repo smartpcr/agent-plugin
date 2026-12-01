@@ -1,0 +1,132 @@
+package event
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+)
+
+// Typed node rewrites (DH-ADR-SESSION-6, DH-D-SESSION-7 step 23.6). A rewrite
+// is a pure function, declared with a log-only event type and bound to one of
+// its payload versions, that changes the content of nodes already on model
+// history without replacing them: compaction's prune and image offload
+// (C103, C104) use it to make old tool output and images smaller without
+// rewriting the log. It sees values only (the event and the current nodes), has
+// no context and no service, and may change only content: the node's position,
+// message id and role stay as they were.
+
+// NodeView is one current node of model history as a rewrite sees it.
+type NodeView struct {
+	// Seq is the position of the surface event that produced the node.
+	Seq Seq
+	// Type is that surface event's type.
+	Type    string
+	Message vocab.Message
+}
+
+// NodeRewrite is new content for the current node at Seq.
+type NodeRewrite struct {
+	Seq     Seq
+	Message vocab.Message
+}
+
+// RewriteFunc is the rewrite of one payload version of a type: the new content
+// of some of nodes, decided from ev alone. It must judge the whole decision
+// before returning; an error changes nothing.
+type RewriteFunc func(ev Event, nodes []NodeView) ([]NodeRewrite, error)
+
+// HasRewrite reports whether the record's type declares a rewrite for the
+// record's payload version.
+func (r *Registry) HasRewrite(rec Record) bool {
+	_, ok := r.rewriteOf(rec)
+	return ok
+}
+
+func (r *Registry) rewriteOf(rec Record) (RewriteFunc, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, ok := r.types[rec.Type]
+	if !ok {
+		return nil, false
+	}
+	fn, ok := e.rewrites[rec.Version]
+	return fn, ok
+}
+
+// Rewrite runs the rewrite rec's type declares for rec's payload version over
+// nodes, the current model history, and checks the result (CheckRewrites). A
+// record of version 1 runs the version-1 function even when the type is now at a
+// later version, so an old log derives the history it always did. A record whose
+// type declares no rewrite for its version yields none. A panic in the function
+// is returned as an error.
+func (r *Registry) Rewrite(rec Record, nodes []NodeView) (out []NodeRewrite, err error) {
+	fn, ok := r.rewriteOf(rec)
+	if !ok {
+		return nil, nil
+	}
+	in := slices.Clone(nodes)
+	defer func() {
+		if p := recover(); p != nil {
+			out, err = nil, errorf(CodeInvalidSurface, "the rewrite of %q version %d at seq %d panicked: %v", rec.Type, rec.Version, rec.Seq, p)
+		}
+	}()
+	out, err = fn(Of(rec), in)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckRewrites(nodes, out); err != nil {
+		return nil, fmt.Errorf("type %q version %d at seq %d: %w", rec.Type, rec.Version, rec.Seq, err)
+	}
+	return out, nil
+}
+
+// CheckRewrites is the identity rule of a rewrite: each target is a current
+// node, named once, and its new message keeps the node's message id and role.
+func CheckRewrites(nodes []NodeView, rws []NodeRewrite) error {
+	at := make(map[Seq]NodeView, len(nodes))
+	for _, n := range nodes {
+		at[n.Seq] = n
+	}
+	seen := make(map[Seq]bool, len(rws))
+	for _, rw := range rws {
+		n, ok := at[rw.Seq]
+		switch {
+		case !ok:
+			return errorf(CodeInvalidSurface, "a rewrite targets seq %d, which is not a current node", rw.Seq)
+		case seen[rw.Seq]:
+			return errorf(CodeInvalidSurface, "a rewrite targets seq %d twice", rw.Seq)
+		case rw.Message.IsZero():
+			return errorf(CodeInvalidSurface, "a rewrite of seq %d has no message", rw.Seq)
+		case rw.Message.ID() != n.Message.ID():
+			return errorf(CodeInvalidSurface, "a rewrite of seq %d changes the message id %q to %q: only content may change", rw.Seq, n.Message.ID(), rw.Message.ID())
+		case rw.Message.Role() != n.Message.Role():
+			return errorf(CodeInvalidSurface, "a rewrite of seq %d changes the role %q to %q: only content may change", rw.Seq, n.Message.Role(), rw.Message.Role())
+		}
+		if err := rw.Message.Validate(); err != nil {
+			return errorf(CodeInvalidSurface, "a rewrite of seq %d: %v", rw.Seq, err)
+		}
+		seen[rw.Seq] = true
+	}
+	return nil
+}
+
+// checkRewrites is the declaration rule: a function per declared payload
+// version, none on a surface type.
+func checkRewrites(rws map[int]RewriteFunc, version int, surface bool) error {
+	if len(rws) == 0 {
+		return nil
+	}
+	if surface {
+		return fmt.Errorf("a surface type cannot declare a rewrite")
+	}
+	for v, fn := range rws {
+		if v < 1 || v > version {
+			return fmt.Errorf("a rewrite for version %d is outside 1..%d", v, version)
+		}
+		if fn == nil {
+			return fmt.Errorf("the rewrite for version %d is nil", v)
+		}
+	}
+	return nil
+}

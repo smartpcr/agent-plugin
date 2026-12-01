@@ -41,6 +41,11 @@ type Spec[T any] struct {
 	// type may be appended to a session the caller does not drive, and a
 	// Queueable one may be handed to another process's holder.
 	Detached, Queueable bool
+	// Rewrites holds, per payload version, the typed node rewrite events of that
+	// version apply to model history (rewrite.go). Changing a rewrite's
+	// behaviour takes a new payload version; the old function stays for old
+	// events. A surface type declares none.
+	Rewrites map[int]RewriteFunc
 	// Validate is the event-local validator, run on every draft and every decode.
 	Validate func(T) error
 }
@@ -55,7 +60,9 @@ type Info struct {
 	NoSources bool
 	Detached  bool
 	Queueable bool
-	Cold      string
+	// Rewrites says the type declares a node rewrite for some payload version.
+	Rewrites bool
+	Cold     string
 	// Schema is the payload's derived shape (DH-D-UTIL-1); its fingerprint is the
 	// inventory's input (DH-D-STORE-5).
 	Schema *schema.Type
@@ -65,8 +72,9 @@ type Info struct {
 func (i Info) Fingerprint() string { return i.Schema.Fingerprint() }
 
 type entry struct {
-	info   Info
-	decode func(Record) (any, error)
+	info     Info
+	decode   func(Record) (any, error)
+	rewrites map[int]RewriteFunc
 }
 
 // Registry is the static vocabulary of one program. Declarations happen during
@@ -461,6 +469,10 @@ func define[T any](r *Registry, s Spec[T], o declOpts) (*decl[T], error) {
 	}
 	// The registry owns its codec: later changes to the caller's map must not reach it.
 	s.Upgrades = maps.Clone(s.Upgrades)
+	s.Rewrites = maps.Clone(s.Rewrites)
+	if err := checkRewrites(s.Rewrites, s.Version, o.surface); err != nil {
+		return nil, bad("%v", err)
+	}
 	switch {
 	case !namePattern.MatchString(s.Name):
 		return nil, bad("the name is not lower-case segments separated by '/'")
@@ -494,7 +506,7 @@ func define[T any](r *Registry, s Spec[T], o declOpts) (*decl[T], error) {
 	d := &decl[T]{spec: s, info: Info{
 		Name: s.Name, Version: s.Version, Ignorable: s.Ignorable, Surface: o.surface,
 		Reserved: strings.HasPrefix(s.Name, reservedPrefix) && !o.lent, NoSources: s.NoSources,
-		Detached: s.Detached, Queueable: s.Queueable, Cold: s.Cold, Schema: sch,
+		Detached: s.Detached, Queueable: s.Queueable, Rewrites: len(s.Rewrites) > 0, Cold: s.Cold, Schema: sch,
 	}}
 	if s.Cold != "" {
 		path, err := coldField(rt, s.Cold)
@@ -511,7 +523,7 @@ func define[T any](r *Registry, s Spec[T], o declOpts) (*decl[T], error) {
 	if _, dup := r.types[s.Name]; dup {
 		return nil, fmt.Errorf("%w: %w", bad("declared twice"), ErrDuplicate)
 	}
-	r.types[s.Name] = &entry{info: d.info, decode: func(rec Record) (any, error) {
+	r.types[s.Name] = &entry{info: d.info, rewrites: s.Rewrites, decode: func(rec Record) (any, error) {
 		v, err := d.Decode(rec)
 		if err != nil {
 			return nil, err
