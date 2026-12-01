@@ -152,6 +152,9 @@ type (
 	titleForm struct {
 		Title string `json:"title" dsh:"min=1"`
 	}
+	// modelForm names a model: with the model catalogue, its exact id in route
+	// (model, if given, must be the entry's) or, alone, in model, the value a
+	// picker posts (H-5).
 	modelForm struct {
 		Route string `json:"route,omitempty"`
 		Model string `json:"model" dsh:"min=1"`
@@ -233,6 +236,7 @@ func (h *handlers) routes() []web.Route {
 		{Name: "session.queue", Method: http.MethodPut, Pattern: "/sessions/{sid}/inbox/{mid}", Kind: web.Action, Access: msg, Activation: web.MayResume, Form: &queueForm{}, Handle: h.edit},
 		{Name: "session.unqueue", Method: http.MethodDelete, Pattern: "/sessions/{sid}/inbox/{mid}", Kind: web.Action, Access: msg, Activation: web.MayResume, Handle: h.withdraw},
 		{Name: "session.rename", Method: http.MethodPut, Pattern: "/sessions/{sid}/title", Kind: web.Action, Access: sid, Activation: web.MayResume, Form: &titleForm{}, Handle: h.rename},
+		{Name: "session.models", Method: http.MethodGet, Pattern: "/models", Kind: web.List, Access: access.On(), Handle: h.models},
 		{Name: "session.model", Method: http.MethodPut, Pattern: "/sessions/{sid}/model", Kind: web.Action, Access: sid, Activation: web.MayResume, Form: &modelForm{}, Handle: h.model},
 		{Name: "session.fork", Method: http.MethodPost, Pattern: "/sessions/{sid}/fork", Kind: web.Action, Access: sid, Form: &forkForm{}, Handle: h.fork},
 		{Name: "session.delete", Method: http.MethodDelete, Pattern: "/sessions/{sid}", Kind: web.Action, Access: sid, Handle: h.delete},
@@ -788,15 +792,16 @@ func (h *handlers) rename(rq *web.Request) web.Response {
 	}{t.Text, t.Pinned})
 }
 
-// model records the session's next model, among the offered ones (H-5).
+// model records the session's next model, resolved through the model catalogue:
+// an id it does not hold exactly is 400 naming the id (H-5).
 func (h *handlers) model(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
 		return bad
 	}
 	f := rq.Form().(*modelForm)
-	sel := agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model}
-	if err := cmds.CheckModel(sel); err != nil {
+	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model})
+	if err != nil {
 		return h.fail(rq, err)
 	}
 	a, bad := h.live(rq)
@@ -810,6 +815,37 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	return answerJSON(struct {
 		Seq uint64 `json:"seq"`
 	}{uint64(r.Seq)})
+}
+
+// modelEntry is one model of the session.models list.
+type modelEntry struct {
+	ID            string `json:"id"`
+	DisplayName   string `json:"displayName"`
+	Model         string `json:"model"`
+	Wire          string `json:"wire"`
+	ContextWindow int    `json:"contextWindow"`
+	Images        bool   `json:"images"`
+}
+
+// models lists the model catalogue in its declared order, with its default
+// (H-5); without a catalogue the list is empty and there is no default.
+func (h *handlers) models(rq *web.Request) web.Response {
+	cmds, bad := need(h.d.Commands, "conversation commands")
+	if bad != nil {
+		return bad
+	}
+	out := struct {
+		Default string       `json:"default,omitempty"`
+		Models  []modelEntry `json:"models"`
+	}{Models: []modelEntry{}}
+	if cat := cmds.Catalogue(); cat != nil {
+		out.Default = string(cat.Default().ID)
+		for _, e := range cat.Entries() {
+			out.Models = append(out.Models, modelEntry{ID: string(e.ID), DisplayName: e.DisplayName, Model: e.Model,
+				Wire: string(e.Wire), ContextWindow: e.ContextWindow, Images: e.Images.Accepts()})
+		}
+	}
+	return answerJSON(out)
 }
 
 func (h *handlers) fork(rq *web.Request) web.Response {

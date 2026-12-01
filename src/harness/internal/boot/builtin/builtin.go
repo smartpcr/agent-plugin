@@ -215,6 +215,7 @@ func Jobs() []catalog.Item {
 func LLM() []catalog.Item {
 	items := []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
+		catalogueItem(),
 		claudeCodeItem(),
 		deepSeekItem(),
 		{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},

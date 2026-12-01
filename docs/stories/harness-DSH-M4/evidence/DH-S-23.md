@@ -1,0 +1,89 @@
+# DH-S-23 evidence
+
+Closure status: open
+
+Evidence record of impl.md DH-S-23 for story `harness:DSH-M4`. This file holds **Stage 2.5** of the
+implementation plan: steps 23.13 (held-open items H-2, H-3 and H-5) and 23.14 (the guarded
+`DH-E-STORAGE-2` batch). The other DH-S-23 steps (23.1..23.12) are recorded by their own workstreams.
+DH-S-23 is **not** `built`. Three things are still missing: the 23.14 runner and its guarded record, the
+process-level proofs of the Stage 2.5 scenarios, and gate lane runs on the evidence commit.
+`test/harness/acceptance-index.yaml` keeps `DH-S-23: open`.
+
+**Kind.** Build, P0. Entry: impl.md DH-S-23 entry line (DH-S-16, DH-S-7, DH-S-8, DH-S-9, DH-S-11 and
+DH-S-14 built; `closure.M4StageEntries`).
+
+## Steps
+
+| Step | Deliverable | Commit | Notes |
+| --- | --- | --- | --- |
+| 23.13 | H-2, H-3: DH-D-SDK-4 over C87/C88, `internal/wire/sdkserver` | `d3589447` (branch `ws/harness-DSH-M4/phase-core-session-and-context-parity-stage-provider-held-open-closure-and-storage-guarded-batch`, not merged) | exact-id route check against `llm.catalogue`; inline images admitted through `storage/attachments` (`AdmitImage`, `SaveAdmitted`) |
+| 23.13 | `llm.catalogue` boot item (C87 provider) | iteration 2 of the branch above | `internal/boot/builtin/catalogue.go`; listed in `optional.yml` (a layer inserts it, M4-C-10) |
+| 23.13 | H-5: DH-D-API-5 over C87, `internal/host/conversation`, `internal/host/routes/sessions` | iteration 2 of the branch above | `ResolveModel` and `Catalogue` on the commands; `GET /models` (`session.models`); `PUT /sessions/{sid}/model` answers 400 `conversation.unknown-model` naming the id |
+| 23.14 | DH-E-STORAGE-2 guarded runner and `harness-scenarios.yml` entry | | not built yet |
+
+## Scenarios
+
+| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Catalogue validates the route by exact id (SDK, in-process) | Windows | local | required | dev workstation, memstore rig | `d3589447` | passed (`sdkserver` `TestCatalogueValidatesTheRouteByExactID`) | |
+| Inline image admitted and stored once (SDK, in-process) | Windows | local | required | dev workstation, memstore rig | `d3589447` | passed (`TestInlineImageIsAdmittedAndStoredOnce`, `TestInlineImageRefusals`) | |
+| Catalogue item provides `llm.catalogue` | Windows | local | required | dev workstation | iteration 2 | passed (`boot/builtin` `TestCatalogueItemProvidesTheCatalogue`) | |
+| Conversation resolves models by exact id | Windows | local | required | dev workstation, modernc SQLite temp file | iteration 2 | passed (`host/conversation` `TestCatalogueResolvesModelsByExactID`) | |
+| Web routes serve the catalogue (loopback HTTP, in-process host) | Windows | local | required | dev workstation, real listener on 127.0.0.1 | iteration 2 | passed (`routes/sessions` `TestModelRoutesServeTheCatalogue`) | |
+| SDK refuses an inexact route and admits an inline image (`dsh` over stdio, 2 MB PNG) | Windows | local | required | | | not run (process-level test not written yet) | |
+| Web host serves the catalogue (`dsh web` on loopback) | Windows | local | required | | | not run (process-level test not written yet) | |
+| DH-E-STORAGE-2 | Linux (WSL) | guarded | required | | | not run (runner not built; operator triggers batch 23.14) | |
+| All rows | Linux (WSL) | local lane | required | | | not run (lanes start on the evidence commit only) | |
+| All rows | macOS | | required | | | not run (macos-return-stage) | |
+
+## Owner defaults (M4-C-10)
+
+| Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- | --- |
+| A fork remembers its origin in two header fields; provider display names | I1 Q2; U-K2-11 | as in impl.md sec. 9.1 | pending | | |
+| Export carries committed events only, and the quote recogniser has the stated limits | session-views specification | as in impl.md sec. 9.1 | pending | | |
+
+## Manual checks register
+
+| Step | Check | Seen | Operator | Commit | Label |
+| --- | --- | --- | --- | --- | --- |
+| | none | | | | manual |
+
+## Evidence record (impl.md sec. 7.3)
+
+### Source and build identity
+Source: commit `d3589447` and the iteration-2 commit of the branch above (not merged). No binary is
+recorded yet: the process-level scenarios and the lanes have not run.
+
+### Environment and fixture
+Windows workstation; the in-process tests run on a memstore (SDK) or on a modernc SQLite file under
+`t.TempDir()` (conversation, web routes).
+
+### Exact tests and commands
+From `src/harness`:
+`go test ./internal/wire/sdkserver/ ./internal/boot/builtin/ ./internal/boot/catalog/ ./internal/boot/profile/ ./internal/host/conversation/ ./internal/host/routes/sessions/ ./internal/ui/product/`.
+`DSH_REQUIRE_SCENARIOS` is unset (no scenario ran).
+
+### Run identifiers
+No CI run and no local run record yet. Credential kind: `none` (no model was called).
+
+### Results
+The package tests above pass. `internal/ui/msg` `TestEveryKeyHasBothLanguages` fails on untyped
+`gallery.*` entries, and it fails the same way on the branch base without this stage's diff. Raised as
+an open question.
+
+### Manual checks
+None.
+
+### Cleanup evidence
+Not recorded yet: the before-and-after home listing belongs to the 23.14 guarded record.
+
+### Open items
+H-2, H-3 and H-5 close at step 23.13 (`closure.M4HeldOpen`). Their code and local tests are in place:
+H-2 and H-3 in `internal/wire/sdkserver`, and H-5 in `internal/host/conversation` and
+`internal/host/routes/sessions`. They are recorded closed only when this record closes. Still owed:
+- the process-level proofs (`testkit/dshbin`, real stdio, modernc SQLite, 2 MB PNG; `dsh web` on
+  loopback);
+- the 23.14 guarded runner and its record;
+- the lane runs on the evidence commit;
+- the owner answers above.

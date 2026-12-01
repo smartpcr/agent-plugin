@@ -27,6 +27,7 @@ human.approval            A17   -                         human.approval        
 human.interactions        A17   -                         human.interactions                               -     all
 human.secrets             A17   file.Config               secret.store                                     -     all
 jobs.registry             A13   local.Config              jobs.registry                                    -     all
+llm.catalogue             A04   builtin.CatalogueConfig   llm.catalogue                                    -     all
 llm.claude-code           A04   builtin.ClaudeCodeConfig  -                                                -     all
 llm.deepseek              A04   builtin.DeepSeekConfig    -                                                -     all
 llm.gemini                A04   builtin.KeyedConfig       -                                                -     all

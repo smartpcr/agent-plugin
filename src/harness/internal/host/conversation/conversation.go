@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -94,8 +95,17 @@ type Commands interface {
 	Resume(ctx context.Context, id session.ID) error
 	// Continuation is id's fold with its lease, read at one cut.
 	Continuation(ctx context.Context, id session.ID) (Continuation, error)
-	// CheckModel refuses a model the one provider's routes do not offer (H-5).
-	CheckModel(sel agent.ModelSelection) error
+	// ResolveModel is the runtime selection a session's model request names. With
+	// the model catalogue (C87) provided, the request names a catalogue id
+	// exactly (sel.Route, else sel.Model; a model given beside a route must be
+	// the entry's) and an id the catalogue does not hold is an
+	// *llm.UnknownRouteError (H-5). Without one, a model outside Config's one
+	// provider is refused model-unavailable. The zero selection is the agent's
+	// default and resolves to itself.
+	ResolveModel(sel agent.ModelSelection) (agent.ModelSelection, error)
+	// Catalogue is the model catalogue the host offers, nil when no
+	// llm.catalogue is provided.
+	Catalogue() *llm.Catalogue
 	// Completions answers a completion kind; skill answers none yet (H-6).
 	Completions(kind, prefix string) []string
 }
@@ -203,8 +213,11 @@ type Options struct {
 	// continuation fold in it, and the session service's Folder keeps its
 	// checkpoint rows. Nil (no session.views in this build) folds the log on
 	// each read.
-	Views  *views.Registry
-	Config Config
+	Views *views.Registry
+	// Catalogue is the model catalogue (llm.CatalogueKey), read on each call;
+	// nil, or nil returned, is no catalogue.
+	Catalogue func() *llm.Catalogue
+	Config    Config
 	// NewID mints a session id; nil is ses_ and 32 hex digits.
 	NewID func() session.ID
 }
@@ -283,10 +296,38 @@ func newID() session.ID {
 	return session.ID("ses_" + hex.EncodeToString(b[:]))
 }
 
-func (c *commands) CheckModel(sel agent.ModelSelection) error {
-	switch {
-	case sel.Route == "" && sel.Model == "":
+func (c *commands) Catalogue() *llm.Catalogue {
+	if c.o.Catalogue == nil {
 		return nil
+	}
+	return c.o.Catalogue()
+}
+
+func (c *commands) ResolveModel(sel agent.ModelSelection) (agent.ModelSelection, error) {
+	if sel.Route == "" && sel.Model == "" {
+		return sel, nil
+	}
+	cat := c.Catalogue()
+	if cat == nil {
+		return sel, c.checkModel(sel)
+	}
+	id, model := sel.Route, sel.Model
+	if id == "" {
+		id, model = vocab.RouteID(sel.Model), ""
+	}
+	e, err := cat.Lookup(id)
+	if err != nil {
+		return agent.ModelSelection{}, err
+	}
+	if model != "" && model != e.Model {
+		return agent.ModelSelection{}, &llm.UnknownRouteError{ID: id}
+	}
+	return agent.ModelSelection{Route: e.Route, Model: e.Model, Controls: sel.Controls}, nil
+}
+
+// checkModel refuses a model the one configured provider does not offer.
+func (c *commands) checkModel(sel agent.ModelSelection) error {
+	switch {
 	case sel.Route != "" && sel.Route != c.cfg.Route:
 		return errorf(CodeModelUnavailable, "route %q is not available yet", sel.Route)
 	case sel.Model != "" && !slices.Contains(c.cfg.Models, sel.Model):

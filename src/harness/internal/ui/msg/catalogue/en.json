@@ -100,6 +100,7 @@
   "conversation.invalid": "The request is not valid.",
   "conversation.not-continuable": "There is nothing to continue.",
   "conversation.not-available-yet": "Not available yet.",
+  "conversation.unknown-model": "No model is catalogued as %q.",
   "conversation.subagent-session": "Prompt the parent session instead.",
   "conversation.writer-held": "Another process is writing this session.",
   "conversation.not-found": "The session does not exist.",
