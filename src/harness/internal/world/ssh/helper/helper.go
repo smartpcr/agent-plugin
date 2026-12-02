@@ -331,11 +331,25 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	if p.Stdin != nil {
 		spec.Stdin = subprocess.StdinData(p.Stdin)
 	}
-	pr, err := subprocess.Start(s.run, spec)
+	// The program lives while both the request (ended by $/cancel) and the
+	// helper live; either ending stops its whole tree, awaited before replying.
+	life, cancel := context.WithCancelCause(s.run)
+	defer cancel(nil)
+	unhook := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	defer unhook()
+	pr, err := subprocess.Start(life, spec)
 	if err != nil {
 		return nil, err
 	}
 	_ = pr.Wait()
+	if life.Err() != nil {
+		sctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer done()
+		if err := pr.Stop(sctx, context.Cause(life)); err != nil {
+			return nil, err
+		}
+		return nil, context.Cause(life)
+	}
 	return ssh.RunResult{ExitCode: pr.ExitCode(), Confinement: pr.Confinement()}, nil
 }
 

@@ -46,6 +46,10 @@ type Connection struct {
 	cur    *link
 	state  State
 	closed bool
+	// events are state changes not yet told to onState; draining is set while
+	// one goroutine tells them, in order, without holding mu.
+	events   []stateEvent
+	draining bool
 	// dials counts links started, for the reconnect evidence.
 	dials int
 }
@@ -87,11 +91,37 @@ func (c *Connection) Hello() (HelloResult, bool) {
 	return c.cur.hello, true
 }
 
+type stateEvent struct {
+	s   State
+	err error
+}
+
+// setState records s under mu; unlock tells onState after mu is released, so
+// a callback may call State, Hello or Close.
 func (c *Connection) setState(s State, err error) {
 	c.state = s
 	if c.onState != nil {
-		c.onState(s, err)
+		c.events = append(c.events, stateEvent{s, err})
 	}
+}
+
+// unlock releases mu and tells onState every queued change, in order. Only one
+// goroutine drains at a time; a change queued meanwhile is told by it.
+func (c *Connection) unlock() {
+	if c.draining || len(c.events) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	c.draining = true
+	for len(c.events) > 0 {
+		ev := c.events[0]
+		c.events = c.events[1:]
+		c.mu.Unlock()
+		c.onState(ev.s, ev.err)
+		c.mu.Lock()
+	}
+	c.draining = false
+	c.mu.Unlock()
 }
 
 // Connect makes sure a live link exists, dialling under the reconnect budget.
@@ -104,7 +134,7 @@ func (c *Connection) Connect(ctx context.Context) error {
 // except that a helper mismatch or a missing ssh is final.
 func (c *Connection) link(ctx context.Context) (*link, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.closed {
 		return nil, herr.Newf(ReasonClosed, "the ssh world %s is closed", c.cfg.Name)
 	}
@@ -146,7 +176,7 @@ func (c *Connection) link(ctx context.Context) (*link, error) {
 func (c *Connection) watch(l *link) {
 	<-l.mux.Done()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.cur == l && !c.closed {
 		c.setState(StateLost, herr.Newf(ReasonConnectionLost, "the ssh connection to %s ended", c.cfg.Name))
 	}
@@ -156,7 +186,7 @@ func (c *Connection) watch(l *link) {
 // the child's input are closed, and the child is stopped, each bounded by ctx.
 func (c *Connection) Close(ctx context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.closed {
 		return nil
 	}
@@ -215,18 +245,24 @@ func (c *Connection) ReadFile(ctx context.Context, path string, w io.Writer) (Re
 		r   ReadResult
 		err error
 	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan answer, 1)
 	go func() {
 		var r ReadResult
-		err := c.call(ctx, l, MethodRead, ReadParams{Path: path, Stream: st.ID()}, &r, false)
+		err := c.call(cctx, l, MethodRead, ReadParams{Path: path, Stream: st.ID()}, &r, false)
 		if err != nil {
 			_ = st.Reset()
 		}
 		done <- answer{r, err}
 	}()
 	h := sha256.New()
-	n, cerr := io.Copy(io.MultiWriter(w, h), st)
+	out := &sink{w: io.MultiWriter(w, h), cancel: cancel}
+	n, cerr := io.Copy(out, st)
 	a := <-done
+	if out.err != nil {
+		return ReadResult{}, herr.Wrap(ReasonProtocol, out.err, "read "+path+": the destination failed")
+	}
 	if a.err != nil {
 		return ReadResult{}, a.err
 	}
@@ -252,16 +288,22 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 	}
 	defer st.Close()
 	p.Stream = st.ID()
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	dst := &sink{w: out, cancel: cancel}
 	copied := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(out, st)
+		_, err := io.Copy(dst, st)
 		copied <- err
 	}()
 	var r RunResult
-	err = c.call(ctx, l, MethodRun, p, &r, true)
+	err = c.call(cctx, l, MethodRun, p, &r, true)
 	if err != nil {
 		_ = st.Reset()
 		<-copied
+		if dst.err != nil {
+			return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, dst.err, "the program's output could not be written; it was stopped")
+		}
 		return RunResult{}, err
 	}
 	if cerr := <-copied; cerr != nil {
@@ -348,7 +390,12 @@ func (l *link) dead() bool { return l.mux.Closed() }
 
 // Argv is the ssh command line of cfg without the program: upstream's options
 // minus connection sharing (DH-ADR-SANDBOX-7), the alias, and the helper mode.
-func Argv(cfg Config) []string {
+func Argv(cfg Config) []string { return Command(cfg, RemoteHelperCommand(cfg)) }
+
+// Command is the ssh command line, without the program, that runs the POSIX
+// shell line remote on cfg.Host with the same options as Argv: batch mode, the
+// operator's known hosts only, and nothing forwarded or shared.
+func Command(cfg Config, remote string) []string {
 	return []string{
 		"-T", "-e", "none",
 		"-o", "BatchMode=yes",
@@ -359,7 +406,7 @@ func Argv(cfg Config) []string {
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
 		"--", cfg.Host,
-		RemoteHelperCommand(cfg),
+		remote,
 	}
 }
 
@@ -526,6 +573,25 @@ func closeFiles(fs ...*os.File) {
 			_ = f.Close()
 		}
 	}
+}
+
+// sink passes bytes to w until w fails; then it cancels the request, so the
+// helper stops sending, and swallows the rest, so the stream keeps draining
+// and neither end blocks on a full window.
+type sink struct {
+	w      io.Writer
+	cancel context.CancelFunc
+	err    error
+}
+
+func (s *sink) Write(b []byte) (int, error) {
+	if s.err == nil {
+		if _, err := s.w.Write(b); err != nil {
+			s.err = err
+			s.cancel()
+		}
+	}
+	return len(b), nil
 }
 
 // pipeRWC is the ssh child's standard streams as one byte channel.

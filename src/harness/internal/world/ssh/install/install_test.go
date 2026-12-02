@@ -1,0 +1,142 @@
+package install_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install"
+)
+
+var fake string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "fakessh")
+	if err != nil {
+		panic(err)
+	}
+	if fake, err = fakessh.BuildTo(dir); err != nil {
+		_ = os.RemoveAll(dir)
+		panic(err)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+const helperPath = "/opt/dsh/bin/dsh"
+
+// setup is a fake remote rooted in a temp directory and a local helper build.
+func setup(t *testing.T, o fakessh.Options) (install.Options, string, []byte) {
+	t.Helper()
+	root := t.TempDir()
+	o.Root = root
+	build := filepath.Join(t.TempDir(), "dsh-linux-amd64")
+	body := []byte("#!/bin/sh\necho a helper build\n")
+	if err := os.WriteFile(build, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return install.Options{
+		Config: ssh.Config{Host: "scratch", HelperPath: helperPath, Program: fake, Env: o.Env()},
+		Binary: func(goos, goarch string) (string, error) {
+			if goos != "linux" || goarch != "amd64" {
+				t.Errorf("asked for a %s/%s build, want linux/amd64", goos, goarch)
+			}
+			return build, nil
+		},
+	}, root, body
+}
+
+func openHome(t *testing.T, path string) *sqlite.Store {
+	t.Helper()
+	st, err := sqlite.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// Scenario: Install receipt persisted.
+func TestInstallReceiptOutlivesTheHome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	o, root, body := setup(t, fakessh.Options{})
+	db := filepath.Join(t.TempDir(), "dsh.db")
+	st := openHome(t, db)
+	rs, err := install.OpenReceipts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Receipts = rs
+	at := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
+	o.Now = func() time.Time { return at }
+	if _, err := install.Install(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(helperPath)))
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("remote helper %q, %v: want the upload", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(helperPath+".dsh-upload"))); !os.IsNotExist(err) {
+		t.Fatalf("the temporary upload is still there: %v", err)
+	}
+
+	st = openHome(t, db)
+	defer st.Close(ctx)
+	rs, err = install.OpenReceipts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hosts := rs.Hosts(); len(hosts) != 1 || hosts[0] != "scratch" {
+		t.Fatalf("receipt hosts %v, want [scratch]", hosts)
+	}
+	rc, ok, err := rs.Get("scratch")
+	sum := sha256.Sum256(body)
+	if err != nil || !ok || rc.Digest != hex.EncodeToString(sum[:]) || !rc.InstalledAt.Equal(at) || rc.HelperPath != helperPath {
+		t.Fatalf("receipt %+v, %v, %v: want scratch, the build's digest and %s", rc, ok, err, at)
+	}
+}
+
+// A Windows remote and an untrusted host are refused before anything is
+// uploaded or recorded.
+func TestInstallRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		o    fakessh.Options
+		want herr.Reason
+	}{
+		"windows":   {fakessh.Options{Uname: "MINGW64_NT-10.0 x86_64"}, ssh.ReasonUnsupportedRemote},
+		"untrusted": {fakessh.Options{Refuse: "Host key verification failed."}, ssh.ReasonConnectFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			o, root, _ := setup(t, tc.o)
+			st := openHome(t, filepath.Join(t.TempDir(), "dsh.db"))
+			defer st.Close(ctx)
+			rs, err := install.OpenReceipts(ctx, st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Receipts = rs
+			if _, err := install.Install(ctx, o); !herr.Has(err, tc.want) {
+				t.Fatalf("Install = %v, want %s", err, tc.want)
+			}
+			if left, _ := os.ReadDir(root); len(left) != 0 || len(rs.Hosts()) != 0 {
+				t.Fatalf("remote %v, receipts %v: want nothing uploaded or recorded", left, rs.Hosts())
+			}
+		})
+	}
+}

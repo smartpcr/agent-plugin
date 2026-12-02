@@ -262,3 +262,127 @@ func TestArgvRefusesSharingAndQuotesTheHelper(t *testing.T) {
 		t.Errorf("an option as host: %v, want %s", err, ssh.ReasonBadConfig)
 	}
 }
+
+// A state callback may call back into the connection: it runs outside its lock.
+func TestStateCallbackMayCallTheConnection(t *testing.T) {
+	w := newWorld(t)
+	var c *ssh.Connection
+	var mu sync.Mutex
+	var seen []ssh.State
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: fakessh.Options{Record: w.rec}.Env(), Lease: 5 * time.Second}, func(s ssh.State, _ error) {
+		_, _ = c.Hello()
+		mu.Lock()
+		seen = append(seen, c.State())
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) < 3 || seen[len(seen)-1] != ssh.StateClosed {
+		t.Fatalf("states seen from the callback %v, want connecting, ready and closed", seen)
+	}
+}
+
+// failAfter accepts n bytes, then fails every write.
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(b []byte) (int, error) {
+	if f.n -= len(b); f.n < 0 {
+		return 0, os.ErrClosed
+	}
+	return len(b), nil
+}
+
+// A destination that fails mid-copy ends the call at once, larger than any
+// window, and leaves the connection usable.
+func TestFailingDestinationEndsTheCall(t *testing.T) {
+	w := newWorld(t)
+	w.file(t, "big.bin", 8<<20)
+	small := w.file(t, "small.txt", 10)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	if _, err := c.ReadFile(ctx, "big.bin", &failAfter{n: 1}); !herr.Has(err, ssh.ReasonProtocol) {
+		t.Fatalf("read into a failing writer: %v, want %s", err, ssh.ReasonProtocol)
+	}
+	in := strings.Repeat(strings.Repeat("y", 1000)+"\n", 600) + "exit\n"
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte(in)}, &failAfter{n: 1}); !herr.Has(err, ssh.ReasonOutcomeUnknown) {
+		t.Fatalf("run into a failing writer: %v, want %s", err, ssh.ReasonOutcomeUnknown)
+	}
+	var got bytes.Buffer
+	if _, err := c.ReadFile(ctx, "small.txt", &got); err != nil || !bytes.Equal(got.Bytes(), small) {
+		t.Fatalf("read after the failures: %v", err)
+	}
+	if ctx.Err() != nil || c.Dials() != 1 {
+		t.Fatalf("dials %d, ctx %v: want both failures on the first connection, in time", c.Dials(), ctx.Err())
+	}
+}
+
+// readySignal closes ready on the first write.
+type readySignal struct {
+	once  sync.Once
+	ready chan struct{}
+}
+
+func (r *readySignal) Write(b []byte) (int, error) {
+	r.once.Do(func() { close(r.ready) })
+	return len(b), nil
+}
+
+// Cancelling Run stops the remote program's tree; the connection stays up.
+func TestCancelledRunStopsTheRemoteProgram(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	count := filepath.Join(w.ws, "count")
+
+	rctx, stop := context.WithCancel(ctx)
+	out := &readySignal{ready: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Run(rctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}}, out)
+		done <- err
+	}()
+	select {
+	case <-out.ready:
+	case err := <-done:
+		t.Fatalf("Run ended before the program was ready: %v", err)
+	}
+	stop()
+	if err := <-done; err == nil {
+		t.Fatal("a cancelled Run returned no error")
+	}
+	if !stopsCounting(ctx, count) {
+		t.Fatal("the remote program kept running after its Run was cancelled")
+	}
+	if c.State() != ssh.StateReady || c.Dials() != 1 {
+		t.Fatalf("state %s, dials %d: want the first connection still ready", c.State(), c.Dials())
+	}
+}
+
+// stopsCounting reports whether the count in path stays still for half a second.
+func stopsCounting(ctx context.Context, path string) bool {
+	last, still := "", time.Now()
+	for ctx.Err() == nil {
+		b, _ := os.ReadFile(path)
+		if string(b) != last {
+			last, still = string(b), time.Now()
+		} else if time.Since(still) > 500*time.Millisecond {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}

@@ -5,19 +5,24 @@
 // pipes, yamux, JSON-RPC -- without a network or an sshd. It is never shipped.
 //
 // FAKE_SSH_* variables steer it (see package fakessh). `ssh fake-echo` is the
-// terminal program of the scenarios.
+// terminal program of the scenarios; `ssh fake-hold FILE` runs until stopped,
+// counting in FILE every 20ms so a test can see that it was stopped. With
+// FAKE_SSH_ROOT set, other remote lines run in a small shell over that directory.
 package main
 
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper"
@@ -28,6 +33,9 @@ func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "fake-echo" {
 		return echo()
+	}
+	if len(args) > 1 && args[0] == "fake-hold" {
+		return hold(args[1])
 	}
 	record("start")
 	defer record("exit")
@@ -43,6 +51,9 @@ func run(args []string) int {
 	words := fields(remote)
 	if len(words) >= 2 && words[1] == ssh.HelperMode {
 		return serve(words)
+	}
+	if root := os.Getenv("FAKE_SSH_ROOT"); root != "" {
+		return shell(root, words)
 	}
 	fmt.Fprintf(os.Stderr, "fake ssh: unknown remote command %q\n", remote)
 	return 127
@@ -173,6 +184,79 @@ func echo() int {
 			return 0
 		}
 		fmt.Printf("echo: %s\r\n", line)
+	}
+	return 0
+}
+
+// hold says ready, then writes a rising count to path until it is stopped or a
+// minute passes.
+func hold(path string) int {
+	fmt.Println("ready")
+	for i := 0; i < 3000; i++ {
+		_ = os.WriteFile(path, []byte(strconv.Itoa(i)), 0o600)
+		time.Sleep(20 * time.Millisecond)
+	}
+	return 0
+}
+
+// shell runs the remote lines `dsh ssh install` sends against root, which stands
+// for the remote's /: `A && B` lists of `A || B` choices of uname, mkdir -p,
+// cat > FILE, chmod, mv -f and sha256sum, with 2>/dev/null ignored.
+func shell(root string, words []string) int {
+	at := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
+	var step func(w []string) int
+	step = func(w []string) int {
+		for i, x := range w {
+			if x == "||" {
+				if step(w[:i]) == 0 {
+					return 0
+				}
+				return step(w[i+1:])
+			}
+		}
+		w = slices.DeleteFunc(slices.Clone(w), func(x string) bool { return x == "2>/dev/null" })
+		var err error
+		switch {
+		case slices.Equal(w, []string{"uname", "-s", "-m"}):
+			u := os.Getenv("FAKE_SSH_UNAME")
+			if u == "" {
+				u = "Linux x86_64"
+			}
+			fmt.Println(u)
+		case len(w) == 3 && w[0] == "mkdir" && w[1] == "-p":
+			err = os.MkdirAll(at(w[2]), 0o755)
+		case len(w) == 3 && w[0] == "cat" && w[1] == ">":
+			var b []byte
+			if b, err = io.ReadAll(os.Stdin); err == nil {
+				err = os.WriteFile(at(w[2]), b, 0o600)
+			}
+		case len(w) == 3 && w[0] == "chmod":
+			err = os.Chmod(at(w[2]), 0o700)
+		case len(w) == 4 && w[0] == "mv" && w[1] == "-f":
+			err = os.Rename(at(w[2]), at(w[3]))
+		case len(w) == 2 && w[0] == "sha256sum":
+			var b []byte
+			if b, err = os.ReadFile(at(w[1])); err == nil {
+				fmt.Printf("%x  %s\n", sha256.Sum256(b), w[1])
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "sh: %q: not found\n", strings.Join(w, " "))
+			return 127
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	start := 0
+	for i := 0; i <= len(words); i++ {
+		if i == len(words) || words[i] == "&&" {
+			if code := step(words[start:i]); code != 0 {
+				return code
+			}
+			start = i + 1
+		}
 	}
 	return 0
 }

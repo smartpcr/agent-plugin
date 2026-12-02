@@ -69,6 +69,11 @@ type Options struct {
 	Record string
 	// Refuse, when set, makes the fake print it and exit 255 as a failed ssh.
 	Refuse string
+	// Root, when set, is a directory standing for the remote's /, where the
+	// install lines (uname, mkdir, cat, chmod, mv, sha256sum) run.
+	Root string
+	// Uname, when set, is what `uname -s -m` prints; "Linux x86_64" otherwise.
+	Uname string
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -85,6 +90,12 @@ func (o Options) Env() []string {
 	}
 	if o.Record != "" {
 		env = append(env, "FAKE_SSH_RECORD="+o.Record)
+	}
+	if o.Root != "" {
+		env = append(env, "FAKE_SSH_ROOT="+o.Root)
+	}
+	if o.Uname != "" {
+		env = append(env, "FAKE_SSH_UNAME="+o.Uname)
 	}
 	if o.Refuse != "" {
 		env = append(env, "FAKE_SSH_REFUSE="+o.Refuse)
