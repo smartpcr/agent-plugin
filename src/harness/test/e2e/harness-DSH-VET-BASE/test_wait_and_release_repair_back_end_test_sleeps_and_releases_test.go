@@ -1314,7 +1314,13 @@ func (s *besState) noDirectiveAdded() error {
 	if err != nil {
 		return err
 	}
-	out, code, err := htaGit(root, "diff", "--no-color", "-U0", base, impl, "--", "src")
+	// The stage is the impl commit plus this branch's own follow-up commits, so
+	// diff the base against HEAD over every file either of them changed.
+	files, err := besStageFiles(base, impl)
+	if err != nil {
+		return err
+	}
+	out, code, err := htaGit(root, append([]string{"diff", "--no-color", "-U0", base, "HEAD", "--"}, files...)...)
 	if err != nil || code != 0 {
 		return fmt.Errorf("git diff exited %d (%v): %s", code, err, out)
 	}
