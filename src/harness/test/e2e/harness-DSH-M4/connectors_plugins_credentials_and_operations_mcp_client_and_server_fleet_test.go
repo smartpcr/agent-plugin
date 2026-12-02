@@ -279,6 +279,14 @@ func (s *mcfState) service() error {
 
 // connect adds e to a new fleet and mounts the bridge over the tool service.
 func (s *mcfState) connect(e fleet.Entry) error {
+	if err := s.startFleet(e); err != nil {
+		return err
+	}
+	return s.mountBridge(e.Name)
+}
+
+// startFleet adds e to a new fleet, which launches the server.
+func (s *mcfState) startFleet(e fleet.Entry) error {
 	s.states = &mcfStates{n: map[fleet.State]int{}}
 	s.fleet = fleet.New(fleet.Options{Version: "e2e"})
 	stop := s.fleet.Watch(s.states.note)
@@ -286,14 +294,19 @@ func (s *mcfState) connect(e fleet.Entry) error {
 	if err := s.fleet.Add(mcfBG, e); err != nil {
 		return fmt.Errorf("fleet add %s: %w", e.Name, err)
 	}
+	return nil
+}
+
+// mountBridge mounts the bridge over the tool service and syncs name.
+func (s *mcfState) mountBridge(name string) error {
 	b, err := mcp.New(mcp.Options{Fleet: s.fleet, Tools: s.svc, Scope: s.root})
 	if err != nil {
 		return fmt.Errorf("bridge: %w", err)
 	}
 	s.bridge = b
 	s.tb.Cleanup(b.Close)
-	if err := b.Sync(e.Name); err != nil {
-		return fmt.Errorf("bridge sync %s: %w", e.Name, err)
+	if err := b.Sync(name); err != nil {
+		return fmt.Errorf("bridge sync %s: %w", name, err)
 	}
 	return nil
 }
@@ -370,18 +383,20 @@ func (s *mcfState) theStubStartedOverStdio() error {
 		if err := s.service(); err != nil {
 			return err
 		}
-		s.states = nil
+		if err := s.startFleet(s.stdioEntry(stubmcp.Options{}, fleet.Budget{})); err != nil {
+			return err
+		}
+		if st, _ := s.fleet.Status("stub"); st.State != fleet.Connected {
+			return fmt.Errorf("stub status %+v, want connected over stdio", st)
+		}
 		return nil
 	})
 }
 
 func (s *mcfState) theBridgePublishesBehindApprover() error {
 	return s.given(func() error {
-		if err := s.connect(s.stdioEntry(stubmcp.Options{}, fleet.Budget{})); err != nil {
+		if err := s.mountBridge("stub"); err != nil {
 			return err
-		}
-		if st, _ := s.fleet.Status("stub"); st.State != fleet.Connected {
-			return fmt.Errorf("stub status %+v, want connected over stdio", st)
 		}
 		if ok, err := s.hasTool("mcp__stub__echo"); err != nil || !ok {
 			return fmt.Errorf("mcp__stub__echo not published (%v)", err)
