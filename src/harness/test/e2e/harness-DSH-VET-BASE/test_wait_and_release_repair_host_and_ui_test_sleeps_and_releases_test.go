@@ -514,13 +514,14 @@ func (s *husState) convertedBrowserListener() error {
 // goroutine and registers a t.Cleanup that, being registered before the test's
 // own, runs after it (cleanups run last-registered first) and records what the
 // test's real release left: the listener closed, Accept ended, a dial refused.
+// It prints each observation as a "HUSOBS key=value" line of the -v output,
+// which go test's cache replays, so the run needs no -count=1.
 const husObserveSrc = `package browser
 
 import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -590,7 +591,9 @@ func husWrap(t *testing.T, l net.Listener) net.Listener {
 			_ = c.Close()
 		}
 		fmt.Fprintf(&b, "dialfails=%t\n", err != nil)
-		_ = os.WriteFile(os.Getenv("HUS_OBSERVE_OUT"), []byte(b.String()), 0o644)
+		for _, line := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+			fmt.Println("HUSOBS " + line)
+		}
 	})
 	return h
 }
@@ -641,7 +644,7 @@ func husObserveRun(dropCleanup bool) (map[string]string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	tf, of, out := filepath.Join(dir, "browser_test.go"), filepath.Join(dir, "hus_observe_test.go"), filepath.Join(dir, "observed.txt")
+	tf, of := filepath.Join(dir, "browser_test.go"), filepath.Join(dir, "hus_observe_test.go")
 	if err := os.WriteFile(tf, []byte(instrumented), 0o644); err != nil {
 		return nil, err
 	}
@@ -659,26 +662,24 @@ func husObserveRun(dropCleanup bool) (map[string]string, error) {
 	if err := os.WriteFile(ovFile, ov, 0o644); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(out)
-	// -count=1 here only: the observer's record is a file the run writes, which a
-	// cached replay would not write again.
-	res, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1", "HUS_OBSERVE_OUT="+out),
-		"test", "-race", "-count=1", "-overlay", ovFile, "-run", "^TestAttachFailsWithoutARunningBrowser$", "-v", "./internal/testkit/browser/")
+	res, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1"),
+		"test", "-race", "-overlay", ovFile, "-run", "^TestAttachFailsWithoutARunningBrowser$", "-v", "./internal/testkit/browser/")
 	if err != nil {
 		return nil, err
 	}
 	if code != 0 || !strings.Contains(res, "--- PASS: TestAttachFailsWithoutARunningBrowser") {
 		return nil, fmt.Errorf("TestAttachFailsWithoutARunningBrowser (%s its t.Cleanup) did not pass under -race (exit %d):\n%s", name, code, husTail(res))
 	}
-	ob, err := os.ReadFile(out)
-	if err != nil {
-		return nil, fmt.Errorf("the observer recorded nothing after the test's cleanup: %w", err)
-	}
 	observed := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(ob)), "\n") {
-		if k, v, ok := strings.Cut(line, "="); ok {
-			observed[k] = v
+	for _, line := range strings.Split(res, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "HUSOBS "); ok {
+			if k, v, ok := strings.Cut(rest, "="); ok {
+				observed[k] = v
+			}
 		}
+	}
+	if len(observed) == 0 {
+		return nil, fmt.Errorf("the observer recorded nothing after the test's cleanup:\n%s", husTail(res))
 	}
 	return observed, nil
 }
@@ -1475,7 +1476,7 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 	ctx.Step(`^the S4 commit left the shell island and stream scenario files untouched$`, s.scenarioFilesUntouched)
 
 	ctx.Step(`^the converted browser_test\.go listener$`, s.convertedBrowserListener)
-	ctx.Step(`^TestAttachFailsWithoutARunningBrowser runs under -race -count=1 with an observer of its own cleanup$`, s.browserListenerRuns)
+	ctx.Step(`^TestAttachFailsWithoutARunningBrowser runs under -race with an observer of its own cleanup$`, s.browserListenerRuns)
 	ctx.Step(`^its t\.Cleanup closes the listener$`, s.cleanupClosesListener)
 	ctx.Step(`^the serving goroutine's Accept returns an error satisfying errors\.Is\(err, net\.ErrClosed\) within the deadline$`, s.acceptReturnsErrClosed)
 	ctx.Step(`^a later net\.Dial to its address fails$`, s.laterDialFails)

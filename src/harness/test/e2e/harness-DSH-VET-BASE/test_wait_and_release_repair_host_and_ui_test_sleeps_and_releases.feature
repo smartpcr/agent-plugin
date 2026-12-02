@@ -18,7 +18,7 @@ Feature: Host and UI test sleeps and releases
 
   Scenario: browser test listener is released
     Given the converted browser_test.go listener
-    When TestAttachFailsWithoutARunningBrowser runs under -race -count=1 with an observer of its own cleanup
+    When TestAttachFailsWithoutARunningBrowser runs under -race with an observer of its own cleanup
     Then its t.Cleanup closes the listener
     And the serving goroutine's Accept returns an error satisfying errors.Is(err, net.ErrClosed) within the deadline
     And a later net.Dial to its address fails
