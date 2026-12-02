@@ -42,10 +42,14 @@ func (r *Recorder) budget() int {
 }
 
 // withCaptures completes p, a manifest list, from t's captures (a Git failure
-// or no Git): a captured path's status comes from its turn-start copy and its
-// bytes now (a change reverted within the turn is dropped), and a text file's
-// hunks, computed in process, go to the hunks blob within the turn's budget.
-// A file listed without a comparison is Uncompared.
+// or no Git). A capture whose metadata matches the turn-start manifest (both
+// absent, or the same size, modification time and executable bit) is the
+// path's turn-start state: its status comes from that copy and its bytes now
+// (a change reverted within the turn is dropped), and a text file's hunks,
+// computed in process, go to the hunks blob within the turn's budget, each
+// file's whole patch counted. Any other capture was taken after another writer
+// changed the path in the turn, so the manifest's status stands and the file
+// is not compared. A file listed without a comparison is Uncompared.
 func (r *Recorder) withCaptures(ctx context.Context, t *turn, p *Payload) {
 	at := map[string]int{}
 	for i := range p.Files {
@@ -57,6 +61,9 @@ func (r *Recorder) withCaptures(ctx context.Context, t *turn, p *Payload) {
 	var out []byte
 	over := false
 	for _, rel := range slices.Sorted(maps.Keys(t.caps)) {
+		if !turnStart(t.caps[rel], t.manifest, rel) {
+			continue
+		}
 		before, had, err := readCopy(t.caps[rel].copy)
 		if err != nil {
 			continue
@@ -88,13 +95,13 @@ func (r *Recorder) withCaptures(ctx context.Context, t *turn, p *Payload) {
 			if !has {
 				to = "/dev/null"
 			}
-			u := d.Unified(from, to)
+			patch := "diff --git a/" + rel + " b/" + rel + "\n" + d.Unified(from, to)
 			switch {
 			case d.CountsOnly:
-			case len(out)+len(u) > budget:
+			case len(out)+len(patch) > budget:
 				over = true
 			default:
-				out = append(out, "diff --git a/"+rel+" b/"+rel+"\n"+u...)
+				out = append(out, patch...)
 				f.Uncompared = false
 			}
 		}
@@ -117,6 +124,16 @@ func (r *Recorder) withCaptures(ctx context.Context, t *turn, p *Payload) {
 		p.HunksReason = fmt.Sprintf("the turn's hunks pass %d bytes; the files beyond are listed without them", budget)
 	}
 	r.store(ctx, p, out)
+}
+
+// turnStart says whether c, the capture of rel, holds rel's turn-start state
+// as the start manifest m saw it.
+func turnStart(c captured, m Manifest, rel string) bool {
+	s, ok := m[rel]
+	if !ok || !c.exists {
+		return ok == c.exists
+	}
+	return !s.link && s.size == c.size && s.mod.Equal(c.mod) && (s.mode != 0) == c.exec
 }
 
 // store puts the hunks out as one data object and cites it from p. Without a

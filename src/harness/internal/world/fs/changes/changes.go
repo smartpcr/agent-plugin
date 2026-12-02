@@ -304,10 +304,17 @@ func (g Git) addTracked(ctx context.Context, scratch, dir string, force []string
 }
 
 // captured is the state of a path before its first mutation in the turn: the
-// copy in scratch, or absent.
+// copy in scratch, or absent. exists, size, mod and exec are the file's
+// metadata when copied, so the fallback can tell whether the copy still is the
+// turn-start state the manifest saw (a shell may have changed it before the
+// tool's first mutation).
 type captured struct {
-	copy string
-	mode string
+	copy   string
+	mode   string
+	exists bool
+	size   int64
+	mod    time.Time
+	exec   bool
 }
 
 // amend returns the tree start with each captured path the start snapshot
@@ -537,7 +544,8 @@ func (r *Recorder) capture(id session.ID, display string) {
 	}
 	b, err := os.ReadFile(display)
 	if err == nil {
-		c := captured{copy: filepath.Join(t.scratch, "capture", fmt.Sprint(len(t.caps))), mode: "100644"}
+		c := captured{copy: filepath.Join(t.scratch, "capture", fmt.Sprint(len(t.caps))), mode: "100644",
+			exists: true, size: fi.Size(), mod: fi.ModTime(), exec: fi.Mode()&0o111 != 0}
 		if fi.Mode()&0o111 != 0 {
 			c.mode = "100755"
 		}

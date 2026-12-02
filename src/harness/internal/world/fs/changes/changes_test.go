@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -529,6 +530,133 @@ func TestFallbackKeepsCapturedComparisonsAndLabels(t *testing.T) {
 	}
 	if gerr == nil && !strings.Contains(ps[1].Reason, "diff-tree refused") {
 		t.Fatalf("turn 2 reason %q, want the refused diff-tree", ps[1].Reason)
+	}
+}
+
+// fallbackTurn runs turn n of h in dir on rec (mounted fresh), with act
+// mutating files through tool (a file tool of h: fs.BeforeMutation, then the
+// write; nil body deletes), and returns the turn's workspace/changes.
+func fallbackTurn(t *testing.T, rec *changes.Recorder, h session.Handle, n int, dir string, act func(tool func(name string, body []byte))) changes.Payload {
+	t.Helper()
+	canon, err := filepath.EvalSymlinks(dir)
+	must(t, err)
+	sub := cordis.New()
+	t.Cleanup(sub.Dispose)
+	must(t, rec.Mount(sub, oneSession{h}, nil, t.Logf))
+	rec.Begin(bg, h.ID(), n, dir)
+	act(func(name string, body []byte) {
+		must(t, fs.BeforeMutation.Emit(sub, fs.Mutation{Session: h.ID(), CallID: "c", Op: fs.OpWrite,
+			Target: fs.Target{Display: filepath.Join(canon, name)}}))
+		if body == nil {
+			must(t, os.Remove(filepath.Join(dir, name)))
+			return
+		}
+		must(t, os.WriteFile(filepath.Join(dir, name), body, 0o644))
+	})
+	must(t, rec.End(bg, h, n))
+	evs, err := h.Read(bg, 0, 0)
+	must(t, err)
+	for i := len(evs) - 1; i >= 0; i-- {
+		if p, err := changes.ChangesType.As(evs[i]); err == nil && p.Turn == n {
+			return p
+		}
+	}
+	t.Fatalf("turn %d appended no workspace/changes", n)
+	return changes.Payload{}
+}
+
+func fallbackSession(t *testing.T, id string) (session.Handle, *blob.Store) {
+	t.Helper()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: id}})
+	must(t, err)
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+	blobs, err := blob.New(layout)
+	must(t, err)
+	return h, blobs
+}
+
+// DH-D-FS-9 budget on the fallback: each file's whole patch, its diff --git
+// header included, counts against turnDiffBytes. One byte under the two files'
+// patches, the first is kept and stored, the second listed uncompared with the
+// reason; at exactly their length both are stored.
+func TestFallbackHunksCountTheWholePatch(t *testing.T) {
+	h, blobs := fallbackSession(t, "s-fallback-budget")
+	n := 0
+	run := func(budget int, files ...string) changes.Payload {
+		n++
+		return fallbackTurn(t, &changes.Recorder{GitErr: os.ErrNotExist, Blobs: blobs, DiffBytes: budget}, h, n, t.TempDir(), func(tool func(string, []byte)) {
+			for _, f := range files {
+				tool(f, []byte("x\n"))
+			}
+		})
+	}
+	one := run(0, "a.txt")
+	both := run(0, "a.txt", "b.txt")
+	if one.HunksBytes == 0 || both.HunksBytes <= one.HunksBytes {
+		t.Fatalf("hunks of a.txt %d bytes, of a.txt and b.txt %d", one.HunksBytes, both.HunksBytes)
+	}
+	exact := run(int(both.HunksBytes), "a.txt", "b.txt")
+	if exact.HunksReason != "" || exact.Files[0].Uncompared || exact.Files[1].Uncompared {
+		t.Fatalf("at the budget %+v, want both compared", exact)
+	}
+	under := run(int(both.HunksBytes)-1, "a.txt", "b.txt")
+	want := []changes.File{{Path: "a.txt", Status: "A", Source: "tool", Added: 1}, {Path: "b.txt", Status: "A", Source: "tool", Added: 1, Uncompared: true}}
+	if !reflect.DeepEqual(under.Files, want) || !strings.Contains(under.HunksReason, fmt.Sprint(both.HunksBytes-1)) || under.HunksBytes != one.HunksBytes {
+		t.Fatalf("one byte under %+v, want %+v with a.txt's %d-byte hunks", under, want, one.HunksBytes)
+	}
+	if hunks := readHunks(t, blobs, under); !strings.HasPrefix(hunks, "diff --git a/a.txt b/a.txt\n") || strings.Contains(hunks, "b.txt") {
+		t.Fatalf("hunks %q, want a.txt only", hunks)
+	}
+}
+
+// DH-D-FS-9 fallback: a capture taken after a shell changed the path in the
+// turn is not the turn-start state, so the manifest's status stands: a file a
+// shell created and a tool then edited stays A (not M), one the tool rewrote
+// with the shell's bytes stays A, and an existing file a shell changed and the
+// tool rewrote with the shell's bytes stays M (not dropped); none of them is
+// compared. A tool edit of an untouched file is still compared.
+func TestFallbackKeepsTheTurnStartStatus(t *testing.T) {
+	h, blobs := fallbackSession(t, "s-fallback-start")
+	dir := t.TempDir()
+	past := time.Now().Add(-time.Hour)
+	for name, body := range map[string]string{"m.txt": "a\n", "f.txt": "1\n"} {
+		path := filepath.Join(dir, name)
+		must(t, os.WriteFile(path, []byte(body), 0o644))
+		must(t, os.Chtimes(path, past, past))
+	}
+	shell := func(name, body string) {
+		path := filepath.Join(dir, name)
+		must(t, os.WriteFile(path, []byte(body), 0o644))
+		must(t, os.Chtimes(path, past.Add(time.Minute), past.Add(time.Minute)))
+	}
+	p := fallbackTurn(t, &changes.Recorder{GitErr: os.ErrNotExist, Blobs: blobs}, h, 1, dir, func(tool func(string, []byte)) {
+		shell("s.txt", "x\n")
+		tool("s.txt", []byte("y\n"))
+		shell("same.txt", "z\n")
+		tool("same.txt", []byte("z\n"))
+		shell("m.txt", "b\n")
+		tool("m.txt", []byte("b\n"))
+		tool("f.txt", []byte("2\n"))
+	})
+	want := []changes.File{
+		{Path: "f.txt", Status: "M", Source: "tool", Added: 1, Deleted: 1},
+		{Path: "m.txt", Status: "M", Source: "tool", Uncompared: true},
+		{Path: "s.txt", Status: "A", Source: "tool", Uncompared: true},
+		{Path: "same.txt", Status: "A", Source: "tool", Uncompared: true},
+	}
+	if p.Coverage != changes.CoverageManifest || !reflect.DeepEqual(p.Files, want) {
+		t.Fatalf("workspace/changes %+v, want the manifest %+v", p, want)
+	}
+	if hunks := readHunks(t, blobs, p); !strings.Contains(hunks, "-1\n+2\n") || strings.Contains(hunks, "s.txt") || strings.Contains(hunks, "m.txt") || strings.Contains(hunks, "same.txt") {
+		t.Fatalf("hunks %q, want f.txt only", hunks)
 	}
 }
 
