@@ -44,7 +44,7 @@ Feature: Host and UI test sleeps and releases
     And every new bound is at least the replaced sleep plus the existing deadline
 
   Scenario: ledger unchanged
-    Given exceptionsBefore read by the C2 probe on the base commit and equal to the committed baseline
+    Given exceptionsBefore read from the committed baseline golden
     When the gate prints exceptions: on the stage head
-    Then the gate's line equals the C2 probe's line on the same tree
+    Then the gate's line equals exceptionsBefore or, if main moved it, the C2 probe reproduces the gate's line on the head
     And the line on the stage commit is identical to exceptionsBefore

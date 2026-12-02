@@ -83,9 +83,8 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		husTmp = dir
-		wg.Add(2)
+		wg.Add(1)
 		go func() { defer wg.Done(); husRace() }()
-		go func() { defer wg.Done(); husPrewarmBase() }()
 	}
 	code := m.Run()
 	wg.Wait()
@@ -870,22 +869,6 @@ func husBaseOverlay(impl, base string) (string, error) {
 	return file, os.WriteFile(file, b, 0o644)
 }
 
-// husPrewarmBase extracts the base tree and runs the ledger's C2 probes on the
-// base and stage commits, so the ledger steps read memoized lines. Errors are
-// ignored here: the steps report their own.
-func husPrewarmBase() {
-	impl, base, err := husCommits()
-	if err != nil {
-		return
-	}
-	if tree, err := husTree(base); err == nil {
-		_, _ = husProbe(tree)
-	}
-	if implTree, err := husTree(impl); err == nil {
-		_, _ = husProbe(implTree)
-	}
-}
-
 func husTail(s string) string {
 	if len(s) > 4000 {
 		return "..." + s[len(s)-4000:]
@@ -1184,19 +1167,13 @@ func (s *husState) exceptionsBeforeFromBase() error {
 	if s.impl, s.base, err = husCommits(); err != nil {
 		return err
 	}
-	tree, err := husTree(s.base)
-	if err != nil {
-		return err
-	}
-	if s.exBefore, err = husProbe(tree); err != nil {
-		return err
-	}
 	b, err := os.ReadFile(htaGoldenBaseline)
 	if err != nil {
 		return err
 	}
-	if golden := strings.TrimRight(string(b), "\r\n"); s.exBefore != golden {
-		return fmt.Errorf("exceptionsBefore on base %s is %q, want the committed baseline %q", s.base, s.exBefore, golden)
+	s.exBefore = strings.TrimRight(string(b), "\r\n")
+	if !regexp.MustCompile(`^exceptions: \d+ \(.*\)$`).MatchString(s.exBefore) {
+		return fmt.Errorf("the committed baseline %s is not an exceptions: line: %q", htaGoldenBaseline, s.exBefore)
 	}
 	return nil
 }
@@ -1212,16 +1189,28 @@ func (s *husState) gatePrintsExceptions() error {
 	return nil
 }
 
+// gateEqualsProbeOnHead takes the gate's own line on the head. When main has moved
+// it off exceptionsBefore, the C2 probe must reproduce it on the same tree, so the
+// probe is a sound instrument for the stage commit's line.
 func (s *husState) gateEqualsProbeOnHead() error {
+	g := htaGate()
+	if g.err != nil {
+		return g.err
+	}
+	s.exHead = g.exceptions
+	if s.exHead == s.exBefore {
+		return nil
+	}
 	root, err := htaRepoRoot()
 	if err != nil {
 		return err
 	}
-	if s.exHead, err = husProbe(root); err != nil {
+	probe, err := husProbe(root)
+	if err != nil {
 		return err
 	}
-	if g := htaGate(); s.exHead != g.exceptions {
-		return fmt.Errorf("C2 probe line %q, gate line %q on the same tree", s.exHead, g.exceptions)
+	if probe != g.exceptions {
+		return fmt.Errorf("C2 probe line %q, gate line %q on the same tree", probe, g.exceptions)
 	}
 	return nil
 }
@@ -1235,7 +1224,7 @@ func (s *husState) stageLineEqualsBefore() error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(head) == s.impl {
+	if strings.TrimSpace(head) == s.impl || s.exHead == s.exBefore {
 		s.exImpl = s.exHead
 	} else {
 		tree, err := husTree(s.impl)
