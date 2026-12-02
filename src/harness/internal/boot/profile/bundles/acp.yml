@@ -1,2 +1,31 @@
-# acp: bundle layer of the acp profile family; content is DH-D-BUNDLE-1's.
-[]
+# acp: the layer of the acp profile (bundle-preset.md §6.2, DH-D-BUNDLE-8), applied
+# over core and base. It mounts the stdio owner, switches off the model call that
+# titles a session, which an ACP client names itself, and takes out of the standard
+# preset the children ACP cannot express (sdk-acp-typert.md §6.2): the question
+# tool, plan mode and the goal command and tool. The acp profile stays disabled
+# until DH-E-BUNDLE-5 passes in DH-S-39 (profile.Gate).
+#
+# The operations name their targets by catalogue name. Until a target's component
+# is registered and its entry is in a lower bundle, the composer reports the
+# operation as matching no entry and skips it. The ACP carrier, wire.acp (C143,
+# DH-D-SDK-9), joins this insert after wire.stdio when its component is built.
+
+# The stdio owner (C48).
+- insert:
+    - id: wire.stdio
+      name: wire.stdio
+
+- id: session.title.llm
+  name: session.title.llm
+  disabled: true
+
+# A merge reaches one child of the declaration and a null removes it; a child the
+# standard preset does not hold yet is unchanged.
+- id: preset.standard
+  name: agent.preset
+  merge:
+    children:
+      tool.ask-user: null
+      plan.mode: null
+      command.goal: null
+      tool.goal: null

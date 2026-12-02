@@ -146,12 +146,15 @@
     storage.default-model; only a layer inserts it.
 # The script-calling mode (C111, DH-D-PTC-1): a preset child that lets the shell
 # tools mint a call token and adds the program prompt section. Script calling is
-# off by default, so no shipped preset names it; a layer adds it to a preset.
+# off by default: only the shipped script preset (DH-D-BUNDLE-9) names it, and
+# that preset is mounted by no layer until the shipped presets layer lands; a
+# layer adds it to another preset.
 - name: program.mode
   owner: A11
   reason: >-
     Script-calling mode of a preset (AllowScriptCalls for its hosting tools and
-    the program section); off by default, so only a layer adds it to a preset.
+    the program section); off by default, so only a layer or the script preset
+    adds it.
 # The model's session listing tools (DH-D-VIEW-7) are offered per preset: a
 # preset mounts session.tools to give its agents list_session and list_workspace,
 # and one without it pays no prompt tokens for them.

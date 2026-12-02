@@ -839,6 +839,7 @@
   }
 ]
 # acp
+# skipped, target not built: bundles/acp.yml:18:3: layer bundle:acp: override "session.title.llm" matches no entry
 [
   {
     "id": "logging",
@@ -963,5 +964,9 @@
   {
     "id": "mcp.fleet",
     "name": "mcp.fleet"
+  },
+  {
+    "id": "wire.stdio",
+    "name": "wire.stdio"
   }
 ]

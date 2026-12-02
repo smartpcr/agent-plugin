@@ -75,6 +75,9 @@ type Definition struct {
 	// changed and valid tree then applied while it runs (DH-D-BOOT-7); zero turns
 	// reload off: a change applies at the next start.
 	Reload time.Duration
+	// Gate, when set, keeps the profile disabled until its scenario's pass is
+	// recorded in the enabling table (Admit).
+	Gate Gate
 }
 
 // DefaultReload is the layer poll of a profile that reloads (web).
@@ -144,13 +147,14 @@ func onKernel(above ...string) []string { return append(slices.Clone(kernel), ab
 // joins them with DH-D-BUNDLE-4. There is no bundle named sdk-minimal: that profile
 // stacks the kernel, minimal and sdk (DH-ADR-BOOT-1). sdk-minimal and acp are not
 // among the five definitions of DH-D-BUNDLE-1. sdk-minimal inherits the sdk bundle,
-// carriers included, so it requires what sdk requires; acp keeps its M1 content.
+// carriers included, so it requires what sdk requires. Both stay disabled until
+// DH-E-BUNDLE-5 passes in DH-S-39 (impl.md 37.8): their Gate.
 var builtins = []Definition{
 	{Name: Web, Summary: "Start the host and open the web UI", Bundles: onKernel("base", "web"), Reload: DefaultReload, Required: required(webCarrier)},
 	{Name: Headless, Summary: "Run one task without a UI and print the answer", Bundles: onKernel("base", "headless"), Required: required(headlessCarrier)},
 	{Name: SDK, Summary: "Serve the SDK protocol on standard input and output", Bundles: onKernel("base", "sdk"), Required: required(sdkCarrier)},
-	{Name: SDKMinimal, Summary: "Serve the SDK protocol with the minimal agent preset", Bundles: onKernel("minimal", "sdk"), Required: required(sdkCarrier)},
-	{Name: ACP, Summary: "Serve the Agent Client Protocol on standard input and output", Bundles: onKernel("base", "acp")},
+	{Name: SDKMinimal, Summary: "Serve the SDK protocol with the minimal agent preset", Bundles: onKernel("minimal", "sdk"), Required: required(sdkCarrier), Gate: bundle5},
+	{Name: ACP, Summary: "Serve the Agent Client Protocol on standard input and output", Bundles: onKernel("base", "acp"), Gate: bundle5},
 }
 
 // compositions are the definitions that are not launched by name.
