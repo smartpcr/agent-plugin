@@ -82,8 +82,9 @@ const (
 	// Stream is a long-lived GET: the listener answers it 503 until boot is ready
 	// and it must end when its context does.
 	Stream Kind = "stream"
-	// Socket is a WebSocket upgrade; held open in M3 (host/wsconn), so it does not
-	// register.
+	// Socket is a WebSocket upgrade, answered with Upgrade over host/wsconn: a GET
+	// that must be same-origin (api.md §6.2 (c)), gated on Ready like a Stream and
+	// without a handler timeout; the handler returns when its context ends.
 	Socket Kind = "socket"
 	// Frame is the GET of a framed island's document under its frame policy.
 	Frame Kind = "frame"
@@ -105,6 +106,10 @@ var methods = map[Kind][]string{
 // changing reports whether k changes state, so a request must pass the forgery
 // check before anything else runs.
 func (k Kind) changing() bool { return k == Action || k == Upload }
+
+// longLived reports whether k holds its request open: no handler timeout, gated
+// on Ready by the listener.
+func (k Kind) longLived() bool { return k == Stream || k == Socket }
 
 // Activation is what a route may do to a stored session's live agent.
 type Activation int
@@ -208,8 +213,6 @@ func (r Route) check() (reason herr.Reason, issues []string) {
 	switch {
 	case !slices.Contains(kinds, r.Kind):
 		issues = append(issues, fmt.Sprintf("kind %q is not one of %v", r.Kind, kinds))
-	case r.Kind == Socket:
-		issues = append(issues, "kind socket is held open in M3 (host/wsconn)")
 	case !slices.Contains(methods[r.Kind], r.Method):
 		issues = append(issues, fmt.Sprintf("method %q is not one of %v, the methods of kind %q", r.Method, methods[r.Kind], r.Kind))
 	}
@@ -669,11 +672,12 @@ func cleanPath(p string) bool {
 	return c == p
 }
 
-// Streams reports whether req matches a Stream route of the current table: the
-// listener mount's Stream function.
+// Streams reports whether req matches a Stream or Socket route of the current
+// table: the listener mount's Stream function, so both wait for Ready and are
+// never compressed.
 func (r *Routes) Streams(req *http.Request) bool {
 	e := r.match(req)
-	return e != nil && e.route.Kind == Stream
+	return e != nil && e.route.Kind.longLived()
 }
 
 // match is the entry of the current table req matches, or nil.
@@ -742,7 +746,7 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 // stream handler runs ungated or compressed. The opposite mismatch only gates a
 // non-stream route more strictly and is served.
 func (e *entry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if e.route.Kind == Stream {
+	if e.route.Kind.longLived() {
 		if stream, ok := listen.Streaming(req.Context()); ok && !stream {
 			e.routes.reply(w, req, e, &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1})
 			return

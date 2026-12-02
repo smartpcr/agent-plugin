@@ -401,6 +401,18 @@
     "name": "host.routes.files"
   },
   {
+    "id": "terminal.service",
+    "name": "terminal.service"
+  },
+  {
+    "id": "host.userterm",
+    "name": "host.userterm"
+  },
+  {
+    "id": "host.routes.terminals",
+    "name": "host.routes.terminals"
+  },
+  {
     "id": "host.inventory",
     "name": "host.inventory"
   }

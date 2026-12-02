@@ -16,8 +16,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// Response is what a handler returns: one of View, NoContent, Go, *Problem, Bytes
-// and Hijack. The set is closed: only host/web implements it, and host/web writes
+// Response is what a handler returns: one of View, NoContent, Go, *Problem, Bytes,
+// Hijack and Upgrade. The set is closed: only host/web implements it, and host/web writes
 // every status and header.
 type Response interface{ response() }
 
@@ -50,12 +50,13 @@ type hijackResponse struct {
 	serve func(http.ResponseWriter)
 }
 
-func (viewResponse) response()   {}
-func (noContent) response()      {}
-func (goResponse) response()     {}
-func (bytesResponse) response()  {}
-func (hijackResponse) response() {}
-func (*Problem) response()       {}
+func (viewResponse) response()    {}
+func (noContent) response()       {}
+func (goResponse) response()      {}
+func (bytesResponse) response()   {}
+func (hijackResponse) response()  {}
+func (upgradeResponse) response() {}
+func (*Problem) response()        {}
 
 // View answers v rendered with data for the request's environment, as HTML. A
 // view that fails writes nothing and the answer is 500 web/internal. On a Page
@@ -92,6 +93,17 @@ func Bytes(contentType string, body io.Reader, opts ...BytesOption) Response {
 // Hijack hands the response writer to serve; only a Stream route may answer it.
 // serve must return when the request's context ends.
 func Hijack(serve func(http.ResponseWriter)) Response { return hijackResponse{serve: serve} }
+
+type upgradeResponse struct {
+	serve func(http.ResponseWriter, *http.Request)
+}
+
+// Upgrade hands the request to serve, which upgrades it (host/wsconn.Accept);
+// only a Socket route may answer it. The request was admitted and found
+// same-origin first. serve must return when the request's context ends.
+func Upgrade(serve func(http.ResponseWriter, *http.Request)) Response {
+	return upgradeResponse{serve: serve}
+}
 
 // Problem is a refusal or failure (tech-spec §7.3). host/web fills RequestID.
 type Problem struct {

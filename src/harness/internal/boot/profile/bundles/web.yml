@@ -5,11 +5,12 @@
 # browser, the page shell, the product mark, the stored view state, the keyboard
 # commands, the session list, the appearance, the composer, the transcript and
 # its tool cards, the interaction plane and its approvals and questions, the
-# session routes, the workspace routes and the component inventory.
+# session routes, the workspace routes, the job, settings, file and terminal
+# routes and the component inventory.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
-# components, host.userterm, host.openpath,
+# components, host.openpath,
 # deliver.changes, context.fileref, context.sessionref, update.check (off) and the
 # page components of areas C1 to C7.
 
@@ -144,6 +145,16 @@
       name: host.wsfiles
     - id: host.routes.files
       name: host.routes.files
+    # The person's terminals in the browser (DH-D-API-8): a shell per terminal
+    # under a session, unconfined like the person's own, reclaimed after 2h
+    # unheld and idle; attached over a same-origin WebSocket that restores the
+    # screen after a reload.
+    - id: terminal.service
+      name: terminal.service
+    - id: host.userterm
+      name: host.userterm
+    - id: host.routes.terminals
+      name: host.routes.terminals
     # The component inventory (C69, DH-D-HOST-10): the composed components and the
     # routes, regions and sources each holds, re-listed on every swap. Plugin rows
     # read "not available yet" until EXT-4 (H-9).

@@ -366,6 +366,18 @@ func (s *Service) Mark(owner Owner, id string) (Mark, error) {
 	return ses.mark()
 }
 
+// Input types p as a person at the keyboard does: written to the program at
+// once, waiting for no readiness tier (a browser terminal's keystrokes; Send is
+// the agent's typed command).
+func (s *Service) Input(owner Owner, id string, p []byte) error {
+	ses, err := s.lookup(owner, id)
+	if err != nil {
+		return err
+	}
+	_, err = ses.conn.Write(p)
+	return err
+}
+
 // Signal sends sig to the session's foreground program.
 func (s *Service) Signal(owner Owner, id string, sig subprocess.TermSignal) error {
 	ses, err := s.lookup(owner, id)

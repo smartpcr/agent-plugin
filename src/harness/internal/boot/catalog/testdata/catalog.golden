@@ -22,9 +22,11 @@ host.routes.files         A18   -                         -                     
 host.routes.jobs          A18   -                         -                                                -     all
 host.routes.sessions      A18   sessions.Config           -                                                -     all
 host.routes.settings      A18   -                         -                                                -     all
+host.routes.terminals     A18   -                         -                                                -     all
 host.routes.workspaces    A18   workspaces.Config         -                                                -     all
 host.sharing              A18   sharing.Config            -                                                -     all
 host.stream               A18   -                         host.stream                                      -     all
+host.userterm             A18   userterm.Config           host.userterm                                    -     all
 host.web                  A18   web.Config                host.web                                         -     all
 host.wsfiles              A18   wsfiles.Config            host.wsfiles                                     -     all
 human.approval            A17   -                         human.approval                                   -     all
@@ -56,6 +58,7 @@ storage.default-model     A07   -                         storage.default-model 
 storage.retention         A07   builtin.RetentionConfig   storage.retention                                -     all
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
+terminal.service          A09   terminal.Config           world.terminal                                   -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
 tool.jobs                 A03   jobtools.Config           -                                                -     all
 tools.endpoint            A03   endpoint.Config           -                                                -     all

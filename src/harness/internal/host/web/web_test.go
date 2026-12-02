@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -116,7 +117,7 @@ func TestUndeclaredRouteRefused(t *testing.T) {
 	}{
 		{"no kind", []web.Route{noKind}, web.ReasonUndeclared},
 		{"unknown kind", []web.Route{route("x.a", http.MethodGet, "/x", "write")}, web.ReasonInvalid},
-		{"socket held open", []web.Route{route("x.a", http.MethodGet, "/x", web.Socket)}, web.ReasonInvalid},
+		{"socket that posts", []web.Route{route("x.a", http.MethodPost, "/x", web.Socket)}, web.ReasonInvalid},
 		{"method outside the kind", []web.Route{route("x.a", http.MethodPost, "/x", web.Page)}, web.ReasonInvalid},
 		{"GET that changes", []web.Route{route("x.a", http.MethodGet, "/x", web.Action)}, web.ReasonInvalid},
 		{"GET upload", []web.Route{route("x.a", http.MethodGet, "/x", web.Upload)}, web.ReasonInvalid},
@@ -676,5 +677,56 @@ func TestMountedTableUsesTheProvidedAccessService(t *testing.T) {
 	}
 	if code, body := status(t, c, origin+"/notes"); code != http.StatusOK || body != "true" {
 		t.Fatalf("after RegisterKind on access.Key: %d %q, want 200 true", code, body)
+	}
+}
+
+// A Socket route upgrades through the listener when the upgrade is same-origin and
+// is refused 403 web/forgery when it comes from another origin, before its handler
+// runs (api.md §6.2 (c), DH-T-API-25 "a cross-origin socket upgrade is refused").
+func TestSocketUpgradeIsSameOriginOnly(t *testing.T) {
+	r := root(t)
+	routes, origin := host(t, r)
+	var served atomic.Int32
+	sock := route("x.socket", http.MethodGet, "/sock", web.Socket)
+	sock.Handle = func(rq *web.Request) web.Response {
+		return web.Upgrade(func(w http.ResponseWriter, req *http.Request) {
+			served.Add(1)
+			c, err := wsconn.Accept(w, req, wsconn.Limits{})
+			if err != nil {
+				return
+			}
+			down := make(chan []byte, 1)
+			down <- []byte("hello")
+			close(down)
+			_ = c.Run(rq.Context(), nil, down)
+		})
+	}
+	if _, err := load(t, r, "socket", func(ctx *cordis.Context) error {
+		_, err := routes.Handle(ctx, sock)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ws := "ws" + strings.TrimPrefix(origin, "http") + "/sock"
+	dial := func(from string) (*wsconn.Conn, *http.Response, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return wsconn.Dial(ctx, ws, wsconn.DialOptions{Client: client(t), Header: http.Header{"Origin": {from}}})
+	}
+	if _, resp, err := dial("http://evil.example"); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin upgrade: %v %v, want 403", resp, err)
+	}
+	if n := served.Load(); n != 0 {
+		t.Fatalf("the handler ran %d times for a refused upgrade", n)
+	}
+	c, _, err := dial(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if got, err := c.Receive(ctx); err != nil || string(got) != "hello" {
+		t.Fatalf("receive = %q %v, want hello", got, err)
 	}
 }

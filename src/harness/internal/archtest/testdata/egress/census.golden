@@ -7,6 +7,7 @@
 # a line with no supply path, or a line for a package that left the graph fails
 # TestEgressCensus. It states which packages can dial, not that they do; the
 # recording transport of testkit/egresstest still proves what is sent.
+github.com/coder/websocket	no client of its own: the host only accepts upgrades (host/wsconn.Accept); its dialer runs only through host/wsconn.Dial with the caller's http.Client, which Dial requires
 github.com/google/uuid	never dials: imports net only for net.Interfaces, to read a hardware address for version 1 identifiers
 github.com/klauspost/compress/gzhttp	never dials: server-side response compression wrapping an http.Handler of host/listen
 github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	local only: dials the host's control endpoint over a unix socket under the run directory, never a network address
@@ -19,9 +20,11 @@ github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	never di
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	never dials: inbound http.Handler routes and their accepted WebSocket
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	never dials: writes server-sent events to an inbound http.ResponseWriter
 github.com/smartpcr/agent-plugin/src/harness/internal/host/web	never dials: the inbound mux and its security headers
+github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	caller-supplied: Dial requires the caller's http.Client (ErrNoClient without one) and builds none; Accept only answers an inbound upgrade
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit

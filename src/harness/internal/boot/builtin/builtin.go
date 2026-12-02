@@ -29,9 +29,11 @@ import (
 	jobroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
+	termroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
@@ -78,6 +80,7 @@ import (
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
 // Boot is the boot family's items.
@@ -116,6 +119,9 @@ func Host() []catalog.Item {
 		{Name: settingroutes.Name, Component: settingroutes.Component},
 		{Name: wsfiles.Name, Component: wsfiles.Component, Config: reflect.TypeFor[wsfiles.Config](), Provides: []string{wsfiles.Key.Name()}},
 		{Name: fileroutes.Name, Component: fileroutes.Component},
+		terminal.Item(),
+		{Name: userterm.Name, Component: userterm.Component, Config: reflect.TypeFor[userterm.Config](), Provides: []string{userterm.Key.Name()}},
+		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
 	}
 }
