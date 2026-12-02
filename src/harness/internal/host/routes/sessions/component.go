@@ -12,8 +12,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -41,8 +43,9 @@ var (
 // and the workspace registry are the ones the tree provides when a request
 // runs. The queue and file-completion backends are looked up at QueueKey and
 // FilesKey, which a later stage provides; until then session.queue,
-// session.unqueue and completions/file answer 503, as do upload and
-// attachment, for which no attachment store is provided yet.
+// session.unqueue and completions/file answer 503. upload and attachment use
+// the attachment store at attachments.Key (StoreAttachments), with the upload
+// record (Owners) in the home database, and answer 503 while either is missing.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
@@ -60,7 +63,23 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
 		Transcript: func() (*transcript.Service, bool) { return transcript.Key.Lookup(ctx) },
 		Drafts:     func() (Drafts, bool) { return DraftsKey.Lookup(ctx) },
-		Log:        ctx.Logger().Errorf,
+		Menus:      func() (*menu.Registry, bool) { return menu.RegistryKey.Lookup(ctx) },
+		Attachments: func() (Attachments, bool) {
+			s, ok := attachments.Key.Lookup(ctx)
+			if !ok || s == nil {
+				return nil, false
+			}
+			// Without the upload record no ref could be scoped to its session.
+			o, err := t.owners(context.Background())
+			if err != nil || o == nil {
+				if err != nil {
+					ctx.Logger().Errorf("routes/sessions: open the upload record: %v", err)
+				}
+				return nil, false
+			}
+			return StoreAttachments(s, o), true
+		},
+		Log: ctx.Logger().Errorf,
 	}
 	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {
 		return err
@@ -80,6 +99,28 @@ type tree struct {
 	mu  sync.Mutex
 	db  kv.DB
 	reg *workspace.Registry
+
+	odb kv.DB
+	own *Owners
+}
+
+// owners is the home database's upload record, when there is one.
+func (t *tree) owners(ctx context.Context) (*Owners, error) {
+	db, ok := kv.DBKey.Lookup(t.ctx)
+	if !ok || db == nil {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.own != nil && t.odb == db {
+		return t.own, nil
+	}
+	o, err := OpenOwners(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	t.odb, t.own = db, o
+	return o, nil
 }
 
 // query reads the tree's session store, grouped by and filtered with the home

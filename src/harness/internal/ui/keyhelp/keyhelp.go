@@ -1,10 +1,11 @@
 // Package keyhelp is the shortcut help (C72, DH-D-UIKIT-8; ui-kit.md §6.1
 // "Shortcut help"): GET /ui/shortcuts (ui.shortcuts) answers a modal dialog
 // listing every command of C1's keys.Registry with its default chord drawn as
-// keycaps. Without script the dialog is a read-only list of defaults; the
-// k-keys recorder over the stream script's list, set and reset comes later.
+// keycaps. Without script the dialog is a read-only list of defaults.
 // GET /ui/keymap (ui.keymap) is the page that rebinds a command by typing its
-// chord, a plain form per command over keys.rebind.
+// chord, a plain form per command over keys.rebind; each row also carries this
+// device's controls (Record, Reset, the override in effect and a note for a
+// refusal), hidden until keys.js shows them over its list, set and reset.
 package keyhelp
 
 import (

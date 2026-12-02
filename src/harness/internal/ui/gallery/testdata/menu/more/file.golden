@@ -1,0 +1,4 @@
+<!-- en -->
+<a class="k-button k-more" id="gallery-more" href="/sessions/s1/menus/file?ref=main.go" data-menu="/sessions/s1/menus/file?ref=main.go" data-variant="ghost" data-size="sm" aria-haspopup="menu" aria-label="More actions for main.go">More actions</a>
+<!-- zh -->
+<a class="k-button k-more" id="gallery-more" href="/sessions/s1/menus/file?ref=main.go" data-menu="/sessions/s1/menus/file?ref=main.go" data-variant="ghost" data-size="sm" aria-haspopup="menu" aria-label="main.go 的更多操作">更多操作</a>

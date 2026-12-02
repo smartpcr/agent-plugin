@@ -3,6 +3,7 @@ directory.create POST /directories kind=action access=owner() activation=0 param
 grant.list GET /sessions/{sid}/grants kind=fragment access=on(session:sid) activation=0 params=sid guard=owner
 grant.revoke DELETE /sessions/{sid}/grants/{gid} kind=action access=on(session:sid,opaque:gid) activation=0 params=sid,gid guard=owner
 interaction.answer POST /interactions/{iid} kind=action access=on(opaque:iid) activation=0 params=iid
+menu.workspace GET /workspaces/{wid}/menus/{kind} kind=fragment access=on(workspace:wid,opaque:kind) activation=0 params=wid,kind
 session.archive POST /sessions/{sid}/archive kind=action access=on(session:sid) activation=0 params=sid guard=owner
 session.pin PUT /sessions/{sid}/pin kind=action access=on(session:sid) activation=0 params=sid guard=owner
 session.unarchive DELETE /sessions/{sid}/archive kind=action access=on(opaque:sid) activation=0 params=sid guard=owner

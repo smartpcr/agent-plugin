@@ -119,6 +119,7 @@ const (
 	WorkspacesNoDocuments           Key = "workspaces.no-documents"
 	WorkspacesNoArchiver            Key = "workspaces.no-archiver"
 	WorkspacesNoDirectoryBrowser    Key = "workspaces.no-directory-browser"
+	WorkspacesNoMenus               Key = "workspaces.no-menus"
 )
 
 // The refusals of storage/workspace, host/dirbrowse, the interaction registry
@@ -187,6 +188,15 @@ const (
 	KitShowMore    Key = "kit.show-more"
 	KitFilter      Key = "kit.filter"
 	KitResults     Key = "kit.results"
+	KitUnavailable Key = "kit.unavailable"
+	KitNoActions   Key = "kit.no-actions"
+	KitDockClose   Key = "kit.dock.close"
+	KitDockSplit   Key = "kit.dock.split"
+	KitDockMerge   Key = "kit.dock.merge"
+	KitDockMove    Key = "kit.dock.move"
+	KitDockOneTab  Key = "kit.dock.one-tab"
+	KitMoreFor     Key = "kit.more-for"
+	KitMenuFailed  Key = "kit.menu-failed"
 )
 
 // The notice internal/ui/render appends once when it cut model or tool text at
@@ -338,12 +348,22 @@ const (
 	KeysInvalid      Key = "keys.invalid"
 	KeysUnknown      Key = "keys.unknown"
 
-	KeyhelpTitle   Key = "keyhelp.title"
-	KeyhelpCommand Key = "keyhelp.command"
-	KeyhelpKeys    Key = "keyhelp.keys"
-	KeyhelpUnbound Key = "keyhelp.unbound"
-	KeyhelpChord   Key = "keyhelp.chord"
-	KeyhelpSave    Key = "keyhelp.save"
+	KeyhelpTitle      Key = "keyhelp.title"
+	KeyhelpCommand    Key = "keyhelp.command"
+	KeyhelpKeys       Key = "keyhelp.keys"
+	KeyhelpUnbound    Key = "keyhelp.unbound"
+	KeyhelpChord      Key = "keyhelp.chord"
+	KeyhelpSave       Key = "keyhelp.save"
+	KeyhelpDevice     Key = "keyhelp.device"
+	KeyhelpRecord     Key = "keyhelp.record"
+	KeyhelpRecording  Key = "keyhelp.recording"
+	KeyhelpReset      Key = "keyhelp.reset"
+	KeyhelpResetAll   Key = "keyhelp.resetall"
+	KeyhelpClash      Key = "keyhelp.clash"
+	KeyhelpShadowed   Key = "keyhelp.shadowed"
+	KeyhelpInvalid    Key = "keyhelp.invalid"
+	KeyhelpUnreadable Key = "keyhelp.unreadable"
+	KeyhelpUnstored   Key = "keyhelp.unstored"
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
@@ -395,6 +415,7 @@ const (
 	ComposerAttachments Key = "composer.attachments"
 	ComposerStale       Key = "composer.stale"
 	ComposerUnsaved     Key = "composer.unsaved"
+	ComposerUnsynced    Key = "composer.unsynced"
 	KeysComposerSubmit  Key = "keys.composer.submit"
 	KeysComposerNewline Key = "keys.composer.newline"
 )
@@ -418,6 +439,15 @@ const (
 	DirpickOpen    Key = "dirpick.open"
 )
 
+// The upload control (DH-D-UICORE-8): the labels of a queued file's row.
+const (
+	UploadCancel    Key = "upload.cancel"
+	UploadRetry     Key = "upload.retry"
+	UploadFailed    Key = "upload.failed"
+	UploadCancelled Key = "upload.cancelled"
+	UploadTooLarge  Key = "upload.too-large"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -434,7 +464,7 @@ var keys = []Key{
 	WorkspacesOwnerOnly, WorkspacesNotACount, WorkspacesSessionWorking, WorkspacesDatabaseBusy,
 	WorkspacesInteractionSettled, WorkspacesNoInteraction, WorkspacesNoLiveGrants,
 	WorkspacesNoInteractionRegistry, WorkspacesNoGrantTable, WorkspacesNoLiveSessions,
-	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser,
+	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser, WorkspacesNoMenus,
 	WorkspacesWorkspaceNotFound, WorkspacesNoSession, WorkspacesWorkspaceExists, WorkspacesSessionActive,
 	WorkspacesArchiveConflict, WorkspacesNotADirectory, WorkspacesWorkspaceInvalid, WorkspacesOutsideWorkspace,
 	WorkspacesOutsideRoots, WorkspacesDirectoryDenied, WorkspacesDirectoryNotFound, WorkspacesDirectoryExists,
@@ -445,7 +475,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationUnknownModel, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
-	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults,
+	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults, KitUnavailable, KitNoActions, KitDockClose, KitDockSplit, KitDockMerge, KitDockMove, KitDockOneTab, KitMoreFor, KitMenuFailed,
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
@@ -469,12 +499,14 @@ var keys = []Key{
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
+	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
-	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
+	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
+	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
 }
 
 // Keys are the typed keys, in declaration order.

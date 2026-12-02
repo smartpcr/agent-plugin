@@ -24,6 +24,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -47,6 +49,8 @@ type Deps struct {
 	Grants func() (GrantDeps, bool)
 	// Log reports a failure answered 500 and the diagnostic of a refusal.
 	Log func(format string, args ...any)
+	// Menus is the page's context-menu registry (DH-D-UIKIT-7).
+	Menus func() (*menu.Registry, bool)
 }
 
 // Forms of the routes that take fields.
@@ -93,6 +97,9 @@ func Routes(d Deps) []web.Route {
 		{Name: "workspace.title", Method: http.MethodPut, Pattern: "/workspaces/{wid}/title", Kind: web.Action, Access: wid, Form: &titleForm{}, Handle: h.title},
 		{Name: "workspace.remove", Method: http.MethodDelete, Pattern: "/workspaces/{wid}", Kind: web.Action, Access: wid, Handle: h.remove},
 		{Name: "workspace.sessions-order", Method: http.MethodPut, Pattern: "/workspaces/{wid}/sessions/order", Kind: web.Action, Access: wid, Form: &sessionsOrderForm{}, Handle: h.sessionsOrder},
+		// The workspace is resolved, so its visibility is checked, before any
+		// contribution runs; an unknown kind is 404.
+		{Name: "menu.workspace", Method: http.MethodGet, Pattern: "/workspaces/{wid}/menus/{kind}", Kind: web.Fragment, Access: access.On(access.Workspace("wid"), access.Opaque("kind")), Handle: h.menu},
 		{Name: "session.archive", Method: http.MethodPost, Pattern: "/sessions/{sid}/archive", Kind: web.Action, Access: sid, Form: &archiveForm{}, Handle: h.archive},
 		// An archived session resolves as unknown (access resolves only what a
 		// viewer sees), so unarchive binds sid opaquely and the registry answers
@@ -470,6 +477,31 @@ const retryAfter = 1
 
 func unavailable(key msg.Key) web.Response {
 	return &web.Problem{Status: http.StatusServiceUnavailable, Key: key, RetryAfter: retryAfter}
+}
+
+// refOf is the request's ref query value.
+func refOf(rq *web.Request) string {
+	u := rq.URL()
+	return u.Query().Get("ref")
+}
+
+// menu is a workspace's context menu of the kind named (menu.workspace): the
+// registry's contributions for it, each item filtered by the registry's
+// route-access rule.
+func (h handlers) menu(rq *web.Request) web.Response {
+	var reg *menu.Registry
+	if h.d.Menus != nil {
+		reg, _ = h.d.Menus()
+	}
+	if reg == nil {
+		return unavailable(msg.WorkspacesNoMenus)
+	}
+	kind := rq.Param("kind")
+	if !reg.Has(kind) {
+		return &web.Problem{Status: http.StatusNotFound, Detail: "no menu of kind " + strconv.Quote(kind)}
+	}
+	items, omitted := reg.Resolve(rq.Context(), rq.Principal(), menu.Target{Kind: kind, Workspace: string(rq.Workspace("wid")), Ref: refOf(rq)})
+	return web.View(menu.Views.Context, menu.Context{ID: "context-menu", Label: kit.Msg(msg.KitMoreActions), Items: items, Omitted: omitted})
 }
 
 // refusal is the status and catalogue message of a refusal.

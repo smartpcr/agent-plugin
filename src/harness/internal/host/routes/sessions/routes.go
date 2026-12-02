@@ -41,6 +41,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -116,6 +118,9 @@ type Deps struct {
 	// Drafts is told of each admitted prompt and each upload; nil, or a
 	// lookup that finds nothing, tells no one.
 	Drafts func() (Drafts, bool)
+	// Menus is the context-menu registry menu.session resolves; without it
+	// the route answers 503.
+	Menus func() (*menu.Registry, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -244,6 +249,8 @@ func (h *handlers) routes() []web.Route {
 		{Name: "session.attachment", Method: http.MethodGet, Pattern: "/sessions/{sid}/attachments/{ref}", Kind: web.Download, Access: access.On(access.Session("sid"), access.Opaque("ref")), Handle: h.attachment},
 		// {kind} is a path wildcard, which Access must name: it binds opaquely.
 		{Name: "session.complete", Method: http.MethodGet, Pattern: "/sessions/{sid}/completions/{kind}", Kind: web.Fragment, Access: access.On(access.Session("sid"), access.Opaque("kind")), Handle: h.complete},
+		// The session's access is decided before any contribution runs.
+		{Name: "menu.session", Method: http.MethodGet, Pattern: "/sessions/{sid}/menus/{kind}", Kind: web.Fragment, Access: access.On(access.Session("sid"), access.Opaque("kind")), Handle: h.menu},
 	}
 	for i := range routes {
 		if slices.Contains(ownerRoutes, routes[i].Name) {
@@ -923,6 +930,9 @@ func (h *handlers) upload(rq *web.Request) web.Response {
 		a, err := at.Save(rq.Context(), sessionOf(rq), part.FileName(), part)
 		_ = part.Close()
 		if err != nil {
+			if p := attachmentProblem(err); p != nil {
+				return p
+			}
 			return h.fail(rq, err)
 		}
 		out.Attachments = append(out.Attachments, a)
@@ -947,6 +957,9 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	}
 	_, body, err := at.Open(rq.Context(), sessionOf(rq), rq.Param("ref"))
 	if err != nil {
+		if p := attachmentProblem(err); p != nil {
+			return p
+		}
 		return h.fail(rq, err)
 	}
 	// Streamed, not buffered: web.Bytes copies body and closes it after the write.
@@ -981,6 +994,22 @@ func (h *handlers) complete(rq *web.Request) web.Response {
 		return web.View(ui.CompletionsPlaceholder(), ui.Completions{Kind: kind, Items: items})
 	}
 	return &web.Problem{Status: http.StatusNotFound, Detail: "no completions of kind " + strconv.Quote(kind)}
+}
+
+// menu is the context menu of one target of the session (DH-D-UIKIT-7): every
+// contribution for the registered kind, resolved for ref under the registry's
+// deadline; an unregistered kind is 404.
+func (h *handlers) menu(rq *web.Request) web.Response {
+	reg, bad := need(h.d.Menus, "context menus")
+	if bad != nil {
+		return bad
+	}
+	kind := rq.Param("kind")
+	if !reg.Has(kind) {
+		return &web.Problem{Status: http.StatusNotFound, Detail: "no menu of kind " + strconv.Quote(kind)}
+	}
+	items, omitted := reg.Resolve(rq.Context(), rq.Principal(), menu.Target{Kind: kind, Session: sessionOf(rq), Ref: query1(rq, "ref")})
+	return web.View(menu.Views.Context, menu.Context{ID: "context-menu", Label: kit.Msg(msg.KitMoreActions), Items: items, Omitted: omitted})
 }
 
 // count parses a non-negative query count; "" is 0.
