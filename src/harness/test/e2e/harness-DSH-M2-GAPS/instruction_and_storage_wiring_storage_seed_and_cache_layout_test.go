@@ -346,15 +346,19 @@ func (w *ssWorld) fiber(id string) (*cordis.Fiber, error) {
 	return w.ldr.Fiber(e), nil
 }
 
+// awaitState settles the fiber through its own signal, Fiber.Wait, then checks
+// its state. Wait's error is the failed load's error, which a Failed
+// expectation wants, so only the state decides. A fiber blocked on a
+// dependency settles as Pending, so callers expecting Active await
+// dependencies before their dependents.
 func (w *ssWorld) awaitState(id string, st cordis.FiberState) error {
 	f, err := w.fiber(id)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := procwait.Poll(ctx, func() bool { return f.State() == st }); err != nil && f.State() != st {
-		return fmt.Errorf("%s is %s (%v), want %s: %w", id, f.State(), f.Err(), st, err)
+	_ = f.Wait()
+	if got := f.State(); got != st {
+		return fmt.Errorf("%s is %s (%v), want %s", id, got, f.Err(), st)
 	}
 	return nil
 }
