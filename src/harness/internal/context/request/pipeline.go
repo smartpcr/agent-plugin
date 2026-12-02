@@ -143,11 +143,28 @@ type Considerer interface {
 	Consider(ctx context.Context, a agent.Ref, t Trigger) (*Result, error)
 }
 
-// PendingFitter is the optional part of the seam that brings a step's batch
-// within the selected model's declared limits before it is logged; the
-// pipeline calls it before Consider, which then sees the fitted batch.
-type PendingFitter interface {
-	FitPending(sel agent.ModelSelection, msgs []vocab.Message) ([]vocab.Message, error)
+// PendingAdmitter is the optional part of the seam that keeps a step's batch
+// within the selected model's declared limits through a typed rewrite logged
+// with the batch: the pipeline sets the returned hook, when not nil, as the
+// Enter's Admitted, so the admitted messages are logged unchanged.
+type PendingAdmitter interface {
+	AdmitPending(sel agent.ModelSelection) func([]event.NodeView) ([]event.Draft, error)
+}
+
+// chainAdmitted is an Admitted hook running first and then next, their drafts
+// in that order; first may be nil.
+func chainAdmitted(first, next func([]event.NodeView) ([]event.Draft, error)) func([]event.NodeView) ([]event.Draft, error) {
+	if first == nil {
+		return next
+	}
+	return func(b []event.NodeView) ([]event.Draft, error) {
+		a, err := first(b)
+		if err != nil {
+			return nil, err
+		}
+		n, err := next(b)
+		return append(a, n...), err
+	}
 }
 
 // ByCompaction is the Reject.By of a step whose model-switch compaction
@@ -370,12 +387,10 @@ func (p *Pipeline) preStep(_ *cordis.Context, req agent.PreStepRequest, next fun
 		if ctx.Err() != nil {
 			return enter, nil
 		}
-		if f, ok := c.(PendingFitter); ok {
-			msgs, err := f.FitPending(cloneSelection(req.Selection), enter.Messages)
-			if err != nil {
-				return nil, fmt.Errorf("request: fitting the batch of %s: %w", req.Agent, err)
+		if f, ok := c.(PendingAdmitter); ok {
+			if hook := f.AdmitPending(cloneSelection(req.Selection)); hook != nil {
+				enter.Admitted = chainAdmitted(enter.Admitted, hook)
 			}
-			enter.Messages = msgs
 		}
 		if rej, ok := p.compact(ctx, c, req, enter.Messages); ok {
 			return rej, nil

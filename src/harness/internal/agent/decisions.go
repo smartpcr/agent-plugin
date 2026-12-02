@@ -45,6 +45,12 @@ type PreStepDecision interface{ preStep() }
 type Enter struct {
 	Messages     []vocab.Message
 	StartsSeries bool
+	// Admitted, when set, is called once on the step's first attempt with the
+	// batch messages that attempt logs, each at the seq it will hold; the
+	// drafts it returns join the same group after them, before the request is
+	// built. It lets a listener record a typed rewrite of the admitted batch
+	// (an image/offload) instead of changing the messages themselves.
+	Admitted func(logged []event.NodeView) ([]event.Draft, error)
 }
 
 // Reject ends the turn blocked, by By for Reason, and opens no step.

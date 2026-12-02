@@ -122,24 +122,31 @@ func (e *Engine) lock(id session.ID) func() {
 }
 
 var (
-	_ request.Considerer    = (*Engine)(nil)
-	_ request.PendingFitter = (*Engine)(nil)
+	_ request.Considerer      = (*Engine)(nil)
+	_ request.PendingAdmitter = (*Engine)(nil)
 )
 
-// FitPending is the step's batch within the selected model's declared image
-// budget: its oldest images beyond the budget become placeholders before it
-// is logged or sent (DH-ADR-CONTEXT-6). Without a declared budget the batch
-// is unchanged and a refusal is Repair's.
-func (e *Engine) FitPending(sel agent.ModelSelection, msgs []vocab.Message) ([]vocab.Message, error) {
+// AdmitPending is the hook that records, in the admission group of the step's
+// batch, an image/offload of the batch's oldest images beyond the selected
+// model's declared image budget (DH-ADR-CONTEXT-6): the admitted messages are
+// logged whole and the typed rewrite turns the excess into placeholders before
+// the first dispatch. It is nil without a declared budget, where a refusal is
+// Repair's.
+func (e *Engine) AdmitPending(sel agent.ModelSelection) func([]event.NodeView) ([]event.Draft, error) {
 	if e.o.Images == nil {
-		return msgs, nil
+		return nil
 	}
 	keep, ok := e.o.Images(sel)
 	if !ok {
-		return msgs, nil
+		return nil
 	}
-	out, _, err := imageoffload.Fit(msgs, keep)
-	return out, err
+	return func(batch []event.NodeView) ([]event.Draft, error) {
+		d, ok, err := imageoffload.Admitted(batch, keep, imageoffload.ReasonBudget)
+		if err != nil || !ok {
+			return nil, err
+		}
+		return []event.Draft{d}, nil
+	}
 }
 
 // New is the engine over o.
@@ -192,7 +199,7 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		// carries more images than the model's entry declares. The step's
 		// pending batch enters the history after this check and its images
 		// are the newest, so they are reserved first and history keeps the
-		// rest; FitPending has already brought the batch itself within it.
+		// rest; AdmitPending offloads the batch's own excess in its group.
 		if keep, ok := e.o.Images(t.Selection); ok {
 			keep = max(keep-imageoffload.Count(t.Pending), 0)
 			if _, err := imageoffload.Session(ctx, sess, keep, imageoffload.ReasonBudget); err != nil {

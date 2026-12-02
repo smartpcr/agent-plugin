@@ -6,6 +6,7 @@ import (
 	"errors"
 	"iter"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -583,10 +584,13 @@ func TestImageBudgetCountsTheIncomingBatch(t *testing.T) {
 	}
 }
 
-// DH-ADR-CONTEXT-6: a batch that alone exceeds the declared budget is fitted
-// before its first dispatch; its older image becomes the placeholder.
+// DH-ADR-CONTEXT-6: a batch that alone exceeds the declared budget is logged
+// whole with an image/offload of its older image in the same group, so the
+// first dispatch carries the placeholder and a reopened session derives the
+// same reduced history.
 func TestImageBudgetFitsAnOversizedIncomingBatch(t *testing.T) {
-	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+	st := memstore.New()
+	r := newRigWith(t, st, func(o *basic.Options) {
 		o.Images = func(sel agent.ModelSelection) (int, bool) { return 1, sel.Route == route }
 	}, fakemodel.Reply("seen"))
 	must(r.inbox.Send(bg, agent.ListNextTurn, agent.InboxMessage{ID: "m-two", Source: agent.SourceUser, Text: "look",
@@ -615,6 +619,52 @@ func TestImageBudgetFitsAnOversizedIncomingBatch(t *testing.T) {
 	}
 	if !slices.Equal(refs, []string{"att-b"}) || !placeholder {
 		t.Fatalf("sent images %v (placeholder %v), want only att-b and att-a's placeholder", refs, placeholder)
+	}
+
+	// The admitted message is logged whole; one image/offload in its group
+	// names att-a, so the reduction is the versioned rewrite's (INV-10).
+	var (
+		admitted event.Event
+		found    bool
+		offloads []imageoffload.Offload
+	)
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		switch e.Type() {
+		case event.UserMessage.Name():
+			if strings.Contains(e.Raw(), "att-b") {
+				admitted, found = e, true
+			}
+		case imageoffload.Type.Name():
+			var p imageoffload.Offload
+			must(0, json.Unmarshal([]byte(e.Raw()), &p))
+			offloads = append(offloads, p)
+		}
+	}
+	if !found || !strings.Contains(admitted.Raw(), "att-a") || strings.Contains(admitted.Raw(), "[image omitted") {
+		t.Fatalf("admitted user/message %v; want both images stored", admitted)
+	}
+	want := []imageoffload.Occurrence{{Seq: admitted.Seq(), Index: 0}}
+	if len(offloads) != 1 || offloads[0].Reason != imageoffload.ReasonBudget || !slices.Equal(offloads[0].Occurrences, want) {
+		t.Fatalf("image/offload %+v; want one budget offload of %v", offloads, want)
+	}
+
+	live := must(imageoffload.View(r.sess.History()))
+	r.close()
+	rs, release := must2(session.NewService(cordis.New(), st, session.Config{}).OpenRead(bg, sessID))
+	defer release()
+	again := must(imageoffload.View(rs.History()))
+	if !reflect.DeepEqual(again, live) {
+		t.Fatal("the reopened history differs from the live one")
+	}
+	for _, n := range again {
+		if n.Seq != admitted.Seq() {
+			continue
+		}
+		for _, m := range must(sent[0].Messages()) {
+			if m.ID() == n.Message.ID() && !reflect.DeepEqual(m.Blocks(), n.Message.Blocks()) {
+				t.Fatalf("reopened node %+v differs from the sent message %+v", n.Message.Blocks(), m.Blocks())
+			}
+		}
 	}
 }
 

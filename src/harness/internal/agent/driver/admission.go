@@ -52,6 +52,8 @@ type admission struct {
 	// holds the ids of those already in the log (a kept-open turn's insert).
 	entered []vocab.Message
 	logged  map[string]bool
+	// admitted is Enter.Admitted.
+	admitted func([]event.NodeView) ([]event.Draft, error)
 }
 
 // admitBatch is point 8: in one AppendGroup, the system/message when the
@@ -103,6 +105,7 @@ func (d *Driver) admissionDrafts(ss *stepState, a admission, base event.Seq, dro
 		if ok {
 			ds, replaced = append(ds, dr), rep
 		}
+		var logged []event.NodeView
 		for _, m := range a.entered {
 			if a.logged[m.ID()] {
 				continue
@@ -111,7 +114,15 @@ func (d *Driver) admissionDrafts(ss *stepState, a admission, base event.Seq, dro
 			if err != nil {
 				return nil, false, err
 			}
+			logged = append(logged, event.NodeView{Seq: base + event.Seq(len(ds)), Type: dr.Type(), Message: m})
 			ds = append(ds, dr)
+		}
+		if a.admitted != nil && len(logged) > 0 {
+			extra, err := a.admitted(logged)
+			if err != nil {
+				return nil, false, err
+			}
+			ds = append(ds, extra...)
 		}
 		cds, err := d.contextDrafts(ss.asm.Contexts)
 		if err != nil {

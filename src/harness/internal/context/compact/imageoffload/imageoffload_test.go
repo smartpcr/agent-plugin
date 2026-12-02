@@ -149,33 +149,28 @@ func TestOffloadRewriteIsPureAndVersioned(t *testing.T) {
 	}
 }
 
-// A pending batch counts tool-result image parts and keeps its newest images:
-// the older ones, across messages, become placeholders; the input is unchanged.
-func TestFitKeepsTheNewestPendingImages(t *testing.T) {
+// An admitted batch counts tool-result image parts and keeps its newest
+// images: the offload names the older ones, across messages, at the seqs the
+// batch will hold; a batch within the budget needs none.
+func TestAdmittedOffloadsTheOldestBatchImages(t *testing.T) {
 	result := must(vocab.NewMessage(vocab.RoleTool, vocab.ToolResultBlock("c-1", false, vocab.TextPart("shot"), vocab.ImagePart("image/png", "att-1"))))
 	user := must(vocab.NewMessage(vocab.RoleUser, vocab.ImageBlock("image/png", "att-2"), vocab.ImageBlock("image/png", "att-3"), vocab.TextBlock("look")))
-	in := []vocab.Message{result, user}
-	if n := imageoffload.Count(in); n != 3 {
+	batch := event.Nodes{{Seq: 5, Type: "tool/result", Message: result}, {Seq: 6, Type: "user/message", Message: user}}
+	if n := imageoffload.Count([]vocab.Message{result, user}); n != 3 {
 		t.Fatalf("Count = %d, want 3", n)
 	}
 
-	out, n, err := imageoffload.Fit(in, 1)
-	if err != nil || n != 2 {
-		t.Fatalf("Fit = %d, %v; want 2 replaced", n, err)
+	d, ok, err := imageoffload.Admitted(batch, 1, imageoffload.ReasonBudget)
+	if err != nil || !ok || d.Type() != imageoffload.Type.Name() {
+		t.Fatalf("Admitted = %v, %v, %v; want an image/offload", d.Type(), ok, err)
 	}
-	if c := imageoffload.Count(out); c != 1 {
-		t.Fatalf("%d images left, want 1", c)
+	var p imageoffload.Offload
+	must(0, json.Unmarshal([]byte(d.Raw()), &p))
+	want := []imageoffload.Occurrence{{Seq: 5, Index: 0}, {Seq: 6, Index: 0}}
+	if p.Reason != imageoffload.ReasonBudget || !reflect.DeepEqual(p.Occurrences, want) {
+		t.Fatalf("offload %+v, want budget over %v", p, want)
 	}
-	if p := out[0].Blocks()[0].ToolResult.Parts[1]; p.Text == nil || p.Text.Text != imageoffload.Placeholder(vocab.Image{MediaType: "image/png", Ref: "att-1"}) {
-		t.Fatalf("tool-result image not replaced: %+v", p)
-	}
-	if b := out[1].Blocks(); b[0].Text == nil || b[1].Image == nil || b[1].Image.Ref != "att-3" || out[1].ID() != user.ID() {
-		t.Fatalf("user message = %+v, want att-2 replaced and att-3 kept under the same id", b)
-	}
-	if imageoffload.Count(in) != 3 {
-		t.Fatal("Fit changed its input")
-	}
-	if same, n, _ := imageoffload.Fit(out, 1); n != 0 || len(same) != 2 {
-		t.Fatalf("a fitted batch refits %d", n)
+	if _, ok, err := imageoffload.Admitted(batch, 3, imageoffload.ReasonBudget); ok || err != nil {
+		t.Fatalf("a batch within the budget offloads (%v, %v)", ok, err)
 	}
 }

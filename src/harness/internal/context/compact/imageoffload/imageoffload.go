@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -182,38 +181,19 @@ func Count(msgs []vocab.Message) int {
 	return n
 }
 
-// Fit is a batch not yet logged with its oldest images replaced by
-// Placeholder so that at most keep remain, and how many it replaced. It is
-// the pending half of a declared budget: such a batch has no seq an offload
-// could name, so it enters the log already within the budget. msgs is not
-// changed.
-func Fit(msgs []vocab.Message, keep int) ([]vocab.Message, int, error) {
-	excess := Count(msgs) - max(keep, 0)
-	if excess <= 0 {
-		return msgs, 0, nil
+// Admitted is the offload, with reason, of the oldest images of a batch the
+// step is logging so that at most keep of them remain: its nodes are views of
+// the batch at the seqs they will hold, and the offload joins their group so
+// the first request already carries the placeholders while the log keeps the
+// admitted messages whole (DH-ADR-CONTEXT-6, INV-10). ok is false when the
+// batch fits.
+func Admitted(batch event.Nodes, keep int, reason string) (event.Draft, bool, error) {
+	occ, err := Plan(batch, keep)
+	if err != nil || len(occ) == 0 {
+		return event.Draft{}, false, err
 	}
-	out := slices.Clone(msgs)
-	left := excess
-	for k, m := range out {
-		if left == 0 {
-			break
-		}
-		at := map[int]bool{}
-		for i := range min(left, Count([]vocab.Message{m})) {
-			at[i] = true
-		}
-		if len(at) == 0 {
-			continue
-		}
-		blocks, _ := omit(m.Blocks(), at)
-		r, err := prune.Restore(m, blocks)
-		if err != nil {
-			return nil, 0, err
-		}
-		out[k] = r
-		left -= len(at)
-	}
-	return out, excess, nil
+	d, err := Type.Draft(Offload{Reason: reason, Occurrences: occ})
+	return d, err == nil, err
 }
 
 // Keep is how many images a request to the entry's model may carry: its
