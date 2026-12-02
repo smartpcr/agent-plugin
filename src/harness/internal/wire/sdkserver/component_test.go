@@ -13,7 +13,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
@@ -39,7 +41,15 @@ func TestComponentWaitsForTheRuntimeAndChecksRoutesAgainstIt(t *testing.T) {
 		if _, err := session.Key.Provide(c, r.svc); err != nil {
 			return err
 		}
-		_, err := stdio.Key.Provide(c, owner)
+		// wire.sdk injects tools.prompt, where it registers the approval section.
+		ps, err := prompt.New(c, scope.NewTable(c), prompt.Config{})
+		if err != nil {
+			return err
+		}
+		if _, err := prompt.Key.Provide(c, ps); err != nil {
+			return err
+		}
+		_, err = stdio.Key.Provide(c, owner)
 		return err
 	})).Wait())
 	fiber := must(root.Use(sdkserver.Component, cordis.None{}))

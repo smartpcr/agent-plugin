@@ -223,14 +223,20 @@ func readLog(ctx context.Context, root, id string) ([]event.Record, error) {
 	return r.Read(ctx, 0, 0, store.ReadOptions{})
 }
 
-// imageRefs are the image references of a tool/result record.
+// imageRefs are the image references of a record that carries a message: its
+// image blocks (a prompt's attachments) and its tool results' image parts.
 func imageRefs(r event.Record) []string {
-	var p event.ToolResultPayload
-	if json.Unmarshal([]byte(r.Payload), &p) != nil {
+	var p struct {
+		Message *vocab.Message `json:"message"`
+	}
+	if json.Unmarshal([]byte(r.Payload), &p) != nil || p.Message == nil {
 		return nil
 	}
 	var refs []string
 	for _, b := range p.Message.Blocks() {
+		if b.Image != nil {
+			refs = append(refs, b.Image.Ref)
+		}
 		if b.ToolResult == nil {
 			continue
 		}
@@ -257,9 +263,6 @@ func Images(ctx context.Context, root, id string) ([]string, error) {
 	seen := map[string]bool{}
 	var paths []string
 	for _, r := range recs {
-		if r.Type != event.ToolResult.Name() {
-			continue
-		}
 		for _, ref := range imageRefs(r) {
 			kind, digest, ok := strings.Cut(ref, ":")
 			if !ok {

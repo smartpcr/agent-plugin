@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -160,23 +161,23 @@ func TestCompositionEqualsInventory(t *testing.T) {
 }
 
 // Tech-spec sec. 4.6: what M3 builds but holds open is visibly disabled with
-// the "not available yet" catalogue key, never silently absent. H-5 (a model
-// another provider serves) and H-6 (skill completions) are drawn with the
-// conversation key, H-9 (the inventory's plugin rows) with the inventory's, H-22
+// the "not available yet" catalogue key, never silently absent. H-6 (skill
+// completions) is drawn with the conversation key, H-9 (the inventory's plugin rows) with the inventory's, H-22
 // (General settings) in the appearance menu; the booted product draws H-9 in
 // TestCompositionEqualsInventory, H-8 (chips in user text) is the transcript's
 // TestUserTextMarksChipsNotAvailableYet, and TC-14s reads H-8 and H-22 on the
-// real product's pages.
+// real product's pages. H-5 is closed (step 23.13): a model the catalogue does
+// not hold is 400 naming its id, not a notice.
 //
 //dsh:test DH-T-WEBAPP-1
 func TestHeldOpenPartsReadNotAvailableYet(t *testing.T) {
-	model := conversation.Map(conversation.ErrModelUnavailable)
+	model := conversation.Map(&llm.UnknownRouteError{ID: "vendor/model-"})
 	for _, c := range []struct {
 		part string
 		got  string
 		want msg.Key
 	}{
-		{"H-5 model catalogue", model.Detail.Key, msg.ConversationNotAvailableYet},
+		{"H-5 unknown catalogue id", model.Detail.Key, msg.ConversationUnknownModel},
 		{"H-6 skill completions", conversation.NotAvailable().Key, msg.ConversationNotAvailableYet},
 		{"H-9 inventory plugins", string(msg.InventoryPluginsNotAvailableYet), msg.InventoryPluginsNotAvailableYet},
 	} {
@@ -187,8 +188,8 @@ func TestHeldOpenPartsReadNotAvailableYet(t *testing.T) {
 			t.Errorf("%s: %q has no text in every language", c.part, c.want)
 		}
 	}
-	if model.Status != http.StatusUnprocessableEntity {
-		t.Errorf("H-5 answers %d, want 422 with the notice", model.Status)
+	if model.Status != http.StatusBadRequest || !strings.Contains(model.Detail.En, "vendor/model-") {
+		t.Errorf("H-5 answers %d %q, want 400 naming the id", model.Status, model.Detail.En)
 	}
 	// H-22: the General settings section waits for step 43.2; the appearance
 	// menu every page's header carries says so in every language.

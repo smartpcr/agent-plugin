@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -69,8 +70,26 @@ var Key = cordis.NewServiceKey[*Store]("storage.attachments")
 
 // Store is the attachment store of one home.
 type Store struct {
-	blobs *blob.Store
-	cfg   Config
+	blobs     *blob.Store
+	cfg       Config
+	published atomic.Pointer[PublishedFunc]
+}
+
+// PublishedFunc is told of each image SaveAdmitted stored, with the path of its
+// object, once the object and its named link are durable and gc.lock is
+// released, before SaveAdmitted returns to the caller that records it. An error
+// fails the save; the object stays published, unreferenced, for the collector.
+type PublishedFunc func(ctx context.Context, ref ImageRef, object string) error
+
+// OnImagePublished sets the hook SaveAdmitted calls, replacing any; nil removes
+// it. Only testhook builds set one: to hold an upload between its publish and
+// its record (DH-E-STORAGE-2).
+func (s *Store) OnImagePublished(f PublishedFunc) {
+	if f == nil {
+		s.published.Store(nil)
+		return
+	}
+	s.published.Store(&f)
 }
 
 // New is the attachment store over blobs. A zero MaxFileBytes is the default.

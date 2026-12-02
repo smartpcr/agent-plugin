@@ -193,6 +193,32 @@ var Programs = map[string]string{
 var SignIn = map[string]acceptance.Credential{
 	"DH-E-STORE-2":   acceptance.CredentialClaude,
 	"DH-E-STORAGE-1": acceptance.CredentialClaude,
+	"DH-E-STORAGE-2": acceptance.CredentialClaude,
+}
+
+// NoReplay maps a guarded scenario whose contract counts only a signed-in
+// route's answer to the contract text that says so. Its guarded run fails
+// closed before any scenario starts when an input selects the keyless replay
+// provider: a replay run of it is a diagnostic, never its guarded record.
+var NoReplay = map[string]string{
+	"DH-E-STORAGE-2": "harness:DSH-M4 e2e-scenarios.md DH-E-STORAGE-2: the fork answers through the signed-in route (no replay row counts)",
+}
+
+// replayMarks are the input substrings that select the replay provider: the
+// scenario driver's serve flag and the catalogue item.
+var replayMarks = []string{"--replay", "llm.replay"}
+
+// Replays returns, in the order given, the inputs whose value lookup reports
+// selects the replay provider.
+func Replays(inputs []string, lookup func(string) (string, bool)) []string {
+	var out []string
+	for _, n := range inputs {
+		v, _ := lookup(n)
+		if slices.ContainsFunc(replayMarks, func(m string) bool { return strings.Contains(v, m) }) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // RoutePreflight maps a guarded scenario to the client route the M2 signed-in
@@ -202,6 +228,7 @@ var SignIn = map[string]acceptance.Credential{
 // the client signed in; the preflight shows the route answers.
 var RoutePreflight = map[string]string{
 	"DH-E-STORAGE-1": "claude-code",
+	"DH-E-STORAGE-2": "claude-code",
 	"DH-E-HUMAN-2":   "claude-code",
 }
 

@@ -157,6 +157,7 @@ const (
 	ConversationInvalid              Key = "conversation.invalid"
 	ConversationNotContinuable       Key = "conversation.not-continuable"
 	ConversationNotAvailableYet      Key = "conversation.not-available-yet"
+	ConversationUnknownModel         Key = "conversation.unknown-model"
 	ConversationSubagentSession      Key = "conversation.subagent-session"
 	ConversationWriterHeld           Key = "conversation.writer-held"
 	ConversationNotFound             Key = "conversation.not-found"
@@ -441,7 +442,7 @@ var keys = []Key{
 	WorkspacesHumanNotYours, WorkspacesHumanInvalid,
 	ConversationFailureEmptyResponse, ConversationFailureRateLimit, ConversationFailureServer,
 	ConversationFailureTimeout, ConversationFailureTransport, ConversationFailureStreamClosed,
-	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationSubagentSession,
+	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationUnknownModel, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
 	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults,
