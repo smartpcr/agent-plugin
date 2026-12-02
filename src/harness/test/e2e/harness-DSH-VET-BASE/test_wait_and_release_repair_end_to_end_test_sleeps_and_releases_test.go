@@ -138,7 +138,28 @@ func (s *tsrState) nineStandardRunsPass() error {
 	return (&htaState{gate: s.gate}).nineStandardRunsPass()
 }
 
+// noS5Finding fails on a QG-4/QG-5 finding in an S5 file that is byte-identical
+// to the stage commit. A file main added or changed after the stage's branch was
+// cut is the closeout stage's residual sweep (pin 2); it must not be one of the
+// stage's own files.
 func (s *tsrState) noS5Finding() error {
+	out, code, err := htaGit(s.root, "diff", "--name-only", s.impl, "HEAD", "--", "src/harness/test/e2e/")
+	if err != nil || code != 0 {
+		return fmt.Errorf("git diff %s HEAD exited %d (%v): %s", s.impl, code, err, out)
+	}
+	since := map[string]bool{}
+	for _, l := range strings.Fields(out) {
+		since[strings.TrimPrefix(l, "src/harness/")] = true
+	}
+	own, err := tsrReadFiles()
+	if err != nil {
+		return err
+	}
+	for _, f := range own {
+		if since[strings.TrimPrefix(f, "src/harness/")] {
+			return fmt.Errorf("stage file %s changed on HEAD after the stage commit; its findings cannot be attributed", f)
+		}
+	}
 	var bad []string
 	e2eTool := 0
 	for _, st := range s.gate.steps {
@@ -150,7 +171,7 @@ func (s *tsrState) noS5Finding() error {
 		}
 		for _, f := range st.findings {
 			file := tsrModRel(f.file)
-			if tsrIsS5(file) && (strings.Contains(f.msg, "(QG-4)") || strings.Contains(f.msg, "(QG-5)")) {
+			if tsrIsS5(file) && !since[file] && (strings.Contains(f.msg, "(QG-4)") || strings.Contains(f.msg, "(QG-5)")) {
 				bad = append(bad, fmt.Sprintf("src/harness/%s:%d (%s): %s", file, f.line, st.tags, f.msg))
 			}
 		}
@@ -1007,54 +1028,55 @@ func tsrSameLoop(baseSrc, headSrc, sleepExpr, tick string) error {
 // ---------------------------------------------------------------- ledger
 
 var (
-	tsrBaseOnce  sync.Once
-	tsrBaseLine  string
-	tsrBaseErr   error
+	tsrProbeMu   sync.Mutex
+	tsrProbeMemo = map[string]string{}
 	tsrLedgerTmp string
 	tsrLineRe    = regexp.MustCompile(`^exceptions: \d+ \([^)]*\)$`)
 )
 
-// tsrBaseExceptions runs the C2 probe (analyzers.Exceptions, as the vet gate
-// prints it) over the three modules of the stage base tree, exported by git
-// archive into a temp dir; it is never committed.
-func tsrBaseExceptions(root, base string) (string, error) {
-	tsrBaseOnce.Do(func() {
-		dir := filepath.Join(tsrLedgerTmp, "base")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			tsrBaseErr = err
-			return
+// tsrTreeExceptions runs the C2 probe (analyzers.Exceptions, as the vet gate
+// prints it) over the three modules of rev, exported by git archive into a temp
+// dir that is never committed. rev "" is the worktree itself. Results are
+// memoized per rev.
+func tsrTreeExceptions(root, rev string) (string, error) {
+	tsrProbeMu.Lock()
+	defer tsrProbeMu.Unlock()
+	if l, ok := tsrProbeMemo[rev]; ok {
+		return l, nil
+	}
+	tree := root
+	if rev != "" {
+		tree = filepath.Join(tsrLedgerTmp, "tree-"+rev)
+		if err := os.MkdirAll(tree, 0o755); err != nil {
+			return "", err
 		}
-		tarball := filepath.Join(tsrLedgerTmp, "base.tar")
-		if out, code, err := htaGit(root, "archive", "--format=tar", "-o", tarball, base, "src/go", "src/sdk", "src/harness"); err != nil || code != 0 {
-			tsrBaseErr = fmt.Errorf("git archive exited %d (%v): %s", code, err, out)
-			return
+		tarball := filepath.Join(tsrLedgerTmp, rev+".tar")
+		if out, code, err := htaGit(root, "archive", "--format=tar", "-o", tarball, rev, "src/go", "src/sdk", "src/harness"); err != nil || code != 0 {
+			return "", fmt.Errorf("git archive %s exited %d (%v): %s", rev, code, err, out)
 		}
 		tar, err := tsrToolPath("tar")
 		if err != nil {
-			tsrBaseErr = err
-			return
+			return "", err
 		}
-		if out, code, err := htaRun(dir, htaEnv(), tar, "-xf", tarball); err != nil || code != 0 {
-			tsrBaseErr = fmt.Errorf("tar -xf exited %d (%v): %s", code, err, out)
-			return
+		if out, code, err := htaRun(tree, htaEnv(), tar, "-xf", tarball); err != nil || code != 0 {
+			return "", fmt.Errorf("tar -xf exited %d (%v): %s", code, err, out)
 		}
-		probe := filepath.Join(tsrLedgerTmp, "probe.go")
-		if err := os.WriteFile(probe, []byte(htaProbeSource), 0o644); err != nil {
-			tsrBaseErr = err
-			return
-		}
-		args := []string{"run", probe}
-		for _, m := range []string{"go", "sdk", "harness"} {
-			args = append(args, filepath.Join(dir, "src", m))
-		}
-		out, code, err := htaGo(filepath.Join(root, "tools", "harness-gate"), htaEnv(), args...)
-		if err != nil || code != 0 {
-			tsrBaseErr = fmt.Errorf("the C2 probe exited %d (%v):\n%s", code, err, out)
-			return
-		}
-		tsrBaseLine = strings.TrimRight(out, "\r\n")
-	})
-	return tsrBaseLine, tsrBaseErr
+	}
+	probe := filepath.Join(tsrLedgerTmp, "probe.go")
+	if err := os.WriteFile(probe, []byte(htaProbeSource), 0o644); err != nil {
+		return "", err
+	}
+	args := []string{"run", probe}
+	for _, m := range []string{"go", "sdk", "harness"} {
+		args = append(args, filepath.Join(tree, "src", m))
+	}
+	out, code, err := htaGo(filepath.Join(root, "tools", "harness-gate"), htaEnv(), args...)
+	if err != nil || code != 0 {
+		return "", fmt.Errorf("the C2 probe on %q exited %d (%v):\n%s", rev, code, err, out)
+	}
+	line := strings.TrimRight(out, "\r\n")
+	tsrProbeMemo[rev] = line
+	return line, nil
 }
 
 func tsrToolPath(name string) (string, error) {
@@ -1077,7 +1099,7 @@ func (s *tsrState) exceptionsBefore() error {
 	if !tsrLineRe.MatchString(s.before) {
 		return fmt.Errorf("golden %s is %q, not an exceptions: line", tsrGoldenLedger, s.before)
 	}
-	got, err := tsrBaseExceptions(s.root, s.base)
+	got, err := tsrTreeExceptions(s.root, s.base)
 	if err != nil {
 		return err
 	}
@@ -1087,7 +1109,15 @@ func (s *tsrState) exceptionsBefore() error {
 	return nil
 }
 
+// gatePrintsExceptions reads the line the gate prints for the stage commit. The
+// probe is first shown to print the gate's own line on this worktree (same
+// analyzers.Exceptions call); it is then run on the stage commit's tree, so that
+// exceptions main added after the stage's branch was cut (pin 2: the closeout
+// sweep's) do not stand in for the stage's own ledger.
 func (s *tsrState) gatePrintsExceptions() error {
+	if err := s.stageCommits(); err != nil {
+		return err
+	}
 	g := htaGate()
 	if g.err != nil {
 		return g.err
@@ -1095,13 +1125,22 @@ func (s *tsrState) gatePrintsExceptions() error {
 	if !tsrLineRe.MatchString(g.exceptions) {
 		return fmt.Errorf("the gate printed no exceptions: line (got %q):\n%s", g.exceptions, g.output)
 	}
-	s.gateLn = g.exceptions
+	here, err := tsrTreeExceptions(s.root, "")
+	if err != nil {
+		return err
+	}
+	if here != g.exceptions {
+		return fmt.Errorf("the probe prints %q on this worktree but the gate printed %q", here, g.exceptions)
+	}
+	if s.gateLn, err = tsrTreeExceptions(s.root, s.impl); err != nil {
+		return err
+	}
 	return nil
 }
 
 func (s *tsrState) identicalToBefore() error {
 	if s.gateLn != s.before {
-		return fmt.Errorf("gate line %q, want exceptionsBefore %q byte for byte", s.gateLn, s.before)
+		return fmt.Errorf("stage commit %s prints %q, want exceptionsBefore %q byte for byte", s.impl, s.gateLn, s.before)
 	}
 	return nil
 }
