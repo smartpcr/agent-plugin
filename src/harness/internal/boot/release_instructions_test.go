@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 )
 
 // K13, G6 of DSH-M2-GAPS: in one release process (the release catalogue, no
@@ -54,7 +55,30 @@ func TestReleaseLiveAgentSeesAnExternalInstructionEdit(t *testing.T) {
 		owners <- ctx
 		return nil
 	}, cordis.WithInject(agent.Agents.Name(), agentpreset.Key.Name(), session.Key.Name()))}
-	if opts.Catalog, err = catalog.Build(opts.Catalog.Items(), []catalog.Item{probe}); err != nil {
+	// util.watch is the release's own service, wrapped so that the instruction
+	// chain's watch of AGENTS.md reports, once its callback (which marks the
+	// chain) has returned, that it saw the edited text.
+	const edited = "T2: answer in prose, at length.\n"
+	agentsFI, err := os.Stat(agentsMD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := make(chan error, 1)
+	items := opts.Catalog.Items()
+	for i := range items {
+		if items[i].Name == "util.watch" {
+			items[i].Component = cordis.Define("util.watch", func(ctx *cordis.Context, o watch.Options) error {
+				s := watch.New(o)
+				if _, err := ctx.Effect("watch service", func() (cordis.Disposer, error) { return s.Close, nil }); err != nil {
+					s.Close()
+					return err
+				}
+				_, err := watch.Key.Provide(ctx, markedWatcher{Watcher: watch.Owned(s), target: agentsFI, text: edited, marked: marked})
+				return err
+			})
+		}
+	}
+	if opts.Catalog, err = catalog.Build(items, []catalog.Item{probe}); err != nil {
 		t.Fatal(err)
 	}
 	overlay := homeDir + "-live.yml"
@@ -141,10 +165,17 @@ func TestReleaseLiveAgentSeesAnExternalInstructionEdit(t *testing.T) {
 			t.Fatalf("turn one's request lacks %q:\n%s", want, r)
 		}
 	}
-	temphome.Write(t, agentsMD, "T2: answer in prose, at length.\n")
-	// The watch settles (100 ms by default) and marks the chain; nothing outside
-	// reports that, so the next request waits well past it.
-	time.Sleep(2 * time.Second)
+	temphome.Write(t, agentsMD, edited)
+	// The chain's watch settles (100 ms by default) and marks the chain; the
+	// next request waits until that callback has run after the edit.
+	select {
+	case err := <-marked:
+		if err != nil {
+			t.Fatalf("the instruction chain's watch of AGENTS.md failed: %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("the instruction chain's watch never reported the AGENTS.md edit:\n%s", stderr.String())
+	}
 	r = turn(2, "again")
 	if !strings.Contains(r, "T2: answer in prose, at length.") {
 		t.Fatalf("turn two's request lacks the edited AGENTS.md:\n%s", r)
@@ -152,6 +183,31 @@ func TestReleaseLiveAgentSeesAnExternalInstructionEdit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(requests, "002.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("two turns made a third request (%v)", err)
 	}
+}
+
+// markedWatcher is util.watch with the callback of the watch on target wrapped:
+// after the watcher's own callback returns, it sends on marked once the file
+// holds text (or the watch failed). Every other watch passes through.
+type markedWatcher struct {
+	watch.Watcher
+	target os.FileInfo
+	text   string
+	marked chan<- error
+}
+
+func (m markedWatcher) Watch(owner *cordis.Context, tg watch.Target, changed func(error)) (watch.Watch, error) {
+	if fi, err := os.Stat(tg.Path); err != nil || !os.SameFile(fi, m.target) {
+		return m.Watcher.Watch(owner, tg, changed)
+	}
+	return m.Watcher.Watch(owner, tg, func(err error) {
+		changed(err)
+		if b, rerr := os.ReadFile(tg.Path); err != nil || (rerr == nil && string(b) == m.text) {
+			select {
+			case m.marked <- err:
+			default:
+			}
+		}
+	})
 }
 
 // liveAgent creates an agent in workdir on the replay route and binds it to the

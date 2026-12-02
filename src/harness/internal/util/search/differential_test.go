@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 )
@@ -325,7 +326,17 @@ func TestDifferentialContractFixtures(t *testing.T) {
 				err error
 			}
 			done := make(chan out, 1)
+			released := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				select {
+				case <-released:
+				case <-time.After(5 * time.Second):
+					t.Error("goroutine not released")
+				}
+			})
 			go func() {
+				defer close(released)
 				l.Workers = 1
 				sum, err := l.Grep(ctx, GrepQuery{From: s, Pattern: "needle"}, func(Match) bool { return true })
 				done <- out{sum, err}

@@ -368,21 +368,36 @@ type tracker struct {
 	excl      bool
 	writes    map[string]int
 	violation []string
+	entered   chan struct{} // closed and replaced on each enter
+	violated  chan struct{} // closed on the first violation
+	once      sync.Once
+}
+
+func newTracker() *tracker {
+	return &tracker{writes: map[string]int{}, entered: make(chan struct{}), violated: make(chan struct{})}
+}
+
+// violate records v; the caller holds mu.
+func (tr *tracker) violate(v string) {
+	tr.violation = append(tr.violation, v)
+	tr.once.Do(func() { close(tr.violated) })
 }
 
 func (tr *tracker) enter(in probeIn) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	if tr.excl || (in.Mode == "excl" && tr.active > 0) {
-		tr.violation = append(tr.violation, in.Mode+" overlapped an exclusive call")
+		tr.violate(in.Mode + " overlapped an exclusive call")
 	}
 	tr.active++
+	close(tr.entered)
+	tr.entered = make(chan struct{})
 	switch in.Mode {
 	case "excl":
 		tr.excl = true
 	case "write":
 		if tr.writes[in.Key]++; tr.writes[in.Key] > 1 {
-			tr.violation = append(tr.violation, "two writes of "+in.Key+" overlapped")
+			tr.violate("two writes of " + in.Key + " overlapped")
 		}
 	}
 }
@@ -398,22 +413,44 @@ func (tr *tracker) leave(in probeIn) {
 }
 
 func (tr *tracker) overlapped(n int) bool {
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	deadline := time.After(2 * time.Second)
+	for {
 		tr.mu.Lock()
-		ok := tr.active >= n
+		ok, entered := tr.active >= n, tr.entered
 		tr.mu.Unlock()
 		if ok {
 			return true
 		}
+		select {
+		case <-entered:
+		case <-deadline:
+			return false
+		}
 	}
-	return false
 }
 
 // The nested scheduler keeps the batch scheduler's conflicts: independent
 // calls overlap, two writes of one key never do, and an exclusive call runs
 // alone.
 func TestNestedSchedulerKeepsConflicts(t *testing.T) {
-	tr := &tracker{writes: map[string]int{}}
+	tr := newTracker()
+	ctx, cancel := context.WithCancel(context.Background())
+	var (
+		dmu   sync.Mutex
+		dones []chan struct{}
+	)
+	t.Cleanup(func() {
+		cancel()
+		dmu.Lock()
+		defer dmu.Unlock()
+		for _, d := range dones {
+			select {
+			case <-d:
+			case <-time.After(5 * time.Second):
+				t.Error("goroutine not released")
+			}
+		}
+	})
 	probe := tools.Define(tools.Spec[probeIn, readOut]{Name: "probe", Description: "Probes overlap.",
 		Overlap: func(in probeIn) tools.Overlap {
 			switch in.Mode {
@@ -430,7 +467,11 @@ func TestNestedSchedulerKeepsConflicts(t *testing.T) {
 			if in.Mode == "free" && !tr.overlapped(2) {
 				return readOut{}, errors.New("independent calls did not overlap")
 			}
-			time.Sleep(30 * time.Millisecond)
+			// Hold the call open for 30ms so a conflicting call would overlap it.
+			select {
+			case <-tr.violated:
+			case <-time.After(30 * time.Millisecond):
+			}
 			return readOut{}, nil
 		}})
 	e := newEnv(t, endpoint.Config{}, true, probe)
@@ -444,13 +485,18 @@ func TestNestedSchedulerKeepsConflicts(t *testing.T) {
 			var wg sync.WaitGroup
 			for _, a := range args {
 				wg.Add(1)
+				d := make(chan struct{})
+				dmu.Lock()
+				dones = append(dones, d)
+				dmu.Unlock()
 				go func() {
+					defer close(d)
 					defer wg.Done()
-					r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodCall,
+					r, err := scriptwire.Send(ctx, address, scriptwire.MethodCall,
 						scriptwire.Request{Token: token, Name: "probe", Args: json.RawMessage(a)})
 					if err != nil || r.Outcome != scriptwire.OK {
 						tr.mu.Lock()
-						tr.violation = append(tr.violation, fmt.Sprintf("%s: %+v %v", a, r.Error, err))
+						tr.violate(fmt.Sprintf("%s: %+v %v", a, r.Error, err))
 						tr.mu.Unlock()
 					}
 				}()
@@ -472,14 +518,37 @@ func TestNestedSchedulerKeepsConflicts(t *testing.T) {
 func TestNestedForcedExclusive(t *testing.T) {
 	var mu sync.Mutex
 	active, most := 0, 0
+	overlap := make(chan struct{}) // closed when two calls run together
+	ctx, cancel := context.WithCancel(context.Background())
+	dones := make([]chan struct{}, 4)
+	for i := range dones {
+		dones[i] = make(chan struct{})
+	}
+	t.Cleanup(func() {
+		cancel()
+		for _, d := range dones {
+			select {
+			case <-d:
+			case <-time.After(5 * time.Second):
+				t.Error("goroutine not released")
+			}
+		}
+	})
 	free := tools.Define(tools.Spec[readIn, readOut]{Name: "forced", Description: "Declares itself free.",
 		Overlap: func(readIn) tools.Overlap { return tools.Free },
 		Run: func(context.Context, readIn, tools.Run) (readOut, error) {
 			mu.Lock()
 			active++
+			if active > 1 && most < 2 {
+				close(overlap)
+			}
 			most = max(most, active)
 			mu.Unlock()
-			time.Sleep(40 * time.Millisecond)
+			// Hold the call open for 40ms so a parallel call would overlap it.
+			select {
+			case <-overlap:
+			case <-time.After(40 * time.Millisecond):
+			}
 			mu.Lock()
 			active--
 			mu.Unlock()
@@ -493,11 +562,12 @@ func TestNestedForcedExclusive(t *testing.T) {
 		}
 		address, token := envOf(t, env)
 		var wg sync.WaitGroup
-		for range 4 {
+		for _, d := range dones {
 			wg.Add(1)
 			go func() {
+				defer close(d)
 				defer wg.Done()
-				r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodCall,
+				r, err := scriptwire.Send(ctx, address, scriptwire.MethodCall,
 					scriptwire.Request{Token: token, Name: "forced", Args: json.RawMessage(`{"path":"a"}`)})
 				if err != nil || r.Outcome != scriptwire.OK {
 					t.Errorf("forced call: %+v %v", r.Error, err)

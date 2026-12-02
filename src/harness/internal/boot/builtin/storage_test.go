@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
@@ -150,11 +151,11 @@ func TestWidenedSpillFailsOnlyTheSpillItems(t *testing.T) {
 		}
 		return ldr.Fiber(e)
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	wctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	for id, st := range want {
-		for fiber(id).State() != st && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
+		// A miss is reported below with the state the fiber did reach.
+		_ = procwait.Poll(wctx, func() bool { return fiber(id).State() == st })
 		if got := fiber(id).State(); got != st {
 			t.Errorf("%s is %s (%v), want %s", id, got, fiber(id).Err(), st)
 		}
@@ -184,6 +185,8 @@ func TestRetentionItemRunsOneRoundPerHome(t *testing.T) {
 	var (
 		mu  sync.Mutex
 		ran [2]int
+		// rounds receives one value per round run by either instance.
+		rounds = make(chan struct{}, 4)
 	)
 	for i := range 2 {
 		st, err := sqlite.Open(t.Context(), filepath.Join(l.Root(), "sessions.db"))
@@ -215,22 +218,25 @@ func TestRetentionItemRunsOneRoundPerHome(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			ran[i]++
+			select {
+			case rounds <- struct{}{}:
+			default:
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	total := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return ran[0] + ran[1]
+	select {
+	case <-rounds:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no instance ran a retention round")
 	}
-	for deadline := time.Now().Add(10 * time.Second); total() == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no instance ran a retention round")
-		}
+	// Negative window: no second round runs in the next 500ms.
+	select {
+	case <-rounds:
+	case <-time.After(500 * time.Millisecond):
 	}
-	time.Sleep(500 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	if ran[0]+ran[1] != 1 {
@@ -311,13 +317,10 @@ func TestRetentionItemKeepsDraftedUploadsWithoutStorageDB(t *testing.T) {
 	if _, err := mount(st); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(paths[1]); os.IsNotExist(err) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no retention round removed the unreferenced upload")
-		}
+	gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := procwait.Poll(gctx, func() bool { _, err := os.Stat(paths[1]); return os.IsNotExist(err) }); err != nil {
+		t.Fatal("no retention round removed the unreferenced upload")
 	}
 	if _, err := os.Stat(paths[0]); err != nil {
 		t.Fatalf("the drafted upload was collected without storage.db: %v", err)

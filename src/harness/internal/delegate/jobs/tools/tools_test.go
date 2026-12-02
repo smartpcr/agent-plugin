@@ -28,9 +28,14 @@ type stub struct {
 	done    chan struct{}
 	label   string
 	killed  string
+	// waiting is closed when Wait is first entered, after the steer watch is armed.
+	waiting chan struct{}
+	once    sync.Once
 }
 
-func newStub(out string) *stub { return &stub{out: out, done: make(chan struct{}), label: "make"} }
+func newStub(out string) *stub {
+	return &stub{out: out, done: make(chan struct{}), waiting: make(chan struct{}), label: "make"}
+}
 
 func (s *stub) view() jobs.View {
 	v := jobs.View{ID: "j1", Kind: "shell", Label: s.label, Status: jobs.StatusRunning, Settled: s.settled,
@@ -71,6 +76,7 @@ func (s *stub) settle(st jobs.Status) {
 }
 
 func (s *stub) Wait(ctx context.Context, _ jobs.ID, _ jobs.Caller) (jobs.View, error) {
+	s.once.Do(func() { close(s.waiting) })
 	select {
 	case <-s.done:
 		return s.Get("", jobs.Caller{})
@@ -176,7 +182,11 @@ func TestJobOutputReleasedByUserSteer(t *testing.T) {
 		out, err := set.Output(ctx, jobtools.OutputIn{JobID: "j1", Wait: true}, run)
 		got <- res{out, err}
 	}()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-reg.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("job_output never waited on the job")
+	}
 	if _, err := in.Send(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "n1", Source: "job", Text: "other job"}); err != nil {
 		t.Fatal(err)
 	}

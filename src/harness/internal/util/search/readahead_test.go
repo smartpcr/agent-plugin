@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 )
 
 // slowSource is an in-memory Source whose listings take longer the earlier their
@@ -43,7 +45,9 @@ func (s *slowSource) ReadDir(name string) ([]fs.DirEntry, error) {
 		s.after()
 	}
 	if s.delay != nil {
-		time.Sleep(s.delay(name))
+		// Every test that sets delay runs in a clock.Run bubble, so this
+		// wait is on virtual time.
+		<-time.After(s.delay(name))
 	}
 	return fs.ReadDir(s.fsys, name)
 }
@@ -84,7 +88,9 @@ func walkPaths(t *testing.T, ctx context.Context, src Source, readAhead int, vis
 // TestReadAheadKeepsWalkOrder: with listings finishing out of order, the
 // read-ahead walk visits the files in the reference walk's order, and no more
 // than readAhead listings run at once.
-func TestReadAheadKeepsWalkOrder(t *testing.T) {
+func TestReadAheadKeepsWalkOrder(t *testing.T) { clock.Run(t, testReadAheadKeepsWalkOrder) }
+
+func testReadAheadKeepsWalkOrder(t *testing.T) {
 	fsys := wideTree()
 	ref := &slowSource{fsys: fsys}
 	want, err := walkPaths(t, context.Background(), ref, 0, nil)
@@ -118,7 +124,9 @@ func TestReadAheadKeepsWalkOrder(t *testing.T) {
 
 // TestReadAheadStopsOnCancel: cancelling mid-walk ends the visits at once, no
 // listing is consumed afterwards and no fake handle is held when walk returns.
-func TestReadAheadStopsOnCancel(t *testing.T) {
+func TestReadAheadStopsOnCancel(t *testing.T) { clock.Run(t, testReadAheadStopsOnCancel) }
+
+func testReadAheadStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	src := &slowSource{fsys: wideTree(), delay: func(string) time.Duration { return time.Millisecond }}
@@ -212,7 +220,9 @@ func TestHandleCacheEviction(t *testing.T) {
 // TestReferenceOptionListsSerially: Local{noReadAhead: true} is the reference
 // walk the differential tests compare against, so through both Files and Grep it
 // runs one listing at once, and the default Local runs several.
-func TestReferenceOptionListsSerially(t *testing.T) {
+func TestReferenceOptionListsSerially(t *testing.T) { clock.Run(t, testReferenceOptionListsSerially) }
+
+func testReferenceOptionListsSerially(t *testing.T) {
 	ctx := context.Background()
 	slow := func(string) time.Duration { return time.Millisecond }
 	for _, c := range []struct {
