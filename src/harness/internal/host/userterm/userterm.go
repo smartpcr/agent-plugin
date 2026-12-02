@@ -111,6 +111,9 @@ type Service struct {
 	closed   map[key]bool
 	opening  map[key]chan struct{}
 	shutdown bool
+
+	// claiming, when set, runs in Reclaim between choosing and claiming (tests).
+	claiming func()
 }
 
 // New returns a service over terms.
@@ -293,16 +296,29 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The hold is taken under mu while the record is still published, so a
+	// Reclaim either claimed the terminal first (and this attach fails) or
+	// sees the hold and leaves it.
+	s.mu.Lock()
+	if s.recs[k] != r {
+		s.mu.Unlock()
+		return nil, herr.Newf(ReasonClosed, "terminal %q was closed", id)
+	}
+	r.gen++
+	gen := r.gen
+	r.live[gen] = true
+	s.mu.Unlock()
 	a, err := s.terms.Attach(owner(session), r.term, limit)
 	if err != nil {
+		s.mu.Lock()
+		delete(r.live, gen)
+		if len(r.live) == 0 {
+			r.quiet = s.opts.Now()
+		}
+		s.mu.Unlock()
 		return nil, err
 	}
-	s.mu.Lock()
-	r.gen++
-	r.live[r.gen] = true
-	at := &Attached{Attachment: a, s: s, k: k, r: r, gen: r.gen}
-	s.mu.Unlock()
-	return at, nil
+	return &Attached{Attachment: a, s: s, k: k, r: r, gen: gen}, nil
 }
 
 // Owns reports whether this attachment owns input and resize.
@@ -393,10 +409,26 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 			due = append(due, k)
 		}
 	}
+	if s.claiming != nil {
+		s.claiming()
+	}
 	var done []string
 	var errs []error
 	for _, k := range due {
-		if err := s.Close(ctx, k.session, k.id); err != nil {
+		r := recs[k]
+		// Claim under mu: a hold taken since the scan keeps the terminal, and
+		// once unpublished no attach can reach it.
+		s.mu.Lock()
+		claimed := s.recs[k] == r && len(r.live) == 0
+		if claimed {
+			delete(s.recs, k)
+			s.closed[k] = true
+		}
+		s.mu.Unlock()
+		if !claimed {
+			continue
+		}
+		if err := s.terms.Close(ctx, owner(k.session), r.term); err != nil && !herr.Has(err, terminal.ReasonNotFound) {
 			errs = append(errs, err)
 			continue
 		}

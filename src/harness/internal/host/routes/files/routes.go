@@ -57,6 +57,12 @@ func (h handlers) open(rq *web.Request) (*wsfiles.Service, string, web.Response)
 	if err != nil || root == "" {
 		return nil, "", &web.Problem{Status: http.StatusNotFound, Detail: "the session has no working directory now"}
 	}
+	// The owner's named reads follow the filesystem backend's read authority,
+	// outside the workspace too; a principal a policy lets into the session
+	// reads only inside its directory.
+	if rq.Principal().IsOwner() {
+		svc = svc.Outside()
+	}
 	return svc, root, nil
 }
 
@@ -95,9 +101,15 @@ func (h handlers) preview(rq *web.Request) web.Response {
 		}
 		col = n
 	}
-	t, err := svc.Text(rq.Context(), root, q(rq, "path"), line, col)
+	p := q(rq, "path")
+	t, err := svc.Text(rq.Context(), root, p, line, col)
 	if err != nil {
 		return h.fail(rq, err)
+	}
+	// The tab's stream replaces the preview when the file changes (live.go); a
+	// request with no tab still gets its answer.
+	if watchable(p) {
+		_ = rq.Tab().Watch(Topic, InterestKey(session.ID(rq.Session("sid")), p))
 	}
 	return answerJSON(t)
 }
@@ -136,7 +148,7 @@ func (h handlers) download(rq *web.Request) web.Response {
 func (h handlers) fail(rq *web.Request, err error) web.Response {
 	switch herr.Kind(err) {
 	case fs.CodeInvalidPath:
-		return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Reason: string(fs.CodeInvalidPath), Detail: "the path is not inside the session's directory"}
+		return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Reason: string(fs.CodeInvalidPath), Detail: "the path is not one this reader may name"}
 	case fs.CodeNotFound, fs.CodeNotDirectory:
 		return &web.Problem{Status: http.StatusNotFound, Reason: string(herr.Kind(err)), Detail: "no such file or directory"}
 	case fs.CodeNotRegularFile, fs.CodeNotText:

@@ -1,7 +1,9 @@
 // Package wsfiles reads the files a session can read for the browser (C150,
 // DH-D-API-9): bounded listing, line-paged text, download and literal search
 // over the filesystem seam of the session's world. Every read is bounded by
-// Config; nothing here writes.
+// Config; nothing here writes. Listing and search stay inside the session's
+// directory; a reader from Outside also reads a named absolute path where the
+// filesystem backend allows it (api.md, Workspace files).
 package wsfiles
 
 import (
@@ -18,16 +20,19 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 )
 
 // Config bounds every read (UP-CFG-dsh-api-workspace-files).
 type Config struct {
-	MaxBytes     int64        `json:"maxBytes,omitempty"`
-	MaxFileBytes int64        `json:"maxFileBytes,omitempty"`
-	MaxLines     int          `json:"maxLines,omitempty"`
-	MaxEntries   int          `json:"maxEntries,omitempty"`
-	Search       SearchConfig `json:"search,omitempty"`
+	MaxBytes     int64 `json:"maxBytes,omitempty"`
+	MaxFileBytes int64 `json:"maxFileBytes,omitempty"`
+	MaxLines     int   `json:"maxLines,omitempty"`
+	MaxEntries   int   `json:"maxEntries,omitempty"`
+	// Poll is how often Watch compares a file by Stat where no watch covers it.
+	Poll   time.Duration `json:"poll,omitempty"`
+	Search SearchConfig  `json:"search,omitempty"`
 }
 
 // SearchConfig bounds one search.
@@ -49,6 +54,7 @@ func (c Config) withDefaults() Config {
 	c.MaxFileBytes = orDefault(c.MaxFileBytes, 32<<20)
 	c.MaxLines = orDefault(c.MaxLines, 5000)
 	c.MaxEntries = orDefault(c.MaxEntries, 2000)
+	c.Poll = orDefault(c.Poll, time.Second)
 	c.Search.MaxResults = orDefault(c.Search.MaxResults, 512)
 	c.Search.MaxEntries = orDefault(c.Search.MaxEntries, 100_000)
 	c.Search.Timeout = orDefault(c.Search.Timeout, 30*time.Second)
@@ -131,6 +137,9 @@ type Results struct {
 type Service struct {
 	fs  fs.FS
 	cfg Config
+	// outside lets Text and Open name an absolute path the backend may read.
+	outside bool
+	engine  watch.Engine
 }
 
 // Key is the service host.wsfiles provides.
@@ -138,6 +147,25 @@ var Key = cordis.NewServiceKey[*Service]("host.wsfiles")
 
 // New is a Service over f bounded by cfg; zero fields take the defaults.
 func New(f fs.FS, cfg Config) *Service { return &Service{fs: f, cfg: cfg.withDefaults()} }
+
+// Outside is a reader whose named reads (Text, Open) also take an absolute
+// path, under the filesystem backend's own read authority instead of the
+// session directory's fence; a final symbolic link is still refused, and List
+// and Search stay fenced. It is the owner's: the person reads their own files.
+func (s *Service) Outside() *Service {
+	c := *s
+	c.outside = true
+	return &c
+}
+
+// named is the path a named read reads: an absolute one as the backend
+// resolves it, for an Outside reader, else the fenced path.
+func (s *Service) named(ctx context.Context, root, p string) (string, error) {
+	if s.outside && filepath.IsAbs(p) && !strings.ContainsRune(p, 0) {
+		return filepath.Clean(p), nil
+	}
+	return s.fence(ctx, root, p)
+}
 
 // Config is the effective bounds.
 func (s *Service) Config() Config { return s.cfg }
@@ -257,7 +285,7 @@ func version(info fs.Info) string {
 // at a rune boundary, and the line total. NextLine and NextCol resume a cut line
 // where it stopped, so a giant line reads in segments.
 func (s *Service) Text(ctx context.Context, root, p string, from, col int) (Text, error) {
-	p, err := s.fence(ctx, root, p)
+	p, err := s.named(ctx, root, p)
 	if err != nil {
 		return Text{}, err
 	}
@@ -311,7 +339,7 @@ func (s *Service) Text(ctx context.Context, root, p string, from, col int) (Text
 
 // Open reads the regular file p whole, up to MaxFileBytes, for a download.
 func (s *Service) Open(ctx context.Context, root, p string) (Download, error) {
-	p, err := s.fence(ctx, root, p)
+	p, err := s.named(ctx, root, p)
 	if err != nil {
 		return Download{}, err
 	}

@@ -159,6 +159,49 @@ func TestReadsStayInTheSessionDirectory(t *testing.T) {
 	}
 }
 
+// An Outside reader names an absolute path the backend may read, outside the
+// session's directory too, and still refuses a final link; relative names,
+// listing and search stay fenced.
+func TestAnOutsideReaderNamesAbsolutePaths(t *testing.T) {
+	base := t.TempDir()
+	root, outside := filepath.Join(base, "root"), filepath.Join(base, "outside")
+	write(t, root, "ok.txt", "ok")
+	write(t, outside, "notes.txt", "one\ntwo\n")
+	abs := filepath.Join(outside, "notes.txt")
+	svc := wsfiles.New(local.New(), wsfiles.Config{}).Outside()
+	ctx := context.Background()
+
+	page, err := svc.Text(ctx, root, abs, 2, 0)
+	if err != nil || page.Total != 2 || page.Lines[0].Text != "two" || page.Path != abs {
+		t.Fatalf("outside preview = %+v, %v", page, err)
+	}
+	d, err := svc.Open(ctx, root, abs)
+	if err != nil || d.Name != "notes.txt" {
+		t.Fatalf("outside download = %+v, %v", d, err)
+	}
+	_, err = svc.Text(ctx, root, filepath.Join(outside, "gone.txt"), 1, 0)
+	wantCode(t, "a missing outside file", err, fs.CodeNotFound)
+	_, err = svc.Text(ctx, root, "../outside/notes.txt", 1, 0)
+	wantCode(t, "a relative climb", err, fs.CodeInvalidPath)
+	_, err = svc.List(ctx, root, outside)
+	wantCode(t, "an outside listing", err, fs.CodeInvalidPath)
+	if res, err := svc.Search(ctx, root, "two", wsfiles.SearchOptions{}); err != nil || len(res.Hits) != 0 {
+		t.Fatalf("search left the directory: %+v, %v", res, err)
+	}
+	if _, err := wsfiles.New(local.New(), wsfiles.Config{}).Text(ctx, root, abs, 1, 0); herr.Kind(err) != fs.CodeInvalidPath {
+		t.Fatalf("the default reader named an outside path: %v", err)
+	}
+
+	linky := wsfiles.New(linkAt{FS: local.New(), name: abs}, wsfiles.Config{}).Outside()
+	_, err = linky.Open(ctx, root, abs)
+	wantCode(t, "a final link", err, fs.CodeNotRegularFile)
+	if err := os.Symlink(abs, filepath.Join(base, "ln")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	_, err = svc.Text(ctx, root, filepath.Join(base, "ln"), 1, 0)
+	wantCode(t, "a real final link", err, fs.CodeNotRegularFile)
+}
+
 // A search matches names and lines, skips hidden and excluded paths unless
 // asked, and stops at its result and entry bounds.
 func TestSearchIsBounded(t *testing.T) {

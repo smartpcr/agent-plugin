@@ -258,6 +258,58 @@ func TestReclaimWaitsForConfirmedIdleness(t *testing.T) {
 	}
 }
 
+// A hold taken after Reclaim chose a terminal but before it claimed it keeps
+// the terminal: attaching and reclaiming are mutually exclusive.
+func TestAnAttachBetweenChoosingAndClaimingKeepsTheTerminal(t *testing.T) {
+	s, terms, echo, c := rigWith(t, &usertermtest.Echo{PromptText: "$ "}, Options{Reclaim: 2 * time.Hour})
+	ctx := context.Background()
+	create(t, s, "s1", "t1")
+	waitActivity(t, terms, "s1", terminal.Idle)
+	if got, _ := s.Reclaim(ctx); len(got) != 0 { // the clock sees the prompt now
+		t.Fatalf("just idle: reclaimed %v", got)
+	}
+	c.Add(3 * time.Hour)
+	var a *Attached
+	s.claiming = func() {
+		var err error
+		if a, err = s.Attach("s1", "t1", 0); err != nil {
+			t.Errorf("attach while reclaiming: %v", err)
+		}
+	}
+	if got, err := s.Reclaim(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("reclaimed a held terminal: %v, %v", got, err)
+	}
+	s.claiming = nil
+	if a == nil {
+		t.FailNow()
+	}
+	defer a.Release()
+	if echo.Running() != 1 {
+		t.Fatal("the held terminal's program was ended")
+	}
+	if err := a.Input([]byte("still here")); err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a.Attachment, "still here")
+}
+
+// A Reclaim that claimed a terminal first makes a later attach fail instead of
+// handing out a hold on a program being killed.
+func TestAnAttachAfterTheClaimIsRefused(t *testing.T) {
+	s, terms, _, c := rigWith(t, &usertermtest.Echo{PromptText: "$ "}, Options{Reclaim: 2 * time.Hour})
+	ctx := context.Background()
+	create(t, s, "s1", "t1")
+	waitActivity(t, terms, "s1", terminal.Idle)
+	_, _ = s.Reclaim(ctx)
+	c.Add(3 * time.Hour)
+	if got, err := s.Reclaim(ctx); err != nil || len(got) != 1 {
+		t.Fatalf("reclaim = %v, %v", got, err)
+	}
+	if _, err := s.Attach("s1", "t1", 0); !herr.Has(err, ReasonClosed) {
+		t.Fatalf("attach after the claim: %v, want %s", err, ReasonClosed)
+	}
+}
+
 func waitActivity(t *testing.T, terms *terminal.Service, session string, want terminal.Activity) {
 	t.Helper()
 	var got terminal.Activity

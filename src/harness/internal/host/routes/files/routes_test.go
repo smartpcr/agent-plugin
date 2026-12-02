@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,11 +48,23 @@ func (sessions) Resolve(_ context.Context, _ access.From, v string) ([]access.Re
 
 func serve(t *testing.T, d files.Deps, p peer) *httptest.Server {
 	t.Helper()
+	return serveWith(t, d, p, nil)
+}
+
+// allowAll is a policy that lets every principal do everything.
+type allowAll struct{ access.Service }
+
+func (allowAll) Decide(context.Context, access.Principal, string, []access.Resource) access.Decision {
+	return access.Decision{Allowed: true}
+}
+
+func serveWith(t *testing.T, d files.Deps, p peer, acc access.Service) *httptest.Server {
+	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
 	t.Cleanup(r.Dispose)
 	var origin string
-	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{}, Access: acc,
 		Peer: func(*http.Request) (listen.Peer, bool) { return p, true }})
 	f, err := r.Apply("routes", func(ctx *cordis.Context) error {
 		_, err := routes.Handle(ctx, files.Routes(d)...)
@@ -161,6 +174,45 @@ func TestBrowsePreviewSearchDownload(t *testing.T) {
 	gone := serve(t, deps(filepath.Join(root, "gone")), owner)
 	if resp, body := get(t, gone, "/api/files/s1/search?q=needle"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("search of a missing root = %d %s, want 404", resp.StatusCode, body)
+	}
+}
+
+// The owner previews and downloads a named file outside the session's
+// directory; a principal a policy lets into the session reads only inside it.
+func TestOnlyTheOwnerNamesFilesOutsideTheSession(t *testing.T) {
+	base := t.TempDir()
+	root, outside := filepath.Join(base, "root"), filepath.Join(base, "outside")
+	for _, d := range []string{root, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "in.txt"), []byte("in\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.Join(outside, "out.txt")
+	if err := os.WriteFile(abs, []byte("out\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	q := "path=" + url.QueryEscape(abs)
+	srv := serve(t, deps(root), owner)
+	if resp, body := get(t, srv, "/api/files/s1/preview?"+q); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"text":"out"`) {
+		t.Fatalf("owner outside preview = %d %s", resp.StatusCode, body)
+	}
+	if resp, body := get(t, srv, "/api/files/s1/download?"+q); resp.StatusCode != http.StatusOK || body != "out\n" {
+		t.Fatalf("owner outside download = %d %q", resp.StatusCode, body)
+	}
+	if resp, body := get(t, srv, "/api/files/s1/list?dir="+url.QueryEscape(outside)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("owner outside listing = %d %s, want 400", resp.StatusCode, body)
+	}
+	g := serveWith(t, deps(root), guest, allowAll{})
+	if resp, body := get(t, g, "/api/files/s1/preview?path=in.txt"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("granted guest inside preview = %d %s", resp.StatusCode, body)
+	}
+	for _, route := range []string{"preview", "download"} {
+		if resp, body := get(t, g, "/api/files/s1/"+route+"?"+q); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("granted guest outside %s = %d %s, want 400", route, resp.StatusCode, body)
+		}
 	}
 }
 
