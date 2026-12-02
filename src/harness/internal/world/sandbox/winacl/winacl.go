@@ -137,6 +137,10 @@ func HasLabel(desc string) bool { return strings.Contains(desc, "(ML;") }
 type Root struct {
 	Path  string
 	Owner Owner
+	// Consented is set by `dsh sandbox prepare`, whose user has just agreed to
+	// the grant: an OwnerRoot directory replaced since its grant is granted
+	// again instead of refused.
+	Consented bool
 }
 
 // RootSID is the capability identifier of a canonical directory path: 160 bits
@@ -240,8 +244,10 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	}
 	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: rights, State: Intent, Owner: r.Owner, At: j.now().UTC(), Holder: j.holder}
 	reuse := false
+	var replaced *Grant
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
 		var seq int64
+		replaced = nil
 		for _, k := range tx.Keys() {
 			row, ok, err := tx.Get(k)
 			if err != nil {
@@ -254,11 +260,29 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 			if row.SID != sid {
 				continue
 			}
-			if row.State == Applied {
+			if row.State == Applied && row.Identity == id {
 				reuse = true
 				return nil
 			}
+			if row.State == Applied {
+				// The directory was deleted and recreated under the same name
+				// (a re-cloned workspace, a scratch directory of a reused
+				// session id): the new one holds neither the entry nor the
+				// label, so the row no longer describes it and is dropped.
+				// There is nothing to revert on the new directory.
+				if err := tx.Delete(k); err != nil {
+					return err
+				}
+				stale := row
+				replaced = &stale
+				continue
+			}
 			return fmt.Errorf("%s has an unfinished grant (journal row %d, %s): another process is granting or revoking it, or one died; run `dsh sandbox cleanup`", r.Path, row.Seq, row.State)
+		}
+		if replaced != nil && r.Owner == OwnerRoot && !r.Consented {
+			// Committed without a new row: the stale row is gone, and the
+			// replaced root waits for a new `dsh sandbox prepare`.
+			return nil
 		}
 		// The original descriptor is read here, inside the write transaction
 		// that reserves the row: a cleanup claims its row and deletes it in
@@ -275,6 +299,11 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	})
 	if err != nil || reuse {
 		return Grant{}, false, err
+	}
+	if replaced != nil && r.Owner == OwnerRoot && !r.Consented {
+		return Grant{}, false, herr.Newf(sandbox.CodeConsentDenied,
+			"write root %s was replaced since it was granted (identity %s, journalled %s) and holds no grant; its stale journal row was dropped. Run `dsh sandbox prepare` for it again",
+			r.Path, id, replaced.Identity)
 	}
 	if err := j.acl.Grant(r.Path, sid, rights); err != nil {
 		return g, true, err
