@@ -6,8 +6,9 @@ Evidence record of impl.md DH-S-27 for story `harness:DSH-M4`. Implementation-pl
 the guarded batches of steps 27.8 and 27.9 to `harness-gate guarded` (`--batch 27.8`, `--batch 27.9`)
 and to the lane scripts (`wsl.sh --guarded --batch 27.8`, `win.ps1 -Guarded -Batch 27.8|27.9`). DH-S-27
 is **not** `built`. Neither batch has run on the evidence commit. Step 27.7 is open. The scenario tests of
-`DH-E-FS-4`, `DH-E-VIEW-2` and `DH-E-SANDBOX-4` are not authored yet, so the runner's require gate
-refuses both batches until they are.
+`DH-E-FS-4` and `DH-E-SANDBOX-4` are authored in Stage 3.5. `DH-E-VIEW-2` is not: it needs a
+`dsh store rebuild` command that the CLI does not have yet. Until it is authored, the runner's require gate
+refuses batch 27.8.
 
 **Kind.** Build, P1. Entry: impl.md DH-S-27 entry line (DH-S-26 and DH-S-13 built; for step 27.8 also
 DH-S-21 and DH-S-24).
@@ -33,8 +34,8 @@ macOS rows as `not run (macos-return-stage)`: D-2 excludes them, so they do not 
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-FS-4 | Linux (WSL) | guarded | required | | | not run (scenario test not authored) | |
-| DH-E-FS-4 | Windows | guarded | required | | | not run (scenario test not authored) | |
+| DH-E-FS-4 | Linux (WSL) | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
+| DH-E-FS-4 | Windows | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
 | DH-E-FS-4 | macOS | guarded | required | | | not run (macos-return-stage) | |
 | DH-E-CLI-1 | Linux (WSL) | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
 | DH-E-CLI-1 | Windows | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
@@ -42,10 +43,10 @@ macOS rows as `not run (macos-return-stage)`: D-2 excludes them, so they do not 
 | DH-E-CLI-2 | Linux (WSL) | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
 | DH-E-CLI-2 | Windows | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
 | DH-E-CLI-2 | macOS | guarded | required | | | not run (macos-return-stage) | |
-| DH-E-VIEW-2 | Linux (WSL) | guarded | required | | | not run (scenario test not authored) | |
-| DH-E-VIEW-2 | Windows | guarded | required | | | not run (scenario test not authored) | |
+| DH-E-VIEW-2 | Linux (WSL) | guarded | required | | | not run (scenario test not authored; no `dsh store rebuild` command) | |
+| DH-E-VIEW-2 | Windows | guarded | required | | | not run (scenario test not authored; no `dsh store rebuild` command) | |
 | DH-E-VIEW-2 | macOS | guarded | required | | | not run (macos-return-stage) | |
-| DH-E-SANDBOX-4 | Windows | guarded | required | | | not run (scenario test not authored; scratch Windows account not provided) | |
+| DH-E-SANDBOX-4 | Windows | guarded | required | | | not run (scratch Windows account not provided) | |
 
 ## Owner defaults (M4-C-10)
 
@@ -68,9 +69,12 @@ Not recorded yet. The guarded run record gives the source commit, and its build 
 build. Both are copied here when the batches run.
 
 ### Environment and fixture
-- Batch 27.8: Linux (WSL) with the bubblewrap preflight of `wsl.sh`, and Windows (`win.ps1`). Each runs
-  on a scratch home and a scratch Git repository that the runner creates (environment `scratch home and
-  repository`).
+- Batch 27.8: Linux (WSL) with the bubblewrap preflight of `wsl.sh`, and Windows (`win.ps1`). The runner
+  gives each run a scratch temporary tree (TMPDIR, TMP, TEMP). Under it, each scenario makes its own
+  scratch home and its scratch Git repositories (`scratchRepo` in
+  `src/harness/internal/testkit/scenarios/scratch_repo_test.go`): the workspace of `DH-E-CLI-1` and
+  `DH-E-CLI-2`, and the plain, `core.splitIndex` and git-lfs repositories of `DH-E-FS-4`, plus its
+  non-repository directory (environment `scratch home and repository`).
 - Batch 27.9: a scratch Windows account provided by the operator, in a non-elevated shell. The preflight
   runs `whoami /groups` and refuses a High or System integrity token. The two user directories are named
   in `DSH_SCENARIO_SANDBOX4_ROOTS` (environment `scratch Windows account`).
@@ -93,15 +97,24 @@ None yet. Every row above is `not run`, and the macOS rows are excluded (`not ru
 None yet (see the register).
 
 ### Cleanup evidence
-- Batch 27.8: each scenario compares listings taken before and after the run of the scratch home and of
-  the scratch repository (`.git` hash listing). The only allowed differences are the run's own files.
-- Batch 27.9: the runner lists the ACL of each root in `DSH_SCENARIO_SANDBOX4_ROOTS` (`icacls <dir>`)
-  before and after the scenario. Any difference fails the batch with `the ACL after the run differs from
-  before`. The
-  listing after a simulated crash belongs to the scenario and to the manual check above.
+How the comparisons are made. No batch has run yet, so this section has no results.
+- Batch 27.8: `guardRepository` takes three hash listings when a scenario starts: the scratch repository's
+  `.git`, its work tree and the scratch home. A scenario cleanup takes them again before `scenario.Run`
+  removes the scratch directories, and logs both as `evidence:` lines, which the runner copies into the
+  run record. The scenario fails if `.git` differs at all, or if a work-tree file that existed at the
+  start changed or disappeared without being one the task changes (`README.md` in `DH-E-FS-4`). Added
+  work-tree files and every scratch-home difference are listed as the run's own files.
+- Batch 27.9: `DH-E-SANDBOX-4` compares `icacls` of W and X after `dsh sandbox cleanup` with the listing it
+  took before step (1), and logs both. The runner also lists the ACL of each root in
+  `DSH_SCENARIO_SANDBOX4_ROOTS` (`icacls <dir>`) before and after the scenario, and any difference fails
+  the batch with `the ACL after the run differs from before`. The listing after a simulated crash is the
+  manual check above (step (4) is pinned by `TestSandboxCleanupAfterKilledPreparer`).
 
 ### Open items
-- Author the scenario tests of `DH-E-FS-4`, `DH-E-VIEW-2` and `DH-E-SANDBOX-4`.
+- Author `DH-E-VIEW-2`. It needs a `dsh store rebuild --verify` command, which the CLI lacks:
+  `sqlite.Store.Rebuild` has no command yet.
+- `DH-E-SANDBOX-4` step (7), the run as an account without the right to change W's ACL, needs a second
+  scratch account.
 - Step 27.7 (DH-D-SANDBOX-7).
 - Run batch 27.8 on the WSL and Windows lanes, and batch 27.9 on the scratch Windows account, on the
   evidence commit.

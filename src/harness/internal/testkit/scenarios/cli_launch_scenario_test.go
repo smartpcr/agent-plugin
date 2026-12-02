@@ -36,7 +36,9 @@ import (
 // start prints the unclean-exit line and the safe-mode hint, the open tab is not
 // served meanwhile, the session's interrupted turn is closed, safe mode reaches
 // the UI, and no host remains.
-// Cleanup: dsh stop --yes; the home is removed by scenario.Run.
+// Cleanup: dsh stop --yes; then the workspace, a scratch Git repository
+// (scratchRepo), is listed again (guardRepository): its .git and README.md must be
+// unchanged; the home is removed by scenario.Run.
 //
 // Inputs: DSH_SCENARIO_CLI1_LAYER, a layer template file ({workspace});
 // DSH_SCENARIO_CLI1_BROWSER, the browser driver (host_web_test.go browserState)
@@ -59,9 +61,11 @@ func TestOneLaunchCommandAcrossStops(t *testing.T) {
 		inputs = append(inputs, "DSH_SCENARIO_TERMINAL_KEYS")
 	}
 	scenario.Run(t, "DH-E-CLI-1", scenario.Needs{
-		Bin: true, Deadline: 45 * time.Minute, Env: inputs,
+		Bin: true, Deadline: 45 * time.Minute, Env: inputs, Programs: []string{"git"},
 	}, func(s *scenario.S) {
 		profileLayer(t, s.Home, "web", layerInput(t, "DSH_SCENARIO_CLI1_LAYER", "a replay layer", map[string]string{"workspace": s.Workspace}))
+		scratchRepo(t, s.Workspace)
+		guardRepository(t, s, "DH-E-CLI-1", s.Workspace)
 		browser := newBrowserDriver(t, "DSH_SCENARIO_CLI1_BROWSER")
 		env := []string{"DSH_HOME=" + s.Home}
 		typers := map[*dshHost]func(string){}

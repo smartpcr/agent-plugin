@@ -34,7 +34,9 @@ import (
 // line parses and the last is run/result; (4) status 130 and a closed turn; (5)
 // the resumed run sees the earlier turns and exits 0.
 // Cleanup: the home, the workspace and the outside file are removed by
-// scenario.Run; a failure keeps both streams in the test log.
+// scenario.Run; a failure keeps both streams in the test log. Before that, the
+// workspace -- a scratch Git repository (scratchRepo) -- is listed again
+// (guardRepository): its .git and README.md and note.txt must be unchanged.
 //
 // The terminal is the scenario's own (startDshOnInteractiveTerminal): dsh's
 // controlling terminal, where headless reads the answer (/dev/tty, CONIN$), takes
@@ -54,12 +56,14 @@ func TestHeadlessRunOnRealModel(t *testing.T) {
 	}
 	scenario.Run(t, "DH-E-CLI-2", scenario.Needs{
 		Bin: true, OS: []string{"linux", "windows"}, Deadline: 45 * time.Minute,
-		Env: needEnv,
+		Env: needEnv, Programs: []string{"git"},
 	}, func(s *scenario.S) {
 		profileLayer(t, s.Home, "headless", layerInput(t, "DSH_SCENARIO_CLI2_LAYER", "a headless layer on the signed-in route", map[string]string{"workspace": s.Workspace}))
+		scratchRepo(t, s.Workspace)
 		if err := os.WriteFile(filepath.Join(s.Workspace, "note.txt"), []byte("note\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		guardRepository(t, s, "DH-E-CLI-2", s.Workspace)
 		outside := filepath.Join(s.TempDir(), "outside.txt")
 		task := "Write the single word written to the file " + filepath.ToSlash(outside) + " with your file tool, then answer done."
 		env := []string{"DSH_HOME=" + s.Home}
