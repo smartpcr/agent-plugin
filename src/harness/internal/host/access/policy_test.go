@@ -45,6 +45,11 @@ func TestPolicyRolesAndBindings(t *testing.T) {
 	must(grants.Grant(alice, access.Binding{Role: role(t, "operator"), Resource: sess("s2")}))
 	must(grants.Grant(bob, access.Binding{Role: role(t, "admin"), Resource: sess("s1"), Until: time.Now().Add(-time.Second)}))
 
+	// The workspace Resolve derives from a session names that session; a
+	// workspace the request names itself does not.
+	wsOf := func(sid string) access.Resource {
+		return access.Resource{Kind: access.ResourceWorkspace, ID: "w1", Session: sid}
+	}
 	ws := access.Resource{Kind: access.ResourceWorkspace, ID: "w1"}
 	cases := []struct {
 		p      access.Principal
@@ -52,12 +57,14 @@ func TestPolicyRolesAndBindings(t *testing.T) {
 		rs     []access.Resource
 		want   string
 	}{
-		{alice, "session.open", []access.Resource{sess("s1"), ws}, access.ReasonPolicy},
-		{alice, "session.prompt", []access.Resource{sess("s1"), ws}, access.ReasonNoAllow},
-		{alice, "session.prompt", []access.Resource{sess("s2"), ws}, access.ReasonPolicy},
+		{alice, "session.open", []access.Resource{sess("s1"), wsOf("s1")}, access.ReasonPolicy},
+		{alice, "session.prompt", []access.Resource{sess("s1"), wsOf("s1")}, access.ReasonNoAllow},
+		{alice, "session.prompt", []access.Resource{sess("s2"), wsOf("s2")}, access.ReasonPolicy},
+		{alice, "session.open", []access.Resource{sess("s1"), ws}, access.ReasonNoAllow},
 		{alice, "session.rename", []access.Resource{sess("s2")}, access.ReasonNoAllow},
 		{alice, "session.open", []access.Resource{sess("s3")}, access.ReasonNoAllow},
 		{alice, "session.open", []access.Resource{ws}, access.ReasonNoAllow},
+		{alice, "session.open", []access.Resource{wsOf("s1")}, access.ReasonNoAllow},
 		{alice, "session.list", []access.Resource{{Kind: access.ResourceGlobal}}, access.ReasonNoAllow},
 		{alice, "session.open", nil, access.ReasonNoAllow},
 		{bob, "session.open", []access.Resource{sess("s1")}, access.ReasonNoAllow},

@@ -129,7 +129,9 @@ func TestStoresResolve(t *testing.T) {
 	value := func(p string) string { return params[p] }
 
 	rs, err := access.Resolve(ctx, res, access.On(access.Session("sid"), access.Workspace("wid"), access.Opaque("mid")), value)
-	want := []access.Resource{{Kind: access.ResourceSession, ID: "s3"}, {Kind: access.ResourceWorkspace, ID: s.ids["s3"]},
+	// The session's own workspace names the session it was derived from, so a
+	// binding on that session covers it; the workspace From's does not.
+	want := []access.Resource{{Kind: access.ResourceSession, ID: "s3"}, {Kind: access.ResourceWorkspace, ID: s.ids["s3"], Session: "s3"},
 		{Kind: access.ResourceWorkspace, ID: s.ids["s1"]}}
 	if err != nil || !slices.Equal(rs, want) {
 		t.Fatalf("resolved %v, %v; want %v", rs, err, want)
