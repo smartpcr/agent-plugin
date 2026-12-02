@@ -19,10 +19,15 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req renders the menu and frame views on the page under test
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/assets serves the real HTMX, kit stylesheet and scripts the widgets run on
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/frame renders the confirm and tooltip frames the widgets open
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/kit kit.Request and kit.Verbatim build the requests and fixture markup the widget page uses
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/menu the component under test: its pick list, filter and option views are driven in the browser
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 )
 

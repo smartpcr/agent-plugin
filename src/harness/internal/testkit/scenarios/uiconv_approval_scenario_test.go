@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/human/approval the step-4 assertion compares the recorded outcome with approval.OutcomeAllowedByGrant, the product's own outcome value
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req is the request type the product renderer and message catalogue take; the expected text is computed from it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/msg msg.ToolcardAllowedByGrant is the catalogue key whose English text the decision line must contain
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
