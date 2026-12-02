@@ -1,0 +1,44 @@
+# Stage 2.1 (S3) wait conversions: one row per time.Sleep on the stage base commit.
+# Columns (tab-separated): file  base-line  kind  sleep  deadline  new  head-snippet
+# sleep, deadline and new are Go duration expressions; "-" is none.
+#   sleep    -- the replaced time.Sleep; it must be the argument on base-line.
+#   deadline -- the deadline that already bounded that wait on the base commit;
+#               it must appear within the 12 lines above base-line. "-" when the
+#               base wait had no deadline of its own.
+#   new      -- the bound of the converted wait; it must appear in head-snippet,
+#               which must be in the file on HEAD.
+# kind:
+#   poll       -- bounded poll; new >= sleep + deadline.
+#   eventually -- the jobs/local eventually helper, which gives up only after a
+#                 last check one virtual millisecond past new; new+1ms >= sleep + deadline.
+#   signal     -- a sleep replaced by a wait on a signal bounded by new; new >= sleep + deadline.
+#   window     -- a negative window ("nothing happens for d"); new == sleep.
+#   expr       -- the same delay expression, now waited on a timer; new == sleep.
+src/go/loader/provenance_test.go	66	poll	5*time.Millisecond	10*time.Second	10*time.Second+5*time.Millisecond	deadline := time.After(10*time.Second + 5*time.Millisecond)
+src/harness/internal/boot/builtin/storage_test.go	156	poll	10*time.Millisecond	30*time.Second	30*time.Second+10*time.Millisecond	context.WithTimeout(t.Context(), 30*time.Second+10*time.Millisecond)
+src/harness/internal/boot/builtin/storage_test.go	228	signal	10*time.Millisecond	10*time.Second	10*time.Second+10*time.Millisecond	case <-time.After(10*time.Second + 10*time.Millisecond):
+src/harness/internal/boot/builtin/storage_test.go	233	window	500*time.Millisecond	-	500*time.Millisecond	case <-time.After(500 * time.Millisecond):
+src/harness/internal/boot/builtin/storage_test.go	314	poll	10*time.Millisecond	10*time.Second	10*time.Second+10*time.Millisecond	context.WithTimeout(ctx, 10*time.Second+10*time.Millisecond)
+src/harness/internal/boot/release_instructions_test.go	147	signal	2*time.Second	-	60*time.Second	case <-time.After(60 * time.Second):
+src/harness/internal/boot/release_standing_test.go	187	poll	20*time.Millisecond	30*time.Second	30*time.Second+20*time.Millisecond	context.WithTimeout(context.Background(), 30*time.Second+20*time.Millisecond)
+src/harness/internal/delegate/jobs/local/journal_test.go	118	eventually	time.Millisecond	-	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/journal_test.go	187	eventually	time.Millisecond	-	5*time.Second	if !eventually(5*time.Second, func() bool { return !h.Alive() }) {
+src/harness/internal/delegate/jobs/local/local_test.go	161	eventually	time.Millisecond	5*time.Second	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/local_test.go	411	eventually	time.Millisecond	5*time.Second	5*time.Second	eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	27	eventually	time.Millisecond	5*time.Second	5*time.Second	eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	66	window	20*time.Millisecond	-	20*time.Millisecond	clock.Advance(20 * time.Millisecond)
+src/harness/internal/delegate/jobs/local/notice_test.go	165	eventually	time.Millisecond	-	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	225	eventually	time.Millisecond	5*time.Second	5*time.Second	if eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	279	eventually	time.Millisecond	5*time.Second	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	478	eventually	time.Millisecond	5*time.Second	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	506	eventually	time.Millisecond	5*time.Second	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	583	eventually	time.Millisecond	5*time.Second	5*time.Second	eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	656	eventually	time.Millisecond	5*time.Second	5*time.Second	eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/notice_test.go	685	eventually	time.Millisecond	5*time.Second	5*time.Second	if !eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/tools/tools_test.go	179	signal	20*time.Millisecond	-	5*time.Second	case <-time.After(5 * time.Second):
+src/harness/internal/session/logonly_test.go	155	poll	10*time.Millisecond	10*time.Second	10*time.Second+10*time.Millisecond	context.WithTimeout(bg, 10*time.Second+10*time.Millisecond)
+src/harness/internal/tools/endpoint/endpoint_test.go	401	signal	5*time.Millisecond	2*time.Second	2*time.Second+5*time.Millisecond	deadline := time.After(2*time.Second + 5*time.Millisecond)
+src/harness/internal/tools/endpoint/endpoint_test.go	433	window	30*time.Millisecond	-	30*time.Millisecond	case <-time.After(30 * time.Millisecond):
+src/harness/internal/tools/endpoint/endpoint_test.go	482	window	40*time.Millisecond	-	40*time.Millisecond	case <-time.After(40 * time.Millisecond):
+src/harness/internal/util/search/readahead_test.go	46	expr	s.delay(name)	-	s.delay(name)	<-time.After(s.delay(name))
+src/harness/internal/world/shellexec/tools/tools_test.go	957	window	50*time.Millisecond	-	50*time.Millisecond	case <-time.After(50 * time.Millisecond):

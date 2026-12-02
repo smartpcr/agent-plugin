@@ -149,7 +149,7 @@ func TestLogOnlyQueuedChangesAppliedExactlyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The queue is in the SQLite file, drained by the holder's poll.
-		wctx, cancel := context.WithTimeout(bg, 10*time.Second)
+		wctx, cancel := context.WithTimeout(bg, 10*time.Second+10*time.Millisecond) // the old deadline plus its poll sleep
 		defer cancel()
 		if err := procwait.Poll(wctx, func() bool { return len(must(stB.Requests(bg, "S", store.RequestPending))) == 0 }); err != nil {
 			t.Fatal("the restarted holder did not apply the queued changes")
