@@ -27,11 +27,16 @@ const (
 	KindClock           = "clock"
 	KindTmux            = "tmux"
 	KindSkillInvocation = "skill-invocation"
+
+	// KindSessionReference places its snapshot directly after the citing
+	// message (Output.After); its place in the order sorts it among other
+	// After messages of the same message.
+	KindSessionReference = "session-reference"
 )
 
 // order is the one contributor order: background first, the text to act on
 // last. It is not load order.
-var order = []string{KindInstructions, KindSkillCatalog, KindClock, KindTmux, KindSkillInvocation}
+var order = []string{KindInstructions, KindSkillCatalog, KindClock, KindTmux, KindSessionReference, KindSkillInvocation}
 
 // Order is a fresh copy of the contributor order table.
 func Order() []string { return slices.Clone(order) }
