@@ -115,6 +115,8 @@ type Fleet struct {
 	// stopTree stops a child's process tree; a test replaces it to make a stop
 	// unconfirmed.
 	stopTree func(ctx context.Context, p *subprocess.Process, grace time.Duration) error
+	// listTools re-lists a session's tools; a test replaces it to delay a listing.
+	listTools func(ctx context.Context, sess *conn.Session) ([]conn.Tool, error)
 }
 
 // New returns an empty fleet.
@@ -122,7 +124,11 @@ func New(o Options) *Fleet {
 	return &Fleet{opts: o, servers: map[string]*server{}, watchers: map[int]func(string, Status){},
 		stopTree: func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
 			return p.StopTree(ctx, grace)
-		}}
+		},
+		listTools: func(ctx context.Context, sess *conn.Session) ([]conn.Tool, error) {
+			return sess.ListTools(ctx)
+		},
+	}
 }
 
 // Watch calls fn after every status change of every entry, in order per entry.
@@ -314,6 +320,15 @@ type instance struct {
 	skipped   int
 	decided   chan struct{} // closed once restarted is set
 	restarted bool
+
+	// listMu serializes re-listings (notification and Resync) from request to
+	// publish, so the published listing is from the request that started last.
+	listMu sync.Mutex
+	// kickMu guards dirty and relisting: a notification sets dirty, and one
+	// goroutine (relisting) drains it until no notification is pending.
+	kickMu    sync.Mutex
+	dirty     bool
+	relisting bool
 }
 
 type server struct {
@@ -465,7 +480,35 @@ func (s *server) connected(inst *instance) {
 	st.Generation = int(s.f.gens.Add(1))
 	s.setLocked(st)
 	s.mu.Unlock()
-	inst.sess.OnToolsChanged(func() { go s.relist(s.life, inst) })
+	inst.sess.OnToolsChanged(func() { s.toolsChanged(inst) })
+}
+
+// toolsChanged records a tool-list-changed notification and, unless a drain is
+// already running, starts one. The drain re-lists until no notification arrived
+// after its last request started, so the final listing is never older than the
+// last notification; bursts of notifications coalesce into one more listing.
+func (s *server) toolsChanged(inst *instance) {
+	inst.kickMu.Lock()
+	inst.dirty = true
+	if inst.relisting {
+		inst.kickMu.Unlock()
+		return
+	}
+	inst.relisting = true
+	inst.kickMu.Unlock()
+	go func() {
+		for {
+			inst.kickMu.Lock()
+			if !inst.dirty || s.life.Err() != nil {
+				inst.dirty, inst.relisting = false, false
+				inst.kickMu.Unlock()
+				return
+			}
+			inst.dirty = false
+			inst.kickMu.Unlock()
+			_ = s.relist(s.life, inst)
+		}
+	}()
 }
 
 // Resync lists the named entry's tools again, as a tool-list-changed
@@ -485,10 +528,13 @@ func (f *Fleet) Resync(ctx context.Context, name string) error {
 }
 
 // relist replaces inst's tool listing; a failed listing keeps the previous one.
+// Re-listings of one instance run one at a time (inst.listMu).
 func (s *server) relist(ctx context.Context, inst *instance) error {
+	inst.listMu.Lock()
+	defer inst.listMu.Unlock()
 	lctx, cancel := context.WithTimeout(ctx, s.e.StartupTimeout)
 	defer cancel()
-	listed, err := inst.sess.ListTools(lctx)
+	listed, err := s.f.listTools(lctx, inst.sess)
 	if err != nil {
 		return fmt.Errorf("fleet: %s: listing tools: %w", s.e.Name, err)
 	}
