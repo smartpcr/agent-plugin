@@ -775,7 +775,7 @@ type twWorld struct {
 	// 27.8 on the real runner
 	gate                string
 	scratch, scratchSHA string
-	rootStatus          string
+	rootState           map[string]string
 	admitted            map[guarded.Lane]twAdmitted
 	bounded             bool
 	// 27.9
@@ -935,19 +935,138 @@ func twGuarded(bin, dir string, lane guarded.Lane, step string, limit time.Durat
 	return out, code, string(data), nil
 }
 
-// twWorktree adds a detached worktree of rev under the test's temporary
-// directory, removed when the test ends.
-func twWorktree(root, rev string) (string, error) {
-	wt := filepath.Join(twOuterT.TempDir(), "wt")
-	if b, err := exec.Command("git", "-C", root, "worktree", "add", "--detach", wt, rev).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git worktree add: %v\n%s", err, b)
+// twClone checks rev out, detached, in a git clone --no-local of the user's
+// repository under the test's temporary directory: the clone has its own
+// object store, so nothing done in it (commits, renames) writes the user's
+// .git, which the clone only reads.
+func twClone(root, rev string) (string, error) {
+	sha, err := twGit(root, "rev-parse", "--verify", rev+"^{commit}")
+	if err != nil {
+		return "", err
 	}
-	twOuterT.Cleanup(func() { _ = exec.Command("git", "-C", root, "worktree", "remove", "--force", wt).Run() })
-	return wt, nil
+	sha = strings.TrimSpace(sha)
+	dst := filepath.Join(twOuterT.TempDir(), "wt")
+	if _, err := twGit(root, "clone", "-q", "--no-local", "--no-checkout", ".", dst); err != nil {
+		return "", err
+	}
+	if _, err := twGit(dst, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		if _, err := twGit(dst, "fetch", "-q", "origin", sha); err != nil {
+			return "", err
+		}
+	}
+	if _, err := twGit(dst, "checkout", "-q", "--detach", sha); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// twRepoState is a hash listing of the user's repository, read without
+// writing it: every file of its Git directory (and of the common directory,
+// for a linked worktree), except pack files, lock files and the index file,
+// whose stat cache a read such as go build's VCS stamp may refresh (its
+// entries, `git ls-files --stage`, are listed instead); the names of the
+// other worktrees' admin directories; and every tracked or untracked,
+// unignored file of the work tree, so an edit to a file already dirty shows.
+func twRepoState(root string) (map[string]string, error) {
+	dirs, err := twGit(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return nil, err
+	}
+	d := strings.Split(strings.TrimSpace(dirs), "\n")
+	if len(d) != 2 {
+		return nil, fmt.Errorf("git rev-parse --git-dir --git-common-dir: %q", dirs)
+	}
+	gitDir, common := filepath.Clean(strings.TrimSpace(d[0])), filepath.Clean(strings.TrimSpace(d[1]))
+	state := map[string]string{}
+	hash := func(key, p string) error {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var data []byte
+		switch {
+		case fi.IsDir():
+			data = []byte("dir")
+		case fi.Mode()&fs.ModeSymlink != 0:
+			t, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			data = []byte("symlink " + t)
+		default:
+			if data, err = os.ReadFile(p); errors.Is(err, fs.ErrNotExist) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+		sum := sha256.Sum256(data)
+		state[key] = hex.EncodeToString(sum[:])
+		return nil
+	}
+	walk := func(prefix, dir string, worktrees bool) error {
+		return filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if e.IsDir() {
+				switch {
+				case rel == "objects/pack":
+					return filepath.SkipDir
+				case worktrees && path.Dir(rel) == "worktrees":
+					state[prefix+rel+"/"] = "worktree"
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if rel == "index" || strings.HasSuffix(rel, ".lock") {
+				return nil
+			}
+			return hash(prefix+rel, p)
+		})
+	}
+	if err := walk(".git/", common, true); err != nil {
+		return nil, err
+	}
+	if gitDir != common {
+		if err := walk("gitdir/", gitDir, false); err != nil {
+			return nil, err
+		}
+	}
+	stage, err := twGit(root, "ls-files", "--stage")
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(stage))
+	state["index entries"] = hex.EncodeToString(sum[:])
+	files, err := twGit(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range strings.Split(files, "\x00") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		if err := hash("worktree/"+f, filepath.Join(root, filepath.FromSlash(f))); err != nil {
+			return nil, err
+		}
+	}
+	return state, nil
 }
 
 // runnerAgrees runs the real `harness-gate guarded --lane <lane> --batch 27.8`
-// on a clean worktree of HEAD on each lane of the batch, each run bounded by
+// on a clean clone of HEAD on each lane of the batch, each run bounded by
 // twRunLimit: the DH-S-27 entry line with step 27.8 (closure.CheckStageEntryAt)
 // must refuse there, and the runner must stop at its entry gate naming every
 // blocker, start no scenario and record exit 1. The real-model batch (the
@@ -961,7 +1080,7 @@ func (w *twWorld) runnerAgrees() error {
 	if err != nil {
 		return err
 	}
-	head, err := twWorktree(root, "HEAD")
+	head, err := twClone(root, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -1101,6 +1220,8 @@ func (w *twWorld) gateBin(root string) (string, error) {
 
 func twGit(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	// No optional locks: a read (status) must not refresh the user's index.
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %v\n%s", strings.Join(args, " "), err, b)
@@ -1108,7 +1229,7 @@ func twGit(dir string, args ...string) (string, error) {
 	return string(b), nil
 }
 
-// givenAdmittedScratch commits, on a worktree of HEAD, what the DH-S-27 entry line
+// givenAdmittedScratch commits, on a clone of HEAD (twClone), what the DH-S-27 entry line
 // and the require gate need to admit step 27.8 on this tree, and a bounded body
 // under each of the batch's scenario IDs:
 //   - the acceptance index built through twBuiltThrough;
@@ -1120,7 +1241,9 @@ func twGit(dir string, args ...string) (string, error) {
 //   - each batch scenario's original test renamed and a TestXxx of the same name
 //     under the same directive that runs twBoundedSrc.
 //
-// The user's repository is never edited; the commit lives only in the worktree.
+// The user's repository is never edited and its .git never written: the commit
+// lives only in the clone's own object store; twRepoState lists the user's
+// .git and work tree before, and eachLaneRecords compares them after.
 func (w *twWorld) givenAdmittedBounded() error { return w.givenAdmittedScratch(true) }
 
 func (w *twWorld) givenAdmittedReal() error { return w.givenAdmittedScratch(false) }
@@ -1134,10 +1257,10 @@ func (w *twWorld) givenAdmittedScratch(bounded bool) error {
 	if err != nil {
 		return err
 	}
-	if w.rootStatus, err = twGit(root, "status", "--porcelain", "--untracked-files=all"); err != nil {
+	if w.rootState, err = twRepoState(root); err != nil {
 		return err
 	}
-	wt, err := twWorktree(root, "HEAD")
+	wt, err := twClone(root, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -1560,8 +1683,13 @@ func (w *twWorld) eachLaneRecords(want string) error {
 		fmt.Printf("    [harness-gate guarded --lane %s --batch %s on %.7s: PASSED all 6 gates; %d %q rows; scratch listing %v before and after; checkout clean; %s: %q]\n",
 			lane, w.batch.Step, a.sha, len(w.batch.IDs), want, twScratchListing(a.out, "after"), w.batch.IDs[0], twGitSame.FindString(twTestSection(a.out, twTests[w.batch.IDs[0]])))
 	}
-	if st, err := twGit(root, "status", "--porcelain", "--untracked-files=all"); err != nil || st != w.rootStatus {
-		errs = append(errs, fmt.Errorf("the user's repository changed during the batch: %v\nbefore:\n%s\nafter:\n%s", err, w.rootStatus, st))
+	if st, err := twRepoState(root); err != nil {
+		errs = append(errs, fmt.Errorf("list the user's repository after the batch: %w", err))
+	} else if d := twDiff(w.rootState, st); len(d) > 0 {
+		errs = append(errs, fmt.Errorf("the user's repository (its .git or work tree) changed during the batch:\n%s", strings.Join(d, "\n")))
+	}
+	if _, err := twGit(root, "cat-file", "-e", w.scratchSHA+"^{commit}"); err == nil {
+		errs = append(errs, fmt.Errorf("the scratch commit %s is in the user's object store", w.scratchSHA))
 	}
 	return errors.Join(errs...)
 }
