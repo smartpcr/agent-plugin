@@ -147,17 +147,45 @@ type Delivery struct {
 // Config is schedule.Config of §6.2 (UP-CFG-dsh-schedule); the caps are the
 // owner's M4-C-10 answer for S30, which kept these defaults.
 type Config struct {
-	Fire                   bool
-	WakeCap                time.Duration
-	DeliveryHistoryDays    int
-	DeliveryHistoryRecords int
-	NewSessionInterval     time.Duration
-	MaxConcurrentNewSess   int
-	MaxActive              int
-	MaxPerSession          int
-	MaxPromptBytes         int
-	RetryBackoff           []time.Duration
-	MaxDeliveryAttempts    int
+	Fire                   bool            `json:"fire,omitempty"`
+	WakeCap                time.Duration   `json:"wakeCap,omitempty"`
+	DeliveryHistoryDays    int             `json:"deliveryHistoryDays,omitempty"`
+	DeliveryHistoryRecords int             `json:"deliveryHistoryRecords,omitempty"`
+	NewSessionInterval     time.Duration   `json:"newSessionInterval,omitempty"`
+	MaxConcurrentNewSess   int             `json:"maxConcurrentNewSessions,omitempty"`
+	MaxActive              int             `json:"maxActive,omitempty"`
+	MaxPerSession          int             `json:"maxPerSession,omitempty"`
+	MaxPromptBytes         int             `json:"maxPromptBytes,omitempty"`
+	RetryBackoff           []time.Duration `json:"retryBackoff,omitempty"`
+	MaxDeliveryAttempts    int             `json:"maxDeliveryAttempts,omitempty"`
+}
+
+// WithDefaults is c with each zero field set to DefaultConfig's.
+func (c Config) WithDefaults() Config {
+	d := DefaultConfig()
+	pick := func(v *int, def int) {
+		if *v == 0 {
+			*v = def
+		}
+	}
+	pickD := func(v *time.Duration, def time.Duration) {
+		if *v == 0 {
+			*v = def
+		}
+	}
+	pickD(&c.WakeCap, d.WakeCap)
+	pickD(&c.NewSessionInterval, d.NewSessionInterval)
+	pick(&c.DeliveryHistoryDays, d.DeliveryHistoryDays)
+	pick(&c.DeliveryHistoryRecords, d.DeliveryHistoryRecords)
+	pick(&c.MaxConcurrentNewSess, d.MaxConcurrentNewSess)
+	pick(&c.MaxActive, d.MaxActive)
+	pick(&c.MaxPerSession, d.MaxPerSession)
+	pick(&c.MaxPromptBytes, d.MaxPromptBytes)
+	pick(&c.MaxDeliveryAttempts, d.MaxDeliveryAttempts)
+	if len(c.RetryBackoff) == 0 {
+		c.RetryBackoff = d.RetryBackoff
+	}
+	return c
 }
 
 // MinInterval is the floor between two firings of one schedule.

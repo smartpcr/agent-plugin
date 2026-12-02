@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -54,11 +55,84 @@ type Service struct {
 
 	mu      sync.Mutex
 	waiting map[ID]string
+	blocked map[ID]backoff
+	wake    chan struct{}
 }
+
+// backoff is how long this process leaves a due row it could not move (its
+// target held, its claim another live instance's, its receipt failing): a row
+// that stays overdue would otherwise make every pass immediate.
+type backoff struct {
+	until time.Time
+	delay time.Duration
+}
+
+// The local back-off of a blocked row: it doubles from minBlocked to wakeCap.
+const minBlocked = time.Second
+
+// receiptTries is how often a receipt is tried before the claim is released.
+const receiptTries = 3
 
 // NewService fires st's schedules through to.
 func NewService(st *Store, to Deliverer) *Service {
-	return &Service{store: st, to: to, waiting: map[ID]string{}}
+	return &Service{store: st, to: to, waiting: map[ID]string{}, blocked: map[ID]backoff{}, wake: make(chan struct{}, 1)}
+}
+
+// Wake has Run pass again now and forget its back-offs: a schedule changed in
+// this process (schedule.Changed). A foreign change is seen within wakeCap.
+func (s *Service) Wake() {
+	s.mu.Lock()
+	clear(s.blocked)
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Blocked is when this process next tries id, zero when it is not backing off.
+func (s *Service) Blocked(id ID) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.blocked[id].until
+}
+
+func (s *Service) isBlocked(id ID, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.blocked[id].until.After(now)
+}
+
+// settle records whether o moved its row: a row left due backs off.
+func (s *Service) settle(o Outcome, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o.Waiting == "" && o.Err == nil {
+		delete(s.blocked, o.Schedule)
+		return
+	}
+	b := s.blocked[o.Schedule]
+	b.delay = min(max(2*b.delay, minBlocked), s.store.cfg.WakeCap)
+	b.until = now.Add(b.delay)
+	s.blocked[o.Schedule] = b
+}
+
+// nextWake is when Run passes again: the next due row it is not backing off
+// from, the end of the earliest back-off, at most wakeCap from now.
+func (s *Service) nextWake(ctx context.Context, now time.Time) time.Duration {
+	wait := s.store.cfg.WakeCap
+	at, err := s.store.NextDue(ctx, func(id ID) bool { return s.isBlocked(id, now) })
+	if err == nil && !at.IsZero() {
+		wait = min(wait, max(at.Sub(now), 0))
+	}
+	s.mu.Lock()
+	for _, b := range s.blocked {
+		if b.until.After(now) {
+			wait = min(wait, b.until.Sub(now))
+		}
+	}
+	s.mu.Unlock()
+	return wait
 }
 
 // Store is the service's schedule store.
@@ -90,8 +164,12 @@ func (s *Service) Fire(ctx context.Context) ([]Outcome, error) {
 	}
 	out := make([]Outcome, 0, len(due))
 	for _, sch := range due {
+		if s.isBlocked(sch.ID, now) {
+			continue
+		}
 		o := s.fire(ctx, sch, now)
 		s.setWaiting(sch.ID, o.Waiting)
+		s.settle(o, now)
 		out = append(out, o)
 	}
 	return out, nil
@@ -143,8 +221,33 @@ func (s *Service) fire(ctx context.Context, sch Schedule, now time.Time) Outcome
 			}
 		}
 	}
-	o.Delivery, o.Err = s.store.Record(ctx, l, Receipt{TargetSession: l.TargetSession}, s.store.Now())
+	o.Delivery, o.Err = s.receipt(ctx, l)
 	return o
+}
+
+// receipt is step 6, tried receiptTries times. A receipt that still fails
+// releases the claim, keeping its occurrence and reservation, so the next
+// pass of this or another process claims it again, sends the same message id
+// (which the inbox already holds) and records once. A stale epoch means the
+// occurrence is another claim's now: nothing to release.
+func (s *Service) receipt(ctx context.Context, l Lease) (Delivery, error) {
+	var err error
+	for try := range receiptTries {
+		var d Delivery
+		if d, err = s.store.Record(ctx, l, Receipt{TargetSession: l.TargetSession}, s.store.Now()); err == nil {
+			return d, nil
+		}
+		if errors.Is(err, ErrStaleClaim) || ctx.Err() != nil {
+			return Delivery{}, err
+		}
+		if try < receiptTries-1 {
+			time.Sleep(time.Duration(try+1) * 50 * time.Millisecond)
+		}
+	}
+	if rerr := s.store.Release(context.WithoutCancel(ctx), l); rerr != nil {
+		slog.Warn("schedule: releasing a claim whose receipt failed", "schedule", l.Schedule, "err", rerr)
+	}
+	return Delivery{}, err
 }
 
 // undelivered settles a claim whose send failed: a held target releases it,
@@ -168,26 +271,23 @@ func (s *Service) undelivered(ctx context.Context, l Lease, cause error, o *Outc
 }
 
 // Run fires until ctx ends, when the config has fire: a pass, then a sleep
-// until the next due row, at most wakeCap (another process's edits are seen
-// within it).
+// until the next due row it is not backing off from, at most wakeCap (another
+// process's edits are seen within it); Wake cuts the sleep short.
 func (s *Service) Run(ctx context.Context) error {
-	cfg := s.store.Config()
-	if !cfg.Fire {
+	if !s.store.Config().Fire {
 		return nil
 	}
 	for {
 		if _, err := s.Fire(ctx); err != nil {
 			slog.Warn("schedule: firing pass", "err", err)
 		}
-		wait := cfg.WakeCap
-		if at, err := s.store.NextDue(ctx); err == nil && !at.IsZero() {
-			wait = min(wait, max(at.Sub(s.store.Now()), 0))
-		}
-		t := time.NewTimer(wait)
+		t := time.NewTimer(s.nextWake(ctx, s.store.Now()))
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return ctx.Err()
+		case <-s.wake:
+			t.Stop()
 		case <-t.C:
 		}
 	}
@@ -206,6 +306,9 @@ type SessionDeliverer struct {
 	// Archived reports whether session id is archived (a workspace's archive
 	// mark); nil when nothing archives sessions.
 	Archived func(ctx context.Context, id string) (bool, error)
+	// Activator brings up the agent of a stored target once its message is
+	// queued; nil leaves the message for the session's next run.
+	Activator Activator
 }
 
 // Holder implements Deliverer.
@@ -262,15 +365,88 @@ func (d *SessionDeliverer) Deliver(ctx context.Context, id string, create bool, 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = h.Close(context.WithoutCancel(ctx)) }()
 	in, err := agent.OpenInbox(ctx, h)
-	if err != nil {
+	if err == nil {
+		if _, err = in.Send(ctx, agent.ListNextTurn, m); errors.Is(err, agent.ErrDuplicateMessage) {
+			err = nil
+		}
+	}
+	if cerr := h.Close(context.WithoutCancel(ctx)); err == nil {
+		err = cerr
+	}
+	if err != nil || d.Activator == nil {
 		return err
 	}
-	if _, err := in.Send(ctx, agent.ListNextTurn, m); err != nil && !errors.Is(err, agent.ErrDuplicateMessage) {
-		return err
+	// The message is durable in the inbox: an activation that fails leaves it
+	// for the session's next run, and the occurrence is delivered.
+	if _, release, aerr := d.Activator.Activate(ctx, session.ID(id)); aerr != nil {
+		slog.Warn("schedule: activating a target", "session", id, "err", aerr)
+	} else {
+		release()
 	}
 	return nil
+}
+
+// Activator brings up the agent of a stored session that a schedule queued a
+// message for, so the message runs now rather than at the session's next
+// open; release says the caller no longer needs it. The carrier that keeps
+// sessions loaded provides one; AgentActivator is the fallback.
+type Activator interface {
+	Activate(ctx context.Context, s session.ID) (agent.Agent, func(), error)
+}
+
+// ActivatorKey is the activator a carrier provides (schedule.ActivatorKey).
+var ActivatorKey = cordis.NewServiceKey[Activator]("schedule.activator")
+
+// AgentActivator is the fallback Activator: it resumes the session's agent
+// through the registry, owned by Owner, rouses its queued input, and once
+// released disposes it when it is idle with an empty inbox. An agent already
+// live is returned as is and never disposed.
+type AgentActivator struct {
+	Agents agent.Registry
+	Owner  *cordis.Context
+}
+
+// Activate implements Activator.
+func (a *AgentActivator) Activate(ctx context.Context, s session.ID) (agent.Agent, func(), error) {
+	if ag, ok := a.Agents.Get(s); ok {
+		return ag, func() {}, nil
+	}
+	h, err := a.Agents.Resume(a.Owner, agent.CreateOptions{Session: s})
+	if err != nil {
+		return nil, nil, err
+	}
+	ag := h.Agent()
+	if in, ok := agent.InboxOf(ag); ok {
+		if _, err := in.Rouse(ctx); err != nil {
+			slog.Warn("schedule: rousing an activated agent", "session", s, "err", err)
+		}
+	}
+	life := a.Owner.Lifetime()
+	return ag, func() { go disposeWhenIdle(life, h) }, nil
+}
+
+// disposeWhenIdle disposes h once its agent is idle with nothing queued, or
+// when life ends (the owner's unload disposes it then).
+func disposeWhenIdle(life context.Context, h agent.Handle) {
+	ag := h.Agent()
+	for {
+		if err := agent.WaitIdle(life, ag); err != nil {
+			return
+		}
+		in, ok := agent.InboxOf(ag)
+		if !ok || len(in.Pending(agent.ListNextTurn))+len(in.Pending(agent.ListNextStep)) == 0 {
+			break
+		}
+		select {
+		case <-life.Done():
+			return
+		case <-time.After(minBlocked):
+		}
+	}
+	if err := h.Dispose(context.WithoutCancel(life)); err != nil {
+		slog.Warn("schedule: disposing an activated agent", "session", ag.Ref().Session, "err", err)
+	}
 }
 
 // open takes the write lease of the stored session id, creating it under

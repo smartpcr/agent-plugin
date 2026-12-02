@@ -40,8 +40,8 @@ type Lease struct {
 	// already exists is success (a retry after the creation).
 	Create        bool
 	Title, Prompt string
-	Author         Author
-	Creator        string
+	Author        Author
+	Creator       string
 	// Takeover: the occurrence was claimed before, by a holder that died or by
 	// a delivery that failed and is retried; the send may already be durable.
 	Takeover bool
@@ -246,6 +246,11 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 	d := Delivery{Schedule: l.Schedule, Occurrence: l.Occurrence, MessageID: l.MessageID, TargetSession: r.TargetSession,
 		State: r.State, Missed: l.Due.Missed, LateBy: l.Due.LateBy, DeliveredAt: caltime.Stored(now), Prompt: l.Prompt}
 	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
+		if s.receiptFault != nil {
+			if err := s.receiptFault(); err != nil {
+				return err
+			}
+		}
 		sch, err := s.fenced(ctx, tx, l)
 		if err != nil {
 			return err
@@ -370,21 +375,35 @@ func (s *Store) Release(ctx context.Context, l Lease) error {
 }
 
 // NextDue is the earliest instant an active row is due (next_at or retry_at),
-// zero when none is.
-func (s *Store) NextDue(ctx context.Context) (time.Time, error) {
-	var at sql.NullString
+// zero when none is; rows skip reports are left out (a row the caller backs
+// off from), so a row that stays overdue does not pull the instant into the past.
+func (s *Store) NextDue(ctx context.Context, skip func(ID) bool) (time.Time, error) {
+	var out time.Time
 	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT min(coalesce(retry_at, next_at)) FROM schedules
-			WHERE status = 'active'`).Scan(&at)
+		rows, err := tx.QueryContext(ctx, `SELECT id, coalesce(retry_at, next_at) AS at FROM schedules
+			WHERE status = 'active' AND coalesce(retry_at, next_at) IS NOT NULL ORDER BY at`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, at string
+			if err := rows.Scan(&id, &at); err != nil {
+				return err
+			}
+			if skip != nil && skip(ID(id)) {
+				continue
+			}
+			t, why := caltime.ParseStored(at)
+			if why != caltime.OK {
+				continue // an unreadable instant is the row's invalidity, not the loop's
+			}
+			out = t
+			return nil
+		}
+		return rows.Err()
 	})
-	if err != nil || !at.Valid || at.String == "" {
-		return time.Time{}, err
-	}
-	t, why := caltime.ParseStored(at.String)
-	if why != caltime.OK {
-		return time.Time{}, Errorf(CodeInvalid, "next due %q: %s", at.String, why)
-	}
-	return t, nil
+	return out, err
 }
 
 // Live reports whether the store instance named instance is alive: a lease it

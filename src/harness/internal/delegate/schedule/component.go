@@ -1,0 +1,70 @@
+package schedule
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+)
+
+// Name is the component's catalogue name.
+const Name = "jobs.schedule"
+
+// Key is the schedule service (schedule.Key).
+var Key = cordis.NewServiceKey[*Service]("schedule.service")
+
+// Component is jobs.schedule (DH-D-JOBS-5): the schedule store over the
+// home database session.store opened, and the firing service over this
+// process's agents and sessions, provided under Key. With fire it runs the
+// wake loop until its fiber unloads; every process may, and the claims make
+// each occurrence one delivery. A carrier's ActivatorKey brings up a target's
+// agent; without one AgentActivator resumes it here.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
+	st, err := session.StoreKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	home, ok := st.(Home)
+	if !ok {
+		return fmt.Errorf("schedule: the session store %T is not a home database", st)
+	}
+	sessions, err := session.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	agents, err := agent.Agents.Get(ctx)
+	if err != nil {
+		return err
+	}
+	sch, err := Open(ctx.Lifetime(), home, c.WithDefaults())
+	if err != nil {
+		return err
+	}
+	act, ok := ActivatorKey.Lookup(ctx)
+	if !ok || act == nil {
+		act = &AgentActivator{Agents: agents, Owner: ctx}
+	}
+	svc := NewService(sch, &SessionDeliverer{Sessions: sessions, Store: st, Agents: agents, Activator: act})
+	if _, err := ctx.Effect(Name+".wake", func() (cordis.Disposer, error) {
+		run, cancel := context.WithCancel(ctx.Lifetime())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = svc.Run(run)
+		}()
+		return func() error { cancel(); <-done; return nil }, nil
+	}); err != nil {
+		return err
+	}
+	_, err = Key.Provide(ctx, svc)
+	return err
+}, cordis.WithInject(session.StoreKey.Name(), session.Key.Name(), agent.Agents.Name()))
+
+// Item is the jobs.schedule catalogue item.
+func Item() catalog.Item {
+	return catalog.Item{Name: Name, Component: Component, Config: reflect.TypeFor[Config](), Provides: []string{Key.Name()}}
+}

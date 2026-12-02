@@ -33,6 +33,9 @@ type Store struct {
 	// Now is the store's clock for acceptance and edits; claims and receipts
 	// take now as an argument.
 	Now func() time.Time
+
+	// receiptFault, when set, fails Record's transaction before it writes (tests).
+	receiptFault func() error
 }
 
 // Open checks cfg and that the tables can be read: an unreadable table fails
@@ -67,11 +70,11 @@ type scanner interface{ Scan(...any) error }
 // StatusInvalid and Err set, never as an error: one bad row stops nothing.
 func scanSchedule(sc scanner) (Schedule, error) {
 	var (
-		sch                                       Schedule
-		timing, target, status, author, created   string
-		updated, claimOcc                         string
-		next, retry                               sql.NullString
-		expire                                    int64
+		sch                                     Schedule
+		timing, target, status, author, created string
+		updated, claimOcc                       string
+		next, retry                             sql.NullString
+		expire                                  int64
 	)
 	err := sc.Scan(&sch.ID, &sch.Version, &sch.Title, &sch.Prompt, &timing, &next, &status, &sch.StatusReason,
 		&target, &sch.PendingSession, &sch.Creator, &author, &sch.Source, &expire, &sch.Revision, &created,

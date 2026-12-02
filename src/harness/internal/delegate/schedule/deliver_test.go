@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,10 @@ func TestFaultBetweenSendAndReceipt(t *testing.T) {
 	if err := a.home.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if out, _ := b.svc.Fire(ctx); len(out) != 0 {
+		t.Fatalf("a claimed row is backed off, yet the next pass fired: %+v", out)
+	}
+	c.Set(c.Now().Add(2 * time.Second))
 
 	second := fireOne(t, b.svc)
 	if second.Err != nil || !second.Lease.Takeover || second.Lease.MessageID != first.Lease.MessageID {
@@ -239,7 +244,116 @@ func TestTargetsMissingArchivedHeld(t *testing.T) {
 	if err := h.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if a.svc.Blocked(sch.ID).IsZero() {
+		t.Fatal("a held target's row is not backed off")
+	}
+	c.Set(c.Now().Add(2 * time.Second))
 	if o := fireOne(t, a.svc); o.Err != nil || o.Waiting != "" || o.Delivery.MessageID == "" {
 		t.Fatalf("after the holder let go: %+v", o)
+	}
+}
+
+// counting counts the passes that reach a due row's target check.
+type counting struct {
+	schedule.Deliverer
+	holds atomic.Int32
+}
+
+func (c *counting) Holder(ctx context.Context, id string) (string, error) {
+	c.holds.Add(1)
+	return c.Deliverer.Holder(ctx, id)
+}
+
+// TestBlockedRowDoesNotSpin: a due row whose target another live instance
+// holds stays overdue; the wake loop backs off from it instead of passing
+// again at once, and Wake (a change in this process) tries it again.
+//
+//dsh:test DH-T-JOBS-13
+func TestBlockedRowDoesNotSpin(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "dsh.db")
+	c := &clock{now: t0}
+	a, b := newInstance(t, path, c), newInstance(t, path, c)
+	target := a.coldSession(t)
+	h, _, err := b.sessions.Open(ctx, nil, session.ID(target), session.OpenOptions{Takeover: store.IfFree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	cfg := schedule.DefaultConfig()
+	cfg.Fire = true
+	st, err := schedule.Open(ctx, a.home, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = c.Now
+	mustCreate(t, st, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+		Target: schedule.Target{Kind: schedule.TargetSession, Session: target}})
+	c.Set(t0.Add(time.Hour + time.Second))
+
+	to := &counting{Deliverer: a.to}
+	svc := schedule.NewService(st, to)
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = svc.Run(run) }()
+	time.Sleep(300 * time.Millisecond)
+	if n := to.holds.Load(); n != 1 {
+		t.Fatalf("passes over the held row in 300ms = %d, want 1 (then back off)", n)
+	}
+	svc.Wake()
+	deadline := time.Now().Add(5 * time.Second)
+	for to.holds.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if n := to.holds.Load(); n != 2 {
+		t.Fatalf("passes after Wake = %d, want 2", n)
+	}
+}
+
+// TestReceiptFailureReleasesClaim: a receipt that keeps failing after the
+// send releases the claim in this live process; the next pass claims the
+// occurrence again, re-sends the same id (the inbox has it) and records once.
+//
+//dsh:test DH-T-JOBS-15
+func TestReceiptFailureReleasesClaim(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	a := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+	target := a.coldSession(t)
+	owner := schedule.Caller{Owner: "op"}
+	sch := mustCreate(t, a.sched, owner, schedule.CreateRequest{Timing: every(time.Hour),
+		Target: schedule.Target{Kind: schedule.TargetSession, Session: target}})
+	c.Set(t0.Add(time.Hour + time.Second))
+
+	errTx := errors.New("receipt transaction failed")
+	var fails atomic.Int32
+	schedule.SetReceiptFault(a.sched, func() error {
+		if fails.Add(1) <= 3 {
+			return errTx
+		}
+		return nil
+	})
+	first := fireOne(t, a.svc)
+	if !errors.Is(first.Err, errTx) || fails.Load() != 3 {
+		t.Fatalf("failing receipt: %+v after %d tries", first, fails.Load())
+	}
+	if got, _ := a.sched.Get(ctx, owner, sch.ID); got.Claim.Instance != "" {
+		t.Fatalf("the claim stays with this live process: %+v", got.Claim)
+	}
+	if out, _ := a.svc.Fire(ctx); len(out) != 0 {
+		t.Fatalf("not backed off: %+v", out)
+	}
+	c.Set(c.Now().Add(2 * time.Second))
+	second := fireOne(t, a.svc)
+	if second.Err != nil || second.Lease.MessageID != first.Lease.MessageID {
+		t.Fatalf("reclaim: %+v (first %s)", second, first.Lease.MessageID)
+	}
+	if n := deliveries(t, a.home, sch.ID); n != 1 {
+		t.Fatalf("delivery rows = %d, want 1", n)
+	}
+	if got := a.queued(t, target); len(got) != 1 || got[0].ID != first.Lease.MessageID {
+		t.Fatalf("the target's input = %+v, want one message", got)
 	}
 }

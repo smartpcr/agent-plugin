@@ -20,6 +20,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
+	scheduletools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
@@ -239,10 +241,13 @@ func Agent() []catalog.Item {
 
 // Jobs is the jobs family's items: the one registry of long-running work
 // (jobs.registry, DH-D-JOBS-1), which journals every job to its owner's session
-// and closes, on each agent created, the jobs a dead host left open (DH-D-JOBS-2).
+// and closes, on each agent created, the jobs a dead host left open (DH-D-JOBS-2),
+// and the durable schedules and their firing service (schedule.service,
+// DH-D-JOBS-4/-5).
 func Jobs() []catalog.Item {
 	return []catalog.Item{
 		{Name: jobslocal.Name, Component: jobslocal.Component, Config: reflect.TypeFor[jobslocal.Config](), Provides: []string{jobs.Key.Name()}},
+		schedule.Item(),
 	}
 }
 
@@ -300,7 +305,7 @@ func FS() []catalog.Item {
 // which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
