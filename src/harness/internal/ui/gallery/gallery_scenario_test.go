@@ -12,22 +12,21 @@ import (
 
 	"github.com/chromedp/chromedp/kb"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 )
 
-func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
+func eval[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	v, err := browser.Eval[T](b, expr)
+	v, err := scenario.Eval[T](b, expr)
 	if err != nil {
 		t.Fatalf("eval %s: %v", expr, err)
 	}
 	return v
 }
 
-func await(t *testing.T, b *browser.Browser, what, cond string) {
+func await(t *testing.T, b *scenario.Browser, what, cond string) {
 	t.Helper()
 	// 5 s plus the 25 ms interval the loop once slept.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second+25*time.Millisecond)
@@ -37,7 +36,7 @@ func await(t *testing.T, b *browser.Browser, what, cond string) {
 	}
 }
 
-func focused(t *testing.T, b *browser.Browser) string {
+func focused(t *testing.T, b *scenario.Browser) string {
 	t.Helper()
 	return eval[string](t, b, "document.activeElement ? document.activeElement.id : ''")
 }
@@ -52,7 +51,6 @@ func focused(t *testing.T, b *browser.Browser) string {
 //
 //dsh:test DH-T-UIKIT-1, DH-T-UIKIT-4
 func TestGalleryIsOperableInABrowser(t *testing.T) {
-	browser.Require(t)
 	routes := host(t, true)
 	mux := http.NewServeMux()
 	mux.Handle(assets.Mount, http.StripPrefix(assets.Mount, http.FileServerFS(assets.Served())))
@@ -69,12 +67,7 @@ func TestGalleryIsOperableInABrowser(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), time.Minute)
 	t.Cleanup(func() {
 		ev := b.Evidence()
 		if len(ev.ConsoleErrors) != 0 {
@@ -82,9 +75,6 @@ func TestGalleryIsOperableInABrowser(t *testing.T) {
 		}
 		if len(ev.Violations) != 0 {
 			t.Errorf("policy violations: %+v", ev.Violations)
-		}
-		if err := b.Close(); err != nil {
-			t.Error(err)
 		}
 	})
 	if err := b.Navigate(srv.URL + gallery.RoutePattern); err != nil {

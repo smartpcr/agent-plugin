@@ -26,8 +26,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
@@ -217,7 +215,7 @@ func (scenarioOwner) FormToken() string           { return "form-p1" }
 // faults, and the handle that appends to s1.
 func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 	bg := context.Background()
-	root := testkit.Tree(t)
+	root := scenario.Tree(t)
 	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -302,14 +300,8 @@ func appendMessage(t *testing.T, h session.Handle, text string) {
 }
 
 // open is a fresh Chromium with the spy and the scripts before it, on s1.
-func open(t *testing.T, srv *httptest.Server, before ...string) *browser.Browser {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel)
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = b.Close() })
+func open(t *testing.T, srv *httptest.Server, before ...string) *scenario.Browser {
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
 	for _, js := range append([]string{spy}, before...) {
 		if err := b.BeforeEachDocument(js); err != nil {
 			t.Fatal(err)
@@ -321,16 +313,16 @@ func open(t *testing.T, srv *httptest.Server, before ...string) *browser.Browser
 	return b
 }
 
-func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
+func eval[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	v, err := browser.Eval[T](b, expr)
+	v, err := scenario.Eval[T](b, expr)
 	if err != nil {
 		t.Fatalf("%s: %v", expr, err)
 	}
 	return v
 }
 
-func state(t *testing.T, b *browser.Browser) string {
+func state(t *testing.T, b *scenario.Browser) string {
 	return eval[string](t, b, `document.getElementById('ui-state').dataset.state`)
 }
 
@@ -358,7 +350,6 @@ func broke(t *testing.T, window time.Duration, fact func() bool) {
 }
 
 func TestStreamScriptInABrowser(t *testing.T) {
-	browser.Require(t)
 	t.Setenv("DSH_TEST_RECONNECT_SCALE", "0.01")
 
 	// 1 + 8 attempts, then stalled and quiet; each "try again" is one attempt,
