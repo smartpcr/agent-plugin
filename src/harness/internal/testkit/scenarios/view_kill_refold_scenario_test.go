@@ -65,9 +65,7 @@ func TestViewsAfterKillEqualARefold(t *testing.T) {
 		Bin: true, Deadline: 60 * time.Minute, Programs: []string{"git"},
 		Env: []string{"DSH_SCENARIO_VIEW2_LAYER", "DSH_SCENARIO_" + r.Input + "_MODEL"},
 	}, func(s *scenario.S) {
-		scratchRepo(t, s.Workspace)
-		guardRepository(t, s, "DH-E-VIEW-2", s.Workspace)
-		keepDatabase(s, s.Home)
+		view2Fixture(t, s)
 		vars := map[string]string{"workspace": filepath.ToSlash(s.Workspace), "route": r.ID}
 		layer := writeLayer(t, expand(need(t, "DSH_SCENARIO_VIEW2_LAYER", "a layer over {route} and {workspace} with the SQLite store and the shell tool"), vars))
 		args := []string{"--home", s.Home, "--layer", layer}
@@ -171,6 +169,19 @@ func view2Row(t *testing.T, page json.RawMessage, session string, head int64) {
 		return
 	}
 	t.Errorf("(2) session/list has no row for %s:\n%s", session, page)
+}
+
+// view2Fixture makes the workspace a scratch Git repository and registers the
+// scenario's two cleanups in the order that keeps the failure evidence:
+// keepDatabase first, so that it runs last, after guardRepository's assertions
+// (scenario cleanups run last first) and before the home removal scenario.Run
+// registered before the body. A guard that finds the repository changed thus
+// still leaves the database kept.
+func view2Fixture(t *testing.T, s *scenario.S) {
+	t.Helper()
+	scratchRepo(t, s.Workspace)
+	keepDatabase(s, s.Home)
+	guardRepository(t, s, "DH-E-VIEW-2", s.Workspace)
 }
 
 // keepDatabase copies the home's database files to a directory kept past the

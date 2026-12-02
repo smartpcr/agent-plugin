@@ -64,7 +64,9 @@ const maxHomeLines = 40
 // fails when .git differs at all, or when a work-tree file that existed now is
 // changed or removed and is not one of mayChange (slash-separated, relative to
 // repo); a file the run added to the work tree, and every difference in the
-// scratch home, is the run's own and is logged.
+// scratch home is the run's own and is logged. It fails through s, the
+// scenario's TB, so a helper that checks s.Failed in a cleanup registered before
+// this one (keepDatabase) sees the guard's failure.
 func guardRepository(t *testing.T, s *scenario.S, label, repo string, mayChange ...string) {
 	t.Helper()
 	dotGit := filepath.Join(repo, ".git")
@@ -77,7 +79,7 @@ func guardRepository(t *testing.T, s *scenario.S, label, repo string, mayChange 
 			t.Logf("evidence: %s .git difference: %s", label, d)
 		}
 		if len(gitDiff) > 0 {
-			t.Errorf("%s: the run changed the repository's .git: %v", label, gitDiff)
+			s.Errorf("%s: the run changed the repository's .git: %v", label, gitDiff)
 		}
 		workDiff := listingDiff(workBefore, workAfter)
 		t.Logf("evidence: %s work tree: %d files before, %d after, %d differences", label, len(workBefore), len(workAfter), len(workDiff))
@@ -86,7 +88,7 @@ func guardRepository(t *testing.T, s *scenario.S, label, repo string, mayChange 
 			own := kind == "created" || slices.Contains(mayChange, path)
 			t.Logf("evidence: %s work tree difference: %s (%s)", label, d, map[bool]string{true: "the run's own", false: "NOT the run's own"}[own])
 			if !own {
-				t.Errorf("%s: the run changed %s, a file of the repository it was not asked to change", label, d)
+				s.Errorf("%s: the run changed %s, a file of the repository it was not asked to change", label, d)
 			}
 		}
 		homeDiff := listingDiff(homeBefore, homeAfter)
