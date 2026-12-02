@@ -204,11 +204,21 @@ func TestPersistentCallsQueueInOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 	var wg sync.WaitGroup
-	for i, c := range cmds {
+	queued, exited := make(chan struct{}, len(cmds)), make(chan struct{}, len(cmds))
+	p.OnEnqueue(func() { queued <- struct{}{} })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		for range cmds {
+			joinWithin(t, exited)
+		}
+	})
+	for _, c := range cmds {
 		wg.Add(1)
 		go func() {
+			defer func() { exited <- struct{}{} }()
 			defer wg.Done()
-			res, err := p.Run(context.Background(), shelltools.PersistentIn{Command: c}, a)
+			res, err := p.Run(ctx, shelltools.PersistentIn{Command: c}, a)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -220,7 +230,7 @@ func TestPersistentCallsQueueInOrder(t *testing.T) {
 				order = append(order, "state "+res.ShellState)
 			}
 		}()
-		time.Sleep(time.Duration(100*(i+1)) * time.Millisecond) // arrival order
+		<-queued // in the queue before the next arrives
 	}
 	wg.Wait()
 	if strings.Join(order, ",") != "echo-1,echo-2,echo-3" {
@@ -275,9 +285,12 @@ func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 	}
 	first, second := agent.Ref{Session: "s-shell-tools-1", Incarnation: 1}, agent.Ref{Session: "s-shell-tools-2", Incarnation: 1}
 	// The pipeline ended the first call's context; the shell outlives it.
-	time.Sleep(200 * time.Millisecond)
+	kept := shellOf(t, terms, terminal.Owner(first.String()))
 	if again := runP(t, p, htools.Run{CallID: "c2", Agent: first}, shelltools.PersistentIn{Command: sh.echo("again")}); again.ShellState != shelltools.ShellKept || again.Output != "echo-again" {
 		t.Fatalf("the same agent's next call = %+v, want its kept shell", again)
+	}
+	if id := shellOf(t, terms, terminal.Owner(first.String())); id != kept {
+		t.Fatalf("the next call ran in terminal %s; want the first call's %s", id, kept)
 	}
 	r.run(sh.backend, map[string]any{"command": sh.echo("y")})
 	if len(terms.List(terminal.Owner(first.String()))) != 1 || len(terms.List(terminal.Owner(second.String()))) != 1 {
@@ -303,17 +316,41 @@ func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 //dsh:test DH-T-EXEC-11
 func TestPersistentShellOutlivesTheCallContext(t *testing.T) {
 	sh := persistentShell(t)
-	p, _ := newPersistent(t, sh)
+	p, terms := newPersistent(t, sh)
 	a := call("s-life", 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	if _, err := p.Run(ctx, shelltools.PersistentIn{Command: map[string]string{"bash": "export DSH_P=kept", "pwsh": "$env:DSH_P = 'kept'"}[sh.backend]}, a); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	time.Sleep(300 * time.Millisecond)
+	kept := shellOf(t, terms, terminal.Owner(a.Agent.String()))
 	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.emptyCheck}); next.Output != "[kept]" || next.ShellState != shelltools.ShellKept {
 		t.Fatalf("after the first call's context ended = %+v, want the same shell", next)
 	}
+	if id := shellOf(t, terms, terminal.Owner(a.Agent.String())); id != kept {
+		t.Fatalf("the next call ran in terminal %s; want %s", id, kept)
+	}
+}
+
+// joinWithin waits for one exit signal of a test goroutine, bounded so a
+// stuck one fails the test instead of hanging it.
+func joinWithin(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Error("a test goroutine did not end")
+	}
+}
+
+// shellOf returns owner's one shell.
+func shellOf(t *testing.T, terms *terminal.Service, owner terminal.Owner) string {
+	t.Helper()
+	open := terms.List(owner)
+	if len(open) != 1 {
+		t.Fatalf("%s has %d shells; want 1", owner, len(open))
+	}
+	return open[0].ID
 }
 
 // Scenario: Output past the screen history. Given a command printing more rows
@@ -339,21 +376,54 @@ func TestPersistentLongOutputKeepsTailAndStatus(t *testing.T) {
 
 // Scenario: A prompt is not proof of recovery (DH-ADR-EXEC-6). Given a
 // foreground program that ignores the interrupt and prints the controlled
-// prompt, When its command times out, Then the shell is reset rather than kept,
-// and the next call runs in a fresh shell.
+// prompt, When its command is interrupted, Then the shell is reset rather than
+// kept, and the next call runs in a fresh shell. The interrupt comes once the
+// program printed that it ignores it: an interrupt before that ends the
+// program, and the shell then rightly keeps. A cancelled call and a timed-out
+// one take the same recovery.
 //
 //dsh:test DH-T-EXEC-11
 func TestPersistentInterruptResetsAForegroundPrompt(t *testing.T) {
 	sh := persistentShell(t)
-	p, _ := newPersistentWith(t, sh, sandbox.DangerFullAccess, terminal.Options{}, nil)
+	p, terms := newPersistentWith(t, sh, sandbox.DangerFullAccess, terminal.Options{}, nil)
 	cmd := map[string]string{
-		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\nwhile :; do sleep 0.1; done\nEOF",
-		"pwsh": "[Console]::TreatControlCAsInput = $true; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
+		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\necho dsh-''armed\nwhile :; do sleep 0.1; done\nEOF",
+		"pwsh": "[Console]::TreatControlCAsInput = $true; 'dsh-' + 'armed'; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
 	}[sh.backend]
 	a := call("s-fg", 1)
-	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
-	if res.Outcome != shelltools.OutcomeTimedOut || res.ShellState != shelltools.ShellReset {
-		t.Fatalf("interrupt of a prompting foreground program = %+v, want reset", res)
+	runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("open")})
+	owner := terminal.Owner(a.Agent.String())
+	att, err := terms.Attach(owner, shellOf(t, terms, owner), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer att.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	type ran struct {
+		res shelltools.PersistentResult
+		err error
+	}
+	got, done := make(chan ran, 1), make(chan struct{})
+	t.Cleanup(func() { cancel(); joinWithin(t, done) })
+	go func() {
+		defer close(done)
+		res, err := p.Run(ctx, shelltools.PersistentIn{Command: cmd, TimeoutMs: 60_000}, a)
+		got <- ran{res, err}
+	}()
+	var seen strings.Builder
+	for armed := time.After(30 * time.Second); !strings.Contains(seen.String(), "dsh-armed"); {
+		select {
+		case ev := <-att.C:
+			seen.Write(ev.Bytes)
+			att.Ack(len(ev.Bytes))
+		case <-armed:
+			t.Fatalf("the program never armed; the terminal printed %q", seen.String())
+		}
+	}
+	cancel()
+	r := <-got
+	if res := r.res; r.err != nil || res.Outcome != shelltools.OutcomeCancelled || res.ShellState != shelltools.ShellReset {
+		t.Fatalf("interrupt of a prompting foreground program = %+v, %v; want reset", res, r.err)
 	}
 	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("z")}); next.ShellState != shelltools.ShellStarted || next.Output != "echo-z" {
 		t.Fatalf("after the reset = %+v", next)

@@ -51,9 +51,11 @@ func TestResizeAndClose(t *testing.T) {
 	if got := p.Size(); got != (proc.Size{Cols: 132, Rows: 50}) {
 		t.Fatalf("size = %v; want 132x50", got)
 	}
-	read := make(chan error, 1)
+	read, reading, done := make(chan error, 1), make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(done)
 		b := make([]byte, 256)
+		close(reading)
 		for {
 			if _, err := p.Read(b); err != nil {
 				read <- err
@@ -61,7 +63,8 @@ func TestResizeAndClose(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(50 * time.Millisecond) // let the read block
+	t.Cleanup(func() { _ = p.Close(context.Background()); joinWithin(t, done) })
+	<-reading // Close ends a read in progress or one about to start
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := p.Close(ctx); err != nil {
@@ -95,7 +98,9 @@ func TestHangupRefusesInputAndSizes(t *testing.T) {
 	p := open(t, proc.Size{Cols: 80, Rows: 24})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	go func() { _, _ = io.Copy(io.Discard, p) }() // older ConPTY waits for a reader
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = io.Copy(io.Discard, p) }() // older ConPTY waits for a reader
+	t.Cleanup(func() { _ = p.Close(context.Background()); joinWithin(t, done) })
 	if err := p.Hangup(ctx); err != nil {
 		t.Fatalf("Hangup: %v", err)
 	}
@@ -113,6 +118,17 @@ func TestHangupRefusesInputAndSizes(t *testing.T) {
 	}
 	if _, err := p.Write([]byte("x")); !herr.Has(err, proc.ReasonClosed) {
 		t.Fatalf("Write after Close = %v; want %s", err, proc.ReasonClosed)
+	}
+}
+
+// joinWithin waits for a test goroutine's exit signal, bounded so a stuck one
+// fails the test instead of hanging it.
+func joinWithin(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("a test goroutine did not end")
 	}
 }
 

@@ -134,6 +134,7 @@ type Persistent struct {
 	closed bool
 	// closeTerminal is deps.Terminals.Close; tests make it fail.
 	closeTerminal func(context.Context, terminal.Owner, string) error
+	enqueued      func() // test hook: a call took its place in its owner's queue
 }
 
 type ownerShell struct {
@@ -323,7 +324,11 @@ func (p *Persistent) enqueue(ctx context.Context, owner terminal.Owner) (done fu
 	st := p.ownerLocked(owner)
 	prev, mine := st.tail, make(chan struct{})
 	st.tail = mine
+	hook := p.enqueued
 	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if prev != nil {
 		select {
 		case <-prev:

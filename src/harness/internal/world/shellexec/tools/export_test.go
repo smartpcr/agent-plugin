@@ -41,3 +41,10 @@ func (p *Persistent) FailCloses(err error) (restore func()) {
 		p.closeTerminal = prev
 	}
 }
+
+// OnEnqueue calls f each time a call takes its place in its owner's queue.
+func (p *Persistent) OnEnqueue(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.enqueued = f
+}

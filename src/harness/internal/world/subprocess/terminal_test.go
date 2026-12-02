@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -53,26 +54,23 @@ func (l *screenLog) String() string {
 	return l.buf.String()
 }
 
-// waitFor waits until every want is in the output.
+// waitFor waits until every want is in the child's output.
 func (l *screenLog) waitFor(t *testing.T, want ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	missing := ""
+	if err := procwait.Poll(ctx, func() bool {
 		s := l.String()
-		missing := ""
 		for _, w := range want {
 			if !strings.Contains(s, w) {
 				missing = w
-				break
+				return false
 			}
 		}
-		if missing == "" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("terminal output has no %q in 30s:\n%q", missing, s)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return true
+	}); err != nil {
+		t.Fatalf("terminal output has no %q: %v\n%q", missing, err, l.String())
 	}
 }
 
@@ -218,9 +216,9 @@ func TestStartRefusesAClosedTerminal(t *testing.T) {
 		}
 		t.Fatalf("Start with a closed terminal = %v, %v; want %s and %s", p, err, subprocess.ReasonTerminal, proc.ReasonClosed)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Start refuses before it spawns: no process exists to write the marker later.
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the program ran: %s exists (%v)", marker, err)
+		t.Fatalf("the program ran: stat %s = %v", marker, err)
 	}
 	// The same spec without the terminal does run, so the marker proves a start.
 	spec.Terminal = nil

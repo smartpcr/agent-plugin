@@ -224,23 +224,20 @@ func TestEndsSettleOpensInFlight(t *testing.T) {
 		{"Shutdown", func(s *terminal.Service) error { return s.Shutdown(context.Background()) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := &fakeBackend{prompt: "$ ", start: func(*fakeConn) {}} // never prompts
+			started := make(chan struct{})
+			b := &fakeBackend{prompt: "$ ", start: func(*fakeConn) { close(started) }} // never prompts
 			s := newService(t, b)
-			errc := make(chan error, 1)
+			errc, done := make(chan error, 1), make(chan struct{})
+			t.Cleanup(func() { _ = s.Shutdown(context.Background()); joinWithin(t, done) })
 			go func() {
+				defer close(done)
 				_, err := s.Open(context.Background(), "fake", terminal.StartRequest{Owner: "alice", Size: size})
 				errc <- err
 			}()
-			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-				b.mu.Lock()
-				n := len(b.conns)
-				b.mu.Unlock()
-				if n > 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the backend never started")
-				}
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the backend never started")
 			}
 			if err := tc.end(s); err != nil {
 				t.Fatal(err)

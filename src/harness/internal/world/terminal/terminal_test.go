@@ -77,6 +77,42 @@ func (c *fakeConn) emit(t *testing.T, s string) {
 		t.Fatalf("emit: %v", err)
 	}
 }
+
+// onTyped runs do once the next input is typed; the test's end releases it.
+func (c *fakeConn) onTyped(t *testing.T, do func()) {
+	t.Helper()
+	done, stop := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-c.typed:
+			do()
+		case <-stop:
+		}
+	}()
+	t.Cleanup(func() { close(stop); c.exit(); joinWithin(t, done) })
+}
+
+// write is emit for a goroutine: it reports instead of stopping the test.
+func (c *fakeConn) write(t *testing.T, s string) func() {
+	return func() {
+		if _, err := c.outW.Write([]byte(s)); err != nil {
+			t.Errorf("emit: %v", err)
+		}
+	}
+}
+
+// joinWithin waits for one exit signal of a test goroutine, bounded so a
+// stuck one fails the test instead of hanging it.
+func joinWithin(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("a test goroutine did not end")
+	}
+}
+
 func (c *fakeConn) typedText() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -142,12 +178,23 @@ func open(t *testing.T, s *terminal.Service, owner terminal.Owner) terminal.Info
 // waitSeq waits until the session has pumped seq chunks.
 func waitSeq(t *testing.T, s *terminal.Service, owner terminal.Owner, id string, seq uint64) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if _, got, _ := s.Read(owner, id); got >= seq {
-			return
+	a, err := s.Attach(owner, id, 0)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer a.Close()
+	for got, deadline := a.Snapshot.Seq, time.After(5*time.Second); got < seq; {
+		select {
+		case ev, ok := <-a.C:
+			if !ok {
+				t.Fatalf("the session ended at seq %d before %d", got, seq)
+			}
+			a.Ack(len(ev.Bytes))
+			got = max(got, ev.Seq)
+		case <-deadline:
+			t.Fatalf("seq %d never reached; at %d", seq, got)
 		}
 	}
-	t.Fatalf("seq %d never reached", seq)
 }
 
 func TestReasonDeclarations(t *testing.T) {
@@ -219,8 +266,10 @@ func TestSecondSendRefused(t *testing.T) {
 	s := newService(t, b)
 	info := open(t, s, "alice")
 	c := b.conn(0)
-	first := make(chan terminal.Result, 1)
+	first, done := make(chan terminal.Result, 1), make(chan struct{})
+	t.Cleanup(func() { c.exit(); joinWithin(t, done) })
 	go func() {
+		defer close(done)
 		r, err := s.Send(context.Background(), "alice", info.ID, terminal.SendRequest{Input: []byte("make\r"), Idle: time.Minute})
 		if err != nil {
 			t.Errorf("first Send: %v", err)
@@ -249,14 +298,14 @@ func TestSendReadiness(t *testing.T) {
 	c := b.conn(0)
 	ctx := context.Background()
 
-	go func() { <-c.typed; c.emit(t, "start\r\n__end 0\r\n") }()
+	c.onTyped(t, c.write(t, "start\r\n__end 0\r\n"))
 	r, err := s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("x\r"), Idle: time.Minute,
 		Until: func(text string) bool { return strings.Contains(text, "__end 0") }})
 	if err != nil || r.Ready != terminal.Completed {
 		t.Errorf("Send = %+v, %v; want %s", r, err, terminal.Completed)
 	}
 
-	go func() { <-c.typed; c.emit(t, "partial") }()
+	c.onTyped(t, c.write(t, "partial"))
 	if r, err = s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("y\r"), Idle: 100 * time.Millisecond}); err != nil || r.Ready != terminal.InferredIdle {
 		t.Errorf("Send = %+v, %v; want %s", r, err, terminal.InferredIdle)
 	}
@@ -266,7 +315,7 @@ func TestSendReadiness(t *testing.T) {
 	}
 	<-c.typed
 
-	go func() { <-c.typed; c.exit() }()
+	c.onTyped(t, c.exit)
 	if r, err = s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("exit\r"), Idle: time.Minute}); err != nil || r.Ready != terminal.SessionExit {
 		t.Errorf("Send = %+v, %v; want %s", r, err, terminal.SessionExit)
 	}
@@ -324,20 +373,41 @@ func TestScreenFailsDuringASend(t *testing.T) {
 	}
 	defer att.Close()
 	c := b.conn(0)
-	stop := make(chan struct{})
-	pumped := make(chan struct{})
+	// The program prints 10 lines, 50 more while the screen fails, more until
+	// the Send has ended, then 10 more. io.Pipe paces each line to the pump.
+	flowing, failed, ended, pumped := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(pumped)
-		for i := 0; ; i++ {
+		i := 0
+		write := func() bool {
+			_, err := c.outW.Write([]byte(fmt.Sprintf("secret-content-%d\r\n", i)))
+			i++
+			return err == nil
+		}
+		for i < 60 {
+			if i == 10 {
+				close(flowing)
+			}
+			if !write() {
+				return
+			}
+		}
+		<-failed
+	running:
+		for {
 			select {
-			case <-stop:
-				return
+			case <-ended:
+				break running
 			default:
+				if !write() {
+					return
+				}
 			}
-			if _, err := c.outW.Write([]byte(fmt.Sprintf("secret-content-%d\r\n", i))); err != nil {
+		}
+		for n := i + 10; i < n; {
+			if !write() {
 				return
 			}
-			time.Sleep(time.Millisecond)
 		}
 	}()
 	type sent struct {
@@ -351,11 +421,13 @@ func TestScreenFailsDuringASend(t *testing.T) {
 		done <- sent{res, err}
 	}()
 	<-c.typed
-	time.Sleep(50 * time.Millisecond)
+	<-flowing
 	terminal.FailScreen(s, info.ID)
+	close(failed)
 	var got sent
 	select {
 	case got = <-done:
+		close(ended)
 	case <-time.After(3 * time.Second):
 		t.Fatal("the Send did not end when the screen failed")
 	}
@@ -364,7 +436,7 @@ func TestScreenFailsDuringASend(t *testing.T) {
 	}
 	// Chunks after the failure still reach the viewer.
 	var after uint64
-	for deadline := time.After(3 * time.Second); after < got.res.Seq+5; {
+	for deadline := time.After(3 * time.Second); after < got.res.Seq+10; {
 		select {
 		case ev := <-att.C:
 			att.Ack(len(ev.Bytes))
@@ -373,7 +445,6 @@ func TestScreenFailsDuringASend(t *testing.T) {
 			t.Fatalf("the attachment stopped at seq %d after the failure at %d", after, got.res.Seq)
 		}
 	}
-	close(stop)
 	<-pumped
 	mu.Lock()
 	defer mu.Unlock()
@@ -466,12 +537,12 @@ func TestSendFromAMarkKeepsEarlierOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { <-c.typed; c.emit(t, "run\r\nbefore-block\r\n") }()
+	c.onTyped(t, c.write(t, "run\r\nbefore-block\r\n"))
 	r, err := s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("run\r"), Idle: time.Minute, Timeout: 300 * time.Millisecond})
 	if err != nil || r.Ready != terminal.Timeout || !strings.Contains(r.Text, "before-block") {
 		t.Fatalf("first Send = %+v, %v", r, err)
 	}
-	go func() { <-c.typed; c.emit(t, "^C\r\n"+marker+"$ ") }()
+	c.onTyped(t, c.write(t, "^C\r\n"+marker+"$ "))
 	r, err = s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte{3}, Idle: time.Minute, From: m})
 	if err != nil || r.Ready != terminal.Prompt || !strings.Contains(r.Text, "before-block") || !strings.Contains(r.Text, "^C") {
 		t.Fatalf("interrupt Send from the mark = %+v, %v; want the earlier output kept", r, err)

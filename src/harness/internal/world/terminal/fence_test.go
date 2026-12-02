@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,42 +144,56 @@ func TestAdmitOrdersTheLaunchWithAModeChange(t *testing.T) {
 	}
 	var (
 		mu     sync.Mutex
-		hold   time.Duration
 		refuse error
 		got    chan admitted
 	)
+	barrier := &barrierResolver{Resolver: g.r, entered: make(chan struct{}, 1)}
+	exited := make(chan struct{}, 2)
+	var admits atomic.Int32
+	t.Cleanup(func() {
+		for range admits.Load() {
+			joinWithin(t, exited)
+		}
+	})
 	if _, err := sandbox.ModeChanging.On(g.root, func(_ *cordis.Context, c sandbox.ModeChange) error {
 		mu.Lock()
-		ch, d, err := got, hold, refuse
+		ch, err := got, refuse
 		got = nil
 		mu.Unlock()
 		if c.Session != a || ch == nil {
 			return nil
 		}
+		admits.Add(1)
 		go func() {
-			pol, release, err := g.svc.Admit(ctx, a, g.r)
+			defer func() { exited <- struct{}{} }()
+			pol, release, err := g.svc.Admit(ctx, a, barrier)
 			if err == nil {
 				release()
 			}
 			ch <- admitted{pol, err}
 		}()
-		time.Sleep(d) // the launch is admitted inside the window
-		if len(ch) != 0 {
+		// The change stays in flight until the launch waits at its barrier.
+		select {
+		case <-barrier.entered:
+		case res := <-ch:
+			ch <- res
 			t.Error("Admit returned while the mode change was still in flight")
+		case <-time.After(10 * time.Second):
+			t.Error("Admit never waited for the mode change in flight")
 		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	inFlight := func(d time.Duration, err error) chan admitted {
+	inFlight := func(err error) chan admitted {
 		mu.Lock()
 		defer mu.Unlock()
-		got, hold, refuse = make(chan admitted, 1), d, err
+		got, refuse = make(chan admitted, 1), err
 		return got
 	}
 
-	// Committed after 2.5s, past the 2s the fence used to wait.
-	ch := inFlight(2500*time.Millisecond, nil)
+	// Committed: Admit gets the new policy, whatever the change took.
+	ch := inFlight(nil)
 	if err := g.r.SetMode(ctx, a, sandbox.DangerFullAccess); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +202,7 @@ func TestAdmitOrdersTheLaunchWithAModeChange(t *testing.T) {
 	}
 
 	// Aborted: a later listener refuses the change the fence let through.
-	ch = inFlight(300*time.Millisecond, errors.New("refused by another listener"))
+	ch = inFlight(errors.New("refused by another listener"))
 	if err := g.r.SetMode(ctx, a, sandbox.WorkspaceWrite); err == nil {
 		t.Fatal("the refused change went through")
 	}
@@ -209,4 +224,16 @@ func TestAdmitOrdersTheLaunchWithAModeChange(t *testing.T) {
 	if err := g.r.SetMode(ctx, a, sandbox.ReadOnly); err != nil {
 		t.Fatalf("SetMode after the launch released: %v", err)
 	}
+}
+
+// barrierResolver tells when Admit waits at its barrier: the SetMode it orders
+// itself behind a change in flight with.
+type barrierResolver struct {
+	sandbox.Resolver
+	entered chan struct{}
+}
+
+func (r *barrierResolver) SetMode(ctx context.Context, s session.ID, m sandbox.Mode) error {
+	r.entered <- struct{}{}
+	return r.Resolver.SetMode(ctx, s, m)
 }
