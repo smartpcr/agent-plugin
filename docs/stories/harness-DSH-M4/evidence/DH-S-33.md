@@ -38,9 +38,20 @@ here. DH-S-33 is **not** `built` until they do and the open items below close.
 
 Command: `go -C src/harness test -race ./internal/connect/web/...`.
 
+## Decisions
+
+- **Mounting: optional (settled).** The operator answered `web-default-mount-ng7` with "Keep
+  optional". No shipped layer mounts `web.service`, `web.fetch.http` or `tool.web`; they are
+  `optional.yml` rows that a layer inserts. A default dsh therefore sends nothing (NG-7,
+  `profile.Egress`), and the release's outbound set gains `web-fetch` only in a profile that mounts
+  `web.fetch.http`. This is by design, not pending.
+
 ## Open items
 
-- No shipped layer mounts `web.service`, `web.fetch.http` or `tool.web` yet (`optional.yml` rows):
-  mounting the fetch provider adds `web-fetch` to the release's outbound set, against NG-7 (a default
-  dsh sends nothing). This waits on an operator decision.
-- `web_search` has no shipped search backend; only test providers register.
+- **Permit default (separate from mounting, unsettled).** Once `web.fetch.http` is mounted, the
+  sharing gate decides whether a fetch to a given origin may send. Two operator answers conflict:
+  `web-fetch-permit-source` says the per-origin `web-fetch` permit is on by default (what
+  `host/sharing` implements today, `TestWebFetchPermitPerOrigin`), and
+  `does-a-reviewer-approve-the-guard-s-address-clas` says it should be off by default, opt-in per
+  origin. This waits on the operator (open question `web-fetch-permit-default`).
+- `web_search` has no shipped search backend; only test providers register (plan step 35.4).
