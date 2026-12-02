@@ -223,16 +223,21 @@ func (o *outbox) wake() {
 	}
 }
 
+// msgCost is what one queued message costs beyond its bytes (its slice header
+// and frame), so a flood of empty messages fills the outbox too.
+const msgCost = 64
+
 // push queues p; false when the queue would pass its limit.
 func (o *outbox) push(p []byte) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.n+len(p) > o.limit {
-		o.n += len(p)
+	cost := len(p) + msgCost
+	if o.n+cost > o.limit {
+		o.n += cost
 		return false
 	}
 	o.q = append(o.q, p)
-	o.n += len(p)
+	o.n += cost
 	o.wake()
 	return true
 }
@@ -254,7 +259,7 @@ func (o *outbox) pop() (p []byte, ok, drained bool) {
 	}
 	p, o.q[0] = o.q[0], nil
 	o.q = o.q[1:]
-	o.n -= len(p)
+	o.n -= len(p) + msgCost
 	return p, true, false
 }
 
@@ -313,8 +318,8 @@ func (g *Registry) Len() int {
 	return len(g.conns)
 }
 
-// Close refuses new sockets, closes every open one with 1001 and waits until
-// each has ended or ctx ends.
+// Close refuses new sockets, starts closing every open one with 1001 at once and
+// waits until each has ended or ctx ends; it never waits on a peer past ctx.
 func (g *Registry) Close(ctx context.Context) error {
 	g.mu.Lock()
 	g.closed = true

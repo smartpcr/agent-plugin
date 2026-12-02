@@ -260,7 +260,9 @@ func (c *Conn) finish() {
 }
 
 // shut is the Registry's close: a running socket's Run ends with ErrHostClosing,
-// any other closes now.
+// any other starts its 1001 close handshake in the background, so a peer that
+// never answers holds neither the caller nor the other sockets (the library
+// bounds the handshake itself).
 func (c *Conn) shut() {
 	c.mu.Lock()
 	running, finished := c.running, c.finished
@@ -270,8 +272,10 @@ func (c *Conn) shut() {
 	}
 	c.mu.Unlock()
 	if !running && !finished {
-		_ = c.ws.Close(websocket.StatusGoingAway, "host closing")
-		c.finish()
+		go func() {
+			_ = c.ws.Close(websocket.StatusGoingAway, "host closing")
+			c.finish()
+		}()
 	}
 }
 

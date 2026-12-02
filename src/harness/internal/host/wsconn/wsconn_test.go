@@ -317,3 +317,76 @@ func TestCompressionOffAndDialThroughProxy(t *testing.T) {
 		t.Fatalf("the proxy saw %q, want the absolute target", got)
 	}
 }
+
+// TestEmptyMessagesFillTheOutbox: an empty message costs outbox room too, so a
+// producer flooding a peer that never reads with empty output is closed 1013
+// instead of queueing without bound.
+func TestEmptyMessagesFillTheOutbox(t *testing.T) {
+	o := newOutbox(4096)
+	n := 0
+	for o.push(nil) {
+		n++
+		if n > 4096 {
+			t.Fatal("the outbox took more than 4096 empty messages under a 4096-byte limit")
+		}
+	}
+	if want := 4096 / msgCost; n != want {
+		t.Fatalf("queued %d empty messages, want %d", n, want)
+	}
+
+	var conn atomic.Pointer[Conn]
+	f := newFixture(t, Limits{OutboxBytes: 4096, WriteTimeout: 10 * time.Second}, func(ctx context.Context, c *Conn) error {
+		conn.Store(c)
+		down := make(chan []byte)
+		ended := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case down <- []byte{}:
+				case <-ended:
+					return
+				}
+			}
+		}()
+		err := c.Run(ctx, nil, down)
+		close(ended)
+		return err
+	})
+	f.dial(t, DialOptions{}) // never reads
+	if err := f.end(t); !errors.Is(err, ErrOutboxFull) {
+		t.Fatalf("Run: %v, want ErrOutboxFull", err)
+	}
+	if p := conn.Load().peak.Load(); p > 4096 {
+		t.Fatalf("outbox peak %d, over the 4096 limit", p)
+	}
+}
+
+// TestRegistryCloseHonoursItsContext: sockets accepted but not run, whose peers
+// never answer the close handshake, hold Registry.Close no longer than its
+// context, and are closed together rather than one after another.
+func TestRegistryCloseHonoursItsContext(t *testing.T) {
+	f := newFixture(t, Limits{}, func(_ context.Context, c *Conn) error {
+		<-c.Done()
+		return nil
+	})
+	for range 3 {
+		f.dial(t, DialOptions{}) // never reads, so never answers the close
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for f.reg.Len() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := f.reg.Len(); n != 3 {
+		t.Fatalf("open sockets: %d, want 3", n)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := f.reg.Close(ctx)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Close took %v under a 200ms context (err %v)", d, err)
+	}
+	if err == nil {
+		t.Fatal("Close reported every socket ended while their handshakes were still waiting")
+	}
+}

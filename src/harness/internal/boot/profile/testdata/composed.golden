@@ -378,6 +378,14 @@
     "name": "host.routes.workspaces"
   },
   {
+    "id": "host.routes.jobs",
+    "name": "host.routes.jobs"
+  },
+  {
+    "id": "host.routes.settings",
+    "name": "host.routes.settings"
+  },
+  {
     "id": "host.inventory",
     "name": "host.inventory"
   }

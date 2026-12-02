@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -54,6 +55,15 @@ func (s *State) startReload(ctx context.Context) {
 	svc.OnRejected(func(err error) { s.note("dsh: %v\n", err) })
 	s.Config = svc
 	s.reloads.Store(svc)
+	var cat config.Catalog
+	if s.catalog != nil {
+		cat = s.catalog
+	}
+	if s.root != nil {
+		if _, err := settings.Key.Provide(s.root, settings.New(svc, cat)); err != nil {
+			s.note("dsh: settings form off: %v\n", err)
+		}
+	}
 	wctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)

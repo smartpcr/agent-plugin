@@ -124,6 +124,14 @@
     # The workspace, archive and directory routes (C64, DH-D-API-6).
     - id: host.routes.workspaces
       name: host.routes.workspaces
+    # Background-job watch and stop routes (DH-D-API-7); they read the tree's
+    # job registry per request and answer 503 while none is composed.
+    - id: host.routes.jobs
+      name: host.routes.jobs
+    # Settings and credential routes with If-Match version preconditions
+    # (DH-D-API-7); the settings form exists only while reload is on.
+    - id: host.routes.settings
+      name: host.routes.settings
     # The component inventory (C69, DH-D-HOST-10): the composed components and the
     # routes, regions and sources each holds, re-listed on every swap. Plugin rows
     # read "not available yet" until EXT-4 (H-9).

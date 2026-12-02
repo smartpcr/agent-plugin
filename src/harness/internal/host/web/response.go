@@ -111,6 +111,9 @@ type Problem struct {
 	Reason string `json:"reason,omitempty"`
 	// RequestID ties the answer to the log line of the request.
 	RequestID string `json:"requestId,omitempty"`
+	// Version is the current version of what a settings/conflict refused to write,
+	// so the client re-reads or retries against it; never a value.
+	Version string `json:"version,omitempty"`
 	// RetryAfter is the Retry-After seconds of a 429 or 503; 0 sends none.
 	RetryAfter int `json:"retryAfter,omitempty"`
 	// OOB is written after an htmx answer's notice and swapped by its own
@@ -131,11 +134,14 @@ const (
 	CodeQuestionUnknown = "question/unknown"
 	CodeReplyQueued     = "question/reply-queued"
 	CodeQuestionInvalid = "question/invalid"
+	// CodeSettingsConflict is a settings or credential write made against a version
+	// that is no longer current; the answer carries the current one in Version.
+	CodeSettingsConflict = "settings/conflict"
 )
 
 // Codes is the closed set a Problem's Code is drawn from.
 var Codes = []string{CodeBadRequest, CodeForgery, CodeInternal, CodeDenied, CodeNoPolicy,
-	CodeWriterHeld, CodeDuplicate, CodeQuestionUnknown, CodeReplyQueued, CodeQuestionInvalid}
+	CodeWriterHeld, CodeDuplicate, CodeQuestionUnknown, CodeReplyQueued, CodeQuestionInvalid, CodeSettingsConflict}
 
 // The catalogue keys of host/web's own Problem details. ui/msg declares each as
 // a msg.Key; this package may not import it (rule 6), so it names them here.
@@ -264,16 +270,17 @@ type problemView struct {
 // §5.3 error mapping): web/bad-request is 400, or 413 and 422 for form limits and
 // schema; agent/duplicate-message answers the first receipt and is never an error.
 var codeStatus = map[string][]int{
-	CodeBadRequest:      {http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
-	CodeForgery:         {http.StatusForbidden},
-	CodeInternal:        {http.StatusInternalServerError},
-	CodeDenied:          {http.StatusForbidden},
-	CodeNoPolicy:        {http.StatusForbidden},
-	CodeWriterHeld:      {http.StatusConflict},
-	CodeDuplicate:       {},
-	CodeQuestionUnknown: {http.StatusNotFound},
-	CodeReplyQueued:     {http.StatusConflict},
-	CodeQuestionInvalid: {http.StatusUnprocessableEntity},
+	CodeBadRequest:       {http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+	CodeForgery:          {http.StatusForbidden},
+	CodeInternal:         {http.StatusInternalServerError},
+	CodeDenied:           {http.StatusForbidden},
+	CodeNoPolicy:         {http.StatusForbidden},
+	CodeWriterHeld:       {http.StatusConflict},
+	CodeDuplicate:        {},
+	CodeQuestionUnknown:  {http.StatusNotFound},
+	CodeReplyQueued:      {http.StatusConflict},
+	CodeQuestionInvalid:  {http.StatusUnprocessableEntity},
+	CodeSettingsConflict: {http.StatusConflict},
 }
 
 // bareStatus are the statuses a Problem may carry with no code: admission's 401
