@@ -35,6 +35,9 @@ type Deps struct {
 	Secrets func() (*secret.Store, bool)
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
+	// Changed wakes the open forms after a write these routes applied; nil
+	// leaves them to their next comparison.
+	Changed func()
 }
 
 type (
@@ -110,6 +113,9 @@ func (h handlers) get(rq *web.Request) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
+	// The tab keeps the form current on its stream (live.go); a request with no
+	// tab still gets its answer.
+	_ = rq.Tab().Watch(Topic, Layer)
 	return answerJSON(LayerView{Layer: Layer, Version: desc.Revision, Pending: desc.Pending, Entries: desc.Entries})
 }
 
@@ -144,6 +150,9 @@ func (h handlers) apply(rq *web.Request, id, path string, value json.RawMessage)
 	res := f.Apply(rq.Context(), version, id, path, value)
 	switch res.Status {
 	case form.Applied:
+		if h.d.Changed != nil {
+			h.d.Changed()
+		}
 		return answerJSON(map[string]string{"layer": Layer, "version": res.Revision})
 	case form.Stale:
 		current := ""

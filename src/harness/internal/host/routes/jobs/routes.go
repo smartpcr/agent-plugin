@@ -1,7 +1,8 @@
 // Package jobs is the job half of C150's DH-D-API-7 (architecture.md §5.2): a
 // person watches background jobs (the roster, one job's output read from an
 // absolute byte offset) and stops one with a reason, over area A13's registry
-// (delegate/jobs). A principal caller reaches every job; ?session= narrows the
+// (delegate/jobs); the roster and an output tail stay current on the page's
+// stream as the interests jobs and job-output (live.go). A principal caller reaches every job; ?session= narrows the
 // roster to what that session's agent sees. It imports no other route package
 // (archtest rule 7).
 package jobs
@@ -99,10 +100,11 @@ func query(rq *web.Request) url.Values { u := rq.URL(); return u.Query() }
 func caller() jobreg.Caller { return jobreg.Caller{Principal: true} }
 
 func (h handlers) list(rq *web.Request, reg jobreg.Registry) web.Response {
-	c := caller()
+	c, key := caller(), AllJobs
 	if sid := query(rq).Get("session"); sid != "" {
-		c = jobreg.Caller{Session: session.ID(sid)}
+		c, key = jobreg.Caller{Session: session.ID(sid)}, sid
 	}
+	watch(rq, TopicRoster, key)
 	views := reg.List(c)
 	out := make([]View, 0, len(views))
 	for _, v := range views {
@@ -127,6 +129,7 @@ func (h handlers) get(rq *web.Request, reg jobreg.Registry) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
+	watch(rq, TopicOutput, string(id))
 	return answerJSON(struct {
 		Job    View   `json:"job"`
 		Output Output `json:"output"`
@@ -150,6 +153,13 @@ func (h handlers) cancel(rq *web.Request, reg jobreg.Registry) web.Response {
 		Job            View `json:"job"`
 		AlreadySettled bool `json:"alreadySettled,omitempty"`
 	}{viewOf(k.View), k.AlreadySettled})
+}
+
+// watch registers the tab's interest in what the route drew, so its stream
+// keeps the region current (api.md §6.2). A request with no tab (an API client)
+// or a tab at its interest cap still gets its answer, only not the updates.
+func watch(rq *web.Request, topic, key string) {
+	_ = rq.Tab().Watch(topic, key)
 }
 
 func (h handlers) fail(rq *web.Request, err error) web.Response {

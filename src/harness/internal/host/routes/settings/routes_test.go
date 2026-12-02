@@ -46,6 +46,15 @@ type probeConfig struct {
 
 func newForm(t *testing.T) *form.Service {
 	t.Helper()
+	f, _, _ := newFormConfig(t)
+	return f
+}
+
+// newFormConfig is the form over a probe profile, its configuration service and
+// the user layer's file, which a test edits to change the configuration from
+// outside the routes.
+func newFormConfig(t *testing.T) (*form.Service, *config.Service, string) {
+	t.Helper()
 	component := cordis.Define("x.probe", func(*cordis.Context, probeConfig) error { return nil })
 	cat, err := catalog.Build([]catalog.Item{{Name: "x.probe", Component: component, Config: reflect.TypeFor[probeConfig]()}})
 	if err != nil {
@@ -53,14 +62,15 @@ func newForm(t *testing.T) *form.Service {
 	}
 	home := temphome.Dir(t)
 	def := profile.Definition{Name: "probe"}
-	temphome.Write(t, profile.LayerPath(home, def.Name), "- insert:\n    - id: probe\n      name: x.probe\n      config:\n        level: info\n")
+	layer := profile.LayerPath(home, def.Name)
+	temphome.Write(t, layer, "- insert:\n    - id: probe\n      name: x.probe\n      config:\n        level: info\n")
 	cs, err := config.NewService(config.ServiceOptions{Catalog: cat, Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
 		return profile.Stack(def, profile.Sources{Home: home, Read: profile.ReadFile(read)})
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return form.New(cs, cat)
+	return form.New(cs, cat), cs, layer
 }
 
 // newSecrets is a store over a private home's secrets directory.
