@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
@@ -212,5 +214,58 @@ func TestBodies(t *testing.T) {
 	}
 	if _, err := fetch("/big"); herr.Kind(err) != httpfetch.ReasonTooLarge {
 		t.Errorf("a declared length over the bound = %v, want %s", err, httpfetch.ReasonTooLarge)
+	}
+}
+
+// The production permit source is the sharing gate's per-origin web-fetch kind:
+// on by default, and the off-switch ends a fetch in flight and refuses the next
+// one before it reaches the server (C132, M4-C-13).
+func TestGatePermitsHonourTheOffSwitch(t *testing.T) {
+	started := make(chan struct{}, 1)
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		started <- struct{}{}
+		<-r.Context().Done()
+	})
+	rec := egresstest.New(t, srv.URL)
+	gate := sharing.New(sharing.Config{}, nil)
+	p, err := httpfetch.New(httpfetch.Config{}, httpfetch.Options{
+		Egress: rec.Service(), Resolver: rec.Resolver(), Loopback: true, Permits: httpfetch.GatePermits(gate),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Fetch(context.Background(), web.FetchRequest{URL: srv.URL + "/slow"})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the fetch ended before the server answered: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fetch never reached the server")
+	}
+	gate.SetOff(true)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the fetch in flight succeeded after the off-switch")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fetch in flight outlived the off-switch")
+	}
+	if n := gate.Live(); n != 0 {
+		t.Errorf("%d permits live after the fetch ended", n)
+	}
+	if _, err := p.Fetch(context.Background(), web.FetchRequest{URL: srv.URL + "/next"}); herr.Kind(err) != sharing.ReasonOff {
+		t.Fatalf("Fetch under the off-switch = %v, want %s", err, sharing.ReasonOff)
+	}
+	if n := srv.hits.Load(); n != 1 {
+		t.Errorf("the server saw %d requests, want 1", n)
 	}
 }

@@ -40,6 +40,11 @@ const presetName = "agent.preset"
 // sharingName is the catalogue name of the sharing gate's entry (sharing.Name).
 const sharingName = sharing.Name
 
+// perOriginSenders names, per per-origin sharing kind (sharing.PerOrigin), the
+// component that sends it. Such a kind needs no endpoint and is on by default, so
+// it is in a tree's egress set only when the tree mounts its sender (C132).
+var perOriginSenders = map[sharing.Kind]string{sharing.WebFetch: "web.fetch.http"}
+
 // OptionalItem is one row of the optional list.
 type OptionalItem struct {
 	// Name is the catalogue name of the component.
@@ -247,8 +252,21 @@ func Coverage(catalogue []string) error {
 // entry, or one under a disabled group, configures nothing; a tree with no enabled
 // host.sharing entry leaves the gate at its default, every kind off. The
 // environment is not read: DSH_SHARING_OFF only shrinks the set. A config that
-// does not decode strictly (an expression included) is ReasonBadSharing.
+// does not decode strictly (an expression included) is ReasonBadSharing. A
+// per-origin kind (web-fetch) is listed only when the tree mounts, enabled, the
+// component that sends it (perOriginSenders).
 func Egress(tree []loader.EntryOptions) ([]sharing.Status, error) {
+	mounted := map[string]bool{}
+	var names func([]loader.EntryOptions)
+	names = func(entries []loader.EntryOptions) {
+		for _, e := range entries {
+			if !e.Disabled {
+				mounted[e.Name] = true
+				names(e.Children)
+			}
+		}
+	}
+	names(tree)
 	var out []sharing.Status
 	var walk func([]loader.EntryOptions) error
 	walk = func(entries []loader.EntryOptions) error {
@@ -266,6 +284,9 @@ func Egress(tree []loader.EntryOptions) ([]sharing.Status, error) {
 					}
 				}
 				for _, st := range sharing.New(cfg, nil).Senders() {
+					if sender, ok := perOriginSenders[st.Kind]; ok && !mounted[sender] {
+						continue
+					}
 					if st.State == sharing.StateOn {
 						out = append(out, st)
 					}

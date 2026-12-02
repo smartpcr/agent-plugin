@@ -34,6 +34,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -41,8 +42,9 @@ import (
 // ProviderID is the provider's registry value.
 const ProviderID = "http"
 
-// PermitKind is the egress data kind of a fetch.
-const PermitKind = "web-fetch"
+// PermitKind is the egress data kind of a fetch: the sharing gate's per-origin
+// web-fetch kind.
+const PermitKind = string(sharing.WebFetch)
 
 // Outcome codes of the provider.
 const (
@@ -75,6 +77,20 @@ type Config struct {
 // Permits hands out the egress permit for one fetch whose first request goes to
 // origin ("https://example.com"), and the function that releases it.
 type Permits func(ctx context.Context, origin string) (egress.Permit, func(), error)
+
+// GatePermits is the production permit source: a per-origin web-fetch permit from
+// the sharing gate, owned by the fetch's context. The kind is on by default; its
+// setting or the off-switch refuses the fetch, and withdraws the permit of a
+// fetch in flight, which ends it.
+func GatePermits(g *sharing.Gate) Permits {
+	return func(ctx context.Context, origin string) (egress.Permit, func(), error) {
+		p, err := g.PermitTo(ctx, sharing.WebFetch, origin)
+		if err != nil {
+			return nil, nil, err
+		}
+		return p, p.Release, nil
+	}
+}
 
 // Options are what the provider is built over.
 type Options struct {

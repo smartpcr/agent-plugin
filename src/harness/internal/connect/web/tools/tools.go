@@ -43,8 +43,10 @@ const ReasonNoAttachments herr.Reason = "web/unsupported-content"
 
 // SearchIn is web_search's arguments.
 type SearchIn struct {
-	// Queries are 1 to MaxQueries search queries, run concurrently.
-	Queries []string `json:"queries" dsh:"required"`
+	// Queries are 1 to MaxQueries search queries, one per line, run
+	// concurrently. (A string, not an array: the model-facing schema admits one
+	// type name per field, and a Go slice derives a nullable array.)
+	Queries string `json:"queries" dsh:"required,min=1"`
 	// Region is an optional country code; the result says whether it was applied.
 	Region string `json:"region,omitempty"`
 }
@@ -81,7 +83,7 @@ func (s *Set) Declarations() []*tools.Declaration {
 	return []*tools.Declaration{
 		tools.Define(tools.Spec[SearchIn, string]{
 			Name: SearchName, When: when(web.KindSearch), Effects: []tools.Effect{tools.EffectNetwork},
-			Description: fmt.Sprintf("Search the web. Give 1 to %d queries; they run together and their sources are listed per query. "+
+			Description: fmt.Sprintf("Search the web. Give 1 to %d queries, one per line; they run together and their sources are listed per query. "+
 				"An optional region (a country code) narrows the results where the backend supports it.", MaxQueries),
 			Overlap: func(SearchIn) tools.Overlap { return tools.Free },
 			Run:     s.Search,
@@ -96,18 +98,26 @@ func (s *Set) Declarations() []*tools.Declaration {
 	}
 }
 
+// route is the step's model route, the one the When condition checked, so a
+// call selects the provider its disclosure was decided on.
+func route(run tools.Run) string {
+	t, _ := run.Target()
+	return string(t.Model.Route)
+}
+
 // Search runs every query concurrently and lists what succeeded, with a line per
 // failed query; when every query fails the call fails with the first error.
-func (s *Set) Search(ctx context.Context, in SearchIn, _ tools.Run) (string, error) {
-	if n := len(in.Queries); n == 0 || n > MaxQueries {
+func (s *Set) Search(ctx context.Context, in SearchIn, run tools.Run) (string, error) {
+	queries := SplitQueries(in.Queries)
+	if n := len(queries); n == 0 || n > MaxQueries {
 		return "", herr.Newf(herr.Reason(tools.CodeInvalidArguments), "web_search takes 1 to %d queries, not %d", MaxQueries, n)
 	}
-	results := make([]web.SearchResult, len(in.Queries))
-	errs := make([]error, len(in.Queries))
+	results := make([]web.SearchResult, len(queries))
+	errs := make([]error, len(queries))
 	var wg sync.WaitGroup
-	for i, q := range in.Queries {
+	for i, q := range queries {
 		wg.Go(func() {
-			results[i], errs[i] = s.svc.Search(ctx, web.SearchRequest{Query: q, Region: in.Region})
+			results[i], errs[i] = s.svc.Search(ctx, web.SearchRequest{Route: route(run), Query: q, Region: in.Region})
 		})
 	}
 	wg.Wait()
@@ -120,7 +130,18 @@ func (s *Set) Search(ctx context.Context, in SearchIn, _ tools.Run) (string, err
 	if failed == len(errs) {
 		return "", errs[0]
 	}
-	return RenderSearch(in.Queries, results, errs), nil
+	return RenderSearch(queries, results, errs), nil
+}
+
+// SplitQueries is the non-blank lines of a queries argument, trimmed.
+func SplitQueries(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		if q := strings.TrimSpace(line); q != "" {
+			out = append(out, q)
+		}
+	}
+	return out
 }
 
 // RenderSearch is the result text of one web_search call: per query its
@@ -155,8 +176,8 @@ func RenderSearch(queries []string, results []web.SearchResult, errs []error) st
 // Fetch retrieves in.URL through the selected provider. The address guard and
 // redirect rules run in the provider before any byte is read, so a PDF is stored
 // only after they passed.
-func (s *Set) Fetch(ctx context.Context, in FetchIn, _ tools.Run) (string, error) {
-	r, err := s.svc.Fetch(ctx, web.FetchRequest{URL: in.URL})
+func (s *Set) Fetch(ctx context.Context, in FetchIn, run tools.Run) (string, error) {
+	r, err := s.svc.Fetch(ctx, web.FetchRequest{Route: route(run), URL: in.URL})
 	if err != nil {
 		return "", err
 	}

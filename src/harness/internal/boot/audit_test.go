@@ -75,7 +75,7 @@ func TestRunPrintsKindsLine(t *testing.T) {
 	app.Stop(launch.Completed, 0)
 	<-done
 	got := stderr.String()
-	want := "dsh: audit: outbound permits: none\ndsh: audit: outbound kinds: model-request=off, "
+	want := "dsh: audit: outbound permits: 1: web-fetch\ndsh: audit: outbound kinds: model-request=off, "
 	if !strings.Contains(got, want) || strings.Count(got, "outbound kinds") != 1 {
 		t.Fatalf("stderr = %q, want %q once", got, want)
 	}
@@ -108,19 +108,19 @@ func bootKinds(t *testing.T, layer string, environ ...string) string {
 }
 
 // The sharing settings are composed configuration: the admin bundle's host.sharing
-// entry is every kind off; a layer that turns feedback on is listed on through the
-// real boot path, and the off-switch -- the layer's sharing.off or DSH_SHARING_OFF
-// in the launch environment -- overrides it.
+// entry is every kind off but the per-origin web fetch; a layer that turns feedback
+// on is listed on through the real boot path, and the off-switch -- the layer's
+// sharing.off or DSH_SHARING_OFF in the launch environment -- overrides both.
 //
 //dsh:test DH-T-HOST-18
 func TestComposedSharingSettingsReachTheAudit(t *testing.T) {
 	const optIn = "- id: sharing\n  merge:\n    kinds:\n      feedback:\n        enabled: true\n        endpoint: https://feedback.example\n"
-	if line := bootKinds(t, "[]\n"); strings.Contains(line, "=on") || strings.Contains(line, "off-switch") {
-		t.Fatalf("default boot: %q, want every kind off", line)
+	if line := bootKinds(t, "[]\n"); !strings.Contains(line, "web-fetch=on") || strings.Count(line, "=on") != 1 || strings.Contains(line, "off-switch") {
+		t.Fatalf("default boot: %q, want every kind off but web-fetch", line)
 	}
 	line := bootKinds(t, optIn)
-	if !strings.Contains(line, "feedback=on") || !strings.Contains(line, "model-request=off") || strings.Count(line, "=on") != 1 {
-		t.Fatalf("opt-in: %q, want feedback on and every other kind off", line)
+	if !strings.Contains(line, "feedback=on") || !strings.Contains(line, "web-fetch=on") || !strings.Contains(line, "model-request=off") || strings.Count(line, "=on") != 2 {
+		t.Fatalf("opt-in: %q, want feedback and web-fetch on and every other kind off", line)
 	}
 	line = bootKinds(t, optIn+"- id: sharing\n  merge:\n    off: true\n")
 	if !strings.Contains(line, "(off-switch set): ") || strings.Contains(line, "=on") {

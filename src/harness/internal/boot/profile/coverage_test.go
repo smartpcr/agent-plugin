@@ -288,4 +288,21 @@ func TestDefaultProfilesSendNothing(t *testing.T) {
 	if _, err := Egress(bad); herr.Kind(err) != ReasonBadSharing {
 		t.Fatalf("bad config: err = %v, want %s", err, ReasonBadSharing)
 	}
+
+	// The per-origin web fetch is on by default, so it is in the set as soon as
+	// the tree mounts its sender, and out of it when its setting turns it off.
+	gate := loader.EntryOptions{ID: "sharing", Name: sharing.Name, Config: json.RawMessage(`{}`)}
+	fetch := loader.EntryOptions{ID: "fetch", Name: perOriginSenders[sharing.WebFetch]}
+	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 1 || got[0].Kind != sharing.WebFetch {
+		t.Fatalf("web fetch mounted: %+v, %v; want only %s", got, err, sharing.WebFetch)
+	}
+	fetch.Disabled = true
+	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
+		t.Fatalf("web fetch disabled: %+v, %v; want empty", got, err)
+	}
+	fetch.Disabled = false
+	gate.Config = json.RawMessage(`{"kinds":{"web-fetch":{"enabled":false}}}`)
+	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
+		t.Fatalf("web fetch turned off: %+v, %v; want empty", got, err)
+	}
 }
