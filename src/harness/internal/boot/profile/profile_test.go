@@ -102,7 +102,7 @@ func TestStackOrderAndOneWritableLayer(t *testing.T) {
 	}
 
 	tree, index, issues := loader.Compose(layers)
-	if _, problems := pendingIssues(issues, tree); len(problems) > 0 {
+	if _, problems := pendingIssues(issues, map[string]bool{}); len(problems) > 0 {
 		t.Fatalf("compose: %v", problems)
 	}
 	if owner, _ := index.Owner("logging", "config.level"); owner != "overlay:1" {

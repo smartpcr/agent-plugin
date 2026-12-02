@@ -5,7 +5,13 @@
 // every parameter and result type of protocol.Methods also derives without error
 // through internal/schema (schema.ForType), the package every other harness surface
 // uses. The SDK spec names this file at DH-S-15.
+//
+// It also renders the committed schema file to the Markdown protocol reference and
+// the TypeScript client (doc.go, tsgen.go, DH-D-SDK-10); go generate rewrites both
+// and TestGeneratedFilesMatchTheSchema holds them equal to what the file renders.
 package protoschema
+
+//go:generate go run ./cmd/genref ../../../../..
 
 import (
 	"errors"

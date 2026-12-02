@@ -24,6 +24,12 @@ import (
 // catalogue with one image route and one text route.
 func imageRig(t *testing.T) (*rig, *attachments.Store) {
 	t.Helper()
+	return imageRigWith(t, fstools.Config{})
+}
+
+// imageRigWith is imageRig with fs.tools configured as cfg.
+func imageRigWith(t *testing.T, cfg fstools.Config) (*rig, *attachments.Store) {
+	t.Helper()
 	l := home.New(t.TempDir())
 	if err := home.Ensure(l); err != nil {
 		t.Fatal(err)
@@ -43,7 +49,7 @@ func imageRig(t *testing.T) (*rig, *attachments.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRigWith(t, rigOptions{component: true, provide: func(root *cordis.Context) {
+	r := newRigWith(t, rigOptions{component: true, cfg: cfg, provide: func(root *cordis.Context) {
 		if _, err := attachments.Key.Provide(root, att); err != nil {
 			t.Fatal(err)
 		}
@@ -136,6 +142,22 @@ func TestReadImageNeedsTheAttachmentStore(t *testing.T) {
 		if e.Name == fstools.ReadImageName {
 			t.Fatal("read_image is registered without an attachment store")
 		}
+	}
+}
+
+// tools limits the registered tools to those it names (the minimal preset's
+// read_image only); a name fs.tools has no tool for refuses the load.
+func TestToolsAllowlist(t *testing.T) {
+	r, _ := imageRigWith(t, fstools.Config{Tools: []string{fstools.ReadImageName}})
+	var names []string
+	for _, e := range r.svc.Catalogue() {
+		names = append(names, e.Name)
+	}
+	if len(names) != 1 || names[0] != fstools.ReadImageName {
+		t.Fatalf("registered tools = %v; want only %s", names, fstools.ReadImageName)
+	}
+	if _, err := fstools.Declarations(nil, nil, fstools.Config{Tools: []string{"bash"}}); err == nil || !strings.Contains(err.Error(), `"bash"`) {
+		t.Fatalf("tools naming bash = %v; want an unknown-name error", err)
 	}
 }
 

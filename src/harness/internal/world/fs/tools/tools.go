@@ -29,9 +29,11 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -79,6 +81,11 @@ type Config struct {
 	// ReadImage registers read_image while the attachment store
 	// (attachments.Key) is mounted; nil is true (DH-D-FS-7).
 	ReadImage *bool `json:"readImage,omitempty"`
+	// Tools, when not empty, are the only tools registered, by model-facing name
+	// (read, write, edit, apply_patch, glob, grep, read_image); the switches
+	// above still apply. A preset's small capability set uses it, as minimal's
+	// read_image only (bundle-preset.md §6.2). An unknown name is an error.
+	Tools []string `json:"tools,omitempty"`
 	// ReadLimit is the most lines one read returns.
 	ReadLimit int `json:"readLimit,omitempty"`
 	// ReadMaxLineLength is the most characters of one line a read shows.
@@ -132,27 +139,52 @@ type files struct {
 // Declarations are the enabled tools over o; store may be nil (read then has
 // no spill reference to offer).
 func Declarations(o *ops.Service, store spill.Store, cfg Config) ([]*htools.Declaration, error) {
+	if err := cfg.checkTools(); err != nil {
+		return nil, err
+	}
 	if o == nil {
 		return nil, errors.New("fs.tools: the operation service is required")
 	}
 	f := &files{ops: o, spill: store, cfg: cfg.normalized()}
-	ds := []*htools.Declaration{f.read(), f.write(), f.edit()}
+	all := []*htools.Declaration{f.read(), f.write(), f.edit()}
 	if cfg.ApplyPatch == nil || *cfg.ApplyPatch {
-		ds = append(ds, f.applyPatch())
+		all = append(all, f.applyPatch())
 	}
-	ds = append(ds, f.glob(), f.grep())
-	for _, d := range ds {
+	all = append(all, f.glob(), f.grep())
+	var ds []*htools.Declaration
+	for _, d := range all {
 		if err := d.Err(); err != nil {
 			return nil, err
+		}
+		if cfg.allows(d.Name()) {
+			ds = append(ds, d)
 		}
 	}
 	return ds, nil
 }
 
-// Mount registers the enabled tools in svc for ctx's scope.
+// toolNames are the names Config.Tools may list.
+var toolNames = []string{ReadName, WriteName, EditName, ApplyPatchName, GlobName, GrepName, ReadImageName}
+
+func (c Config) checkTools() error {
+	for _, n := range c.Tools {
+		if !slices.Contains(toolNames, n) {
+			return fmt.Errorf("fs.tools: tools names %q, not one of %s", n, strings.Join(toolNames, ", "))
+		}
+	}
+	return nil
+}
+
+// allows reports whether Tools lets the tool named name be registered.
+func (c Config) allows(name string) bool {
+	return len(c.Tools) == 0 || slices.Contains(c.Tools, name)
+}
+
+// Mount registers the enabled tools in svc for ctx's scope; with none enabled
+// (Tools naming read_image only) it registers nothing and returns nil.
 func Mount(ctx *cordis.Context, svc htools.Service, o *ops.Service, store spill.Store, cfg Config) (*cordis.EffectHandle, error) {
 	ds, err := Declarations(o, store, cfg)
-	if err != nil {
+	if err != nil || len(ds) == 0 {
 		return nil, err
 	}
 	return svc.RegisterSet(ctx, ds)
@@ -177,7 +209,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err = Mount(ctx, svc, o, store, cfg); err != nil {
 		return err
 	}
-	if att, ok := attachments.Key.Lookup(ctx); ok && (cfg.ReadImage == nil || *cfg.ReadImage) {
+	if att, ok := attachments.Key.Lookup(ctx); ok && (cfg.ReadImage == nil || *cfg.ReadImage) && cfg.allows(ReadImageName) {
 		cat := func() *llm.Catalogue { c, _ := llm.CatalogueKey.Lookup(ctx); return c }
 		if _, err = svc.Register(ctx, ReadImage(o, Images{Store: att, Catalogue: cat})); err != nil {
 			return err
