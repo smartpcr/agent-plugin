@@ -2,6 +2,7 @@ package subagent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -59,6 +60,44 @@ type Spec struct {
 	// TimeLimit, when positive, bounds the run: once it passes, a run still
 	// unsettled is stopped with cause budget and settles aborted (S2).
 	TimeLimit time.Duration
+	// OutputSchema, when set, is a JSON Schema the final answer, one JSON
+	// value of any root, must satisfy (DH-ADR-SUBAGENT-9). The manager checks
+	// it at S3; a child that answers outside it is sent one repair message,
+	// and an answer still invalid settles StopError.
+	OutputSchema json.RawMessage
+}
+
+// Capabilities are the start-time facts a provider declares
+// (DH-ADR-SUBAGENT-5). A request that needs one the provider lacks is refused
+// at A1 with CodeUnsupported, never silently reduced.
+type Capabilities struct {
+	// Continuable: the child keeps a durable session a later run resumes.
+	Continuable bool
+	// InheritsContext: the child begins with its creator's conversation.
+	InheritsContext bool
+	// Preset: the child can be composed from Spec.Preset.
+	Preset bool
+	// ModelOptions: the child takes Spec.Model.
+	ModelOptions bool
+	// CanAsk: the child can ask a person through its creator's answerer.
+	CanAsk bool
+}
+
+// Capable is a provider that declares its Capabilities. A Preparer that does
+// not is in-process and has them all, as does the nil (spawn) provider.
+type Capable interface {
+	Capabilities() Capabilities
+}
+
+// lacks names the first capability s needs that c does not have, "" for none.
+func (c Capabilities) lacks(s Spec) string {
+	switch {
+	case s.Preset != "" && !c.Preset:
+		return "preset"
+	case s.Model != nil && !c.ModelOptions:
+		return "model options"
+	}
+	return ""
 }
 
 // PrepareRequest is what a provider prepares a child from.
@@ -232,6 +271,9 @@ const (
 	CodeSelfMessage    Code = "subagent/self-message"
 	CodeNotAncestor    Code = "subagent/not-ancestor"
 	CodeTargetInactive Code = "subagent/target-inactive"
+	// CodeUnsupported refuses at A1 a request the provider lacks the
+	// capability for; nothing of the child exists.
+	CodeUnsupported Code = "subagent/unsupported-capability"
 )
 
 // Error is a subagent error with a closed code.
@@ -274,6 +316,7 @@ var (
 	ErrSelfMessage    = &Error{Code: CodeSelfMessage}
 	ErrNotAncestor    = &Error{Code: CodeNotAncestor}
 	ErrTargetInactive = &Error{Code: CodeTargetInactive}
+	ErrUnsupported    = &Error{Code: CodeUnsupported}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

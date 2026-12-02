@@ -294,6 +294,34 @@ func TestReleaseRunsOnSettlementAndAtResume(t *testing.T) {
 	}
 }
 
+// A release that fails at the settlement (here a canceled read) is not lost
+// until a restart: the board's next read runs the derivation again.
+func TestAFailedReleaseIsRetriedAtTheNextRead(t *testing.T) {
+	e := newEnv(t)
+	v := e.update(t, asReviewer, Update{ID: e.create(t, asLead, "a").ID, Op: OpClaim, ExpectedRevision: 1})
+	b := NewBoard(e.sess, nil).ReleasingOnOwnerFailure()
+	must(b.List(bg, lead, asLead, Filter{}))
+	ds := []event.Draft{
+		must(subagent.StartedType.Draft(subagent.Started{Run: "r1", Child: reviewer, Name: "reviewer", Provider: "local", Kind: subagent.KindSpawn, Depth: 1})),
+		must(subagent.SettledType.Draft(subagent.Settled{Run: "r1", Child: reviewer, Stop: subagent.StopError})),
+	}
+	must(e.sess.RecordLogOnly(bg, lead, ds, session.LogOnlyOptions{}))
+	rd, done, err := e.sess.OpenRead(bg, lead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := must(subagent.ReadLedger(bg, rd))
+	done()
+	canceled, cancel := context.WithCancel(bg)
+	cancel()
+	if _, err := b.ReleaseFailedOwners(canceled, lead, l); err == nil {
+		t.Fatal("a release over a canceled context succeeded")
+	}
+	if got := must(b.Get(bg, lead, asLead, v.ID)); got.Owner != "" || got.Revision != v.Revision+1 {
+		t.Fatalf("after a failed release the next read = %+v, want it released", got)
+	}
+}
+
 // Scenario: a flush that fails after the append returns
 // team/persistence-unconfirmed naming the task and the revision it would
 // have; a task change wakes no agent (the root's turn index is unchanged).

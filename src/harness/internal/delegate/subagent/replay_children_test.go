@@ -28,7 +28,7 @@ func exportTo(t *testing.T, e *env, id session.ID, path string) {
 	t.Helper()
 	rd, done := must2(e.sess.OpenRead(bg, id))
 	defer done()
-	lines := []string{`{"dsh_export":1}`}
+	lines := []string{fmt.Sprintf(`{"dsh_export":1,"inherited":%d}`, rd.Header().InheritedCount)}
 	n := &fixture.Normalizer{}
 	for _, ev := range must(rd.Read(bg, 0, 0)) {
 		lines = append(lines, string(n.Normalize(must(json.Marshal(map[string]string{"type": ev.Type(), "data": ev.Raw()})))))
@@ -39,7 +39,7 @@ func exportTo(t *testing.T, e *env, id session.ID, path string) {
 
 // requests renders the canonical requests each session of the tree sent, in
 // tree order and attempt order, normalised: ids is each child's session id by
-// name, and runs and clock readings are tokens.
+// replay.ChildKey, and runs and clock readings are tokens.
 func requests(t *testing.T, ids map[string]session.ID, sent func(name string) []string) string {
 	t.Helper()
 	n := &fixture.Normalizer{Paths: map[string]string{}}
@@ -59,20 +59,34 @@ func requests(t *testing.T, ids map[string]session.ID, sent func(name string) []
 	return b.String()
 }
 
-// children maps the lead's children by ledger name to their session ids.
+// children maps the lead's children by replay.ChildKey, their start order in
+// its ledger, to their session ids.
 func children(t *testing.T, e *env) map[string]session.ID {
 	t.Helper()
 	rd, done := must2(e.sess.OpenRead(bg, "lead"))
 	defer done()
 	ids := map[string]session.ID{}
+	seen := map[session.ID]bool{}
 	for _, r := range must(subagent.ReadLedger(bg, rd)).Runs {
-		ids[r.Name] = r.Child
+		if !seen[r.Child] {
+			seen[r.Child] = true
+			ids[replay.ChildKey(len(seen))] = r.Child
+		}
 	}
 	return ids
 }
 
+// unnamed is name, or <id> for a child named by its own fresh session id.
+func unnamed(name string, child session.ID) string {
+	if name == string(child) {
+		return "<id>"
+	}
+	return name
+}
+
 // stream renders the tree of root as the golden compares it: each session,
-// the root first and then each child by ledger name, and its events by type,
+// the root first and then each child by ledger name and start order, and its
+// events by type,
 // with the model's text and tool calls and the runs' ends, free of ids and
 // times.
 func stream(t *testing.T, e *env, root session.ID) string {
@@ -89,13 +103,13 @@ func stream(t *testing.T, e *env, root session.ID) string {
 	for _, r := range l.Runs {
 		if !seen[r.Child] {
 			seen[r.Child] = true
-			tree = append(tree, member{r.Child, r.Name})
+			tree = append(tree, member{r.Child, fmt.Sprintf("%s#%d", unnamed(r.Name, r.Child), len(seen))})
 		}
 	}
 	var b strings.Builder
 	for _, m := range tree {
 		rd, done := must2(e.sess.OpenRead(bg, m.id))
-		for _, ev := range must(rd.Read(bg, 0, 0)) {
+		for _, ev := range must(rd.Read(bg, session.Offset(rd.Header().InheritedCount), 0)) {
 			fmt.Fprintf(&b, "%s %s", m.name, ev.Type())
 			switch ev.Type() {
 			case "assistant/message":
@@ -111,7 +125,7 @@ func stream(t *testing.T, e *env, root session.ID) string {
 				}
 			case subagent.StartedType.Name():
 				s := must(subagent.StartedType.As(ev))
-				fmt.Fprintf(&b, " name=%s kind=%s depth=%d", s.Name, s.Kind, s.Depth)
+				fmt.Fprintf(&b, " name=%s kind=%s depth=%d", unnamed(s.Name, s.Child), s.Kind, s.Depth)
 			case subagent.SettledType.Name():
 				s := must(subagent.SettledType.As(ev))
 				fmt.Fprintf(&b, " stop=%s output=%q", s.Stop, s.Output)
@@ -124,9 +138,10 @@ func stream(t *testing.T, e *env, root session.ID) string {
 }
 
 // Step 29.7 (H-10, DH-D-UTIL-7): llm.replay reads lineage. A root that
-// delegates to two children, rev and chk, is recorded with a scripted model
-// and exported, the root as session.jsonl and each child as
-// children/NAME.jsonl. A fresh composition with no model but llm.replay over
+// delegates to three children -- rev, a second rev once the first completed,
+// and one left unnamed (named by its fresh id) -- is recorded with a scripted
+// model and exported, the root as session.jsonl and each child, by its start
+// order, as children/child-N.jsonl. A fresh composition with no model but llm.replay over
 // that directory replays the tree keylessly: each attempt is served from the
 // script of the session that sent it, each session sends the requests it
 // sent when recorded (compared normalised, ids and runs as tokens), and the replayed event stream equals both the
@@ -136,7 +151,9 @@ func TestReplayOfASessionWithChildren(t *testing.T) {
 	model, _, _, rec, lead := teamComposition(t, team.Config{}, reviewer,
 		calls("c1", "subagent_reviewer", `{"description":"review","prompt":"review the diff","name":"rev","wait":true}`),
 		fakemodel.Answer("looks good"),
-		calls("c2", "subagent_reviewer", `{"description":"check","prompt":"check the tests","name":"chk","wait":true}`),
+		calls("c2", "subagent_reviewer", `{"description":"review again","prompt":"review the fix","name":"rev","wait":true}`),
+		fakemodel.Answer("fix is good"),
+		calls("c3", "subagent_reviewer", `{"description":"check","prompt":"check the tests","wait":true}`),
 		fakemodel.Answer("tests pass"),
 		fakemodel.Answer("done"))
 	if r := lead(); r.Stop != subagent.StopCompleted || r.Output != "done" {
@@ -147,18 +164,16 @@ func TestReplayOfASessionWithChildren(t *testing.T) {
 	rd, done := must2(rec.sess.OpenRead(bg, "lead"))
 	l := must(subagent.ReadLedger(bg, rd))
 	done()
-	if len(l.Runs) != 2 {
-		t.Fatalf("recorded ledger %+v", l.Runs)
+	recIDs := children(t, rec)
+	if len(l.Runs) != 3 || len(recIDs) != 3 || l.Runs[0].Name != l.Runs[1].Name {
+		t.Fatalf("recorded ledger %+v, want three children, two named rev", l.Runs)
 	}
-	for _, r := range l.Runs {
-		exportTo(t, rec, r.Child, filepath.Join(dir, replay.ChildrenDir, r.Name+".jsonl"))
+	byName := map[session.ID]string{"lead": "lead"}
+	for key, id := range recIDs {
+		exportTo(t, rec, id, filepath.Join(dir, replay.ChildrenDir, key+".jsonl"))
+		byName[id] = key
 	}
 	recorded := stream(t, rec, "lead")
-	recIDs := children(t, rec)
-	byName := map[session.ID]string{"lead": "lead"}
-	for name, id := range recIDs {
-		byName[id] = name
-	}
 	recSent := requests(t, recIDs, func(name string) (out []string) {
 		for _, a := range model.Attempts() {
 			if byName[session.ID(a.Request.Meta().Session)] == name {

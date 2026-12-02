@@ -10,11 +10,13 @@
 // attempt past the script fails with replay/unscripted, and a run that ends with
 // script left fails its unload with replay/unconsumed.
 //
-// A session with children (H-10) is bound by lineage: the root's export names
-// each child in its ledger (subagent/started), the child's own export is
-// children/NAME.jsonl beside it, and each attempt is served from the script of
-// the session that sent it, found by walking its header's creators to the
-// root and reading the root's ledger.
+// A session with children (H-10) is bound by lineage: the root's ledger
+// (subagent/started) starts each child of the tree, and the child that starts
+// N-th is child-N, whatever its name or id; its export is
+// children/child-N.jsonl beside the root's, and each attempt is served from
+// the script of the session that sent it, found by walking its header's
+// creators to the root and reading the root's ledger. A forked child's
+// inherited events are its creator's and are not its script.
 package replay
 
 import (
@@ -151,47 +153,43 @@ func Load(r io.Reader) ([]Turn, error) {
 }
 
 // ChildrenDir is the directory of a scenario holding each child's export as
-// NAME.jsonl, NAME being the child's name in the root's ledger.
+// KEY.jsonl, KEY being its ChildKey.
 const ChildrenDir = "children"
 
-// Script is a recorded tree: the root's turns and each child's, by the name
-// the root's ledger gives it.
+// ChildKey is the lineage identity of the n-th (from 1) distinct child the
+// root's ledger starts: stable across a recording and its replay, where names
+// repeat and ids are minted afresh.
+func ChildKey(n int) string { return "child-" + strconv.Itoa(n) }
+
+// Script is a recorded tree: the root's turns and each child's, by ChildKey.
 type Script struct {
 	Root     []Turn
 	Children map[string][]Turn
 }
 
-// LoadScenario reads dir's session.jsonl and, for each child its ledger names,
-// children/NAME.jsonl; a named child without a log fails.
+// LoadScenario reads dir's session.jsonl and, for each child its ledger
+// starts, children/KEY.jsonl; a started child without a log fails.
 func LoadScenario(dir string) (Script, error) {
-	read := func(p string) ([]Turn, []string, error) {
+	read := func(p string) ([]Turn, int, error) {
 		f, err := os.Open(p)
 		if err != nil {
-			return nil, nil, fmt.Errorf("replay: %w", err)
+			return nil, 0, fmt.Errorf("replay: %w", err)
 		}
 		defer f.Close()
 		return load(f)
 	}
-	root, names, err := read(filepath.Join(dir, SessionFile))
+	root, n, err := read(filepath.Join(dir, SessionFile))
 	if err != nil {
 		return Script{}, err
 	}
 	s := Script{Root: root, Children: map[string][]Turn{}}
-	for len(names) > 0 {
-		name := names[0]
-		names = names[1:]
-		if _, ok := s.Children[name]; ok {
-			continue
-		}
-		if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
-			return Script{}, fmt.Errorf("replay: the ledger names a child %q that is no file name", name)
-		}
-		turns, more, err := read(filepath.Join(dir, ChildrenDir, name+".jsonl"))
+	for i := 1; i <= n; i++ {
+		key := ChildKey(i)
+		turns, _, err := read(filepath.Join(dir, ChildrenDir, key+".jsonl"))
 		if err != nil {
-			return Script{}, fmt.Errorf("replay: child %q of the recorded tree: %w", name, err)
+			return Script{}, fmt.Errorf("replay: child %s of the recorded tree: %w", key, err)
 		}
-		s.Children[name] = turns
-		names = append(names, more...)
+		s.Children[key] = turns
 	}
 	return s, nil
 }
@@ -199,34 +197,47 @@ func LoadScenario(dir string) (Script, error) {
 // startedType is subagent/started, the ledger record that names a child.
 const startedType = "subagent/started"
 
-// load is Load and the names of the children the log's ledger starts.
-func load(r io.Reader) ([]Turn, []string, error) {
+// load is Load and the number of distinct children the log's ledger starts.
+// The header's first inherited events (a fork's copy of its creator's log)
+// are skipped.
+func load(r io.Reader) ([]Turn, int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 64<<20)
 	var turns []Turn
-	var names []string
-	n := 0
+	started := map[string]bool{}
+	n, inherited, events := 0, 0, 0
 	for sc.Scan() {
 		n++
 		var line struct {
-			Format *int   `json:"dsh_export"`
-			Type   string `json:"type"`
-			Data   string `json:"data"`
+			Format    *int   `json:"dsh_export"`
+			Inherited int    `json:"inherited"`
+			Type      string `json:"type"`
+			Data      string `json:"data"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
-			return nil, nil, fmt.Errorf("replay: line %d: %w", n, err)
+			return nil, 0, fmt.Errorf("replay: line %d: %w", n, err)
 		}
-		if n == 1 && line.Format == nil {
-			return nil, nil, errors.New("replay: line 1 is not an export header")
+		if n == 1 {
+			if line.Format == nil {
+				return nil, 0, errors.New("replay: line 1 is not an export header")
+			}
+			inherited = line.Inherited
+			continue
+		}
+		if line.Type == "" {
+			continue
+		}
+		if events++; events <= inherited {
+			continue
 		}
 		if line.Type == startedType {
 			var st struct {
-				Name string `json:"name"`
+				Child string `json:"child"`
 			}
 			if err := json.Unmarshal([]byte(line.Data), &st); err != nil {
-				return nil, nil, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
+				return nil, 0, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
 			}
-			names = append(names, st.Name)
+			started[st.Child] = true
 			continue
 		}
 		if line.Type != "assistant/message" && line.Type != "assistant/attempt" {
@@ -239,23 +250,23 @@ func load(r io.Reader) ([]Turn, []string, error) {
 			Failure       *vocab.Failure `json:"failure"`
 		}
 		if err := json.Unmarshal([]byte(line.Data), &p); err != nil {
-			return nil, nil, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
+			return nil, 0, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
 		}
 		if p.Message == nil && p.Failure == nil {
-			return nil, nil, fmt.Errorf("replay: line %d: %s has neither a message nor a failure", n, line.Type)
+			return nil, 0, fmt.Errorf("replay: line %d: %s has neither a message nor a failure", n, line.Type)
 		}
 		turns = append(turns, Turn{Digest: p.RequestDigest, Message: p.Message, Usage: p.Usage, Failure: p.Failure})
 	}
 	if err := sc.Err(); err != nil {
-		return nil, nil, fmt.Errorf("replay: %w", err)
+		return nil, 0, fmt.Errorf("replay: %w", err)
 	}
 	if n == 0 {
-		return nil, nil, errors.New("replay: the log is empty")
+		return nil, 0, errors.New("replay: the log is empty")
 	}
-	return turns, names, nil
+	return turns, len(started), nil
 }
 
-// Lineage is the ledger name of the child session id, or "" for a root.
+// Lineage is the ChildKey of the child session id, or "" for a root.
 type Lineage func(ctx context.Context, id string) (string, error)
 
 // script is one session's turns and the next to serve.
@@ -296,7 +307,7 @@ func NewTreePlayer(s Script, mode, requests string, lineage Lineage) *Player {
 // token, not a digest, in place of each request digest (the digest covers the
 // run's ids); its requests are checked by the runner, which compares them
 // normalised with the committed ones. Requests are written as NNN.json for
-// the root and NAME-NNN.json for a child.
+// the root and KEY-NNN.json for a child.
 func (p *Player) Listen(_ *cordis.Context, req llm.StreamRequest, _ func() (llm.StreamDecision, error)) (llm.StreamDecision, error) {
 	name := ""
 	if p.lineage != nil {
@@ -359,7 +370,8 @@ func (p *Player) Unconsumed() error {
 
 // SessionLineage is the Lineage over the session service: a session whose
 // header is no subagent's is a root; a child's creators are walked to the
-// root, and its name is the latest the root's ledger gives it.
+// root, and its key is its ordinal among the children the root's ledger
+// starts.
 func SessionLineage(svc session.Service) Lineage {
 	header := func(ctx context.Context, id string) (session.Header, error) {
 		if s, ok := svc.Get(session.ID(id)); ok {
@@ -402,23 +414,23 @@ func SessionLineage(svc session.Service) Lineage {
 		if err != nil {
 			return "", err
 		}
-		name := ""
+		seen := map[string]bool{}
 		for _, ev := range evs {
 			if ev.Type() != startedType {
 				continue
 			}
 			var st struct {
 				Child string `json:"child"`
-				Name  string `json:"name"`
 			}
-			if json.Unmarshal([]byte(ev.Raw()), &st) == nil && st.Child == id {
-				name = st.Name
+			if json.Unmarshal([]byte(ev.Raw()), &st) != nil || seen[st.Child] {
+				continue
+			}
+			seen[st.Child] = true
+			if st.Child == id {
+				return ChildKey(len(seen)), nil
 			}
 		}
-		if name == "" {
-			return "", fmt.Errorf("root %q's ledger does not name child %q", root, id)
-		}
-		return name, nil
+		return "", fmt.Errorf("root %q's ledger does not start child %q", root, id)
 	}
 }
 

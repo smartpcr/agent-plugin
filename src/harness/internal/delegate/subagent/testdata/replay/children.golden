@@ -16,9 +16,18 @@ lead step/end
 lead step/start
 lead model/selection
 lead user/message
-lead assistant/message call=subagent_reviewer{"description":"check","name":"chk","prompt":"check the tests","wait":true}
+lead assistant/message call=subagent_reviewer{"description":"review again","name":"rev","prompt":"review the fix","wait":true}
 lead tool/call
-lead subagent/started name=chk kind=spawn depth=2
+lead subagent/started name=rev kind=spawn depth=2
+lead subagent/settled stop=completed output="fix is good"
+lead tool/result
+lead step/end
+lead step/start
+lead model/selection
+lead user/message
+lead assistant/message call=subagent_reviewer{"description":"check","prompt":"check the tests","wait":true}
+lead tool/call
+lead subagent/started name=<id> kind=spawn depth=2
 lead subagent/settled stop=completed output="tests pass"
 lead tool/result
 lead step/end
@@ -28,27 +37,39 @@ lead user/message
 lead assistant/message text="done"
 lead step/end
 lead turn/end
-rev agent/inbox/spliced
-rev turn/start
-rev agent/inbox/spliced
-rev step/start
-rev model/selection
-rev system/message
-rev user/message
-rev user/message
-rev request/header
-rev assistant/message text="looks good"
-rev step/end
-rev turn/end
-chk agent/inbox/spliced
-chk turn/start
-chk agent/inbox/spliced
-chk step/start
-chk model/selection
-chk system/message
-chk user/message
-chk user/message
-chk request/header
-chk assistant/message text="tests pass"
-chk step/end
-chk turn/end
+rev#1 agent/inbox/spliced
+rev#1 turn/start
+rev#1 agent/inbox/spliced
+rev#1 step/start
+rev#1 model/selection
+rev#1 system/message
+rev#1 user/message
+rev#1 user/message
+rev#1 request/header
+rev#1 assistant/message text="looks good"
+rev#1 step/end
+rev#1 turn/end
+rev#2 agent/inbox/spliced
+rev#2 turn/start
+rev#2 agent/inbox/spliced
+rev#2 step/start
+rev#2 model/selection
+rev#2 system/message
+rev#2 user/message
+rev#2 user/message
+rev#2 request/header
+rev#2 assistant/message text="fix is good"
+rev#2 step/end
+rev#2 turn/end
+<id>#3 agent/inbox/spliced
+<id>#3 turn/start
+<id>#3 agent/inbox/spliced
+<id>#3 step/start
+<id>#3 model/selection
+<id>#3 system/message
+<id>#3 user/message
+<id>#3 user/message
+<id>#3 request/header
+<id>#3 assistant/message text="tests pass"
+<id>#3 step/end
+<id>#3 turn/end

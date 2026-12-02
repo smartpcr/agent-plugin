@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -101,6 +103,10 @@ type activation struct {
 	// cwd is the creator's working directory captured at A2, where the child
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
+	// schema is Spec.OutputSchema compiled at A1, nil for none; repaired is
+	// set once the one repair message was sent (under mu).
+	schema   *schema.Type
+	repaired bool
 
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
@@ -169,6 +175,16 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 	}
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
+	}
+	if len(s.OutputSchema) > 0 {
+		if a.schema, err = schema.FromJSON(s.OutputSchema); err != nil {
+			return nil, errorf(CodeInvalid, err, "the output schema")
+		}
+	}
+	if c, ok := s.Provider.(Capable); ok && !s.Resume {
+		if lack := c.Capabilities().lacks(s); lack != "" {
+			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
+		}
 	}
 	if s.Resume {
 		a.seed.Kind = KindResume
@@ -693,6 +709,9 @@ func (a *activation) idleClose() (begun, retry bool, err error) {
 		}
 		return false, true, nil
 	}
+	if sent, err := a.repair(ag); err != nil || sent {
+		return false, sent, err
+	}
 	a.releasing = true
 	return true, false, nil
 }
@@ -830,10 +849,74 @@ func (a *activation) capture(s session.ReadSession) {
 			}
 		}
 	}
+	if r.Stop == StopCompleted && a.schema != nil {
+		if bad := invalid(a.schema, r.Output); bad != "" {
+			r.Stop, r.Diagnostic = StopError, bound("the answer does not satisfy the output schema: "+bad, maxDiagnostic)
+		}
+	}
 	a.mu.Lock()
 	a.captured = &r
 	a.mu.Unlock()
 	a.mark("S3", "capture "+string(r.Stop))
+}
+
+// maxDiagnostic bounds a diagnostic (DH-ADR-SUBAGENT-9).
+const maxDiagnostic = 4096
+
+// SourceRepair is the inbox source of the one repair message a child whose
+// answer does not satisfy its output schema is sent.
+const SourceRepair = "subagent-repair"
+
+// invalid is why out, the final answer, is not one JSON value t accepts; ""
+// when it is.
+func invalid(t *schema.Type, out string) string {
+	if !json.Valid([]byte(out)) {
+		return "the answer is not one JSON value"
+	}
+	if is := t.Validate(json.RawMessage(out)); len(is) > 0 {
+		return is.Error()
+	}
+	return ""
+}
+
+// repair runs under a.mu when the idle child would close: a run with an
+// output schema whose last turn completed with an answer outside it is sent
+// one repair message on next-turn and stays open (sent); every local child is
+// continuable. A second invalid answer closes, and S3 settles it StopError.
+func (a *activation) repair(ag agent.Agent) (sent bool, err error) {
+	if a.schema == nil || a.repaired {
+		return false, nil
+	}
+	evs, err := ag.Session().Read(context.Background(), a.from, 0)
+	if err != nil {
+		return false, err
+	}
+	out, done := "", false
+	for _, e := range evs {
+		switch e.Type() {
+		case event.TurnEndType.Name():
+			te, err := event.TurnEndType.Decode(e.Record())
+			done = err == nil && te.Reason.Kind == event.ReasonCompleted
+		case event.AssistantMessage.Name():
+			if p, err := event.AssistantMessage.Decode(e.Record()); err == nil {
+				if t := textOf(p.Message); t != "" {
+					out = t
+				}
+			}
+		}
+	}
+	bad := invalid(a.schema, out)
+	if !done || bad == "" {
+		return false, nil
+	}
+	text := fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
+		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
+	if _, err := agent.Send(context.Background(), ag, agent.ListNextTurn, agent.InboxMessage{Source: SourceRepair, By: "subagent.manager", Text: text}); err != nil {
+		return false, err
+	}
+	a.repaired = true
+	a.mark("S1", "repair")
+	return true, nil
 }
 
 func stopOf(r event.Reason) (StopReason, string) {

@@ -565,10 +565,23 @@ func (b *Board) ReleaseFailedOwners(ctx context.Context, root session.ID, l suba
 	unlock := b.lock(root)
 	defer unlock()
 	s, err := b.read(ctx, root)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		var out []Task
+		if out, err = b.releaseFailed(ctx, root, &s, l); err == nil {
+			return out, nil
+		}
 	}
-	return b.releaseFailed(ctx, root, &s, l)
+	b.Rederive(root)
+	return nil, err
+}
+
+// Rederive makes the next read of root run the release derivation again, so
+// a settlement whose release failed (a transient read or commit error) is
+// released then instead of being lost until a restart.
+func (b *Board) Rederive(root session.ID) {
+	b.mu.Lock()
+	delete(b.resumed, root)
+	b.mu.Unlock()
 }
 
 // releaseFailed is ReleaseFailedOwners over s; the caller holds root's lock.

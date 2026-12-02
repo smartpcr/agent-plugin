@@ -94,6 +94,45 @@ func TestLoadReadsTheScript(t *testing.T) {
 	}
 }
 
+// A tree binds each child by the order the root's ledger first starts it, not
+// by its name, which repeats (two "rev") or is the child's fresh id; a forked
+// child's inherited events (its creator's replies) are not its script; a
+// started child without an export fails.
+func TestLoadScenarioBindsChildrenByStartOrder(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, lines ...string) {
+		p := filepath.Join(dir, name)
+		must(0, os.MkdirAll(filepath.Dir(p), 0o700))
+		must(0, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+	}
+	reply := func(id, s string) string {
+		return line("assistant/message", map[string]any{"message": text(id, s), "request_digest": "<digest:1>"})
+	}
+	started := func(child, name string) string {
+		return line("subagent/started", map[string]any{"child": child, "name": name})
+	}
+	write(replay.SessionFile, `{"dsh_export":1,"inherited":0}`,
+		started("<session:2>", "rev"), reply("m1", "lead"), started("<session:2>", "rev"),
+		started("<session:3>", "rev"), started("<session:4>", "<session:4>"))
+	write(filepath.Join(replay.ChildrenDir, "child-1.jsonl"), `{"dsh_export":1,"inherited":2}`,
+		line("user/message", map[string]any{}), reply("m1", "lead"), reply("c1", "first"))
+	write(filepath.Join(replay.ChildrenDir, "child-2.jsonl"), `{"dsh_export":1,"inherited":0}`, reply("c2", "second"))
+	if _, err := replay.LoadScenario(dir); err == nil || !strings.Contains(err.Error(), "child child-3") {
+		t.Fatalf("a started child with no export: %v", err)
+	}
+	write(filepath.Join(replay.ChildrenDir, "child-3.jsonl"), `{"dsh_export":1}`, reply("c3", "third"))
+	s := must(replay.LoadScenario(dir))
+	got := map[string]string{}
+	for key, turns := range s.Children {
+		for _, tn := range turns {
+			got[key] += tn.Message.Blocks()[0].Text.Text
+		}
+	}
+	if len(s.Root) != 1 || len(got) != 3 || got["child-1"] != "first" || got["child-2"] != "second" || got["child-3"] != "third" {
+		t.Fatalf("root %d turns, children %v", len(s.Root), got)
+	}
+}
+
 func collect(seq iter.Seq2[vocab.Chunk, error]) (chunks []vocab.Chunk) {
 	for c, err := range seq {
 		if err != nil {

@@ -104,6 +104,7 @@ func Settle(ctx context.Context, b *Board, a session.CommittedArgs) error {
 	}
 	l, err := subagent.ReadLedger(ctx, a.Session)
 	if err != nil {
+		b.Rederive(a.Session.ID())
 		return fmt.Errorf("team.board: reading the ledger of %s: %w", a.Session.ID(), err)
 	}
 	_, err = b.ReleaseFailedOwners(ctx, a.Session.ID(), l)
