@@ -14,6 +14,7 @@ llm/retry-started 0->1 sha256:ab5017486babcaa2d7e8db78afb2545d8a21d89f011e26ddcc
 model/selection 0->1 sha256:f5c6eb577ff67aeea990d7af514bcea6d724bf15caed74883056ec967eaa48da initial shape
 question/answered 0->1 sha256:2cb86a36ff9720fa0288528010e940351fdd97eb143182532a1bdb67c470e89b initial shape
 question/asked 0->1 sha256:d31242ecde838dcd6532ed60ec8aa1a599c3ccf61ae34ad411ad291af020bed9 initial shape
+todo/write 0->1 sha256:1fa32b8f989bfff2edc57897f82d2a9564868b86d8bb67ac93d9c8f7e6516527 initial shape: the whole model-owned task list after one todo_write call, folded into todos (impl.md 24.6, DH-D-TOOLS-8)
 tool/late-return 0->1 sha256:629a4c8cf5805a04163f5812fe0ad8002c1107aab6d3fc12a2d6fb8c7777cb07 initial shape
 llm/retry 1->2 sha256:c9aa3cc87635a46e9b453d5110881086ab1005e2314d2c9eba6654eafbf0e39f the failure's retry_after and the policy's base_delay, max_delay, max_elapsed and retry_after_cap are durations' text ("2s"), not integer nanoseconds (plan 14.4.1, Rule 6); an older binary cannot read the text, so the version is bumped; upgrade 1 rewrites each number to its text
 llm/retry-abandoned 1->2 sha256:26b3d6f237a7a3d822f73f0782f9c500c16dd6f0bb91e07b8a64205d5d96286a the failure's retry_after is a duration's text ("2s"), not integer nanoseconds (plan 14.4.1, Rule 6); an older binary cannot read the text, so the version is bumped; upgrade 1 rewrites the number to its text

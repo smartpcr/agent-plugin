@@ -167,3 +167,10 @@
   reason: >-
     Loop reminders and the loop-detected stop (Stage 2.6, plan 24.5); mounted by a
     layer that wants them, so the shipped logs gain no tool/repeat events by default.
+# The model's task list (DH-D-TOOLS-8): todo_write appends todo/write, folded into
+# todos and drawn in the transcript by ui/toolcard.
+- name: tool.todo
+  owner: A03
+  reason: >-
+    The model's task list (Stage 2.6, plan 24.6); mounted by a layer that offers it,
+    so no shipped preset pays its prompt tokens by default.

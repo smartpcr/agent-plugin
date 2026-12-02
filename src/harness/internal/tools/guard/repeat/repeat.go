@@ -1,8 +1,9 @@
 // Package repeat is tools.repeat-guard (DH-D-TOOLS-7, DH-ADR-TOOLS-9): it counts
 // a session's chain of identical model tool calls, injects a reminder into the
-// result of the call that reaches a threshold, may deny a call at a count, and
-// ends the turn with "loop-detected" before the next step once the chain reaches
-// the stop count.
+// result of the call that reaches a threshold, may deny a call at a count, and,
+// once the chain reaches the stop count, refuses further identical calls of the
+// same batch uncounted and ends the turn with "loop-detected" before the next
+// step.
 //
 // The chain is the tools.repeat fold over tool/repeat, a durable log-only event
 // the guard appends for each counted call, so it survives a reopen. A user
@@ -149,6 +150,8 @@ type Guard struct {
 	reg      *views.Registry
 	h        views.Handle[Chain]
 	sessions Sessions
+	// mu serialises the guard's read, check and append of a chain.
+	mu sync.Mutex
 	// pending carries a counted call's chain from the guard to its shaper.
 	pending sync.Map
 }
@@ -212,11 +215,23 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	args := canonical(c.Arguments())
 	sum := sha256.Sum256([]byte(c.Name() + "\x00" + args))
 	p := RepeatPayload{CallID: c.ID(), Tool: c.Name(), Key: hex.EncodeToString(sum[:]), Preview: cut(args, g.cfg.ArgumentsPreviewChars)}
+	// The calls of one batch are admitted one at a time, so each sees the
+	// chain its predecessors left.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ch, err := g.Chain(ctx, sess.ID())
+	if err != nil {
+		return nil
+	}
+	if g.cfg.StopAt > 0 && ch.Key == p.Key && ch.Count >= g.cfg.StopAt {
+		// The chain is at the stop count: the call is refused uncounted and the
+		// turn ends before the next step.
+		return &tools.Denial{Code: tools.CodeDenied, Reason: fmt.Sprintf("%s: %s was called %d times in a row with the same arguments; the turn stops", LoopDetected, ch.Tool, ch.Count)}
+	}
 	d, err := RepeatType.Draft(p)
 	if err == nil {
 		_, err = sess.Append(ctx, d)
 	}
-	var ch Chain
 	if err == nil {
 		ch, err = g.Chain(ctx, sess.ID())
 	}
@@ -231,7 +246,7 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	return nil
 }
 
-func (g *Guard) shape(c tools.Call, o tools.Outcome) tools.PostDecision {
+func (g *Guard) shape(c tools.Call, _ tools.Outcome) tools.PostDecision {
 	v, ok := g.pending.LoadAndDelete(pendingKey(c))
 	if !ok {
 		return tools.Accept()
@@ -240,7 +255,7 @@ func (g *Guard) shape(c tools.Call, o tools.Outcome) tools.PostDecision {
 	if r == "" {
 		return tools.Accept()
 	}
-	return tools.ReplaceContent(o.Text + "\n\n" + r)
+	return tools.AppendNotice(r)
 }
 
 // Reminder is the text injected into the result of the call that brought the

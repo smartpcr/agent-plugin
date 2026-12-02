@@ -1,6 +1,7 @@
 package driver_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -75,6 +76,50 @@ func TestRepeatGuardRemindsThenStopsLoop(t *testing.T) {
 	must(r.sess.Append(bg, must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg}))))
 	if ch := must(g.Chain(bg, r.sess.ID())); ch.Count != 0 {
 		t.Fatalf("chain %+v after a user message, want reset", ch)
+	}
+}
+
+// The stop count holds inside one batch: a step asking for ten identical calls
+// with stopAt 4 runs four of them, refuses the other six uncounted with
+// loop-detected, and the turn ends before a second step.
+func TestRepeatGuardStopsInsideOneBatch(t *testing.T) {
+	root, svc := setup(t)
+	must(svc.Register(root, tool("echo")))
+	var r *rig
+	g := must(repeat.New(views.New(), oneSession{&r}, repeat.Config{StopAt: 4}))
+	must(0, g.Mount(root, svc))
+	var batch []fakemodel.Event
+	for i := 1; i <= 10; i++ {
+		batch = append(batch, echo(fmt.Sprintf("c%d", i)))
+	}
+	r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{fakemodel.Calls(batch...)}})
+	r.send(agent.ListNextTurn, "loop in one batch")
+	r.idle()
+	evs := r.events()
+
+	ends := turnEnds(t, evs)
+	if len(ends) != 1 || ends[0].Kind != event.ReasonBlocked || ends[0].By != repeat.By ||
+		!strings.HasPrefix(ends[0].Detail, repeat.LoopDetected+": echo was called 4 times") {
+		t.Fatalf("turn/end %+v, want one blocked by %s at 4", ends, repeat.By)
+	}
+	if se := stepEnds(t, evs); len(se) != 1 {
+		t.Fatalf("%d steps, want 1", len(se))
+	}
+	ran, refused := 0, 0
+	for _, e := range ofType(evs, "tool/result") {
+		p := decode[event.ToolResultPayload](t, e)
+		switch {
+		case !p.IsError:
+			ran++
+		case strings.Contains(e.Raw(), repeat.LoopDetected):
+			refused++
+		}
+	}
+	if ran != 4 || refused != 6 {
+		t.Fatalf("%d calls ran and %d were refused with %s, want 4 and 6", ran, refused, repeat.LoopDetected)
+	}
+	if n := len(ofType(evs, repeat.RepeatType.Name())); n != 4 {
+		t.Fatalf("%d tool/repeat events, want 4", n)
 	}
 }
 

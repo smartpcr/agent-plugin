@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
@@ -355,5 +356,27 @@ func TestReopenedSessionDrawsOutcomeUnknown(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(page), "cancel") {
 		t.Fatalf("the outcome-unknown card offers a cancel action:\n%s", page)
+	}
+}
+
+// TestTodoRowDrawsTheList is the transcript half of DH-D-TOOLS-8: each
+// todo/write is its own row, drawn as the list it wrote with how many are done.
+func TestTodoRowDrawsTheList(t *testing.T) {
+	d := TodoDef()
+	w := must(todo.WriteType.Draft(todo.WritePayload{CallID: "c1", Todos: []todo.Item{
+		{Content: "read <a>", Status: todo.Completed}, {Content: "edit", Status: todo.InProgress}, {Content: "test", Status: todo.Pending}}}))
+	ev := events(w)[0]
+	id, role, _, ok := d.Match(ev)
+	if !ok || role != transcript.Start || id != "1" {
+		t.Fatalf("match %q %v %v", id, role, ok)
+	}
+	h := d.View(d.Fold(nil, ev), ui.Req{Lang: "en"}).Shell.String()
+	for _, want := range []string{"Tasks: 1 of 3 done", `data-status="completed">read &lt;a&gt;`, `data-status="in_progress">edit`, `data-status="pending">test`} {
+		if !strings.Contains(h, want) {
+			t.Errorf("row lacks %q:\n%s", want, h)
+		}
+	}
+	if !strings.Contains(d.View(d.Fold(nil, ev), ui.Req{Lang: "zh"}).Shell.String(), "已完成 1 / 3") {
+		t.Error("zh row is not translated")
 	}
 }

@@ -792,6 +792,8 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 			res.Text, res.Parts, res.Spill = text, nil, nil
 		}
 	}
+	// notices are the shapers' AppendNotice texts, added after the spill seat.
+	var notices []string
 	for _, s := range shapers {
 		o := tools.Outcome{IsError: res.IsError, Code: res.Code, Text: res.Text, Parts: tools.CloneParts(res.Parts)}
 		if res.Value != nil {
@@ -802,6 +804,10 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 		case tools.PostAccept:
 		case tools.PostReplaceContent:
 			replace(pd.Text)
+		case tools.PostAppend:
+			if pd.Text != "" {
+				notices = append(notices, pd.Text)
+			}
 		case tools.PostBlock:
 			// Block turns a success into a failure; a failure stays the failure it was.
 			if !res.IsError {
@@ -846,6 +852,11 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 		if failure != "" {
 			res.SpillFailure = failure
 			res.Truncated = r.addNotice(&res, spillFailureNotice(failure))
+		}
+	}
+	for _, n := range notices {
+		if r.addNotice(&res, "\n\n"+n) {
+			res.Truncated = true
 		}
 	}
 	if !res.Truncated {

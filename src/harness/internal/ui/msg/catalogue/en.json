@@ -162,6 +162,7 @@
   "toolcard.state.outcome-unknown": "outcome unknown",
   "toolcard.arguments": "Arguments",
   "toolcard.output": "Output",
+  "toolcard.todo": "Tasks: %d of %d done",
   "toolcard.lines-cut": "%d more lines not shown.",
   "toolcard.outcome-unknown.hint": "The tool may still be running or may have taken effect; verify before repeating it.",
   "toolcard.waiting-approval.hint": "The request is waiting for an answer in the approvals area.",

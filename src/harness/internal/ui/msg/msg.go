@@ -263,6 +263,7 @@ const (
 	ToolcardTruncated       Key = "toolcard.truncated"
 	ToolcardReturnedLater   Key = "toolcard.returned-later.ok"
 	ToolcardReturnedFailed  Key = "toolcard.returned-later.failed"
+	ToolcardTodo            Key = "toolcard.todo"
 )
 
 // The inline approval and the session grant (Stage 4.7, C81): the approval's
@@ -456,7 +457,7 @@ var keys = []Key{
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
-	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed,
+	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed, ToolcardTodo,
 	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
 	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,
 	InteractionOrigin, InteractionReason, InteractionMode, InteractionScope,
