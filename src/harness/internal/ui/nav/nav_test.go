@@ -275,11 +275,29 @@ func (j journal) Close()                      {}
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
-		time.Sleep(time.Millisecond)
+		<-tick.C
+	}
+}
+
+// never fails t if cond holds at any check during d: a negative window that keeps
+// its full length but ends early on a violation.
+func never(t *testing.T, d time.Duration, cond func() bool, what string) {
+	t.Helper()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(d); ; <-tick.C {
+		if cond() {
+			t.Fatal(what)
+		}
+		if time.Now().After(end) {
+			return
+		}
 	}
 }
 
@@ -310,7 +328,8 @@ func TestListFollowsTheStream(t *testing.T) {
 	}
 	t.Cleanup(c.Close)
 	// Opening the stream delivers no record, so it reads none.
-	time.Sleep(50 * time.Millisecond)
+	never(t, 50*time.Millisecond, func() bool { _, ok := r.get(owner, "b3"); return ok },
+		"b3 read before a record was delivered")
 	if s, ok := r.get(owner, "b3"); ok {
 		t.Fatalf("b3 read at %d before a record was delivered", s)
 	}

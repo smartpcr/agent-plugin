@@ -3,9 +3,10 @@ package local_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,26 @@ import (
 const reexecEnv = "LOCALTEST_REEXEC"
 
 const markerRole = "marker"
+
+// dialRole connects to a Unix socket and then to a TCP address: it exits 0 when
+// the socket answers and the TCP connection fails, 10 when the socket cannot be
+// reached and 11 when the TCP connection succeeds.
+const dialRole = "dial"
+
+func dial(sock, tcp string) int {
+	c, err := net.DialTimeout("unix", sock, 5*time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "unix:", err)
+		return 10
+	}
+	_ = c.Close()
+	if c, err = net.DialTimeout("tcp", tcp, 2*time.Second); err == nil {
+		_ = c.Close()
+		return 11
+	}
+	fmt.Fprintln(os.Stderr, "tcp:", err)
+	return 0
+}
 
 // stageEnv makes the re-executed stage fail before ready: "dies" exits at once,
 // "hangs" never sends ready. stageLogEnv names a file each such stage appends a
@@ -63,14 +84,27 @@ func reexec(args []string) int {
 	if code, ok := launch.ServeIfAsked(args, os.Stderr); ok {
 		return code
 	}
+	if len(args) == 3 && args[0] == dialRole {
+		return dial(args[1], args[2])
+	}
 	if len(args) == 2 && args[0] == markerRole {
 		if err := os.WriteFile(args[1], []byte("ran"), 0o644); err != nil {
 			return 1
 		}
 		return 0
 	}
+	if len(args) == 2 && args[0] == readRole {
+		if _, err := os.ReadFile(args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, "read:", err)
+			return 1
+		}
+		return 0
+	}
 	return 3
 }
+
+// readRole reads a file: it exits 0 when it could and 1 when it could not.
+const readRole = "read"
 
 // fake is a backend whose probe reports a fixed result.
 type fake struct {
@@ -327,20 +361,15 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
-// TestWindowsRefusesConfinedStart: on the Windows lane the platform chain is
-// empty, so Prepare refuses workspace-write with sandbox/unavailable and nothing
-// starts; danger-full-access runs through the real stage, reported Unconfined
-// (TC-06b row on Windows, M2-C-8).
+// TestEmptyChainRefusesConfinedStart: with no backend in the chain (a platform
+// without one), Prepare refuses workspace-write with sandbox/unavailable and
+// nothing starts; danger-full-access runs through the real stage, reported
+// Unconfined (TC-06b, M2-C-8). The Windows chain itself is the restricted
+// token (TestRestrictedTokenConfinesForReal).
 //
 //dsh:test DH-T-SANDBOX-7
-func TestWindowsRefusesConfinedStart(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("the Windows lane's row: Linux has backends (DH-D-SANDBOX-4)")
-	}
-	if n := len(local.Platform()); n != 0 {
-		t.Fatalf("the Windows chain has %d backends; M2 has none", n)
-	}
-	s := newService(t, local.Platform()...)
+func TestEmptyChainRefusesConfinedStart(t *testing.T) {
+	s := newService(t)
 	argv := command(t)
 	l, err := s.Prepare(context.Background(), sandboxtest.Policy(sandbox.WorkspaceWrite, t.TempDir()), argv)
 	if herr.Kind(err) != sandbox.CodeUnavailable || l.Valid() {

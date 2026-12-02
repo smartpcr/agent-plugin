@@ -52,6 +52,7 @@ import (
 
 	"github.com/cucumber/godog"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -275,19 +276,20 @@ func ptoAgent(rep *ptoReport) error {
 			}
 			killed[name] = pid
 		}
-		gone := time.Now().Add(5 * time.Second)
-		for len(killed) > 0 {
+		sweep := func() bool {
 			for name, pid := range killed {
 				if !ptoAlive(pid) {
 					rep.Swept = append(rep.Swept, name)
 					delete(killed, name)
 				}
 			}
-			if len(killed) == 0 || time.Now().After(gone) {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
+			return len(killed) == 0
 		}
+		goneCtx, cancelGone := context.WithTimeout(context.Background(), 5*time.Second+50*time.Millisecond)
+		if procwait.Poll(goneCtx, sweep) != nil {
+			sweep() // one last look at the bound, as a member is reported only if still running
+		}
+		cancelGone()
 		for name, pid := range killed {
 			rep.Unswept = append(rep.Unswept, fmt.Sprintf("%s (pid %d): still running 5 s after SIGKILL", name, pid))
 		}
@@ -308,18 +310,19 @@ func ptoAgent(rep *ptoReport) error {
 	lim := p.Limits()
 	rep.Limits, rep.LimitsDetail = string(lim.State), lim.Detail
 
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	readPids := func() bool {
 		for _, name := range names {
 			if pid := ptoReadPid(filepath.Join(pids, name)); pid > 0 {
 				rep.Members[name] = pid
 			}
 		}
-		if len(rep.Members) == len(names) || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+		return len(rep.Members) == len(names)
 	}
+	pidsCtx, cancelPids := context.WithTimeout(context.Background(), 15*time.Second+50*time.Millisecond)
+	if procwait.Poll(pidsCtx, readPids) != nil {
+		readPids() // one last read at the bound; a missing member is reported below
+	}
+	cancelPids()
 	for name, pid := range rep.Members {
 		rep.Cgroups[name] = ptoCgroupOf(pid)
 	}
@@ -348,19 +351,20 @@ func ptoAgent(rep *ptoReport) error {
 		rep.Rungs = append(rep.Rungs, fmt.Sprintf("%s ran=%v gone=%v", r.Rung, r.Ran, r.Gone))
 	}
 	// A killed member is a zombie until its parent, or init, reaps it.
-	settle := time.Now().Add(3 * time.Second)
-	for {
+	scan := func() bool {
 		rep.ScanSurvivors = rep.ScanSurvivors[:0]
 		for name, pid := range rep.Members {
 			if ptoAlive(pid) {
 				rep.ScanSurvivors = append(rep.ScanSurvivors, name)
 			}
 		}
-		if len(rep.ScanSurvivors) == 0 || time.Now().After(settle) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+		return len(rep.ScanSurvivors) == 0
 	}
+	settleCtx, cancelSettle := context.WithTimeout(context.Background(), 3*time.Second+50*time.Millisecond)
+	if procwait.Poll(settleCtx, scan) != nil {
+		scan() // one last scan at the bound; a survivor is reported
+	}
+	cancelSettle()
 	slices.Sort(rep.ScanSurvivors)
 	if rep.TreeDir != "" {
 		_, err := os.Stat(rep.TreeDir)
@@ -919,6 +923,7 @@ func (w *ptoWorld) thenGroupRemoved() error {
 func (w *ptoWorld) thenScopeGone() error {
 	unit := w.report.Scope
 	var out string
+	// 50 tries, each a systemctl call followed by a full 200 ms pause.
 	for range 50 {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var err error
@@ -939,7 +944,7 @@ func (w *ptoWorld) thenScopeGone() error {
 			}
 			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		<-time.NewTimer(200 * time.Millisecond).C
 	}
 	return fmt.Errorf("after the host exited the scope %s remains on %s:\n%s", unit, w.target.name(), out)
 }

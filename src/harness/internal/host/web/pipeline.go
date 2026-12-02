@@ -251,6 +251,24 @@ func (rq *Request) from(kind access.FromKind, name string) string {
 // Form is the decoded form: a pointer of the route's Form type; nil without one.
 func (rq *Request) Form() any { return rq.form }
 
+// FormAs is the request's decoded form as T, the pointer type its route
+// declared in Route.Form. A route whose declared Form is not a T is a
+// programming error; it is answered as the pipeline's internal-error Problem,
+// never a panic, whose Detail names the route and both form types.
+func FormAs[T any](rq *Request) (T, *Problem) {
+	f, ok := rq.form.(T)
+	if !ok {
+		var zero T
+		route := ""
+		if rq.route != nil {
+			route = rq.route.Name
+		}
+		return zero, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID,
+			Detail: fmt.Sprintf("route %q: form %T, want %T", route, rq.form, zero)}
+	}
+	return f, nil
+}
+
 // Multipart is an Upload's body after its _token part; nil on other kinds.
 func (rq *Request) Multipart() *multipart.Reader { return rq.multipart }
 
@@ -298,7 +316,7 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		w.Header().Set(HeaderCSP, framePolicy(w.Header().Get(HeaderCSP), e.route.Policy))
 	}
 	rq.peer, _ = r.opts.Peer(req)
-	if e.route.Kind != Stream {
+	if !e.route.Kind.longLived() {
 		// The deadline starts before admission: the form and an Upload's token
 		// part are read under it, so a client that stalls its body cannot hold
 		// the request, or the route's unload, past it.
@@ -341,7 +359,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 		limit = r.cfg.MaxFormBytes
 	}
 	changing := e.route.Kind.changing()
-	if changing && !r.sameOrigin(req) {
+	if (changing || e.route.Kind == Socket) && !r.sameOrigin(req) {
 		return &Problem{Status: http.StatusForbidden, Code: CodeForgery, Key: msgForgeryOrigin}
 	}
 	if req.ContentLength > limit {
@@ -679,7 +697,7 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 		return nil
 	}
 	ctx := rq.ctx
-	if e.route.Kind == Stream {
+	if e.route.Kind.longLived() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, r.cfg.HandlerTimeout, errHandlerTimeout)
 		defer cancel()
@@ -735,7 +753,9 @@ func (r *Routes) handle(rq *Request, e *entry) (resp Response) {
 	}()
 	resp = e.route.Handle(rq)
 	if errors.Is(context.Cause(rq.ctx), errHandlerTimeout) {
-		if _, hijacked := resp.(hijackResponse); !hijacked {
+		switch resp.(type) {
+		case hijackResponse, upgradeResponse:
+		default:
 			return &Problem{Status: http.StatusServiceUnavailable, Key: msgHandlerTimeout, RetryAfter: 1}
 		}
 	}
@@ -879,6 +899,12 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		if c, ok := v.body.(io.Closer); ok {
 			_ = c.Close()
 		}
+	case upgradeResponse:
+		if e.route.Kind != Socket || v.serve == nil {
+			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
+			return
+		}
+		v.serve(w, req)
 	case hijackResponse:
 		if e.route.Kind != Stream || v.serve == nil {
 			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})

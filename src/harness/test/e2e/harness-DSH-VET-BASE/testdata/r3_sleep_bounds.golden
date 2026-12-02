@@ -1,0 +1,27 @@
+# Stage 3.2 wait conversions: one row per time.Sleep the stage commit removed from
+# the 7 R3 files that carried QG-4/QG-5 findings. Each base fragment must be in the
+# file at the stage base and each head fragment in the file at the stage commit
+# (fragments joined by " ;; "). A bound is "symbol+duration" terms: the symbols must
+# match and the new duration must be at least the old one (the replaced sleep plus
+# the existing deadline). "ctx" is the request's context; a negative window's bound
+# is the window itself.
+# columns: file (under src/harness/) | old bound | new bound | base fragments | head fragments
+internal/testkit/web/lane_test.go | laneWait+100ms | laneWait+100ms | deadline := time.Now().Add(laneWait) ;; time.Sleep(100 * time.Millisecond) | context.WithTimeout(t.Context(), laneWait+100*time.Millisecond)
+internal/testkit/web/lane_test.go | laneWait+50ms | laneWait+50ms | deadline := time.Now().Add(laneWait) ;; time.Sleep(50 * time.Millisecond) | context.WithTimeout(t.Context(), laneWait+50*time.Millisecond)
+internal/testkit/web/lane_test.go | 1s | 1s | time.Sleep(time.Second) // a load trigger or a broken image would have fired by now | window, cancel := context.WithTimeout(t.Context(), time.Second)
+internal/ui/composer/composer_scenario_test.go | 2s | 17s | const slowFor = 2 * time.Second ;; time.Sleep(slowFor) | const slowFor = 17 * time.Second ;; case <-time.After(slowFor):
+internal/ui/composer/composer_scenario_test.go | 15s+50ms | 15s+50ms | deadline := time.Now().Add(15 * time.Second) ;; time.Sleep(50 * time.Millisecond) | if !within(t, 15*time.Second+50*time.Millisecond, func() bool {
+internal/ui/composer/composer_scenario_test.go | 15s+20ms | 15s+20ms | for deadline := time.Now().Add(15 * time.Second); n.saves.Load() == before; { ;; time.Sleep(20 * time.Millisecond) | if !within(t, 15*time.Second+20*time.Millisecond, func() bool { return n.saves.Load() != before }) {
+internal/ui/composer/composer_scenario_test.go | 15s+50ms | 15s+50ms | for len(n.sent()) == 0 && time.Now().Before(deadline) { ;; time.Sleep(50 * time.Millisecond) | within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) > 0 })
+internal/ui/composer/composer_scenario_test.go | 15s+50ms | 15s+50ms | for deadline := time.Now().Add(15 * time.Second); len(n.sent()) < 2 && time.Now().Before(deadline); { ;; time.Sleep(50 * time.Millisecond) | within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) >= 2 })
+internal/ui/gallery/gallery_scenario_test.go | 5s+25ms | 5s+25ms | end := time.Now().Add(5 * time.Second) ;; time.Sleep(25 * time.Millisecond) | context.WithTimeout(t.Context(), 5*time.Second+25*time.Millisecond)
+internal/ui/menu/widgets_scenario_test.go | 5s+25ms | 5s+25ms | end := time.Now().Add(5 * time.Second) ;; time.Sleep(25 * time.Millisecond) | context.WithTimeout(t.Context(), 5*time.Second+25*time.Millisecond)
+internal/ui/shell/island_scenario_test.go | 300ms | 300ms | time.Sleep(300 * time.Millisecond) | broke(t, 300*time.Millisecond, func() bool {
+internal/ui/shell/island_scenario_test.go | 300ms | 300ms | time.Sleep(300 * time.Millisecond) | broke(t, 300*time.Millisecond, func() bool { return n.late.Load() != 1 })
+internal/ui/shell/island_scenario_test.go | 200ms | 200ms | time.Sleep(200 * time.Millisecond) | broke(t, 200*time.Millisecond, func() bool { return len(b.Evidence().Violations) != 0 })
+internal/ui/shell/stream_scenario_test.go | ctx | ctx | for f.partials() == 0 && r.Context().Err() == nil { ;; time.Sleep(5 * time.Millisecond) | case <-f.refetched: ;; case <-r.Context().Done():
+internal/ui/shell/stream_scenario_test.go | within+20ms | within+20ms | deadline := time.Now().Add(within) ;; time.Sleep(20 * time.Millisecond) | context.WithTimeout(t.Context(), within+20*time.Millisecond)
+internal/ui/shell/stream_scenario_test.go | 5s | 5s | time.Sleep(5 * time.Second) | broke(t, 5*time.Second, func() bool { return len(f.requests()) != 9 }) ;; ctx, cancel := context.WithTimeout(t.Context(), window)
+internal/ui/shell/stream_scenario_test.go | 1s | 1s | time.Sleep(time.Second) | broke(t, time.Second, func() bool { return len(f.requests()) != 10 })
+internal/ui/shell/stream_scenario_test.go | 1s | 1s | time.Sleep(time.Second) | broke(t, time.Second, func() bool { return len(f.requests()) != 1 })
+internal/ui/shell/stream_scenario_test.go | 500ms | 500ms | time.Sleep(500 * time.Millisecond) | broke(t, 500*time.Millisecond, func() bool {

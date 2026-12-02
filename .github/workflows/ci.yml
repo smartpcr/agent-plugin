@@ -4,6 +4,8 @@
 #   go      src/go:  gofmt, go vet, go test (with the race detector on Linux)
 #   e2e     test/e2e: builds the C# and Go bindings and runs every suite with each
 #           (test/e2e/Invoke-E2E.ps1); results are uploaded as NUnit XML
+#   gofmt-vet the first two harness gates only (harness-gate --through vet) on
+#           hosted Linux and Windows: a fast check meant to be required on main
 #   harness the dsh harness quality gate (tools/harness-gate, DH-D-TOOLCHAIN-4) on
 #           hosted Linux and Windows with cgo on for -race and the floor toolchain
 #           of src/harness/go.mod, plus the keyless release rehearsal
@@ -134,6 +136,33 @@ jobs:
           name: e2e-results-${{ matrix.os }}
           path: artifacts/e2e/*.xml
           if-no-files-found: warn
+
+  # The first two harness gates alone (gofmt, then vet with the project's own
+  # analyzers) through "harness-gate --through vet": the same code and order as
+  # the full gate, in a few minutes, so it can be a required check on main while
+  # later gates are still being repaired. It never stands for a full gate pass.
+  gofmt-vet:
+    name: gofmt and vet (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # The floor of src/harness/go.mod: the gate fails setup on any other
+          # toolchain (M1-G-TOOL-14).
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: gofmt and vet gates
+        run: GOWORK=off go -C tools/harness-gate run . --root ../.. --through vet
 
   harness:
     name: harness (${{ matrix.os }})

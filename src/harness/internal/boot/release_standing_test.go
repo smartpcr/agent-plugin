@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
@@ -182,10 +183,10 @@ func TestReleaseConfiguredAgentsStartAtBoot(t *testing.T) {
 	}
 	// The successful starts end before or after the failures; nothing reports
 	// the last one.
-	deadline := time.Now().Add(30 * time.Second)
-	for len(reg.List()) < 3 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	// A shortfall is reported below by the agent that never started.
+	lctx, lcancel := context.WithTimeout(context.Background(), 30*time.Second+20*time.Millisecond) // the old deadline plus its poll sleep
+	defer lcancel()
+	_ = procwait.Poll(lctx, func() bool { return len(reg.List()) >= 3 })
 	byLabel := map[string]agent.Agent{}
 	for _, a := range reg.List() {
 		id := string(a.Ref().Session)

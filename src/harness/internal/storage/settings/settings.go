@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
@@ -104,6 +105,10 @@ type Service struct {
 func New(cfg *config.Service, cat config.Catalog) *Service {
 	return &Service{config: cfg, catalog: cat}
 }
+
+// Key is the running tree's live settings form; boot provides it once the
+// validated reload runs, and the settings routes (DH-D-API-7) read it per request.
+var Key = cordis.NewServiceKey[*Service]("storage.settings")
 
 // Describe lists every entry with live fields at its effective value: what the
 // running component resolved from the accepted tree (config.Service.Effective),

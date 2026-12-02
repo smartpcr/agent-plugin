@@ -25,11 +25,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	fileroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files"
+	jobroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
+	termroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
@@ -74,6 +80,7 @@ import (
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
 // Boot is the boot family's items.
@@ -93,8 +100,8 @@ func Util() []catalog.Item {
 
 // Host is the host family's items: the sharing gate, and the host plane the web
 // profile mounts (the listener, admission, assets, the route table, the runtime
-// record, access, the stream hub, the conversation commands, the session routes, the workspace routes and the
-// component inventory).
+// record, access, the stream hub, the conversation commands, the session routes, the workspace routes, the job routes, the settings and
+// credential routes, the session file reader and its routes, and the component inventory).
 func Host() []catalog.Item {
 	return []catalog.Item{
 		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config]()},
@@ -108,6 +115,12 @@ func Host() []catalog.Item {
 		{Name: conversation.Name, Component: conversation.Component, Config: reflect.TypeFor[conversation.Config](), Provides: []string{conversation.Key.Name()}},
 		{Name: sessions.Name, Component: sessions.Component, Config: reflect.TypeFor[sessions.Config]()},
 		{Name: workspaces.Name, Component: workspaces.Component, Config: reflect.TypeFor[workspaces.Config]()},
+		{Name: jobroutes.Name, Component: jobroutes.Component, Config: reflect.TypeFor[jobroutes.Config]()},
+		{Name: settingroutes.Name, Component: settingroutes.Component},
+		{Name: wsfiles.Name, Component: wsfiles.Component, Config: reflect.TypeFor[wsfiles.Config](), Provides: []string{wsfiles.Key.Name()}},
+		{Name: fileroutes.Name, Component: fileroutes.Component},
+		{Name: userterm.Name, Component: userterm.Component, Config: reflect.TypeFor[userterm.Config](), Provides: []string{userterm.Key.Name()}},
+		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
 	}
 }
@@ -119,6 +132,10 @@ func Dirbrowse() []catalog.Item {
 		{Name: dirlocal.Name, Component: dirlocal.Component, Config: reflect.TypeFor[dirbrowse.Config](), Provides: []string{dirbrowse.Key.Name()}},
 	}
 }
+
+// Terminal is the terminal family's items: the world terminal service the
+// shells and the person's browser terminals (host.userterm) open sessions on.
+func Terminal() []catalog.Item { return []catalog.Item{terminal.Item()} }
 
 // Storage is the storage family's items: the home database handle, shared with
 // session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
@@ -301,7 +318,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

@@ -379,6 +379,8 @@ func (s *gwsState) overlayRoundTrip() error {
 
 func gwsAwait(what string, within time.Duration, cond func() (bool, error)) error {
 	deadline := time.Now().Add(within)
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		ok, err := cond()
 		if err != nil {
@@ -390,7 +392,7 @@ func gwsAwait(what string, within time.Duration, cond func() (bool, error)) erro
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %v waiting for %s", within, what)
 		}
-		time.Sleep(25 * time.Millisecond)
+		<-tick.C
 	}
 }
 

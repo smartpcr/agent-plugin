@@ -20,7 +20,7 @@ import (
 // too, so it keeps the signal.
 func (o *groupOwner) start(build func() *exec.Cmd) (*exec.Cmd, error) {
 	cmd := build()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = ttyAttr(cmd, &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL})
 	if err := startLocked(cmd); err != nil {
 		return nil, err
 	}

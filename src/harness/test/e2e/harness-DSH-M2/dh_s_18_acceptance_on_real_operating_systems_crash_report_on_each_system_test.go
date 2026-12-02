@@ -41,6 +41,7 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 
 const (
@@ -350,6 +351,10 @@ func (d *s18cDriver) run(args ...string) (int, string, string) {
 func (d *s18cDriver) answers(h *s18cHost) (string, error) {
 	pid := "process " + strconv.Itoa(h.cmd.Process.Pid)
 	deadline := time.Now().Add(s18cReadyWithin)
+	// Each check runs "dsh status", so it is re-run on a 200 ms tick; the
+	// host's exit and the context end the wait at once.
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
 	var last string
 	for time.Now().Before(deadline) {
 		select {
@@ -368,7 +373,13 @@ func (d *s18cDriver) answers(h *s18cHost) (string, error) {
 				}
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-h.done:
+			return "", fmt.Errorf("the host exited %d before its listener answered:\n%s", h.cmd.ProcessState.ExitCode(), h.stderr)
+		case <-d.ctx.Done():
+			return "", fmt.Errorf("waiting for %s: %w", pid, d.ctx.Err())
+		case <-tick.C:
+		}
 	}
 	return "", fmt.Errorf("dsh status did not name %s live within %s; last:\n%s\nhost stderr:\n%s", pid, s18cReadyWithin, last, h.stderr)
 }
@@ -503,10 +514,11 @@ func s18cRunInProcess(ctx context.Context, bin string) *s18cResult {
 		h.kill()
 		h.exited(s18cExitWithin)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for os.RemoveAll(dir) != nil && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-	}
+	removeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second+100*time.Millisecond)
+	defer cancel()
+	// Best effort, as before: a directory still held after 10 s plus the old
+	// 100 ms pause is left behind.
+	_ = procwait.Poll(removeCtx, func() bool { return os.RemoveAll(dir) == nil })
 	return r
 }
 

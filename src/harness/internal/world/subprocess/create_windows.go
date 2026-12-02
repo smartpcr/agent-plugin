@@ -103,7 +103,12 @@ func closeFiles(fs []*os.File) {
 // the environment block, no window, only the listed handles inherited, and a copy
 // for each stream that is not a file. On success cmd.Process is set, so cmd.Wait
 // reaps the child; the returned streams are drained after it.
-func createInJob(cmd *exec.Cmd, job windows.Handle) (*childStreams, error) {
+//
+// A non-zero console is a terminal program's pseudoconsole (Spec.Terminal): it
+// goes in the attribute list (PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE), the program
+// gets no standard handles of the host's and no window flag, and only the extra
+// channels are inherited, so its console is the pseudoconsole alone.
+func createInJob(cmd *exec.Cmd, job, console windows.Handle) (*childStreams, error) {
 	if forceSuspended {
 		return nil, errNoJobList
 	}
@@ -120,6 +125,9 @@ func createInJob(cmd *exec.Cmd, job windows.Handle) (*childStreams, error) {
 	}
 	std := make([]windows.Handle, 3)
 	for i := range std {
+		if console != 0 {
+			break
+		}
 		if i == 2 && cmd.Stderr != nil && interfaceEqual(cmd.Stdout, cmd.Stderr) {
 			// One pipe and one copy, as os/exec: the shared writer is never
 			// written from two goroutines at once.
@@ -135,6 +143,9 @@ func createInJob(cmd *exec.Cmd, job windows.Handle) (*childStreams, error) {
 	self := windows.CurrentProcess()
 	inherit := make([]windows.Handle, 0, 3+len(sys.AdditionalInheritedHandles))
 	for _, h := range std {
+		if h == 0 {
+			continue
+		}
 		var dup windows.Handle
 		if err := windows.DuplicateHandle(self, h, self, &dup, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
 			for _, d := range inherit {
@@ -154,13 +165,23 @@ func createInJob(cmd *exec.Cmd, job windows.Handle) (*childStreams, error) {
 		inherit = append(inherit, windows.Handle(h))
 	}
 
-	attrs, err := windows.NewProcThreadAttributeList(2)
+	attrs, err := windows.NewProcThreadAttributeList(3)
 	if err != nil {
 		return fail(fmt.Errorf("InitializeProcThreadAttributeList: %w", err))
 	}
 	defer attrs.Delete()
-	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&inherit[0]), uintptr(len(inherit))*unsafe.Sizeof(inherit[0])); err != nil {
-		return fail(fmt.Errorf("UpdateProcThreadAttribute(handle list): %w", err))
+	if len(inherit) > 0 {
+		if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&inherit[0]), uintptr(len(inherit))*unsafe.Sizeof(inherit[0])); err != nil {
+			return fail(fmt.Errorf("UpdateProcThreadAttribute(handle list): %w", err))
+		}
+	}
+	if console != 0 {
+		// The attribute's value is the HPCON itself, not a pointer to it; the
+		// handle's bits are passed as the pointer argument (a console-host
+		// allocation, never Go memory).
+		if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, *(*unsafe.Pointer)(unsafe.Pointer(&console)), unsafe.Sizeof(console)); err != nil {
+			return fail(fmt.Errorf("UpdateProcThreadAttribute(pseudoconsole): %w", err))
+		}
 	}
 	jobs := []windows.Handle{job}
 	if err := attrs.Update(procThreadAttributeJobList, unsafe.Pointer(&jobs[0]), unsafe.Sizeof(jobs[0])); err != nil {
@@ -192,11 +213,23 @@ func createInJob(cmd *exec.Cmd, job windows.Handle) (*childStreams, error) {
 	si := &windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(*si))
 	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdInput, si.StdOutput, si.StdErr = dups[0], dups[1], dups[2]
-	flags := sys.CreationFlags | windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW |
+	flags := sys.CreationFlags | windows.CREATE_SUSPENDED |
 		windows.CREATE_UNICODE_ENVIRONMENT | windows.EXTENDED_STARTUPINFO_PRESENT
+	if console == 0 {
+		si.StdInput, si.StdOutput, si.StdErr = dups[0], dups[1], dups[2]
+		flags |= windows.CREATE_NO_WINDOW
+	}
+	// A terminal program keeps STARTF_USESTDHANDLES with null handles, so it does
+	// not pick up the host's redirected standard handles and its console handles
+	// come from the pseudoconsole.
 	var pi windows.ProcessInformation
-	err = windows.CreateProcess(app, linep, nil, nil, true, flags, &env[0], dirp, &si.StartupInfo, &pi)
+	if sys.Token != 0 {
+		// A restricted version of the host's own token needs no privilege to be
+		// assigned (DH-D-SANDBOX-6); the process is still suspended in the job.
+		err = windows.CreateProcessAsUser(windows.Token(sys.Token), app, linep, nil, nil, len(inherit) > 0, flags, &env[0], dirp, &si.StartupInfo, &pi)
+	} else {
+		err = windows.CreateProcess(app, linep, nil, nil, len(inherit) > 0, flags, &env[0], dirp, &si.StartupInfo, &pi)
+	}
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
 		return fail(fmt.Errorf("%w: CreateProcess: %v", errNoJobList, err))
 	}
@@ -327,4 +360,16 @@ func envBlock(env []string) ([]uint16, error) {
 		b = append(b, 0)
 	}
 	return append(b, 0), nil
+}
+
+// setToken has cmd created under token (zero: the host's own); os/exec, the
+// fallback, honours it too.
+func setToken(cmd *exec.Cmd, token uintptr) {
+	if token == 0 {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Token = syscall.Token(token)
 }

@@ -37,9 +37,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // lane is what the three control builds of TC-19s change (M3-DOD-3,
@@ -65,7 +63,7 @@ const laneSession = "ses_00000000000000000000000000001a7e"
 // through, and the browser signed in.
 type laneRun struct {
 	in    *Instance
-	b     *browser.Browser
+	b     *scenario.Browser
 	proxy *laneProxy
 	work  string
 }
@@ -86,7 +84,7 @@ func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
 	if lane.extraReply {
 		replies = append(replies, laneText("m-extra", "A reply nobody asked for."))
 	}
-	root := temphome.New(short).Root()
+	root := scenario.Home(short)
 	seedLaneSession(t, root, wd)
 	layer := filepath.Join(work, "tools.yml")
 	text := "- insert:\n" +
@@ -100,7 +98,7 @@ func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
 		t.Fatal(err)
 	}
 	in := Start(t, Options{
-		Binary: dshbin.Path(t, "testhook"),
+		Binary: scenario.BinTagged(t, "testhook"),
 		Home:   root,
 		Replay: laneRecording(t, work, replies),
 		Layers: []string{layer},
@@ -466,7 +464,7 @@ func (r *laneRun) send(t *testing.T, text string) {
 	if err := r.b.SendKeys("#composer-text", text); err != nil {
 		t.Fatalf("type %q: %v", text, err)
 	}
-	if _, err := browser.Eval[bool](r.b, `window.laneSent = true`); err != nil {
+	if _, err := scenario.Eval[bool](r.b, `window.laneSent = true`); err != nil {
 		t.Fatalf("mark the page: %v", err)
 	}
 	if err := r.b.Click("#composer-send"); err != nil {
@@ -478,15 +476,16 @@ func (r *laneRun) send(t *testing.T, text string) {
 // waitFor polls the boolean expression expr until it holds.
 func (r *laneRun) waitFor(t *testing.T, what, expr string) {
 	t.Helper()
-	deadline := time.Now().Add(laneWait)
+	// The bound is laneWait plus the 100 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), laneWait+100*time.Millisecond)
+	defer cancel()
 	var last error
-	for time.Now().Before(deadline) {
-		ok, err := browser.Eval[bool](r.b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
-		if err == nil && ok {
-			return
-		}
+	if scenario.Poll(ctx, func() bool {
+		ok, err := scenario.Eval[bool](r.b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
 		last = err
-		time.Sleep(100 * time.Millisecond)
+		return err == nil && ok
+	}) == nil {
+		return
 	}
 	t.Fatalf("waited %v for %s (%v); transcript: %q", laneWait, what, last, r.transcript(t))
 }
@@ -507,7 +506,7 @@ const idle = `(() => { const ts = [...document.querySelectorAll('#transcript .t-
 // seq and text.
 func (r *laneRun) transcript(t *testing.T) []string {
 	t.Helper()
-	s, err := browser.Eval[string](r.b, `JSON.stringify([...document.querySelectorAll('#transcript article.t-node')].map((n) =>
+	s, err := scenario.Eval[string](r.b, `JSON.stringify([...document.querySelectorAll('#transcript article.t-node')].map((n) =>
   [n.id, n.dataset.kind, n.dataset.seq, n.textContent.replace(/\s+/g, ' ').trim()].join(' | ')))`)
 	if err != nil {
 		t.Fatalf("read the transcript: %v", err)
@@ -578,19 +577,18 @@ func TestLaneNetworkCut(t *testing.T) {
 	r.send(t, "What does the note say?")
 	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
 	r.waitFor(t, "the inline approval", `!!document.querySelector('`+pending+`')`)
-	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
+	if _, err := scenario.Eval[bool](r.b, `window.laneKept = true`); err != nil {
 		t.Fatal(err)
 	}
 	r.proxy.Hold()
 	if n := r.proxy.Cut(); n == 0 {
 		t.Fatal("no live stream was open to cut")
 	}
-	deadline := time.Now().Add(laneWait)
-	for r.proxy.Held() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the page tried no reconnect within %v of the cut", laneWait)
-		}
-		time.Sleep(50 * time.Millisecond)
+	// The bound is laneWait plus the 50 ms interval the loop once slept.
+	reconnect, cancel := context.WithTimeout(t.Context(), laneWait+50*time.Millisecond)
+	defer cancel()
+	if err := scenario.Poll(reconnect, func() bool { return r.proxy.Held() != 0 }); err != nil {
+		t.Fatalf("the page tried no reconnect within %v of the cut", laneWait)
 	}
 	if err := r.b.Click(pending); err != nil {
 		t.Fatalf("allow once: %v", err)
@@ -601,13 +599,13 @@ func TestLaneNetworkCut(t *testing.T) {
 	}
 	r.proxy.Release()
 	r.waitFor(t, "the answer after the reconnect", shows(answer)+` && `+idle)
-	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+	if kept, err := scenario.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
 		t.Fatalf("the page was replaced on the reconnect (%v)", err)
 	}
 	if got := r.count(t, answer); got != 1 {
 		t.Errorf("the answer is shown %d times, want once", got)
 	}
-	if n, err := browser.Eval[float64](r.b, `document.querySelectorAll('.tc[data-call="call_cut_1"]').length`); err != nil || n != 1 {
+	if n, err := scenario.Eval[float64](r.b, `document.querySelectorAll('.tc[data-call="call_cut_1"]').length`); err != nil || n != 1 {
 		t.Errorf("tool cards of call_cut_1: %v (%v), want one", n, err)
 	}
 	r.reloadEquals(t, r.transcript(t))
@@ -656,7 +654,7 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	r.send(t, "What does the note say?")
 	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
 	r.waitFor(t, "the inline approval", `!!document.querySelector('`+pending+`')`)
-	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
+	if _, err := scenario.Eval[bool](r.b, `window.laneKept = true`); err != nil {
 		t.Fatal(err)
 	}
 	snap := r.proxy.HoldSnapshot(t)
@@ -669,7 +667,7 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	case <-time.After(laneWait):
 		t.Fatalf("the page refetched no snapshot within %v of the reset", laneWait)
 	}
-	if st, err := browser.Eval[string](r.b, `document.querySelector('#ui-state')?.dataset.state`); err != nil || st != "reset" {
+	if st, err := scenario.Eval[string](r.b, `document.querySelector('#ui-state')?.dataset.state`); err != nil || st != "reset" {
 		t.Fatalf("state %q (%v) while the snapshot is held, want reset", st, err)
 	}
 	if err := r.b.Click(pending); err != nil {
@@ -679,7 +677,7 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	snap.Release()
 	resets := `JSON.parse(sessionStorage.getItem('` + resetsKey + `') || '[]').length`
 	r.waitFor(t, "the reset, refetched and live again", resets+` === 1 && document.querySelector('#ui-state')?.dataset.state === 'live'`)
-	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+	if kept, err := scenario.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
 		t.Fatalf("the reset replaced the document, not #main (%v)", err)
 	}
 	r.waitFor(t, "the second approval, journaled during the reset", `!!document.querySelector('#main `+pending+`')`)
@@ -687,11 +685,11 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 		t.Fatalf("allow once after the reset: %v", err)
 	}
 	r.waitFor(t, "the answer on the live tail", shows(laneAnswer)+` && `+idle)
-	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+	if kept, err := scenario.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
 		t.Fatalf("the page was replaced after the reset (%v)", err)
 	}
 	for _, call := range []string{"call_reset_1", "call_reset_2"} {
-		if n, err := browser.Eval[float64](r.b, `document.querySelectorAll('.tc[data-call="`+call+`"]').length`); err != nil || n != 1 {
+		if n, err := scenario.Eval[float64](r.b, `document.querySelectorAll('.tc[data-call="`+call+`"]').length`); err != nil || n != 1 {
 			t.Errorf("tool cards of %s: %v (%v), want one", call, n, err)
 		}
 	}
@@ -702,7 +700,7 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	r.send(t, "Are you still there?")
 	r.waitFor(t, "the answer to the prompt sent after the reset", shows("Still here after the reset.")+` && `+idle)
 	// The reset this test forced is expected; it is the only one recorded.
-	if n, err := browser.Eval[float64](r.b, `(() => { const n = `+resets+`; sessionStorage.removeItem('`+resetsKey+`'); return n; })()`); err != nil || n != 1 {
+	if n, err := scenario.Eval[float64](r.b, `(() => { const n = `+resets+`; sessionStorage.removeItem('`+resetsKey+`'); return n; })()`); err != nil || n != 1 {
 		t.Fatalf("recorded resets %v (%v), want the one forced", n, err)
 	}
 	if w := r.in.Stop(); !w.Empty() {
@@ -733,8 +731,17 @@ func TestLaneHostileOutputIsInert(t *testing.T) {
 	r.waitFor(t, "the live answer to be inert", laneInert)
 	r.reloadEquals(t, r.transcript(t))
 	r.waitFor(t, "the reloaded answer to be inert", laneInert)
-	time.Sleep(time.Second) // a load trigger or a broken image would have fired by now
-	if ok, err := browser.Eval[bool](r.b, laneInert); err != nil || !ok {
+	// A load trigger or a broken image fires within a second: watch the whole
+	// second for the answer coming alive, then check it once more.
+	window, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if scenario.Poll(window, func() bool {
+		ok, err := scenario.Eval[bool](r.b, laneInert)
+		return err == nil && !ok
+	}) == nil {
+		t.Error("the hostile answer came alive within a second of the reload")
+	}
+	if ok, err := scenario.Eval[bool](r.b, laneInert); err != nil || !ok {
 		t.Errorf("the hostile answer came alive (%v)", err)
 	}
 	for _, req := range r.b.Evidence().Requests {
@@ -779,18 +786,18 @@ func TestLaneWorkspaceAndSessionLifecycle(t *testing.T) {
 	group := `[...document.querySelectorAll('#nav .nav-group')].find((g) => g.querySelector('.nav-group-title')?.textContent.trim() === 'proj')`
 	r.waitFor(t, "the workspace in #nav", `!!`+group+`?.querySelector('form.nav-new button')`)
 	// The button shows on hover; a script click is the same submit to htmx.
-	if _, err := browser.Eval[bool](r.b, `(`+group+`).querySelector('form.nav-new button').click(), true`); err != nil {
+	if _, err := scenario.Eval[bool](r.b, `(`+group+`).querySelector('form.nav-new button').click(), true`); err != nil {
 		t.Fatalf("new session: %v", err)
 	}
 	r.waitFor(t, "the new session's page", `/^\/sessions\/ses_/.test(location.pathname) && location.pathname !== '/sessions/`+laneSession+`' && `+composerReady)
-	path, err := browser.Eval[string](r.b, `location.pathname`)
+	path, err := scenario.Eval[string](r.b, `location.pathname`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	row := `!!document.querySelector('#nav a[href="` + path + `"]')`
 	r.open(t)
 	r.waitFor(t, "the new session in #nav", row)
-	if _, err := browser.Eval[bool](r.b, `window.laneKept = true`); err != nil {
+	if _, err := scenario.Eval[bool](r.b, `window.laneKept = true`); err != nil {
 		t.Fatal(err)
 	}
 	if st := r.request(t, "POST", path+"/archive"); st != http.StatusNoContent {
@@ -801,7 +808,7 @@ func TestLaneWorkspaceAndSessionLifecycle(t *testing.T) {
 		t.Fatalf("unarchive: status %d, want 204", st)
 	}
 	r.waitFor(t, "the unarchived session back in #nav", row)
-	if kept, err := browser.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
+	if kept, err := scenario.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
 		t.Fatalf("#nav was redrawn by a navigation, not live (%v)", err)
 	}
 	if w := r.in.Stop(); !w.Empty() {
@@ -815,7 +822,7 @@ func (r *laneRun) request(t *testing.T, method, path string) int {
 	t.Helper()
 	m, _ := json.Marshal(method)
 	p, _ := json.Marshal(path)
-	if _, err := browser.Eval[bool](r.b, `(() => {
+	if _, err := scenario.Eval[bool](r.b, `(() => {
   window.laneStatus = undefined;
   const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
   const body = new URLSearchParams({_token: h['X-DSH-Token'] || ''});
@@ -826,7 +833,7 @@ func (r *laneRun) request(t *testing.T, method, path string) int {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	r.waitFor(t, method+" "+path, `window.laneStatus !== undefined`)
-	st, err := browser.Eval[float64](r.b, `window.laneStatus`)
+	st, err := scenario.Eval[float64](r.b, `window.laneStatus`)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ import (
 
 	"github.com/chromedp/chromedp/kb"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame"
@@ -167,60 +167,50 @@ func confirmDelete() frame.Confirm {
 	}
 }
 
-func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
+func eval[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	v, err := browser.Eval[T](b, expr)
+	v, err := scenario.Eval[T](b, expr)
 	if err != nil {
 		t.Fatalf("eval %s: %v", expr, err)
 	}
 	return v
 }
 
-func await(t *testing.T, b *browser.Browser, what, cond string) {
+func await(t *testing.T, b *scenario.Browser, what, cond string) {
 	t.Helper()
-	end := time.Now().Add(5 * time.Second)
-	for !eval[bool](t, b, "!!("+cond+")") {
-		if time.Now().After(end) {
-			t.Fatalf("%s: %s never held", what, cond)
-		}
-		time.Sleep(25 * time.Millisecond)
+	// 5 s plus the 25 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second+25*time.Millisecond)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool { return eval[bool](t, b, "!!("+cond+")") }) != nil {
+		t.Fatalf("%s: %s never held", what, cond)
 	}
 }
 
-func key(t *testing.T, b *browser.Browser, k string) {
+func key(t *testing.T, b *scenario.Browser, k string) {
 	t.Helper()
 	if err := b.SendKeys(":focus", k); err != nil {
 		t.Fatalf("key %q: %v", k, err)
 	}
 }
 
-func focused(t *testing.T, b *browser.Browser) string {
+func focused(t *testing.T, b *scenario.Browser) string {
 	t.Helper()
 	return eval[string](t, b, "document.activeElement ? document.activeElement.id : ''")
 }
 
-func openWidgets(t *testing.T) *browser.Browser {
+func openWidgets(t *testing.T) *scenario.Browser {
 	t.Helper()
 	b, _ := openServed(t)
 	return b
 }
 
-func openServed(t *testing.T) (*browser.Browser, *widgets) {
+func openServed(t *testing.T) (*scenario.Browser, *widgets) {
 	t.Helper()
-	browser.Require(t)
 	srv := serveWidgets(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), time.Minute)
 	t.Cleanup(func() {
 		if errs := b.Evidence().ConsoleErrors; len(errs) != 0 {
 			t.Errorf("console errors: %q", errs)
-		}
-		if err := b.Close(); err != nil {
-			t.Error(err)
 		}
 	})
 	if err := b.Navigate(srv.URL + "/"); err != nil {

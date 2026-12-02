@@ -18,8 +18,7 @@ import (
 	hostassets "github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -65,7 +64,7 @@ type hits struct {
 // holds only the framed island dsh-boot; with failLoader the first request for
 // the frame loader, frame.js, fails.
 func islandPage(t *testing.T, failLoader bool) (*httptest.Server, *hits) {
-	root := testkit.Tree(t)
+	root := scenario.Tree(t)
 	var origin string
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin },
 		Peer: func(*http.Request) (listen.Peer, bool) { return scenarioOwner{}, true }})
@@ -179,20 +178,13 @@ func islandPage(t *testing.T, failLoader bool) (*httptest.Server, *hits) {
 // frame fails its import, keeps its fallback and is framed again when it next
 // appears, until it mounts in place of the fallback.
 func TestIslandLoaderInABrowser(t *testing.T) {
-	browser.Require(t)
 	srv, n := islandPage(t, false)
 	defer func() {
 		if t.Failed() {
 			t.Logf("requests: late %d, shaky %d, shaky frame %d", n.late.Load(), n.shaky.Load(), n.shakyFrame.Load())
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = b.Close() }()
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
 	if err := b.Navigate(srv.URL + "/islands"); err != nil {
 		t.Fatal(err)
 	}
@@ -202,13 +194,15 @@ func TestIslandLoaderInABrowser(t *testing.T) {
 	await(t, "the failed import's response in the page", 10*time.Second, func() bool {
 		return eval[bool](t, b, `performance.getEntriesByName(location.origin + '/islands/late.js').length > 0`)
 	})
-	time.Sleep(300 * time.Millisecond)
+	broke(t, 300*time.Millisecond, func() bool {
+		return n.late.Load() != 1 || eval[bool](t, b, `!!customElements.get('dsh-late')`)
+	})
 	if eval[bool](t, b, `!!customElements.get('dsh-late')`) || n.late.Load() != 1 ||
 		eval[string](t, b, `document.querySelector('dsh-late .fallback').textContent`) != "late" {
 		t.Fatalf("after a failed import: defined or refetched (%d) or the fallback is gone", n.late.Load())
 	}
 	toggle(t, b, "dsh-late", true)
-	time.Sleep(300 * time.Millisecond)
+	broke(t, 300*time.Millisecond, func() bool { return n.late.Load() != 1 })
 	if n.late.Load() != 1 {
 		t.Fatalf("hidden island imported again: %d", n.late.Load())
 	}
@@ -267,7 +261,7 @@ func TestIslandLoaderInABrowser(t *testing.T) {
 		t.Errorf("mounted dsh-shaky: fallback and frames %q, %d module requests (%d failed), %d frame requests", got, n.shaky.Load(), failed, n.shakyFrame.Load())
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	broke(t, 200*time.Millisecond, func() bool { return len(b.Evidence().Violations) != 0 })
 	if v := b.Evidence().Violations; len(v) != 0 {
 		t.Errorf("policy violations: %+v", v)
 	}
@@ -284,15 +278,8 @@ func TestIslandLoaderInABrowser(t *testing.T) {
 // load, the fallback stays, and the island is framed again, and mounts, when it
 // next appears (ui-core.md §6.3, M3-C-4).
 func TestFramedBootstrapFailureInABrowser(t *testing.T) {
-	browser.Require(t)
 	srv, n := islandPage(t, true)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = b.Close() }()
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
 	if err := b.Navigate(srv.URL + "/boot"); err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +303,7 @@ func TestFramedBootstrapFailureInABrowser(t *testing.T) {
 // IntersectionObserver made after the loader's has seen the change: observers
 // are told in the order they were made, in the same step, so the loader has seen
 // it too.
-func toggle(t *testing.T, b *browser.Browser, sel string, hidden bool) {
+func toggle(t *testing.T, b *scenario.Browser, sel string, hidden bool) {
 	t.Helper()
 	h := strconv.FormatBool(hidden)
 	eval[bool](t, b, `new Promise((done) => { const el = document.querySelector('`+sel+`'); el.hidden = `+h+

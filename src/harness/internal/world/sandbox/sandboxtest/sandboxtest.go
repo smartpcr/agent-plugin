@@ -51,6 +51,8 @@ type Resolver struct {
 	Workdir workdir.Lookup
 	// Scratch, when set, is a write root of every workspace-write policy.
 	Scratch string
+	// Network allows the network in every policy issued.
+	Network bool
 	// Approve decides an escalation: the returned mode and paths widen one call.
 	// nil rejects every escalation with sandbox/escalation-rejected.
 	Approve func(sandbox.EscalationRequest) (sandbox.Mode, []string, error)
@@ -266,7 +268,7 @@ func (r *Resolver) mode(s session.ID) sandbox.Mode {
 }
 
 func (r *Resolver) issue(s session.ID, m sandbox.Mode, extra []string) (sandbox.Policy, error) {
-	spec := mint.Spec{Mode: string(m)}
+	spec := mint.Spec{Mode: string(m), Network: r.Network}
 	if m != sandbox.WorkspaceWrite {
 		return sandbox.Issue(spec)
 	}

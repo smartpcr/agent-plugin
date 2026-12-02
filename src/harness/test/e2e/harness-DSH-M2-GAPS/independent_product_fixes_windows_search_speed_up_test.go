@@ -377,7 +377,11 @@ func (s *wssuFake) ReadDir(name string) ([]fs.DirEntry, error) {
 		s.after()
 	}
 	if s.delay != nil {
-		time.Sleep(s.delay(name))
+		// The fake's own listing latency (the input the read-ahead walker is
+		// measured against), not a wait for another goroutine or process.
+		if d := s.delay(name); d > 0 {
+			<-time.NewTimer(d).C
+		}
 	}
 	entries, err := fs.ReadDir(s.fsys, name)
 	if err != nil {

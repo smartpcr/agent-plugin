@@ -48,6 +48,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if verb == "fs3-edit" {
 		return editMain(args[1:], stderr)
 	}
+	if verb == "human2-classify" {
+		return human2ClassifyMain(args[1:], stdout, stderr)
+	}
 	if verb == "human6-log" {
 		return human6Main(args[1:], stdout, stderr)
 	}

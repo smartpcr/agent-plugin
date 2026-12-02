@@ -175,6 +175,7 @@ func TestSecondMachineAdmittedOnlyAfterApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(closing(ln))
 	cross := serveOtherOrigin(t, ln, "http://"+ln.Addr().String(), crossPage{action: signOut, fetch: origin + "/"})
 	hostName := mustParseURL(t, origin).Hostname()
 	pairTLS, err := tls.LoadX509KeyPair(cert, key)
@@ -185,6 +186,7 @@ func TestSecondMachineAdmittedOnlyAfterApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(closing(ln))
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	sameSite := serveOtherOrigin(t, tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{pairTLS}}),
 		"https://"+net.JoinHostPort(hostName, port),

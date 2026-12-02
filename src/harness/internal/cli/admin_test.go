@@ -167,8 +167,10 @@ func TestAdminTreeBuildsNoAgent(t *testing.T) {
 	if r.status != output.OK || !strings.HasPrefix(r.stdout, "state:   ") || !strings.Contains(r.stdout, "\nbackend: ") {
 		t.Fatalf("sandbox status: %+v", r)
 	}
-	if runtime.GOOS == "windows" && !strings.HasPrefix(r.stdout, "state:   Unconfined\nbackend: none\n") {
-		t.Errorf("sandbox status on Windows is not Unconfined under none:\n%s", r.stdout)
+	// DH-D-SANDBOX-6: the restricted token governs file writes only, so a
+	// Windows host is Partial under it, never Unconfined.
+	if runtime.GOOS == "windows" && !strings.HasPrefix(r.stdout, "state:   Partial\nbackend: restricted-token\nmissing: network, harness-home, delegated-execution\n") {
+		t.Errorf("sandbox status on Windows is not Partial under restricted-token:\n%s", r.stdout)
 	}
 	trace := traceLine(t, r.stderr)
 	for _, part := range strings.Split(trace, ",") {

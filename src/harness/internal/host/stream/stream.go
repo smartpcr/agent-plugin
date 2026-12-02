@@ -57,6 +57,7 @@ const (
 	EventNotice      = "notice"
 	EventReset       = "reset"
 	EventPark        = "park"
+	EventRevoked     = "revoked"
 	EventAttention   = "attention"
 )
 
@@ -183,6 +184,11 @@ func New(opts ...Options) Hub {
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	return newHub(o)
+}
+
+// newHub is New's hub over o, with the nil Access, Now and Log defaulted.
+func newHub(o Options) *hub {
 	if o.Access == nil {
 		o.Access = access.NewService(nil)
 	}
@@ -344,7 +350,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	h := New(Options{Config: cfg.over(routes.Config()), Access: acc}).(*hub)
+	h := newHub(Options{Config: cfg.over(routes.Config()), Access: acc})
 	if _, err := ctx.Effect("stream tabs", func() (cordis.Disposer, error) {
 		routes.SetTabs(webTabs{h})
 		return func() error { routes.SetTabs(nil); return nil }, nil

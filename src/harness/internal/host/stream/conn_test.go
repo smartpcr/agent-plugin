@@ -44,16 +44,25 @@ func (c *clock) Advance(d time.Duration) {
 // session stream writes as its baseline at connect.
 type sse struct{ name, id, data string }
 
-// wire is an in-memory stream writer.
+// wire is an in-memory stream writer. When wrote is set, every write signals it
+// (without blocking) after the bytes are in buf.
 type wire struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu    sync.Mutex
+	buf   strings.Builder
+	wrote chan struct{}
 }
 
 func (w *wire) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.buf.Write(p)
+	n, err := w.buf.Write(p)
+	if w.wrote != nil {
+		select {
+		case w.wrote <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
 }
 
 func (w *wire) Flush() error { return nil }
@@ -138,11 +147,13 @@ func (r renderer) Live(_ ui.Req, _ session.ID, tail stream.LiveTail) ui.SafeHTML
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 }
 

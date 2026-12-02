@@ -73,6 +73,8 @@ type tailHost struct {
 	origin string
 	h      session.Handle
 	q      *query.Service
+	// svc is the tree's transcript; it is set on loopback only.
+	svc *transcript.Service
 }
 
 // assemble builds the tree; on loopback it listens on 127.0.0.1:0, admitting
@@ -133,7 +135,7 @@ func assemble(t *testing.T, loopback bool, cfg ...web.Config) *tailHost {
 	use(transcript.Component, transcript.Config{})
 	inject := []string{stream.Key.Name()}
 	if loopback {
-		inject = append(inject, listen.Key.Name())
+		inject = append(inject, listen.Key.Name(), transcript.Key.Name())
 	}
 	apply("get", func(ctx *cordis.Context) (err error) {
 		if loopback {
@@ -142,6 +144,9 @@ func assemble(t *testing.T, loopback bool, cfg ...web.Config) *tailHost {
 				return err
 			}
 			out.origin = l.Origin()
+			if out.svc, err = transcript.Key.Get(ctx); err != nil {
+				return err
+			}
 		}
 		out.hub, err = stream.Key.Get(ctx)
 		return err
@@ -470,6 +475,22 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 		req.Header.Set("Accept", "text/event-stream")
 		done := make(chan struct{})
 		go func() { defer close(done); h.routes.ServeHTTP(rec, req) }()
+		// joined reports whether ServeHTTP returned within 5 s of (virtual) time
+		// after cancel; the bubble only advances it once everything else blocks.
+		joined := func() bool {
+			select {
+			case <-done:
+				return true
+			case <-time.After(5 * time.Second):
+				return false
+			}
+		}
+		t.Cleanup(func() {
+			cancel()
+			if !joined() {
+				t.Error("goroutine not released: ServeHTTP did not return after cancel")
+			}
+		})
 		clock.Settle()
 		start := time.Now()
 		frames, end, text := replay()
@@ -491,7 +512,9 @@ func TestLiveCoalescingVirtualTime(t *testing.T) {
 			t.Fatalf("observed until %v, want %v", time.Since(start), horizon.Sub(start))
 		}
 		cancel()
-		<-done
+		if !joined() {
+			t.Fatal("goroutine not released: ServeHTTP did not return after cancel")
+		}
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body)
 		}
@@ -636,9 +659,11 @@ func (r *reader) until(t *testing.T, ok func(sse) bool) []sse {
 
 // feed sends frames a millisecond apart, in real time.
 func feed(h *tailHost, frames []agent.StreamFrame) {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for _, f := range frames {
 		h.hub.Frame(f)
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 }
 
@@ -793,7 +818,19 @@ func TestReconnectAfterEndWithoutRecord(t *testing.T) {
 	feed(h, frames[:51])
 	first.until(t, func(ev sse) bool { return ev.name == stream.EventLive && strings.Contains(ev.data, "w50") })
 	feed(h, []agent.StreamFrame{end})
-	time.Sleep(200 * time.Millisecond)
+	// The tab's tail keeps the attempt through its End (TestEndWithoutRecord); wait
+	// until the open stream drew it before the tab goes away.
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(10 * time.Second); ; <-tick.C {
+		if p, ok := h.svc.TailPosition(tab, "s1"); ok && p.FrameSeq == end.Seq {
+			break
+		}
+		if time.Now().After(deadline) {
+			p, ok := h.svc.TailPosition(tab, "s1")
+			t.Fatalf("tail position %+v %v after the End, want frame %d", p, ok, end.Seq)
+		}
+	}
 	first.resp.Body.Close()
 
 	again := follow(t, url, stream.HeaderLastEventID, "s1:2")

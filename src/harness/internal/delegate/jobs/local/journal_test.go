@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 )
 
 // An oversized append whose kept tail starts after the held chunks end drops
@@ -98,7 +99,9 @@ func TestStartedPrecedesSettled(t *testing.T) {
 // A Close that reaches a job between reserve and launch stops it: the job is
 // cancellable from the moment it is visible, so Close returns once the
 // launched Run sees its cancelled context, and the job settles teardown.
-func TestCloseBetweenReserveAndLaunch(t *testing.T) {
+func TestCloseBetweenReserveAndLaunch(t *testing.T) { clock.Run(t, testCloseBetweenReserveAndLaunch) }
+
+func testCloseBetweenReserveAndLaunch(t *testing.T) {
 	e := newEnv(t, Config{})
 	a := e.agent(t, "s1")
 	j, ctx := e.reg.reserve(jobs.Spec{Kind: "shell", Owner: a.ref,
@@ -107,20 +110,39 @@ func TestCloseBetweenReserveAndLaunch(t *testing.T) {
 			return jobs.Outcome{Status: jobs.StatusFailed}
 		}})
 	closed := make(chan struct{})
+	launched := false
 	go func() { e.reg.Close(); close(closed) }()
-	for {
-		e.reg.mu.Lock()
-		st := j.status
-		e.reg.mu.Unlock()
-		if st == jobs.StatusStopping {
-			break
+	t.Cleanup(func() {
+		// Close waits on every reserved job, and only launch releases a
+		// reservation: an assertion that ends the test before the launch
+		// below would leave Close, and this goroutine, blocked for good. The
+		// job's context is cancelled here too, so a Close that never stopped
+		// it cannot leave its Run waiting on a live context.
+		if !launched {
+			j.cancel(errors.New("test ended before launch"))
+			if err := e.reg.launch(ctx, a, j); err != nil {
+				t.Errorf("releasing the reserved job: %v", err)
+			}
 		}
-		time.Sleep(time.Millisecond)
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Error("goroutine not released")
+		}
+	})
+	if !eventually(5*time.Second, func() bool {
+		e.reg.mu.Lock()
+		defer e.reg.mu.Unlock()
+		return j.status == jobs.StatusStopping
+	}) {
+		t.Fatal("Close never stopped the reserved job")
 	}
 	if ctx.Err() == nil {
 		t.Fatal("a stopped reserved job's context is live")
 	}
-	if err := e.reg.launch(ctx, a, j); err != nil {
+	err := e.reg.launch(ctx, a, j)
+	launched = true
+	if err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -164,6 +186,10 @@ func TestLaunchOnClosedOwnerLeavesNothing(t *testing.T) {
 // job's cleanup on the acquisition's stack: Start refuses the job instead of
 // waiting there for a job it has not launched, and the disposal returns.
 func TestOwnerDisposedDuringAcquisition(t *testing.T) {
+	clock.Run(t, testOwnerDisposedDuringAcquisition)
+}
+
+func testOwnerDisposedDuringAcquisition(t *testing.T) {
 	e := newEnv(t, Config{})
 	a := e.agent(t, "s1")
 	var events atomic.Int32
@@ -171,6 +197,7 @@ func TestOwnerDisposedDuringAcquisition(t *testing.T) {
 		t.Fatal(err)
 	}
 	disposed := make(chan error, 1)
+	closerDone := make(chan struct{})
 	e.reg.acquireHook = func(j *job) {
 		var h *cordis.EffectHandle
 		for _, eh := range a.Scope().Fiber().Effects() {
@@ -180,20 +207,34 @@ func TestOwnerDisposedDuringAcquisition(t *testing.T) {
 		}
 		if h == nil {
 			t.Error("the job's effect is not on the owner's fiber")
+			close(closerDone)
 			return
 		}
-		go func() { disposed <- a.sc.Close() }()
-		for h.Alive() {
-			time.Sleep(time.Millisecond)
+		go func() { defer close(closerDone); disposed <- a.sc.Close() }()
+		if !eventually(5*time.Second, func() bool { return !h.Alive() }) {
+			t.Error("the owner's effect outlived its scope's close")
 		}
 	}
 	ran := atomic.Bool{}
 	started := make(chan error, 1)
+	startCtx, cancelStart := context.WithCancel(context.Background())
+	startDone := make(chan struct{})
 	go func() {
-		_, err := e.reg.Start(context.Background(), jobs.Spec{Kind: "shell", Owner: a.ref,
+		defer close(startDone)
+		_, err := e.reg.Start(startCtx, jobs.Spec{Kind: "shell", Owner: a.ref,
 			Run: func(context.Context, jobs.Handle) jobs.Outcome { ran.Store(true); return jobs.Outcome{} }})
 		started <- err
 	}()
+	t.Cleanup(func() {
+		cancelStart()
+		for _, done := range []chan struct{}{startDone, closerDone} {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("goroutine not released")
+			}
+		}
+	})
 	select {
 	case err := <-started:
 		if !errors.Is(err, jobs.ErrOwnerInactive) {

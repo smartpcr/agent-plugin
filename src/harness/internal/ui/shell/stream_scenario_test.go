@@ -26,8 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -71,6 +70,8 @@ type faults struct {
 	hold    chan struct{} // when set, the first refetch waits for it to close
 	kick    chan struct{} // closing it ends the open streams of mode "open"
 	partial int           // refetches of #main so far; the first draws snap old, later ones new
+	// refetched is closed at the first refetch of #main.
+	refetched chan struct{}
 }
 
 func (f *faults) partials() int {
@@ -134,8 +135,9 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case "reset", "reset-frame", "reset-tail", "reset-active":
 				<-r.Context().Done()
 			case "reset-end": // ends once its reset's refetch is under way
-				for f.partials() == 0 && r.Context().Err() == nil {
-					time.Sleep(5 * time.Millisecond)
+				select {
+				case <-f.refetched:
+				case <-r.Context().Done():
 				}
 			}
 			return
@@ -163,7 +165,10 @@ func (f *faults) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	partial := r.Header.Get("HX-Request") == "true"
 	snap := `<p id="snap">new</p>`
 	if partial && refetch == 0 {
-		if f.partial++; f.partial == 1 && hold != nil {
+		if f.partial++; f.partial == 1 {
+			close(f.refetched)
+		}
+		if f.partial == 1 && hold != nil {
 			snap = `<p id="snap">old</p>`
 		} else {
 			hold = nil
@@ -210,7 +215,7 @@ func (scenarioOwner) FormToken() string           { return "form-p1" }
 // faults, and the handle that appends to s1.
 func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 	bg := context.Background()
-	root := testkit.Tree(t)
+	root := scenario.Tree(t)
 	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +278,7 @@ func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 		t.Fatal(err, sf.Wait())
 	}
 	routes.SetLayout(s.Render)
-	fl := &faults{next: routes, mode: "pass", kick: make(chan struct{})}
+	fl := &faults{next: routes, mode: "pass", kick: make(chan struct{}), refetched: make(chan struct{})}
 	srv := httptest.NewServer(fl)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
@@ -295,14 +300,8 @@ func appendMessage(t *testing.T, h session.Handle, text string) {
 }
 
 // open is a fresh Chromium with the spy and the scripts before it, on s1.
-func open(t *testing.T, srv *httptest.Server, before ...string) *browser.Browser {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel)
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = b.Close() })
+func open(t *testing.T, srv *httptest.Server, before ...string) *scenario.Browser {
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
 	for _, js := range append([]string{spy}, before...) {
 		if err := b.BeforeEachDocument(js); err != nil {
 			t.Fatal(err)
@@ -314,32 +313,43 @@ func open(t *testing.T, srv *httptest.Server, before ...string) *browser.Browser
 	return b
 }
 
-func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
+func eval[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	v, err := browser.Eval[T](b, expr)
+	v, err := scenario.Eval[T](b, expr)
 	if err != nil {
 		t.Fatalf("%s: %v", expr, err)
 	}
 	return v
 }
 
-func state(t *testing.T, b *browser.Browser) string {
+func state(t *testing.T, b *scenario.Browser) string {
 	return eval[string](t, b, `document.getElementById('ui-state').dataset.state`)
 }
 
 func await(t *testing.T, what string, within time.Duration, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
+	// within plus the 20 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), within+20*time.Millisecond)
+	defer cancel()
+	if scenario.Poll(ctx, cond) != nil {
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// broke watches a negative window: it polls fact, the sign the window was
+// broken, for the whole of window, and stops early once it holds. fact must
+// stay true once it holds (a count that only grows, a swap that is not undone),
+// so the check that follows the window sees what broke it.
+func broke(t *testing.T, window time.Duration, fact func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), window)
+	defer cancel()
+	if scenario.Poll(ctx, fact) == nil {
+		t.Log("the window was broken; the check that follows reports how")
 	}
 }
 
 func TestStreamScriptInABrowser(t *testing.T) {
-	browser.Require(t)
 	t.Setenv("DSH_TEST_RECONNECT_SCALE", "0.01")
 
 	// 1 + 8 attempts, then stalled and quiet; each "try again" is one attempt,
@@ -358,7 +368,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		if got, err := b.Text(`#ui-state [data-ui-state="stalled"]`); err != nil || got != "not live, reload" {
 			t.Fatalf("stalled label %q, %v", got, err)
 		}
-		time.Sleep(5 * time.Second)
+		broke(t, 5*time.Second, func() bool { return len(f.requests()) != 9 })
 		if n := len(f.requests()); n != 9 {
 			t.Fatalf("%d stream requests 5 s after stalled, want 9", n)
 		}
@@ -366,7 +376,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			t.Fatal(err)
 		}
 		await(t, "the retry", 5*time.Second, func() bool { return len(f.requests()) == 10 })
-		time.Sleep(time.Second)
+		broke(t, time.Second, func() bool { return len(f.requests()) != 10 })
 		if n, s := len(f.requests()), state(t, b); n != 10 || s != "stalled" {
 			t.Fatalf("a failed try again: %d requests, %s; want 10, stalled", n, s)
 		}
@@ -395,7 +405,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		f.set("pass", "park")
 		b := open(t, srv)
 		await(t, "parked", 5*time.Second, func() bool { return state(t, b) == "parked" })
-		time.Sleep(time.Second)
+		broke(t, time.Second, func() bool { return len(f.requests()) != 1 })
 		if n, s := len(f.requests()), state(t, b); n != 1 || s != "parked" {
 			t.Fatalf("parked: %d requests, %s; want 1, parked", n, s)
 		}
@@ -489,7 +499,10 @@ func TestStreamScriptInABrowser(t *testing.T) {
 			await(t, "the second refetch", 10*time.Second, func() bool { return f.partials() >= 2 })
 			await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
 			close(hold)
-			time.Sleep(500 * time.Millisecond)
+			broke(t, 500*time.Millisecond, func() bool {
+				snap, err := b.Text("#snap")
+				return err == nil && snap == "old"
+			})
 			if snap, err := b.Text("#snap"); err != nil || snap != "new" || state(t, b) != "live" {
 				t.Fatalf("#snap %q (%v), state %s: want the newer stream's snapshot, live", snap, err, state(t, b))
 			}

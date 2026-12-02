@@ -42,9 +42,10 @@ var canaryHook = func(c Canary) Canary { return c }
 type confiner func(Plan) ([]sandbox.Effect, error)
 
 // confiners are the backends this build can run a confined stage under:
-// bubblewrap everywhere (it confines from outside; observe.go), and Landlock on
-// Linux, registered by confine_linux.go (DH-D-SANDBOX-4, impl.md 13.4). Elsewhere
-// a landlock plan ends the stage before ready.
+// bubblewrap everywhere (it confines from outside; observe.go), Landlock on
+// Linux, registered by confine_linux.go (DH-D-SANDBOX-4, impl.md 13.4), and
+// Seatbelt on macOS, registered by confine_darwin.go (DH-D-SANDBOX-5).
+// Elsewhere a landlock or seatbelt plan ends the stage before ready.
 var confiners = map[sandbox.Backend]confiner{
 	sandbox.BackendBwrap: confineBwrap,
 }

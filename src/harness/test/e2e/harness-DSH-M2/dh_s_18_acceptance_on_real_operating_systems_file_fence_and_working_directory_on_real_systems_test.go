@@ -721,13 +721,16 @@ func (l *s86Leg) children() error {
 			return err
 		}
 		defer func() { _ = parent.Process.Kill(); _ = parent.Wait() }()
+		// Each try runs the listing template, so it is re-run on a 500 ms tick.
 		deadline := time.Now().Add(15 * time.Second)
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
 		for {
 			out, err = l.v.shell(strings.ReplaceAll(tmpl, "{pid}", strconv.Itoa(parent.Process.Pid)))
 			if err != nil || strings.Contains(strings.ToLower(out), want) || time.Now().After(deadline) {
 				break
 			}
-			time.Sleep(500 * time.Millisecond)
+			<-tick.C
 		}
 	} else {
 		want = "sleep"

@@ -167,7 +167,10 @@ Usage: dsh sandbox [options] <command>...
 Show how commands are confined on this machine
 
 Commands:
-  status  Print the confinement a command gets now
+  status   Print the confinement a command gets now
+  prepare  Grant directories to the Windows sandbox, with consent
+  grants   List the journalled access-list grants
+  cleanup  Undo every journalled access-list grant
 
 Options:
   -h, --help  Show this help
@@ -182,6 +185,63 @@ Print the confinement a command gets now
 
 Probes the sandbox backends and prints Full, Partial or Unconfined, the
 backend, the effects it does not govern and the exposures. Writes nothing to the home.
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+```
+
+## dsh sandbox prepare
+
+```text
+Usage: dsh sandbox prepare [options] <dir>...
+
+Grant directories to the Windows sandbox, with consent
+
+Checks each <dir> (an NTFS or ReFS directory, not a volume root, whose access
+list you may change), asks on the terminal, then journals and grants it to the
+restricted token. Without a terminal the grant needs --yes; nothing is changed
+otherwise (sandbox/consent-denied).
+
+Arguments:
+  dir  A directory commands may write
+
+Options:
+      --yes   Consent to the grants without being asked
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh sandbox prepare C:\src\project
+  dsh sandbox prepare --yes C:\src\project C:\scratch
+```
+
+## dsh sandbox grants
+
+```text
+Usage: dsh sandbox grants [options]
+
+List the journalled access-list grants
+
+Prints every row of the grant journal: its state (intent or applied), owner,
+SID and directory. Changes no access list.
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+```
+
+## dsh sandbox cleanup
+
+```text
+Usage: dsh sandbox cleanup [options]
+
+Undo every journalled access-list grant
+
+Replays the grant journal newest first: removes each grant's entries, puts the
+original label back unless another grant needs Low, and deletes the row. A row
+still being granted by a live process, or one that cannot be undone, stays and
+is named; the command then fails.
 
 Options:
       --json  Print the result as one JSON value

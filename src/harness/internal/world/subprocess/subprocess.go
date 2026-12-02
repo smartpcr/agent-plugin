@@ -43,9 +43,11 @@
 // asks a person and refuses when standard input is not a terminal.
 //
 // Spec.Extra hands the child private byte channels beside its standard streams.
+// Spec.Terminal starts it in a pseudo-terminal allocated by internal/world/proc
+// (DH-D-EXEC-5), still inside its tree owner; StartTerminal pairs the two.
 //
-// The cordis provider (subprocess/local), confined launch plans, PTYs and the
-// output collectors of the execution area are later steps; they build on Start.
+// The cordis provider (subprocess/local), confined launch plans and the output
+// collectors of the execution area are later steps; they build on Start.
 package subprocess
 
 import (
@@ -63,6 +65,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -84,6 +87,9 @@ const (
 	ReasonDetached        herr.Reason = "subprocess/detached"
 	ReasonPeerUnknown     herr.Reason = "subprocess/peer-unknown"
 	ReasonHardLimit       herr.Reason = "subprocess/hard-limit"
+	// ReasonTerminal: a Spec with a Terminal also set a standard stream or Detach,
+	// or this system cannot start a program in a pseudo-terminal inside its owner.
+	ReasonTerminal herr.Reason = "subprocess/terminal"
 	// ReasonSpillDropped is the reason of Collected.SpillErr: the spill was asked
 	// for and the stream needed it, but the store refused it or the stream passed
 	// the cap, so only the tail is kept (DH-D-EXEC-3).
@@ -95,7 +101,7 @@ var Reasons = []herr.Reason{
 	ReasonEmptyArgv, ReasonRelativeProgram, ReasonNotFound, ReasonBatchRefused,
 	ReasonBadArgument, ReasonLineTooLong, ReasonStartFailed, ReasonTreeOwner, ReasonSurvivors,
 	ReasonNoLaunch, ReasonOutputLimit, ReasonDeadline, ReasonCanceled, ReasonDetached,
-	ReasonPeerUnknown, ReasonHardLimit, ReasonSpillDropped,
+	ReasonPeerUnknown, ReasonHardLimit, ReasonSpillDropped, ReasonTerminal,
 }
 
 // DefaultSettle bounds the wait for a tree to be gone after the forced stop, when
@@ -162,6 +168,13 @@ type Spec struct {
 	// and the caller stops what is left of the tree. Zero waits until every
 	// holder closes the streams. Run uses its own bound.
 	Drain time.Duration
+	// Terminal, when set, is the pseudo-terminal (proc.Open) the program runs in
+	// (DH-D-EXEC-5): it is the program's standard input, output, error and, on
+	// POSIX, its controlling terminal in a session of its own; on Windows the
+	// pseudoconsole is in the same CreateProcess call that places the program in its
+	// job. Stdin, Stdout and Stderr must then be nil and Detach false. The caller
+	// keeps the PTY: it reads and writes it and closes it after the tree has gone.
+	Terminal *proc.PTY
 
 	// waitDelay bounds how long Wait waits for the standard streams once the
 	// direct child has exited (exec.Cmd.WaitDelay); Run sets it so a descendant
@@ -169,6 +182,8 @@ type Spec struct {
 	waitDelay time.Duration
 	// forced is closed when Run's hard limit passes; see Process.forced.
 	forced <-chan struct{}
+	// token is a staged plan's Windows primary token (sandbox.Wrapped.Token).
+	token uintptr
 }
 
 // Process is one started child and the tree it owns.
@@ -277,6 +292,10 @@ func startStaged(ctx context.Context, spec Spec, st sandbox.Stage) (*Process, er
 	staged.Argv = w.Argv
 	staged.Env = append(slices.Clone(spec.Env), w.Env...)
 	staged.Extra = extra
+	staged.token = w.Token
+	if w.Token != 0 && runtime.GOOS != "windows" {
+		return nil, release(herr.New(sandbox.CodeLaunchFailed, "a start token is a Windows plan's"))
+	}
 	p, err := startCommand(ctx, staged)
 	if err != nil {
 		return nil, release(err)
@@ -317,6 +336,17 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 	if err := checkControlSocket(spec.Env); err != nil {
 		return nil, err
 	}
+	if err := checkTerminal(spec); err != nil {
+		return nil, err
+	}
+	var term termEnd // the terminal's end the child gets; zero without a Terminal
+	if spec.Terminal != nil {
+		end, err := terminalEnd(spec.Terminal)
+		if err != nil {
+			return nil, err
+		}
+		term = end
+	}
 	var input *inputGate
 	stdin := stdinOf(spec.Stdin)
 	if !spec.Detach {
@@ -342,6 +372,10 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		}
 		setCmdLine(cmd, l.cmdLine)
 		addExtra(cmd, spec.Extra)
+		setToken(cmd, spec.token)
+		if spec.Terminal != nil {
+			attachTerminal(cmd, term)
+		}
 		return cmd
 	}
 	if spec.Detach {
@@ -351,10 +385,19 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 	if err != nil {
 		return nil, herr.Wrap(ReasonTreeOwner, err, "create the tree owner")
 	}
+	if spec.Terminal != nil {
+		if err := bindTerminal(owner, term); err != nil {
+			owner.release()
+			return nil, err
+		}
+	}
 	cmd, err := owner.start(build)
 	if err != nil {
 		owner.release()
 		return nil, herr.Wrap(ReasonStartFailed, err, "start "+filepath.Base(spec.Argv[0]))
+	}
+	if spec.Terminal != nil {
+		spec.Terminal.ReleaseChild()
 	}
 	plan := spec.Stop
 	if plan.Grace <= 0 {

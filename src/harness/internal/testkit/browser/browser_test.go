@@ -194,6 +194,7 @@ func TestAttachFailsWithoutARunningBrowser(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	_ = l.Close()
+	t.Cleanup(func() { _ = l.Close() })
 	if _, err := Attach(t.Context(), "ws://"+addr+"/devtools/browser/none"); err == nil {
 		t.Errorf("Attach to %s, where nothing listens, succeeded", addr)
 	}
