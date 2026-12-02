@@ -178,6 +178,39 @@ func TestStreamFramesCarryReasoningApart(t *testing.T) {
 	checkClosed(t, r.sess)
 }
 
+// C65: a tool-call delta is a Chunk once its call's id is known, carrying the
+// id and name the block's first delta gave and only the argument text it adds,
+// for the preparing row (ui-conversation.md sec. 6.2).
+func TestStreamFramesCarryToolCallDeltas(t *testing.T) {
+	root, svc := setup(t)
+	must(svc.Register(root, tool("echo")))
+	frames := observeFrames(t, root)
+	bad := must(vocab.NewFailure(vocab.CodeInvalidRequest, "stop here"))
+	r := newRig(t, rigOptions{root: root, svc: svc, options: scriptedModels(t,
+		fakemodel.Fails(bad,
+			vocab.BlockStart{Index: 0, Kind: vocab.KindToolUse},
+			vocab.ToolCallDelta{Index: 0, ArgsDelta: `{"x`},
+			vocab.ToolCallDelta{Index: 0, ID: "c1", Name: "echo", ArgsDelta: `":"a`},
+			vocab.ToolCallDelta{Index: 0, ArgsDelta: `b"}`},
+		),
+	)})
+	r.send(agent.ListNextTurn, "go")
+	r.idle()
+
+	var calls []string
+	for _, f := range frames.all() {
+		if f.Call != "" {
+			if f.Kind != agent.FrameChunk || f.Tool != "echo" || f.Text != "" || f.Reasoning != "" {
+				t.Fatalf("tool-call frame %+v, want a chunk of call c1 to echo", f)
+			}
+			calls = append(calls, f.Call+":"+f.Args)
+		}
+	}
+	if got := strings.Join(calls, "|"); got != `c1:":"a|c1:b"}` {
+		t.Fatalf("tool-call frames %q, want the deltas after the id arrived", got)
+	}
+}
+
 // C65, scenario "Frames are never journaled": on the SQLite store of a temp
 // home with an observer attached, the settled turn's log holds no stream-frame
 // record and the assistant message once.

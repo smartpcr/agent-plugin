@@ -22,12 +22,23 @@ export default class Composer extends HTMLElement {
     this.saving = null;
     this.inflight = null;
     this.ghost = null;
+    // stored is the text the host holds, so a 409 over it alone (an upload
+    // listed on the draft since) is no other tab's edit.
+    this.stored = this.text.value;
+    this.syncing = null;
+    // unsynced: an upload moved the draft and no read of its revision has
+    // succeeded since, so Send waits (a send at the old revision would leave
+    // the sent text in the draft).
+    this.unsynced = false;
+    this.syncDelay = SAVE_DELAY;
     this.onInput = () => { this.keep(); this.changed(SAVE_DELAY); };
     this.onSubmit = (e) => this.submit(e);
+    this.onBusy = (e) => this.hold(e.detail.busy);
     this.onHide = () => { if (document.visibilityState === 'hidden') this.save(true); };
     this.onLeave = () => this.save(true);
     this.text.addEventListener('input', this.onInput);
     this.addEventListener('submit', this.onSubmit);
+    this.addEventListener('dsh:upload-busy', this.onBusy);
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
@@ -37,8 +48,10 @@ export default class Composer extends HTMLElement {
   disconnectedCallback() {
     if (!this.form) return;
     clearTimeout(this.timer);
+    clearTimeout(this.syncTimer);
     this.text.removeEventListener('input', this.onInput);
     this.removeEventListener('submit', this.onSubmit);
+    this.removeEventListener('dsh:upload-busy', this.onBusy);
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onLeave);
     this.form = null;
@@ -94,9 +107,10 @@ export default class Composer extends HTMLElement {
   // sent.
   submit(e) {
     const form = e.target;
-    if (!(form instanceof HTMLFormElement) || form.method !== 'post' || form.hasAttribute('hx-post')) return;
+    // A submit <dsh-upload> took (its form's files) is not the island's.
+    if (e.defaultPrevented || !(form instanceof HTMLFormElement) || form.method !== 'post' || form.hasAttribute('hx-post')) return;
     e.preventDefault();
-    if (this.sending) return;
+    if (this.sending || (form === this.form && this.uploading)) return;
     // Sent: no longer ready for input until the page the answer leads to is.
     delete this.dataset.ready;
     const by = e.submitter;
@@ -107,6 +121,14 @@ export default class Composer extends HTMLElement {
     }
     this.sending = (async () => {
       if (own && this.saving) await this.saving.catch(() => {});
+      if (own && this.unsynced && !this.syncing) this.sync();
+      if (own && this.syncing) await this.syncing.catch(() => {});
+      if (own && this.unsynced) {
+        // The revision is still unknown: nothing is sent, the text stays.
+        this.say('unsynced');
+        this.dataset.ready = 'yes';
+        return;
+      }
       let r;
       try {
         r = await fetch(form.action, { method: 'POST', body: new FormData(form, by), credentials: 'same-origin' });
@@ -125,6 +147,52 @@ export default class Composer extends HTMLElement {
       const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
       document.replaceChild(document.adoptNode(doc.documentElement), document.documentElement);
     })().finally(() => { this.sending = null; });
+  }
+
+  // hold keeps Send from posting while <dsh-upload> still has files to send,
+  // so the message goes with every attachment it shows.
+  hold(busy) {
+    this.uploading = busy;
+    if (!busy && this.form) this.sync();
+    this.release();
+  }
+
+  release() {
+    const send = this.form && this.form.querySelector('#composer-send');
+    if (send) send.disabled = !!(this.uploading || this.unsynced);
+  }
+
+  // sync takes the revision each upload listed itself on the draft at, so the
+  // next save and Send go over it. A read and a save never overlap: this one
+  // waits for the sync and save before it, and save waits for it, so a late
+  // answer never puts back a revision a later save moved past. A failed read
+  // is said in the strip and retried with a growing pause; Send waits.
+  sync() {
+    clearTimeout(this.syncTimer);
+    const prev = this.syncing;
+    this.unsynced = true;
+    const p = (async () => {
+      if (prev) await prev.catch(() => {});
+      while (this.saving) await this.saving.catch(() => {});
+      await this.refresh();
+    })();
+    this.syncing = p;
+    p.then(() => {
+      if (this.syncing !== p) return;
+      this.unsynced = false;
+      this.syncDelay = SAVE_DELAY;
+      if (this.strip && this.strip.textContent === (this.strip.dataset.unsynced || '')) this.say('');
+    }, () => {
+      if (this.syncing !== p || !this.form) return;
+      this.say('unsynced');
+      this.syncDelay = Math.min(this.syncDelay * 2, RETRY_MAX);
+      this.syncTimer = setTimeout(() => this.sync(), this.syncDelay);
+    }).finally(() => {
+      if (this.syncing === p) this.syncing = null;
+      if (!this.form) return;
+      this.release();
+      if (this.dirty && !this.saving) this.changed(SAVE_DELAY);
+    });
   }
 
   changed(delay) {
@@ -148,7 +216,8 @@ export default class Composer extends HTMLElement {
   async save(leaving) {
     clearTimeout(this.timer);
     if (!this.dirty || !this.form) return;
-    if (this.saving) {
+    if (this.saving || this.syncing) {
+      // Saved once the one out ends (an unsent edit is kept in this browser).
       if (!leaving) this.changed(SAVE_DELAY);
       return;
     }
@@ -165,6 +234,7 @@ export default class Composer extends HTMLElement {
       if (r.ok) {
         const d = await r.json();
         this.ghost = null;
+        this.stored = text;
         this.set(d.rev, d.requestId);
         this.say('');
         this.delay = SAVE_DELAY;
@@ -177,6 +247,12 @@ export default class Composer extends HTMLElement {
         // The stored text is this browser's own earlier save, landed after the
         // page that sent it went away: save the latest edit over it.
         this.ghost = null;
+        this.dirty = true;
+        return;
+      }
+      if ((p.detail || '') === this.stored) {
+        // Only the attachments moved (an upload landed between): save again
+        // over the revision just read.
         this.dirty = true;
         return;
       }
@@ -208,7 +284,7 @@ export default class Composer extends HTMLElement {
 
   // refresh reads the host's draft revision and request id from composer.view.
   async refresh() {
-    const r = await fetch(this.form.dataset.view, { credentials: 'same-origin' });
+    const r = await fetch(this.form.dataset.view, { credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok) throw new Error('composer view: ' + r.status);
     const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
     const g = doc.querySelector('form.composer-form');

@@ -26,6 +26,7 @@ import (
 
 	// The widget packages register their views and examples on import.
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 )
 

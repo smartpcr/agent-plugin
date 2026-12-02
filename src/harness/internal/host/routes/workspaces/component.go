@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 )
 
 // Name is the component's catalogue name.
@@ -45,6 +46,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		Interactions: func() (human.Registry, bool) { return human.Key.Lookup(ctx) },
 		Grants:       t.grants,
 		Log:          ctx.Logger().Errorf,
+		Menus:        func() (*menu.Registry, bool) { return menu.RegistryKey.Lookup(ctx) },
 	})...)
 	return err
 }, cordis.WithInject(web.Key.Name()))

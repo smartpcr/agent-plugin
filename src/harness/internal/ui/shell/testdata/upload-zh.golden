@@ -1,0 +1,1 @@
+<dsh-upload data-island="" for="composer" chips="#composer .composer-attachments" max-bytes="1048576" label-cancel="取消" label-retry="重试" label-failed="上传失败" label-cancelled="已取消" label-too-large="文件过大"><form method="post" action="/sessions/s1/uploads" enctype="multipart/form-data"><input type="file" name="file" multiple></form></dsh-upload>

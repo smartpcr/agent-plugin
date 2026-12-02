@@ -7,14 +7,20 @@ chord drawn as keycaps. */ -}}
 {{- else}}{{template "kit/text" $.Unbound}}{{end}}</td></tr>{{end -}}
 </tbody></table>{{end}}
 {{- /* The keymap page (ui.keymap): one form per command, its chord in effect in
-a text field, posted to keys.rebind; Enter in the field or the button saves it. */ -}}
+a text field, posted to keys.rebind; Enter in the field or the button saves it.
+The device controls (DH-D-UIKIT-8) stay hidden until keys.js shows them: each
+row's override on this device, Record (the next keys typed bind it here) and
+Reset (its default here), with a clash or refusal said in the row's note. */ -}}
 
-{{define "keyhelp/keymap"}}<section class="k-keymap" id="keymap" aria-labelledby="keymap-title"><h1 id="keymap-title">{{template "kit/text" .Title}}</h1>
+{{define "keyhelp/keymap"}}<section class="k-keymap" id="keymap" aria-labelledby="keymap-title" data-label-device="{{t "keyhelp.device"}}" data-label-recording="{{t "keyhelp.recording"}}" data-label-clash="{{t "keyhelp.clash"}}" data-label-shadowed="{{t "keyhelp.shadowed"}}" data-label-invalid="{{t "keyhelp.invalid"}}" data-label-unreadable="{{t "keyhelp.unreadable"}}" data-label-unstored="{{t "keyhelp.unstored"}}" data-label-unbound="{{t "keyhelp.unbound"}}"><h1 id="keymap-title">{{template "kit/text" .Title}}</h1>
+<p class="k-hint" id="keymap-unreadable" data-keys-unreadable hidden>{{t "keyhelp.unreadable"}} <button type="button" class="k-button" id="keymap-reset-all" data-keys-reset-all data-variant="secondary" data-size="small"><span class="k-button-label">{{t "keyhelp.resetall"}}</span></button></p>
 {{- range .Rows}}<form class="k-keymap-row" id="{{.Elem}}" data-command-row="{{.ID}}" method="post" action="/keys" hx-post="/keys" hx-swap="none">
 {{- if $.Token}}<input type="hidden" name="_token" value="{{$.Token}}">{{end -}}
 <input type="hidden" name="command" value="{{.ID}}"><label for="{{.Elem}}-chord">{{template "kit/text" .Label}}</label> <input type="text" class="k-input" id="{{.Elem}}-chord" name="chord" value="{{.Chord}}" autocomplete="off" aria-describedby="keymap-chord">
 {{- /**/ -}}
-<button type="submit" class="k-button" id="{{.Elem}}-save" data-variant="secondary" data-size="small"><span class="k-button-label">{{template "kit/text" $.Save}}</span></button></form>{{end -}}
+<button type="submit" class="k-button" id="{{.Elem}}-save" data-variant="secondary" data-size="small"><span class="k-button-label">{{template "kit/text" $.Save}}</span></button>
+{{- /**/ -}}
+<span class="k-keymap-device" id="{{.Elem}}-device" data-keys-device hidden></span><button type="button" class="k-button" id="{{.Elem}}-record" data-keys-record="{{.ID}}" data-variant="ghost" data-size="small" hidden>{{t "keyhelp.record"}}</button><button type="button" class="k-button" id="{{.Elem}}-reset" data-keys-reset="{{.ID}}" data-variant="ghost" data-size="small" hidden>{{t "keyhelp.reset"}}</button><span class="k-hint" id="{{.Elem}}-note" data-keys-note role="status"></span></form>{{end -}}
 <p class="k-hint" id="keymap-chord">{{template "kit/text" .Chord}}</p></section>{{end}}
 
 {{- /* The header's link to the keymap page (ui.keymap). */ -}}

@@ -64,12 +64,14 @@ type (
 		Turn   int
 		Reason string
 	}
-	// liveData is the tail region: the in-flight attempt's reasoning and its
-	// text drawn as markdown; empty, it clears the region.
+	// liveData is the tail region: the in-flight attempt's reasoning, its
+	// text drawn as markdown and its tool calls being prepared; empty, it
+	// clears the region.
 	liveData struct {
 		Reasoning kit.Data
 		Text      ui.SafeHTML
 		Shown     bool
+		Calls     []ui.SafeHTML
 	}
 )
 
@@ -84,7 +86,7 @@ var views = template.Must(kit.Template("transcript").Parse(
 		// the live region and composer, never per message (tech-spec sec. 4.6).
 		`{{define "transcript/page"}}{{template "transcript/earlier" .Earlier}}<section id="transcript" class="transcript" data-session="{{.Session}}">{{range .Nodes}}{{template "transcript/node" .}}{{end}}</section><div id="transcript-live" class="transcript-live"></div>` +
 		`<p class="not-available-yet" id="transcript-chips" data-held-open="H-8">{{t "transcript.chips.not-available-yet"}}</p>{{template "transcript/cursor" .Cursor}}{{end}}` +
-		`{{define "transcript/live"}}<div id="transcript-live" class="transcript-live" hx-swap-oob="true">{{if .Reasoning.Value}}<div class="t-live-reasoning">{{template "kit/data" .Reasoning}}</div>{{end}}{{if .Shown}}<div class="t-assistant t-live">{{.Text.HTML}}</div>{{end}}</div>{{end}}` +
+		`{{define "transcript/live"}}<div id="transcript-live" class="transcript-live" hx-swap-oob="true">{{if .Reasoning.Value}}<div class="t-live-reasoning">{{template "kit/data" .Reasoning}}</div>{{end}}{{if .Shown}}<div class="t-assistant t-live">{{.Text.HTML}}</div>{{end}}{{range .Calls}}<div class="t-live-call">{{.HTML}}</div>{{end}}</div>{{end}}` +
 		`{{define "transcript/history"}}<div class="transcript-history" data-session="{{.Session}}"{{if .More}} data-more="true"{{end}}>{{range .Nodes}}{{template "transcript/node" .}}{{end}}</div>{{if .Replace}}{{template "transcript/earlier" .Earlier}}{{end}}{{end}}` +
 		`{{define "transcript/user"}}<div class="t-user">{{template "kit/data" .Text}}</div>{{end}}` +
 		`{{define "transcript/assistant"}}<div class="t-assistant">{{.Body.HTML}}</div>{{end}}` +
