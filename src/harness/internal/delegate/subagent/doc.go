@@ -28,8 +28,9 @@
 // creator's sandbox mode in the resolver (sandbox.Capper), so no policy wider
 // than that is issued for it; without both services such a child is refused
 // at A1 (boundary.go). A child starts in its creator's working directory as
-// of the start and, given no Spec.Model, on its creator's current model
-// route. A run started with Spec.Notify keeps its creator
+// of its admission (A2) and, given no Spec.Model, on its creator's current
+// model route; a fork records that route as its selection after the
+// inherited prefix. A run started with Spec.Notify keeps its creator
 // resident until it settles and wakes it with the notice (S7). Spec.TimeLimit
 // stops a run past its limit with cause budget. A settlement a manager
 // unloading (its component's lifetime ended) could not make durable is

@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
@@ -89,26 +91,124 @@ func TestChildStartsInTheCreatorsWorkingDirectory(t *testing.T) {
 
 const route2 vocab.RouteID = "r/sub2"
 
-// DH-D-SUBAGENT-4: a child given no model takes its creator's current route;
-// one given a model keeps it.
+// DH-D-SUBAGENT-4: a child given no model takes the route its creator's next
+// step would use, a selection made after the creator's last turn included;
+// one given a model runs on it. A forked child's inherited prefix names the
+// creator's old route in its request headers, yet the fork runs on the route
+// its start chose, as the ledger records.
 func TestChildInheritsTheCreatorsModelRoute(t *testing.T) {
-	e := newEnv(t, fakemodel.Reply("from one"))
-	tr2 := fakemodel.NewTransport(t, fakemodel.Reply("from two"))
+	e := newEnv(t, fakemodel.Reply("noted"), fakemodel.Reply("one-k2"))
+	tr2 := fakemodel.NewTransport(t, fakemodel.Reply("two-k1"), fakemodel.Reply("two-k3"), fakemodel.Reply("two-k4"))
 	fakemodel.Register(t, e.models, route2, tr2)
-	h := must(e.reg.Create(e.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: route2}}))
-	lead := h.Agent().Ref()
+	lead := e.rootAgent("lead")
+	la, _ := e.reg.Get("lead")
+	must(agent.Send(bg, la, agent.ListNextTurn, agent.InboxMessage{Source: "test", Text: "remember"}))
+	waitRequests(t, e.tr, 1)
+	must(0, agent.WaitIdle(bg, la))
+	ls, _ := e.sess.Get("lead")
+	must(ls.Flush(bg))
+	must(agent.SelectModel(bg, la, agent.ModelSelection{Route: route2}))
 	_, c := e.component("C")
 
-	s := e.childOf("k1", lead)
-	s.Model = nil
-	if r := settled(t, must(e.rt.Start(c, s))); r.Output != "from two" {
-		t.Fatalf("a child with no model %+v, want the creator's route %s", r, route2)
+	inherit := func(s subagent.Spec) subagent.Spec { s.Model = nil; return s }
+	fork := func(s subagent.Spec) subagent.Spec { s.Provider = local.Fork(e.sess); return s }
+	for _, tc := range []struct {
+		name string
+		spec subagent.Spec
+		want string
+		at   vocab.RouteID
+	}{
+		{"a spawned child with no model", inherit(e.childOf("k1", lead)), "two-k1", route2},
+		{"a spawned child given a route", e.childOf("k2", lead), "one-k2", route},
+		{"a fork given another route", fork(e.childOf("k3", lead)), "two-k3", route2},
+		{"a fork with no model", fork(inherit(e.childOf("k4", lead))), "two-k4", route2},
+	} {
+		if tc.name == "a fork given another route" {
+			tc.spec.Model = &agent.ModelSelection{Route: route2}
+		}
+		if r := settled(t, must(e.rt.Start(c, tc.spec))); r.Output != tc.want {
+			t.Fatalf("%s: %+v, want %q from %s", tc.name, r, tc.want, tc.at)
+		}
 	}
-	if r := settled(t, must(e.rt.Start(c, e.childOf("k2", lead)))); r.Output != "from one" {
-		t.Fatalf("a child given route %s %+v", route, r)
-	}
-	if len(tr2.Requests()) != 1 || len(e.tr.Requests()) != 1 {
+	if len(tr2.Requests()) != 3 || len(e.tr.Requests()) != 2 {
 		t.Fatalf("requests: %d on %s, %d on %s", len(tr2.Requests()), route2, len(e.tr.Requests()), route)
+	}
+	for _, r := range e.ledgerOf("lead").Runs {
+		if want := map[session.ID]vocab.RouteID{"k1": route2, "k2": route, "k3": route2, "k4": route2}[r.Child]; r.Route != string(want) {
+			t.Fatalf("the ledger records %s on %q, want %s", r.Child, r.Route, want)
+		}
+	}
+}
+
+// gate is a Preparer that stops in Prepare until proceed is closed, after
+// closing reached.
+type gate struct {
+	reached, proceed chan struct{}
+}
+
+func (g gate) Prepare(ctx context.Context, r subagent.PrepareRequest) (subagent.Seed, error) {
+	close(g.reached)
+	<-g.proceed
+	return local.Spawn().Prepare(ctx, r)
+}
+
+// DH-D-SUBAGENT-4: the working directory is captured at A2, the admission:
+// a creator that moves while its child's start waits in preparation, or for
+// a releasing run of the same name, starts the child where it moved to.
+func TestChildCapturesTheDirectoryAtAdmission(t *testing.T) {
+	for _, wait := range []string{"preparation", "reservation"} {
+		t.Run(wait, func(t *testing.T) {
+			base := must(filepath.EvalSymlinks(t.TempDir()))
+			a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
+			must(0, os.Mkdir(a, 0o755))
+			must(0, os.Mkdir(b, 0o755))
+			turns := []fakemodel.Turn{fakemodel.Reply("done")}
+			if wait == "reservation" {
+				turns = append([]fakemodel.Turn{hang}, turns...)
+			}
+			e := newEnvWith(t, memstore.New(), subagent.Config{}, true, turns...)
+			lead := must(e.reg.Create(e.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: route}, Cwd: a})).Agent().Ref()
+			_, c := e.component("C")
+			rec := record(e.rt)
+			g := gate{reached: make(chan struct{}), proceed: make(chan struct{})}
+			s := e.childOf("k1", lead)
+			s.Name, s.Provider = "w", g
+
+			// The run to wait for: one of the same name, held releasing at S2.
+			release := func() {}
+			if wait == "reservation" {
+				close(g.proceed)
+				first := e.childOf("x1", lead)
+				first.Name = "w"
+				act := must(e.rt.Start(c, first))
+				waitRequests(t, e.tr, 1)
+				reached, proceed := rec.hold(t, "x1", "S2")
+				go func() { _ = act.Dispose(bg) }()
+				within(t, reached, "the first run releasing")
+				release = proceed
+			}
+			started := make(chan subagent.Activation, 1)
+			go func() { started <- must(e.rt.Start(c, s)) }()
+			within(t, g.reached, "the start in its preparation")
+			must(e.wd.Change(bg, "lead", b))
+			if wait == "preparation" {
+				close(g.proceed)
+			} else {
+				select {
+				case <-started:
+					t.Fatal("the start was admitted while the run of its name was releasing")
+				case <-time.After(20 * time.Millisecond):
+				}
+				release()
+			}
+			settled(t, <-started)
+			rd, done := must2(e.sess.OpenRead(bg, "k1"))
+			cwd := rd.Header().Cwd
+			done()
+			if cwd != b {
+				t.Fatalf("the child's header cwd %q, want %q where its creator moved", cwd, b)
+			}
+		})
 	}
 }
 

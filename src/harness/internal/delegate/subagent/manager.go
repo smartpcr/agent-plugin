@@ -163,9 +163,6 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
 	}
-	if err := m.inherit(owner.Lifetime(), a, &s); err != nil {
-		return nil, err
-	}
 	if s.Resume {
 		a.seed.Kind = KindResume
 	} else if s.Provider != nil {
@@ -201,6 +198,17 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		return nil, err
 	}
 	defer close(a.ready)
+	// What the child inherits is captured once it is admitted, so a start
+	// that waited in preparation or for a releasing run sees where its
+	// creator is now.
+	if err := m.inherit(owner.Lifetime(), a, &s); err != nil {
+		m.mu.Lock()
+		a.tree.starts--
+		m.mu.Unlock()
+		m.forget(a)
+		m.paid(a)
+		return nil, err
+	}
 
 	// A3 record: subagent/started in the root's log, flushed before any
 	// session of the run exists. A failure starts nothing.
@@ -255,7 +263,7 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		a.fresh = !exists
 	}
 	if a.seed.ForkOf != "" {
-		if err := a.fork(s); err != nil {
+		if err := a.fork(s, model); err != nil {
 			a.disown(err)
 			return nil, a.abort(err)
 		}
@@ -459,7 +467,10 @@ func (a *activation) disown(err error) {
 
 // fork is A4 for a forked child: its session is created from the seed's
 // prefix with the child's lineage header, then closed so the agent resumes it.
-func (a *activation) fork(s Spec) error {
+// The prefix is kept byte for byte; after it the fork moves to the directory
+// captured at A2 and records model as its selection, which ranks above the
+// copied request headers, so the child runs on the route its start chose.
+func (a *activation) fork(s Spec, model agent.ModelSelection) error {
 	ctx := context.Background()
 	src, _, err := a.m.header(ctx, a.seed.ForkOf)
 	if err != nil {
@@ -471,7 +482,24 @@ func (a *activation) fork(s Spec) error {
 	if err != nil {
 		return errorf(CodePrepare, err, "forking %q through seq %d", a.seed.ForkOf, a.seed.Through)
 	}
-	return errors.Join(a.moveTo(ctx, h), h.Close(ctx))
+	err = a.moveTo(ctx, h)
+	if err == nil && model.Route != "" {
+		err = selectOn(ctx, h, a.child, model)
+	}
+	return errors.Join(err, h.Close(ctx))
+}
+
+// selectOn records sel as the next selection of fork child, as
+// agent.SelectModel does for a live agent.
+func selectOn(ctx context.Context, h session.Handle, child session.ID, sel agent.ModelSelection) error {
+	d, err := agent.SelectionType.Draft(agent.SelectionRecord{Selection: sel, Source: agent.SourceSelect})
+	if err == nil {
+		_, err = h.Append(ctx, d)
+	}
+	if err != nil {
+		return errorf(CodePrepare, err, "selecting route %s for fork %q", sel.Route, child)
+	}
+	return nil
 }
 
 // moveTo moves a forked child, whose prefix may end before its creator's
