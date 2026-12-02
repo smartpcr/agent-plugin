@@ -2,6 +2,7 @@ package command_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -122,5 +123,71 @@ func TestCompactCommandRunsThroughTheRegistry(t *testing.T) {
 	res = must(reg.Execute(bg, target, by, "/compact"))
 	if res.Outcome != hcmd.OutcomeFailed || !strings.Contains(res.Detail, string(command.CodeNothing)) || model.calls != 1 {
 		t.Fatalf("/compact on a compacted surface = %+v, want %s and no summary", res, command.CodeNothing)
+	}
+}
+
+// unflushed is a session whose flushes fail once a group was appended.
+type unflushed struct {
+	session.Session
+	grouped bool
+}
+
+func (s *unflushed) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
+	s.grouped = true
+	return s.Session.AppendGroup(ctx, ds)
+}
+
+func (s *unflushed) Flush(ctx context.Context) (session.Offset, error) {
+	if s.grouped {
+		return s.Session.Durable(), errFsync
+	}
+	return s.Session.Flush(ctx)
+}
+
+var errFsync = errors.New("fsync: disk full")
+
+// A /compact whose closing flush fails reports compact/persistence through
+// the registry, keeping the flush's own error; the compaction stays stored.
+func TestCompactCommandReportsAFailedFlush(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	reg := hcmd.NewRegistry(scope.NewTable(root))
+	inner := must(session.NewService(root, memstore.New(), session.Config{}).Create(bg, nil, session.CreateOptions{}))
+	t.Cleanup(func() { _ = inner.Close(bg) })
+	msg := func(role vocab.Role, text string) vocab.Message {
+		return must(vocab.NewMessage(role, vocab.TextBlock(text)))
+	}
+	must(inner.AppendGroup(bg, []event.Draft{
+		must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.RoleUser, strings.Repeat("p", 3000))})),
+		must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(vocab.RoleAssistant, strings.Repeat("a", 3000))})),
+	}))
+	sess := &unflushed{Session: inner}
+	eng := must(basic.New(basic.Options{
+		Config:      compact.Default(),
+		Sessions:    func(agent.Ref) (session.Session, error) { return sess, nil },
+		Window:      func(agent.ModelSelection) (int, int, error) { return 8000, 0, nil },
+		Model:       &summariser{},
+		Count:       runes,
+		CountHeader: func(surface.RequestHeader) int { return 0 },
+	}))
+	waited := 0
+	cmd := must(command.New(command.Options{Engine: eng, Resolve: func(r agent.Ref) (agent.Agent, error) {
+		return idleAgent{ref: r, waited: &waited}, nil
+	}}))
+	must(reg.Register(root, cmd))
+	target := hcmd.Target{Agent: agent.Ref{Session: inner.ID(), Incarnation: 1}, Log: inner}
+
+	res := must(reg.Execute(bg, target, human.Actor{Channel: "cli", Name: "alice"}, "/compact"))
+	if res.Outcome != hcmd.OutcomeFailed || !strings.Contains(res.Detail, string(compact.CodePersistence)) || !strings.Contains(res.Detail, errFsync.Error()) {
+		t.Fatalf("/compact with a failed flush = %+v, want %s naming the flush error", res, compact.CodePersistence)
+	}
+	ends := 0
+	for _, ev := range must(inner.Read(bg, 0, 0)) {
+		if ev.Type() == compact.EndType.Name() {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("%d compaction/end, want the one stored", ends)
 	}
 }

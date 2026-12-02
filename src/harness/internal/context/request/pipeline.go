@@ -143,6 +143,13 @@ type Considerer interface {
 	Consider(ctx context.Context, a agent.Ref, t Trigger) (*Result, error)
 }
 
+// PendingFitter is the optional part of the seam that brings a step's batch
+// within the selected model's declared limits before it is logged; the
+// pipeline calls it before Consider, which then sees the fitted batch.
+type PendingFitter interface {
+	FitPending(sel agent.ModelSelection, msgs []vocab.Message) ([]vocab.Message, error)
+}
+
 // ByCompaction is the Reject.By of a step whose model-switch compaction
 // failed: nothing was sent to the new route.
 const ByCompaction = "compaction"
@@ -362,6 +369,13 @@ func (p *Pipeline) preStep(_ *cordis.Context, req agent.PreStepRequest, next fun
 	if c := p.considerer(); c != nil {
 		if ctx.Err() != nil {
 			return enter, nil
+		}
+		if f, ok := c.(PendingFitter); ok {
+			msgs, err := f.FitPending(cloneSelection(req.Selection), enter.Messages)
+			if err != nil {
+				return nil, fmt.Errorf("request: fitting the batch of %s: %w", req.Agent, err)
+			}
+			enter.Messages = msgs
 		}
 		if rej, ok := p.compact(ctx, c, req, enter.Messages); ok {
 			return rej, nil

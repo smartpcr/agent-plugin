@@ -121,7 +121,26 @@ func (e *Engine) lock(id session.ID) func() {
 	}
 }
 
-var _ request.Considerer = (*Engine)(nil)
+var (
+	_ request.Considerer    = (*Engine)(nil)
+	_ request.PendingFitter = (*Engine)(nil)
+)
+
+// FitPending is the step's batch within the selected model's declared image
+// budget: its oldest images beyond the budget become placeholders before it
+// is logged or sent (DH-ADR-CONTEXT-6). Without a declared budget the batch
+// is unchanged and a refusal is Repair's.
+func (e *Engine) FitPending(sel agent.ModelSelection, msgs []vocab.Message) ([]vocab.Message, error) {
+	if e.o.Images == nil {
+		return msgs, nil
+	}
+	keep, ok := e.o.Images(sel)
+	if !ok {
+		return msgs, nil
+	}
+	out, _, err := imageoffload.Fit(msgs, keep)
+	return out, err
+}
 
 // New is the engine over o.
 func New(o Options) (*Engine, error) {
@@ -173,10 +192,9 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		// carries more images than the model's entry declares. The step's
 		// pending batch enters the history after this check and its images
 		// are the newest, so they are reserved first and history keeps the
-		// rest. A batch alone over the budget offloads all of history; its
-		// own excess is the provider's to refuse and Repair's to offload.
+		// rest; FitPending has already brought the batch itself within it.
 		if keep, ok := e.o.Images(t.Selection); ok {
-			keep = max(keep-images(t.Pending), 0)
+			keep = max(keep-imageoffload.Count(t.Pending), 0)
 			if _, err := imageoffload.Session(ctx, sess, keep, imageoffload.ReasonBudget); err != nil {
 				return nil, err
 			}
@@ -412,30 +430,15 @@ func (e *Engine) run(ctx context.Context, sess session.Session, id string, sel a
 	return &request.Result{ID: id, Summary: rcs[0].Seq, Checkpoint: rcs[1].Seq, Shadowed: seqs, Freed: freed - tokens, Outcome: compact.OutcomeSummarized}, nil
 }
 
-// images is the number of image blocks in msgs.
-func images(msgs []vocab.Message) int {
-	n := 0
-	for _, m := range msgs {
-		for _, b := range m.Blocks() {
-			if b.Image != nil {
-				n++
-			}
-		}
-	}
-	return n
-}
-
 // committed is the failure to make durable a compaction whose end is already
 // appended: the bracket is closed, so Consider appends no second end, and the
 // caller (a /compact, a step) learns that the result is not yet on disk.
 type committed struct {
 	id  string
-	err error
+	err error // compact/persistence around the flush's own error
 }
 
-func (c *committed) Error() string {
-	return fmt.Sprintf("compact: %s is stored but not flushed: %v", c.id, c.err)
-}
+func (c *committed) Error() string { return c.err.Error() }
 
 func (c *committed) Unwrap() error { return c.err }
 
@@ -443,7 +446,7 @@ func (c *committed) Unwrap() error { return c.err }
 // group, then flush"): success is reported only once the group is durable.
 func flush(ctx context.Context, sess session.Session, id string) error {
 	if _, err := sess.Flush(ctx); err != nil {
-		return &committed{id: id, err: err}
+		return &committed{id: id, err: herr.Wrap(compact.CodePersistence, err, fmt.Sprintf("%s is stored but not flushed", id))}
 	}
 	return nil
 }

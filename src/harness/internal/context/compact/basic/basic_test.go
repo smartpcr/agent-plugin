@@ -583,6 +583,41 @@ func TestImageBudgetCountsTheIncomingBatch(t *testing.T) {
 	}
 }
 
+// DH-ADR-CONTEXT-6: a batch that alone exceeds the declared budget is fitted
+// before its first dispatch; its older image becomes the placeholder.
+func TestImageBudgetFitsAnOversizedIncomingBatch(t *testing.T) {
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+		o.Images = func(sel agent.ModelSelection) (int, bool) { return 1, sel.Route == route }
+	}, fakemodel.Reply("seen"))
+	must(r.inbox.Send(bg, agent.ListNextTurn, agent.InboxMessage{ID: "m-two", Source: agent.SourceUser, Text: "look",
+		Images: []vocab.Image{{MediaType: "image/png", Ref: "att-a"}, {MediaType: "image/png", Ref: "att-b"}}}))
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	if err := r.drv.WaitIdle(ctx); err != nil {
+		t.Fatalf("wait idle: %v", err)
+	}
+
+	sent := r.sent.requests()
+	if len(sent) != 1 {
+		t.Fatalf("%d step requests, want 1", len(sent))
+	}
+	var refs []string
+	placeholder := false
+	for _, m := range must(sent[0].Messages()) {
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				refs = append(refs, b.Image.Ref)
+			}
+			if b.Text != nil && b.Text.Text == imageoffload.Placeholder(vocab.Image{MediaType: "image/png", Ref: "att-a"}) {
+				placeholder = true
+			}
+		}
+	}
+	if !slices.Equal(refs, []string{"att-b"}) || !placeholder {
+		t.Fatalf("sent images %v (placeholder %v), want only att-b and att-a's placeholder", refs, placeholder)
+	}
+}
+
 // DH-T-CONTEXT-11 (25.3, §6.2): the backoff lasts until the route changes or
 // the history shrinks. A step captured on another route resets the run, so
 // changing away and back retries; a closed bracket leaves none open.

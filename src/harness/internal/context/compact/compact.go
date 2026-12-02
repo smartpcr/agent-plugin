@@ -47,6 +47,9 @@ const (
 const (
 	CodeSummaryFailed herr.Reason = "compact/summary-failed"
 	CodeChanged       herr.Reason = "compact/changed"
+	// CodePersistence is a compaction stored in the session whose closing
+	// flush failed: the result holds in memory but is not yet durable.
+	CodePersistence herr.Reason = "compact/persistence"
 )
 
 // Config is basic.Config (UP-CFG-dsh-compaction-basic), the fields this build

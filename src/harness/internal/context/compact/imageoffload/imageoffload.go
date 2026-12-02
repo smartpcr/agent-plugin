@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -158,6 +159,61 @@ func Plan(h event.HistoryView, keep int) ([]Occurrence, error) {
 		return nil, err
 	}
 	return all[:len(all)-max(keep, 0)], nil
+}
+
+// Count is the number of images in msgs: image blocks and tool-result image
+// parts.
+func Count(msgs []vocab.Message) int {
+	n := 0
+	for _, m := range msgs {
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				n++
+			}
+			if b.ToolResult != nil {
+				for _, p := range b.ToolResult.Parts {
+					if p.Image != nil {
+						n++
+					}
+				}
+			}
+		}
+	}
+	return n
+}
+
+// Fit is a batch not yet logged with its oldest images replaced by
+// Placeholder so that at most keep remain, and how many it replaced. It is
+// the pending half of a declared budget: such a batch has no seq an offload
+// could name, so it enters the log already within the budget. msgs is not
+// changed.
+func Fit(msgs []vocab.Message, keep int) ([]vocab.Message, int, error) {
+	excess := Count(msgs) - max(keep, 0)
+	if excess <= 0 {
+		return msgs, 0, nil
+	}
+	out := slices.Clone(msgs)
+	left := excess
+	for k, m := range out {
+		if left == 0 {
+			break
+		}
+		at := map[int]bool{}
+		for i := range min(left, Count([]vocab.Message{m})) {
+			at[i] = true
+		}
+		if len(at) == 0 {
+			continue
+		}
+		blocks, _ := omit(m.Blocks(), at)
+		r, err := prune.Restore(m, blocks)
+		if err != nil {
+			return nil, 0, err
+		}
+		out[k] = r
+		left -= len(at)
+	}
+	return out, excess, nil
 }
 
 // Keep is how many images a request to the entry's model may carry: its
