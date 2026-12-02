@@ -1,0 +1,582 @@
+package ssh
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
+)
+
+// State is a Connection's state (the ssh.StateChanged capability event).
+type State string
+
+// The states.
+const (
+	StateIdle       State = "idle"
+	StateConnecting State = "connecting"
+	StateReady      State = "ready"
+	StateLost       State = "lost"
+	StateClosed     State = "closed"
+)
+
+// stderrKeep is how much of the ssh child's standard error a link keeps, to quote
+// in ssh/connect-failed.
+const stderrKeep = 4 << 10
+
+// Connection is one remote world's connection: at most one live link (one ssh
+// child, one multiplexer session, one helper instance) at a time. It is safe for
+// concurrent use; calls share the link.
+type Connection struct {
+	cfg Config
+	// OnState, when set, is told every state change.
+	onState func(State, error)
+
+	mu     sync.Mutex
+	cur    *link
+	state  State
+	closed bool
+	// dials counts links started, for the reconnect evidence.
+	dials int
+}
+
+// Open validates cfg and returns a Connection; the first call dials.
+// onState, when not nil, receives every state change.
+func Open(cfg Config, onState func(State, error)) (*Connection, error) {
+	c, err := cfg.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	return &Connection{cfg: c, state: StateIdle, onState: onState}, nil
+}
+
+// Config is the validated configuration.
+func (c *Connection) Config() Config { return c.cfg }
+
+// State is the current state.
+func (c *Connection) State() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+
+// Dials is how many links the Connection has started.
+func (c *Connection) Dials() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dials
+}
+
+// Hello is the identity of the live link's helper; ok is false without one.
+func (c *Connection) Hello() (HelloResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cur == nil || c.cur.dead() {
+		return HelloResult{}, false
+	}
+	return c.cur.hello, true
+}
+
+func (c *Connection) setState(s State, err error) {
+	c.state = s
+	if c.onState != nil {
+		c.onState(s, err)
+	}
+}
+
+// Connect makes sure a live link exists, dialling under the reconnect budget.
+func (c *Connection) Connect(ctx context.Context) error {
+	_, err := c.link(ctx)
+	return err
+}
+
+// link returns the live link or dials a fresh one: up to Reconnect attempts,
+// except that a helper mismatch or a missing ssh is final.
+func (c *Connection) link(ctx context.Context) (*link, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, herr.Newf(ReasonClosed, "the ssh world %s is closed", c.cfg.Name)
+	}
+	if c.cur != nil && !c.cur.dead() {
+		return c.cur, nil
+	}
+	if c.cur != nil {
+		c.cur.teardown(context.WithoutCancel(ctx))
+		c.cur = nil
+	}
+	var err error
+	for attempt := range c.cfg.Reconnect {
+		if attempt > 0 {
+			select {
+			case <-time.After(time.Duration(attempt) * 200 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, context.Cause(ctx)
+			}
+		}
+		c.setState(StateConnecting, nil)
+		c.dials++
+		var l *link
+		l, err = dial(ctx, c.cfg)
+		if err == nil {
+			c.cur = l
+			c.setState(StateReady, nil)
+			go c.watch(l)
+			return l, nil
+		}
+		if herr.Has(err, ReasonHelperMismatch) || herr.Has(err, ReasonUnavailable) || herr.Has(err, ReasonUnsupportedRemote) || ctx.Err() != nil {
+			break
+		}
+	}
+	c.setState(StateLost, err)
+	return nil, err
+}
+
+// watch reports the link's loss.
+func (c *Connection) watch(l *link) {
+	<-l.mux.Done()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cur == l && !c.closed {
+		c.setState(StateLost, herr.Newf(ReasonConnectionLost, "the ssh connection to %s ended", c.cfg.Name))
+	}
+}
+
+// Close ends the live link: the helper is asked to close, the multiplexer and
+// the child's input are closed, and the child is stopped, each bounded by ctx.
+func (c *Connection) Close(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	var err error
+	if c.cur != nil {
+		err = c.cur.close(ctx)
+		c.cur = nil
+	}
+	c.setState(StateClosed, nil)
+	return err
+}
+
+// call runs one control request on the live link. A failure after the link died
+// is ssh/connection-lost (and ssh/outcome-unknown when mutating); a failure the
+// helper reports keeps its reason.
+func (c *Connection) call(ctx context.Context, l *link, method string, params, result any, mutating bool) error {
+	err := l.rpc.Call(ctx, method, params, result)
+	return c.classify(l, err, mutating)
+}
+
+func (c *Connection) classify(l *link, err error, mutating bool) error {
+	if err == nil {
+		return nil
+	}
+	if herr.Has(err, ReasonConnectionLost) || l.dead() || jsonrpc.HasReason(err, jsonrpc.ReasonClosed) {
+		var lost error = err
+		if !herr.Has(err, ReasonConnectionLost) {
+			lost = herr.Wrap(ReasonConnectionLost, err, "the ssh connection to "+c.cfg.Name+" was lost")
+		}
+		if mutating {
+			return herr.Wrap(ReasonOutcomeUnknown, lost, "outcome unknown: the change may or may not have happened, and it is not retried")
+		}
+		return lost
+	}
+	var re *jsonrpc.Error
+	if errors.As(err, &re) && re.Reason != "" {
+		return herr.New(herr.Reason(re.Reason), re.Message)
+	}
+	return err
+}
+
+// ReadFile copies the remote file path to w and checks the size and SHA-256 the
+// helper reports against what arrived.
+func (c *Connection) ReadFile(ctx context.Context, path string, w io.Writer) (ReadResult, error) {
+	l, err := c.link(ctx)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	st, err := l.mux.Open()
+	if err != nil {
+		return ReadResult{}, c.classify(l, err, false)
+	}
+	defer st.Close()
+	type answer struct {
+		r   ReadResult
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		var r ReadResult
+		err := c.call(ctx, l, MethodRead, ReadParams{Path: path, Stream: st.ID()}, &r, false)
+		if err != nil {
+			_ = st.Reset()
+		}
+		done <- answer{r, err}
+	}()
+	h := sha256.New()
+	n, cerr := io.Copy(io.MultiWriter(w, h), st)
+	a := <-done
+	if a.err != nil {
+		return ReadResult{}, a.err
+	}
+	if cerr != nil {
+		return ReadResult{}, c.classify(l, cerr, false)
+	}
+	if n != a.r.Size || hex.EncodeToString(h.Sum(nil)) != a.r.Digest {
+		return ReadResult{}, c.classify(l, herr.Newf(ReasonProtocol, "read %s: %d bytes arrived, the helper sent %d", path, n, a.r.Size), false)
+	}
+	return a.r, nil
+}
+
+// Run runs a program on the remote host; its standard output and error go to
+// out. A start in flight when the link dies is ssh/outcome-unknown.
+func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunResult, error) {
+	l, err := c.link(ctx)
+	if err != nil {
+		return RunResult{}, err
+	}
+	st, err := l.mux.Open()
+	if err != nil {
+		return RunResult{}, c.classify(l, err, true)
+	}
+	defer st.Close()
+	p.Stream = st.ID()
+	copied := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(out, st)
+		copied <- err
+	}()
+	var r RunResult
+	err = c.call(ctx, l, MethodRun, p, &r, true)
+	if err != nil {
+		_ = st.Reset()
+		<-copied
+		return RunResult{}, err
+	}
+	if cerr := <-copied; cerr != nil {
+		return RunResult{}, c.classify(l, cerr, true)
+	}
+	return r, nil
+}
+
+// Terminal is a program in a remote pseudo-terminal: Read is its output, Write
+// types into it.
+type Terminal struct {
+	c    *Connection
+	l    *link
+	st   Stream
+	done chan struct{}
+	res  TermResult
+	err  error
+}
+
+// OpenTerminal starts p in a remote pseudo-terminal.
+func (c *Connection) OpenTerminal(ctx context.Context, p TermParams) (*Terminal, error) {
+	l, err := c.link(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st, err := l.mux.Open()
+	if err != nil {
+		return nil, c.classify(l, err, true)
+	}
+	p.Stream = st.ID()
+	t := &Terminal{c: c, l: l, st: st, done: make(chan struct{})}
+	go func() {
+		defer close(t.done)
+		t.err = c.call(context.WithoutCancel(ctx), l, MethodTermOpen, p, &t.res, true)
+	}()
+	return t, nil
+}
+
+func (t *Terminal) Read(b []byte) (int, error) {
+	n, err := t.st.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, t.c.classify(t.l, err, false)
+	}
+	return n, err
+}
+
+func (t *Terminal) Write(b []byte) (int, error) {
+	n, err := t.st.Write(b)
+	return n, t.c.classify(t.l, err, false)
+}
+
+// Resize sets the remote terminal's size.
+func (t *Terminal) Resize(ctx context.Context, cols, rows int) error {
+	return t.c.call(ctx, t.l, MethodTermResize, ResizeParams{Stream: t.st.ID(), Cols: cols, Rows: rows}, nil, false)
+}
+
+// Wait waits for the program to exit and returns its exit code.
+func (t *Terminal) Wait(ctx context.Context) (int, error) {
+	select {
+	case <-t.done:
+		return t.res.ExitCode, t.err
+	case <-ctx.Done():
+		return 0, context.Cause(ctx)
+	}
+}
+
+// Close closes the terminal's stream; the helper stops the program.
+func (t *Terminal) Close() error { return t.st.Reset() }
+
+// link is one ssh child, its multiplexer and its helper.
+type link struct {
+	proc   *subprocess.Process
+	stdin  *os.File
+	stdout *os.File
+	mux    *Mux
+	rpc    *jsonrpc.Conn
+	stderr *tail
+	hello  HelloResult
+	beat   chan struct{}
+	once   sync.Once
+}
+
+func (l *link) dead() bool { return l.mux.Closed() }
+
+// Argv is the ssh command line of cfg without the program: upstream's options
+// minus connection sharing (DH-ADR-SANDBOX-7), the alias, and the helper mode.
+func Argv(cfg Config) []string {
+	return []string{
+		"-T", "-e", "none",
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "ForwardAgent=no",
+		"-o", "ForwardX11=no",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"--", cfg.Host,
+		RemoteHelperCommand(cfg),
+	}
+}
+
+// RemoteHelperCommand is the remote command line that starts the helper: a POSIX
+// shell line, as the remote is Linux or macOS.
+func RemoteHelperCommand(cfg Config) string {
+	cmd := ShellQuote(cfg.HelperPath) + " " + HelperMode + " --protocol " + strconv.Itoa(Protocol)
+	if cfg.Workspace != "" {
+		cmd += " --workspace " + ShellQuote(cfg.Workspace)
+	}
+	return cmd
+}
+
+// ShellQuote quotes s for a POSIX shell.
+func ShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// sshProgram resolves the ssh program of cfg.
+func sshProgram(cfg Config, env subprocess.Env) (string, error) {
+	name := cfg.Program
+	if name == "" {
+		name = "ssh"
+	}
+	p, err := subprocess.Lookup(name, env)
+	if err == nil {
+		var fi os.FileInfo
+		if fi, err = os.Stat(p); err == nil && fi.IsDir() {
+			err = herr.Newf(ReasonUnavailable, "%s is a directory", p)
+		}
+	}
+	if err != nil {
+		return "", herr.Wrap(ReasonUnavailable, err, "no OpenSSH client named "+name)
+	}
+	return p, nil
+}
+
+func childEnv(cfg Config) subprocess.Env {
+	return subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: cfg.Env})
+}
+
+// dial starts one link and checks the helper's hello.
+func dial(ctx context.Context, cfg Config) (*link, error) {
+	env := childEnv(cfg)
+	prog, err := sshProgram(cfg, env)
+	if err != nil {
+		return nil, err
+	}
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, herr.Wrap(ReasonConnectFailed, err, "make the ssh input pipe")
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		closeFiles(inR, inW)
+		return nil, herr.Wrap(ReasonConnectFailed, err, "make the ssh output pipe")
+	}
+	errTail := &tail{max: stderrKeep}
+	p, err := subprocess.Start(context.WithoutCancel(ctx), subprocess.Spec{
+		Argv: append([]string{prog}, Argv(cfg)...), Env: env,
+		Stdin: inR, Stdout: outW, Stderr: errTail, Grace: 2 * time.Second,
+		Launch: sandbox.Trusted("ssh transport: the operator's OpenSSH client, which reads nothing the model can write"),
+	})
+	closeFiles(inR, outW)
+	if err != nil {
+		closeFiles(inW, outR)
+		return nil, herr.Wrap(ReasonConnectFailed, err, "start "+prog)
+	}
+	l := &link{proc: p, stdin: inW, stdout: outR, stderr: errTail, beat: make(chan struct{})}
+	mux, ctl, err := ClientMux(pipeRWC{r: outR, w: inW}, MuxOptions{MaxUnclaimed: cfg.MaxPending})
+	if err != nil {
+		l.kill()
+		return nil, err
+	}
+	l.mux = mux
+	l.rpc = jsonrpc.Serve(context.Background(), ctl, ctl, jsonrpc.Options{MaxFrameBytes: cfg.MaxMessageBytes, MaxPending: cfg.MaxPending})
+	hctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
+	defer cancel()
+	var h HelloResult
+	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds()}, &h)
+	if err != nil {
+		l.teardown(context.WithoutCancel(ctx))
+		return nil, herr.Wrap(ReasonConnectFailed, err, "ssh to "+cfg.Host+" did not reach the helper; ssh said: "+strings.TrimSpace(errTail.String()))
+	}
+	if h.Protocol != Protocol || (cfg.HelperDigest != "" && !strings.EqualFold(h.Digest, cfg.HelperDigest)) {
+		l.teardown(context.WithoutCancel(ctx))
+		return nil, herr.Newf(ReasonHelperMismatch, "the helper on %s speaks protocol %d with digest %s; this dsh needs protocol %d with digest %s; run `dsh ssh install %s`",
+			cfg.Host, h.Protocol, h.Digest, Protocol, orAny(cfg.HelperDigest), cfg.Name)
+	}
+	l.hello = h
+	go l.heartbeat(cfg)
+	return l, nil
+}
+
+func orAny(s string) string {
+	if s == "" {
+		return "(any)"
+	}
+	return s
+}
+
+// heartbeat renews the helper's lease every third of it until the link ends.
+func (l *link) heartbeat(cfg Config) {
+	t := time.NewTicker(cfg.Lease / 3)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			ctx, cancel := context.WithTimeout(context.Background(), cfg.RequestTimeout)
+			_ = l.rpc.Call(ctx, MethodHeartbeat, nil, nil)
+			cancel()
+		case <-l.beat:
+			return
+		case <-l.mux.Done():
+			return
+		}
+	}
+}
+
+// close asks the helper to close, then tears the link down.
+func (l *link) close(ctx context.Context) error {
+	if !l.dead() {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_ = l.rpc.Call(cctx, MethodClose, nil, nil)
+		cancel()
+	}
+	return l.teardown(ctx)
+}
+
+// teardown closes the multiplexer and the child's input, then waits for the
+// child, stopping its tree when it does not leave on its own.
+func (l *link) teardown(ctx context.Context) error {
+	var err error
+	l.once.Do(func() {
+		close(l.beat)
+		if l.rpc != nil {
+			_ = l.rpc.Close()
+		}
+		if l.mux != nil {
+			_ = l.mux.Close()
+		}
+		closeFiles(l.stdin)
+		select {
+		case <-l.proc.Exited():
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		err = l.proc.StopTree(sctx, time.Second)
+		_ = l.proc.Wait()
+		closeFiles(l.stdout)
+	})
+	return err
+}
+
+func (l *link) kill() {
+	closeFiles(l.stdin, l.stdout)
+	_ = l.proc.Kill()
+	_ = l.proc.Wait()
+}
+
+func closeFiles(fs ...*os.File) {
+	for _, f := range fs {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+}
+
+// pipeRWC is the ssh child's standard streams as one byte channel.
+type pipeRWC struct {
+	r io.ReadCloser
+	w io.WriteCloser
+}
+
+func (p pipeRWC) Read(b []byte) (int, error)  { return p.r.Read(b) }
+func (p pipeRWC) Write(b []byte) (int, error) { return p.w.Write(b) }
+func (p pipeRWC) Close() error                { return errors.Join(p.w.Close(), p.r.Close()) }
+
+// tail keeps the last max bytes written to it.
+type tail struct {
+	mu  sync.Mutex
+	max int
+	b   []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = append([]byte(nil), t.b[len(t.b)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
+}
+
+// Digest is the SHA-256 of r as 64 lower-case hex digits.
+func Digest(r io.Reader) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// FileDigest is the SHA-256 of the file at path.
+func FileDigest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return Digest(f)
+}
+

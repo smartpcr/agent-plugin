@@ -75,7 +75,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}); err != nil {
 		return err
 	}
-	o := Options{Owner: ctx, Agents: reg, Sessions: sessions, Interactions: interactions}
+	o := Options{Owner: ctx, Agents: reg, Sessions: sessions}
 	if d, ok := launch.DataKey.Lookup(ctx); ok {
 		o.Status = d.Status
 	}

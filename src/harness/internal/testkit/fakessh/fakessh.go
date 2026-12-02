@@ -1,0 +1,112 @@
+// Package fakessh is the test kit's service:fake-ssh (TC-14): Build compiles the
+// fake OpenSSH client (./cmd/ssh) as `ssh` into a test's temp directory, and
+// Options render the FAKE_SSH_* switches that steer it. The fake runs the
+// remote helper command in its own process over its standard streams, so the
+// host side is exercised end to end without a network.
+package fakessh
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+)
+
+// Package is the fake's import path.
+const Package = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh"
+
+// Build compiles the fake into a temp directory and returns its absolute path;
+// the file is named ssh (ssh.exe on Windows).
+func Build(t testing.TB) string {
+	t.Helper()
+	return launcher.Build(t, ".", Package)
+}
+
+// BuildTo compiles the fake into dir, for a TestMain that shares one build
+// across a package's tests; the caller removes dir.
+func BuildTo(dir string) (string, error) {
+	env := subprocess.Env(os.Environ())
+	gobin, err := subprocess.Lookup("go", env)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, "ssh")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	r, err := subprocess.Run(context.Background(), subprocess.Spec{
+		Argv: []string{gobin, "build", "-o", out, Package}, Env: env, Grace: launcher.Grace,
+		Launch: sandbox.Trusted("fakessh: go build of the test kit's fake ssh"),
+	}, subprocess.RunOptions{})
+	if err != nil {
+		return "", err
+	}
+	if r.ExitCode != 0 {
+		return "", fmt.Errorf("go build %s: exit %d\n%s%s", Package, r.ExitCode, r.Stdout.Bytes, r.Stderr.Bytes)
+	}
+	return out, nil
+}
+
+// Options steer one fake.
+type Options struct {
+	// ExitAfter, when positive, ends the fake abruptly (exit 255) once it has
+	// written that many bytes to its standard output: a dropped connection.
+	ExitAfter int64
+	// Protocol, when not zero, is the protocol the helper announces.
+	Protocol int
+	// Digest, when set, is the digest the helper announces.
+	Digest string
+	// Record, when set, is a file the fake appends "start <pid>", "exit <pid>"
+	// and "cut <pid>" lines to.
+	Record string
+	// Refuse, when set, makes the fake print it and exit 255 as a failed ssh.
+	Refuse string
+}
+
+// Env is the switches as KEY=VALUE entries for the ssh child's environment.
+func (o Options) Env() []string {
+	var env []string
+	if o.ExitAfter > 0 {
+		env = append(env, "FAKE_SSH_EXIT_AFTER="+strconv.FormatInt(o.ExitAfter, 10))
+	}
+	if o.Protocol != 0 {
+		env = append(env, "FAKE_SSH_PROTOCOL="+strconv.Itoa(o.Protocol))
+	}
+	if o.Digest != "" {
+		env = append(env, "FAKE_SSH_DIGEST="+o.Digest)
+	}
+	if o.Record != "" {
+		env = append(env, "FAKE_SSH_RECORD="+o.Record)
+	}
+	if o.Refuse != "" {
+		env = append(env, "FAKE_SSH_REFUSE="+o.Refuse)
+	}
+	return env
+}
+
+// Records reads the record file's lines ("start 123", "exit 123", ...).
+func Records(t testing.TB, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Clean(path))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("fakessh: read the record: %v", err)
+	}
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
