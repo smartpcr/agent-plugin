@@ -168,8 +168,10 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 	case "open", "visit":
 		nb := c.tab(t)
 		act(nb, func() error { return nb.Navigate(url) })
-		if step == "visit" {
-			hold(t, 2*time.Second) // the page's scripts and form submissions run after load
+		// The page's scripts and form submissions run after load: wait until
+		// every request they made is answered or failed.
+		if step == "visit" && !settled(nb, from, 15*time.Second) {
+			t.Logf("visit: %s still had requests in flight after 15s", url)
 		}
 	case "reload":
 		ab := c.active(t)
@@ -205,10 +207,13 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 			fmt.Fprintf(&log, "\n  %s %s %d %s %q", r.Method, r.URL, r.Status, r.Protocol, r.Failed)
 		}
 		t.Logf("walk: %s settled=%v after %s; requests at submit:%s", url, ok, time.Since(start).Round(time.Millisecond), log.String())
+		submitFrom := len(nb.Evidence().Requests)
 		if _, err := browser.Eval[bool](nb, chromiumSubmit); err != nil {
 			t.Errorf("walk: submitting a form on %s: %v", url, err)
 		}
-		hold(t, 10*time.Second) // hold the page's event stream
+		if !submitted(nb, from, submitFrom, 10*time.Second) {
+			t.Logf("walk: %s: the submission or the event stream had no answer after 10s", url)
+		}
 	case "seven-tabs":
 		return c.sevenTabs(t, url)
 	case "sign-out":
@@ -239,6 +244,26 @@ func settled(b *browser.Browser, from int, limit time.Duration) bool {
 		}
 		pending := slices.ContainsFunc(reqs, func(r browser.Request) bool { return r.Status == 0 && r.Failed == "" })
 		return !pending && time.Since(changed) >= 500*time.Millisecond
+	}) == nil
+}
+
+// submitted waits up to limit until the form submission b started at or after
+// submitFrom is answered (or failed), every document it led to is answered, and
+// an event stream b opened since from has a response: the walk's form and
+// event-stream kinds are then in the request log.
+func submitted(b *browser.Browser, from, submitFrom int, limit time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return scenario.Poll(ctx, func() bool {
+		reqs := b.Evidence().Requests
+		after := reqs[submitFrom:]
+		answered := func(r browser.Request) bool { return r.Status != 0 || r.Failed != "" }
+		post := slices.ContainsFunc(after, func(r browser.Request) bool { return r.Method == http.MethodPost && answered(r) })
+		docs := !slices.ContainsFunc(after, func(r browser.Request) bool { return r.Type == "Document" && !answered(r) })
+		stream := slices.ContainsFunc(reqs[from:], func(r browser.Request) bool {
+			return r.Status != 0 && strings.HasPrefix(r.MIME, "text/event-stream")
+		})
+		return post && docs && stream
 	}) == nil
 }
 
@@ -466,15 +491,17 @@ func (c *chromium) newSessionOn(t *testing.T, origin, dir, route, model string) 
 
 // openSession loads the session page at origin in the active tab. A navigation
 // another one interrupts (net::ERR_ABORTED, as when the page's own submit is
-// still settling) is tried again, up to three times.
+// still settling) is tried again until it is not aborted, for up to 15s.
 func (c *chromium) openSession(t *testing.T, origin, sid string) {
 	t.Helper()
 	b := c.active(t)
-	err := b.Navigate(origin + "/sessions/" + sid)
-	for i := 0; err != nil && strings.Contains(err.Error(), "ERR_ABORTED") && i < 3; i++ {
-		hold(t, 500*time.Millisecond)
+	var err error
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	_ = scenario.Poll(ctx, func() bool {
 		err = b.Navigate(origin + "/sessions/" + sid)
-	}
+		return err == nil || !strings.Contains(err.Error(), "ERR_ABORTED")
+	})
 	if err != nil {
 		t.Fatalf("opening session %s: %v", sid, err)
 	}
@@ -534,8 +561,14 @@ func (c *chromium) awaitTrue(t *testing.T, within time.Duration, what, cond stri
 	}
 }
 
-// hold keeps the scenario on the page for d while the page's own scripts,
-// submissions and streams run, ending early only when the test is cancelled.
+// hold lets d of wall-clock time pass, ending early only when the test is
+// cancelled. It is a deliberate exception to nosleep (QG-4) and is reserved
+// for a window of elapsed time that is itself the scenario: a fixed offline
+// period, or a no-send window a negative assertion watches. Anything that has a
+// fact to wait on (a request answered, a marker in the page) polls that fact
+// with scenario.Poll, settled or awaitTrue instead; each caller names why.
+//
+//lint:ignore nosleep a scenario dwell: the elapsed window is what is under test
 func hold(t *testing.T, d time.Duration) {
 	select {
 	case <-t.Context().Done():
