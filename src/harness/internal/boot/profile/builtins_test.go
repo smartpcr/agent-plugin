@@ -50,6 +50,7 @@ func TestBuiltinProfilesCompose(t *testing.T) {
 	}
 	var trees bytes.Buffer
 	entries := map[string]loader.EntryOptions{} // one entry per component, for the provide check
+	stillPending := map[string]bool{}           // pending targets some profile still skips
 	for _, def := range allDefinitions() {
 		var layers []loader.Layer
 		for _, name := range def.Bundles {
@@ -63,7 +64,7 @@ func TestBuiltinProfilesCompose(t *testing.T) {
 			layers = append(layers, layer)
 		}
 		tree, issues, err := Compose(def, layers)
-		skipped, issueProblems := pendingIssues(issues, tree)
+		skipped, issueProblems := pendingIssues(issues, stillPending)
 		for _, p := range issueProblems {
 			t.Errorf("%s: compose: %s", def.Name, p)
 		}
@@ -96,6 +97,11 @@ func TestBuiltinProfilesCompose(t *testing.T) {
 		trees.WriteString("\n")
 	}
 	golden.Assert(t, "composed", trees.String())
+	for id := range pendingTargets {
+		if !stillPending[id] {
+			t.Errorf("pending target %s is held by the layers of every profile that names it: take it off pendingTargets", id)
+		}
+	}
 
 	// What each component provides when it loads alone, under the services boot
 	// provides at the root, is what its catalogue item declares. The listener binds
@@ -266,11 +272,12 @@ func effectiveChildren(t *testing.T, entries map[string]loader.EntryOptions) map
 }
 
 // pendingIssues splits compose issues into the skipped operations on a pending
-// target, returned for the golden, and problems: any other issue, and a pending
-// target the tree now holds.
-func pendingIssues(issues []loader.Issue, tree []loader.EntryOptions) (skipped, problems []string) {
-	held := map[string]bool{}
-	walkEntries(tree, nil, func(e loader.EntryOptions, _ []loader.EntryOptions) { held[e.ID] = true })
+// target, returned for the golden, and problems: any other issue. Each pending
+// target an operation was skipped for is marked in used; one no profile marks is
+// held wherever it is named, so the caller reports it as stale. (A target can be
+// held by one profile's layers, as preset.minimal by sdk-minimal's, and pending
+// in another's, as in headless.)
+func pendingIssues(issues []loader.Issue, used map[string]bool) (skipped, problems []string) {
 	for _, issue := range issues {
 		pending := ""
 		for id := range pendingTargets {
@@ -282,12 +289,8 @@ func pendingIssues(issues []loader.Issue, tree []loader.EntryOptions) (skipped, 
 			problems = append(problems, issue.Error())
 			continue
 		}
+		used[pending] = true
 		skipped = append(skipped, issue.Error())
-	}
-	for id := range pendingTargets {
-		if held[id] {
-			problems = append(problems, "pending target "+id+" is held by the layers: take it off pendingTargets")
-		}
 	}
 	return skipped, problems
 }
@@ -661,6 +664,19 @@ func TestCarrierBundleMembership(t *testing.T) {
 				}
 			}
 		}},
+		{ACP, func(t *testing.T, before, after map[string]loader.EntryOptions) {
+			for _, id := range []string{"wire.stdio", "wire.acp"} {
+				if e := after[id]; e.Name != id || e.Disabled {
+					t.Errorf("%s = %+v, want it mounted", id, e)
+				}
+			}
+			if !after["session.title.llm"].Disabled {
+				t.Error("session.title.llm is not disabled")
+			}
+			if children := effectiveChildren(t, after); slices.Contains(children["standard"], "tool.ask-user") {
+				t.Errorf("standard children = %v, want tool.ask-user taken out", children["standard"])
+			}
+		}},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {
 			def, err := Lookup(tc.profile)
@@ -682,6 +698,14 @@ func TestCarrierBundleMembership(t *testing.T) {
 				t.Fatalf("compose: issues %v, err %v", issues, err)
 			}
 			tc.check(t, byID(before), byID(tree))
+			// A layer over the bundle that switches the carrier off leaves a
+			// process that would serve nobody: composition refuses it.
+			carrier := def.Required[len(def.Required)-1]
+			off := loader.Layer{Label: "user", Ops: []loader.Op{{Kind: loader.OpOverride, ID: carrier, Set: map[string]json.RawMessage{"disabled": json.RawMessage("true")}}}}
+			if _, _, err := Compose(def, []loader.Layer{base, bundle, off}); herr.Kind(err) != ReasonMissingRequired ||
+				!strings.Contains(err.Error(), "disables "+carrier) {
+				t.Errorf("carrier disabled over the bundle: err = %v, want %s naming %s", err, ReasonMissingRequired, carrier)
+			}
 		})
 	}
 }
@@ -1001,5 +1025,82 @@ func TestActing(t *testing.T) {
 		if got := Acting(c.id, c.name); got != c.want {
 			t.Errorf("Acting(%q, %q) = %v, want %v", c.id, c.name, got, c.want)
 		}
+	}
+}
+
+// DH-D-BUNDLE-8/9: sdk-minimal composes the minimal preset as its default; the
+// bundle's declaration is the shipped presets/minimal.yml, and minimal extends
+// nothing, so it inherits none of standard's tools: a complete persona with no
+// runtime context, read_image as its only file tool, and the persistent shell.
+func TestSDKMinimalComposesTheMinimalPreset(t *testing.T) {
+	def, err := Lookup(SDKMinimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var layers []loader.Layer
+	for _, name := range def.Bundles {
+		layer, err := Bundle(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		layers = append(layers, layer)
+	}
+	tree, _, err := Compose(def, layers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]loader.EntryOptions{}
+	walkEntries(tree, nil, func(e loader.EntryOptions, _ []loader.EntryOptions) { byID[e.ID] = e })
+	var presets struct{ Default string }
+	if err := json.Unmarshal(byID["agent.presets"].Config, &presets); err != nil || presets.Default != "minimal" {
+		t.Errorf("agent.presets default = %q (%v), want minimal", presets.Default, err)
+	}
+	for _, id := range []string{"storage.attachments", "terminal.service", "sandbox.local"} {
+		if e, ok := byID[id]; !ok || e.Disabled {
+			t.Errorf("%s is not mounted (read_image and the persistent shell need it)", id)
+		}
+	}
+	shipped, err := agentpreset.Shipped("minimal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plain any
+		if err := json.Unmarshal(b, &plain); err != nil {
+			t.Fatal(err)
+		}
+		b, _ = json.Marshal(plain)
+		return string(b)
+	}
+	got := byID["preset.minimal"]
+	if got.Name != presetComponent || canonical(json.RawMessage(got.Config)) != canonical(shipped) {
+		t.Fatalf("bundle preset.minimal = %s %s\nwant the shipped declaration %s", got.Name, got.Config, canonical(shipped))
+	}
+	if shipped.Extends != "" {
+		t.Errorf("minimal extends %q, want nothing", shipped.Extends)
+	}
+	if children := effectiveChildren(t, byID)["minimal"]; !slices.Equal(children, []string{"fs.tools", "persona", "shell"}) {
+		t.Errorf("minimal children = %v, want fs.tools, persona, shell", children)
+	}
+	var persona struct {
+		Prefix                string
+		Complete              bool
+		IncludeRuntimeContext *bool
+	}
+	if err := json.Unmarshal(shipped.Children["persona"].Config, &persona); err != nil {
+		t.Fatal(err)
+	}
+	if !persona.Complete || persona.IncludeRuntimeContext == nil || *persona.IncludeRuntimeContext || !strings.Contains(persona.Prefix, "env.DSH_SYSTEM_PROMPT") {
+		t.Errorf("persona = %+v, want complete, no runtime context, prompt from DSH_SYSTEM_PROMPT", persona)
+	}
+	if c := canonical(shipped.Children["fs.tools"].Config); c != `{"tools":["read_image"]}` {
+		t.Errorf("fs.tools config = %s, want read_image only", c)
+	}
+	if c := shipped.Children["shell"].Component; c != "shellexec.tools-persistent" {
+		t.Errorf("shell component = %q, want shellexec.tools-persistent", c)
 	}
 }

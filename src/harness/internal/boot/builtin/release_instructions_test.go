@@ -232,8 +232,9 @@ func TestReleaseStandardPresetChildren(t *testing.T) {
 // headless profile's bundles gives the standard preset entry the fs.tools child
 // and leaves it with no issue against the release catalogue, so the registry
 // installs it usable; without the layer standard has no fs.tools. The build
-// stays covered, with one optional.yml row for each storage item the layer
-// inserts, and the layer inserts nothing else.
+// stays covered, with one optional.yml row for each spill item the layer
+// inserts (the attachment store and fs.tools are mounted by bundles/minimal.yml,
+// so they have none), and the layer inserts nothing else.
 func TestStorage6SeedLayerMakesStandardUsable(t *testing.T) {
 	def, err := profile.Lookup(profile.Headless)
 	if err != nil {
@@ -280,9 +281,16 @@ func TestStorage6SeedLayerMakesStandardUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	inserted := []string{builtin.AttachmentsName, builtin.SpillName, builtin.SpillPolicyName}
-	for _, name := range append(slices.Clone(inserted), "fs.tools") {
+	for _, name := range []string{builtin.SpillName, builtin.SpillPolicyName} {
 		if n := countRows(optional, name); n != 1 {
 			t.Errorf("optional.yml has %d rows for %s, want 1", n, name)
+		}
+	}
+	// The minimal bundle mounts the attachment store and fs.tools (read_image), so
+	// the coverage check above holds them as mounted, not listed.
+	for _, name := range []string{builtin.AttachmentsName, "fs.tools"} {
+		if n := countRows(optional, name); n != 0 {
+			t.Errorf("optional.yml has %d rows for %s, which bundles/minimal.yml mounts; want 0", n, name)
 		}
 	}
 	var got []string
