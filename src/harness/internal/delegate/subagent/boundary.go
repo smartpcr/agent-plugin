@@ -93,8 +93,12 @@ func (a *activation) keptBinding(child agent.Ref) error {
 // policy wider than that is issued for it (an explicit Request.Mode, its
 // mode, an approved escalation) and no SetMode widens it, until the child's
 // scope closes; then it sets the child's mode to want within the cap,
-// attributed to delegation. A creator whose mode cannot be read fails the
-// start: the cap fails closed.
+// attributed to delegation. A want wider than the creator's mode (or "") is
+// clamped to the creator's mode, not refused (DH-D-SUBAGENT-4, scenario
+// "Child sandbox capped by parent"); the clamp is visible as the
+// delegation-attributed mode change in the child's log. CodeSandboxCap is
+// returned only when the creator's mode cannot be read, the cap cannot be
+// installed or the child's mode cannot be set: the cap fails closed.
 func (a *activation) capSandbox(sc *cordis.Context, ag agent.Agent, want sandbox.Mode) error {
 	ctx := context.Background()
 	p, err := a.m.sandbox.Resolve(ctx, sandbox.Request{Session: a.creator.Session})
