@@ -1,0 +1,359 @@
+// Package wsfiles reads the files a session can read for the browser (C150,
+// DH-D-API-9): bounded listing, line-paged text, download and literal search
+// over the filesystem seam of the session's world. Every read is bounded by
+// Config; nothing here writes.
+package wsfiles
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"io"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+)
+
+// Config bounds every read (UP-CFG-dsh-api-workspace-files).
+type Config struct {
+	MaxBytes     int64        `json:"maxBytes,omitempty"`
+	MaxFileBytes int64        `json:"maxFileBytes,omitempty"`
+	MaxLines     int          `json:"maxLines,omitempty"`
+	MaxEntries   int          `json:"maxEntries,omitempty"`
+	Search       SearchConfig `json:"search,omitempty"`
+}
+
+// SearchConfig bounds one search.
+type SearchConfig struct {
+	MaxResults int           `json:"maxResults,omitempty"`
+	MaxEntries int           `json:"maxEntries,omitempty"`
+	Timeout    time.Duration `json:"timeout,omitempty"`
+}
+
+func orDefault[T int | int64 | time.Duration](v, d T) T {
+	if v <= 0 {
+		return d
+	}
+	return v
+}
+
+func (c Config) withDefaults() Config {
+	c.MaxBytes = orDefault(c.MaxBytes, 2<<20)
+	c.MaxFileBytes = orDefault(c.MaxFileBytes, 32<<20)
+	c.MaxLines = orDefault(c.MaxLines, 5000)
+	c.MaxEntries = orDefault(c.MaxEntries, 2000)
+	c.Search.MaxResults = orDefault(c.Search.MaxResults, 512)
+	c.Search.MaxEntries = orDefault(c.Search.MaxEntries, 100_000)
+	c.Search.Timeout = orDefault(c.Search.Timeout, 30*time.Second)
+	return c
+}
+
+// Entry is one row of a listing.
+type Entry struct {
+	Name   string      `json:"name"`
+	Type   fs.FileType `json:"type"`
+	Size   int64       `json:"size"`
+	Hidden bool        `json:"hidden,omitempty"`
+}
+
+// Listing is a directory cut at MaxEntries: More says entries were left out.
+// Its rows are sorted by name whatever order the provider gave.
+type Listing struct {
+	Dir     string  `json:"dir"`
+	Entries []Entry `json:"entries"`
+	More    bool    `json:"more,omitempty"`
+}
+
+// Line is one line of a page; Cut says a giant line was cut at MaxBytes.
+type Line struct {
+	N    int    `json:"n"`
+	Text string `json:"text"`
+	Cut  bool   `json:"cut,omitempty"`
+}
+
+// Text is a page of a text file from line From, with the file's line total.
+type Text struct {
+	Path    string `json:"path"`
+	From    int    `json:"from"`
+	Lines   []Line `json:"lines"`
+	Total   int    `json:"total"`
+	More    bool   `json:"more,omitempty"`
+	Size    int64  `json:"size"`
+	Version string `json:"version"`
+}
+
+// Download is a whole file for a ranged, conditional answer.
+type Download struct {
+	Name string
+	ETag string
+	Body *bytes.Reader
+}
+
+// Hit is a search result: Line 0 is a match on the path itself.
+type Hit struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
+// SearchOptions are a search's choices.
+type SearchOptions struct {
+	// Hidden includes dot-files and dot-directories.
+	Hidden bool
+	// Exclude are literal path substrings left out.
+	Exclude []string
+}
+
+// Results are a search's hits; More says a bound stopped it.
+type Results struct {
+	Hits []Hit `json:"hits"`
+	More bool  `json:"more,omitempty"`
+}
+
+// Service is the session file reader over one filesystem provider.
+type Service struct {
+	fs  fs.FS
+	cfg Config
+}
+
+// Key is the service host.wsfiles provides.
+var Key = cordis.NewServiceKey[*Service]("host.wsfiles")
+
+// New is a Service over f bounded by cfg; zero fields take the defaults.
+func New(f fs.FS, cfg Config) *Service { return &Service{fs: f, cfg: cfg.withDefaults()} }
+
+// Config is the effective bounds.
+func (s *Service) Config() Config { return s.cfg }
+
+func ref(root, p string, noFollow bool) fs.Ref {
+	if p == "" {
+		p = "."
+	}
+	return fs.Ref{Path: p, Dir: root, NoFollowFinal: noFollow}
+}
+
+// fence answers p cleaned and relative to root, refusing an absolute path, a
+// climb out of root and a path through any symbolic link: the browser reads
+// the session's tree and nothing a link leads out of it to.
+func (s *Service) fence(ctx context.Context, root, p string) (string, error) {
+	slashed := strings.ReplaceAll(p, "\\", "/")
+	c := path.Clean("/" + slashed)[1:]
+	if path.IsAbs(slashed) || filepath.IsAbs(p) || filepath.VolumeName(p) != "" || slices.Contains(strings.Split(slashed, "/"), "..") {
+		return "", herr.Newf(fs.CodeInvalidPath, "%q is not a path inside the session's directory", p)
+	}
+	if c == "" {
+		return ".", nil
+	}
+	parts := strings.Split(c, "/")
+	for i := range parts {
+		info, err := s.fs.Stat(ctx, ref(root, strings.Join(parts[:i+1], "/"), true))
+		if err != nil {
+			return "", err
+		}
+		if info.Exists && info.Type == fs.TypeSymlink {
+			return "", herr.Newf(fs.CodeSandboxDenied, "%s goes through a symbolic link", p)
+		}
+	}
+	return c, nil
+}
+
+// Stat describes p under root without following a final link.
+func (s *Service) Stat(ctx context.Context, root, p string) (fs.Info, error) {
+	p, err := s.fence(ctx, root, p)
+	if err != nil {
+		return fs.Info{}, err
+	}
+	return s.stat(ctx, root, p)
+}
+
+func (s *Service) stat(ctx context.Context, root, p string) (fs.Info, error) {
+	info, err := s.fs.Stat(ctx, ref(root, p, true))
+	if err == nil && !info.Exists {
+		err = herr.Newf(fs.CodeNotFound, "%s does not exist", p)
+	}
+	return info, err
+}
+
+// List lists dir, asking the provider for MaxEntries plus one and never more.
+func (s *Service) List(ctx context.Context, root, dir string) (Listing, error) {
+	dir, err := s.fence(ctx, root, dir)
+	if err != nil {
+		return Listing{}, err
+	}
+	raw, truncated, err := s.fs.ReadDir(ctx, ref(root, dir, false), s.cfg.MaxEntries+1)
+	if err != nil {
+		return Listing{}, err
+	}
+	out := Listing{Dir: dir, More: truncated || len(raw) > s.cfg.MaxEntries, Entries: []Entry{}}
+	for _, e := range raw[:min(len(raw), s.cfg.MaxEntries)] {
+		out.Entries = append(out.Entries, Entry{Name: e.Name, Type: e.Type, Size: e.Size, Hidden: strings.HasPrefix(e.Name, ".")})
+	}
+	slices.SortFunc(out.Entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// read reads the fenced regular file p (a final link refused) whole, up to limit.
+func (s *Service) read(ctx context.Context, root, p string, limit int64) ([]byte, fs.Info, error) {
+	info, err := s.stat(ctx, root, p)
+	if err != nil {
+		return nil, info, err
+	}
+	if info.Type != fs.TypeFile {
+		return nil, info, herr.Newf(fs.CodeNotRegularFile, "%s is a %s, not a regular file", p, info.Type)
+	}
+	if info.Size > limit {
+		return nil, info, herr.Newf(fs.CodeTooLarge, "%s is %d bytes, over the %d byte bound", p, info.Size, limit)
+	}
+	var rc io.ReadCloser
+	if b, ok := s.fs.(fs.BoundedOpener); ok {
+		rc, info, err = b.OpenBounded(ctx, ref(root, p, true), "", limit+1)
+	} else {
+		rc, info, err = s.fs.Open(ctx, ref(root, p, true))
+	}
+	if err != nil {
+		return nil, info, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, info, herr.Wrap(fs.CodeIO, err, "the file cannot be read")
+	}
+	if int64(len(data)) > limit {
+		return nil, info, herr.Newf(fs.CodeTooLarge, "%s grew over the %d byte bound", p, limit)
+	}
+	return data, info, nil
+}
+
+func isText(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 8192)], 0) < 0 && utf8.Valid(data)
+}
+
+func version(info fs.Info) string {
+	if info.Version.HasDigest {
+		return hex.EncodeToString(info.Version.Digest[:])
+	}
+	return hex.EncodeToString([]byte(info.Version.Meta))
+}
+
+// Text answers a page of the text file p from line from (1-based): at most
+// MaxLines lines and MaxBytes of text, a longer line cut, and the line total.
+func (s *Service) Text(ctx context.Context, root, p string, from int) (Text, error) {
+	p, err := s.fence(ctx, root, p)
+	if err != nil {
+		return Text{}, err
+	}
+	data, info, err := s.read(ctx, root, p, s.cfg.MaxFileBytes)
+	if err != nil {
+		return Text{}, err
+	}
+	if !isText(data) {
+		return Text{}, herr.Newf(fs.CodeNotText, "%s is not text", p)
+	}
+	from = max(from, 1)
+	lines := strings.SplitAfter(string(data), "\n")
+	if n := len(lines); lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	out := Text{Path: p, From: from, Total: len(lines), Size: int64(len(data)), Version: version(info), Lines: []Line{}}
+	budget := s.cfg.MaxBytes
+	for i := from - 1; i < len(lines); i++ {
+		if len(out.Lines) == s.cfg.MaxLines || budget <= 0 {
+			out.More = true
+			break
+		}
+		l := Line{N: i + 1, Text: strings.TrimRight(lines[i], "\r\n")}
+		if int64(len(l.Text)) > budget {
+			cut := int(budget)
+			for cut > 0 && !utf8.RuneStart(l.Text[cut]) {
+				cut--
+			}
+			l.Text, l.Cut = l.Text[:cut], true
+			out.Lines, out.More = append(out.Lines, l), true
+			break
+		}
+		budget -= int64(len(l.Text))
+		out.Lines = append(out.Lines, l)
+	}
+	return out, nil
+}
+
+// Open reads the regular file p whole, up to MaxFileBytes, for a download.
+func (s *Service) Open(ctx context.Context, root, p string) (Download, error) {
+	p, err := s.fence(ctx, root, p)
+	if err != nil {
+		return Download{}, err
+	}
+	data, info, err := s.read(ctx, root, p, s.cfg.MaxFileBytes)
+	if err != nil {
+		return Download{}, err
+	}
+	return Download{Name: path.Base(strings.ReplaceAll(p, "\\", "/")), ETag: `"` + version(info) + `"`, Body: bytes.NewReader(data)}, nil
+}
+
+// Search finds q literally in the paths and text lines under root,
+// breadth-first, visiting at most Search.MaxEntries entries, answering at most
+// Search.MaxResults hits and stopping at Search.Timeout.
+func (s *Service) Search(ctx context.Context, root, q string, o SearchOptions) (Results, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Search.Timeout)
+	defer cancel()
+	res := Results{Hits: []Hit{}}
+	if q == "" {
+		return res, nil
+	}
+	queue, visited := []string{""}, 0
+	hit := func(h Hit) bool {
+		if len(res.Hits) == s.cfg.Search.MaxResults {
+			res.More = true
+			return false
+		}
+		res.Hits = append(res.Hits, h)
+		return true
+	}
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		entries, _, err := s.fs.ReadDir(ctx, ref(root, dir, false), s.cfg.Search.MaxEntries-visited+1)
+		if ctx.Err() != nil {
+			res.More = true
+			return res, nil
+		}
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if visited++; visited > s.cfg.Search.MaxEntries {
+				res.More = true
+				return res, nil
+			}
+			rel := path.Join(dir, e.Name)
+			if (!o.Hidden && strings.HasPrefix(e.Name, ".")) || slices.ContainsFunc(o.Exclude, func(x string) bool { return x != "" && strings.Contains(rel, x) }) {
+				continue
+			}
+			if strings.Contains(e.Name, q) && !hit(Hit{Path: rel}) {
+				return res, nil
+			}
+			switch {
+			case e.Type == fs.TypeDir:
+				queue = append(queue, rel)
+			case e.Type == fs.TypeFile && e.Size <= s.cfg.MaxBytes:
+				data, _, err := s.read(ctx, root, rel, s.cfg.MaxBytes)
+				if err != nil || !isText(data) {
+					continue
+				}
+				for i, line := range strings.Split(string(data), "\n") {
+					if strings.Contains(line, q) && !hit(Hit{Path: rel, Line: i + 1, Text: strings.TrimRight(line, "\r")}) {
+						return res, nil
+					}
+				}
+			}
+		}
+	}
+	return res, nil
+}

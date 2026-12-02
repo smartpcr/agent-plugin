@@ -208,13 +208,30 @@ func TestCredentialWritesNeverEchoTheValue(t *testing.T) {
 		t.Fatalf("read = %d %s", status, body)
 	}
 	answers = append(answers, body)
+	stale := view.Version
+	status, body = e.do(t, http.MethodPut, path, view.Version, url.Values{"value": {value + "-rotated"}})
+	if status != http.StatusOK {
+		t.Fatalf("rotate = %d %s", status, body)
+	}
+	answers = append(answers, body)
+	if status, _ = e.do(t, http.MethodDelete, path, "", nil); status != http.StatusPreconditionFailed {
+		t.Fatalf("delete without If-Match = %d, want 412", status)
+	}
+	// A page read before the rotation cannot erase the rotated value.
+	status, body = e.do(t, http.MethodDelete, path, stale, nil)
+	if got := decode(t, body); status != http.StatusConflict || got.Code != web.CodeSettingsConflict || got.Version == stale || got.Version == "" {
+		t.Fatalf("stale delete = %d %s, want 409 with the rotated version", status, body)
+	}
+	if _, body = e.do(t, http.MethodGet, path, "", nil); !strings.Contains(body, `"configured":true`) {
+		t.Fatalf("a stale delete removed the credential: %s", body)
+	}
 	for _, a := range answers {
 		if strings.Contains(a, value) || strings.Contains(a, value[:12]) {
 			t.Fatalf("an answer carries the credential: %s", a)
 		}
 	}
-	if status, _ = e.do(t, http.MethodDelete, path, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete = %d, want 204", status)
+	if status, _ = e.do(t, http.MethodDelete, path, decode(t, body).Version, nil); status != http.StatusNoContent {
+		t.Fatalf("delete at the current version = %d, want 204", status)
 	}
 	if status, _ = e.do(t, http.MethodGet, "/api/credentials/NotARef", "", nil); status != http.StatusNotFound {
 		t.Fatalf("a bad name = %d, want 404", status)

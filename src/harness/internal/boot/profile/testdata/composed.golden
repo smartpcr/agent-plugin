@@ -386,6 +386,21 @@
     "name": "host.routes.settings"
   },
   {
+    "id": "secrets",
+    "name": "human.secrets",
+    "config": {
+      "backend": "file"
+    }
+  },
+  {
+    "id": "host.wsfiles",
+    "name": "host.wsfiles"
+  },
+  {
+    "id": "host.routes.files",
+    "name": "host.routes.files"
+  },
+  {
     "id": "host.inventory",
     "name": "host.inventory"
   }

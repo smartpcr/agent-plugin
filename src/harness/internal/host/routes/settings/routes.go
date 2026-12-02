@@ -242,7 +242,18 @@ func (h handlers) unsetCredential(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	if err := s.Unset(rq.Context(), ref); err != nil {
+	version, bad := ifMatch(rq)
+	if bad != nil {
+		return bad
+	}
+	if err := s.UnsetIf(rq.Context(), ref, version); err != nil {
+		if herr.Has(err, secret.ReasonStale) {
+			view, bad := h.describe(rq, s, ref)
+			if bad != nil {
+				return bad
+			}
+			return conflict(view.Version)
+		}
 		return h.fail(rq, err)
 	}
 	return web.NoContent()

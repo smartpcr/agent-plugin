@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	fileroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files"
 	jobroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
@@ -32,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
@@ -96,7 +98,7 @@ func Util() []catalog.Item {
 // Host is the host family's items: the sharing gate, and the host plane the web
 // profile mounts (the listener, admission, assets, the route table, the runtime
 // record, access, the stream hub, the conversation commands, the session routes, the workspace routes, the job routes, the settings and
-// credential routes and the component inventory).
+// credential routes, the session file reader and its routes, and the component inventory).
 func Host() []catalog.Item {
 	return []catalog.Item{
 		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config]()},
@@ -112,6 +114,8 @@ func Host() []catalog.Item {
 		{Name: workspaces.Name, Component: workspaces.Component, Config: reflect.TypeFor[workspaces.Config]()},
 		{Name: jobroutes.Name, Component: jobroutes.Component},
 		{Name: settingroutes.Name, Component: settingroutes.Component},
+		{Name: wsfiles.Name, Component: wsfiles.Component, Config: reflect.TypeFor[wsfiles.Config](), Provides: []string{wsfiles.Key.Name()}},
+		{Name: fileroutes.Name, Component: fileroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
 	}
 }

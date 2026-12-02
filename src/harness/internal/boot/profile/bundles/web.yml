@@ -9,7 +9,7 @@
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
-# components, host.userterm, host.wsfiles, host.openpath,
+# components, host.userterm, host.openpath,
 # deliver.changes, context.fileref, context.sessionref, update.check (off) and the
 # page components of areas C1 to C7.
 
@@ -132,6 +132,18 @@
     # (DH-D-API-7); the settings form exists only while reload is on.
     - id: host.routes.settings
       name: host.routes.settings
+    # The secret store over the home's file backend, which the credential
+    # routes read and write; loading it creates nothing.
+    - id: secrets
+      name: human.secrets
+      config:
+        backend: file
+    # The session file reader (DH-D-API-9): bounded list, preview, search and
+    # download inside a session's working directory, and its routes.
+    - id: host.wsfiles
+      name: host.wsfiles
+    - id: host.routes.files
+      name: host.routes.files
     # The component inventory (C69, DH-D-HOST-10): the composed components and the
     # routes, regions and sources each holds, re-listed on every swap. Plugin rows
     # read "not available yet" until EXT-4 (H-9).
