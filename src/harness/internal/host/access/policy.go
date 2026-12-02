@@ -36,11 +36,14 @@ type PolicyFunc func(p Principal) []Binding
 func (f PolicyFunc) Bindings(p Principal) []Binding { return f(p) }
 
 // The named session roles (DH-D-API-10): each grants a fixed set of actions and
-// each includes the one before it.
+// each includes the one before it. "stream.file" is the action the stream hub
+// decides when a tab attaches the file preview's live source (Topic "file"), so
+// a reader who may open a preview also receives its updates (DH-D-API-9).
 var (
 	readerActions = []string{
 		"session.open", "session.history", "session.follow", "session.attachment",
 		"file.list", "file.preview", "file.search", "file.download",
+		"stream.file",
 	}
 	operatorActions = append(slices.Clone(readerActions),
 		"session.prompt", "session.cancel", "session.queue", "session.unqueue",
