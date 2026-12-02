@@ -55,11 +55,12 @@ type Status struct {
 	Tools       int    // Connected: callable tools listed
 	Skipped     int    // Connected: tools skipped because they need tasks
 	Revision    string // Connected: the negotiated protocol revision
+	Generation  int    // Connected: bumped on every connection and every tool listing change
 	Confinement string // Connected, stdio: the sandbox state the child runs under
 	Attempt     int    // Reconnecting: the restart being attempted, from 1
 	Next        time.Time
 	Stage       string // Failed: start or restart
-	Message     string // Failed: why
+	Message     string // Failed, StoppingUnconfirmed: why
 }
 
 // Budget bounds restarts: MaxRestarts over the entry's lifetime, each after a
@@ -100,11 +101,17 @@ type Fleet struct {
 	watchMu  sync.Mutex
 	watchers map[int]func(name string, s Status)
 	nextW    int
+	// stopTree stops a child's process tree; a test replaces it to make a stop
+	// unconfirmed.
+	stopTree func(ctx context.Context, p *subprocess.Process, grace time.Duration) error
 }
 
 // New returns an empty fleet.
 func New(o Options) *Fleet {
-	return &Fleet{opts: o, servers: map[string]*server{}, watchers: map[int]func(string, Status){}}
+	return &Fleet{opts: o, servers: map[string]*server{}, watchers: map[int]func(string, Status){},
+		stopTree: func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
+			return p.StopTree(ctx, grace)
+		}}
 }
 
 // Watch calls fn after every status change of every entry, in order per entry.
@@ -189,7 +196,11 @@ func (f *Fleet) Add(ctx context.Context, e Entry) error {
 	s.set(Status{State: Connecting})
 	inst, err := s.start(ctx)
 	if err != nil {
-		s.set(Status{State: Failed, Stage: "start", Message: err.Error()})
+		if errors.Is(err, errUnconfirmed) {
+			s.set(Status{State: StoppingUnconfirmed, Message: err.Error()})
+		} else {
+			s.set(Status{State: Failed, Stage: "start", Message: err.Error()})
+		}
 		close(s.stopped)
 		return err
 	}
@@ -198,29 +209,48 @@ func (f *Fleet) Add(ctx context.Context, e Entry) error {
 	return nil
 }
 
-// Remove stops the entry's server and forgets it.
+// Remove stops the entry's server and forgets it. A stop that cannot be
+// confirmed leaves the entry listed as StoppingUnconfirmed, holding its process
+// tree, so the name cannot be added again; a later Remove retries the stop
+// (DH-ADR-CONNECT-3).
 func (f *Fleet) Remove(ctx context.Context, name string) error {
-	f.mu.Lock()
-	s := f.servers[name]
-	delete(f.servers, name)
-	f.mu.Unlock()
+	s := f.get(name)
 	if s == nil {
 		return fmt.Errorf("fleet: no server %q", name)
 	}
-	return s.stop(ctx)
+	if err := s.stop(ctx); err != nil {
+		return err
+	}
+	f.forget(s)
+	return nil
 }
 
-// Close stops every server.
+// Close stops every server; entries whose stop is unconfirmed stay listed, as
+// with Remove.
 func (f *Fleet) Close(ctx context.Context) error {
 	f.mu.Lock()
-	all := f.servers
-	f.servers = map[string]*server{}
+	all := make([]*server, 0, len(f.servers))
+	for _, s := range f.servers {
+		all = append(all, s)
+	}
 	f.mu.Unlock()
 	var errs []error
 	for _, s := range all {
-		errs = append(errs, s.stop(ctx))
+		if err := s.stop(ctx); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		f.forget(s)
 	}
 	return errors.Join(errs...)
+}
+
+func (f *Fleet) forget(s *server) {
+	f.mu.Lock()
+	if f.servers[s.e.Name] == s {
+		delete(f.servers, s.e.Name)
+	}
+	f.mu.Unlock()
 }
 
 // Call calls a tool on the named server, bounded by the entry's CallTimeout.
@@ -274,7 +304,13 @@ type server struct {
 	status   Status
 	cur      *instance
 	restarts int
+	gen      int
+	// orphan is an instance whose cleanup was not confirmed: while it is set no
+	// instance starts, and stop retries its cleanup.
+	orphan *instance
 }
+
+var errUnconfirmed = errors.New("cleanup of the previous instance not confirmed")
 
 // set stores st in the cell and tells the watchers; an equal value is absorbed.
 func (s *server) set(st Status) {
@@ -299,29 +335,43 @@ func (s *server) setLocked(st Status) {
 	}
 }
 
-// start launches (stdio) or reaches (HTTP) the server and lists its tools.
+// start launches (stdio) or reaches (HTTP) the server and lists its tools. The
+// handshake and listing are bounded by StartupTimeout and ctx; the child process
+// lives for the entry (s.life), not for the start, and ends through discard.
+// A start that fails and cannot confirm its cleanup holds the instance as the
+// orphan and returns errUnconfirmed.
 func (s *server) start(ctx context.Context) (*instance, error) {
+	s.mu.Lock()
+	held := s.orphan != nil
+	s.mu.Unlock()
+	if held {
+		return nil, fmt.Errorf("fleet: %s: %w", s.e.Name, errUnconfirmed)
+	}
 	sctx, cancel := context.WithTimeout(ctx, s.e.StartupTimeout)
 	defer cancel()
 	inst := &instance{decided: make(chan struct{})}
 	spec := conn.Spec{HTTP: s.e.HTTP, Revision: s.e.Revision, MaxPages: s.e.MaxPages, Version: s.f.opts.Version}
 	if s.e.HTTP == nil {
-		stdio, err := s.launch(sctx, inst)
+		stdio, err := s.launch(s.life, inst)
 		if err != nil {
 			return nil, err
 		}
 		spec.Stdio = stdio
 	}
+	fail := func(err error) (*instance, error) {
+		if !s.release(context.Background(), inst) {
+			return nil, fmt.Errorf("%w; %w", err, errUnconfirmed)
+		}
+		return nil, err
+	}
 	sess, err := conn.Dial(sctx, spec)
 	if err != nil {
-		s.discard(inst)
-		return nil, s.withStderr(inst, fmt.Errorf("fleet: %s: handshake: %w", s.e.Name, err))
+		return fail(s.withStderr(inst, fmt.Errorf("fleet: %s: handshake: %w", s.e.Name, err)))
 	}
 	inst.sess = sess
 	tools, err := sess.ListTools(sctx)
 	if err != nil {
-		s.discard(inst)
-		return nil, fmt.Errorf("fleet: %s: listing tools: %w", s.e.Name, err)
+		return fail(fmt.Errorf("fleet: %s: listing tools: %w", s.e.Name, err))
 	}
 	for _, t := range tools {
 		if t.TaskRequired {
@@ -333,7 +383,9 @@ func (s *server) start(ctx context.Context) (*instance, error) {
 	return inst, nil
 }
 
-func (s *server) launch(ctx context.Context, inst *instance) (*conn.Stdio, error) {
+// launch starts the child under life: the subprocess watch stops the tree when
+// life ends, so it must be the entry's lifetime, never a startup deadline.
+func (s *server) launch(life context.Context, inst *instance) (*conn.Stdio, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -346,7 +398,7 @@ func (s *server) launch(ctx context.Context, inst *instance) (*conn.Stdio, error
 	}
 	inst.stderr = subprocess.NewCollector(subprocess.CollectOptions{TailBytes: 4 << 10})
 	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: s.e.Env})
-	p, err := subprocess.Start(ctx, subprocess.Spec{
+	p, err := subprocess.Start(life, subprocess.Spec{
 		Argv: s.e.Argv, Dir: s.e.Dir, Env: env,
 		Stdin: inR, Stdout: outW, Stderr: inst.stderr,
 		Grace: s.e.CloseTimeout, Launch: s.e.Launch,
@@ -380,8 +432,57 @@ func (s *server) connected(inst *instance) {
 	}
 	s.mu.Lock()
 	s.cur = inst
+	s.gen++
+	st.Generation = s.gen
 	s.setLocked(st)
 	s.mu.Unlock()
+	inst.sess.OnToolsChanged(func() { go s.relist(s.life, inst) })
+}
+
+// Resync lists the named entry's tools again, as a tool-list-changed
+// notification does; a changed listing bumps the status Generation.
+func (f *Fleet) Resync(ctx context.Context, name string) error {
+	s := f.get(name)
+	if s == nil {
+		return fmt.Errorf("fleet: no server %q", name)
+	}
+	s.mu.Lock()
+	inst := s.cur
+	s.mu.Unlock()
+	if inst == nil {
+		return &conn.Error{Kind: conn.ServerUnavailable, Message: name + " is not connected"}
+	}
+	return s.relist(ctx, inst)
+}
+
+// relist replaces inst's tool listing; a failed listing keeps the previous one.
+func (s *server) relist(ctx context.Context, inst *instance) error {
+	lctx, cancel := context.WithTimeout(ctx, s.e.StartupTimeout)
+	defer cancel()
+	listed, err := inst.sess.ListTools(lctx)
+	if err != nil {
+		return fmt.Errorf("fleet: %s: listing tools: %w", s.e.Name, err)
+	}
+	var keep []conn.Tool
+	skipped := 0
+	for _, t := range listed {
+		if t.TaskRequired {
+			skipped++
+			continue
+		}
+		keep = append(keep, t)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur != inst || s.status.State != Connected {
+		return nil
+	}
+	inst.tools, inst.skipped = keep, skipped
+	s.gen++
+	st := s.status
+	st.Tools, st.Skipped, st.Generation = len(keep), skipped, s.gen
+	s.setLocked(st)
+	return nil
 }
 
 // supervise waits for the instance to end and restarts it within the budget.
@@ -409,7 +510,10 @@ func (s *server) supervise(inst *instance) {
 				"%s ended; restart budget of %d spent", s.e.Name, s.e.Restart.MaxRestarts)})
 		}
 		s.mu.Unlock()
-		s.discard(inst)
+		// The ended instance's tree must be gone before a replacement starts.
+		if !s.release(context.Background(), inst) {
+			return
+		}
 		if !restart {
 			return
 		}
@@ -454,6 +558,9 @@ func (s *server) restart() (*instance, bool) {
 			s.connected(inst)
 			return inst, true
 		}
+		if errors.Is(err, errUnconfirmed) {
+			return nil, false
+		}
 		lastErr = err
 	}
 }
@@ -466,38 +573,55 @@ func backoff(b Budget, attempt int) time.Duration {
 	return min(d, b.MaxDelay)
 }
 
-// discard ends an instance's session and process tree, bounded by CloseTimeout,
-// and reports whether both ends were confirmed.
-func (s *server) discard(inst *instance) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), s.e.CloseTimeout)
+// discard ends an instance's session and process tree, bounded by CloseTimeout
+// and ctx, and reports whether both ends were confirmed.
+func (s *server) discard(ctx context.Context, inst *instance) bool {
+	ctx, cancel := context.WithTimeout(ctx, s.e.CloseTimeout)
 	defer cancel()
 	ok := true
 	if inst.sess != nil {
 		ok = inst.sess.Close(ctx).Confirmed
 	}
 	if inst.proc != nil {
-		if err := inst.proc.StopTree(ctx, s.e.CloseTimeout); err != nil {
+		if err := s.f.stopTree(ctx, inst.proc, s.e.CloseTimeout); err != nil {
 			ok = false
 		}
 	}
 	return ok
 }
 
-// stop ends the supervisor and the current instance.
+// release discards inst; when the cleanup is not confirmed it holds inst as the
+// orphan and marks the entry StoppingUnconfirmed, which blocks any replacement
+// until a later stop confirms it.
+func (s *server) release(ctx context.Context, inst *instance) bool {
+	if s.discard(ctx, inst) {
+		return true
+	}
+	s.mu.Lock()
+	s.orphan = inst
+	s.setLocked(Status{State: StoppingUnconfirmed, Message: s.e.Name + ": the stop of its process tree was not confirmed"})
+	s.mu.Unlock()
+	return false
+}
+
+// stop ends the supervisor and the current instance, or retries the cleanup of
+// an orphan; it may be called again after it failed.
 func (s *server) stop(ctx context.Context) error {
 	s.cancel()
 	select {
 	case <-s.stopped:
 	case <-ctx.Done():
-		s.set(Status{State: StoppingUnconfirmed})
+		s.set(Status{State: StoppingUnconfirmed, Message: "the supervisor did not stop: " + ctx.Err().Error()})
 		return ctx.Err()
 	}
 	s.mu.Lock()
 	inst := s.cur
-	s.cur = nil
+	if inst == nil {
+		inst = s.orphan
+	}
+	s.cur, s.orphan = nil, nil
 	s.mu.Unlock()
-	if inst != nil && !s.discard(inst) {
-		s.set(Status{State: StoppingUnconfirmed})
+	if inst != nil && !s.release(ctx, inst) {
 		return fmt.Errorf("fleet: %s: stop not confirmed", s.e.Name)
 	}
 	s.set(Status{State: Closed})

@@ -92,6 +92,8 @@ const (
 type Driver struct {
 	o      Options
 	budget Budget
+	// disclosures is the session's tools.disclosed fold, read at each step.
+	disclosures *tools.Disclosures
 
 	life     context.Context
 	stopLife context.CancelCauseFunc
@@ -142,7 +144,7 @@ func Start(o Options) (*Driver, error) {
 		o.FinalFlushTimeout = DefaultFinalFlushTimeout
 	}
 	life, stop := context.WithCancelCause(context.Background())
-	d := &Driver{o: o, budget: b, life: life, stopLife: stop, done: make(chan struct{}),
+	d := &Driver{o: o, budget: b, disclosures: tools.OpenDisclosures(o.Session), life: life, stopLife: stop, done: make(chan struct{}),
 		maint: make(chan struct{}, 1), status: agent.StatusIdle, changed: make(chan struct{})}
 	go d.run()
 	return d, nil

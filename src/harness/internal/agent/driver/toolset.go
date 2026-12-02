@@ -23,12 +23,20 @@ type StepTools struct {
 	view tools.StepView
 }
 
-// ResolveStep resolves the step tool set for a, at its scope, under sel.
+// ResolveStep resolves the step tool set for a, at its scope, under sel, with
+// nothing disclosed.
 func ResolveStep(ctx context.Context, svc tools.Service, a agent.Agent, sel agent.ModelSelection) (*StepTools, error) {
+	return ResolveStepDisclosed(ctx, svc, a, sel, nil)
+}
+
+// ResolveStepDisclosed is ResolveStep with the session's disclosed tool names
+// (the tools.disclosed fold): the Deferred tools they name are declared in full
+// this step (DH-D-TOOLS-6).
+func ResolveStepDisclosed(ctx context.Context, svc tools.Service, a agent.Agent, sel agent.ModelSelection, disclosed []string) (*StepTools, error) {
 	if svc == nil {
 		return nil, fmt.Errorf("driver: the step tool set needs the tool service")
 	}
-	v, err := svc.Resolve(ctx, tools.Target{Agent: a.Ref(), Scope: a.ScopeKey(), Model: sel})
+	v, err := svc.Resolve(ctx, tools.Target{Agent: a.Ref(), Scope: a.ScopeKey(), Model: sel, Disclosed: disclosed})
 	if err != nil {
 		return nil, fmt.Errorf("driver: resolve the step tool set: %w", err)
 	}

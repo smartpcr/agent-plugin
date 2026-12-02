@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -91,6 +93,52 @@ func Undisclosed(v StepView) []*Declaration {
 		}
 	}
 	return out
+}
+
+// DisclosureLog is the session a Disclosures folds.
+type DisclosureLog interface {
+	Len() event.Offset
+	Read(ctx context.Context, from event.Offset, limit int, opts ...session.ReadOption) ([]event.Event, error)
+}
+
+// Disclosures is the tools.disclosed fold of one session, brought up to date on
+// every read: the driver reads it when it resolves a step, so a tool_search of
+// step n declares its tools from step n+1, also after a resume.
+type Disclosures struct {
+	log    DisclosureLog
+	mu     sync.Mutex
+	folded event.Offset
+	names  []string
+}
+
+// OpenDisclosures returns the fold of log; nothing is read until Names.
+func OpenDisclosures(log DisclosureLog) *Disclosures {
+	return &Disclosures{log: log, names: DisclosedView().Init(session.Header{})}
+}
+
+// Names folds the events appended since the last read and returns the sorted
+// disclosed names; a fresh slice.
+func (d *Disclosures) Names(ctx context.Context) ([]string, error) {
+	const page = 256
+	def := DisclosedView()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for n := d.log.Len(); d.folded < n; {
+		evs, err := d.log.Read(ctx, d.folded, page)
+		if err != nil {
+			return nil, fmt.Errorf("tools: fold %s: %w", DisclosedKey, err)
+		}
+		if len(evs) == 0 {
+			break
+		}
+		for _, ev := range evs {
+			if ev.Type() == DisclosedType.Name() {
+				d.names, _ = def.Apply(d.names, ev)
+			}
+		}
+		d.folded = evs[len(evs)-1].Seq() + 1
+	}
+	return slices.Clone(d.names), nil
 }
 
 type discloseSeat struct {

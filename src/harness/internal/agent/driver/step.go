@@ -42,7 +42,16 @@ func (d *Driver) step(t *turnState, n int, batch []vocab.Message, logged map[str
 	}); err != nil {
 		return stepResult{reason: errorReason("driver/model", err)}, nil
 	}
-	st, err := ResolveStep(t.ctx, d.o.Tools, d.o.Agent, cp.Selection)
+	var disclosed []string
+	if d.disclosures != nil {
+		if disclosed, err = d.disclosures.Names(t.ctx); err != nil {
+			if t.ctx.Err() != nil {
+				return stepResult{reason: d.aborted(t)}, nil
+			}
+			return stepResult{reason: errorReason("driver/tools", err)}, nil
+		}
+	}
+	st, err := ResolveStepDisclosed(t.ctx, d.o.Tools, d.o.Agent, cp.Selection, disclosed)
 	if err != nil {
 		if t.ctx.Err() != nil {
 			return stepResult{reason: d.aborted(t)}, nil

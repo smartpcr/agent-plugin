@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 // recorder keeps every status change the fleet sends and lets a test wait for one.
@@ -167,6 +169,122 @@ func TestStartFailureAndInvalidEntries(t *testing.T) {
 		if err := f.Add(ctx, e); err == nil {
 			t.Errorf("Add(%+v) succeeded", e)
 		}
+	}
+}
+
+// A healthy stdio server outlives its start: the startup deadline bounds the
+// handshake, not the child, so a call long after StartupTimeout and the stop
+// grace have elapsed still reaches the same process.
+func TestStdioServerOutlivesStartup(t *testing.T) {
+	bin := stubmcp.Build(t)
+	f := New(Options{Version: "test"})
+	rec := record(f)
+	closeFleet(t, f)
+	ctx := context.Background()
+	err := f.Add(ctx, Entry{
+		Name: "stub", Argv: []string{bin},
+		Launch:         sandbox.Trusted("fleet test: the stub MCP server built by the test"),
+		StartupTimeout: 3 * time.Second, CloseTimeout: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4 * time.Second)
+	if st, _ := f.Status("stub"); st.State != Connected {
+		t.Fatalf("after startup cleanup: %+v (seen %+v)", st, rec.seen)
+	}
+	if res, err := f.Call(ctx, "stub", "echo", echo); err != nil || res.Blocks[0].Text != "hi" {
+		t.Fatalf("call after startup = %+v, %v", res, err)
+	}
+	if n := rec.count(Failed) + rec.count(Reconnecting); n != 0 {
+		t.Fatalf("the server ended after startup: %+v", rec.seen)
+	}
+}
+
+// failStops makes the first n process-tree stops of f unconfirmed.
+func failStops(f *Fleet, n int) *int {
+	var mu sync.Mutex
+	failed := new(int)
+	real := f.stopTree
+	f.stopTree = func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
+		mu.Lock()
+		fail := *failed < n
+		if fail {
+			*failed++
+		}
+		mu.Unlock()
+		if fail {
+			return errors.New("test: stop not confirmed")
+		}
+		return real(ctx, p, grace)
+	}
+	return failed
+}
+
+// DH-ADR-CONNECT-3: a server that ended and whose tree cannot be confirmed
+// stopped is not replaced, though budget remains; the entry stays listed as
+// stopping-unconfirmed, the name cannot be re-added, and a later Remove that
+// confirms the stop forgets it.
+func TestUnconfirmedCleanupBlocksReplacement(t *testing.T) {
+	bin := stubmcp.Build(t)
+	opts := stubmcp.Options{CrashFrom: 1, CountFile: filepath.Join(t.TempDir(), "calls")}
+	f := New(Options{Version: "test"})
+	failStops(f, 1)
+	rec := record(f)
+	closeFleet(t, f)
+	ctx := context.Background()
+	entry := Entry{
+		Name: "stub", Argv: append([]string{bin}, opts.Flags()...),
+		Launch:  sandbox.Trusted("fleet test: the stub MCP server built by the test"),
+		Restart: Budget{MaxRestarts: 3, InitialDelay: 10 * time.Millisecond},
+	}
+	if err := f.Add(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Call(ctx, "stub", "echo", echo); err == nil {
+		t.Fatal("the crashing call succeeded")
+	}
+	rec.wait(t, StoppingUnconfirmed, 1)
+	time.Sleep(200 * time.Millisecond)
+	if n := rec.count(Reconnecting); n != 0 {
+		t.Fatalf("restarted over an unconfirmed stop: %+v", rec.seen)
+	}
+	if err := f.Add(ctx, entry); err == nil {
+		t.Fatal("re-added a name whose stop is unconfirmed")
+	}
+	if _, err := f.Call(ctx, "stub", "echo", echo); conn.KindOf(err) != conn.ServerUnavailable {
+		t.Fatalf("call while unconfirmed: %v", err)
+	}
+	if err := f.Remove(ctx, "stub"); err != nil {
+		t.Fatalf("retried Remove: %v", err)
+	}
+	if _, ok := f.Status("stub"); ok {
+		t.Fatal("entry still listed after a confirmed stop")
+	}
+}
+
+// A Remove whose stop is unconfirmed keeps the entry, and a retry confirms it.
+func TestRemoveRetriesUnconfirmedStop(t *testing.T) {
+	bin := stubmcp.Build(t)
+	f := New(Options{Version: "test"})
+	failStops(f, 1)
+	closeFleet(t, f)
+	ctx := context.Background()
+	if err := f.Add(ctx, Entry{Name: "stub", Argv: []string{bin},
+		Launch: sandbox.Trusted("fleet test: the stub MCP server built by the test")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Remove(ctx, "stub"); err == nil {
+		t.Fatal("Remove confirmed a failed stop")
+	}
+	if st, ok := f.Status("stub"); !ok || st.State != StoppingUnconfirmed {
+		t.Fatalf("after unconfirmed Remove: %+v, %v", st, ok)
+	}
+	if err := f.Remove(ctx, "stub"); err != nil {
+		t.Fatalf("retried Remove: %v", err)
+	}
+	if _, ok := f.Status("stub"); ok {
+		t.Fatal("entry still listed")
 	}
 }
 
