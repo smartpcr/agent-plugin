@@ -5,6 +5,7 @@ import (
 
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
 // StreamOf and Budget expose stream and budget to the external tests.
@@ -27,3 +28,16 @@ func (p *Persistent) RunWithEnv(ctx context.Context, in PersistentIn, run htools
 
 // RunDir is the directory the command files are written to.
 func (p *Persistent) RunDir() string { return p.runDir }
+
+// FailCloses makes closing an owner's shell fail with err until restore.
+func (p *Persistent) FailCloses(err error) (restore func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prev := p.closeTerminal
+	p.closeTerminal = func(context.Context, terminal.Owner, string) error { return err }
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.closeTerminal = prev
+	}
+}

@@ -41,6 +41,9 @@ type SendRequest struct {
 	Until   func(text string) bool
 	Timeout time.Duration // zero: Options.SendTimeout
 	Idle    time.Duration // zero: Options.IdleSilence
+	// From, when set, is where Text starts instead of the row the send starts
+	// on: a recovery Send reads the interrupted command's whole output.
+	From Mark
 }
 
 // Result is a Send's outcome: the tier, the screen text from the row the send
@@ -147,6 +150,16 @@ func (s *session) broadcast() {
 	s.changed = make(chan struct{})
 }
 
+// screenErr is the screen's failure (broken emulator or released screen) as a
+// terminal error, or nil. Its reads return nothing then, which must not pass
+// for an empty screen. Caller holds mu.
+func (s *session) screenErr() error {
+	if err := s.scr.Err(); err != nil {
+		return herr.Wrap(ReasonScreenFailed, err, "the terminal's screen cannot be read")
+	}
+	return nil
+}
+
 // atPrompt reports whether the cursor sits right after the prompt text. Caller
 // holds mu.
 func (s *session) atPrompt() bool {
@@ -162,9 +175,11 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 	defer deadline.Stop()
 	for {
 		s.mu.Lock()
-		ready, exited, ch := s.seq > 0 && s.atPrompt(), s.exited, s.changed
+		ready, exited, ch, broken := s.seq > 0 && s.atPrompt(), s.exited, s.changed, s.screenErr()
 		s.mu.Unlock()
 		switch {
+		case broken != nil:
+			return herr.Wrap(ReasonSetupFailed, broken, "wait for the first prompt")
 		case ready:
 			return nil
 		case exited:
@@ -193,7 +208,14 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		idle = s.opts.IdleSilence
 	}
 	s.mu.Lock()
+	if err := s.screenErr(); err != nil {
+		s.mu.Unlock()
+		return Result{}, err
+	}
 	mark, seq0, markers0 := s.scr.Mark(), s.seq, s.markers
+	if req.From.set {
+		mark = req.From.at
+	}
 	s.mu.Unlock()
 	start := time.Now()
 	if len(req.Input) > 0 {
@@ -205,6 +227,10 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 	defer deadline.Stop()
 	for {
 		s.mu.Lock()
+		if err := s.screenErr(); err != nil {
+			s.mu.Unlock()
+			return Result{Seq: s.seq}, err
+		}
 		lines, trunc := s.scr.Lines(mark)
 		text := strings.Join(lines, "\n")
 		res := Result{Text: text, Truncated: trunc, Seq: s.seq}
@@ -246,11 +272,23 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 	}
 }
 
-func (s *session) text() (string, uint64) {
+func (s *session) text() (string, uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.screenErr(); err != nil {
+		return "", s.seq, err
+	}
 	lines, _ := s.scr.Lines(screen.Mark{})
-	return strings.Join(lines, "\n"), s.seq
+	return strings.Join(lines, "\n"), s.seq, nil
+}
+
+func (s *session) mark() (Mark, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.screenErr(); err != nil {
+		return Mark{}, err
+	}
+	return Mark{at: s.scr.Mark(), set: true}, nil
 }
 
 func (s *session) resize(size proc.Size) error {
@@ -272,16 +310,19 @@ func (s *session) info() Info {
 	return Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate()}
 }
 
-func (s *session) attach(limit int) *Attachment {
+func (s *session) attach(limit int) (*Attachment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.screenErr(); err != nil {
+		return nil, err
+	}
 	a := newAttachment(s, Frame{Seq: s.seq, Size: s.size, Bytes: s.scr.Snapshot()}, limit)
 	if s.exited {
 		a.end()
 	} else {
 		s.atts[a] = struct{}{}
 	}
-	return a
+	return a, nil
 }
 
 func (s *session) detach(a *Attachment) {

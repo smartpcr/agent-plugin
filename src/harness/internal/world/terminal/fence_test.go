@@ -2,6 +2,7 @@ package terminal_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -125,52 +126,79 @@ func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
 }
 
 // Scenario: The fence is ordered with the launch. Given a mode change of A in
-// flight (dispatched, not yet committed), When a launch is admitted for A in
-// that window, Then the policy it gets is the one in force once the change
-// settles (never the superseded one); and while an admitted launch is held, a
-// mode change of A is refused.
+// flight (dispatched, not yet committed) for longer than any settle window,
+// When a launch is admitted for A in that window, Then Admit waits for the
+// change itself, not a timer, and gets the policy in force once it commits;
+// Given a change in flight that another listener then refuses, Then the launch
+// gets the unchanged policy and A keeps its mode; and while an admitted launch
+// is held, a mode change of A is refused.
 //
 //dsh:test DH-T-EXEC-12
 func TestAdmitOrdersTheLaunchWithAModeChange(t *testing.T) {
 	ctx := context.Background()
 	g := newFenceRig(t)
-	resolve := func(ctx context.Context) (sandbox.Policy, error) {
-		return g.r.Resolve(ctx, sandbox.Request{Session: a})
-	}
 	type admitted struct {
 		pol sandbox.Policy
 		err error
 	}
-	got := make(chan admitted, 1)
-	var once sync.Once
+	var (
+		mu     sync.Mutex
+		hold   time.Duration
+		refuse error
+		got    chan admitted
+	)
 	if _, err := sandbox.ModeChanging.On(g.root, func(_ *cordis.Context, c sandbox.ModeChange) error {
-		if c.Session == a {
-			once.Do(func() {
-				go func() {
-					pol, release, err := g.svc.Admit(ctx, a, resolve)
-					if err == nil {
-						release()
-					}
-					got <- admitted{pol, err}
-				}()
-				time.Sleep(200 * time.Millisecond) // the launch resolves inside the window
-			})
+		mu.Lock()
+		ch, d, err := got, hold, refuse
+		got = nil
+		mu.Unlock()
+		if c.Session != a || ch == nil {
+			return nil
 		}
-		return nil
+		go func() {
+			pol, release, err := g.svc.Admit(ctx, a, g.r)
+			if err == nil {
+				release()
+			}
+			ch <- admitted{pol, err}
+		}()
+		time.Sleep(d) // the launch is admitted inside the window
+		if len(ch) != 0 {
+			t.Error("Admit returned while the mode change was still in flight")
+		}
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	from := g.mode(a)
-	setErr := g.r.SetMode(ctx, a, sandbox.DangerFullAccess)
-	res := <-got
-	if res.err != nil {
-		t.Fatalf("Admit: %v", res.err)
-	}
-	if want := g.mode(a); res.pol.Mode() != want {
-		t.Fatalf("admitted under %s while the session is in %s (from %s, SetMode %v): a superseded policy", res.pol.Mode(), want, from, setErr)
+	inFlight := func(d time.Duration, err error) chan admitted {
+		mu.Lock()
+		defer mu.Unlock()
+		got, hold, refuse = make(chan admitted, 1), d, err
+		return got
 	}
 
-	_, release, err := g.svc.Admit(ctx, a, resolve)
+	// Committed after 2.5s, past the 2s the fence used to wait.
+	ch := inFlight(2500*time.Millisecond, nil)
+	if err := g.r.SetMode(ctx, a, sandbox.DangerFullAccess); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-ch; res.err != nil || res.pol.Mode() != sandbox.DangerFullAccess {
+		t.Fatalf("Admit during a committed change = %v, %v; want %s", res.pol.Mode(), res.err, sandbox.DangerFullAccess)
+	}
+
+	// Aborted: a later listener refuses the change the fence let through.
+	ch = inFlight(300*time.Millisecond, errors.New("refused by another listener"))
+	if err := g.r.SetMode(ctx, a, sandbox.WorkspaceWrite); err == nil {
+		t.Fatal("the refused change went through")
+	}
+	if res := <-ch; res.err != nil || res.pol.Mode() != sandbox.DangerFullAccess {
+		t.Fatalf("Admit during an aborted change = %v, %v; want the unchanged %s", res.pol.Mode(), res.err, sandbox.DangerFullAccess)
+	}
+	if m := g.mode(a); m != sandbox.DangerFullAccess {
+		t.Fatalf("the barrier changed the mode to %s", m)
+	}
+
+	_, release, err := g.svc.Admit(ctx, a, g.r)
 	if err != nil {
 		t.Fatal(err)
 	}

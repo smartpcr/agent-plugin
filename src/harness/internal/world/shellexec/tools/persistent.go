@@ -131,11 +131,16 @@ type Persistent struct {
 	mu     sync.Mutex
 	owners map[terminal.Owner]*ownerShell
 	closed bool
+	// closeTerminal is deps.Terminals.Close; tests make it fail.
+	closeTerminal func(context.Context, terminal.Owner, string) error
 }
 
 type ownerShell struct {
 	tail chan struct{} // closed when the owner's last queued call is done
 	id   string        // the open terminal; "" none
+	// doomed: the shell was reset but its close failed. It is never used
+	// again; each call retries the close and refuses until it succeeds.
+	doomed bool
 	// life ends when the owner does (Forget, Close): its queued and running
 	// calls, and an open in flight, are cancelled.
 	life context.Context
@@ -174,6 +179,7 @@ func NewPersistent(deps PersistentDeps, cfg PersistentConfig) (*Persistent, erro
 		return nil, err
 	}
 	p := &Persistent{cfg: cfg, deps: deps, dialect: d, typ: "persistent-" + string(d), runDir: dir, owners: map[terminal.Owner]*ownerShell{}}
+	p.closeTerminal = deps.Terminals.Close
 	b, err := shellpty.New(shellpty.Config{Dialect: d, Path: cfg.Path, Env: env, RunDir: dir, Plan: p.plan})
 	if err == nil {
 		p.release, err = deps.Terminals.Register(p.typ, b)
@@ -261,29 +267,39 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 		return PersistentResult{}, err
 	}
 	defer p.discard(nonce)
+	// The output is read from here on, also by the recovery after an interrupt.
+	from, err := p.deps.Terminals.Mark(owner, id)
+	if err != nil {
+		p.forget(ctx, owner)
+		return PersistentResult{}, err
+	}
 	until := ended(nonce, p.prompt())
 	out, err := p.deps.Terminals.Send(ctx, owner, id, terminal.SendRequest{
 		Input:   []byte(shellpty.RunLine(p.dialect, nonce)),
 		Until:   until,
 		Timeout: budget,
 		Idle:    budget + time.Minute, // never cut short by silence
+		From:    from,
 	})
 	switch {
 	case err != nil && ctx.Err() != nil:
 		res.Outcome, res.Stop = OutcomeCancelled, &Stop{Reason: StopCancelled, BudgetMs: budget.Milliseconds(), Cause: errText(context.Cause(ctx))}
-		out = p.recover(ctx, run, owner, id, nonce, &res)
+		out = p.recover(ctx, run, owner, id, nonce, from, &res)
 	case err != nil:
+		if herr.Has(err, terminal.ReasonScreenFailed) {
+			p.forget(ctx, owner) // a shell whose screen cannot be read is not reused
+		}
 		return PersistentResult{}, err
 	case out.Ready == terminal.SessionExit:
 		res.Outcome, res.ShellState = OutcomeShellExited, ShellReset
 		p.forget(ctx, owner)
 	case out.Ready != terminal.Completed:
 		res.Outcome, res.Stop = OutcomeTimedOut, &Stop{Reason: StopTimeout, BudgetMs: budget.Milliseconds()}
-		out = p.recover(ctx, run, owner, id, nonce, &res)
+		out = p.recover(ctx, run, owner, id, nonce, from, &res)
 	default:
 		res.Outcome = OutcomeExited
 	}
-	p.parse(out, nonce, &res)
+	p.parse(out, nonce, tokens(env), &res)
 	res.DurationMs = time.Since(start).Milliseconds()
 	return res, nil
 }
@@ -332,15 +348,20 @@ func (p *Persistent) ownerLocked(owner terminal.Owner) *ownerShell {
 // it has none.
 func (p *Persistent) shell(ctx context.Context, owner terminal.Owner, run htools.Run) (id string, started bool, err error) {
 	p.mu.Lock()
-	id = p.ownerLocked(owner).id
+	st := p.ownerLocked(owner)
+	id, doomed := st.id, st.doomed
 	p.mu.Unlock()
+	if doomed {
+		if err := p.forget(ctx, owner); err != nil {
+			return "", false, herr.Wrap(terminal.ReasonSetupFailed, err, "the previous shell was reset but could not be closed; it is not reused")
+		}
+		id = ""
+	}
 	if id != "" {
 		return id, false, nil
 	}
 	// Admit orders the policy and the launch against a mode change (the fence).
-	pol, release, err := p.deps.Terminals.Admit(ctx, run.Agent.Session, func(ctx context.Context) (sandbox.Policy, error) {
-		return p.deps.Resolver.Resolve(ctx, sandbox.Request{Session: run.Agent.Session})
-	})
+	pol, release, err := p.deps.Terminals.Admit(ctx, run.Agent.Session, p.deps.Resolver)
 	if err != nil {
 		return "", false, err
 	}
@@ -441,11 +462,14 @@ func ended(nonce, prompt string) func(string) bool {
 // proof: a foreground program can print one and swallow the next command.
 // A shell that does neither is closed. The call's script authority is revoked
 // first.
-func (p *Persistent) recover(ctx context.Context, call htools.Run, owner terminal.Owner, id, nonce string, res *PersistentResult) terminal.Result {
+//
+// The interrupt is read from the command's mark, so the output it printed
+// before the interrupt is kept in the result.
+func (p *Persistent) recover(ctx context.Context, call htools.Run, owner terminal.Owner, id, nonce string, from terminal.Mark, res *PersistentResult) terminal.Result {
 	call.RevokeScriptEnv()
 	run := context.WithoutCancel(ctx)
 	out, err := p.deps.Terminals.Send(run, owner, id, terminal.SendRequest{
-		Input: []byte{0x03}, Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second,
+		Input: []byte{0x03}, Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second, From: from,
 	})
 	if err == nil && (out.Ready == terminal.Completed || p.probe(run, owner, id)) {
 		res.Notice = "the command was interrupted; the shell was kept"
@@ -454,7 +478,7 @@ func (p *Persistent) recover(ctx context.Context, call htools.Run, owner termina
 	res.ShellState = ShellReset
 	res.Notice = "the command was interrupted and the shell did not return to its prompt; it was closed and the next call starts a fresh shell"
 	if err := p.forget(run, owner); err != nil {
-		res.Notice += ": " + err.Error()
+		res.Notice = "the command was interrupted and the shell did not return to its prompt; closing it failed (" + err.Error() + "), so it is not reused and the next call retries the close"
 	}
 	return out
 }
@@ -478,8 +502,8 @@ func (p *Persistent) reset(ctx context.Context, owner terminal.Owner) error {
 	return p.forget(ctx, owner)
 }
 
-// forget closes and drops the owner's shell; a failed close keeps it known so
-// the next call retries.
+// forget closes and drops the owner's shell. A failed close marks it doomed:
+// it stays known, is never sent to again, and the next call retries the close.
 func (p *Persistent) forget(ctx context.Context, owner terminal.Owner) error {
 	p.mu.Lock()
 	st := p.owners[owner]
@@ -487,26 +511,51 @@ func (p *Persistent) forget(ctx context.Context, owner terminal.Owner) error {
 	if st != nil {
 		id = st.id
 	}
+	closeTerminal := p.closeTerminal
 	p.mu.Unlock()
 	if id == "" {
 		return nil
 	}
-	if err := p.deps.Terminals.Close(context.WithoutCancel(ctx), owner, id); err != nil && !herr.Has(err, terminal.ReasonNotFound) {
+	if err := closeTerminal(context.WithoutCancel(ctx), owner, id); err != nil && !herr.Has(err, terminal.ReasonNotFound) {
+		p.mu.Lock()
+		if st.id == id {
+			st.doomed = true
+		}
+		p.mu.Unlock()
 		return err
 	}
 	p.mu.Lock()
 	if st.id == id {
-		st.id = ""
+		st.id, st.doomed = "", false
 	}
 	p.mu.Unlock()
 	return nil
 }
 
+// tokens are the call's secret values in env (its script token), masked in
+// whatever the shell echoes back.
+func tokens(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, htools.EnvToken+"="); ok && v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // parse fills the result from the text between the start and end lines. The
 // end line is read on its own: when the output outgrew the screen history and
 // the start line is gone, the retained text before the end line is the tail.
-func (p *Persistent) parse(out terminal.Result, nonce string, res *PersistentResult) {
-	lines := strings.Split(out.Text, "\n")
+//
+// The call's secrets are masked in everything returned (DH-D-EXEC-7's rule for
+// one-shot calls), before the tail is cut so no fragment survives.
+func (p *Persistent) parse(out terminal.Result, nonce string, secrets []string, res *PersistentResult) {
+	text := out.Text
+	for _, v := range secrets {
+		text = strings.ReplaceAll(text, v, subprocess.MaskText)
+	}
+	lines := strings.Split(text, "\n")
 	from, to := -1, len(lines)
 	for i, l := range lines {
 		if from < 0 && l == shellpty.StartTag+nonce {
@@ -530,7 +579,7 @@ func (p *Persistent) parse(out terminal.Result, nonce string, res *PersistentRes
 	if to < len(lines) && to > from && lines[to-1] == "" {
 		to-- // the end line's leading newline
 	}
-	text := strings.Join(lines[from:to], "\n")
+	text = strings.Join(lines[from:to], "\n")
 	if to == len(lines) && len(lines) > from && strings.TrimSpace(lines[len(lines)-1]) == p.prompt() {
 		text = strings.Join(lines[from:len(lines)-1], "\n")
 	}

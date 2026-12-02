@@ -269,3 +269,55 @@ func TestSendReadiness(t *testing.T) {
 		t.Errorf("Send = %+v, %v; want %s", r, err, terminal.SessionExit)
 	}
 }
+
+// A broken screen fails every read with terminal/screen-failed instead of
+// passing for an empty screen: Send, Read, Mark and Attach.
+//
+//dsh:test DH-T-EXEC-10
+func TestBrokenScreenFailsReads(t *testing.T) {
+	b := &fakeBackend{prompt: "$ "}
+	s := newService(t, b)
+	info := open(t, s, "alice")
+	terminal.FailScreen(s, info.ID)
+	b.conn(0).emit(t, "output after the failure\r\n")
+	checks := map[string]error{
+		"send": func() error {
+			_, err := s.Send(context.Background(), "alice", info.ID, terminal.SendRequest{Input: []byte("x\r"), Timeout: time.Second})
+			return err
+		}(),
+		"read":   func() error { _, _, err := s.Read("alice", info.ID); return err }(),
+		"mark":   func() error { _, err := s.Mark("alice", info.ID); return err }(),
+		"attach": func() error { _, err := s.Attach("alice", info.ID, 0); return err }(),
+	}
+	for op, err := range checks {
+		if !herr.Has(err, terminal.ReasonScreenFailed) {
+			t.Errorf("%s on a broken screen = %v; want %s", op, err, terminal.ReasonScreenFailed)
+		}
+	}
+}
+
+// A Send from an earlier Mark reads from there: the output a command printed
+// before it timed out is in the interrupt Send's text.
+//
+//dsh:test DH-T-EXEC-10
+func TestSendFromAMarkKeepsEarlierOutput(t *testing.T) {
+	b := &fakeBackend{prompt: "$ "}
+	s := newService(t, b)
+	info := open(t, s, "alice")
+	c := b.conn(0)
+	ctx := context.Background()
+	m, err := s.Mark("alice", info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { <-c.typed; c.emit(t, "run\r\nbefore-block\r\n") }()
+	r, err := s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("run\r"), Idle: time.Minute, Timeout: 300 * time.Millisecond})
+	if err != nil || r.Ready != terminal.Timeout || !strings.Contains(r.Text, "before-block") {
+		t.Fatalf("first Send = %+v, %v", r, err)
+	}
+	go func() { <-c.typed; c.emit(t, "^C\r\n"+marker+"$ ") }()
+	r, err = s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte{3}, Idle: time.Minute, From: m})
+	if err != nil || r.Ready != terminal.Prompt || !strings.Contains(r.Text, "before-block") || !strings.Contains(r.Text, "^C") {
+		t.Fatalf("interrupt Send from the mark = %+v, %v; want the earlier output kept", r, err)
+	}
+}

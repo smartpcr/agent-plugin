@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
@@ -23,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh"
 	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
@@ -381,5 +384,125 @@ func TestPersistentRunsUnderWorkspaceWrite(t *testing.T) {
 	}
 	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.emptyCheck}); next.Output != "[ww]" {
 		t.Fatalf("confined shell state = %+v", next)
+	}
+}
+
+// Scenario: The exit status is the command's (DH-D-EXEC-10). Given commands
+// that fail without a native exit code (pwsh: Write-Error, a non-terminating
+// cmdlet error, a throw), one whose native program exits 3, and ones that
+// handle or follow a failure, Then each reports the status pwsh -Command or
+// bash would.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentReportsCommandFailures(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistent(t, sh)
+	a := call("s-status", 1)
+	cases := map[string]int{
+		sh.fail:             3,
+		"bash -c 'exit 5'":  5,
+		"false":             1,
+		"false; true":       0,
+		"nosuchcommand-dsh": 127,
+	}
+	if sh.backend == "pwsh" {
+		cases = map[string]int{
+			sh.fail:                                 3,
+			"Write-Error boom":                      1,
+			"Get-Item C:\\nosuch-dsh":               1,
+			"throw 'boom'":                          1,
+			"try { throw 'x' } catch { 'handled' }": 0,
+			"Write-Error boom; 'after'":             0,
+			"cmd /c exit 3; Write-Error boom":       3,
+		}
+	}
+	for cmd, want := range cases {
+		if res := runP(t, p, a, shelltools.PersistentIn{Command: cmd}); res.Outcome != shelltools.OutcomeExited || res.ExitCode != want || res.ShellState != shelltools.ShellKept && res.ShellState != shelltools.ShellStarted {
+			t.Errorf("%q = %+v; want exit %d", cmd, res, want)
+		}
+	}
+}
+
+// Scenario: Output before an interrupt is kept. Given a command that prints a
+// line and then blocks, When its timeout passes or its call is cancelled, Then
+// the result carries the line printed before the interrupt.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentInterruptKeepsEarlierOutput(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistent(t, sh)
+	a := call("s-partial", 1)
+	cmd := sh.echo("before-block") + "; " + sh.sleep
+	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
+	if res.Outcome != shelltools.OutcomeTimedOut || !strings.Contains(res.Output, "echo-before-block") {
+		t.Fatalf("timed out = %+v; want the output printed before it", res)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(1500*time.Millisecond, cancel)
+	res, err := p.Run(ctx, shelltools.PersistentIn{Command: cmd}, a)
+	if err != nil || res.Outcome != shelltools.OutcomeCancelled || !strings.Contains(res.Output, "echo-before-block") {
+		t.Fatalf("cancelled = %+v, %v; want the output printed before it", res, err)
+	}
+}
+
+// Scenario: A shell whose reset failed is never reused. Given a foreground
+// program the interrupt cannot recover, When closing its shell fails, Then the
+// call reports the reset and the failure, the next call is refused rather than
+// sent to that shell, and once the close succeeds a fresh shell starts.
+//
+//dsh:test DH-T-EXEC-11
+func TestPersistentFailedResetIsNotReused(t *testing.T) {
+	sh := persistentShell(t)
+	p, _ := newPersistent(t, sh)
+	cmd := map[string]string{
+		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\nwhile :; do sleep 0.1; done\nEOF",
+		"pwsh": "[Console]::TreatControlCAsInput = $true; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
+	}[sh.backend]
+	a := call("s-doomed", 1)
+	restore := p.FailCloses(errors.New("close refused by the test"))
+	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
+	if res.ShellState != shelltools.ShellReset || !strings.Contains(res.Notice, "close refused by the test") {
+		t.Fatalf("reset with a failed close = %+v", res)
+	}
+	if next, err := p.Run(context.Background(), shelltools.PersistentIn{Command: sh.echo("z")}, a); !herr.Has(err, terminal.ReasonSetupFailed) {
+		t.Fatalf("the call after a failed reset = %+v, %v; want %s, not the old shell", next, err, terminal.ReasonSetupFailed)
+	}
+	restore()
+	if next := runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("z")}); next.ShellState != shelltools.ShellStarted || next.Output != "echo-z" {
+		t.Fatalf("after the close succeeded = %+v, want a fresh shell", next)
+	}
+}
+
+// Scenario: The call's token is masked (DH-ADR-TOOLS-6). Given the persistent
+// tool hosting script calls in the real pipeline, When its command prints
+// DSH_TOOL_TOKEN, Then neither the result nor the logged tool/result carries
+// the value; the masked text stands in its place.
+//
+//dsh:test DH-T-TOOLS-10
+func TestPersistentMasksTheToken(t *testing.T) {
+	const tok = "tok-under-test"
+	sh := persistentShell(t)
+	terms := terminal.New(nil, terminal.Options{})
+	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
+	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
+		p, err := shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+		if err == nil {
+			_, err = svc.SetScriptHost(c, "test", &fakeHost{})
+		}
+		if err == nil {
+			_, err = svc.AllowScriptCalls(c, p.Declaration().Name())
+		}
+		return err
+	})
+	cmd := map[string]string{"bash": `echo "t=$DSH_TOOL_TOKEN"; cd "/tmp/$DSH_TOOL_TOKEN" 2>/dev/null; true`, "pwsh": `"t=$env:DSH_TOOL_TOKEN"`}[sh.backend]
+	got, logged := r.run(sh.backend, map[string]any{"command": cmd})
+	if got.IsError || !strings.Contains(got.Text, "t="+subprocess.MaskText) {
+		t.Fatalf("result = %+v; want the masked token", got)
+	}
+	for what, s := range map[string]string{"result text": got.Text, "logged result": logged} {
+		if strings.Contains(s, tok) {
+			t.Errorf("the %s carries the token: %s", what, s)
+		}
 	}
 }

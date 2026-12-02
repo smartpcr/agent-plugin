@@ -138,18 +138,22 @@ const pwshCtrlC = `if ([Environment]::OSVersion.Platform -eq 'Win32NT') { try { 
 
 // pwshRun is dot-sourced, so the command runs in the global scope and its
 // variables and functions persist; its own variables are removed at the end.
+// The status is pwsh -Command's: the native exit code when the last statement
+// failed and set one, else 1 when it failed ($? false, as after Write-Error or
+// a non-terminating cmdlet error) or threw, else 0.
 const pwshRun = `function global:__dsh_run([string]$__dsh_n) { ` +
 	`$__dsh_f = Join-Path $env:DSH_RUN_DIR $__dsh_n; $__dsh_v = @(); $__dsh_s = 0; ` +
 	`Write-Host ('` + StartTag + `' + $__dsh_n); ` +
 	`if (Test-Path -LiteralPath "$__dsh_f.env") { foreach ($__dsh_l in [IO.File]::ReadAllLines("$__dsh_f.env")) { ` +
 	`$__dsh_p = $__dsh_l.Split([char]61, 2); [Environment]::SetEnvironmentVariable($__dsh_p[0], $__dsh_p[1]); $__dsh_v += $__dsh_p[0] }; ` +
 	`try { [IO.File]::Delete("$__dsh_f.env") } catch { } }; ` +
-	`$global:LASTEXITCODE = 0; ` +
-	`try { Invoke-Expression ([IO.File]::ReadAllText($__dsh_f)) | Out-Host; if ($global:LASTEXITCODE) { $__dsh_s = $global:LASTEXITCODE } } ` +
+	`$global:LASTEXITCODE = 0; $global:__dsh_ok = $true; ` +
+	`try { Invoke-Expression ([IO.File]::ReadAllText($__dsh_f) + [Environment]::NewLine + '$global:__dsh_ok = $?') | Out-Host; ` +
+	`if (-not $global:__dsh_ok) { $__dsh_s = if ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 } } } ` +
 	`catch { $_ | Out-Host; $__dsh_s = 1 }; ` +
 	`try { [IO.File]::Delete($__dsh_f) } catch { }; foreach ($__dsh_k in $__dsh_v) { [Environment]::SetEnvironmentVariable($__dsh_k, $null) }; ` +
 	`Write-Host ([Environment]::NewLine + '` + EndTag + `' + $__dsh_n + ' ' + $__dsh_s + ' ' + (Get-Location).ProviderPath); ` +
-	`Remove-Variable __dsh_* -ErrorAction SilentlyContinue }`
+	`Remove-Variable __dsh_* -ErrorAction SilentlyContinue; Remove-Variable __dsh_ok -Scope Global -ErrorAction SilentlyContinue }`
 
 // bashRun is exported to bash as a function (BASH_FUNC___dsh_run%%), which
 // --norc does not stop. The file is sourced, so cd, exports and functions persist.

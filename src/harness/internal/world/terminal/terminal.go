@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen"
 )
 
 // Key is the service key the host registers the terminal service under.
@@ -33,10 +34,13 @@ const (
 	ReasonSetupFailed  herr.Reason = "terminal/setup-failed"
 	ReasonShutdown     herr.Reason = "terminal/service-closed"
 	ReasonModeFenced   herr.Reason = "terminal/mode-fenced"
+	// ReasonScreenFailed: the session's screen is broken or closed (xterm.md
+	// R9); its reads fail rather than return empty text.
+	ReasonScreenFailed herr.Reason = "terminal/screen-failed"
 )
 
 // Reasons lists every reason, for the declaration test.
-var Reasons = []herr.Reason{ReasonUnknownType, ReasonNotFound, ReasonForeignOwner, ReasonSendBusy, ReasonSetupFailed, ReasonShutdown, ReasonModeFenced}
+var Reasons = []herr.Reason{ReasonUnknownType, ReasonNotFound, ReasonForeignOwner, ReasonSendBusy, ReasonSetupFailed, ReasonShutdown, ReasonModeFenced, ReasonScreenFailed}
 
 // Owner is who a session belongs to (a run or a session id); only its owner may
 // use a session, and the owner's end closes it.
@@ -123,9 +127,9 @@ type Service struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
-	opening  map[hsession.ID]int        // launches admitted or starting, fenced like open sessions
-	pending  map[*pendingOpen]struct{}  // Opens not yet published
-	changing map[hsession.ID]modeChange // mode changes the fence let through, not yet seen resolved
+	opening  map[hsession.ID]int         // launches admitted or starting, fenced like open sessions
+	pending  map[*pendingOpen]struct{}   // Opens not yet published
+	changing map[hsession.ID]*modeChange // mode changes the fence let through, not yet confirmed
 	next     int
 	closed   bool
 }
@@ -138,15 +142,7 @@ type pendingOpen struct {
 	done   chan struct{}
 }
 
-type modeChange struct {
-	to    sandbox.Mode
-	until time.Time
-}
-
-// ModeSettle bounds how long Admit waits for a mode change the fence let
-// through to show in the resolver; past it the resolver's answer is taken as
-// is (the change was refused by another listener or failed).
-const ModeSettle = 2 * time.Second
+type modeChange struct{ to sandbox.Mode }
 
 // New returns a service over backends, keyed by type name.
 func New(backends map[string]Backend, opts Options) *Service {
@@ -155,7 +151,7 @@ func New(backends map[string]Backend, opts Options) *Service {
 		b[k] = v
 	}
 	return &Service{opts: opts.withDefaults(), backends: b, sessions: map[string]*session{}, opening: map[hsession.ID]int{},
-		pending: map[*pendingOpen]struct{}{}, changing: map[hsession.ID]modeChange{}}
+		pending: map[*pendingOpen]struct{}{}, changing: map[hsession.ID]*modeChange{}}
 }
 
 // Fence is the sandbox mode-change fence (DH-D-EXEC-7, execution.md sec. 6.2):
@@ -172,7 +168,7 @@ func (s *Service) Fence(c sandbox.ModeChange) error {
 		}
 	}
 	if n == 0 && len(ids) == 0 {
-		s.changing[c.Session] = modeChange{to: c.To, until: time.Now().Add(ModeSettle)}
+		s.changing[c.Session] = &modeChange{to: c.To}
 	}
 	s.mu.Unlock()
 	if n == 0 && len(ids) == 0 {
@@ -183,43 +179,51 @@ func (s *Service) Fence(c sandbox.ModeChange) error {
 		c.Session, len(ids)+n, ids, c.From, c.To)
 }
 
-// Admit reserves a launch under sess's policy and resolves that policy, so the
-// fence and the launch are ordered: a mode change dispatched after Admit is
-// refused until release, and one the fence let through before is awaited
-// until resolve reports its mode, so the launch never runs under a policy
-// the change supersedes. Call release once the terminal is open (or not).
-func (s *Service) Admit(ctx context.Context, sess hsession.ID, resolve func(context.Context) (sandbox.Policy, error)) (sandbox.Policy, func(), error) {
+// Admit reserves a launch under sess's policy and resolves that policy from r,
+// so the fence and the launch are ordered: a mode change dispatched after
+// Admit is refused until release. A change the fence let through before is
+// confirmed, not timed: r serializes a session's transitions, so r.SetMode to
+// that change's mode waits for it to commit or abort; committed, the call is a
+// no-op, aborted, its fresh ModeChanging meets this reservation and is refused.
+// Only then is the policy resolved. A barrier that cannot run refuses the
+// launch (terminal/mode-fenced) and the change stays unconfirmed for the next
+// Admit. Call release once the terminal is open (or not). Never call Admit from
+// a ModeChanging listener of sess: the barrier waits for that dispatch.
+func (s *Service) Admit(ctx context.Context, sess hsession.ID, r sandbox.Resolver) (sandbox.Policy, func(), error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return sandbox.Policy{}, nil, herr.New(ReasonShutdown, "the terminal service has shut down")
 	}
 	s.opening[sess]++
+	// Any change let through is in the map now: later ones meet the reservation.
+	c := s.changing[sess]
 	s.mu.Unlock()
 	release := sync.OnceFunc(func() { s.unopen(sess) })
-	for {
-		pol, err := resolve(ctx)
-		if err != nil {
-			release()
-			return sandbox.Policy{}, nil, err
+	fail := func(err error) (sandbox.Policy, func(), error) {
+		release()
+		return sandbox.Policy{}, nil, err
+	}
+	if c != nil {
+		err := r.SetMode(ctx, sess, c.to)
+		switch {
+		case ctx.Err() != nil:
+			return fail(context.Cause(ctx))
+		case err != nil && herr.Has(err, sandbox.CodeUnavailable):
+			// Refused before the transition slot: nothing confirms the change.
+			return fail(herr.Wrap(ReasonModeFenced, err, fmt.Sprintf("a sandbox mode change of session %s to %s is unconfirmed; the launch is refused", sess, c.to)))
 		}
 		s.mu.Lock()
-		c, ok := s.changing[sess]
-		settled := !ok || pol.Mode() == c.to || time.Now().After(c.until)
-		if ok && settled {
+		if s.changing[sess] == c {
 			delete(s.changing, sess)
 		}
 		s.mu.Unlock()
-		if settled {
-			return pol, release, nil
-		}
-		select {
-		case <-ctx.Done():
-			release()
-			return sandbox.Policy{}, nil, context.Cause(ctx)
-		case <-time.After(5 * time.Millisecond):
-		}
 	}
+	pol, err := r.Resolve(ctx, sandbox.Request{Session: sess})
+	if err != nil {
+		return fail(err)
+	}
+	return pol, release, nil
 }
 
 func (s *Service) unopen(sess hsession.ID) {
@@ -338,8 +342,25 @@ func (s *Service) Read(owner Owner, id string) (string, uint64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	text, seq := ses.text()
-	return text, seq, nil
+	text, seq, err := ses.text()
+	return text, seq, err
+}
+
+// Mark is a position on a session's screen to read a later Send from
+// (SendRequest.From); the zero Mark is "where the Send starts".
+type Mark struct {
+	at  screen.Mark
+	set bool
+}
+
+// Mark returns the session's current screen position, so a caller can read a
+// command's output across several Sends (an interrupt after a timeout).
+func (s *Service) Mark(owner Owner, id string) (Mark, error) {
+	ses, err := s.lookup(owner, id)
+	if err != nil {
+		return Mark{}, err
+	}
+	return ses.mark()
 }
 
 // Signal sends sig to the session's foreground program.
@@ -369,7 +390,7 @@ func (s *Service) Attach(owner Owner, id string, limit int) (*Attachment, error)
 	if err != nil {
 		return nil, err
 	}
-	return ses.attach(limit), nil
+	return ses.attach(limit)
 }
 
 // List returns owner's sessions.
