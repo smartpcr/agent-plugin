@@ -151,7 +151,7 @@ func TestWidenedSpillFailsOnlyTheSpillItems(t *testing.T) {
 		}
 		return ldr.Fiber(e)
 	}
-	wctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	wctx, cancel := context.WithTimeout(t.Context(), 30*time.Second+10*time.Millisecond) // the old deadline plus its poll sleep
 	defer cancel()
 	for id, st := range want {
 		// A miss is reported below with the state the fiber did reach.
@@ -229,7 +229,7 @@ func TestRetentionItemRunsOneRoundPerHome(t *testing.T) {
 	}
 	select {
 	case <-rounds:
-	case <-time.After(10 * time.Second):
+	case <-time.After(10*time.Second + 10*time.Millisecond): // the old deadline plus its poll sleep
 		t.Fatal("no instance ran a retention round")
 	}
 	// Negative window: no second round runs in the next 500ms.
@@ -317,7 +317,7 @@ func TestRetentionItemKeepsDraftedUploadsWithoutStorageDB(t *testing.T) {
 	if _, err := mount(st); err != nil {
 		t.Fatal(err)
 	}
-	gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	gctx, cancel := context.WithTimeout(ctx, 10*time.Second+10*time.Millisecond) // the old deadline plus its poll sleep
 	defer cancel()
 	if err := procwait.Poll(gctx, func() bool { _, err := os.Stat(paths[1]); return os.IsNotExist(err) }); err != nil {
 		t.Fatal("no retention round removed the unreferenced upload")
