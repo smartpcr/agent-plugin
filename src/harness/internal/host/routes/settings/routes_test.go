@@ -107,8 +107,9 @@ func newEnv(t *testing.T, d settings.Deps, p peer) *env {
 	if err := f.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{srv: httptest.NewServer(routes), tok: p.FormToken()}
-	t.Cleanup(e.srv.Close)
+	srv := httptest.NewServer(routes)
+	t.Cleanup(srv.Close)
+	e := &env{srv: srv, tok: p.FormToken()}
 	origin = e.srv.URL
 	return e
 }

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -161,11 +162,15 @@ func TestSlowReaderIsClosedWithoutBlockingTheProducer(t *testing.T) {
 	const limit = 256 << 10
 	var slowest atomic.Int64
 	var conn atomic.Pointer[Conn]
+	var producers sync.WaitGroup
+	t.Cleanup(producers.Wait)
 	f := newFixture(t, Limits{OutboxBytes: limit, WriteTimeout: 300 * time.Millisecond}, func(ctx context.Context, c *Conn) error {
 		conn.Store(c)
 		down := make(chan []byte)
 		ended := make(chan struct{})
+		producers.Add(1)
 		go func() {
+			defer producers.Done()
 			chunk := bytes.Repeat([]byte("y"), 32<<10)
 			for {
 				start := time.Now()
@@ -220,8 +225,13 @@ func TestHeartbeatOwnerAndHostEndTheSocket(t *testing.T) {
 			return echo(owner, c)
 		})
 		c := f.dial(t, DialOptions{})
-		got := make(chan error, 1)
-		go func() { _, err := c.Receive(ctxT(t)); got <- err }()
+		got, received := make(chan error, 1), make(chan struct{})
+		t.Cleanup(func() { <-received })
+		go func() {
+			defer close(received)
+			_, err := c.Receive(ctxT(t))
+			got <- err
+		}()
 		stop()
 		if err := <-got; CloseCode(err) != 1001 {
 			t.Fatalf("client: %v (code %d), want close 1001", err, CloseCode(err))
@@ -239,8 +249,13 @@ func TestHeartbeatOwnerAndHostEndTheSocket(t *testing.T) {
 		if _, err := c.Receive(ctxT(t)); err != nil {
 			t.Fatal(err)
 		}
-		got := make(chan error, 1)
-		go func() { _, err := c.Receive(ctxT(t)); got <- err }()
+		got, received := make(chan error, 1), make(chan struct{})
+		t.Cleanup(func() { <-received })
+		go func() {
+			defer close(received)
+			_, err := c.Receive(ctxT(t))
+			got <- err
+		}()
 		if err := f.reg.Close(ctxT(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -335,11 +350,15 @@ func TestEmptyMessagesFillTheOutbox(t *testing.T) {
 	}
 
 	var conn atomic.Pointer[Conn]
+	var producers sync.WaitGroup
+	t.Cleanup(producers.Wait)
 	f := newFixture(t, Limits{OutboxBytes: 4096, WriteTimeout: 10 * time.Second}, func(ctx context.Context, c *Conn) error {
 		conn.Store(c)
 		down := make(chan []byte)
 		ended := make(chan struct{})
+		producers.Add(1)
 		go func() {
+			defer producers.Done()
 			for {
 				select {
 				case down <- []byte{}:
@@ -373,8 +392,10 @@ func TestRegistryCloseHonoursItsContext(t *testing.T) {
 		f.dial(t, DialOptions{}) // never reads, so never answers the close
 	}
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
 	for f.reg.Len() < 3 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+		<-tick.C
 	}
 	if n := f.reg.Len(); n != 3 {
 		t.Fatalf("open sockets: %d, want 3", n)

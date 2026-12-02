@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
+	//lint:ignore typeassert DeleteAce and CreateRestrictedToken are called through LazyProc.Call with unsafe.Pointer arguments, reading an ACL's AclSize and an ACE's SID (GetAce) needs unsafe.Pointer, and SetTokenInformation takes TOKEN_MANDATORY_LABEL and TOKEN_DEFAULT_DACL as a *byte sized by unsafe.Sizeof
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -406,10 +406,13 @@ func ownObjects(cur, tok windows.Token, logon []*windows.SID) error {
 	return nil
 }
 
-// Confine makes cmd start under tok (CreateProcessAsUser).
-func Confine(cmd *exec.Cmd, tok windows.Token) {
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
+// Confine sets attr, or a new one when it is nil, to start a program under tok
+// (CreateProcessAsUser) and returns it; programs start through
+// internal/world/subprocess (SP-12), so this takes their attributes, not a command.
+func Confine(attr *syscall.SysProcAttr, tok windows.Token) *syscall.SysProcAttr {
+	if attr == nil {
+		attr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.Token = syscall.Token(tok)
+	attr.Token = syscall.Token(tok)
+	return attr
 }

@@ -180,6 +180,7 @@ func TestGrantsRefusesAndIsConcurrent(t *testing.T) {
 		t.Error("a session role on a workspace was accepted")
 	}
 	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	for i := range 8 {
 		wg.Add(1)
 		go func() {
