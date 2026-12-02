@@ -297,6 +297,23 @@ func TestToolOrder(t *testing.T) {
 	if want := []string{"order_c", "order_b", "order_a"}; !slices.Equal(got, want) {
 		t.Fatalf("tools %v, want %v", got, want)
 	}
+	// DH-D-TOOLS-6: once disclosed, the deferred tool is declared in full.
+	v, err := e.tools.Resolve(context.Background(), tools.Target{Disclosed: []string{"order_lazy"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	a, err := e.prompt.Assemble(context.Background(), prompt.Input{View: v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = got[:0]
+	for _, ts := range a.Tools {
+		got = append(got, ts.Name)
+	}
+	if want := []string{"order_c", "order_b", "order_lazy", "order_a"}; !slices.Equal(got, want) {
+		t.Fatalf("disclosed: tools %v, want %v", got, want)
+	}
 }
 
 // The persona prefix and suffix are live: a config update changes the next

@@ -38,9 +38,10 @@ func ResolveStep(ctx context.Context, svc tools.Service, a agent.Agent, sel agen
 // View is the step's view, for prompt assembly and nested calls.
 func (s *StepTools) View() tools.StepView { return s.view }
 
-// Schemas is the function schemas the model is shown this step, sorted by name.
+// Schemas is the function schemas the model is shown this step (tools.Declared:
+// Full and disclosed Deferred tools), sorted by name.
 func (s *StepTools) Schemas() []vocab.ToolSchema {
-	ds := s.view.Tools()
+	ds := tools.Declared(s.view)
 	out := make([]vocab.ToolSchema, 0, len(ds))
 	for _, d := range ds {
 		out = append(out, d.Schema())
