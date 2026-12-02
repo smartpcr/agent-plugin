@@ -195,8 +195,20 @@ func NewPersistent(deps PersistentDeps, cfg PersistentConfig) (*Persistent, erro
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
+	// Every shell of this tool gets the run directory as $DSH_RUN_DIR and a
+	// confined one sees the host read-only, so the directory is search-only:
+	// a shell reaches a call's files by the name typed to it, but cannot list
+	// the directory to find another owner's call and its sidecar (deliver).
+	if err := os.Chmod(dir, runDirMode); err != nil {
+		p.release()
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
 	return p, nil
 }
+
+// runDirMode is the run directory's mode: write and search, no read.
+const runDirMode = 0o300
 
 // plan is the shell's launch plan under the policy the opening call resolved.
 func (p *Persistent) plan(ctx context.Context, _ terminal.StartRequest, argv []string) (sandbox.Launch, error) {
@@ -404,16 +416,26 @@ func (p *Persistent) shell(ctx context.Context, owner terminal.Owner, run htools
 }
 
 // deliver writes the command file and its sidecar of per-call values (the
-// call's script environment, when the pipeline issued one).
+// call's script environment, when the pipeline issued one) into a 0700
+// directory of the call's own, and returns the run name `<dir>/<file>` typed
+// to the owner's shell. Both parts are random and the run directory cannot be
+// listed, so only the shell the name is typed to can reach the files: the
+// sidecar's script token stays scoped to its call even while a read-only
+// shell, which cannot remove the sidecar, runs the command.
 func (p *Persistent) deliver(command string, env []string) (string, error) {
-	var b [8]byte
+	var b [24]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	nonce := hex.EncodeToString(b[:])
-	f := filepath.Join(p.runDir, nonce)
+	dir := hex.EncodeToString(b[:16])
+	nonce := dir + "/" + hex.EncodeToString(b[16:])
+	if err := os.Mkdir(filepath.Join(p.runDir, dir), 0o700); err != nil {
+		return "", err
+	}
+	f := filepath.Join(p.runDir, filepath.FromSlash(nonce))
 	if len(env) > 0 {
 		if err := os.WriteFile(f+".env", []byte(p.sidecar(env)), 0o600); err != nil {
+			p.discard(nonce)
 			return "", err
 		}
 	}
@@ -446,9 +468,10 @@ func (p *Persistent) sidecar(env []string) string {
 }
 
 func (p *Persistent) discard(nonce string) {
-	f := filepath.Join(p.runDir, nonce)
+	f := filepath.Join(p.runDir, filepath.FromSlash(nonce))
 	_ = os.Remove(f)
 	_ = os.Remove(f + ".env")
+	_ = os.Remove(filepath.Dir(f))
 }
 
 func (p *Persistent) prompt() string {
@@ -663,6 +686,7 @@ func (p *Persistent) Close(ctx context.Context) error {
 		all = append(all, <-errs)
 	}
 	p.release()
+	_ = os.Chmod(p.runDir, 0o700) // listable again, so it can be removed
 	all = append(all, os.RemoveAll(p.runDir))
 	return errors.Join(all...)
 }
