@@ -178,7 +178,7 @@ func TestS19ManualWalks(t *testing.T) {
 	if err := b.Navigate(c.origin + sessionPath); err != nil {
 		t.Fatalf("Chromium opening the session page: %v", err)
 	}
-	walk.Browser = s19Version(b)
+	walk.Browser = s19Version(t, b)
 	var streamURL string
 	s19Await(t, "the page's session stream", func() bool {
 		urls, _ := scenario.Eval[[]string](b, `window.__s19.urls`)
@@ -290,20 +290,22 @@ func s19Await(t *testing.T, what string, cond func() bool) {
 }
 
 // s19Version is the browser's full version, such as "158.0.8127.37", read from
-// the page (the reduced user agent string carries only the major version, so it
-// is the fallback).
-func s19Version(b *scenario.Browser) string {
-	if v, err := scenario.Eval[string](b, `navigator.userAgentData.getHighEntropyValues(['fullVersionList']).then((d) => (d.fullVersionList.find((x) => /Chrom/.test(x.brand)) || {}).version || '')`); err == nil && v != "" {
-		return v
+// the page's high-entropy client hints. It fails t rather than guess: the
+// reduced user agent string ("Chrome/158.0.0.0") would pass for a full version
+// with zeroed parts, so it is never used, and the report records no version
+// that is wrong.
+func s19Version(t *testing.T, b *scenario.Browser) string {
+	t.Helper()
+	v, err := scenario.Eval[string](b, `navigator.userAgentData.getHighEntropyValues(['fullVersionList']).then((d) => (d.fullVersionList.find((x) => /Chrom/.test(x.brand)) || {}).version || '')`)
+	if err != nil || !s19FullVersion.MatchString(v) {
+		t.Fatalf("reading Chromium's full version from the page: %q %v", v, err)
 	}
-	ua, _ := scenario.Eval[string](b, `navigator.userAgent`)
-	if m := s19UserAgentVersion.FindStringSubmatch(ua); m != nil {
-		return m[1]
-	}
-	return ""
+	return v
 }
 
-var s19UserAgentVersion = regexp.MustCompile(`Chrome/([\d.]+)`)
+// s19FullVersion is a full four-part version whose build is not the reduced
+// user agent's zero.
+var s19FullVersion = regexp.MustCompile(`^\d+\.\d+\.[1-9]\d*\.\d+$`)
 
 // s19JSON posts form to path and decodes the 2xx JSON answer into out.
 func s19JSON(t *testing.T, c *storageClient, path string, form url.Values, out any) {
