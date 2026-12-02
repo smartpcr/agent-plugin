@@ -5,11 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -86,5 +89,73 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 		if h.Kind != changes.HelperKind || h.Unconfined || len(h.WriteRoots) != 1 {
 			t.Fatalf("git planned as %+v, want a confined git helper", h)
 		}
+	}
+}
+
+// A lagging delivery of the first turn's turn/end loses nothing: a Committed
+// listener mounted before the recorder holds that delivery until the second
+// turn's tool has run, so the second turn begins while the first is still open
+// and unended; both turns are still recorded, each with its own file.
+func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
+	g, err := changes.LookupGit()
+	if err != nil {
+		t.Fatalf("the scenario needs the lane's git binary: %v", err)
+	}
+	dir := t.TempDir()
+	root, svc := setup(t)
+	release := make(chan struct{})
+	var once sync.Once
+	must(svc.Register(root, tools.Define(tools.Spec[textIn, string]{
+		Name: "touch", Description: "Tool touch.",
+		Run: func(_ context.Context, in textIn, _ tools.Run) (string, error) {
+			if in.Text == "b.txt" {
+				once.Do(func() { close(release) })
+			}
+			return "ok", os.WriteFile(filepath.Join(dir, in.Text), []byte("new\n"), 0o644)
+		},
+		Overlap: func(textIn) tools.Overlap { return tools.Free },
+	})))
+	held := false
+	must(session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
+		if a.Event.Type() == event.TurnEndType.Name() && !held {
+			held = true
+			select {
+			case <-release:
+			case <-time.After(30 * time.Second):
+				t.Error("the second turn's tool never ran while the first turn/end was held")
+			}
+		}
+		return nil
+	}))
+	var r *rig
+	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: startsUnconfined{}}
+	must(0, rec.Mount(root, rigSessions{&r}, fixedDir(dir), t.Logf))
+	r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{
+		fakemodel.Calls(fakemodel.Tool("c1", "touch", `{"text":"a.txt"}`)), fakemodel.Reply("one"),
+		fakemodel.Calls(fakemodel.Tool("c2", "touch", `{"text":"b.txt"}`)), fakemodel.Reply("two"),
+	}})
+	r.send(agent.ListNextTurn, "first")
+	r.idle()
+	r.send(agent.ListNextTurn, "second")
+	r.idle()
+	var ps []changes.Payload
+	for deadline := time.Now().Add(30 * time.Second); len(ps) < 2 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		ps = ps[:0]
+		for _, e := range r.events() {
+			if p, err := changes.ChangesType.As(e); err == nil {
+				ps = append(ps, p)
+			}
+		}
+	}
+	got := map[int][]changes.File{}
+	for _, p := range ps {
+		if p.Coverage != changes.CoverageGit {
+			t.Fatalf("turn %d coverage %s: %s", p.Turn, p.Coverage, p.Reason)
+		}
+		got[p.Turn] = p.Files
+	}
+	want := map[int][]changes.File{1: {{Path: "a.txt", Status: "A"}}, 2: {{Path: "b.txt", Status: "A"}}}
+	if len(ps) != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("workspace/changes %+v, want turn 1 [a.txt A] and turn 2 [b.txt A]", ps)
 	}
 }

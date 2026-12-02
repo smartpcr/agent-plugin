@@ -75,6 +75,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
@@ -262,7 +263,9 @@ func FS() []catalog.Item {
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // which optional.yml covers until the shipped presets layer carries it.
-func Tool() []catalog.Item { return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem()} }
+func Tool() []catalog.Item {
+	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem()}
+}
 
 // Program is the program family's items: the script-calling mode (program.mode,
 // DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a

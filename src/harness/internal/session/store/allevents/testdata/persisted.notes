@@ -6,6 +6,7 @@ approval/decided 0->1 sha256:fb50a4355f1e541461c4c3c7514e9546794f2e38351043bf2ff
 command/done 0->1 sha256:fa4c0e1015ce662726e38a97d825007f4429a37be5a95d85a6b38b4435b0588a initial shape
 command/run 0->1 sha256:0d991ee7c7dbc425ac36d16d5a306f70cb558fc677a9ad9d915708695f9a0f1b initial shape
 context/skipped 0->1 sha256:853b28644eb44bb9b21922a7d5eaafa035d754e2c53f5cce019940bfe8f60f98 initial shape
+deliver/present 0->1 sha256:206523215017f6460168132ea4f2650833c09ff582d20ebc7dfbb0c39a655916 initial shape: the files of one successful present call, each with its SHA-256 and stored copy (impl.md 24.3, DH-D-FS-10)
 grant/created 0->1 sha256:ab6149d6cd53c3edd2aba56f22064cd78fec90c05d4c2dee3998c94785f7b0af initial shape
 grant/ended 0->1 sha256:abf331f61cf2ae80da51d6523b5ce26252d2008babb33aeb663c6945459c72c2 initial shape
 llm/retry 0->1 sha256:7ce95ad22658ccd61a04fa8bfaaf2047d7add4f3f10ebd399ec29576ae70b75e initial shape

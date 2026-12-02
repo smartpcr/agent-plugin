@@ -174,6 +174,13 @@
   reason: >-
     The model's task list (Stage 2.6, plan 24.6); mounted by a layer that offers it,
     so no shipped preset pays its prompt tokens by default.
+# present (DH-D-FS-10) hands the user a finished file: a stored copy and
+# deliver/present; its file-reference guidance follows the carrier's config.
+- name: tool.present
+  owner: A08
+  reason: >-
+    Presented files (Stage 2.6, plan 24.3); mounted by a carrier layer that shows
+    file cards, so no shipped preset pays its prompt tokens by default.
 # fs.changes (DH-D-FS-9) records each turn's changed files as workspace/changes,
 # taken by git as a confined helper over a private repository.
 - name: fs.changes

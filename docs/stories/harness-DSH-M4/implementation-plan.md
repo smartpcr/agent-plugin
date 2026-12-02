@@ -150,7 +150,7 @@ storyId: "harness:DSH-M4"
 
 ### Implementation Steps
 - [ ] 24.1 DH-D-FS-5 (C97): read-before-edit in `internal/world/fs` -- every read logs an observation; the optional policy refuses an edit of a file whose current bytes were not observed.
-- [ ] 24.2 DH-D-FS-7 and 24.3 DH-D-FS-10 (C97): `read_image` through `storage/attachments` admission, and `present` with the file-reference prompt section in `tools/prompt`.
+- [x] 24.2 DH-D-FS-7 and 24.3 DH-D-FS-10 (C97): `read_image` through `storage/attachments` admission, and `present` with the file-reference prompt section in `tools/prompt`.
 - [ ] 24.4 DH-D-FS-9 (C98): changed files of a turn from the `git` binary through `world/subprocess`, recorded durably as a turn event (proposed `world/fs/changes`).
 - [ ] 24.5 DH-D-TOOLS-7 (C99): loop detection in `internal/tools` (repeated identical calls), an injected reminder and a stop after the configured count.
 - [ ] 24.6 DH-D-TOOLS-8 (C100): the model-owned task list as a fold in `internal/tools/items`, shown in the transcript; record `evidence/DH-S-24.md`.

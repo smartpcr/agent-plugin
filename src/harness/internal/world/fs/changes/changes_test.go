@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
@@ -213,6 +216,137 @@ func TestChangedFilesWithoutGit(t *testing.T) {
 	}
 	if len(ps) == 2 && !strings.Contains(ps[1].Reason, "no sandbox") {
 		t.Fatalf("reason %q, want git refused without a sandbox plan", ps[1].Reason)
+	}
+}
+
+// refusing is a seam that plans every git start but the ls-files of the
+// user's repository, which it refuses.
+type refusing struct{ seam }
+
+func (s *refusing) Prepare(ctx context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	if slices.Contains(argv, "ls-files") {
+		return sandbox.Launch{}, errors.New("ls-files refused by the test")
+	}
+	return s.seam.Prepare(ctx, p, argv)
+}
+
+// A dir in no repository has no tracked paths to add and keeps coverage git;
+// any other failure to list them (here a refused sandbox plan) records the
+// turn with coverage none and the reason, never a git list that may miss
+// tracked files.
+func TestTrackedPathFailureIsNotCoverage(t *testing.T) {
+	g, err := changes.LookupGit()
+	if err != nil {
+		t.Fatalf("the scenario needs the lane's git binary: %v", err)
+	}
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-tracked"}})
+	must(t, err)
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+
+	plain := t.TempDir()
+	ok := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &seam{}}
+	ok.Begin(bg, h.ID(), 1, plain)
+	must(t, os.WriteFile(filepath.Join(plain, "n.txt"), []byte("n\n"), 0o644))
+	must(t, ok.End(bg, h, 1))
+
+	repo := t.TempDir()
+	gitIn(t, g, repo, "init", "-q")
+	refused := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &refusing{}}
+	refused.Begin(bg, h.ID(), 2, repo)
+	must(t, refused.End(bg, h, 2))
+
+	evs, err := h.Read(bg, 0, 0)
+	must(t, err)
+	var ps []changes.Payload
+	for _, e := range evs {
+		if p, err := changes.ChangesType.As(e); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) != 2 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, []changes.File{{Path: "n.txt", Status: "A"}}) {
+		t.Fatalf("workspace/changes %+v, want turn 1 git [n.txt A]", ps)
+	}
+	if p := ps[1]; p.Coverage != changes.CoverageNone || len(p.Files) != 0 || !strings.Contains(p.Reason, "ls-files refused") {
+		t.Fatalf("turn 2 %+v, want coverage none naming the refused ls-files", p)
+	}
+}
+
+type oneSession struct{ s session.Session }
+
+func (o oneSession) Get(id session.ID) (session.Session, bool) { return o.s, id == o.s.ID() }
+
+// DH-D-FS-9 capture: a file tool's change to an ignored, untracked file (one
+// no snapshot covers) is listed from the copy taken at its first
+// fs.BeforeMutation of the turn: modified M, created A, deleted D; a change
+// reverted within the turn is not listed (only the first mutation captures),
+// and an ignored file no tool mutated is not listed.
+func TestCaptureListsIgnoredToolOutput(t *testing.T) {
+	g, err := changes.LookupGit()
+	if err != nil {
+		t.Fatalf("the scenario needs the lane's git binary: %v", err)
+	}
+	dir := t.TempDir()
+	gitIn(t, g, dir, "init", "-q")
+	must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.out\n"), 0o644))
+	gitIn(t, g, dir, "add", "-A")
+	gitIn(t, g, dir, "commit", "-q", "-m", "base")
+	for _, n := range []string{"old.out", "gone.out", "rev.out", "noise.out"} {
+		must(t, os.WriteFile(filepath.Join(dir, n), []byte("v1\n"), 0o644))
+	}
+	canon, err := filepath.EvalSymlinks(dir)
+	must(t, err)
+
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-capture"}})
+	must(t, err)
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+
+	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &seam{}}
+	must(t, rec.Mount(root, oneSession{h}, nil, t.Logf))
+	rec.Begin(bg, h.ID(), 1, dir)
+	tool := func(name string, body []byte) {
+		must(t, fs.BeforeMutation.Emit(root, fs.Mutation{Session: h.ID(), CallID: "c", Op: fs.OpWrite,
+			Target: fs.Target{Display: filepath.Join(canon, name)}}))
+		if body == nil {
+			must(t, os.Remove(filepath.Join(dir, name)))
+			return
+		}
+		must(t, os.WriteFile(filepath.Join(dir, name), body, 0o644))
+	}
+	tool("old.out", []byte("v2\n"))
+	tool("new.out", []byte("made\n"))
+	tool("gone.out", nil)
+	tool("rev.out", []byte("v2\n"))
+	tool("rev.out", []byte("v1\n"))
+	must(t, os.WriteFile(filepath.Join(dir, "noise.out"), []byte("outside\n"), 0o644))
+	must(t, rec.End(bg, h, 1))
+
+	evs, err := h.Read(bg, 0, 0)
+	must(t, err)
+	var ps []changes.Payload
+	for _, e := range evs {
+		if p, err := changes.ChangesType.As(e); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	want := []changes.File{{Path: "gone.out", Status: "D"}, {Path: "new.out", Status: "A"}, {Path: "old.out", Status: "M"}}
+	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
+		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
 	}
 }
 
