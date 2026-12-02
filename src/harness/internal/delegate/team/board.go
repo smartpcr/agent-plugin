@@ -205,6 +205,8 @@ type Board struct {
 	members  MembersFunc
 	// flushFault, when set, replaces the flush's result (tests).
 	flushFault func() error
+	// maxTasks bounds the live tasks; 0 is DefaultMaxTasks.
+	maxTasks int
 
 	mu    sync.Mutex
 	roots map[session.ID]*sync.Mutex
@@ -363,6 +365,13 @@ func (b *Board) Create(ctx context.Context, root session.ID, a Actor, n New) (Vi
 	}
 	if n.Subject == "" {
 		return View{}, refuse(CodeInvalid, "", 0, "a task needs a subject")
+	}
+	limit := b.maxTasks
+	if limit <= 0 {
+		limit = DefaultMaxTasks
+	}
+	if live := s.live(); live >= limit {
+		return View{}, refuse(CodeInvalid, "", 0, "the board holds its maximum of %d tasks", limit)
 	}
 	t := Task{ID: strconv.Itoa(len(s.Tasks) + 1), Revision: 1, Subject: n.Subject, Description: n.Description,
 		Status: StatusPending, BlockedBy: slices.Clone(n.BlockedBy), WriteScopes: slices.Clone(n.WriteScopes), Actor: a}

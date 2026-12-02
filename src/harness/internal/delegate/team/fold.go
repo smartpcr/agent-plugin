@@ -44,6 +44,17 @@ func (s *State) put(t Task) {
 	s.Tasks = append(s.Tasks, t)
 }
 
+// live is the number of tasks not deleted.
+func (s State) live() int {
+	n := 0
+	for _, t := range s.Tasks {
+		if !t.Deleted {
+			n++
+		}
+	}
+	return n
+}
+
 // ready is whether every blocker of t is completed (a deleted blocker no
 // longer blocks).
 func (s State) ready(t Task) bool {

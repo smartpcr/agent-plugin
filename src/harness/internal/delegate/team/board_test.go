@@ -275,3 +275,14 @@ func TestTeamModeGatesTheBoard(t *testing.T) {
 		t.Fatalf("the fork inherited the board: %+v", s)
 	}
 }
+
+func TestBoardHoldsAtMostMaxTasksLiveTasks(t *testing.T) {
+	e := newEnv(t)
+	e.board.maxTasks = 2
+	a := e.create(t, asLead, "a")
+	e.create(t, asLead, "b")
+	_, err := e.board.Create(bg, lead, asLead, New{Subject: "c"})
+	wantCode(t, err, CodeInvalid)
+	e.update(t, asLead, Update{ID: a.ID, Op: OpDelete, ExpectedRevision: a.Revision})
+	e.create(t, asLead, "c")
+}

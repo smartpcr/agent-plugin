@@ -61,6 +61,8 @@ storage.spill             A07   builtin.SpillConfig       storage.spill         
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
 subagent.manager          A12   subagent.Config           subagent.manager                                 -     all
 subagent.tools            A12   subagenttools.Limits      -                                                -     all
+team.board                A12   team.Config               team.board                                       -     all
+team.tools                A12   struct {}                 -                                                -     all
 terminal.service          A09   terminal.Config           world.terminal                                   -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
 tool.jobs                 A03   jobtools.Config           -                                                -     all

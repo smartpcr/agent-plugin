@@ -18,6 +18,8 @@ import (
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
+	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
@@ -238,6 +240,13 @@ func Subagent() []catalog.Item {
 	}
 }
 
+// Team is the team family's items (A12): the task board of a delegation tree
+// and its task tools with the team policy (DH-D-SUBAGENT-9); optional.yml
+// covers them until a shipped preset mounts them.
+func Team() []catalog.Item {
+	return []catalog.Item{team.Item(), teamtools.Item()}
+}
+
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
@@ -333,7 +342,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
