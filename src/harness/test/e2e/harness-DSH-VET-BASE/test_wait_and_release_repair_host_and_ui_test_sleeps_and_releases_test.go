@@ -1015,67 +1015,53 @@ func husExpectLits(name, src string) (map[string]int, error) {
 	return out, nil
 }
 
-// packageExpectationsKept holds the S4 files at the stage head and the S4
-// commit across its whole -race packages: no S4 file drops an expected
-// fragment at HEAD, and the S4 commit drops none and changes no golden/testdata
-// file in any of those packages. Later, reviewed realignments of tests outside
-// the S4 files (#338, #345) are not the S4 commit's diff.
+// packageExpectationsKept compares base with the stage head over every
+// non-scenario test file and testdata file of the stage's -race packages, not
+// only the stage commit's files: no expected fragment is dropped and no
+// golden/testdata file under them changes.
 func (s *husState) packageExpectationsKept() error {
-	for _, f := range s.changed {
-		if err := husFragmentsKept(f, s.baseSrc[f], s.implSrc[f]); err != nil {
-			return err
-		}
-	}
 	root, err := htaRepoRoot()
 	if err != nil {
 		return err
 	}
-	args := []string{"diff", "--name-only", s.base, s.impl, "--"}
+	args := []string{"diff", "--name-only", s.base, "HEAD", "--"}
 	for _, p := range husRacePkgs {
 		args = append(args, "src/harness/"+strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/..."))
 	}
 	out, code, err := htaGit(root, args...)
 	if err != nil || code != 0 {
-		return fmt.Errorf("git diff %s %s (exit %d, %v): %s", s.base, s.impl, code, err, out)
+		return fmt.Errorf("git diff %s HEAD (exit %d, %v): %s", s.base, code, err, out)
 	}
 	for _, f := range strings.Fields(out) {
 		switch {
 		case strings.HasSuffix(f, "_scenario_test.go"):
 		case strings.HasSuffix(f, "_test.go"):
 			b, berr := husShow(s.base, f)
-			h, herr := husShow(s.impl, f)
+			h, herr := husShow("HEAD", f)
 			if berr != nil || herr != nil {
 				continue // added or deleted: Test* removal is checked above
 			}
-			if err := husFragmentsKept(f, b, h); err != nil {
-				return err
+			bl, err := husExpectLits(f, b)
+			if err != nil {
+				return fmt.Errorf("%s at base: %w", f, err)
+			}
+			hl, err := husExpectLits(f, h)
+			if err != nil {
+				return fmt.Errorf("%s at the stage head: %w", f, err)
+			}
+			for lit, n := range bl {
+				if hl[lit] < n {
+					return fmt.Errorf("%s: the expected fragment %s appears %d times at the stage head, %d at base", f, lit, hl[lit], n)
+				}
 			}
 		case strings.Contains(f, "/testdata/") && !strings.HasSuffix(f, ".go"):
 			b, berr := husShow(s.base, f)
 			if berr != nil {
 				continue
 			}
-			if h, herr := husShow(s.impl, f); herr != nil || h != b {
-				return fmt.Errorf("%s: the S4 commit changed the testdata/golden file", f)
+			if h, herr := husShow("HEAD", f); herr != nil || h != b {
+				return fmt.Errorf("%s: the testdata/golden file differs at the stage head from base", f)
 			}
-		}
-	}
-	return nil
-}
-
-// husFragmentsKept fails when head expects any fragment fewer times than base.
-func husFragmentsKept(f, base, head string) error {
-	bl, err := husExpectLits(f, base)
-	if err != nil {
-		return fmt.Errorf("%s at base: %w", f, err)
-	}
-	hl, err := husExpectLits(f, head)
-	if err != nil {
-		return fmt.Errorf("%s at the stage head: %w", f, err)
-	}
-	for lit, n := range bl {
-		if hl[lit] < n {
-			return fmt.Errorf("%s: the expected fragment %s appears %d times at the stage head, %d at base", f, lit, hl[lit], n)
 		}
 	}
 	return nil
