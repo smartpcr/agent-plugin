@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	//lint:ignore typeassert CreateToolhelp32Snapshot's PROCESSENTRY32 needs its Size set from unsafe.Sizeof, and iphlpapi GetExtendedTcpTable is called through LazyProc.Call with unsafe.Pointer buffer and size arguments
 	"unsafe"
 
 	"golang.org/x/sys/windows"

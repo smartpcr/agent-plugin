@@ -263,7 +263,10 @@ func (p Prefs) Set(ctx context.Context, who access.Principal, c Choice) error {
 func (p Prefs) Route() web.Route {
 	return web.Route{Name: RouteName, Method: http.MethodPost, Pattern: RoutePath, Kind: web.Action,
 		Access: access.Admitted(), Form: &form{}, Handle: func(rq *web.Request) web.Response {
-			f := rq.Form().(*form)
+			f, bad := web.FormAs[*form](rq)
+			if bad != nil {
+				return bad
+			}
 			// The form's schema already held each field to its set, so a failure
 			// here is the store's.
 			if err := p.Set(rq.Context(), rq.Principal(), Choice{Scheme: Appearance(f.Appearance), Size: TextSize(f.Size), Font: Font(f.Font)}); err != nil {

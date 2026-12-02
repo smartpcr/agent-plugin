@@ -15,14 +15,18 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 // URLEnv names the variable carrying the loopback URL the stand-in asks.
@@ -93,10 +97,14 @@ func run(args []string) int {
 	}
 }
 
+// grace is how long the listing server has to leave after its input closes.
+const grace = 5 * time.Second
+
 type server struct {
-	cmd *exec.Cmd
-	in  io.WriteCloser
-	out *bufio.Reader
+	proc *subprocess.Process
+	in   *io.PipeWriter
+	out  *bufio.Reader
+	rd   *io.PipeReader
 }
 
 // startServer starts the "dsh" stdio server of the MCP configuration at path.
@@ -120,23 +128,36 @@ func startServer(path string) (*server, error) {
 	if !ok || srv.Type != "stdio" {
 		return nil, fmt.Errorf("no stdio server dsh in %s", path)
 	}
-	cmd := exec.Command(srv.Command, srv.Args...)
-	cmd.Env = os.Environ()
+	// The server gets the stand-in's own environment plus its configured entries,
+	// as the real client gives it.
+	env := subprocess.Env(os.Environ())
 	for k, v := range srv.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
+		env = env.With(k, v)
 	}
-	in, err := cmd.StdinPipe()
+	prog, err := subprocess.Lookup(srv.Command, env)
 	if err != nil {
 		return nil, err
 	}
-	out, err := cmd.StdoutPipe()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	p, err := subprocess.Start(context.Background(), subprocess.Spec{
+		Argv:   append([]string{prog}, srv.Args...),
+		Env:    env,
+		Stdin:  inR,
+		Stdout: outW,
+		Grace:  grace,
+		Launch: sandbox.Trusted("claudestandin: the listing MCP server the real client starts"),
+	})
 	if err != nil {
+		_ = inW.Close()
+		_ = outR.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return &server{cmd: cmd, in: in, out: bufio.NewReader(out)}, nil
+	go func() {
+		_ = p.Wait()
+		_ = outW.Close()
+	}()
+	return &server{proc: p, in: inW, out: bufio.NewReader(outR), rd: outR}, nil
 }
 
 func (s *server) call(id int, method string, params any) (map[string]any, error) {
@@ -183,7 +204,11 @@ func (s *server) list() ([]string, error) {
 	return names, nil
 }
 
+// close ends the server's input, gives it grace to leave, stops what is left of
+// its tree and reaps it.
 func (s *server) close() {
 	_ = s.in.Close()
-	_ = s.cmd.Wait()
+	_ = s.proc.Stop(context.Background(), nil)
+	_ = s.proc.Wait()
+	_ = s.rd.Close()
 }
