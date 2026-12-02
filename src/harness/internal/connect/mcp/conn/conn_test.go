@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -268,5 +269,86 @@ func TestCloseConfirmsStdio(t *testing.T) {
 	}
 	if r := s.Close(ctx); !r.Confirmed {
 		t.Fatalf("Close = %+v", r)
+	}
+}
+
+// stallCloser is a stdin writer whose Close never returns until released.
+type stallCloser struct {
+	io.Writer
+	release chan struct{}
+}
+
+func (s stallCloser) Close() error { <-s.release; return nil }
+
+func TestCloseBoundedByContext(t *testing.T) {
+	spec, _ := pipeServe(t, stubServer(nil))
+	release := make(chan struct{})
+	defer close(release)
+	spec.Stdio.Out = stallCloser{Writer: spec.Stdio.Out, release: release}
+	s, err := Dial(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	r := s.Close(ctx)
+	if r.Confirmed || !errors.Is(r.CleanupErr, context.DeadlineExceeded) {
+		t.Fatalf("Close = %+v, want unconfirmed deadline", r)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Close took %v past a 200ms deadline", d)
+	}
+}
+
+func TestResourcesNotAdvertisedSendsNothing(t *testing.T) {
+	var resourceCalls atomic.Int32
+	spec := rawServer(t, func(method string, _ json.RawMessage) string {
+		switch {
+		case method == "initialize":
+			return `"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"raw","version":"0"}}`
+		case strings.HasPrefix(method, "resources/"):
+			resourceCalls.Add(1)
+			return `"result":{"resources":[],"resourceTemplates":[]}`
+		}
+		return `"error":{"code":-32601,"message":"no"}`
+	})
+	s := dial(t, spec)
+	if p, err := s.ListResources(context.Background(), ""); err != nil || len(p.Resources) != 0 {
+		t.Fatalf("ListResources = %+v, %v", p, err)
+	}
+	if p, err := s.ListResourceTemplates(context.Background(), ""); err != nil || len(p.Templates) != 0 {
+		t.Fatalf("ListResourceTemplates = %+v, %v", p, err)
+	}
+	if n := resourceCalls.Load(); n != 0 {
+		t.Fatalf("server got %d resource requests, want 0", n)
+	}
+}
+
+// countingTransport counts the requests that go through the supplied client.
+type countingTransport struct {
+	n    atomic.Int32
+	next http.RoundTripper
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return c.next.RoundTrip(r)
+}
+
+func TestDialHTTPRequiresAndUsesClient(t *testing.T) {
+	hs := httptest.NewServer(stubServer(nil).HTTPHandler())
+	defer hs.Close()
+	if _, err := Dial(context.Background(), Spec{HTTP: &HTTP{URL: hs.URL}}); err == nil {
+		t.Fatal("Dial without a client succeeded")
+	}
+	ct := &countingTransport{next: hs.Client().Transport}
+	s := dial(t, Spec{HTTP: &HTTP{URL: hs.URL, Client: &http.Client{Transport: ct}}})
+	before := ct.n.Load()
+	if _, err := s.CallTool(context.Background(), "echo", json.RawMessage(`{"text":"x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if before == 0 || ct.n.Load() <= before {
+		t.Fatalf("supplied transport saw %d then %d requests", before, ct.n.Load())
 	}
 }

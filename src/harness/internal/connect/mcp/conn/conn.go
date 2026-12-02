@@ -39,7 +39,7 @@ type Stdio struct {
 type HTTP struct {
 	URL     string
 	Headers map[string]string
-	Client  *http.Client // nil: http.DefaultClient
+	Client  *http.Client // required; Dial refuses nil
 }
 
 // ServerInfo is what the handshake told about the server.
@@ -131,9 +131,14 @@ func Dial(ctx context.Context, spec Spec) (*Session, error) {
 		in := &doneReader{r: spec.Stdio.In, end: s.markDone}
 		tr = &trackedStdio{Stdio: transport.NewIO(in, spec.Stdio.Out, nil), done: s.done}
 	case spec.HTTP != nil && spec.Stdio == nil:
-		opts := []transport.StreamableHTTPCOption{transport.WithHTTPHeaders(spec.HTTP.Headers)}
-		if spec.HTTP.Client != nil {
-			opts = append(opts, transport.WithHTTPBasicClient(spec.HTTP.Client))
+		// The harness supplies every transport policy (egress, redirects, proxy):
+		// the library's default client is never used (DH-LIB-MCP-R2).
+		if spec.HTTP.Client == nil {
+			return nil, errors.New("conn: Spec.HTTP.Client is required")
+		}
+		opts := []transport.StreamableHTTPCOption{
+			transport.WithHTTPHeaders(spec.HTTP.Headers),
+			transport.WithHTTPBasicClient(spec.HTTP.Client),
 		}
 		h, err := transport.NewStreamableHTTP(spec.HTTP.URL, opts...)
 		if err != nil {
@@ -313,8 +318,12 @@ func resourceBlock(rc mcp.ResourceContents) Block {
 	return Block{Type: "unknown"}
 }
 
-// ListResources reads one page of resources.
+// ListResources reads one page of resources. A server that did not declare
+// resources gets no request and yields an empty page (DH-LIB-MCP-R7).
 func (s *Session) ListResources(ctx context.Context, cursor string) (ResourcePage, error) {
+	if !s.info.Resources {
+		return ResourcePage{}, nil
+	}
 	tctx, t := withTrace(ctx)
 	req := mcp.ListResourcesRequest{}
 	req.Params.Cursor = mcp.Cursor(cursor)
@@ -329,8 +338,12 @@ func (s *Session) ListResources(ctx context.Context, cursor string) (ResourcePag
 	return page, nil
 }
 
-// ListResourceTemplates reads one page of resource templates.
+// ListResourceTemplates reads one page of resource templates; like
+// ListResources it sends nothing to a server without resources.
 func (s *Session) ListResourceTemplates(ctx context.Context, cursor string) (TemplatePage, error) {
+	if !s.info.Resources {
+		return TemplatePage{}, nil
+	}
 	tctx, t := withTrace(ctx)
 	req := mcp.ListResourceTemplatesRequest{}
 	req.Params.Cursor = mcp.Cursor(cursor)
@@ -411,11 +424,23 @@ func (s *Session) GetPrompt(ctx context.Context, name string, args map[string]st
 
 // Close ends the session: in-flight calls fail, the library session closes, and
 // for stdio the child's stdin is closed. Confirmed is true when the transport was
-// seen to end before ctx ended. Stopping a stdio child is the process service's job.
+// seen to end before ctx ended. Library cleanup that blocks (a stdin writer whose
+// Close stalls, an HTTP session delete) is left running and never outlasts ctx
+// here. Stopping a stdio child is the process service's job.
 func (s *Session) Close(ctx context.Context) CloseResult {
-	err := s.c.Close()
-	if _, ok := s.c.GetTransport().(*trackedHTTP); ok {
-		s.markDone()
+	closed := make(chan error, 1)
+	go func() {
+		err := s.c.Close()
+		if _, ok := s.c.GetTransport().(*trackedHTTP); ok {
+			s.markDone()
+		}
+		closed <- err
+	}()
+	var err error
+	select {
+	case err = <-closed:
+	case <-ctx.Done():
+		return CloseResult{Confirmed: false, CleanupErr: ctx.Err()}
 	}
 	select {
 	case <-s.done:

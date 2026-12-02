@@ -26,11 +26,15 @@ const (
 	RequestFailed Kind = "mcp/request-failed"
 	// AuthorizationRequired: HTTP 401 or an insufficient-scope challenge.
 	AuthorizationRequired Kind = "mcp/authorization-required"
+	// ServerRestarted: the server process ended during the request and the fleet
+	// started a new one; like ConnectionClosed, the outcome is unknown. Only the
+	// fleet returns it; Dial and Session never do.
+	ServerRestarted Kind = "mcp/server-restarted"
 )
 
 // OutcomeKnown reports whether a failure of this kind says for certain whether the
 // request took effect on the server.
-func (k Kind) OutcomeKnown() bool { return k != ConnectionClosed }
+func (k Kind) OutcomeKnown() bool { return k != ConnectionClosed && k != ServerRestarted }
 
 // Error is every failure Dial and Session return, except the caller's own context
 // ending, which is returned as ctx.Err() unchanged (libs doc §6 mapping table).

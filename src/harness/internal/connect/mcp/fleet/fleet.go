@@ -1,0 +1,524 @@
+// Package fleet runs the configured MCP servers (DH-D-CONNECT-2): it starts each
+// stdio server through world/subprocess under the entry's sandbox plan, dials it
+// with connect/mcp/conn, supervises the session, restarts a server that ends
+// within the entry's budget with capped backoff, and stops the process tree on
+// Remove and Close. Every entry has one status cell; a change is sent to the
+// watchers after the cell changes, and an equal value is absorbed.
+//
+// A tool call in flight when its server ends fails with conn.ServerRestarted
+// when the fleet starts the server again, and with conn.ConnectionClosed when
+// it does not; either way the outcome is unknown. Once the budget is spent the
+// entry is Failed and its calls fail conn.ServerUnavailable.
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+)
+
+// Defaults of an Entry's zero fields (area doc §6.2).
+const (
+	DefaultStartupTimeout = 30 * time.Second
+	DefaultCallTimeout    = 60 * time.Second
+	DefaultCloseTimeout   = 5 * time.Second
+	DefaultInitialDelay   = 500 * time.Millisecond
+	DefaultMaxDelay       = 30 * time.Second
+)
+
+// State is the closed set of entry states.
+type State string
+
+const (
+	Connecting   State = "connecting"
+	Connected    State = "connected"
+	Reconnecting State = "reconnecting"
+	// Failed is terminal until the entry is added again: the first start failed
+	// (Stage "start"), or the server ended with its budget spent (Stage "restart").
+	Failed              State = "failed"
+	Closed              State = "closed"
+	StoppingUnconfirmed State = "stopping-unconfirmed"
+)
+
+// Status is the value of an entry's status cell.
+type Status struct {
+	State       State
+	Tools       int    // Connected: callable tools listed
+	Skipped     int    // Connected: tools skipped because they need tasks
+	Revision    string // Connected: the negotiated protocol revision
+	Confinement string // Connected, stdio: the sandbox state the child runs under
+	Attempt     int    // Reconnecting: the restart being attempted, from 1
+	Next        time.Time
+	Stage       string // Failed: start or restart
+	Message     string // Failed: why
+}
+
+// Budget bounds restarts: MaxRestarts over the entry's lifetime, each after a
+// delay doubling from InitialDelay up to MaxDelay. Zero MaxRestarts means none:
+// the first end of the server fails the entry.
+type Budget struct {
+	MaxRestarts            int
+	InitialDelay, MaxDelay time.Duration
+}
+
+// Entry is one configured server. Exactly one of Argv (stdio) or HTTP is set.
+type Entry struct {
+	Name string
+	// Argv is the stdio server's absolute program path and arguments, run in Dir
+	// with the host environment filtered by subprocess.BuildEnv, plus Env.
+	Argv   []string
+	Dir    string
+	Env    []string
+	Launch sandbox.Launch // the child's sandbox plan; required for stdio
+	HTTP   *conn.HTTP
+
+	Revision                                  string
+	MaxPages                                  int
+	StartupTimeout, CallTimeout, CloseTimeout time.Duration
+	Restart                                   Budget
+}
+
+// Options configure a fleet.
+type Options struct {
+	Version string // the harness version announced to servers
+}
+
+// Fleet is the set of running servers.
+type Fleet struct {
+	opts     Options
+	mu       sync.Mutex
+	servers  map[string]*server
+	watchMu  sync.Mutex
+	watchers map[int]func(name string, s Status)
+	nextW    int
+}
+
+// New returns an empty fleet.
+func New(o Options) *Fleet {
+	return &Fleet{opts: o, servers: map[string]*server{}, watchers: map[int]func(string, Status){}}
+}
+
+// Watch calls fn after every status change of every entry, in order per entry.
+// fn runs with the entry's cell locked: it must not block or call the fleet.
+func (f *Fleet) Watch(fn func(name string, s Status)) (stop func()) {
+	f.watchMu.Lock()
+	id := f.nextW
+	f.nextW++
+	f.watchers[id] = fn
+	f.watchMu.Unlock()
+	return func() { f.watchMu.Lock(); delete(f.watchers, id); f.watchMu.Unlock() }
+}
+
+// Status returns the entry's status cell.
+func (f *Fleet) Status(name string) (Status, bool) {
+	s := f.get(name)
+	if s == nil {
+		return Status{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status, true
+}
+
+// Tools returns the callable tools of a connected entry.
+func (f *Fleet) Tools(name string) []conn.Tool {
+	s := f.get(name)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur == nil {
+		return nil
+	}
+	return s.cur.tools
+}
+
+// Session returns the live session of a connected entry, for the prompt and
+// resource surfaces; nil when it is not connected.
+func (f *Fleet) Session(name string) *conn.Session {
+	s := f.get(name)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur == nil {
+		return nil
+	}
+	return s.cur.sess
+}
+
+func (f *Fleet) get(name string) *server {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.servers[name]
+}
+
+// Add starts the entry's server and waits for its first connection (bounded by
+// StartupTimeout and ctx). A failed start leaves the entry Failed{Stage: start}
+// and returns the error; the entry stays listed until Remove.
+func (f *Fleet) Add(ctx context.Context, e Entry) error {
+	if e.Name == "" || strings.Contains(e.Name, "__") {
+		return fmt.Errorf("fleet: invalid server name %q", e.Name)
+	}
+	if (len(e.Argv) > 0) == (e.HTTP != nil) {
+		return fmt.Errorf("fleet: %s: exactly one of Argv and HTTP must be set", e.Name)
+	}
+	e = withDefaults(e)
+	life, cancel := context.WithCancel(context.Background())
+	s := &server{f: f, e: e, life: life, cancel: cancel, stopped: make(chan struct{})}
+	f.mu.Lock()
+	if _, dup := f.servers[e.Name]; dup {
+		f.mu.Unlock()
+		cancel()
+		return fmt.Errorf("fleet: server %q already added", e.Name)
+	}
+	f.servers[e.Name] = s
+	f.mu.Unlock()
+
+	s.set(Status{State: Connecting})
+	inst, err := s.start(ctx)
+	if err != nil {
+		s.set(Status{State: Failed, Stage: "start", Message: err.Error()})
+		close(s.stopped)
+		return err
+	}
+	s.connected(inst)
+	go s.supervise(inst)
+	return nil
+}
+
+// Remove stops the entry's server and forgets it.
+func (f *Fleet) Remove(ctx context.Context, name string) error {
+	f.mu.Lock()
+	s := f.servers[name]
+	delete(f.servers, name)
+	f.mu.Unlock()
+	if s == nil {
+		return fmt.Errorf("fleet: no server %q", name)
+	}
+	return s.stop(ctx)
+}
+
+// Close stops every server.
+func (f *Fleet) Close(ctx context.Context) error {
+	f.mu.Lock()
+	all := f.servers
+	f.servers = map[string]*server{}
+	f.mu.Unlock()
+	var errs []error
+	for _, s := range all {
+		errs = append(errs, s.stop(ctx))
+	}
+	return errors.Join(errs...)
+}
+
+// Call calls a tool on the named server, bounded by the entry's CallTimeout.
+func (f *Fleet) Call(ctx context.Context, name, tool string, args json.RawMessage) (conn.Result, error) {
+	s := f.get(name)
+	if s == nil {
+		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable, Message: "no server " + name}
+	}
+	s.mu.Lock()
+	inst, st := s.cur, s.status
+	s.mu.Unlock()
+	if inst == nil || st.State != Connected {
+		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable, Message: name + " is " + string(st.State)}
+	}
+	cctx, cancel := context.WithTimeout(ctx, s.e.CallTimeout)
+	defer cancel()
+	res, err := inst.sess.CallTool(cctx, tool, args)
+	if conn.KindOf(err) != conn.ConnectionClosed {
+		return res, err
+	}
+	// The session ended under the call: wait for the supervisor's verdict.
+	select {
+	case <-inst.decided:
+	case <-ctx.Done():
+		return res, err
+	}
+	if inst.restarted {
+		return res, &conn.Error{Kind: conn.ServerRestarted, Message: name + " ended during the call and is being restarted", Err: err}
+	}
+	return res, err
+}
+
+type instance struct {
+	sess      *conn.Session
+	proc      *subprocess.Process // nil for HTTP
+	stderr    *subprocess.Collector
+	tools     []conn.Tool
+	skipped   int
+	decided   chan struct{} // closed once restarted is set
+	restarted bool
+}
+
+type server struct {
+	f       *Fleet
+	e       Entry
+	life    context.Context
+	cancel  context.CancelFunc
+	stopped chan struct{} // closed when the supervisor has returned
+
+	mu       sync.Mutex
+	status   Status
+	cur      *instance
+	restarts int
+}
+
+// set stores st in the cell and tells the watchers; an equal value is absorbed.
+func (s *server) set(st Status) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setLocked(st)
+}
+
+func (s *server) setLocked(st Status) {
+	if st == s.status {
+		return
+	}
+	s.status = st
+	s.f.watchMu.Lock()
+	ws := make([]func(string, Status), 0, len(s.f.watchers))
+	for _, w := range s.f.watchers {
+		ws = append(ws, w)
+	}
+	s.f.watchMu.Unlock()
+	for _, w := range ws {
+		w(s.e.Name, st)
+	}
+}
+
+// start launches (stdio) or reaches (HTTP) the server and lists its tools.
+func (s *server) start(ctx context.Context) (*instance, error) {
+	sctx, cancel := context.WithTimeout(ctx, s.e.StartupTimeout)
+	defer cancel()
+	inst := &instance{decided: make(chan struct{})}
+	spec := conn.Spec{HTTP: s.e.HTTP, Revision: s.e.Revision, MaxPages: s.e.MaxPages, Version: s.f.opts.Version}
+	if s.e.HTTP == nil {
+		stdio, err := s.launch(sctx, inst)
+		if err != nil {
+			return nil, err
+		}
+		spec.Stdio = stdio
+	}
+	sess, err := conn.Dial(sctx, spec)
+	if err != nil {
+		s.discard(inst)
+		return nil, s.withStderr(inst, fmt.Errorf("fleet: %s: handshake: %w", s.e.Name, err))
+	}
+	inst.sess = sess
+	tools, err := sess.ListTools(sctx)
+	if err != nil {
+		s.discard(inst)
+		return nil, fmt.Errorf("fleet: %s: listing tools: %w", s.e.Name, err)
+	}
+	for _, t := range tools {
+		if t.TaskRequired {
+			inst.skipped++
+			continue
+		}
+		inst.tools = append(inst.tools, t)
+	}
+	return inst, nil
+}
+
+func (s *server) launch(ctx context.Context, inst *instance) (*conn.Stdio, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		return nil, err
+	}
+	inst.stderr = subprocess.NewCollector(subprocess.CollectOptions{TailBytes: 4 << 10})
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: s.e.Env})
+	p, err := subprocess.Start(ctx, subprocess.Spec{
+		Argv: s.e.Argv, Dir: s.e.Dir, Env: env,
+		Stdin: inR, Stdout: outW, Stderr: inst.stderr,
+		Grace: s.e.CloseTimeout, Launch: s.e.Launch,
+	})
+	inR.Close()
+	outW.Close()
+	if err != nil {
+		inW.Close()
+		outR.Close()
+		return nil, fmt.Errorf("fleet: %s: start: %w", s.e.Name, err)
+	}
+	inst.proc = p
+	return &conn.Stdio{In: outR, Out: inW}, nil
+}
+
+// withStderr adds the tail of the child's standard error to a start failure.
+func (s *server) withStderr(inst *instance, err error) error {
+	if inst.stderr == nil {
+		return err
+	}
+	if b, _ := inst.stderr.Since(0); len(b) > 0 {
+		return fmt.Errorf("%w; stderr: %s", err, strings.TrimSpace(string(b)))
+	}
+	return err
+}
+
+func (s *server) connected(inst *instance) {
+	st := Status{State: Connected, Tools: len(inst.tools), Skipped: inst.skipped, Revision: inst.sess.Server().Revision}
+	if inst.proc != nil {
+		st.Confinement = string(inst.proc.Confinement().State)
+	}
+	s.mu.Lock()
+	s.cur = inst
+	s.setLocked(st)
+	s.mu.Unlock()
+}
+
+// supervise waits for the instance to end and restarts it within the budget.
+func (s *server) supervise(inst *instance) {
+	defer close(s.stopped)
+	for {
+		var exited <-chan struct{}
+		if inst.proc != nil {
+			exited = inst.proc.Exited()
+		}
+		select {
+		case <-s.life.Done():
+			close(inst.decided)
+			return
+		case <-inst.sess.Done():
+		case <-exited:
+		}
+		s.mu.Lock()
+		restart := s.life.Err() == nil && s.restarts < s.e.Restart.MaxRestarts
+		inst.restarted = restart
+		close(inst.decided)
+		s.cur = nil
+		if !restart && s.life.Err() == nil {
+			s.setLocked(Status{State: Failed, Stage: "restart", Message: fmt.Sprintf(
+				"%s ended; restart budget of %d spent", s.e.Name, s.e.Restart.MaxRestarts)})
+		}
+		s.mu.Unlock()
+		s.discard(inst)
+		if !restart {
+			return
+		}
+		next, ok := s.restart()
+		if !ok {
+			return
+		}
+		inst = next
+	}
+}
+
+// restart spends budget until a start succeeds, the budget runs out or the
+// entry is stopped.
+func (s *server) restart() (*instance, bool) {
+	var lastErr error
+	for {
+		s.mu.Lock()
+		if s.life.Err() != nil {
+			s.mu.Unlock()
+			return nil, false
+		}
+		if s.restarts >= s.e.Restart.MaxRestarts {
+			s.setLocked(Status{State: Failed, Stage: "restart", Message: fmt.Sprintf(
+				"%s: restart budget of %d spent: %v", s.e.Name, s.e.Restart.MaxRestarts, lastErr)})
+			s.mu.Unlock()
+			return nil, false
+		}
+		s.restarts++
+		delay := backoff(s.e.Restart, s.restarts)
+		s.setLocked(Status{State: Reconnecting, Attempt: s.restarts, Next: time.Now().Add(delay)})
+		s.mu.Unlock()
+
+		t := time.NewTimer(delay)
+		select {
+		case <-s.life.Done():
+			t.Stop()
+			return nil, false
+		case <-t.C:
+		}
+		inst, err := s.start(s.life)
+		if err == nil {
+			s.connected(inst)
+			return inst, true
+		}
+		lastErr = err
+	}
+}
+
+func backoff(b Budget, attempt int) time.Duration {
+	d := b.InitialDelay
+	for i := 1; i < attempt && d < b.MaxDelay; i++ {
+		d *= 2
+	}
+	return min(d, b.MaxDelay)
+}
+
+// discard ends an instance's session and process tree, bounded by CloseTimeout,
+// and reports whether both ends were confirmed.
+func (s *server) discard(inst *instance) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), s.e.CloseTimeout)
+	defer cancel()
+	ok := true
+	if inst.sess != nil {
+		ok = inst.sess.Close(ctx).Confirmed
+	}
+	if inst.proc != nil {
+		if err := inst.proc.StopTree(ctx, s.e.CloseTimeout); err != nil {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// stop ends the supervisor and the current instance.
+func (s *server) stop(ctx context.Context) error {
+	s.cancel()
+	select {
+	case <-s.stopped:
+	case <-ctx.Done():
+		s.set(Status{State: StoppingUnconfirmed})
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	inst := s.cur
+	s.cur = nil
+	s.mu.Unlock()
+	if inst != nil && !s.discard(inst) {
+		s.set(Status{State: StoppingUnconfirmed})
+		return fmt.Errorf("fleet: %s: stop not confirmed", s.e.Name)
+	}
+	s.set(Status{State: Closed})
+	return nil
+}
+
+func withDefaults(e Entry) Entry {
+	if e.StartupTimeout <= 0 {
+		e.StartupTimeout = DefaultStartupTimeout
+	}
+	if e.CallTimeout <= 0 {
+		e.CallTimeout = DefaultCallTimeout
+	}
+	if e.CloseTimeout <= 0 {
+		e.CloseTimeout = DefaultCloseTimeout
+	}
+	if e.Restart.InitialDelay <= 0 {
+		e.Restart.InitialDelay = DefaultInitialDelay
+	}
+	if e.Restart.MaxDelay <= 0 {
+		e.Restart.MaxDelay = DefaultMaxDelay
+	}
+	return e
+}
