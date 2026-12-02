@@ -57,6 +57,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
@@ -75,6 +76,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
@@ -252,6 +254,7 @@ func FS() []catalog.Item {
 		{Name: local.Name, Component: local.Component, Config: reflect.TypeFor[local.Options](), Provides: []string{fs.Key.Name()}},
 		ops.Item(),
 		observe.Item(),
+		changes.Item(),
 		fstools.Item(),
 	}
 }
@@ -259,7 +262,7 @@ func FS() []catalog.Item {
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // which optional.yml covers until the shipped presets layer carries it.
-func Tool() []catalog.Item { return []catalog.Item{qtool.Item(), jobtools.Item()} }
+func Tool() []catalog.Item { return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem()} }
 
 // Program is the program family's items: the script-calling mode (program.mode,
 // DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a

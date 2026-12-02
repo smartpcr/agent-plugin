@@ -11,18 +11,16 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
 
-// Items are tools.registry, tools.prompt, tools.endpoint, tools.repeat-guard
-// and tool.todo (the model's task list).
+// Items are tools.registry, tools.prompt, tools.endpoint and tools.repeat-guard;
+// tool.todo (the model's task list) is in the tool family (boot/builtin.Tool).
 func Items() []catalog.Item {
 	return []catalog.Item{
 		{Name: core.Name, Component: core.Component, Provides: []string{tools.Key.Name()}},
 		{Name: prompt.Name, Component: prompt.Component, Config: reflect.TypeFor[prompt.Config](), Provides: []string{prompt.Key.Name()}},
 		{Name: endpoint.Name, Component: endpoint.Component, Config: reflect.TypeFor[endpoint.Config]()},
 		repeat.Item(),
-		todo.CatalogItem(),
 	}
 }

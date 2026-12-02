@@ -224,7 +224,7 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	}
 	sess, ok := g.sessions.Get(c.Agent().Session)
 	if !ok {
-		return g.unavailable(fmt.Errorf("session %s is not live", c.Agent().Session))
+		return g.unavailable(c, fmt.Errorf("session %s is not live", c.Agent().Session))
 	}
 	args := canonical(c.Arguments())
 	sum := sha256.Sum256([]byte(c.Name() + "\x00" + args))
@@ -235,7 +235,7 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	defer g.mu.Unlock()
 	ch, err := g.Chain(ctx, sess.ID())
 	if err != nil {
-		return g.unavailable(err)
+		return g.unavailable(c, err)
 	}
 	if g.stopped(ch) {
 		// A chain reached the stop count: every later call of the turn, the
@@ -251,7 +251,7 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 		ch, err = g.Chain(ctx, sess.ID())
 	}
 	if err != nil {
-		return g.unavailable(err)
+		return g.unavailable(c, err)
 	}
 	g.pending.Store(pendingKey(c), ch)
 	if g.cfg.BlockAt > 0 && ch.Count >= g.cfg.BlockAt {
@@ -269,8 +269,12 @@ func (g *Guard) stopped(ch Chain) bool { return g.cfg.StopAt > 0 && ch.Peak >= g
 // unavailable is the guard's answer to a call it cannot count: a guard that
 // only reminds lets it go on uncounted; one that denies or stops refuses it,
 // since it can no longer tell whether the call is a loop it must stop.
-func (g *Guard) unavailable(err error) *tools.Denial {
+// unavailable is the guard's answer when it cannot count call c: an enforcing
+// guard refuses the call; a reminder-only guard lets it run and its shaper
+// tells the model, in the logged result, that the call went uncounted.
+func (g *Guard) unavailable(c tools.Call, err error) *tools.Denial {
 	if !g.enforcing() {
+		g.pending.Store(pendingKey(c), err)
 		return nil
 	}
 	return &tools.Denial{Code: tools.CodeDenied, Reason: Unavailable + ": " + err.Error()}
@@ -280,6 +284,9 @@ func (g *Guard) shape(c tools.Call, _ tools.Outcome) tools.PostDecision {
 	v, ok := g.pending.LoadAndDelete(pendingKey(c))
 	if !ok {
 		return tools.Accept()
+	}
+	if err, ok := v.(error); ok {
+		return tools.AppendNotice(fmt.Sprintf("<system-reminder>%s: this call was not counted for loop detection (%v).</system-reminder>", Unavailable, err))
 	}
 	r := g.Reminder(v.(Chain))
 	if r == "" {

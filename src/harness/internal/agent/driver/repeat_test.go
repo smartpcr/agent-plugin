@@ -252,7 +252,7 @@ func TestRepeatGuardFailsClosed(t *testing.T) {
 			t.Fatalf("%d tool results, want none: the turn stops before a step", n)
 		}
 	})
-	t.Run("a reminder-only guard lets the call run", func(t *testing.T) {
+	t.Run("a reminder-only guard lets the call run and says it was not counted", func(t *testing.T) {
 		root, svc := setup(t)
 		must(svc.Register(root, tool("echo")))
 		var r *rig
@@ -263,6 +263,9 @@ func TestRepeatGuardFailsClosed(t *testing.T) {
 		r.idle()
 		if results := ofType(r.events(), "tool/result"); len(results) != 1 || decode[event.ToolResultPayload](t, results[0]).IsError {
 			t.Fatalf("results %v, want the call run", results)
+		}
+		if raw := ofType(r.events(), "tool/result")[0].Raw(); !strings.Contains(raw, repeat.Unavailable) || !strings.Contains(raw, "not counted") {
+			t.Fatalf("result %s, want the uncounted call reported", raw)
 		}
 	})
 }
