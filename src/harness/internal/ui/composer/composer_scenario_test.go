@@ -24,8 +24,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
@@ -138,7 +136,7 @@ func registry(t *testing.T) *keys.Registry {
 // each post's fields and answers 303 to the session page.
 func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) {
 	bg := context.Background()
-	root := testkit.Tree(t)
+	root := scenario.Tree(t)
 	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -251,16 +249,9 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 // draft's request id and the revision its last save stored. An edit left in
 // flight by a reload is restored; Ctrl+Enter (composer.send) also sends.
 func TestComposerIslandInABrowser(t *testing.T) {
-	browser.Require(t)
 	store := composer.NewMemory()
 	srv, n := composerPage(t, store)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = b.Close() }()
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
 	ready := func() {
 		t.Helper()
 		if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
@@ -269,7 +260,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	}
 	value := func() string {
 		t.Helper()
-		v, err := browser.Eval[string](b, `document.querySelector('#composer-text').value`)
+		v, err := scenario.Eval[string](b, `document.querySelector('#composer-text').value`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -319,7 +310,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	n.mu.Unlock()
 	n.slowSave.Store(true)
 	before := n.saves.Load()
-	if _, err := browser.Eval[bool](b, `(() => { const t = document.querySelector('#composer-text'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true; })()`); err != nil {
+	if _, err := scenario.Eval[bool](b, `(() => { const t = document.querySelector('#composer-text'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true; })()`); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.SendKeys("#composer-text", " first"); err != nil {
@@ -342,12 +333,12 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if s, err := b.Text(".composer-strip"); err == nil && s != "" {
 		t.Fatalf("the composer shows %q after restoring its own edit, want no conflict", s)
 	}
-	if _, err := browser.Eval[bool](b, `(() => { const t = document.querySelector('#composer-text'); t.value = 'unsent words'; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`); err != nil {
+	if _, err := scenario.Eval[bool](b, `(() => { const t = document.querySelector('#composer-text'); t.value = 'unsent words'; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`); err != nil {
 		t.Fatal(err)
 	}
 	stored("unsent words")
 
-	composing, err := browser.Eval[bool](b, `(() => {
+	composing, err := scenario.Eval[bool](b, `(() => {
 		const t = document.querySelector('#composer-text');
 		t.focus();
 		t.setSelectionRange(t.value.length, t.value.length);
@@ -361,7 +352,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 		t.Fatalf("Enter while composing: not cancelled = %v, %d posts; want it left to the input method", composing, len(n.sent()))
 	}
 	for _, chord := range []string{`{ key: 'Enter', shiftKey: true }`, `{ key: 'j', ctrlKey: true }`} {
-		if _, err := browser.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', Object.assign(`+chord+`, { bubbles: true, cancelable: true })))`); err != nil {
+		if _, err := scenario.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', Object.assign(`+chord+`, { bubbles: true, cancelable: true })))`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -396,7 +387,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	// ui.keys' own composer.send (Ctrl+Enter) sends too, on the page the send
 	// redirected to.
 	ready()
-	if _, err := browser.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`); err != nil {
+	if _, err := scenario.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`); err != nil {
 		t.Fatal(err)
 	}
 	within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) >= 2 })

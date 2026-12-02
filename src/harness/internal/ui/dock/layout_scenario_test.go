@@ -4,7 +4,6 @@ package dock_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"html"
 	"math"
@@ -17,7 +16,7 @@ import (
 
 	"github.com/chromedp/chromedp/kb"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock"
@@ -125,21 +124,12 @@ func frameServer(t *testing.T, states map[string]dock.State) *httptest.Server {
 	return srv
 }
 
-func openBrowser(t *testing.T, srv *httptest.Server) *browser.Browser {
+func openBrowser(t *testing.T, srv *httptest.Server) *scenario.Browser {
 	t.Helper()
-	browser.Require(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
-	b, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 3*time.Minute)
 	t.Cleanup(func() {
 		if errs := b.Evidence().ConsoleErrors; len(errs) != 0 {
 			t.Errorf("console errors: %q", errs)
-		}
-		if err := b.Close(); err != nil {
-			t.Error(err)
 		}
 	})
 	if err := b.Navigate(srv.URL + "/"); err != nil {
@@ -150,7 +140,7 @@ func openBrowser(t *testing.T, srv *httptest.Server) *browser.Browser {
 
 // load puts the frame page for state name in an iframe w pixels wide, the
 // navigation targeted when the drawer is open, and waits for k-dock with js.
-func load(t *testing.T, b *browser.Browser, w int, name string, s dock.State, js bool) {
+func load(t *testing.T, b *scenario.Browser, w int, name string, s dock.State, js bool) {
 	t.Helper()
 	q := url.Values{"s": {name}}
 	if js {
@@ -163,10 +153,10 @@ func load(t *testing.T, b *browser.Browser, w int, name string, s dock.State, js
 	loadQuery(t, b, w, q, hash, js)
 }
 
-func loadQuery(t *testing.T, b *browser.Browser, w int, q url.Values, hash string, js bool) {
+func loadQuery(t *testing.T, b *scenario.Browser, w int, q url.Values, hash string, js bool) {
 	t.Helper()
 	name := q.Get("s")
-	if _, err := browser.Eval[bool](b, fmt.Sprintf(`(async () => {
+	if _, err := scenario.Eval[bool](b, fmt.Sprintf(`(async () => {
   const f = document.createElement('iframe');
   f.style.cssText = 'border:0;display:block;width:%dpx;height:600px';
   const loaded = new Promise((r) => { f.onload = r; });
@@ -184,7 +174,7 @@ func loadQuery(t *testing.T, b *browser.Browser, w int, q url.Values, hash strin
 }
 
 // measure is the frame's regions as the browser drew them.
-func measure(t *testing.T, b *browser.Browser) drawn {
+func measure(t *testing.T, b *scenario.Browser) drawn {
 	t.Helper()
 	return inFrame[drawn](t, b, `(() => {
   const one = (id) => {
@@ -197,9 +187,9 @@ func measure(t *testing.T, b *browser.Browser) drawn {
 }
 
 // inFrame evaluates expr in the iframe's window w and document d.
-func inFrame[T any](t *testing.T, b *browser.Browser, expr string) T {
+func inFrame[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	got, err := browser.Eval[T](b, `(() => { const f = document.querySelector('iframe'); const w = f.contentWindow, d = f.contentDocument; return `+expr+`; })()`)
+	got, err := scenario.Eval[T](b, `(() => { const f = document.querySelector('iframe'); const w = f.contentWindow, d = f.contentDocument; return `+expr+`; })()`)
 	if err != nil {
 		t.Fatalf("eval %s: %v", expr, err)
 	}
