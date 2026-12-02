@@ -718,20 +718,41 @@ func skfStubPIDs(file string) ([]int, error) {
 	return pids, nil
 }
 
-// skfRunning reports whether process pid still exists. Windows opens no handle
-// to a process that has exited and been waited for; elsewhere signal 0 reaches
-// only a process that exists.
+// skfRunning reports whether process pid is still running. On Windows a
+// handle opens even to a process that has exited while another handle to it
+// is held, so success of os.FindProcess proves nothing: the handle it opens
+// carries SYNCHRONIZE, and Process.Wait waits on it (WaitForSingleObject) and
+// returns at once for an exited process. The process counts as running only
+// when that wait has not returned within skfExitGrace. Elsewhere signal 0
+// reaches only a process that exists. Neither check can tell a reused PID
+// from the original process.
 func skfRunning(pid int) bool {
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return false
 	}
-	defer p.Release()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS != "windows" {
+		defer p.Release()
+		return p.Signal(syscall.Signal(0)) == nil
+	}
+	// Wait releases the handle itself when it returns; a running process
+	// keeps the goroutine until it exits, which the test's cleanup brings about.
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		_, _ = p.Wait()
+	}()
+	select {
+	case <-exited:
+		return false
+	case <-time.After(skfExitGrace):
 		return true
 	}
-	return p.Signal(syscall.Signal(0)) == nil
 }
+
+// skfExitGrace bounds how long skfRunning waits on a Windows process handle;
+// an exited process signals its handle immediately.
+const skfExitGrace = 250 * time.Millisecond
 
 func (s *skfState) servingStub() error {
 	mod, err := skfModuleRoot()
