@@ -308,6 +308,66 @@ CREATE TABLE IF NOT EXISTS search_docs (
 ) STRICT;
 CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (text_prepared, tokenize = 'unicode61 remove_diacritics 2');
 `,
+	// 12: the two schedule tables of docs/harness/areas/jobs-schedule-goal-plan.md
+	// §6.2 (DH-D-JOBS-4, DH-ADR-JOBS-5), written through internal/delegate/schedule:
+	// one row per schedule with its revision and its per-occurrence claim
+	// (DH-ADR-JOBS-7), and its bounded delivery history, which goes with it.
+	// schedule_rev is the one revision counter of the pair, raised in every
+	// write transaction so another process notices a change. Additive: no
+	// existing row changes, and IF NOT EXISTS keeps the step idempotent on a
+	// home whose layout number was lowered by hand.
+	`
+CREATE TABLE IF NOT EXISTS schedules (
+	id               TEXT    PRIMARY KEY CHECK (id <> ''),
+	version          INTEGER NOT NULL CHECK (version >= 1),
+	title            TEXT    NOT NULL,
+	prompt           TEXT    NOT NULL,
+	timing           TEXT    NOT NULL,
+	next_at          TEXT,
+	status           TEXT    NOT NULL CHECK (status IN ('active', 'paused', 'ended', 'invalid')),
+	status_reason    TEXT    NOT NULL DEFAULT '',
+	target           TEXT    NOT NULL,
+	target_session   TEXT    NOT NULL DEFAULT '',
+	pending_session  TEXT    NOT NULL DEFAULT '',
+	creator          TEXT    NOT NULL CHECK (creator <> ''),
+	author           TEXT    NOT NULL CHECK (author IN ('human', 'model')),
+	source           TEXT    NOT NULL DEFAULT 'time',
+	expire_after     INTEGER NOT NULL DEFAULT 0 CHECK (expire_after >= 0),
+	revision         INTEGER NOT NULL CHECK (revision >= 1),
+	created_at       TEXT    NOT NULL,
+	updated_at       TEXT    NOT NULL,
+	claim_instance   TEXT    NOT NULL DEFAULT '',
+	claim_epoch      INTEGER NOT NULL DEFAULT 0 CHECK (claim_epoch >= 0),
+	claim_occurrence TEXT    NOT NULL DEFAULT '',
+	attempts         INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+	generation       INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
+	retry_at         TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS schedules_due ON schedules (status, next_at);
+CREATE INDEX IF NOT EXISTS schedules_target ON schedules (target_session);
+CREATE INDEX IF NOT EXISTS schedules_creator ON schedules (creator);
+CREATE TABLE IF NOT EXISTS schedule_deliveries (
+	schedule_id    TEXT    NOT NULL REFERENCES schedules (id) ON DELETE CASCADE,
+	occurrence     TEXT    NOT NULL,
+	message_id     TEXT    NOT NULL,
+	target_session TEXT    NOT NULL DEFAULT '',
+	state          TEXT    NOT NULL CHECK (state IN ('enqueued', 'ran', 'discarded', 'skipped', 'failed')),
+	turn           INTEGER NOT NULL DEFAULT 0,
+	turn_start_seq INTEGER NOT NULL DEFAULT 0,
+	cause          TEXT    NOT NULL DEFAULT '',
+	waiting        TEXT    NOT NULL DEFAULT '',
+	missed         INTEGER NOT NULL DEFAULT 0 CHECK (missed >= 0),
+	late_by        INTEGER NOT NULL DEFAULT 0 CHECK (late_by >= 0),
+	delivered_at   TEXT    NOT NULL,
+	prompt         TEXT    NOT NULL DEFAULT '',
+	PRIMARY KEY (schedule_id, occurrence, message_id)
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS schedule_deliveries_message ON schedule_deliveries (message_id);
+CREATE TABLE IF NOT EXISTS schedule_rev (
+	id       INTEGER PRIMARY KEY CHECK (id = 1),
+	revision INTEGER NOT NULL CHECK (revision >= 0)
+) STRICT;
+`,
 }
 
 // layoutSearch is the layout that adds search_docs and event_fts.
