@@ -1113,7 +1113,7 @@ func skfTreeAt(root, commit string) (string, error) {
 		return "", err
 	}
 	zipPath := filepath.Join(dir, "tree.zip")
-	out, code, err := skfGit(root, "archive", "--format=zip", "-o", zipPath, commit, "src/go", "src/sdk", "src/harness")
+	out, code, err := skfGit(root, "-c", "core.autocrlf=false", "archive", "--format=zip", "-o", zipPath, commit, "src/go", "src/sdk", "src/harness")
 	if err != nil {
 		return "", err
 	}
@@ -1191,23 +1191,84 @@ func (s *skfState) exceptionsBeforeFromBase() error {
 	if err != nil {
 		return err
 	}
-	if s.before, err = skfProbe(root, tree); err != nil {
+	base, err := skfProbe(root, tree)
+	if err != nil {
 		return err
 	}
-	if !skfLedgerRe.MatchString(s.before) {
-		return fmt.Errorf("the probe at the stage base printed %q, not an exceptions: line", s.before)
+	if !skfLedgerRe.MatchString(base) {
+		return fmt.Errorf("the probe at the stage base printed %q, not an exceptions: line", base)
 	}
-	if n := skfBucket(s.before, "scenarioimport"); n != 41 {
-		return fmt.Errorf("exceptionsBefore %q has scenarioimport %d, want 41", s.before, n)
+	if n := skfBucket(base, "scenarioimport"); n != 41 {
+		return fmt.Errorf("the stage base line %q has scenarioimport %d, want 41", base, n)
 	}
 	golden, err := os.ReadFile(skfGoldenBaseline)
 	if err != nil {
 		return err
 	}
-	if g := strings.TrimRight(string(golden), "\r\n"); g != s.before {
-		return fmt.Errorf("exceptionsBefore %q differs from the committed golden %q", s.before, g)
+	if g := strings.TrimRight(string(golden), "\r\n"); g != base {
+		return fmt.Errorf("the stage base line %q differs from the committed golden %q", base, g)
+	}
+	// Pin 2: Forge merges current main into the branch, so main's own
+	// directives may arrive after the stage base. exceptionsBefore is therefore
+	// the ledger of the main Forge merged in last, with the stage's diff
+	// reversed: everything on the branch except this stage.
+	if s.before, err = skfMainWithoutStage(root, impl); err != nil {
+		return err
+	}
+	if s.before == "" {
+		s.before = base
+	}
+	if !skfLedgerRe.MatchString(s.before) {
+		return fmt.Errorf("the probe of main without the stage printed %q, not an exceptions: line", s.before)
+	}
+	if n := skfBucket(s.before, "scenarioimport"); n != 41 {
+		return fmt.Errorf("exceptionsBefore %q has scenarioimport %d, want 41", s.before, n)
 	}
 	return nil
+}
+
+// skfMainWithoutStage probes the main commit Forge last merged into HEAD after
+// the stage's impl commit, with that impl commit's diff reverse-applied when
+// main contains it. It returns "" when no such merge exists (the branch still
+// sits on the stage base).
+func skfMainWithoutStage(root, impl string) (string, error) {
+	out, code, err := skfGit(root, "rev-list", "--first-parent", "--merges", "-n1", impl+"..HEAD")
+	if err != nil {
+		return "", err
+	}
+	merge := strings.TrimSpace(out)
+	if code != 0 {
+		return "", fmt.Errorf("git rev-list exited %d: %s", code, out)
+	}
+	if merge == "" {
+		return "", nil
+	}
+	tip := merge + "^2"
+	tree, err := skfTreeAt(root, tip)
+	if err != nil {
+		return "", err
+	}
+	if _, code, err := skfGit(root, "merge-base", "--is-ancestor", impl, tip); err != nil {
+		return "", err
+	} else if code == 0 {
+		patch, code, err := skfGit(root, "-c", "core.autocrlf=false", "diff", "--binary", impl+"^1", impl, "--", "src/go", "src/sdk", "src/harness")
+		if err != nil {
+			return "", err
+		}
+		if code != 0 {
+			return "", fmt.Errorf("git diff of the stage exited %d: %s", code, patch)
+		}
+		p := filepath.Join(filepath.Dir(tree), "stage.diff")
+		if err := os.WriteFile(p, []byte(patch), 0o644); err != nil {
+			return "", err
+		}
+		if out, code, err := skfGit(tree, "apply", "-R", "--whitespace=nowarn", p); err != nil {
+			return "", err
+		} else if code != 0 {
+			return "", fmt.Errorf("reverting the stage's diff on main %s exited %d: %s", tip, code, out)
+		}
+	}
+	return skfProbe(root, tree)
 }
 
 // gatePrintsOnStageHead takes the exceptions: line the gate itself printed on
@@ -1232,14 +1293,25 @@ func (s *skfState) lineIdenticalToBefore() error {
 	return nil
 }
 
-// addedDirectives lists the lint:ignore directives the stage's own commit adds,
-// so a ledger mismatch names the code to fix.
+// addedDirectives lists the lint:ignore directives the branch head carries over
+// the stage base in the files the stage's impl commit touched, so a ledger
+// mismatch names the code to fix.
 func (s *skfState) addedDirectives() string {
 	impl, err := skfImplCommit(s.root)
 	if err != nil {
 		return err.Error()
 	}
-	out, _, err := skfGit(s.root, "diff", "-U0", impl+"^1", impl, "--", "src")
+	names, _, err := skfGit(s.root, "diff", "--name-only", impl+"^1", impl, "--", "src")
+	if err != nil {
+		return err.Error()
+	}
+	args := []string{"diff", "-U0", impl + "^1", "HEAD", "--"}
+	for _, n := range strings.Split(names, "\n") {
+		if n = strings.TrimSpace(n); n != "" {
+			args = append(args, n)
+		}
+	}
+	out, _, err := skfGit(s.root, args...)
 	if err != nil {
 		return err.Error()
 	}
@@ -1319,7 +1391,7 @@ func InitializeScenario_scenario_file_repair_scenario_kit_facade_and_r1_r2_files
 	ctx.Step(`^go test -race -tags=replay,scenario,bench -run '\^\$' runs on internal/testkit/scenarios, internal/ui/nav and internal/ui/assets$`, s.scenarioCompileProof)
 	ctx.Step(`^every package builds and links with no import cycle$`, s.buildsAndLinks)
 
-	ctx.Step(`^exceptionsBefore with scenarioimport 41 from the stage base, equal to the committed golden$`, s.exceptionsBeforeFromBase)
+	ctx.Step(`^exceptionsBefore with scenarioimport 41: the stage base equals the committed golden, and the main Forge merged in is probed without the stage's diff$`, s.exceptionsBeforeFromBase)
 	ctx.Step(`^the gate prints exceptions: on the stage head$`, s.gatePrintsOnStageHead)
 	ctx.Step(`^the whole line is identical to exceptionsBefore$`, s.lineIdenticalToBefore)
 	ctx.Step(`^the gate's own exceptions: line on the branch head keeps scenarioimport 41 and matches the C2 probe$`, s.branchHeadKeeps41AndMatchesProbe)

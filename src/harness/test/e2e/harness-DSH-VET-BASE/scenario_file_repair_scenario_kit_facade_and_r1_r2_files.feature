@@ -48,7 +48,7 @@ Feature: Scenario kit facade and R1 R2 files
     Then every package builds and links with no import cycle
 
   Scenario: no scenarioimport directive added
-    Given exceptionsBefore with scenarioimport 41 from the stage base, equal to the committed golden
+    Given exceptionsBefore with scenarioimport 41: the stage base equals the committed golden, and the main Forge merged in is probed without the stage's diff
     When the gate prints exceptions: on the stage head
     Then the whole line is identical to exceptionsBefore
     And the gate's own exceptions: line on the branch head keeps scenarioimport 41 and matches the C2 probe
