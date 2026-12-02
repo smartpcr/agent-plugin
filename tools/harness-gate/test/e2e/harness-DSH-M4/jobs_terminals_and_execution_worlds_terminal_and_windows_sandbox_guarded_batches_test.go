@@ -778,6 +778,7 @@ type twWorld struct {
 	rootState           map[string]string
 	admitted            map[guarded.Lane]twAdmitted
 	bounded             bool
+	tests               map[string]string // batch ID -> scenario test name scanned on the scratch commit
 	// 27.9
 	b9                  guarded.Batch
 	dsh, home           string
@@ -1300,12 +1301,14 @@ func (w *twWorld) givenAdmittedScratch(bounded bool) error {
 		return fmt.Errorf("the scan still refuses the scratch tree after renaming %v: %w", renamed, err)
 	}
 	var dir, pkg string
+	w.tests = map[string]string{}
 	for _, id := range w.batch.IDs {
 		i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id })
 		if i < 0 {
 			return fmt.Errorf("%s has no scenario test on HEAD", id)
 		}
 		s := scenarios[i]
+		w.tests[id] = s.Test
 		file := filepath.Join(wt, filepath.FromSlash(s.File))
 		if dir == "" {
 			dir = filepath.Dir(file)
@@ -1551,12 +1554,6 @@ func twScratchListing(out, when string) []string {
 	return l
 }
 
-// twTests maps the batch's IDs to their scenario test names on the scratch commit.
-var twTests = map[string]string{
-	"DH-E-FS-4": "TestTurnChangesLeaveTheRepositoryUntouched", "DH-E-CLI-1": "TestOneLaunchCommandAcrossStops",
-	"DH-E-CLI-2": "TestHeadlessRunOnRealModel", "DH-E-VIEW-2": "TestViewsAfterKillEqualARefold",
-}
-
 // twTestSection is test's part of the runner's go test -v output: from its
 // === RUN line to its --- PASS or --- FAIL line (the scenarios run one at a
 // time, -p 1, none parallel).
@@ -1658,10 +1655,10 @@ func (w *twWorld) laneRecords(lane guarded.Lane, a twAdmitted, results map[strin
 		if r != "passed" {
 			verdict = "--- FAIL: "
 		}
-		if !strings.Contains(a.out, verdict+twTests[id]+" ") {
-			fail("no %q", verdict+twTests[id])
+		if !strings.Contains(a.out, verdict+w.tests[id]+" ") {
+			fail("no %q", verdict+w.tests[id])
 		}
-		for _, e := range twPreserved(twTestSection(a.out, twTests[id]), id, r == "passed", w.bounded) {
+		for _, e := range twPreserved(twTestSection(a.out, w.tests[id]), id, r == "passed", w.bounded) {
 			fail("%v", e)
 		}
 		if mac := fmt.Sprintf("row: | %s | macOS | guarded | required |  |  | not run (macos-return-stage) | |", id); !strings.Contains(a.out, mac) {
@@ -1707,7 +1704,7 @@ func (w *twWorld) eachLaneRecords(want string) error {
 		}
 		errs = append(errs, w.laneRecords(lane, a, results)...)
 		fmt.Printf("    [harness-gate guarded --lane %s --batch %s on %.7s: PASSED all 6 gates; %d %q rows; scratch listing %v before and after; checkout clean; %s: %q]\n",
-			lane, w.batch.Step, a.sha, len(w.batch.IDs), want, twScratchListing(a.out, "after"), w.batch.IDs[0], twGitSame.FindString(twTestSection(a.out, twTests[w.batch.IDs[0]])))
+			lane, w.batch.Step, a.sha, len(w.batch.IDs), want, twScratchListing(a.out, "after"), w.batch.IDs[0], twGitSame.FindString(twTestSection(a.out, w.tests[w.batch.IDs[0]])))
 	}
 	if st, err := twRepoState(root); err != nil {
 		errs = append(errs, fmt.Errorf("list the user's repository after the batch: %w", err))
