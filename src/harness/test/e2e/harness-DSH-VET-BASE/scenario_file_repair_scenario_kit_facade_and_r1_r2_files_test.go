@@ -231,7 +231,7 @@ func skfGate() *skfGateRun {
 				if i := strings.Index(file, "src/harness/"); i >= 0 {
 					file = file[i+len("src/harness/"):]
 				}
-				step.findings = append(step.findings, skfFinding{file: file, line: f.line, msg: f.msg})
+				step.findings = append(step.findings, skfFinding{file: file, line: f.line, msg: strings.TrimSpace(f.msg)})
 			}
 			r.steps = append(r.steps, step)
 		}
@@ -455,6 +455,127 @@ func (s *skfState) noS6Finding() error {
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("QG-4/QG-5/DH-D-UTIL-8 findings remain in the S6 slice:\n%s", strings.Join(bad, "\n"))
+	}
+	return nil
+}
+
+var skfVetLineRe = regexp.MustCompile(`^(.+?\.go):(\d+):(\d+): (.*)$`)
+
+// skfStagePackages are the src/harness package dirs the stage commit changed,
+// minus testdata trees, which the gate's ./... never vets.
+func skfStagePackages(root, impl string) ([]string, error) {
+	out, code, err := skfGit(root, "diff", "--name-only", impl+"^1", impl, "--", "src/harness")
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("git diff --name-only exited %d: %s", code, out)
+	}
+	var pkgs []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		l = strings.TrimSpace(l)
+		if !strings.HasSuffix(l, ".go") || strings.Contains(l, "/testdata/") {
+			continue
+		}
+		if d := path.Dir(strings.TrimPrefix(l, "src/harness/")); !slices.Contains(pkgs, d) {
+			pkgs = append(pkgs, d)
+		}
+	}
+	slices.Sort(pkgs)
+	return pkgs, nil
+}
+
+// skfBaseFindings runs the gate's vettool over pkgs of the module at mod and
+// counts its findings by "file: message", file relative to src/harness. Any
+// output line that is neither a finding nor a package header means vet could not
+// judge the packages, which is an error rather than an empty base.
+func skfBaseFindings(mod, hg, tags string, pkgs []string) (map[string]int, error) {
+	args := []string{"vet", tags, "-vettool=" + hg}
+	for _, p := range pkgs {
+		args = append(args, "./"+p)
+	}
+	out, _, err := skfGo(mod, skfEnv("HARNESS_GATE_VETTOOL=1"), args...)
+	if err != nil {
+		return nil, err
+	}
+	base := map[string]int{}
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "# ") {
+			continue
+		}
+		m := skfVetLineRe.FindStringSubmatch(l)
+		if m == nil {
+			return nil, fmt.Errorf("go vet %s on the stage base printed %q, not a finding:\n%s", tags, l, out)
+		}
+		file := filepath.ToSlash(m[1])
+		if i := strings.Index(file, "src/harness/"); i >= 0 {
+			file = file[i+len("src/harness/"):]
+		}
+		base[file+": "+m[4]]++
+	}
+	return base, nil
+}
+
+// noFindingAddedElsewhere runs the gate's vettool over the packages the stage
+// changed on the stage base and compares it with the gate's own head run: no file
+// outside the S6 slice may carry a finding (file and message, any rule) the base
+// did not.
+func (s *skfState) noFindingAddedElsewhere() error {
+	impl, err := skfImplCommit(s.root)
+	if err != nil {
+		return err
+	}
+	pkgs, err := skfStagePackages(s.root, impl)
+	if err != nil {
+		return err
+	}
+	if len(pkgs) == 0 {
+		return errors.New("the stage commit changed no src/harness package")
+	}
+	inPkgs := func(file string) bool { return slices.Contains(pkgs, path.Dir(file)) }
+	hg := filepath.Join(skfTmp, "hg.exe")
+	if out, code, err := skfGo(s.root, skfEnv(), "-C", filepath.Join(s.root, "tools", "harness-gate"), "build", "-o", hg, "."); err != nil || code != 0 {
+		return fmt.Errorf("building hg.exe from tools/harness-gate (exit %d, %v):\n%s", code, err, out)
+	}
+	tree, err := skfTreeAt(s.root, impl+"^1")
+	if err != nil {
+		return err
+	}
+	mod := filepath.Join(tree, "src", "harness")
+	var bad []string
+	for _, tags := range []string{"-tags=", "-tags=replay,scenario,bench", "-tags=e2e"} {
+		base, err := skfBaseFindings(mod, hg, tags, pkgs)
+		if err != nil {
+			return err
+		}
+		baseN := 0
+		for _, n := range base {
+			baseN += n
+		}
+		var step *skfVetStep
+		for i := range s.gate.steps {
+			if st := &s.gate.steps[i]; st.module == "src/harness" && st.vettool && st.tags == tags {
+				step = st
+			}
+		}
+		if step == nil {
+			return fmt.Errorf("the gate has no src/harness vettool run for %s", tags)
+		}
+		for _, f := range step.findings {
+			if !inPkgs(f.file) || skfInS6(f.file) {
+				continue
+			}
+			k := f.file + ": " + f.msg
+			if base[k] > 0 {
+				base[k]--
+				continue
+			}
+			bad = append(bad, fmt.Sprintf("src/harness/%s:%d (%s; %d base findings): %q", f.file, f.line, tags, baseN, f.msg))
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("the stage adds vettool findings outside the S6 slice in %v:\n%s", pkgs, strings.Join(bad, "\n"))
 	}
 	return nil
 }
@@ -845,7 +966,7 @@ func (s *skfState) inPackageTablePasses() error {
 	if err != nil {
 		return err
 	}
-	s.inPkgOut, s.inPkgCode, err = skfGo(mod, skfEnv("CGO_ENABLED=1"), "test", "-race", "-count=1", "-tags=testhook,e2e", "-run", "Human2Classify", "-v", "./internal/testkit/scenariodriver/")
+	s.inPkgOut, s.inPkgCode, err = skfGo(mod, skfEnv("CGO_ENABLED=1"), "test", "-race", "-tags=testhook,e2e", "-run", "Human2Classify", "-v", "./internal/testkit/scenariodriver/")
 	if err != nil {
 		return err
 	}
@@ -1089,17 +1210,18 @@ func (s *skfState) exceptionsBeforeFromBase() error {
 	return nil
 }
 
+// gatePrintsOnStageHead takes the exceptions: line the gate itself printed on
+// the branch head (the worktree as Forge prepared it), not a probe of an archive.
 func (s *skfState) gatePrintsOnStageHead() error {
-	impl, err := skfImplCommit(s.root)
-	if err != nil {
-		return err
+	g := skfGate()
+	if g.err != nil {
+		return g.err
 	}
-	tree, err := skfTreeAt(s.root, impl)
-	if err != nil {
-		return err
+	if !skfLedgerRe.MatchString(g.exceptions) {
+		return fmt.Errorf("the gate printed no exceptions: line on the branch head (got %q):\n%s", g.exceptions, g.output)
 	}
-	s.head, err = skfProbe(s.root, tree)
-	return err
+	s.head = g.exceptions
+	return nil
 }
 
 func (s *skfState) lineIdenticalToBefore() error {
@@ -1168,6 +1290,7 @@ func InitializeScenario_scenario_file_repair_scenario_kit_facade_and_r1_r2_files
 	ctx.Step(`^the 18 vet runs execute from src/go, src/sdk and src/harness$`, s.eighteenVetRuns)
 	ctx.Step(`^all 9 standard runs exit 0$`, s.nineStandardRunsPass)
 	ctx.Step(`^no vettool run reports a QG-4, QG-5 or DH-D-UTIL-8 finding in the S6 slice, including human_grant_rig_test\.go$`, s.noS6Finding)
+	ctx.Step(`^no vettool finding is added outside the S6 slice in any package the stage changed$`, s.noFindingAddedElsewhere)
 
 	ctx.Step(`^a fact that becomes true on its third poll$`, s.factOnThirdPoll)
 	ctx.Step(`^scenario\.Until\(t, within, fact\) runs$`, s.untilRuns)

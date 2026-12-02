@@ -13,6 +13,7 @@ Feature: Scenario kit facade and R1 R2 files
     When the 18 vet runs execute from src/go, src/sdk and src/harness
     Then all 9 standard runs exit 0
     And no vettool run reports a QG-4, QG-5 or DH-D-UTIL-8 finding in the S6 slice, including human_grant_rig_test.go
+    And no vettool finding is added outside the S6 slice in any package the stage changed
 
   Scenario: Until succeeds when the fact holds
     Given a fact that becomes true on its third poll
