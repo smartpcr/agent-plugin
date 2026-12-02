@@ -72,7 +72,10 @@ func (b *restrictedBackend) Prefix(Host, sandbox.Policy, string) ([]string, erro
 // The session scratch is the harness's own and is granted without asking; any
 // other root must already have been granted with its owner's consent (`dsh
 // sandbox prepare`): there is nobody to ask here, so a first grant is refused
-// (sandbox/consent-denied) and no access list is changed.
+// (sandbox/consent-denied) and no access list is changed. The tool endpoint's
+// directory is the harness's own too: it is granted without asking, with
+// winacl.Connect rights (connect to the socket, nothing else), so a confined
+// script can call tools back.
 func (b *restrictedBackend) Token(ctx context.Context, _ Host, p sandbox.Policy, _ string) (uintptr, func(), error) {
 	if !p.Network() {
 		return 0, nil, herr.New(sandbox.CodeNetworkUnenforceable,
@@ -84,10 +87,12 @@ func (b *restrictedBackend) Token(ctx context.Context, _ Host, p sandbox.Policy,
 	b.mu.Unlock()
 	var want []winacl.Root
 	var sids []string
-	if len(roots) > 0 {
+	if len(roots) > 0 || p.Endpoint() != "" {
 		if j == nil {
-			return 0, nil, herr.New(sandbox.CodeUnavailable, "no grant journal (the home database is not open); a write root cannot be granted")
+			return 0, nil, herr.New(sandbox.CodeUnavailable, "no grant journal (the home database is not open); a write root or the tool endpoint cannot be granted")
 		}
+	}
+	if len(roots) > 0 {
 		rows, err := j.Rows(ctx)
 		if err != nil {
 			return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "read the grant journal")
@@ -119,6 +124,16 @@ func (b *restrictedBackend) Token(ctx context.Context, _ Host, p sandbox.Policy,
 				"write root %s has never been granted to the sandbox and nobody can consent to changing its access list here; run `dsh sandbox prepare` for it first. Nothing was changed",
 				strings.Join(unasked, ", "))
 		}
+	}
+	if ep := p.Endpoint(); ep != "" {
+		path, err := b.acl.Canonical(ep)
+		if err != nil {
+			return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "resolve the tool endpoint "+ep)
+		}
+		want = append(want, winacl.Root{Path: path, Owner: winacl.OwnerEndpoint})
+		sids = append(sids, winacl.RootSID(path))
+	}
+	if len(want) > 0 {
 		if _, err := j.Apply(ctx, want); err != nil {
 			return 0, nil, err
 		}

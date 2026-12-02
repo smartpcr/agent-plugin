@@ -126,8 +126,9 @@ func (System) Descriptor(path string) (string, error) {
 
 // Grant adds, in one call, an inheritable allow of read, write and execute for
 // sid, an inheritable deny of delete-child on containers (deleting then needs
-// DELETE on the child itself), and the Low label.
-func (System) Grant(path, sid string) error {
+// DELETE on the child itself), and the Low label. Under Connect the allow is of
+// read and write, inherited by the files in path only, with no deny.
+func (System) Grant(path, sid, rights string) error {
 	s, err := windows.StringToSid(sid)
 	if err != nil {
 		return err
@@ -141,11 +142,20 @@ func (System) Grant(path, sid string) error {
 		return err
 	}
 	trustee := windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_UNKNOWN, TrusteeValue: windows.TrusteeValueFromSID(s)}
-	dacl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{
+	entries := []windows.EXPLICIT_ACCESS{
 		{AccessPermissions: windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE | windows.FILE_GENERIC_EXECUTE | windows.DELETE,
 			AccessMode: windows.GRANT_ACCESS, Inheritance: windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT, Trustee: trustee},
 		{AccessPermissions: fileDeleteChild, AccessMode: windows.DENY_ACCESS, Inheritance: windows.SUB_CONTAINERS_ONLY_INHERIT, Trustee: trustee},
-	}, old)
+	}
+	switch rights {
+	case Edits:
+	case Connect:
+		entries = []windows.EXPLICIT_ACCESS{{AccessPermissions: windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE,
+			AccessMode: windows.GRANT_ACCESS, Inheritance: windows.SUB_OBJECTS_ONLY_INHERIT | windows.INHERIT_ONLY, Trustee: trustee}}
+	default:
+		return fmt.Errorf("unknown grant rights %q", rights)
+	}
+	dacl, err := windows.ACLFromEntries(entries, old)
 	if err != nil {
 		return fmt.Errorf("build the access list of %s: %w", path, err)
 	}
@@ -270,6 +280,11 @@ const (
 // privilege but change-notify removed, write access restricted to sids and the
 // logon session (a write needs both the user and one of these to be allowed),
 // and Low integrity. The caller closes it.
+//
+// Everyone is a restricting SID too: .NET (pwsh, powershell) fails its
+// start-up (BCrypt) without it. It widens nothing a Low token could write: an
+// object without a label is Medium and refuses a Low writer, so Everyone only
+// reaches objects that both grant Everyone write and carry a Low label.
 func RestrictedToken(sids []string) (windows.Token, error) {
 	var cur windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(),
@@ -285,6 +300,11 @@ func RestrictedToken(sids []string) (windows.Token, error) {
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
 	}
+	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
+	if err != nil {
+		return 0, err
+	}
+	restrict = append(restrict, windows.SIDAndAttributes{Sid: everyone})
 	groups, err := cur.GetTokenGroups()
 	if err != nil {
 		return 0, err

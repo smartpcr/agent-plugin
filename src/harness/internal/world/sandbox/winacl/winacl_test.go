@@ -75,7 +75,7 @@ func (f *fakeACL) Descriptor(p string) (string, error) {
 	return d, nil
 }
 
-func (f *fakeACL) Grant(p, sid string) error {
+func (f *fakeACL) Grant(p, sid, _ string) error {
 	if f.onGrant != nil {
 		if err := f.onGrant(p); err != nil {
 			return err
@@ -393,51 +393,102 @@ func (r *revokeHook) Revoke(p, sid, original string, dropLabel bool) error {
 	return r.fakeACL.Revoke(p, sid, original, dropLabel)
 }
 
-// A start reads the descriptor it will journal as the directory's original
-// only inside the transaction that reserves its row. Had it read it before, a
-// cleanup between that read and the reservation would leave it journalling a
-// descriptor that still holds the grant the cleanup removed, and its own
-// cleanup would later restore the low label it never added. Here the cleanup
-// runs at the first moment the start reads the descriptor: the directory still
-// ends exactly as it began.
+// A start journals as a directory's original only a descriptor read in the
+// transaction that reserves its row. Read earlier, a cleanup between the read
+// and the reservation leaves it journalling a descriptor that still holds the
+// grant the cleanup removed, and its own cleanup later restores a low label
+// the directory never had. Two interleavings, each with the cleanup released
+// at the moment the start reads the descriptor: an applied row cleaned up
+// whole, and a cleanup already revoking. The start must never read the
+// original of a directory that still carries a harness grant, and the
+// directory must end exactly as it began.
 //
 //dsh:test DH-T-SANDBOX-8
 func TestGrantReadsTheOriginalUnderTheJournal(t *testing.T) {
-	dir := `C:\work\dir`
-	acl := newFake(dir)
-	pristine := acl.get(dir)
-	path := filepath.Join(t.TempDir(), "dsh.db")
-	db := openStore(t, path)
-	first, cleaner := openJournal(t, db, acl), openJournal(t, db, acl)
-	winacl.SetAlive(cleaner, func(int) bool { return false })
-	if _, err := first.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
-		t.Fatal(err)
-	}
-
-	start := openJournal(t, openStore(t, path), acl)
-	fired := false
-	acl.onDescriptor = func(p string) {
-		if p == dir && !fired {
-			fired = true
-			if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Undone) != 1 {
-				t.Errorf("cleanup between the read and the reservation = %+v, %v", rep, err)
+	for _, paused := range []bool{false, true} {
+		name := "cleanup of the applied row"
+		if paused {
+			name = "cleanup already revoking"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := `C:\work\dir`
+			acl := newFake(dir)
+			pristine := acl.get(dir)
+			path := filepath.Join(t.TempDir(), "dsh.db")
+			db := openStore(t, path)
+			if _, err := openJournal(t, db, acl).Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if _, err := start.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
-		t.Fatal(err)
-	}
-	acl.onDescriptor = nil
-	for _, g := range rows(t, start) {
-		if strings.Contains(g.Original, lowLabel) || strings.Contains(g.Original, entry(g.SID)) {
-			t.Errorf("journalled original %q holds the grant a cleanup removed", g.Original)
-		}
-	}
-	if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Left) != 0 {
-		t.Fatalf("final cleanup = %+v, %v", rep, err)
-	}
-	if got := acl.get(dir); got != pristine || len(rows(t, cleaner)) != 0 {
-		t.Errorf("after cleanup: descriptor %q, journal %+v; want %q and no rows", got, rows(t, cleaner), pristine)
+			claimed, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			pause := paused
+			cleaner := openJournal(t, db, &revokeHook{fakeACL: acl, during: func() {
+				if pause {
+					pause = false
+					close(claimed)
+					<-release
+				}
+			}})
+			winacl.SetAlive(cleaner, func(int) bool { return false })
+			clean := func() {
+				defer close(done)
+				if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Undone) != 1 {
+					t.Errorf("the racing cleanup = %+v, %v", rep, err)
+				}
+			}
+			if paused {
+				go clean()
+				<-claimed
+			}
+
+			sid := winacl.RootSID(dir)
+			reads := 0
+			acl.onDescriptor = func(p string) {
+				if p != dir {
+					return
+				}
+				reads++
+				acl.mu.Lock()
+				d := acl.desc[p]
+				acl.mu.Unlock()
+				if strings.Contains(d, entry(sid)) || strings.Contains(d, lowLabel) {
+					t.Errorf("the start read the original of %s while it held a harness grant: %s", p, d)
+				}
+				if reads == 1 {
+					if paused {
+						close(release)
+					} else {
+						go clean()
+					}
+					<-done
+				}
+			}
+			start := openJournal(t, openStore(t, path), acl)
+			_, err := start.Apply(bg, []winacl.Root{{Path: dir}})
+			acl.onDescriptor = nil
+			if paused && reads == 0 {
+				if herr.Kind(err) != sandbox.CodePreparationFailed {
+					t.Errorf("a start on a directory being revoked = %v, want %s", err, sandbox.CodePreparationFailed)
+				}
+				close(release)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if !paused && reads == 0 {
+				go clean()
+			}
+			<-done
+			for _, g := range rows(t, start) {
+				if g.Original != pristine {
+					t.Errorf("journalled original %q, want the directory's own %q", g.Original, pristine)
+				}
+			}
+			if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Left) != 0 {
+				t.Fatalf("final cleanup = %+v, %v", rep, err)
+			}
+			if got := acl.get(dir); got != pristine || len(rows(t, cleaner)) != 0 {
+				t.Errorf("after cleanup: descriptor %q, journal %+v; want %q and no rows", got, rows(t, cleaner), pristine)
+			}
+		})
 	}
 }
 

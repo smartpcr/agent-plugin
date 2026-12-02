@@ -92,7 +92,7 @@ const cliPrepareEnv = "DSH_CLI_PREPARE"
 // to be killed.
 type stallGrant struct{ winacl.System }
 
-func (stallGrant) Grant(string, string) error {
+func (stallGrant) Grant(string, string, string) error {
 	os.Stdout.WriteString("journalled\n")
 	time.Sleep(time.Hour)
 	return nil

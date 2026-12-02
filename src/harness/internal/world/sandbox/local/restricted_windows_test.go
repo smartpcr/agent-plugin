@@ -4,8 +4,10 @@ package local_test
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -123,5 +125,77 @@ func TestRestrictedTokenConfinesForReal(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Path != scratch || rows[0].Owner != winacl.OwnerScratch || rows[0].State != winacl.Applied {
 		t.Fatalf("journal = %+v; want the scratch's one applied grant", rows)
+	}
+
+	// The tool endpoint (DH-D-SANDBOX-7): a start whose policy carries the
+	// endpoint's directory connects to the socket in it under its token; one
+	// whose policy does not, cannot. The endpoint is granted, journalled as
+	// the harness's own, without asking, and may be read and connected to but
+	// not written: the socket cannot be replaced.
+	ep, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(ep, "t.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tl.Close() })
+	admitted, err := policy.WithEndpoint(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name   string
+		policy sandbox.Policy
+		argv   []string
+		want   int
+	}{
+		// The network is allowed (a token cannot deny it): 11 is the socket
+		// reached and then TCP; 10 the socket refused.
+		{"endpoint admitted", admitted, []string{exe, dialRole, sock, tl.Addr().String()}, 11},
+		{"endpoint not admitted", policy, []string{exe, dialRole, sock, tl.Addr().String()}, 10},
+		{"socket replaced", admitted, []string{exe, markerRole, filepath.Join(ep, "t.sock")}, 1},
+		{"file beside it", admitted, []string{exe, markerRole, filepath.Join(ep, "other")}, 1},
+	} {
+		l, err := s.Prepare(ctx, row.policy, row.argv)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", row.name, err)
+		}
+		p, err := start(t, l, row.argv)
+		if err != nil {
+			t.Fatalf("%s: Start: %v", row.name, err)
+		}
+		_ = p.Wait()
+		if p.ExitCode() != row.want {
+			t.Errorf("%s: exit %d, want %d", row.name, p.ExitCode(), row.want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ep, "other")); err == nil {
+		t.Errorf("the start wrote in the endpoint's directory")
+	}
+	rows, err = journal.Rows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(rows, func(g winacl.Grant) bool {
+		return g.Path == ep && g.Owner == winacl.OwnerEndpoint && g.Rights == winacl.Connect && g.State == winacl.Applied
+	}) {
+		t.Errorf("journal = %+v; want the endpoint's applied grant", rows)
 	}
 }

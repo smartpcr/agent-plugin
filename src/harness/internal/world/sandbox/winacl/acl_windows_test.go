@@ -163,7 +163,7 @@ const helperEnv = "DSH_WINACL_PREPARE"
 // stall is System with the grant replaced by a report and a wait to be killed.
 type stall struct{ winacl.System }
 
-func (stall) Grant(string, string) error {
+func (stall) Grant(string, string, string) error {
 	os.Stdout.WriteString("journalled\n")
 	time.Sleep(time.Hour)
 	return nil

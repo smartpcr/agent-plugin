@@ -40,6 +40,12 @@ const Namespace = "sandbox.acl-grants"
 // the Low mandatory label.
 const Edits = "allow-write,deny-delete-child,low-label"
 
+// Connect is the grant of the tool endpoint's directory (DH-D-SANDBOX-7): an
+// allow of read and write inherited by the files in it only (connecting to a
+// Unix socket needs write on its file) and the Low label. The directory itself
+// gets nothing: a start cannot add, delete or replace a file in it.
+const Connect = "allow-write-files,low-label"
+
 // State is a journal row's state.
 type State string
 
@@ -78,7 +84,7 @@ type Grant struct {
 	Identity string `json:"identity"`
 	// SID is the root's capability identifier.
 	SID string `json:"sid"`
-	// Rights names the edits made (Edits).
+	// Rights names the edits made (Edits, or Connect for the endpoint).
 	Rights string `json:"rights"`
 	// Original is the descriptor before the change (SDDL of the access list
 	// and the label); restoring it undoes the grant exactly.
@@ -111,8 +117,9 @@ type ACL interface {
 	Identity(path string) (string, error)
 	// Descriptor is the directory's descriptor as text.
 	Descriptor(path string) (string, error)
-	// Grant makes the three edits for sid on path in one call.
-	Grant(path, sid string) error
+	// Grant makes the edits rights names (Edits or Connect) for sid on path in
+	// one call.
+	Grant(path, sid, rights string) error
 	// Revoke removes only what Grant added for sid: its explicit entries and,
 	// when dropLabel is set, the Low label, which is replaced by the label
 	// original had (none, Medium, ...). Entries added by anyone else since stay. original is the
@@ -223,7 +230,11 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	if err != nil {
 		return Grant{}, false, err
 	}
-	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: Edits, State: Intent, Owner: r.Owner, At: j.now().UTC(), Holder: j.holder}
+	rights := Edits
+	if r.Owner == OwnerEndpoint {
+		rights = Connect
+	}
+	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: rights, State: Intent, Owner: r.Owner, At: j.now().UTC(), Holder: j.holder}
 	reuse := false
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
 		var seq int64
@@ -261,7 +272,7 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	if err != nil || reuse {
 		return Grant{}, false, err
 	}
-	if err := j.acl.Grant(r.Path, sid); err != nil {
+	if err := j.acl.Grant(r.Path, sid, rights); err != nil {
 		return g, true, err
 	}
 	intent := g
