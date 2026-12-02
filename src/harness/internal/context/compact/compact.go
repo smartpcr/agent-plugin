@@ -39,6 +39,8 @@ const (
 	OutcomeFailed    = "failed"
 	OutcomeCancelled = "cancelled"
 	OutcomeChanged   = "changed"
+	// OutcomeInterrupted closes a bracket a dead host left open, on resume.
+	OutcomeInterrupted = "interrupted"
 )
 
 // The reasons a compaction fails with.

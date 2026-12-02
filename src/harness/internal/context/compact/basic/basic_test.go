@@ -115,6 +115,8 @@ type rig struct {
 	sess  session.Handle
 	inbox *agent.Inbox
 	drv   *driver.Driver
+	model *agent.Model
+	tab   scope.Table
 	sent  *recorder
 	turns int
 }
@@ -173,13 +175,13 @@ func newRigWith(t *testing.T, st store.Store, tweak func(*basic.Options), turns 
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, root: root, sess: sess, sent: &recorder{Models: rt}}
+	r := &rig{t: t, root: root, sess: sess, tab: tab, sent: &recorder{Models: rt}}
 	r.inbox = must(agent.OpenInbox(bg, sess))
-	mod := must(agent.OpenModel(bg, sess, agent.ModelOptions{Initial: agent.ModelSelection{Route: route}}))
+	r.model = must(agent.OpenModel(bg, sess, agent.ModelOptions{Initial: agent.ModelSelection{Route: route}}))
 	ps := must(prompt.New(root, tab, prompt.Config{}))
 	r.drv = must(driver.Start(driver.Options{
 		Context: root, Agent: stubAgent{ref: agent.Ref{Session: session.ID(sessID), Incarnation: 1}},
-		Session: sess, Inbox: r.inbox, Model: mod, Models: r.sent, Tools: svc, Prompt: ps,
+		Session: sess, Inbox: r.inbox, Model: r.model, Models: r.sent, Tools: svc, Prompt: ps,
 	}))
 	t.Cleanup(r.close)
 	return r

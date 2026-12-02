@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest"
@@ -139,5 +140,91 @@ func TestIndexIsBounded(t *testing.T) {
 	cancel()
 	if _, err := fileref.Build(ctx, m, abs("/w"), cfg); err == nil {
 		t.Fatal("cancelled build succeeded")
+	}
+}
+
+func write(t *testing.T, m *fstest.MemFS, name, content string) {
+	t.Helper()
+	if _, err := m.Write(context.Background(), fs.Ref{Path: abs("/w/" + name)}, []byte(content), fs.NoGuard, sandboxtest.Policy(sandbox.DangerFullAccess)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DH-T-CONTEXT-9 (DH-ADR-CONTEXT-9): candidates honour the ignore files of
+// each walked directory, for it and below: globs, a trailing slash for
+// directories, a leading slash anchoring to the file's directory, and !
+// re-including. An ignored directory is not walked.
+//
+//dsh:test DH-T-CONTEXT-9
+func TestIndexHonoursIgnoreFiles(t *testing.T) {
+	m := seed(t, "a.log", "keep.log", "out/x.go", "root-only.txt", "sub/root-only.txt", "sub/secret/k.go", "sub/z.go", "sub/deep/b.tmp")
+	write(t, m, ".gitignore", "# build output\n*.log\nout/\n!keep.log\n/root-only.txt\r\n")
+	write(t, m, "sub/.ignore", "secret/\n**/*.tmp\n")
+	ix, err := fileref.Build(context.Background(), m, abs("/w"), fileref.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := ix.List("")
+	want := []string{".gitignore", "keep.log", "sub/", "sub/.ignore", "sub/deep/", "sub/root-only.txt", "sub/z.go"}
+	if !slices.Equal(paths(all), want) {
+		t.Fatalf("List() = %v, want %v", paths(all), want)
+	}
+}
+
+// DH-T-CONTEXT-9 (DH-ADR-CONTEXT-9): the provider's index follows fs.Observed.
+// A created, deleted or newly ignored path rebuilds it on the next use; a read
+// of an indexed file and a change outside the root keep the same index.
+//
+//dsh:test DH-T-CONTEXT-9
+func TestProviderFollowsObservations(t *testing.T) {
+	ctx := context.Background()
+	m := seed(t, "a.go")
+	c := cordis.New()
+	t.Cleanup(c.Dispose)
+	p, err := fileref.NewProvider(m, abs("/w"), fileref.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Mount(c); err != nil {
+		t.Fatal(err)
+	}
+	index := func() *fileref.Index {
+		t.Helper()
+		ix, err := p.Index(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ix
+	}
+	listed := func(ix *fileref.Index) []string { all, _ := ix.List(""); return paths(all) }
+	observe := func(op fs.Op, name string, present bool) {
+		fs.Observed.Notify(c, fs.Observation{Op: op, Target: fs.Target{Key: fs.TargetKey(name), Display: abs("/w/" + name)}, Present: present})
+	}
+
+	first := index()
+	observe(fs.OpRead, "a.go", true)
+	fs.Observed.Notify(c, fs.Observation{Op: fs.OpWrite, Target: fs.Target{Display: abs("/elsewhere/c.go")}, Present: true})
+	if index() != first {
+		t.Fatal("a read of an indexed file or a change outside the root rebuilt the index")
+	}
+
+	write(t, m, "b.go", "x")
+	observe(fs.OpWrite, "b.go", true)
+	if got := listed(index()); !slices.Equal(got, []string{"a.go", "b.go"}) {
+		t.Fatalf("after creating b.go: %v", got)
+	}
+
+	write(t, m, ".gitignore", "b.go\n")
+	observe(fs.OpWrite, ".gitignore", true)
+	if got := listed(index()); !slices.Equal(got, []string{".gitignore", "a.go"}) {
+		t.Fatalf("after ignoring b.go: %v", got)
+	}
+
+	if _, err := m.Delete(ctx, fs.Ref{Path: abs("/w/a.go")}, fs.NoGuard, sandboxtest.Policy(sandbox.DangerFullAccess)); err != nil {
+		t.Fatal(err)
+	}
+	observe(fs.OpDelete, "a.go", false)
+	if got := listed(index()); !slices.Equal(got, []string{".gitignore"}) {
+		t.Fatalf("after deleting a.go: %v", got)
 	}
 }

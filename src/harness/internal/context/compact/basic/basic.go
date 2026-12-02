@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
@@ -77,6 +78,38 @@ type Options struct {
 type Engine struct {
 	o     Options
 	state views.Handle[compact.State]
+
+	mu   sync.Mutex
+	busy map[session.ID]*held
+}
+
+// held is one session's compaction lock and the callers holding or waiting.
+type held struct {
+	mu sync.Mutex
+	n  int
+}
+
+// lock serialises the engine's work on one session: two compactions of it
+// never overlap, whatever goroutine asks (DH-ADR-CONTEXT-4). Other sessions
+// are not held up.
+func (e *Engine) lock(id session.ID) func() {
+	e.mu.Lock()
+	h := e.busy[id]
+	if h == nil {
+		h = &held{}
+		e.busy[id] = h
+	}
+	h.n++
+	e.mu.Unlock()
+	h.mu.Lock()
+	return func() {
+		h.mu.Unlock()
+		e.mu.Lock()
+		if h.n--; h.n == 0 {
+			delete(e.busy, id)
+		}
+		e.mu.Unlock()
+	}
 }
 
 var _ request.Considerer = (*Engine)(nil)
@@ -105,7 +138,7 @@ func New(o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{o: o, state: h}, nil
+	return &Engine{o: o, state: h, busy: map[session.ID]*held{}}, nil
 }
 
 // Consider first offloads the oldest images over the selected model's declared
@@ -118,6 +151,11 @@ func New(o Options) (*Engine, error) {
 func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (*request.Result, error) {
 	route := t.Selection.Route
 	sess, err := e.o.Sessions(a)
+	if err != nil {
+		return nil, err
+	}
+	defer e.lock(sess.ID())()
+	st, err := e.recover(ctx, sess)
 	if err != nil {
 		return nil, err
 	}
@@ -150,20 +188,8 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	if pressure < threshold && t.Kind != request.TriggerManual {
 		return nil, nil
 	}
-	if t.Kind == request.TriggerPressure {
-		// Read only once the threshold is crossed, so a step under it reads
-		// no fold.
-		snap, err := e.o.Views.Read(ctx, sess, compact.StateKey)
-		if err != nil {
-			return nil, err
-		}
-		st, err := e.state.Get(snap)
-		if err != nil {
-			return nil, err
-		}
-		if st.Backoff(route, pressure, e.o.Config.MaxConsecutiveFailures) {
-			return nil, nil
-		}
+	if t.Kind == request.TriggerPressure && st.Backoff(route, pressure, e.o.Config.MaxConsecutiveFailures) {
+		return nil, nil
 	}
 	prunable := e.prunable(nodes)
 	if !prunable && compact.PlanSpan(nodes, e.o.Config.Retain(w, o)).Empty() {
@@ -190,6 +216,29 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		return nil, err
 	}
 	return res, nil
+}
+
+// recover reads the session's compaction.state and closes a bracket a host
+// that died inside a compaction left open as interrupted (§7): the first
+// Consider on a resumed session, before any step's request is built, so the
+// surface is the one before the lost call. Under the engine's lock no live
+// compaction of the session can be the open one.
+func (e *Engine) recover(ctx context.Context, sess session.Session) (compact.State, error) {
+	snap, err := e.o.Views.Read(ctx, sess, compact.StateKey)
+	if err != nil {
+		return compact.State{}, err
+	}
+	st, err := e.state.Get(snap)
+	if err != nil || st.Open == "" {
+		return st, err
+	}
+	if _, err := sess.Append(ctx, must(compact.EndType.Draft(compact.End{
+		ID: st.Open, Outcome: compact.OutcomeInterrupted, Failure: "the host stopped inside the compaction",
+	}))); err != nil {
+		return compact.State{}, err
+	}
+	st.Open, st.OpenRoute, st.OpenPressure = "", "", 0
+	return st, nil
 }
 
 // budget is what Consider measured: the window w, the reserved output o, the

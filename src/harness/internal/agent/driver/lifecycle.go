@@ -304,6 +304,17 @@ func (in *instance) WaitIdle(ctx context.Context) error {
 	return nil
 }
 
+// Maintain implements agent.Maintainer; an agent not yet live runs no turn.
+func (in *instance) Maintain(ctx context.Context, fn func(context.Context) error) error {
+	if d := in.driver(); d != nil {
+		return d.Maintain(ctx, fn)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fn(ctx)
+}
+
 // Done implements agent.Runner.
 func (in *instance) Done() <-chan struct{} {
 	if d := in.driver(); d != nil {

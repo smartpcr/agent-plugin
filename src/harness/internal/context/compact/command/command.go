@@ -34,9 +34,10 @@ type Options struct {
 	Resolve func(agent.Ref) (agent.Agent, error)
 }
 
-// New is the /compact command over o. Its handler waits for the agent's loop to
-// be idle, so it does not start under a running step, then asks the engine for
-// a manual compaction on the agent's current model selection: the threshold
+// New is the /compact command over o. Its handler runs as a maintenance task
+// of the agent's loop (agent.Maintain): after a running turn settles and with
+// no turn opening meanwhile, it asks the engine for a manual compaction on the
+// agent's current model selection: the threshold
 // does not apply and the backoff does not stop it. Its output names the
 // compaction id, which command/done records.
 func New(o Options) (hcmd.Command, error) {
@@ -54,14 +55,18 @@ func New(o Options) (hcmd.Command, error) {
 			if err != nil {
 				return "", err
 			}
-			if err := agent.WaitIdle(ctx, a); err != nil {
-				return "", err
-			}
-			sel, _, err := agent.CurrentModel(ctx, a)
-			if err != nil {
-				return "", err
-			}
-			res, err := o.Engine.Consider(ctx, c.Agent, request.Trigger{Kind: request.TriggerManual, Selection: sel})
+			var res *request.Result
+			// A maintenance task of the agent's loop: no turn opens and no other
+			// /compact runs until it returns, so it never overlaps a step's own
+			// compaction (DH-ADR-CONTEXT-4).
+			err = agent.Maintain(ctx, a, func(ctx context.Context) error {
+				sel, _, err := agent.CurrentModel(ctx, a)
+				if err != nil {
+					return err
+				}
+				res, err = o.Engine.Consider(ctx, c.Agent, request.Trigger{Kind: request.TriggerManual, Selection: sel})
+				return err
+			})
 			if err != nil {
 				return "", err
 			}

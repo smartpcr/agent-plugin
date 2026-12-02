@@ -2,6 +2,7 @@ package fileref
 
 import (
 	"context"
+	"io"
 	"path"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,9 @@ type Config struct {
 	MaxEntries int `json:"maxEntries,omitempty"`
 	// ExcludedDirectories are directory names never walked.
 	ExcludedDirectories []string `json:"excludedDirectories,omitempty"`
+	// IgnoreFiles are the names of the ignore files honoured in every walked
+	// directory (gitignore syntax), for that directory and below.
+	IgnoreFiles []string `json:"ignoreFiles,omitempty"`
 }
 
 // Default is the configuration with its defaults.
@@ -30,6 +34,7 @@ func Default() Config {
 			".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
 			"dist", "build", "target", "bin", "obj", ".next", ".cache",
 		},
+		IgnoreFiles: []string{".gitignore", ".ignore"},
 	}
 }
 
@@ -43,17 +48,25 @@ type Candidate struct {
 }
 
 // Index is the bounded path index of one workspace. It is built once by Build;
-// a caller rebuilds it when the workspace changes (the fs.Observed update is
-// the provider's, not this value's). An Index is immutable and safe to share.
+// a Provider rebuilds it when fs.Observed reports a change. An Index is
+// immutable and safe to share.
 type Index struct {
 	cfg       Config
 	paths     []Candidate
+	known     map[string]struct{}
 	search    *textsearch.Index
 	truncated bool
 }
 
+// walked is a directory queued by Build and the ignore rules in force there.
+type walked struct {
+	rel   string
+	rules []rule
+}
+
 // Build walks root breadth first through the seam, skipping excluded
-// directory names and symbolic links, and keeps at most cfg.MaxEntries paths;
+// directory names, paths the ignore files exclude and symbolic links, and
+// keeps at most cfg.MaxEntries paths;
 // Truncated reports whether any were left out. A directory that cannot be read
 // is skipped; only a cancelled context fails the build.
 func Build(ctx context.Context, seam fs.FS, root string, cfg Config) (*Index, error) {
@@ -63,13 +76,13 @@ func Build(ctx context.Context, seam fs.FS, root string, cfg Config) (*Index, er
 	if cfg.MaxResults <= 0 {
 		cfg.MaxResults = Default().MaxResults
 	}
-	ix := &Index{cfg: cfg}
-	queue := []string{"."}
+	ix := &Index{cfg: cfg, known: map[string]struct{}{}}
+	queue := []walked{{rel: "."}}
 	for len(queue) > 0 && !ix.truncated {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		rel := queue[0]
+		rel, rules := queue[0].rel, queue[0].rules
 		queue = queue[1:]
 		entries, more, err := seam.ReadDir(ctx, fs.Ref{Path: filepath.FromSlash(rel), Dir: root}, cfg.MaxEntries-len(ix.paths)+1)
 		if err != nil {
@@ -78,6 +91,7 @@ func Build(ctx context.Context, seam fs.FS, root string, cfg Config) (*Index, er
 			}
 			continue
 		}
+		rules = readIgnores(ctx, seam, root, rel, entries, cfg.IgnoreFiles, rules)
 		for _, e := range entries {
 			if len(ix.paths) == cfg.MaxEntries {
 				ix.truncated = true
@@ -86,14 +100,20 @@ func Build(ctx context.Context, seam fs.FS, root string, cfg Config) (*Index, er
 			p := path.Join(rel, e.Name)
 			switch e.Type {
 			case fs.TypeDir:
-				if slices.Contains(cfg.ExcludedDirectories, e.Name) {
+				if slices.Contains(cfg.ExcludedDirectories, e.Name) || ignored(rules, p, true) {
 					continue
 				}
 				ix.paths = append(ix.paths, Candidate{Path: p + "/", Dir: true, Mention: Format(p + "/")})
-				queue = append(queue, p)
+				queue = append(queue, walked{rel: p, rules: rules})
 			case fs.TypeFile:
+				if ignored(rules, p, false) {
+					continue
+				}
 				ix.paths = append(ix.paths, Candidate{Path: p, Mention: Format(p)})
+			default:
+				continue
 			}
+			ix.known[p] = struct{}{}
 		}
 		if more {
 			ix.truncated = true
@@ -105,6 +125,35 @@ func Build(ctx context.Context, seam fs.FS, root string, cfg Config) (*Index, er
 	}
 	ix.search = textsearch.New(keys)
 	return ix, nil
+}
+
+// readIgnores is rules followed by those of the ignore files among the
+// entries of directory rel, read through the seam and bounded; an unreadable
+// one is skipped. The parent's slice is never appended to in place.
+func readIgnores(ctx context.Context, seam fs.FS, root, rel string, entries []fs.DirEntry, names []string, rules []rule) []rule {
+	for _, name := range names {
+		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name == name && e.Type == fs.TypeFile }) {
+			continue
+		}
+		rc, _, err := seam.Open(ctx, fs.Ref{Path: filepath.FromSlash(path.Join(rel, name)), Dir: root})
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, maxIgnoreBytes))
+		_ = rc.Close()
+		if err != nil {
+			continue
+		}
+		rules = append(slices.Clip(rules), parseIgnore(rel, data)...)
+	}
+	return rules
+}
+
+// has reports whether the slash path p (a directory without its slash) is
+// indexed.
+func (ix *Index) has(p string) bool {
+	_, ok := ix.known[p]
+	return ok
 }
 
 // Len is the number of indexed paths.
