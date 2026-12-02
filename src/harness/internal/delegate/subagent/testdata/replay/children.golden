@@ -1,0 +1,75 @@
+lead agent/inbox/spliced
+lead turn/start
+lead agent/inbox/spliced
+lead step/start
+lead model/selection
+lead system/message
+lead user/message
+lead user/message
+lead request/header
+lead assistant/message call=subagent_reviewer{"description":"review","name":"rev","prompt":"review the diff","wait":true}
+lead tool/call
+lead subagent/started name=rev kind=spawn depth=2
+lead subagent/settled stop=completed output="looks good"
+lead tool/result
+lead step/end
+lead step/start
+lead model/selection
+lead user/message
+lead assistant/message call=subagent_reviewer{"description":"review again","name":"rev","prompt":"review the fix","wait":true}
+lead tool/call
+lead subagent/started name=rev kind=spawn depth=2
+lead subagent/settled stop=completed output="fix is good"
+lead tool/result
+lead step/end
+lead step/start
+lead model/selection
+lead user/message
+lead assistant/message call=subagent_reviewer{"description":"check","prompt":"check the tests","wait":true}
+lead tool/call
+lead subagent/started name=<id> kind=spawn depth=2
+lead subagent/settled stop=completed output="tests pass"
+lead tool/result
+lead step/end
+lead step/start
+lead model/selection
+lead user/message
+lead assistant/message text="done"
+lead step/end
+lead turn/end
+rev#1 agent/inbox/spliced
+rev#1 turn/start
+rev#1 agent/inbox/spliced
+rev#1 step/start
+rev#1 model/selection
+rev#1 system/message
+rev#1 user/message
+rev#1 user/message
+rev#1 request/header
+rev#1 assistant/message text="looks good"
+rev#1 step/end
+rev#1 turn/end
+rev#2 agent/inbox/spliced
+rev#2 turn/start
+rev#2 agent/inbox/spliced
+rev#2 step/start
+rev#2 model/selection
+rev#2 system/message
+rev#2 user/message
+rev#2 user/message
+rev#2 request/header
+rev#2 assistant/message text="fix is good"
+rev#2 step/end
+rev#2 turn/end
+<id>#3 agent/inbox/spliced
+<id>#3 turn/start
+<id>#3 agent/inbox/spliced
+<id>#3 step/start
+<id>#3 model/selection
+<id>#3 system/message
+<id>#3 user/message
+<id>#3 user/message
+<id>#3 request/header
+<id>#3 assistant/message text="tests pass"
+<id>#3 step/end
+<id>#3 turn/end

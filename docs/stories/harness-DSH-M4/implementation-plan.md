@@ -491,8 +491,8 @@ storyId: "harness:DSH-M4"
 ## Stage 6.2: Web Access and Egress Guard
 
 ### Implementation Steps
-- [ ] 33.5 DH-D-CONNECT-6 (C132): `internal/connect/web`, `web/tools` and `web/httpfetch` -- `web_search` and `web_fetch` with one result shape whatever backend answers; fetched PDF saved (owner default).
-- [ ] 33.6 DH-D-CONNECT-7 (C132): `web/guard` with an address classifier refusing private, loopback-not-allowed, link-local and metadata addresses and re-checking every redirect hop; all dialing through `util/egress` (M4-C-13).
+- [x] 33.5 DH-D-CONNECT-6 (C132): `internal/connect/web`, `web/tools` and `web/httpfetch` -- `web_search` and `web_fetch` with one result shape whatever backend answers; fetched PDF saved (owner default).
+- [x] 33.6 DH-D-CONNECT-7 (C132): `web/guard` with an address classifier refusing private, loopback-not-allowed, link-local and metadata addresses and re-checking every redirect hop; all dialing through `util/egress` (M4-C-13).
 - [ ] Record `evidence/DH-S-33.md` and set DH-S-33 `built`.
 
 ### Dependencies
@@ -500,9 +500,9 @@ storyId: "harness:DSH-M4"
 - phase-core-session-and-context-parity/stage-proxy-egress-census-and-time-rules
 
 ### Test Scenarios
-- [ ] Scenario: Hostile redirect refused -- Given an `httptest` server whose page redirects to `http://169.254.169.254/`, When `web_fetch` follows it, Then the fetch fails `forbidden-address` at the redirect hop and no request reaches the second address (TC-19) [proof: service:loopback-http; deps: `httptest` servers started by the test]
-- [ ] Scenario: Classifier table -- Given addresses `10.0.0.1`, `::1`, `fe80::1`, `100.64.0.1` and `93.184.216.34`, When classified, Then the first four are forbidden and the last allowed [proof: in-process; deps: none]
-- [ ] Scenario: Same result shape across backends -- Given two fake search backends on `httptest`, When `web_search` runs against each, Then both results equal `testdata/web/search-result.golden` after normalization [proof: golden; deps: committed golden plus `service:loopback-http` backends]
+- [x] Scenario: Hostile redirect refused -- Given an `httptest` server whose page redirects to `http://169.254.169.254/`, When `web_fetch` follows it, Then the fetch fails `forbidden-address` at the redirect hop and no request reaches the second address (TC-19) [proof: service:loopback-http; deps: `httptest` servers started by the test]
+- [x] Scenario: Classifier table -- Given addresses `10.0.0.1`, `::1`, `fe80::1`, `100.64.0.1` and `93.184.216.34`, When classified, Then the first four are forbidden and the last allowed [proof: in-process; deps: none]
+- [x] Scenario: Same result shape across backends -- Given two fake search backends on `httptest`, When `web_search` runs against each, Then both results equal `testdata/web/search-result.golden` after normalization [proof: golden; deps: committed golden plus `service:loopback-http` backends]
 
 ## Stage 6.3: Plugin Manifest Protocol and Grants
 

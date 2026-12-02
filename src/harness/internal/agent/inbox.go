@@ -220,6 +220,10 @@ type Inbox struct {
 	// next-turn admission among them has not signalled Wake. The next flush that
 	// succeeds (any write, or Sync) clears both and pays the wake.
 	dirty, owed bool
+	// stepAt is the seq of the last splice that put input on next-step (a
+	// send, a revision moved there); stepCh is closed and replaced at each.
+	stepAt event.Seq
+	stepCh chan struct{}
 }
 
 // OpenInbox folds log's splices into a fresh inbox. A resumed agent starts idle:
@@ -228,7 +232,8 @@ func OpenInbox(ctx context.Context, log InboxLog) (*Inbox, error) {
 	if log == nil {
 		return nil, errorf(CodeInboxInvalid, "an inbox needs its session")
 	}
-	b := &Inbox{log: log, wake: make(chan struct{}, 1), pending: map[List][]InboxMessage{}, seen: map[string]Receipt{}}
+	b := &Inbox{log: log, wake: make(chan struct{}, 1), pending: map[List][]InboxMessage{}, seen: map[string]Receipt{},
+		stepCh: make(chan struct{})}
 	var claims []DiscardedMessage
 	admitted := map[string]bool{}
 	const page = 256
@@ -316,6 +321,21 @@ func (b *Inbox) apply(s Splice, at event.Seq) {
 			b.seen[m.ID] = Receipt{MessageID: m.ID, Seq: at}
 		}
 	}
+	if s.List == ListNextStep && len(s.Inserted) > 0 {
+		b.stepAt = at
+		close(b.stepCh)
+		b.stepCh = make(chan struct{})
+	}
+}
+
+// StepInput is the log position of the last input put on next-step, whether
+// next-step holds input now, and a channel closed when input next arrives
+// there. A wait keyed on the position ends on new input and on a revision
+// moved to next-step, and on nothing that only touches next-turn.
+func (b *Inbox) StepInput() (at event.Seq, pending bool, next <-chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stepAt, len(b.pending[ListNextStep]) > 0, b.stepCh
 }
 
 // Wake signals when next-turn input arrives; the driver selects on it.
@@ -692,11 +712,40 @@ const CodeNotQueued Code = "agent/not-queued"
 // ErrNotQueued matches a CodeNotQueued refusal with errors.Is.
 var ErrNotQueued = &Error{Code: CodeNotQueued}
 
-// The discard causes of a revision and a withdrawal.
+// The discard causes of a revision, a withdrawal and a rouse.
 const (
 	CauseRevised   = "revised"
 	CauseWithdrawn = "withdrawn"
+	CauseRoused    = "roused"
 )
+
+// Rouse is for an agent that is idle with steering input parked: every pending
+// next-step message moves, in order and under its id, to the end of next-turn
+// (their discard with CauseRoused and their arrival are one group, so a crash
+// keeps one or the other), and Wake is signalled when next-turn holds input.
+// Parked steering is otherwise taken only by a running turn, so input a turn
+// left behind (a step limit, a crash) would wait for an unrelated wake. It
+// returns how many messages moved.
+func (b *Inbox) Rouse(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	steer := ownedAll(b.pending[ListNextStep])
+	if len(steer) > 0 {
+		out := Splice{List: ListNextStep, Removed: len(steer), Outcome: &SpliceOutcome{Kind: OutcomeDiscarded, Cause: CauseRoused}}
+		in := Splice{List: ListNextTurn, Position: len(b.pending[ListNextTurn]), Inserted: steer}
+		if _, err := b.groupLocked(ctx, "rouse", []Splice{out, in}, nil); err != nil {
+			if len(b.pending[ListNextStep]) > 0 {
+				return 0, err // the append failed: nothing moved
+			}
+			b.owed = true // moved, not yet durable: wake once it is
+			return len(steer), err
+		}
+	}
+	if len(b.pending[ListNextTurn]) > 0 {
+		b.signal()
+	}
+	return len(steer), nil
+}
 
 // Revise replaces the queued next-turn message id: with text when text is not
 // "", and on to's end when to is next-step (a move to steering), in its place

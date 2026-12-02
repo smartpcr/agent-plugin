@@ -17,7 +17,7 @@ Feature: Fatal path, boot sequence and shutdown
     Then the steps were called in the order "facts, home, guards, layers, compose, tree, settle, audit"
     And readiness came only after the audit
     And the tree was unloaded after the audit
-    And the audit lists zero permits
+    And the audit lists only the default per-origin web-fetch permit
     And boot exits with status 0
 
   Scenario: Shutdown overrun exits 124 (TC-06c)

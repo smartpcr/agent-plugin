@@ -393,7 +393,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	}
 	// Only the outside-roots policy's approved Ask widens the body's sandbox:
 	// another policy's subject is an access permission, never a write root.
-	run := tools.Run{CallID: req.ID, Agent: ag}.WithDisclosure(b.View, b.Log)
+	run := tools.Run{CallID: req.ID, Agent: ag, AskApproved: dec.Verdict == tools.VerdictAsk}.WithDisclosure(b.View, b.Log)
 	if dec.Verdict == tools.VerdictAsk && root != nil {
 		run.Approved = root
 	}

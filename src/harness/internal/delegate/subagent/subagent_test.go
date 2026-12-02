@@ -93,7 +93,8 @@ func newEnvWith(t *testing.T, st store.Store, cfg subagent.Config, workdirs bool
 		return err
 	}))
 	must(0, g.Wait())
-	models := llm.New()
+	// Interception lets a test replay serve the routes (llm.StreamAround).
+	models := llm.New(llm.WithInterception(root))
 	e := &env{t: t, root: root, reg: agent.NewRegistry(root), tr: fakemodel.NewTransport(t, turns...), models: models}
 	fakemodel.Register(t, models, route, e.tr)
 	opts := driver.FactoryOptions{Context: root, Scopes: scope.NewTable(root), Models: models, Tools: tsvc, Prompt: ps}

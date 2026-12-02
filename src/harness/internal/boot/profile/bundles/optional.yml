@@ -53,6 +53,37 @@
   reason: >-
     Preset child of the shipped standard preset (the model's job controls);
     mounted once the shipped presets layer lands.
+# subagent.manager (DH-D-SUBAGENT-1) owns every child run; subagent.tools
+# (send_message, wait_agent, interrupt_agent, list_agents) and tool.subagent (one
+# delegation tool per target, DH-D-SUBAGENT-6) are preset children over it. A
+# layer mounts them to turn delegation on; no shipped preset does yet.
+- name: subagent.manager
+  owner: A12
+  reason: >-
+    Delegation is opt-in: a layer that turns subagents on mounts it; no shipped
+    profile does until the shipped presets layer lands.
+- name: subagent.tools
+  owner: A12
+  reason: >-
+    Preset child over subagent.manager (the model's agent controls); mounted
+    once the shipped presets layer lands.
+- name: tool.subagent
+  owner: A03
+  reason: >-
+    Preset child, one per delegation target, over subagent.manager; mounted
+    once the shipped presets layer lands.
+# team.board (DH-D-SUBAGENT-9) keeps a delegation tree's task board in its root's
+# log; team.tools are the four task tools and the team policy, shown only while
+# the root's team mode is on. A layer mounts them with delegation.
+- name: team.board
+  owner: A12
+  reason: >-
+    Over subagent.manager, which is opt-in; mounted by a layer that turns
+    delegation on until the shipped presets layer lands.
+- name: team.tools
+  owner: A12
+  reason: >-
+    Preset child over team.board; mounted once the shipped presets layer lands.
 # tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
 # question to the operator over human.question (C1's ui.interaction.questions);
 # the headless and acp bundles strip it from the shipped presets, and until the
@@ -171,3 +202,24 @@
   reason: >-
     Changed files per turn (Stage 2.6, plan 24.4); mounted by a layer that wants
     them, so the shipped logs gain no workspace/changes events by default.
+# Web access (C132, DH-D-CONNECT-6/-7). Optional by operator decision
+# (web-default-mount-ng7: keep optional): web.fetch.http adds the per-origin
+# web-fetch kind to the release's outbound set, and a default dsh sends nothing
+# (NG-7, profile.Egress), so a layer that offers web access inserts them;
+# tool.web is a preset child. Even mounted, the sharing gate permits a fetch only
+# to origins listed in sharing.kinds.web-fetch.origins (none by default).
+- name: web.service
+  owner: A15
+  reason: >-
+    The web provider registries (web.Key) that web.fetch.http and search
+    connectors register into; inserted by a layer together with them.
+- name: web.fetch.http
+  owner: A15
+  reason: >-
+    The "http" fetch provider; sends to model-chosen origins under per-origin
+    web-fetch permits, so only a layer that offers web access inserts it.
+- name: tool.web
+  owner: A03
+  reason: >-
+    Preset child offering web_search and web_fetch with web_fetch's policy
+    listener; mounted by a layer that offers web access.

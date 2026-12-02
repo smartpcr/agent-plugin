@@ -158,6 +158,16 @@ func (r Run) WithDisclosure(v StepView, l Log) Run {
 	return r
 }
 
+// Target is the target of the call's step view -- the agent, scope and model
+// selection a When condition saw -- so a body decides as its disclosure did;
+// false without a seat.
+func (r Run) Target() (Target, bool) {
+	if r.disclose == nil {
+		return Target{}, false
+	}
+	return r.disclose.view.Target(), true
+}
+
 // Undisclosed is Undisclosed of the call's step view; nil without a seat.
 func (r Run) Undisclosed() []*Declaration {
 	if r.disclose == nil {

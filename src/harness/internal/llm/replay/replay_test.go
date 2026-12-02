@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -92,6 +93,87 @@ func TestLoadReadsTheScript(t *testing.T) {
 			t.Errorf("%s: want %q, got %v", name, tc.err, err)
 		}
 	}
+}
+
+// A tree binds each child by the order the root's ledger first starts it, not
+// by its name, which repeats (two "rev") or is the child's fresh id; a forked
+// child's inherited events (its creator's replies) are not its script; a
+// started child without an export fails.
+func TestLoadScenarioBindsChildrenByStartOrder(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, lines ...string) {
+		p := filepath.Join(dir, name)
+		must(0, os.MkdirAll(filepath.Dir(p), 0o700))
+		must(0, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+	}
+	reply := func(id, s string) string {
+		return line("assistant/message", map[string]any{"message": text(id, s), "request_digest": "<digest:1>"})
+	}
+	started := func(child, name string) string {
+		return line("subagent/started", map[string]any{"child": child, "name": name})
+	}
+	write(replay.SessionFile, `{"dsh_export":1,"inherited":0}`,
+		started("<session:2>", "rev"), reply("m1", "lead"), started("<session:2>", "rev"),
+		started("<session:3>", "rev"), started("<session:4>", "<session:4>"))
+	write(filepath.Join(replay.ChildrenDir, "child-1.jsonl"), `{"dsh_export":1,"inherited":2}`,
+		line("user/message", map[string]any{}), reply("m1", "lead"), reply("c1", "first"))
+	write(filepath.Join(replay.ChildrenDir, "child-2.jsonl"), `{"dsh_export":1,"inherited":0}`, reply("c2", "second"))
+	if _, err := replay.LoadScenario(dir); err == nil || !strings.Contains(err.Error(), "child child-3") {
+		t.Fatalf("a started child with no export: %v", err)
+	}
+	write(filepath.Join(replay.ChildrenDir, "child-3.jsonl"), `{"dsh_export":1}`, reply("c3", "third"))
+	s := must(replay.LoadScenario(dir))
+	got := map[string]string{}
+	for key, turns := range s.Children {
+		for _, tn := range turns {
+			got[key] += tn.Message.Blocks()[0].Text.Text
+		}
+	}
+	if len(s.Root) != 1 || len(got) != 3 || got["child-1"] != "first" || got["child-2"] != "second" || got["child-3"] != "third" {
+		t.Fatalf("root %d turns, children %v", len(s.Root), got)
+	}
+}
+
+// A forked root starts an empty tree: the children its source started (its
+// inherited subagent/started records) do not count, so its first new child is
+// child-1, the key LoadScenario gives that child's export.
+func TestSessionLineageSkipsAForkedRootsInheritedChildren(t *testing.T) {
+	owner := cordis.New()
+	t.Cleanup(owner.Dispose)
+	svc := session.NewService(owner, memstore.New(), session.Config{})
+	started := func(h session.Handle, child session.ID) {
+		must(h.AppendGroup(bg, []event.Draft{must(subagent.StartedType.Draft(subagent.Started{
+			Run: "r-" + string(child), Child: child, Name: "rev", Provider: subagent.ProviderLocal, Kind: subagent.KindSpawn, Depth: 1}))}))
+	}
+	child := func(id, creator session.ID) {
+		h := must(svc.Create(bg, owner, session.CreateOptions{Header: session.Header{ID: string(id), Origin: "subagent", Creator: string(creator)}}))
+		t.Cleanup(func() { _ = h.Close(bg) })
+	}
+	src := must(svc.Create(bg, owner, session.CreateOptions{Header: session.Header{ID: "src"}}))
+	started(src, "old")
+	child("old", "src")
+	through := must(src.Read(bg, 0, 0))
+	_ = src.Close(bg)
+	fork, _ := must2(svc.Fork(bg, owner, session.ForkOptions{Source: "src", Through: through[len(through)-1].Seq(), Header: session.Header{ID: "forked"}}))
+	t.Cleanup(func() { _ = fork.Close(bg) })
+	started(fork, "new1")
+	child("new1", "forked")
+	started(fork, "new2")
+	child("new2", "forked")
+
+	lineage := replay.SessionLineage(svc)
+	for id, want := range map[string]string{"old": "child-1", "new1": "child-1", "new2": "child-2"} {
+		if got, err := lineage(bg, id); err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", id, got, err, want)
+		}
+	}
+}
+
+func must2[A, B any](a A, b B, err error) (A, B) {
+	if err != nil {
+		panic(err)
+	}
+	return a, b
 }
 
 func collect(seq iter.Seq2[vocab.Chunk, error]) (chunks []vocab.Chunk) {
