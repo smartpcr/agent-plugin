@@ -40,6 +40,9 @@ type Options struct {
 	Window func(vocab.RouteID) int64
 	// Query lists the stored sessions for session/list; nil lists none.
 	Query *query.Service
+	// PageSize is the most sessions one session/list page holds; 0 is the
+	// query's default limit.
+	PageSize int
 }
 
 // Server answers ACP clients; each connection's sessions are its own.
@@ -163,7 +166,7 @@ func (s *Server) ListSessions(ctx context.Context, cwd, cursor string) ([]acpwir
 	if s.o.Query == nil {
 		return nil, "", nil
 	}
-	page, err := s.o.Query.List(ctx, query.ListOptions{Cwd: cwd, Cursor: cursor})
+	page, err := s.o.Query.List(ctx, query.ListOptions{Cwd: cwd, Cursor: cursor, Limit: s.o.PageSize})
 	if errors.Is(err, store.ErrInvalidBoundary) {
 		return nil, "", fmt.Errorf("%w: %v", acpwire.ErrInvalidParams, err)
 	}
@@ -201,8 +204,8 @@ func (s *Server) ResumeSession(_ context.Context, id, cwd string) error {
 // root idle, its subagent descendants finished and the update forwarder drained.
 // Meanwhile the forwarder streams the session's committed events as
 // session/update, in seq order. One prompt is in flight per session; a cancelled
-// ctx (session/cancel or the connection's end) cancels the turn, and the prompt
-// still settles before it returns.
+// ctx (session/cancel or the connection's end) cancels the turn and discards its
+// parked input, and the prompt still settles before it returns.
 func (s *Server) Prompt(ctx context.Context, id, text string, emit func(acpwire.Update) error) (acpwire.StopReason, error) {
 	r, err := s.open(id)
 	if err != nil {
@@ -233,7 +236,7 @@ func (s *Server) Prompt(ctx context.Context, id, text string, emit func(acpwire.
 	if err == nil {
 		err = s.settle(ctx, a)
 		if err != nil && ctx.Err() != nil {
-			_ = agent.Cancel(a, agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
+			_ = agent.Cancel(a, agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard})
 			err = s.settle(keep, a)
 		}
 	}
@@ -283,13 +286,14 @@ func (s *Server) tree(root agent.Agent) []agent.Agent {
 	return tree
 }
 
-// Cancel cancels the session's turn, keeping its queued input.
+// Cancel cancels the session's turn and discards its parked input (sdk-acp-typert.md
+// §6.2: Agent.Cancel(user, {Turn, Discard})), so nothing cancelled runs on a later wake.
 func (s *Server) Cancel(_ context.Context, id string) error {
 	r, err := s.open(id)
 	if err != nil {
 		return err
 	}
-	return agent.Cancel(r.h.Agent(), agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
+	return agent.Cancel(r.h.Agent(), agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard})
 }
 
 // CloseSession closes the session; closing it again is a no-op.

@@ -67,4 +67,13 @@ func TestSessionListReadsTheStore(t *testing.T) {
 	if got := ids(must(fresh.ListSessions(ctx, dirA))); !slices.Equal(got, []string{a}) {
 		t.Fatalf("session/list in %s = %v; want only %s, not its subagent", dirA, got, a)
 	}
+
+	// One session a page: the client follows nextCursor through every page,
+	// including one the subagent filter leaves empty, and loses none.
+	root3, reg3, _ := newRegistryOn(t, st)
+	paged := dial(t, must(acpserver.New(acpserver.Options{Owner: root3, Agents: reg3, Query: query.New(st), PageSize: 1})), nil)
+	must(paged.Initialize(ctx))
+	if got := ids(must(paged.ListSessions(ctx, ""))); !slices.Equal(got, ids([]acpwire.Session{{ID: a}, {ID: b}})) {
+		t.Fatalf("paged session/list = %v; want [%s %s] across pages", got, a, b)
+	}
 }

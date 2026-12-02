@@ -86,6 +86,7 @@ import (
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
@@ -142,6 +143,12 @@ func Dirbrowse() []catalog.Item {
 // Terminal is the terminal family's items: the world terminal service the
 // shells and the person's browser terminals (host.userterm) open sessions on.
 func Terminal() []catalog.Item { return []catalog.Item{terminal.Item()} }
+
+// Shellexec is the shellexec family's release items: the persistent shell tool
+// over the terminal service (shellexec.tools-persistent, C115), the minimal
+// preset's shell. shellexec.tools, which needs a shell registry, stays testhook
+// only (DSH-M2-GAPS R-10).
+func Shellexec() []catalog.Item { return []catalog.Item{shelltools.PersistentItem()} }
 
 // Storage is the storage family's items: the home database handle, shared with
 // session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
@@ -334,7 +341,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

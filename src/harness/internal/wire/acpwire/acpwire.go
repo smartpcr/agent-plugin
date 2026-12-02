@@ -353,12 +353,24 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		text += b.Text.Text
 	}
 	id := p.SessionId
+	// session/cancel cancels ctx, but the turn's committed events (a cancelled
+	// tool's result, the turn's end) are still delivered before the prompt answers
+	// cancelled: updates live as long as the connection, not the prompt.
+	deliver, undeliver := context.WithCancel(context.WithoutCancel(ctx))
+	defer undeliver()
+	go func() {
+		select {
+		case <-s.conn.Done():
+			undeliver()
+		case <-deliver.Done():
+		}
+	}()
 	emit := func(u Update) error {
 		up, err := toUpdate(u)
 		if err != nil {
 			return err
 		}
-		return s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: up})
+		return s.conn.SessionUpdate(deliver, acp.SessionNotification{SessionId: id, Update: up})
 	}
 	stop, err := s.a.Prompt(ctx, string(id), text, emit)
 	if err != nil {

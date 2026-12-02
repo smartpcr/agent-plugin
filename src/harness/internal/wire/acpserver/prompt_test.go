@@ -181,6 +181,96 @@ func TestSessionCancelSettlesAsCancelled(t *testing.T) {
 	}
 }
 
+// Cancelling a prompt while a tool runs still delivers the tool's committed
+// result, drained after session/cancel cancelled the prompt's context: the
+// prompt settles as cancelled with every committed update, not as an error.
+func TestSessionCancelDrainsACancelledToolsResult(t *testing.T) {
+	root, reg, _ := newRegistry(t, fakemodel.Calls(fakemodel.Tool("c1", "block", `{"text":""}`)))
+	started := make(chan struct{})
+	register(t, root, tools.Define(tools.Spec[echoIn, string]{
+		Name: "block", Description: "Blocks until cancelled.",
+		Run: func(ctx context.Context, _ echoIn, _ tools.Run) (string, error) {
+			close(started)
+			<-ctx.Done()
+			return "", ctx.Err()
+		},
+	}))
+	srv := must(acpserver.New(acpserver.Options{Owner: root, Agents: reg}))
+	rec := &recorder{}
+	c := dial(t, srv, rec.add)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must(c.Initialize(ctx))
+	id := must(c.NewSession(ctx, t.TempDir()))
+	type result struct {
+		stop acpwire.StopReason
+		err  error
+	}
+	settled := make(chan result, 1)
+	go func() {
+		stop, err := c.Prompt(ctx, id, "call block")
+		settled <- result{stop, err}
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("the tool never started")
+	}
+	must(0, c.Cancel(ctx, id))
+	if r := <-settled; r.err != nil || r.stop != acpwire.Cancelled {
+		t.Fatalf("prompt = %q, %v; want cancelled", r.stop, r.err)
+	}
+	if !slices.ContainsFunc(rec.updates(), func(u acpwire.Update) bool {
+		return u.Kind == acpwire.UpdateToolResult && u.ToolCallID == "c1"
+	}) {
+		t.Fatalf("updates = %+v; want the cancelled tool's result", rec.updates())
+	}
+}
+
+// session/cancel discards input parked behind the cancelled turn (InboxDiscard,
+// cause user): a later prompt's turn never admits it.
+func TestSessionCancelDiscardsParkedInput(t *testing.T) {
+	root, reg, tr := newRegistry(t, fakemodel.Turn{Hang: true}, fakemodel.Reply("ok"))
+	srv := must(acpserver.New(acpserver.Options{Owner: root, Agents: reg}))
+	c := dial(t, srv, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must(c.Initialize(ctx))
+	id := must(c.NewSession(ctx, t.TempDir()))
+	settled := make(chan error, 1)
+	go func() {
+		_, err := c.Prompt(ctx, id, "hang")
+		settled <- err
+	}()
+	must(0, tr.WaitRequests(ctx, 1))
+	h, ok := reg.Get(session.ID(id))
+	if !ok {
+		t.Fatalf("no agent for session %s", id)
+	}
+	must(agent.Send(ctx, h, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, By: "test", Text: "parked-input"}))
+	must(0, c.Cancel(ctx, id))
+	must(0, <-settled)
+
+	if stop := must(c.Prompt(ctx, id, "after")); stop != acpwire.EndTurn {
+		t.Fatalf("stopReason = %q; want end_turn", stop)
+	}
+	discarded := false
+	for _, ev := range must(h.Session().Read(ctx, 0, 1000)) {
+		if ev.Type() == "user/message" && strings.Contains(ev.Raw(), "parked-input") {
+			t.Fatalf("the cancelled turn's parked input ran later: %s", ev.Raw())
+		}
+		if ev.Type() == "agent/inbox/spliced" && strings.Contains(ev.Raw(), `"outcome":{"cause":"user","kind":"discarded"}`) {
+			discarded = true
+		}
+	}
+	if !discarded {
+		t.Fatal("no inbox splice discarded the parked input with cause user")
+	}
+	if n := len(tr.Requests()); n != 2 {
+		t.Fatalf("model requests = %d; want 2", n)
+	}
+}
+
 // trackedReader counts the reads of a closable transport still in flight.
 type trackedReader struct {
 	r       *io.PipeReader

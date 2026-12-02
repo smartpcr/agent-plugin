@@ -2,6 +2,7 @@ package acpwire
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -82,22 +83,37 @@ func (c *Client) CloseSession(ctx context.Context, id string) error {
 	return err
 }
 
-// ListSessions sends session/list.
+// ListSessions sends session/list, following nextCursor until the last page, so
+// every listed session is returned. A server that repeats a cursor is an error,
+// not an endless loop.
 func (c *Client) ListSessions(ctx context.Context, cwd string) ([]Session, error) {
 	req := acp.ListSessionsRequest{}
 	if cwd != "" {
 		req.Cwd = &cwd
 	}
-	r, err := c.conn.ListSessions(ctx, req)
-	out := make([]Session, 0, len(r.Sessions))
-	for _, s := range r.Sessions {
-		x := Session{ID: string(s.SessionId), Cwd: s.Cwd}
-		if s.Title != nil {
-			x.Title = *s.Title
+	var out []Session
+	seen := map[string]bool{}
+	for {
+		r, err := c.conn.ListSessions(ctx, req)
+		if err != nil {
+			return out, err
 		}
-		out = append(out, x)
+		for _, s := range r.Sessions {
+			x := Session{ID: string(s.SessionId), Cwd: s.Cwd}
+			if s.Title != nil {
+				x.Title = *s.Title
+			}
+			out = append(out, x)
+		}
+		if r.NextCursor == nil || *r.NextCursor == "" {
+			return out, nil
+		}
+		if seen[*r.NextCursor] {
+			return out, fmt.Errorf("acpwire: session/list repeated cursor %q", *r.NextCursor)
+		}
+		seen[*r.NextCursor] = true
+		req.Cursor = r.NextCursor
 	}
-	return out, err
 }
 
 // SessionStatus sends session/status for id.
