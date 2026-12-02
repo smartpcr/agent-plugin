@@ -149,10 +149,8 @@ type r3sState struct {
 	// scenarioimport counts per R3 file at the stage base
 	startCounts map[string]int
 
-	// go test
-	raceOut, proofOut   string
-	raceCode, proofCode int
-	noTestsDefault      []string
+	// go test -race of the R3 tests, one run per package
+	race []r3sRaceRun
 
 	// golden diff
 	base  map[string]string
@@ -412,85 +410,95 @@ func (s *r3sState) sixTouchedPackages() error {
 	return nil
 }
 
-func (s *r3sState) raceAndCompileProof() error {
-	mod := filepath.Join(s.root, "src", "harness")
-	var args []string
-	for _, p := range r3sSixPackages {
-		args = append(args, "./"+p+"/...")
-	}
-	env := skfEnv("CGO_ENABLED=1")
-	var err error
-	if s.raceOut, s.raceCode, err = skfGo(mod, env, append([]string{"test", "-race"}, args...)...); err != nil {
-		return err
-	}
-	if s.proofOut, s.proofCode, err = skfGo(mod, env, append([]string{"test", "-race", r3sScenarioTags, "-run", "^$"}, args...)...); err != nil {
-		return err
-	}
-	s.noTestsDefault, err = r3sNoTestPackages(mod, "-tags=")
-	return err
-}
-
-// r3sNoTestPackages are the six packages that go list reports with no test
-// file under tags: every R3 file is scenario-tagged, so a package whose only
-// tests are R3 files (internal/testkit/scenarios) has none under default tags,
-// and go test rightly prints "[no test files]" for it.
-func r3sNoTestPackages(mod, tags string) ([]string, error) {
-	args := []string{"list", tags, "-f", "{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}"}
-	for _, p := range r3sSixPackages {
-		args = append(args, "./"+p)
-	}
-	out, code, err := skfGo(mod, skfEnv(), args...)
-	if err != nil {
-		return nil, err
-	}
-	if code != 0 {
-		return nil, fmt.Errorf("go list %s exited %d:\n%s", tags, code, out)
-	}
-	var none []string
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(l)
-		if len(f) != 3 {
-			return nil, fmt.Errorf("go list printed %q", l)
+// r3sR3Tests are the top-level Test functions the R3 files of pkg declare on
+// branch HEAD (the worktree).
+func (s *r3sState) r3sR3Tests(pkg string) ([]string, error) {
+	var names []string
+	for _, f := range r3sFiles {
+		if path.Dir(f) != pkg {
+			continue
 		}
-		if f[1] == "0" && f[2] == "0" {
-			for _, p := range r3sSixPackages {
-				if strings.HasSuffix(f[0], "/"+p) {
-					none = append(none, p)
-				}
+		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f)))
+		if err != nil {
+			return nil, err
+		}
+		facts, err := r3sFactsOf(f, strings.ReplaceAll(string(b), "\r\n", "\n"))
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range facts.tests {
+			if n != "TestMain" {
+				names = append(names, n)
 			}
 		}
 	}
-	return none, nil
+	if len(names) == 0 {
+		return nil, fmt.Errorf("the R3 files of %s declare no Test function", pkg)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
-// r3sAllOK requires exit 0 and, for each of the six packages, an "ok" line;
-// "[no test files]" stands in only for a package in noTests (go list's own
-// verdict), never for a package that has tests.
-func r3sAllOK(what, out string, code int, noTests []string) error {
-	if code != 0 {
-		return fmt.Errorf("%s exited %d:\n%s", what, code, out)
-	}
-	if strings.Contains(out, "DATA RACE") || strings.Contains(out, "import cycle") {
-		return fmt.Errorf("%s:\n%s", what, out)
-	}
-	for _, pkg := range r3sSixPackages {
-		q := regexp.QuoteMeta(pkg)
-		if regexp.MustCompile(`(?m)^ok\s+\S*/` + q + `\s`).MatchString(out) {
-			continue
+// r3sRaceRun is one package's -race run of its R3 Test functions.
+type r3sRaceRun struct {
+	pkg   string
+	tests []string
+	out   string
+	code  int
+}
+
+// raceR3Tests runs, per package, only the Test functions the R3 files declare,
+// under the scenario tags that compile them. A default-tag run would compile
+// no R3 file (all are //go:build scenario) and would only run the packages'
+// non-R3 tests, which this stage does not change.
+func (s *r3sState) raceR3Tests() error {
+	mod := filepath.Join(s.root, "src", "harness")
+	env := skfEnv("CGO_ENABLED=1")
+	s.race = nil
+	for _, p := range r3sSixPackages {
+		tests, err := s.r3sR3Tests(p)
+		if err != nil {
+			return err
 		}
-		if slices.Contains(noTests, pkg) && regexp.MustCompile(`(?m)^\?\s+\S*/`+q+`\s+\[no test files\]`).MatchString(out) {
-			continue
+		run := "^(" + strings.Join(tests, "|") + ")$"
+		out, code, err := skfGo(mod, env, "test", "-race", "-count=1", "-v", r3sScenarioTags, "-run", run, "./"+p)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("%s did not report ok for %s (go list: no test files in %v):\n%s", what, pkg, noTests, out)
+		s.race = append(s.race, r3sRaceRun{pkg: p, tests: tests, out: out, code: code})
 	}
 	return nil
 }
 
-func (s *r3sState) bothExitZero() error {
-	if err := r3sAllOK("the default-tag -race run", s.raceOut, s.raceCode, s.noTestsDefault); err != nil {
-		return err
+// everyR3TestPasses requires, per package, exit 0, an "ok" line, no data race
+// and a top-level "--- PASS" line for each R3 Test function; a skipped or
+// unmatched R3 test fails the step.
+func (s *r3sState) everyR3TestPasses() error {
+	if len(s.race) != len(r3sSixPackages) {
+		return fmt.Errorf("%d race runs, want %d", len(s.race), len(r3sSixPackages))
 	}
-	return r3sAllOK("the scenario-tag compile proof", s.proofOut, s.proofCode, nil)
+	for _, r := range s.race {
+		what := fmt.Sprintf("go test -race %s -run <R3 tests> ./%s", r3sScenarioTags, r.pkg)
+		if r.code != 0 {
+			return fmt.Errorf("%s exited %d:\n%s", what, r.code, r.out)
+		}
+		if strings.Contains(r.out, "DATA RACE") {
+			return fmt.Errorf("%s reported a data race:\n%s", what, r.out)
+		}
+		if !regexp.MustCompile(`(?m)^ok\s+\S*/` + regexp.QuoteMeta(r.pkg) + `\s`).MatchString(r.out) {
+			return fmt.Errorf("%s did not report ok:\n%s", what, r.out)
+		}
+		var missing []string
+		for _, name := range r.tests {
+			if !regexp.MustCompile(`(?m)^--- PASS: ` + regexp.QuoteMeta(name) + ` \(`).MatchString(r.out) {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%s did not report PASS for R3 tests %v:\n%s", what, missing, r.out)
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- golden diff
@@ -866,8 +874,8 @@ func InitializeScenario_scenario_file_repair_scenario_sleeps_and_releases_in_r3_
 	ctx.Step(`^the only harness-internal import the stage commit adds to an R3 file is internal/testkit/scenario$`, s.onlyScenarioImportAdded)
 
 	ctx.Step(`^the stage head and the six packages the stage commit touched$`, s.sixTouchedPackages)
-	ctx.Step(`^the default-tag -race run and the -tags=replay,scenario,bench -run '\^\$' compile proof run over the six packages$`, s.raceAndCompileProof)
-	ctx.Step(`^both exit 0 and report ok for every package$`, s.bothExitZero)
+	ctx.Step(`^the Test functions declared in the R3 files of each package run under go test -race -tags=replay,scenario,bench, selected by name$`, s.raceR3Tests)
+	ctx.Step(`^every run exits 0 with no data race, reports ok for its package and PASS for each of those Test functions$`, s.everyR3TestPasses)
 
 	ctx.Step(`^the base commit, and the 7 files at the stage commit and at branch HEAD$`, s.baseAndHeadOfSeven)
 	ctx.Step(`^the diff of the 7 files is compared against the committed bounds golden$`, s.diffAgainstGolden)
