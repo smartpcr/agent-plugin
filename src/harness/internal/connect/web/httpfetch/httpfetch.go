@@ -224,23 +224,32 @@ func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResu
 		Status: resp.StatusCode, ContentType: ctype, Body: body}, nil
 }
 
-// redirect re-checks every hop before it is followed: the URL rules, then the
-// destination class (so a hop to a forbidden address fails as such, whatever its
-// origin), then same origin and the hop limit. A cross-origin hop ends the call
-// naming its target, so that a new call passes every check for the new host.
+// redirect re-checks every hop before it is followed: the URL rules, a literal
+// address's class (so a hop to a forbidden address fails as such, whatever its
+// origin), then same origin and the hop limit, and only then the resolved
+// destination class. A name is never resolved for a hop that is refused anyway,
+// so a cross-origin redirect causes no DNS lookup of a host the operator did not
+// opt in; it ends the call naming its target, so that a new call passes every
+// check for the new host. A same-origin hop's host was already approved, and the
+// dial guard still checks every address at connection.
 func (p *Provider) redirect(pol guard.Policy, first string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if _, err := guard.CheckURL(req.URL.String()); err != nil {
 			return err
 		}
-		if err := pol.CheckHost(req.Context(), p.opts.Resolver, req.URL); err != nil {
-			return fmt.Errorf("redirect hop %s: %w", req.URL.Redacted(), err)
+		if a, err := netip.ParseAddr(req.URL.Hostname()); err == nil {
+			if err := pol.Check(a); err != nil {
+				return fmt.Errorf("redirect hop %s: %w", req.URL.Redacted(), err)
+			}
 		}
 		if o := origin(req.URL); o != first {
 			return herr.Newf(ReasonRedirectBlocked, "a redirect to another origin, %s: fetch it with a new call", req.URL.Redacted())
 		}
 		if len(via) > p.cfg.MaxRedirects {
 			return herr.Newf(ReasonRedirectBlocked, "more than %d redirects", p.cfg.MaxRedirects)
+		}
+		if err := pol.CheckHost(req.Context(), p.opts.Resolver, req.URL); err != nil {
+			return fmt.Errorf("redirect hop %s: %w", req.URL.Redacted(), err)
 		}
 		return nil
 	}
