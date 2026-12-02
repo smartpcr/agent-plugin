@@ -1062,14 +1062,31 @@ var (
 // dir that is never committed. rev "" is the worktree itself. Results are
 // memoized per rev.
 func tsrTreeExceptions(root, rev string) (string, error) {
+	return tsrOverlayExceptions(root, rev, nil)
+}
+
+// tsrOverlayExceptions is tsrTreeExceptions on rev's tree with HEAD's version of
+// each overlay file written over it (or removed, if HEAD no longer has it).
+func tsrOverlayExceptions(root, rev string, overlay []string) (string, error) {
 	tsrProbeMu.Lock()
 	defer tsrProbeMu.Unlock()
-	if l, ok := tsrProbeMemo[rev]; ok {
+	key := rev
+	if len(overlay) > 0 {
+		key = rev + "+HEAD:" + strings.Join(overlay, ",")
+	}
+	if l, ok := tsrProbeMemo[key]; ok {
 		return l, nil
 	}
 	tree := root
 	if rev != "" {
-		tree = filepath.Join(tsrLedgerTmp, "tree-"+rev)
+		name := rev
+		if len(overlay) > 0 {
+			name = rev + "-stagehead"
+		}
+		tree = filepath.Join(tsrLedgerTmp, "tree-"+name)
+		if err := os.RemoveAll(tree); err != nil {
+			return "", err
+		}
 		if err := os.MkdirAll(tree, 0o755); err != nil {
 			return "", err
 		}
@@ -1083,6 +1100,27 @@ func tsrTreeExceptions(root, rev string) (string, error) {
 		}
 		if out, code, err := htaRun(tree, htaEnv(), tar, "-xf", tarball); err != nil || code != 0 {
 			return "", fmt.Errorf("tar -xf exited %d (%v): %s", code, err, out)
+		}
+		for _, f := range overlay {
+			dst := filepath.Join(tree, filepath.FromSlash(f))
+			if _, code, err := htaGit(root, "cat-file", "-e", "HEAD:"+f); err != nil {
+				return "", err
+			} else if code != 0 {
+				if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+					return "", err
+				}
+				continue
+			}
+			src, code, err := htaGit(root, "show", "HEAD:"+f)
+			if err != nil || code != 0 {
+				return "", fmt.Errorf("git show HEAD:%s exited %d (%v): %s", f, code, err, src)
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(dst, []byte(src), 0o644); err != nil {
+				return "", err
+			}
 		}
 	}
 	probe := filepath.Join(tsrLedgerTmp, "probe.go")
@@ -1098,8 +1136,34 @@ func tsrTreeExceptions(root, rev string) (string, error) {
 		return "", fmt.Errorf("the C2 probe on %q exited %d (%v):\n%s", rev, code, err, out)
 	}
 	line := strings.TrimRight(out, "\r\n")
-	tsrProbeMemo[rev] = line
+	tsrProbeMemo[key] = line
 	return line, nil
+}
+
+// tsrStageS5Files lists the stage's own S5 files (repo-relative, forward
+// slashes): the golden list plus every S5 file the stage commit changed.
+func (s *tsrState) tsrStageS5Files() ([]string, error) {
+	own, err := tsrReadFiles()
+	if err != nil {
+		return nil, err
+	}
+	out, code, err := htaGit(s.root, "diff", "--name-only", s.base, s.impl, "--", "src/harness/test/e2e/")
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("git diff %s %s exited %d (%v): %s", s.base, s.impl, code, err, out)
+	}
+	set := map[string]bool{}
+	for _, f := range append(own, strings.Fields(out)...) {
+		f = filepath.ToSlash(strings.TrimSpace(f))
+		if f != "" && tsrIsS5(strings.TrimPrefix(f, "src/harness/")) {
+			set[f] = true
+		}
+	}
+	files := make([]string, 0, len(set))
+	for f := range set {
+		files = append(files, f)
+	}
+	slices.Sort(files)
+	return files, nil
 }
 
 func tsrToolPath(name string) (string, error) {
@@ -1132,11 +1196,13 @@ func (s *tsrState) exceptionsBefore() error {
 	return nil
 }
 
-// gatePrintsExceptions reads the line the gate prints for the stage commit. The
+// gatePrintsExceptions reads the line the gate prints for the stage head. The
 // probe is first shown to print the gate's own line on this worktree (same
-// analyzers.Exceptions call); it is then run on the stage commit's tree, so that
-// exceptions main added after the stage's branch was cut (pin 2: the closeout
-// sweep's) do not stand in for the stage's own ledger.
+// analyzers.Exceptions call); it is then run on the stage head: the stage
+// commit's tree with HEAD's versions of the stage's S5 files, so that this
+// branch's post-impl repairs are measured while exceptions main added after the
+// stage's branch was cut in other files (pin 2: the closeout sweep's) do not
+// stand in for the stage's own ledger.
 func (s *tsrState) gatePrintsExceptions() error {
 	if err := s.stageCommits(); err != nil {
 		return err
@@ -1155,7 +1221,14 @@ func (s *tsrState) gatePrintsExceptions() error {
 	if here != g.exceptions {
 		return fmt.Errorf("the probe prints %q on this worktree but the gate printed %q", here, g.exceptions)
 	}
-	if s.gateLn, err = tsrTreeExceptions(s.root, s.impl); err != nil {
+	files, err := s.tsrStageS5Files()
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no S5 files for stage commit %s", s.impl)
+	}
+	if s.gateLn, err = tsrOverlayExceptions(s.root, s.impl, files); err != nil {
 		return err
 	}
 	return nil
@@ -1163,7 +1236,7 @@ func (s *tsrState) gatePrintsExceptions() error {
 
 func (s *tsrState) identicalToBefore() error {
 	if s.gateLn != s.before {
-		return fmt.Errorf("stage commit %s prints %q, want exceptionsBefore %q byte for byte", s.impl, s.gateLn, s.before)
+		return fmt.Errorf("stage head (%s + HEAD's S5 files) prints %q, want exceptionsBefore %q byte for byte", s.impl, s.gateLn, s.before)
 	}
 	return nil
 }
