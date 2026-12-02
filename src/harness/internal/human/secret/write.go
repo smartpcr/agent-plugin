@@ -112,6 +112,30 @@ func (s *Store) Unset(ctx context.Context, r Ref) error {
 	return nil
 }
 
+// ConditionalUnsetter is a Writer that removes an entry only at a known
+// revision, checking and removing under one lock.
+type ConditionalUnsetter interface {
+	UnsetIf(ctx context.Context, r Ref, ifRevision string) error
+}
+
+// UnsetIf removes r only if its managed revision is still ifRevision; a stale
+// revision fails with ReasonStale and changes nothing. A managed store that
+// cannot check atomically refuses with ReasonReadOnly rather than racing.
+func (s *Store) UnsetIf(ctx context.Context, r Ref, ifRevision string) error {
+	if r.IsZero() {
+		return herr.New(ReasonBadRef, "no secret reference given")
+	}
+	w, ok := s.writer().(ConditionalUnsetter)
+	if !ok {
+		return herr.Newf(ReasonReadOnly, "%s: no writable secret store removes at a revision", r)
+	}
+	if err := w.UnsetIf(ctx, r, ifRevision); err != nil {
+		return err
+	}
+	s.revoke(r, "unset")
+	return nil
+}
+
 // Describe reports whether r is configured, by which source, with a masked
 // preview, and the managed store's revision and protection. It releases nothing.
 func (s *Store) Describe(ctx context.Context, r Ref) (Info, error) {

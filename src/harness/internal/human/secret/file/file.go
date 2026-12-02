@@ -198,11 +198,25 @@ func (s *Store) Set(ctx context.Context, r secret.Ref, v secret.Value, ifRevisio
 
 // Unset implements secret.Writer.
 func (s *Store) Unset(ctx context.Context, r secret.Ref) error {
+	return s.UnsetIf(ctx, r, secret.AnyRevision)
+}
+
+// UnsetIf implements secret.ConditionalUnsetter: it removes r only if r's
+// revision is still ifRevision, under the same lock as the check.
+func (s *Store) UnsetIf(ctx context.Context, r secret.Ref, ifRevision string) error {
 	if r.IsZero() {
 		return herr.New(secret.ReasonBadRef, "no secret reference given")
 	}
 	return s.modify(ctx, func(st *state) (bool, error) {
-		if _, ok := st.find(r); !ok {
+		cur, ok := st.find(r)
+		have := secret.RevisionAbsent
+		if ok {
+			have = revision(cur.Revision)
+		}
+		if ifRevision != secret.AnyRevision && ifRevision != have {
+			return false, herr.Newf(secret.ReasonStale, "%s: the stored revision is %s, not %s; read it again and retry", r, have, ifRevision)
+		}
+		if !ok {
 			return false, nil
 		}
 		st.generation++

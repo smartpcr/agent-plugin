@@ -313,7 +313,8 @@ func (c *Connection) run(reset bool, base *LiveTail) {
 }
 
 // finish unlinks the stream from the hub and its tab. A parked stream is sent
-// park first, and a tab whose last stream was parked is marked so.
+// park first and a revoked one revoked, so the page stops reconnecting; a tab
+// whose last stream was parked is marked so.
 func (c *Connection) finish() {
 	cause := context.Cause(c.ctx)
 	parked := errors.Is(cause, ErrParked)
@@ -322,6 +323,8 @@ func (c *Connection) finish() {
 	}
 	if parked {
 		c.writeFinal(EventPark)
+	} else if errors.Is(cause, ErrRevoked) {
+		c.writeFinal(EventRevoked)
 	}
 	c.cancel(nil)
 	if c.rq.Journal != nil {
@@ -479,7 +482,7 @@ func (c *Connection) writeReset() bool {
 	return c.frameID(EventReset, id, true, "")
 }
 
-// writeFinal writes the last event of a cancelled stream, the park.
+// writeFinal writes the last event of a cancelled stream: park or revoked.
 func (c *Connection) writeFinal(name string) { c.frameOut(name, "", "") }
 
 // heartbeat writes an SSE comment, which the page's EventSource ignores.

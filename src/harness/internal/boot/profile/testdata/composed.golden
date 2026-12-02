@@ -378,6 +378,41 @@
     "name": "host.routes.workspaces"
   },
   {
+    "id": "host.routes.jobs",
+    "name": "host.routes.jobs"
+  },
+  {
+    "id": "host.routes.settings",
+    "name": "host.routes.settings"
+  },
+  {
+    "id": "secrets",
+    "name": "human.secrets",
+    "config": {
+      "backend": "file"
+    }
+  },
+  {
+    "id": "host.wsfiles",
+    "name": "host.wsfiles"
+  },
+  {
+    "id": "host.routes.files",
+    "name": "host.routes.files"
+  },
+  {
+    "id": "terminal.service",
+    "name": "terminal.service"
+  },
+  {
+    "id": "host.userterm",
+    "name": "host.userterm"
+  },
+  {
+    "id": "host.routes.terminals",
+    "name": "host.routes.terminals"
+  },
+  {
     "id": "host.inventory",
     "name": "host.inventory"
   }

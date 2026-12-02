@@ -1,0 +1,297 @@
+package terminals_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+)
+
+type peer struct{ p access.Principal }
+
+func (p peer) ID() string                  { return p.p.ID }
+func (p peer) Principal() access.Principal { return p.p }
+func (peer) Context() context.Context      { return context.Background() }
+func (p peer) FormToken() string           { return "form-" + p.p.ID }
+
+var (
+	owner = peer{access.OwnerPrincipal()}
+	guest = peer{access.Principal{Kind: "guest", ID: "g1"}}
+)
+
+// sessions resolves s1; any other session is unknown.
+type sessions struct{}
+
+func (sessions) Resolve(_ context.Context, _ access.From, v string) ([]access.Resource, error) {
+	if v != "s1" {
+		return nil, fmt.Errorf("%w: session %q", access.ErrUnknown, v)
+	}
+	return []access.Resource{{Kind: access.ResourceSession, ID: v}}, nil
+}
+
+type env struct {
+	tok  string
+	srv  *httptest.Server
+	svc  *userterm.Service
+	echo *usertermtest.Echo
+}
+
+func newEnv(t *testing.T) *env { t.Helper(); return newEnvAs(t, owner) }
+
+func newEnvAs(t *testing.T, p peer) *env {
+	t.Helper()
+	echo := &usertermtest.Echo{}
+	terms := terminal.New(map[string]terminal.Backend{"echo": echo}, terminal.Options{})
+	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
+	svc := userterm.New(terms, userterm.Options{Type: "echo"})
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	t.Cleanup(r.Dispose)
+	var origin string
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
+		Peer: func(*http.Request) (listen.Peer, bool) { return p, true }})
+	f, err := r.Apply("routes", func(ctx *cordis.Context) error {
+		_, err := routes.Handle(ctx, terminals.Routes(terminals.Deps{Terms: func() (*userterm.Service, bool) { return svc, true }, Log: t.Logf})...)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Dispose)
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{srv: httptest.NewServer(routes), svc: svc, echo: echo, tok: p.FormToken()}
+	t.Cleanup(e.srv.Close)
+	origin = e.srv.URL
+	return e
+}
+
+func (e *env) post(t *testing.T, path string, fields url.Values) (int, string) {
+	t.Helper()
+	if fields == nil {
+		fields = url.Values{}
+	}
+	fields.Set(web.TokenField, e.tok)
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+path, strings.NewReader(fields.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", e.srv.URL)
+	req.Header.Set("Accept", "application/json")
+	resp, err := e.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func (e *env) dial(t *testing.T, path string) (*wsconn.Conn, *http.Response, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return wsconn.Dial(ctx, "ws"+strings.TrimPrefix(e.srv.URL, "http")+path,
+		wsconn.DialOptions{Client: e.srv.Client(), Header: http.Header{"Origin": {e.srv.URL}}})
+}
+
+func (e *env) attach(t *testing.T) *wsconn.Conn {
+	t.Helper()
+	c, _, err := e.dial(t, "/api/terminals/s1/t1/socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// receiveUntil reads messages until their bytes contain want.
+func receiveUntil(t *testing.T, c *wsconn.Conn, want string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var got strings.Builder
+	for !strings.Contains(got.String(), want) {
+		p, err := c.Receive(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %q, have %q: %v", want, got.String(), err)
+		}
+		got.Write(p)
+	}
+	return got.String()
+}
+
+// closeCode reads until the socket closes and returns its close code.
+func closeCode(t *testing.T, c *wsconn.Conn) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		if _, err := c.Receive(ctx); err != nil {
+			return wsconn.CloseCode(err)
+		}
+	}
+}
+
+func waitUnheld(t *testing.T, svc *userterm.Service) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if l := svc.List("s1"); len(l) == 1 && l[0].Holds == 0 {
+			return
+		}
+	}
+	t.Fatal("the socket's hold outlived it")
+}
+
+// TestATerminalSurvivesAReloadAndIsCleanedUp is DH-T-API-23 over the routes:
+// create is idempotent by id, an attach restores the screen and then streams,
+// a bad message closes with 1011, and close ends the socket (1000) and the
+// program, after which the id is refused.
+func TestATerminalSurvivesAReloadAndIsCleanedUp(t *testing.T) {
+	e := newEnv(t)
+	for range 2 {
+		status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}, "cols": {"100"}, "rows": {"30"}})
+		var in userterm.Info
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &in) != nil || in.ID != "t1" || in.Cols != 100 {
+			t.Fatalf("create = %d %s", status, body)
+		}
+	}
+	if e.echo.Started() != 1 {
+		t.Fatalf("two creates of t1 started %d programs", e.echo.Started())
+	}
+
+	c := e.attach(t)
+	if err := c.Send(context.Background(), append([]byte{terminals.MsgInput}, "echo hi"...)); err != nil {
+		t.Fatal(err)
+	}
+	receiveUntil(t, c, "echo hi")
+	_ = c.Close() // the page reloads
+	waitUnheld(t, e.svc)
+
+	c = e.attach(t)
+	if got := receiveUntil(t, c, "echo hi"); !strings.HasPrefix(got, "echo hi") {
+		t.Fatalf("the reattached screen = %q", got)
+	}
+	if err := c.Send(context.Background(), []byte{terminals.MsgResize, 0, 120, 0, 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(context.Background(), []byte{9, 'x'}); err != nil {
+		t.Fatal(err)
+	}
+	if code := closeCode(t, c); code != 1011 {
+		t.Fatalf("a bad message closed with %d, want 1011", code)
+	}
+	waitUnheld(t, e.svc)
+	if l := e.svc.List("s1"); l[0].Cols != 120 || l[0].Rows != 40 {
+		t.Fatalf("after resize %+v", l[0])
+	}
+
+	c = e.attach(t)
+	receiveUntil(t, c, "echo hi")
+	if status, body := e.post(t, "/api/terminals/s1/t1/close", nil); status != http.StatusNoContent {
+		t.Fatalf("close = %d %s", status, body)
+	}
+	if code := closeCode(t, c); code != 1000 {
+		t.Fatalf("the ended terminal's socket closed with %d, want 1000", code)
+	}
+	if e.echo.Running() != 0 || len(e.svc.List("s1")) != 0 {
+		t.Fatalf("after close: %d running, roster %+v", e.echo.Running(), e.svc.List("s1"))
+	}
+	if status, _ := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusConflict {
+		t.Fatalf("re-create of a closed id = %d, want 409", status)
+	}
+	if _, resp, err := e.dial(t, "/api/terminals/s1/t1/socket"); err == nil || resp == nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("attach to a closed terminal: %v %v, want 409", resp, err)
+	}
+}
+
+// TestASupersededSocketIsAViewer: the latest attachment owns input and resize;
+// an earlier socket still sees output, but what it types or resizes is dropped.
+func TestASupersededSocketIsAViewer(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	old := e.attach(t)
+	latest := e.attach(t)
+	ctx := context.Background()
+	if err := old.Send(ctx, append([]byte{terminals.MsgInput}, "ignored"...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Send(ctx, []byte{terminals.MsgResize, 0, 120, 0, 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := latest.Send(ctx, append([]byte{terminals.MsgInput}, "mine"...)); err != nil {
+		t.Fatal(err)
+	}
+	receiveUntil(t, old, "mine")
+	if err := old.Send(ctx, []byte{9}); err != nil { // processed after the earlier messages
+		t.Fatal(err)
+	}
+	if code := closeCode(t, old); code != 1011 {
+		t.Fatalf("the viewer closed with %d, want 1011 for its bad message", code)
+	}
+	if err := latest.Send(ctx, append([]byte{terminals.MsgInput}, "!"...)); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveUntil(t, latest, "mine!"); strings.Contains(got, "ignored") {
+		t.Fatalf("the superseded socket typed: %q", got)
+	}
+	if l := e.svc.List("s1"); l[0].Cols != 80 || l[0].Rows != 24 {
+		t.Fatalf("the superseded socket resized: %+v", l[0])
+	}
+}
+
+func TestACrossOriginAttachIsRefused(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, resp, err := wsconn.Dial(ctx, "ws"+strings.TrimPrefix(e.srv.URL, "http")+"/api/terminals/s1/t1/socket",
+		wsconn.DialOptions{Client: e.srv.Client(), Header: http.Header{"Origin": {"http://evil.example"}}})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin attach: %v %v, want 403", resp, err)
+	}
+	if l := e.svc.List("s1"); l[0].Holds != 0 {
+		t.Fatal("a refused attach holds the terminal")
+	}
+}
+
+// TestOnlyTheOwnerReachesTerminals: a terminal is the person's own shell, so a
+// principal another policy lets into the session is still refused.
+func TestOnlyTheOwnerReachesTerminals(t *testing.T) {
+	e := newEnvAs(t, guest)
+	if status, _ := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusForbidden {
+		t.Fatalf("a guest's create = %d, want 403", status)
+	}
+	if _, err := e.svc.Create(context.Background(), "s1", "t1", proc.Size{Cols: 80, Rows: 24}); err != nil {
+		t.Fatal(err)
+	}
+	if _, resp, err := e.dial(t, "/api/terminals/s1/t1/socket"); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a guest's attach: %v %v, want 403", resp, err)
+	}
+	if l := e.svc.List("s1"); l[0].Holds != 0 {
+		t.Fatal("a refused attach holds the terminal")
+	}
+}

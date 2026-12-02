@@ -18,11 +18,17 @@ host.conversation         A18   conversation.Config       host.conversation     
 host.inventory            A18   -                         host.inventory                                   -     all
 host.launch               A18   launch.Config             host.launch                                      -     all
 host.listen               A18   listen.Config             host.listen                                      -     all
+host.routes.files         A18   -                         -                                                -     all
+host.routes.jobs          A18   jobs.Config               -                                                -     all
 host.routes.sessions      A18   sessions.Config           -                                                -     all
+host.routes.settings      A18   -                         -                                                -     all
+host.routes.terminals     A18   -                         -                                                -     all
 host.routes.workspaces    A18   workspaces.Config         -                                                -     all
 host.sharing              A18   sharing.Config            -                                                -     all
 host.stream               A18   -                         host.stream                                      -     all
+host.userterm             A18   userterm.Config           host.userterm                                    -     all
 host.web                  A18   web.Config                host.web                                         -     all
+host.wsfiles              A18   wsfiles.Config            host.wsfiles                                     -     all
 human.approval            A17   -                         human.approval                                   -     all
 human.interactions        A17   -                         human.interactions                               -     all
 human.secrets             A17   file.Config               secret.store                                     -     all
@@ -52,6 +58,7 @@ storage.default-model     A07   -                         storage.default-model 
 storage.retention         A07   builtin.RetentionConfig   storage.retention                                -     all
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
+terminal.service          A09   terminal.Config           world.terminal                                   -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
 tool.jobs                 A03   jobtools.Config           -                                                -     all
 tools.endpoint            A03   endpoint.Config           -                                                -     all

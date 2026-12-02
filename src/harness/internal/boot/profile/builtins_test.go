@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
@@ -439,6 +440,43 @@ func TestWebProfileHasNoGallery(t *testing.T) {
 		if it.Name == gallery {
 			t.Errorf("the release UI family holds %s", gallery)
 		}
+	}
+}
+
+// The web tree mounts the secret store the credential routes read, and that
+// entry, loaded over the home boot provides, provides the store.
+func TestWebProfileProvidesTheCredentialStore(t *testing.T) {
+	cat, err := builtin.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var def Definition
+	for _, d := range Definitions() {
+		if d.Name == Web {
+			def = d
+		}
+	}
+	layers, err := BundleLayers(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _, err := Compose(def, layers)
+	if err != nil && herr.Kind(err) != ReasonMissingRequired {
+		t.Fatalf("web: %v", err)
+	}
+	entries := map[string]loader.EntryOptions{}
+	var secrets *loader.EntryOptions
+	walkEntries(tree, nil, func(e loader.EntryOptions, _ []loader.EntryOptions) {
+		entries[e.ID] = e
+		if e.Name == "human.secrets" {
+			secrets = &e
+		}
+	})
+	if secrets == nil || entries["host.routes.settings"].Name == "" {
+		t.Fatal("web mounts the credential routes without human.secrets")
+	}
+	if got := providedBy(t, cat, *secrets, entries); !slices.Contains(got, secret.Key.Name()) {
+		t.Fatalf("web's human.secrets provides %v, want %s", got, secret.Key.Name())
 	}
 }
 
