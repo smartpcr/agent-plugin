@@ -562,13 +562,11 @@ func (c *chromium) awaitTrue(t *testing.T, within time.Duration, what, cond stri
 }
 
 // hold lets d of wall-clock time pass, ending early only when the test is
-// cancelled. It is a deliberate exception to nosleep (QG-4) and is reserved
-// for a window of elapsed time that is itself the scenario: a fixed offline
-// period, or a no-send window a negative assertion watches. Anything that has a
-// fact to wait on (a request answered, a marker in the page) polls that fact
-// with scenario.Poll, settled or awaitTrue instead; each caller names why.
-//
-//lint:ignore nosleep a scenario dwell: the elapsed window is what is under test
+// cancelled. It is reserved for a window of elapsed time that is itself the
+// scenario: a fixed offline period, or a no-send window a negative assertion
+// watches. Anything that has a fact to wait on (a request answered, a marker in
+// the page) polls that fact with scenario.Poll, settled or awaitTrue instead;
+// each caller names why.
 func hold(t *testing.T, d time.Duration) {
 	select {
 	case <-t.Context().Done():
