@@ -1,0 +1,158 @@
+// Package web is the web seam (DH-D-CONNECT-6, C132,
+// docs/harness/areas/mcp-lsp-web-connector.md §6.1): two provider registries,
+// one for search and one for fetch, and the selection between them. The model's
+// two tools (web/tools) program against Service only, so web_search and web_fetch
+// keep one argument schema and one result shape whatever backend answers.
+//
+// Providers never register tools. Search and fetch are selected independently;
+// a configured provider is never replaced by another at run time, so a query or
+// a credential never reaches a service the user did not choose
+// (DH-ADR-CONNECT-8).
+package web
+
+import (
+	"context"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Kind is the operation a provider serves.
+type Kind string
+
+const (
+	KindSearch Kind = "search"
+	KindFetch  Kind = "fetch"
+)
+
+// Outcome codes of the seam (§6.2 "Outcome codes owned here"). The address and
+// URL codes are web/guard's; the redirect and body codes are web/httpfetch's.
+const (
+	ReasonProviderMissing     herr.Reason = "web/provider-missing"
+	ReasonProviderUnavailable herr.Reason = "web/provider-unavailable"
+	ReasonProviderAmbiguous   herr.Reason = "web/provider-ambiguous"
+	ReasonProviderDuplicate   herr.Reason = "web/provider-duplicate"
+	ReasonProviderError       herr.Reason = "web/provider-error"
+)
+
+// Control is a search control a provider may honour.
+type Control string
+
+// ControlRegion is the optional country code of a search (U-K1-8).
+const ControlRegion Control = "region"
+
+// ProviderInfo describes one provider.
+type ProviderInfo struct {
+	// ID is the provider's registry value ("http", "deepseek-search-api").
+	ID string `json:"id"`
+	// Label is the name shown in menus.
+	Label string `json:"label,omitempty"`
+	// Controls are the search controls the provider applies; any other control
+	// of a request is reported ignored.
+	Controls []Control `json:"controls,omitempty"`
+}
+
+// Availability is one provider's answer to Check: usable or not, and why.
+type Availability struct {
+	Usable   bool        `json:"usable"`
+	Provider string      `json:"provider,omitempty"`
+	Reason   herr.Reason `json:"reason,omitempty"`
+	Detail   string      `json:"detail,omitempty"`
+}
+
+// SearchRequest is one query of a web_search call.
+type SearchRequest struct {
+	// Route is the step's model provider route; some backends answer only on it.
+	Route string `json:"route,omitempty"`
+	Query string `json:"query"`
+	// MaxResults bounds the sources; 0 is the provider's default.
+	MaxResults int `json:"maxResults,omitempty"`
+	// Region is an optional country code (ControlRegion).
+	Region string `json:"region,omitempty"`
+}
+
+// Source is one search hit.
+type Source struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// ControlState reports whether a provider applied a control of a request.
+type ControlState string
+
+const (
+	ControlApplied ControlState = "applied"
+	ControlIgnored ControlState = "ignored"
+)
+
+// SearchResult is one query's answer. Every provider returns this shape.
+type SearchResult struct {
+	Provider string   `json:"provider"`
+	Query    string   `json:"query"`
+	Sources  []Source `json:"sources"`
+	// Controls lists each control the request set, applied or ignored.
+	Controls map[Control]ControlState `json:"controls,omitempty"`
+}
+
+// FetchRequest is one web_fetch call.
+type FetchRequest struct {
+	Route string `json:"route,omitempty"`
+	URL   string `json:"url"`
+}
+
+// BodyKind is the closed set of fetch bodies.
+type BodyKind string
+
+const (
+	BodyText BodyKind = "text"
+	BodyHTML BodyKind = "html"
+	// BodyFile is a PDF within the file bound: its bytes, for the tool to keep as
+	// a session attachment (DH-ADR-CONNECT-8).
+	BodyFile BodyKind = "file"
+)
+
+// Body is a fetched body.
+type Body struct {
+	Kind BodyKind `json:"kind"`
+	// Text is the decoded text of a text or HTML body, cut at the provider's bound.
+	Text string `json:"text,omitempty"`
+	// Truncated says Text, or the bytes read, were cut at a bound.
+	Truncated bool `json:"truncated,omitempty"`
+	// Data is the bytes of a file body.
+	Data []byte `json:"-"`
+}
+
+// FetchResult is one fetched page. Status and FinalURL are set only when the
+// provider observed them.
+type FetchResult struct {
+	Provider    string `json:"provider"`
+	URL         string `json:"url"`
+	FinalURL    string `json:"finalUrl,omitempty"`
+	Status      int    `json:"status,omitempty"`
+	ContentType string `json:"contentType,omitempty"`
+	Body        Body   `json:"body"`
+}
+
+// SearchProvider answers queries.
+type SearchProvider interface {
+	Info() ProviderInfo
+	Check(ctx context.Context, route string) Availability
+	Search(ctx context.Context, r SearchRequest) (SearchResult, error)
+}
+
+// FetchProvider retrieves one URL.
+type FetchProvider interface {
+	Info() ProviderInfo
+	Check(ctx context.Context, route string) Availability
+	Fetch(ctx context.Context, r FetchRequest) (FetchResult, error)
+}
+
+// Service is the seam the tools program against.
+type Service interface {
+	RegisterSearch(p SearchProvider) (unregister func(), err error)
+	RegisterFetch(p FetchProvider) (unregister func(), err error)
+	Search(ctx context.Context, r SearchRequest) (SearchResult, error)
+	Fetch(ctx context.Context, r FetchRequest) (FetchResult, error)
+	// Check answers whether kind is usable on route, naming the provider.
+	Check(ctx context.Context, kind Kind, route string) Availability
+}
