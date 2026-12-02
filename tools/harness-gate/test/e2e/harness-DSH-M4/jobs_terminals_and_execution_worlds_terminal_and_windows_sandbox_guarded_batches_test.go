@@ -1397,7 +1397,14 @@ git add -A
 git -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -qm "scratch: admitted batch 27.8"
 export GOWORK=off
 go -C tools/harness-gate build -o "$d/hg" .
-if [ -n "$3" ]; then set -a; . "$3"; set +a; fi
+if [ -n "$3" ]; then
+  set -a; . "$3"; set +a
+  for n in $(sed -n 's/^\(DSH_SCENARIO_[A-Z0-9_]*\)=.*/\1/p' "$3"); do
+    eval "v=\${$n}"
+    case "$v" in ''|/*|..|../*|*/..|*/../*) continue ;; esac
+    if [ -f "$PWD/$v" ]; then export "$n=$PWD/$v"; fi
+  done
+fi
 set +e
 TW_BOUNDED_FAIL="$2" "$d/hg" guarded --lane wsl --batch 27.8 --evidence "$d/ev.md" > "$d/log" 2>&1
 code=$?
@@ -1441,6 +1448,11 @@ func (w *twWorld) admit(lane guarded.Lane, failID string) (twAdmitted, error) {
 		if file != "" {
 			in, err := inputs.Load(file)
 			if err != nil {
+				return twAdmitted{}, err
+			}
+			// As the lane readers and the runner's inputs gate do, a relative
+			// file value is resolved against the run's repository root.
+			if in, err = in.Resolve(w.scratch); err != nil {
 				return twAdmitted{}, err
 			}
 			for _, e := range in.Entries {
