@@ -138,10 +138,10 @@ func (s *tsrState) nineStandardRunsPass() error {
 	return (&htaState{gate: s.gate}).nineStandardRunsPass()
 }
 
-// noS5Finding fails on a QG-4/QG-5 finding in an S5 file that is byte-identical
-// to the stage commit. A file main added or changed after the stage's branch was
-// cut is the closeout stage's residual sweep (pin 2); it must not be one of the
-// stage's own files.
+// noS5Finding fails on a QG-4/QG-5 finding in one of the stage's own S5 files, or
+// in any other S5 file byte-identical to the stage commit. Another file main added
+// or changed after the stage's branch was cut is the closeout stage's residual
+// sweep (pin 2).
 func (s *tsrState) noS5Finding() error {
 	out, code, err := htaGit(s.root, "diff", "--name-only", s.impl, "HEAD", "--", "src/harness/test/e2e/")
 	if err != nil || code != 0 {
@@ -156,9 +156,7 @@ func (s *tsrState) noS5Finding() error {
 		return err
 	}
 	for _, f := range own {
-		if since[strings.TrimPrefix(f, "src/harness/")] {
-			return fmt.Errorf("stage file %s changed on HEAD after the stage commit; its findings cannot be attributed", f)
-		}
+		delete(since, strings.TrimPrefix(f, "src/harness/"))
 	}
 	var bad []string
 	e2eTool := 0
@@ -597,9 +595,11 @@ func (s *tsrState) s5DiffCompared() error {
 		}
 	}
 	slices.Sort(s.files)
+	// The stage head is HEAD: the stage commit plus this branch's later repairs of
+	// the same files.
 	s.baseSrc, s.headSrc, s.diff = map[string]string{}, map[string]string{}, map[string]string{}
 	for _, f := range s.files {
-		for rev, m := range map[string]map[string]string{s.base: s.baseSrc, s.impl: s.headSrc} {
+		for rev, m := range map[string]map[string]string{s.base: s.baseSrc, "HEAD": s.headSrc} {
 			src, code, err := htaGit(s.root, "show", rev+":"+f)
 			if err != nil {
 				return err
@@ -609,7 +609,7 @@ func (s *tsrState) s5DiffCompared() error {
 			}
 			m[f] = strings.ReplaceAll(src, "\r\n", "\n")
 		}
-		d, code, err := htaGit(s.root, "diff", "--unified=0", s.base, s.impl, "--", f)
+		d, code, err := htaGit(s.root, "diff", "--unified=0", s.base, "HEAD", "--", f)
 		if err != nil {
 			return err
 		}
@@ -775,6 +775,15 @@ func tsrDur(expr string) time.Duration {
 	return time.Duration(n) * unit
 }
 
+// tsrDurSum is the sum of every constant duration term in expr.
+func tsrDurSum(expr string) time.Duration {
+	var sum time.Duration
+	for _, t := range tsrDurRe.FindAllString(tsrNorm(expr), -1) {
+		sum += tsrDur(t)
+	}
+	return sum
+}
+
 func tsrReadPollInterval() error {
 	mod, err := htaModuleRoot()
 	if err != nil {
@@ -887,7 +896,8 @@ func (s *tsrState) boundsKept() error {
 //     replaced by a wait on the ticker (or a select whose other cases the base
 //     loop already had) gets G = the ticker period T;
 //   - procwait.Poll returns when its context's deadline passes, and any final
-//     look runs at once, so G = 0.
+//     look runs at once, so its context C must hold the old deadline D (the
+//     window row it replaced) plus the sleep: G = C - D.
 //
 // Window rows hold the replaced sleep S as a timer or context of the same
 // duration, ahead of every kept deadline D, so their total stays S+D; signal
@@ -916,7 +926,20 @@ func (s *tsrState) combinedWindows() error {
 		var grace time.Duration
 		how := ""
 		if strings.Contains(r.new, "procwait.Poll(") {
-			how = "procwait.Poll ends at the bound"
+			// Poll returns at its context's deadline, so the context must itself
+			// hold the old deadline D (the window row it replaced) plus the sleep.
+			d := time.Duration(-1)
+			for _, w := range rows {
+				if w.file == r.file && w.kind == "window" && tsrNorm(w.new) == tsrNorm(r.bound) {
+					d = tsrDur(w.old)
+				}
+			}
+			if d < 0 {
+				bad = append(bad, fmt.Sprintf("%s: Poll bound %q replaces no window row's deadline", r.file, r.bound))
+				continue
+			}
+			grace = tsrDurSum(r.bound) - d
+			how = fmt.Sprintf("procwait.Poll ends at its %v context", tsrDurSum(r.bound))
 		} else {
 			m := regexp.MustCompile(`(\w+) := time\.NewTicker\(`).FindStringSubmatch(r.new)
 			if m == nil {
