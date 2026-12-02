@@ -19,7 +19,7 @@ import (
 // admission, as boot provides it in launch.Data, to its client: an
 // acceptance-candidate boot reads as one in initialize and in session/status.
 func TestComponentReportsTheLaunchStatus(t *testing.T) {
-	root, reg := newRegistry(t)
+	root, reg, _ := newRegistry(t)
 	serverIn, clientIn := io.Pipe()
 	clientOut, serverOut := io.Pipe()
 	t.Cleanup(func() { clientIn.Close(); serverOut.Close() })

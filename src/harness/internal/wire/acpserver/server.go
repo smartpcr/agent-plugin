@@ -21,7 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 )
 
@@ -35,6 +35,9 @@ type Options struct {
 	// Status is the launch's admission label reported on initialize and
 	// session/status: "enabled" or "acceptance-candidate".
 	Status string
+	// Window is the context window of a route, the size of a usage update; nil
+	// or 0 when unknown.
+	Window func(vocab.RouteID) int64
 }
 
 // Server answers ACP clients; each connection's sessions are its own.
@@ -169,6 +172,9 @@ func (s *Server) ListSessions(_ context.Context, cwd string) ([]acpwire.Session,
 // ResumeSession is idempotent for an open session; a closed or stored one is
 // resumed from the store.
 func (s *Server) ResumeSession(_ context.Context, id, cwd string) error {
+	if !filepath.IsAbs(cwd) {
+		return fmt.Errorf("%w: cwd %q is not absolute", acpwire.ErrInvalidParams, cwd)
+	}
 	if _, err := s.open(id); err == nil {
 		return nil
 	}
@@ -180,10 +186,13 @@ func (s *Server) ResumeSession(_ context.Context, id, cwd string) error {
 	return nil
 }
 
-// Prompt queues text as the session's next turn and waits until the agent is
-// idle, streaming the turn's committed assistant text. One prompt is in flight
-// per session; a cancelled ctx (session/cancel) cancels the turn.
-func (s *Server) Prompt(ctx context.Context, id, text string, emit func(string) error) (acpwire.StopReason, error) {
+// Prompt queues text as the session's next turn and settles at quiescence: the
+// root idle, its subagent descendants finished and the update forwarder drained.
+// Meanwhile the forwarder streams the session's committed events as
+// session/update, in seq order. One prompt is in flight per session; a cancelled
+// ctx (session/cancel or the connection's end) cancels the turn, and the prompt
+// still settles before it returns.
+func (s *Server) Prompt(ctx context.Context, id, text string, emit func(acpwire.Update) error) (acpwire.StopReason, error) {
 	r, err := s.open(id)
 	if err != nil {
 		return "", err
@@ -193,67 +202,74 @@ func (s *Server) Prompt(ctx context.Context, id, text string, emit func(string) 
 	}
 	defer r.busy.Unlock()
 	a := r.h.Agent()
-	from := a.Session().Len()
-	if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, By: "acp", Text: text}); err != nil {
-		return "", err
-	}
-	if err := agent.WaitIdle(ctx, a); err != nil {
-		if ctx.Err() == nil {
-			return "", err
+	f := newForwarder(a.Session(), emit, s.o.Window)
+	listen, err := session.Committed.On(s.o.Owner, func(_ *cordis.Context, c session.CommittedArgs) error {
+		if c.Session.ID() == a.Session().ID() {
+			f.poke()
 		}
-		_ = agent.Cancel(a, agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
-		if err := agent.WaitIdle(context.WithoutCancel(ctx), a); err != nil {
-			return "", err
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("acpserver: listen for commits: %w", err)
+	}
+	defer listen.Dispose()
+	keep := context.WithoutCancel(ctx)
+	follow, unfollow := context.WithCancel(keep)
+	pumped := make(chan error, 1)
+	go func() { pumped <- f.run(follow) }()
+
+	_, err = agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, By: "acp", Text: text})
+	if err == nil {
+		err = s.settle(ctx, a)
+		if err != nil && ctx.Err() != nil {
+			_ = agent.Cancel(a, agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
+			err = s.settle(keep, a)
 		}
 	}
-	evs, err := a.Session().Read(context.WithoutCancel(ctx), from, 0)
+	unfollow()
+	err = errors.Join(err, <-pumped)
+	if err == nil {
+		err = f.pump(keep)
+	}
 	if err != nil {
 		return "", err
 	}
-	stop := acpwire.EndTurn
-	for _, e := range evs {
-		switch e.Type() {
-		case event.AssistantMessage.Name():
-			p, err := event.AssistantMessage.As(e)
-			if err != nil {
-				return "", err
+	return f.stop, nil
+}
+
+// settle waits until root and every live subagent descendant of it are idle at
+// once: a child may start, or wake its parent, while another is waited for.
+func (s *Server) settle(ctx context.Context, root agent.Agent) error {
+	for settled := false; !settled; {
+		for _, x := range s.tree(root) {
+			if err := agent.WaitIdle(ctx, x); err != nil {
+				return err
 			}
-			for _, b := range p.Message.Blocks() {
-				if b.Kind == vocab.KindText && b.Text != nil && b.Text.Text != "" {
-					if err := emit(b.Text.Text); err != nil {
-						return "", err
-					}
-				}
-			}
-		case event.TurnEndType.Name():
-			p, err := event.TurnEndType.As(e)
-			if err != nil {
-				return "", err
-			}
-			if stop, err = stopReason(p.Reason); err != nil {
-				return "", err
+		}
+		settled = true
+		for _, x := range s.tree(root) {
+			settled = settled && x.Status() == agent.StatusIdle
+		}
+	}
+	return nil
+}
+
+// tree is root and its live subagent descendants, root first.
+func (s *Server) tree(root agent.Agent) []agent.Agent {
+	tree := []agent.Agent{root}
+	in := map[string]bool{string(root.Ref().Session): true}
+	all := s.o.Agents.List()
+	for grew := true; grew; {
+		grew = false
+		for _, x := range all {
+			h := x.Session().Header()
+			if h.Origin == "subagent" && in[h.Creator] && !in[h.ID] {
+				in[h.ID], grew = true, true
+				tree = append(tree, x)
 			}
 		}
 	}
-	return stop, nil
-}
-
-// stopReason maps a turn/end reason onto ACP's stop reasons; a turn that failed
-// is an error, not a stop.
-func stopReason(r event.Reason) (acpwire.StopReason, error) {
-	switch r.Kind {
-	case event.ReasonMaxTokens:
-		return acpwire.MaxTokens, nil
-	case event.ReasonBudget:
-		return acpwire.MaxTurnRequests, nil
-	case event.ReasonRefusal:
-		return acpwire.Refusal, nil
-	case event.ReasonAborted, event.ReasonInterrupted:
-		return acpwire.Cancelled, nil
-	case event.ReasonError, event.ReasonBlocked:
-		return "", fmt.Errorf("acpserver: the turn ended %s", r.Kind)
-	}
-	return acpwire.EndTurn, nil
+	return tree
 }
 
 // Cancel cancels the session's turn, keeping its queued input.

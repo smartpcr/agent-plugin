@@ -19,14 +19,15 @@ type Initialized struct {
 }
 
 // Client is the client side of one ACP connection: dsh driving an ACP agent, or
-// a test driving dsh. OnUpdate, when set, sees each agent text chunk the agent
-// streams with session/update before the prompt's response.
+// a test driving dsh. OnUpdate, when set, sees each session/update the agent
+// streams before the prompt's response, in dsh's Update; an update of a kind
+// Update does not carry fails the notification instead of being dropped.
 type Client struct {
 	conn *acp.ClientSideConnection
 }
 
 // Dial opens the client side over r (the agent's output) and w (its input).
-func Dial(r io.Reader, w io.Writer, onUpdate func(session, text string)) *Client {
+func Dial(r io.Reader, w io.Writer, onUpdate func(session string, u Update)) *Client {
 	return &Client{conn: acp.NewClientSideConnection(&client{onUpdate: onUpdate}, w, r)}
 }
 
@@ -104,16 +105,52 @@ func (c *Client) SessionStatus(ctx context.Context, id string) (SessionStatus, e
 // client answers the agent's requests: it streams session/update to onUpdate
 // and offers no file system, terminal, permission or elicitation service.
 type client struct {
-	onUpdate func(session, text string)
+	onUpdate func(session string, u Update)
 }
 
 var _ acp.Client = (*client)(nil)
 
 func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
-	if ch := n.Update.AgentMessageChunk; ch != nil && ch.Content.Text != nil && c.onUpdate != nil {
-		c.onUpdate(string(n.SessionId), ch.Content.Text.Text)
+	if c.onUpdate == nil {
+		return nil
 	}
+	u, err := fromUpdate(n.Update)
+	if err != nil {
+		return err
+	}
+	c.onUpdate(string(n.SessionId), u)
 	return nil
+}
+
+// fromUpdate is the inverse of toUpdate.
+func fromUpdate(up acp.SessionUpdate) (Update, error) {
+	switch {
+	case up.AgentMessageChunk != nil && up.AgentMessageChunk.Content.Text != nil:
+		return Update{Kind: UpdateText, Text: up.AgentMessageChunk.Content.Text.Text}, nil
+	case up.AgentThoughtChunk != nil && up.AgentThoughtChunk.Content.Text != nil:
+		return Update{Kind: UpdateThought, Text: up.AgentThoughtChunk.Content.Text.Text}, nil
+	case up.ToolCall != nil:
+		u := Update{Kind: UpdateToolCall, ToolCallID: string(up.ToolCall.ToolCallId), ToolName: up.ToolCall.Title, Text: string(up.ToolCall.RawInput)}
+		if up.ToolCall.Name != nil {
+			u.ToolName = *up.ToolCall.Name
+		}
+		return u, nil
+	case up.ToolCallUpdate != nil:
+		u := Update{Kind: UpdateToolResult, ToolCallID: string(up.ToolCallUpdate.ToolCallId)}
+		if st, ok := up.ToolCallUpdate.Status.Value(); ok {
+			u.Failed = st == acp.ToolCallStatusFailed
+		}
+		content, _ := up.ToolCallUpdate.Content.Value()
+		for _, tc := range content {
+			if tc.Content != nil && tc.Content.Content.Text != nil {
+				u.Text += tc.Content.Content.Text.Text
+			}
+		}
+		return u, nil
+	case up.UsageUpdate != nil:
+		return Update{Kind: UpdateUsage, Used: up.UsageUpdate.Used, Size: up.UsageUpdate.Size}, nil
+	}
+	return Update{}, acp.NewInvalidParams(map[string]string{"update": "a kind acpwire does not carry"})
 }
 
 func (c *client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {

@@ -7,6 +7,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 )
@@ -32,6 +34,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	o := Options{Owner: ctx, Agents: reg}
 	if d, ok := launch.DataKey.Lookup(ctx); ok {
 		o.Status = d.Status
+	}
+	if cat, ok := llm.CatalogueKey.Lookup(ctx); ok && cat != nil {
+		o.Window = func(r vocab.RouteID) int64 {
+			if e, err := cat.Lookup(r); err == nil {
+				return int64(e.ContextWindow)
+			}
+			return 0
+		}
 	}
 	srv, err := New(o)
 	if err != nil {

@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -60,14 +62,46 @@ var (
 	ErrInvalidParams = errors.New("acpwire: invalid params")
 )
 
-// Agent is what Serve answers with. Prompt calls emit for each chunk of agent
-// text it streams as session/update before returning the stop reason; Cancel
-// ends the session's prompt in flight with Cancelled.
+// UpdateKind is the kind of one session/update.
+type UpdateKind string
+
+// The session/update kinds an Agent emits (sdk-acp-typert.md §6.2).
+const (
+	// UpdateText is a committed block of assistant text (agent_message_chunk).
+	UpdateText UpdateKind = "agent_message_chunk"
+	// UpdateThought is a committed reasoning block (agent_thought_chunk).
+	UpdateThought UpdateKind = "agent_thought_chunk"
+	// UpdateToolCall is a tool call the model asked for (tool_call, pending).
+	UpdateToolCall UpdateKind = "tool_call"
+	// UpdateToolResult is a tool call's result (tool_call_update, completed
+	// or failed).
+	UpdateToolResult UpdateKind = "tool_call_update"
+	// UpdateUsage is the context use after a model reply (usage_update).
+	UpdateUsage UpdateKind = "usage_update"
+)
+
+// Update is one session/update, in dsh's types. Text is the block's text, a
+// tool's arguments (UpdateToolCall) or its output (UpdateToolResult).
+type Update struct {
+	Kind UpdateKind
+	Text string
+	// ToolCallID and ToolName name the tool call of a tool update; Failed marks
+	// a result that is an error.
+	ToolCallID, ToolName string
+	Failed               bool
+	// Used and Size are a usage update's tokens in context and the context
+	// window, Size 0 when the model's window is unknown.
+	Used, Size int64
+}
+
+// Agent is what Serve answers with. Prompt calls emit for each session/update
+// it streams, in order, before returning the stop reason; Cancel ends the
+// session's prompt in flight with Cancelled.
 type Agent interface {
 	NewSession(ctx context.Context, cwd string) (string, error)
 	ListSessions(ctx context.Context, cwd string) ([]Session, error)
 	ResumeSession(ctx context.Context, id, cwd string) error
-	Prompt(ctx context.Context, id, text string, emit func(text string) error) (StopReason, error)
+	Prompt(ctx context.Context, id, text string, emit func(Update) error) (StopReason, error)
 	Cancel(ctx context.Context, id string) error
 	CloseSession(ctx context.Context, id string) error
 	Status(ctx context.Context, id string) (SessionStatus, error)
@@ -84,23 +118,78 @@ type Info struct {
 // ends. initialize, authenticate, session/new, list, resume, close, status,
 // prompt and cancel are offered; session/load is not (the owner's default), nor
 // logout, delete or modes: each answers method-not-found.
+//
+// Serve owns the transport: when ctx ends it closes the reader it hands the SDK,
+// which ends the SDK's reader and cancels every request in flight; Serve then
+// refuses new requests and waits for the handlers still running before it
+// returns, so a caller may dispose the sessions behind a once Serve is back. A
+// read of r already blocked is left to finish on its own; what it reads is
+// dropped.
 func Serve(ctx context.Context, a Agent, info Info, r io.Reader, w io.Writer) error {
+	in, start, stop := closable(r)
 	s := &server{a: a, info: info}
-	s.conn = acp.NewAgentSideConnection(s, w, r)
+	s.conn = acp.NewAgentSideConnection(s, w, in)
+	// The SDK's reader dispatches requests that read the connection's fields, so
+	// nothing is fed to it until its constructor has returned.
+	start()
+	var err error
 	select {
 	case <-s.conn.Done():
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		err = ctx.Err()
 	}
+	stop()
+	<-s.conn.Done()
+	s.quiesce()
+	return err
+}
+
+// errStopped is what the SDK's reader reads once Serve has stopped.
+var errStopped = errors.New("acpwire: serving stopped")
+
+// closable is r behind a pipe Serve can close: once started, r is copied into
+// the pipe until it ends or stop closes the pipe's reader.
+func closable(r io.Reader) (in io.Reader, start, stop func()) {
+	pr, pw := io.Pipe()
+	start = func() {
+		go func() {
+			_, err := io.Copy(pw, r)
+			_ = pw.CloseWithError(err)
+		}()
+	}
+	return pr, start, func() { _ = pr.CloseWithError(errStopped) }
 }
 
 // server adapts Agent to the SDK's agent interfaces. It implements no
-// acp.AgentLoader, so session/load is method-not-found.
+// acp.AgentLoader, so session/load is method-not-found. Every handler enters
+// through enter, so Serve can wait for the handlers still running.
 type server struct {
 	a    Agent
 	info Info
 	conn *acp.AgentSideConnection
+
+	mu      sync.Mutex
+	stopped bool
+	running sync.WaitGroup
+}
+
+// enter admits one handler; it fails once Serve has stopped.
+func (s *server) enter() (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil, acp.NewInternalError(map[string]string{"error": errStopped.Error()})
+	}
+	s.running.Add(1)
+	return s.running.Done, nil
+}
+
+// quiesce refuses every later handler and waits for those running.
+func (s *server) quiesce() {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	s.running.Wait()
 }
 
 var (
@@ -134,6 +223,14 @@ func (s *server) Authenticate(context.Context, acp.AuthenticateRequest) (acp.Aut
 }
 
 func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	leave, err := s.enter()
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
+	defer leave()
+	if err := unsupported(len(p.McpServers) > 0, len(p.AdditionalDirectories) > 0, len(p.ConfigOptions) > 0, p.SystemPrompt != nil); err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	id, err := s.a.NewSession(ctx, p.Cwd)
 	if err != nil {
 		return acp.NewSessionResponse{}, toACP(err)
@@ -141,7 +238,31 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	return acp.NewSessionResponse{SessionId: acp.SessionId(id)}, nil
 }
 
+// unsupported refuses a session/new or session/resume that asks for what dsh
+// does not take from a client yet, client MCP servers, additional directories,
+// initial config options or a system prompt, rather than dropping it unseen.
+func unsupported(mcp, dirs, config, system bool) error {
+	refused := map[string]string{}
+	for _, f := range []struct {
+		set  bool
+		name string
+	}{{mcp, "mcpServers"}, {dirs, "additionalDirectories"}, {config, "configOptions"}, {system, "systemPrompt"}} {
+		if f.set {
+			refused[f.name] = "not supported by dsh's ACP agent"
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return acp.NewInvalidParams(refused)
+}
+
 func (s *server) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	leave, err := s.enter()
+	if err != nil {
+		return acp.ListSessionsResponse{}, err
+	}
+	defer leave()
 	var cwd string
 	if p.Cwd != nil {
 		cwd = *p.Cwd
@@ -162,18 +283,41 @@ func (s *server) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (a
 }
 
 func (s *server) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	leave, err := s.enter()
+	if err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
+	defer leave()
+	if err := unsupported(len(p.McpServers) > 0, len(p.AdditionalDirectories) > 0, len(p.ConfigOptions) > 0, false); err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
 	return acp.ResumeSessionResponse{}, toACP(s.a.ResumeSession(ctx, string(p.SessionId), p.Cwd))
 }
 
 func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	leave, err := s.enter()
+	if err != nil {
+		return acp.CloseSessionResponse{}, err
+	}
+	defer leave()
 	return acp.CloseSessionResponse{}, toACP(s.a.CloseSession(ctx, string(p.SessionId)))
 }
 
 func (s *server) Cancel(ctx context.Context, p acp.CancelNotification) error {
+	leave, err := s.enter()
+	if err != nil {
+		return err
+	}
+	defer leave()
 	return s.a.Cancel(ctx, string(p.SessionId))
 }
 
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
+	leave, err := s.enter()
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	defer leave()
 	var text string
 	for _, b := range p.Prompt {
 		if b.Text == nil {
@@ -182,8 +326,12 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		text += b.Text.Text
 	}
 	id := p.SessionId
-	emit := func(chunk string) error {
-		return s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: acp.UpdateAgentMessageText(chunk)})
+	emit := func(u Update) error {
+		up, err := toUpdate(u)
+		if err != nil {
+			return err
+		}
+		return s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: up})
 	}
 	stop, err := s.a.Prompt(ctx, string(id), text, emit)
 	if err != nil {
@@ -192,7 +340,44 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	return acp.PromptResponse{StopReason: acp.StopReason(stop)}, nil
 }
 
+// toUpdate is u as the SDK's session update.
+func toUpdate(u Update) (acp.SessionUpdate, error) {
+	switch u.Kind {
+	case UpdateText:
+		return acp.UpdateAgentMessageText(u.Text), nil
+	case UpdateThought:
+		return acp.UpdateAgentThoughtText(u.Text), nil
+	case UpdateToolCall:
+		return acp.StartToolCall(acp.ToolCallId(u.ToolCallID), u.ToolName,
+			acp.WithStartName(u.ToolName), acp.WithStartKind(acp.ToolKindOther),
+			acp.WithStartStatus(acp.ToolCallStatusPending), acp.WithStartRawInput(rawJSON(u.Text))), nil
+	case UpdateToolResult:
+		status := acp.ToolCallStatusCompleted
+		if u.Failed {
+			status = acp.ToolCallStatusFailed
+		}
+		return acp.UpdateToolCall(acp.ToolCallId(u.ToolCallID), acp.WithUpdateStatus(status),
+			acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(u.Text))})), nil
+	case UpdateUsage:
+		return acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: string(UpdateUsage), Used: u.Used, Size: u.Size}}, nil
+	}
+	return acp.SessionUpdate{}, fmt.Errorf("acpwire: unknown update kind %q", u.Kind)
+}
+
+// rawJSON is s as raw JSON when it is valid JSON, else as a JSON string.
+func rawJSON(s string) any {
+	if json.Valid([]byte(s)) {
+		return json.RawMessage(s)
+	}
+	return s
+}
+
 func (s *server) UnstableSessionStatus(ctx context.Context, p acp.UnstableSessionStatusRequest) (acp.UnstableSessionStatusResponse, error) {
+	leave, err := s.enter()
+	if err != nil {
+		return acp.UnstableSessionStatusResponse{}, err
+	}
+	defer leave()
 	st, err := s.a.Status(ctx, string(p.SessionId))
 	if err != nil {
 		return acp.UnstableSessionStatusResponse{}, toACP(err)

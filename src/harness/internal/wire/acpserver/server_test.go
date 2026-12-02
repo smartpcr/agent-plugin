@@ -56,7 +56,7 @@ func (fixedModel) Current(scope.Key) (agent.ModelSelection, bool, error) {
 
 // newRegistry is a driven registry over a memstore and the fake model replying
 // turns in order, every agent on route, and the root that owns it.
-func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.Registry) {
+func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.Registry, *fakemodel.Transport) {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -73,7 +73,8 @@ func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.
 	svc := session.NewService(root, memstore.New(), session.Config{})
 	reg := agent.NewRegistry(root)
 	rt := llm.New()
-	fakemodel.Register(t, rt, route, fakemodel.NewTransport(t, turns...))
+	tr := fakemodel.NewTransport(t, turns...)
+	fakemodel.Register(t, rt, route, tr)
 	var drvCtx *cordis.Context
 	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
 	f := must(driver.NewFactory(driver.FactoryOptions{
@@ -81,17 +82,30 @@ func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.
 		Defaults: fixedModel{},
 	}))
 	must(reg.SetFactory(root, f))
-	return root, reg
+	return root, reg, tr
+}
+
+// register registers d on root, so every agent's view has it.
+func register(t *testing.T, root *cordis.Context, d *tools.Declaration) {
+	t.Helper()
+	must(0, must(root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) error {
+		svc, err := tools.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = svc.Register(root, d)
+		return err
+	})).Wait())
 }
 
 func newServer(t *testing.T, status string, turns ...fakemodel.Turn) *acpserver.Server {
-	root, reg := newRegistry(t, turns...)
+	root, reg, _ := newRegistry(t, turns...)
 	return must(acpserver.New(acpserver.Options{Owner: root, Agents: reg, Status: status}))
 }
 
 // dial serves srv on one end of a pair of pipes and returns an ACP client on the
 // other; the connection is closed when the test ends.
-func dial(t *testing.T, srv *acpserver.Server, onUpdate func(string, string)) *acpwire.Client {
+func dial(t *testing.T, srv *acpserver.Server, onUpdate func(string, acpwire.Update)) *acpwire.Client {
 	t.Helper()
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
@@ -116,7 +130,13 @@ func TestACPRoundTripOverPipes(t *testing.T) {
 	srv := newServer(t, "acceptance-candidate", fakemodel.Reply("hello from dsh"))
 	var mu sync.Mutex
 	var updates []string
-	c := dial(t, srv, func(_, text string) { mu.Lock(); updates = append(updates, text); mu.Unlock() })
+	c := dial(t, srv, func(_ string, u acpwire.Update) {
+		if u.Kind == acpwire.UpdateText {
+			mu.Lock()
+			updates = append(updates, u.Text)
+			mu.Unlock()
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
