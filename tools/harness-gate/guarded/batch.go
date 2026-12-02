@@ -3,6 +3,7 @@ package guarded
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -33,7 +34,7 @@ type Batch struct {
 	// after the scenarios; the batch fails when a listing differs (cleanup left an
 	// entry). Empty: no ACL listing.
 	ACLInput string
-	// ACLDirs is the least number of directories ACLInput must name.
+	// ACLDirs is the exact number of directories ACLInput must name.
 	ACLDirs int
 }
 
@@ -94,23 +95,36 @@ func (b Batch) Select(indexed []string) ([]string, error) {
 	return slices.Clone(b.IDs), nil
 }
 
-// ACLRoots splits the ACLInput value into its directories, failing when it names
-// fewer than ACLDirs or a directory twice.
+// ACLRoots splits the ACLInput value into its directories exactly as the
+// scenario does (raw filepath.SplitList, no trimming), failing when it names
+// other than ACLDirs entries, an empty or space-padded entry, or a directory
+// twice, so a value the preflight passes is one the scenario accepts.
 func (b Batch) ACLRoots(value string) ([]string, error) {
-	var dirs []string
-	for _, d := range filepath.SplitList(value) {
-		if d = strings.TrimSpace(d); d == "" {
-			continue
-		}
-		if slices.Contains(dirs, d) {
-			return nil, fmt.Errorf("%s names %s twice", b.ACLInput, d)
-		}
-		dirs = append(dirs, d)
+	dirs := filepath.SplitList(value)
+	if len(dirs) != b.ACLDirs {
+		return nil, fmt.Errorf("%s names %d directories; batch %s needs exactly the scratch account's %d user directories", b.ACLInput, len(dirs), b.Step, b.ACLDirs)
 	}
-	if len(dirs) < b.ACLDirs {
-		return nil, fmt.Errorf("%s names %d directories; batch %s needs the scratch account's %d user directories", b.ACLInput, len(dirs), b.Step, b.ACLDirs)
+	for i, d := range dirs {
+		if d == "" || strings.TrimSpace(d) != d {
+			return nil, fmt.Errorf("%s entry %d (%q) is empty or space-padded", b.ACLInput, i+1, d)
+		}
+		for _, prev := range dirs[:i] {
+			if samePath(prev, d) {
+				return nil, fmt.Errorf("%s names %s twice", b.ACLInput, d)
+			}
+		}
 	}
 	return dirs, nil
+}
+
+// samePath compares two directories after filepath.Clean, ignoring case on
+// Windows, whose file systems compare names case-insensitively.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // elevatedLabels are the mandatory-label SIDs of an elevated token: high and
