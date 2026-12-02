@@ -392,6 +392,8 @@ type phsState struct {
 	// Web scenario.
 	webHost  *launcher.Host
 	wc       *phsWebClient
+	catA     string
+	catB     string
 	listCode int
 	listBody string
 	putPath  string
@@ -598,6 +600,7 @@ func (s *phsState) webServing(a, b, def string) error {
 		if err := s.phsCatalogueHome(a, b, def); err != nil {
 			return err
 		}
+		s.catA, s.catB = a, b
 		temphome.Layer(s.t, s.home.Root(), "web", "- id: host.launch\n  name: host.launch\n  merge:\n    open: false\n")
 		s.webHost = launcher.Spawn(s.t, launcher.Program{
 			Argv: []string{term, bin, "--home", s.home.Root(), "web", "--port", "0", "--no-open"},
@@ -692,8 +695,8 @@ func (s *phsState) listEqualsCatalogue(def string) error {
 		return fmt.Errorf("GET /models: %d %s", s.listCode, s.listBody)
 	}
 	got := fmt.Sprintf("%s|%+v", list.Default, list.Models)
-	want := def + "|[{ID:vendor/model-a DisplayName:Model A Model:replay Wire:anthropic-messages ContextWindow:200000 Images:true} " +
-		"{ID:vendor/model-b DisplayName:Model B Model:replay Wire:openai-chat ContextWindow:8000 Images:false}]"
+	want := fmt.Sprintf("%s|[{ID:%s DisplayName:Model A Model:replay Wire:anthropic-messages ContextWindow:200000 Images:true} "+
+		"{ID:%s DisplayName:Model B Model:replay Wire:openai-chat ContextWindow:8000 Images:false}]", def, s.catA, s.catB)
 	if got != want {
 		return fmt.Errorf("GET /models = %s\nwant the catalogue %s", got, want)
 	}
