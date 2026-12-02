@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -374,55 +373,29 @@ func (w *ssWorld) spillFailsWith(reason string) error {
 	return nil
 }
 
+// spillPolicyPending proves the policy fiber waits on spill.Key rather than
+// being slow: Wait returns once the fiber has settled, and a settled fiber with
+// no error is Pending only while a declared dependency has no provider.
 func (w *ssWorld) spillPolicyPending() error {
-	if err := w.awaitState("storage-spill-policy", cordis.Pending); err != nil {
-		return err
-	}
-	// Still pending a beat later: it waits on spill.Key, it is not merely slow.
-	// Any departure from Pending inside the 200 ms window fails, even if the
-	// fiber is back in Pending by the end of it.
 	f, err := w.fiber("storage-spill-policy")
 	if err != nil {
 		return err
 	}
-	if err := ssHeldFor(200*time.Millisecond, f.State, cordis.Pending); err != nil {
-		return fmt.Errorf("storage-spill-policy: %w (%v)", err, f.Err())
+	if err := f.Wait(); err != nil {
+		return fmt.Errorf("storage-spill-policy settled with %v, want Pending with no error", err)
 	}
-	return w.awaitState("storage-spill-policy", cordis.Pending)
-}
-
-// ssHeldFor watches state for the whole window d and fails on the first
-// reading other than want; only an uninterrupted window passes.
-func ssHeldFor(d time.Duration, state func() cordis.FiberState, want cordis.FiberState) error {
-	var left cordis.FiberState
-	ctx, cancel := context.WithTimeout(context.Background(), d)
-	defer cancel()
-	if procwait.Poll(ctx, func() bool {
-		left = state()
-		return left != want
-	}) == nil {
-		return fmt.Errorf("left %s for %s within %s", want, left, d)
+	if got := f.State(); got != cordis.Pending {
+		return fmt.Errorf("storage-spill-policy settled as %s (%v), want %s", got, f.Err(), cordis.Pending)
+	}
+	name := spill.Key.Name()
+	if !slices.ContainsFunc(f.Inject(), func(d cordis.Dependency) bool { return d.Name == name }) {
+		return fmt.Errorf("storage-spill-policy does not declare %s", name)
+	}
+	if f.Parent().Has(name) {
+		return fmt.Errorf("storage-spill-policy is Pending but %s has a provider", name)
 	}
 	return nil
 }
-
-func TestSsHeldForLatchesATemporaryDeparture(t *testing.T) {
-	var reads atomic.Int32
-	// Pending, then one Active reading, then Pending again for good.
-	state := func() cordis.FiberState {
-		if reads.Add(1) == 3 {
-			return cordis.Active
-		}
-		return cordis.Pending
-	}
-	if err := ssHeldFor(200*time.Millisecond, state, cordis.Pending); err == nil {
-		t.Fatal("a departure from Pending that returned within the window passed")
-	}
-	if err := ssHeldFor(50*time.Millisecond, func() cordis.FiberState { return cordis.Pending }, cordis.Pending); err != nil {
-		t.Fatalf("an uninterrupted Pending window failed: %v", err)
-	}
-}
-
 func (w *ssWorld) unrelatedAreActive() error {
 	for _, id := range []string{"session-scope", "tools-registry", "storage-attachments", "x-session"} {
 		if err := w.awaitState(id, cordis.Active); err != nil {
