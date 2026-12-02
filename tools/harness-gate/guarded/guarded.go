@@ -84,7 +84,17 @@ func Select(lane Lane, ids []string) (run []string, out []Excluded) {
 // (impl.md sec. 7.4), so the executing stage is the one requirement it may name
 // unbuilt; every other one must be built.
 func RequiresBuilt(x *acceptance.Index, stage string, ids []string) error {
-	built, _ := acceptance.StageNumber(x.BuiltThrough)
+	through, _ := acceptance.StageNumber(x.BuiltThrough)
+	return RequiresBuiltBy(x, stage, ids, func(req string) bool {
+		n, _ := acceptance.StageNumber(req)
+		return n <= through
+	}, "built through "+x.BuiltThrough)
+}
+
+// RequiresBuiltBy is RequiresBuilt with built judging each requirement and basis
+// naming what it judges by: a harness:DSH-M4 batch judges a stage built by its
+// record (closure.ReadStageStates), as its entry gate does.
+func RequiresBuiltBy(x *acceptance.Index, stage string, ids []string, built func(string) bool, basis string) error {
 	var errs []error
 	for _, s := range x.Stages {
 		for _, e := range s.Scenarios {
@@ -93,12 +103,12 @@ func RequiresBuilt(x *acceptance.Index, stage string, ids []string) error {
 			}
 			var missing []string
 			for _, req := range e.Requires {
-				if n, _ := acceptance.StageNumber(req); n > built && req != stage {
+				if req != stage && !built(req) {
 					missing = append(missing, req)
 				}
 			}
 			if len(missing) > 0 {
-				errs = append(errs, fmt.Errorf("%s requires %s, not built (built through %s)", e.ID, strings.Join(missing, ", "), x.BuiltThrough))
+				errs = append(errs, fmt.Errorf("%s requires %s, not built (%s)", e.ID, strings.Join(missing, ", "), basis))
 			}
 		}
 	}

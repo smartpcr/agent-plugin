@@ -57,8 +57,16 @@ type dshHost struct {
 // its output logged, within a bound.
 func startDsh(t *testing.T, env []string, bin string, args ...string) *dshHost {
 	t.Helper()
+	return startDshIn(t, "", env, bin, args...)
+}
+
+// startDshIn is startDsh with the tree started in dir ("" is the test's own
+// working directory); the console and terminal hosts in between start their
+// child in the directory they run in, so bin runs in dir.
+func startDshIn(t *testing.T, dir string, env []string, bin string, args ...string) *dshHost {
+	t.Helper()
 	argv, env, pid := hostCommand(t, env, bin, args...)
-	h := launcher.Spawn(t, launcher.Program{Argv: argv, Env: env})
+	h := launcher.Spawn(t, launcher.Program{Argv: argv, Env: env, Dir: dir})
 	return &dshHost{Host: h, pid: func() int { return pid(h) }}
 }
 

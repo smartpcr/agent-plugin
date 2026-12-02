@@ -23,9 +23,20 @@
 # level of matching quotes stripped, no $VAR expansion or escape processing, unlike
 # wsl.sh, which sources the file). The committed files are
 # tools/harness-gate/inputs/*.env.
+#
+#   pwsh -File tools/harness-gate/lanes/win.ps1 -Guarded -Batch 27.8|27.9 [-Inputs FILE]
+#
+# runs one harness:DSH-M4 guarded batch instead (implementation-plan Stage 3.5):
+# `harness-gate guarded --lane windows --batch <step>`, recorded in
+# docs/stories/harness-DSH-M4/evidence/runs/DH-S-27-guarded-<step>-win-<sha7>-<stamp>.txt.
+# Batch 27.9 runs from a non-elevated shell of the scratch Windows account; FILE
+# sets DSH_SCENARIO_SANDBOX4_ROOTS to its two user directories, whose ACLs the run
+# lists before and after.
 param(
     [switch] $Guarded,
-    [string] $Inputs
+    [string] $Inputs,
+    [ValidateSet('', '27.8', '27.9')]
+    [string] $Batch = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -37,7 +48,11 @@ function Fail([string] $Message) {
 }
 
 if ($Inputs -and -not $Guarded) {
-    [Console]::Error.WriteLine('win lane: -Inputs needs -Guarded (usage: win.ps1 [-Guarded [-Inputs FILE]])')
+    [Console]::Error.WriteLine('win lane: -Inputs needs -Guarded (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE]])')
+    exit 2
+}
+if ($Batch -and -not $Guarded) {
+    [Console]::Error.WriteLine('win lane: -Batch needs -Guarded (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE]])')
     exit 2
 }
 
@@ -111,8 +126,14 @@ if ($Guarded) {
     }
     $gruns = Join-Path $root 'docs/stories/harness-DSH-M2/evidence/runs'
     $grecord = Join-Path $gruns "guarded-win-$($sha.Substring(0, 7))-$stamp.txt"
+    $gargs = @('--stage', 'DH-S-16')
+    if ($Batch) {
+        $gruns = Join-Path $root 'docs/stories/harness-DSH-M4/evidence/runs'
+        $grecord = Join-Path $gruns "DH-S-27-guarded-$Batch-win-$($sha.Substring(0, 7))-$stamp.txt"
+        $gargs = @('--batch', $Batch)
+    }
     New-Item -ItemType Directory -Force -Path $gruns | Out-Null
-    & go -C tools/harness-gate run . guarded --root ../.. --lane windows --stage DH-S-16 --evidence $grecord
+    & go -C tools/harness-gate run . guarded --root ../.. --lane windows @gargs --evidence $grecord
     $code = $LASTEXITCODE
     Write-Output "win lane: guarded exit $code, record $grecord"
     exit $code
