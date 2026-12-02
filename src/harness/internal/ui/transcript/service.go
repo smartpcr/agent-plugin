@@ -670,9 +670,12 @@ func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.Safe
 	}
 	if draw := s.reg.preparing(); draw != nil {
 		for _, c := range shown.Calls {
-			if h, err := draw(c, env); err == nil {
-				d.Calls = append(d.Calls, h)
+			h, err := draw(c, env)
+			if err != nil {
+				s.warn(fmt.Errorf("transcript: preparing call %s (%s) of %s not drawn: %w", c.ID, c.Name, sid, err))
+				continue
 			}
+			d.Calls = append(d.Calls, h)
 		}
 	}
 	return must(liveView.HTML(env, d))

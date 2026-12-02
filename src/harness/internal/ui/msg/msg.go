@@ -119,6 +119,7 @@ const (
 	WorkspacesNoDocuments           Key = "workspaces.no-documents"
 	WorkspacesNoArchiver            Key = "workspaces.no-archiver"
 	WorkspacesNoDirectoryBrowser    Key = "workspaces.no-directory-browser"
+	WorkspacesNoMenus               Key = "workspaces.no-menus"
 )
 
 // The refusals of storage/workspace, host/dirbrowse, the interaction registry
@@ -463,7 +464,7 @@ var keys = []Key{
 	WorkspacesOwnerOnly, WorkspacesNotACount, WorkspacesSessionWorking, WorkspacesDatabaseBusy,
 	WorkspacesInteractionSettled, WorkspacesNoInteraction, WorkspacesNoLiveGrants,
 	WorkspacesNoInteractionRegistry, WorkspacesNoGrantTable, WorkspacesNoLiveSessions,
-	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser,
+	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser, WorkspacesNoMenus,
 	WorkspacesWorkspaceNotFound, WorkspacesNoSession, WorkspacesWorkspaceExists, WorkspacesSessionActive,
 	WorkspacesArchiveConflict, WorkspacesNotADirectory, WorkspacesWorkspaceInvalid, WorkspacesOutsideWorkspace,
 	WorkspacesOutsideRoots, WorkspacesDirectoryDenied, WorkspacesDirectoryNotFound, WorkspacesDirectoryExists,

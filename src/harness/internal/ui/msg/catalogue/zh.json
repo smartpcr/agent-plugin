@@ -75,6 +75,7 @@
   "workspaces.no-documents": "没有文档文件夹",
   "workspaces.no-archiver": "没有归档器",
   "workspaces.no-directory-browser": "没有目录浏览器",
+  "workspaces.no-menus": "没有上下文菜单",
   "workspaces.refused.workspace-not-found": "工作区不存在",
   "workspaces.refused.no-session": "会话不存在",
   "workspaces.refused.workspace-exists": "工作区已存在",

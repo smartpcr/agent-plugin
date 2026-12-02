@@ -72,7 +72,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	_, err = RegistryKey.Provide(ctx, NewRegistry(RegistryOptions{Allows: RouteAllows(
 		func() (*web.Routes, bool) { return web.Key.Lookup(ctx) },
-		func() (access.Service, bool) { return access.Key.Lookup(ctx) })}))
+		func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Errorf}))
 	return err
 }, cordis.WithInject(shell.Key.Name()))
 

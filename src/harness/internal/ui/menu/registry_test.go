@@ -3,7 +3,10 @@ package menu_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,6 +81,64 @@ func TestRegistryResolvesByOrderAndContainsFailures(t *testing.T) {
 	}
 	if got := r.Kinds(); !slices.Equal(got, []string{"file", "session"}) {
 		t.Fatalf("kinds %v", got)
+	}
+}
+
+// ui-kit.md §6.3: a failing contribution is still an omitted row each time,
+// but its failure, with the error or panic value, is logged once per
+// registration; added anew, it is logged again.
+func TestAFailingContributionIsLoggedOncePerRegistration(t *testing.T) {
+	var mu sync.Mutex
+	var logged []string
+	r := menu.NewRegistry(menu.RegistryOptions{ResolveTimeout: 50 * time.Millisecond, Log: func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, fmt.Sprintf(f, a...))
+	}})
+	add := func(c menu.Contribution) func() {
+		remove, err := r.Add(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return remove
+	}
+	removeErrs := add(menu.Contribution{ID: "errs", Kind: "file", Resolve: func(context.Context, access.Principal, menu.Target) ([]menu.Item, error) {
+		return nil, errors.New("disk gone")
+	}})
+	add(menu.Contribution{ID: "panics", Kind: "file", Resolve: func(context.Context, access.Principal, menu.Target) ([]menu.Item, error) {
+		panic("boom")
+	}})
+	add(menu.Contribution{ID: "slow", Kind: "file", Resolve: func(ctx context.Context, _ access.Principal, _ menu.Target) ([]menu.Item, error) {
+		<-ctx.Done()
+		return nil, nil
+	}})
+	for range 3 {
+		if _, omitted := r.Resolve(context.Background(), access.OwnerPrincipal(), file); len(omitted) != 3 {
+			t.Fatalf("omitted %v, want all three each time", omitted)
+		}
+	}
+	mu.Lock()
+	got := slices.Clone(logged)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("logged %q, want one line per failing registration", got)
+	}
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{"errs for file omitted: disk gone", "panics panicked: boom", "slow outlasted the 50ms deadline"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the log %q lacks %q", got, want)
+		}
+	}
+
+	removeErrs()
+	add(menu.Contribution{ID: "errs", Kind: "file", Resolve: func(context.Context, access.Principal, menu.Target) ([]menu.Item, error) {
+		return nil, errors.New("disk gone again")
+	}})
+	r.Resolve(context.Background(), access.OwnerPrincipal(), file)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logged) != 4 || !strings.Contains(logged[3], "disk gone again") {
+		t.Fatalf("the new registration's failure was not logged: %q", logged)
 	}
 }
 

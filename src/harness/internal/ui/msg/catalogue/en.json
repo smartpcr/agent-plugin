@@ -73,6 +73,7 @@
   "workspaces.no-documents": "no documents folder",
   "workspaces.no-archiver": "no archiver",
   "workspaces.no-directory-browser": "no directory browser",
+  "workspaces.no-menus": "no context menus",
   "workspaces.refused.workspace-not-found": "the workspace does not exist",
   "workspaces.refused.no-session": "the session does not exist",
   "workspaces.refused.workspace-exists": "the workspace already exists",

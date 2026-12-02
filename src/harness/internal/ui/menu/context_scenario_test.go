@@ -94,6 +94,10 @@ func serveContext(t *testing.T) *contextHost {
 	})
 	mux.HandleFunc("GET /menus/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		kind := r.PathValue("kind")
+		if kind == "slow" {
+			time.Sleep(300 * time.Millisecond)
+			kind = "file"
+		}
 		if !reg.Has(kind) {
 			http.NotFound(w, r)
 			return
@@ -197,5 +201,89 @@ func TestContextMenuInABrowser(t *testing.T) {
 	defer h.mu.Unlock()
 	if strings.Join(h.refs, ",") != "main.go,main.go,more.go" {
 		t.Fatalf("resolved refs %q, want main.go,main.go,more.go", h.refs)
+	}
+}
+
+// resolved is how many menus the host has resolved so far.
+func (h *contextHost) resolved() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.refs)
+}
+
+// A host a partial navigation replaced stops answering: a right-click opens
+// the menu once, on the current host, while the removed one stays empty; a
+// host put back listens again, once; and a menu still loading when its host
+// goes is never shown in it.
+//
+//dsh:test DH-T-UIKIT-16
+func TestContextHostReplacedByANavigation(t *testing.T) {
+	h := serveContext(t)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), time.Minute)
+	t.Cleanup(func() {
+		if errs := b.Evidence().ConsoleErrors; len(errs) != 0 {
+			t.Errorf("console errors: %q", errs)
+		}
+	})
+	if err := b.Navigate(h.URL + "/"); err != nil {
+		t.Fatal(err)
+	}
+	await(t, b, "module", `document.body.dataset.ready === 'yes'`)
+	if err := b.Click("#outside"); err != nil {
+		t.Fatal(err)
+	}
+	host := `document.querySelector('k-context')`
+	shown := `!` + host + `.hidden && ` + host + `.querySelector('[role=menuitem]')`
+	settle := func() { time.Sleep(400 * time.Millisecond) }
+
+	eval[bool](t, b, `(() => {
+		const old = `+host+`, n = document.createElement('k-context');
+		n.className = old.className; n.hidden = true; n.dataset.failed = old.dataset.failed;
+		old.replaceWith(n);
+		window.oldHost = old;
+		return true;
+	})()`)
+	if err := b.RightClick("#file"); err != nil {
+		t.Fatal(err)
+	}
+	await(t, b, "the new host's menu", shown)
+	settle()
+	if n := h.resolved(); n != 1 {
+		t.Fatalf("one right-click resolved %d menus, want 1", n)
+	}
+	if !eval[bool](t, b, `window.oldHost.hidden && !window.oldHost.firstChild`) {
+		t.Fatal("the replaced host opened a menu too")
+	}
+	key(t, b, kb.Escape)
+	await(t, b, "escape", host+`.hidden`)
+
+	// Put back: removed and appended, it listens once again.
+	eval[bool](t, b, `(() => { const k = `+host+`; k.remove(); document.body.append(k); return true; })()`)
+	if err := b.RightClick("#file"); err != nil {
+		t.Fatal(err)
+	}
+	await(t, b, "the reconnected host's menu", shown)
+	settle()
+	if n := h.resolved(); n != 2 {
+		t.Fatalf("a right-click on the reconnected host resolved %d menus in all, want 2", n)
+	}
+	key(t, b, kb.Escape)
+	await(t, b, "escape", host+`.hidden`)
+
+	// A menu still loading when its host goes is dropped.
+	eval[bool](t, b, `(() => {
+		const k = `+host+`, p = document.getElementById('file');
+		p.dataset.menu = '/menus/slow?ref=slow.go';
+		p.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+		k.remove();
+		window.goneHost = k;
+		return true;
+	})()`)
+	settle()
+	if n := h.resolved(); n != 3 {
+		t.Fatalf("the slow menu resolved %d menus in all, want 3", n)
+	}
+	if !eval[bool](t, b, `window.goneHost.hidden && !window.goneHost.firstChild`) {
+		t.Fatal("a removed host showed the menu that was loading when it went")
 	}
 }

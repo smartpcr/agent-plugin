@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -46,13 +47,23 @@ type RegistryOptions struct {
 	// Allows reports whether p may call the route an item's request names, for
 	// t; nil allows every route. An item p may not use is left out.
 	Allows func(ctx context.Context, p access.Principal, route string, t Target) bool
+	// Log reports a contribution's failure (an error, a panic or the deadline),
+	// once per registration: a contribution that keeps failing is logged the
+	// first time only, and again only after it is added anew. nil logs nothing.
+	Log func(format string, args ...any)
 }
 
 // Registry holds the loaded features' contributions, by kind.
 type Registry struct {
 	opts   RegistryOptions
 	mu     sync.Mutex
-	byKind map[string][]*Contribution
+	byKind map[string][]*entry
+}
+
+// entry is one registration of a contribution.
+type entry struct {
+	Contribution
+	logged atomic.Bool
 }
 
 // NewRegistry is an empty registry.
@@ -60,7 +71,7 @@ func NewRegistry(o RegistryOptions) *Registry {
 	if o.ResolveTimeout <= 0 {
 		o.ResolveTimeout = DefaultResolveTimeout
 	}
-	return &Registry{opts: o, byKind: map[string][]*Contribution{}}
+	return &Registry{opts: o, byKind: map[string][]*entry{}}
 }
 
 // Add puts c in the registry until the returned remove is called; a second id
@@ -69,7 +80,7 @@ func (r *Registry) Add(c Contribution) (remove func(), err error) {
 	if c.ID == "" || c.Kind == "" || c.Resolve == nil {
 		return nil, fmt.Errorf("menu: contribution %q of kind %q lacks an id, a kind or Resolve", c.ID, c.Kind)
 	}
-	p := &c
+	p := &entry{Contribution: c}
 	r.mu.Lock()
 	for _, o := range r.byKind[c.Kind] {
 		if o.ID == c.ID {
@@ -84,7 +95,7 @@ func (r *Registry) Add(c Contribution) (remove func(), err error) {
 		once.Do(func() {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			kept := slices.DeleteFunc(r.byKind[c.Kind], func(o *Contribution) bool { return o == p })
+			kept := slices.DeleteFunc(r.byKind[c.Kind], func(o *entry) bool { return o == p })
 			if len(kept) == 0 {
 				delete(r.byKind, c.Kind)
 				return
@@ -140,7 +151,7 @@ func (r *Registry) Resolve(ctx context.Context, p access.Principal, t Target) (i
 	r.mu.Lock()
 	cs := slices.Clone(r.byKind[t.Kind])
 	r.mu.Unlock()
-	slices.SortFunc(cs, func(a, b *Contribution) int {
+	slices.SortFunc(cs, func(a, b *entry) int {
 		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID))
 	})
 	rctx, cancel := context.WithTimeout(ctx, r.opts.ResolveTimeout)
@@ -176,6 +187,7 @@ wait:
 	for i, a := range answers {
 		if !a.done || a.err != nil {
 			omitted = append(omitted, cs[i].ID)
+			r.report(cs[i], a)
 			continue
 		}
 		var kept []Item
@@ -194,4 +206,16 @@ wait:
 		items = append(items, kept...)
 	}
 	return items, omitted
+}
+
+// report logs a's failure for e unless e's registration already logged one.
+func (r *Registry) report(e *entry, a answer) {
+	if r.opts.Log == nil || e.logged.Swap(true) {
+		return
+	}
+	err := a.err
+	if !a.done {
+		err = fmt.Errorf("menu: %s outlasted the %s deadline", e.ID, r.opts.ResolveTimeout)
+	}
+	r.opts.Log("menu: contribution %s for %s omitted: %v", e.ID, e.Kind, err)
 }

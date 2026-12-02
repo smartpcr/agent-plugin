@@ -494,7 +494,7 @@ func (h handlers) menu(rq *web.Request) web.Response {
 		reg, _ = h.d.Menus()
 	}
 	if reg == nil {
-		return unavailable(msg.KitUnavailable)
+		return unavailable(msg.WorkspacesNoMenus)
 	}
 	kind := rq.Param("kind")
 	if !reg.Has(kind) {

@@ -11,6 +11,10 @@ export default class extends HTMLElement {
       return;
     }
     this.wired = true;
+    // Every listener goes with the element: a host a partial navigation
+    // replaced stops answering, and one put back listens once again.
+    this.ac = new AbortController();
+    const o = { signal: this.ac.signal };
     const d = document;
     d.addEventListener('contextmenu', (e) => {
       const t = this.target(e.target);
@@ -18,29 +22,34 @@ export default class extends HTMLElement {
         e.preventDefault();
         this.open(t, e.clientX, e.clientY);
       }
-    });
+    }, o);
     d.addEventListener('keydown', (e) => {
       const t = (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && this.target(e.target);
       if (t) {
         e.preventDefault();
         this.open(t);
       }
-    }, true);
+    }, { capture: true, signal: o.signal });
     d.addEventListener('click', (e) => {
       const t = e.target.closest && e.target.closest('a.k-more[data-menu]');
       if (t && !e.defaultPrevented && !e.button && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault();
         this.open(t);
       }
-    });
-    d.addEventListener('pointerdown', (e) => this.hidden || this.contains(e.target) || this.close());
-    this.addEventListener('keydown', (e) => this.key(e));
-    this.addEventListener('submit', () => setTimeout(() => this.close()));
+    }, o);
+    d.addEventListener('pointerdown', (e) => this.hidden || this.contains(e.target) || this.close(), o);
+    this.addEventListener('keydown', (e) => this.key(e), o);
+    this.addEventListener('submit', () => setTimeout(() => this.close()), o);
     this.addEventListener('click', (e) => {
       if (e.target.closest('a[role="menuitem"]')) {
         setTimeout(() => this.close());
       }
-    });
+    }, o);
+  }
+  disconnectedCallback() {
+    this.ac.abort();
+    this.wired = false;
+    this.close();
   }
   target(el) {
     return el instanceof Element && !el.closest(FIELD) ? el.closest('[data-menu]') : null;

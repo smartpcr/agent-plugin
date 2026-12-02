@@ -51,7 +51,11 @@ func TestWorkspaceMenus(t *testing.T) {
 
 	none := newEnv(t)
 	w = must(none.reg.Add(bg, none.home))
-	if status, _ = none.do(t, http.MethodGet, "/workspaces/"+w.ID+"/menus/folder", nil); status != http.StatusServiceUnavailable {
-		t.Fatalf("no registry: %d, want 503", status)
+	if status, body = none.do(t, http.MethodGet, "/workspaces/"+w.ID+"/menus/folder", nil); status != http.StatusServiceUnavailable || !strings.Contains(body, "no context menus") || strings.Contains(body, "%") {
+		t.Fatalf("no registry: %d %s, want 503 naming the missing menus", status, body)
+	}
+	none.lang = "zh"
+	if status, body = none.do(t, http.MethodGet, "/workspaces/"+w.ID+"/menus/folder", nil); status != http.StatusServiceUnavailable || !strings.Contains(body, "没有上下文菜单") {
+		t.Fatalf("no registry in zh: %d %s", status, body)
 	}
 }
