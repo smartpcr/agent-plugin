@@ -70,7 +70,13 @@ type Reader struct {
 	byName   map[string]*field
 	err      error
 	decoded  int // fields whose decoding was started, for the package's tests
+	closed   int // top-level values closed, repeats included
 }
+
+// Closed counts the top-level values that have fully arrived, a repeated key's
+// included. It changes exactly when Fields or a Raw value may have changed, so a
+// caller that keeps what it drew can skip the rest.
+func (r *Reader) Closed() int { return r.closed }
 
 // Append adds the next fragment of the argument text and scans it.
 func (r *Reader) Append(delta string) {
@@ -276,6 +282,7 @@ func (r *Reader) nested(c byte) {
 }
 
 func (r *Reader) close(end int) {
+	r.closed++
 	r.cur.end = end
 	r.cur = nil
 	r.st = stNext

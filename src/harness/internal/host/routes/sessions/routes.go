@@ -884,6 +884,9 @@ func (h *handlers) upload(rq *web.Request) web.Response {
 		a, err := at.Save(rq.Context(), sessionOf(rq), part.FileName(), part)
 		_ = part.Close()
 		if err != nil {
+			if p := attachmentProblem(err); p != nil {
+				return p
+			}
 			return h.fail(rq, err)
 		}
 		out.Attachments = append(out.Attachments, a)
@@ -908,6 +911,9 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	}
 	_, body, err := at.Open(rq.Context(), sessionOf(rq), rq.Param("ref"))
 	if err != nil {
+		if p := attachmentProblem(err); p != nil {
+			return p
+		}
 		return h.fail(rq, err)
 	}
 	// Streamed, not buffered: web.Bytes copies body and closes it after the write.

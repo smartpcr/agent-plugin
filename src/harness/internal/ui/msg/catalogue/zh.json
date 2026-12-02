@@ -273,5 +273,10 @@
   "dirpick.add": "将此文件夹添加为工作区",
   "dirpick.name": "新文件夹名称",
   "dirpick.create": "新建文件夹",
-  "dirpick.open": "添加工作区"
+  "dirpick.open": "添加工作区",
+  "upload.cancel": "取消",
+  "upload.retry": "重试",
+  "upload.failed": "上传失败",
+  "upload.cancelled": "已取消",
+  "upload.too-large": "文件过大"
 }

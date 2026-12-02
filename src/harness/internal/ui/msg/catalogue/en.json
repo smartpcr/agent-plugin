@@ -270,5 +270,10 @@
   "dirpick.add": "Add this folder as a workspace",
   "dirpick.name": "New folder name",
   "dirpick.create": "Create folder",
-  "dirpick.open": "Add a workspace"
+  "dirpick.open": "Add a workspace",
+  "upload.cancel": "Cancel",
+  "upload.retry": "Retry",
+  "upload.failed": "Upload failed",
+  "upload.cancelled": "Cancelled",
+  "upload.too-large": "Too large"
 }

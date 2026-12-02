@@ -90,6 +90,9 @@ const (
 	// KitDock is the frame's island (DH-D-UIKIT-5): ui/dock's stored widths and
 	// the modal navigation drawer.
 	KitDock = "kit/dock.js"
+	// Upload is the <dsh-upload> island (DH-D-UICORE-8): pick, drop and paste
+	// posted through session.upload, one file at a time.
+	Upload = "upload.js"
 )
 
 // Sprites are the tree's sprite files.
@@ -127,6 +130,7 @@ var manifest = []Row{
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "a5e32e2696de7ac9ac3516b6ab915496878a0f3af3d25715ce5935e6abb7eb6f", Bytes: 16377, Source: "dsh", Version: "5", Licence: "MIT"},
 	{Path: Style, Hash: "caba192755badac577fbcb995b1651fdb081f0acc03e973ce23ef0a7cd407cb2", Bytes: 16593, Source: "dsh", Version: "2", Licence: "MIT"},
+	{Path: Upload, Hash: "0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0", Bytes: 5364, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

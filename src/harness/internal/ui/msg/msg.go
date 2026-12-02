@@ -417,6 +417,15 @@ const (
 	DirpickOpen    Key = "dirpick.open"
 )
 
+// The upload control (DH-D-UICORE-8): the labels of a queued file's row.
+const (
+	UploadCancel    Key = "upload.cancel"
+	UploadRetry     Key = "upload.retry"
+	UploadFailed    Key = "upload.failed"
+	UploadCancelled Key = "upload.cancelled"
+	UploadTooLarge  Key = "upload.too-large"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -474,6 +483,7 @@ var keys = []Key{
 	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
+	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
 }
 
 // Keys are the typed keys, in declaration order.
