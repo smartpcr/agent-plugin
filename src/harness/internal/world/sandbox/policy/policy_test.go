@@ -450,3 +450,54 @@ func TestConfigValidates(t *testing.T) {
 		t.Error("no owner: accepted")
 	}
 }
+
+// DH-D-SUBAGENT-4: a capped session is issued no policy wider than its
+// ceiling (the default mode, an explicit Request.Mode, an escalation the
+// approver would allow, a SetMode); a narrower one still is, and the release
+// lifts the cap.
+func TestCeilingBoundsEveryIssuance(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	w := newWorld(t)
+	sessions, _ := liveSession(t, root)
+	deps := baseDeps(t, root, w)
+	deps.Sessions = sessions
+	var asked atomic.Int32
+	deps.Approver = policy.ApproverFunc(func(context.Context, policy.Escalation) error { asked.Add(1); return nil })
+	r := newResolver(t, policy.Config{DefaultMode: sandbox.WorkspaceWrite}, deps)
+	if _, err := r.Cap(sid, "bogus"); herr.Kind(err) != sandbox.CodeInvalidMode {
+		t.Fatalf("a bogus ceiling: %v", err)
+	}
+	release, err := r.Cap(sid, sandbox.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"default": func() error { _, err := r.Resolve(ctx, sandbox.Request{Session: sid}); return err }(),
+		"explicit": func() error {
+			_, err := r.Resolve(ctx, sandbox.Request{Session: sid, Mode: sandbox.DangerFullAccess})
+			return err
+		}(),
+		"escalate": func() error {
+			_, err := r.Escalate(ctx, sandbox.EscalationRequest{Session: sid, Mode: sandbox.DangerFullAccess, Justification: "j"})
+			return err
+		}(),
+		"set mode": r.SetMode(ctx, sid, sandbox.WorkspaceWrite),
+	} {
+		if herr.Kind(err) != sandbox.CodeCeiling {
+			t.Errorf("%s under a read-only ceiling: %v, want %s", name, err, sandbox.CodeCeiling)
+		}
+	}
+	if asked.Load() != 0 {
+		t.Fatal("an escalation past the ceiling reached the approver")
+	}
+	if p, err := r.Resolve(ctx, sandbox.Request{Session: sid, Mode: sandbox.ReadOnly}); err != nil || p.Mode() != sandbox.ReadOnly {
+		t.Fatalf("read-only under a read-only ceiling: %v", err)
+	}
+	release()
+	release()
+	if p, err := r.Resolve(ctx, sandbox.Request{Session: sid, Mode: sandbox.DangerFullAccess}); err != nil || p.Mode() != sandbox.DangerFullAccess {
+		t.Fatalf("after release: %v", err)
+	}
+}

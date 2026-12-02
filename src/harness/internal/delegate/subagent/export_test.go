@@ -33,3 +33,7 @@ func WatchRoots(ctx *cordis.Context, rt Runtime) error {
 	_, err := rt.(*manager).watchRoots(ctx)
 	return err
 }
+
+// CloseAll unloads the manager behind rt as its component's unload does: new
+// runs are refused and every run is released and settled before it returns.
+func CloseAll(rt Runtime) { rt.(*manager).closeAll() }

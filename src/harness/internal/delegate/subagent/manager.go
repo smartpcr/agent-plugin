@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -102,6 +103,11 @@ type activation struct {
 	mu      sync.Mutex
 	from    session.Offset // the child's log length before it went live
 	stopped bool           // S2 cancelled a still-working run; named in the Diagnostic when no turn end records it
+	// cause is S2's cancel cause: parent, or budget once the time limit
+	// passed (expired is then that limit); limit is its timer.
+	cause   agent.Cause
+	expired time.Duration
+	limit   *time.Timer
 	// releasing is set by the first trigger that releases the run (S1's close,
 	// Dispose, or the release effect of an owner's teardown): a Start for the
 	// same child or name then waits for this run to settle instead of being
@@ -110,7 +116,8 @@ type activation struct {
 	captured  *Result
 	startErr  error
 	cleanErr  error
-	recorded  bool // A3 wrote subagent/started, so S5 owes subagent/settled
+	recorded  bool  // A3 wrote subagent/started, so S5 owes subagent/settled
+	lost      error // S5 gave up: the settlement was released though not durable
 
 	once    sync.Once
 	settled chan struct{}
@@ -142,6 +149,9 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	a.root, a.depth = m.lineage(owner.Lifetime(), s.Creator)
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
+	}
+	if err := m.boundaryReady(s.Creator); err != nil {
+		return nil, err
 	}
 	if s.Resume {
 		a.seed.Kind = KindResume
@@ -223,11 +233,17 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	if s.Resume {
 		create = m.agents.Resume
 	} else if m.sessions != nil {
-		_, exists := m.header(owner.Lifetime(), s.Session)
+		// Only a child found absent is this start's to delete on failure; a
+		// session that cannot be read is never taken for absent.
+		_, exists, err := m.header(owner.Lifetime(), s.Session)
+		if err != nil {
+			return nil, a.abort(errorf(CodeLedger, err, "reading child %q", s.Session))
+		}
 		a.fresh = !exists
 	}
 	if a.seed.ForkOf != "" {
 		if err := a.fork(s); err != nil {
+			a.disown(err)
 			return nil, a.abort(err)
 		}
 		create = m.agents.Resume
@@ -236,6 +252,7 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		Session: s.Session, Preset: s.Preset, Parent: s.Creator, Depth: a.depth, Model: model, Setup: a.setup(s),
 	})
 	if err != nil {
+		a.disown(err)
 		return nil, a.abort(err)
 	}
 	a.h = h
@@ -253,9 +270,28 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	}
 
 	// A6 publish.
+	if s.TimeLimit > 0 {
+		a.mu.Lock()
+		a.limit = time.AfterFunc(s.TimeLimit, func() { a.expire(s.TimeLimit) })
+		a.mu.Unlock()
+	}
 	a.watch.Add(1)
 	go a.closeWhenIdle()
 	return a, nil
+}
+
+// expire is the time limit passing (S2): a run no other trigger is releasing
+// is stopped with cause budget, then released and settled as by Dispose.
+func (a *activation) expire(d time.Duration) {
+	a.mu.Lock()
+	first := !a.releasing
+	if first {
+		a.releasing, a.cause, a.expired = true, agent.CauseBudget, d
+	}
+	a.mu.Unlock()
+	if first {
+		a.fiber.Dispose()
+	}
 }
 
 // reserve is A2: it registers a under owner, or refuses it. A run of the same
@@ -347,7 +383,11 @@ func (a *activation) discard() {
 		return
 	}
 	ctx := context.Background()
-	if _, exists := a.m.header(ctx, a.child); !exists {
+	if _, exists, err := a.m.header(ctx, a.child); err != nil || !exists {
+		if err != nil {
+			slog.Error("subagent: reading the child of a failed start; it is kept", "child", a.child, "err", err)
+			a.mark("A4", "discard failed")
+		}
 		return
 	}
 	if err := a.m.sessions.Delete(ctx, a.child); err != nil {
@@ -356,6 +396,14 @@ func (a *activation) discard() {
 		return
 	}
 	a.mark("A4", "discard")
+}
+
+// disown is a creation that failed because the child session already exists:
+// another start made it, so this one does not delete it.
+func (a *activation) disown(err error) {
+	if errors.Is(err, store.ErrExists) {
+		a.fresh = false
+	}
 }
 
 // fork is A4 for a forked child: its session is created from the seed's
@@ -498,15 +546,21 @@ func (a *activation) notice(r Result) {
 // for the child's driver goroutine to exit. S3 runs inside that disposal.
 func (a *activation) release() error {
 	a.begin()
+	a.mu.Lock()
+	cause := a.cause
+	a.mu.Unlock()
+	if cause == "" {
+		cause = agent.CauseParent
+	}
 	ag := a.h.Agent()
 	if ag.Status() == agent.StatusRunning {
 		a.mu.Lock()
 		a.stopped = true
 		a.mu.Unlock()
-		a.mark("S2", "stop "+string(agent.CauseParent))
+		a.mark("S2", "stop "+string(cause))
 	}
 	err := errors.Join(
-		agent.Cancel(ag, agent.CauseParent, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard}),
+		agent.Cancel(ag, cause, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard}),
 		a.h.Dispose(context.Background()),
 	)
 	if err != nil {
@@ -595,6 +649,12 @@ func (a *activation) settle() {
 			r = Result{Stop: StopAborted, Diagnostic: "released before the run was captured"}
 		}
 		r.Cleanup = CleanupOK
+		if a.expired > 0 {
+			r.Diagnostic = strings.TrimSpace(fmt.Sprintf("time limit %s reached; ", a.expired) + r.Diagnostic)
+		}
+		if a.limit != nil {
+			a.limit.Stop()
+		}
 		if a.cleanErr != nil {
 			r.Cleanup = CleanupFailed
 			r.Diagnostic = strings.TrimSpace(r.Diagnostic + "; cleanup: " + a.cleanErr.Error())
@@ -602,11 +662,25 @@ func (a *activation) settle() {
 		a.result = r
 		a.mu.Unlock()
 		// S5 record: the settlement is durable in the root's log before the
-		// run frees its slot and anyone sees its result.
-		a.recordSettled(r)
+		// run frees its slot and anyone sees its result. One a manager
+		// unloading gave up on is released marked not durable: Result returns
+		// it with a subagent/ledger-unavailable error, and no notice tells the
+		// creator it completed.
+		if err := a.recordSettled(r); err != nil {
+			a.mu.Lock()
+			a.lost = errorf(CodeLedger, err, "the settlement of %q is not durable", a.child)
+			a.result.Diagnostic = strings.TrimSpace(a.result.Diagnostic + "; not recorded: " + err.Error())
+			r = a.result
+			a.mu.Unlock()
+		}
 		a.m.forget(a)
 		a.mark("S6", "free")
-		a.notice(r)
+		if a.lost != nil {
+			a.m.paid(a)
+			a.mark("S7", "notice withheld")
+		} else {
+			a.notice(r)
+		}
 		a.mark("S7", "deliver "+string(r.Stop)+" cleanup "+string(r.Cleanup))
 		close(a.settled)
 	})
@@ -616,10 +690,12 @@ func (a *activation) Child() session.ID  { return a.child }
 func (a *activation) Name() string       { return a.name }
 func (a *activation) Agent() agent.Agent { return a.h.Agent() }
 
+// Result is the settlement, and with it a subagent/ledger-unavailable error
+// when it was released though not durable (the manager unloading).
 func (a *activation) Result(ctx context.Context) (Result, error) {
 	select {
 	case <-a.settled:
-		return a.result, nil
+		return a.result, a.lost
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	}
@@ -628,8 +704,10 @@ func (a *activation) Result(ctx context.Context) (Result, error) {
 func (a *activation) Dispose(ctx context.Context) error {
 	a.begin()
 	a.fiber.Dispose()
-	if _, err := a.Result(ctx); err != nil {
-		return err
+	select {
+	case <-a.settled:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	a.watch.Wait()
 	return nil

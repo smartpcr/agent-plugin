@@ -21,19 +21,20 @@
 //
 // Children (DH-D-SUBAGENT-4): Spec.Provider prepares a child fresh or forked
 // from its creator's last completed turn (package local). Every child of a
-// creator is bound Via it in the interaction registry and its sandbox mode is
-// capped at its creator's (boundary.go). A run started with Spec.Notify keeps
-// its creator resident until it settles and wakes it with the notice (S7).
+// creator is bound Via it in the interaction registry and capped at its
+// creator's sandbox mode in the resolver (sandbox.Capper), so no policy wider
+// than that is issued for it; without both services such a child is refused
+// at A1 (boundary.go). A run started with Spec.Notify keeps its creator
+// resident until it settles and wakes it with the notice (S7). Spec.TimeLimit
+// stops a run past its limit with cause budget. A settlement a manager
+// unloading could not make durable is released marked so (Result's error).
 //
-// Deferred tests (decision M1-D-LOOP-3 B; impl.md's DH-S-29 section names each
-// one). The capability check at A1 with the output-schema check at S3, and the
-// interrupt and time-limit legs of the settle-order golden, need the interrupt
-// API and time limits of step 29.4 (Stage 4.2). The golden's natural-end,
-// dispose and owner-teardown legs and its clause "Settled never precedes the
-// record" are proven here (TestSettleOrderGolden,
-// TestSettledNotDurableHoldsTheResult); the grandchild wait is
-// TestCreatorWaitsForItsGrandchild.
+// The settle-order golden (DH-T-SUBAGENT-3) covers natural end, dispose,
+// owner teardown, an interrupt of the child's turn and a time limit
+// (TestSettleOrderGolden, TestSettledNotDurableHoldsTheResult). Deferred
+// (decision M1-D-LOOP-3 B; impl.md's DH-S-29 section): the capability check
+// at A1 with the output-schema check at S3 needs the capability and schema
+// declarations of Stage 4.2.
 //
-//dsh:test DH-T-SUBAGENT-3 later DH-S-29
 //dsh:test DH-T-SUBAGENT-14 later DH-S-29
 package subagent

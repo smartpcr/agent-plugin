@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,13 +22,16 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 )
 
-// with replaces the env's runtime by one with the tree bounds cfg and opts.
+// with replaces the env's runtime by one with the tree bounds cfg and opts,
+// which override the env's boundary services.
 func (e *env) with(cfg subagent.Config, opts ...subagent.Option) {
-	e.rt = subagent.New(e.reg, append([]subagent.Option{subagent.WithSessions(e.sess), subagent.WithConfig(cfg)}, opts...)...)
+	base := append(e.boundary(), subagent.WithSessions(e.sess), subagent.WithConfig(cfg))
+	e.rt = subagent.New(e.reg, append(base, opts...)...)
 }
 
 // childOf is a spec of id created by creator.
@@ -140,24 +144,24 @@ func TestChildInteractionRoutesToTheRootsAnswerer(t *testing.T) {
 }
 
 // Scenario "Child sandbox capped by parent", DH-D-SUBAGENT-4: under a
-// read-only parent a child that asks for workspace-write runs read-only, and
-// a later change of the child's mode past that ceiling is refused.
+// read-only parent a child that asks for workspace-write runs read-only. The
+// cap holds where policies are issued: an explicit wider Request.Mode, an
+// approved escalation and a wider SetMode are all refused, and the approver
+// is never asked. The cap goes with the child.
 func TestChildSandboxCappedByParent(t *testing.T) {
 	e := newEnv(t, hang)
-	sb := &sandboxtest.Resolver{Default: sandbox.ReadOnly}
-	sb.OnModeChanging = func(c sandbox.ModeChange) error {
-		s, ok := e.sess.Get(c.Session)
-		if !ok {
-			return nil
-		}
-		return sandbox.ModeChanging.Emit(e.root, s.Scope(), c)
-	}
+	var asked atomic.Int32
+	sb := &sandboxtest.Resolver{Default: sandbox.ReadOnly,
+		Approve: func(sandbox.EscalationRequest) (sandbox.Mode, []string, error) {
+			asked.Add(1)
+			return sandbox.WorkspaceWrite, nil, nil
+		}}
 	e.with(subagent.Config{}, subagent.WithSandbox(sb))
 	lead := e.rootAgent("lead")
 	_, c := e.component("C")
 	s := e.childOf("k1", lead)
 	s.Sandbox = sandbox.WorkspaceWrite
-	must(e.rt.Start(c, s))
+	act := must(e.rt.Start(c, s))
 	waitRequests(t, e.tr, 1)
 
 	if p := must(sb.Resolve(bg, sandbox.Request{Session: "k1"})); p.Mode() != sandbox.ReadOnly {
@@ -166,11 +170,25 @@ func TestChildSandboxCappedByParent(t *testing.T) {
 	if ch := sb.Changes(); len(ch) != 1 || ch[0].Session != "k1" || ch[0].To != sandbox.ReadOnly {
 		t.Fatalf("mode changes %+v", ch)
 	}
-	if err := sb.SetMode(bg, "k1", sandbox.WorkspaceWrite); !errors.Is(err, subagent.ErrSandboxCap) {
-		t.Fatalf("widening the child past its ceiling: %v, want %s", err, subagent.CodeSandboxCap)
+	if _, err := sb.Resolve(bg, sandbox.Request{Session: "k1", Mode: sandbox.WorkspaceWrite}); herr.Kind(err) != sandbox.CodeCeiling {
+		t.Fatalf("an explicit wider mode for the child: %v, want %s", err, sandbox.CodeCeiling)
+	}
+	if _, err := sb.Escalate(bg, sandbox.EscalationRequest{Session: "k1", Mode: sandbox.WorkspaceWrite}); herr.Kind(err) != sandbox.CodeCeiling || asked.Load() != 0 {
+		t.Fatalf("an escalation of the child: %v (approver asked %d times), want %s", err, asked.Load(), sandbox.CodeCeiling)
+	}
+	if err := sb.SetMode(bg, "k1", sandbox.WorkspaceWrite); herr.Kind(err) != sandbox.CodeCeiling {
+		t.Fatalf("widening the child past its ceiling: %v, want %s", err, sandbox.CodeCeiling)
 	}
 	if p := must(sb.Resolve(bg, sandbox.Request{Session: "k1"})); p.Mode() != sandbox.ReadOnly {
 		t.Fatalf("after the refused change the child runs %s", p.Mode())
+	}
+	if p := must(sb.Resolve(bg, sandbox.Request{Session: "lead", Mode: sandbox.WorkspaceWrite})); p.Mode() != sandbox.WorkspaceWrite {
+		t.Fatalf("the parent is not capped: %s", p.Mode())
+	}
+
+	must(0, act.Dispose(bg))
+	if p := must(sb.Resolve(bg, sandbox.Request{Session: "k1", Mode: sandbox.WorkspaceWrite})); p.Mode() != sandbox.WorkspaceWrite {
+		t.Fatalf("the released child's cap outlived it: %s", p.Mode())
 	}
 }
 
@@ -356,6 +374,7 @@ func TestManagerRegistersTheLedgerView(t *testing.T) {
 	must(agent.Agents.Provide(e.root, e.reg))
 	must(session.Key.Provide(e.root, e.sess))
 	must(views.Key.Provide(e.root, vr))
+	e.mountBoundary()
 	must(0, must(e.root.Use(subagent.Component, subagent.Config{})).Wait())
 	var rt subagent.Runtime
 	var c *cordis.Context
@@ -374,4 +393,124 @@ func TestManagerRegistersTheLedgerView(t *testing.T) {
 	if len(l.Runs) != 1 || l.Runs[0].Child != "k1" || l.Runs[0].Stop != subagent.StopCompleted {
 		t.Fatalf("the ledger through the registry %+v", l.Runs)
 	}
+}
+
+// flakyRead fails the next read of session id once armed.
+type flakyRead struct {
+	session.Service
+	id    session.ID
+	armed atomic.Bool
+}
+
+func (f *flakyRead) OpenRead(ctx context.Context, id session.ID) (session.ReadSession, func(), error) {
+	if id == f.id && f.armed.CompareAndSwap(true, false) {
+		return nil, nil, errors.New("disk hiccup")
+	}
+	return f.Service.OpenRead(ctx, id)
+}
+
+// DH-D-SUBAGENT-2: a start deletes only a child session it created. A stored
+// session whose header cannot be read is not taken for absent: the start
+// fails and the session keeps its history.
+func TestFailedStartKeepsAStoredSessionItCannotRead(t *testing.T) {
+	e := newEnv(t, fakemodel.Reply("first"))
+	lead := e.rootAgent("lead")
+	_, c := e.component("C")
+	settled(t, must(e.rt.Start(c, e.childOf("k1", lead))))
+
+	flaky := &flakyRead{Service: e.sess, id: "k1"}
+	flaky.armed.Store(true)
+	e.with(subagent.Config{}, subagent.WithSessions(flaky))
+	if _, err := e.rt.Start(c, e.childOf("k1", lead)); !errors.Is(err, subagent.ErrLedger) {
+		t.Fatalf("a start over an unreadable stored child: %v, want %s", err, subagent.CodeLedger)
+	}
+	if b := e.logOf("k1"); !strings.Contains(b, "first") {
+		t.Fatalf("the stored child lost its history: %s", b)
+	}
+}
+
+// DH-D-SUBAGENT-2, S5: when the manager unloads while subagent/settled cannot
+// be made durable (its append, or its flush, fails), the run is released
+// marked as such: Result returns it with subagent/ledger-unavailable, and the
+// creator is sent no notice that would pass for a settlement.
+func TestUnloadReleasesANonDurableSettlementAsSuch(t *testing.T) {
+	for _, stage := range []string{"", "/flush"} {
+		t.Run("append"+stage, func(t *testing.T) {
+			e := newEnv(t, hang)
+			subagent.SetFault(e.rt, func(typ string) error {
+				if typ == subagent.SettledType.Name()+stage {
+					return errors.New("disk full")
+				}
+				return nil
+			})
+			rec := record(e.rt)
+			lead := e.rootAgent("lead")
+			_, c := e.component("C")
+			s := e.childOf("k1", lead)
+			s.Notify = true
+			act := must(e.rt.Start(c, s))
+			waitRequests(t, e.tr, 1)
+
+			subagent.CloseAll(e.rt)
+			r, err := act.Result(bg)
+			if !errors.Is(err, subagent.ErrLedger) || r.Stop != subagent.StopAborted || !strings.Contains(r.Diagnostic, "not recorded: disk full") {
+				t.Fatalf("result %+v, %v; want it marked not durable", r, err)
+			}
+			pts := rec.of("k1")
+			if !slices.Contains(pts, "S5 record abandoned") || !slices.Contains(pts, "S7 notice withheld") || slices.ContainsFunc(pts, func(p string) bool { return strings.HasPrefix(p, "S7 notice ") && p != "S7 notice withheld" }) {
+				t.Fatalf("k1 points %v", pts)
+			}
+			ls, _ := e.sess.Get("lead")
+			if stage == "" {
+				if got := childrenOf(e.ledgerOf("lead").Running()); !slices.Equal(got, []session.ID{"k1"}) {
+					t.Fatalf("ledger running %v; the next seed closes it", got)
+				}
+			} else if ls.Durable() >= ls.Len() {
+				t.Fatal("the root's log claims a durable settlement whose flush failed")
+			}
+		})
+	}
+}
+
+// DH-D-SUBAGENT-4: the boundary fails closed. A manager with no interaction
+// registry, or no resolver that caps, refuses a child of an agent before
+// anything of it exists; a component's own child crosses no boundary. The
+// manager component waits for both services, mounted late.
+func TestBoundaryServicesAreRequired(t *testing.T) {
+	e := newEnv(t, fakemodel.Reply("done"))
+	lead := e.rootAgent("lead")
+	_, c := e.component("C")
+	for name, rt := range map[string]subagent.Runtime{
+		"no services":     subagent.New(e.reg, subagent.WithSessions(e.sess)),
+		"no interactions": subagent.New(e.reg, subagent.WithSessions(e.sess), e.boundary()[1]),
+		"a resolver that cannot cap": subagent.New(e.reg, subagent.WithSessions(e.sess), e.boundary()[0],
+			subagent.WithSandbox(struct{ sandbox.Resolver }{})),
+	} {
+		if _, err := rt.Start(c, e.childOf("k1", lead)); !errors.Is(err, subagent.ErrBoundary) {
+			t.Fatalf("%s: %v, want %s", name, err, subagent.CodeBoundary)
+		}
+		if _, _, err := e.sess.OpenRead(bg, "k1"); err == nil {
+			t.Fatalf("%s: the refused child was stored", name)
+		}
+		if l := e.ledgerOf("lead"); len(l.Runs) != 0 {
+			t.Fatalf("%s: ledger %+v", name, l.Runs)
+		}
+		e.rt = rt
+	}
+	if r := settled(t, must(e.rt.Start(c, e.spec("k2")))); r.Stop != subagent.StopCompleted {
+		t.Fatalf("a component's own child %+v", r)
+	}
+
+	must(agent.Agents.Provide(e.root, e.reg))
+	must(e.root.Use(subagent.Component, subagent.Config{}))
+	got := make(chan struct{})
+	once := sync.OnceFunc(func() { close(got) })
+	must(e.root.Inject([]string{subagent.Key.Name()}, func(*cordis.Context) error { once(); return nil }))
+	select {
+	case <-got:
+		t.Fatal("the manager was provided without its boundary services")
+	case <-time.After(50 * time.Millisecond):
+	}
+	e.mountBoundary()
+	within(t, got, "the manager once its boundary services are mounted")
 }

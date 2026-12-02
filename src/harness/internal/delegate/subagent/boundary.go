@@ -10,16 +10,34 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
-// WithInteractions binds every child Via its creator in r (DH-D-SUBAGENT-4),
-// so the child's interactions reach the answerer of its tree's root.
+// WithInteractions binds every child of an agent Via its creator in r
+// (DH-D-SUBAGENT-4), so the child's interactions reach the answerer of its
+// tree's root. Without it a child of an agent is refused.
 func WithInteractions(r human.Registry) Option { return func(m *manager) { m.humans = r } }
 
-// WithSandbox caps every child's mode at its creator's through r
-// (DH-D-SUBAGENT-4): without it no cap is set.
+// WithSandbox caps every child of an agent at its creator's mode through r
+// (DH-D-SUBAGENT-4); r must be a sandbox.Capper. Without it, or with a
+// resolver that cannot cap, a child of an agent is refused.
 func WithSandbox(r sandbox.Resolver) Option { return func(m *manager) { m.sandbox = r } }
 
 // DelegationPrincipal is the actor of the mode the cap sets in a child's log.
 const DelegationPrincipal = "delegation"
+
+// boundaryReady is A1's check that a child of creator can cross the
+// boundary: the boundary fails closed, so a manager composed without the
+// interaction registry or a capping resolver starts no child of an agent.
+func (m *manager) boundaryReady(creator agent.Ref) error {
+	if creator.IsZero() {
+		return nil
+	}
+	if m.humans == nil {
+		return errorf(CodeBoundary, nil, "no interaction registry binds a child Via its creator")
+	}
+	if _, ok := m.sandbox.(sandbox.Capper); !ok {
+		return errorf(CodeBoundary, nil, "no sandbox resolver caps a child at its creator's mode")
+	}
+	return nil
+}
 
 // boundary is the creator-to-child boundary, run in the child's scope before
 // it is published to its owner and before it gets its task: the Via binding
@@ -28,21 +46,21 @@ func (a *activation) boundary(sc *cordis.Context, ag agent.Agent, want sandbox.M
 	if a.creator.IsZero() {
 		return nil
 	}
-	if r := a.m.humans; r != nil {
-		// A child resumed in a scope that kept its binding is already bound.
-		if _, err := r.Bind(sc, ag.Ref(), human.Binding{Via: a.creator}); err != nil && !errors.Is(err, human.ErrTaken) {
-			return err
-		}
+	if err := a.m.boundaryReady(a.creator); err != nil {
+		return err
 	}
-	if a.m.sandbox == nil {
-		return nil
+	// A child resumed in a scope that kept its binding is already bound.
+	if _, err := a.m.humans.Bind(sc, ag.Ref(), human.Binding{Via: a.creator}); err != nil && !errors.Is(err, human.ErrTaken) {
+		return err
 	}
 	return a.capSandbox(sc, ag, want)
 }
 
-// capSandbox sets the child's mode to want bounded by its creator's mode,
-// attributed to delegation, and refuses every later change of the child's
-// mode wider than that ceiling. A creator whose mode cannot be read fails the
+// capSandbox caps the child at its creator's mode in the resolver, so no
+// policy wider than that is issued for it (an explicit Request.Mode, its
+// mode, an approved escalation) and no SetMode widens it, until the child's
+// scope closes; then it sets the child's mode to want within the cap,
+// attributed to delegation. A creator whose mode cannot be read fails the
 // start: the cap fails closed.
 func (a *activation) capSandbox(sc *cordis.Context, ag agent.Agent, want sandbox.Mode) error {
 	ctx := context.Background()
@@ -55,13 +73,18 @@ func (a *activation) capSandbox(sc *cordis.Context, ag agent.Agent, want sandbox
 		want = ceiling
 	}
 	child := ag.Ref().Session
-	if _, err := sandbox.ModeChanging.On(sc, func(_ *cordis.Context, c sandbox.ModeChange) error {
-		if c.Session == child && c.To.Wider(ceiling) {
-			return errorf(CodeSandboxCap, nil, "child %q runs at most at its creator's %s, not %s", child, ceiling, c.To)
+	capper, ok := a.m.sandbox.(sandbox.Capper)
+	if !ok {
+		return errorf(CodeBoundary, nil, "the sandbox resolver cannot cap child %q", child)
+	}
+	if _, err := sc.Effect("subagent.sandbox-cap", func() (cordis.Disposer, error) {
+		release, err := capper.Cap(child, ceiling)
+		if err != nil {
+			return nil, err
 		}
-		return nil
+		return func() error { release(); return nil }, nil
 	}); err != nil {
-		return err
+		return errorf(CodeSandboxCap, err, "capping child %q at %s", child, ceiling)
 	}
 	by := sandbox.WithActor(ctx, sandbox.Actor{Principal: DelegationPrincipal})
 	if err := a.m.sandbox.SetMode(by, child, want); err != nil {

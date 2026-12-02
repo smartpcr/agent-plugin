@@ -3,6 +3,7 @@ package subagent
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -50,6 +51,9 @@ type Spec struct {
 	// notice, and a creator that is itself a run is not closed while a run it
 	// created this way is unsettled (DH-T-SUBAGENT-4).
 	Notify bool
+	// TimeLimit, when positive, bounds the run: once it passes, a run still
+	// unsettled is stopped with cause budget and settles aborted (S2).
+	TimeLimit time.Duration
 }
 
 // PrepareRequest is what a provider prepares a child from.
@@ -197,6 +201,10 @@ const (
 	CodeSandboxCap Code = "subagent/sandbox-cap"
 	// CodePrepare: the provider could not prepare the child.
 	CodePrepare Code = "subagent/prepare-failed"
+	// CodeBoundary: a child of an agent cannot be bound Via its creator or
+	// capped at its mode (no interaction registry, or no resolver that caps);
+	// refused at A1, before anything of the child exists.
+	CodeBoundary Code = "subagent/boundary-unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -233,6 +241,7 @@ var (
 	ErrLedger         = &Error{Code: CodeLedger}
 	ErrSandboxCap     = &Error{Code: CodeSandboxCap}
 	ErrPrepare        = &Error{Code: CodePrepare}
+	ErrBoundary       = &Error{Code: CodeBoundary}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

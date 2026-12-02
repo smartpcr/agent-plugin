@@ -2,6 +2,7 @@ package subagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 )
 
 // Option tunes New.
@@ -45,17 +47,21 @@ type tree struct {
 	active, starts int
 }
 
-// header is the header of session id, live or stored.
-func (m *manager) header(ctx context.Context, id session.ID) (session.Header, bool) {
+// header is the header of session id, live or stored; false with a nil error
+// is a session that does not exist, and any other read failure is returned.
+func (m *manager) header(ctx context.Context, id session.ID) (session.Header, bool, error) {
 	if s, ok := m.sessions.Get(id); ok {
-		return s.Header(), true
+		return s.Header(), true, nil
 	}
 	r, done, err := m.sessions.OpenRead(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
+		return session.Header{}, false, nil
+	}
 	if err != nil {
-		return session.Header{}, false
+		return session.Header{}, false, err
 	}
 	defer done()
-	return r.Header(), true
+	return r.Header(), true, nil
 }
 
 // lineage is the tree root of a run created by creator and the child's depth,
@@ -68,12 +74,12 @@ func (m *manager) lineage(ctx context.Context, creator agent.Ref) (session.ID, i
 		return creator.Session, 1
 	}
 	depth := 1
-	if h, ok := m.header(ctx, creator.Session); ok {
+	if h, ok, _ := m.header(ctx, creator.Session); ok {
 		depth = h.DelegationDepth + 1
 	}
 	root := creator.Session
 	for range maxLineage {
-		h, ok := m.header(ctx, root)
+		h, ok, _ := m.header(ctx, root)
 		if !ok || h.Origin != "subagent" || h.Creator == "" {
 			break
 		}
@@ -149,6 +155,14 @@ func (m *manager) admitLocked(t *tree) error {
 
 // record appends one ledger event to root's log and flushes it.
 func record[T any](ctx context.Context, m *manager, root session.ID, typ *event.Type[T], v T) error {
+	if err := appendLedger(ctx, m, root, typ, v); err != nil {
+		return err
+	}
+	return m.flush(ctx, root, typ.Name())
+}
+
+// appendLedger appends one ledger event to root's log.
+func appendLedger[T any](ctx context.Context, m *manager, root session.ID, typ *event.Type[T], v T) error {
 	if m.fault != nil {
 		if err := m.fault(typ.Name()); err != nil {
 			return err
@@ -165,10 +179,22 @@ func record[T any](ctx context.Context, m *manager, root session.ID, typ *event.
 	if out.Route != session.LogOnlyApplied {
 		return fmt.Errorf("the root's log took %s as %s", typ.Name(), out.Route)
 	}
-	if s, ok := m.sessions.Get(root); ok {
-		_, err = s.Flush(ctx)
+	return nil
+}
+
+// flush makes what was appended to a live root's log durable; the fault seam
+// sees it as typ+"/flush". An unheld root's append was durable already.
+func (m *manager) flush(ctx context.Context, root session.ID, typ string) error {
+	if m.fault != nil {
+		if err := m.fault(typ + "/flush"); err != nil {
+			return err
+		}
 	}
-	return err
+	if s, ok := m.sessions.Get(root); ok {
+		_, err := s.Flush(ctx)
+		return err
+	}
+	return nil
 }
 
 func (m *manager) record(ctx context.Context, root session.ID, typ *event.Type[Settled], v Settled) error {
@@ -198,38 +224,50 @@ func (a *activation) recordStart(s Spec) error {
 	return nil
 }
 
-// recordSettled is S5: subagent/settled, flushed before S6 and S7. A failed
-// append is retried, with a doubling wait up to maxRetry, until it is
+// recordSettled is S5: subagent/settled, flushed before S6 and S7. A failure
+// is retried, with a doubling wait up to maxRetry, until the record is
 // durable: the run keeps its slot and its result stays unreleased meanwhile.
-// Only a manager that is unloading gives up after a failure, logging it; the
-// run then stays open in the ledger and the next seed of its tree closes it
-// as interrupted.
-func (a *activation) recordSettled(r Result) {
+// An append that succeeded is not repeated; only its flush is retried. Only
+// a manager that is unloading gives up after a failure: the error is
+// returned, the settlement is released as not durable (settle), and the run
+// stays open in the ledger for the next seed of its tree to close as
+// interrupted.
+func (a *activation) recordSettled(r Result) error {
 	a.mu.Lock()
 	recorded := a.recorded
 	a.mu.Unlock()
 	if !recorded {
 		a.mark("S5", "record none")
-		return
+		return nil
 	}
 	v := Settled{Run: a.run, Child: a.child, Stop: r.Stop, Diagnostic: r.Diagnostic,
 		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup}
-	wait := a.m.retry
+	ctx := context.Background()
+	wait, appended := a.m.retry, false
 	for {
-		err := a.m.record(context.Background(), a.root, SettledType, v)
+		err := error(nil)
+		if !appended {
+			err = appendLedger(ctx, a.m, a.root, SettledType, v)
+			appended = err == nil
+		}
+		if err == nil {
+			err = a.m.flush(ctx, a.root, SettledType.Name())
+		}
 		if err == nil {
 			break
 		}
 		a.mark("S5", "record failed")
 		if a.m.isClosing() {
 			slog.Error("subagent: subagent/settled is not durable; the manager is unloading", "run", a.run, "child", a.child, "err", err)
-			return
+			a.mark("S5", "record abandoned")
+			return err
 		}
 		slog.Warn("subagent: recording subagent/settled failed; retrying", "run", a.run, "child", a.child, "in", wait, "err", err)
 		time.Sleep(wait)
 		wait = min(2*wait, maxRetry)
 	}
 	a.mark("S5", "record "+string(r.Stop))
+	return nil
 }
 
 // maxRetry bounds the wait between S5's attempts.
