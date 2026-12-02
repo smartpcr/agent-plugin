@@ -121,7 +121,7 @@ var manifest = []Row{
 		Version: HTMXVersion, Licence: "0BSD"},
 	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
-	{Path: Keys, Hash: "ca51b39396db76d1084444c15f2935b6fc5a2dbac0cef11776da4b1a7247f726", Bytes: 11625, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Keys, Hash: "35ec487b4acbc33bd8a46f0fdc9c0b52cdf70d0716bdc5318523e73bada46430", Bytes: 12696, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitCombobox, Hash: "353c2dce3cd33e68853476add0685dd379ff0859a644201492b26dcd5dc53c61", Bytes: 3324, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitDialog, Hash: "7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429", Bytes: 2019, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitDock, Hash: "9dfa120bf6d2704d963ca6215568963b7de372c6e7882e7c7b97d0d4dc8b5817", Bytes: 4084, Source: "dsh", Version: "1", Licence: "MIT"},

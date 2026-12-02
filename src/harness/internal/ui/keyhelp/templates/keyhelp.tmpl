@@ -12,7 +12,7 @@ The device controls (DH-D-UIKIT-8) stay hidden until keys.js shows them: each
 row's override on this device, Record (the next keys typed bind it here) and
 Reset (its default here), with a clash or refusal said in the row's note. */ -}}
 
-{{define "keyhelp/keymap"}}<section class="k-keymap" id="keymap" aria-labelledby="keymap-title" data-label-device="{{t "keyhelp.device"}}" data-label-recording="{{t "keyhelp.recording"}}" data-label-clash="{{t "keyhelp.clash"}}" data-label-invalid="{{t "keyhelp.invalid"}}" data-label-unreadable="{{t "keyhelp.unreadable"}}" data-label-unstored="{{t "keyhelp.unstored"}}" data-label-unbound="{{t "keyhelp.unbound"}}"><h1 id="keymap-title">{{template "kit/text" .Title}}</h1>
+{{define "keyhelp/keymap"}}<section class="k-keymap" id="keymap" aria-labelledby="keymap-title" data-label-device="{{t "keyhelp.device"}}" data-label-recording="{{t "keyhelp.recording"}}" data-label-clash="{{t "keyhelp.clash"}}" data-label-shadowed="{{t "keyhelp.shadowed"}}" data-label-invalid="{{t "keyhelp.invalid"}}" data-label-unreadable="{{t "keyhelp.unreadable"}}" data-label-unstored="{{t "keyhelp.unstored"}}" data-label-unbound="{{t "keyhelp.unbound"}}"><h1 id="keymap-title">{{template "kit/text" .Title}}</h1>
 <p class="k-hint" id="keymap-unreadable" data-keys-unreadable hidden>{{t "keyhelp.unreadable"}} <button type="button" class="k-button" id="keymap-reset-all" data-keys-reset-all data-variant="secondary" data-size="small"><span class="k-button-label">{{t "keyhelp.resetall"}}</span></button></p>
 {{- range .Rows}}<form class="k-keymap-row" id="{{.Elem}}" data-command-row="{{.ID}}" method="post" action="/keys" hx-post="/keys" hx-swap="none">
 {{- if $.Token}}<input type="hidden" name="_token" value="{{$.Token}}">{{end -}}

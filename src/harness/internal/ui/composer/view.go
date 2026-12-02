@@ -61,7 +61,7 @@ var views = template.Must(kit.Template("composer").Parse(shell.UploadTemplate +
 	`<div class="k-field"><label class="k-field-label" for="composer-text">{{t "composer.message"}}</label>` +
 	`<textarea class="k-input" id="composer-text" name="text" data-command="composer.newline">{{.Draft.Text}}</textarea></div>` +
 	`<ul class="composer-attachments" id="composer-attachments" aria-label="{{t "composer.attachments"}}"{{if not .Draft.Attachments}} hidden{{end}}>{{range .Draft.Attachments}}<li data-ref="{{.Ref}}">{{if .Name}}{{.Name}}{{else}}{{.Ref}}{{end}}</li>{{end}}</ul>` +
-	`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}"></p>` +
+	`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}" data-unsynced="{{t "composer.unsynced"}}"></p>` +
 	`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit composer.send"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
 	// A separate multipart form (forms do not nest): without script the
 	// browser posts the files to session.upload, which lists them on the

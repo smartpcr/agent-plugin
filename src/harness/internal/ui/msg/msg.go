@@ -350,6 +350,7 @@ const (
 	KeyhelpReset      Key = "keyhelp.reset"
 	KeyhelpResetAll   Key = "keyhelp.resetall"
 	KeyhelpClash      Key = "keyhelp.clash"
+	KeyhelpShadowed   Key = "keyhelp.shadowed"
 	KeyhelpInvalid    Key = "keyhelp.invalid"
 	KeyhelpUnreadable Key = "keyhelp.unreadable"
 	KeyhelpUnstored   Key = "keyhelp.unstored"
@@ -404,6 +405,7 @@ const (
 	ComposerAttachments Key = "composer.attachments"
 	ComposerStale       Key = "composer.stale"
 	ComposerUnsaved     Key = "composer.unsaved"
+	ComposerUnsynced    Key = "composer.unsynced"
 	KeysComposerSubmit  Key = "keys.composer.submit"
 	KeysComposerNewline Key = "keys.composer.newline"
 )
@@ -487,11 +489,11 @@ var keys = []Key{
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
-	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
+	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
-	ComposerAttachments, ComposerStale, ComposerUnsaved, KeysComposerSubmit, KeysComposerNewline,
+	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,

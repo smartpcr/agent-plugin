@@ -82,6 +82,10 @@ type rig struct {
 	slowView atomic.Bool
 	viewHeld chan struct{}
 	viewGo   chan struct{}
+	// failView answers every read of composer.view 503 while set.
+	failView atomic.Bool
+	// keys is the registry whose table the page carries.
+	keys *keys.Registry
 }
 
 // slowFor bounds a slow save's wait for its page to leave: the 2 s the save
@@ -231,7 +235,7 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 	}
 	routes.SetLayout(s.Render)
 	n := &rig{landed: make(chan struct{}), uploaded: make(chan string, 4), release: make(chan struct{}),
-		viewHeld: make(chan struct{}), viewGo: make(chan struct{})}
+		viewHeld: make(chan struct{}), viewGo: make(chan struct{}), keys: reg}
 	close(n.landed)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/sessions/s1/draft" {
@@ -246,6 +250,10 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 				close(n.held())
 				return
 			}
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/sessions/s1/composer" && n.failView.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/sessions/s1/composer" && n.slowView.CompareAndSwap(true, false) {
 			// Read now, answered late: the answer is the revision as it was.
@@ -653,6 +661,86 @@ func TestUploadRevisionReadThatAnswersLate(t *testing.T) {
 	}
 }
 
+// An upload's revision read that fails (DH-D-UICORE-8): the composer says so
+// and holds Send, a submit meanwhile sends nothing, and the read is retried;
+// once it succeeds the message goes at the latest revision and the host
+// clears exactly what was sent.
+func TestUploadRevisionReadThatFails(t *testing.T) {
+	store := composer.NewMemory()
+	srv, n := composerPage(t, store)
+	close(n.release)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	eval := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	if !within(t, 15*time.Second, func() bool {
+		return eval(`!!(customElements.get('dsh-upload') && document.querySelector('dsh-upload').wired)`)
+	}) {
+		t.Fatal("<dsh-upload> was not loaded")
+	}
+	if err := b.SendKeys("#composer-text", "with file"); err != nil {
+		t.Fatal(err)
+	}
+	bg := context.Background()
+	if !within(t, 15*time.Second, func() bool {
+		d, err := store.Get(bg, access.OwnerPrincipal(), "s1")
+		return err == nil && d.Text == "with file"
+	}) {
+		t.Fatal("the text was not saved")
+	}
+	n.failView.Store(true)
+	if !eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['hi'], 'a.txt', { type: 'text/plain' })); return !document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); })()`) {
+		t.Fatal("the drop of a file was not taken")
+	}
+	failing := `(() => { const s = document.querySelector('.composer-strip'); return s.textContent === s.dataset.unsynced && document.querySelector('#composer-send').disabled; })()`
+	if !within(t, 15*time.Second, func() bool { return eval(failing) }) {
+		h, _ := scenario.Eval[string](b, `document.querySelector('#composer').outerHTML`)
+		t.Fatalf("a failed revision read is not said with Send held: %s", h)
+	}
+	eval(`(() => { document.querySelector('#composer-form').requestSubmit(); return true; })()`)
+	if within(t, 3*time.Second, func() bool { return len(n.sent()) > 0 }) {
+		t.Fatalf("a submit while the revision is unknown sent %v", n.sent())
+	}
+	if !eval(failing) {
+		t.Fatal("the refused submit cleared the failure")
+	}
+	n.failView.Store(false)
+	d, err := store.Get(bg, access.OwnerPrincipal(), "s1")
+	if err != nil || len(d.Attachments) != 1 {
+		t.Fatalf("stored draft %+v, %v; want one attachment", d, err)
+	}
+	want := strconv.FormatUint(d.Rev, 10)
+	if !within(t, 30*time.Second, func() bool {
+		return eval(`(() => { const f = document.querySelector('#composer-form'); return f.elements.rev.value === '` + want + `' && !document.querySelector('#composer-send').disabled && document.querySelector('.composer-strip').textContent === '' && document.querySelector('dsh-composer').dataset.ready === 'yes'; })()`)
+	}) {
+		t.Fatalf("the retried read did not take revision %s and release Send", want)
+	}
+	if err := b.SendKeys("#composer-text", "\r"); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 })
+	got := n.sent()
+	if len(got) != 1 || got[0].Get("text") != "with file" || got[0].Get("rev") != want {
+		t.Fatalf("sent %v, want the text at revision %s", got, want)
+	}
+	if cleared, err := store.Clear(bg, access.OwnerPrincipal(), "s1", got[0].Get("requestId"), d.Rev); err != nil || !cleared {
+		t.Fatalf("clearing the sent draft: %v, %v", cleared, err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Shortcuts rebound on this device through the keymap page's own controls
 // (DH-D-UIKIT-8, DH-E-UIKIT-4) in a real Chromium: Record takes the keys typed;
 // a chord another command of the scope holds is refused with that command
@@ -683,12 +771,16 @@ func TestDeviceShortcutOverrides(t *testing.T) {
 		if err := b.Navigate(srv.URL + keyhelp.KeymapRoutePattern); err != nil {
 			t.Fatal(err)
 		}
-		if !within(t, 15*time.Second, func() bool { return is(`!!document.getElementById('keymap')`) && is(`document.readyState === 'complete'`) }) {
+		if !within(t, 15*time.Second, func() bool {
+			return is(`!!document.getElementById('keymap')`) && is(`document.readyState === 'complete'`)
+		}) {
 			t.Fatal("the keymap page did not load")
 		}
 	}
 	shown := func(sel string) bool { return is(`!document.querySelector('` + sel + `').hidden`) }
-	label := func(name string) string { return run(`document.getElementById('keymap').getAttribute('data-label-` + name + `')`) }
+	label := func(name string) string {
+		return run(`document.getElementById('keymap').getAttribute('data-label-` + name + `')`)
+	}
 	note := func(r string) string { return run(`document.querySelector('` + r + `-note').textContent`) }
 	// record clicks the row's Record and types chord, as a person does.
 	record := func(r, chord string) string {
@@ -696,7 +788,9 @@ func TestDeviceShortcutOverrides(t *testing.T) {
 		if err := b.Click(r + "-record"); err != nil {
 			t.Fatal(err)
 		}
-		if !within(t, 5*time.Second, func() bool { return is(`document.querySelector('` + r + `-record').getAttribute('aria-pressed') === 'true'`) }) {
+		if !within(t, 5*time.Second, func() bool {
+			return is(`document.querySelector('` + r + `-record').getAttribute('aria-pressed') === 'true'`)
+		}) {
 			t.Fatalf("%s Record did not start recording", r)
 		}
 		if err := b.PressChord(chord); err != nil {
@@ -755,6 +849,24 @@ func TestDeviceShortcutOverrides(t *testing.T) {
 	}
 	if !press("Alt+S") {
 		t.Fatal("Alt+S, recorded on this device, does not send")
+	}
+
+	// The host keymap changes under the device binding: the line break is
+	// rebound to Alt+S for the principal. On this device Alt+S stays Send's,
+	// and the line break's row says it gave way, naming Send.
+	if err := n.keys.Rebind(context.Background(), access.OwnerPrincipal(), composer.CommandNewline, "Alt+S"); err != nil {
+		t.Fatal(err)
+	}
+	keymap()
+	sendLabel := run(`document.querySelector('` + send + ` label').textContent`)
+	if got, want := note(newline), label("shadowed")+sendLabel; got != want {
+		t.Fatalf("the line break's row says %q after the host gave it this device's Alt+S, want %q", got, want)
+	}
+	if !press("Alt+S") {
+		t.Fatal("Alt+S no longer sends after the host keymap gave it to another command")
+	}
+	if err := n.keys.Rebind(context.Background(), access.OwnerPrincipal(), composer.CommandNewline, "Ctrl+J"); err != nil {
+		t.Fatal(err)
 	}
 
 	// The default Ctrl+Enter is free here now: another command takes it, and

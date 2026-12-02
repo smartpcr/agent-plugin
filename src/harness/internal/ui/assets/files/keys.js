@@ -69,14 +69,33 @@
     }
   }
 
+  // table is the host's commands with this device's bindings over them. A
+  // chord bound here holds its scope: a host binding that came to the same
+  // chord later (the keymap changed under it) gives way on this device, as
+  // does a second device binding of one chord after the first in the host's
+  // order; either is unbound here and names the command it gave way to
+  // (shadowed), so one chord never performs two commands.
   function table() {
     var commands = host();
     var rec = device();
     if (!rec) return commands;
-    return commands.map(function (c) {
+    var claimed = {};
+    var out = commands.map(function (c) {
       var k = c.scope + ' ' + c.id;
       if (!Object.prototype.hasOwnProperty.call(rec.bindings, k)) return c;
-      return { id: c.id, scope: c.scope, chord: rec.bindings[k], default: c.default, device: true };
+      var d = { id: c.id, scope: c.scope, chord: rec.bindings[k], default: c.default, device: true };
+      if (d.chord) {
+        var at = d.scope + ' ' + d.chord;
+        if (claimed[at]) {
+          d.shadowed = claimed[at];
+          d.chord = '';
+        } else claimed[at] = d.id;
+      }
+      return d;
+    });
+    return out.map(function (c) {
+      var o = !c.device && c.chord && claimed[c.scope + ' ' + c.chord];
+      return o ? { id: c.id, scope: c.scope, chord: '', default: c.default, shadowed: o } : c;
     });
   }
 
@@ -102,7 +121,7 @@
     list: function () {
       var editable = device() !== null;
       return table().map(function (c) {
-        return { id: c.id, scope: c.scope, chord: c.chord || '', default: c.default || '', device: !!c.device, editable: editable };
+        return { id: c.id, scope: c.scope, chord: c.chord || '', default: c.default || '', device: !!c.device, shadowed: c.shadowed || '', editable: editable };
       });
     },
     // set binds id to chord ("" unbinds) on this device: {ok} or
@@ -219,18 +238,23 @@
       }
       if (rec) rec.hidden = !editable;
       if (rs) rs.hidden = !editable || !c.device;
+      var n = r.querySelector('[data-keys-note]');
+      if (n) n.textContent = c.shadowed ? label('shadowed') + named(c.shadowed) : '';
     });
+  }
+
+  function named(id) {
+    var o = row(id);
+    var l = o && o.querySelector('label');
+    return l ? l.textContent : id;
   }
 
   function say(r, res) {
     var n = r && r.querySelector('[data-keys-note]');
     if (!n) return;
     if (res.ok) n.textContent = '';
-    else if (res.reason === 'clash') {
-      var o = row(res.owner);
-      var l = o && o.querySelector('label');
-      n.textContent = label('clash') + (l ? l.textContent : res.owner);
-    } else n.textContent = label(res.reason) || res.reason;
+    else if (res.reason === 'clash') n.textContent = label('clash') + named(res.owner);
+    else n.textContent = label(res.reason) || res.reason;
   }
 
   function stop() {

@@ -26,6 +26,11 @@ export default class Composer extends HTMLElement {
     // listed on the draft since) is no other tab's edit.
     this.stored = this.text.value;
     this.syncing = null;
+    // unsynced: an upload moved the draft and no read of its revision has
+    // succeeded since, so Send waits (a send at the old revision would leave
+    // the sent text in the draft).
+    this.unsynced = false;
+    this.syncDelay = SAVE_DELAY;
     this.onInput = () => { this.keep(); this.changed(SAVE_DELAY); };
     this.onSubmit = (e) => this.submit(e);
     this.onBusy = (e) => this.hold(e.detail.busy);
@@ -43,6 +48,7 @@ export default class Composer extends HTMLElement {
   disconnectedCallback() {
     if (!this.form) return;
     clearTimeout(this.timer);
+    clearTimeout(this.syncTimer);
     this.text.removeEventListener('input', this.onInput);
     this.removeEventListener('submit', this.onSubmit);
     this.removeEventListener('dsh:upload-busy', this.onBusy);
@@ -115,7 +121,14 @@ export default class Composer extends HTMLElement {
     }
     this.sending = (async () => {
       if (own && this.saving) await this.saving.catch(() => {});
+      if (own && this.unsynced && !this.syncing) this.sync();
       if (own && this.syncing) await this.syncing.catch(() => {});
+      if (own && this.unsynced) {
+        // The revision is still unknown: nothing is sent, the text stays.
+        this.say('unsynced');
+        this.dataset.ready = 'yes';
+        return;
+      }
       let r;
       try {
         r = await fetch(form.action, { method: 'POST', body: new FormData(form, by), credentials: 'same-origin' });
@@ -140,24 +153,46 @@ export default class Composer extends HTMLElement {
   // so the message goes with every attachment it shows.
   hold(busy) {
     this.uploading = busy;
+    if (!busy && this.form) this.sync();
+    this.release();
+  }
+
+  release() {
     const send = this.form && this.form.querySelector('#composer-send');
-    if (send) send.disabled = busy;
-    // Each upload listed itself on the draft at a new revision: take it so the
-    // next save and Send go over it. A read and a save never overlap: this one
-    // waits for the sync and save before it, and save waits for it, so a late
-    // answer never puts back a revision a later save moved past.
-    if (!busy && this.form) {
-      const prev = this.syncing;
-      const p = (async () => {
-        if (prev) await prev.catch(() => {});
-        while (this.saving) await this.saving.catch(() => {});
-        await this.refresh();
-      })().finally(() => {
-        if (this.syncing === p) this.syncing = null;
-        if (this.dirty && !this.saving) this.changed(SAVE_DELAY);
-      });
-      this.syncing = p;
-    }
+    if (send) send.disabled = !!(this.uploading || this.unsynced);
+  }
+
+  // sync takes the revision each upload listed itself on the draft at, so the
+  // next save and Send go over it. A read and a save never overlap: this one
+  // waits for the sync and save before it, and save waits for it, so a late
+  // answer never puts back a revision a later save moved past. A failed read
+  // is said in the strip and retried with a growing pause; Send waits.
+  sync() {
+    clearTimeout(this.syncTimer);
+    const prev = this.syncing;
+    this.unsynced = true;
+    const p = (async () => {
+      if (prev) await prev.catch(() => {});
+      while (this.saving) await this.saving.catch(() => {});
+      await this.refresh();
+    })();
+    this.syncing = p;
+    p.then(() => {
+      if (this.syncing !== p) return;
+      this.unsynced = false;
+      this.syncDelay = SAVE_DELAY;
+      if (this.strip && this.strip.textContent === (this.strip.dataset.unsynced || '')) this.say('');
+    }, () => {
+      if (this.syncing !== p || !this.form) return;
+      this.say('unsynced');
+      this.syncDelay = Math.min(this.syncDelay * 2, RETRY_MAX);
+      this.syncTimer = setTimeout(() => this.sync(), this.syncDelay);
+    }).finally(() => {
+      if (this.syncing === p) this.syncing = null;
+      if (!this.form) return;
+      this.release();
+      if (this.dirty && !this.saving) this.changed(SAVE_DELAY);
+    });
   }
 
   changed(delay) {
