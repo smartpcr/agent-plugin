@@ -1498,7 +1498,37 @@ func (w *twWorld) admit(lane guarded.Lane, failID string) (twAdmitted, error) {
 	return twAdmitted{}, fmt.Errorf("this host is %s: it cannot reach the %s lane", runtime.GOOS, lane)
 }
 
+// twTimeFor refuses to start runs that need up to need when the go test
+// binary's -timeout would expire first: that timeout panics the binary, and
+// after that panic no t.Cleanup runs, so the scratch clone, the dsh builds and
+// the WSL scratch trees would stay behind.
+func twTimeFor(need time.Duration) error {
+	dl, ok := twOuterT.Deadline()
+	if !ok {
+		return nil
+	}
+	if left := time.Until(dl); left < need+5*time.Minute {
+		want := (need + 15*time.Minute).Round(time.Minute)
+		return fmt.Errorf("go test -timeout leaves %s, but these runs may take %s: rerun with -timeout %s or more, "+
+			"selecting the scenario by name, e.g. go test ./test/e2e/harness-DSH-M4/ -timeout %s "+
+			"-run 'TestE2E_jobs_terminals_and_execution_worlds_terminal_and_windows_sandbox_guarded_batches/<scenario>'",
+			left.Round(time.Second), need, want, want)
+	}
+	return nil
+}
+
+// twAdmitNeed is the most one admit of lane-count lanes may take.
+func (w *twWorld) twAdmitNeed(lanes int) time.Duration {
+	if w.bounded {
+		return time.Duration(lanes) * twAdmitLimit
+	}
+	return time.Duration(lanes) * twRealLimit
+}
+
 func (w *twWorld) runAdmitted() error {
+	if err := twTimeFor(w.twAdmitNeed(len(w.batch.Lanes))); err != nil {
+		return err
+	}
 	w.admitted = map[guarded.Lane]twAdmitted{}
 	for _, lane := range w.batch.Lanes {
 		a, err := w.admit(lane, "")
@@ -1700,6 +1730,9 @@ func (w *twWorld) eachLaneRecords(want string) error {
 // scenarios gate with exit 1.
 func (w *twWorld) failingBodyFails(failID string) error {
 	lane := guarded.WSL
+	if err := twTimeFor(w.twAdmitNeed(1)); err != nil {
+		return err
+	}
 	a, err := w.admit(lane, failID)
 	if err != nil {
 		return fmt.Errorf("%s lane: %w", lane, err)
@@ -2369,6 +2402,13 @@ func InitializeScenario_jobs_terminals_and_execution_worlds_terminal_and_windows
 	ctx.Step(`^a macOS row relabelled "([^"]*)" is a blocker$`, w.relabelledIsBlocker)
 }
 
+// The real-body acceptance scenario runs harness-gate guarded on two lanes, up
+// to twRealLimit each, far beyond go test's default 10-minute -timeout; the
+// admitting steps refuse to start (twTimeFor) when the remaining time is
+// short. Run it alone, from tools/harness-gate, with a timeout to match:
+//
+//	go test ./test/e2e/harness-DSH-M4/ -timeout 215m \
+//	  -run 'TestE2E_jobs_terminals_and_execution_worlds_terminal_and_windows_sandbox_guarded_batches/<scenario>'
 func TestE2E_jobs_terminals_and_execution_worlds_terminal_and_windows_sandbox_guarded_batches(t *testing.T) {
 	twOuterT = t
 	suite := godog.TestSuite{
