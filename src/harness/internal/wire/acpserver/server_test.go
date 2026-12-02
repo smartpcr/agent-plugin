@@ -1,0 +1,172 @@
+package acpserver_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
+)
+
+const route vocab.RouteID = "r/a"
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+type stubPrompt struct{}
+
+func (stubPrompt) Assemble(_ context.Context, in prompt.Input) (prompt.Assembly, error) {
+	a := prompt.Assembly{Sections: []prompt.RenderedSection{{Name: "test", Order: prompt.OrderHarness, Owner: "acpserver-test", Text: "You are the test agent."}}}
+	for _, d := range in.View.Tools() {
+		a.Tools = append(a.Tools, d.Schema())
+	}
+	fp, err := vocab.Digest(a.Tools)
+	a.Fingerprint = fp
+	return a, err
+}
+
+func (stubPrompt) Render(a prompt.Assembly) (string, error) { return a.Sections[0].Text, nil }
+
+// fixedModel is the default model of every agent: the fake model's route.
+type fixedModel struct{}
+
+func (fixedModel) Current(scope.Key) (agent.ModelSelection, bool, error) {
+	return agent.ModelSelection{Route: route}, true, nil
+}
+
+// newRegistry is a driven registry over a memstore and the fake model replying
+// turns in order, every agent on route, and the root that owns it.
+func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.Registry) {
+	t.Helper()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	for _, c := range []*cordis.Component{scope.Component, core.Component} {
+		must(0, must(root.Use(c, cordis.None{})).Wait())
+	}
+	var tsvc tools.Service
+	must(0, must(root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
+		tsvc, err = tools.Key.Get(c)
+		return err
+	})).Wait())
+	svc := session.NewService(root, memstore.New(), session.Config{})
+	reg := agent.NewRegistry(root)
+	rt := llm.New()
+	fakemodel.Register(t, rt, route, fakemodel.NewTransport(t, turns...))
+	var drvCtx *cordis.Context
+	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
+	f := must(driver.NewFactory(driver.FactoryOptions{
+		Context: drvCtx, Sessions: svc, Scopes: scope.NewTable(root), Models: rt, Tools: tsvc, Prompt: stubPrompt{},
+		Defaults: fixedModel{},
+	}))
+	must(reg.SetFactory(root, f))
+	return root, reg
+}
+
+func newServer(t *testing.T, status string, turns ...fakemodel.Turn) *acpserver.Server {
+	root, reg := newRegistry(t, turns...)
+	return must(acpserver.New(acpserver.Options{Owner: root, Agents: reg, Status: status}))
+}
+
+// dial serves srv on one end of a pair of pipes and returns an ACP client on the
+// other; the connection is closed when the test ends.
+func dial(t *testing.T, srv *acpserver.Server, onUpdate func(string, string)) *acpwire.Client {
+	t.Helper()
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, acpwire.Info{Name: "dsh", Version: "test"}, sr, sw) }()
+	t.Cleanup(func() {
+		_ = cw.Close()
+		_ = sw.Close()
+		cancel()
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	return acpwire.Dial(cr, cw, onUpdate)
+}
+
+// TestACPRoundTripOverPipes is TC-24: initialize, open a session, prompt and
+// close twice over in-memory pipes; responses follow the ACP schema (the SDK
+// validates each) and the second close is a no-op.
+func TestACPRoundTripOverPipes(t *testing.T) {
+	srv := newServer(t, "acceptance-candidate", fakemodel.Reply("hello from dsh"))
+	var mu sync.Mutex
+	var updates []string
+	c := dial(t, srv, func(_, text string) { mu.Lock(); updates = append(updates, text); mu.Unlock() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	init := must(c.Initialize(ctx))
+	if init.ProtocolVersion != acpwire.ProtocolVersion || init.Name != "dsh" {
+		t.Fatalf("initialize = %+v", init)
+	}
+	if init.LoadSession || !init.Close || !init.List || !init.Resume || !init.Status {
+		t.Fatalf("capabilities = %+v; want close, list, resume and status, no loadSession", init)
+	}
+	if init.Label != "acceptance-candidate" {
+		t.Fatalf("initialize status = %q; want acceptance-candidate", init.Label)
+	}
+
+	id := must(c.NewSession(ctx, t.TempDir()))
+	if err := c.LoadSession(ctx, id, t.TempDir()); acpwire.Code(err) != acpwire.CodeMethodNotFound {
+		t.Fatalf("session/load = %v; want method-not-found", err)
+	}
+	if list := must(c.ListSessions(ctx)); len(list) != 1 || list[0].ID != id {
+		t.Fatalf("session/list = %+v; want [%s]", list, id)
+	}
+
+	stop := must(c.Prompt(ctx, id, "hi"))
+	if stop != acpwire.EndTurn {
+		t.Fatalf("stopReason = %q; want end_turn", stop)
+	}
+	mu.Lock()
+	got := append([]string(nil), updates...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "hello from dsh" {
+		t.Fatalf("session/update chunks = %q; want the reply", got)
+	}
+	st := must(c.SessionStatus(ctx, id))
+	if !st.Open || st.Label != "acceptance-candidate" {
+		t.Fatalf("session/status = %+v; want open, acceptance-candidate", st)
+	}
+
+	if err := c.CloseSession(ctx, id); err != nil {
+		t.Fatalf("first close: %v", err)
+	}
+	if err := c.CloseSession(ctx, id); err != nil {
+		t.Fatalf("second close is not a no-op: %v", err)
+	}
+	if st := must(c.SessionStatus(ctx, id)); st.Open {
+		t.Fatalf("session/status after close = %+v; want saved", st)
+	}
+	if _, err := c.Prompt(ctx, id, "again"); acpwire.Code(err) != acpwire.CodeResourceNotFound {
+		t.Fatalf("prompt after close = %v; want resource-not-found", err)
+	}
+	if err := c.CloseSession(ctx, "ses_unknown"); acpwire.Code(err) != acpwire.CodeResourceNotFound {
+		t.Fatalf("close of an unknown session = %v; want resource-not-found", err)
+	}
+}

@@ -57,7 +57,7 @@ func TestAcceptanceCandidateIsScopedToTheRunner(t *testing.T) {
 	before := EnablingTable{"DH-E-OTHER-1": {"linux"}}
 	for _, tc := range []struct {
 		name, run, home, want string
-		ledger            func() (RunLedger, error)
+		ledger                func() (RunLedger, error)
 	}{
 		{"a no run", "", scratch, "no pass is recorded", read},
 		{"b the run on its scratch home", "r39", scratch, "", read},

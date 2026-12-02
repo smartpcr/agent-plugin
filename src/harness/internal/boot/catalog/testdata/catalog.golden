@@ -87,5 +87,6 @@ ui.toolcard               C1    -                         -                     
 ui.transcript             C1    transcript.Config         ui.transcript                                    -     all
 util.egress               A23   egress.Config             egress                                           -     all
 util.watch                A23   watch.Options             watch                                            -     all
+wire.acp                  A20   -                         -                                                -     all
 wire.sdk                  A20   -                         human.interactions,human.approval                -     all
 wire.stdio                A20   stdio.Settings            wire.stdio                                       -     all

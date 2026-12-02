@@ -24,6 +24,10 @@ require (
 	// docs/harness/libs/playwright.md DH-ADR-PLAYWRIGHT-1; imported only by
 	// internal/testkit/browser (archtest rule 9), never linked into dsh (M3-C-5); MIT.
 	github.com/chromedp/chromedp v0.24.0
+	// The Agent Client Protocol over stdio (DH-D-SDK-9, C143): docs/harness/areas/sdk-acp-typert.md
+	// names the upstream Go SDK for ACP in both directions; imported only by
+	// internal/wire/acpwire (archtest M4 rule 1); Apache-2.0, no requirements (RM-10), no cgo.
+	github.com/coder/acp-go-sdk v0.20.0
 	// The browser terminal's socket (DH-D-API-8, C150): chosen by docs/harness/libs/ws.md
 	// DH-ADR-WS-1 for a context on every read, write and ping; imported only by
 	// internal/host/wsconn (archtest M4 rule 1); ISC-style licence, no requirements

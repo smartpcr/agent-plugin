@@ -1,0 +1,71 @@
+package acpserver
+
+import (
+	"context"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
+)
+
+// Name is the catalogue name of Component.
+const Name = "wire.acp"
+
+// Component is wire.acp (C143): the ACP agent over the streams wire.stdio owns,
+// one connection for the life of the fiber. Its sessions are agents of the
+// registry, owned by the fiber. The launch's admission (launch.Data.Status) is
+// the status initialize and session/status report, so an acceptance-candidate
+// boot reads as one to its client. When the client disconnects the owner asks
+// the App to stop with InputClosed; a failed connection stops it Failed.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+	reg, err := agent.Agents.Get(ctx)
+	if err != nil {
+		return err
+	}
+	owner, err := stdio.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	o := Options{Owner: ctx, Agents: reg}
+	if d, ok := launch.DataKey.Lookup(ctx); ok {
+		o.Status = d.Status
+	}
+	srv, err := New(o)
+	if err != nil {
+		return err
+	}
+	app, hasApp := launch.AppKey.Lookup(ctx)
+	_, err = ctx.Effect("wire.acp.serve", func() (cordis.Disposer, error) {
+		serve, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if hasApp {
+				select {
+				case <-app.Ready():
+				case <-serve.Done():
+					return
+				}
+			}
+			err := srv.Serve(serve, acpwire.Info{Name: "dsh"}, owner.Input(), owner.Output())
+			if serve.Err() != nil {
+				return
+			}
+			if err == nil {
+				owner.InputClosed()
+				return
+			}
+			ctx.Logger().Warnf("wire.acp: the connection failed: %v", err)
+			if hasApp {
+				app.Stop(launch.Completed, output.Failed)
+				return
+			}
+			owner.InputClosed()
+		}()
+		return func() error { cancel(); <-done; return srv.Close(context.Background()) }, nil
+	})
+	return err
+}, cordis.WithInject(agent.Agents.Name(), stdio.Key.Name()))

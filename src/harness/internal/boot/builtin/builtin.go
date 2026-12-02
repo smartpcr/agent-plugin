@@ -74,6 +74,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
@@ -311,12 +312,13 @@ func Permission() []catalog.Item {
 	}
 }
 
-// Wire is the wire family's items: the stdio stream owner and the SDK server
-// over it, the carriers of the sdk profile.
+// Wire is the wire family's items: the stdio stream owner, and the SDK server
+// (the sdk profile's carrier) and the ACP agent (the acp profile's) over it.
 func Wire() []catalog.Item {
 	return []catalog.Item{
 		{Name: stdio.Name, Component: stdio.Component, Config: reflect.TypeFor[stdio.Settings](), Provides: []string{stdio.Key.Name()}},
 		{Name: sdkserver.Name, Component: sdkserver.Component, Provides: []string{human.Key.Name(), approval.Key.Name()}},
+		{Name: acpserver.Name, Component: acpserver.Component},
 	}
 }
 

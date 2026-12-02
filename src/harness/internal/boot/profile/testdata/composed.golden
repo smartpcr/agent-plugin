@@ -839,7 +839,8 @@
   }
 ]
 # acp
-# skipped, target not built: bundles/acp.yml:18:3: layer bundle:acp: override "session.title.llm" matches no entry
+# required: session.store, agent.registry, agent.driver, tools.registry, agent.presets, wire.stdio, wire.acp
+# skipped, target not built: bundles/acp.yml:20:3: layer bundle:acp: override "session.title.llm" matches no entry
 [
   {
     "id": "logging",
@@ -968,5 +969,9 @@
   {
     "id": "wire.stdio",
     "name": "wire.stdio"
+  },
+  {
+    "id": "wire.acp",
+    "name": "wire.acp"
   }
 ]

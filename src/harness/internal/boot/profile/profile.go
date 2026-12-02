@@ -111,6 +111,7 @@ var (
 	webCarrier      = []string{"host.listen", "host.auth", "host.assets", "host.web", "host.access", "host.stream", "ui.shell"}
 	headlessCarrier = []string{"cli.headless"}
 	sdkCarrier      = []string{"wire.stdio", "wire.sdk"}
+	acpCarrier      = []string{"wire.stdio", "wire.acp"}
 )
 
 // actingPrefixes are the component-name prefixes of what acts: agents, model
@@ -121,7 +122,7 @@ var actingPrefixes = []string{"agent.", "llm.", "wire.", "cli.", "plugin.", "boo
 // agent, a model adapter or a plugin process: what the admin composition never
 // mounts (INV-10, M2-C-14).
 func Acting(id, name string) bool {
-	for _, set := range [][]string{webCarrier, headlessCarrier, sdkCarrier, {"wire.acp"}} {
+	for _, set := range [][]string{webCarrier, headlessCarrier, sdkCarrier, acpCarrier} {
 		if slices.Contains(set, id) || slices.Contains(set, name) {
 			return true
 		}
@@ -154,7 +155,7 @@ var builtins = []Definition{
 	{Name: Headless, Summary: "Run one task without a UI and print the answer", Bundles: onKernel("base", "headless"), Required: required(headlessCarrier)},
 	{Name: SDK, Summary: "Serve the SDK protocol on standard input and output", Bundles: onKernel("base", "sdk"), Required: required(sdkCarrier)},
 	{Name: SDKMinimal, Summary: "Serve the SDK protocol with the minimal agent preset", Bundles: onKernel("minimal", "sdk"), Required: required(sdkCarrier), Gate: bundle5},
-	{Name: ACP, Summary: "Serve the Agent Client Protocol on standard input and output", Bundles: onKernel("base", "acp"), Gate: bundle5},
+	{Name: ACP, Summary: "Serve the Agent Client Protocol on standard input and output", Bundles: onKernel("base", "acp"), Required: required(acpCarrier), Gate: bundle5},
 }
 
 // compositions are the definitions that are not launched by name.

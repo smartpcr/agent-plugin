@@ -661,6 +661,19 @@ func TestCarrierBundleMembership(t *testing.T) {
 				}
 			}
 		}},
+		{ACP, func(t *testing.T, before, after map[string]loader.EntryOptions) {
+			for _, id := range []string{"wire.stdio", "wire.acp"} {
+				if e := after[id]; e.Name != id || e.Disabled {
+					t.Errorf("%s = %+v, want it mounted", id, e)
+				}
+			}
+			if !after["session.title.llm"].Disabled {
+				t.Error("session.title.llm is not disabled")
+			}
+			if children := effectiveChildren(t, after); slices.Contains(children["standard"], "tool.ask-user") {
+				t.Errorf("standard children = %v, want tool.ask-user taken out", children["standard"])
+			}
+		}},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {
 			def, err := Lookup(tc.profile)
@@ -682,6 +695,14 @@ func TestCarrierBundleMembership(t *testing.T) {
 				t.Fatalf("compose: issues %v, err %v", issues, err)
 			}
 			tc.check(t, byID(before), byID(tree))
+			// A layer over the bundle that switches the carrier off leaves a
+			// process that would serve nobody: composition refuses it.
+			carrier := def.Required[len(def.Required)-1]
+			off := loader.Layer{Label: "user", Ops: []loader.Op{{Kind: loader.OpOverride, ID: carrier, Set: map[string]json.RawMessage{"disabled": json.RawMessage("true")}}}}
+			if _, _, err := Compose(def, []loader.Layer{base, bundle, off}); herr.Kind(err) != ReasonMissingRequired ||
+				!strings.Contains(err.Error(), "disables "+carrier) {
+				t.Errorf("carrier disabled over the bundle: err = %v, want %s naming %s", err, ReasonMissingRequired, carrier)
+			}
 		})
 	}
 }

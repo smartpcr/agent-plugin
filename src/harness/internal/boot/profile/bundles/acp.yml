@@ -7,13 +7,15 @@
 #
 # The operations name their targets by catalogue name. Until a target's component
 # is registered and its entry is in a lower bundle, the composer reports the
-# operation as matching no entry and skips it. The ACP carrier, wire.acp (C143,
-# DH-D-SDK-9), joins this insert after wire.stdio when its component is built.
+# operation as matching no entry and skips it.
 
-# The stdio owner (C48).
+# The carriers (C48, C143). Required, after profile.Spine, in this order: wire.acp
+# claims the streams wire.stdio owns.
 - insert:
     - id: wire.stdio
       name: wire.stdio
+    - id: wire.acp
+      name: wire.acp
 
 - id: session.title.llm
   name: session.title.llm
