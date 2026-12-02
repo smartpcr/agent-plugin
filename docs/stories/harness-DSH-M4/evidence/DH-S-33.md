@@ -46,7 +46,10 @@ Command: `go -C src/harness test -race ./internal/connect/web/... ./internal/hos
   `optional.yml` rows that a layer inserts. A default dsh therefore sends nothing (NG-7,
   `profile.Egress`), and the release's outbound set gains `web-fetch` only in a profile that mounts
   `web.fetch.http`. This is by design, not pending.
-- **Permit: off per origin until opted in (reconciles the operator answers).**
+- **Permit: off per origin until opted in (settled).** The operator answered
+  `web-fetch-permit-default` with "Off by default, opt-in per origin" and
+  `web-fetch-permit-optin-confirm` with "Approve opt-in per origin (as implemented)". This model
+  reconciles the earlier answers.
   `does-a-reviewer-approve-the-guard-s-address-clas` asks for the permit off by default, opt-in per
   origin; `web-fetch-permit-source` asks for a per-origin `web-fetch` kind that is on by default and
   stopped by the off-switch. Both hold: the `web-fetch` **kind** setting is on by default (so the
@@ -58,5 +61,4 @@ Command: `go -C src/harness test -race ./internal/connect/web/... ./internal/hos
 
 ## Open items
 
-- Confirm the permit reconciliation above (open question `web-fetch-permit-optin-confirm`).
 - `web_search` has no shipped search backend; only test providers register (plan step 35.4).
