@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"os"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
@@ -31,6 +32,12 @@ func NewBwrap(find func() (string, error), stage StageRunner) Backend { return n
 // NewLandlock is the Landlock backend with stage in place of the real probe stage.
 func NewLandlock(kernel Kernel, stage StageRunner) *LandlockBackend {
 	return newLandlock(kernel, stage)
+}
+
+// NewSeatbelt is the Seatbelt backend running exec, checked with stat, with temp
+// as the shared temp areas and stage in place of the real probe stage.
+func NewSeatbelt(exec string, stat func(string) (os.FileInfo, error), temp []string, stage StageRunner) Backend {
+	return newSeatbelt(exec, stat, func() []string { return temp }, stage)
 }
 
 // PreparedPrefix prepares argv under p and returns the outside confiner the

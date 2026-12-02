@@ -53,10 +53,11 @@ const (
 	BackendNone     Backend = "none"
 	BackendBwrap    Backend = "bwrap"
 	BackendLandlock Backend = "landlock"
+	BackendSeatbelt Backend = "seatbelt"
 )
 
 // Backends lists the known backends.
-var Backends = []Backend{BackendNone, BackendBwrap, BackendLandlock}
+var Backends = []Backend{BackendNone, BackendBwrap, BackendLandlock, BackendSeatbelt}
 
 // Valid reports whether b is a known backend.
 func (b Backend) Valid() bool { return slices.Contains(Backends, b) }
