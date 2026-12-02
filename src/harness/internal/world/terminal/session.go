@@ -67,6 +67,12 @@ const (
 	stdinPoll   = 100 * time.Millisecond
 )
 
+// exitDrain bounds how long, after the program exited, the pump is given to
+// deliver its last output before the screen is read a final time. On POSIX the
+// master reports EOF only once every holder of the slave is gone, so a
+// background job that kept the terminal would otherwise hide the exit.
+const exitDrain = 100 * time.Millisecond
+
 // Result is a Send's outcome: the tier, the screen text from the row the send
 // started on, and the last chunk seq it reflects.
 type Result struct {
@@ -226,6 +232,42 @@ func (s *session) atPrompt() bool {
 	return s.prompt != "" && strings.HasSuffix(strings.TrimRight(s.scr.CursorPrefix(), " "), strings.TrimRight(s.prompt, " "))
 }
 
+// programExited reports whether the program itself has ended, whether or not
+// the pump has seen the end of its output.
+func (s *session) programExited() bool {
+	select {
+	case <-s.conn.Exited():
+		return true
+	default:
+		return false
+	}
+}
+
+// drainExit, once the program has exited, gives the pump up to exitDrain to
+// finish (or go quiet) so the caller's next screen read holds its last output.
+func (s *session) drainExit() {
+	t := time.NewTimer(exitDrain)
+	defer t.Stop()
+	for {
+		s.mu.Lock()
+		ch := s.changed
+		s.mu.Unlock()
+		quiet := time.NewTimer(exitDrain / 4)
+		select {
+		case <-s.done:
+			quiet.Stop()
+			return
+		case <-t.C:
+			quiet.Stop()
+			return
+		case <-quiet.C:
+			return
+		case <-ch:
+			quiet.Stop()
+		}
+	}
+}
+
 // awaitPrompt waits for a prompting program's first prompt.
 func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 	if s.prompt == "" {
@@ -233,10 +275,19 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 	}
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
+	drained := false
 	for {
 		s.mu.Lock()
 		ready, exited, ch, broken := s.seq > 0 && s.atPrompt(), s.exited, s.changed, s.screenErr()
 		s.mu.Unlock()
+		if !exited && !ready && broken == nil && s.programExited() {
+			if !drained {
+				drained = true
+				s.drainExit()
+				continue
+			}
+			exited = true
+		}
 		switch {
 		case broken != nil:
 			return herr.Wrap(ReasonSetupFailed, broken, "wait for the first prompt")
@@ -254,6 +305,7 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 		}
 		select {
 		case <-ch:
+		case <-s.conn.Exited():
 		case <-deadline.C:
 			return herr.Newf(ReasonSetupFailed, "no prompt within %s", limit)
 		case <-ctx.Done():
@@ -292,7 +344,14 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
+	// drained: the program exited and the pump has had its chance to deliver
+	// the last output; the next read is final.
+	drained := false
 	for {
+		if !drained && s.programExited() {
+			s.drainExit()
+			drained = true
+		}
 		s.mu.Lock()
 		if err := s.screenErr(); err != nil {
 			seq := s.seq
@@ -314,7 +373,7 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 			res.Ready = Completed
 		case prompted:
 			res.Ready = Prompt
-		case s.exited:
+		case s.exited || drained:
 			res.Ready = SessionExit
 		case !req.UntilOnly && quiet >= idle:
 			res.Ready = InferredIdle
@@ -345,6 +404,7 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		idleTimer := time.NewTimer(wait)
 		select {
 		case <-ch:
+		case <-s.conn.Exited():
 		case <-idleTimer.C:
 		case <-deadline.C:
 			idleTimer.Stop()
