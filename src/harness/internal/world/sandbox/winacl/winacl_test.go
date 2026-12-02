@@ -18,14 +18,18 @@ import (
 var bg = context.Background()
 
 // fakeACL is an access-control API over descriptors held as text. A grant
-// appends an entry for the SID; onGrant runs first and may fail or end the
-// calling goroutine.
+// adds an entry for the SID and, where none is set, the Low label; onGrant runs
+// first and may fail or end the calling goroutine. onDescriptor runs before a
+// descriptor is read, which is before the journal is written.
 type fakeACL struct {
-	mu      sync.Mutex
-	desc    map[string]string
-	ident   map[string]string
-	onGrant func(path string) error
+	mu           sync.Mutex
+	desc         map[string]string
+	ident        map[string]string
+	onGrant      func(path string) error
+	onDescriptor func(path string)
 }
+
+const lowLabel = "S:(ML;OICI;NW;;;LW)"
 
 func newFake(paths ...string) *fakeACL {
 	f := &fakeACL{desc: map[string]string{}, ident: map[string]string{}}
@@ -36,6 +40,8 @@ func newFake(paths ...string) *fakeACL {
 	return f
 }
 
+func entry(sid string) string { return "(A;OICI;0x1301bf;;;" + sid + ")" }
+
 func (f *fakeACL) Identity(p string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -43,6 +49,9 @@ func (f *fakeACL) Identity(p string) (string, error) {
 }
 
 func (f *fakeACL) Descriptor(p string) (string, error) {
+	if f.onDescriptor != nil {
+		f.onDescriptor(p)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.desc[p], nil
@@ -54,19 +63,35 @@ func (f *fakeACL) Grant(p, sid string) error {
 			return err
 		}
 	}
+	f.add(p, entry(sid))
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.desc[p] += "(A;OICI;0x1301bf;;;" + sid + ")S:(ML;OICI;NW;;;LW)"
+	if !winacl.HasLabel(f.desc[p]) {
+		f.desc[p] += lowLabel
+	}
 	return nil
 }
 
-func (f *fakeACL) Restore(p, original string) error {
+// add puts an entry at the end of p's access list, before any label.
+func (f *fakeACL) add(p, ace string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.desc[p] = original
-	return nil
+	d, label, _ := strings.Cut(f.desc[p], "S:")
+	if label != "" {
+		label = "S:" + label
+	}
+	f.desc[p] = d + ace + label
 }
 
+func (f *fakeACL) Revoke(p, sid, original string, dropLabel bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.desc[p] = strings.ReplaceAll(f.desc[p], entry(sid), "")
+	if dropLabel {
+		f.desc[p] = strings.Replace(f.desc[p], lowLabel, "", 1)
+	}
+	return nil
+}
 func (f *fakeACL) get(p string) string {
 	d, _ := f.Descriptor(p)
 	return d
@@ -234,5 +259,95 @@ func TestCleanupLeavesAReplacedDirectory(t *testing.T) {
 	}
 	if acl.get(dir) != granted || len(rows(t, j)) != 1 {
 		t.Errorf("a replaced directory was changed or its row dropped")
+	}
+}
+
+// Two homes open on one database prepare at once. The second claims its
+// directory while the first has read its descriptor but not yet journalled:
+// both rows survive with their own keys. A directory the other start has
+// journalled but not yet granted is refused, not granted twice; one it has
+// granted is reused.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestConcurrentPreparersShareTheJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsh.db")
+	a, b, c := `C:\work\a`, `C:\work\b`, `C:\work\c`
+	acl := newFake(a, b, c)
+	ja, jb := openJournal(t, openStore(t, path), acl), openJournal(t, openStore(t, path), acl)
+
+	raced := false
+	acl.onDescriptor = func(p string) {
+		if p == a && !raced {
+			raced = true
+			if _, err := jb.Apply(bg, []winacl.Root{{Path: b}, {Path: a}}); err != nil {
+				t.Errorf("the second start: %v", err)
+			}
+		}
+	}
+	if _, err := ja.Apply(bg, []winacl.Root{{Path: a}}); err != nil {
+		t.Fatal(err)
+	}
+	acl.onDescriptor = nil
+	rs := rows(t, ja)
+	if len(rs) != 2 || rs[0].Path != b || rs[1].Path != a || rs[0].Seq == rs[1].Seq {
+		t.Fatalf("journal after two starts: %+v; want one row for each directory", rs)
+	}
+	if n := strings.Count(acl.get(a), entry(winacl.RootSID(a))); n != 1 {
+		t.Errorf("%s granted %d times, want once: %s", a, n, acl.get(a))
+	}
+
+	acl.onGrant = func(p string) error {
+		if p == c {
+			_, err := ja.Apply(bg, []winacl.Root{{Path: c}})
+			if herr.Kind(err) != sandbox.CodePreparationFailed || !strings.Contains(err.Error(), "dsh sandbox cleanup") {
+				t.Errorf("a start claiming a directory mid-grant = %v, want %s", err, sandbox.CodePreparationFailed)
+			}
+		}
+		return nil
+	}
+	if _, err := jb.Apply(bg, []winacl.Root{{Path: c}}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := rows(t, ja); len(rs) != 3 || strings.Count(acl.get(c), entry(winacl.RootSID(c))) != 1 {
+		t.Errorf("after the refused claim: journal %+v, %s %s", rs, c, acl.get(c))
+	}
+}
+
+// Cleanup removes only the journalled entry. An entry someone added after the
+// grant stays; a label the directory had before, or one another grant on the
+// same directory still needs, is left and reported.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestCleanupRemovesOnlyJournalledEntries(t *testing.T) {
+	plain, labelled, alias := `C:\work\plain`, `C:\work\labelled`, `C:\link\plain`
+	acl := newFake(plain, labelled, alias)
+	acl.desc[labelled] += "S:(ML;;NW;;;ME)"
+	acl.ident[alias] = acl.ident[plain]
+	j := openJournal(t, openStore(t, filepath.Join(t.TempDir(), "dsh.db")), acl)
+	if _, err := j.Apply(bg, []winacl.Root{{Path: plain}, {Path: labelled}}); err != nil {
+		t.Fatal(err)
+	}
+	acl.add(plain, "(A;;FR;;;WD)")
+	wantPlain, wantLabelled := "D:(A;OICI;FA;;;OW)(A;;FR;;;WD)", acl.desc[labelled]
+	wantLabelled = strings.Replace(wantLabelled, entry(winacl.RootSID(labelled)), "", 1)
+	if _, err := j.Apply(bg, []winacl.Root{{Path: alias}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := j.Cleanup(bg)
+	if err != nil || len(rep.Undone) != 3 || len(rep.Left) != 0 {
+		t.Fatalf("Cleanup = %+v, %v", rep, err)
+	}
+	if acl.get(plain) != wantPlain {
+		t.Errorf("%s after cleanup = %q, want %q (the later entry kept, ours and the label gone)", plain, acl.get(plain), wantPlain)
+	}
+	if acl.get(labelled) != wantLabelled || !winacl.HasLabel(acl.get(labelled)) {
+		t.Errorf("%s after cleanup = %q, want %q (its own label kept)", labelled, acl.get(labelled), wantLabelled)
+	}
+	if strings.Join(rep.Shared, ",") != alias+","+labelled {
+		t.Errorf("Shared = %v, want the alias (its directory still had a grant) and the labelled one", rep.Shared)
+	}
+	if len(rows(t, j)) != 0 {
+		t.Errorf("rows left: %+v", rows(t, j))
 	}
 }

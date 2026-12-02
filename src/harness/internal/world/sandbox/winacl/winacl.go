@@ -91,9 +91,16 @@ type ACL interface {
 	Descriptor(path string) (string, error)
 	// Grant makes the three edits for sid on path in one call.
 	Grant(path, sid string) error
-	// Restore sets path's descriptor back to original.
-	Restore(path, original string) error
+	// Revoke removes only what Grant added for sid: its explicit entries, and
+	// the Low label when dropLabel is set (the label goes back to the one
+	// original had). Entries added by anyone else since stay. original is the
+	// descriptor journalled before the grant; one with no access list gets it
+	// back once sid's entries are gone.
+	Revoke(path, sid, original string, dropLabel bool) error
 }
+
+// HasLabel reports whether a descriptor's text carries a mandatory label.
+func HasLabel(desc string) bool { return strings.Contains(desc, "(ML;") }
 
 // Root is one directory a start needs granted.
 type Root struct {
@@ -151,32 +158,23 @@ func (j *Journal) Rows(ctx context.Context) ([]Grant, error) {
 }
 
 // Apply grants roots. Each change is journalled as intent before it is made and
-// marked applied after. A directory already holding an applied grant for the
-// same SID is left alone. When a step fails, this attempt's changes are
-// reverted newest first and their rows removed; a row that cannot be reverted
-// stays for cleanup and is named in the error (sandbox/preparation-failed).
+// marked applied after. Claiming a directory is one write transaction of the
+// home database, which allocates the row's Seq and refuses a SID that already
+// has a row, so two processes preparing at once never share a key and never
+// grant one directory twice: a directory already applied is reused, one still
+// in intent (another start mid-grant, or a crash) refuses this start. When a
+// step fails, this attempt's changes are reverted newest first and their rows
+// removed; a row that cannot be reverted stays for cleanup and is named in the
+// error (sandbox/preparation-failed).
 func (j *Journal) Apply(ctx context.Context, roots []Root) ([]Grant, error) {
-	rows, err := j.Rows(ctx)
-	if err != nil {
-		return nil, herr.Wrap(sandbox.CodePreparationFailed, err, "read the grant journal")
-	}
-	seq := int64(0)
-	for _, g := range rows {
-		seq = max(seq, g.Seq)
-	}
 	var done []Grant
 	for _, r := range roots {
-		sid := RootSID(r.Path)
-		if slices.ContainsFunc(rows, func(g Grant) bool { return g.State == Applied && g.SID == sid }) {
-			continue
-		}
-		seq++
-		g, journalled, err := j.grant(ctx, r, sid, seq)
+		g, journalled, err := j.grant(ctx, r)
 		if journalled {
 			done = append(done, g)
 		}
 		if err != nil {
-			_, left := j.undo(ctx, done)
+			_, left, _ := j.undo(ctx, done, nil)
 			msg := "prepare the Windows grant of " + r.Path
 			if len(left) > 0 {
 				msg += "; not reverted, left journalled for cleanup: " + strings.Join(left, ", ")
@@ -187,9 +185,10 @@ func (j *Journal) Apply(ctx context.Context, roots []Root) ([]Grant, error) {
 	return done, nil
 }
 
-// grant journals, then applies, one root; journalled is true once its intent
-// row is committed.
-func (j *Journal) grant(ctx context.Context, r Root, sid string, seq int64) (g Grant, journalled bool, err error) {
+// grant claims, then applies, one root; journalled is true once its intent row
+// is committed by this call.
+func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, err error) {
+	sid := RootSID(r.Path)
 	id, err := j.acl.Identity(r.Path)
 	if err != nil {
 		return Grant{}, false, err
@@ -198,42 +197,72 @@ func (j *Journal) grant(ctx context.Context, r Root, sid string, seq int64) (g G
 	if err != nil {
 		return Grant{}, false, err
 	}
-	g = Grant{Seq: seq, Path: r.Path, Identity: id, SID: sid, Rights: Edits, Original: orig, State: Intent, Owner: r.Owner, At: j.now().UTC()}
-	if err := j.put(ctx, g); err != nil {
+	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: Edits, Original: orig, State: Intent, Owner: r.Owner, At: j.now().UTC()}
+	reuse := false
+	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
+		var seq int64
+		for _, k := range tx.Keys() {
+			row, ok, err := tx.Get(k)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			seq = max(seq, row.Seq)
+			if row.SID != sid {
+				continue
+			}
+			if row.State == Applied {
+				reuse = true
+				return nil
+			}
+			return fmt.Errorf("%s has an unfinished grant (journal row %d): another start is preparing it, or one died; run `dsh sandbox cleanup`", r.Path, row.Seq)
+		}
+		g.Seq = seq + 1
+		return tx.Put(g.Key(), g)
+	})
+	if err != nil || reuse {
 		return Grant{}, false, err
 	}
 	if err := j.acl.Grant(r.Path, sid); err != nil {
 		return g, true, err
 	}
 	g.State = Applied
-	return g, true, j.put(ctx, g)
+	return g, true, j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error { return tx.Put(g.Key(), g) })
 }
 
-func (j *Journal) put(ctx context.Context, g Grant) error {
-	return j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error { return tx.Put(g.Key(), g) })
-}
-
-// undo restores and forgets rows newest first. It returns the rows undone and,
-// for each row it could not undo (which stays journalled), its path and why.
-func (j *Journal) undo(ctx context.Context, rows []Grant) (undone []Grant, left []string) {
+// undo revokes and forgets rows newest first; keep are rows that stay (their
+// labels are not removed from under them). It returns the rows undone, for each
+// row it could not undo (which stays journalled) its path and why, and the
+// paths whose label was left because it was not the harness's alone.
+func (j *Journal) undo(ctx context.Context, rows, keep []Grant) (undone []Grant, left, shared []string) {
 	for i := len(rows) - 1; i >= 0; i-- {
 		g := rows[i]
-		err := j.restore(g)
+		others := append(slices.Clone(rows[:i]), keep...)
+		needed := HasLabel(g.Original) || slices.ContainsFunc(others, func(o Grant) bool {
+			return o.Seq != g.Seq && (o.Identity == g.Identity || strings.EqualFold(o.Path, g.Path))
+		})
+		err := j.revoke(g, !needed)
 		if err == nil {
 			err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error { return tx.Delete(g.Key()) })
 		}
 		if err != nil {
 			left = append(left, g.Path+" ("+err.Error()+")")
+			keep = append(keep, g)
 			continue
+		}
+		if needed {
+			shared = append(shared, g.Path)
 		}
 		undone = append(undone, g)
 	}
-	return undone, left
+	return undone, left, shared
 }
 
-// restore puts g's original descriptor back on the directory it was taken
-// from; a directory whose identity changed is not touched.
-func (j *Journal) restore(g Grant) error {
+// revoke removes g's grant from the directory it was made on; a directory
+// whose identity changed is not touched.
+func (j *Journal) revoke(g Grant, dropLabel bool) error {
 	id, err := j.acl.Identity(g.Path)
 	if err != nil {
 		return err
@@ -241,7 +270,7 @@ func (j *Journal) restore(g Grant) error {
 	if id != g.Identity {
 		return fmt.Errorf("no longer the directory granted (identity %s, journalled %s)", id, g.Identity)
 	}
-	return j.acl.Restore(g.Path, g.Original)
+	return j.acl.Revoke(g.Path, g.SID, g.Original, dropLabel)
 }
 
 // Report is what Cleanup did.
@@ -250,15 +279,20 @@ type Report struct {
 	Undone []Grant
 	// Left names the rows that could not be reverted; they stay journalled.
 	Left []string
+	// Shared are directories whose Low label was left in place: it was there
+	// before the grant, or another grant still needs it.
+	Shared []string
 }
 
-// Cleanup replays the journal newest first: every row, intent or applied, gets
-// its original descriptor back and is removed (`dsh sandbox cleanup`).
+// Cleanup replays the journal newest first (`dsh sandbox cleanup`): every row,
+// intent or applied, has its entries removed and is deleted. Entries others
+// added since stay; a label is left, and reported, where it is not the
+// harness's alone.
 func (j *Journal) Cleanup(ctx context.Context) (Report, error) {
 	rows, err := j.Rows(ctx)
 	if err != nil {
 		return Report{}, err
 	}
-	undone, left := j.undo(ctx, rows)
-	return Report{Undone: undone, Left: left}, nil
+	undone, left, shared := j.undo(ctx, rows, nil)
+	return Report{Undone: undone, Left: left, Shared: shared}, nil
 }

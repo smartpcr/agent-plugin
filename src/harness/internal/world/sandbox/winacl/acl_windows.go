@@ -98,29 +98,40 @@ func (System) Grant(path, sid string) error {
 	return nil
 }
 
-// Restore sets the access list, its protection and the label back to original.
-// The access list goes through SetNamedSecurityInfo (one with no list gets a
-// null one, as it had); the label is written with the original descriptor
-// itself, so a directory that had no label list reads back without one.
-func (System) Restore(path, original string) error {
-	sd, err := windows.SecurityDescriptorFromString(original)
+// Revoke removes every explicit allow and deny entry for sid, leaving all
+// other entries, inherited or added since, as they are and the list's
+// protection unchanged. A directory journalled with no access list gets a null
+// one back once nothing else is in it. With dropLabel the label is written from
+// original, so a directory that had none has none.
+func (System) Revoke(path, sid, original string, dropLabel bool) error {
+	s, err := windows.StringToSid(sid)
+	if err != nil {
+		return err
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the access list of %s: %w", path, err)
+	}
+	cur, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	dacl, err := without(cur, s)
+	if err != nil {
+		return fmt.Errorf("remove %s from the access list of %s: %w", sid, path, err)
+	}
+	if strings.HasPrefix(original, "D:NO_ACCESS_CONTROL") && dacl != nil && dacl.AceCount == 0 {
+		dacl = nil
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("revoke %s on %s: %w", sid, path, err)
+	}
+	if !dropLabel {
+		return nil
+	}
+	orig, err := windows.SecurityDescriptorFromString(original)
 	if err != nil {
 		return fmt.Errorf("parse the journalled descriptor of %s: %w", path, err)
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil && err != windows.ERROR_OBJECT_NOT_FOUND {
-		return err
-	}
-	ctl, _, err := sd.Control()
-	if err != nil {
-		return err
-	}
-	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
-	if ctl&windows.SE_DACL_PROTECTED != 0 {
-		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
-	}
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("restore the access list of %s: %w", path, err)
 	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -129,18 +140,48 @@ func (System) Restore(path, original string) error {
 	h, err := windows.CreateFile(p, windows.WRITE_OWNER|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return fmt.Errorf("open %s to restore its label: %w", path, err)
+		return fmt.Errorf("open %s to remove its label: %w", path, err)
 	}
 	defer windows.CloseHandle(h)
-	if err := windows.SetKernelObjectSecurity(h, windows.LABEL_SECURITY_INFORMATION, sd); err != nil {
-		return fmt.Errorf("restore the label of %s: %w", path, err)
+	if err := windows.SetKernelObjectSecurity(h, windows.LABEL_SECURITY_INFORMATION, orig); err != nil {
+		return fmt.Errorf("remove the label of %s: %w", path, err)
 	}
 	return nil
+}
+
+// without is a copy of acl lacking the explicit allow and deny entries for sid.
+// A null list stays null.
+func without(acl *windows.ACL, sid *windows.SID) (*windows.ACL, error) {
+	if acl == nil {
+		return nil, nil
+	}
+	size := int(*(*uint16)(unsafe.Add(unsafe.Pointer(acl), 2))) // ACL.AclSize
+	buf := make([]uint64, (size+7)/8)
+	out := (*windows.ACL)(unsafe.Pointer(&buf[0]))
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(out)), size), unsafe.Slice((*byte)(unsafe.Pointer(acl)), size))
+	for i := int(out.AceCount) - 1; i >= 0; i-- {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(out, uint32(i), &ace); err != nil {
+			return nil, err
+		}
+		t := ace.Header.AceType
+		if ace.Header.AceFlags&windows.INHERITED_ACE != 0 || (t != windows.ACCESS_ALLOWED_ACE_TYPE && t != windows.ACCESS_DENIED_ACE_TYPE) {
+			continue
+		}
+		if !(*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) {
+			continue
+		}
+		if r, _, err := procDeleteAce.Call(uintptr(unsafe.Pointer(out)), uintptr(i)); r == 0 {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 var (
 	advapi32                  = windows.NewLazySystemDLL("advapi32.dll")
 	procCreateRestrictedToken = advapi32.NewProc("CreateRestrictedToken")
+	procDeleteAce             = advapi32.NewProc("DeleteAce")
 )
 
 const (
