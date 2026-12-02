@@ -46,11 +46,13 @@ func (f *fakeJobs) write(id jobreg.ID, text string) {
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 }
 
@@ -112,9 +114,16 @@ func TestLiveOutputAndSettlementReachAnOpenStream(t *testing.T) {
 			strings.Contains(raw, `<li id="job-shell-1" data-status="killed"`)
 	})
 
-	// An unchanged job is not redrawn on each flush.
+	// An unchanged job is not redrawn on each flush: ten flush intervals pass
+	// with its frame count unchanged.
 	before := strings.Count(w.raw(), `data-job="shell-1"`)
-	time.Sleep(50 * time.Millisecond)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(50 * time.Millisecond); time.Now().Before(end); <-tick.C {
+		if after := strings.Count(w.raw(), `data-job="shell-1"`); after != before {
+			t.Fatalf("an unchanged job was redrawn %d times", after-before)
+		}
+	}
 	if after := strings.Count(w.raw(), `data-job="shell-1"`); after != before {
 		t.Errorf("an unchanged job was redrawn %d times", after-before)
 	}

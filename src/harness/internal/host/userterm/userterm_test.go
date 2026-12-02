@@ -367,7 +367,9 @@ func TestAFailedCloseCanBeRetried(t *testing.T) {
 func waitActivity(t *testing.T, terms *terminal.Service, session string, want terminal.Activity) {
 	t.Helper()
 	var got terminal.Activity
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); <-tick.C {
 		if l := terms.List(owner(session)); len(l) == 1 {
 			if got = l[0].Activity; got == want {
 				return
@@ -416,21 +418,29 @@ func (g *gate) Start(ctx context.Context, req terminal.StartRequest) (terminal.C
 // and closes what it opened: no program outlives it, and creates after it are
 // refused.
 func TestCloseAllCancelsOrAwaitsAStartInFlight(t *testing.T) {
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
 	for _, cancellable := range []bool{true, false} {
 		g := &gate{started: make(chan struct{}), open: make(chan struct{}), cancellable: cancellable}
 		terms := terminal.New(map[string]terminal.Backend{"gate": g}, terminal.Options{})
 		s := New(terms, Options{Type: "gate"})
 		created := make(chan error, 1)
+		running.Add(2)
 		go func() {
+			defer running.Done()
 			_, err := s.Create(context.Background(), "s1", "t1", size)
 			created <- err
 		}()
 		<-g.started
 		closed := make(chan error, 1)
-		go func() { closed <- s.CloseAll(context.Background()) }()
+		go func() {
+			defer running.Done()
+			closed <- s.CloseAll(context.Background())
+		}()
 		if !cancellable {
 			select {
 			case err := <-closed:
+				close(g.open)
 				t.Fatalf("CloseAll returned %v while a start was in flight", err)
 			case <-time.After(50 * time.Millisecond):
 			}
