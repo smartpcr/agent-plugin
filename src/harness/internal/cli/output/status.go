@@ -242,11 +242,13 @@ var codes = map[herr.Reason]int{
 	"fs/too-large":         Limit,
 
 	"sandbox/enforcement-insufficient": Denied,
+	"sandbox/consent-denied":           Denied,
 	"sandbox/escalation-rejected":      Denied,
 	"sandbox/exec-failed":              Failed,
 	"sandbox/invalid-mode":             Invalid,
 	"sandbox/invalid-root":             Invalid,
 	"sandbox/launch-failed":            Failed,
+	"sandbox/preparation-failed":       Failed,
 	"sandbox/unavailable":              Unavailable,
 
 	"shellexec/bad-config":    Config,

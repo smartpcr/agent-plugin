@@ -95,6 +95,27 @@ func TestSeatbeltProfileRules(t *testing.T) {
 		t.Errorf("no endpoint was named, yet a connect rule was written:\n%s", ro)
 	}
 
+	// A root named through a link that resolves inside the home is compared
+	// in canonical form, so it is reopened after the home's deny.
+	alias := fixture("alias")
+	real := filepath.Join(home, "real")
+	viaLink := func(p string) (string, error) {
+		if p == alias {
+			return real, nil
+		}
+		return p, nil
+	}
+	linked, err := local.SeatbeltProfile(local.SeatbeltArgs{Host: host, Canary: fixture("canary"), Canon: viaLink,
+		Policy: issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Roots: []mint.Root{
+			{Path: alias, Source: string(sandbox.SourceScratch)},
+		}})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(linked, homeDeny+"(allow file-write* (subpath "+sbplQuoted(real)+"))\n") {
+		t.Errorf("a root linked into the home is not reopened after the home's deny:\n%s", linked)
+	}
+
 	failing := func(string) (string, error) { return "", errors.New("loop") }
 	for name, a := range map[string]local.SeatbeltArgs{
 		"danger-full-access": {Host: host, Canary: fixture("canary"), Policy: sandboxtest.Policy(sandbox.DangerFullAccess)},

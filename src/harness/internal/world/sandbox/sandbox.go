@@ -42,6 +42,12 @@ const (
 	// CodeEnforcementInsufficient: the policy requires full enforcement and the
 	// plan cannot give it (an unconfined plan never can).
 	CodeEnforcementInsufficient herr.Reason = "sandbox/enforcement-insufficient"
+	// CodePreparationFailed: a Windows grant could not be journalled or made;
+	// the attempt's changes were rolled back and nothing ran.
+	CodePreparationFailed herr.Reason = "sandbox/preparation-failed"
+	// CodeConsentDenied: the owner refused, or nobody could be asked, to change
+	// a directory's access list for the first time; nothing changed.
+	CodeConsentDenied herr.Reason = "sandbox/consent-denied"
 )
 
 // Backend names the confinement a launch stage runs under (architecture.md sec.

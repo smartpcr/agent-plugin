@@ -75,9 +75,13 @@ func SeatbeltProfile(a SeatbeltArgs) (string, error) {
 	}
 	if h := a.Host.Home; h != "" {
 		b.rule("(deny file-write*", "subpath", h)
+		// The rules match canonical paths, so which roots lie under the home is
+		// decided on canonical forms too: a root named through a link into the
+		// home must be reopened, or the home deny overrides its write allowance.
 		var inside []string
+		ch := b.canonical(h)
 		for _, r := range roots {
-			if within(h, r) {
+			if cr := b.canonical(r); ch != "" && cr != "" && within(ch, cr) {
 				inside = append(inside, r)
 			}
 		}
@@ -127,6 +131,24 @@ func (b *profile) rule(head, filter string, paths ...string) {
 		b.sb.WriteString(" (" + filter + " " + q + ")")
 	}
 	b.sb.WriteString(")\n")
+}
+
+// canonical is p after the same checks and Canon as quote, unquoted; "" once
+// any path failed (the failure sticks in err).
+func (b *profile) canonical(p string) string {
+	if b.err != nil {
+		return ""
+	}
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		b.err = herr.Newf(sandbox.CodeLaunchFailed, "Seatbelt path %q is not an absolute, clean path", p)
+		return ""
+	}
+	c, err := b.canon(p)
+	if err != nil {
+		b.err = herr.Wrap(sandbox.CodeLaunchFailed, err, "resolve the Seatbelt path "+p)
+		return ""
+	}
+	return c
 }
 
 // quote is p canonical and as a Seatbelt string literal. A relative path, or one
