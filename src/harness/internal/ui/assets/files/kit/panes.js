@@ -1,10 +1,6 @@
-// k-panes (DH-D-UIKIT-6): the dock's two panes of tabs. Each strip's tabs rove
-// (Left/Right wrap, Home/End jump; Enter, Space or a click shows one). Every
-// control submits its pane's intent form with the revision it was drawn at; the
-// island posts it itself and applies the answer, a k-panes of the same id: new
-// strips, and per cell its pane and visibility. A cell it already has stays the
-// same node where it is, so live content survives a move; the answer's body for
-// it is unused. Without the module each intent is a plain POST.
+// k-panes (DH-D-UIKIT-6): two panes of tabs. Tabs rove; Delete or a middle click
+// closes one. The island posts only strip intent forms (data-intent) and applies
+// the answer's k-panes; a kept cell stays the same node, so content stays.
 export default class extends HTMLElement {
   connectedCallback() {
     if (this.wired) {
@@ -13,7 +9,21 @@ export default class extends HTMLElement {
     this.wired = true;
     this.addEventListener('submit', (e) => this.send(e));
     this.addEventListener('keydown', (e) => this.key(e));
+    this.addEventListener('mousedown', (e) => e.button === 1 && this.tab(e) && e.preventDefault());
+    this.addEventListener('auxclick', (e) => e.button === 1 && this.close(e));
     this.paint();
+  }
+  tab(e) {
+    const t = e.target.closest('[role="tab"]');
+    return t && t.closest('k-panes') === this ? t : null;
+  }
+  close(e) {
+    const t = this.tab(e);
+    const x = t && this.querySelector(`.dockstrip-close [aria-describedby="${t.id}"]`);
+    if (x) {
+      e.preventDefault();
+      x.form.requestSubmit(x);
+    }
   }
   paint() {
     const r = parseFloat(this.dataset.ratio);
@@ -27,8 +37,11 @@ export default class extends HTMLElement {
   }
   key(e) {
     const list = e.target.closest('[role="tablist"]');
-    if (!list || !this.contains(list)) {
+    if (!list || list.closest('k-panes') !== this) {
       return;
+    }
+    if (e.key === 'Delete') {
+      return this.close(e);
     }
     const l = Array.from(list.querySelectorAll('[role="tab"]'));
     const i = l.indexOf(e.target);
@@ -42,7 +55,7 @@ export default class extends HTMLElement {
   }
   async send(e) {
     const f = e.target;
-    if (this.native || !(f instanceof HTMLFormElement) || f.closest('k-panes') !== this) {
+    if (this.native || e.defaultPrevented || !f.dataset.intent || f.parentElement.parentElement !== this) {
       return;
     }
     e.preventDefault();
@@ -68,7 +81,7 @@ export default class extends HTMLElement {
     this.busy = false;
     this.removeAttribute('aria-busy');
     if (!next || next.localName !== 'k-panes') {
-      // No layout came back: post the form as the page would.
+      // No layout: post as the page would.
       this.native = true;
       f.requestSubmit(by && by.isConnected ? by : null);
       return;

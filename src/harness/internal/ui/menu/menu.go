@@ -329,15 +329,53 @@ func (c Context) Validate() error {
 	return unique("context menu", ids)
 }
 
+// More is a context-menu target's visible "more actions" link (DH-D-UIKIT-7):
+// Menu is the target's menu address, which k-context opens as a menu and
+// which, without the module, is followed as a link. Name names the target.
+type More struct {
+	ID, Menu, Name string
+}
+
+// Text is the link's accessible name, which includes the target.
+func (m More) Text() kit.Text { return kit.Msg(msg.KitMoreFor, m.Name) }
+
+// Short is its visible label.
+func (More) Short() kit.Text { return kit.Msg(msg.KitMoreActions) }
+
+// Validate refuses a link without an id or a name, or to another origin.
+func (m More) Validate() error {
+	if err := validID("more actions", m.ID); err != nil {
+		return err
+	}
+	if m.Name == "" || !local(m.Menu) {
+		return invalid("more actions", "%s needs a name and a menu address of this origin", m.ID)
+	}
+	return nil
+}
+
+// ContextHost is the page's one k-context element, hidden until a menu opens;
+// it holds the notice shown when a menu cannot be had.
+type ContextHost struct{}
+
+// FailedText is that notice.
+func (ContextHost) FailedText() kit.Text { return kit.Msg(msg.KitMenuFailed) }
+
+// Validate accepts the host.
+func (ContextHost) Validate() error { return nil }
+
 // Views are the registered views of the composite widgets.
 var Views = struct {
-	Menu     ui.View[Menu]
-	Context  ui.View[Context]
-	Tabs     ui.View[Tabs]
-	PickList ui.View[PickList]
+	Menu        ui.View[Menu]
+	Context     ui.View[Context]
+	More        ui.View[More]
+	ContextHost ui.View[ContextHost]
+	Tabs        ui.View[Tabs]
+	PickList    ui.View[PickList]
 }{
-	Menu:     ui.Register[Menu]("menu/menu", set),
-	Context:  ui.Register[Context]("menu/context", set),
-	Tabs:     ui.Register[Tabs]("menu/tabs", set),
-	PickList: ui.Register[PickList]("menu/picklist", set),
+	Menu:        ui.Register[Menu]("menu/menu", set),
+	Context:     ui.Register[Context]("menu/context", set),
+	More:        ui.Register[More]("menu/more", set),
+	ContextHost: ui.Register[ContextHost]("menu/contexthost", set),
+	Tabs:        ui.Register[Tabs]("menu/tabs", set),
+	PickList:    ui.Register[PickList]("menu/picklist", set),
 }

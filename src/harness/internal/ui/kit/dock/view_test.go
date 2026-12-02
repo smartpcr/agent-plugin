@@ -61,7 +61,7 @@ func TestPanesDrawStripsCellsAndPlainForms(t *testing.T) {
 			`id="dk-cell-a" role="tabpanel" aria-labelledby="dk-tab-a" data-pane="0" hidden`,
 			`id="dk-cell-b" role="tabpanel" aria-labelledby="dk-tab-b" data-pane="0">`,
 			`id="dk-cell-c" role="tabpanel" aria-labelledby="dk-tab-c" data-pane="1">`,
-			`<form id="dk-move-0" method="post" action="/sessions/s1/dock" data-route="session.dock" hidden><input type="hidden" name="_token" value="tok"><input type="hidden" name="op" value="move"><input type="hidden" name="rev" value="7"><input type="hidden" name="pane" value="1">`,
+			`<form id="dk-move-0" data-intent="move" method="post" action="/sessions/s1/dock" data-route="session.dock" hidden><input type="hidden" name="_token" value="tok"><input type="hidden" name="op" value="move"><input type="hidden" name="rev" value="7"><input type="hidden" name="pane" value="1">`,
 			`form="dk-merge-1"`, `form="dk-close-1" name="tab" value="c"`, `data-ratio="0.4"`,
 		}, []string{`aria-disabled`}},
 		{"one tab", panes(t, one, kit.Text{}), []string{

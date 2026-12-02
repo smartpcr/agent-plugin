@@ -467,6 +467,23 @@ func (b *Browser) Click(sel string) error {
 	return chromedp.Do(b.ctx, chromedp.Click(chromedp.CSS(sel)))
 }
 
+// MiddleClick clicks the first visible element matching sel with the middle
+// mouse button, as a user closing a tab does.
+func (b *Browser) MiddleClick(sel string) error { return b.clickWith(sel, chromedp.ButtonMiddle) }
+
+// RightClick clicks the first visible element matching sel with the right
+// mouse button, which opens a context menu.
+func (b *Browser) RightClick(sel string) error { return b.clickWith(sel, chromedp.ButtonRight) }
+
+func (b *Browser) clickWith(sel string, button chromedp.MouseOption) error {
+	return chromedp.Do(b.ctx, chromedp.QueryAfter(chromedp.CSS(sel), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
+		if len(nodes) == 0 {
+			return chromedp.Void{}, fmt.Errorf("no %s", sel)
+		}
+		return chromedp.MouseClickNode(nodes[0], button)(ctx, t)
+	}, chromedp.NodeVisible))
+}
+
 // SendKeys focuses the first element matching sel and types text into it.
 func (b *Browser) SendKeys(sel, text string) error {
 	return chromedp.Do(b.ctx, chromedp.SendKeys(chromedp.CSS(sel), text))
@@ -500,8 +517,8 @@ func (b *Browser) Press(text string) error {
 
 // PressChord presses chord on whatever has focus, as a person does: its
 // modifiers (Ctrl, Alt, Shift, Meta) held over its one key, a character or
-// Enter, Tab, Escape, Space, Backspace, ArrowDown or ArrowUp ("Shift+Tab",
-// "Ctrl+Enter").
+// Enter, Tab, Escape, Space, Backspace, ArrowDown, ArrowUp, F10 or ContextMenu
+// ("Shift+Tab", "Ctrl+Enter", "Shift+F10").
 func (b *Browser) PressChord(chord string) error {
 	parts := strings.Split(chord, "+")
 	key, mods := parts[len(parts)-1], parts[:len(parts)-1]
@@ -523,7 +540,7 @@ func (b *Browser) PressChord(chord string) error {
 			return fmt.Errorf("browser: chord %q: modifier %q", chord, m)
 		}
 	}
-	named := map[string]string{"enter": kb.Enter, "tab": kb.Tab, "escape": kb.Escape, "space": " ", "backspace": kb.Backspace, "arrowdown": kb.ArrowDown, "arrowup": kb.ArrowUp}
+	named := map[string]string{"enter": kb.Enter, "tab": kb.Tab, "escape": kb.Escape, "space": " ", "backspace": kb.Backspace, "arrowdown": kb.ArrowDown, "arrowup": kb.ArrowUp, "f10": kb.F10, "contextmenu": kb.ContextMenu}
 	if k, ok := named[strings.ToLower(key)]; ok {
 		key = k
 	} else if len([]rune(key)) != 1 {

@@ -25,6 +25,10 @@ the module. */ -}}
 {{- if .Omitted}}<li role="none"><button type="button" role="menuitem" class="k-menu-item" id="{{.OmittedID}}" aria-disabled="true">{{template "kit/text" .OmittedText}}</button></li>{{end -}}
 </ul>{{end}}
 
+{{define "menu/more"}}{{check .}}<a class="k-button k-more" id="{{.ID}}" href="{{.Menu}}" data-menu="{{.Menu}}" data-variant="ghost" data-size="sm" aria-haspopup="menu" aria-label="{{template "kit/text" .Text}}">{{template "kit/text" .Short}}</a>{{end}}
+
+{{define "menu/contexthost"}}{{check .}}<k-context class="k-context-host" data-island data-failed="{{template "kit/text" .FailedText}}" hidden></k-context>{{end}}
+
 {{define "menu/tabs"}}{{check .}}{{$sel := .Selected}}<k-tabs class="k-tabs" data-island><div role="tablist" class="k-tablist" id="{{.ID}}" aria-label="{{template "kit/text" .Label}}">
 {{- range $i, $t := .Tabs}}<a role="tab" class="k-tab" id="{{.ID}}" href="{{.Href}}" aria-controls="{{.PanelID}}" aria-selected="{{eq $i $sel}}">{{template "kit/text" .Label}}</a>{{end -}}
 </div>

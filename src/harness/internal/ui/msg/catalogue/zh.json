@@ -132,6 +132,8 @@
   "kit.dock.merge": "合并窗格",
   "kit.dock.move": "移到另一窗格",
   "kit.dock.one-tab": "拆分需要两个标签页",
+  "kit.more-for": "%s 的更多操作",
+  "kit.menu-failed": "这些操作当前不可用",
   "render.truncated": "文本过长，无法完整显示；其余部分已截去。",
   "inventory.title": "此主机中运行的内容",
   "inventory.components": "组件",

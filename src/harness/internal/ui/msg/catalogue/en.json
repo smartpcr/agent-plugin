@@ -129,6 +129,8 @@
   "kit.dock.merge": "Merge panes",
   "kit.dock.move": "Move to the other pane",
   "kit.dock.one-tab": "A split needs two tabs",
+  "kit.more-for": "More actions for %s",
+  "kit.menu-failed": "These actions are not available",
   "render.truncated": "This text is too long to show in full; the rest was cut.",
   "inventory.title": "What runs in this host",
   "inventory.components": "Components",

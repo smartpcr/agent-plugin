@@ -206,6 +206,10 @@
   .k-tab { padding: var(--ui-space-2) var(--ui-space-4); border: 0; border-block-end: 2px solid transparent; color: var(--ui-label-secondary); background: transparent; }
   .k-tab[aria-selected="true"] { color: var(--ui-label-primary); border-block-end-color: var(--ui-accent); }
   .k-panes[aria-busy="true"] .dockstrip { opacity: 0.6; }
+  /* k-context (DH-D-UIKIT-7) is placed at the pointer or below its target. */
+  .k-context-host { --k-x: 0px; --k-y: 0px; position: fixed; left: var(--k-x); top: var(--k-y); z-index: 30; min-inline-size: 12rem; padding: var(--ui-space-2); border: 1px solid var(--ui-border-light); border-radius: var(--ui-radius-md); color: var(--ui-label-primary); background: var(--ui-bg-primary); }
+  .k-context-host[hidden] { display: none; }
+  .k-context-host > ul { margin: 0; padding: 0; list-style: none; }
   .k-tip { --k-tip-x: 0px; --k-tip-y: 0px; inset: auto; margin: 0; left: var(--k-tip-x); top: calc(var(--k-tip-y) + var(--ui-space-2)); padding: var(--ui-space-2) var(--ui-space-3); border: 0; border-radius: var(--ui-radius-sm); color: var(--ui-label-inverse); background: var(--ui-bg-inverse); font-size: var(--ui-text-sm); }
   @media (hover: hover) {
     .k-button:not(:disabled):not([aria-disabled="true"]):hover { color: var(--ui-label-primary); background: var(--ui-bg-tertiary); }

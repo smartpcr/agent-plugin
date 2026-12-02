@@ -47,9 +47,10 @@ document.body.dataset.ready = 'yes';
 // (with 409 and the current panes when the form was drawn at another revision).
 type dockHost struct {
 	*httptest.Server
-	mu   sync.Mutex
-	l    dock.Layout
-	revs []uint64
+	mu     sync.Mutex
+	l      dock.Layout
+	revs   []uint64
+	probes []string
 }
 
 func (h *dockHost) panes(t *testing.T) dock.Panes {
@@ -144,6 +145,14 @@ func serveDock(t *testing.T) *dockHost {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		_, _ = w.Write(h.render(t))
+	})
+	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		h.mu.Lock()
+		h.probes = append(h.probes, r.Method+" "+r.Form.Get("q"))
+		h.mu.Unlock()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><title>probe</title><link rel="icon" href="data:,"><p id="probed">` + r.Method + `</p>`))
 	})
 	h.Server = httptest.NewServer(mux)
 	t.Cleanup(h.Close)
@@ -269,6 +278,90 @@ func TestPanesInABrowser(t *testing.T) {
 	if want := []uint64{4, 5, 6, 7, 8}; !equal(revs, want) {
 		t.Fatalf("posted revisions %v, want %v (each the one its control was drawn at)", revs, want)
 	}
+}
+
+// Delete on a focused tab and a middle click on a tab close it through the
+// close intent, leaving the surviving cells the same nodes; and forms inside a
+// cell are the content's: the island posts none of them, so each submits once,
+// by its own method, and one the content handled is not submitted at all.
+//
+//dsh:test DH-T-UIKIT-14
+func TestPanesCloseGesturesAndCellForms(t *testing.T) {
+	h := serveDock(t)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), time.Minute)
+	t.Cleanup(func() {
+		if errs := b.Evidence().ConsoleErrors; len(errs) != 0 {
+			t.Errorf("console errors: %q", errs)
+		}
+	})
+	load := func() {
+		t.Helper()
+		if err := b.Navigate(h.URL + "/"); err != nil {
+			t.Fatal(err)
+		}
+		await(t, b, "module", `document.body.dataset.ready === 'yes'`)
+		click(t, b, "#outside")
+		eval[bool](t, b, `(window.stay = 1, window.cellB = document.getElementById('dk-cell-b'), true)`)
+	}
+	load()
+
+	eval[bool](t, b, `(document.getElementById('dk-tab-a').focus(), true)`)
+	press(t, b, kb.Delete)
+	await(t, b, "Delete closed a", `!document.getElementById('dk-tab-a') && !document.getElementById('dk-cell-a')`)
+	if err := b.MiddleClick("#dk-tab-c"); err != nil {
+		t.Fatal(err)
+	}
+	await(t, b, "middle click closed c", `!document.getElementById('dk-tab-c') && !document.getElementById('dk-cell-c')`)
+	if !eval[bool](t, b, `window.stay === 1 && window.cellB === document.getElementById('dk-cell-b') && !window.cellB.hidden && document.querySelectorAll('#dk [role=tab]').length === 1`) {
+		t.Fatal("closing a and c reloaded the page, replaced cell b or left a tab behind")
+	}
+
+	// The content's own forms, in cell b.
+	form := func(id, method, q string) {
+		t.Helper()
+		eval[bool](t, b, `(() => {
+			const f = document.createElement('form');
+			f.id = '`+id+`'; f.method = '`+method+`'; f.action = '/probe';
+			f.innerHTML = '<input name="q" value="`+q+`"><button id="`+id+`-go">Go</button>';
+			document.getElementById('dk-cell-b').append(f);
+			return true;
+		})()`)
+	}
+	form("fh", "post", "handled")
+	eval[bool](t, b, `(window.handled = 0, document.getElementById('fh').addEventListener('submit', (e) => { e.preventDefault(); window.handled++; }), true)`)
+	click(t, b, "#fh-go")
+	await(t, b, "handled", `window.handled === 1`)
+	time.Sleep(300 * time.Millisecond)
+	form("fp", "post", "post")
+	click(t, b, "#fp-go")
+	probed(t, b, "POST")
+	load()
+	form("fg", "get", "get")
+	click(t, b, "#fg-go")
+	probed(t, b, "GET")
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if want := []string{"POST post", "GET get"}; strings.Join(h.probes, "|") != strings.Join(want, "|") {
+		t.Fatalf("the cell forms reached the host as %q, want %q (each once, by its own method)", h.probes, want)
+	}
+	if want := []uint64{4, 5}; !equal(h.revs, want) {
+		t.Fatalf("posted dock revisions %v, want %v (only the two closes)", h.revs, want)
+	}
+}
+
+// probed waits for the page a cell form navigated to.
+func probed(t *testing.T, b *scenario.Browser, method string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool {
+		got, err := scenario.Eval[string](b, `(document.getElementById('probed') || {}).textContent || ''`)
+		return err == nil && got == method
+	}) != nil {
+		t.Fatalf("the %s form never reached its page", method)
+	}
+	time.Sleep(300 * time.Millisecond)
 }
 
 func jsonNum(n uint64) string {

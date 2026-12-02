@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -62,6 +63,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
 		Transcript: func() (*transcript.Service, bool) { return transcript.Key.Lookup(ctx) },
 		Drafts:     func() (Drafts, bool) { return DraftsKey.Lookup(ctx) },
+		Menus:      func() (*menu.Registry, bool) { return menu.RegistryKey.Lookup(ctx) },
 		Attachments: func() (Attachments, bool) {
 			s, ok := attachments.Key.Lookup(ctx)
 			if !ok || s == nil {
