@@ -7,10 +7,15 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // SourceSubagent is the inbox source of a delegated task.
 const SourceSubagent = "subagent"
+
+// SourceSettled is the inbox source of a settlement notice (S7).
+const SourceSettled = "subagent-settled"
 
 // Spec is one delegation.
 type Spec struct {
@@ -35,6 +40,37 @@ type Spec struct {
 	Resume bool
 	// ToolCall is the creating tool call's id, recorded in subagent/started.
 	ToolCall string
+	// Provider prepares a fresh child (A4): nil spawns it with an empty log;
+	// package local has the spawn and fork providers. A resume prepares nothing.
+	Provider Preparer
+	// Sandbox is the mode the child asks for; "" is its creator's. The child
+	// runs at most at its creator's mode whatever it asks (the delegation cap).
+	Sandbox sandbox.Mode
+	// Notify is parent delivery: at S7 the creator is sent the settlement
+	// notice, and a creator that is itself a run is not closed while a run it
+	// created this way is unsettled (DH-T-SUBAGENT-4).
+	Notify bool
+}
+
+// PrepareRequest is what a provider prepares a child from.
+type PrepareRequest struct {
+	Creator agent.Ref
+	Child   session.ID
+}
+
+// Seed is a prepared child, data only: a fresh log, or a fork whose log
+// begins with ForkOf's records through seq Through.
+type Seed struct {
+	// Kind is the ledger's run kind, KindSpawn or KindFork.
+	Kind    string
+	ForkOf  session.ID
+	Through event.Seq
+}
+
+// Preparer is a child provider (DH-D-SUBAGENT-4): it decides how a fresh
+// child begins. It reads only; the manager materialises the seed at A4.
+type Preparer interface {
+	Prepare(ctx context.Context, r PrepareRequest) (Seed, error)
 }
 
 // Config is subagent.Config (UP-CFG-dsh-subagent): the per-tree bounds of
@@ -157,6 +193,10 @@ const (
 	CodeLimitTotalWork Code = "subagent/limit-total-work"
 	// CodeLedger: the root's log did not take subagent/started; nothing started.
 	CodeLedger Code = "subagent/ledger-unavailable"
+	// CodeSandboxCap refuses a child's mode wider than its creator's.
+	CodeSandboxCap Code = "subagent/sandbox-cap"
+	// CodePrepare: the provider could not prepare the child.
+	CodePrepare Code = "subagent/prepare-failed"
 )
 
 // Error is a subagent error with a closed code.
@@ -191,6 +231,8 @@ var (
 	ErrLimitDepth     = &Error{Code: CodeLimitDepth}
 	ErrLimitTotalWork = &Error{Code: CodeLimitTotalWork}
 	ErrLedger         = &Error{Code: CodeLedger}
+	ErrSandboxCap     = &Error{Code: CodeSandboxCap}
+	ErrPrepare        = &Error{Code: CodePrepare}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

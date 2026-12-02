@@ -38,6 +38,7 @@ type Settled struct {
 // The run kinds of subagent/started.
 const (
 	KindSpawn  = "spawn"
+	KindFork   = "fork"
 	KindResume = "resume"
 )
 

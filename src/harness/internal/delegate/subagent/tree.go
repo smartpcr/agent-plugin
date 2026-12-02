@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -148,6 +149,11 @@ func (m *manager) admitLocked(t *tree) error {
 
 // record appends one ledger event to root's log and flushes it.
 func record[T any](ctx context.Context, m *manager, root session.ID, typ *event.Type[T], v T) error {
+	if m.fault != nil {
+		if err := m.fault(typ.Name()); err != nil {
+			return err
+		}
+	}
 	d, err := typ.Draft(v)
 	if err != nil {
 		return err
@@ -176,10 +182,7 @@ func (a *activation) recordStart(s Spec) error {
 		return nil
 	}
 	v := Started{Run: a.run, Child: a.child, Creator: s.Creator.Session, ToolCall: s.ToolCall, Name: a.name,
-		Provider: ProviderLocal, Kind: KindSpawn, Depth: a.depth}
-	if s.Resume {
-		v.Kind = KindResume
-	}
+		Provider: ProviderLocal, Kind: a.seed.Kind, Depth: a.depth}
 	if s.Model != nil {
 		v.Route = string(s.Model.Route)
 	}
@@ -195,8 +198,12 @@ func (a *activation) recordStart(s Spec) error {
 	return nil
 }
 
-// recordSettled is S5: subagent/settled, flushed before S6 and S7. A failure
-// is logged; the next resume of the root closes the run as interrupted.
+// recordSettled is S5: subagent/settled, flushed before S6 and S7. A failed
+// append is retried, with a doubling wait up to maxRetry, until it is
+// durable: the run keeps its slot and its result stays unreleased meanwhile.
+// Only a manager that is unloading gives up after a failure, logging it; the
+// run then stays open in the ledger and the next seed of its tree closes it
+// as interrupted.
 func (a *activation) recordSettled(r Result) {
 	a.mu.Lock()
 	recorded := a.recorded
@@ -207,12 +214,56 @@ func (a *activation) recordSettled(r Result) {
 	}
 	v := Settled{Run: a.run, Child: a.child, Stop: r.Stop, Diagnostic: r.Diagnostic,
 		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup}
-	if err := a.m.record(context.Background(), a.root, SettledType, v); err != nil {
-		slog.Error("subagent: recording subagent/settled failed", "run", a.run, "child", a.child, "err", err)
+	wait := a.m.retry
+	for {
+		err := a.m.record(context.Background(), a.root, SettledType, v)
+		if err == nil {
+			break
+		}
 		a.mark("S5", "record failed")
-		return
+		if a.m.isClosing() {
+			slog.Error("subagent: subagent/settled is not durable; the manager is unloading", "run", a.run, "child", a.child, "err", err)
+			return
+		}
+		slog.Warn("subagent: recording subagent/settled failed; retrying", "run", a.run, "child", a.child, "in", wait, "err", err)
+		time.Sleep(wait)
+		wait = min(2*wait, maxRetry)
 	}
 	a.mark("S5", "record "+string(r.Stop))
+}
+
+// maxRetry bounds the wait between S5's attempts.
+const maxRetry = 5 * time.Second
+
+func (m *manager) isClosing() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closing
+}
+
+// recover closes, when root is created or resumed, the runs its ledger left
+// open (DH-T-SUBAGENT-7): it seeds root's tree before the root accepts
+// input, so a restarted root that never delegates again keeps no stale run.
+// A child (a session of origin subagent) roots no tree and is skipped.
+func (m *manager) recover(ctx context.Context, s session.ReadSession) error {
+	if m.sessions == nil {
+		return nil
+	}
+	if h := s.Header(); h.Origin == "subagent" && h.Creator != "" {
+		return nil
+	}
+	m.mu.Lock()
+	t := m.treeLocked(treeKey{root: s.ID()})
+	m.mu.Unlock()
+	return m.seed(ctx, s.ID(), t)
+}
+
+// watchRoots runs recover for every agent created under ctx, before it
+// accepts input; the handle unbinds.
+func (m *manager) watchRoots(ctx *cordis.Context) (*cordis.EffectHandle, error) {
+	return agent.Created.On(ctx, func(_ *cordis.Context, n agent.CreatedNotice) error {
+		return m.recover(context.Background(), n.Agent.Session())
+	})
 }
 
 // bound cuts s to at most n bytes on a rune boundary; n < 0 keeps it whole.

@@ -10,24 +10,30 @@
 // accept, A6 publish, and S1 to S7 from close to deliver. The lineage ledger
 // (DH-D-SUBAGENT-2) is kept in the tree root's log: subagent/started at A3,
 // flushed before the child session exists, and subagent/settled at S5,
-// flushed before the run frees its slot and delivers; the delegation fold
-// (LedgerView) reads it back, and a tree's first use after a restart closes
-// the runs a dead host left open as interrupted. The tree bounds
+// flushed (retried until durable) before the run frees its slot and
+// delivers; the delegation fold (LedgerView, registered in the process's fold
+// registry) reads it back, and a root created or resumed after a restart
+// closes the runs a dead host left open as interrupted. A fresh child whose
+// start fails before A6 is deleted with its run. The tree bounds
 // (DH-D-SUBAGENT-3, Config) refuse a start past the fan-out, depth or
 // total-work limit at once, never queued. There is no remote child (NG-M4-9):
-// every run is in this process. Providers and the subagent tools arrive with
-// DH-D-SUBAGENT-4 onward.
+// every run is in this process.
+//
+// Children (DH-D-SUBAGENT-4): Spec.Provider prepares a child fresh or forked
+// from its creator's last completed turn (package local). Every child of a
+// creator is bound Via it in the interaction registry and its sandbox mode is
+// capped at its creator's (boundary.go). A run started with Spec.Notify keeps
+// its creator resident until it settles and wakes it with the notice (S7).
 //
 // Deferred tests (decision M1-D-LOOP-3 B; impl.md's DH-S-29 section names each
-// one). The grandchild wait (a child that delegated is not released until its
-// own child settles, then wakes with the notice) and the capability check at
-// A1 with the output-schema check at S3 move to DH-S-29, steps 29.3 to 29.4,
-// with the notices, providers and steering they need. So do the interrupt
-// and time-limit legs of the settle-order golden; its natural-end, dispose
-// and owner-teardown legs and its clause "Settled never precedes the record"
-// are proven in this package (TestSettleOrderGolden).
+// one). The capability check at A1 with the output-schema check at S3, and the
+// interrupt and time-limit legs of the settle-order golden, need the interrupt
+// API and time limits of step 29.4 (Stage 4.2). The golden's natural-end,
+// dispose and owner-teardown legs and its clause "Settled never precedes the
+// record" are proven here (TestSettleOrderGolden,
+// TestSettledNotDurableHoldsTheResult); the grandchild wait is
+// TestCreatorWaitsForItsGrandchild.
 //
 //dsh:test DH-T-SUBAGENT-3 later DH-S-29
-//dsh:test DH-T-SUBAGENT-4 later DH-S-29
 //dsh:test DH-T-SUBAGENT-14 later DH-S-29
 package subagent
