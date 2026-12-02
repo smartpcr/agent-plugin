@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime"
@@ -75,6 +76,10 @@ func (c Config) Validate() error {
 	}
 	return nil
 }
+
+// NowKey is the injected clock of the context.clock component: a test or a
+// replay host provides a fixed one; when none is provided it is time.Now.
+var NowKey = cordis.NewServiceKey[func() time.Time]("context.clock.now")
 
 // Reading is the source data of a clock message.
 type Reading struct {

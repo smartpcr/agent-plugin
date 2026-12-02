@@ -28,10 +28,10 @@ import (
 // Producer is the producer the checkpoint's source names.
 const Producer = "compact.basic"
 
-// System is the summariser's instruction.
-const System = "Summarise the conversation transcript below so that work can continue from the summary alone. " +
+// Instruction is the one message appended to the replayed prefix.
+const Instruction = "Summarise the conversation above so that work can continue from the summary alone. " +
 	"Keep goals, decisions, file paths, identifiers, open tasks and unresolved errors; drop pleasantries. " +
-	"Answer with the summary only."
+	"Do not call tools. Answer with the summary only."
 
 // Reply is the settled summariser call.
 type Reply struct {
@@ -102,6 +102,11 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	if err != nil {
 		return nil, err
 	}
+	if w <= 0 {
+		// A route without a known window (one the catalogue does not list)
+		// is never measured.
+		return nil, nil
+	}
 	nodes, pressure, err := e.measure(sess)
 	if err != nil {
 		return nil, err
@@ -170,7 +175,7 @@ func (e *Engine) run(ctx context.Context, sess session.Session, id string, route
 		freed += n.Tokens
 	}
 	rc, err := sess.Append(ctx, must(compact.RequestType.Draft(compact.Request{
-		ID: id, Route: route, System: System, Transcript: Transcript(span), Span: seqs, MaxOutputTokens: e.o.Config.SummaryMaxTokens,
+		ID: id, Route: route, Instruction: Instruction, Span: seqs, Effort: e.o.Config.SummaryEffort, MaxOutputTokens: e.o.Config.SummaryMaxTokens,
 	})))
 	if err != nil {
 		return nil, err
@@ -239,35 +244,6 @@ func unchanged(h surface.History, span []compact.Node) error {
 		}
 	}
 	return nil
-}
-
-// Transcript renders the span for the summariser, one message per paragraph.
-func Transcript(span []compact.Node) string {
-	var b strings.Builder
-	for i, n := range span {
-		if i > 0 {
-			b.WriteString("\n\n")
-		}
-		fmt.Fprintf(&b, "[%s]", n.Message.Role())
-		for _, bl := range n.Message.Blocks() {
-			switch {
-			case bl.Text != nil:
-				b.WriteString("\n" + bl.Text.Text)
-			case bl.ToolUse != nil:
-				fmt.Fprintf(&b, "\n(tool call %s %s: %s)", bl.ToolUse.ID, bl.ToolUse.Name, bl.ToolUse.Args)
-			case bl.ToolResult != nil:
-				fmt.Fprintf(&b, "\n(tool result %s)", bl.ToolResult.CallID)
-				for _, p := range bl.ToolResult.Parts {
-					if p.Text != nil {
-						b.WriteString("\n" + p.Text.Text)
-					} else if p.Image != nil {
-						b.WriteString("\n(image)")
-					}
-				}
-			}
-		}
-	}
-	return b.String()
 }
 
 func (e *Engine) stopped(r vocab.RouteID) bool {

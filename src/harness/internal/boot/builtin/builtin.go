@@ -332,7 +332,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

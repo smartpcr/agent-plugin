@@ -58,6 +58,10 @@ type Config struct {
 	RetainRatio float64 `json:"retainRatio,omitempty"`
 	// SummaryMaxTokens caps the summariser's reply; 0 is no cap.
 	SummaryMaxTokens int `json:"summaryMaxTokens,omitempty"`
+	// SummaryEffort is the reasoning effort of the summariser call: the
+	// lowest level of the route's model (DH-ADR-CONTEXT-5); "" is the route's
+	// default, for a model whose catalogue entry names no levels.
+	SummaryEffort string `json:"summaryEffort,omitempty"`
 	// MaxConsecutiveFailures stops pressure compaction on a route after that
 	// many failures in a row, until one succeeds.
 	MaxConsecutiveFailures int `json:"maxConsecutiveFailures,omitempty"`
@@ -162,14 +166,17 @@ type Start struct {
 	Threshold int           `json:"threshold"`
 }
 
-// Request is compaction/request: everything the summariser is sent. The
-// request is rebuilt from it (session.RequestFrom) after it is flushed.
+// Request is compaction/request: everything the summariser is sent beyond the
+// session's own prefix. The request is rebuilt from it and the folds as of it
+// (session.RequestFrom) after it is flushed (DH-ADR-CONTEXT-5): the tools of
+// the request header in force and every surface node up to the span's last,
+// replayed byte for byte, then the one instruction.
 type Request struct {
 	ID              string        `json:"id"`
 	Route           vocab.RouteID `json:"route"`
-	System          string        `json:"system"`
-	Transcript      string        `json:"transcript"`
+	Instruction     string        `json:"instruction"`
 	Span            []event.Seq   `json:"span"`
+	Effort          string        `json:"effort,omitempty"`
 	MaxOutputTokens int           `json:"maxOutputTokens,omitempty"`
 }
 
@@ -215,8 +222,8 @@ var (
 	RequestType = func() *event.Type[Request] {
 		t := event.MustDefine(event.Default(), event.Spec[Request]{Name: "compaction/request", Version: 1, Ignorable: true, NoSources: true,
 			Validate: func(r Request) error {
-				if r.Route == "" || r.Transcript == "" || len(r.Span) == 0 {
-					return errors.New("compaction/request: route, transcript and span are required")
+				if r.Route == "" || r.Instruction == "" || len(r.Span) == 0 {
+					return errors.New("compaction/request: route, instruction and span are required")
 				}
 				return needID(r.ID)
 			}})
@@ -238,26 +245,41 @@ var (
 		Validate: func(e End) error { return needID(e.ID) }})
 )
 
-// buildRequest is compaction/request's request builder: the summariser's
-// system text and the transcript, on the event's route, with no tools and no
-// history.
-func buildRequest(ev event.Event, _ surface.View, b *surface.AuxBuilder) error {
+// buildRequest is compaction/request's request builder. It replays the
+// session's prefix so the provider's prefix cache is reused: the tools of the
+// request header in force (offered with tool choice none, so the answer is
+// text) and every surface node from the system prompt to the span's last node,
+// as logged. One user message with the instruction follows.
+func buildRequest(ev event.Event, at surface.View, b *surface.AuxBuilder) error {
 	var r Request
 	if err := json.Unmarshal([]byte(ev.Raw()), &r); err != nil {
 		return err
 	}
 	b.Purpose(Purpose)
 	b.Route(r.Route)
-	b.Controls(vocab.Controls{MaxOutputTokens: r.MaxOutputTokens})
-	sys, err := vocab.RestoreMessage(r.ID+"-system", vocab.RoleSystem, nil, vocab.TextBlock(r.System))
+	ctl := vocab.Controls{Effort: r.Effort, MaxOutputTokens: r.MaxOutputTokens}
+	if hdr, ok := at.RequestHeader(); ok && len(hdr.Tools) > 0 {
+		b.Tools(hdr.Tools...)
+		ctl.ToolChoice = vocab.ToolChoice{Mode: vocab.ToolChoiceNone}
+	}
+	b.Controls(ctl)
+	h, last := at.History(), r.Span[len(r.Span)-1]
+	found := false
+	for i := 0; i < h.Len() && !found; i++ {
+		m, err := h.At(i).Message()
+		if err != nil {
+			return err
+		}
+		b.Message(m)
+		found = h.At(i).Seq() == last
+	}
+	if !found {
+		return fmt.Errorf("compaction/request %s: span end %d is not on the surface", r.ID, last)
+	}
+	ins, err := vocab.RestoreMessage(r.ID+"-instruction", vocab.RoleUser, nil, vocab.TextBlock(r.Instruction))
 	if err != nil {
 		return err
 	}
-	b.Message(sys)
-	user, err := vocab.RestoreMessage(r.ID+"-transcript", vocab.RoleUser, nil, vocab.TextBlock(r.Transcript))
-	if err != nil {
-		return err
-	}
-	b.Message(user)
+	b.Message(ins)
 	return nil
 }

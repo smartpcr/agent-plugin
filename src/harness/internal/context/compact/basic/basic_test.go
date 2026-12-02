@@ -243,6 +243,50 @@ func TestSummarisedOnceUnderPressure(t *testing.T) {
 			t.Errorf("turn %d: the summarised answer is still sent", i+2)
 		}
 	}
+	r.assertReplayed(sent[0])
+}
+
+// assertReplayed checks DH-ADR-CONTEXT-5: the summariser request replays the
+// logged prefix (the first step's tools and messages, then its answer) byte
+// for byte, forbids tools and appends exactly one instruction.
+func (r *rig) assertReplayed(first session.Request) {
+	r.t.Helper()
+	var (
+		seq   event.Seq
+		found bool
+	)
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		if e.Type() == compact.RequestType.Name() {
+			seq, found = e.Seq(), true
+		}
+	}
+	if !found {
+		r.t.Fatal("no compaction/request")
+	}
+	req := must(r.sess.RequestFrom(seq))
+	enc := func(v any) string { return string(must(json.Marshal(v))) }
+	if got, want := enc(req.Tools()), enc(first.Tools()); got != want {
+		r.t.Errorf("summariser tools %s, want the step's %s", got, want)
+	}
+	if c := req.Controls(); c.ToolChoice.Mode != vocab.ToolChoiceNone && len(req.Tools()) > 0 {
+		r.t.Errorf("summariser tool choice %q, want none", c.ToolChoice.Mode)
+	}
+	msgs, prefix := must(req.Messages()), must(first.Messages())
+	if len(msgs) != len(prefix)+2 {
+		r.t.Fatalf("%d summariser messages, want the %d of the step, its answer and the instruction", len(msgs), len(prefix))
+	}
+	for i, m := range prefix {
+		if got, want := enc(msgs[i]), enc(m); got != want {
+			r.t.Errorf("message %d:\n got %s\nwant %s", i, got, want)
+		}
+	}
+	if b := msgs[len(prefix)].Blocks(); msgs[len(prefix)].Role() != vocab.RoleAssistant || len(b) == 0 || b[0].Text == nil || b[0].Text.Text != bigAnswer {
+		r.t.Errorf("message %d is not the logged answer", len(prefix))
+	}
+	last := msgs[len(msgs)-1]
+	if b := last.Blocks(); last.Role() != vocab.RoleUser || len(b) != 1 || b[0].Text == nil || b[0].Text.Text != basic.Instruction {
+		r.t.Errorf("last message %s, want the instruction", enc(last))
+	}
 }
 
 func (r *recorder) requests() []session.Request {

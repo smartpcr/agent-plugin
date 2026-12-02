@@ -2,14 +2,22 @@ package builtin
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/clock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
@@ -99,9 +107,134 @@ var contextInstructions = cordis.Define(InstructionsName, func(ctx *cordis.Conte
 	if err != nil {
 		return err
 	}
+	if _, err := request.Key.Provide(ctx, pipe); err != nil {
+		return err
+	}
 	_, err = instructions.Start(ctx, instructions.ServiceOptions{FS: seam, Workdir: wd, Pipeline: pipe, Views: reg, Config: cfg, Watch: ownedEngine{ctx, w}})
 	return err
 }, cordis.WithInject(watch.Key.Name(), fs.Key.Name(), ops.Key.Name(), workdir.Key.Name(), views.Key.Name(), tools.Key.Name(), agent.Agents.Name(), scope.TableKey.Name()))
+
+// CompactName is the catalogue name of the basic compaction engine
+// (DH-D-CONTEXT-5, C103).
+const CompactName = "compact.basic"
+
+// CompactConfig is compact.basic's config: compact.Config, where an empty
+// config ({} in a layer) is compact.Default.
+type CompactConfig struct {
+	compact.Config
+}
+
+func (c CompactConfig) resolved() compact.Config {
+	if c.Config == (compact.Config{}) {
+		return compact.Default()
+	}
+	return c.Config
+}
+
+// Validate validates the resolved config.
+func (c CompactConfig) Validate() error { return c.resolved().Validate() }
+
+// compactBasic is compact.basic: mounted beside context.instructions in an
+// agent preset, it installs basic.Engine as the compaction check of the
+// revision's request pipeline (request.Key). The window of a step's route is
+// the llm catalogue entry's; a route the catalogue does not list is never
+// compacted. The summariser is the llm runtime. Its config is CompactConfig.
+var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c CompactConfig) error {
+	cfg := c.resolved()
+	pipe, err := request.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	rt, err := llm.RuntimeKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	agents, err := agent.Agents.Get(ctx)
+	if err != nil {
+		return err
+	}
+	eng, err := basic.New(basic.Options{
+		Config:   cfg,
+		Sessions: liveSessions(agents),
+		Window:   catalogueWindow(ctx),
+		Model:    basic.RuntimeModel(rt),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = pipe.UseCompactor(ctx, eng)
+	return err
+}, cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name()))
+
+// liveSessions is the live session of an agent in the registry.
+func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
+	return func(r agent.Ref) (session.Session, error) {
+		a, err := reg.Resolve(r)
+		if err != nil {
+			return nil, err
+		}
+		s, ok := a.Session().(session.Session)
+		if !ok {
+			return nil, fmt.Errorf("%s: the session of %s is not live", CompactName, r)
+		}
+		return s, nil
+	}
+}
+
+// catalogueWindow is the context window of a route from the llm catalogue in
+// force at ctx; 0 (never compacted) when no catalogue lists the route.
+func catalogueWindow(ctx *cordis.Context) func(vocab.RouteID) (int, int, error) {
+	return func(r vocab.RouteID) (int, int, error) {
+		cat, ok := llm.CatalogueKey.Lookup(ctx)
+		if !ok || cat == nil {
+			return 0, 0, nil
+		}
+		e, err := cat.Lookup(r)
+		if err != nil {
+			return 0, 0, nil
+		}
+		return e.ContextWindow, 0, nil
+	}
+}
+
+// ClockName is the catalogue name of the clock contributor (DH-D-CONTEXT-3,
+// C101).
+const ClockName = "context.clock"
+
+// ClockConfig is context.clock's config: clock.Config, where an empty config
+// ({} in a layer) is clock.Default.
+type ClockConfig struct {
+	clock.Config
+}
+
+func (c ClockConfig) resolved() clock.Config {
+	if c.TimeZone == "" && c.RefreshInterval == 0 && c.MaxZonesPerTurn == 0 {
+		return clock.Default()
+	}
+	return c.Config
+}
+
+// Validate validates the resolved config.
+func (c ClockConfig) Validate() error { return c.resolved().Validate() }
+
+// contextClock is context.clock: it registers clock.Contributor on the
+// revision's request pipeline, so each step carries the time and the user's
+// zone. The clock is the one under clock.NowKey, else time.Now. The terminal
+// location is a separate contributor and stays off (M4-C-10). Its config is
+// ClockConfig.
+var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockConfig) error {
+	cfg := c.resolved()
+	pipe, err := request.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	now, ok := clock.NowKey.Lookup(ctx)
+	if !ok || now == nil {
+		now = time.Now
+	}
+	_, err = pipe.Register(ctx, clock.Contributor{Config: cfg, Now: now})
+	return err
+}, cordis.WithInject(request.Key.Name()))
 
 // userHomes fills the user-global chain's homes the config leaves empty
 // (context-compaction-skill.md sec. 6.2): HarnessHome is the launch's home
@@ -137,9 +270,19 @@ func (e ownedEngine) Watch(_ context.Context, t watch.Target, changed func(error
 }
 
 // Context is the context family's items: the instruction files, a preset child
-// of the standard preset (core.yml, presets/standard.yml).
+// of the standard preset (core.yml, presets/standard.yml), which also provides
+// the request pipeline; and the clock, a preset child that uses that pipeline.
 func Context() []catalog.Item {
 	return []catalog.Item{
-		{Name: InstructionsName, Component: contextInstructions, Config: reflect.TypeFor[instructions.Config]()},
+		{Name: InstructionsName, Component: contextInstructions, Config: reflect.TypeFor[instructions.Config](), Provides: []string{request.Key.Name()}},
+		{Name: ClockName, Component: contextClock, Config: reflect.TypeFor[ClockConfig]()},
+	}
+}
+
+// Compact is the compaction family's items: the basic engine, a preset child
+// beside context.instructions.
+func Compact() []catalog.Item {
+	return []catalog.Item{
+		{Name: CompactName, Component: compactBasic, Config: reflect.TypeFor[CompactConfig]()},
 	}
 }

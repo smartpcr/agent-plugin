@@ -188,3 +188,19 @@
   reason: >-
     Changed files per turn (Stage 2.6, plan 24.4); mounted by a layer that wants
     them, so the shipped logs gain no workspace/changes events by default.
+# The basic compaction engine (DH-D-CONTEXT-5, C103) reads each route's window
+# from llm.catalogue, which only a layer inserts (M4-C-10); without it no route
+# is ever compacted, so it joins the standard preset with the catalogue.
+- name: compact.basic
+  owner: A14
+  reason: >-
+    Pressure compaction over the preset's request pipeline (Stage 2.7, plan 25.3);
+    a layer adds it to a preset beside llm.catalogue, whose windows it measures.
+# The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
+# it changes every request's bytes over time, so the shipped presets wait on the
+# owner's call on recorded scenarios before carrying it.
+- name: context.clock
+  owner: A14
+  reason: >-
+    Time and zone of each step (Stage 2.7, plan 25.1); a layer adds it to a
+    preset; the terminal location stays off (M4-C-10).
