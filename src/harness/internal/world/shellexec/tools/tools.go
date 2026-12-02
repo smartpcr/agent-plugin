@@ -16,6 +16,10 @@
 // fails with shellexec/not-found. Background runs and promotion on timeout
 // need the job registry (DH-D-JOBS-1), which is not mounted in M2: a command
 // runs in the foreground and its timeout ends it.
+//
+// persistent.go is shellexec.tools-persistent (C115, DH-D-EXEC-10): the
+// persistent bash or pwsh tool, a terminal session per agent kept between its
+// calls, which run one at a time in arrival order.
 package tools
 
 import (

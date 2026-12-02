@@ -1,7 +1,6 @@
 package search
 
 import (
-	"container/list"
 	"sync"
 )
 
@@ -12,8 +11,10 @@ type handleCache struct {
 	mu    sync.Mutex
 	max   int
 	close func(h uintptr)
-	byKey map[string]*list.Element // of *dirHandle
-	lru   list.List                // front: most recently used
+	byKey map[string]*dirHandle
+	head  *dirHandle // most recently used
+	tail  *dirHandle // least recently used, evicted first
+	n     int        // handles in the LRU
 	root  dirHandle
 	open  int // handles opened and not yet closed, the root excluded
 }
@@ -27,10 +28,12 @@ type dirHandle struct {
 	refs int
 	gone bool // out of the cache: close at the last release
 	root bool
+	// prev and next link the handle into its cache's LRU, under the cache's mu.
+	prev, next *dirHandle
 }
 
 func newHandleCache(max int, close func(uintptr)) *handleCache {
-	return &handleCache{max: max, close: close, byKey: map[string]*list.Element{}}
+	return &handleCache{max: max, close: close, byKey: map[string]*dirHandle{}}
 }
 
 // setRoot records the handle of the source's root, owned elsewhere and never
@@ -44,12 +47,11 @@ func (c *handleCache) rootHandle() *dirHandle { return &c.root }
 func (c *handleCache) get(key string) *dirHandle {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.byKey[key]
+	d, ok := c.byKey[key]
 	if !ok {
 		return nil
 	}
-	c.lru.MoveToFront(e)
-	d := e.Value.(*dirHandle)
+	c.moveToFront(d)
 	d.refs++
 	return d
 }
@@ -60,17 +62,17 @@ func (c *handleCache) put(key string, h uintptr) *dirHandle {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.open++
-	if e, ok := c.byKey[key]; ok {
+	if d, ok := c.byKey[key]; ok {
 		c.closeLocked(h)
-		c.lru.MoveToFront(e)
-		d := e.Value.(*dirHandle)
+		c.moveToFront(d)
 		d.refs++
 		return d
 	}
 	d := &dirHandle{h: h, key: key, refs: 1}
-	c.byKey[key] = c.lru.PushFront(d)
-	for c.lru.Len() > c.max {
-		c.evictLocked(c.lru.Back())
+	c.byKey[key] = d
+	c.pushFront(d)
+	for c.n > c.max {
+		c.evictLocked(c.tail)
 	}
 	return d
 }
@@ -92,18 +94,55 @@ func (c *handleCache) release(d *dirHandle) {
 func (c *handleCache) drop() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for c.lru.Len() > 0 {
-		c.evictLocked(c.lru.Back())
+	for c.n > 0 {
+		c.evictLocked(c.tail)
 	}
 }
 
-func (c *handleCache) evictLocked(e *list.Element) {
-	d := c.lru.Remove(e).(*dirHandle)
+func (c *handleCache) evictLocked(d *dirHandle) {
+	c.remove(d)
 	delete(c.byKey, d.key)
 	d.gone = true
 	if d.refs == 0 {
 		c.closeLocked(d.h)
 	}
+}
+
+// pushFront links d, not in the LRU, as its most recently used handle.
+func (c *handleCache) pushFront(d *dirHandle) {
+	d.prev, d.next = nil, c.head
+	if c.head != nil {
+		c.head.prev = d
+	} else {
+		c.tail = d
+	}
+	c.head = d
+	c.n++
+}
+
+// remove unlinks d, in the LRU, from it.
+func (c *handleCache) remove(d *dirHandle) {
+	if d.prev != nil {
+		d.prev.next = d.next
+	} else {
+		c.head = d.next
+	}
+	if d.next != nil {
+		d.next.prev = d.prev
+	} else {
+		c.tail = d.prev
+	}
+	d.prev, d.next = nil, nil
+	c.n--
+}
+
+// moveToFront makes d, in the LRU, its most recently used handle.
+func (c *handleCache) moveToFront(d *dirHandle) {
+	if c.head == d {
+		return
+	}
+	c.remove(d)
+	c.pushFront(d)
 }
 
 func (c *handleCache) closeLocked(h uintptr) {
