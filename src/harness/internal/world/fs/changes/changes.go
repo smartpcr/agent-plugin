@@ -655,6 +655,14 @@ func (r *Recorder) capture(id session.ID, display string) {
 	}
 	t.capMu.Lock()
 	defer t.capMu.Unlock()
+	// The turn may have been claimed while this waited for capMu; its finish
+	// has then frozen caps and tools, so the mutation is the next turn's.
+	r.mu.Lock()
+	claimed := t.claimed
+	r.mu.Unlock()
+	if claimed {
+		return
+	}
 	t.tools[rel] = true
 	if _, seen := t.caps[rel]; seen || t.capErr != nil || t.scratch == "" {
 		return
@@ -856,13 +864,18 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 		return nil
 	}
 	p := Payload{Turn: t.n, Dir: filepath.ToSlash(t.dir), Files: []File{}, Coverage: CoverageGit}
+	// t is claimed, so no capture writes caps, tools or capErr once this
+	// copies them; capMu is released before git runs so a file tool of the
+	// next turn racing the claim does not wait on it.
 	t.capMu.Lock()
-	defer t.capMu.Unlock()
+	caps, tools, capErr := maps.Clone(t.caps), maps.Clone(t.tools), t.capErr
+	t.caps, t.tools = caps, tools
+	t.capMu.Unlock()
 	err := t.startErr
 	if err == nil {
 		gitErr := t.gitErr
 		if gitErr == nil {
-			gitErr = t.capErr
+			gitErr = capErr
 		}
 		if gitErr == nil {
 			gitErr = r.fromGit(ctx, t, &p)
@@ -884,7 +897,7 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 	if err != nil {
 		p.Files, p.Coverage, p.Reason, p.Hunks, p.HunksBytes, p.HunksReason = []File{}, CoverageNone, err.Error(), "", 0, ""
 	}
-	label(p.Files, t.tools)
+	label(p.Files, tools)
 	r.mu.Lock()
 	queue := append(r.pending[t.id], p)
 	delete(r.pending, t.id)
