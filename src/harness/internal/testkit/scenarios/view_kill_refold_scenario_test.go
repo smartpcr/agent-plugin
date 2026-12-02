@@ -93,13 +93,17 @@ func TestViewsAfterKillEqualARefold(t *testing.T) {
 		kill(t, h1)
 		t.Logf("evidence: DH-E-VIEW-2 (1) killed the host mid-turn at %d events", len(before))
 
-		// (2) A new host lists the session without opening it.
+		// (2) A new host lists the session without opening it. The list runs
+		// before any history read, so nothing on this host has loaded or folded
+		// the session's views when the row is checked. The stored history is
+		// read afterwards; with no host running a turn the log only grows on
+		// resume, so its head bounds the row's asOfSeq.
 		h2 := startSDK(t, s.Bin, nil, args)
+		var page json.RawMessage
+		h2.call(t, "session/list", protocol.SessionListParams{}, &page)
 		stored := h2.history(t, session)
 		samePrefix(t, "(2) the history read after the restart", before, stored)
 		head := stored[len(stored)-1].Seq
-		var page json.RawMessage
-		h2.call(t, "session/list", protocol.SessionListParams{}, &page)
 		view2Row(t, page, session, head)
 
 		// (3) Opening closes the interrupted turn over the same history.
