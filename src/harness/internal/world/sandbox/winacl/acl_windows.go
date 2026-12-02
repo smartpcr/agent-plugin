@@ -133,6 +133,17 @@ func (System) Revoke(path, sid, original string, dropLabel bool) error {
 	if err != nil {
 		return fmt.Errorf("parse the journalled descriptor of %s: %w", path, err)
 	}
+	if HasLabel(original) {
+		// Written as the original was set, so its inheritance flags match.
+		sacl, _, err := orig.SACL()
+		if err != nil {
+			return err
+		}
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
+			return fmt.Errorf("put back the label of %s: %w", path, err)
+		}
+		return nil
+	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -213,9 +224,11 @@ func RestrictedToken(sids []string) (windows.Token, error) {
 	if err != nil {
 		return 0, err
 	}
+	var logon []*windows.SID
 	for _, g := range groups.AllGroups() {
 		if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 {
 			restrict = append(restrict, windows.SIDAndAttributes{Sid: g.Sid})
+			logon = append(logon, g.Sid)
 		}
 	}
 	var tok windows.Token
@@ -228,6 +241,10 @@ func RestrictedToken(sids []string) (windows.Token, error) {
 	if r == 0 {
 		return 0, fmt.Errorf("CreateRestrictedToken: %w", e)
 	}
+	if err := ownObjects(cur, tok, logon); err != nil {
+		tok.Close()
+		return 0, err
+	}
 	low, err := windows.CreateWellKnownSid(windows.WinLowLabelSid)
 	if err != nil {
 		tok.Close()
@@ -239,6 +256,35 @@ func RestrictedToken(sids []string) (windows.Token, error) {
 		return 0, fmt.Errorf("lower the token to Low integrity: %w", err)
 	}
 	return tok, nil
+}
+
+// ownObjects sets tok's default DACL, the one the process's own new objects get,
+// to full access for the user, SYSTEM and the logon session. The inherited one
+// grants only the user and SYSTEM, which a write-restricted token cannot write
+// with, so even a console's initialisation fails (STATUS_DLL_INIT_FAILED).
+func ownObjects(cur, tok windows.Token, logon []*windows.SID) error {
+	u, err := cur.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		return err
+	}
+	var ea []windows.EXPLICIT_ACCESS
+	for _, s := range append([]*windows.SID{u.User.Sid, system}, logon...) {
+		ea = append(ea, windows.EXPLICIT_ACCESS{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.GRANT_ACCESS,
+			Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeValue: windows.TrusteeValueFromSID(s)}})
+	}
+	acl, err := windows.ACLFromEntries(ea, nil)
+	if err != nil {
+		return err
+	}
+	dd := struct{ DefaultDacl *windows.ACL }{acl}
+	if err := windows.SetTokenInformation(tok, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&dd)), uint32(unsafe.Sizeof(dd))); err != nil {
+		return fmt.Errorf("set the token's default DACL: %w", err)
+	}
+	return nil
 }
 
 // Confine makes cmd start under tok (CreateProcessAsUser).

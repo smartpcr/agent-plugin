@@ -1,0 +1,124 @@
+//go:build windows
+
+package local_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
+)
+
+// TestRestrictedTokenConfinesForReal: the Windows chain is the restricted token;
+// its probe stage runs under a token with no roots and has its canary refused. A
+// start is created under the start's token, suspended in its job: it writes in
+// its granted scratch and nowhere else, reported partial. A user root nobody
+// consented to is refused sandbox/consent-denied with its access list untouched,
+// and a network-denied policy sandbox/network-unenforceable; neither runs.
+//
+//dsh:test DH-T-SANDBOX-7, DH-T-SANDBOX-8
+func TestRestrictedTokenConfinesForReal(t *testing.T) {
+	ctx := context.Background()
+	chain := local.Platform()
+	if len(chain) != 1 || chain[0].Name() != sandbox.BackendRestrictedToken {
+		t.Fatalf("the Windows chain is %v; want the restricted token alone", chain)
+	}
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "home.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	if err := local.UseDB(ctx, chain[0], db); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{reexecEnv + "=1"}
+	if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
+		env = append(env, subprocesstest.CoverDirEnv+"="+dir)
+	}
+	local.SetProbeEnv(t, env...)
+	s := newService(t, chain...)
+	st := s.Describe(ctx)
+	if len(st) != 1 || !st[0].Available || st[0].Canary != string(launch.CanaryRefused) {
+		t.Fatalf("Describe = %+v; want restricted-token available with its canary refused", st)
+	}
+	journal, err := winacl.Open(ctx, db, winacl.System{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
+	policy := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+		Roots: []mint.Root{{Path: scratch, Source: string(sandbox.SourceScratch)}}})
+	exe := command(t)[0]
+	for _, row := range []struct {
+		name   string
+		marker string
+		ran    bool
+	}{
+		{"in the scratch", filepath.Join(scratch, "marker"), true},
+		{"beside it", filepath.Join(t.TempDir(), "marker"), false},
+	} {
+		argv := []string{exe, markerRole, row.marker}
+		l, err := s.Prepare(ctx, policy, argv)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", row.name, err)
+		}
+		p, err := start(t, l, argv)
+		if err != nil {
+			t.Fatalf("%s: Start: %v", row.name, err)
+		}
+		if err := p.Wait(); err != nil && row.ran {
+			t.Fatalf("%s: Wait: %v", row.name, err)
+		}
+		if exists(t, row.marker) != row.ran || (p.ExitCode() == 0) != row.ran {
+			t.Fatalf("%s: marker exists %v, exit %d; want ran=%v", row.name, exists(t, row.marker), p.ExitCode(), row.ran)
+		}
+		if c := p.Confinement(); c.Backend != sandbox.BackendRestrictedToken || c.State != sandbox.StatePartial {
+			t.Fatalf("%s: Confinement = %+v; want Partial under the restricted token", row.name, c)
+		}
+	}
+
+	user := t.TempDir()
+	before, err := winacl.System{}.Descriptor(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name   string
+		policy sandbox.Policy
+		want   herr.Reason
+	}{
+		{"unconsented root", issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+			Roots: []mint.Root{{Path: user, Source: string(sandbox.SourceWorkingDirectory)}}}), sandbox.CodeConsentDenied},
+		{"network denied", sandboxtest.Policy(sandbox.ReadOnly), sandbox.CodeNetworkUnenforceable},
+	} {
+		argv := command(t)
+		l, err := s.Prepare(ctx, row.policy, argv)
+		if herr.Kind(err) != row.want || l.Valid() {
+			t.Fatalf("%s: Prepare = %v, %v; want %s and no plan", row.name, l, err, row.want)
+		}
+		if exists(t, argv[2]) {
+			t.Fatalf("%s: a refused command ran", row.name)
+		}
+	}
+	if after, _ := (winacl.System{}).Descriptor(user); after != before {
+		t.Fatalf("the unconsented root's descriptor changed: %s -> %s", before, after)
+	}
+	rows, err := journal.Rows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Path != scratch || rows[0].Owner != winacl.OwnerScratch || rows[0].State != winacl.Applied {
+		t.Fatalf("journal = %+v; want the scratch's one applied grant", rows)
+	}
+}

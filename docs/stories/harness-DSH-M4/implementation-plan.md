@@ -257,7 +257,7 @@ storyId: "harness:DSH-M4"
 
 ### Implementation Steps
 - [x] 27.5 DH-D-SANDBOX-5 (C116): Seatbelt profile builder in `internal/world/sandbox/local` (darwin build tag); built and cross-compiled, profile text golden-tested; its run rows are `not run (macos-return-stage)` (D-2).
-- [ ] 27.6 DH-D-SANDBOX-6 (C117) part 1: add `internal/world/sandbox/winacl` with `CreateRestrictedToken` launch and an ACL grant journal table written before each grant is applied (INV-5).
+- [x] 27.6 DH-D-SANDBOX-6 (C117) part 1: add `internal/world/sandbox/winacl` with `CreateRestrictedToken` launch and an ACL grant journal table written before each grant is applied (INV-5).
 - [ ] 27.6 DH-D-SANDBOX-6 part 2: consent prompt for granting roots and `dsh sandbox prepare|status|cleanup` in `cmd/dsh` replaying the journal to undo every grant.
 - [ ] 27.7 DH-D-SANDBOX-7 (C118): bind `tools.Service.EndpointDir()` into bwrap, Landlock, Seatbelt and restricted-token backends with network denial and home protection; every backend returns a typed denial report, closing debt `bash-sandbox.2` and `sandbox.3` (M4-C-19).
 

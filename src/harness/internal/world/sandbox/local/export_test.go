@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 )
@@ -60,3 +61,6 @@ func SetProbeEnv(t interface{ Cleanup(func()) }, env ...string) {
 	probeEnvExtra = env
 	t.Cleanup(func() { probeEnvExtra = saved })
 }
+
+// UseDB hands b the home database, as the component does.
+func UseDB(ctx context.Context, b Backend, db kv.DB) error { return b.(dbUser).useDB(ctx, db) }

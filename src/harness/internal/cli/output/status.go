@@ -248,6 +248,7 @@ var codes = map[herr.Reason]int{
 	"sandbox/invalid-mode":             Invalid,
 	"sandbox/invalid-root":             Invalid,
 	"sandbox/launch-failed":            Failed,
+	"sandbox/network-unenforceable":    Denied,
 	"sandbox/preparation-failed":       Failed,
 	"sandbox/unavailable":              Unavailable,
 

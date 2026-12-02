@@ -31,7 +31,7 @@ type SeatbeltArgs struct {
 	Endpoint string
 	// Canon maps a path to the form Seatbelt matches, every symbolic link
 	// resolved (/tmp is /private/tmp); nil keeps each path as written.
-	Canon func(string) (string, error)
+	Canon  func(string) (string, error)
 	Policy sandbox.Policy
 }
 

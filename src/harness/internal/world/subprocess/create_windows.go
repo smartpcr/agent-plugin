@@ -223,7 +223,13 @@ func createInJob(cmd *exec.Cmd, job, console windows.Handle) (*childStreams, err
 	// not pick up the host's redirected standard handles and its console handles
 	// come from the pseudoconsole.
 	var pi windows.ProcessInformation
-	err = windows.CreateProcess(app, linep, nil, nil, len(inherit) > 0, flags, &env[0], dirp, &si.StartupInfo, &pi)
+	if sys.Token != 0 {
+		// A restricted version of the host's own token needs no privilege to be
+		// assigned (DH-D-SANDBOX-6); the process is still suspended in the job.
+		err = windows.CreateProcessAsUser(windows.Token(sys.Token), app, linep, nil, nil, len(inherit) > 0, flags, &env[0], dirp, &si.StartupInfo, &pi)
+	} else {
+		err = windows.CreateProcess(app, linep, nil, nil, len(inherit) > 0, flags, &env[0], dirp, &si.StartupInfo, &pi)
+	}
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
 		return fail(fmt.Errorf("%w: CreateProcess: %v", errNoJobList, err))
 	}
@@ -354,4 +360,16 @@ func envBlock(env []string) ([]uint16, error) {
 		b = append(b, 0)
 	}
 	return append(b, 0), nil
+}
+
+// setToken has cmd created under token (zero: the host's own); os/exec, the
+// fallback, honours it too.
+func setToken(cmd *exec.Cmd, token uintptr) {
+	if token == 0 {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Token = syscall.Token(token)
 }

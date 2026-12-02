@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -327,20 +326,15 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
-// TestWindowsRefusesConfinedStart: on the Windows lane the platform chain is
-// empty, so Prepare refuses workspace-write with sandbox/unavailable and nothing
-// starts; danger-full-access runs through the real stage, reported Unconfined
-// (TC-06b row on Windows, M2-C-8).
+// TestEmptyChainRefusesConfinedStart: with no backend in the chain (a platform
+// without one), Prepare refuses workspace-write with sandbox/unavailable and
+// nothing starts; danger-full-access runs through the real stage, reported
+// Unconfined (TC-06b, M2-C-8). The Windows chain itself is the restricted
+// token (TestRestrictedTokenConfinesForReal).
 //
 //dsh:test DH-T-SANDBOX-7
-func TestWindowsRefusesConfinedStart(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("the Windows lane's row: Linux has backends (DH-D-SANDBOX-4)")
-	}
-	if n := len(local.Platform()); n != 0 {
-		t.Fatalf("the Windows chain has %d backends; M2 has none", n)
-	}
-	s := newService(t, local.Platform()...)
+func TestEmptyChainRefusesConfinedStart(t *testing.T) {
+	s := newService(t)
 	argv := command(t)
 	l, err := s.Prepare(context.Background(), sandboxtest.Policy(sandbox.WorkspaceWrite, t.TempDir()), argv)
 	if herr.Kind(err) != sandbox.CodeUnavailable || l.Valid() {

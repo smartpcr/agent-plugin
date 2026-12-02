@@ -69,10 +69,13 @@ var unconfinedConfinement = Confinement{State: StateUnconfined, Backend: Backend
 
 // Wrapped is the command the starter starts in place of a staged plan's command:
 // the stage's argument list (Argv[0] absolute) and the environment entries the
-// plan adds to the caller's.
+// plan adds to the caller's. Token, on Windows, is the primary token the
+// stage is created under (CreateProcessAsUser, suspended in its job); zero is
+// the caller's own. The Stage owns it and closes it in Release.
 type Wrapped struct {
-	Argv []string
-	Env  []string
+	Argv  []string
+	Env   []string
+	Token uintptr
 }
 
 // Pass hands f to the child beside its standard streams and returns the number

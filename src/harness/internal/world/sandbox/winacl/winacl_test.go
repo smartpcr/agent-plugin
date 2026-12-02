@@ -18,7 +18,8 @@ import (
 var bg = context.Background()
 
 // fakeACL is an access-control API over descriptors held as text. A grant
-// adds an entry for the SID and, where none is set, the Low label; onGrant runs
+// adds an entry for the SID and sets the Low label in place of any other, as
+// System does; onGrant runs
 // first and may fail or end the calling goroutine. onDescriptor runs before a
 // descriptor is read, which is before the journal is written.
 type fakeACL struct {
@@ -66,9 +67,8 @@ func (f *fakeACL) Grant(p, sid string) error {
 	f.add(p, entry(sid))
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !winacl.HasLabel(f.desc[p]) {
-		f.desc[p] += lowLabel
-	}
+	d, _, _ := strings.Cut(f.desc[p], "S:")
+	f.desc[p] = d + lowLabel
 	return nil
 }
 
@@ -88,7 +88,12 @@ func (f *fakeACL) Revoke(p, sid, original string, dropLabel bool) error {
 	defer f.mu.Unlock()
 	f.desc[p] = strings.ReplaceAll(f.desc[p], entry(sid), "")
 	if dropLabel {
-		f.desc[p] = strings.Replace(f.desc[p], lowLabel, "", 1)
+		d, _, _ := strings.Cut(f.desc[p], "S:")
+		_, label, ok := strings.Cut(original, "S:")
+		if ok {
+			d += "S:" + label
+		}
+		f.desc[p] = d
 	}
 	return nil
 }
@@ -214,6 +219,8 @@ func TestCrashBetweenJournalAndGrantIsCleanedUp(t *testing.T) {
 	before := acl.get(dir)
 	acl.onGrant = func(string) error { runtime.Goexit(); return nil }
 	j := openJournal(t, db, acl)
+	// The goroutine stands for a process; once it ends, its holder is dead.
+	winacl.SetAlive(j, func(int) bool { return false })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -227,6 +234,7 @@ func TestCrashBetweenJournalAndGrantIsCleanedUp(t *testing.T) {
 
 	acl.onGrant = nil
 	j = openJournal(t, openStore(t, path), acl)
+	winacl.SetAlive(j, func(int) bool { return false })
 	rs := rows(t, j)
 	if len(rs) != 1 || rs[0].State != winacl.Intent || rs[0].Path != dir || rs[0].Original != before {
 		t.Fatalf("after the crash the journal is %+v, want one intent row for %s", rs, dir)
@@ -314,8 +322,9 @@ func TestConcurrentPreparersShareTheJournal(t *testing.T) {
 }
 
 // Cleanup removes only the journalled entry. An entry someone added after the
-// grant stays; a label the directory had before, or one another grant on the
-// same directory still needs, is left and reported.
+// grant stays; a label the directory had before the grant (which replaced it
+// with Low) is put back; Low is left, and reported, while another grant on the
+// same directory still needs it.
 //
 //dsh:test DH-T-SANDBOX-8
 func TestCleanupRemovesOnlyJournalledEntries(t *testing.T) {
@@ -328,8 +337,10 @@ func TestCleanupRemovesOnlyJournalledEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	acl.add(plain, "(A;;FR;;;WD)")
-	wantPlain, wantLabelled := "D:(A;OICI;FA;;;OW)(A;;FR;;;WD)", acl.desc[labelled]
-	wantLabelled = strings.Replace(wantLabelled, entry(winacl.RootSID(labelled)), "", 1)
+	wantPlain, wantLabelled := "D:(A;OICI;FA;;;OW)(A;;FR;;;WD)", "D:(A;OICI;FA;;;OW)S:(ML;;NW;;;ME)"
+	if acl.get(labelled) != "D:(A;OICI;FA;;;OW)"+entry(winacl.RootSID(labelled))+lowLabel {
+		t.Fatalf("the grant did not replace the Medium label with Low: %s", acl.get(labelled))
+	}
 	if _, err := j.Apply(bg, []winacl.Root{{Path: alias}}); err != nil {
 		t.Fatal(err)
 	}
@@ -341,13 +352,70 @@ func TestCleanupRemovesOnlyJournalledEntries(t *testing.T) {
 	if acl.get(plain) != wantPlain {
 		t.Errorf("%s after cleanup = %q, want %q (the later entry kept, ours and the label gone)", plain, acl.get(plain), wantPlain)
 	}
-	if acl.get(labelled) != wantLabelled || !winacl.HasLabel(acl.get(labelled)) {
-		t.Errorf("%s after cleanup = %q, want %q (its own label kept)", labelled, acl.get(labelled), wantLabelled)
+	if acl.get(labelled) != wantLabelled {
+		t.Errorf("%s after cleanup = %q, want %q (its Medium label back)", labelled, acl.get(labelled), wantLabelled)
 	}
-	if strings.Join(rep.Shared, ",") != alias+","+labelled {
-		t.Errorf("Shared = %v, want the alias (its directory still had a grant) and the labelled one", rep.Shared)
+	if strings.Join(rep.Shared, ",") != alias {
+		t.Errorf("Shared = %v, want only the alias (its directory still had a grant)", rep.Shared)
 	}
 	if len(rows(t, j)) != 0 {
 		t.Errorf("rows left: %+v", rows(t, j))
+	}
+}
+
+// Cleanup in another process while a start is between its intent row and the
+// grant: with the preparer alive the row and directory are left alone and the
+// grant completes; with the preparer reported dead the row is cleaned and its
+// key reused by another start, and the preparer, finding its row gone, takes
+// its grant back rather than leave it untracked.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestCleanupDuringAGrant(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsh.db")
+	dir, other := `C:\work\busy`, `C:\work\other`
+	acl := newFake(dir, other)
+	orig := acl.get(dir)
+	prep, clean := openJournal(t, openStore(t, path), acl), openJournal(t, openStore(t, path), acl)
+
+	acl.onGrant = func(p string) error {
+		if p != dir {
+			return nil
+		}
+		rep, err := clean.Cleanup(bg)
+		if err != nil || len(rep.Undone) != 0 || len(rep.Left) != 1 || !strings.Contains(rep.Left[0], "being granted") {
+			t.Errorf("Cleanup during a live grant = %+v, %v; want the row left", rep, err)
+		}
+		return nil
+	}
+	if _, err := prep.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := rows(t, prep); len(rs) != 1 || rs[0].State != winacl.Applied {
+		t.Fatalf("journal after the grant: %+v", rs)
+	}
+	if rep, err := clean.Cleanup(bg); err != nil || len(rep.Undone) != 1 || acl.get(dir) != orig {
+		t.Fatalf("Cleanup = %+v, %v; %s", rep, err, acl.get(dir))
+	}
+
+	winacl.SetAlive(clean, func(int) bool { return false })
+	acl.onGrant = func(p string) error {
+		if p != dir {
+			return nil
+		}
+		if rep, err := clean.Cleanup(bg); err != nil || len(rep.Undone) != 1 {
+			t.Errorf("Cleanup of a dead holder's row = %+v, %v", rep, err)
+		}
+		if _, err := clean.Apply(bg, []winacl.Root{{Path: other}}); err != nil {
+			t.Error(err)
+		}
+		return nil
+	}
+	_, err := prep.Apply(bg, []winacl.Root{{Path: dir}})
+	if herr.Kind(err) != sandbox.CodePreparationFailed || !strings.Contains(err.Error(), "removed while") {
+		t.Fatalf("Apply whose row was cleaned = %v, want %s", err, sandbox.CodePreparationFailed)
+	}
+	rs := rows(t, prep)
+	if acl.get(dir) != orig || len(rs) != 1 || rs[0].Path != other || rs[0].Seq != 1 {
+		t.Errorf("after the lost row: %s %q, journal %+v; want the grant taken back and only the other start's row", dir, acl.get(dir), rs)
 	}
 }

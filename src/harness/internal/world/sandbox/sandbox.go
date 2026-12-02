@@ -48,6 +48,9 @@ const (
 	// CodeConsentDenied: the owner refused, or nobody could be asked, to change
 	// a directory's access list for the first time; nothing changed.
 	CodeConsentDenied herr.Reason = "sandbox/consent-denied"
+	// CodeNetworkUnenforceable: the policy denies the network and the backend
+	// cannot (Windows restricted token); nothing ran.
+	CodeNetworkUnenforceable herr.Reason = "sandbox/network-unenforceable"
 )
 
 // Backend names the confinement a launch stage runs under (architecture.md sec.
@@ -60,10 +63,13 @@ const (
 	BackendBwrap    Backend = "bwrap"
 	BackendLandlock Backend = "landlock"
 	BackendSeatbelt Backend = "seatbelt"
+	// BackendRestrictedToken is Windows: a write-restricted, Low-integrity
+	// token over the roots' own SIDs (DH-D-SANDBOX-6).
+	BackendRestrictedToken Backend = "restricted-token"
 )
 
 // Backends lists the known backends.
-var Backends = []Backend{BackendNone, BackendBwrap, BackendLandlock, BackendSeatbelt}
+var Backends = []Backend{BackendNone, BackendBwrap, BackendLandlock, BackendSeatbelt, BackendRestrictedToken}
 
 // Valid reports whether b is a known backend.
 func (b Backend) Valid() bool { return slices.Contains(Backends, b) }

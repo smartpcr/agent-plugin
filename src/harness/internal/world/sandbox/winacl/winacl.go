@@ -16,9 +16,12 @@ package winacl
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,6 +81,16 @@ type Grant struct {
 	State    State     `json:"state"`
 	Owner    Owner     `json:"owner"`
 	At       time.Time `json:"at"`
+	// Holder is the preparing process (pid and a per-journal nonce). An intent
+	// row whose holder still runs is mid-grant and cleanup leaves it.
+	Holder string `json:"holder,omitempty"`
+}
+
+// PID is the process id in g's Holder, 0 when there is none.
+func (g Grant) PID() int {
+	pid, _, _ := strings.Cut(g.Holder, ":")
+	n, _ := strconv.Atoi(pid)
+	return n
 }
 
 // Key is the row's key in the namespace.
@@ -91,9 +104,9 @@ type ACL interface {
 	Descriptor(path string) (string, error)
 	// Grant makes the three edits for sid on path in one call.
 	Grant(path, sid string) error
-	// Revoke removes only what Grant added for sid: its explicit entries, and
-	// the Low label when dropLabel is set (the label goes back to the one
-	// original had). Entries added by anyone else since stay. original is the
+	// Revoke removes only what Grant added for sid: its explicit entries and,
+	// when dropLabel is set, the Low label, which is replaced by the label
+	// original had (none, Medium, ...). Entries added by anyone else since stay. original is the
 	// descriptor journalled before the grant; one with no access list gets it
 	// back once sid's entries are gone.
 	Revoke(path, sid, original string, dropLabel bool) error
@@ -124,9 +137,11 @@ func RootSID(path string) string {
 
 // Journal is the grant journal over the home database.
 type Journal struct {
-	ns  *kv.Namespace[Grant]
-	acl ACL
-	now func() time.Time
+	ns     *kv.Namespace[Grant]
+	acl    ACL
+	now    func() time.Time
+	holder string
+	alive  func(pid int) bool
 }
 
 // Open opens the journal in db, with acl making the changes.
@@ -135,7 +150,10 @@ func Open(ctx context.Context, db kv.DB, acl ACL) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Journal{ns: ns, acl: acl, now: time.Now}, nil
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	holder := strconv.Itoa(os.Getpid()) + ":" + hex.EncodeToString(nonce[:])
+	return &Journal{ns: ns, acl: acl, now: time.Now, holder: holder, alive: processAlive}, nil
 }
 
 // Rows are the journal's rows, oldest first, read fresh from the database.
@@ -197,7 +215,7 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	if err != nil {
 		return Grant{}, false, err
 	}
-	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: Edits, Original: orig, State: Intent, Owner: r.Owner, At: j.now().UTC()}
+	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: Edits, Original: orig, State: Intent, Owner: r.Owner, At: j.now().UTC(), Holder: j.holder}
 	reuse := false
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
 		var seq int64
@@ -229,7 +247,24 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 		return g, true, err
 	}
 	g.State = Applied
-	return g, true, j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error { return tx.Put(g.Key(), g) })
+	lost := false
+	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
+		if row, ok, err := tx.Get(g.Key()); err != nil || !ok || row.Holder != g.Holder || row.SID != g.SID {
+			lost = err == nil
+			return err
+		}
+		return tx.Put(g.Key(), g)
+	})
+	if lost {
+		// The row was cleaned up under this grant: no row may describe the
+		// change, so it is taken back here and the start refused.
+		err = fmt.Errorf("the journal row of %s was removed while it was being granted", r.Path)
+		if rerr := j.acl.Revoke(r.Path, sid, orig, true); rerr != nil {
+			err = fmt.Errorf("%w; revoking it failed, the directory keeps the grant untracked: %v", err, rerr)
+		}
+		return Grant{}, false, err
+	}
+	return g, true, err
 }
 
 // undo revokes and forgets rows newest first; keep are rows that stay (their
@@ -240,12 +275,17 @@ func (j *Journal) undo(ctx context.Context, rows, keep []Grant) (undone []Grant,
 	for i := len(rows) - 1; i >= 0; i-- {
 		g := rows[i]
 		others := append(slices.Clone(rows[:i]), keep...)
-		needed := HasLabel(g.Original) || slices.ContainsFunc(others, func(o Grant) bool {
+		needed := slices.ContainsFunc(others, func(o Grant) bool {
 			return o.Seq != g.Seq && (o.Identity == g.Identity || strings.EqualFold(o.Path, g.Path))
 		})
 		err := j.revoke(g, !needed)
 		if err == nil {
-			err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error { return tx.Delete(g.Key()) })
+			err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
+				if row, ok, err := tx.Get(g.Key()); err != nil || !ok || row.Holder != g.Holder || row.SID != g.SID {
+					return err
+				}
+				return tx.Delete(g.Key())
+			})
 		}
 		if err != nil {
 			left = append(left, g.Path+" ("+err.Error()+")")
@@ -279,20 +319,32 @@ type Report struct {
 	Undone []Grant
 	// Left names the rows that could not be reverted; they stay journalled.
 	Left []string
-	// Shared are directories whose Low label was left in place: it was there
-	// before the grant, or another grant still needs it.
+	// Shared are directories whose Low label was left in place because another
+	// grant on the same directory still needs it.
 	Shared []string
 }
 
-// Cleanup replays the journal newest first (`dsh sandbox cleanup`): every row,
-// intent or applied, has its entries removed and is deleted. Entries others
-// added since stay; a label is left, and reported, where it is not the
-// harness's alone.
+// Cleanup replays the journal newest first (`dsh sandbox cleanup`): every
+// applied row, and every intent row whose preparing process has died, has its
+// entries removed, its original label put back unless another grant still
+// needs Low, and is deleted. Entries others added since stay. An intent row
+// whose holder still runs is mid-grant: it is left, named in Left, and its
+// directory is untouched.
 func (j *Journal) Cleanup(ctx context.Context) (Report, error) {
 	rows, err := j.Rows(ctx)
 	if err != nil {
 		return Report{}, err
 	}
-	undone, left, shared := j.undo(ctx, rows, nil)
-	return Report{Undone: undone, Left: left, Shared: shared}, nil
+	var todo, busy []Grant
+	var left []string
+	for _, g := range rows {
+		if g.State == Intent && g.PID() != 0 && j.alive(g.PID()) {
+			busy = append(busy, g)
+			left = append(left, fmt.Sprintf("%s (being granted by process %d)", g.Path, g.PID()))
+			continue
+		}
+		todo = append(todo, g)
+	}
+	undone, failed, shared := j.undo(ctx, todo, busy)
+	return Report{Undone: undone, Left: append(left, failed...), Shared: shared}, nil
 }

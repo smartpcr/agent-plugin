@@ -3,11 +3,13 @@
 package winacl_test
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -114,5 +116,108 @@ func TestCleanupKeepsAnEntryAddedAfterTheGrant(t *testing.T) {
 	}
 	if !strings.Contains(after, ";;;WD)") || strings.Contains(after, winacl.RootSID(root)) || winacl.HasLabel(after) {
 		t.Errorf("after cleanup the descriptor is %s; want the Everyone entry kept, the grant's entries and label gone", after)
+	}
+}
+
+// A directory with an explicit Medium label gets it back: the grant replaced
+// it with Low and no other grant needs Low.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestCleanupPutsBackAnExplicitLabel(t *testing.T) {
+	root := t.TempDir()
+	medium, err := windows.SecurityDescriptorFromString("S:(ML;OICI;NW;;;ME)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sacl, _, err := medium.SACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(root, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
+		t.Fatal(err)
+	}
+	acl := winacl.System{}
+	before, err := acl.Descriptor(root)
+	if err != nil || !strings.Contains(before, ";;;ME)") {
+		t.Fatalf("set up a Medium label: %s, %v", before, err)
+	}
+	j := openJournal(t, openStore(t, filepath.Join(t.TempDir(), "dsh.db")), acl)
+	if _, err := j.Apply(bg, []winacl.Root{{Path: root}}); err != nil {
+		t.Fatal(err)
+	}
+	if granted, _ := acl.Descriptor(root); !strings.Contains(granted, ";;;LW)") {
+		t.Fatalf("the grant did not set Low: %s", granted)
+	}
+	if rep, err := j.Cleanup(bg); err != nil || len(rep.Undone) != 1 || len(rep.Shared) != 0 {
+		t.Fatalf("Cleanup = %+v, %v", rep, err)
+	}
+	if after, _ := acl.Descriptor(root); after != before {
+		t.Errorf("after cleanup the descriptor is %s, want %s", after, before)
+	}
+}
+
+// helperEnv makes the test binary a preparing process that stops between its
+// intent row and the grant: "<database>|<directory>".
+const helperEnv = "DSH_WINACL_PREPARE"
+
+// stall is System with the grant replaced by a report and a wait to be killed.
+type stall struct{ winacl.System }
+
+func (stall) Grant(string, string) error {
+	os.Stdout.WriteString("journalled\n")
+	time.Sleep(time.Hour)
+	return nil
+}
+
+func TestHelperPrepareAndStall(t *testing.T) {
+	arg := os.Getenv(helperEnv)
+	if arg == "" {
+		t.Skip("helper process only")
+	}
+	db, dir, _ := strings.Cut(arg, "|")
+	j := openJournal(t, openStore(t, db), stall{})
+	_, _ = j.Apply(bg, []winacl.Root{{Path: dir, Owner: winacl.OwnerScratch}})
+}
+
+// DH-T-SANDBOX-8, INV-5 on the native lane: a preparing process is killed
+// between the journal insert and the grant. Its intent row survives, the
+// directory's descriptor is its pre-run one, and cleanup from another process
+// (the killed holder is dead) leaves it so and empties the journal.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestKilledPreparerIsCleanedUp(t *testing.T) {
+	db, dir := filepath.Join(t.TempDir(), "dsh.db"), t.TempDir()
+	acl := winacl.System{}
+	before, err := acl.Descriptor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperPrepareAndStall$", "-test.v")
+	cmd.Env = append(os.Environ(), helperEnv+"="+db+"|"+dir)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(out)
+	for sc.Scan() && sc.Text() != "journalled" {
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+
+	j := openJournal(t, openStore(t, db), acl)
+	rs := rows(t, j)
+	if len(rs) != 1 || rs[0].State != winacl.Intent || rs[0].PID() != cmd.Process.Pid || rs[0].Original != before {
+		t.Fatalf("after the kill the journal is %+v, want the helper's intent row", rs)
+	}
+	if rep, err := j.Cleanup(bg); err != nil || len(rep.Undone) != 1 || len(rep.Left) != 0 {
+		t.Fatalf("Cleanup = %+v, %v", rep, err)
+	}
+	if after, _ := acl.Descriptor(dir); after != before || len(rows(t, j)) != 0 {
+		t.Errorf("after cleanup the descriptor is %s (want %s), journal %+v", after, before, rows(t, j))
 	}
 }

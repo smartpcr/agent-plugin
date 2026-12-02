@@ -300,7 +300,7 @@ func (s *Service) Prepare(ctx context.Context, p sandbox.Policy, argv []string) 
 	if err != nil {
 		return sandbox.Launch{}, err
 	}
-	l, err := launch.NewLaunch(p, plan, launch.Hooks{Confirm: d.confirm, Failed: d.failed, Release: d.release, Limit: s.cfg.LaunchTimeout, Exe: s.host.Exe, Prefix: d.prefix})
+	l, err := launch.NewLaunch(p, plan, launch.Hooks{Confirm: d.confirm, Failed: d.failed, Release: d.release, Limit: s.cfg.LaunchTimeout, Exe: s.host.Exe, Prefix: d.prefix, Token: d.token})
 	if err != nil {
 		_ = d.release(ctx)
 		return sandbox.Launch{}, err
@@ -352,6 +352,12 @@ func (s *Service) prepare(ctx context.Context, p sandbox.Policy, argv []string) 
 			return launch.Plan{}, nil, err
 		}
 	}
+	if tb, ok := s.backend(st.Backend).(TokenBackend); ok {
+		if d.token, d.releaseToken, err = tb.Token(ctx, s.host, p, canary); err != nil {
+			release()
+			return launch.Plan{}, nil, err
+		}
+	}
 	return launch.Plan{Kind: launch.Confined, Backend: st.Backend, Canary: canary, Write: rootPaths(p), Home: s.cfg.Home}, d, nil
 }
 
@@ -377,6 +383,10 @@ type decision struct {
 	// prefix is the outside confiner of a confined plan's stage (bubblewrap);
 	// nil when the stage confines itself.
 	prefix []string
+	// token is the primary token a TokenBackend built for the stage, closed by
+	// releaseToken; zero otherwise.
+	token        uintptr
+	releaseToken func()
 
 	once          sync.Once
 	releaseCanary func()
@@ -446,11 +456,14 @@ func (d *decision) confirm(ctx context.Context, p launch.Plan, r launch.Ready) (
 	return c, nil
 }
 
-// release removes the start's canary, once.
+// release removes the start's canary and closes its token, once.
 func (d *decision) release(context.Context) error {
 	d.once.Do(func() {
 		if d.releaseCanary != nil {
 			d.releaseCanary()
+		}
+		if d.releaseToken != nil {
+			d.releaseToken()
 		}
 	})
 	return nil
