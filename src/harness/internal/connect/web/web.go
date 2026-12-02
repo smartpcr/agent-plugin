@@ -152,6 +152,12 @@ type FetchProvider interface {
 	Fetch(ctx context.Context, r FetchRequest) (FetchResult, error)
 }
 
+// Exempter is a fetch provider with operator-exempted destinations: ranges it
+// reaches without the loopback and private refusals (metadata stays refused).
+type Exempter interface {
+	Exempt() []netip.Prefix
+}
+
 // Service is the seam the tools program against.
 type Service interface {
 	RegisterSearch(p SearchProvider) (unregister func(), err error)

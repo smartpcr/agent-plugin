@@ -206,7 +206,9 @@ func RenderSearch(queries []string, results []web.SearchResult, errs []error) st
 // only after they passed.
 func (s *Set) Fetch(ctx context.Context, in FetchIn, run tools.Run) (string, error) {
 	req := web.FetchRequest{Route: route(run), URL: in.URL}
-	if a, ok := s.take(callKey(run.Agent, run.CallID)); ok && a.url == in.URL {
+	// Only a call whose own Ask a person approved reaches the addresses that
+	// Ask named; a candidate left by a refused or stopped call is never used.
+	if a, ok := s.take(callKey(run.Agent, run.CallID)); ok && run.AskApproved && a.url == in.URL {
 		req.Approved = a.addrs
 	}
 	r, err := s.svc.Fetch(ctx, req)

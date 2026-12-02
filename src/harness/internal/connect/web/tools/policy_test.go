@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -164,5 +166,46 @@ func TestWebFetchPublicAllowedMetadataRefused(t *testing.T) {
 	}
 	if a.asks.Load() != 0 || len(f.urls) != 1 {
 		t.Fatalf("asks %d, provider calls %q; want no ask and only the public call", a.asks.Load(), f.urls)
+	}
+}
+
+// approvedSeen is a fetch provider that records the approved addresses each
+// fetch carries and answers without a network.
+type approvedSeen struct{ approved [][]netip.Addr }
+
+func (f *approvedSeen) Info() web.ProviderInfo { return web.ProviderInfo{ID: "seen"} }
+func (f *approvedSeen) Check(context.Context, string) web.Availability {
+	return web.Availability{Usable: true, Provider: "seen"}
+}
+func (f *approvedSeen) Fetch(_ context.Context, r web.FetchRequest) (web.FetchResult, error) {
+	f.approved = append(f.approved, slices.Clone(r.Approved))
+	return web.FetchResult{Provider: "seen", URL: r.URL, Body: web.Body{Kind: web.BodyText, Text: "page"}}, nil
+}
+
+// A refused Ask leaves nothing usable behind: when the same agent reruns the
+// same call id and URL in a later batch, and the name now resolves public (so
+// the policy allows it without an Ask), the body carries no approved address,
+// so the refused private address can never be reached through it.
+func TestWebFetchRefusedCandidateNeverApproves(t *testing.T) {
+	rec := egresstest.New(t)
+	rec.Host("flip.test", "10.0.0.7")
+	f := &approvedSeen{}
+	reg := web.New(web.Config{})
+	if _, err := reg.RegisterFetch(f); err != nil {
+		t.Fatal(err)
+	}
+	a := &approver{outcome: human.OutcomeDenied}
+	ts := pipelineWith(t, webtools.NewWith(reg, webtools.Options{Resolver: rec.Resolver()}),
+		core.Config{Approval: approval.New(approval.Config{Registry: a})})
+	const args = `{"url":"http://flip.test/page"}`
+	if _, res := step(t, ts, "", webtools.FetchName, args); !res.IsError || a.asks.Load() != 1 {
+		t.Fatalf("private call: %+v, asks %d; want one refused Ask", res, a.asks.Load())
+	}
+	rec.Host("flip.test", "93.184.216.34")
+	if _, res := step(t, ts, "", webtools.FetchName, args); res.IsError {
+		t.Fatalf("rerun with a public answer: %+v", res)
+	}
+	if a.asks.Load() != 1 || len(f.approved) != 1 || len(f.approved[0]) != 0 {
+		t.Fatalf("asks %d, approved per fetch %v; want one body run carrying no approved address", a.asks.Load(), f.approved)
 	}
 }

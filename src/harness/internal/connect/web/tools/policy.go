@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -54,6 +55,11 @@ func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 	if c.Name() != FetchName {
 		return tools.Allow()
 	}
+	// Each decision starts clean: a candidate an earlier execution of this call
+	// id left (refused, cancelled or stopped by another policy) is dropped, so
+	// only this decision's Ask can hand addresses to the body.
+	key := callKey(c.Agent(), c.ID())
+	s.take(key)
 	if s.opts.Network != nil {
 		ok, err := s.opts.Network(ctx, c.Agent().Session)
 		if err != nil {
@@ -78,7 +84,7 @@ func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 		return tools.Allow()
 	}
 	widest := guard.Policy{AllowLoopback: true, AllowPrivate: true}
-	strict := guard.Policy{Allow: s.opts.Exempt}
+	strict := guard.Policy{Allow: s.exempt()}
 	var ask []netip.Addr
 	for _, a := range addrs {
 		if err := widest.Check(a); err != nil {
@@ -91,7 +97,7 @@ func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 	if len(ask) == 0 {
 		return tools.Allow()
 	}
-	s.record(callKey(c.Agent(), c.ID()), approval{url: in.URL, addrs: ask, at: time.Now()})
+	s.record(key, approval{url: in.URL, addrs: ask, at: time.Now()})
 	return tools.Ask(fmt.Sprintf("web_fetch to %s reaches a loopback or private address (%s)", u.Host, ask[0]),
 		"Fetch "+u.Redacted())
 }
@@ -109,6 +115,16 @@ func fetchInput(c tools.Call) (FetchIn, bool) {
 
 // callKey names one call across sessions: model call ids repeat between them.
 func callKey(a agent.Ref, id string) string { return fmt.Sprintf("%v/%s", a, id) }
+
+// exempt is Options.Exempt plus the exemptions of the fetch provider the
+// service would use, so the policy and the provider share one destination rule.
+func (s *Set) exempt() []netip.Prefix {
+	out := slices.Clone(s.opts.Exempt)
+	if src, ok := s.svc.(interface{ FetchExempt() []netip.Prefix }); ok {
+		out = append(out, src.FetchExempt()...)
+	}
+	return out
+}
 
 func (s *Set) record(id string, a approval) {
 	s.mu.Lock()

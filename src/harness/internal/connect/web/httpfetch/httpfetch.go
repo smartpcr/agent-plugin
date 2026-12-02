@@ -163,6 +163,12 @@ func (p *Provider) Check(context.Context, string) web.Availability {
 	return web.Availability{Usable: true, Provider: ProviderID}
 }
 
+var _ web.Exempter = (*Provider)(nil)
+
+// Exempt is the operator's allowDestinations ranges, which web_fetch's policy
+// does not ask about.
+func (p *Provider) Exempt() []netip.Prefix { return slices.Clone(p.policy.Allow) }
+
 // Fetch retrieves r.URL.
 func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResult, error) {
 	u, err := guard.CheckURL(r.URL)

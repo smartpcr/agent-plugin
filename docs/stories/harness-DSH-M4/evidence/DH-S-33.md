@@ -31,6 +31,8 @@ here. DH-S-33 is **not** `built` until they do and the open items below close.
 | Network denied refuses with `web/network-denied`, nothing sent | `webtools.TestWebFetchNetworkDenied` | pass |
 | Loopback or private destination asks on every call | `webtools.TestWebFetchPrivateAsksEveryCall`, `TestWebFetchPrivateRefusedSendsNothing` | pass |
 | Composed components offer `web_fetch` and refuse without a sandbox policy | `webtools.TestComponentsOfferWebFetch` | pass |
+| A refused Ask never authorizes a later call reusing its call id (DNS turned public) | `webtools.TestWebFetchRefusedCandidateNeverApproves` | pass |
+| `allowDestinations` reaches the composed policy: exempt skips the Ask, non-exempt private asks, metadata forbidden | `webtools.TestComposedExemptionsSkipTheAsk` | pass |
 | Off-switch withdraws a web-fetch permit in flight | `httpfetch.TestGatePermitsHonourTheOffSwitch` | pass |
 
 Command: `go -C src/harness test -race ./internal/connect/web/...`.

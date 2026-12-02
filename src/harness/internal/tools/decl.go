@@ -84,6 +84,9 @@ type Run struct {
 	// Approved is the subject of the Ask a person or a session grant approved
 	// for this call, nil when the call passed no Ask naming a valid subject.
 	Approved *Subject
+	// AskApproved is true when this execution's policy verdict was an Ask and a
+	// person or a session grant approved it; a body only runs after that.
+	AskApproved bool
 
 	scripts  *scriptSeat
 	disclose *discloseSeat

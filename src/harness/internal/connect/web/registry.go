@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -116,6 +117,20 @@ func (r *Registry) fetchProvider(route string) (FetchProvider, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return pick(r.fetch, r.cfg.FetchProvider, nil, route)
+}
+
+// FetchExempt is the exempted destinations of the fetch provider a fetch would
+// use (fetch selection does not depend on the route); nil when that provider
+// exempts none or no provider is selectable.
+func (r *Registry) FetchExempt() []netip.Prefix {
+	p, err := r.fetchProvider("")
+	if err != nil {
+		return nil
+	}
+	if e, ok := p.(Exempter); ok {
+		return e.Exempt()
+	}
+	return nil
 }
 
 // Check answers whether kind is usable on route.
