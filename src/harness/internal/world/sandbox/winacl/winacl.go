@@ -20,7 +20,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -199,8 +201,10 @@ func (j *Journal) Rows(ctx context.Context) ([]Grant, error) {
 // in intent (another start mid-grant, or a crash) refuses this start. When a
 // step fails, this attempt's changes are reverted newest first and their rows
 // removed; a row that cannot be reverted stays for cleanup and is named in the
-// error (sandbox/preparation-failed).
+// error (sandbox/preparation-failed). Rows of scratch and endpoint directories
+// deleted since are dropped first (prune).
 func (j *Journal) Apply(ctx context.Context, roots []Root) ([]Grant, error) {
+	j.prune(ctx)
 	var done []Grant
 	for _, r := range roots {
 		g, journalled, err := j.grant(ctx, r)
@@ -373,9 +377,13 @@ func (j *Journal) release(ctx context.Context, mine, g Grant) error {
 }
 
 // revoke removes g's grant from the directory it was made on; a directory
-// whose identity changed is not touched.
+// whose identity changed is not touched. A directory that no longer exists
+// holds no grant, so it counts as revoked and its row is dropped.
 func (j *Journal) revoke(g Grant, dropLabel bool) error {
 	id, err := j.acl.Identity(g.Path)
+	if gone(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -383,6 +391,34 @@ func (j *Journal) revoke(g Grant, dropLabel bool) error {
 		return fmt.Errorf("no longer the directory granted (identity %s, journalled %s)", id, g.Identity)
 	}
 	return j.acl.Revoke(g.Path, g.SID, g.Original, dropLabel)
+}
+
+// gone reports whether err says the directory does not exist. On Windows
+// ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND match fs.ErrNotExist.
+func gone(err error) bool { return err != nil && errors.Is(err, fs.ErrNotExist) }
+
+// prune drops the applied rows of short-lived directories (a session's
+// scratch, a process's tool endpoint) that have since been deleted, so the
+// journal does not grow by a row per session or process between cleanups.
+// It is best effort: a row it cannot drop stays for `dsh sandbox cleanup`.
+func (j *Journal) prune(ctx context.Context) {
+	rows, err := j.Rows(ctx)
+	if err != nil {
+		return
+	}
+	var stale, keep []Grant
+	for _, g := range rows {
+		if g.State == Applied && (g.Owner == OwnerScratch || g.Owner == OwnerEndpoint) {
+			if _, err := j.acl.Identity(g.Path); gone(err) {
+				stale = append(stale, g)
+				continue
+			}
+		}
+		keep = append(keep, g)
+	}
+	if len(stale) > 0 {
+		_, _, _ = j.undo(ctx, stale, keep)
+	}
 }
 
 // Report is what Cleanup did.
