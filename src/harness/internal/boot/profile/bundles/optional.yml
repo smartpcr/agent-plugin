@@ -84,6 +84,14 @@
   owner: A12
   reason: >-
     Preset child over team.board; mounted once the shipped presets layer lands.
+# workflow.engine (DH-D-PTC-2) runs a foreground workflow as one supervised,
+# sandboxed process; only the workflow tools (DH-D-PTC-4) use it, and no shipped
+# preset carries them yet.
+- name: workflow.engine
+  owner: A11
+  reason: >-
+    Serves the workflow tools only; mounted by a layer that turns workflows on
+    until the shipped presets layer carries them.
 # tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
 # question to the operator over human.question (C1's ui.interaction.questions);
 # the headless and acp bundles strip it from the shipped presets, and until the

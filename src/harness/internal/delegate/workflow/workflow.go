@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -29,6 +30,19 @@ const Name = "workflow.engine"
 
 // Key is the workflow service.
 var Key = cordis.NewServiceKey[Service](Name)
+
+// NarratedArgs is one narration line of a live run: a line the script wrote
+// to standard error, bounded in length. It is never stored in the log.
+type NarratedArgs struct {
+	Run   RunID
+	Owner agent.Ref
+	Line  string
+}
+
+// Narrated is the live narration event (UP-EVT-workflow/log), dispatched
+// through the owner session's scope. It carries a snapshot, never the run, so
+// an observer cannot cancel (DH-ADR-PTC-4).
+var Narrated = scope.NewEvent[NarratedArgs]("workflow.narrated")
 
 // RunID names one run.
 type RunID string

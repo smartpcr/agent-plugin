@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
@@ -33,7 +34,7 @@ const ViewsName = "session.views"
 // at its first fold, which a session's attach can reach before a preset child
 // mounts, so instructions.visible is registered here; context.instructions'
 // Ensure then finds it. The delegation ledger fold is registered here for the
-// same reason, and so is the teamBoard fold; subagent.manager's and team.board's Ensure find them. session.core is not given the registry as its Folder
+// same reason, and so are the teamBoard and workflow.runs folds; subagent.manager's, team.board's and workflow.engine's Ensure find them. session.core is not given the registry as its Folder
 // yet, so a read rebuilds the fold from the log and no checkpoint is stored.
 var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.None) error {
 	reg := views.New()
@@ -47,6 +48,9 @@ var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.N
 		return err
 	}
 	if _, err := views.Ensure(reg, team.BoardView()); err != nil {
+		return err
+	}
+	if _, err := views.Ensure(reg, workflow.RunsView()); err != nil {
 		return err
 	}
 	_, err := views.Key.Provide(ctx, reg)

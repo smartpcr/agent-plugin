@@ -14,7 +14,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 )
 
 // calls is the ordered record of what the stop ladder did.
@@ -585,5 +588,97 @@ func TestCloseWaitsForAdmittedStart(t *testing.T) {
 	}
 	if res := run.Result(); res.Stop != workflow.StopCancelled || res.Cause != engine.ErrUnload.Error() {
 		t.Fatalf("result %+v", res)
+	}
+}
+
+// TestPolicyNarrowingCancelsTheRun: a committed sandbox mode narrower than the
+// run's captured mode cancels it with policy-changed; a widening, the same mode
+// and another session's change do not reach it (DH-T-PTC-10).
+func TestPolicyNarrowingCancelsTheRun(t *testing.T) {
+	r := newRig(t)
+	r.tree.exitOnInterrupt = true
+	req := r.req()
+	req.Policy = sandboxtest.Policy(sandbox.WorkspaceWrite)
+	run, err := r.e.Start(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []sandbox.Mode{sandbox.DangerFullAccess, sandbox.WorkspaceWrite} {
+		if n := r.e.PolicyNarrowed(string(owner.Session), to); n != 0 {
+			t.Fatalf("a change to %s cancelled %d runs", to, n)
+		}
+	}
+	if n := r.e.PolicyNarrowed("s-other", sandbox.ReadOnly); n != 0 {
+		t.Fatalf("another session's change cancelled %d runs", n)
+	}
+	select {
+	case <-run.Done():
+		t.Fatalf("the run ended without a narrowing: %+v", run.Result())
+	default:
+	}
+	if n := r.e.PolicyNarrowed(string(owner.Session), sandbox.ReadOnly); n != 1 {
+		t.Fatalf("narrowing cancelled %d runs, want 1", n)
+	}
+	res := settled(t, run)
+	if res.Stop != workflow.StopCancelled || res.Cause != engine.ErrPolicyChanged.Error() {
+		t.Fatalf("result %+v", res)
+	}
+}
+
+func (l *fakeLog) Len() event.Offset {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return event.Offset(len(l.evs))
+}
+
+func (l *fakeLog) Read(_ context.Context, from event.Offset, limit int, _ ...session.ReadOption) ([]event.Event, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.evs[from:min(int(from)+limit, len(l.evs))]), nil
+}
+
+// TestCloseOnResumeEndsRunsLeftOpen: a log holding a run no engine holds (its
+// host ended during it) gets run-end interrupted; a run this engine still
+// holds is left alone.
+func TestCloseOnResumeEndsRunsLeftOpen(t *testing.T) {
+	r := newRig(t)
+	run, err := r.e.Start(context.Background(), r.req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.e.CloseOnResume(context.Background(), r.log); err != nil || len(got) != 0 {
+		t.Fatalf("closed a live run: %v %v", got, err)
+	}
+	crashed := &fakeLog{evs: r.log.events()}
+	fresh := newRig(t)
+	got, err := fresh.e.CloseOnResume(context.Background(), crashed)
+	if err != nil || len(got) != 1 || got[0] != run.Info().ID {
+		t.Fatalf("closed %v, %v", got, err)
+	}
+	var s workflow.Runs
+	for _, ev := range crashed.events() {
+		s, _ = workflow.ApplyRuns(s, ev)
+	}
+	row, _ := s.Run(run.Info().ID)
+	if row.State != workflow.StateSettled || row.Stop != workflow.StopInterrupted || len(s.Open()) != 0 {
+		t.Fatalf("row %+v", row)
+	}
+	if again, _ := fresh.e.CloseOnResume(context.Background(), crashed); len(again) != 0 {
+		t.Fatalf("closed twice: %v", again)
+	}
+	r.tree.exit(0)
+	settled(t, run)
+}
+
+// TestCommittedModeEventIsRead: only a valid committed sandbox/mode is a
+// policy change the component acts on.
+func TestCommittedModeEventIsRead(t *testing.T) {
+	if m, ok := engine.NarrowedMode(sandbox.ModeEventType, `{"mode":"read-only","by":"user"}`); !ok || m != sandbox.ReadOnly {
+		t.Fatalf("read-only: %q %v", m, ok)
+	}
+	for _, c := range [][2]string{{"tool/call", `{"mode":"read-only"}`}, {sandbox.ModeEventType, `{"mode":"bogus"}`}, {sandbox.ModeEventType, `{`}} {
+		if _, ok := engine.NarrowedMode(c[0], c[1]); ok {
+			t.Fatalf("%v read as a mode change", c)
+		}
 	}
 }

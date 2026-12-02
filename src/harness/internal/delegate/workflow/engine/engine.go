@@ -27,6 +27,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // The workflow variables of the script environment (ptc-workflow.md sec. 6.1).
@@ -333,6 +334,31 @@ func (e *Engine) Cancel(_ context.Context, by agent.Ref, id workflow.RunID, caus
 	}
 	r.Cancel(cause)
 	return nil
+}
+
+// ErrPolicyChanged is the cause of a run whose session's sandbox policy
+// narrowed while it ran (DH-ADR-PTC-6).
+var ErrPolicyChanged = errors.New("policy-changed: the session's sandbox mode narrowed during the run")
+
+// PolicyNarrowed cancels with ErrPolicyChanged every live run of session whose
+// captured sandbox mode is wider than to; a widening, or the same mode, reaches
+// no running process. It returns how many runs it cancelled.
+func (e *Engine) PolicyNarrowed(session string, to sandbox.Mode) int {
+	e.mu.Lock()
+	var hit []*run
+	for _, r := range e.runs {
+		if string(r.req.Owner.Session) != session || r.req.Policy.IsZero() {
+			continue
+		}
+		if r.req.Policy.Mode().Wider(to) {
+			hit = append(hit, r)
+		}
+	}
+	e.mu.Unlock()
+	for _, r := range hit {
+		r.Cancel(ErrPolicyChanged)
+	}
+	return len(hit)
 }
 
 // ErrUnload is the cause of the runs the engine stops when it unloads.
