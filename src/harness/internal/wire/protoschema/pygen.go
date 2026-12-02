@@ -311,7 +311,8 @@ Every message is a frozen dataclass with snake-case fields. from_wire checks the
 required fields, the types, the ranges and the closed sets of a decoded JSON
 object and raises ProtocolError naming the path; a field it does not know is
 ignored, so the host can add fields without a new protocol version. to_wire
-returns the camel-case object the host reads, without the fields that are None.
+returns the camel-case object the host reads, without the optional fields that are
+None; a required field is always written, so a required null stays null.
 """
 
 from __future__ import annotations
@@ -374,7 +375,7 @@ class _Message:
         out: dict[str, Any] = {}
         for f in self._SPEC:
             v = getattr(self, f.name)
-            if v is not None:
+            if v is not None or f.required:
                 out[f.wire] = _encode(v)
         return out
 

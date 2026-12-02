@@ -46,6 +46,14 @@ class WireTest(unittest.TestCase):
         p = wire.SessionPromptParams(session_id="s1", content=[wire.ContentBlock(type="text", text="hi")])
         self.assertEqual(p.to_wire(), {"sessionId": "s1", "content": [{"type": "text", "text": "hi"}]})
 
+    def test_required_null_survives_round_trip(self):
+        event = {"seq": 1, "time": "t", "type": "message", "version": 1, "ignorable": False, "data": None}
+        self.assertEqual(wire.Event.from_wire(event).to_wire(), event)
+        call = {"interactionId": "i", "sessionId": "s", "rootSessionId": "s", "callId": "c", "name": "t", "arguments": None}
+        got = wire.ToolCallParams.from_wire({k: v for k, v in call.items()})
+        self.assertIn("arguments", got.to_wire())
+        self.assertIsNone(got.to_wire()["arguments"])
+
     def test_unknown_field_is_ignored(self):
         got = wire.Implementation.from_wire({"name": "dsh", "version": "1", "later": {"x": 1}})
         self.assertEqual(got, wire.Implementation(name="dsh", version="1"))

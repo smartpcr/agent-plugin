@@ -14,16 +14,23 @@ from .errors import (
     TransportClosedError,
     VersionMismatchError,
 )
+from .client import Harness, RunResult, Session
+from .runtime import runtime_path, verify_runtime
 from .wire import ERROR_CODES, PROTOCOL_VERSION
 
 __all__ = [
     "ERROR_CODES",
     "PROTOCOL_VERSION",
+    "Harness",
     "HarnessError",
     "ProtocolError",
     "RpcError",
+    "RunResult",
     "RuntimeNotFoundError",
+    "Session",
     "SlowConsumerError",
     "TransportClosedError",
     "VersionMismatchError",
+    "runtime_path",
+    "verify_runtime",
 ]

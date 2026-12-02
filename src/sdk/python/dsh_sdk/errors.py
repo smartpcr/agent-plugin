@@ -42,6 +42,15 @@ class RpcError(HarnessError):
         self.message = message
         self.data = data
 
+    @classmethod
+    def from_wire(cls, err: Any) -> "RpcError":
+        """Reads a JSON-RPC error object; data.code carries the reason."""
+        if not isinstance(err, dict):
+            return cls(-32603, f"malformed error object {err!r}")
+        data = err.get("data")
+        reason = data.get("code", "") if isinstance(data, dict) else ""
+        return cls(int(err.get("code", -32603)), str(err.get("message", "")), str(reason or ""), data)
+
 
 class VersionMismatchError(HarnessError):
     """The host speaks another protocol version, or the bundled binary reports
