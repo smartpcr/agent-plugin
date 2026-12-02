@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 )
 
@@ -33,6 +35,15 @@ func TestStopReasonMapping(t *testing.T) {
 		got, err := stopReason(c.r)
 		if err != nil || got != c.want {
 			t.Errorf("%s: stopReason = %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+	failed := event.Reason{Kind: event.ReasonError, Failure: &vocab.Failure{Code: vocab.CodeAuth, Class: vocab.Permanent, Message: "bad key"}}
+	for _, c := range []struct {
+		r    event.Reason
+		code string
+	}{{failed, "llm/auth"}, {event.Reason{Kind: event.ReasonError}, string(CodeTurnFailed)}} {
+		if _, err := stopReason(c.r); herr.Kind(err) != herr.Reason(c.code) {
+			t.Errorf("%+v: stopReason error %v; want reason %s", c.r, err, c.code)
 		}
 	}
 	for _, kind := range []string{event.ReasonError, "mystery"} {

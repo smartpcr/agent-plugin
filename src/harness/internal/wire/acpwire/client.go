@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -56,7 +57,21 @@ func (c *Client) Initialize(ctx context.Context) (Initialized, error) {
 
 // NewSession opens a session in cwd with no MCP servers.
 func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
-	r, err := c.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	return c.NewSessionWith(ctx, cwd, nil)
+}
+
+// NewSessionWith opens a session in cwd with the stdio MCP servers servers.
+func (c *Client) NewSessionWith(ctx context.Context, cwd string, servers []MCPServer) (string, error) {
+	list := make([]acp.McpServer, 0, len(servers))
+	for _, s := range servers {
+		env := make([]acp.EnvVariable, 0, len(s.Env))
+		for _, kv := range s.Env {
+			k, v, _ := strings.Cut(kv, "=")
+			env = append(env, acp.EnvVariable{Name: k, Value: v})
+		}
+		list = append(list, acp.McpServer{Stdio: &acp.McpServerStdio{Name: s.Name, Command: s.Command, Args: append([]string{}, s.Args...), Env: env}})
+	}
+	r, err := c.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: list})
 	return string(r.SessionId), err
 }
 

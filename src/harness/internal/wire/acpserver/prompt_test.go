@@ -271,6 +271,25 @@ func TestSessionCancelDiscardsParkedInput(t *testing.T) {
 	}
 }
 
+// A turn that ends in error fails the prompt with a JSON-RPC error whose
+// data.code is the failure's own code (sdk-acp-typert.md §6.2): a model that
+// refuses the key fails it with -32000 and llm/auth, never end_turn.
+func TestFailedTurnIsAnErrorWithDataCode(t *testing.T) {
+	root, reg, _ := newRegistry(t, fakemodel.Status(401))
+	c := dial(t, must(acpserver.New(acpserver.Options{Owner: root, Agents: reg})), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must(c.Initialize(ctx))
+	id := must(c.NewSession(ctx, t.TempDir()))
+	stop, err := c.Prompt(ctx, id, "hello")
+	if err == nil {
+		t.Fatalf("prompt = %q, nil; want an error", stop)
+	}
+	if code, data := acpwire.Code(err), acpwire.DataCode(err); code != acpwire.CodeApplication || data != string(vocab.CodeAuth) {
+		t.Fatalf("prompt error = %v (code %d, data.code %q); want -32000 with %s", err, code, data, vocab.CodeAuth)
+	}
+}
+
 // trackedReader counts the reads of a closable transport still in flight.
 type trackedReader struct {
 	r       *io.PipeReader

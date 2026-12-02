@@ -8,8 +8,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 )
+
+// CodeTurnFailed is the data.code of a prompt whose turn ended in error with no
+// failure of its own recorded.
+const CodeTurnFailed herr.Reason = "acp/turn-failed"
 
 // forwardPage bounds one read of the log by a forwarder.
 const forwardPage = 256
@@ -167,7 +172,12 @@ func stopReason(r event.Reason) (acpwire.StopReason, error) {
 	case event.ReasonBlocked, event.ReasonInterrupted:
 		return acpwire.EndTurn, nil
 	case event.ReasonError:
-		return "", fmt.Errorf("acpserver: the turn ended %s", r.Kind)
+		// A JSON-RPC error with data.code: the failure's own code, or ours when the
+		// turn recorded none (sdk-acp-typert.md §6.2 stop reasons).
+		if r.Failure != nil && herr.Reason(r.Failure.Code).Valid() {
+			return "", herr.New(herr.Reason(r.Failure.Code), "acpserver: the turn failed: "+r.Failure.Message)
+		}
+		return "", herr.New(CodeTurnFailed, "acpserver: the turn failed")
 	}
 	return "", fmt.Errorf("acpserver: the turn ended with the unknown reason %q", r.Kind)
 }

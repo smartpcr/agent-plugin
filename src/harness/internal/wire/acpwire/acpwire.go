@@ -41,6 +41,15 @@ const CodeMethodNotFound = -32601
 // CodeResourceNotFound is ACP's code for an unknown session.
 const CodeResourceNotFound = -32002
 
+// reasoned is an error naming its owner's "<domain>/<reason>" (herr.Error).
+type reasoned interface {
+	error
+	Reason() string
+}
+
+// CodeApplication is the code of every application failure; data.code names it.
+const CodeApplication = -32000
+
 // Session is one entry of session/list.
 type Session struct {
 	ID, Cwd, Title string
@@ -98,15 +107,45 @@ type Update struct {
 // it streams, in order, before returning the stop reason; Cancel ends the
 // session's prompt in flight with Cancelled.
 type Agent interface {
-	NewSession(ctx context.Context, cwd string) (string, error)
+	// NewSession opens a session in cwd whose agent has the client's MCP servers
+	// mounted, all connected before the session is published, or none.
+	NewSession(ctx context.Context, cwd string, mcp []MCPServer) (string, error)
 	// ListSessions is one page of sessions, those in cwd when cwd is not "", from
 	// cursor ("" for the first); next is "" on the last page.
 	ListSessions(ctx context.Context, cwd, cursor string) (list []Session, next string, err error)
-	ResumeSession(ctx context.Context, id, cwd string) error
+	ResumeSession(ctx context.Context, id, cwd string, mcp []MCPServer) error
 	Prompt(ctx context.Context, id, text string, emit func(Update) error) (StopReason, error)
 	Cancel(ctx context.Context, id string) error
 	CloseSession(ctx context.Context, id string) error
 	Status(ctx context.Context, id string) (SessionStatus, error)
+}
+
+// MCPServer is one client MCP server of session/new or session/resume. Only the
+// stdio transport is taken (the one every ACP agent must support); http, sse and
+// acp servers are refused with invalid params.
+type MCPServer struct {
+	Name string
+	// Command is the absolute path of the server's program; Args its arguments.
+	Command string
+	Args    []string
+	// Env is the server's added environment, NAME=value.
+	Env []string
+}
+
+// mcpServers converts the mcpServers of a request, refusing a non-stdio one.
+func mcpServers(list []acp.McpServer) ([]MCPServer, error) {
+	out := make([]MCPServer, 0, len(list))
+	for i, m := range list {
+		if m.Stdio == nil {
+			return nil, acp.NewInvalidParams(map[string]string{"mcpServers": fmt.Sprintf("server %d: only stdio MCP servers are supported", i)})
+		}
+		s := MCPServer{Name: m.Stdio.Name, Command: m.Stdio.Command, Args: m.Stdio.Args}
+		for _, e := range m.Stdio.Env {
+			s.Env = append(s.Env, e.Name+"="+e.Value)
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 // Info names the agent in initialize.
@@ -248,10 +287,14 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 		return acp.NewSessionResponse{}, err
 	}
 	defer leave()
-	if err := unsupported(len(p.McpServers) > 0, len(p.AdditionalDirectories) > 0, len(p.ConfigOptions) > 0, p.SystemPrompt != nil); err != nil {
+	if err := unsupported(len(p.AdditionalDirectories) > 0, len(p.ConfigOptions) > 0, p.SystemPrompt != nil); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	id, err := s.a.NewSession(ctx, p.Cwd)
+	servers, err := mcpServers(p.McpServers)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
+	id, err := s.a.NewSession(ctx, p.Cwd, servers)
 	if err != nil {
 		return acp.NewSessionResponse{}, toACP(err)
 	}
@@ -259,14 +302,14 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 }
 
 // unsupported refuses a session/new or session/resume that asks for what dsh
-// does not take from a client yet, client MCP servers, additional directories,
-// initial config options or a system prompt, rather than dropping it unseen.
-func unsupported(mcp, dirs, config, system bool) error {
+// does not take from a client yet, additional directories, initial config options
+// or a system prompt, rather than dropping it unseen.
+func unsupported(dirs, config, system bool) error {
 	refused := map[string]string{}
 	for _, f := range []struct {
 		set  bool
 		name string
-	}{{mcp, "mcpServers"}, {dirs, "additionalDirectories"}, {config, "configOptions"}, {system, "systemPrompt"}} {
+	}{{dirs, "additionalDirectories"}, {config, "configOptions"}, {system, "systemPrompt"}} {
 		if f.set {
 			refused[f.name] = "not supported by dsh's ACP agent"
 		}
@@ -315,10 +358,14 @@ func (s *server) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) 
 		return acp.ResumeSessionResponse{}, err
 	}
 	defer leave()
-	if err := unsupported(len(p.McpServers) > 0, len(p.AdditionalDirectories) > 0, len(p.ConfigOptions) > 0, false); err != nil {
+	if err := unsupported(len(p.AdditionalDirectories) > 0, len(p.ConfigOptions) > 0, false); err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
-	return acp.ResumeSessionResponse{}, toACP(s.a.ResumeSession(ctx, string(p.SessionId), p.Cwd))
+	servers, err := mcpServers(p.McpServers)
+	if err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
+	return acp.ResumeSessionResponse{}, toACP(s.a.ResumeSession(ctx, string(p.SessionId), p.Cwd, servers))
 }
 
 func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
@@ -466,6 +513,11 @@ func toACP(err error) error {
 	case errors.Is(err, ErrInvalidParams):
 		return acp.NewInvalidParams(map[string]string{"error": err.Error()})
 	}
+	// An application failure is -32000, told apart by data.code: the owner's
+	// "<domain>/<reason>" (sdk-acp-typert.md §6.2 errors table), never its text.
+	if r, ok := errors.AsType[reasoned](err); ok && r.Reason() != "" {
+		return acp.NewRequestError(CodeApplication, err.Error(), map[string]string{"code": r.Reason()})
+	}
 	return acp.NewInternalError(map[string]string{"error": err.Error()})
 }
 
@@ -476,6 +528,22 @@ func Code(err error) int {
 		return re.Code
 	}
 	return 0
+}
+
+// DataCode is the data.code of err, a request error from the peer: the
+// owner's reason of an application failure; "" when it has none.
+func DataCode(err error) string {
+	re, ok := errors.AsType[*acp.RequestError](err)
+	if !ok || len(re.Data) == 0 {
+		return ""
+	}
+	var d struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(re.Data, &d) != nil {
+		return ""
+	}
+	return d.Code
 }
 
 // metaString reads key from m as a string, "" when absent.

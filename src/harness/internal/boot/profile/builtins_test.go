@@ -1055,7 +1055,7 @@ func TestSDKMinimalComposesTheMinimalPreset(t *testing.T) {
 	if err := json.Unmarshal(byID["agent.presets"].Config, &presets); err != nil || presets.Default != "minimal" {
 		t.Errorf("agent.presets default = %q (%v), want minimal", presets.Default, err)
 	}
-	for _, id := range []string{"storage.attachments", "terminal.service"} {
+	for _, id := range []string{"storage.attachments", "terminal.service", "sandbox.local"} {
 		if e, ok := byID[id]; !ok || e.Disabled {
 			t.Errorf("%s is not mounted (read_image and the persistent shell need it)", id)
 		}

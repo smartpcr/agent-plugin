@@ -14,6 +14,7 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -43,6 +44,9 @@ type Options struct {
 	// PageSize is the most sessions one session/list page holds; 0 is the
 	// query's default limit.
 	PageSize int
+	// MCPWait bounds how long session/new and session/resume wait for the
+	// client's MCP servers to connect; 0 is DefaultMCPWait.
+	MCPWait time.Duration
 }
 
 // Server answers ACP clients; each connection's sessions are its own.
@@ -145,13 +149,14 @@ func (s *Server) file(id, cwd string, h agent.Handle) {
 	s.mu.Unlock()
 }
 
-// NewSession creates an agent for a new session in cwd, an absolute path.
-func (s *Server) NewSession(_ context.Context, cwd string) (string, error) {
+// NewSession creates an agent for a new session in cwd, an absolute path, with
+// the client's MCP servers mounted in its scope (mount).
+func (s *Server) NewSession(_ context.Context, cwd string, mcp []acpwire.MCPServer) (string, error) {
 	if !filepath.IsAbs(cwd) {
 		return "", fmt.Errorf("%w: cwd %q is not absolute", acpwire.ErrInvalidParams, cwd)
 	}
 	id := newID()
-	h, err := s.o.Agents.Create(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset, Cwd: cwd})
+	h, err := s.o.Agents.Create(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset, Cwd: cwd, Setup: s.mount(mcp)})
 	if err != nil {
 		return "", err
 	}
@@ -184,15 +189,20 @@ func (s *Server) ListSessions(ctx context.Context, cwd, cursor string) ([]acpwir
 }
 
 // ResumeSession is idempotent for an open session; a closed or stored one is
-// resumed from the store.
-func (s *Server) ResumeSession(_ context.Context, id, cwd string) error {
+// resumed from the store, with the client's MCP servers mounted as NewSession
+// mounts them. An open session keeps the servers it has: asking for others is
+// invalid params.
+func (s *Server) ResumeSession(_ context.Context, id, cwd string, mcp []acpwire.MCPServer) error {
 	if !filepath.IsAbs(cwd) {
 		return fmt.Errorf("%w: cwd %q is not absolute", acpwire.ErrInvalidParams, cwd)
 	}
 	if _, err := s.open(id); err == nil {
+		if len(mcp) > 0 {
+			return fmt.Errorf("%w: session %s is open; its MCP servers cannot change", acpwire.ErrInvalidParams, id)
+		}
 		return nil
 	}
-	h, err := s.o.Agents.Resume(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset})
+	h, err := s.o.Agents.Resume(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset, Setup: s.mount(mcp)})
 	if err != nil {
 		return err
 	}

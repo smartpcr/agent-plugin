@@ -2,8 +2,9 @@
 # DH-D-BUNDLE-8); sdk-minimal stacks core, minimal and sdk. It adds the minimal
 # declaration (agentpreset/presets/minimal.yml, kept equal by a test), makes it
 # the registry's default, and mounts what its children need on the kernel-only
-# host plane: the attachment store read_image reads through and the terminal host
-# of the persistent shell. The sandbox mode stays workspace-write: a disposable
+# host plane: the attachment store read_image reads through, and the terminal host
+# and local sandbox service of the persistent shell (base, which also mounts
+# sandbox.local, is not in this stack). The sandbox mode stays workspace-write: a disposable
 # container opts into danger-full-access through DSH_PERMISSION_MODE or the SDK's
 # per-session mode. No vendor log row.
 - insert:
@@ -11,6 +12,8 @@
       name: storage.attachments
     - id: terminal.service
       name: terminal.service
+    - id: sandbox.local
+      name: sandbox.local
     - id: preset.minimal
       name: agent.preset
       config:

@@ -74,8 +74,11 @@ func newRegistryOn(t *testing.T, st store.Store, turns ...fakemodel.Turn) (*cord
 		must(0, must(root.Use(c, cordis.None{})).Wait())
 	}
 	var tsvc tools.Service
-	must(0, must(root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
-		tsvc, err = tools.Key.Get(c)
+	var table scope.Table
+	must(0, must(root.Inject([]string{tools.Key.Name(), scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		if tsvc, err = tools.Key.Get(c); err == nil {
+			table, err = scope.TableKey.Get(c)
+		}
 		return err
 	})).Wait())
 	svc := session.NewService(root, st, session.Config{})
@@ -86,7 +89,7 @@ func newRegistryOn(t *testing.T, st store.Store, turns ...fakemodel.Turn) (*cord
 	var drvCtx *cordis.Context
 	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
 	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: drvCtx, Sessions: svc, Scopes: scope.NewTable(root), Models: rt, Tools: tsvc, Prompt: stubPrompt{},
+		Context: drvCtx, Sessions: svc, Scopes: table, Models: rt, Tools: tsvc, Prompt: stubPrompt{},
 		Defaults: fixedModel{},
 	}))
 	must(reg.SetFactory(root, f))
