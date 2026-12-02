@@ -197,7 +197,7 @@ type Service interface {
 | Result | Text blocks in order; an image as an attachment when the step's model accepts images, otherwise a diagnostic line; an embedded text resource as attributed text; audio and other binary as a diagnostic line; a resource link as name and URI. The result's `meta.external` names the server |
 | Failure | `Error: <message>` with one code: `mcp/tool-error` (the server said so), `mcp/connection-closed` (sent, **outcome unknown**: the text tells the model to verify before retrying), `mcp/server-unavailable` (not sent, safe to retry later), `mcp/invalid-result`, `mcp/request-failed`, `mcp/authorization-required` with the reason. A deadline is the pipeline's `tools/timeout` |
 
-**Status** is a closed set: `connecting`, `connected{tools, skipped, revision, confinement}`, `reconnecting{attempt, next}`, `waiting-credentials{ref}`, `waiting-authorization{reason}`, `disabled`, `unavailable{reason}` (the program was not found, or no sandbox backend can run it), `closed` (the reconnect budget ran out), `failed{stage, message}` and `stopping-unconfirmed`.
+**Status** is a closed set: `connecting`, `connected{tools, skipped, revision, confinement}`, `reconnecting{attempt, next}`, `waiting-credentials{ref}`, `waiting-authorization{reason}`, `disabled`, `unavailable{reason}` (the program was not found, or no sandbox backend can run it), `closed` (the entry was stopped or removed), `failed{stage, message}` (a start failed, or the reconnect budget ran out: stage `restart`) and `stopping-unconfirmed`.
 
 **Events.**
 
@@ -284,7 +284,7 @@ type Service interface {
 |---|---|---|
 | A server fails to start or to list | Status `failed`, `unavailable` or `waiting-*`; nothing is registered; siblings and the host start. The reconnect budget applies to a failed negotiation | The child tree is stopped by the starter |
 | A server dies or the connection drops during a call | The call fails as `mcp/connection-closed`; calls not yet sent fail as `mcp/server-unavailable`. The generation stays registered while the supervisor reconnects with doubling delays | **Uncertain:** whether the cut-off call took effect. Nothing is replayed |
-| The reconnect budget is exhausted | The generation and the instructions section are removed as a set, the status is `closed`, and the next request header records the smaller tool list. `Restart` starts a fresh budget | Nothing further |
+| The reconnect budget is exhausted | The generation and the instructions section are removed as a set, the status is `failed{stage: restart}` (operator decision mcp-budget-state), and the next request header records the smaller tool list. `Restart` starts a fresh budget | Nothing further |
 | An entry changes, or `Restart` is called | The old generation is marked suspended (calls fail as not sent), the old connection is closed and confirmed, the new one starts, and one swap replaces the set | No window in which the tools are absent; the two processes never overlap |
 | A close cannot be confirmed | Status `stopping-unconfirmed`; replacement is refused; the process handle stays registered and the next `Restart` or unload retries the stop ladder | **Uncertain:** a surviving process is named in the status until it is gone |
 | A listing fails, or a name conflicts with another tool | The previous generation is kept; a conflict also closes the connection and applies the reconnect policy | The attempted set is rolled back whole |

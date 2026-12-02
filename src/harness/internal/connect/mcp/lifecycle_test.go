@@ -15,18 +15,38 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // A replacement generation is all or nothing: a tool set the registry refuses
 // (here a name collision) leaves the previous generation published, the failure
 // readable through Err, and a later Sync retries the same generation. Every
-// registry change during the swaps shows the server's tools whole: no change
-// observes the old set withdrawn before the new one is in (DH-ADR-CONNECT-4).
+// registry change, from the first publication on, shows the server's tools
+// whole and assembles the instructions of exactly the generation in the view:
+// no change observes tools without their instructions (DH-ADR-CONNECT-4).
 func TestBridgeReplacementIsAtomic(t *testing.T) {
-	root, svc := newService(t)
+	root, svc, ps := promptEnv(t)
+	if _, err := approval.Key.Provide(root, approval.New(approval.Config{Registry: &approver{}})); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var gaps []string
+	changes := 0
+	if _, err := tools.Changed.On(root, func(*cordis.Context, tools.ChangedArgs) error {
+		mu.Lock()
+		defer mu.Unlock()
+		changes++
+		if gap := consistent(svc, ps); gap != "" {
+			gaps = append(gaps, gap)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	srv := stubmcp.New(stubmcp.Options{})
 	f := fleet.New(fleet.Options{Version: "test"})
 	ctx := context.Background()
@@ -35,29 +55,12 @@ func TestBridgeReplacementIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Close(context.Background()) })
-	b, err := mcp.New(mcp.Options{Fleet: f, Tools: svc, Scope: root, DeferAbove: -1})
+	b, err := mcp.New(mcp.Options{Fleet: f, Tools: svc, Scope: root, Prompt: ps, DeferAbove: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.Close)
 	eventually(t, "the bootstrap", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__stub__echo") })
-
-	var mu sync.Mutex
-	var gaps [][]string
-	changes := 0
-	if _, err := tools.Changed.On(root, func(*cordis.Context, tools.ChangedArgs) error {
-		mu.Lock()
-		changes++
-		mu.Unlock()
-		if full, _ := declared(t, svc); !slices.Contains(full, "mcp__stub__echo") {
-			mu.Lock()
-			gaps = append(gaps, full)
-			mu.Unlock()
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	squat, err := svc.Register(root, tools.Dynamic(tools.DynamicSpec{
 		Name: "mcp__stub__late", Description: "Holds the name.", Origin: "test", Schema: json.RawMessage(`{"type":"object"}`),
@@ -91,12 +94,35 @@ func TestBridgeReplacementIsAtomic(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if changes < 3 {
-		t.Fatalf("%d registry changes; the squat, its removal and the swap each notify", changes)
+	if changes < 4 {
+		t.Fatalf("%d registry changes; the publication, the squat, its removal and the swap each notify", changes)
 	}
 	if len(gaps) > 0 {
-		t.Fatalf("changes observed the server's tools withdrawn mid-swap: %v", gaps)
+		t.Fatalf("changes observed a torn generation: %v", gaps)
 	}
+}
+
+// consistent resolves a view and assembles the prompt over it: the stub's
+// tools must be there, and with them its instructions.
+func consistent(svc tools.Service, ps *prompt.Service) string {
+	v, err := svc.Resolve(context.Background(), tools.Target{Agent: ag})
+	if err != nil {
+		return err.Error()
+	}
+	defer v.Release()
+	if _, ok := v.Lookup("mcp__stub__echo"); !ok {
+		return "echo withdrawn"
+	}
+	a, err := ps.Assemble(context.Background(), prompt.Input{View: v})
+	if err != nil {
+		return err.Error()
+	}
+	for _, s := range a.Sections {
+		if s.Name == mcp.SectionName("stub") && strings.Contains(s.Text, stubmcp.Instructions) {
+			return ""
+		}
+	}
+	return "tools without their instructions"
 }
 
 // DH-ADR-CONNECT-3: while a crashed server waits for its restart, its last

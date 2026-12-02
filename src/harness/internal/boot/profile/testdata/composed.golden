@@ -253,6 +253,10 @@
     "name": "session.title"
   },
   {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
+  },
+  {
     "id": "mcp.fleet",
     "name": "mcp.fleet"
   },
@@ -539,6 +543,10 @@
     "name": "session.title"
   },
   {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
+  },
+  {
     "id": "mcp.fleet",
     "name": "mcp.fleet"
   },
@@ -659,6 +667,10 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
   },
   {
     "id": "mcp.fleet",
@@ -901,6 +913,10 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
   },
   {
     "id": "mcp.fleet",

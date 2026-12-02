@@ -39,6 +39,7 @@ const (
 	AccountNotices         Kind = "account-notices"
 	Translation            Kind = "translation"
 	SpeechAudio            Kind = "speech-audio"
+	MCP                    Kind = "mcp"
 )
 
 // EnvOff is the environment variable that sets the off-switch when non-empty.
@@ -79,6 +80,7 @@ var table = []Info{
 	{AccountNotices, "Polling the vendor account for notices, and the notice reports (A17)"},
 	{Translation, "One paragraph of model reasoning and two language codes to a translation endpoint (X6)"},
 	{SpeechAudio, "One recording to the remote speech provider the user configured (X4)"},
+	{MCP, "Tool calls, resource reads and prompt requests to an HTTP MCP server the user configured (C130)"},
 }
 
 // Kinds returns every kind, in table order.

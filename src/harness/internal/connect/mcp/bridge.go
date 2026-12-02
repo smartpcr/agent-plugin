@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
@@ -54,6 +56,9 @@ type Options struct {
 	Prompt *prompt.Service
 	// MaxInstructionBytes: 0 is DefaultMaxInstructionBytes.
 	MaxInstructionBytes int
+	// Commands, when set, receives a server's prompt templates as owner-only
+	// commands, replaced and removed with its generation (DH-D-CONNECT-10).
+	Commands *command.Registry
 }
 
 // Bridge keeps one registered tool set per connected fleet entry. A set is a
@@ -74,19 +79,27 @@ type Bridge struct {
 	regMu sync.Mutex
 	regs  map[string]*generation
 	errs  map[string]error
+	// texts binds each published declaration to its generation's instructions,
+	// so a prompt shows the instructions of the tools its step view holds.
+	texts sync.Map // *tools.Declaration -> string
 }
 
 // generation is what one server publishes: its tool set, replaced whole through
-// tools.Replacer, and one instructions section whose text swaps with the set.
+// tools.Replacer, and one instructions section. The section reads the text
+// bound to the server's declarations in the assembling step's view, so tools
+// and instructions come from the same generation; loose is the text of a
+// generation with no tools, which has no declaration to bind it to.
 type generation struct {
 	gen     int
 	ds      []*tools.Declaration
+	prev    []*tools.Declaration // the replaced set, whose texts views may still read
 	h       *cordis.EffectHandle // owns ds; nil when ds is empty
 	section *cordis.EffectHandle
-	text    atomic.Pointer[string]
+	cmds    []*cordis.EffectHandle // the server's prompt commands
+	loose   atomic.Pointer[string]
 }
 
-func (g *generation) dispose() {
+func (b *Bridge) dispose(g *generation) {
 	if g.h != nil {
 		g.h.Dispose()
 		g.h = nil
@@ -95,6 +108,45 @@ func (g *generation) dispose() {
 		g.section.Dispose()
 		g.section = nil
 	}
+	disposeAll(g.cmds)
+	g.cmds = nil
+	b.unbind(g.prev, nil)
+	b.unbind(g.ds, nil)
+}
+
+// bind ties ds to text before ds is visible; unbind drops ds's bindings except
+// those of keep.
+func (b *Bridge) bind(ds []*tools.Declaration, text string) {
+	for _, d := range ds {
+		b.texts.Store(d, text)
+	}
+}
+
+func (b *Bridge) unbind(ds, keep []*tools.Declaration) {
+	for _, d := range ds {
+		if !slices.Contains(keep, d) {
+			b.texts.Delete(d)
+		}
+	}
+}
+
+// instructions is the text of server's generation in the view: the one bound
+// to its declarations there, else the loose text of a tool-less generation.
+func (b *Bridge) instructions(server string, g *generation, in prompt.Input) string {
+	if in.View != nil {
+		for _, d := range in.View.Tools() {
+			if d.Origin() != originPrefix+server {
+				continue
+			}
+			if t, ok := b.texts.Load(d); ok {
+				return t.(string)
+			}
+		}
+	}
+	if t := g.loose.Load(); t != nil {
+		return *t
+	}
+	return ""
 }
 
 // New starts a bridge over o.Fleet; entries already in the fleet are queued at
@@ -192,7 +244,7 @@ func (b *Bridge) sync(name string) error {
 		return nil
 	case !ok || st.State != fleet.Connected:
 		if cur != nil {
-			cur.dispose()
+			b.dispose(cur)
 			delete(b.regs, name)
 		}
 		return nil
@@ -204,30 +256,54 @@ func (b *Bridge) sync(name string) error {
 	if g == nil {
 		g = &generation{gen: -1}
 	}
-	h, err := b.swap(g, ds)
-	if err != nil {
-		// The previous generation, tools and instructions, is untouched.
-		return errors.Join(warn, err)
-	}
-	old := g.h
-	g.gen, g.ds, g.h = st.Generation, ds, h
-	g.text.Store(&text)
-	b.regs[name] = g
-	if old != nil {
-		// Replaced: its handle no longer owns any name in the layer.
-		old.Dispose()
-	}
+	// The section comes first: it shows only text bound to declarations a view
+	// holds, so it is inert until the swap, and its refusal changes nothing and
+	// leaves the generation unpublished for the next Sync to retry.
 	if text != "" && g.section == nil && b.o.Prompt != nil {
 		sh, err := b.o.Prompt.Section(b.o.Scope, prompt.Section{
 			Name: SectionName(name), Order: prompt.OrderMCPInstructions, Literal: true,
-			Func: func(prompt.Input) (string, error) { return *g.text.Load(), nil },
+			Func: func(in prompt.Input) (string, error) { return b.instructions(name, g, in), nil },
 		})
 		if err != nil {
 			return errors.Join(warn, fmt.Errorf("mcp: %s: instructions section: %w", name, err))
 		}
 		g.section = sh
 	}
-	return warn
+	b.bind(ds, text)
+	h, err := b.swap(g, ds)
+	if err != nil {
+		// The previous generation, tools and instructions, is untouched.
+		b.unbind(ds, nil)
+		if cur == nil {
+			b.dispose(g)
+		}
+		return errors.Join(warn, err)
+	}
+	old := g.h
+	b.unbind(g.prev, g.ds)
+	g.gen, g.prev, g.ds, g.h = st.Generation, g.ds, ds, h
+	loose := ""
+	if len(ds) == 0 {
+		loose = text
+	}
+	g.loose.Store(&loose)
+	b.regs[name] = g
+	if old != nil {
+		// Replaced: its handle no longer owns any name in the layer.
+		old.Dispose()
+	}
+	// A command name the new generation keeps is rebound before the old
+	// handle is disposed, and that disposal leaves the new binding alone.
+	cmds, cwarn := b.commands(name)
+	disposeAll(g.cmds)
+	g.cmds = cmds
+	return errors.Join(warn, cwarn)
+}
+
+func disposeAll(hs []*cordis.EffectHandle) {
+	for _, h := range hs {
+		h.Dispose()
+	}
 }
 
 // swap files ds in place of g's set in one registry commit. An empty ds files
@@ -337,7 +413,7 @@ func (b *Bridge) Close() {
 	b.regMu.Lock()
 	defer b.regMu.Unlock()
 	for n, g := range b.regs {
-		g.dispose()
+		b.dispose(g)
 		delete(b.regs, n)
 	}
 	b.decide.Dispose()

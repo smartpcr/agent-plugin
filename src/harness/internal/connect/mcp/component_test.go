@@ -11,7 +11,10 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 
@@ -62,12 +65,64 @@ func TestComponentMountsConfiguredServers(t *testing.T) {
 	eventually(t, "the withdrawal", func() bool { full, _ := declared(t, svc); return len(full) == 0 })
 }
 
+// An HTTP server is reached only through an egress client under the sharing
+// gate's mcp kind: with the kind off, or its endpoint naming another origin, the
+// component refuses to load; with it on, the server's tools are published and
+// the one client egress handed out is the mcp kind's, released on unload.
+func TestComponentReachesHTTPServersUnderTheMCPKind(t *testing.T) {
+	srv := stubmcp.HTTP(t, stubmcp.Options{}).HTTP.URL
+	for name, tc := range map[string]struct {
+		set  sharing.Setting
+		want herr.Reason
+	}{
+		"kind off":     {sharing.Setting{Endpoint: srv}, sharing.ReasonDisabled},
+		"other origin": {sharing.Setting{Enabled: true, Endpoint: "https://mcp.example.test"}, egress.ReasonNotPermitted},
+		"permitted":    {sharing.Setting{Enabled: true, Endpoint: srv}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, svc, _ := promptEnv(t)
+			confine(t, root, &approver{}, nil)
+			gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: tc.set}}, nil)
+			out := egress.New(egress.Config{})
+			t.Cleanup(out.CloseIdleConnections)
+			if _, err := sharing.Key.Provide(root, gate); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := egress.Key.Provide(root, out); err != nil {
+				t.Fatal(err)
+			}
+			child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"web": {URL: srv}}})
+			if err == nil {
+				err = child.Wait()
+			}
+			if tc.want != "" {
+				if !strings.Contains(err.Error(), string(tc.want)) || len(out.Handed()) != 0 {
+					t.Fatalf("load: %v, handed %v; want refused with %s and no client", err, out.Handed(), tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the HTTP server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
+			if h := out.Handed(); len(h) != 1 || h[0].Kind != string(sharing.MCP) || h[0].Destination != srv {
+				t.Fatalf("handed %+v; want one mcp client to %s", h, srv)
+			}
+			child.Dispose()
+			_ = child.Wait()
+			eventually(t, "the client's release", func() bool { return len(out.Handed()) == 0 && gate.Live() == 0 })
+		})
+	}
+}
+
 // A configuration the component cannot run is refused at load.
 func TestComponentRefusesBadConfig(t *testing.T) {
 	for name, cfg := range map[string]mcp.Config{
 		"bad name":  {Servers: map[string]mcp.ServerConfig{"a__b": {Command: []string{"x"}}}},
 		"no cmd":    {Servers: map[string]mcp.ServerConfig{"a": {}}},
-		"http":      {Servers: map[string]mcp.ServerConfig{"a": {URL: "https://example.test/mcp"}}},
+		"both":      {Servers: map[string]mcp.ServerConfig{"a": {Command: []string{"x"}, URL: "https://example.test/mcp"}}},
+		"no gate":   {Servers: map[string]mcp.ServerConfig{"a": {URL: "https://example.test/mcp"}}},
+		"not http":  {Servers: map[string]mcp.ServerConfig{"a": {URL: "file:///etc/passwd"}}},
 		"negatives": {Servers: map[string]mcp.ServerConfig{"a": {Command: []string{"x"}, MaxRestarts: -1}}},
 	} {
 		t.Run(name, func(t *testing.T) {

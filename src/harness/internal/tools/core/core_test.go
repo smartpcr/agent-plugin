@@ -420,6 +420,31 @@ func TestReplaceSetSwapsInOneCommit(t *testing.T) {
 	}
 }
 
+// Ownership follows the registration, not the declaration: a declaration
+// carried from the old set into its replacement survives disposing the old
+// handle, stays in the catalogue, and leaves with the new handle.
+func TestReplaceSetTransfersReusedDeclarations(t *testing.T) {
+	e := newEnv(t)
+	d := named("kept")
+	oh := must(t)(e.svc.RegisterSet(e.root, []*tools.Declaration{d}))
+	nh := must(t)(e.svc.(tools.Replacer).ReplaceSet(e.root, []*tools.Declaration{d}, []*tools.Declaration{d, named("added")}))
+	oh.Dispose()
+	v := e.resolve(t, scope.Key{})
+	if got := names(v); !slices.Equal(got, []string{"added", "kept"}) || lookup(t, v, "kept") != d {
+		t.Fatalf("after disposing the old handle %v: the reused declaration belongs to the replacement", got)
+	}
+	if got := e.svc.Catalogue(); len(got) != 2 {
+		t.Fatalf("catalogue %v", got)
+	}
+	nh.Dispose()
+	if got := names(e.resolve(t, scope.Key{})); len(got) != 0 {
+		t.Fatalf("after disposing the replacement %v", got)
+	}
+	if got := e.svc.Catalogue(); len(got) != 0 {
+		t.Fatalf("catalogue after both disposals %v", got)
+	}
+}
+
 func must(t *testing.T) func(*cordis.EffectHandle, error) *cordis.EffectHandle {
 	return func(h *cordis.EffectHandle, err error) *cordis.EffectHandle {
 		t.Helper()

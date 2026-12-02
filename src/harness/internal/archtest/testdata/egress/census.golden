@@ -16,7 +16,7 @@ github.com/mark3labs/mcp-go/mcp	never dials: protocol types that carry an http.H
 github.com/mark3labs/mcp-go/server	never dials: conn.Serve runs it over host-owned pipes (stdio); its HTTP listeners are never started
 github.com/mark3labs/mcp-go/tracing	never dials: header propagation over http.Header
 github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	local only: dials the host's control endpoint over a unix socket under the run directory, never a network address
-github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	caller-supplied: Dial requires the caller's http.Client for an HTTP server and refuses nil; the mcp.fleet component offers stdio servers only until an egress permit kind for MCP exists
+github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	caller-supplied: Dial requires the caller's http.Client for an HTTP server and refuses nil; the mcp.fleet component supplies egress's client under a sharing permit for the mcp data kind
 github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	never dials: serves embedded assets as an http.Handler
 github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	never dials: checks the access of inbound http.Requests
 github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	never dials: inbound http.Handler routes

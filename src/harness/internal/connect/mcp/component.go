@@ -4,20 +4,26 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
@@ -42,14 +48,15 @@ type Config struct {
 	MaxInstructionBytes int `json:"maxInstructionBytes,omitempty"`
 }
 
-// ServerConfig is one configured stdio server.
+// ServerConfig is one configured server: a stdio Command or an HTTP URL.
 type ServerConfig struct {
 	// Command is the absolute program path and its arguments.
-	Command []string `json:"command"`
+	Command []string `json:"command,omitempty"`
 	Dir     string   `json:"dir,omitempty"`
 	Env     []string `json:"env,omitempty"`
-	// URL would name a streamable-HTTP server; it is refused until MCP egress has
-	// a sharing data kind (see the open question of Stage 6.1).
+	// URL names a streamable-HTTP server. It is reached only through an egress
+	// client under the sharing gate's mcp data kind, whose endpoint must name the
+	// URL's origin; with the kind off the component refuses to load.
 	URL         string `json:"url,omitempty"`
 	MaxRestarts int    `json:"maxRestarts,omitempty"`
 	// Disabled leaves the server stopped; unset, it is launch.safe, so --safe
@@ -68,18 +75,19 @@ const HelperKind = "mcp"
 
 var serverName = regexp.MustCompile(`^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$`)
 
-// entries validates the configuration into fleet entries.
-func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error)) ([]fleet.Entry, error) {
+// entries validates the configuration into fleet entries. confine plans a stdio
+// server's starts; reach gives an enabled HTTP server its endpoint.
+func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error), reach func(name, url string) (*conn.HTTP, error)) ([]fleet.Entry, error) {
 	var out []fleet.Entry
 	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
 		s := c.Servers[name]
 		if !serverName.MatchString(name) {
 			return nil, fmt.Errorf("%s: server name %q is not letters, digits, - and single _", ComponentName, name)
 		}
-		if s.URL != "" {
-			return nil, fmt.Errorf("%s: server %q: HTTP servers are not supported yet; configure a stdio command", ComponentName, name)
+		if s.URL != "" && len(s.Command) > 0 {
+			return nil, fmt.Errorf("%s: server %q has both a command and a url", ComponentName, name)
 		}
-		if len(s.Command) == 0 || strings.TrimSpace(s.Command[0]) == "" {
+		if s.URL == "" && (len(s.Command) == 0 || strings.TrimSpace(s.Command[0]) == "") {
 			return nil, fmt.Errorf("%s: server %q has no command", ComponentName, name)
 		}
 		if s.MaxRestarts < 0 {
@@ -88,11 +96,17 @@ func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Conte
 		if s.Disabled == nil && safe || s.Disabled != nil && *s.Disabled {
 			continue
 		}
-		out = append(out, fleet.Entry{
-			Name: name, Argv: s.Command, Dir: s.Dir, Env: s.Env,
-			Prepare: confine(s),
-			Restart: fleet.Budget{MaxRestarts: s.MaxRestarts},
-		})
+		e := fleet.Entry{Name: name, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts}}
+		if s.URL != "" {
+			h, err := reach(name, s.URL)
+			if err != nil {
+				return nil, fmt.Errorf("%s: server %q: %w", ComponentName, name, err)
+			}
+			e.HTTP = h
+		} else {
+			e.Argv, e.Dir, e.Env, e.Prepare = s.Command, s.Dir, s.Env, confine(s)
+		}
+		out = append(out, e)
 	}
 	return out, nil
 }
@@ -111,13 +125,14 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	ld, _ := launch.DataKey.Lookup(ctx)
 	entries, err := cfg.entries(ld.Safe, func(s ServerConfig) func(context.Context) (sandbox.Launch, error) {
 		return func(c context.Context) (sandbox.Launch, error) { return plan(c, ctx, s) }
-	})
+	}, func(name, url string) (*conn.HTTP, error) { return reach(ctx, name, url) })
 	if err != nil {
 		return err
 	}
 	ps, _ := prompt.Key.Lookup(ctx)
+	cmds, _ := command.Key.Lookup(ctx)
 	f := fleet.New(fleet.Options{Version: clientVersion})
-	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps,
+	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps, Commands: cmds,
 		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes})
 	if err != nil {
 		return err
@@ -135,6 +150,9 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		started := make(chan struct{})
 		go func() {
 			defer close(started)
+			if len(entries) > 0 {
+				awaitSandbox(start, ctx)
+			}
 			for _, e := range entries {
 				// A start failure leaves the entry Failed in its status cell.
 				_ = f.Add(start, e)
@@ -154,6 +172,66 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	}
 	return err
 }, cordis.WithInject(tools.Key.Name()))
+
+// seamWait bounds how long the servers wait for the sandbox services, which
+// sandbox.policy and the seam provide as they load.
+const seamWait = 30 * time.Second
+
+// awaitSandbox returns once the policy resolver and the sandbox seam are
+// provided, or after seamWait or ctx's end: a start then finds what is there,
+// and plan refuses one whose service is missing.
+func awaitSandbox(ctx context.Context, scope *cordis.Context) {
+	ready := make(chan struct{})
+	var once sync.Once
+	f, err := scope.Inject([]string{sandbox.ResolverKey.Name(), sandbox.ServiceKey.Name()}, func(*cordis.Context) error {
+		once.Do(func() { close(ready) })
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	defer f.Dispose()
+	t := time.NewTimer(seamWait)
+	defer t.Stop()
+	select {
+	case <-ready:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+// reach returns the endpoint of the HTTP server name at rawURL: a client from
+// the egress service under a permit for the mcp data kind, both released when
+// the entry unloads. The permit's endpoint must name the URL's origin, so a
+// server is reached only where the user turned sharing on for it.
+func reach(ctx *cordis.Context, name, rawURL string) (*conn.HTTP, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, fmt.Errorf("url %q is not an http(s) URL", rawURL)
+	}
+	gate, ok := sharing.Key.Lookup(ctx)
+	if !ok {
+		return nil, herr.New(egress.ReasonNotPermitted, "no sharing gate is mounted")
+	}
+	svc, ok := egress.Key.Lookup(ctx)
+	if !ok {
+		return nil, herr.New(egress.ReasonNotPermitted, "no egress service is mounted")
+	}
+	p, err := gate.PermitFor(ctx.Lifetime(), sharing.MCP)
+	if err != nil {
+		return nil, err
+	}
+	if !egress.Allows(p.Destination(), u) {
+		p.Release()
+		return nil, herr.Newf(egress.ReasonNotPermitted, "the %s sharing endpoint %q does not name %s", sharing.MCP, p.Destination(), u.Scheme+"://"+u.Host)
+	}
+	c, err := svc.Client(string(sharing.MCP), p, egress.Options{Label: ComponentName + "." + name, Owner: ctx.Lifetime()})
+	if err != nil {
+		p.Release()
+		return nil, err
+	}
+	return &conn.HTTP{URL: rawURL, Client: c}, nil
+}
 
 // plan is the sandbox plan of one start of s: the helper policy the resolver
 // issues, then the seam's confining plan. A missing resolver or seam refuses the

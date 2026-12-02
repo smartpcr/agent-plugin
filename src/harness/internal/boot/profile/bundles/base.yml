@@ -21,6 +21,11 @@
     # title-boot-wiring; the title model, session.title.llm, stays optional.
     - id: session.title
       name: session.title
+    # The local sandbox seam (C37) over this platform's chain, by operator decision
+    # mcp-sandbox-seam-in-base: a configured MCP server starts confined through it
+    # (DH-ADR-CONNECT-2), and on a platform with no passing backend it is refused.
+    - id: sandbox.local
+      name: sandbox.local
     # The MCP fleet (C130, DH-D-CONNECT-2): no servers until the operator configures
     # them under servers, so the base sends nothing and starts no process.
     - id: mcp.fleet

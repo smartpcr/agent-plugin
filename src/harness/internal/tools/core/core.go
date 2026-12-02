@@ -39,6 +39,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 type layer struct {
 	mu       sync.RWMutex
 	tools    map[string]*tools.Declaration
+	owners   map[string]uint64 // the registration that holds each name
 	filters  map[uint64]tools.Filter
 	policies map[uint64]named[tools.Policy]
 	guards   map[uint64]named[tools.Guard]
@@ -51,7 +52,7 @@ type layer struct {
 }
 
 func newLayer() *layer {
-	return &layer{tools: map[string]*tools.Declaration{}, filters: map[uint64]tools.Filter{},
+	return &layer{tools: map[string]*tools.Declaration{}, owners: map[string]uint64{}, filters: map[uint64]tools.Filter{},
 		policies: map[uint64]named[tools.Policy]{}, guards: map[uint64]named[tools.Guard]{}, shapers: map[uint64]named[tools.Shaper]{},
 		finals: map[uint64]named[tools.Shaper]{}, scripts: map[uint64]named[[]string]{}}
 }
@@ -155,17 +156,24 @@ func (r *registry) register(ctx *cordis.Context, old, ds []*tools.Declaration) (
 		for _, o := range old {
 			if o != nil && l.tools[o.Name()] == o {
 				delete(l.tools, o.Name())
+				delete(l.owners, o.Name())
 			}
 		}
+		// Ownership is the registration, not the declaration: a declaration
+		// carried from old into ds belongs to ds, so disposing old leaves it.
+		l.next++
+		id := l.next
 		for _, d := range ds {
 			l.tools[d.Name()] = d
+			l.owners[d.Name()] = id
 		}
 		r.track(ds, +1)
 		return func() {
 			l.mu.Lock()
 			for _, d := range ds {
-				if l.tools[d.Name()] == d {
+				if l.owners[d.Name()] == id {
 					delete(l.tools, d.Name())
+					delete(l.owners, d.Name())
 				}
 			}
 			l.mu.Unlock()
