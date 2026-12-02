@@ -229,7 +229,8 @@ func TestIdentityNamesTheAgentByPath(t *testing.T) {
 }
 
 // The control tools resolve lead, a name or a session id in the caller's
-// tree; send_message uses the call id as the message id; interrupt_agent
+// tree; send_message uses the sender's session and the call id as the message
+// id; interrupt_agent
 // accepts an absent target; list_agents pages; wait_agent clamps its
 // timeout and resumes from the position it last reported.
 func TestControlTools(t *testing.T) {
@@ -240,7 +241,7 @@ func TestControlTools(t *testing.T) {
 	}}
 	c := subagenttools.NewControl(rt, nil, 8)
 	bg := context.Background()
-	if r, err := c.Send(bg, subagenttools.SendIn{Agent: "a", Message: "hi"}, lead); err != nil || r.MessageID != "call-1" || rt.sentTo[0] != "s-a" {
+	if r, err := c.Send(bg, subagenttools.SendIn{Agent: "a", Message: "hi"}, lead); err != nil || r.MessageID != "am_lead_call-1" || rt.sentTo[0] != "s-a" {
 		t.Fatalf("send to a = %+v, %v, %v", r, err, rt.sentTo)
 	}
 	if _, err := c.Send(bg, subagenttools.SendIn{Agent: "lead", Message: "hi"}, lead); err != nil || rt.sentTo[1] != "lead" {
