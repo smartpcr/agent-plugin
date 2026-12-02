@@ -192,8 +192,8 @@
 # (web-default-mount-ng7: keep optional): web.fetch.http adds the per-origin
 # web-fetch kind to the release's outbound set, and a default dsh sends nothing
 # (NG-7, profile.Egress), so a layer that offers web access inserts them;
-# tool.web is a preset child. Whether a mounted fetch's per-origin permit is on
-# by default is the sharing gate's setting, not this placement.
+# tool.web is a preset child. Even mounted, the sharing gate permits a fetch only
+# to origins listed in sharing.kinds.web-fetch.origins (none by default).
 - name: web.service
   owner: A15
   reason: >-

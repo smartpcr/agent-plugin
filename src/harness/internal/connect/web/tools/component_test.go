@@ -64,7 +64,8 @@ func compose(t *testing.T, fetchCfg httpfetch.Config, toolCfg webtools.Config, s
 	if _, err := egress.Key.Provide(root, c.rec.Service()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sharing.Key.Provide(root, sharing.New(sharing.Config{}, nil)); err != nil {
+	optIn := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: true, Origins: []string{c.srv.URL}}}}
+	if _, err := sharing.Key.Provide(root, sharing.New(optIn, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if sb != nil {

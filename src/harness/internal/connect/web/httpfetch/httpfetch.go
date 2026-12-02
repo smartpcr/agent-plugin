@@ -80,9 +80,10 @@ type Config struct {
 type Permits func(ctx context.Context, origin string) (egress.Permit, func(), error)
 
 // GatePermits is the production permit source: a per-origin web-fetch permit from
-// the sharing gate, owned by the fetch's context. The kind is on by default; its
-// setting or the off-switch refuses the fetch, and withdraws the permit of a
-// fetch in flight, which ends it.
+// the sharing gate, owned by the fetch's context. Only an origin the operator
+// opted in (sharing.kinds.web-fetch.origins) gets one; the kind's setting, the
+// origin dropped from the list, or the off-switch refuses the fetch, and
+// withdraws the permit of a fetch in flight, which ends it.
 func GatePermits(g *sharing.Gate) Permits {
 	return func(ctx context.Context, origin string) (egress.Permit, func(), error) {
 		p, err := g.PermitTo(ctx, sharing.WebFetch, origin)

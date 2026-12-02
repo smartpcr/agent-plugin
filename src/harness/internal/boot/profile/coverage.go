@@ -41,8 +41,9 @@ const presetName = "agent.preset"
 const sharingName = sharing.Name
 
 // perOriginSenders names, per per-origin sharing kind (sharing.PerOrigin), the
-// component that sends it. Such a kind needs no endpoint and is on by default, so
-// it is in a tree's egress set only when the tree mounts its sender (C132).
+// component that sends it. Such a kind needs no endpoint and its setting is on by
+// default (each origin still needs the operator's opt-in), so it is in a tree's
+// egress set only when the tree mounts its sender (C132).
 var perOriginSenders = map[sharing.Kind]string{sharing.WebFetch: "web.fetch.http"}
 
 // OptionalItem is one row of the optional list.

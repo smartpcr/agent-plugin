@@ -19,7 +19,11 @@ import (
 func everyKindOn() sharing.Config {
 	cfg := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{}}
 	for _, k := range sharing.Kinds() {
-		cfg.Kinds[k] = sharing.Setting{Enabled: true, Endpoint: "https://collector.example/" + string(k)}
+		set := sharing.Setting{Enabled: true, Endpoint: "https://collector.example/" + string(k)}
+		if sharing.PerOrigin(k) {
+			set.Origins = []string{set.Endpoint}
+		}
+		cfg.Kinds[k] = set
 	}
 	return cfg
 }
@@ -32,7 +36,7 @@ func env(vars map[string]string) func(string) (string, bool) {
 }
 
 // Nothing leaves by default: with no configuration every kind is off, except the
-// per-origin web fetch, which is on until its setting turns it off.
+// per-origin web fetch, whose kind is on but which opts in no origin.
 func TestEveryKindOffByDefault(t *testing.T) {
 	g := sharing.New(sharing.Config{}, nil)
 	for _, st := range g.Senders() {
@@ -51,9 +55,10 @@ func TestEveryKindOffByDefault(t *testing.T) {
 	}
 }
 
-// The web-fetch kind (C132): on by default with a permit per origin that reaches
-// only that origin; turned off by its setting or by the off-switch, which refuses
-// new permits and withdraws live ones, ending the request in flight.
+// The web-fetch kind (C132): on, but each origin is off until the operator opts it
+// in; a permit per origin reaches only that origin. The kind's setting, dropping
+// the origin, or the off-switch refuses new permits and withdraws live ones,
+// ending the request in flight.
 //
 //dsh:test DH-T-HOST-18
 func TestWebFetchPermitPerOrigin(t *testing.T) {
@@ -80,6 +85,20 @@ func TestWebFetchPermitPerOrigin(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(block) })
 
+	// No origin is opted in by default: the kind is on, every origin refused.
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+		t.Fatalf("PermitTo(unlisted origin) err = %v, want %s", err, sharing.ReasonOriginNotAllowed)
+	}
+	optIn := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.WebFetch: {Enabled: true, Origins: []string{strings.ToUpper(srv.URL) + "/"}},
+		sharing.Feedback: {Enabled: true, Endpoint: "https://f.example"},
+	}}
+	g.Configure(optIn)
+	// Opting in one origin opts in no other.
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, "https://other.example"); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+		t.Fatalf("PermitTo(another origin) err = %v, want %s", err, sharing.ReasonOriginNotAllowed)
+	}
+
 	p, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +112,9 @@ func TestWebFetchPermitPerOrigin(t *testing.T) {
 	if _, err := c.Get("http://elsewhere.invalid/"); !egress.IsNotPermitted(err) {
 		t.Fatalf("a per-origin permit reached another origin: %v", err)
 	}
-	// A configuration change that leaves the kind on keeps the permit.
-	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.Feedback: {Enabled: true, Endpoint: "https://f.example"}}})
+	// A configuration change that keeps the origin opted in keeps the permit.
+	optIn.Kinds[sharing.Feedback] = sharing.Setting{Enabled: true, Endpoint: "https://g.example"}
+	g.Configure(optIn)
 	if p.Context().Err() != nil {
 		t.Fatal("an unrelated configuration change withdrew the per-origin permit")
 	}
@@ -123,7 +143,16 @@ func TestWebFetchPermitPerOrigin(t *testing.T) {
 	}
 
 	g.SetOff(false)
-	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: false}}})
+	// Dropping the origin from the list withdraws its live permit.
+	p2, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: true, Origins: []string{"https://other.example"}}}})
+	if herr.Kind(context.Cause(p2.Context())) != sharing.ReasonWithdrawn {
+		t.Fatalf("permit after its origin was dropped: cause = %v, want %s", context.Cause(p2.Context()), sharing.ReasonWithdrawn)
+	}
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: false, Origins: []string{srv.URL}}}})
 	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL); herr.Kind(err) != sharing.ReasonDisabled {
 		t.Fatalf("PermitTo with web-fetch turned off err = %v, want %s", err, sharing.ReasonDisabled)
 	}
@@ -385,7 +414,6 @@ func TestEverySharingClientBelongsToAListedSender(t *testing.T) {
 			p, err = g.PermitTo(context.Background(), k, cfg.Kinds[k].Endpoint)
 		}
 		if err != nil {
-			t.Fatalf("Permit(%s): %v", k, err)
 			t.Fatalf("Permit(%s): %v", k, err)
 		}
 		if _, err := svc.Client("carrier-pigeon", p, egress.Options{}); !egress.IsNotPermitted(err) {

@@ -34,9 +34,10 @@ here. DH-S-33 is **not** `built` until they do and the open items below close.
 | A refused Ask never authorizes a later call reusing its call id (DNS turned public) | `webtools.TestWebFetchRefusedCandidateNeverApproves` | pass |
 | `allowDestinations` reaches the composed policy: exempt skips the Ask, non-exempt private asks, metadata forbidden | `webtools.TestComposedExemptionsSkipTheAsk` | pass |
 | `fetchApproval: always` asks before every fetch (a refused public fetch sends nothing; metadata stays forbidden with no Ask); `never` is refused | `webtools.TestWebFetchApprovalAlways`, `TestComposedFetchApprovalAlways`, `TestConfigFetchApproval` | pass |
-| Off-switch withdraws a web-fetch permit in flight | `httpfetch.TestGatePermitsHonourTheOffSwitch` | pass |
+| Off-switch withdraws a web-fetch permit in flight; an origin not opted in is refused with nothing sent | `httpfetch.TestGatePermitsHonourTheOffSwitch` | pass |
+| `web-fetch` origins are off until opted in; one opt-in enables no other; dropping an origin withdraws its permit | `sharing.TestWebFetchPermitPerOrigin` | pass |
 
-Command: `go -C src/harness test -race ./internal/connect/web/...`.
+Command: `go -C src/harness test -race ./internal/connect/web/... ./internal/host/sharing`.
 
 ## Decisions
 
@@ -45,13 +46,17 @@ Command: `go -C src/harness test -race ./internal/connect/web/...`.
   `optional.yml` rows that a layer inserts. A default dsh therefore sends nothing (NG-7,
   `profile.Egress`), and the release's outbound set gains `web-fetch` only in a profile that mounts
   `web.fetch.http`. This is by design, not pending.
+- **Permit: off per origin until opted in (reconciles the operator answers).**
+  `does-a-reviewer-approve-the-guard-s-address-clas` asks for the permit off by default, opt-in per
+  origin; `web-fetch-permit-source` asks for a per-origin `web-fetch` kind that is on by default and
+  stopped by the off-switch. Both hold: the `web-fetch` **kind** setting is on by default (so the
+  boot audit lists it, and the off-switch or `enabled: false` stops it), but `PermitTo` grants an
+  origin only when `sharing.kinds.web-fetch.origins` lists it (none by default), else
+  `sharing/origin-not-allowed` before anything is sent. Opting in one origin enables no other;
+  dropping an origin withdraws its live permits. Example:
+  `sharing: {kinds: {web-fetch: {enabled: true, origins: ["https://docs.example"]}}}`.
 
 ## Open items
 
-- **Permit default (separate from mounting, unsettled).** Once `web.fetch.http` is mounted, the
-  sharing gate decides whether a fetch to a given origin may send. Two operator answers conflict:
-  `web-fetch-permit-source` says the per-origin `web-fetch` permit is on by default (what
-  `host/sharing` implements today, `TestWebFetchPermitPerOrigin`), and
-  `does-a-reviewer-approve-the-guard-s-address-clas` says it should be off by default, opt-in per
-  origin. This waits on the operator (open question `web-fetch-permit-default`).
+- Confirm the permit reconciliation above (open question `web-fetch-permit-optin-confirm`).
 - `web_search` has no shipped search backend; only test providers register (plan step 35.4).

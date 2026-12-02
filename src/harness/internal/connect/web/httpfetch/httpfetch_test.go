@@ -218,11 +218,14 @@ func TestBodies(t *testing.T) {
 }
 
 // The production permit source is the sharing gate's per-origin web-fetch kind:
-// on by default, and the off-switch ends a fetch in flight and refuses the next
+// an origin the operator did not opt in is refused before anything is sent, and
+// for an opted-in one the off-switch ends a fetch in flight and refuses the next
 // one before it reaches the server (C132, M4-C-13).
 func TestGatePermitsHonourTheOffSwitch(t *testing.T) {
+	var hits atomic.Int32
 	started := make(chan struct{}, 1)
 	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("partial"))
@@ -238,6 +241,10 @@ func TestGatePermitsHonourTheOffSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := p.Fetch(context.Background(), web.FetchRequest{URL: srv.URL + "/first"}); herr.Kind(err) != sharing.ReasonOriginNotAllowed || hits.Load() != 0 {
+		t.Fatalf("Fetch of an origin not opted in = %v (hits %d), want %s and nothing sent", err, hits.Load(), sharing.ReasonOriginNotAllowed)
+	}
+	gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: true, Origins: []string{srv.URL}}}})
 	done := make(chan error, 1)
 	go func() {
 		_, err := p.Fetch(context.Background(), web.FetchRequest{URL: srv.URL + "/slow"})
