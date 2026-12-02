@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -657,6 +658,36 @@ func TestFallbackKeepsTheTurnStartStatus(t *testing.T) {
 	}
 	if hunks := readHunks(t, blobs, p); !strings.Contains(hunks, "-1\n+2\n") || strings.Contains(hunks, "s.txt") || strings.Contains(hunks, "m.txt") || strings.Contains(hunks, "same.txt") {
 		t.Fatalf("hunks %q, want f.txt only", hunks)
+	}
+}
+
+// DH-D-FS-9 fallback, Unix: a file tool rewrites a file with its own bytes
+// and the file is then made executable; the manifest's M survives the
+// byte-equal capture, with Git's old/new mode lines as its hunks. A tool
+// rewrite with the same bytes and mode is still dropped.
+func TestFallbackKeepsAModeOnlyChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the executable bit is a Unix file mode")
+	}
+	h, blobs := fallbackSession(t, "s-fallback-mode")
+	dir := t.TempDir()
+	past := time.Now().Add(-time.Hour)
+	for _, name := range []string{"run.sh", "same.txt"} {
+		path := filepath.Join(dir, name)
+		must(t, os.WriteFile(path, []byte("echo hi\n"), 0o644))
+		must(t, os.Chtimes(path, past, past))
+	}
+	p := fallbackTurn(t, &changes.Recorder{GitErr: os.ErrNotExist, Blobs: blobs}, h, 1, dir, func(tool func(string, []byte)) {
+		tool("run.sh", []byte("echo hi\n"))
+		must(t, os.Chmod(filepath.Join(dir, "run.sh"), 0o755))
+		tool("same.txt", []byte("echo hi\n"))
+	})
+	want := []changes.File{{Path: "run.sh", Status: "M", Source: "tool"}}
+	if p.Coverage != changes.CoverageManifest || !reflect.DeepEqual(p.Files, want) {
+		t.Fatalf("workspace/changes %+v, want the manifest %+v", p, want)
+	}
+	if hunks := readHunks(t, blobs, p); hunks != "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n" {
+		t.Fatalf("hunks %q, want run.sh's mode change only", hunks)
 	}
 }
 

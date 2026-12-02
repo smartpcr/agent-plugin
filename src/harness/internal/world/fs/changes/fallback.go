@@ -44,8 +44,9 @@ func (r *Recorder) budget() int {
 // withCaptures completes p, a manifest list, from t's captures (a Git failure
 // or no Git). A capture whose metadata matches the turn-start manifest (both
 // absent, or the same size, modification time and executable bit) is the
-// path's turn-start state: its status comes from that copy and its bytes now
-// (a change reverted within the turn is dropped), and a text file's hunks,
+// path's turn-start state: its status comes from that copy and its bytes and
+// executable bit now (a change reverted within the turn is dropped; a change
+// of the executable bit alone stays M with Git's old/new mode lines), and a text file's hunks,
 // computed in process, go to the hunks blob within the turn's budget, each
 // file's whole patch counted. Any other capture was taken after another writer
 // changed the path in the turn, so the manifest's status stands and the file
@@ -68,11 +69,16 @@ func (r *Recorder) withCaptures(ctx context.Context, t *turn, p *Payload) {
 		if err != nil {
 			continue
 		}
-		after, has, err := readCurrent(filepath.Join(t.dir, filepath.FromSlash(rel)))
+		after, has, exec, err := readCurrent(filepath.Join(t.dir, filepath.FromSlash(rel)))
 		if err != nil {
 			continue
 		}
-		if had == has && (!had || bytes.Equal(before, after)) {
+		// A change of the executable bit alone is a change, as on the manifest.
+		mode := ""
+		if had && has && t.caps[rel].exec != exec {
+			mode = "old mode " + modeOf(t.caps[rel].exec) + "\nnew mode " + modeOf(exec) + "\n"
+		}
+		if had == has && (!had || bytes.Equal(before, after) && mode == "") {
 			drop[rel] = true
 			continue
 		}
@@ -95,7 +101,7 @@ func (r *Recorder) withCaptures(ctx context.Context, t *turn, p *Payload) {
 			if !has {
 				to = "/dev/null"
 			}
-			patch := "diff --git a/" + rel + " b/" + rel + "\n" + d.Unified(from, to)
+			patch := "diff --git a/" + rel + " b/" + rel + "\n" + mode + d.Unified(from, to)
 			switch {
 			case d.CountsOnly:
 			case len(out)+len(patch) > budget:
@@ -167,18 +173,26 @@ func readCopy(copy string) ([]byte, bool, error) {
 	return b, err == nil, err
 }
 
-// readCurrent is a path's bytes now: absent, or a regular file of at most
-// MaxCapture bytes; anything else is left to the manifest.
-func readCurrent(path string) ([]byte, bool, error) {
+// readCurrent is a path's bytes and executable bit now: absent, or a regular
+// file of at most MaxCapture bytes; anything else is left to the manifest.
+func readCurrent(path string) ([]byte, bool, bool, error) {
 	fi, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return nil, false, nil
+		return nil, false, false, nil
 	case err != nil:
-		return nil, false, err
+		return nil, false, false, err
 	case !fi.Mode().IsRegular() || fi.Size() > MaxCapture:
-		return nil, false, errors.New("not a comparable file")
+		return nil, false, false, errors.New("not a comparable file")
 	}
 	b, err := os.ReadFile(path)
-	return b, err == nil, err
+	return b, err == nil, fi.Mode()&0o111 != 0, err
+}
+
+// modeOf is Git's mode of a regular file with or without the executable bit.
+func modeOf(exec bool) string {
+	if exec {
+		return "100755"
+	}
+	return "100644"
 }

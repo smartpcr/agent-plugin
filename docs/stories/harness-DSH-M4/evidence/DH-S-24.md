@@ -38,6 +38,7 @@ run on the tree with DH-D-FS-9's line counts, hunk blob and Git-failure fallback
 | Without Git and on a refused `diff-tree`, captured tool changes keep counts and hunks; shell and child-agent changes are `other` and uncompared; survives reopen | Windows | local | required | dev workstation, git, refusing sandbox seam, blob store | passed | `world/fs/changes` `TestFallbackKeepsCapturedComparisonsAndLabels` |
 | Fallback hunks count each file's whole patch against `turnDiffBytes`; one byte under keeps the first file and leaves the second uncompared | Windows | local | required | dev workstation, blob store | passed | `world/fs/changes` `TestFallbackHunksCountTheWholePatch` |
 | A shell's change before the tool's first mutation keeps the manifest's turn-start status (A stays A, a rewrite with the shell's bytes is not dropped) | Windows | local | required | dev workstation, blob store | passed | `world/fs/changes` `TestFallbackKeepsTheTurnStartStatus` |
+| A mode-only change (byte-equal tool rewrite, then `chmod +x`) stays `M` with `old mode`/`new mode` hunks on the fallback | Linux (WSL) | local | required | WSL Ubuntu, go1.27.4, blob store | passed | `world/fs/changes` `TestFallbackKeepsAModeOnlyChange` (skipped on Windows) |
 | Lagging end's failed append reported and kept | Windows | local | required | dev workstation | passed | `world/fs/changes` `TestLaggingEndAppendFailureIsReportedAndKept` |
 | Repeating agent reminded then stopped | any | local | required | in-process, `testkit/model` | passed | `agent/driver` `TestRepeatGuard*` |
 | Task list fold survives reopen | Windows | local | required | modernc SQLite on a temp home | passed | `tools/items/todo` `TestTodoListFoldsRefusesAndSurvivesReopen` |
@@ -71,6 +72,8 @@ Run from the worktree root with go1.27.4 on Windows, on the tree of iteration 11
 | `go -C src/harness test ./internal/world/fs/... ./internal/storage/... ./internal/boot/catalog ./internal/session/store/allevents ./internal/world/deliver/present ./internal/tools/...` (iteration 12) | failed: only allevents `TestInventory` on `agent/inbox/spliced` (base; separate repair workstream) |
 | `go -C src/harness test -race ./internal/world/fs/changes ./internal/agent/driver` (iteration 13) | passed |
 | same wider set (iteration 13) | failed: only allevents `TestInventory` on `agent/inbox/spliced` (base) |
+| `go -C src/harness test -race ./internal/world/fs/changes ./internal/agent/driver` (iteration 14, Windows) | passed |
+| `go test ./internal/world/fs/changes` in WSL on the worktree (iteration 14) | passed |
 | `go -C src/harness test ./internal/world/fs/... ./internal/agent/driver ./internal/boot/catalog ./internal/storage/...` (iteration 11) | passed |
 | `go vet -vettool=<harness-gate>` (`HARNESS_GATE_VETTOOL=1`; tags none, `replay,scenario,bench`, `e2e`) on `world/fs/changes`, `agent/driver` (iteration 11) | passed |
 | `go -C src/harness test ./internal/tools/... ./internal/agent/driver ./internal/world/fs/... ./internal/world/deliver/... ./internal/boot/catalog ./internal/ui/toolcard` | passed |
