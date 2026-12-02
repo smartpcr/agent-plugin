@@ -4,6 +4,8 @@ package local
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -163,13 +165,17 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 // (sandbox-ssh.md §6.2): its Connect grant would replace the secrets' seal with
 // the Low label, and a root's inherited write grant would make the socket
 // replaceable. Paths are compared as written and canonical, so a junction or a
-// link to one of them is the same directory.
+// link to one of them is the same directory. A path that cannot be resolved
+// refuses the start (sandbox/preparation-failed): disjointness is never assumed.
 func (b *restrictedBackend) placeEndpoint(h Host, p sandbox.Policy) error {
 	ep := p.Endpoint()
 	if ep == "" {
 		return nil
 	}
-	eps := b.forms(ep)
+	eps, err := b.forms(ep)
+	if err != nil {
+		return err
+	}
 	refuse := func(what string) error {
 		return herr.Newf(sandbox.CodeInvalidRoot,
 			"tool endpoint directory %s overlaps %s; it must lie outside the home's secrets/ and run/ and every write root. Nothing was changed", ep, what)
@@ -177,7 +183,11 @@ func (b *restrictedBackend) placeEndpoint(h Host, p sandbox.Policy) error {
 	if h.Home != "" {
 		for _, d := range []string{home.SecretsDir, home.RunDir} {
 			dir := filepath.Join(h.Home, d)
-			for _, s := range b.forms(dir) {
+			dirs, err := b.forms(dir)
+			if err != nil {
+				return err
+			}
+			for _, s := range dirs {
 				for _, e := range eps {
 					if within(s, e) || within(e, s) {
 						return refuse(dir)
@@ -187,7 +197,11 @@ func (b *restrictedBackend) placeEndpoint(h Host, p sandbox.Policy) error {
 		}
 	}
 	for _, r := range p.WriteRoots() {
-		for _, rp := range b.forms(r.Path) {
+		roots, err := b.forms(r.Path)
+		if err != nil {
+			return err
+		}
+		for _, rp := range roots {
 			for _, e := range eps {
 				if within(rp, e) {
 					return refuse("write root " + r.Path)
@@ -198,11 +212,35 @@ func (b *restrictedBackend) placeEndpoint(h Host, p sandbox.Policy) error {
 	return nil
 }
 
-// forms is path as written and, when it resolves, canonical.
-func (b *restrictedBackend) forms(path string) []string {
-	out := []string{filepath.Clean(path)}
-	if c, err := b.acl.Canonical(path); err == nil && !strings.EqualFold(c, out[0]) {
-		out = append(out, c)
+// forms is path as written and, when it differs, canonical. A path that does
+// not exist yet is its nearest existing ancestor's canonical name with the
+// rest appended; any other failure (access denied, a junction loop, an I/O
+// error) is an error.
+func (b *restrictedBackend) forms(path string) ([]string, error) {
+	clean := filepath.Clean(path)
+	c, err := b.canonical(clean)
+	if err != nil {
+		return nil, herr.Wrap(sandbox.CodePreparationFailed, err,
+			"cannot resolve "+path+" to check where the tool endpoint lies; nothing was changed")
 	}
-	return out
+	if strings.EqualFold(c, clean) {
+		return []string{clean}, nil
+	}
+	return []string{clean, c}, nil
+}
+
+func (b *restrictedBackend) canonical(p string) (string, error) {
+	c, err := b.acl.Canonical(p)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return c, err
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return "", err
+	}
+	rp, err := b.canonical(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(rp, filepath.Base(p)), nil
 }

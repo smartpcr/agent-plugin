@@ -377,6 +377,12 @@ func TestRestrictedTokenRefusesAMisplacedEndpoint(t *testing.T) {
 		return link
 	}
 	toRun, toScratch := junction("to-run", inRun), junction("to-scratch", inScratch)
+	// Not there yet: resolved through its nearest existing ancestor.
+	absent := filepath.Join(junction("to-home", h), home.RunDir, "later")
+	// A junction loop cannot be resolved at all.
+	loop := filepath.Join(root, "loop-a")
+	junction("loop-a", filepath.Join(root, "loop-b"))
+	junction("loop-b", loop)
 	before, err := acl.Descriptor(secrets)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +400,16 @@ func TestRestrictedTokenRefusesAMisplacedEndpoint(t *testing.T) {
 	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
 	policy := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
 		Roots: []mint.Root{{Path: scratch, Source: string(sandbox.SourceScratch)}}})
-	for _, ep := range []string{secrets, inRun, toRun, inScratch, toScratch} {
+	// What cannot be resolved is refused, not assumed disjoint.
+	if p, err := policy.WithEndpoint(loop); err != nil {
+		t.Fatal(err)
+	} else if l, err := s.Prepare(ctx, p, command(t)); herr.Kind(err) != sandbox.CodePreparationFailed || l.Valid() {
+		t.Errorf("endpoint %s: Prepare = %v, %v; want %s and no plan", loop, l, err, sandbox.CodePreparationFailed)
+	}
+	if after, _ := acl.Descriptor(secrets); after != before {
+		t.Errorf("an unresolvable endpoint sealed the secrets: %s -> %s", before, after)
+	}
+	for _, ep := range []string{secrets, inRun, toRun, absent, inScratch, toScratch} {
 		p, err := policy.WithEndpoint(ep)
 		if err != nil {
 			t.Fatal(err)
