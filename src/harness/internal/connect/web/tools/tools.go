@@ -86,6 +86,12 @@ type Options struct {
 	// pure-Go resolver. It should be the egress service's, so the check and the
 	// connection see one answer.
 	Resolver *net.Resolver
+	// LiveResolver is consulted when Resolver is nil: the egress service's
+	// resolver at the time of the call; nil leaves the pure-Go resolver.
+	LiveResolver func() *net.Resolver
+	// Origin refuses a fetch whose origin (scheme://host[:port]) the sharing
+	// gate would not permit, before its host is resolved; nil checks nothing.
+	Origin func(origin string) error
 	// Exempt are the operator's exempted ranges (web.fetch.http
 	// allowDestinations): no Ask for them.
 	Exempt []netip.Prefix
