@@ -17,6 +17,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -27,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -49,12 +52,20 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-// runes is the fake token counter: one token per rune of text.
+// runes is the fake token counter: one token per rune of text, a tool
+// result's included.
 func runes(m vocab.Message) int {
 	n := 0
 	for _, b := range m.Blocks() {
-		if b.Text != nil {
+		switch {
+		case b.Text != nil:
 			n += utf8.RuneCountInString(b.Text.Text)
+		case b.ToolResult != nil:
+			for _, p := range b.ToolResult.Parts {
+				if p.Text != nil {
+					n += utf8.RuneCountInString(p.Text.Text)
+				}
+			}
 		}
 	}
 	return n
@@ -113,6 +124,12 @@ func testWindow(agent.ModelSelection) (int, int, error) { return window, 0, nil 
 
 func newRig(t *testing.T, st store.Store, turns ...fakemodel.Turn) *rig {
 	t.Helper()
+	return newRigWith(t, st, nil, turns...)
+}
+
+// newRigWith is newRig with the engine's options changed by tweak.
+func newRigWith(t *testing.T, st store.Store, tweak func(*basic.Options), turns ...fakemodel.Turn) *rig {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
@@ -136,14 +153,18 @@ func newRig(t *testing.T, st store.Store, turns ...fakemodel.Turn) *rig {
 	sess := must(session.NewService(root, st, session.Config{}).Create(bg, nil, session.CreateOptions{Header: session.Header{ID: sessID}}))
 	rt := llm.New()
 	fakemodel.Register(t, rt, route, fakemodel.NewTransport(t, turns...))
-	eng := must(basic.New(basic.Options{
+	o := basic.Options{
 		Config:      compact.Default(),
 		Sessions:    func(agent.Ref) (session.Session, error) { return sess, nil },
 		Window:      testWindow,
 		Model:       basic.RuntimeModel(rt),
 		Count:       runes,
 		CountHeader: func(surface.RequestHeader) int { return 0 },
-	}))
+	}
+	if tweak != nil {
+		tweak(&o)
+	}
+	eng := must(basic.New(o))
 	_, _, err := request.New(root, request.Options{
 		Table: tab, Compact: eng,
 		Sessions: func(agent.Ref) (request.Log, error) { return sess, nil },
@@ -401,17 +422,23 @@ func TestFailedCompactionsBackOffAcrossRestart(t *testing.T) {
 	if n := r.count(compact.EndType.Name()); n != 3 {
 		t.Fatalf("%d compaction/end, want the 3 failures and no fourth try", n)
 	}
-	if n := basic.Failures(must(r.sess.Read(bg, 0, 0)), route); n != 3 {
-		t.Fatalf("Failures = %d, want 3", n)
+	st := views.Refold(compact.StateView(), r.sess.Header(), must(r.sess.Read(bg, 0, 0)))
+	if st.Route != route || st.Failures != 3 || st.Open != "" || st.FailedAt == 0 {
+		t.Fatalf("compaction.state = %+v, want 3 failures on %s and no open bracket", st, route)
 	}
-	if n := basic.Failures(must(r.sess.Read(bg, 0, 0)), "r/other"); n != 0 {
-		t.Fatalf("Failures on another route = %d, want 0", n)
+	if st.Backoff("r/other", st.FailedAt, 3) {
+		t.Fatal("another route is backed off")
 	}
+	if st.Backoff(route, st.FailedAt-1, 3) {
+		t.Fatal("a shrunk history is still backed off")
+	}
+	// The restarted host reads the fold through its own registry.
 	fresh := must(basic.New(basic.Options{
 		Config:   compact.Default(),
 		Sessions: func(agent.Ref) (session.Session, error) { return r.sess, nil },
 		Window:   testWindow, Model: forbidden{t}, Count: runes,
 		CountHeader: func(surface.RequestHeader) int { return 0 },
+		Views:       views.New(),
 	}))
 	res, err := fresh.Consider(bg, agent.Ref{Session: session.ID(sessID), Incarnation: 1},
 		request.Trigger{Kind: request.TriggerPressure, Turn: 6, Step: 1, Selection: agent.ModelSelection{Route: route}})
@@ -420,5 +447,135 @@ func TestFailedCompactionsBackOffAcrossRestart(t *testing.T) {
 	}
 	if n := r.count(compact.StartType.Name()); n != 3 {
 		t.Fatalf("%d compaction/start, want 3", n)
+	}
+}
+
+// seed appends one user message, then, when tool is set, a tool call and its
+// result carrying tool, before the rig's first turn.
+func (r *rig) seed(user vocab.Message, tool string) {
+	r.t.Helper()
+	ds := []event.Draft{must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user}))}
+	if tool != "" {
+		call := must(vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock("c1", "read", json.RawMessage(`{}`))))
+		res := must(vocab.NewMessage(vocab.RoleTool, vocab.ToolResultBlock("c1", false, vocab.TextPart(tool))))
+		ds = append(ds,
+			must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: call})),
+			must(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{Message: res, CallID: "c1"})))
+	}
+	must(r.sess.AppendGroup(bg, ds))
+}
+
+// DH-T-CONTEXT-16 (25.4, DH-ADR-CONTEXT-6): model-free reductions run first.
+// A tool result pushes the session over the threshold; the production pipeline
+// prunes it, measures again and, the request now fitting, closes the
+// compaction as reduced with no summariser call. The script has no summary
+// turn: asking for one fails the test.
+//
+//dsh:test DH-T-CONTEXT-16
+func TestPruneThatFitsSkipsTheSummary(t *testing.T) {
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) { o.Config.PruneChars = 1000 }, fakemodel.Reply("done"))
+	big := strings.Repeat("line of tool output\n", 350)
+	r.seed(must(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("read it"))), big)
+	r.turn("next")
+
+	for typ, want := range map[string]int{
+		compact.StartType.Name(): 1, prune.Type.Name(): 1, compact.EndType.Name(): 1,
+		compact.RequestType.Name(): 0, compact.AttemptType.Name(): 0, compact.SummaryType.Name(): 0,
+	} {
+		if n := r.count(typ); n != want {
+			t.Errorf("%d %s, want %d", n, typ, want)
+		}
+	}
+	var order []string
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		switch e.Type() {
+		case compact.StartType.Name(), prune.Type.Name():
+			order = append(order, e.Type())
+		case compact.EndType.Name():
+			end := must(compact.EndType.As(e))
+			order = append(order, e.Type()+":"+end.Outcome)
+		}
+	}
+	if want := []string{compact.StartType.Name(), prune.Type.Name(), compact.EndType.Name() + ":" + compact.OutcomeReduced}; !slices.Equal(order, want) {
+		t.Fatalf("compaction events %v, want %v", order, want)
+	}
+	sent := r.sent.requests()
+	if len(sent) != 1 {
+		t.Fatalf("%d step requests, want 1", len(sent))
+	}
+	if c := sent[0].Canonical(); strings.Contains(c, big) || !strings.Contains(c, "pruned ") {
+		t.Error("the step request does not carry the pruned result")
+	}
+}
+
+// DH-T-CONTEXT-17 (25.4, DH-ADR-CONTEXT-6): where the selected model's entry
+// declares an image budget, the production pipeline offloads the oldest images
+// before the step request is sent, under the threshold and with no compaction.
+//
+//dsh:test DH-T-CONTEXT-17
+func TestDeclaredImageBudgetOffloadsBeforeDispatch(t *testing.T) {
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+		o.Images = func(sel agent.ModelSelection) (int, bool) { return 1, sel.Route == route }
+	}, fakemodel.Reply("seen"))
+	r.seed(must(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("one"), vocab.ImageBlock("image/png", "att-1"), vocab.ImageBlock("image/png", "att-2"))), "")
+	r.turn("look")
+
+	if n := r.count(imageoffload.Type.Name()); n != 1 {
+		t.Fatalf("%d image/offload, want 1", n)
+	}
+	if n := r.count(compact.StartType.Name()); n != 0 {
+		t.Fatalf("%d compaction/start under the threshold, want 0", n)
+	}
+	sent := r.sent.requests()
+	if len(sent) != 1 {
+		t.Fatalf("%d step requests, want 1", len(sent))
+	}
+	var refs []string
+	for _, m := range must(sent[0].Messages()) {
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				refs = append(refs, b.Image.Ref)
+			}
+		}
+	}
+	if !slices.Equal(refs, []string{"att-2"}) {
+		t.Fatalf("sent images %v, want only the newest", refs)
+	}
+}
+
+// DH-T-CONTEXT-11 (25.3, §6.2): the backoff lasts until the route changes or
+// the history shrinks. A step captured on another route resets the run, so
+// changing away and back retries; a closed bracket leaves none open.
+//
+//dsh:test DH-T-CONTEXT-11
+func TestBackoffResetsWhenTheRouteChanges(t *testing.T) {
+	sess := must(session.NewService(cordis.New(), memstore.New(), session.Config{}).Create(bg, nil, session.CreateOptions{}))
+	t.Cleanup(func() { _ = sess.Close(bg) })
+	fail := func(id string, pressure int) {
+		must(sess.Append(bg, must(compact.StartType.Draft(compact.Start{ID: id, Trigger: "pressure", Route: route, Pressure: pressure}))))
+		must(sess.Append(bg, must(compact.EndType.Draft(compact.End{ID: id, Outcome: compact.OutcomeFailed}))))
+	}
+	capture := func(rt vocab.RouteID) {
+		must(sess.Append(bg, must(agent.SelectionType.Draft(agent.SelectionRecord{Selection: agent.ModelSelection{Route: rt}, Source: agent.SourceDefault, Turn: 1, Step: 1}))))
+	}
+	state := func() compact.State {
+		return views.Refold(compact.StateView(), sess.Header(), must(sess.Read(bg, 0, 0)))
+	}
+
+	capture(route)
+	fail("c-1", 7000)
+	fail("c-2", 7100)
+	fail("c-3", 7200)
+	if st := state(); !st.Backoff(route, 7200, 3) || st.Open != "" {
+		t.Fatalf("after 3 failures %+v, want backed off with no open bracket", st)
+	}
+	capture(route)
+	if !state().Backoff(route, 7300, 3) {
+		t.Fatal("a step on the same route reset the backoff")
+	}
+	capture("r/other")
+	capture(route)
+	if st := state(); st.Backoff(route, 7300, 3) || st.Failures != 0 {
+		t.Fatalf("after changing away and back %+v, want no backoff", st)
 	}
 }

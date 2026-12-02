@@ -12,9 +12,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic"
+	compactcmd "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -39,7 +42,8 @@ const ViewsName = "session.views"
 // at its first fold, which a session's attach can reach before a preset child
 // mounts, so instructions.visible is registered here; context.instructions'
 // Ensure then finds it. The delegation ledger fold is registered here for the
-// same reason; subagent.manager's Ensure finds it. session.core is not given the registry as its Folder
+// same reason; subagent.manager's Ensure finds it, and so is compaction.state for
+// compact.basic. session.core is not given the registry as its Folder
 // yet, so a read rebuilds the fold from the log and no checkpoint is stored.
 var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.None) error {
 	reg := views.New()
@@ -50,6 +54,9 @@ var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.N
 		return err
 	}
 	if _, err := views.Ensure(reg, subagent.LedgerView()); err != nil {
+		return err
+	}
+	if _, err := views.Ensure(reg, compact.StateView()); err != nil {
 		return err
 	}
 	_, err := views.Key.Provide(ctx, reg)
@@ -137,7 +144,10 @@ func (c CompactConfig) Validate() error { return c.resolved().Validate() }
 // agent preset, it installs basic.Engine as the compaction check of the
 // revision's request pipeline (request.Key). The window of a step's route is
 // the llm catalogue entry's; a route the catalogue does not list is never
-// compacted. The summariser is the llm runtime. Its config is CompactConfig.
+// compacted. The entry's image budget is offloaded to before each dispatch.
+// The backoff is the compaction.state fold of session.views. The summariser is
+// the llm runtime. Where the host has a command registry (human.command), /compact
+// is registered in the revision's scope. Its config is CompactConfig.
 var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c CompactConfig) error {
 	cfg := c.resolved()
 	pipe, err := request.Key.Get(ctx)
@@ -152,18 +162,35 @@ var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c Compac
 	if err != nil {
 		return err
 	}
+	reg, err := views.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
 	eng, err := basic.New(basic.Options{
 		Config:   cfg,
 		Sessions: liveSessions(agents),
 		Window:   catalogueWindow(ctx),
+		Images:   catalogueImages(ctx),
 		Model:    basic.RuntimeModel(rt),
+		Views:    reg,
 	})
 	if err != nil {
 		return err
 	}
-	_, err = pipe.UseCompactor(ctx, eng)
+	if _, err := pipe.UseCompactor(ctx, eng); err != nil {
+		return err
+	}
+	cmds, ok := command.Key.Lookup(ctx)
+	if !ok || cmds == nil {
+		return nil
+	}
+	cmd, err := compactcmd.New(compactcmd.Options{Engine: eng, Resolve: agents.Resolve})
+	if err != nil {
+		return err
+	}
+	_, err = cmds.Register(ctx, cmd)
 	return err
-}, cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name()))
+}, cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name(), views.Key.Name()))
 
 // liveSessions is the live session of an agent in the registry.
 func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
@@ -192,23 +219,45 @@ func catalogueWindow(ctx *cordis.Context) func(agent.ModelSelection) (int, int, 
 	}
 }
 
+// catalogueImages is the image budget of a selection's catalogue entry; not
+// declared when no catalogue lists it.
+func catalogueImages(ctx *cordis.Context) func(agent.ModelSelection) (int, bool) {
+	return func(sel agent.ModelSelection) (int, bool) {
+		cat, ok := llm.CatalogueKey.Lookup(ctx)
+		if !ok || cat == nil {
+			return 0, false
+		}
+		e, ok := selectedEntry(cat, sel)
+		if !ok {
+			return 0, false
+		}
+		return imageoffload.Keep(e), true
+	}
+}
+
 // selectedWindow is the window of the catalogue entry sel names. A selection
 // carries the entry's runtime route and model name (agent.CatalogueDefaults),
 // not its id, so the entry is the one serving that model on that route; a
 // selection whose route is itself an entry id (a model picked by id with no
 // model name) is that entry. 0 when no entry matches.
 func selectedWindow(cat *llm.Catalogue, sel agent.ModelSelection) int {
+	e, _ := selectedEntry(cat, sel)
+	return e.ContextWindow
+}
+
+// selectedEntry is the catalogue entry sel names, as selectedWindow matches it.
+func selectedEntry(cat *llm.Catalogue, sel agent.ModelSelection) (llm.Entry, bool) {
 	for _, e := range cat.Entries() {
 		if e.Route == sel.Route && e.Model == sel.Model {
-			return e.ContextWindow
+			return e, true
 		}
 	}
 	if sel.Model == "" {
 		if e, err := cat.Lookup(sel.Route); err == nil {
-			return e.ContextWindow
+			return e, true
 		}
 	}
-	return 0
+	return llm.Entry{}, false
 }
 
 // ClockName is the catalogue name of the clock contributor (DH-D-CONTEXT-3,

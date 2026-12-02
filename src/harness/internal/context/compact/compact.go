@@ -33,9 +33,12 @@ const Purpose = "compaction"
 const (
 	OutcomeSucceeded  = "succeeded"
 	OutcomeSummarized = "summarized"
-	OutcomeFailed     = "failed"
-	OutcomeCancelled  = "cancelled"
-	OutcomeChanged    = "changed"
+	// OutcomeReduced closes a compaction whose model-free reductions alone
+	// brought the request under the threshold: no summary was asked for.
+	OutcomeReduced   = "reduced"
+	OutcomeFailed    = "failed"
+	OutcomeCancelled = "cancelled"
+	OutcomeChanged   = "changed"
 )
 
 // The reasons a compaction fails with.
@@ -65,11 +68,15 @@ type Config struct {
 	// MaxConsecutiveFailures stops pressure compaction on a route after that
 	// many failures in a row, until one succeeds.
 	MaxConsecutiveFailures int `json:"maxConsecutiveFailures,omitempty"`
+	// PruneChars is the pruner's threshold in characters (DH-ADR-CONTEXT-6):
+	// once a trigger qualifies, every tool result longer is cut to its head, a
+	// marker and its tail before any summary is asked for. 0 turns pruning off.
+	PruneChars int `json:"pruneChars,omitempty"`
 }
 
 // Default is the configuration with its documented defaults.
 func Default() Config {
-	return Config{Auto: true, ThresholdRatio: 0.8, RetainRatio: 0.16, MaxConsecutiveFailures: 3}
+	return Config{Auto: true, ThresholdRatio: 0.8, RetainRatio: 0.16, MaxConsecutiveFailures: 3, PruneChars: 8192}
 }
 
 // Validate refuses a configuration that cannot work.
@@ -79,7 +86,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("compact: thresholdRatio %v is not in (0, 1]", c.ThresholdRatio)
 	case c.RetainRatio < 0 || c.RetainRatio >= 1:
 		return fmt.Errorf("compact: retainRatio %v is not in [0, 1)", c.RetainRatio)
-	case c.HeadroomTokens < 0 || c.SummaryMaxTokens < 0 || c.MaxConsecutiveFailures < 0:
+	case c.HeadroomTokens < 0 || c.SummaryMaxTokens < 0 || c.MaxConsecutiveFailures < 0 || c.PruneChars < 0:
 		return errors.New("compact: token counts and failure limits are never negative")
 	}
 	return nil

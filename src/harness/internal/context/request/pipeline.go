@@ -99,6 +99,9 @@ const (
 	// TriggerModelSwitch is a step whose route differs from the last step's:
 	// history is measured against the new route.
 	TriggerModelSwitch TriggerKind = "model-switch"
+	// TriggerManual is a /compact: the threshold does not apply and a backoff
+	// does not stop it.
+	TriggerManual TriggerKind = "manual"
 )
 
 // Trigger is what the pipeline asks a Considerer about. Previous is the last

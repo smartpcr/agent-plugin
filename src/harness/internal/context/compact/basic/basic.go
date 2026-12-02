@@ -7,7 +7,6 @@ package basic
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter"
@@ -22,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -54,7 +56,14 @@ type Options struct {
 	// name) and its reserved output tokens; a window of 0 is unknown and the
 	// step is not measured.
 	Window func(agent.ModelSelection) (window, output int, err error)
+	// Images is how many images a request to the selected model may carry,
+	// when its catalogue entry declares that budget; nil or undeclared leaves
+	// offloading to the provider's rejection.
+	Images func(agent.ModelSelection) (keep int, declared bool)
 	Model  Model
+	// Views is the fold registry the compaction.state fold is read from; nil
+	// is a private one.
+	Views *views.Registry
 	// Count estimates one message; nil is meter.EstimateMessage.
 	Count func(vocab.Message) int
 	// CountHeader estimates the request header; nil is meter.EstimateHeader.
@@ -62,11 +71,12 @@ type Options struct {
 }
 
 // Engine is the basic compaction engine.
-// Its failure count is not kept in memory: it is the session's own run of
-// failed compaction/end events on the route, so one session's failures never
-// stop another's compaction and a restarted host keeps the backoff.
+// Its failure count is not kept in memory: it is the session's compaction.state
+// fold, so one session's failures never stop another's compaction and a
+// restarted host keeps the backoff.
 type Engine struct {
-	o Options
+	o     Options
+	state views.Handle[compact.State]
 }
 
 var _ request.Considerer = (*Engine)(nil)
@@ -85,21 +95,43 @@ func New(o Options) (*Engine, error) {
 	if o.CountHeader == nil {
 		o.CountHeader = meter.EstimateHeader
 	}
-	return &Engine{o: o}, nil
+	if p := o.Config.PruneChars; p != 0 && p < prune.MinBudget {
+		return nil, fmt.Errorf("compact/basic: pruneChars %d is below %d", p, prune.MinBudget)
+	}
+	if o.Views == nil {
+		o.Views = views.New()
+	}
+	h, err := views.Ensure(o.Views, compact.StateView())
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{o: o, state: h}, nil
 }
 
-// Consider measures the agent's surface against the threshold of the trigger's
-// route and, when it is crossed, summarises the planned span once. It returns
-// nil with nothing logged when the surface is under the threshold, nothing can
-// be summarised, auto compaction is off, or the route failed too often.
+// Consider first offloads the oldest images over the selected model's declared
+// image budget, then measures the agent's surface against the threshold of the
+// trigger's route. When it is crossed it reduces without a model first, pruning
+// oversized tool results, and summarises the planned span once only when the
+// request still does not fit. It returns nil with no compaction logged when the
+// surface is under the threshold, nothing can be reduced, auto compaction is
+// off, or the route failed too often and the history has not shrunk since.
 func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (*request.Result, error) {
 	route := t.Selection.Route
-	if t.Kind == request.TriggerPressure && !e.o.Config.Auto {
-		return nil, nil
-	}
 	sess, err := e.o.Sessions(a)
 	if err != nil {
 		return nil, err
+	}
+	if e.o.Images != nil {
+		// Planned before dispatch (DH-ADR-CONTEXT-6): the request never
+		// carries more images than the model's entry declares.
+		if keep, ok := e.o.Images(t.Selection); ok {
+			if _, err := imageoffload.Session(ctx, sess, keep, imageoffload.ReasonBudget); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if t.Kind == request.TriggerPressure && !e.o.Config.Auto {
+		return nil, nil
 	}
 	w, o, err := e.o.Window(t.Selection)
 	if err != nil {
@@ -115,28 +147,35 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		return nil, err
 	}
 	threshold := e.o.Config.Threshold(w, o)
-	if pressure < threshold {
+	if pressure < threshold && t.Kind != request.TriggerManual {
 		return nil, nil
 	}
 	if t.Kind == request.TriggerPressure {
 		// Read only once the threshold is crossed, so a step under it reads
-		// no log.
-		if stop, err := e.stopped(ctx, sess, route); err != nil || stop {
+		// no fold.
+		snap, err := e.o.Views.Read(ctx, sess, compact.StateKey)
+		if err != nil {
 			return nil, err
 		}
+		st, err := e.state.Get(snap)
+		if err != nil {
+			return nil, err
+		}
+		if st.Backoff(route, pressure, e.o.Config.MaxConsecutiveFailures) {
+			return nil, nil
+		}
 	}
-	plan := compact.PlanSpan(nodes, e.o.Config.Retain(w, o))
-	if plan.Empty() {
+	prunable := e.prunable(nodes)
+	if !prunable && compact.PlanSpan(nodes, e.o.Config.Retain(w, o)).Empty() {
 		return nil, nil
 	}
-	span := nodes[plan.Start:plan.End]
 	id := fmt.Sprintf("compaction-%d", sess.Len())
 	if _, err := sess.Append(ctx, must(compact.StartType.Draft(compact.Start{
 		ID: id, Trigger: string(t.Kind), Turn: t.Turn, Step: t.Step, Route: route, Pressure: pressure, Threshold: threshold,
 	}))); err != nil {
 		return nil, err
 	}
-	res, err := e.run(ctx, sess, id, route, span)
+	res, err := e.reduce(ctx, sess, id, route, nodes, budget{w: w, o: o, threshold: threshold, pressure: pressure, prune: prunable, manual: t.Kind == request.TriggerManual})
 	if err != nil {
 		outcome := compact.OutcomeFailed
 		switch {
@@ -151,6 +190,53 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		return nil, err
 	}
 	return res, nil
+}
+
+// budget is what Consider measured: the window w, the reserved output o, the
+// threshold, the pressure, whether a tool result is over the prune limit, and
+// whether a /compact asked, which a prune alone never satisfies.
+type budget struct {
+	w, o, threshold, pressure int
+	prune, manual             bool
+}
+
+// prunable reports whether a tool result on the surface is longer than the
+// prune limit: the pure plan of step 2.
+func (e *Engine) prunable(nodes []compact.Node) bool {
+	if e.o.Config.PruneChars == 0 {
+		return false
+	}
+	for _, n := range nodes {
+		if n.Message.Role() == vocab.RoleTool && prune.Measure(n.Message.Blocks()) > e.o.Config.PruneChars {
+			return true
+		}
+	}
+	return false
+}
+
+// reduce is the compaction after compaction/start: the model-free prune, then,
+// when the request still does not fit, the summary of the span planned on the
+// pruned surface. A prune that is enough, or after which nothing is left to
+// summarise, closes the compaction as reduced with no model call.
+func (e *Engine) reduce(ctx context.Context, sess session.Session, id string, route vocab.RouteID, nodes []compact.Node, b budget) (*request.Result, error) {
+	if b.prune {
+		if _, err := prune.Session(ctx, sess, e.o.Config.PruneChars); err != nil {
+			return nil, err
+		}
+		after, now, err := e.measure(sess)
+		if err != nil {
+			return nil, err
+		}
+		if (now < b.threshold && !b.manual) || compact.PlanSpan(after, e.o.Config.Retain(b.w, b.o)).Empty() {
+			if _, err := sess.Append(ctx, must(compact.EndType.Draft(compact.End{ID: id, Outcome: compact.OutcomeReduced}))); err != nil {
+				return nil, err
+			}
+			return &request.Result{ID: id, Freed: b.pressure - now, Outcome: compact.OutcomeReduced}, nil
+		}
+		nodes = after
+	}
+	plan := compact.PlanSpan(nodes, e.o.Config.Retain(b.w, b.o))
+	return e.run(ctx, sess, id, route, nodes[plan.Start:plan.End])
 }
 
 func (e *Engine) measure(sess session.Session) ([]compact.Node, int, error) {
@@ -252,50 +338,6 @@ func unchanged(h surface.History, span []compact.Node) error {
 		}
 	}
 	return nil
-}
-
-// stopped reports whether the session's latest compactions on route failed
-// MaxConsecutiveFailures times in a row; a summarised one resets the run.
-func (e *Engine) stopped(ctx context.Context, sess session.Session, route vocab.RouteID) (bool, error) {
-	limit := e.o.Config.MaxConsecutiveFailures
-	if limit <= 0 {
-		return false, nil
-	}
-	evs, err := sess.Read(ctx, 0, 0)
-	if err != nil {
-		return false, err
-	}
-	return Failures(evs, route) >= limit, nil
-}
-
-// Failures is the run of failed compactions on route that ends the log evs: the
-// failed or changed compaction/end events after the route's last summarised
-// one. Compactions on other routes do not count either way, and a cancelled one
-// is the turn's, not the route's.
-func Failures(evs []event.Event, route vocab.RouteID) int {
-	routes := map[string]vocab.RouteID{}
-	n := 0
-	for _, ev := range evs {
-		switch ev.Type() {
-		case compact.StartType.Name():
-			var st compact.Start
-			if json.Unmarshal([]byte(ev.Raw()), &st) == nil {
-				routes[st.ID] = st.Route
-			}
-		case compact.EndType.Name():
-			var end compact.End
-			if json.Unmarshal([]byte(ev.Raw()), &end) != nil || routes[end.ID] != route {
-				continue
-			}
-			switch end.Outcome {
-			case compact.OutcomeSummarized:
-				n = 0
-			case compact.OutcomeFailed, compact.OutcomeChanged:
-				n++
-			}
-		}
-	}
-	return n
 }
 
 // must panics on a draft error of a payload this package built: those
