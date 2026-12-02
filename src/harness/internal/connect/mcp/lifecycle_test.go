@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +101,51 @@ func TestBridgeReplacementIsAtomic(t *testing.T) {
 	if len(gaps) > 0 {
 		t.Fatalf("changes observed a torn generation: %v", gaps)
 	}
+}
+
+// DH-ADR-CONNECT-4: a step view keeps its generation whole. A view resolved
+// before two replacements still assembles its own tools' instructions, though
+// two newer generations have been published since.
+func TestHeldViewKeepsInstructionsAcrossReplacements(t *testing.T) {
+	root, svc, ps := promptEnv(t)
+	srv := stubmcp.New(stubmcp.Options{})
+	f := fleet.New(fleet.Options{Version: "test"})
+	ctx := context.Background()
+	if err := f.Add(ctx, fleet.Entry{Name: "stub", HTTP: httpServer(t, srv)}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close(context.Background()) })
+	b, err := mcp.New(mcp.Options{Fleet: f, Tools: svc, Scope: root, Prompt: ps, DeferAbove: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	eventually(t, "the bootstrap", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__stub__echo") })
+	held, err := svc.Resolve(ctx, tools.Target{Agent: ag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	for _, tool := range []string{"b", "c"} {
+		srv.AddTool(conn.Tool{Name: tool, Description: "Added.", InputSchema: json.RawMessage(`{"type":"object"}`)},
+			func(context.Context, json.RawMessage) (conn.Result, error) { return conn.Result{}, nil })
+		if err := f.Resync(ctx, "stub"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "generation "+tool, func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__stub__"+tool) })
+	}
+	runtime.GC()
+	runtime.GC()
+	a, err := ps.Assemble(ctx, prompt.Input{View: held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range a.Sections {
+		if s.Name == mcp.SectionName("stub") && strings.Contains(s.Text, stubmcp.Instructions) {
+			return
+		}
+	}
+	t.Fatalf("the held view lost its instructions: %+v", a.Sections)
 }
 
 // consistent resolves a view and assembles the prompt over it: the stub's

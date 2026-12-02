@@ -28,7 +28,7 @@ func CommandName(server, prompt string) string { return "mcp:" + server + ":" + 
 // withdrawn with it. A prompt the registry cannot carry is skipped and reported
 // in warn; the model has no tool that reaches a prompt.
 func (b *Bridge) commands(server string) (hs []*cordis.EffectHandle, warn error) {
-	if b.o.Commands == nil {
+	if b.cmdReg == nil {
 		return nil, nil
 	}
 	sess := b.o.Fleet.Session(server)
@@ -45,7 +45,7 @@ func (b *Bridge) commands(server string) (hs []*cordis.EffectHandle, warn error)
 		c, err := b.command(server, p)
 		if err == nil {
 			var h *cordis.EffectHandle
-			if h, err = b.o.Commands.Register(b.o.Scope, c); err == nil {
+			if h, err = b.cmdReg.Register(b.o.Scope, c); err == nil {
 				hs = append(hs, h)
 			}
 		}

@@ -51,6 +51,16 @@ func TestToolNameNormalises(t *testing.T) {
 		}
 		seen[got] = raw
 	}
+	// The longest server name the configuration accepts still yields valid,
+	// distinct names, the server part cut with the rest.
+	srv := strings.Repeat("s", 64)
+	a, b := mcp.ToolName(srv, "echo"), mcp.ToolName(srv, "echo2")
+	if !publicName.MatchString(a) || !publicName.MatchString(b) || a == b || !strings.HasPrefix(a, "mcp__sss") {
+		t.Fatalf("long server: %q, %q", a, b)
+	}
+	if mcp.ToolName(srv+"x", "echo") == a {
+		t.Fatal("two servers cut to the same prefix share a name")
+	}
 	if got := mcp.ToolName("stub", "files.read"); !regexp.MustCompile(`^mcp__stub__files_read_[0-9a-f]{12}$`).MatchString(got) {
 		t.Fatalf("dotted name %q", got)
 	}
@@ -287,17 +297,7 @@ func TestComponentHealthReportsAFailedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(child.Dispose)
-	var h *mcp.Health
-	fb, err := root.Inject([]string{mcp.HealthKey.Name()}, func(c *cordis.Context) (err error) {
-		h, err = mcp.HealthKey.Get(c)
-		return err
-	})
-	if err == nil {
-		err = fb.Wait()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	h := health(t, root)
 	eventually(t, "the healthy sibling's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__stub__echo") })
 	eventually(t, "both entries settled", func() bool {
 		s := h.Servers()
@@ -310,4 +310,56 @@ func TestComponentHealthReportsAFailedEntry(t *testing.T) {
 	if s[1].Name != "stub" || s[1].Err != nil {
 		t.Fatalf("healthy entry %+v", s[1])
 	}
+}
+
+// health is the mcp.fleet.health service the component provides under root.
+func health(t *testing.T, root *cordis.Context) *mcp.Health {
+	t.Helper()
+	var h *mcp.Health
+	fb, err := root.Inject([]string{mcp.HealthKey.Name()}, func(c *cordis.Context) (err error) {
+		h, err = mcp.HealthKey.Get(c)
+		return err
+	})
+	if err == nil {
+		err = fb.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// The prompt service and the command registry may arrive after mcp.fleet has
+// loaded: the component follows the provider, so a registry provided later
+// receives the server's prompt commands, and loses them when it is withdrawn.
+func TestComponentFollowsALateCommandRegistry(t *testing.T) {
+	root, svc, _ := promptEnv(t)
+	confine(t, root, &approver{}, nil)
+	child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"stub": {Command: []string{stubmcp.Build(t)}}}})
+	if err == nil {
+		err = child.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Dispose)
+	eventually(t, "the server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__stub__echo") })
+
+	tab := scope.NewTable(root)
+	reg := command.NewRegistry(tab)
+	sc, err := tab.New(root, "agent-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := mcp.CommandName("stub", "greet")
+	if _, ok := reg.Lookup(sc.Key(), name); ok {
+		t.Fatal("the command exists before the registry was provided")
+	}
+	provided, err := command.Key.Provide(root, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the command in the late registry", func() bool { _, ok := reg.Lookup(sc.Key(), name); return ok })
+	provided.Dispose()
+	eventually(t, "the command's withdrawal with its registry", func() bool { _, ok := reg.Lookup(sc.Key(), name); return !ok })
 }

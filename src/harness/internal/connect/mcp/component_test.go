@@ -66,18 +66,23 @@ func TestComponentMountsConfiguredServers(t *testing.T) {
 }
 
 // An HTTP server is reached only through an egress client under the sharing
-// gate's mcp kind: with the kind off, or its endpoint naming another origin, the
-// component refuses to load; with it on, the server's tools are published and
-// the one client egress handed out is the mcp kind's, released on unload.
+// gate's mcp kind: with no gate, the kind off, or its endpoint naming another
+// origin, that server alone is refused (Health says why, no client is handed
+// out) while its stdio sibling starts; with it on, the server's tools are
+// published and the one client egress handed out is the mcp kind's, released on
+// unload.
 func TestComponentReachesHTTPServersUnderTheMCPKind(t *testing.T) {
 	srv := stubmcp.HTTP(t, stubmcp.Options{}).HTTP.URL
+	bin := stubmcp.Build(t)
 	for name, tc := range map[string]struct {
-		set  sharing.Setting
-		want herr.Reason
+		set    sharing.Setting
+		noGate bool
+		want   herr.Reason
 	}{
-		"kind off":     {sharing.Setting{Endpoint: srv}, sharing.ReasonDisabled},
-		"other origin": {sharing.Setting{Enabled: true, Endpoint: "https://mcp.example.test"}, egress.ReasonNotPermitted},
-		"permitted":    {sharing.Setting{Enabled: true, Endpoint: srv}, ""},
+		"no gate":      {noGate: true, want: egress.ReasonNotPermitted},
+		"kind off":     {set: sharing.Setting{Endpoint: srv}, want: sharing.ReasonDisabled},
+		"other origin": {set: sharing.Setting{Enabled: true, Endpoint: "https://mcp.example.test"}, want: egress.ReasonNotPermitted},
+		"permitted":    {set: sharing.Setting{Enabled: true, Endpoint: srv}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, svc, _ := promptEnv(t)
@@ -85,24 +90,33 @@ func TestComponentReachesHTTPServersUnderTheMCPKind(t *testing.T) {
 			gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: tc.set}}, nil)
 			out := egress.New(egress.Config{})
 			t.Cleanup(out.CloseIdleConnections)
-			if _, err := sharing.Key.Provide(root, gate); err != nil {
-				t.Fatal(err)
+			if !tc.noGate {
+				if _, err := sharing.Key.Provide(root, gate); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := egress.Key.Provide(root, out); err != nil {
 				t.Fatal(err)
 			}
-			child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"web": {URL: srv}}})
+			child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{
+				"web": {URL: srv}, "local": {Command: []string{bin}}}})
 			if err == nil {
 				err = child.Wait()
 			}
-			if tc.want != "" {
-				if !strings.Contains(err.Error(), string(tc.want)) || len(out.Handed()) != 0 {
-					t.Fatalf("load: %v, handed %v; want refused with %s and no client", err, out.Handed(), tc.want)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			t.Cleanup(child.Dispose)
+			eventually(t, "the stdio sibling's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__local__echo") })
+			if tc.want != "" {
+				s := health(t, root).Servers()
+				if len(s) != 2 || s[1].Name != "web" || s[1].Listed || s[1].Err == nil || !strings.Contains(s[1].Err.Error(), string(tc.want)) {
+					t.Fatalf("health %+v; want web refused with %s", s, tc.want)
+				}
+				if full, _ := declared(t, svc); slices.Contains(full, "mcp__web__echo") || len(out.Handed()) != 0 {
+					t.Fatalf("declared %v, handed %v; want no web tools and no client", full, out.Handed())
+				}
+				return
 			}
 			eventually(t, "the HTTP server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
 			if h := out.Handed(); len(h) != 1 || h[0].Kind != string(sharing.MCP) || h[0].Destination != srv {
@@ -121,7 +135,6 @@ func TestComponentRefusesBadConfig(t *testing.T) {
 		"bad name":  {Servers: map[string]mcp.ServerConfig{"a__b": {Command: []string{"x"}}}},
 		"no cmd":    {Servers: map[string]mcp.ServerConfig{"a": {}}},
 		"both":      {Servers: map[string]mcp.ServerConfig{"a": {Command: []string{"x"}, URL: "https://example.test/mcp"}}},
-		"no gate":   {Servers: map[string]mcp.ServerConfig{"a": {URL: "https://example.test/mcp"}}},
 		"not http":  {Servers: map[string]mcp.ServerConfig{"a": {URL: "file:///etc/passwd"}}},
 		"negatives": {Servers: map[string]mcp.ServerConfig{"a": {Command: []string{"x"}, MaxRestarts: -1}}},
 	} {

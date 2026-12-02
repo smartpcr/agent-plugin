@@ -11,12 +11,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
@@ -56,26 +59,26 @@ const maxToolName = 64
 const hashLen = 12
 
 // ToolName is the harness name of a server's tool, mcp__<server>__<raw>, a pure
-// function of its inputs. A raw name with characters outside [A-Za-z0-9_-] has
-// each replaced by _; such a lossy name, or one past 64 characters, is cut to fit
-// and ends in _ and the first 12 hex digits of the raw name's SHA-256, so two raw
-// names never share a public name by normalisation (DH-D-CONNECT-3).
+// function of its inputs. Characters outside [A-Za-z0-9_-] are replaced by _.
+// Such a lossy name, or one past 64 characters, is cut to fit (server part
+// included) and ends in _ and the first 12 hex digits of the SHA-256 of server
+// and raw name, so two tools never share a public name by normalisation and
+// every name the bridge declares is within the function-name limit
+// (DH-D-CONNECT-3).
 func ToolName(server, raw string) string {
-	prefix := "mcp__" + server + "__"
-	norm := []byte(raw)
+	body := []byte(server + "__" + raw)
 	lossy := raw == ""
-	for i, c := range norm {
+	for i, c := range body {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			norm[i], lossy = '_', true
+			body[i], lossy = '_', true
 		}
 	}
-	name := prefix + string(norm)
+	name := "mcp__" + string(body)
 	if !lossy && len(name) <= maxToolName {
 		return name
 	}
-	sum := sha256.Sum256([]byte(raw))
-	keep := max(0, min(len(norm), maxToolName-len(prefix)-1-hashLen))
-	return prefix + string(norm[:keep]) + "_" + hex.EncodeToString(sum[:])[:hashLen]
+	sum := sha256.Sum256([]byte(server + "\x00" + raw))
+	return name[:min(len(name), maxToolName-1-hashLen)] + "_" + hex.EncodeToString(sum[:])[:hashLen]
 }
 
 // Options configures a Bridge.
@@ -123,11 +126,16 @@ type Bridge struct {
 	life context.Context
 	end  context.CancelFunc
 
-	regMu sync.Mutex
-	regs  map[string]*generation
+	regMu  sync.Mutex
+	regs   map[string]*generation
+	prompt *prompt.Service   // Options.Prompt, then SetPrompt
+	cmdReg *command.Registry // Options.Commands, then SetCommands
 	// texts binds each published declaration to its generation's instructions,
-	// so a prompt shows the instructions of the tools its step view holds.
-	texts sync.Map // *tools.Declaration -> string
+	// so a prompt shows the instructions of the tools its step view holds. A
+	// binding lives as long as its declaration: a step view resolved several
+	// generations ago still assembles its own generation's text, and the entry
+	// goes when the last holder drops the declaration.
+	texts sync.Map // weak.Pointer[tools.Declaration] -> string
 }
 
 // generation is what one server publishes: its tool set, replaced whole through
@@ -138,7 +146,6 @@ type Bridge struct {
 type generation struct {
 	gen     int
 	ds      []*tools.Declaration
-	prev    []*tools.Declaration // the replaced set, whose texts views may still read
 	h       *cordis.EffectHandle // owns ds; nil when ds is empty
 	section *cordis.EffectHandle
 	cmds    []*cordis.EffectHandle // the server's prompt commands
@@ -157,22 +164,16 @@ func (b *Bridge) dispose(g *generation) {
 	}
 	disposeAll(g.cmds)
 	g.cmds = nil
-	b.unbind(g.prev, nil)
-	b.unbind(g.ds, nil)
 }
 
-// bind ties ds to text before ds is visible; unbind drops ds's bindings except
-// those of keep.
+// bind ties ds to text before ds is visible. The binding is dropped when its
+// declaration is collected, so no replacement has to guess which step views
+// still hold a generation.
 func (b *Bridge) bind(ds []*tools.Declaration, text string) {
 	for _, d := range ds {
-		b.texts.Store(d, text)
-	}
-}
-
-func (b *Bridge) unbind(ds, keep []*tools.Declaration) {
-	for _, d := range ds {
-		if !slices.Contains(keep, d) {
-			b.texts.Delete(d)
+		k := weak.Make(d)
+		if _, loaded := b.texts.Swap(k, text); !loaded {
+			runtime.AddCleanup(d, func(k weak.Pointer[tools.Declaration]) { b.texts.Delete(k) }, k)
 		}
 	}
 }
@@ -185,7 +186,7 @@ func (b *Bridge) instructions(server string, g *generation, in prompt.Input) str
 			if d.Origin() != originPrefix+server {
 				continue
 			}
-			if t, ok := b.texts.Load(d); ok {
+			if t, ok := b.texts.Load(weak.Make(d)); ok {
 				return t.(string)
 			}
 		}
@@ -217,6 +218,7 @@ func New(o Options) (*Bridge, error) {
 	b := &Bridge{o: o, pending: map[string]bool{}, kick: make(chan struct{}, 1),
 		quit: make(chan struct{}), done: make(chan struct{}), regs: map[string]*generation{}, errs: map[string]error{}}
 	b.life, b.end = context.WithCancel(context.Background())
+	b.prompt, b.cmdReg = o.Prompt, o.Commands
 	if _, ok := o.Tools.(tools.Replacer); !ok {
 		return nil, errors.New("mcp: the tool service cannot replace a set in one step (tools.Replacer)")
 	}
@@ -317,8 +319,8 @@ func (b *Bridge) sync(name string) error {
 	// The section comes first: it shows only text bound to declarations a view
 	// holds, so it is inert until the swap, and its refusal changes nothing and
 	// leaves the generation unpublished for the next Sync to retry.
-	if text != "" && g.section == nil && b.o.Prompt != nil {
-		sh, err := b.o.Prompt.Section(b.o.Scope, prompt.Section{
+	if text != "" && g.section == nil && b.prompt != nil {
+		sh, err := b.prompt.Section(b.o.Scope, prompt.Section{
 			Name: SectionName(name), Order: prompt.OrderMCPInstructions, Literal: true,
 			Func: func(in prompt.Input) (string, error) { return b.instructions(name, g, in), nil },
 		})
@@ -330,16 +332,15 @@ func (b *Bridge) sync(name string) error {
 	b.bind(ds, text)
 	h, err := b.swap(g, ds)
 	if err != nil {
-		// The previous generation, tools and instructions, is untouched.
-		b.unbind(ds, nil)
+		// The previous generation, tools and instructions, is untouched; ds
+		// was never visible and its bindings go with it.
 		if cur == nil {
 			b.dispose(g)
 		}
 		return errors.Join(warn, err)
 	}
 	old := g.h
-	b.unbind(g.prev, g.ds)
-	g.gen, g.prev, g.ds, g.h = st.Generation, g.ds, ds, h
+	g.gen, g.ds, g.h = st.Generation, ds, h
 	loose := ""
 	if len(ds) == 0 {
 		loose = text
@@ -487,6 +488,57 @@ func render(server string, r conn.Result) string {
 // words joins the non-empty ws with spaces.
 func words(ws ...string) string {
 	return strings.Join(slices.DeleteFunc(ws, func(w string) bool { return w == "" }), " ")
+}
+
+// SetPrompt attaches the prompt service, or detaches it with nil, for a host
+// whose prompt service is provided or withdrawn after the bridge started. Every
+// server's generation is published again, so its instructions section is
+// registered with the service now present.
+func (b *Bridge) SetPrompt(ps *prompt.Service) {
+	b.rebind(func() bool {
+		if b.prompt == ps {
+			return false
+		}
+		b.prompt = ps
+		for _, g := range b.regs {
+			if g.section != nil {
+				g.section.Dispose()
+				g.section = nil
+			}
+			g.gen = -1
+		}
+		return true
+	})
+}
+
+// SetCommands attaches the command registry, or detaches it with nil; every
+// server's prompts are listed again into the registry now present.
+func (b *Bridge) SetCommands(r *command.Registry) {
+	b.rebind(func() bool {
+		if b.cmdReg == r {
+			return false
+		}
+		b.cmdReg = r
+		for _, g := range b.regs {
+			disposeAll(g.cmds)
+			g.cmds, g.cmdsGen = nil, -1
+		}
+		return true
+	})
+}
+
+// rebind runs change under regMu and, when it changed anything, queues every
+// bridged server for a Sync.
+func (b *Bridge) rebind(change func() bool) {
+	b.regMu.Lock()
+	changed := change()
+	names := slices.Collect(maps.Keys(b.regs))
+	b.regMu.Unlock()
+	if changed {
+		for _, n := range names {
+			b.note(n, fleet.Status{})
+		}
+	}
 }
 
 // Close stops following the fleet and withdraws every registered set. A

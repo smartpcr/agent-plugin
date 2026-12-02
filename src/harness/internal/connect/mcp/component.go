@@ -78,23 +78,31 @@ const HelperKind = "mcp"
 
 var serverName = regexp.MustCompile(`^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$`)
 
-// entries validates the configuration into fleet entries. confine plans a stdio
-// server's starts; reach gives an enabled HTTP server its endpoint.
-func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error), reach func(name, url string) (*conn.HTTP, error)) ([]fleet.Entry, error) {
-	var out []fleet.Entry
+// entries validates the configuration into fleet entries; a configuration
+// error refuses the whole load. confine plans a stdio server's starts; reach
+// gives an enabled HTTP server its endpoint, and a server it cannot reach (the
+// sharing kind off, another origin) is left out and returned in refused, so its
+// siblings still start.
+func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error), reach func(name, url string) (*conn.HTTP, error)) (out []fleet.Entry, refused map[string]error, err error) {
+	refused = map[string]error{}
 	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
 		s := c.Servers[name]
 		if !serverName.MatchString(name) {
-			return nil, fmt.Errorf("%s: server name %q is not letters, digits, - and single _", ComponentName, name)
+			return nil, nil, fmt.Errorf("%s: server name %q is not letters, digits, - and single _", ComponentName, name)
 		}
 		if s.URL != "" && len(s.Command) > 0 {
-			return nil, fmt.Errorf("%s: server %q has both a command and a url", ComponentName, name)
+			return nil, nil, fmt.Errorf("%s: server %q has both a command and a url", ComponentName, name)
+		}
+		if s.URL != "" {
+			if u, err := url.Parse(s.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				return nil, nil, fmt.Errorf("%s: server %q: url %q is not an http(s) URL", ComponentName, name, s.URL)
+			}
 		}
 		if s.URL == "" && (len(s.Command) == 0 || strings.TrimSpace(s.Command[0]) == "") {
-			return nil, fmt.Errorf("%s: server %q has no command", ComponentName, name)
+			return nil, nil, fmt.Errorf("%s: server %q has no command", ComponentName, name)
 		}
 		if s.MaxRestarts < 0 {
-			return nil, fmt.Errorf("%s: server %q: maxRestarts %d is negative", ComponentName, name, s.MaxRestarts)
+			return nil, nil, fmt.Errorf("%s: server %q: maxRestarts %d is negative", ComponentName, name, s.MaxRestarts)
 		}
 		if s.Disabled == nil && safe || s.Disabled != nil && *s.Disabled {
 			continue
@@ -103,7 +111,8 @@ func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Conte
 		if s.URL != "" {
 			h, err := reach(name, s.URL)
 			if err != nil {
-				return nil, fmt.Errorf("%s: server %q: %w", ComponentName, name, err)
+				refused[name] = fmt.Errorf("%s: server %q: %w", ComponentName, name, err)
+				continue
 			}
 			e.HTTP = h
 		} else {
@@ -111,7 +120,7 @@ func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Conte
 		}
 		out = append(out, e)
 	}
-	return out, nil
+	return out, refused, nil
 }
 
 // Component is mcp.fleet: it runs the configured servers in a fleet, bridges
@@ -126,7 +135,7 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		return err
 	}
 	ld, _ := launch.DataKey.Lookup(ctx)
-	entries, err := cfg.entries(ld.Safe, func(s ServerConfig) func(context.Context) (sandbox.Launch, error) {
+	entries, refused, err := cfg.entries(ld.Safe, func(s ServerConfig) func(context.Context) (sandbox.Launch, error) {
 		return func(c context.Context) (sandbox.Launch, error) { return plan(c, ctx, s) }
 	}, func(name, url string) (*conn.HTTP, error) { return reach(ctx, name, url) })
 	if err != nil {
@@ -144,11 +153,15 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	if err != nil {
 		return err
 	}
-	names := make([]string, len(entries))
-	for i, e := range entries {
-		names[i] = e.Name
+	names := slices.Collect(maps.Keys(refused))
+	for _, e := range entries {
+		names = append(names, e.Name)
 	}
+	slices.Sort(names)
 	health := newHealth(f, b, names)
+	for n, err := range refused {
+		health.setAdded(n, err)
+	}
 	if _, err := HealthKey.Provide(ctx, health); err != nil {
 		b.Close()
 		return err
@@ -158,6 +171,17 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		ds = append(ds, discover.Tool())
 	}
 	if _, err := svc.RegisterSet(ctx, ds); err != nil {
+		b.Close()
+		return err
+	}
+	// The prompt service and the command registry may be provided after this
+	// component loads, or withdrawn and provided again: each binding follows
+	// its provider for as long as the component is loaded.
+	if err := follow(ctx, prompt.Key, b.SetPrompt); err != nil {
+		b.Close()
+		return err
+	}
+	if err := follow(ctx, command.Key, b.SetCommands); err != nil {
 		b.Close()
 		return err
 	}
@@ -189,6 +213,27 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	}
 	return err
 }, cordis.WithInject(tools.Key.Name()))
+
+// follow hands set the service under key whenever it is provided, and nil when
+// it is withdrawn.
+func follow[T any](ctx *cordis.Context, key cordis.ServiceKey[T], set func(T)) error {
+	_, err := ctx.Inject([]string{key.Name()}, func(c *cordis.Context) error {
+		v, err := key.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = c.Effect(ComponentName+".follow."+key.Name(), func() (cordis.Disposer, error) {
+			set(v)
+			return func() error {
+				var zero T
+				set(zero)
+				return nil
+			}, nil
+		})
+		return err
+	})
+	return err
+}
 
 // seamWait bounds how long the servers wait for the sandbox services, which
 // sandbox.policy and the seam provide as they load.
