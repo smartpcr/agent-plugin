@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -227,6 +228,21 @@ func TestGuestAndMissingReader(t *testing.T) {
 	none := files.Deps{Files: func() (*wsfiles.Service, bool) { return nil, false }}
 	if resp, _ := get(t, serve(t, none, owner), "/api/files/s1/list"); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("list with no reader = %d, want 503", resp.StatusCode)
+	}
+}
+
+// Mention candidates stay owner-only (operator answer fileref-reader-access):
+// a non-owner is refused, and the reader role does not grant file.mentions.
+func TestMentionsStayOwnerOnly(t *testing.T) {
+	if resp, _ := get(t, serve(t, deps(t.TempDir()), guest), "/api/files/s1/mentions?q=a"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("guest mentions = %d, want 403", resp.StatusCode)
+	}
+	reader, ok := access.SessionRole("reader")
+	if !ok {
+		t.Fatal("no reader role")
+	}
+	if slices.Contains(reader.Actions, "file.mentions") {
+		t.Fatal("the reader role grants file.mentions, want owner-only")
 	}
 }
 
