@@ -67,7 +67,7 @@ func TestViewsAfterKillEqualARefold(t *testing.T) {
 	}, func(s *scenario.S) {
 		scratchRepo(t, s.Workspace)
 		guardRepository(t, s, "DH-E-VIEW-2", s.Workspace)
-		keepDatabase(t, s.Home)
+		keepDatabase(s, s.Home)
 		vars := map[string]string{"workspace": filepath.ToSlash(s.Workspace), "route": r.ID}
 		layer := writeLayer(t, expand(need(t, "DSH_SCENARIO_VIEW2_LAYER", "a layer over {route} and {workspace} with the SQLite store and the shell tool"), vars))
 		args := []string{"--home", s.Home, "--layer", layer}
@@ -174,37 +174,78 @@ func view2Row(t *testing.T, page json.RawMessage, session string, head int64) {
 }
 
 // keepDatabase copies the home's database files to a directory kept past the
-// run when the scenario fails, and logs its path. Registered in the body, it
-// runs before scenario.Run removes the home.
-func keepDatabase(t *testing.T, home string) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !t.Failed() {
+// run when the scenario fails, and logs its path and files as evidence. It
+// registers with s.Cleanup, whose functions run last first before the home's
+// removal that scenario.Run registered first, so the files still exist when it
+// copies them; a copy that fails, or a home with no database file, fails the
+// scenario's cleanup instead of logging an empty directory as kept.
+func keepDatabase(s *scenario.S, home string) {
+	s.Helper()
+	s.Cleanup(func() {
+		if !s.Failed() {
 			return
 		}
-		kept, err := os.MkdirTemp("", "dsh-scenario-db-*")
-		if err != nil {
-			t.Logf("keep the database: %v", err)
-			return
+		kept, files, err := copyDatabase(home)
+		switch {
+		case err != nil:
+			s.Errorf("keeping the database files of %s: %v (copied so far to %q: %v)", home, err, kept, files)
+		case len(files) == 0:
+			s.Errorf("keeping the database files of %s: the home holds none", home)
+		default:
+			s.Logf("evidence: kept the database files of %s at %s: %s", home, kept, strings.Join(files, ", "))
 		}
-		_ = filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !(strings.Contains(d.Name(), ".db") || strings.Contains(d.Name(), ".sqlite")) {
-				return nil
-			}
-			rel, _ := filepath.Rel(home, p)
-			dst := filepath.Join(kept, rel)
-			if os.MkdirAll(filepath.Dir(dst), 0o700) != nil {
-				return nil
-			}
-			if in, err := os.Open(p); err == nil {
-				defer in.Close()
-				if out, err := os.Create(dst); err == nil {
-					_, _ = io.Copy(out, in)
-					_ = out.Close()
-				}
-			}
-			return nil
-		})
-		t.Logf("kept the database files of %s at %s", home, kept)
 	})
+}
+
+// copyDatabase copies every *.db* and *.sqlite* file below home (WAL and journal
+// files included) to a new temporary directory that outlives the scenario, and
+// returns it with the copied paths relative to home. A missing home, or any file
+// that cannot be read or written, is an error: nothing is reported kept that was
+// not.
+func copyDatabase(home string) (kept string, files []string, err error) {
+	if _, err := os.Stat(home); err != nil {
+		return "", nil, err
+	}
+	kept, err = os.MkdirTemp("", "dsh-scenario-db-*")
+	if err != nil {
+		return "", nil, err
+	}
+	err = filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !(strings.Contains(d.Name(), ".db") || strings.Contains(d.Name(), ".sqlite")) {
+			return nil
+		}
+		rel, err := filepath.Rel(home, p)
+		if err != nil {
+			return err
+		}
+		if err := copyDatabaseFile(p, filepath.Join(kept, rel)); err != nil {
+			return err
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	return kept, files, err
+}
+
+func copyDatabaseFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

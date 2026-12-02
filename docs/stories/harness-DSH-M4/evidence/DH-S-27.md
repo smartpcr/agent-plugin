@@ -107,7 +107,10 @@ How the comparisons are made. No batch has run yet, so this section has no resul
   removes the scratch directories, and logs both as `evidence:` lines, which the runner copies into the
   run record. The scenario fails if `.git` differs at all, or if a work-tree file that existed at the
   start changed or disappeared without being one the task changes (`README.md` in `DH-E-FS-4`). Added
-  work-tree files and every scratch-home difference are listed as the run's own files.
+  work-tree files and every scratch-home difference are listed as the run's own files. When `DH-E-VIEW-2`
+  fails, `keepDatabase` copies the home's database files (`*.db*`, `*.sqlite*`) before the home is
+  removed and logs their kept path as an `evidence:` line. A copy that fails is a cleanup failure
+  (`TestKeepDatabaseSurvivesAFailingScenario`).
 - Batch 27.9: `DH-E-SANDBOX-4` compares `icacls` of W and X after `dsh sandbox cleanup` with the listing it
   took before step (1), and logs both. Step (5) first reads the file system of `DSH_SCENARIO_SANDBOX4_FAT`
   (an NTFS or ReFS fixture fails the scenario). It then requires the refusal diagnostic naming that file
