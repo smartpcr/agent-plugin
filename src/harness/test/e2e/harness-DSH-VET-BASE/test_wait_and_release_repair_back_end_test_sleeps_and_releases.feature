@@ -44,10 +44,15 @@ Feature: Back-end test sleeps and releases
     When the diff of the S3 files is compared
     Then no Test function and no assertion call is removed
     And no t.Skip or build tag is added
-    And every wait bound in the golden wait-bounds table is at least its replaced sleep or deadline, and every negative window is unchanged
+    And every wait bound in the golden wait-bounds table, one row per time.Sleep of the base commit, is at least its replaced sleep plus the test's existing deadline, and every negative window is unchanged
+
+  Scenario: every touched package passes -race
+    Given the packages of every file the stage changed
+    When go test -race -count=1 runs ./loader/ from src/go and every other touched package from src/harness
+    Then every run exits 0 with no data race
 
   Scenario: ledger unchanged
     Given exceptionsBefore from the golden, printed by the gate's exception counter on the stage base commit
     When the gate prints its exceptions: line on the stage head
-    Then the stage commit's line is identical to exceptionsBefore
+    Then the stage commit's line and the gate's line on the stage head are identical to exceptionsBefore
     And the stage's diff adds no //lint:ignore directive

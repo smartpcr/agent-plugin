@@ -5,6 +5,7 @@ package e2e
 import (
 	"archive/tar"
 	"bufio"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -71,8 +73,11 @@ type besRunOnce struct {
 
 // besGoTest runs go test with args from src/harness (CGO on for -race, workspace
 // off) once per argument list for the whole suite.
-func besGoTest(args ...string) besRunResult {
-	key := strings.Join(args, " ")
+func besGoTest(args ...string) besRunResult { return besGoTestIn("src/harness", args...) }
+
+// besGoTestIn is besGoTest from module dir mod (relative to the repo root).
+func besGoTestIn(mod string, args ...string) besRunResult {
+	key := mod + ": " + strings.Join(args, " ")
 	besRunsMu.Lock()
 	r, ok := besRuns[key]
 	if !ok {
@@ -81,11 +86,12 @@ func besGoTest(args ...string) besRunResult {
 	}
 	besRunsMu.Unlock()
 	r.once.Do(func() {
-		mod, err := htaModuleRoot()
+		root, err := htaRepoRoot()
 		if err != nil {
 			r.res.err = err
 			return
 		}
+		mod := filepath.Join(root, filepath.FromSlash(mod))
 		if err := htaCCompiler(mod); err != nil {
 			r.res.err = err
 			return
@@ -100,6 +106,10 @@ var (
 	besLocalCount1 = []string{"-race", "-count=1", "-v", "./internal/delegate/jobs/local/"}
 	besIOPkgs      = []string{"-race", "-count=1", "-v", "./internal/tools/endpoint/", "./internal/storage/attachments/", "./internal/util/search/"}
 	besBootPkgs    = []string{"-race", "-count=1", "-v", "./internal/boot/..."}
+	// The rest of the packages the stage touched, under -race. jobs/local is in
+	// the -count=1 run, endpoint, attachments and search in the I/O run.
+	besLoaderPkgs = []string{"-race", "-count=1", "./loader/"}
+	besRestPkgs   = []string{"-race", "-count=1", "./internal/delegate/jobs/tools/", "./internal/session/", "./internal/world/shellexec/tools/"}
 )
 
 var besTopRe = regexp.MustCompile(`^--- (PASS|FAIL|SKIP): (Test\w+) `)
@@ -316,12 +326,13 @@ func besCheckSites(sites []besSite, wantGo int) error {
 // ---------------------------------------------------------------- state
 
 type besState struct {
-	gate   *htaGateRun
-	run    besRunResult
-	base   string // the stage base commit
-	before string // exceptionsBefore
-	after  string // the stage commit's exceptions: line
-	io     bool   // the scenario runs the I/O-backed packages
+	gate    *htaGateRun
+	run     besRunResult
+	base    string // the stage base commit
+	before  string // exceptionsBefore
+	after   string // the stage commit's exceptions: line
+	io      bool   // the scenario runs the I/O-backed packages
+	touched []besNamedRun
 }
 
 // ---------------------------------------------------------------- S3 vet
@@ -715,12 +726,44 @@ func (s *besState) noSkipOrBuildTag() error {
 	return nil
 }
 
-func besDur(s string) (time.Duration, error) {
-	if s == "-" {
+var besUnits = map[string]time.Duration{
+	"time.Nanosecond": time.Nanosecond, "time.Microsecond": time.Microsecond, "time.Millisecond": time.Millisecond,
+	"time.Second": time.Second, "time.Minute": time.Minute, "time.Hour": time.Hour,
+}
+
+// besDur evaluates a Go duration expression of the golden: a sum of terms, each
+// time.Unit or N*time.Unit; "-" is zero.
+func besDur(expr string) (time.Duration, error) {
+	if expr == "-" {
 		return 0, nil
 	}
-	return time.ParseDuration(s)
+	var d time.Duration
+	for _, term := range strings.Split(besSquash(expr), "+") {
+		n, unit := int64(1), term
+		if a, b, ok := strings.Cut(term, "*"); ok {
+			v, err := strconv.ParseInt(a, 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("duration %q: %v", expr, err)
+			}
+			n, unit = v, b
+		}
+		u, ok := besUnits[unit]
+		if !ok {
+			return 0, fmt.Errorf("duration %q: unknown unit %q", expr, unit)
+		}
+		d += time.Duration(n) * u
+	}
+	return d, nil
 }
+
+// besSquash drops the spaces gofmt may put around operators.
+func besSquash(s string) string { return strings.ReplaceAll(s, " ", "") }
+
+var besSleepArgRe = regexp.MustCompile(`time\.Sleep\((.*?)\)(\s|;|\{|$|//)`)
+
+// eventually (local_test.go) gives up only after a last check one virtual
+// millisecond past its bound.
+const besEventuallyStep = time.Millisecond
 
 func (s *besState) boundsHold() error {
 	b, err := os.ReadFile(besGoldenBounds)
@@ -731,41 +774,44 @@ func (s *besState) boundsHold() error {
 	if err != nil {
 		return err
 	}
-	rows := 0
-	covered := map[string]bool{}
+	// The eventually helper on HEAD is the loop the "eventually" rows rely on.
+	local, err := besHeadFile("src/harness/internal/delegate/jobs/local/local_test.go")
+	if err != nil {
+		return err
+	}
+	ev, err := besFunc(local, "eventually")
+	if err != nil {
+		return err
+	}
+	for _, want := range []string{"for end := time.Now().Add(within); ; clock.Advance(time.Millisecond) {", "if time.Now().After(end) {"} {
+		if !strings.Contains(ev, want) {
+			return fmt.Errorf("eventually on HEAD lacks %q; the 1ms step of the eventually rows no longer holds", want)
+		}
+	}
+	seen := map[string]bool{}
+	perFile := map[string]int{}
 	for i, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) != 6 {
-			return fmt.Errorf("%s:%d has %d columns, want 6", besGoldenBounds, i+1, len(f))
+		if len(f) != 7 {
+			return fmt.Errorf("%s:%d has %d columns, want 7", besGoldenBounds, i+1, len(f))
 		}
-		file, kind, oldS, newS, baseSnip, headSnip := f[0], f[1], f[2], f[3], f[4], f[5]
+		file, lineS, kind, sleepS, deadS, newS, headSnip := f[0], f[1], f[2], f[3], f[4], f[5], f[6]
+		where := fmt.Sprintf("%s:%d (%s:%s)", besGoldenBounds, i+1, file, lineS)
 		if !slices.Contains(files, file) {
-			return fmt.Errorf("%s:%d names %s, which the stage did not change", besGoldenBounds, i+1, file)
+			return fmt.Errorf("%s names a file the stage did not change", where)
 		}
-		oldD, err := besDur(oldS)
+		ln, err := strconv.Atoi(lineS)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %v", where, err)
 		}
-		newD, err := besDur(newS)
-		if err != nil {
-			return err
+		if seen[file+":"+lineS] {
+			return fmt.Errorf("%s: duplicate row", where)
 		}
-		switch kind {
-		case "deadline", "sleep":
-			if newD < oldD {
-				return fmt.Errorf("%s: new bound %s is below the replaced %s %s", file, newS, kind, oldS)
-			}
-		case "window":
-			if newD != oldD {
-				return fmt.Errorf("%s: negative window changed from %s to %s", file, oldS, newS)
-			}
-		case "expr":
-		default:
-			return fmt.Errorf("%s:%d: unknown kind %q", besGoldenBounds, i+1, kind)
-		}
+		seen[file+":"+lineS] = true
+		perFile[file]++
 		base, err := besBaseFile(file)
 		if err != nil {
 			return err
@@ -774,30 +820,156 @@ func (s *besState) boundsHold() error {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(base, baseSnip) {
-			return fmt.Errorf("%s on the base commit lacks %q", file, baseSnip)
+		bl := strings.Split(strings.ReplaceAll(base, "\r\n", "\n"), "\n")
+		if ln < 1 || ln > len(bl) {
+			return fmt.Errorf("%s: no such line on the base commit", where)
+		}
+		m := besSleepArgRe.FindStringSubmatch(bl[ln-1])
+		if m == nil {
+			return fmt.Errorf("%s: base line %q holds no time.Sleep", where, bl[ln-1])
+		}
+		if besSquash(m[1]) != besSquash(sleepS) {
+			return fmt.Errorf("%s: base sleeps %s, the row says %s", where, m[1], sleepS)
+		}
+		if deadS != "-" {
+			above := besSquash(strings.Join(bl[max(0, ln-13):ln], "\n"))
+			if !strings.Contains(above, besSquash(deadS)) {
+				return fmt.Errorf("%s: deadline %s is not in the 12 lines above the sleep on the base commit", where, deadS)
+			}
 		}
 		if !strings.Contains(head, headSnip) {
-			return fmt.Errorf("%s on HEAD lacks %q", file, headSnip)
+			return fmt.Errorf("%s: HEAD lacks %q", where, headSnip)
 		}
-		if strings.Contains(baseSnip, "time.Sleep(") && strings.Contains(head, baseSnip) {
-			return fmt.Errorf("%s on HEAD still holds the replaced %q", file, baseSnip)
+		if !strings.Contains(besSquash(headSnip), besSquash(newS)) {
+			return fmt.Errorf("%s: head snippet %q does not hold the new bound %s", where, headSnip, newS)
 		}
-		covered[file] = true
-		rows++
+		if kind == "expr" {
+			if newS != sleepS {
+				return fmt.Errorf("%s: delay expression changed from %s to %s", where, sleepS, newS)
+			}
+			continue
+		}
+		sleep, err := besDur(sleepS)
+		if err != nil {
+			return err
+		}
+		dead, err := besDur(deadS)
+		if err != nil {
+			return err
+		}
+		bound, err := besDur(newS)
+		if err != nil {
+			return err
+		}
+		switch kind {
+		case "poll", "signal", "eventually":
+			if kind == "eventually" {
+				bound += besEventuallyStep
+			}
+			if bound < sleep+dead {
+				return fmt.Errorf("%s: new bound %v is below the replaced sleep %v plus the existing deadline %v", where, bound, sleep, dead)
+			}
+		case "window":
+			if dead != 0 || bound != sleep {
+				return fmt.Errorf("%s: negative window changed from %v to %v", where, sleep, bound)
+			}
+		default:
+			return fmt.Errorf("%s: unknown kind %q", where, kind)
+		}
 	}
-	// Every changed file whose base held a time.Sleep has a row.
+	// Every time.Sleep of every changed file on the base commit has its row, and
+	// none is left on HEAD.
 	for _, file := range files {
 		base, err := besBaseFile(file)
 		if err != nil {
 			return err
 		}
-		if strings.Contains(base, "time.Sleep(") && !covered[file] {
-			return fmt.Errorf("%s replaced a time.Sleep but has no row in %s", file, besGoldenBounds)
+		head, err := besHeadFile(file)
+		if err != nil {
+			return err
+		}
+		if n := strings.Count(base, "time.Sleep("); n != perFile[file] {
+			return fmt.Errorf("%s has %d time.Sleep calls on the base commit and %d rows in %s", file, n, perFile[file], besGoldenBounds)
+		}
+		if strings.Contains(head, "time.Sleep(") {
+			return fmt.Errorf("%s still calls time.Sleep on HEAD", file)
 		}
 	}
-	if rows == 0 {
+	if len(seen) == 0 {
 		return fmt.Errorf("%s has no rows", besGoldenBounds)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- touched packages
+
+// besTouchedRuns names, per module, the run lists that hold a package; boot's
+// packages are in the boot scenario's run.
+func besTouchedRuns() map[string][][]string {
+	return map[string][][]string{
+		"src/go":      {besLoaderPkgs},
+		"src/harness": {besRestPkgs, besLocalCount1, besIOPkgs, besBootPkgs},
+	}
+}
+
+// The package of every file the stage changed is in a -race run of this suite.
+func (s *besState) touchedPackages() error {
+	_, files, err := besStage()
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		mod, rel := "src/go", strings.TrimPrefix(f, "src/go/")
+		if strings.HasPrefix(f, "src/harness/") {
+			mod, rel = "src/harness", strings.TrimPrefix(f, "src/harness/")
+		}
+		pkg := "./" + path.Dir(rel) + "/"
+		found := false
+		for _, run := range besTouchedRuns()[mod] {
+			for _, a := range run {
+				if a == pkg || (strings.HasSuffix(a, "/...") && strings.HasPrefix(pkg, strings.TrimSuffix(a, "..."))) {
+					found = true
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("%s: package %s of %s is in no -race run of the stage", f, pkg, mod)
+		}
+	}
+	return nil
+}
+
+func (s *besState) touchedRuns() error {
+	s.touched = []besNamedRun{
+		{"src/go " + strings.Join(besLoaderPkgs, " "), besGoTestIn("src/go", besLoaderPkgs...)},
+		{"src/harness " + strings.Join(besRestPkgs, " "), besGoTest(besRestPkgs...)},
+		{"src/harness " + strings.Join(besLocalCount1, " "), besGoTest(besLocalCount1...)},
+		{"src/harness " + strings.Join(besIOPkgs, " "), besGoTest(besIOPkgs...)},
+	}
+	for _, r := range s.touched {
+		if r.res.err != nil {
+			return r.res.err
+		}
+	}
+	return nil
+}
+
+type besNamedRun struct {
+	name string
+	res  besRunResult
+}
+
+func (s *besState) touchedPass() error {
+	if len(s.touched) == 0 {
+		return fmt.Errorf("no -race run")
+	}
+	for _, r := range s.touched {
+		if strings.Contains(r.res.out, "WARNING: DATA RACE") {
+			return fmt.Errorf("%s: data race:\n%s", r.name, r.res.out)
+		}
+		if r.res.code != 0 || strings.Contains(r.res.out, "\nFAIL") || !strings.Contains(r.res.out, "ok ") {
+			return fmt.Errorf("%s exited %d:\n%s", r.name, r.res.code, r.res.out)
+		}
 	}
 	return nil
 }
@@ -950,6 +1122,11 @@ func (s *besState) identicalToBefore() error {
 	if s.after != s.before {
 		return fmt.Errorf("the stage commit prints %q, want exceptionsBefore %q byte for byte", s.after, s.before)
 	}
+	// The gate's own line on the checked-out head: any ledger growth since the
+	// base, whoever added it, fails here.
+	if s.gate.exceptions != s.before {
+		return fmt.Errorf("the gate prints %q on HEAD, want exceptionsBefore %q byte for byte", s.gate.exceptions, s.before)
+	}
 	return nil
 }
 
@@ -1030,11 +1207,15 @@ func InitializeScenario_test_wait_and_release_repair_back_end_test_sleeps_and_re
 	ctx.Step(`^the diff of the S3 files is compared$`, s.diffCompared)
 	ctx.Step(`^no Test function and no assertion call is removed$`, s.noTestOrAssertionRemoved)
 	ctx.Step(`^no t\.Skip or build tag is added$`, s.noSkipOrBuildTag)
-	ctx.Step(`^every wait bound in the golden wait-bounds table is at least its replaced sleep or deadline, and every negative window is unchanged$`, s.boundsHold)
+	ctx.Step(`^every wait bound in the golden wait-bounds table, one row per time\.Sleep of the base commit, is at least its replaced sleep plus the test's existing deadline, and every negative window is unchanged$`, s.boundsHold)
+
+	ctx.Step(`^the packages of every file the stage changed$`, s.touchedPackages)
+	ctx.Step(`^go test -race -count=1 runs \./loader/ from src/go and every other touched package from src/harness$`, s.touchedRuns)
+	ctx.Step(`^every run exits 0 with no data race$`, s.touchedPass)
 
 	ctx.Step(`^exceptionsBefore from the golden, printed by the gate's exception counter on the stage base commit$`, s.exceptionsBefore)
 	ctx.Step(`^the gate prints its exceptions: line on the stage head$`, s.gatePrintsExceptions)
-	ctx.Step(`^the stage commit's line is identical to exceptionsBefore$`, s.identicalToBefore)
+	ctx.Step(`^the stage commit's line and the gate's line on the stage head are identical to exceptionsBefore$`, s.identicalToBefore)
 	ctx.Step(`^the stage's diff adds no //lint:ignore directive$`, s.noDirectiveAdded)
 }
 
@@ -1065,4 +1246,33 @@ func TestE2E_test_wait_and_release_repair_back_end_test_sleeps_and_releases(t *t
 	if suite.Run() != 0 {
 		t.Fatal("godog suite failed")
 	}
+}
+
+// TestMain starts the long -race runs of this suite before any test, so they
+// overlap the sibling suites that run first; the steps read their memoized
+// results. It is skipped when -run selects no part of this suite.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	var wg sync.WaitGroup
+	if besSelected() {
+		for _, args := range [][]string{besLocalCount3, besLocalCount1, besIOPkgs, besBootPkgs, besRestPkgs} {
+			wg.Add(1)
+			go func() { defer wg.Done(); besGoTest(args...) }()
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); besGoTestIn("src/go", besLoaderPkgs...) }()
+	}
+	code := m.Run()
+	wg.Wait()
+	os.Exit(code)
+}
+
+func besSelected() bool {
+	f := flag.Lookup("test.run")
+	if f == nil || f.Value.String() == "" {
+		return true
+	}
+	top, _, _ := strings.Cut(f.Value.String(), "/")
+	re, err := regexp.Compile(top)
+	return err != nil || re.MatchString("TestE2E_test_wait_and_release_repair_back_end_test_sleeps_and_releases")
 }
