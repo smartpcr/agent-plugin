@@ -90,6 +90,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -197,6 +204,13 @@
   {
     "id": "fs.ops",
     "name": "fs.ops"
+  },
+  {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
   },
   {
     "id": "agent.registry",
@@ -481,6 +495,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -597,6 +618,13 @@
   {
     "id": "fs.ops",
     "name": "fs.ops"
+  },
+  {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
   },
   {
     "id": "agent.registry",
@@ -721,6 +749,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -835,6 +870,13 @@
   {
     "id": "fs.ops",
     "name": "fs.ops"
+  },
+  {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
   },
   {
     "id": "agent.registry",

@@ -184,6 +184,30 @@ func (s *Service) target(ctx context.Context, p sandbox.Policy, op fs.Op, r fs.R
 	return in.Target, nil
 }
 
+// Precondition decides the guard a model call's mutation publishes under: given
+// the mutation and the caller's guard it returns the guard the provider
+// enforces when it publishes, or an error that refuses the mutation before
+// BeforeMutation. The read-before-edit policy (world/fs/observe) is one: what it
+// checked stays checked at publication, so an outside writer between the check
+// and the write is caught by the provider, not lost.
+type Precondition interface {
+	Guard(ctx context.Context, m fs.Mutation, g fs.Guard) (fs.Guard, error)
+}
+
+// PreconditionKey is the Precondition ops consults, looked up at each call so
+// the component that provides it may mount after fs.ops. None mounted: the
+// caller's guard is used as it is.
+var PreconditionKey = cordis.NewServiceKey[Precondition]("fs.ops.precondition")
+
+// guard is g after the mounted Precondition, if any.
+func (s *Service) guard(ctx context.Context, c Call, op fs.Op, t fs.Target, g fs.Guard) (fs.Guard, error) {
+	pc, ok := PreconditionKey.Lookup(s.ctx)
+	if !ok || pc == nil {
+		return g, nil
+	}
+	return pc.Guard(ctx, fs.Mutation{Session: c.Session, CallID: c.CallID, Op: op, Target: t}, g)
+}
+
 // before emits BeforeMutation; a listener's error or panic stops the mutation.
 func (s *Service) before(c Call, op fs.Op, t fs.Target) (err error) {
 	defer func() {
@@ -259,6 +283,9 @@ func (s *Service) Write(ctx context.Context, c Call, r fs.Ref, data []byte, g fs
 	if err != nil {
 		return fs.WriteOutcome{}, err
 	}
+	if g, err = s.guard(ctx, c, c.op(fs.OpWrite), t, g); err != nil {
+		return fs.WriteOutcome{}, err
+	}
 	if err := s.before(c, c.op(fs.OpWrite), t); err != nil {
 		return fs.WriteOutcome{}, err
 	}
@@ -283,6 +310,9 @@ func (s *Service) Delete(ctx context.Context, c Call, r fs.Ref, g fs.Guard) (fs.
 	}
 	t, err := s.target(ctx, p, fs.OpDelete, r)
 	if err != nil {
+		return fs.DeleteOutcome{}, err
+	}
+	if g, err = s.guard(ctx, c, fs.OpDelete, t, g); err != nil {
 		return fs.DeleteOutcome{}, err
 	}
 	if err := s.before(c, fs.OpDelete, t); err != nil {
@@ -316,6 +346,14 @@ func (s *Service) Move(ctx context.Context, c Call, src, dst fs.Ref, o fs.MoveOp
 	}
 	dt, err := s.target(ctx, p, fs.OpMoveDestination, dst)
 	if err != nil {
+		return fs.MoveOutcome{}, err
+	}
+	// A move publishes under no version guard (MoveOptions has none): the
+	// Precondition judges both ends here and its guards are not kept.
+	if _, err := s.guard(ctx, c, fs.OpMoveSource, st, fs.NoGuard); err != nil {
+		return fs.MoveOutcome{}, err
+	}
+	if _, err := s.guard(ctx, c, fs.OpMoveDestination, dt, fs.NoGuard); err != nil {
 		return fs.MoveOutcome{}, err
 	}
 	if err := s.before(c, fs.OpMoveSource, st); err != nil {

@@ -3,11 +3,14 @@
 // a read, a write, a delete, both ends of a move, a read that found nothing) is
 // appended to its session as the durable, log-only fs/observed event, and the
 // fs.observations fold keeps, per file, the last of them. The optional policy,
-// a fs.BeforeMutation listener, answers from that fold: an edit, patch, delete
+// the operation service's ops.Precondition, answers from that fold: an edit, patch, delete
 // or move of a file the session never saw is refused with fs/not-observed, one
 // whose bytes changed since it was seen with fs/stale-version
 // ("changed-since-read"), and a write over an existing file nobody read with
-// fs/already-exists. The policy ships off; the events are written either way,
+// fs/already-exists. An approved write without a guard of its own is handed
+// the guard the provider enforces at publication (fs.CreateIfAbsent for an
+// absent target, fs.ReplaceIfVersion of the observed version otherwise), so an
+// outside writer racing the check is not overwritten. The policy ships off; the events are written either way,
 // so turning it on mid-session works, and since the evidence is in the log it
 // survives a restart and is inherited by a fork, where an inherited
 // observation of a file that changed since is simply stale.
@@ -30,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
 
 // FoldKey is the key of the observations fold.
@@ -121,6 +125,12 @@ type Sessions interface {
 	Get(id session.ID) (session.Session, bool)
 }
 
+// Reader is what the policy reads of the disk: the provider ops calls.
+type Reader interface {
+	Stat(ctx context.Context, r fs.Ref) (fs.Info, error)
+	Open(ctx context.Context, r fs.Ref) (io.ReadCloser, fs.Info, error)
+}
+
 // Config configures the policy.
 type Config struct {
 	// Enabled turns the read-before-edit policy on (DH-ADR-FS-5: off by default).
@@ -132,13 +142,13 @@ type Service struct {
 	reg      *views.Registry
 	h        views.Handle[Observations]
 	sessions Sessions
-	seam     fs.FS
+	seam     Reader
 	enabled  atomic.Bool
 }
 
 // New registers the fold on reg. seam is the provider the policy compares the
 // disk with: the one ops calls.
-func New(reg *views.Registry, sessions Sessions, seam fs.FS, cfg Config) (*Service, error) {
+func New(reg *views.Registry, sessions Sessions, seam Reader, cfg Config) (*Service, error) {
 	h, err := views.Ensure(reg, FoldView())
 	if err != nil {
 		return nil, err
@@ -151,17 +161,18 @@ func New(reg *views.Registry, sessions Sessions, seam fs.FS, cfg Config) (*Servi
 // SetEnabled turns the policy on or off; observations are recorded either way.
 func (s *Service) SetEnabled(on bool) { s.enabled.Store(on) }
 
-// Mount registers the recorder (fs.Observed) and the policy
-// (fs.BeforeMutation) as effects of ctx, the context ops dispatches on.
+// Enabled reports whether the policy is on.
+func (s *Service) Enabled() bool { return s.enabled.Load() }
+
+// Mount registers the recorder (fs.Observed) and provides the policy as the
+// operation service's Precondition (ops.PreconditionKey), both effects of ctx.
 func (s *Service) Mount(ctx *cordis.Context) error {
 	if _, err := fs.Observed.On(ctx, func(_ *cordis.Context, o fs.Observation) error {
 		return s.record(context.Background(), o)
 	}); err != nil {
 		return err
 	}
-	_, err := fs.BeforeMutation.On(ctx, func(_ *cordis.Context, m fs.Mutation) error {
-		return s.check(context.Background(), m)
-	})
+	_, err := ops.PreconditionKey.Provide(ctx, ops.Precondition(s))
 	return err
 }
 
@@ -205,55 +216,72 @@ func (s *Service) record(ctx context.Context, o fs.Observation) error {
 	return err
 }
 
-// check is the policy (upstream's table, filesystem.md DH-D-FS-5). A direct
-// caller (no CallID) is the host, not the model, and is not judged; neither is
-// a call of a session that is not live here.
-func (s *Service) check(ctx context.Context, m fs.Mutation) error {
+// Guard is the policy (upstream's table, filesystem.md DH-D-FS-5) as the
+// operation service's Precondition. A direct caller (no CallID) is the host,
+// not the model, and is not judged; neither is a call of a session that is not
+// live here. A mutation it admits publishes under a guard that holds what it
+// checked: the caller's own guard when it has one (edit and apply_patch guard
+// with the version they read), otherwise CreateIfAbsent for a file that was
+// absent and ReplaceIfVersion with the observed version for one that was there.
+// An outside writer after the check is then refused by the provider.
+func (s *Service) Guard(ctx context.Context, m fs.Mutation, g fs.Guard) (fs.Guard, error) {
 	if !s.enabled.Load() || m.CallID == "" {
-		return nil
+		return g, nil
 	}
 	sess, live := s.sessions.Get(m.Session)
 	if !live {
-		return nil
+		return g, nil
 	}
+	judged, exists, seen, err := s.check(ctx, sess, m)
+	if err != nil || !judged || (g != nil && g != fs.NoGuard) {
+		return g, err
+	}
+	if !exists {
+		return fs.CreateIfAbsent, nil
+	}
+	return fs.ReplaceIfVersion{Version: seen.Version()}, nil
+}
+
+// check judges m against the session's observations: judged is false for an
+// op the table does not cover; exists is whether the target is there now.
+func (s *Service) check(ctx context.Context, sess session.Session, m fs.Mutation) (judged, exists bool, seen Seen, err error) {
 	obs, err := s.read(ctx, sess)
 	if err != nil {
-		return err
+		return false, false, Seen{}, err
 	}
 	seen, ok := obs.Files[string(m.Target.Key)]
 	cur, err := s.seam.Stat(ctx, fs.Ref{Path: m.Target.Display, NoFollowFinal: true})
 	if err != nil {
-		return err
+		return false, false, Seen{}, err
 	}
 	path := m.Target.Display
 	switch m.Op {
 	case fs.OpEdit, fs.OpPatch, fs.OpDelete, fs.OpMoveSource:
 		switch {
 		case !ok:
-			return herr.Newf(fs.CodeNotObserved, "%s was not read in this session; read it before you %s it", path, verb(m.Op))
+			return true, cur.Exists, seen, herr.Newf(fs.CodeNotObserved, "%s was not read in this session; read it before you %s it", path, verb(m.Op))
 		case !seen.Present && !cur.Exists:
-			return herr.Newf(fs.CodeNotFound, "%s did not exist when it was last read", path)
+			return true, false, seen, herr.Newf(fs.CodeNotFound, "%s did not exist when it was last read", path)
 		}
 	case fs.OpWrite, fs.OpMoveDestination:
 		if !cur.Exists {
-			return nil
+			return true, false, seen, nil
 		}
 		if !ok || !seen.Present {
-			return herr.Newf(fs.CodeAlreadyExists, "%s exists and was not read in this session; read it before you overwrite it", path)
+			return true, true, seen, herr.Newf(fs.CodeAlreadyExists, "%s exists and was not read in this session; read it before you overwrite it", path)
 		}
 	default:
-		return nil
+		return false, cur.Exists, seen, nil
 	}
 	fresh, err := s.fresh(ctx, seen, cur)
 	if err != nil {
-		return err
+		return true, cur.Exists, seen, err
 	}
 	if !fresh {
-		return herr.Newf(fs.CodeStaleVersion, "changed-since-read: %s changed since it was last read; read it again before you %s it", path, verb(m.Op))
+		return true, cur.Exists, seen, herr.Newf(fs.CodeStaleVersion, "changed-since-read: %s changed since it was last read; read it again before you %s it", path, verb(m.Op))
 	}
-	return nil
+	return true, cur.Exists, seen, nil
 }
-
 // fresh reports whether the file as it is now is what was seen: equal metadata
 // suffices; otherwise the content's digest decides, so a rewrite with the same
 // bytes is not stale.

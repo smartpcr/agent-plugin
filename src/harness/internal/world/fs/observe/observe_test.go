@@ -336,6 +336,35 @@ func TestObservationsSurviveReopen(t *testing.T) {
 	r.put("e.txt", "e\n")
 	r.read("e.txt")
 	before := r.observations()
+	got := r.reopened()
+	if len(got) != 1 || got["e.txt"] != before["e.txt"] {
+		t.Fatalf("reopened %+v, before %+v", got, before)
+	}
+}
+
+// A model read of a missing file is a negative observation (Present=false)
+// through the read tool itself, and it survives reopen: a later write that
+// creates the file is allowed, being consistent with what the model saw.
+func TestMissingReadRecordedAndSurvivesReopen(t *testing.T) {
+	r := newRig(t, observe.Config{Enabled: true})
+	res := r.call(fstools.ReadName, map[string]any{"file_path": r.path("gone.txt")})
+	if !res.IsError || !strings.Contains(res.Text, "does not exist") {
+		t.Fatalf("read of a missing file: %v %s", res.IsError, res.Text)
+	}
+	s, ok := r.observations()["gone.txt"]
+	if !ok || s.Present || s.Digest != "" {
+		t.Fatalf("missing read not recorded as absent: %+v %v", s, ok)
+	}
+	if got := r.reopened()["gone.txt"]; got != s {
+		t.Fatalf("reopened %+v, before %+v", got, s)
+	}
+}
+
+// reopened closes the session and store, reopens both with a fresh fold
+// registry and returns the folded observations by base name.
+func (r *rig) reopened() map[string]observe.Seen {
+	t := r.t
+	t.Helper()
 	if err := r.h.Close(bg); err != nil {
 		t.Fatal(err)
 	}
@@ -353,19 +382,70 @@ func TestObservationsSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close(bg)
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
 	got, err := obs.Observations(bg, r.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Files) != 1 {
-		t.Fatalf("reopened fold %+v", got)
-	}
+	out := map[string]observe.Seen{}
 	for _, s := range got.Files {
-		if s != before["e.txt"] {
-			t.Fatalf("reopened %+v, before %+v", s, before["e.txt"])
-		}
+		out[filepath.Base(s.Path)] = s
 	}
+	return out
+}
+
+// interloper changes name on disk exactly once, inside the mutation's window:
+// after the policy approved it and before the provider publishes it.
+func (r *rig) interloper(name, content string) {
+	r.t.Helper()
+	done := false
+	if _, err := fs.BeforeMutation.On(r.root, func(_ *cordis.Context, m fs.Mutation) error {
+		if done || filepath.Base(m.Target.Display) != name {
+			return nil
+		}
+		done = true
+		return os.WriteFile(r.path(name), []byte(content), 0o644)
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// The policy's approval is enforced at publication: the write tool passes no
+// guard of its own, so an outside writer racing between the check and the
+// write must lose to the guard the policy returns, not be overwritten.
+func TestApprovedWriteCarriesAtomicGuard(t *testing.T) {
+	write := func(r *rig, name, content string) htools.Result {
+		return r.call(fstools.WriteName, map[string]any{"file_path": r.path(name), "content": content})
+	}
+	t.Run("unseen absent target created outside", func(t *testing.T) {
+		r := newRig(t, observe.Config{Enabled: true})
+		r.interloper("race.txt", "outside\n")
+		refused(t, write(r, "race.txt", "model\n"), fs.CodeAlreadyExists, "")
+		if got := r.disk("race.txt"); got != "outside\n" {
+			t.Fatalf("outside creation overwritten: %q", got)
+		}
+	})
+	t.Run("observed file replaced outside", func(t *testing.T) {
+		r := newRig(t, observe.Config{Enabled: true})
+		r.put("seen.txt", "seen\n")
+		r.read("seen.txt")
+		r.interloper("seen.txt", "replaced outside\n")
+		refused(t, write(r, "seen.txt", "model\n"), fs.CodeStaleVersion, "")
+		if got := r.disk("seen.txt"); got != "replaced outside\n" {
+			t.Fatalf("outside replacement overwritten: %q", got)
+		}
+	})
+	t.Run("policy off keeps the caller's guard", func(t *testing.T) {
+		r := newRig(t, observe.Config{})
+		r.put("free.txt", "old\n")
+		r.interloper("free.txt", "outside\n")
+		if res := write(r, "free.txt", "model\n"); res.IsError {
+			t.Fatalf("policy off refused: %s", res.Text)
+		}
+		if got := r.disk("free.txt"); got != "model\n" {
+			t.Fatalf("disk %q", got)
+		}
+	})
 }
 
 func TestObservedPayloadValidation(t *testing.T) {

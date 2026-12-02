@@ -36,6 +36,13 @@
       name: sandbox.policy
     - id: fs.ops
       name: fs.ops
+    # Read-before-edit (C97, DH-D-FS-5): every file a model call reads or
+    # changes is logged as fs/observed; the policy that refuses an edit of an
+    # unread or changed file is off until a layer sets enabled.
+    - id: fs.observe
+      name: fs.observe
+      config:
+        enabled: false
     - id: agent.registry
       name: agent.registry
     # The one registry of long-running work (DH-D-JOBS-1/2): it journals each

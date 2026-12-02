@@ -59,7 +59,19 @@ func (f *files) readText(ctx context.Context, in ReadIn, run htools.Run) (string
 		return "", nil, err
 	}
 	if !st.Exists {
-		return "", nil, herr.Newf(fs.CodeNotFound, "%s does not exist", st.Target.Display)
+		// Open reports the absence as an observation (read-before-edit,
+		// DH-D-FS-5); a file created since the Stat is read as usual.
+		rc, _, oerr := f.ops.Open(ctx, c, ref)
+		if oerr != nil {
+			if herr.Kind(oerr) == fs.CodeNotFound {
+				return "", nil, herr.Newf(fs.CodeNotFound, "%s does not exist", st.Target.Display)
+			}
+			return "", nil, oerr
+		}
+		_ = rc.Close()
+		if st, err = f.ops.Stat(ctx, c, ref); err != nil {
+			return "", nil, err
+		}
 	}
 	if st.Type == fs.TypeDir {
 		text, err := f.listDir(ctx, run, ref, st.Target.Display)

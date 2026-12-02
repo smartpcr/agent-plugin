@@ -9,6 +9,7 @@ cli.headless              A24   headless.Config           human.interactions,hum
 context.instructions      A14   instructions.Config       -                                                -     all
 dirbrowse.local           A18   dirbrowse.Config          dirbrowse                                        -     all
 fs.local                  A08   local.Options             fs                                               -     all
+fs.observe                A08   observe.Config            fs.observe,fs.ops.precondition                   -     all
 fs.ops                    A08   -                         fs.ops                                           -     all
 fs.tools                  A08   tools.Config              -                                                -     all
 host.access               A18   -                         host.access                                      -     all
