@@ -1,0 +1,109 @@
+# DH-S-27 evidence
+
+Closure status: open
+
+Evidence record of impl.md DH-S-27 for story `harness:DSH-M4`. Implementation-plan Stage 3.5 adds
+the guarded batches of steps 27.8 and 27.9 to `harness-gate guarded` (`--batch 27.8`, `--batch 27.9`)
+and to the lane scripts (`wsl.sh --guarded --batch 27.8`, `win.ps1 -Guarded -Batch 27.8|27.9`). DH-S-27
+is **not** `built`. Neither batch has run on the evidence commit. Step 27.7 is open. The scenario tests of
+`DH-E-FS-4`, `DH-E-VIEW-2` and `DH-E-SANDBOX-4` are not authored yet, so the runner's require gate
+refuses both batches until they are.
+
+**Kind.** Build, P1. Entry: impl.md DH-S-27 entry line (DH-S-26 and DH-S-13 built; for step 27.8 also
+DH-S-21 and DH-S-24).
+
+## Steps
+
+| Step | Deliverable | Commit | Notes |
+| --- | --- | --- | --- |
+| 27.1 | DH-D-EXEC-5 pseudo-terminals | `0adc076a` | Stage 3.3 (#416); E2E suite `97fe972b` (#418) |
+| 27.2 | DH-D-EXEC-6 host-side screen | `0adc076a` | Stage 3.3 |
+| 27.3 | DH-D-EXEC-7 terminal sessions | `0adc076a` | Stage 3.3 |
+| 27.4 | DH-D-EXEC-10 persistent `bash` and `pwsh` tools | `0adc076a` | Stage 3.3 |
+| 27.5 | DH-D-SANDBOX-5 macOS Seatbelt backend | `8863393e` | Stage 3.4 (#430); E2E `246f8dbc` (#431) |
+| 27.6 | DH-D-SANDBOX-6 Windows restricted token, journalled grants, consent, cleanup | `8863393e` | Stage 3.4 |
+| 27.7 | DH-D-SANDBOX-7 network denial, home protection, tool endpoint per backend | | open |
+| 27.8 | Guarded batch: `DH-E-FS-4`, `DH-E-CLI-1`, `DH-E-CLI-2`, `DH-E-VIEW-2` on Linux (WSL) and Windows | | runner support in Stage 3.5; not run |
+| 27.9 | Guarded batch: `DH-E-SANDBOX-4` on a scratch Windows account | | runner support in Stage 3.5; not run |
+
+## Scenarios
+
+The guarded runner writes one row per scenario and lane into its run record. Batch 27.8 also writes the
+macOS rows as `not run (macos-return-stage)`: D-2 excludes them, so they do not hold the stage open.
+
+| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-FS-4 | Linux (WSL) | guarded | required | | | not run (scenario test not authored) | |
+| DH-E-FS-4 | Windows | guarded | required | | | not run (scenario test not authored) | |
+| DH-E-FS-4 | macOS | guarded | required | | | not run (macos-return-stage) | |
+| DH-E-CLI-1 | Linux (WSL) | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
+| DH-E-CLI-1 | Windows | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
+| DH-E-CLI-1 | macOS | guarded | required | | | not run (macos-return-stage) | |
+| DH-E-CLI-2 | Linux (WSL) | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
+| DH-E-CLI-2 | Windows | guarded | required | | | not run (batch 27.8 not run on the evidence commit) | |
+| DH-E-CLI-2 | macOS | guarded | required | | | not run (macos-return-stage) | |
+| DH-E-VIEW-2 | Linux (WSL) | guarded | required | | | not run (scenario test not authored) | |
+| DH-E-VIEW-2 | Windows | guarded | required | | | not run (scenario test not authored) | |
+| DH-E-VIEW-2 | macOS | guarded | required | | | not run (macos-return-stage) | |
+| DH-E-SANDBOX-4 | Windows | guarded | required | | | not run (scenario test not authored; scratch Windows account not provided) | |
+
+## Owner defaults (M4-C-10)
+
+| Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- | --- |
+| Jobs and terminals end with the host; no supervisor process | core sec. 6.3, host sec. 5.3 | as in impl.md sec. 9.1 | pending | | |
+
+## Manual checks register
+
+Every manual check of the stage's steps; a manual check never closes a step (M3-C-7).
+
+| Step | Check | Seen | Operator | Commit | Label |
+| --- | --- | --- | --- | --- | --- |
+| 27.9 | On Windows, list the ACL entries of a scratch workspace before preparation, after it, after a simulated crash and after `dsh sandbox cleanup` | | | | manual |
+
+## Evidence record (impl.md sec. 7.3)
+
+### Source and build identity
+Not recorded yet. The guarded run record gives the source commit, and its build gate gives the `dsh`
+build. Both are copied here when the batches run.
+
+### Environment and fixture
+- Batch 27.8: Linux (WSL) with the bubblewrap preflight of `wsl.sh`, and Windows (`win.ps1`). Each runs
+  on a scratch home and a scratch Git repository that the runner creates (environment `scratch home and
+  repository`).
+- Batch 27.9: a scratch Windows account provided by the operator, in a non-elevated shell. The preflight
+  runs `whoami /groups` and refuses a High or System integrity token. The two user directories are named
+  in `DSH_SCENARIO_SANDBOX4_ROOTS` (environment `scratch Windows account`).
+
+### Exact tests and commands
+- `wsl.sh --guarded --batch 27.8 [--inputs FILE]`, which runs
+  `harness-gate guarded --root ../.. --lane wsl --batch 27.8 --evidence <run record>`.
+- `pwsh -File tools/harness-gate/lanes/win.ps1 -Guarded -Batch 27.8 [-Inputs FILE]`.
+- `pwsh -File tools/harness-gate/lanes/win.ps1 -Guarded -Batch 27.9 -Inputs FILE`.
+- Run records: `docs/stories/harness-DSH-M4/evidence/runs/DH-S-27-guarded-<step>-<lane>-<sha7>-<stamp>.txt`.
+- `DSH_REQUIRE_SCENARIOS`: set by the runner to the IDs the batch plans on the lane.
+
+### Run identifiers
+None yet. Credential kind: `claude-session` for the real-model scenarios of both batches.
+
+### Results
+None yet. Every row above is `not run`, and the macOS rows are excluded (`not run (macos-return-stage)`).
+
+### Manual checks
+None yet (see the register).
+
+### Cleanup evidence
+- Batch 27.8: each scenario compares listings taken before and after the run of the scratch home and of
+  the scratch repository (`.git` hash listing). The only allowed differences are the run's own files.
+- Batch 27.9: the runner lists the ACL of each root in `DSH_SCENARIO_SANDBOX4_ROOTS` (`icacls <dir>`)
+  before and after the scenario. Any difference fails the batch with `the ACL after the run differs from
+  before`. The
+  listing after a simulated crash belongs to the scenario and to the manual check above.
+
+### Open items
+- Author the scenario tests of `DH-E-FS-4`, `DH-E-VIEW-2` and `DH-E-SANDBOX-4`.
+- Step 27.7 (DH-D-SANDBOX-7).
+- Run batch 27.8 on the WSL and Windows lanes, and batch 27.9 on the scratch Windows account, on the
+  evidence commit.
+- The owner's answer on "Jobs and terminals end with the host".
+- DH-S-27 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

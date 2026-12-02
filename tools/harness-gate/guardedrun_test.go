@@ -452,3 +452,168 @@ func TestGuardedBuildInstallsTheEditorScript(t *testing.T) {
 		t.Errorf("the installed editor is not executable: %v %v", fi, err)
 	}
 }
+
+// A harness:DSH-M4 guarded run is one batch of the story's build stage, on a lane
+// the batch runs on; anything else is a usage error before any gate.
+func TestGuardedBatchUsage(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--lane", "wsl", "--story", "harness:DSH-M4", "--stage", "DH-S-27"}, "is one batch"},
+		{[]string{"--lane", "wsl", "--batch", "27.9"}, "does not run on the wsl lane"},
+		{[]string{"--lane", "wsl", "--batch", "27.8", "--stage", "DH-S-28"}, "not of harness:DSH-M4 DH-S-28"},
+		{[]string{"--lane", "wsl", "--batch", "27.8", "--story", "harness:DSH-M2"}, "not a build stage of harness:DSH-M2"},
+		{[]string{"--lane", "windows", "--batch", "99.1"}, "--batch"},
+		{[]string{"--lane", "wsl", "--story", "harness:DSH-M4", "--stage", "DH-S-32", "--batch", "27.8"}, "not a build stage"},
+	} {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"guarded", "--evidence", "x.txt"}, tc.args...)
+		if code := run(context.Background(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("%q: exit %d, stderr %q; want 2 naming %q", tc.args, code, stderr.String(), tc.want)
+		}
+	}
+}
+
+// Batch 27.8's rows carry its environment, and each of its four scenarios also
+// gets a macOS row reading "not run (macos-return-stage)" (D-2): excluded, never a
+// skip; batch 27.9, which impl.md runs on Windows only, gets none.
+func TestGuardedBatchRowsExcludeMacOS(t *testing.T) {
+	b := guarded.Batches["27.8"]
+	g := &guardedRun{lane: guarded.WSL, commit: "0123456789abcdef", batch: &b}
+	for _, id := range b.IDs {
+		g.plan.Scenarios = append(g.plan.Scenarios, acceptance.Scenario{ID: id})
+	}
+	var w bytes.Buffer
+	g.rows(&w, map[string]string{"DH-E-FS-4": "passed", "DH-E-CLI-1": "passed", "DH-E-CLI-2": "failed"})
+	want := strings.Join([]string{
+		"row: | DH-E-FS-4 | Linux (WSL) | guarded | required | scratch home and repository | 0123456 | passed | |",
+		"row: | DH-E-CLI-1 | Linux (WSL) | guarded | required | scratch home and repository | 0123456 | passed | |",
+		"row: | DH-E-CLI-2 | Linux (WSL) | guarded | required | scratch home and repository | 0123456 | failed | |",
+		"row: | DH-E-VIEW-2 | Linux (WSL) | guarded | required | scratch home and repository | 0123456 | not run (no report row) | |",
+		"row: | DH-E-FS-4 | macOS | guarded | required |  |  | not run (macos-return-stage) | |",
+		"row: | DH-E-CLI-1 | macOS | guarded | required |  |  | not run (macos-return-stage) | |",
+		"row: | DH-E-CLI-2 | macOS | guarded | required |  |  | not run (macos-return-stage) | |",
+		"row: | DH-E-VIEW-2 | macOS | guarded | required |  |  | not run (macos-return-stage) | |",
+	}, "\n") + "\n"
+	if w.String() != want {
+		t.Errorf("rows:\n%s\nwant:\n%s", w.String(), want)
+	}
+	b9 := guarded.Batches["27.9"]
+	w.Reset()
+	(&guardedRun{lane: guarded.Windows, commit: "0123456", batch: &b9, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{{ID: "DH-E-SANDBOX-4"}}}}).rows(&w, nil)
+	if strings.Contains(w.String(), "macOS") || !strings.Contains(w.String(), "| DH-E-SANDBOX-4 | Windows | guarded | required | scratch Windows account |") {
+		t.Errorf("27.9 rows:\n%s", w.String())
+	}
+}
+
+// Batch 27.9 starts no scenario from an elevated token or without the scratch
+// account's two user directories (fail (preflight: windows-host)), and its
+// scenarios gate fails when the after-ACL listing of a directory differs from the
+// before-ACL listing, passing only when every listing is unchanged.
+func TestGuardedBatch279PreflightAndACL(t *testing.T) {
+	b := guarded.Batches["27.9"]
+	dirs := []string{t.TempDir(), t.TempDir()}
+	roots := strings.Join(dirs, string(os.PathListSeparator))
+	medium := func(context.Context) (string, error) {
+		return "Mandatory Label\\Medium Mandatory Level Label S-1-16-8192\n", nil
+	}
+	high := func(context.Context) (string, error) {
+		return "Mandatory Label\\High Mandatory Level Label S-1-16-12288\n", nil
+	}
+	for _, tc := range []struct {
+		name   string
+		whoami func(context.Context) (string, error)
+		roots  string
+		want   string
+	}{
+		{"elevated", high, roots, "S-1-16-12288, an elevated token"},
+		{"one directory", medium, dirs[0], "names 1 directories"},
+		{"missing directory", medium, roots + string(os.PathListSeparator) + filepath.Join(dirs[0], "none"), "is not a directory"},
+		{"ready", medium, roots, ""},
+	} {
+		g := &guardedRun{batch: &b, whoami: tc.whoami}
+		lookup := func(n string) (string, bool) { return tc.roots, n == b.ACLInput }
+		errs := g.batchPreflight(context.Background(), lookup, io.Discard)
+		err := errors.Join(errs...)
+		if tc.want == "" {
+			if err != nil || len(g.aclDirs) != 2 {
+				t.Errorf("%s: %v, dirs %q; want both directories read", tc.name, err, g.aclDirs)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "fail (preflight: windows-host)") {
+			t.Errorf("%s: %v; want a windows-host preflight failure naming %q", tc.name, err, tc.want)
+		}
+	}
+
+	root := t.TempDir()
+	mod := filepath.Join(root, "src", "harness")
+	c := &Config{Root: root, Modules: []string{mod}, Go: "go"}
+	sandbox4 := acceptance.Scenario{ID: "DH-E-SANDBOX-4", Test: "TestSandboxPrepareAndCleanup", File: "src/harness/internal/testkit/scenarios/sandbox_acl_scenario_test.go"}
+	for _, leak := range []bool{true, false} {
+		calls := map[string]int{}
+		g := &guardedRun{stage: "DH-S-27", lane: guarded.Windows, batch: &b, commit: "abcdef0", scratch: t.TempDir(), aclDirs: dirs,
+			plan: acceptance.Plan{Scenarios: []acceptance.Scenario{sandbox4}},
+			acl: func(_ context.Context, dir string) (string, error) {
+				calls[dir]++
+				l := dir + " BUILTIN\\Users:(RX)\r\n"
+				if leak && dir == dirs[1] && calls[dir] == 2 {
+					l += "     S-1-15-3-1024:(OI)(CI)(M)\r\n"
+				}
+				return l, nil
+			},
+			goTest: func(context.Context, *Config, string, []string, []string, io.Writer) (string, error) {
+				return "--- PASS: TestSandboxPrepareAndCleanup (1.00s)\nPASS\n", nil
+			}}
+		var w bytes.Buffer
+		err := g.scenarios(context.Background(), c, &w)
+		if calls[dirs[0]] != 2 || calls[dirs[1]] != 2 {
+			t.Errorf("leak %v: ACL listed %v; want each directory before and after", leak, calls)
+		}
+		if leak && (err == nil || !strings.Contains(err.Error(), "S-1-15-3-1024:(OI)(CI)(M)") || !strings.Contains(w.String(), "acl after: "+dirs[1])) {
+			t.Errorf("a grant left behind: %v\n%s", err, w.String())
+		}
+		if !leak && (err != nil || !strings.Contains(w.String(), "equals the listing before on all 2 directories")) {
+			t.Errorf("unchanged listings: %v\n%s", err, w.String())
+		}
+	}
+}
+
+// The entry gate of a harness:DSH-M4 batch is the stage's impl.md entry line with
+// the step: 27.8 refuses naming DH-S-21 and DH-S-24 besides DH-S-26 and DH-S-13
+// over a tree where none is built, 27.9 names only the stage's own, and both are
+// admitted once built-through reaches them.
+func TestGuardedM4EntryReadsTheStep(t *testing.T) {
+	tree := func(through string) string {
+		root := t.TempDir()
+		dir := filepath.Join(root, "test", "harness")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		index := "built-through: " + through + "\nstages:\n  DH-S-27: []\n"
+		if err := os.WriteFile(filepath.Join(dir, "acceptance-index.yaml"), []byte(index), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	open := tree("DH-S-11")
+	for step, want := range map[string][]string{"27.8": {"DH-S-26", "DH-S-13", "DH-S-21", "DH-S-24"}, "27.9": {"DH-S-26", "DH-S-13"}} {
+		b := guarded.Batches[step]
+		gate := (&guardedRun{story: m4Story, stage: "DH-S-27", batch: &b}).gates(&Config{Root: open})[0]
+		var w bytes.Buffer
+		err := gate.Run(context.Background(), &w)
+		if err == nil || !strings.Contains(err.Error(), "DH-S-27 step "+step+" refused") || strings.Count(w.String(), "entry: blocker: ") != len(want) {
+			t.Errorf("%s: %v\n%s\nwant a refusal with %d blockers", step, err, w.String(), len(want))
+		}
+		for _, s := range want {
+			if !strings.Contains(w.String(), "entry needs "+s+" built") {
+				t.Errorf("%s: blockers do not name %s:\n%s", step, s, w.String())
+			}
+		}
+		ok := (&guardedRun{story: m4Story, stage: "DH-S-27", batch: &b}).gates(&Config{Root: tree("DH-S-26")})[0]
+		if err := ok.Run(context.Background(), io.Discard); err != nil {
+			t.Errorf("%s with built-through DH-S-26: %v; want admitted", step, err)
+		}
+	}
+}

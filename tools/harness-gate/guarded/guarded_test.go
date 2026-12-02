@@ -102,3 +102,84 @@ func TestMissing(t *testing.T) {
 		t.Errorf("Missing = %v, want [B C]: blank counts as unset", got)
 	}
 }
+
+// The two DH-S-27 batches run what the plan names on the lanes it names, and every
+// ID they run is one the committed index lists under DH-S-27.
+func TestBatchesOfDHS27(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		step  string
+		ids   []string
+		lanes []Lane
+		macOS bool
+	}{
+		{"27.8", []string{"DH-E-FS-4", "DH-E-CLI-1", "DH-E-CLI-2", "DH-E-VIEW-2"}, []Lane{WSL, Windows}, true},
+		{"27.9", []string{"DH-E-SANDBOX-4"}, []Lane{Windows}, false},
+	} {
+		b, err := ParseBatch(" " + tc.step + " ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := b.Select(ids)
+		if err != nil || !slices.Equal(run, tc.ids) || !slices.Equal(b.Lanes, tc.lanes) || b.MacOS != tc.macOS || b.Stage != "DH-S-27" || b.Story != M4Story {
+			t.Errorf("batch %s: run %v, %v, lanes %v, macOS %v; want %v on %v, macOS %v", tc.step, run, err, b.Lanes, b.MacOS, tc.ids, tc.lanes, tc.macOS)
+		}
+	}
+	if _, err := Batches["27.8"].Select([]string{"DH-E-CLI-1", "DH-E-CLI-2"}); err == nil || !strings.Contains(err.Error(), "DH-E-FS-4, DH-E-VIEW-2") {
+		t.Errorf("a stage not indexing FS-4 and VIEW-2: %v; want both named", err)
+	}
+	if _, err := ParseBatch("28.3"); err == nil {
+		t.Error("ParseBatch(28.3) passed; it is no batch yet")
+	}
+}
+
+func TestBatchACLRoots(t *testing.T) {
+	b := Batches["27.9"]
+	sep := string(os.PathListSeparator)
+	if got, err := b.ACLRoots(" a" + sep + sep + "b "); err != nil || !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("ACLRoots = %v, %v; want [a b]", got, err)
+	}
+	for _, v := range []string{"", "a", "a" + sep + "a"} {
+		if _, err := b.ACLRoots(v); err == nil {
+			t.Errorf("ACLRoots(%q) passed; want two distinct directories", v)
+		}
+	}
+}
+
+func TestElevated(t *testing.T) {
+	medium := "Mandatory Label\\Medium Mandatory Level Label            S-1-16-8192\r\n"
+	if sid, ok := Elevated("BUILTIN\\Users Alias S-1-5-32-545\r\n" + medium); ok {
+		t.Errorf("a medium token read elevated (%s)", sid)
+	}
+	for _, sid := range []string{"S-1-16-12288", "S-1-16-16384"} {
+		if got, ok := Elevated("Mandatory Label\\High Mandatory Level Label  " + sid + "\r\n"); !ok || got != sid {
+			t.Errorf("label %s: %q, %v; want elevated", sid, got, ok)
+		}
+	}
+	if _, ok := Elevated("S-1-16-122880 x"); ok {
+		t.Error("a SID merely starting with S-1-16-12288 read elevated")
+	}
+}
+
+func TestACLDiff(t *testing.T) {
+	before := map[string]string{
+		`C:\u\a`: "C:\\u\\a NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n        BUILTIN\\Users:(RX)\n\nSuccessfully processed 1 files\n",
+		`C:\u\b`: "C:\\u\\b BUILTIN\\Users:(RX)\n",
+	}
+	same := map[string]string{`C:\u\a`: strings.ReplaceAll(before[`C:\u\a`], "        ", "   "), `C:\u\b`: before[`C:\u\b`]}
+	if d := ACLDiff(before, same); len(d) != 0 {
+		t.Errorf("equal listings (padding aside): %q", d)
+	}
+	after := map[string]string{`C:\u\a`: before[`C:\u\a`] + "        S-1-5-21-1-2-3-1001:(OI)(CI)(M)\n"}
+	d := ACLDiff(before, after)
+	if len(d) != 2 || !strings.Contains(d[0], `S-1-5-21-1-2-3-1001:(OI)(CI)(M)`) || !strings.Contains(d[1], `C:\u\b: no listing after`) {
+		t.Errorf("ACLDiff = %q; want the added entry on a and b missing", d)
+	}
+}
