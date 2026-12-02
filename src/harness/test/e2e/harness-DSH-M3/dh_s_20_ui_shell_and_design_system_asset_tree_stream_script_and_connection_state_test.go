@@ -464,6 +464,8 @@ func (s *atsState) uiState() (string, error) {
 
 func atsAwait(what string, within time.Duration, cond func() (bool, error)) error {
 	deadline := time.Now().Add(within)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		ok, err := cond()
 		if err != nil {
@@ -475,7 +477,23 @@ func atsAwait(what string, within time.Duration, cond func() (bool, error)) erro
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %v waiting for %s", within, what)
 		}
-		time.Sleep(20 * time.Millisecond)
+		<-tick.C
+	}
+}
+
+// atsHold holds a window of d, checking seen on a 20 ms tick, and returns when
+// the window passes or, earlier, once seen holds; the caller then judges.
+func atsHold(d time.Duration, seen func() bool) {
+	window := time.NewTimer(d)
+	defer window.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for !seen() {
+		select {
+		case <-window.C:
+			return
+		case <-tick.C:
+		}
 	}
 }
 
@@ -509,7 +527,8 @@ func (s *atsState) stalledLabel(want string) error {
 
 func (s *atsState) quietFor(secs int) error {
 	before := s.faults.requests()
-	time.Sleep(time.Duration(secs) * time.Second)
+	// Hold the window, ending it early once a stream request arrives.
+	atsHold(time.Duration(secs)*time.Second, func() bool { return s.faults.requests() != before })
 	if got := s.faults.requests(); got != before {
 		return fmt.Errorf("%d stream requests in the %d s after stalled, want none", got-before, secs)
 	}
@@ -529,7 +548,8 @@ func (s *atsState) stillStalledAfter(n int, want string) error {
 	}); err != nil {
 		return err
 	}
-	time.Sleep(time.Second)
+	// Hold 1 s for a further request, ending it early once one arrives.
+	atsHold(time.Second, func() bool { return s.faults.requests() != n })
 	got := s.faults.requests()
 	st, err := s.uiState()
 	if err != nil {

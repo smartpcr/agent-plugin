@@ -646,19 +646,41 @@ func (w *rifWorld) webRewritesAndRunsAgain(text, again string) error {
 	if err := rifWrite(w.agentsMD, text+"\n"); err != nil {
 		return err
 	}
-	time.Sleep(2 * time.Second)
+	// Readiness allowance, not an observed fact: the release dsh web reports no
+	// watch notice outside its process (the instructions reconciler only marks
+	// the chain dirty, and nothing reaches the log until the next step), so the
+	// test cannot see that the rewrite was noticed. It holds the same 2 s the
+	// sleep did, ending early only if dsh web exits. The operator accepted this
+	// allowance (e2e-unobservable-readiness); a follow-up story adds an
+	// observable watch notice so this can wait on it instead.
+	w.settle(2*time.Second, func() bool { return false })
 	if err := w.prompt("turn-2", again); err != nil {
 		return err
 	}
 	if err := w.awaitRequest(1); err != nil {
 		return err
 	}
-	time.Sleep(time.Second)
+	// Hold the 1 s window for a further request, ending it early when one
+	// (requests/002.json) appears or dsh web exits.
+	next := filepath.Join(w.requests, "002.json")
+	w.settle(time.Second, func() bool {
+		_, err := os.Stat(next)
+		return err == nil
+	})
 	w.bothAlive = w.web.alive()
 	_ = w.web.host.Stop()
 	w.out = w.web.output()
 	w.second = filepath.Join(w.requests, "001.json")
 	return nil
+}
+
+// settle holds a window of d and returns once it has passed, or earlier when
+// seen holds or the dsh web process exits; the caller judges what happened.
+func (w *rifWorld) settle(d time.Duration, seen func() bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	// Poll's error is the window passing with nothing seen: the expected case.
+	_ = procwait.Poll(ctx, func() bool { return seen() || !w.web.alive() })
 }
 
 func (w *rifWorld) oneWebProcessServedBoth() error {

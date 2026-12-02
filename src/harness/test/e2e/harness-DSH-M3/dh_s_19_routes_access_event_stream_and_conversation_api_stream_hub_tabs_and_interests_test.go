@@ -138,13 +138,31 @@ func (r *shiRenderer) drew(id string) bool {
 
 func shiEventually(what string, cond func() bool) error {
 	deadline := time.Now().Add(shiWait)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond() {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %v waiting for %s", shiWait, what)
 		}
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 	return nil
+}
+
+// shiHold holds a window of d, checking seen on a 1 ms tick, and returns when
+// the window passes or, earlier, once seen holds; the caller then judges.
+func shiHold(d time.Duration, seen func() bool) {
+	window := time.NewTimer(d)
+	defer window.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for !seen() {
+		select {
+		case <-window.C:
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 func shiDone(c *stream.Connection) bool {
@@ -339,8 +357,9 @@ func (s *shiState) writeSessionStream() error {
 
 func (s *shiState) idsInOrder(list string) error {
 	want := strings.Split(list, ",")
-	// The follower stays open: give a duplicate a moment to show before judging.
-	time.Sleep(20 * time.Millisecond)
+	// The follower stays open: give a duplicate a 20 ms window to show before
+	// judging, ending it early once the ids differ.
+	shiHold(20*time.Millisecond, func() bool { return !slices.Equal(s.wire.sessionIDs(), want) })
 	if got := s.wire.sessionIDs(); !slices.Equal(got, want) {
 		return fmt.Errorf("session ids = %q, want %q once each in order", got, want)
 	}
@@ -449,7 +468,13 @@ func (s *shiState) tabParked() error {
 }
 
 func (s *shiState) attentionOpen() error {
-	time.Sleep(20 * time.Millisecond)
+	// Hold a 20 ms window for the attention stream to close.
+	window := time.NewTimer(20 * time.Millisecond)
+	defer window.Stop()
+	select {
+	case <-s.att.Done():
+	case <-window.C:
+	}
 	if shiDone(s.att) {
 		return fmt.Errorf("the attention stream closed: %v", s.att.Err())
 	}

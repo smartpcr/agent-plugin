@@ -374,9 +374,11 @@ func ltsIsSession(ev ltsSSE) bool { return ev.name == stream.EventSession }
 
 // feed sends frames a millisecond apart, in real time.
 func ltsFeed(h *ltsHost, frames []agent.StreamFrame) {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for _, f := range frames {
 		h.hub.Frame(f)
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 }
 
@@ -621,6 +623,14 @@ func (s *ltsState) runVirtual(step, settleAt int) error {
 		req.Header.Set("Accept", "text/event-stream")
 		done := make(chan struct{})
 		go func() { defer close(done); h.routes.ServeHTTP(rec, req) }()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("the live handler goroutine was not released")
+			}
+		})
 		clock.Settle()
 		start := time.Now()
 		for _, f := range s.frames {
