@@ -921,7 +921,23 @@ func (a *activation) repair(ag agent.Agent) (sent bool, err error) {
 	}
 	text := fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
 		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
-	if _, err := agent.Send(context.Background(), ag, agent.ListNextTurn, agent.InboxMessage{Source: SourceRepair, By: "subagent.manager", Text: text}); err != nil {
+	// The repair's inbox id is the run's, so the one repair is known by the
+	// inbox's own state: an append whose flush failed is admitted (the inbox
+	// pays its wake once it is durable), and a later send of it is a duplicate.
+	id := "repair-" + a.run
+	rc, err := agent.Send(context.Background(), ag, agent.ListNextTurn, agent.InboxMessage{ID: id, Source: SourceRepair, By: "subagent.manager", Text: text})
+	switch {
+	case errors.Is(err, agent.ErrDuplicateMessage):
+		a.repaired = true
+		if box, ok := agent.InboxOf(ag); ok && slices.ContainsFunc(box.Pending(agent.ListNextTurn), func(m agent.InboxMessage) bool { return m.ID == id }) {
+			return true, rouse(ag)
+		}
+		return false, nil
+	case err != nil && rc.Seq != 0:
+		a.repaired = true
+		a.mark("S1", "repair")
+		return false, err
+	case err != nil:
 		return false, err
 	}
 	a.repaired = true

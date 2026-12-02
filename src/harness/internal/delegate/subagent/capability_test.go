@@ -6,10 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 )
 
@@ -93,4 +95,50 @@ func TestCapabilityAndOutputSchema(t *testing.T) {
 			t.Fatalf("result %+v after %d requests, want error after one repair", r, n)
 		}
 	})
+}
+
+// A repair message whose append lands but whose flush fails is still the one
+// repair: once the store recovers, the admitted repair runs, and a second
+// invalid answer settles StopError instead of earning another repair.
+func TestARepairWhoseFlushFailedIsTheOneRepair(t *testing.T) {
+	st := &faultStore{Store: memstore.New(), session: "K"}
+	e := newEnvOn(t, st, subagent.Config{}, fakemodel.Reply("sure, ok"), fakemodel.Reply(`{"ok":"yes"}`))
+	subagent.SetRetry(e.rt, 5*time.Millisecond)
+	kept := make(chan struct{}, 1)
+	subagent.SetTrace(e.rt, func(child session.ID, point, detail string) {
+		if child == "K" && point == "S1" && detail == "keep" {
+			select {
+			case kept <- struct{}{}:
+			default:
+			}
+		}
+	})
+	st.repairFlush.Store(true)
+	_, c := e.component("C")
+	s := e.spec("K")
+	s.OutputSchema = okSchema
+	act := must(e.rt.Start(c, s))
+	for range 3 {
+		select {
+		case <-kept:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the run was not kept open while its repair is not durable")
+		}
+	}
+	st.flush.Store(false)
+	r := settled(t, act)
+	if r.Stop != subagent.StopError || !strings.Contains(r.Diagnostic, "output schema") || len(e.tr.Requests()) != 2 {
+		t.Fatalf("result %+v after %d requests, want error after one repair", r, len(e.tr.Requests()))
+	}
+	rd, done := must2(e.sess.OpenRead(bg, "K"))
+	defer done()
+	repairs := 0
+	for _, ev := range must(rd.Read(bg, 0, 0)) {
+		if ev.Type() == event.UserMessage.Name() && strings.Contains(ev.Raw(), subagent.SourceRepair) {
+			repairs++
+		}
+	}
+	if repairs != 1 {
+		t.Fatalf("%d repair messages, want 1", repairs)
+	}
 }

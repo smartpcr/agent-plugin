@@ -97,6 +97,9 @@ type faultStore struct {
 	store.Store
 	session                    string
 	flush, roused, rousedFlush atomic.Bool
+	// repairFlush, like rousedFlush, lets the append of a repair message land
+	// and turns flush on.
+	repairFlush atomic.Bool
 }
 
 type faultWriter struct {
@@ -129,6 +132,14 @@ func (w *faultWriter) Flush(ctx context.Context) error {
 }
 
 func (w *faultWriter) Append(ctx context.Context, b store.Batch) error {
+	if w.id == w.s.session && w.s.repairFlush.Load() {
+		for _, r := range b.Records {
+			if strings.Contains(r.Payload, subagent.SourceRepair) {
+				w.s.repairFlush.Store(false)
+				w.s.flush.Store(true)
+			}
+		}
+	}
 	if w.id == w.s.session && (w.s.roused.Load() || w.s.rousedFlush.Load()) {
 		for _, r := range b.Records {
 			if !strings.Contains(r.Payload, agent.CauseRoused) {
