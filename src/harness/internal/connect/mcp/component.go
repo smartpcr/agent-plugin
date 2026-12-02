@@ -78,13 +78,12 @@ const HelperKind = "mcp"
 
 var serverName = regexp.MustCompile(`^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$`)
 
-// entries validates the configuration into fleet entries; a configuration
-// error refuses the whole load. confine plans a stdio server's starts; reach
-// gives an enabled HTTP server its endpoint, and a server it cannot reach (the
-// sharing kind off, another origin) is left out and returned in refused, so its
-// siblings still start.
-func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error), reach func(name, url string) (*conn.HTTP, error)) (out []fleet.Entry, refused map[string]error, err error) {
-	refused = map[string]error{}
+// entries validates the configuration: a configuration error refuses the whole
+// load. The enabled stdio servers are returned as fleet entries, confine
+// planning their starts; the enabled HTTP servers are returned in remote, to be
+// admitted once the sharing gate and the egress service are there (admitHTTP).
+func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error)) (out []fleet.Entry, remote map[string]ServerConfig, err error) {
+	remote = map[string]ServerConfig{}
 	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
 		s := c.Servers[name]
 		if !serverName.MatchString(name) {
@@ -107,20 +106,108 @@ func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Conte
 		if s.Disabled == nil && safe || s.Disabled != nil && *s.Disabled {
 			continue
 		}
-		e := fleet.Entry{Name: name, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts}}
 		if s.URL != "" {
-			h, err := reach(name, s.URL)
-			if err != nil {
-				refused[name] = fmt.Errorf("%s: server %q: %w", ComponentName, name, err)
-				continue
-			}
-			e.HTTP = h
-		} else {
-			e.Argv, e.Dir, e.Env, e.Prepare = s.Command, s.Dir, s.Env, confine(s)
+			remote[name] = s
+			continue
 		}
-		out = append(out, e)
+		out = append(out, fleet.Entry{Name: name, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts},
+			Argv: s.Command, Dir: s.Dir, Env: s.Env, Prepare: confine(s)})
 	}
-	return out, refused, nil
+	return out, remote, nil
+}
+
+// errAwaitingEgress is the Health reason of an HTTP server admitted only once
+// the sharing gate and the egress service are provided.
+var errAwaitingEgress = herr.New(egress.ReasonNotPermitted, "waiting for the sharing gate and the egress service")
+
+// admission runs the HTTP servers' admissions and lets the component's unload
+// stop them before it closes the fleet.
+type admission struct {
+	mu     sync.Mutex
+	closed bool
+	life   context.Context
+	stop   context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func newAdmission() *admission {
+	a := &admission{}
+	a.life, a.stop = context.WithCancel(context.Background())
+	return a
+}
+
+// begin registers one admission run under a context the unload cancels; false
+// once the component is unloading.
+func (a *admission) begin() (context.Context, context.CancelFunc, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return nil, nil, false
+	}
+	a.wg.Add(1)
+	c, cancel := context.WithCancel(a.life)
+	return c, cancel, true
+}
+
+func (a *admission) close() {
+	a.mu.Lock()
+	a.closed = true
+	a.mu.Unlock()
+	a.stop()
+	a.wg.Wait()
+}
+
+// admitHTTP follows the sharing gate and the egress service: each time both are
+// provided, every remote server is reached under a permit for the mcp kind and
+// added to the fleet in the background; a refusal (the kind off, another
+// origin) is that server's alone and kept for Health. When either service is
+// withdrawn the servers are removed, their permits and clients released with
+// the binding, and they wait for the next provision.
+func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admission, remote map[string]ServerConfig) error {
+	if len(remote) == 0 {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(remote))
+	for _, n := range names {
+		health.setAdded(n, errAwaitingEgress)
+	}
+	_, err := ctx.Inject([]string{sharing.Key.Name(), egress.Key.Name()}, func(c *cordis.Context) error {
+		_, err := c.Effect(ComponentName+".http", func() (cordis.Disposer, error) {
+			start, cancel, ok := adm.begin()
+			if !ok {
+				return func() error { return nil }, nil
+			}
+			done := make(chan struct{})
+			go func() {
+				defer adm.wg.Done()
+				defer close(done)
+				for _, n := range names {
+					s := remote[n]
+					h, err := reach(c, n, s.URL)
+					if err == nil {
+						// A start failure leaves the entry Failed in its cell.
+						err = f.Add(start, fleet.Entry{Name: n, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts}, HTTP: h})
+					} else {
+						err = fmt.Errorf("%s: server %q: %w", ComponentName, n, err)
+					}
+					health.setAdded(n, err)
+				}
+			}()
+			return func() error {
+				cancel()
+				<-done
+				sctx, stop := context.WithTimeout(context.Background(), stopTimeout)
+				defer stop()
+				for _, n := range names {
+					_ = f.Remove(sctx, n)
+					health.setAdded(n, errAwaitingEgress)
+				}
+				return nil
+			}, nil
+		})
+		return err
+	})
+	return err
 }
 
 // Component is mcp.fleet: it runs the configured servers in a fleet, bridges
@@ -135,9 +222,9 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		return err
 	}
 	ld, _ := launch.DataKey.Lookup(ctx)
-	entries, refused, err := cfg.entries(ld.Safe, func(s ServerConfig) func(context.Context) (sandbox.Launch, error) {
+	entries, remote, err := cfg.entries(ld.Safe, func(s ServerConfig) func(context.Context) (sandbox.Launch, error) {
 		return func(c context.Context) (sandbox.Launch, error) { return plan(c, ctx, s) }
-	}, func(name, url string) (*conn.HTTP, error) { return reach(ctx, name, url) })
+	})
 	if err != nil {
 		return err
 	}
@@ -153,21 +240,18 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	if err != nil {
 		return err
 	}
-	names := slices.Collect(maps.Keys(refused))
+	names := slices.Collect(maps.Keys(remote))
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
 	slices.Sort(names)
 	health := newHealth(f, b, names)
-	for n, err := range refused {
-		health.setAdded(n, err)
-	}
 	if _, err := HealthKey.Provide(ctx, health); err != nil {
 		b.Close()
 		return err
 	}
 	ds := resources.Tools(f)
-	if len(entries) > 0 {
+	if len(names) > 0 {
 		ds = append(ds, discover.Tool())
 	}
 	if _, err := svc.RegisterSet(ctx, ds); err != nil {
@@ -185,6 +269,7 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		b.Close()
 		return err
 	}
+	adm := newAdmission()
 	_, err = ctx.Effect(ComponentName+".servers", func() (cordis.Disposer, error) {
 		start, cancel := context.WithCancel(context.Background())
 		started := make(chan struct{})
@@ -202,6 +287,9 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		return func() error {
 			cancel()
 			<-started
+			// No HTTP admission runs past this point, so none adds to a
+			// closed fleet.
+			adm.close()
 			b.Close()
 			sctx, stop := context.WithTimeout(context.Background(), stopTimeout)
 			defer stop()
@@ -210,8 +298,9 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	})
 	if err != nil {
 		b.Close()
+		return err
 	}
-	return err
+	return admitHTTP(ctx, f, health, adm, remote)
 }, cordis.WithInject(tools.Key.Name()))
 
 // follow hands set the service under key whenever it is provided, and nil when

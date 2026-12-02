@@ -66,9 +66,10 @@ func TestComponentMountsConfiguredServers(t *testing.T) {
 }
 
 // An HTTP server is reached only through an egress client under the sharing
-// gate's mcp kind: with no gate, the kind off, or its endpoint naming another
-// origin, that server alone is refused (Health says why, no client is handed
-// out) while its stdio sibling starts; with it on, the server's tools are
+// gate's mcp kind: with no gate it waits for one, and with the kind off or its
+// endpoint naming another origin it is refused; either way that server alone is
+// left out (Health says why, no client is handed out) while its stdio sibling
+// starts; with it on, the server's tools are
 // published and the one client egress handed out is the mcp kind's, released on
 // unload.
 func TestComponentReachesHTTPServersUnderTheMCPKind(t *testing.T) {
@@ -126,6 +127,63 @@ func TestComponentReachesHTTPServersUnderTheMCPKind(t *testing.T) {
 			_ = child.Wait()
 			eventually(t, "the client's release", func() bool { return len(out.Handed()) == 0 && gate.Live() == 0 })
 		})
+	}
+}
+
+// The sharing gate and the egress service may be provided after mcp.fleet
+// loads: an HTTP server waits for them rather than being refused for good, is
+// admitted once both are there, and goes back to waiting, its client released,
+// when egress is withdrawn.
+func TestComponentAdmitsHTTPWhenEgressArrivesLate(t *testing.T) {
+	srv := stubmcp.HTTP(t, stubmcp.Options{}).HTTP.URL
+	bin := stubmcp.Build(t)
+	root, svc, _ := promptEnv(t)
+	confine(t, root, &approver{}, nil)
+	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: true, Endpoint: srv}}}, nil)
+	if _, err := sharing.Key.Provide(root, gate); err != nil {
+		t.Fatal(err)
+	}
+	child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{
+		"web": {URL: srv}, "local": {Command: []string{bin}}}})
+	if err == nil {
+		err = child.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Dispose)
+	eventually(t, "the stdio sibling's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__local__echo") })
+	if s := health(t, root).Servers(); len(s) != 2 || s[1].Listed || s[1].Err == nil {
+		t.Fatalf("health %+v; want web waiting", s)
+	}
+	if full, _ := declared(t, svc); slices.Contains(full, "mcp__web__echo") {
+		t.Fatalf("declared %v before egress", full)
+	}
+
+	out := egress.New(egress.Config{})
+	t.Cleanup(out.CloseIdleConnections)
+	h, err := egress.Key.Provide(root, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the HTTP server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
+	if got := out.Handed(); len(got) != 1 || got[0].Kind != string(sharing.MCP) || got[0].Destination != srv {
+		t.Fatalf("handed %+v; want one mcp client to %s", got, srv)
+	}
+	if s := health(t, root).Servers(); !s[1].Listed || s[1].Err != nil {
+		t.Fatalf("health %+v; want web admitted", s)
+	}
+
+	h.Dispose()
+	eventually(t, "the withdrawal", func() bool {
+		full, _ := declared(t, svc)
+		return !slices.Contains(full, "mcp__web__echo") && len(out.Handed()) == 0 && gate.Live() == 0
+	})
+	if full, _ := declared(t, svc); !slices.Contains(full, "mcp__local__echo") {
+		t.Fatalf("declared %v; the stdio sibling must stay", full)
+	}
+	if s := health(t, root).Servers(); s[1].Listed || s[1].Err == nil {
+		t.Fatalf("health %+v; want web waiting again", s)
 	}
 }
 
