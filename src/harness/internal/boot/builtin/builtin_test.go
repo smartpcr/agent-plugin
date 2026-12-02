@@ -23,7 +23,7 @@ func TestSetsBuild(t *testing.T) {
 	families := map[string][]catalog.Item{
 		"boot": Boot(), "host": Host(), "util": Util(),
 		"session": Session(), "agent": Agent(), "jobs": Jobs(), "llm": LLM(), "tools": Tools(),
-		"fs": FS(), "sandbox": Sandbox(), "human": Human(), "tool": Tool(), "program": Program(), "permission": Permission(), "context": Context(),
+		"fs": FS(), "sandbox": Sandbox(), "human": Human(), "tool": Tool(), "mcp": MCP(), "program": Program(), "permission": Permission(), "context": Context(),
 		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(), "terminal": Terminal(),
 	}
 	total := 0

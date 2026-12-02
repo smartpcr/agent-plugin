@@ -35,6 +35,7 @@ job/settled 0->1 sha256:1aa94644b8b237ab5c427feef3f7fc0b09e24cb157a7aa0d5e9805a5
 subagent/settled 0->1 sha256:0b3de1eff4996111ae2c43a64b6541ef83a8284a9d655b2a15a8a6ed82c762a3 initial shape: a run's one end in its tree root's log, interrupted when a resume closes it (impl.md 29.1, DH-D-SUBAGENT-2)
 subagent/started 0->1 sha256:32861d56ca7e5f965011bb25ef04630842b0fb05c0ee3b9b757ad45c6978b8a0 initial shape: a run's start in its tree root's log, flushed before the child session exists (impl.md 29.1, DH-D-SUBAGENT-2)
 tool/endpoint-call 0->1 sha256:29c83e71a23c584e5871712b5c4d22a45553c4c1d9a76e62c827d2bd8df2316b initial shape: a nested call that arrived through the tool endpoint, never its token (impl.md 26.4, DH-D-TOOLS-4)
+tool/disclosed 0->1 sha256:38d6747c9bb763ffd730fd5010c06e69cf29ad9f30b7e5ac55dfb494baf7a0b2 initial shape: the tools whose full schema the model was given by tool_search (impl.md 33.3, DH-D-TOOLS-6)
 tool/nested-call 0->1 sha256:edb727024970e7269d29e536da6cb24dabc3fe242210b58572503c5f8ff257b1 initial shape: the log-only start of a call a script made through the tool endpoint (impl.md 26.4, DH-D-TOOLS-4)
 tool/nested-result 0->1 sha256:a480441a8ec2ff8d88d415adebfbdad5a44cda0b4996dde2f44d5e74dc9ee655 initial shape: the log-only result of a nested call, kept out of model history (impl.md 26.4, DH-D-TOOLS-4)
 fs/observed 0->1 sha256:a2dd362b40ee9740e014ba1f8cd3465ec5e96badcc2ee4b537ae04814822df70 initial shape: the log-only observation of one file a call read, wrote, deleted or moved, read-before-edit's evidence (impl.md 24.1, DH-D-FS-5)

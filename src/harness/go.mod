@@ -74,6 +74,13 @@ require (
 	// LandlockRestrictSelf and LandlockGetABIVersion are called, never Restrict*; MIT,
 	// requires golang.org/x/sys and psx (RM-10).
 	github.com/landlock-lsm/go-landlock v0.11.2
+	// The MCP client and server of internal/connect/mcp/conn (DH-D-CONNECT-1, C130),
+	// pinned by the M4 plan and architecture (DH-ADR-MCP-2: one wrapper is the sole
+	// importer, archtest M4 rule 1). docs/harness/libs/modelcontextprotocol.md section 5
+	// names the official go-sdk instead; this follows the plan and the doc is to be
+	// reconciled (RM-10). MIT; links google/uuid, jsonschema-go, santhosh-tekuri/jsonschema,
+	// spf13/cast and yosida95/uritemplate, no cgo.
+	github.com/mark3labs/mcp-go v1.7.0
 	// The allow-list HTML sanitizer of internal/ui/render (DH-D-UICONV-2, C76): chosen by
 	// docs/harness/libs/micromark.md (DH-LIB-DOMPURIFY); imported only by internal/ui/render
 	// (archtest rule 1); BSD-3-Clause, requires douceur, gorilla/css and golang.org/x/net.
@@ -145,7 +152,10 @@ require (
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
+	github.com/spf13/cast v1.7.1 // indirect
 	github.com/unilibs/uniwidth v0.1.0 // indirect
+	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	// Required by go-landlock's all-threads path, which the harness never calls; without cgo it
 	// uses syscall.AllThreadsSyscall and compiles no C (node-addon-system.md); BSD-3-Clause OR
 	// GPL-2.0-only.
