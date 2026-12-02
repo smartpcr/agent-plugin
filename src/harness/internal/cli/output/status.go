@@ -241,6 +241,7 @@ var codes = map[herr.Reason]int{
 	"fs/timeout":           Limit,
 	"fs/too-large":         Limit,
 
+	"sandbox/ceiling":                  Denied,
 	"sandbox/enforcement-insufficient": Denied,
 	"sandbox/consent-denied":           Denied,
 	"sandbox/escalation-rejected":      Denied,

@@ -39,6 +39,10 @@ type Service interface {
 	Get(id ID) (Session, bool)
 	// Live is every live session, in creation order; a copy.
 	Live() []Session
+	// Delete removes a stored session nobody holds, with its derived rows: a
+	// session live in this process is refused, and the store refuses one
+	// another writer holds.
+	Delete(ctx context.Context, id ID) error
 }
 
 // Config tunes a Service. Zero fields take the defaults.
@@ -249,6 +253,19 @@ func (v *service) Live() []Session {
 		out[i] = s
 	}
 	return out
+}
+
+func (v *service) Delete(ctx context.Context, id ID) error {
+	if _, ok := v.Get(id); ok {
+		return store.Errorf(store.CodeOwned, "session %q is live in this process", id)
+	}
+	if err := v.store.Delete(ctx, string(id), store.DeleteOptions{}); err != nil {
+		return err
+	}
+	if f, ok := v.cfg.Folder.(interface{ Forget(ID) }); ok {
+		f.Forget(id)
+	}
+	return nil
 }
 
 func (v *service) Open(ctx context.Context, owner *cordis.Context, id ID, o OpenOptions) (Handle, OpenReport, error) {

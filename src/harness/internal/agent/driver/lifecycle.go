@@ -120,7 +120,7 @@ func (f *factory) Build(owner *cordis.Context, o agent.CreateOptions, ref agent.
 		}
 		in.sess, in.report = h, rep
 	} else {
-		hdr := session.Header{ID: string(o.Session), Preset: o.Preset, Cwd: o.Cwd}
+		hdr := session.Header{ID: string(o.Session), Preset: o.Preset, Cwd: o.Cwd, DelegationDepth: o.Depth}
 		if !o.Parent.IsZero() {
 			hdr.Origin, hdr.Creator = "subagent", string(o.Parent.Session)
 		}
@@ -318,6 +318,11 @@ func (in *instance) Cancel(c agent.Cause, o agent.CancelOptions) error {
 		return d.Cancel(c, o)
 	}
 	return agent.CheckCancel(c, o)
+}
+
+// CurrentModel implements agent.ModelReader.
+func (in *instance) CurrentModel(ctx context.Context) (agent.ModelSelection, agent.SelectionSource, error) {
+	return in.model.Current(ctx)
 }
 
 // SelectModel implements agent.ModelSelector: it applies from the next step;

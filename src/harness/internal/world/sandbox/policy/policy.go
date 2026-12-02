@@ -269,6 +269,8 @@ func actorOf(ctx context.Context) Actor {
 type Resolver struct {
 	cfg  Config
 	deps Deps
+	// Ceilings bound what is issued per session (sandbox.Capper).
+	sandbox.Ceilings
 
 	mu sync.Mutex
 	// modes and setting hold live sessions only: an entry whose session
@@ -281,7 +283,10 @@ type Resolver struct {
 	sweptSize int
 }
 
-var _ sandbox.Resolver = (*Resolver)(nil)
+var (
+	_ sandbox.Resolver = (*Resolver)(nil)
+	_ sandbox.Capper   = (*Resolver)(nil)
+)
 
 // New returns a resolver over cfg and deps; cfg must validate and deps.Owner be
 // set.
@@ -319,6 +324,9 @@ func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Po
 	m := req.Mode
 	if m == "" {
 		m = r.modeOf(st)
+	}
+	if err := r.Check(req.Session, m); err != nil {
+		return sandbox.Policy{}, err
 	}
 	for _, p := range req.Roots {
 		if !filepath.IsAbs(p) {

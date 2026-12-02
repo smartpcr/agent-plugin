@@ -3,14 +3,20 @@ package subagent
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // SourceSubagent is the inbox source of a delegated task.
 const SourceSubagent = "subagent"
+
+// SourceSettled is the inbox source of a settlement notice (S7).
+const SourceSettled = "subagent-settled"
 
 // Spec is one delegation.
 type Spec struct {
@@ -33,7 +39,86 @@ type Spec struct {
 	// input, and Prompt is its next task. A start that meets a run of the
 	// same child still releasing waits for that run to settle.
 	Resume bool
+	// ToolCall is the creating tool call's id, recorded in subagent/started.
+	ToolCall string
+	// Provider prepares a fresh child (A4): nil spawns it with an empty log;
+	// package local has the spawn and fork providers. A resume prepares nothing.
+	Provider Preparer
+	// Sandbox is the mode the child asks for; "" is its creator's. The child
+	// runs at most at its creator's mode whatever it asks (the delegation cap).
+	Sandbox sandbox.Mode
+	// Notify is parent delivery: at S7 the creator is sent the settlement
+	// notice, and a creator that is itself a run is not closed while a run it
+	// created this way is unsettled (DH-T-SUBAGENT-4).
+	Notify bool
+	// TimeLimit, when positive, bounds the run: once it passes, a run still
+	// unsettled is stopped with cause budget and settles aborted (S2).
+	TimeLimit time.Duration
 }
+
+// PrepareRequest is what a provider prepares a child from.
+type PrepareRequest struct {
+	Creator agent.Ref
+	Child   session.ID
+}
+
+// Seed is a prepared child, data only: a fresh log, or a fork whose log
+// begins with ForkOf's records through seq Through.
+type Seed struct {
+	// Kind is the ledger's run kind, KindSpawn or KindFork.
+	Kind    string
+	ForkOf  session.ID
+	Through event.Seq
+}
+
+// Preparer is a child provider (DH-D-SUBAGENT-4): it decides how a fresh
+// child begins. It reads only; the manager materialises the seed at A4.
+type Preparer interface {
+	Prepare(ctx context.Context, r PrepareRequest) (Seed, error)
+}
+
+// Config is subagent.Config (UP-CFG-dsh-subagent): the per-tree bounds of
+// DH-ADR-SUBAGENT-4, checked at admission for every start and cold resume. A
+// zero field is its default; a negative one is unlimited. The values live in
+// configuration only, never in the persisted format (M4-C-10).
+type Config struct {
+	// MaxActive bounds a tree's unsettled children (its slots, the fan-out);
+	// the root uses none. Default 8.
+	MaxActive int `json:"maxActive,omitempty"`
+	// MaxDepth bounds a child's depth, the number of creators above it.
+	// Default 1.
+	MaxDepth int `json:"maxDepth,omitempty"`
+	// MaxStartsPerTree bounds the runs a tree ever starts (the total work),
+	// counted from the root's ledger across restarts. Default 200.
+	MaxStartsPerTree int `json:"maxStartsPerTree,omitempty"`
+	// NoticeMaxBytes bounds the output a settlement records. Default 32768.
+	NoticeMaxBytes int `json:"noticeMaxBytes,omitempty"`
+}
+
+// The owner-confirmed slot defaults (M4-C-10).
+const (
+	DefaultMaxActive        = 8
+	DefaultMaxDepth         = 1
+	DefaultMaxStartsPerTree = 200
+	DefaultNoticeMaxBytes   = 32768
+)
+
+// withDefaults fills c's zero fields.
+func (c Config) withDefaults() Config {
+	def := func(v *int, d int) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	def(&c.MaxActive, DefaultMaxActive)
+	def(&c.MaxDepth, DefaultMaxDepth)
+	def(&c.MaxStartsPerTree, DefaultMaxStartsPerTree)
+	def(&c.NoticeMaxBytes, DefaultNoticeMaxBytes)
+	return c
+}
+
+// over reports whether n reaches the bound limit; a negative limit is none.
+func over(n, limit int) bool { return limit >= 0 && n >= limit }
 
 // StopReason is how a run ended.
 type StopReason string
@@ -44,6 +129,8 @@ const (
 	StopAborted     StopReason = "aborted"
 	StopError       StopReason = "error"
 	StopStartFailed StopReason = "start-failed"
+	// StopInterrupted closes a run a dead host left open (ledger only).
+	StopInterrupted StopReason = "interrupted"
 )
 
 // CleanupState is whether releasing the child succeeded.
@@ -104,6 +191,20 @@ const (
 	CodeInvalid   Code = "subagent/invalid-spec"
 	CodeNameTaken Code = "subagent/name-taken"
 	CodeInactive  Code = "subagent/owner-inactive"
+	// The tree bounds (DH-D-SUBAGENT-3): refused at once, never queued.
+	CodeLimitFanOut    Code = "subagent/limit-fan-out"
+	CodeLimitDepth     Code = "subagent/limit-depth"
+	CodeLimitTotalWork Code = "subagent/limit-total-work"
+	// CodeLedger: the root's log did not take subagent/started; nothing started.
+	CodeLedger Code = "subagent/ledger-unavailable"
+	// CodeSandboxCap refuses a child's mode wider than its creator's.
+	CodeSandboxCap Code = "subagent/sandbox-cap"
+	// CodePrepare: the provider could not prepare the child.
+	CodePrepare Code = "subagent/prepare-failed"
+	// CodeBoundary: a child of an agent cannot be bound Via its creator or
+	// capped at its mode (no interaction registry, or no resolver that caps);
+	// refused at A1, before anything of the child exists.
+	CodeBoundary Code = "subagent/boundary-unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -133,6 +234,14 @@ var (
 	ErrInvalid   = &Error{Code: CodeInvalid}
 	ErrNameTaken = &Error{Code: CodeNameTaken}
 	ErrInactive  = &Error{Code: CodeInactive}
+
+	ErrLimitFanOut    = &Error{Code: CodeLimitFanOut}
+	ErrLimitDepth     = &Error{Code: CodeLimitDepth}
+	ErrLimitTotalWork = &Error{Code: CodeLimitTotalWork}
+	ErrLedger         = &Error{Code: CodeLedger}
+	ErrSandboxCap     = &Error{Code: CodeSandboxCap}
+	ErrPrepare        = &Error{Code: CodePrepare}
+	ErrBoundary       = &Error{Code: CodeBoundary}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {
