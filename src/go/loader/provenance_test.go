@@ -58,7 +58,7 @@ func TestProvenanceFollowsTheApplicationHoldingTheLoader(t *testing.T) {
 
 			first, second := make(chan error, 1), make(chan error, 1)
 			go func() { first <- ldr.ApplyLayers([]loader.Layer{insert(stuck, other)}) }()
-			deadline := time.After(10 * time.Second)
+			deadline := time.After(10*time.Second + 5*time.Millisecond) // the old deadline plus its poll sleep
 			tick := time.NewTicker(5 * time.Millisecond)
 			defer tick.Stop()
 			for len(ldr.Snapshot()) != 1 {
