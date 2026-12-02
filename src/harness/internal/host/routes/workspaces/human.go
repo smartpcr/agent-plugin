@@ -56,7 +56,10 @@ func (h handlers) answer(rq *web.Request) web.Response {
 		}
 		return &web.Problem{Status: http.StatusNotFound, Key: msg.WorkspacesNoInteraction}
 	}
-	f := rq.Form().(*answerForm)
+	f, fbad := web.FormAs[*answerForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	by := human.Actor{Channel: ChannelUI, Name: rq.Principal().Kind, Peer: human.PeerRef(rq.Peer().ID())}
 	if err := reg.Answer(rq.Context(), by, id, human.Answer{Outcome: human.Outcome(f.Outcome), Text: f.Text}); err != nil {
 		return h.fail(rq, err)

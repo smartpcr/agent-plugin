@@ -27,3 +27,6 @@ func Open(h Hub) []*Connection {
 	}
 	return out
 }
+
+// NewHubOptions is the options newHub keeps for o, its defaults applied.
+func NewHubOptions(o Options) Options { return newHub(o).opts }
