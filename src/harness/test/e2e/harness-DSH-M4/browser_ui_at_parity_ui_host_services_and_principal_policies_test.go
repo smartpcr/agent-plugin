@@ -176,11 +176,13 @@ func (s *uhpState) close() {
 		s.cancel()
 	}
 	if s.root != "" {
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
 		for range 40 { // a stopped host's files can stay locked briefly on Windows
 			if os.RemoveAll(s.root) == nil {
 				break
 			}
-			time.Sleep(250 * time.Millisecond)
+			<-tick.C
 		}
 	}
 }
@@ -372,7 +374,9 @@ func (s *uhpState) socketEndsWith(want int) error {
 }
 
 func (s *uhpState) noChildLeft() error {
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); <-tick.C {
 		if !uhpPidAlive(s.pid) {
 			return nil
 		}
@@ -500,7 +504,9 @@ func (s *uhpState) principalWithPolicy() error {
 	var body []byte
 	var err error
 	// The share's routes mount once the tree loads the inserted item.
-	for end := time.Now().Add(time.Minute); ; time.Sleep(250 * time.Millisecond) {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(time.Minute); ; <-tick.C {
 		if code, body, err = s.c.send(http.MethodPost, s.share, url.Values{}); err != nil {
 			return err
 		}

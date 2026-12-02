@@ -78,8 +78,9 @@ func newEnvAs(t *testing.T, p peer) *env {
 	if err := f.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{srv: httptest.NewServer(routes), svc: svc, echo: echo, tok: p.FormToken()}
-	t.Cleanup(e.srv.Close)
+	srv := httptest.NewServer(routes)
+	t.Cleanup(srv.Close)
+	e := &env{srv: srv, svc: svc, echo: echo, tok: p.FormToken()}
 	origin = e.srv.URL
 	return e
 }
@@ -154,7 +155,9 @@ func closeCode(t *testing.T, c *wsconn.Conn) int {
 
 func waitUnheld(t *testing.T, svc *userterm.Service) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); <-tick.C {
 		if l := svc.List("s1"); len(l) == 1 && l[0].Holds == 0 {
 			return
 		}

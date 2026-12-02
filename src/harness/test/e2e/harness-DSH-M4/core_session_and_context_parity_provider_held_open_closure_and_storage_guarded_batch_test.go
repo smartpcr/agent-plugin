@@ -132,11 +132,13 @@ func (t *phsTB) close() {
 }
 
 func phsRemoveAll(dir string) {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
 	for range 40 {
 		if os.RemoveAll(dir) == nil {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		<-tick.C
 	}
 }
 

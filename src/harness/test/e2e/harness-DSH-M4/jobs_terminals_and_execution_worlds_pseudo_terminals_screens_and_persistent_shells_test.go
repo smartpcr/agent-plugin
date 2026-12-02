@@ -323,7 +323,9 @@ func (w *ptsWorld) resizeReportedToChild(cols, rows int) error {
 	want := fmt.Sprintf("size=%dx%d", cols, rows)
 	query := `"size=$($Host.UI.RawUI.WindowSize.Width)x$($Host.UI.RawUI.WindowSize.Height)"` + "\r"
 	var last string
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); <-tick.C {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		r, err := w.terms.Send(ctx, w.owner, w.id, terminal.SendRequest{Input: []byte(query), Idle: 10 * time.Second})
 		cancel()
@@ -383,11 +385,13 @@ func (w *ptsWorld) closingLeavesNoChildInTheJob() error {
 	}
 	for _, pid := range pids {
 		var alive bool
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		tick := time.NewTicker(100 * time.Millisecond)
+		for deadline := time.Now().Add(10 * time.Second); ; <-tick.C {
 			if alive, err = ptsAlive(pid); err != nil || !alive || time.Now().After(deadline) {
 				break
 			}
 		}
+		tick.Stop()
 		if err != nil {
 			return err
 		}
@@ -840,12 +844,14 @@ func (w *ptsWorld) runQueued(second, third string) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); results[0] = w.runCall(second) }()
 	running := false
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	tick := time.NewTicker(10 * time.Millisecond)
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); <-tick.C {
 		if text, err = w.screenText(); err == nil && ptsStarts(text) > before {
 			running = true
 			break
 		}
 	}
+	tick.Stop()
 	if running {
 		wg.Add(1)
 		go func() { defer wg.Done(); results[1] = w.runCall(third) }()
