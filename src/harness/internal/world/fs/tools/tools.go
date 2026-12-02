@@ -1,7 +1,8 @@
 // Package tools is fs.tools (C35, DH-D-FS-6, docs/harness/areas/filesystem.md
 // sec. 6.2 "Tools exposed to the model"): the six file tools read, write, edit,
 // apply_patch, glob and grep, each declared from a Go argument struct and
-// registered in tools.Service. Every file access goes through the operation
+// registered in tools.Service, plus read_image (DH-D-FS-7) while the
+// attachment store is mounted. Every file access goes through the operation
 // service (world/fs/ops), so every mutation is fenced by the session's policy
 // and every read and write is observed; no tool imports a provider.
 //
@@ -35,6 +36,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -73,6 +76,9 @@ const (
 type Config struct {
 	// ApplyPatch registers apply_patch; nil is true (DH-ADR-35: on by default).
 	ApplyPatch *bool `json:"applyPatch,omitempty"`
+	// ReadImage registers read_image while the attachment store
+	// (attachments.Key) is mounted; nil is true (DH-D-FS-7).
+	ReadImage *bool `json:"readImage,omitempty"`
 	// ReadLimit is the most lines one read returns.
 	ReadLimit int `json:"readLimit,omitempty"`
 	// ReadMaxLineLength is the most characters of one line a read shows.
@@ -156,7 +162,8 @@ func Mount(ctx *cordis.Context, svc htools.Service, o *ops.Service, store spill.
 // registry, and looks up the spill store (spill.Key, the storage.spill item)
 // without injecting it, so fs.tools has no hard dependency on spill: with no
 // store mounted before it, read's footer offers no reference (K16 of
-// DSH-M2-GAPS).
+// DSH-M2-GAPS). read_image is registered likewise only when the attachment
+// store is mounted before it.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	o, err := ops.Key.Get(ctx)
 	if err != nil {
@@ -169,6 +176,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	store, _ := spill.Key.Lookup(ctx)
 	if _, err = Mount(ctx, svc, o, store, cfg); err != nil {
 		return err
+	}
+	if att, ok := attachments.Key.Lookup(ctx); ok && (cfg.ReadImage == nil || *cfg.ReadImage) {
+		cat := func() *llm.Catalogue { c, _ := llm.CatalogueKey.Lookup(ctx); return c }
+		if _, err = svc.Register(ctx, ReadImage(o, Images{Store: att, Catalogue: cat})); err != nil {
+			return err
+		}
 	}
 	_, err = svc.Decide(ctx, Name+"/outside-roots", outsideRoots(o))
 	return err

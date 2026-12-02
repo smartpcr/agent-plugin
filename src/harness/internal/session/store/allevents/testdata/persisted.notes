@@ -6,6 +6,7 @@ approval/decided 0->1 sha256:fb50a4355f1e541461c4c3c7514e9546794f2e38351043bf2ff
 command/done 0->1 sha256:fa4c0e1015ce662726e38a97d825007f4429a37be5a95d85a6b38b4435b0588a initial shape
 command/run 0->1 sha256:0d991ee7c7dbc425ac36d16d5a306f70cb558fc677a9ad9d915708695f9a0f1b initial shape
 context/skipped 0->1 sha256:853b28644eb44bb9b21922a7d5eaafa035d754e2c53f5cce019940bfe8f60f98 initial shape
+deliver/present 0->1 sha256:206523215017f6460168132ea4f2650833c09ff582d20ebc7dfbb0c39a655916 initial shape: the files of one successful present call, each with its SHA-256 and stored copy (impl.md 24.3, DH-D-FS-10)
 grant/created 0->1 sha256:ab6149d6cd53c3edd2aba56f22064cd78fec90c05d4c2dee3998c94785f7b0af initial shape
 grant/ended 0->1 sha256:abf331f61cf2ae80da51d6523b5ce26252d2008babb33aeb663c6945459c72c2 initial shape
 llm/retry 0->1 sha256:7ce95ad22658ccd61a04fa8bfaaf2047d7add4f3f10ebd399ec29576ae70b75e initial shape
@@ -14,6 +15,7 @@ llm/retry-started 0->1 sha256:ab5017486babcaa2d7e8db78afb2545d8a21d89f011e26ddcc
 model/selection 0->1 sha256:f5c6eb577ff67aeea990d7af514bcea6d724bf15caed74883056ec967eaa48da initial shape
 question/answered 0->1 sha256:2cb86a36ff9720fa0288528010e940351fdd97eb143182532a1bdb67c470e89b initial shape
 question/asked 0->1 sha256:d31242ecde838dcd6532ed60ec8aa1a599c3ccf61ae34ad411ad291af020bed9 initial shape
+todo/write 0->1 sha256:1fa32b8f989bfff2edc57897f82d2a9564868b86d8bb67ac93d9c8f7e6516527 initial shape: the whole model-owned task list after one todo_write call, folded into todos (impl.md 24.6, DH-D-TOOLS-8)
 tool/late-return 0->1 sha256:629a4c8cf5805a04163f5812fe0ad8002c1107aab6d3fc12a2d6fb8c7777cb07 initial shape
 llm/retry 1->2 sha256:c9aa3cc87635a46e9b453d5110881086ab1005e2314d2c9eba6654eafbf0e39f the failure's retry_after and the policy's base_delay, max_delay, max_elapsed and retry_after_cap are durations' text ("2s"), not integer nanoseconds (plan 14.4.1, Rule 6); an older binary cannot read the text, so the version is bumped; upgrade 1 rewrites each number to its text
 llm/retry-abandoned 1->2 sha256:26b3d6f237a7a3d822f73f0782f9c500c16dd6f0bb91e07b8a64205d5d96286a the failure's retry_after is a duration's text ("2s"), not integer nanoseconds (plan 14.4.1, Rule 6); an older binary cannot read the text, so the version is bumped; upgrade 1 rewrites the number to its text
@@ -36,3 +38,6 @@ tool/endpoint-call 0->1 sha256:29c83e71a23c584e5871712b5c4d22a45553c4c1d9a76e62c
 tool/disclosed 0->1 sha256:38d6747c9bb763ffd730fd5010c06e69cf29ad9f30b7e5ac55dfb494baf7a0b2 initial shape: the tools whose full schema the model was given by tool_search (impl.md 33.3, DH-D-TOOLS-6)
 tool/nested-call 0->1 sha256:edb727024970e7269d29e536da6cb24dabc3fe242210b58572503c5f8ff257b1 initial shape: the log-only start of a call a script made through the tool endpoint (impl.md 26.4, DH-D-TOOLS-4)
 tool/nested-result 0->1 sha256:a480441a8ec2ff8d88d415adebfbdad5a44cda0b4996dde2f44d5e74dc9ee655 initial shape: the log-only result of a nested call, kept out of model history (impl.md 26.4, DH-D-TOOLS-4)
+fs/observed 0->1 sha256:a2dd362b40ee9740e014ba1f8cd3465ec5e96badcc2ee4b537ae04814822df70 initial shape: the log-only observation of one file a call read, wrote, deleted or moved, read-before-edit's evidence (impl.md 24.1, DH-D-FS-5)
+tool/repeat 0->1 sha256:5c8aca50aa0d4ffe6f0dd58c7ca7ac933032b39287b9163d433ddda0d0242e1e initial shape: the log-only record of one counted model tool call, the repeated-call chain's evidence (impl.md 24.5, DH-D-TOOLS-7)
+workspace/changes 0->1 sha256:4cde76bb95ec4ff509aaed60f4d18ba939db5893f5e13f637a647758b5f7dfc2 initial shape: the log-only list of the paths a turn changed in its working directory with their source (tool or other) and line counts, from two Git snapshots or the manifest and the file tools' captures, with its coverage and reason and the blob reference of the turn's hunks (impl.md 24.4, DH-D-FS-9)

@@ -81,3 +81,45 @@ func TestFinalShapersHaveTheLastWord(t *testing.T) {
 		}
 	}
 }
+
+// A shaper's notice reaches the model after the content, so the final shapers
+// filter it too: a masked word stays masked in the notice, and a final shaper
+// that cannot answer on the notice fails the call with no notice shown.
+func TestFinalShapersFilterNotices(t *testing.T) {
+	e := newEnv(t)
+	svc := e.pipeline(t, core.Config{})
+	final := svc.(tools.FinalShaper)
+	e.register(t, e.root, echo("Echoes."))
+	if _, err := svc.Shape(e.root, "remind", func(tools.Call, tools.Outcome) tools.PostDecision {
+		return tools.AppendNotice("reminder: hidden args")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := final.ShapeFinal(e.root, "mask", func(_ tools.Call, o tools.Outcome) tools.PostDecision {
+		return tools.ReplaceContent(strings.ReplaceAll(o.Text, "hidden", "[masked]"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	call := [2]string{"echo", `{"text":"hidden"}`}
+	h := openSession(t, memstore.New(), call)
+	res := execute(t, svc, view(t, svc), h, call)[0]
+	if res.IsError || res.Text != `{"text":"[masked]"}`+"\n\nreminder: [masked] args" {
+		t.Fatalf("result %+v; want the content and the notice masked", res)
+	}
+	if got := textOfParts(loggedParts(t, h, "c1")); strings.Contains(got, "hidden") {
+		t.Fatalf("logged result %q shows the filtered word", got)
+	}
+
+	if _, err := final.ShapeFinal(e.root, "picky", func(_ tools.Call, o tools.Outcome) tools.PostDecision {
+		if strings.HasPrefix(o.Text, "reminder:") {
+			panic("cannot filter the notice")
+		}
+		return tools.Accept()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res = execute(t, svc, view(t, svc), openSession(t, memstore.New(), call), call)[0]
+	if res.Code != tools.CodeFailed || res.By != "picky" || strings.Contains(res.Text, "reminder") {
+		t.Fatalf("result %+v; want tools/failed by picky with no notice", res)
+	}
+}

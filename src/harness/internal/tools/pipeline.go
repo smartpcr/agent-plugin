@@ -403,6 +403,7 @@ const (
 	PostAccept         PostKind = "accept"
 	PostReplaceContent PostKind = "replace-content"
 	PostBlock          PostKind = "block"
+	PostAppend         PostKind = "append"
 )
 
 // PostDecision is a shaper's answer; build it with Accept, ReplaceContent or
@@ -421,6 +422,11 @@ func Accept() PostDecision { return PostDecision{Kind: PostAccept} }
 func ReplaceContent(text string) PostDecision {
 	return PostDecision{Kind: PostReplaceContent, Text: text}
 }
+
+// AppendNotice adds text after the content and keeps the content as it is, its
+// images and spill citation included. Notices are added after the spill seat and
+// within the result ceiling, which cuts the content rather than a notice.
+func AppendNotice(text string) PostDecision { return PostDecision{Kind: PostAppend, Text: text} }
 
 // Block turns a success into a tools/blocked failure. It never turns a failure
 // into a success.

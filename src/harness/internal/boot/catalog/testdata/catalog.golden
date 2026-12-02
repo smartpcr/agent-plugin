@@ -8,7 +8,9 @@ boot.logging              A21   logging.Config            -                     
 cli.headless              A24   headless.Config           human.interactions,human.approval,human.command  -     all
 context.instructions      A14   instructions.Config       -                                                -     all
 dirbrowse.local           A18   dirbrowse.Config          dirbrowse                                        -     all
+fs.changes                A08   changes.Config            fs.changes                                       -     all
 fs.local                  A08   local.Options             fs                                               -     all
+fs.observe                A08   observe.Config            fs.observe,fs.ops.precondition                   -     all
 fs.ops                    A08   -                         fs.ops                                           -     all
 fs.tools                  A08   tools.Config              -                                                -     all
 host.access               A18   -                         host.access                                      -     all
@@ -62,9 +64,12 @@ storage.spill.policy      A07   builtin.SpillSeatConfig   -                     
 terminal.service          A09   terminal.Config           world.terminal                                   -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
 tool.jobs                 A03   jobtools.Config           -                                                -     all
+tool.present              A03   present.Config            -                                                -     all
+tool.todo                 A03   todo.Config               -                                                -     all
 tools.endpoint            A03   endpoint.Config           -                                                -     all
 tools.prompt              A03   prompt.Config             tools.prompt                                     -     all
 tools.registry            A03   -                         tools                                            -     all
+tools.repeat-guard        A03   repeat.Config             tools.repeat-guard                               -     all
 ui.brand                  C1    brand.Config              ui.brand                                         -     all
 ui.composer               C1    -                         ui.composer,host.routes.sessions.drafts          -     all
 ui.dirpick                C1    -                         -                                                -     all

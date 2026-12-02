@@ -58,6 +58,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
@@ -75,8 +76,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -251,6 +255,8 @@ func FS() []catalog.Item {
 	return []catalog.Item{
 		{Name: local.Name, Component: local.Component, Config: reflect.TypeFor[local.Options](), Provides: []string{fs.Key.Name()}},
 		ops.Item(),
+		observe.Item(),
+		changes.Item(),
 		fstools.Item(),
 	}
 }
@@ -258,7 +264,9 @@ func FS() []catalog.Item {
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // which optional.yml covers until the shipped presets layer carries it.
-func Tool() []catalog.Item { return []catalog.Item{qtool.Item(), jobtools.Item()} }
+func Tool() []catalog.Item {
+	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem()}
+}
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
 // DH-D-CONNECT-2/-3), which runs the configured servers and brings their tools,

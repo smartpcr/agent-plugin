@@ -292,12 +292,15 @@ func Def() transcript.NodeDef {
 // Name is the component's catalogue name.
 const Name = "ui.toolcard"
 
-// Component is ui.toolcard: it registers Def with the tree's transcript
-// service (C79), so unloading it removes the kind.
+// Component is ui.toolcard: it registers Def and TodoDef with the tree's
+// transcript service (C79), so unloading it removes the kinds.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ struct{}) error {
 	svc, err := transcript.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
-	return svc.Register(ctx, Def())
+	if err := svc.Register(ctx, Def()); err != nil {
+		return err
+	}
+	return svc.Register(ctx, TodoDef())
 }, cordis.WithInject(transcript.Key.Name()))

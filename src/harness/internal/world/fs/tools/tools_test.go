@@ -68,6 +68,7 @@ type rig struct {
 	n       int
 	handles map[session.ID]session.Handle
 	seqs    map[session.ID]event.Seq // the seq of each session's tool/result
+	route   vocab.RouteID            // the model route of each call's target
 }
 
 // rigOptions vary the rig: wrap wraps the local provider, cfg is the tools'
@@ -82,6 +83,7 @@ type rigOptions struct {
 	policy    bool
 	store     func(spill.Store) spill.Store
 	component bool
+	provide   func(root *cordis.Context) // runs before the component is mounted
 }
 
 func newRig(t *testing.T) *rig { return newRigWith(t, rigOptions{}) }
@@ -141,6 +143,9 @@ func newRigWith(t *testing.T, opt rigOptions) *rig {
 	if opt.store != nil {
 		store = opt.store(sp)
 	}
+	if opt.provide != nil {
+		opt.provide(root)
+	}
 	if opt.component {
 		mountComponent(t, root, svc, o, store, opt.cfg)
 	} else if _, err := fstools.Mount(root, svc, o, store, opt.cfg); err != nil {
@@ -191,7 +196,7 @@ func (r *rig) run(name string, args map[string]any) (htools.Result, string) {
 	id := session.ID(fmt.Sprintf("s-fs-tools-%d", r.n))
 	c := htools.CallRequest{ID: "c1", Name: name, Arguments: string(raw)}
 	h := r.openStep(id, c)
-	v, err := r.svc.Resolve(bg, htools.Target{Agent: agent.Ref{Session: id, Incarnation: 1}})
+	v, err := r.svc.Resolve(bg, htools.Target{Agent: agent.Ref{Session: id, Incarnation: 1}, Model: agent.ModelSelection{Route: r.route}})
 	if err != nil {
 		r.t.Fatal(err)
 	}

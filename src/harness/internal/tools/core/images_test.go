@@ -376,3 +376,31 @@ func TestABodysOwnSpillGoesWithItsContent(t *testing.T) {
 		})
 	}
 }
+
+// A shaper's AppendNotice keeps the content whole: an image result keeps its
+// images with the notice after them, and the notice survives the ceiling, which
+// cuts the content instead.
+func TestAppendNoticeKeepsImagesAndSurvivesTheCeiling(t *testing.T) {
+	e := newEnv(t)
+	svc := e.pipeline(t, core.Config{MaxResultBytes: 200})
+	e.register(t, e.root, contentTool("shot", vocab.TextPart("a "), vocab.ImagePart("image/png", "att-1"), vocab.TextPart("b")))
+	e.register(t, e.root, textTool("long", strings.Repeat("x", 500), false))
+	const notice = "<system-reminder>stop repeating</system-reminder>"
+	if _, err := svc.Shape(e.root, "remind", func(tools.Call, tools.Outcome) tools.PostDecision {
+		return tools.AppendNotice(notice)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := [][2]string{{"shot", `{}`}, {"long", `{}`}}
+	h := openSession(t, memstore.New(), calls...)
+	res := execute(t, svc, view(t, svc), h, calls...)
+	if r := res[0]; r.IsError || r.Text != "a b\n\n"+notice || len(imageRefs(r.Parts)) != 1 {
+		t.Fatalf("image result %+v, want its image and the notice", r)
+	}
+	if got := loggedParts(t, h, "c1"); len(imageRefs(got)) != 1 || !strings.HasSuffix(textOfParts(got), notice) {
+		t.Fatalf("logged parts %+v, want the image and the notice", got)
+	}
+	if r := res[1]; r.IsError || !r.Truncated || len(r.Text) > 200 || !strings.HasSuffix(r.Text, notice) {
+		t.Fatalf("long result (%d bytes) %q, want the content cut and the notice kept", len(r.Text), r.Text)
+	}
+}
