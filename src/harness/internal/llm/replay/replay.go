@@ -400,16 +400,23 @@ func SessionLineage(svc session.Service) Lineage {
 			}
 			root = rh.Creator
 		}
+		// Records below a forked root's inherited count are its source's, so a
+		// fork starts an empty tree, as its ledger does.
+		rh, err := header(ctx, root)
+		if err != nil {
+			return "", err
+		}
+		from := event.Seq(rh.InheritedCount)
 		var evs []event.Event
 		if s, ok := svc.Get(session.ID(root)); ok {
-			evs, err = s.Read(ctx, 0, 0)
+			evs, err = s.Read(ctx, from, 0)
 		} else {
 			r, done, oerr := svc.OpenRead(ctx, session.ID(root))
 			if oerr != nil {
 				return "", oerr
 			}
 			defer done()
-			evs, err = r.Read(ctx, 0, 0)
+			evs, err = r.Read(ctx, from, 0)
 		}
 		if err != nil {
 			return "", err

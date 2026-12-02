@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 )
 
@@ -60,6 +62,19 @@ func TestCapabilityAndOutputSchema(t *testing.T) {
 		s := e.spec("K")
 		s.OutputSchema = okSchema
 		r := settled(t, must(e.rt.Start(c, s)))
+		// The first request already asks for the schema's JSON value.
+		rd, done := must2(e.sess.OpenRead(bg, session.ID(s.Session)))
+		defer done()
+		first := ""
+		for _, ev := range must(rd.Read(bg, 0, 0)) {
+			if ev.Type() == event.UserMessage.Name() {
+				first = ev.Raw()
+				break
+			}
+		}
+		if !strings.Contains(first, `one JSON value that satisfies this JSON Schema`) || !strings.Contains(first, `required`) {
+			t.Fatalf("the task does not carry the output schema: %s", first)
+		}
 		return r, len(e.tr.Requests())
 	}
 	t.Run("a valid answer completes", func(t *testing.T) {

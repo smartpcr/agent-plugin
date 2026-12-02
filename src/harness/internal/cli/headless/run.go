@@ -348,9 +348,32 @@ func (r *runner) bindTree() error {
 		if !ok {
 			return nil
 		}
-		return r.bindChannel(n.Agent, human.Binding{Via: via})
+		err := r.bindChannel(n.Agent, human.Binding{Via: via})
+		if errors.Is(err, human.ErrTaken) && r.sameRoot(n.Agent.Ref(), via) {
+			// The subagent manager already bound the child Via its creator;
+			// that binding reaches this run's terminal, so it is kept.
+			r.mu.Lock()
+			r.bound[n.Agent.Ref().Session] = n.Agent.Ref()
+			r.mu.Unlock()
+			return nil
+		}
+		return err
 	})
 	return err
+}
+
+// sameRoot reports whether a's existing binding ends at the same bound agent
+// as via's, so its approvals are already asked on this run's channel.
+func (r *runner) sameRoot(a, via agent.Ref) bool {
+	rt, ok := r.plane.interactions.(interface {
+		Root(agent.Ref) (agent.Ref, bool)
+	})
+	if !ok {
+		return false
+	}
+	got, okA := rt.Root(a)
+	want, okV := rt.Root(via)
+	return okA && okV && got == want
 }
 
 // command runs line against a through the command registry, as the terminal's

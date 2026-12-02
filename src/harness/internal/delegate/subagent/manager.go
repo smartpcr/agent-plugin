@@ -308,7 +308,7 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 
 	// A5 accept: the task, as next-turn input from the creator.
 	by := string(s.Creator.Session)
-	in := agent.InboxMessage{Source: SourceSubagent, By: by, Text: s.Prompt}
+	in := agent.InboxMessage{Source: SourceSubagent, By: by, Text: a.answerAs(s.Prompt)}
 	if first != nil {
 		in = *first
 	}
@@ -877,6 +877,16 @@ func invalid(t *schema.Type, out string) string {
 		return is.Error()
 	}
 	return ""
+}
+
+// answerAs is the task as the child first sees it: with an output schema, it
+// asks for a final answer that is one JSON value satisfying the schema, so the
+// first attempt knows the shape the repair would otherwise first state.
+func (a *activation) answerAs(task string) string {
+	if a.schema == nil {
+		return task
+	}
+	return fmt.Sprintf("%s\n\nYour final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s", task, a.schema.JSONSchema())
 }
 
 // repair runs under a.mu when the idle child would close: a run with an
