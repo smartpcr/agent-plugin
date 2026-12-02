@@ -135,6 +135,13 @@ type activation struct {
 }
 
 func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
+	return m.start(owner, s, nil)
+}
+
+// start is Start; first, when set, is the run's first input in place of the
+// prompt: a message that resumes a cold child (Send), whose resend after a
+// crash is a duplicate the child's inbox already holds, roused instead.
+func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage) (Activation, error) {
 	// A1 admit.
 	switch {
 	case owner == nil:
@@ -285,9 +292,17 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 
 	// A5 accept: the task, as next-turn input from the creator.
 	by := string(s.Creator.Session)
-	if _, err := agent.Send(context.Background(), h.Agent(), agent.ListNextTurn,
-		agent.InboxMessage{Source: SourceSubagent, By: by, Text: s.Prompt}); err != nil {
-		return nil, a.abort(err)
+	in := agent.InboxMessage{Source: SourceSubagent, By: by, Text: s.Prompt}
+	if first != nil {
+		in = *first
+	}
+	if _, err := agent.Send(context.Background(), h.Agent(), agent.ListNextTurn, in); err != nil {
+		if first == nil || !errors.Is(err, agent.ErrDuplicateMessage) {
+			return nil, a.abort(err)
+		}
+		if err := rouse(h.Agent()); err != nil {
+			return nil, a.abort(err)
+		}
 	}
 
 	// A6 publish.
@@ -577,22 +592,74 @@ func (a *activation) closeWhenIdle() {
 	for {
 		_ = agent.WaitIdle(context.Background(), a.h.Agent())
 		n, owing := a.m.owedTo(a.child)
-		if n == 0 || a.isReleasing() {
+		if a.isReleasing() {
 			break
 		}
-		a.mark("S1", fmt.Sprintf("wait %d", n))
-		select {
-		case <-owing:
-		case <-agent.Done(a.h.Agent()):
-		case <-a.ctx.Lifetime().Done():
+		if n > 0 {
+			a.mark("S1", fmt.Sprintf("wait %d", n))
+			select {
+			case <-owing:
+			case <-agent.Done(a.h.Agent()):
+			case <-a.ctx.Lifetime().Done():
+			}
+			continue
 		}
-	}
-	// Another trigger that began first (Dispose, the owner's teardown) is
-	// what woke the wait; only a run that went idle by itself closes here.
-	if a.begin() {
-		a.mark("S1", "close")
+		// Another trigger that began first (Dispose, the owner's teardown) is
+		// what woke the wait; only a run that went idle by itself closes
+		// here. Input that reached the child after the wait keeps it open.
+		begun, retry := a.idleClose()
+		if retry {
+			continue
+		}
+		if begun {
+			a.mark("S1", "close")
+		}
+		break
 	}
 	a.fiber.Dispose()
+}
+
+// idleClose begins the release of a run whose child went idle by itself. It
+// runs under the lock a Send to the child holds while it delivers (sendLive),
+// so a message is either in the inbox before the release begins, and keeps
+// the run (retry), or refused the live path and resumed after it settles.
+// Steering left parked on the idle child (a step limit, a turn that ended
+// before its step boundary) is roused onto next-turn rather than discarded.
+func (a *activation) idleClose() (begun, retry bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.releasing {
+		return false, false
+	}
+	ag := a.h.Agent()
+	select {
+	case <-agent.Done(ag):
+		a.releasing = true // the loop stopped: nothing will run the input
+		return true, false
+	default:
+	}
+	now, cancel := context.WithCancel(context.Background())
+	cancel()
+	if agent.WaitIdle(now, ag) != nil {
+		return false, true
+	}
+	if box, ok := agent.InboxOf(ag); ok && len(box.Pending(agent.ListNextStep)) > 0 {
+		if n, err := box.Rouse(context.Background()); err == nil && n > 0 {
+			return false, true
+		}
+	}
+	a.releasing = true
+	return true, false
+}
+
+// rouse wakes ag with the steering its inbox holds parked (Inbox.Rouse).
+func rouse(ag agent.Agent) error {
+	box, ok := agent.InboxOf(ag)
+	if !ok {
+		return nil
+	}
+	_, err := box.Rouse(context.Background())
+	return err
 }
 
 // owedTo is how many notices creator is owed, and a channel closed at the

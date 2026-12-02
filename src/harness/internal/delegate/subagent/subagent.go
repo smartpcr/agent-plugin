@@ -18,6 +18,11 @@ const SourceSubagent = "subagent"
 // SourceSettled is the inbox source of a settlement notice (S7).
 const SourceSettled = "subagent-settled"
 
+// SourceAgentMessage is the inbox source of a message from another agent of
+// the tree (C123). Its record is the inbox splice in the target's log: the
+// message's By is the sender's session, the log's session the target.
+const SourceAgentMessage = "agent-message"
+
 // Spec is one delegation.
 type Spec struct {
 	// Name labels the child among its owner's children; "" is the session id.
@@ -178,6 +183,17 @@ type Runtime interface {
 	Children(owner *cordis.Context) []session.ID
 	// WaitQuiet returns once none of owner's children is working.
 	WaitQuiet(ctx context.Context, owner *cordis.Context) error
+	// Send delivers m from the live agent from to the member to of the same
+	// tree, durably, and returns the inbox receipt (DH-D-SUBAGENT-5); a cold
+	// child is resumed as a run owned by owner. A resend of m.ID is delivered
+	// once.
+	Send(owner *cordis.Context, from agent.Ref, to session.ID, m Message) (agent.Receipt, error)
+	// Interrupt cancels the running turn of target, a descendant of the live
+	// agent by; the target keeps its queue.
+	Interrupt(by agent.Ref, target session.ID) error
+	// Tree lists the tree that member belongs to: its root first, then every
+	// child in the root's ledger in start order.
+	Tree(ctx context.Context, member session.ID) ([]Member, error)
 }
 
 // Key is the delegation runtime's service key.
@@ -205,6 +221,14 @@ const (
 	// capped at its mode (no interaction registry, or no resolver that caps);
 	// refused at A1, before anything of the child exists.
 	CodeBoundary Code = "subagent/boundary-unavailable"
+	// The messaging refusals (DH-D-SUBAGENT-5): a target outside the sender's
+	// tree (or no session at all), a send to self, an interrupt by an agent
+	// that is no ancestor of its target, and a target that cannot be woken (a
+	// cold root: only children are resumed).
+	CodeNotInTree      Code = "subagent/not-in-tree"
+	CodeSelfMessage    Code = "subagent/self-message"
+	CodeNotAncestor    Code = "subagent/not-ancestor"
+	CodeTargetInactive Code = "subagent/target-inactive"
 )
 
 // Error is a subagent error with a closed code.
@@ -242,6 +266,11 @@ var (
 	ErrSandboxCap     = &Error{Code: CodeSandboxCap}
 	ErrPrepare        = &Error{Code: CodePrepare}
 	ErrBoundary       = &Error{Code: CodeBoundary}
+
+	ErrNotInTree      = &Error{Code: CodeNotInTree}
+	ErrSelfMessage    = &Error{Code: CodeSelfMessage}
+	ErrNotAncestor    = &Error{Code: CodeNotAncestor}
+	ErrTargetInactive = &Error{Code: CodeTargetInactive}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

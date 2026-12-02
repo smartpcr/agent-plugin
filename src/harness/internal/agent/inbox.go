@@ -692,11 +692,36 @@ const CodeNotQueued Code = "agent/not-queued"
 // ErrNotQueued matches a CodeNotQueued refusal with errors.Is.
 var ErrNotQueued = &Error{Code: CodeNotQueued}
 
-// The discard causes of a revision and a withdrawal.
+// The discard causes of a revision, a withdrawal and a rouse.
 const (
 	CauseRevised   = "revised"
 	CauseWithdrawn = "withdrawn"
+	CauseRoused    = "roused"
 )
+
+// Rouse is for an agent that is idle with steering input parked: every pending
+// next-step message moves, in order and under its id, to the end of next-turn
+// (their discard with CauseRoused and their arrival are one group, so a crash
+// keeps one or the other), and Wake is signalled when next-turn holds input.
+// Parked steering is otherwise taken only by a running turn, so input a turn
+// left behind (a step limit, a crash) would wait for an unrelated wake. It
+// returns how many messages moved.
+func (b *Inbox) Rouse(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	steer := ownedAll(b.pending[ListNextStep])
+	if len(steer) > 0 {
+		out := Splice{List: ListNextStep, Removed: len(steer), Outcome: &SpliceOutcome{Kind: OutcomeDiscarded, Cause: CauseRoused}}
+		in := Splice{List: ListNextTurn, Position: len(b.pending[ListNextTurn]), Inserted: steer}
+		if _, err := b.groupLocked(ctx, "rouse", []Splice{out, in}, nil); err != nil {
+			return 0, err
+		}
+	}
+	if len(b.pending[ListNextTurn]) > 0 {
+		b.signal()
+	}
+	return len(steer), nil
+}
 
 // Revise replaces the queued next-turn message id: with text when text is not
 // "", and on to's end when to is next-step (a move to steering), in its place
