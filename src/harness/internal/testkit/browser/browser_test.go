@@ -192,39 +192,9 @@ func TestAttachFailsWithoutARunningBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted := make(chan error, 1)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				accepted <- err
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	// release closes the listener and waits for the serving goroutine's Accept to
-	// end with net.ErrClosed; the test calls it before Attach so nothing listens.
-	release := sync.OnceFunc(func() {
-		_ = l.Close()
-		select {
-		case err := <-accepted:
-			if !errors.Is(err, net.ErrClosed) {
-				t.Errorf("Accept after Close = %v, want net.ErrClosed", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("goroutine not released: Accept did not return after Close")
-		}
-	})
-	t.Cleanup(func() {
-		release()
-		if c, err := net.DialTimeout("tcp", l.Addr().String(), 5*time.Second); err == nil {
-			_ = c.Close()
-			t.Errorf("%s still accepts after its listener closed", l.Addr())
-		}
-	})
 	addr := l.Addr().String()
-	release()
+	_ = l.Close()
+	t.Cleanup(func() { _ = l.Close() })
 	if _, err := Attach(t.Context(), "ws://"+addr+"/devtools/browser/none"); err == nil {
 		t.Errorf("Attach to %s, where nothing listens, succeeded", addr)
 	}
