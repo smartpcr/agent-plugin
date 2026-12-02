@@ -49,7 +49,8 @@ type Service struct {
 	mem  *memBackend
 	// locks serializes the fold of one session in this process; commit's mark
 	// check covers another process folding the same session.
-	locks sync.Map // session id -> *sync.Mutex
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex // session id -> its fold lock
 	// beforeRead, when set (tests only), runs between a fold and its read.
 	beforeRead func(sid string)
 	// tails is each tab's live tail of the in-flight attempt.
@@ -60,7 +61,7 @@ var _ stream.Renderer = (*Service)(nil)
 
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
-	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}}
+	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}, locks: map[string]*sync.Mutex{}}
 	for _, d := range builtins() {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)
@@ -88,8 +89,14 @@ func (s *Service) query() (*query.Service, error) {
 }
 
 func (s *Service) lock(sid string) *sync.Mutex {
-	mu, _ := s.locks.LoadOrStore(sid, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+	s.locksMu.Lock()
+	defer s.locksMu.Unlock()
+	mu, ok := s.locks[sid]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.locks[sid] = mu
+	}
+	return mu
 }
 
 func (s *Service) warn(err error) {

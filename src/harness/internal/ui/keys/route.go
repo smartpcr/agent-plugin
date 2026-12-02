@@ -36,7 +36,10 @@ func (r *Registry) Route(log func(string, ...any)) web.Route {
 	}
 	return web.Route{Name: RouteName, Method: http.MethodPost, Pattern: RoutePattern, Kind: web.Action,
 		Access: access.Admitted(), Form: &rebindForm{}, Handle: func(rq *web.Request) web.Response {
-			f := rq.Form().(*rebindForm)
+			f, bad := web.FormAs[*rebindForm](rq)
+			if bad != nil {
+				return bad
+			}
 			err := r.RebindForm(rq.Context(), rq.Principal(), url.Values{FieldCommand: {f.Command}, FieldChord: {f.Chord}})
 			if err == nil {
 				return web.NoContent()

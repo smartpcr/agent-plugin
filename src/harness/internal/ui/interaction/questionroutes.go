@@ -134,7 +134,10 @@ func (d QuestionDeps) read(rq *web.Request) web.Response {
 // so a retry of an answer whose flush failed completes it there. The answer's
 // card, folded from the log, is the reply.
 func (d QuestionDeps) reply(rq *web.Request) web.Response {
-	f := rq.Form().(*replyForm)
+	f, fbad := web.FormAs[*replyForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	if strings.TrimSpace(f.Text) == "" {
 		return questionProblem(question.ErrInvalid)
 	}

@@ -99,7 +99,10 @@ func (h routes) view(rq *web.Request) web.Response {
 // 409 carrying the stored text, so the tab that lost can show it
 // (architecture.md §5.3, "stale draft Rev").
 func (h routes) save(rq *web.Request) web.Response {
-	f := rq.Form().(*draftForm)
+	f, bad := web.FormAs[*draftForm](rq)
+	if bad != nil {
+		return bad
+	}
 	d, err := h.s.Save(rq.Context(), rq.Principal(), session.ID(rq.Session("sid")), f.Text, f.Rev, f.RequestID)
 	var stale *StaleError
 	switch {
