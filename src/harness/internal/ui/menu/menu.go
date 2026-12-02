@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch"
 )
 
 // Item is one menu row: a link (Href) or a request (Do), or, with Separator,
@@ -220,36 +221,28 @@ func (p PickList) Validate() error {
 	return p.Choose.Validate()
 }
 
-// Filter is the options whose label (as rendered for rq) or value contains
-// every rune of query in order, case-folded: the subsequence match of the
-// widget table. It keeps at most limit (0: all) and reports how many matched.
+// Filter is the options whose label (as rendered for rq) or value matches
+// query by the one pick-list rule of DH-D-UTIL-12 (util/textsearch), best
+// match first. It keeps at most limit (0: all) and reports how many matched.
 func Filter(rq ui.Req, query string, opts []Option, limit int) ([]Option, int) {
-	q := []rune(strings.ToLower(strings.TrimSpace(query)))
-	var out []Option
-	n := 0
-	for _, o := range opts {
+	keys := make([]textsearch.Keys, len(opts))
+	for i, o := range opts {
 		label := o.Label.Value()
 		if o.Label.IsMsg() {
 			label = rq.T(o.Label.Key(), o.Label.Args()...)
 		}
-		if subsequence(q, strings.ToLower(label)) || subsequence(q, strings.ToLower(o.Value)) {
-			n++
-			if limit <= 0 || len(out) < limit {
-				out = append(out, o)
-			}
-		}
+		keys[i] = textsearch.Keys{Fuzzy: []string{label, o.Value}}
+	}
+	hits := textsearch.New(keys).Search(query)
+	n := len(hits)
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	var out []Option
+	for _, i := range hits {
+		out = append(out, opts[i])
 	}
 	return out, n
-}
-
-func subsequence(q []rune, s string) bool {
-	i := 0
-	for _, c := range s {
-		if i < len(q) && c == q[i] {
-			i++
-		}
-	}
-	return i == len(q)
 }
 
 // local reports whether href is a path of this origin: it starts with one

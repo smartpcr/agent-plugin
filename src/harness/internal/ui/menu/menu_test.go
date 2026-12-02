@@ -156,15 +156,17 @@ func TestWidgetsRefuse(t *testing.T) {
 	}
 }
 
-// Filter keeps the options whose label or value holds the query's runes in
-// order, case-folded, up to the limit, and counts every match.
+// Filter keeps the options whose label or value matches the query by the one
+// pick-list rule, best match first, up to the limit, and counts every match.
 //
 //dsh:test DH-T-UIKIT-4
-func TestFilterIsSubsequence(t *testing.T) {
+func TestFilterRanksByTheOneRule(t *testing.T) {
 	opts := []menu.Option{
 		{Value: "deepseek-chat", Label: kit.Verbatim("DeepSeek Chat")},
 		{Value: "deepseek-reasoner", Label: kit.Verbatim("DeepSeek Reasoner")},
 		{Value: "gpt", Label: kit.Msg(msg.KitFilter)},
+		{Value: "rev-flow", Label: kit.Verbatim("Review flow")},
+		{Value: "rv-fl", Label: kit.Verbatim("Rv fl")},
 	}
 	en := ui.Req{Lang: "en"}
 	for _, c := range []struct {
@@ -173,11 +175,15 @@ func TestFilterIsSubsequence(t *testing.T) {
 		want  []string
 		n     int
 	}{
-		{"", 0, []string{"deepseek-chat", "deepseek-reasoner", "gpt"}, 3},
+		{"", 0, []string{"deepseek-chat", "deepseek-reasoner", "gpt", "rev-flow", "rv-fl"}, 5},
 		{"DSC", 0, []string{"deepseek-chat"}, 1},
 		{"dsr", 0, []string{"deepseek-reasoner"}, 1},
 		{"ds", 1, []string{"deepseek-chat"}, 2},
 		{"flt", 0, []string{"gpt"}, 1},
+		// A name prefix ranks above letters in order, though listed later.
+		{"rv fl", 0, []string{"rv-fl", "rev-flow"}, 2},
+		// Letters must start at a word start: "eek" is inside a word only.
+		{"ekc", 0, nil, 0},
 		{"zz", 0, nil, 0},
 	} {
 		got, n := menu.Filter(en, c.q, opts, c.limit)

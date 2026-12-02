@@ -146,6 +146,39 @@ func TestEveryStateMatchesItsGolden(t *testing.T) {
 	}
 }
 
+// A preparing card shows the argument fields complete so far while the model
+// writes the call (DH-D-UTIL-12, TC-28 gate half): at every chunk the card
+// holds exactly the fields whose values have fully arrived, never a half value.
+//
+//dsh:test DH-T-UTIL-10
+func TestPreparingCardShowsFieldsCompleteSoFar(t *testing.T) {
+	full := `{"path":"/home/me/repo/a.go","line":12,"opts":{"all":true}}`
+	steps := []struct {
+		upTo int
+		want []string
+	}{
+		{len(`{"path":"/home/me/re`), nil},
+		{len(`{"path":"/home/me/repo/a.go",`), []string{`"path": "./a.go"`}},
+		{len(`{"path":"/home/me/repo/a.go","line":12`), []string{`"path": "./a.go"`}},
+		{len(`{"path":"/home/me/repo/a.go","line":12,`), []string{`"path": "./a.go"`, `"line": 12`}},
+		{len(full) - 1, []string{`"path": "./a.go"`, `"line": 12`, `"all": true`}},
+		{len(full), []string{`"path": "./a.go"`, `"line": 12`, `"all": true`}},
+	}
+	for _, s := range steps {
+		f := Facts{Call: "c1", Name: "read", Args: full[:s.upTo], State: Preparing, Cwd: "/home/me/repo"}
+		c := must(Draw(ui.Req{Lang: "en"}, f))
+		call := html.UnescapeString(c.Call.String())
+		for _, w := range s.want {
+			if !strings.Contains(call, w) {
+				t.Errorf("after %d bytes the card lacks %s:\n%s", s.upTo, w, call)
+			}
+		}
+		if len(s.want) == 0 && strings.Contains(call, "tc-args") {
+			t.Errorf("after %d bytes the card shows arguments before any field is complete:\n%s", s.upTo, call)
+		}
+	}
+}
+
 // No state without a journal record: a logged call with no other record reads
 // running (and nothing folds to preparing); a call whose approval was asked and
 // not answered reads waiting-approval, never running; a repeated ask after the

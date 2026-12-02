@@ -208,11 +208,14 @@ func (it preparedItem) best(term []rune) (Tier, int) {
 
 // The letters-in-order score: each matched letter counts one, a letter right
 // after the previous one adds scoreConsecutive, a letter at a word start adds
-// scoreWord, and each gap between matched letters costs scoreGap.
+// scoreWord, and each letter skipped between matched letters costs scoreGap,
+// up to maxGapCost per gap: kept below scoreWord so a jump to a later word
+// start still gains.
 const (
 	scoreConsecutive = 8
 	scoreWord        = 6
 	scoreGap         = 1
+	maxGapCost       = 5
 )
 
 // letters scores the best alignment of term's letters in order in p whose first
@@ -233,12 +236,23 @@ func letters(p *prepared, term []rune) (int, bool) {
 		}
 	}
 	for j := 1; j < m; j++ {
-		run := none // the best prev[k] - scoreGap over k < i-1
+		// near is the best prev[k] - scoreGap*(i-k-1) over k < i-1: every skipped
+		// letter costs scoreGap, so it falls by scoreGap as i advances. far is
+		// the best prev[k] - maxGapCost over the k whose gap reached the cap.
+		// The capped cost of any k is the larger of the two.
+		near, far := none, none
 		for i := range n {
 			cur[i] = none
-			if i >= 2 && prev[i-2] != none {
-				run = max(run, prev[i-2]-scoreGap)
+			if near != none {
+				near -= scoreGap
 			}
+			if i >= 2 && prev[i-2] != none {
+				near = max(near, prev[i-2]-scoreGap)
+			}
+			if k := i - 1 - maxGapCost/scoreGap; k >= 0 && prev[k] != none {
+				far = max(far, prev[k]-maxGapCost)
+			}
+			run := max(near, far)
 			if p.runes[i] != term[j] {
 				continue
 			}

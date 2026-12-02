@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan"
 )
 
 // Kind is the transcript node kind of a tool card; its ids are call ids.
@@ -119,7 +120,11 @@ func Draw(env ui.Req, f Facts) (Card, error) {
 		name = f.Call
 	}
 	cd := callData{Badge: kit.Badge{Label: kit.Msg(label), Tone: tones[f.State]}, Name: kit.Data{Value: name}}
-	if args := shorten(prettyJSON(f.Args), f.Cwd, f.Home); args != "" {
+	args := f.Args
+	if f.State == Preparing {
+		args = streamed(args)
+	}
+	if args := shorten(prettyJSON(args), f.Cwd, f.Home); args != "" {
 		cd.Args, cd.HasArgs = render.Code(env, args), true
 	}
 	var c Card
@@ -163,6 +168,38 @@ func HTML(env ui.Req, f Facts) (ui.SafeHTML, error) {
 		return ui.SafeHTML{}, err
 	}
 	return cardView.HTML(env, cardData{Facts: f, Card: c})
+}
+
+// streamed is the part of a preparing call's argument JSON that has arrived,
+// as an object of the fields complete so far (DH-D-UTIL-12), so a card shows
+// a path while the model is still writing the rest. Text that is whole, or is
+// not an object, is returned as is.
+func streamed(s string) string {
+	var r jsonscan.Reader
+	r.Append(s)
+	if r.Complete() || r.Err() != nil {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	for _, k := range r.Fields() {
+		v, ok := r.Raw(k)
+		if !ok {
+			continue
+		}
+		name, _ := json.Marshal(k)
+		if b.Len() > 1 {
+			b.WriteByte(',')
+		}
+		b.Write(name)
+		b.WriteByte(':')
+		b.Write(v)
+	}
+	if b.Len() == 1 {
+		return ""
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 // prettyJSON is s indented when it is a JSON object or array, else s.

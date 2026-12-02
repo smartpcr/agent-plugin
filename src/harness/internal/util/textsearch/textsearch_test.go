@@ -115,6 +115,27 @@ func TestTiersAndTerms(t *testing.T) {
 	}
 }
 
+// Each skipped letter costs: a tighter alignment scores higher and ranks
+// first even when listed after a looser one.
+//
+//dsh:test DH-T-FUZZYSORT-1
+func TestGapLengthCosts(t *testing.T) {
+	score := func(name string) int {
+		tier, s := textsearch.Match("ab", textsearch.Keys{Fuzzy: []string{name}})
+		if tier != textsearch.NameLetters {
+			t.Fatalf("Match(ab, %q) tier = %v, want NameLetters", name, tier)
+		}
+		return s
+	}
+	if a, b, c := score("axb"), score("axxb"), score("axxxxxb"); !(a > b && b > c) {
+		t.Errorf("scores axb=%d axxb=%d axxxxxb=%d, want strictly falling with the gap", a, b, c)
+	}
+	idx := textsearch.New(names("axxxxxb", "axxb"))
+	if got, want := idx.Search("ab"), []int{1, 0}; !slices.Equal(got, want) {
+		t.Errorf("Search(ab) = %v, want the tighter axxb first %v", got, want)
+	}
+}
+
 // Width, accents, strokes, camel-case humps and unspaced scripts fold and split
 // words as specified.
 //
