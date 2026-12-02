@@ -20,6 +20,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
+	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
@@ -234,6 +238,23 @@ func Jobs() []catalog.Item {
 	}
 }
 
+// Subagent is the subagent family's items (A12): the delegation manager and the
+// control tools over a tree (send_message, wait_agent, interrupt_agent,
+// list_agents); optional.yml covers them until a shipped preset mounts them.
+func Subagent() []catalog.Item {
+	return []catalog.Item{
+		{Name: subagent.Name, Component: subagent.Component, Config: reflect.TypeFor[subagent.Config](), Provides: []string{subagent.Key.Name()}},
+		subagenttools.ControlItem(),
+	}
+}
+
+// Team is the team family's items (A12): the task board of a delegation tree
+// and its task tools with the team policy (DH-D-SUBAGENT-9); optional.yml
+// covers them until a shipped preset mounts them.
+func Team() []catalog.Item {
+	return []catalog.Item{team.Item(), teamtools.Item()}
+}
+
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
@@ -266,9 +287,12 @@ func FS() []catalog.Item {
 
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
-// which optional.yml covers until the shipped presets layer carries it.
+// the job tools, the todo and present tools and a delegation target
+// (tool.subagent, one per target) and tool.web (web_search and web_fetch),
+// which optional.yml covers until the shipped
+// presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), webtools.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
@@ -341,7 +365,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

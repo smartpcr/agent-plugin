@@ -62,10 +62,15 @@ storage.default-model     A07   -                         storage.default-model 
 storage.retention         A07   builtin.RetentionConfig   storage.retention                                -     all
 storage.spill             A07   builtin.SpillConfig       storage.spill                                    -     all
 storage.spill.policy      A07   builtin.SpillSeatConfig   -                                                -     all
+subagent.manager          A12   subagent.Config           subagent.manager                                 -     all
+subagent.tools            A12   subagenttools.Limits      -                                                -     all
+team.board                A12   team.Config               team.board                                       -     all
+team.tools                A12   struct {}                 -                                                -     all
 terminal.service          A09   terminal.Config           world.terminal                                   -     all
 tool.ask-user             A03   struct {}                 -                                                -     all
 tool.jobs                 A03   jobtools.Config           -                                                -     all
 tool.present              A03   present.Config            -                                                -     all
+tool.subagent             A03   subagenttools.Config      -                                                -     all
 tool.todo                 A03   todo.Config               -                                                -     all
 tool.web                  A03   webtools.Config           -                                                -     all
 tools.endpoint            A03   endpoint.Config           -                                                -     all

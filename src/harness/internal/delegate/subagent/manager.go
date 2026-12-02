@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -101,6 +103,10 @@ type activation struct {
 	// cwd is the creator's working directory captured at A2, where the child
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
+	// schema is Spec.OutputSchema compiled at A1, nil for none; repaired is
+	// set once the one repair message was sent (under mu).
+	schema   *schema.Type
+	repaired bool
 
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
@@ -135,6 +141,13 @@ type activation struct {
 }
 
 func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
+	return m.start(owner, s, nil)
+}
+
+// start is Start; first, when set, is the run's first input in place of the
+// prompt: a message that resumes a cold child (Send), whose resend after a
+// crash is a duplicate the child's inbox already holds, roused instead.
+func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage) (Activation, error) {
 	// A1 admit.
 	switch {
 	case owner == nil:
@@ -162,6 +175,16 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	}
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
+	}
+	if len(s.OutputSchema) > 0 {
+		if a.schema, err = schema.FromJSON(s.OutputSchema); err != nil {
+			return nil, errorf(CodeInvalid, err, "the output schema")
+		}
+	}
+	if c, ok := s.Provider.(Capable); ok && !s.Resume {
+		if lack := c.Capabilities().lacks(s); lack != "" {
+			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
+		}
 	}
 	if s.Resume {
 		a.seed.Kind = KindResume
@@ -285,9 +308,17 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 
 	// A5 accept: the task, as next-turn input from the creator.
 	by := string(s.Creator.Session)
-	if _, err := agent.Send(context.Background(), h.Agent(), agent.ListNextTurn,
-		agent.InboxMessage{Source: SourceSubagent, By: by, Text: s.Prompt}); err != nil {
-		return nil, a.abort(err)
+	in := agent.InboxMessage{Source: SourceSubagent, By: by, Text: a.answerAs(s.Prompt)}
+	if first != nil {
+		in = *first
+	}
+	if _, err := agent.Send(context.Background(), h.Agent(), agent.ListNextTurn, in); err != nil {
+		if first == nil || !errors.Is(err, agent.ErrDuplicateMessage) {
+			return nil, a.abort(err)
+		}
+		if err := rouse(h.Agent()); err != nil {
+			return nil, a.abort(err)
+		}
 	}
 
 	// A6 publish.
@@ -574,25 +605,129 @@ func (a *activation) setup(s Spec) agent.SetupFunc {
 // release then unloads the activation fiber.
 func (a *activation) closeWhenIdle() {
 	defer a.watch.Done()
+	wait := a.m.retry
 	for {
 		_ = agent.WaitIdle(context.Background(), a.h.Agent())
 		n, owing := a.m.owedTo(a.child)
-		if n == 0 || a.isReleasing() {
+		if a.isReleasing() {
 			break
 		}
-		a.mark("S1", fmt.Sprintf("wait %d", n))
-		select {
-		case <-owing:
-		case <-agent.Done(a.h.Agent()):
-		case <-a.ctx.Lifetime().Done():
+		if n > 0 {
+			a.mark("S1", fmt.Sprintf("wait %d", n))
+			select {
+			case <-owing:
+			case <-agent.Done(a.h.Agent()):
+			case <-a.ctx.Lifetime().Done():
+			}
+			continue
 		}
-	}
-	// Another trigger that began first (Dispose, the owner's teardown) is
-	// what woke the wait; only a run that went idle by itself closes here.
-	if a.begin() {
-		a.mark("S1", "close")
+		// Another trigger that began first (Dispose, the owner's teardown) is
+		// what woke the wait; only a run that went idle by itself closes
+		// here. Input that reached the child after the wait keeps it open,
+		// and so does an inbox that cannot be made durable: the release
+		// would discard what it holds, so the close waits and tries again.
+		// A rouse whose flush failed has moved the steering to next-turn
+		// without waking the child: WaitIdle would block on it for ever. So
+		// the inbox is made durable again (which pays the owed wake) before
+		// the loop waits for idle once more.
+		begun, retry, err := a.idleClose()
+		if err != nil {
+			a.keepOpen(&wait, err)
+			continue
+		}
+		wait = a.m.retry
+		if retry {
+			continue
+		}
+		if begun {
+			a.mark("S1", "close")
+		}
+		break
 	}
 	a.fiber.Dispose()
+}
+
+// keepOpen holds a run whose idle close failed with err: it backs off and
+// retries the child's inbox sync until it succeeds, the child's loop stops or
+// the manager stops. *wait is the backoff, doubled up to maxRetry.
+func (a *activation) keepOpen(wait *time.Duration, err error) {
+	ag := a.h.Agent()
+	for err != nil {
+		a.mark("S1", "keep")
+		slog.Warn("subagent: the idle child's inbox is not durable; it stays open", "child", a.child, "in", *wait, "err", err)
+		select {
+		case <-time.After(*wait):
+		case <-agent.Done(ag):
+			return
+		case <-a.m.stopping():
+			return
+		}
+		*wait = min(2**wait, maxRetry)
+		if box, ok := agent.InboxOf(ag); ok {
+			err = box.Sync(context.Background())
+		} else {
+			err = nil
+		}
+	}
+}
+
+// idleClose begins the release of a run whose child went idle by itself. It
+// runs under the lock a Send to the child holds while it delivers (sendLive),
+// so a message is either in the inbox before the release begins, and keeps
+// the run (retry), or refused the live path and resumed after it settles.
+// Steering left parked on the idle child (a step limit, a turn that ended
+// before its step boundary) is roused onto next-turn rather than discarded.
+// An inbox whose flush failed is synced first; while that or the rouse fails
+// the release does not begin (err), as it would discard the queued input.
+func (a *activation) idleClose() (begun, retry bool, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.releasing {
+		return false, false, nil
+	}
+	ag := a.h.Agent()
+	select {
+	case <-agent.Done(ag):
+		a.releasing = true // the loop stopped: nothing will run the input
+		return true, false, nil
+	default:
+	}
+	box, ok := agent.InboxOf(ag)
+	if ok {
+		if err := box.Sync(context.Background()); err != nil {
+			return false, false, err
+		}
+	}
+	now, cancel := context.WithCancel(context.Background())
+	cancel()
+	if agent.WaitIdle(now, ag) != nil {
+		return false, true, nil
+	}
+	if ok && len(box.Pending(agent.ListNextStep)) > 0 {
+		if _, err := box.Rouse(context.Background()); err != nil {
+			return false, false, err
+		}
+		return false, true, nil
+	}
+	if sent, err := a.repair(ag); err != nil || sent {
+		return false, sent, err
+	}
+	a.releasing = true
+	return true, false, nil
+}
+
+// rouse makes ag's inbox durable (an earlier flush may have failed) and wakes
+// it with the steering it holds parked (Inbox.Rouse).
+func rouse(ag agent.Agent) error {
+	box, ok := agent.InboxOf(ag)
+	if !ok {
+		return nil
+	}
+	if err := box.Sync(context.Background()); err != nil {
+		return err
+	}
+	_, err := box.Rouse(context.Background())
+	return err
 }
 
 // owedTo is how many notices creator is owed, and a channel closed at the
@@ -714,10 +849,100 @@ func (a *activation) capture(s session.ReadSession) {
 			}
 		}
 	}
+	if r.Stop == StopCompleted && a.schema != nil {
+		if bad := invalid(a.schema, r.Output); bad != "" {
+			r.Stop, r.Diagnostic = StopError, bound("the answer does not satisfy the output schema: "+bad, maxDiagnostic)
+		}
+	}
 	a.mu.Lock()
 	a.captured = &r
 	a.mu.Unlock()
 	a.mark("S3", "capture "+string(r.Stop))
+}
+
+// maxDiagnostic bounds a diagnostic (DH-ADR-SUBAGENT-9).
+const maxDiagnostic = 4096
+
+// SourceRepair is the inbox source of the one repair message a child whose
+// answer does not satisfy its output schema is sent.
+const SourceRepair = "subagent-repair"
+
+// invalid is why out, the final answer, is not one JSON value t accepts; ""
+// when it is.
+func invalid(t *schema.Type, out string) string {
+	if !json.Valid([]byte(out)) {
+		return "the answer is not one JSON value"
+	}
+	if is := t.Validate(json.RawMessage(out)); len(is) > 0 {
+		return is.Error()
+	}
+	return ""
+}
+
+// answerAs is the task as the child first sees it: with an output schema, it
+// asks for a final answer that is one JSON value satisfying the schema, so the
+// first attempt knows the shape the repair would otherwise first state.
+func (a *activation) answerAs(task string) string {
+	if a.schema == nil {
+		return task
+	}
+	return fmt.Sprintf("%s\n\nYour final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s", task, a.schema.JSONSchema())
+}
+
+// repair runs under a.mu when the idle child would close: a run with an
+// output schema whose last turn completed with an answer outside it is sent
+// one repair message on next-turn and stays open (sent); every local child is
+// continuable. A second invalid answer closes, and S3 settles it StopError.
+func (a *activation) repair(ag agent.Agent) (sent bool, err error) {
+	if a.schema == nil || a.repaired {
+		return false, nil
+	}
+	evs, err := ag.Session().Read(context.Background(), a.from, 0)
+	if err != nil {
+		return false, err
+	}
+	out, done := "", false
+	for _, e := range evs {
+		switch e.Type() {
+		case event.TurnEndType.Name():
+			te, err := event.TurnEndType.Decode(e.Record())
+			done = err == nil && te.Reason.Kind == event.ReasonCompleted
+		case event.AssistantMessage.Name():
+			if p, err := event.AssistantMessage.Decode(e.Record()); err == nil {
+				if t := textOf(p.Message); t != "" {
+					out = t
+				}
+			}
+		}
+	}
+	bad := invalid(a.schema, out)
+	if !done || bad == "" {
+		return false, nil
+	}
+	text := fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
+		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
+	// The repair's inbox id is the run's, so the one repair is known by the
+	// inbox's own state: an append whose flush failed is admitted (the inbox
+	// pays its wake once it is durable), and a later send of it is a duplicate.
+	id := "repair-" + a.run
+	rc, err := agent.Send(context.Background(), ag, agent.ListNextTurn, agent.InboxMessage{ID: id, Source: SourceRepair, By: "subagent.manager", Text: text})
+	switch {
+	case errors.Is(err, agent.ErrDuplicateMessage):
+		a.repaired = true
+		if box, ok := agent.InboxOf(ag); ok && slices.ContainsFunc(box.Pending(agent.ListNextTurn), func(m agent.InboxMessage) bool { return m.ID == id }) {
+			return true, rouse(ag)
+		}
+		return false, nil
+	case err != nil && rc.Seq != 0:
+		a.repaired = true
+		a.mark("S1", "repair")
+		return false, err
+	case err != nil:
+		return false, err
+	}
+	a.repaired = true
+	a.mark("S1", "repair")
+	return true, nil
 }
 
 func stopOf(r event.Reason) (StopReason, string) {
