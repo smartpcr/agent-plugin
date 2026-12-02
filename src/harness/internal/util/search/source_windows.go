@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	//lint:ignore typeassert NtCreateFile needs unsafe.Sizeof(OBJECT_ATTRIBUTES), and GetFileInformationByHandleEx (FileAttributeTagInfo, FileIdBothDirectoryInfo) takes a raw buffer pointer whose FILE_ID_BOTH_DIR_INFO records are read with unsafe.Pointer/unsafe.Slice
 	"unsafe"
 
 	"golang.org/x/sys/windows"

@@ -23,6 +23,9 @@ func choose() Owner { return Owner{Kind: JobObject, Exact: true} }
 type jobOwner struct {
 	job     windows.Handle
 	streams *childStreams // the copies of a child createInJob made
+	// console is the pseudoconsole of a terminal program (Spec.Terminal); zero for
+	// a pipe child.
+	console windows.Handle
 	limits  LimitsReport
 }
 
@@ -65,13 +68,17 @@ func (o *jobOwner) report() Owner { return TreeOwner() }
 // job, then resumed (startSuspended).
 func (o *jobOwner) start(build func() *exec.Cmd) (*exec.Cmd, error) {
 	cmd := build()
-	streams, err := createInJob(cmd, o.job)
+	streams, err := createInJob(cmd, o.job, o.console)
 	if err == nil {
 		o.streams = streams
 		return cmd, nil
 	}
 	if !errors.Is(err, errNoJobList) {
 		return nil, err
+	}
+	if o.console != 0 {
+		// os/exec cannot attach a pseudoconsole, so a terminal has no fallback.
+		return nil, fmt.Errorf("a terminal program needs the job list at creation: %w", err)
 	}
 	return o.startSuspended(build)
 }

@@ -1,0 +1,10 @@
+{"cols":20,"rows":8,"tier":"must","marks":[],"xterm":"6.0.0","frames":[
+{"at":94,"alternate":false,"cursor":[1,3],"history":[],"screen":[
+{"text":"漢字かな混じり文の行","wrapped":false,"attrs":[]},
+{"text":"12*4567890123456789","wrapped":false,"attrs":[]},
+{"text":"漢","wrapped":true,"attrs":[]},
+{"text":"é café ñ","wrapped":false,"attrs":[]},
+{"text":"smile 😀 ok","wrapped":false,"attrs":[]},
+{"text":"","wrapped":false,"attrs":[]},
+{"text":"","wrapped":false,"attrs":[]},
+{"text":"","wrapped":false,"attrs":[]}]}]}
