@@ -184,7 +184,7 @@ func TestReleaseConfiguredAgentsStartAtBoot(t *testing.T) {
 	// The successful starts end before or after the failures; nothing reports
 	// the last one.
 	// A shortfall is reported below by the agent that never started.
-	lctx, lcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	lctx, lcancel := context.WithTimeout(context.Background(), 30*time.Second+20*time.Millisecond) // the old deadline plus its poll sleep
 	defer lcancel()
 	_ = procwait.Poll(lctx, func() bool { return len(reg.List()) >= 3 })
 	byLabel := map[string]agent.Agent{}

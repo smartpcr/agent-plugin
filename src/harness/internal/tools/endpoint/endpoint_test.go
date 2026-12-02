@@ -413,7 +413,7 @@ func (tr *tracker) leave(in probeIn) {
 }
 
 func (tr *tracker) overlapped(n int) bool {
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(2*time.Second + 5*time.Millisecond) // the old deadline plus its poll sleep
 	for {
 		tr.mu.Lock()
 		ok, entered := tr.active >= n, tr.entered
