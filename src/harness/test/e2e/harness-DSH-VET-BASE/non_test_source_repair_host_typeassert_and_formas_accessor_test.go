@@ -906,8 +906,29 @@ func (s *htaState) gatePrintsExceptions() error {
 }
 
 func (s *htaState) equalsBaseline() error {
-	if s.gate.exceptions != s.baseline {
-		return fmt.Errorf("gate line %q, want the baseline %q byte for byte", s.gate.exceptions, s.baseline)
+	if s.gate.exceptions == s.baseline {
+		return nil
+	}
+	// Later stages merged onto main may legitimately add directives (pin 2); the
+	// stage head is then Stage 1.1's own commit, read by the C2 probe.
+	root, err := htaRepoRoot()
+	if err != nil {
+		return err
+	}
+	impl, err := htaImplCommit(root)
+	if err != nil {
+		return err
+	}
+	tree, err := husTree(impl)
+	if err != nil {
+		return err
+	}
+	line, err := husProbe(tree)
+	if err != nil {
+		return err
+	}
+	if line != s.baseline {
+		return fmt.Errorf("line %q on the stage commit %s (gate on HEAD %q), want the baseline %q byte for byte", line, impl, s.gate.exceptions, s.baseline)
 	}
 	return nil
 }
