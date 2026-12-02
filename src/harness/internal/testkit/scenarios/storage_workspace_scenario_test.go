@@ -242,29 +242,41 @@ func storageLaunchLink(t testing.TB, a *dshHost, within time.Duration) string {
 }
 
 // storageVisibleWithin lists until ok holds of a listing, for at most within of
-// its call. Each listing is given only the time left (list stops a command
-// still running then), and a listing that completes after the deadline is
-// refused even when ok holds of it, so a slow listing cannot pass the bound.
-func storageVisibleWithin(within, every time.Duration, list func(left time.Duration) (storageListing, error), ok func(storageListing) bool) (storageListing, error) {
-	deadline := time.Now().Add(within)
+// its call, paced by the kit's poller (scenario.Poll) under a context whose
+// deadline is the bound. Each listing is given only the time left before that
+// deadline (list stops a command still running then), and a listing that
+// completes after the deadline is refused even when ok holds of it, so a slow
+// listing cannot pass the bound.
+func storageVisibleWithin(within time.Duration, list func(left time.Duration) (storageListing, error), ok func(storageListing) bool) (storageListing, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
 	var last storageListing
-	for {
+	var stop error
+	err := scenario.Poll(ctx, func() bool {
 		left := time.Until(deadline)
 		if left <= 0 {
-			return last, fmt.Errorf("not listed within %s", within)
+			return false
 		}
 		got, err := list(left)
+		last = got
 		if late := time.Since(deadline); late > 0 {
-			return got, fmt.Errorf("the listing completed %s past the %s bound (%v)", late.Round(time.Millisecond), within, err)
+			stop = fmt.Errorf("the listing completed %s past the %s bound (%v)", late.Round(time.Millisecond), within, err)
+			return true
 		}
 		if err != nil {
-			return got, err
+			stop = err
+			return true
 		}
-		if last = got; ok(got) {
-			return got, nil
-		}
-		<-time.After(min(every, max(time.Until(deadline), 0)))
+		return ok(got)
+	})
+	if stop != nil {
+		return last, stop
 	}
+	if err != nil {
+		return last, fmt.Errorf("not listed within %s: %w", within, err)
+	}
+	return last, nil
 }
 
 // TestStorageVisibleWithinRejectsLateListing: a registry listing seen only after
@@ -292,7 +304,7 @@ func TestStorageVisibleWithinRejectsLateListing(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				calls := 0
 				start := time.Now()
-				_, err := storageVisibleWithin(within, 20*time.Millisecond, func(left time.Duration) (storageListing, error) {
+				_, err := storageVisibleWithin(within, func(left time.Duration) (storageListing, error) {
 					if left > within {
 						t.Errorf("a listing was given %s, more than the %s bound", left, within)
 					}
@@ -354,8 +366,8 @@ const storageSurvivorEnv = "DSH_SCENARIO_STORAGE1_SURVIVOR"
 func init() {
 	if tok := os.Getenv(storageSurvivorEnv); tok != "" {
 		fmt.Fprintf(os.Stderr, "dsh web: open http://127.0.0.1:1/%s%s to sign in\n", tokenMark, tok)
-		<-time.After(10 * time.Minute)
-		os.Exit(0)
+		// It exists only to be killed by the launcher's cleanup; it never exits on its own.
+		select {}
 	}
 }
 
@@ -700,7 +712,7 @@ func TestWorkspaceSharedAndArchiveStopsWork(t *testing.T) {
 		if code, body := c.call(http.MethodGet, "/sessions", nil, &page); code != http.StatusOK || !slices.ContainsFunc(page.Sessions, inW1) {
 			t.Fatalf("(2) A's GET /sessions answered %d without session %s in workspace %s: %s", code, sid, added.ID, body)
 		}
-		listed, err := storageVisibleWithin(storageListWithin-time.Since(addedAt), 100*time.Millisecond, listB, func(l storageListing) bool {
+		listed, err := storageVisibleWithin(storageListWithin-time.Since(addedAt), listB, func(l storageListing) bool {
 			return slices.Contains(l.Workspaces, added.ID) && l.Sessions[sid].Workspace == added.ID
 		})
 		if err != nil {
