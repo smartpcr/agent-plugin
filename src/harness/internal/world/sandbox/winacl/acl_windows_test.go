@@ -4,12 +4,12 @@ package winacl_test
 
 import (
 	"bufio"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -45,7 +45,7 @@ func TestRestrictedTokenWritesOnlyGrantedRoots(t *testing.T) {
 	defer tok.Close()
 	write := func(p string) error {
 		cmd := exec.Command(`C:\Windows\System32\cmd.exe`, "/d", "/c", "echo x>"+p)
-		winacl.Confine(cmd, tok)
+		cmd.SysProcAttr = winacl.Confine(cmd.SysProcAttr, tok)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Logf("write %s: %v: %s", p, err, out)
@@ -184,12 +184,13 @@ func TestCleanupPutsBackAnExplicitLabel(t *testing.T) {
 // intent row and the grant: "<database>|<directory>".
 const helperEnv = "DSH_WINACL_PREPARE"
 
-// stall is System with the grant replaced by a report and a wait to be killed.
+// stall is System with the grant replaced by a report and a wait to be killed:
+// it reads its stdin, which the parent holds open and never writes.
 type stall struct{ winacl.System }
 
 func (stall) Grant(string, string, string) error {
 	os.Stdout.WriteString("journalled\n")
-	time.Sleep(time.Hour)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	return nil
 }
 
@@ -222,9 +223,20 @@ func TestKilledPreparerIsCleanedUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hold, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = hold.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
 	sc := bufio.NewScanner(out)
 	for sc.Scan() && sc.Text() != "journalled" {
 	}

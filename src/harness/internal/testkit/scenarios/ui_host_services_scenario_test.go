@@ -251,6 +251,12 @@ func TestRevocationReachesAnOpenPage(t *testing.T) {
 		t.Fatalf("the guest's live stream answered %d", resp.StatusCode)
 	}
 	events := make(chan string, 64)
+	// The reader ends when the deferred Close of the body runs; the cleanup
+	// waits for it by draining events until it is closed.
+	t.Cleanup(func() {
+		for range events {
+		}
+	})
 	go func() {
 		defer close(events)
 		sc := bufio.NewScanner(resp.Body)

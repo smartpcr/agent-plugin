@@ -597,7 +597,10 @@ func TestPolicyRevocationEndsTheNonOwnersStream(t *testing.T) {
 	if !errors.Is(c1.Err(), stream.ErrRevoked) || !strings.Contains(w1.raw(), "event: "+stream.EventRevoked+"\n") {
 		t.Fatalf("revoked stream: err %v, wrote %q", c1.Err(), w1.raw())
 	}
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-c2.Done():
+	case <-time.After(20 * time.Millisecond):
+	}
 	if done(c2) {
 		t.Fatal("the stream on the session still granted ended")
 	}

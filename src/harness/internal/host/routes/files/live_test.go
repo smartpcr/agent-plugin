@@ -43,11 +43,13 @@ func (w *wire) raw() string {
 func eventually(t *testing.T, what string, w *wire, cond func(string) bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond(w.raw()) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s; the stream wrote:\n%s", what, w.raw())
 		}
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 }
 

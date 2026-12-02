@@ -112,6 +112,9 @@ func TestHostileOutputIsInertInBrowser(t *testing.T) {
 				s.Errorf("the recording server's listener is not closed after Close: Accept returned %v", err)
 			}
 		})
+		// The test's own release of the listener (QG-5); Close is idempotent, so
+		// after the scenario cleanup above it only confirms the server is closed.
+		t.Cleanup(rec.Close)
 
 		h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, "--home", s.Home, "web")
 		s.Cleanup(func() {
