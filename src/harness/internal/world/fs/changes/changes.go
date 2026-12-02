@@ -4,7 +4,9 @@
 // differ appended as the durable, log-only workspace/changes event.
 //
 // Git runs with a private repository (GIT_DIR, index and objects in a scratch
-// directory of the turn), the working directory as its work tree, no system,
+// directory of the session, kept across its turns so each snapshot re-reads
+// only the files whose stat changed and reuses the objects already stored;
+// removed when the session closes), the working directory as its work tree, no system,
 // global or repository configuration and no inherited GIT_* variable, so the
 // user's repository is never written and nothing in it (hooks, fsmonitor,
 // filter drivers) can run a program. Every git start is a helper child: its
@@ -247,59 +249,106 @@ func (g Git) Snapshot(ctx context.Context, scratch, dir string) (string, error) 
 
 // snapshot is Snapshot with the paths force added as well (relative, with
 // forward slashes), whether a .gitignore matches them or not.
-func (g Git) snapshot(ctx context.Context, scratch, dir string, force []string) (string, error) {
+//
+// The private index is kept between snapshots: git add re-reads only the files
+// whose stat data changed since the index was written and reuses the objects
+// already stored, so an unchanged file is not hashed again. The index is first
+// made to hold what a fresh one would: an entry an ignore rule now matches is
+// dropped unless the user's repository tracks it or it is forced. Any failure
+// removes the index, so the next snapshot starts from an empty one.
+func (g Git) snapshot(ctx context.Context, scratch, dir string, force []string) (tree string, err error) {
+	index := filepath.Join(scratch, "index")
+	defer func() {
+		if err != nil {
+			_ = os.Remove(index)
+		}
+	}()
 	if _, err := os.Stat(filepath.Join(scratch, "git")); errors.Is(err, os.ErrNotExist) {
 		if _, err := g.run(ctx, scratch, dir, "init", "-q"); err != nil {
 			return "", err
 		}
 	}
-	_ = os.Remove(filepath.Join(scratch, "index"))
-	if _, err := g.run(ctx, scratch, dir, "add", "-A", "--", "."); err != nil {
+	keep, list, err := g.tracked(ctx, scratch, dir, force)
+	if err != nil {
 		return "", err
 	}
-	if err := g.addTracked(ctx, scratch, dir, force); err != nil {
+	if _, serr := os.Stat(index); serr == nil {
+		if err = g.dropIgnored(ctx, scratch, dir, keep); err != nil {
+			return "", err
+		}
+	}
+	if _, err = g.run(ctx, scratch, dir, "add", "-A", "--", "."); err != nil {
 		return "", err
+	}
+	if len(list) > 0 {
+		from := filepath.Join(scratch, "tracked")
+		if err = os.WriteFile(from, list, 0o600); err != nil {
+			return "", err
+		}
+		if _, err = g.run(ctx, scratch, dir, "add", "-f", "--pathspec-from-file="+from, "--pathspec-file-nul"); err != nil {
+			return "", err
+		}
 	}
 	out, err := g.run(ctx, scratch, dir, "write-tree")
 	return strings.TrimSpace(string(out)), err
 }
 
-// addTracked adds to the private index the paths below dir that the user's
-// own repository tracks, and the paths force, so a tracked or captured file a
-// .gitignore matches is still seen.
+// tracked lists the paths below dir on disk that the user's own repository
+// tracks, and the paths force, so a tracked or captured file a .gitignore
+// matches is still seen: as a set, and NUL-terminated for git's pathspec file.
 // The user's repository is only read (ls-files with optional locks off); a dir
 // in no repository has nothing to add. Any other failure (no sandbox plan, a
 // timeout, too much output, an unreadable index) fails the snapshot, so the
 // turn is recorded with coverage none rather than a partial git list.
-func (g Git) addTracked(ctx context.Context, scratch, dir string, force []string) error {
+func (g Git) tracked(ctx context.Context, scratch, dir string, force []string) (map[string]bool, []byte, error) {
 	out, err := g.start(ctx, 0, scratch, dir, nil, []string{"ls-files", "-z", "--cached"})
 	if notARepository(err) {
 		out, err = nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("the paths the user's repository tracks: %w", err)
+		return nil, nil, fmt.Errorf("the paths the user's repository tracks: %w", err)
 	}
 	for _, p := range force {
 		out = append(append(out, 0), p...)
 	}
+	keep := map[string]bool{}
 	var list []byte
 	for _, p := range bytes.Split(out, []byte{0}) {
-		if len(p) == 0 {
+		if len(p) == 0 || keep[string(p)] {
 			continue
 		}
 		// A tracked path deleted from disk is not in the end tree either way.
 		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(string(p)))); err == nil {
+			keep[string(p)] = true
+			list = append(append(list, p...), 0)
+		}
+	}
+	return keep, list, nil
+}
+
+// dropIgnored removes from the kept private index each entry an ignore rule
+// now matches that is not in keep (no longer tracked by the user, nor
+// captured), so the index holds what a fresh one would. It reads only the
+// index and the ignore files; no work-tree file is hashed.
+func (g Git) dropIgnored(ctx context.Context, scratch, dir string, keep map[string]bool) error {
+	out, err := g.run(ctx, scratch, dir, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+	if err != nil {
+		return fmt.Errorf("the ignored entries of the private index: %w", err)
+	}
+	var list []byte
+	for _, p := range bytes.Split(out, []byte{0}) {
+		if len(p) > 0 && !keep[string(p)] {
 			list = append(append(list, p...), 0)
 		}
 	}
 	if len(list) == 0 {
 		return nil
 	}
-	from := filepath.Join(scratch, "tracked")
+	from := filepath.Join(scratch, "dropped")
 	if err := os.WriteFile(from, list, 0o600); err != nil {
 		return err
 	}
-	_, err = g.run(ctx, scratch, dir, "add", "-f", "--pathspec-from-file="+from, "--pathspec-file-nul")
+	_, err = g.run(ctx, scratch, dir, "rm", "-q", "-r", "-f", "--cached", "--ignore-unmatch", "--pathspec-from-file="+from, "--pathspec-file-nul")
 	return err
 }
 
@@ -471,6 +520,8 @@ type Recorder struct {
 	Sandbox  sandbox.Service
 	mu       sync.Mutex
 	open     map[session.ID]*turn
+	// repos holds each session's private repository, kept across its turns.
+	repos map[session.ID]*repo
 	// pending holds each session's summaries whose append failed, oldest
 	// first; the session's next finish appends them before its own.
 	pending map[session.ID][]Payload
@@ -478,13 +529,93 @@ type Recorder struct {
 	warn func(string, ...any)
 }
 
+// repo is a session's scratch directory: its private repository, whose index
+// and objects later turns reuse, and each open turn's captures. users (under
+// the Recorder's mu) counts the turns holding it; a dropped repo (closed) is
+// removed once none does.
+type repo struct {
+	scratch, dir string
+	users        int
+	closed       bool
+}
+
+// acquire returns session id's repository over dir for one turn, made on first
+// use; one over another dir is dropped for a fresh one.
+func (r *Recorder) acquire(id session.ID, dir string) (*repo, error) {
+	r.mu.Lock()
+	rp := r.repos[id]
+	var stale string
+	if rp != nil && rp.dir != dir {
+		stale, rp = r.dropLocked(id), nil
+	}
+	var err error
+	if rp == nil {
+		var s string
+		if s, err = os.MkdirTemp("", "dsh-changes-"); err == nil {
+			rp = &repo{scratch: s, dir: dir}
+			if r.repos == nil {
+				r.repos = map[session.ID]*repo{}
+			}
+			r.repos[id] = rp
+		}
+	}
+	if rp != nil {
+		rp.users++
+	}
+	r.mu.Unlock()
+	if stale != "" {
+		_ = os.RemoveAll(stale)
+	}
+	return rp, err
+}
+
+// dropLocked forgets session id's repository; it returns the scratch to remove
+// when no turn holds it, else its last release removes it.
+func (r *Recorder) dropLocked(id session.ID) string {
+	rp := r.repos[id]
+	if rp == nil {
+		return ""
+	}
+	delete(r.repos, id)
+	rp.closed = true
+	if rp.users > 0 {
+		return ""
+	}
+	return rp.scratch
+}
+
+// release ends one turn's hold on rp.
+func (r *Recorder) release(rp *repo) {
+	r.mu.Lock()
+	rp.users--
+	gone := rp.closed && rp.users == 0
+	r.mu.Unlock()
+	if gone {
+		_ = os.RemoveAll(rp.scratch)
+	}
+}
+
+// Forget drops session id's repository (Mount calls it when the session
+// closes); its scratch is removed now, or when its open turn ends.
+func (r *Recorder) Forget(id session.ID) {
+	r.mu.Lock()
+	stale := r.dropLocked(id)
+	r.mu.Unlock()
+	if stale != "" {
+		_ = os.RemoveAll(stale)
+	}
+}
+
 type turn struct {
 	id           session.ID
 	n            int
 	git          Git
 	dir, scratch string
-	start        string
-	startErr     error
+	// repo is the session repository the turn holds (scratch is its
+	// directory); nil when the turn has none.
+	repo     *repo
+	start    string
+	startErr error
 	// gitErr is why the start snapshot was not taken (start is then empty).
 	gitErr error
 	// ignored is what an ignore rule hid from the start snapshot (ignoredAt).
@@ -544,7 +675,7 @@ func (r *Recorder) capture(id session.ID, display string) {
 	}
 	b, err := os.ReadFile(display)
 	if err == nil {
-		c := captured{copy: filepath.Join(t.scratch, "capture", fmt.Sprint(len(t.caps))), mode: "100644",
+		c := captured{copy: filepath.Join(t.captures(), fmt.Sprint(len(t.caps))), mode: "100644",
 			exists: true, size: fi.Size(), mod: fi.ModTime(), exec: fi.Mode()&0o111 != 0}
 		if fi.Mode()&0o111 != 0 {
 			c.mode = "100755"
@@ -558,6 +689,11 @@ func (r *Recorder) capture(id session.ID, display string) {
 	if err != nil {
 		t.capErr = fmt.Errorf("capture %s: %w", rel, err)
 	}
+}
+
+// captures is the directory of t's captured copies in its session's scratch.
+func (t *turn) captures() string {
+	return filepath.Join(t.scratch, fmt.Sprintf("capture-%d", t.n))
 }
 
 // within is path relative to dir with forward slashes, when it is below dir;
@@ -647,7 +783,9 @@ claim:
 	if t.startErr == nil {
 		t.manifest, t.manifestErr = manifestOf(dir)
 		var scratchErr error
-		t.scratch, scratchErr = os.MkdirTemp("", "dsh-changes-")
+		if t.repo, scratchErr = r.acquire(id, dir); t.repo != nil {
+			t.scratch = t.repo.scratch
+		}
 		if t.gitErr = r.GitErr; t.gitErr == nil {
 			if t.gitErr = scratchErr; t.gitErr == nil {
 				if t.start, t.gitErr = g.Snapshot(ctx, t.scratch, dir); t.gitErr == nil {
@@ -699,11 +837,13 @@ func (r *Recorder) report(format string, args ...any) {
 // finish ends the claimed turn t: with sess, it appends t's workspace/changes,
 // after any of the session's earlier summaries whose append failed; a summary
 // that fails to append is kept for the next finish. It always removes t's
-// scratch, closes it and releases a waiting begin.
+// captures, releases its session repository, closes it and releases a waiting
+// begin.
 func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) error {
 	defer func() {
-		if t.scratch != "" {
-			_ = os.RemoveAll(t.scratch)
+		if t.repo != nil {
+			_ = os.RemoveAll(t.captures())
+			r.release(t.repo)
 		}
 		r.mu.Lock()
 		if r.open[t.id] == t {
@@ -848,6 +988,12 @@ func (r *Recorder) Mount(ctx *cordis.Context, sessions Sessions, dirs workdir.Lo
 	}
 	if _, err := fs.BeforeMutation.On(ctx, func(_ *cordis.Context, m fs.Mutation) error {
 		r.capture(m.Session, m.Target.Display)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if _, err := session.Closed.On(ctx, func(_ *cordis.Context, a session.ClosedArgs) error {
+		r.Forget(a.ID)
 		return nil
 	}); err != nil {
 		return err
