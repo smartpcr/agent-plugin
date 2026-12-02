@@ -30,14 +30,30 @@ DH-S-20 not built.
 
 ## Scenarios
 
+No indexed scenario belongs to DH-S-40 (`DH-S-40: []` in `test/harness/acceptance-index.yaml`). impl.md
+says its scenarios are "authored here, run in DH-S-48", and DH-E-UICORE-4 is indexed and recorded
+under DH-S-48, so this table has no rows. The Stage 8.2 checks are under Stage checks (TC-28) below,
+not here.
+
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Pick-list filter and argument reader (TC-28 gate half) | Windows | local | required | dev workstation, go1.27.4 | `b75f2546` | passed | `util/textsearch`, `util/jsonscan`, `ui/transcript/live`, `ui/toolcard` |
-| Rendered kit HTML and island hashes stable | Windows | local | required | dev workstation, go1.27.4 | `b75f2546` | passed | goldens of `ui/kit/...`, `ui/menu`, `ui/assets`, `ui/theme`, `ui/gallery` |
-| Drop and paste upload in Chromium (TC-28 browser half) | Linux | hosted CI | required | ubuntu-latest, Google Chrome 158.0.8127.36 | `b75f2546` | passed | [run 46890841443](https://github.com/smartpcr/agent-plugin/actions/runs/46890841443), job 143494207383 |
-| Drop and paste upload in Chromium (TC-28 browser half) | Windows | hosted CI | required | windows-latest, preinstalled Chrome | `b75f2546` | passed | [run 46890841443](https://github.com/smartpcr/agent-plugin/actions/runs/46890841443), job 143494207872 |
-| Drop and paste upload in Chromium (TC-28 browser half) | Windows | local | required | dev workstation, Chrome 158.0.8127.37 | `b75f2546` | passed | local log, SHA-256 below |
-| All rows | macOS | | required | | | not run (macos-return-stage) | |
+
+## Stage checks (TC-28)
+
+The workstream's own test scenarios (implementation-plan Stage 8.2). These are not DH-E scenario
+records and the gate does not read this table.
+
+| Check | Platform | Where | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- | --- |
+| Pick-list filter and argument reader (TC-28 gate half, in-process) | Windows | dev workstation | go1.27.4 | `b75f2546` | passed | `util/textsearch`, `util/jsonscan`, `ui/transcript/live`, `ui/toolcard` |
+| Rendered kit HTML and island hashes stable (golden) | Windows | dev workstation | go1.27.4 | `b75f2546` | passed | goldens of `ui/kit/...`, `ui/menu`, `ui/assets`, `ui/theme`, `ui/gallery` |
+| Drop and paste upload in Chromium (TC-28 browser half) | Linux | hosted runner | ubuntu-latest, Google Chrome 158.0.8127.36 | `b75f2546` | passed | [run 46890841443](https://github.com/smartpcr/agent-plugin/actions/runs/46890841443), job 143494207383 |
+| Drop and paste upload in Chromium (TC-28 browser half) | Windows | hosted runner | windows-latest, preinstalled Chrome | `b75f2546` | passed | [run 46890841443](https://github.com/smartpcr/agent-plugin/actions/runs/46890841443), job 143494207872 |
+| Drop and paste upload in Chromium (TC-28 browser half) | Windows | dev workstation | Chrome 158.0.8127.37 | `b75f2546` | passed | local log, SHA-256 below |
+| Drop and paste upload in Chromium (TC-28 browser half), after the origin/main `6e454bc3` merge | Linux | hosted runner | ubuntu-latest, Google Chrome 158.0.8127.36 | `cc93b283` | passed | [run 46896058858](https://github.com/smartpcr/agent-plugin/actions/runs/46896058858), job 143512651012 |
+| Drop and paste upload in Chromium (TC-28 browser half), after the merge | Windows | hosted runner | windows-latest, preinstalled Chrome | `cc93b283` | passed | [run 46896058858](https://github.com/smartpcr/agent-plugin/actions/runs/46896058858), job 143512651719 |
+| Drop and paste upload in Chromium (TC-28 browser half), after the merge | Windows | dev workstation | Chrome 158.0.8127.37 | `cc93b283` | passed | local `-count=1` run, 33.9 s |
+| All checks | macOS | | | | not run (macos-return-stage) | |
 
 ## Owner defaults (M4-C-10)
 
@@ -84,6 +100,11 @@ optional `storage.attachments`; the test pastes a canvas-drawn 6x4 PNG and drops
 ### Run identifiers
 - Hosted: run 46890841443 (head `b75f2546`), jobs 143494207383 (ubuntu-latest) and 143494207872
   (windows-latest); both jobs and both steps `success`.
+- Hosted after the origin/main `6e454bc3` merge: run 46896058858 (head `cc93b283`), jobs
+  143512651012 (ubuntu-latest, TestLaneDropAndPasteUpload passed in 1.05 s) and 143512651719
+  (windows-latest, passed in 4.74 s); both jobs and both DH-S-40 steps `success`. The
+  `--- FAIL: TestLaneDropAndPasteUpload` lines in that log come from the step "The control builds of
+  TC-19s fail the lane", which runs deliberately broken builds and expects them to fail. That step succeeded.
 - Local browser run log SHA-256: `8a8cda9f8d825c5758797fe168533d2b5eab6b4d0f6c15b1c38d697097c59984`.
 - Gate lanes at `b75f2546`: `wsl-b75f254-20261202T1324Z` (sha256 `ffa91f8e7bdb2aadc0461f54d387202b558a819b3a345aa7e9c0077e3d1ecf2c`) and `win-b75f254-20261202T1328Z` (sha256 `f77412c3ab75c4fc7488de07ab585e4ce77b7ec06722b592cd4f8a0069b18b3d`); both exit 1 at gate 1 (gofmt, `ui/menu/registry.go`), fixed by the next commit. Rehearsal `wsl-b75f254-20261202T1324Z-rehearse`: exit 0.
 - Credential kind: `none` (no model is called; the lane uses replay).
