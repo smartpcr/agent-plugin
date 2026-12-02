@@ -974,14 +974,18 @@ var (
 	ussRaceErr  error
 )
 
+// ussRace runs the stage's -race set once, fresh (-count=1, never the test
+// cache), and only after the gate's vet runs have finished so wall-clock-bounded
+// tests in the race set do not compete with the gate's go vet processes.
 func ussRace() (string, int, error) {
 	ussRaceOnce.Do(func() {
+		ussGate()
 		mod, err := ussModuleRoot()
 		if err != nil {
 			ussRaceErr = err
 			return
 		}
-		args := []string{"test", "-race"}
+		args := []string{"test", "-race", "-count=1"}
 		for _, p := range ussRacePkgs {
 			args = append(args, "./"+p)
 		}
@@ -1458,13 +1462,14 @@ func InitializeScenario_non_test_source_repair_ui_and_search_typeassert_with_cla
 
 func TestE2E_non_test_source_repair_ui_and_search_typeassert_with_claudestandin_spawn(t *testing.T) {
 	ussTmp = t.TempDir()
-	// The gate's vet runs and the -race run are the long runs; start both now so
-	// they overlap the other scenarios. Steps read their memoized results.
+	// The gate's vet runs and the -race run are the long runs; start them now so
+	// they overlap the other scenarios, but in sequence: the race run starts only
+	// after the gate finishes so its timing-bounded tests are not CPU-starved.
+	// Steps read their memoized results.
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(1)
 	t.Cleanup(wg.Wait)
-	go func() { defer wg.Done(); ussGate() }()
-	go func() { defer wg.Done(); ussRace() }()
+	go func() { defer wg.Done(); ussGate(); ussRace() }()
 
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_non_test_source_repair_ui_and_search_typeassert_with_claudestandin_spawn,
