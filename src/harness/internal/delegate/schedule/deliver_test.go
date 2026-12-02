@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,5 +356,201 @@ func TestReceiptFailureReleasesClaim(t *testing.T) {
 	}
 	if got := a.queued(t, target); len(got) != 1 || got[0].ID != first.Lease.MessageID {
 		t.Fatalf("the target's input = %+v, want one message", got)
+	}
+}
+
+// holding keeps every session it delivers to open, as a run of the woken
+// agent holds its lease.
+type holding struct {
+	schedule.Deliverer
+	in   *instance
+	open []session.Handle
+}
+
+func (h *holding) Deliver(ctx context.Context, id string, create bool, m agent.InboxMessage) error {
+	if err := h.Deliverer.Deliver(ctx, id, create, m); err != nil {
+		return err
+	}
+	s, _, err := h.in.sessions.Open(ctx, nil, session.ID(id), session.OpenOptions{})
+	if err == nil {
+		h.open = append(h.open, s)
+	}
+	return err
+}
+
+// TestNewSessionLimits: a new target creates at most one session per
+// newSessionInterval, so a late delivery does not let the next occurrence
+// follow it at once; and no more than maxConcurrentNewSessions sessions
+// created by schedules run at once, counted in the claim transaction.
+//
+//dsh:test DH-T-JOBS-16
+func TestNewSessionLimits(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	in := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+	interval := in.sched.Config().NewSessionInterval
+	sch := mustCreate(t, in.sched, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Minute),
+		Target: schedule.Target{Kind: schedule.TargetNew}})
+	late := t0.Add(2*time.Minute - time.Second)
+	c.Set(late)
+	if o := fireOne(t, in.svc); o.Err != nil || o.Delivery.MessageID == "" {
+		t.Fatalf("late delivery: %+v", o)
+	}
+	c.Set(t0.Add(2 * time.Minute))
+	if o := fireOne(t, in.svc); o.Waiting != schedule.WaitingThrottled || o.Err != nil {
+		t.Fatalf("an adjacent occurrence inside newSessionInterval: %+v", o)
+	}
+	c.Set(late.Add(interval - time.Second))
+	if o := fireOne(t, in.svc); o.Waiting != schedule.WaitingThrottled {
+		t.Fatalf("still inside newSessionInterval: %+v", o)
+	}
+	c.Set(late.Add(interval + 2*time.Second)) // past the 2 s back-off of the second refusal
+	if o := fireOne(t, in.svc); o.Err != nil || o.Waiting != "" {
+		t.Fatalf("after newSessionInterval: %+v", o)
+	}
+	if n := deliveries(t, in.home, sch.ID); n != 2 {
+		t.Fatalf("delivery rows = %d, want 2", n)
+	}
+	if _, err := in.sched.Edit(ctx, schedule.Caller{}, schedule.EditRequest{ID: sch.ID, Action: schedule.ActionDelete}); err != nil {
+		t.Fatal(err)
+	}
+
+	max := in.sched.Config().MaxConcurrentNewSess
+	h := &holding{Deliverer: in.to, in: in}
+	svc := schedule.NewService(in.sched, h)
+	start := c.Now()
+	for range max + 1 {
+		mustCreate(t, in.sched, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+			Target: schedule.Target{Kind: schedule.TargetNewOnce}})
+	}
+	c.Set(start.Add(time.Hour + time.Second))
+	out, err := svc.Fire(ctx)
+	if err != nil || len(out) != max+1 {
+		t.Fatalf("Fire = %d outcomes, %v", len(out), err)
+	}
+	var throttled schedule.ID
+	for _, o := range out {
+		switch {
+		case o.Waiting == schedule.WaitingThrottled && throttled == "":
+			throttled = o.Schedule
+		case o.Err != nil || o.Waiting != "":
+			t.Fatalf("outcome %+v", o)
+		}
+	}
+	if throttled == "" || len(h.open) != max {
+		t.Fatalf("%d sessions run, throttled %q; want %d and one throttled", len(h.open), throttled, max)
+	}
+	if err := h.open[0].Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.Set(c.Now().Add(2 * time.Second))
+	if o := fireOne(t, svc); o.Schedule != throttled || o.Err != nil || o.Waiting != "" {
+		t.Fatalf("after one session ended: %+v", o)
+	}
+	for _, s := range h.open[1:] {
+		_ = s.Close(ctx)
+	}
+}
+
+// history is id's delivery rows.
+func history(t *testing.T, s *schedule.Store, id schedule.ID) []schedule.Delivery {
+	t.Helper()
+	h, err := s.History(context.Background(), schedule.Caller{}, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// TestDeliveryLifecycle: a claimed message marks its delivery ran; a turn
+// that claimed it and ended before it ran (disposal) leaves it discarded and
+// the occurrence due again under generation+1, delivered under a new id; a
+// pause or a delete withdraws the message still queued.
+//
+//dsh:test DH-T-JOBS-17
+func TestDeliveryLifecycle(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	in := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+	target := in.coldSession(t)
+	sch := mustCreate(t, in.sched, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+		Target: schedule.Target{Kind: schedule.TargetSession, Session: target}})
+	c.Set(t0.Add(time.Hour + time.Second))
+	first := fireOne(t, in.svc)
+	if first.Err != nil {
+		t.Fatal(first.Err)
+	}
+
+	h, _, err := in.sessions.Open(ctx, nil, session.ID(target), session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := agent.OpenInbox(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := in.svc.Observe(ctx, box)
+	if m, ok, err := box.ClaimTurn(ctx, 1); err != nil || !ok || m.ID != first.Lease.MessageID {
+		t.Fatalf("ClaimTurn = %+v, %v, %v", m, ok, err)
+	}
+	stop()
+	if got := history(t, in.sched, sch.ID); len(got) != 1 || got[0].State != schedule.DeliveryRan {
+		t.Fatalf("after the claim: %+v", got)
+	}
+	if err := h.Close(ctx); err != nil { // disposed before the message ran
+		t.Fatal(err)
+	}
+
+	h, _, err = in.sessions.Open(ctx, nil, session.ID(target), session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box, err = agent.OpenInbox(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	in.svc.Observe(ctx, box)()
+	in.svc.Observe(ctx, box)() // a second report changes nothing
+	if err := h.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := history(t, in.sched, sch.ID)
+	if len(got) != 1 || got[0].State != schedule.DeliveryDiscarded || got[0].Cause != agent.CauseUnadmitted {
+		t.Fatalf("after the disposal: %+v", got)
+	}
+	again := fireOne(t, in.svc)
+	if again.Err != nil || !again.Lease.Occurrence.Equal(first.Lease.Occurrence) ||
+		again.Lease.Generation != first.Lease.Generation+1 || again.Lease.MessageID == first.Lease.MessageID {
+		t.Fatalf("redelivery: %+v (first %+v)", again.Lease, first.Lease)
+	}
+	if q := in.queued(t, target); len(q) != 1 || q[0].ID != again.Lease.MessageID {
+		t.Fatalf("the target's input = %+v", q)
+	}
+
+	if _, n, err := in.svc.Edit(ctx, schedule.Caller{}, schedule.EditRequest{ID: sch.ID, Action: schedule.ActionPause}); err != nil || n != 1 {
+		t.Fatalf("pause retracted %d, %v; want 1", n, err)
+	}
+	if q := in.queued(t, target); len(q) != 0 {
+		t.Fatalf("after the pause the target holds %+v", q)
+	}
+	got = history(t, in.sched, sch.ID)
+	i := slices.IndexFunc(got, func(d schedule.Delivery) bool { return d.MessageID == again.Lease.MessageID })
+	if len(got) != 2 || i < 0 || got[i].State != schedule.DeliveryDiscarded || got[i].Cause != agent.CauseWithdrawn {
+		t.Fatalf("after the pause: %+v", got)
+	}
+	if s, _ := in.sched.Get(ctx, schedule.Caller{}, sch.ID); s.Generation != first.Lease.Generation+1 {
+		t.Fatalf("a retraction moved the generation to %d", s.Generation)
+	}
+
+	other := mustCreate(t, in.sched, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+		Target: schedule.Target{Kind: schedule.TargetSession, Session: target}})
+	c.Set(c.Now().Add(time.Hour))
+	if o := fireOne(t, in.svc); o.Schedule != other.ID || o.Err != nil {
+		t.Fatalf("other: %+v", o)
+	}
+	if _, n, err := in.svc.Edit(ctx, schedule.Caller{}, schedule.EditRequest{ID: other.ID, Action: schedule.ActionDelete}); err != nil || n != 1 {
+		t.Fatalf("delete retracted %d, %v; want 1", n, err)
+	}
+	if q := in.queued(t, target); len(q) != 0 {
+		t.Fatalf("after the delete the target holds %+v", q)
 	}
 }

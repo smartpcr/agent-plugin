@@ -136,6 +136,11 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		if err != nil {
 			return err
 		}
+		if create && !takeover {
+			if err := s.admit(ctx, tx, sch, now); err != nil {
+				return err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE schedules SET claim_instance = ?, claim_epoch = claim_epoch + 1,
 			claim_occurrence = ?, pending_session = ? WHERE id = ? AND revision = ? AND claim_epoch = ?`,
 			me, stored(d.Occurrence), pendingOf(sch.Target, target), id, sch.Revision, sch.Claim.Epoch)
@@ -179,6 +184,81 @@ func reserve(ctx context.Context, tx *sql.Tx, sch Schedule) (string, bool, error
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM schedule_deliveries WHERE schedule_id = ?)`,
 		sch.ID).Scan(&delivered)
 	return sch.PendingSession, !delivered, err
+}
+
+// admit is the resource limit of a claim that creates its target session
+// (DH-T-JOBS-16), decided in the claim transaction so every process sharing the
+// home sees one count: a new target is created at most once per
+// newSessionInterval, and at most maxConcurrentNewSessions sessions created by
+// schedules (a creating claim in flight, or a created session whose lease a
+// live process holds) run at once. Either limit refuses with
+// schedule/throttled and leaves the row due.
+func (s *Store) admit(ctx context.Context, tx *sql.Tx, sch Schedule, now time.Time) error {
+	if sch.Target.Kind == TargetNew {
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(delivered_at) FROM schedule_deliveries
+			WHERE schedule_id = ?`, sch.ID).Scan(&last); err != nil {
+			return err
+		}
+		if t, why := caltime.ParseStored(last.String); last.Valid && why == caltime.OK {
+			if wait := t.Add(s.cfg.NewSessionInterval).Sub(now); wait > 0 {
+				return Errorf(CodeThrottled, "schedule %q created a session %s ago, under newSessionInterval %s",
+					sch.ID, now.Sub(t).Round(time.Second), s.cfg.NewSessionInterval)
+			}
+		}
+	}
+	holders, err := s.creatingHolders(ctx, tx, sch.ID)
+	if err != nil {
+		return err
+	}
+	running, alive := 0, map[string]bool{}
+	for _, h := range holders {
+		live, seen := alive[h]
+		if !seen {
+			if live, err = s.home.Alive(ctx, tx, h); err != nil {
+				return err
+			}
+			alive[h] = live
+		}
+		if live {
+			running++
+		}
+	}
+	if running >= s.cfg.MaxConcurrentNewSess {
+		return Errorf(CodeThrottled, "%d sessions created by schedules run, at maxConcurrentNewSessions %d",
+			running, s.cfg.MaxConcurrentNewSess)
+	}
+	return nil
+}
+
+// creatingHolders is one holder per session created by schedules that runs or
+// is being created: the claim instance of every other row whose claim creates
+// its target, and the lease holder of every session a new or new_once
+// delivery created.
+func (s *Store) creatingHolders(ctx context.Context, tx *sql.Tx, self ID) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT c.claim_instance FROM schedules c
+		WHERE c.id <> ? AND c.claim_instance <> '' AND c.pending_session <> ''
+			AND (json_extract(c.target, '$.kind') = 'new'
+				OR NOT EXISTS (SELECT 1 FROM schedule_deliveries d WHERE d.schedule_id = c.id))
+		UNION ALL
+		SELECT s.lease_holder FROM sessions s
+		WHERE s.lease_holder IS NOT NULL AND s.lease_holder <> '' AND s.id IN (
+			SELECT d.target_session FROM schedule_deliveries d JOIN schedules c ON c.id = d.schedule_id
+			WHERE json_extract(c.target, '$.kind') IN ('new', 'new_once'))`, self)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }
 
 // pendingOf is what pending_session holds while target is claimed: the

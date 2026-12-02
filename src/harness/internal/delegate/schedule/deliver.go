@@ -32,6 +32,10 @@ type Deliverer interface {
 // Waiting reasons a firing pass reports for a due row it did not claim.
 const WaitingTargetHeld = "target-held"
 
+// WaitingThrottled is why a due row that would create a session waits:
+// newSessionInterval or maxConcurrentNewSessions (DH-T-JOBS-16).
+const WaitingThrottled = "throttled"
+
 // Outcome is what one firing pass did with one due schedule.
 type Outcome struct {
 	Schedule ID
@@ -202,6 +206,10 @@ func (s *Service) fire(ctx context.Context, sch Schedule, now time.Time) Outcome
 		return o
 	}
 	l, err := s.store.Claim(ctx, sch.ID, now)
+	if errors.Is(err, ErrThrottled) {
+		o.Waiting = WaitingThrottled
+		return o
+	}
 	if err != nil {
 		o.Err = err
 		return o

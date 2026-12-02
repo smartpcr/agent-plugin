@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -49,6 +50,31 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 		act = &AgentActivator{Agents: agents, Owner: ctx}
 	}
 	svc := NewService(sch, &SessionDeliverer{Sessions: sessions, Store: st, Agents: agents, Activator: act})
+	var mu sync.Mutex
+	watches := map[agent.Ref]func(){}
+	if _, err := agent.Created.On(ctx, func(_ *cordis.Context, n agent.CreatedNotice) error {
+		if in, ok := agent.InboxOf(n.Agent); ok && in != nil {
+			stop := svc.Observe(ctx.Lifetime(), in)
+			mu.Lock()
+			watches[n.Agent.Ref()] = stop
+			mu.Unlock()
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {
+		mu.Lock()
+		stop := watches[n.Ref]
+		delete(watches, n.Ref)
+		mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	if _, err := ctx.Effect(Name+".wake", func() (cordis.Disposer, error) {
 		run, cancel := context.WithCancel(ctx.Lifetime())
 		done := make(chan struct{})

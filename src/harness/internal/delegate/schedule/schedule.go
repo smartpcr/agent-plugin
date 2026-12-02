@@ -241,6 +241,9 @@ const (
 	CodeNotDue      Code = "schedule/not-due"
 	CodeUnavailable Code = "schedule/unavailable"
 	CodeDelegated   Code = "schedule/delegated"
+	// CodeThrottled: a claim that would create a session is over
+	// newSessionInterval or maxConcurrentNewSessions; the row stays due.
+	CodeThrottled Code = "schedule/throttled"
 	// CodeTargetMissing, CodeTargetArchived and CodeTargetHeld are what a
 	// Deliverer reports of the target session: it does not exist, it was
 	// deleted, or another live process holds its lease.
@@ -287,6 +290,7 @@ var (
 	ErrNotDue      = &Error{Code: CodeNotDue}
 	ErrUnavailable = &Error{Code: CodeUnavailable}
 	ErrDelegated   = &Error{Code: CodeDelegated}
+	ErrThrottled   = &Error{Code: CodeThrottled}
 
 	ErrTargetMissing  = &Error{Code: CodeTargetMissing}
 	ErrTargetArchived = &Error{Code: CodeTargetArchived}

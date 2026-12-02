@@ -269,16 +269,15 @@ func (s *Set) Edit(ctx context.Context, in EditIn, run tools.Run) (EditOut, erro
 		d := time.Duration(in.ExpireAfterSeconds) * time.Second
 		r.ExpireAfter = &d
 	}
-	sch, err := s.svc.Store().Edit(ctx, by, r)
+	sch, n, err := s.svc.Edit(ctx, by, r)
 	if err != nil {
 		return EditOut{}, err
 	}
-	s.svc.Wake()
 	if r.Action == schedule.ActionDelete {
-		return EditOut{Deleted: true}, nil
+		return EditOut{Deleted: true, Retracted: n > 0}, nil
 	}
 	sum := summary(sch)
-	return EditOut{Schedule: &sum}, nil
+	return EditOut{Schedule: &sum, Retracted: n > 0}, nil
 }
 
 // Visible is the tools' When: a delegated agent is not shown them.
