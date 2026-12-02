@@ -981,7 +981,7 @@ func ussRace() (string, int, error) {
 			ussRaceErr = err
 			return
 		}
-		args := []string{"test", "-race", "-count=1"}
+		args := []string{"test", "-race"}
 		for _, p := range ussRacePkgs {
 			args = append(args, "./"+p)
 		}
@@ -1362,21 +1362,41 @@ func (s *ussState) stageGrowth() error {
 	return nil
 }
 
-func (s *ussState) baselinePlusGrowthIsGolden() error {
+// headLineIsGolden asserts the exceptions: line the gate itself printed on the
+// stage head, byte for byte, against the committed target golden. No arithmetic:
+// any bucket that moved on this branch (from this stage or an earlier merge)
+// fails here and is named in the error.
+func (s *ussState) headLineIsGolden() error {
 	b, err := os.ReadFile(ussGoldenAfter)
 	if err != nil {
 		return err
 	}
 	want := strings.TrimRight(string(b), "\r\n")
-	total, buckets, order, err := ussBuckets(s.baseline)
+	got := s.gate.exceptions
+	if got == want {
+		return nil
+	}
+	wt, wb, _, err := ussBuckets(want)
 	if err != nil {
 		return err
 	}
-	buckets["typeassert"] += s.growth
-	if got := ussFormat(total+s.growth, buckets, order); got != want {
-		return fmt.Errorf("baseline + the stage's %d unsafe directives = %q, want the target golden %q", s.growth, got, want)
+	gt, gb, order, err := ussBuckets(got)
+	if err != nil {
+		return fmt.Errorf("gate line %q: %w", got, err)
 	}
-	return nil
+	for k := range wb {
+		if _, ok := gb[k]; !ok {
+			order = append(order, k)
+		}
+	}
+	var diffs []string
+	for _, k := range order {
+		if gb[k] != wb[k] {
+			diffs = append(diffs, fmt.Sprintf("%s %d (want %d)", k, gb[k], wb[k]))
+		}
+	}
+	return fmt.Errorf("the gate printed %q on the stage head, want the target golden %q: total %d (want %d); differing buckets: %s",
+		got, want, gt, wt, strings.Join(diffs, ", "))
 }
 
 func (s *ussState) gateRoot() string {
@@ -1425,7 +1445,7 @@ func InitializeScenario_non_test_source_repair_ui_and_search_typeassert_with_cla
 	ctx.Step(`^it exits 1 and stderr starts with "claudestandin:"$`, s.postFailure)
 
 	ctx.Step(`^the typed holders, intrusive LRU and FormAs callers on this tree$`, s.convertedCode)
-	ctx.Step(`^go test -race -count=1 runs over the stage's UI, search and claudestandin packages$`, s.raceRuns)
+	ctx.Step(`^go test -race runs over the stage's UI, search and claudestandin packages$`, s.raceRuns)
 	ctx.Step(`^every listed package passes with no data race$`, s.everyPackagePasses)
 
 	ctx.Step(`^exceptionsBefore equal to the 101 baseline$`, s.baselineIs101)
@@ -1433,7 +1453,7 @@ func InitializeScenario_non_test_source_repair_ui_and_search_typeassert_with_cla
 	ctx.Step(`^the gate's line equals the C2 probe's line on this tree$`, s.gateEqualsProbe)
 	ctx.Step(`^the C2 probe's line at the baseline commit 8caba586 equals the 101 baseline$`, s.baselineCommitProbe)
 	ctx.Step(`^across the stage commit typeassert grew by exactly its unsafe directives and every other bucket is unchanged$`, s.stageGrowth)
-	ctx.Step(`^the baseline plus the stage's growth equals the committed 103 target golden$`, s.baselinePlusGrowthIsGolden)
+	ctx.Step(`^the gate's line on the stage head reads exactly the committed 103 target golden$`, s.headLineIsGolden)
 }
 
 func TestE2E_non_test_source_repair_ui_and_search_typeassert_with_claudestandin_spawn(t *testing.T) {

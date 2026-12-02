@@ -52,7 +52,7 @@ Feature: UI and search typeassert with claudestandin spawn
 
   Scenario: touched UI and search packages pass under race
     Given the typed holders, intrusive LRU and FormAs callers on this tree
-    When go test -race -count=1 runs over the stage's UI, search and claudestandin packages
+    When go test -race runs over the stage's UI, search and claudestandin packages
     Then every listed package passes with no data race
 
   Scenario: ledger grows by exactly the unsafe directives
@@ -61,4 +61,4 @@ Feature: UI and search typeassert with claudestandin spawn
     Then the gate's line equals the C2 probe's line on this tree
     And the C2 probe's line at the baseline commit 8caba586 equals the 101 baseline
     And across the stage commit typeassert grew by exactly its unsafe directives and every other bucket is unchanged
-    And the baseline plus the stage's growth equals the committed 103 target golden
+    And the gate's line on the stage head reads exactly the committed 103 target golden
