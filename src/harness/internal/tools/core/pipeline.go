@@ -834,6 +834,26 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 			// A final shaper that cannot answer fails the call, and its text is
 			// replaced whole: what it would have changed is not shown.
 			fail(tools.CodeFailed, s.id, string(tools.CodeFailed)+": the final shaper "+s.id+" did not answer")
+			notices = nil
+		}
+	}
+	// The notices reach the model too, so the final shapers have the last word
+	// on each of them as well; one that cannot answer fails the call and no
+	// notice is shown.
+	for i := 0; i < len(notices); i++ {
+		for _, s := range ls.finals {
+			pd := shape(s, c, tools.Outcome{IsError: res.IsError, Code: res.Code, Text: notices[i]})
+			switch pd.Kind {
+			case tools.PostAccept:
+			case tools.PostReplaceContent:
+				notices[i] = pd.Text
+			default:
+				fail(tools.CodeFailed, s.id, string(tools.CodeFailed)+": the final shaper "+s.id+" did not answer")
+				notices = nil
+			}
+			if notices == nil {
+				break
+			}
 		}
 	}
 
@@ -855,6 +875,9 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 		}
 	}
 	for _, n := range notices {
+		if n == "" {
+			continue
+		}
 		if r.addNotice(&res, "\n\n"+n) {
 			res.Truncated = true
 		}

@@ -1,9 +1,11 @@
 // Package repeat is tools.repeat-guard (DH-D-TOOLS-7, DH-ADR-TOOLS-9): it counts
 // a session's chain of identical model tool calls, injects a reminder into the
 // result of the call that reaches a threshold, may deny a call at a count, and,
-// once the chain reaches the stop count, refuses further identical calls of the
-// same batch uncounted and ends the turn with "loop-detected" before the next
-// step.
+// once a chain reaches the stop count, refuses every further call of the turn
+// uncounted (the same or another) and ends the turn with "loop-detected" before
+// the next step. An enforcing guard (blockAt or stopAt set) that cannot read or
+// record the chain refuses the call, and stops the turn, with "repeat-guard
+// unavailable" rather than let it run uncounted.
 //
 // The chain is the tools.repeat fold over tool/repeat, a durable log-only event
 // the guard appends for each counted call, so it survives a reopen. A user
@@ -39,6 +41,10 @@ const By = "tools.repeat-guard"
 // LoopDetected prefixes the reason of a stopped turn and of a denied call.
 const LoopDetected = "loop-detected"
 
+// Unavailable prefixes the reason of a call denied, or a turn stopped, because
+// an enforcing guard could not read or record the chain.
+const Unavailable = "repeat-guard unavailable"
+
 // RepeatPayload is tool/repeat: one counted call.
 type RepeatPayload struct {
 	CallID string `json:"call_id"`
@@ -59,18 +65,22 @@ var RepeatType = event.MustDefine(event.Default(), event.Spec[RepeatPayload]{Nam
 	}})
 
 // Chain is the fold's state: the last counted call and how many identical calls
-// end the log.
+// end the log, and the longest chain since the last user message (its Peak
+// count and tool), so a stop reached once holds until a user message even when
+// a different call follows it.
 type Chain struct {
-	Key     string `json:"key,omitempty"`
-	Tool    string `json:"tool,omitempty"`
-	Preview string `json:"preview,omitempty"`
-	Count   int    `json:"count,omitempty"`
+	Key      string `json:"key,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Preview  string `json:"preview,omitempty"`
+	Count    int    `json:"count,omitempty"`
+	Peak     int    `json:"peak,omitempty"`
+	PeakTool string `json:"peak_tool,omitempty"`
 }
 
 // FoldView is the tools.repeat fold.
 func FoldView() views.Definition[Chain] {
 	return views.Definition[Chain]{
-		Key: FoldKey, Version: 1, Stored: true,
+		Key: FoldKey, Version: 2, Stored: true,
 		Types: []string{RepeatType.Name(), event.UserMessage.Name()},
 		Init:  func(session.Header) Chain { return Chain{} },
 		Apply: func(c Chain, ev event.Event) (Chain, bool) {
@@ -80,9 +90,13 @@ func FoldView() views.Definition[Chain] {
 			}
 			if p.Key == c.Key {
 				c.Count++
-				return c, true
+			} else {
+				c.Key, c.Tool, c.Preview, c.Count = p.Key, p.Tool, p.Preview, 1
 			}
-			return Chain{Key: p.Key, Tool: p.Tool, Preview: p.Preview, Count: 1}, true
+			if c.Count > c.Peak {
+				c.Peak, c.PeakTool = c.Count, c.Tool
+			}
+			return c, true
 		},
 	}
 }
@@ -210,7 +224,7 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	}
 	sess, ok := g.sessions.Get(c.Agent().Session)
 	if !ok {
-		return nil
+		return g.unavailable(fmt.Errorf("session %s is not live", c.Agent().Session))
 	}
 	args := canonical(c.Arguments())
 	sum := sha256.Sum256([]byte(c.Name() + "\x00" + args))
@@ -221,12 +235,13 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	defer g.mu.Unlock()
 	ch, err := g.Chain(ctx, sess.ID())
 	if err != nil {
-		return nil
+		return g.unavailable(err)
 	}
-	if g.cfg.StopAt > 0 && ch.Key == p.Key && ch.Count >= g.cfg.StopAt {
-		// The chain is at the stop count: the call is refused uncounted and the
-		// turn ends before the next step.
-		return &tools.Denial{Code: tools.CodeDenied, Reason: fmt.Sprintf("%s: %s was called %d times in a row with the same arguments; the turn stops", LoopDetected, ch.Tool, ch.Count)}
+	if g.stopped(ch) {
+		// A chain reached the stop count: every later call of the turn, the
+		// same or another, is refused uncounted and the turn ends before the
+		// next step.
+		return &tools.Denial{Code: tools.CodeDenied, Reason: fmt.Sprintf("%s: %s was called %d times in a row with the same arguments; the turn stops", LoopDetected, ch.PeakTool, ch.Peak)}
 	}
 	d, err := RepeatType.Draft(p)
 	if err == nil {
@@ -236,14 +251,29 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 		ch, err = g.Chain(ctx, sess.ID())
 	}
 	if err != nil {
-		// The guard only counts: a call it cannot count goes on uncounted.
-		return nil
+		return g.unavailable(err)
 	}
 	g.pending.Store(pendingKey(c), ch)
 	if g.cfg.BlockAt > 0 && ch.Count >= g.cfg.BlockAt {
 		return &tools.Denial{Code: tools.CodeDenied, Reason: fmt.Sprintf("%s: %s was called %d times in a row with the same arguments", LoopDetected, ch.Tool, ch.Count)}
 	}
 	return nil
+}
+
+// enforcing is whether the guard denies calls or stops turns.
+func (g *Guard) enforcing() bool { return g.cfg.StopAt > 0 || g.cfg.BlockAt > 0 }
+
+// stopped is whether ch reached the stop count since the last user message.
+func (g *Guard) stopped(ch Chain) bool { return g.cfg.StopAt > 0 && ch.Peak >= g.cfg.StopAt }
+
+// unavailable is the guard's answer to a call it cannot count: a guard that
+// only reminds lets it go on uncounted; one that denies or stops refuses it,
+// since it can no longer tell whether the call is a loop it must stop.
+func (g *Guard) unavailable(err error) *tools.Denial {
+	if !g.enforcing() {
+		return nil
+	}
+	return &tools.Denial{Code: tools.CodeDenied, Reason: Unavailable + ": " + err.Error()}
 }
 
 func (g *Guard) shape(c tools.Call, _ tools.Outcome) tools.PostDecision {
@@ -281,8 +311,14 @@ func (g *Guard) preStep(_ *cordis.Context, req agent.PreStepRequest, next func(a
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if ch, err := g.Chain(ctx, req.Agent.Session); err == nil && ch.Count >= g.cfg.StopAt {
-			return agent.Reject{By: By, Reason: fmt.Sprintf("%s: %s was called %d times in a row with the same arguments", LoopDetected, ch.Tool, ch.Count)}, nil
+		ch, err := g.Chain(ctx, req.Agent.Session)
+		if err != nil {
+			// A guard that cannot read the chain cannot tell a loop: the turn
+			// stops rather than run unguarded.
+			return agent.Reject{By: By, Reason: Unavailable + ": " + err.Error()}, nil
+		}
+		if g.stopped(ch) {
+			return agent.Reject{By: By, Reason: fmt.Sprintf("%s: %s was called %d times in a row with the same arguments", LoopDetected, ch.PeakTool, ch.Peak)}, nil
 		}
 	}
 	return next(req)

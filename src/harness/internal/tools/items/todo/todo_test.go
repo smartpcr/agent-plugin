@@ -71,7 +71,7 @@ func newRig(t *testing.T) *rig {
 	}
 	r.tsvc = core.NewWith(root, tab, core.Config{Checkpoint: checkpoint.Default{}})
 	ss := r.open()
-	if _, err := r.tsvc.Register(root, todo.Declare(ss, todo.Config{})); err != nil {
+	if _, err := r.tsvc.Register(root, todo.Declare(ss, serial)); err != nil {
 		t.Fatal(err)
 	}
 	if r.h, err = ss.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: string(r.id)}}); err != nil {
@@ -208,7 +208,7 @@ func TestTodoListFoldsRefusesAndSurvivesReopen(t *testing.T) {
 		t.Fatalf("%d todo/write events, want 1", n)
 	}
 
-	if _, err := todo.Write(bg, nil, htools.Run{CallID: "x"}, want.Todos, todo.Config{}); !errors.Is(err, todo.ErrNoAgent) {
+	if _, err := todo.Write(bg, nil, htools.Run{CallID: "x"}, want.Todos, serial); !errors.Is(err, todo.ErrNoAgent) {
 		t.Fatalf("no agent: %v", err)
 	}
 
@@ -249,13 +249,23 @@ func TestTodoListFoldsRefusesAndSurvivesReopen(t *testing.T) {
 	}
 }
 
+var (
+	no, yes = false, true
+	serial  = todo.Config{AllowParallelInProgress: &no}
+)
+
+// allowParallelInProgress is required: a config without it is refused, and the
+// policy it names decides whether two items may be in_progress.
 func TestParallelPolicy(t *testing.T) {
 	two := []todo.Item{{"a", todo.InProgress}, {"b", todo.InProgress}}
 	run := htools.Run{Agent: agent.Ref{Session: "missing"}}
-	if _, err := todo.Write(bg, noSessions{}, run, two, todo.Config{}); err == nil || !strings.Contains(err.Error(), "in_progress") {
+	if _, err := todo.Write(bg, noSessions{}, run, two, todo.Config{}); err == nil || !strings.Contains(err.Error(), "allowParallelInProgress is required") {
+		t.Fatalf("missing policy: %v", err)
+	}
+	if _, err := todo.Write(bg, noSessions{}, run, two, serial); err == nil || !strings.Contains(err.Error(), "in_progress") {
 		t.Fatalf("single policy: %v", err)
 	}
-	if _, err := todo.Write(bg, noSessions{}, run, two, todo.Config{AllowParallel: true}); err == nil || !strings.Contains(err.Error(), "not live") {
+	if _, err := todo.Write(bg, noSessions{}, run, two, todo.Config{AllowParallelInProgress: &yes}); err == nil || !strings.Contains(err.Error(), "not live") {
 		t.Fatalf("parallel policy should pass the check: %v", err)
 	}
 }

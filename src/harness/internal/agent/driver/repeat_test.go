@@ -1,6 +1,8 @@
 package driver_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -142,4 +144,125 @@ func TestRepeatGuardReminderCounts(t *testing.T) {
 			t.Errorf("config %+v was accepted", bad)
 		}
 	}
+}
+
+// The stop holds for the rest of the turn: in a batch A,A,A,A,B with stopAt 4,
+// the different call B is refused too, and the turn ends before a second step.
+func TestRepeatGuardStopHoldsForADifferentCall(t *testing.T) {
+	root, svc := setup(t)
+	must(svc.Register(root, tool("echo")))
+	var r *rig
+	g := must(repeat.New(views.New(), oneSession{&r}, repeat.Config{StopAt: 4}))
+	must(0, g.Mount(root, svc))
+	batch := []fakemodel.Event{echo("c1"), echo("c2"), echo("c3"), echo("c4"), fakemodel.Tool("c5", "echo", `{"text":"y"}`)}
+	r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{fakemodel.Calls(batch...)}})
+	r.send(agent.ListNextTurn, "loop then change")
+	r.idle()
+	evs := r.events()
+
+	ends := turnEnds(t, evs)
+	if len(ends) != 1 || ends[0].Kind != event.ReasonBlocked || ends[0].By != repeat.By ||
+		!strings.HasPrefix(ends[0].Detail, repeat.LoopDetected+": echo was called 4 times") {
+		t.Fatalf("turn/end %+v, want one blocked by %s at 4", ends, repeat.By)
+	}
+	if se := stepEnds(t, evs); len(se) != 1 {
+		t.Fatalf("%d steps, want 1", len(se))
+	}
+	results := ofType(evs, "tool/result")
+	if len(results) != 5 {
+		t.Fatalf("%d tool results, want 5", len(results))
+	}
+	if last := results[4]; !decode[event.ToolResultPayload](t, last).IsError || !strings.Contains(last.Raw(), repeat.LoopDetected) {
+		t.Fatalf("result of the different call %s, want it refused with %s", last.Raw(), repeat.LoopDetected)
+	}
+	if n := len(ofType(evs, repeat.RepeatType.Name())); n != 4 {
+		t.Fatalf("%d tool/repeat events, want 4", n)
+	}
+}
+
+// faultySession fails the guard's append or its fold reads.
+type faultySession struct {
+	session.Session
+	failAppend, failRead bool
+}
+
+func (f faultySession) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
+	if f.failAppend && d.Type() == repeat.RepeatType.Name() {
+		return event.Receipt{}, errors.New("disk full")
+	}
+	return f.Session.Append(ctx, d)
+}
+
+func (f faultySession) Read(ctx context.Context, from session.Offset, limit int, opts ...session.ReadOption) ([]event.Event, error) {
+	if f.failRead {
+		return nil, errors.New("store unreadable")
+	}
+	return f.Session.Read(ctx, from, limit, opts...)
+}
+
+type faultySessions struct {
+	r                    **rig
+	failAppend, failRead bool
+}
+
+func (o faultySessions) Get(id session.ID) (session.Session, bool) {
+	s, ok := oneSession{o.r}.Get(id)
+	if !ok {
+		return nil, false
+	}
+	return faultySession{Session: s, failAppend: o.failAppend, failRead: o.failRead}, true
+}
+
+// An enforcing guard fails closed: a call it cannot record is refused with
+// "repeat-guard unavailable", and a chain it cannot read stops the turn.
+func TestRepeatGuardFailsClosed(t *testing.T) {
+	t.Run("append fails", func(t *testing.T) {
+		root, svc := setup(t)
+		must(svc.Register(root, tool("echo")))
+		var r *rig
+		g := must(repeat.New(views.New(), faultySessions{r: &r, failAppend: true}, repeat.Config{StopAt: 4}))
+		must(0, g.Mount(root, svc))
+		r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{fakemodel.Calls(echo("c1")), fakemodel.Reply("done")}})
+		r.send(agent.ListNextTurn, "call once")
+		r.idle()
+		evs := r.events()
+		results := ofType(evs, "tool/result")
+		if len(results) != 1 || !decode[event.ToolResultPayload](t, results[0]).IsError || !strings.Contains(results[0].Raw(), repeat.Unavailable) {
+			t.Fatalf("results %v, want the call refused with %q", results, repeat.Unavailable)
+		}
+		if n := len(ofType(evs, repeat.RepeatType.Name())); n != 0 {
+			t.Fatalf("%d tool/repeat events, want none", n)
+		}
+	})
+	t.Run("fold read fails", func(t *testing.T) {
+		root, svc := setup(t)
+		must(svc.Register(root, tool("echo")))
+		var r *rig
+		g := must(repeat.New(views.New(), faultySessions{r: &r, failRead: true}, repeat.Config{StopAt: 4}))
+		must(0, g.Mount(root, svc))
+		r = newRig(t, rigOptions{root: root, svc: svc, turns: nil})
+		r.send(agent.ListNextTurn, "call once")
+		r.idle()
+		evs := r.events()
+		ends := turnEnds(t, evs)
+		if len(ends) != 1 || ends[0].Kind != event.ReasonBlocked || ends[0].By != repeat.By || !strings.HasPrefix(ends[0].Detail, repeat.Unavailable) {
+			t.Fatalf("turn/end %+v, want blocked by %s with %q", ends, repeat.By, repeat.Unavailable)
+		}
+		if n := len(ofType(evs, "tool/result")); n != 0 {
+			t.Fatalf("%d tool results, want none: the turn stops before a step", n)
+		}
+	})
+	t.Run("a reminder-only guard lets the call run", func(t *testing.T) {
+		root, svc := setup(t)
+		must(svc.Register(root, tool("echo")))
+		var r *rig
+		g := must(repeat.New(views.New(), faultySessions{r: &r, failAppend: true}, repeat.Config{}))
+		must(0, g.Mount(root, svc))
+		r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{fakemodel.Calls(echo("c1")), fakemodel.Reply("done")}})
+		r.send(agent.ListNextTurn, "call once")
+		r.idle()
+		if results := ofType(r.events(), "tool/result"); len(results) != 1 || decode[event.ToolResultPayload](t, results[0]).IsError {
+			t.Fatalf("results %v, want the call run", results)
+		}
+	})
 }

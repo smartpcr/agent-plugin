@@ -76,8 +76,17 @@ func FoldView() views.Definition[List] {
 
 // Config configures the tool.
 type Config struct {
-	// AllowParallel lets more than one item be in_progress.
-	AllowParallel bool `json:"allowParallel,omitempty"`
+	// AllowParallelInProgress lets more than one item be in_progress. It is
+	// required, with no default (tools.md §4, tool.todo).
+	AllowParallelInProgress *bool `json:"allowParallelInProgress"`
+}
+
+// Validate refuses a config without allowParallelInProgress.
+func (c Config) Validate() error {
+	if c.AllowParallelInProgress == nil {
+		return fmt.Errorf("%s: allowParallelInProgress is required", Name)
+	}
+	return nil
 }
 
 // check refuses empty or repeated content, an unknown status and, unless
@@ -149,7 +158,10 @@ func Write(ctx context.Context, sessions Sessions, run tools.Run, todos []Item, 
 	if run.Agent.Session == "" {
 		return "", ErrNoAgent
 	}
-	if err := check(todos, cfg.AllowParallel); err != nil {
+	if err := cfg.Validate(); err != nil {
+		return "", err
+	}
+	if err := check(todos, *cfg.AllowParallelInProgress); err != nil {
 		return "", err
 	}
 	sess, ok := sessions.Get(run.Agent.Session)
@@ -186,6 +198,9 @@ func Read(ctx context.Context, reg *views.Registry, sess session.Session) (List,
 
 // Component is tool.todo: it registers the todos fold and todo_write.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	reg, err := views.Key.Get(ctx)
 	if err != nil {
 		return err
