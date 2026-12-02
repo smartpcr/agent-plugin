@@ -48,24 +48,29 @@ func Register[T any](name string, set *template.Template) View[T] {
 	registry.views[name] = set
 	// The helpers depend only on the request's language, so each language gets
 	// one clone, escaped on its first Execute and reused after that.
-	var byLang sync.Map // language -> *template.Template
+	var byLang struct {
+		mu sync.Mutex
+		m  map[string]*template.Template
+	}
+	byLang.m = map[string]*template.Template{}
 	return View[T]{name: name, render: func(env Req, data T) (SafeHTML, error) {
 		lang := env.Lang
 		if !slices.Contains(Langs, lang) {
 			// T falls back to English for a language the catalogue lacks.
 			lang = DefaultLang
 		}
-		var t *template.Template
-		if v, ok := byLang.Load(lang); ok {
-			t = v.(*template.Template)
-		} else {
+		byLang.mu.Lock()
+		t, ok := byLang.m[lang]
+		if !ok {
 			c, err := set.Clone()
 			if err != nil {
+				byLang.mu.Unlock()
 				return SafeHTML{}, fmt.Errorf("ui: view %q: %w", name, err)
 			}
-			v, _ := byLang.LoadOrStore(lang, c.Funcs(helpers(Req{Lang: lang})))
-			t = v.(*template.Template)
+			t = c.Funcs(helpers(Req{Lang: lang}))
+			byLang.m[lang] = t
 		}
+		byLang.mu.Unlock()
 		if t = t.Lookup(name); t == nil {
 			return SafeHTML{}, fmt.Errorf("ui: view %q: %w", name, ErrNoView)
 		}

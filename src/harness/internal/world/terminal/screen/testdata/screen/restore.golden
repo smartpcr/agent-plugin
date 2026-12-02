@@ -1,0 +1,8 @@
+\e[0;31mred\e[0m plain\r\n
+\e[0;1;44mbold on blue\e[0m\r\n
+a line longer than twenty columns wraps\r\n
+\e[0;93mbr\e[0;7mrev\e[0;93mt\e[0m \e[0;5;38;5;200m\e[4mix\e[0m\r\n
+four\r\n
+five\r\n
+six\r\n
+seven\e[2;6H\e[0;35m\e[?1049h\e[0m\e[1;1H\e[0;32malt page\e[0m\e[2;1H\e[3;1H    \e[0;38;2;1;2;3mrgb\e[0m\e[4;1H\e[5;1H\e[6;1H\e[?2004h\e[2;2H\e[0;36m\e[?25l
