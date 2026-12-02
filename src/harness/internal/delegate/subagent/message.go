@@ -8,6 +8,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 )
 
 // Messaging within a tree (DH-D-SUBAGENT-5, C123). A message is durable once
@@ -143,7 +144,9 @@ func (m *manager) sendLive(ctx context.Context, to session.ID, in agent.InboxMes
 }
 
 // deliver steers a running agent and queues a follow-up for an idle one. A
-// resend is the first receipt, its parked input roused on an idle agent.
+// resend is the first receipt once the inbox is durable (a first send whose
+// flush failed is not acknowledged by its retry until the flush succeeds),
+// its parked input roused on an idle agent.
 func deliver(ag agent.Agent, in agent.InboxMessage) (agent.Receipt, error) {
 	list := agent.ListNextTurn
 	if ag.Status() == agent.StatusRunning {
@@ -154,10 +157,14 @@ func deliver(ag agent.Agent, in agent.InboxMessage) (agent.Receipt, error) {
 	if !errors.As(err, &dup) {
 		return r, err
 	}
+	err = nil
 	if ag.Status() != agent.StatusRunning {
-		if err := rouse(ag); err != nil {
-			return agent.Receipt{}, err
-		}
+		err = rouse(ag)
+	} else if box, ok := agent.InboxOf(ag); ok {
+		err = box.Sync(context.Background())
+	}
+	if err != nil {
+		return agent.Receipt{}, err
 	}
 	return dup.First, nil
 }
@@ -200,6 +207,44 @@ func (m *manager) nameOf(ctx context.Context, creator, child session.ID) string 
 		}
 	}
 	return string(child)
+}
+
+// WaitResult is how a Wait ended: At is the position to pass to the next one.
+type WaitResult struct {
+	TimedOut bool
+	At       event.Seq
+}
+
+// Wait is wait_agent (DH-ADR-SUBAGENT-8): it blocks until input that arrived
+// on caller's own next-step inbox after the position after is pending there.
+// It consumes nothing, and next-turn input, other agents' inboxes and task
+// changes do not end it. ctx's deadline is the timeout; its cancellation, and
+// the caller's disposal, end it with an error.
+func (m *manager) Wait(ctx context.Context, caller agent.Ref, after event.Seq) (WaitResult, error) {
+	ag, err := m.agents.Resolve(caller)
+	if err != nil {
+		return WaitResult{}, errorf(CodeInactive, err, "the waiter %s is not live", caller)
+	}
+	box, ok := agent.InboxOf(ag)
+	if !ok {
+		return WaitResult{}, errorf(CodeBoundary, nil, "%s keeps no inbox", caller)
+	}
+	for {
+		at, pending, next := box.StepInput()
+		if pending && at > after {
+			return WaitResult{At: at}, nil
+		}
+		select {
+		case <-next:
+		case <-agent.Done(ag):
+			return WaitResult{}, errorf(CodeInactive, nil, "the waiter %s was disposed", caller)
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return WaitResult{TimedOut: true, At: max(at, after)}, nil
+			}
+			return WaitResult{}, ctx.Err()
+		}
+	}
 }
 
 func (m *manager) Interrupt(by agent.Ref, target session.ID) error {

@@ -191,6 +191,9 @@ type Runtime interface {
 	// Interrupt cancels the running turn of target, a descendant of the live
 	// agent by; the target keeps its queue.
 	Interrupt(by agent.Ref, target session.ID) error
+	// Wait blocks until input newer than the log position after is pending on
+	// the live caller's own next-step inbox, or ctx's deadline (TimedOut).
+	Wait(ctx context.Context, caller agent.Ref, after event.Seq) (WaitResult, error)
 	// Tree lists the tree that member belongs to: its root first, then every
 	// child in the root's ledger in start order.
 	Tree(ctx context.Context, member session.ID) ([]Member, error)

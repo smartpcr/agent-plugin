@@ -589,6 +589,7 @@ func (a *activation) setup(s Spec) agent.SetupFunc {
 // release then unloads the activation fiber.
 func (a *activation) closeWhenIdle() {
 	defer a.watch.Done()
+	wait := a.m.retry
 	for {
 		_ = agent.WaitIdle(context.Background(), a.h.Agent())
 		n, owing := a.m.owedTo(a.child)
@@ -606,8 +607,22 @@ func (a *activation) closeWhenIdle() {
 		}
 		// Another trigger that began first (Dispose, the owner's teardown) is
 		// what woke the wait; only a run that went idle by itself closes
-		// here. Input that reached the child after the wait keeps it open.
-		begun, retry := a.idleClose()
+		// here. Input that reached the child after the wait keeps it open,
+		// and so does an inbox that cannot be made durable: the release
+		// would discard what it holds, so the close waits and tries again.
+		begun, retry, err := a.idleClose()
+		if err != nil {
+			a.mark("S1", "keep")
+			slog.Warn("subagent: the idle child's inbox is not durable; it stays open", "child", a.child, "in", wait, "err", err)
+			select {
+			case <-time.After(wait):
+			case <-agent.Done(a.h.Agent()):
+			case <-a.m.stopping():
+			}
+			wait = min(2*wait, maxRetry)
+			continue
+		}
+		wait = a.m.retry
 		if retry {
 			continue
 		}
@@ -625,38 +640,51 @@ func (a *activation) closeWhenIdle() {
 // the run (retry), or refused the live path and resumed after it settles.
 // Steering left parked on the idle child (a step limit, a turn that ended
 // before its step boundary) is roused onto next-turn rather than discarded.
-func (a *activation) idleClose() (begun, retry bool) {
+// An inbox whose flush failed is synced first; while that or the rouse fails
+// the release does not begin (err), as it would discard the queued input.
+func (a *activation) idleClose() (begun, retry bool, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.releasing {
-		return false, false
+		return false, false, nil
 	}
 	ag := a.h.Agent()
 	select {
 	case <-agent.Done(ag):
 		a.releasing = true // the loop stopped: nothing will run the input
-		return true, false
+		return true, false, nil
 	default:
+	}
+	box, ok := agent.InboxOf(ag)
+	if ok {
+		if err := box.Sync(context.Background()); err != nil {
+			return false, false, err
+		}
 	}
 	now, cancel := context.WithCancel(context.Background())
 	cancel()
 	if agent.WaitIdle(now, ag) != nil {
-		return false, true
+		return false, true, nil
 	}
-	if box, ok := agent.InboxOf(ag); ok && len(box.Pending(agent.ListNextStep)) > 0 {
-		if n, err := box.Rouse(context.Background()); err == nil && n > 0 {
-			return false, true
+	if ok && len(box.Pending(agent.ListNextStep)) > 0 {
+		if _, err := box.Rouse(context.Background()); err != nil {
+			return false, false, err
 		}
+		return false, true, nil
 	}
 	a.releasing = true
-	return true, false
+	return true, false, nil
 }
 
-// rouse wakes ag with the steering its inbox holds parked (Inbox.Rouse).
+// rouse makes ag's inbox durable (an earlier flush may have failed) and wakes
+// it with the steering it holds parked (Inbox.Rouse).
 func rouse(ag agent.Agent) error {
 	box, ok := agent.InboxOf(ag)
 	if !ok {
 		return nil
+	}
+	if err := box.Sync(context.Background()); err != nil {
+		return err
 	}
 	_, err := box.Rouse(context.Background())
 	return err
