@@ -33,11 +33,17 @@ const terminalHostEnv = "DSH_SCENARIO_TERMINAL_HOST"
 // and exits with bin's code; pid is the terminal host's.
 func startDshOnTerminal(t *testing.T, env []string, bin string, args ...string) *dshHost {
 	t.Helper()
+	return startDshOnTerminalIn(t, "", env, bin, args...)
+}
+
+// startDshOnTerminalIn is startDshOnTerminal with bin run in dir (startDshIn).
+func startDshOnTerminalIn(t *testing.T, dir string, env []string, bin string, args ...string) *dshHost {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return startDsh(t, append(append([]string(nil), env...), terminalHostEnv+"="+bin), self, args...)
+	return startDshIn(t, dir, append(append([]string(nil), env...), terminalHostEnv+"="+bin), self, args...)
 }
 
 // terminalInputEnv names the interactive terminal host's input channel: a file
@@ -54,11 +60,19 @@ const terminalInputEnv = "DSH_SCENARIO_TERMINAL_INPUT"
 // standard output, the result stream, is in the host's Stdout alone.
 func startDshOnInteractiveTerminal(t *testing.T, env []string, bin string, args ...string) (h *dshHost, typeKeys func(keys string)) {
 	t.Helper()
+	return startDshOnInteractiveTerminalIn(t, "", env, bin, args...)
+}
+
+// startDshOnInteractiveTerminalIn is startDshOnInteractiveTerminal with bin run
+// in dir: a scenario whose workspace is a guarded repository runs the binary
+// there, not in this package's directory.
+func startDshOnInteractiveTerminalIn(t *testing.T, dir string, env []string, bin string, args ...string) (h *dshHost, typeKeys func(keys string)) {
+	t.Helper()
 	in := filepath.Join(t.TempDir(), "terminal-input")
 	if err := os.WriteFile(in, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h = startDshOnTerminal(t, append(append([]string(nil), env...), terminalInputEnv+"="+in), bin, args...)
+	h = startDshOnTerminalIn(t, dir, append(append([]string(nil), env...), terminalInputEnv+"="+in), bin, args...)
 	return h, func(keys string) {
 		t.Helper()
 		f, err := os.OpenFile(in, os.O_WRONLY|os.O_APPEND, 0)
