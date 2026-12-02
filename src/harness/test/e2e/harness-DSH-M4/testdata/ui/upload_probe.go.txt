@@ -1,0 +1,133 @@
+//go:build scenario
+
+package web
+
+// The probe of the "Drop and paste upload in Chromium" e2e scenario
+// (test/e2e/harness-DSH-M4, Stage 8.2, TC-28 browser half). The suite overlays
+// this file into internal/testkit/web (go test -overlay; nothing is written
+// into the source tree) to reach the lane's unexported helpers, and asserts on
+// the JSON it writes to UKA_OUT, which it writes even when a wait fails.
+
+import (
+	"bytes"
+	"encoding/json"
+	"image/png"
+	"os"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type ukaE2EObject struct {
+	Digest string `json:"digest"`
+	Links  int    `json:"links"`
+	Kind   string `json:"kind"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Text   string `json:"text"`
+}
+
+type ukaE2EOut struct {
+	Reached []string       `json:"reached"`
+	Chips   []string       `json:"chips"`
+	Refs    []string       `json:"refs"`
+	Pending bool           `json:"pending"`
+	Added   []ukaE2EObject `json:"added"`
+	Wires   Tripwires      `json:"wires"`
+	Quiet   bool           `json:"quiet"`
+	Stopped bool           `json:"stopped"`
+}
+
+func TestE2EUKAUpload(t *testing.T) {
+	var out ukaE2EOut
+	defer func() {
+		b, err := json.Marshal(out)
+		if err == nil {
+			err = os.WriteFile(os.Getenv("UKA_OUT"), b, 0o644)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	dropped, name := os.Getenv("UKA_DROPPED"), os.Getenv("UKA_DROPPED_NAME")
+	r := startLaneWith(t, "    - id: attach\n      name: storage.attachments\n")
+	out.Reached = append(out.Reached, "signed-in")
+	r.open(t)
+	out.Reached = append(out.Reached, "opened")
+	before, _ := r.objects(t)
+	r.waitFor(t, "the upload island", "!!(customElements.get('dsh-upload') && document.querySelector('dsh-upload')?.wired)")
+	out.Reached = append(out.Reached, "island-wired")
+
+	if _, err := scenario.Eval[bool](r.b, `(() => {
+  window.ukaPasted = undefined;
+  const c = document.createElement('canvas');
+  c.width = 6; c.height = 4;
+  const x = c.getContext('2d');
+  x.fillStyle = '#c03'; x.fillRect(0, 0, 6, 4);
+  c.toBlob((b) => {
+    const d = new DataTransfer();
+    d.items.add(new File([b], 'shot.png', { type: 'image/png' }));
+    const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true });
+    window.ukaPasted = !document.querySelector('#composer-text').dispatchEvent(e);
+  }, 'image/png');
+  return true;
+})()`); err != nil {
+		t.Fatalf("paste: %v", err)
+	}
+	r.waitFor(t, "the paste to be taken", "window.ukaPasted === true")
+	out.Reached = append(out.Reached, "pasted")
+	r.waitFor(t, "the pasted chip", "document.querySelectorAll('#composer-attachments li[data-ref]').length === 1")
+
+	q, _ := json.Marshal(dropped)
+	n, _ := json.Marshal(name)
+	if ok, err := scenario.Eval[bool](r.b, `(() => {
+  const d = new DataTransfer();
+  d.items.add(new File([`+string(q)+`], `+string(n)+`, { type: 'text/plain' }));
+  return !document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }));
+})()`); err != nil || !ok {
+		t.Fatalf("the drop was not taken (%v)", err)
+	}
+	out.Reached = append(out.Reached, "dropped")
+	r.waitFor(t, "both chips", "document.querySelectorAll('#composer-attachments li[data-ref]').length === 2 && !document.querySelector('#composer-send').disabled")
+	out.Reached = append(out.Reached, "chips")
+
+	s, err := scenario.Eval[string](r.b, `JSON.stringify((() => {
+  const ul = document.querySelector('#composer-attachments');
+  const li = [...ul.querySelectorAll('li[data-ref]')];
+  return { chips: li.map((x) => x.textContent.trim()), refs: li.map((x) => x.dataset.ref), pending: !ul.hidden && !document.querySelector('#composer-send').disabled };
+})())`)
+	if err != nil {
+		t.Fatalf("read the chips: %v", err)
+	}
+	var page struct {
+		Chips   []string `json:"chips"`
+		Refs    []string `json:"refs"`
+		Pending bool     `json:"pending"`
+	}
+	if err := json.Unmarshal([]byte(s), &page); err != nil {
+		t.Fatalf("decode the chips: %v", err)
+	}
+	out.Chips, out.Refs, out.Pending = page.Chips, page.Refs, page.Pending
+
+	after, links := r.objects(t)
+	for d, p := range after {
+		if _, ok := before[d]; ok {
+			continue
+		}
+		o := ukaE2EObject{Digest: d, Links: links[d], Kind: "other"}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := png.DecodeConfig(bytes.NewReader(data)); err == nil {
+			o.Kind, o.Width, o.Height = "png", cfg.Width, cfg.Height
+		} else {
+			o.Kind, o.Text = "text", string(data)
+		}
+		out.Added = append(out.Added, o)
+	}
+	out.Reached = append(out.Reached, "stored")
+	out.Wires = r.in.Stop()
+	out.Quiet = out.Wires.Empty()
+	out.Stopped = true
+}
