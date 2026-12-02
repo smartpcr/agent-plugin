@@ -115,8 +115,11 @@ func testCloseBetweenReserveAndLaunch(t *testing.T) {
 	t.Cleanup(func() {
 		// Close waits on every reserved job, and only launch releases a
 		// reservation: an assertion that ends the test before the launch
-		// below would leave Close, and this goroutine, blocked for good.
+		// below would leave Close, and this goroutine, blocked for good. The
+		// job's context is cancelled here too, so a Close that never stopped
+		// it cannot leave its Run waiting on a live context.
 		if !launched {
+			j.cancel(errors.New("test ended before launch"))
 			if err := e.reg.launch(ctx, a, j); err != nil {
 				t.Errorf("releasing the reserved job: %v", err)
 			}
