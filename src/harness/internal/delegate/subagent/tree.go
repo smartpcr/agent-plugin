@@ -33,7 +33,8 @@ func WithConfig(c Config) Option { return func(m *manager) { m.cfg = c.withDefau
 const maxLineage = 64
 
 // treeKey names a tree: its root session, or for a creator that is no agent
-// the owner standing in for one.
+// the owner standing in for one. An owner-keyed tree lives as long as its
+// owner (treeLocked).
 type treeKey struct {
 	root  session.ID
 	owner *cordis.Context
@@ -134,13 +135,32 @@ func foldWorkdir(ctx context.Context, r session.ReadSession) (workdir.WorkingDir
 }
 
 // tree is the tree of key, created on first use; the caller holds m.mu.
+//
+// A tree keyed by an owner (a creator that is no agent) has no ledger, so
+// its counters, MaxStartsPerTree's included, last for the owner's lifetime
+// only: the entry is released once that lifetime ends, and a later owner
+// starts a fresh tree. Runs still active keep their own pointer to the
+// released tree and settle against it. An owner already ended when its tree
+// is created releases it at once; its start is refused inactive anyway.
 func (m *manager) treeLocked(k treeKey) *tree {
 	t, ok := m.trees[k]
 	if !ok {
 		t = &tree{}
 		m.trees[k] = t
+		if k.owner != nil {
+			context.AfterFunc(k.owner.Lifetime(), func() { m.releaseTree(k, t) })
+		}
 	}
 	return t
+}
+
+// releaseTree drops the entry of key k if it is still t.
+func (m *manager) releaseTree(k treeKey, t *tree) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.trees[k] == t {
+		delete(m.trees, k)
+	}
 }
 
 // seed feeds t from root's ledger once: its start count, and an interrupted
