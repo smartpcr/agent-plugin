@@ -1,0 +1,26 @@
+# Stage 2.1 (S3) wait conversions: one row per replaced time.Sleep wait.
+# Columns (tab-separated): file  kind  old  new  base snippet  head snippet
+# kind: deadline -- a polled deadline; the new bound must be >= the old one.
+#       sleep    -- a fixed or unbounded sleep replaced by a signal or poll; new >= old.
+#       window   -- a negative window ("nothing happens for d"); new == old.
+#       expr     -- the same delay expression, now waited on virtual time.
+# The base snippet must be in the file on the stage base commit, the head
+# snippet in the file on HEAD.
+src/go/loader/provenance_test.go	deadline	10s	10s	deadline := time.Now().Add(10 * time.Second)	deadline := time.After(10 * time.Second)
+src/harness/internal/boot/builtin/storage_test.go	deadline	30s	30s	deadline := time.Now().Add(30 * time.Second)	context.WithTimeout(t.Context(), 30*time.Second)
+src/harness/internal/boot/builtin/storage_test.go	deadline	10s	10s	for deadline := time.Now().Add(10 * time.Second); total() == 0;	case <-time.After(10 * time.Second):
+src/harness/internal/boot/builtin/storage_test.go	window	500ms	500ms	time.Sleep(500 * time.Millisecond)	case <-time.After(500 * time.Millisecond):
+src/harness/internal/boot/builtin/storage_test.go	deadline	10s	10s	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {	gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+src/harness/internal/boot/release_instructions_test.go	sleep	2s	60s	time.Sleep(2 * time.Second)	case <-time.After(60 * time.Second):
+src/harness/internal/boot/release_standing_test.go	deadline	30s	30s	deadline := time.Now().Add(30 * time.Second)	context.WithTimeout(context.Background(), 30*time.Second)
+src/harness/internal/delegate/jobs/tools/tools_test.go	sleep	20ms	5s	time.Sleep(20 * time.Millisecond)	case <-time.After(5 * time.Second):
+src/harness/internal/session/logonly_test.go	deadline	10s	10s	deadline := time.Now().Add(10 * time.Second)	context.WithTimeout(bg, 10*time.Second)
+src/harness/internal/tools/endpoint/endpoint_test.go	deadline	2s	2s	time.Now().Add(2 * time.Second)	deadline := time.After(2 * time.Second)
+src/harness/internal/tools/endpoint/endpoint_test.go	window	30ms	30ms	time.Sleep(30 * time.Millisecond)	case <-time.After(30 * time.Millisecond):
+src/harness/internal/tools/endpoint/endpoint_test.go	window	40ms	40ms	time.Sleep(40 * time.Millisecond)	case <-time.After(40 * time.Millisecond):
+src/harness/internal/world/shellexec/tools/tools_test.go	window	50ms	50ms	time.Sleep(50 * time.Millisecond)	case <-time.After(50 * time.Millisecond):
+src/harness/internal/delegate/jobs/local/notice_test.go	window	20ms	20ms	time.Sleep(20 * time.Millisecond)	clock.Advance(20 * time.Millisecond)
+src/harness/internal/delegate/jobs/local/notice_test.go	deadline	5s	5s	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {	eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/local_test.go	deadline	5s	5s	deadline := time.Now().Add(5 * time.Second)	eventually(5*time.Second, func() bool {
+src/harness/internal/delegate/jobs/local/journal_test.go	sleep	1ms	5s	time.Sleep(time.Millisecond)	eventually(5*time.Second, func() bool {
+src/harness/internal/util/search/readahead_test.go	expr	-	-	time.Sleep(s.delay(name))	<-time.After(s.delay(name))
