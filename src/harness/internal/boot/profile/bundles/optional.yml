@@ -204,3 +204,11 @@
   reason: >-
     Time and zone of each step (Stage 2.7, plan 25.1); a layer adds it to a
     preset; the terminal location stays off (M4-C-10).
+# The session mention contributor (DH-D-CONTEXT-4, C102) reads a cited session
+# through session/query as the citing principal may see it; it waits on a
+# reviewed principal policy before the shipped presets carry it.
+- name: context.sessionref
+  owner: A14
+  reason: >-
+    Snapshots of dsh-session:<id> mentions (Stage 2.7, plan 25.2); a layer adds
+    it to a preset; only the local owner may cite a session until reviewed.

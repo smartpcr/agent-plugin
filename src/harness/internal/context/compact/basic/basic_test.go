@@ -3,6 +3,7 @@ package basic_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"path/filepath"
 	"slices"
@@ -579,5 +580,59 @@ func TestBackoffResetsWhenTheRouteChanges(t *testing.T) {
 	capture(route)
 	if st := state(); st.Backoff(route, 7300, 3) || st.Failures != 0 {
 		t.Fatalf("after changing away and back %+v, want no backoff", st)
+	}
+}
+
+// down is a summariser whose model is unreachable.
+type down struct{}
+
+func (down) Summarize(context.Context, session.Request) (basic.Reply, error) {
+	return basic.Reply{}, errors.New("model unreachable")
+}
+
+// endRefused is a session whose store refuses compaction/end.
+type endRefused struct{ session.Session }
+
+func (s endRefused) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
+	if d.Type() == compact.EndType.Name() {
+		return event.Receipt{}, errors.New("disk full")
+	}
+	return s.Session.Append(ctx, d)
+}
+
+// 25.3 (§7): a failed compaction whose close cannot be stored reports both
+// failures, not only the first, and leaves its bracket open; the next Consider
+// closes it as interrupted.
+func TestUnstoredCloseIsReported(t *testing.T) {
+	r := newRig(t, memstore.New(), fakemodel.Reply(bigAnswer))
+	r.turn(bigPrompt)
+	eng := func(s session.Session, cfg compact.Config) *basic.Engine {
+		return must(basic.New(basic.Options{
+			Config: cfg, Sessions: func(agent.Ref) (session.Session, error) { return s, nil },
+			Window: testWindow, Model: down{}, Count: runes,
+			CountHeader: func(surface.RequestHeader) int { return 0 },
+			Views:       views.New(),
+		}))
+	}
+	ref := agent.Ref{Session: session.ID(sessID), Incarnation: 1}
+	trig := func(k request.TriggerKind) request.Trigger {
+		return request.Trigger{Kind: k, Turn: 2, Step: 1, Selection: agent.ModelSelection{Route: route}}
+	}
+	_, err := eng(endRefused{r.sess}, compact.Default()).Consider(bg, ref, trig(request.TriggerManual))
+	if err == nil || !strings.Contains(err.Error(), "model unreachable") || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("Consider = %v; want the summary failure and the unstored close", err)
+	}
+	st := views.Refold(compact.StateView(), r.sess.Header(), must(r.sess.Read(bg, 0, 0)))
+	if st.Open == "" || r.count(compact.EndType.Name()) != 0 {
+		t.Fatalf("compaction.state = %+v; want the bracket left open", st)
+	}
+	off := compact.Default()
+	off.Auto = false
+	if res, err := eng(r.sess, off).Consider(bg, ref, trig(request.TriggerPressure)); res != nil || err != nil {
+		t.Fatalf("Consider = %+v, %v", res, err)
+	}
+	st = views.Refold(compact.StateView(), r.sess.Header(), must(r.sess.Read(bg, 0, 0)))
+	if st.Open != "" || st.Failures != 0 || r.count(compact.EndType.Name()) != 1 {
+		t.Fatalf("compaction.state = %+v after resume; want one interrupted close", st)
 	}
 }

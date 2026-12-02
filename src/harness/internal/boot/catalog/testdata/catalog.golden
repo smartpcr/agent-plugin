@@ -9,6 +9,7 @@ cli.headless              A24   headless.Config           human.interactions,hum
 compact.basic             A14   builtin.CompactConfig     -                                                -     all
 context.clock             A14   builtin.ClockConfig       -                                                -     all
 context.instructions      A14   instructions.Config       context.request                                  -     all
+context.sessionref        A14   sessionref.Config         -                                                -     all
 dirbrowse.local           A18   dirbrowse.Config          dirbrowse                                        -     all
 fs.changes                A08   changes.Config            fs.changes                                       -     all
 fs.local                  A08   local.Options             fs                                               -     all

@@ -211,8 +211,12 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 			outcome = compact.OutcomeChanged
 		}
 		// The end is appended detached from ctx so that a cancelled turn still
-		// closes the compaction it opened.
-		_, _ = sess.Append(context.WithoutCancel(ctx), must(compact.EndType.Draft(compact.End{ID: id, Outcome: outcome, Failure: err.Error()})))
+		// closes the compaction it opened. A close that cannot be stored is
+		// returned with the failure: the bracket stays open, and the next
+		// Consider closes it as interrupted.
+		if _, aerr := sess.Append(context.WithoutCancel(ctx), must(compact.EndType.Draft(compact.End{ID: id, Outcome: outcome, Failure: err.Error()}))); aerr != nil {
+			return nil, errors.Join(err, fmt.Errorf("compact: closing %s: %w", id, aerr))
+		}
 		return nil, err
 	}
 	return res, nil

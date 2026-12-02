@@ -16,14 +16,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir"
@@ -124,21 +128,17 @@ var contextInstructions = cordis.Define(InstructionsName, func(ctx *cordis.Conte
 // (DH-D-CONTEXT-5, C103).
 const CompactName = "compact.basic"
 
-// CompactConfig is compact.basic's config: compact.Config, where an empty
-// config ({} in a layer) is compact.Default.
+// CompactConfig is compact.basic's config: compact.Config, decoded over
+// compact.Default, so an omitted field keeps its default and an explicit zero
+// ("auto": false, "pruneChars": 0) is kept as written.
 type CompactConfig struct {
 	compact.Config
 }
 
-func (c CompactConfig) resolved() compact.Config {
-	if c.Config == (compact.Config{}) {
-		return compact.Default()
-	}
-	return c.Config
-}
+func defaultCompactConfig() CompactConfig { return CompactConfig{compact.Default()} }
 
-// Validate validates the resolved config.
-func (c CompactConfig) Validate() error { return c.resolved().Validate() }
+// Validate validates the config.
+func (c CompactConfig) Validate() error { return c.Config.Validate() }
 
 // compactBasic is compact.basic: mounted beside context.instructions in an
 // agent preset, it installs basic.Engine as the compaction check of the
@@ -149,7 +149,7 @@ func (c CompactConfig) Validate() error { return c.resolved().Validate() }
 // the llm runtime. Where the host has a command registry (human.command), /compact
 // is registered in the revision's scope. Its config is CompactConfig.
 var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c CompactConfig) error {
-	cfg := c.resolved()
+	cfg := c.Config
 	pipe, err := request.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -190,7 +190,7 @@ var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c Compac
 	}
 	_, err = cmds.Register(ctx, cmd)
 	return err
-}, cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name(), views.Key.Name()))
+}, cordis.WithDefaults(defaultCompactConfig), cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name(), views.Key.Name()))
 
 // liveSessions is the live session of an agent in the registry.
 func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
@@ -264,21 +264,16 @@ func selectedEntry(cat *llm.Catalogue, sel agent.ModelSelection) (llm.Entry, boo
 // C101).
 const ClockName = "context.clock"
 
-// ClockConfig is context.clock's config: clock.Config, where an empty config
-// ({} in a layer) is clock.Default.
+// ClockConfig is context.clock's config: clock.Config, decoded over
+// clock.Default, so an omitted field keeps its default.
 type ClockConfig struct {
 	clock.Config
 }
 
-func (c ClockConfig) resolved() clock.Config {
-	if c.TimeZone == "" && c.RefreshInterval == 0 && c.MaxZonesPerTurn == 0 {
-		return clock.Default()
-	}
-	return c.Config
-}
+func defaultClockConfig() ClockConfig { return ClockConfig{clock.Default()} }
 
-// Validate validates the resolved config.
-func (c ClockConfig) Validate() error { return c.resolved().Validate() }
+// Validate validates the config.
+func (c ClockConfig) Validate() error { return c.Config.Validate() }
 
 // contextClock is context.clock: it registers clock.Contributor on the
 // revision's request pipeline, so each step carries the time and the user's
@@ -286,7 +281,7 @@ func (c ClockConfig) Validate() error { return c.resolved().Validate() }
 // location is a separate contributor and stays off (M4-C-10). Its config is
 // ClockConfig.
 var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockConfig) error {
-	cfg := c.resolved()
+	cfg := c.Config
 	pipe, err := request.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -297,7 +292,7 @@ var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockCon
 	}
 	_, err = pipe.Register(ctx, clock.Contributor{Config: cfg, Now: now})
 	return err
-}, cordis.WithInject(request.Key.Name()))
+}, cordis.WithDefaults(defaultClockConfig), cordis.WithInject(request.Key.Name()))
 
 // userHomes fills the user-global chain's homes the config leaves empty
 // (context-compaction-skill.md sec. 6.2): HarnessHome is the launch's home
@@ -339,6 +334,54 @@ func Context() []catalog.Item {
 	return []catalog.Item{
 		{Name: InstructionsName, Component: contextInstructions, Config: reflect.TypeFor[instructions.Config](), Provides: []string{request.Key.Name()}},
 		{Name: ClockName, Component: contextClock, Config: reflect.TypeFor[ClockConfig]()},
+		{Name: SessionRefName, Component: contextSessionRef, Config: reflect.TypeFor[sessionref.Config]()},
+	}
+}
+
+// SessionRefName is the catalogue name of the session mention contributor
+// (DH-D-CONTEXT-4, C102).
+const SessionRefName = "context.sessionref"
+
+// contextSessionRef is context.sessionref: it registers sessionref.Contributor
+// on the revision's request pipeline over the host's session store, so a
+// `dsh-session:<id>` mention brings that session's snapshot. A capture reads
+// the store through session/query as the citing principal may see it
+// (sessionref.LocalOwner: the local owner sees what the session list shows;
+// every other principal is refused), with the workspace registry of the
+// store's database or the home database deciding hidden sessions. With neither
+// a mention fails closed.
+var contextSessionRef = cordis.Define(SessionRefName, func(ctx *cordis.Context, cfg sessionref.Config) error {
+	pipe, err := request.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	src := sessionref.QuerySource{Query: storeQuery(ctx), Callers: sessionref.LocalOwner}
+	_, err = pipe.Register(ctx, sessionref.Contributor{Config: cfg, Source: src})
+	return err
+}, cordis.WithDefaults(sessionref.Default), cordis.WithInject(request.Key.Name()))
+
+// storeQuery is the session query service over the store and workspace
+// registry in force at ctx, opened on each call.
+func storeQuery(ctx *cordis.Context) func(context.Context) (*query.Service, error) {
+	return func(c context.Context) (*query.Service, error) {
+		st, ok := session.StoreKey.Lookup(ctx)
+		if !ok || st == nil {
+			return nil, fmt.Errorf("%s: no session store is mounted", SessionRefName)
+		}
+		db, _ := st.(kv.DB)
+		if db == nil {
+			if d, ok := kv.DBKey.Lookup(ctx); ok {
+				db = d
+			}
+		}
+		if db == nil {
+			return nil, fmt.Errorf("%s: no workspace registry: hidden sessions cannot be told", SessionRefName)
+		}
+		reg, err := workspace.Open(c, db)
+		if err != nil {
+			return nil, err
+		}
+		return query.New(st, query.WithWorkspaces(reg)), nil
 	}
 }
 
