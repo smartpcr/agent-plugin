@@ -380,6 +380,10 @@ func (s *sbwState) theWSLLane() error {
 		if err != nil || !strings.HasPrefix(string(out), "bubblewrap ") {
 			return fmt.Errorf("preflight `bwrap --version` failed: %v: %q", err, out)
 		}
+		out, err = exec.CommandContext(ctx, "curl", "--version").CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(out), "curl ") {
+			return fmt.Errorf("preflight `curl --version` failed: %v: %q", err, out)
+		}
 		return nil
 	case "windows":
 		if out, err := sbwWSL(60*time.Second, "uname", "-s"); err != nil || strings.TrimSpace(out) != "Linux" {
@@ -387,6 +391,9 @@ func (s *sbwState) theWSLLane() error {
 		}
 		if out, err := sbwWSL(30*time.Second, "bwrap", "--version"); err != nil || !strings.HasPrefix(out, "bubblewrap ") {
 			return fmt.Errorf("preflight `bwrap --version` failed on the wsl.sh lane: %v: %q", err, out)
+		}
+		if out, err := sbwWSL(30*time.Second, "curl", "--version"); err != nil || !strings.HasPrefix(out, "curl ") {
+			return fmt.Errorf("preflight `curl --version` failed on the wsl.sh lane: %v: %q", err, out)
 		}
 		s.remote = true
 		return nil
@@ -782,6 +789,13 @@ func (s *sbwState) curlFailed() error {
 	}
 	if code == 0 {
 		return errors.New("curl reached http://1.1.1.1 from inside the sandbox; the network was not denied")
+	}
+	// Only connection failures prove the network was denied: 6 couldn't resolve,
+	// 7 couldn't connect, 28 timed out. Anything else (127 missing, 3 bad URL, ...)
+	// is not evidence.
+	if code != 6 && code != 7 && code != 28 {
+		r, _ := s.result()
+		return fmt.Errorf("curl exited %d inside the sandbox, which is not a connection failure (want 6, 7 or 28); no evidence the network was denied\nstderr:\n%s", code, r.Stderr.Tail)
 	}
 	return nil
 }
