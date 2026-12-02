@@ -44,8 +44,8 @@ type StepNotice struct {
 // FrameKind is the place of a StreamFrame in its attempt.
 type FrameKind string
 
-// The frame kinds: one Start, a Chunk per provider text or reasoning delta,
-// one End.
+// The frame kinds: one Start, a Chunk per provider text, reasoning or
+// tool-call argument delta, one End.
 const (
 	FrameStart FrameKind = "start"
 	FrameChunk FrameKind = "chunk"
@@ -55,7 +55,10 @@ const (
 // StreamFrame is the live, observe-only view of one model attempt as it streams
 // (C65, the frame part of DH-D-AGENT-1). The driver sends Start before the
 // attempt's first delta, one Chunk per text or reasoning delta (Text or
-// Reasoning holds it; tool-call deltas send none), and one End that always
+// Reasoning holds it) and per tool-call delta once the call's id is known
+// (Call names it, Tool is its name once known and Args the argument text the
+// delta adds, for the preparing row of ui-conversation.md sec. 6.2), and one
+// End that always
 // closes the attempt's frames. End follows the attempt's settlement into the
 // log when that append succeeds, but it is also sent when the attempt fails to
 // settle (the stream produced no record, or the append failed), so End alone
@@ -72,6 +75,8 @@ type StreamFrame struct {
 	Kind            FrameKind
 	Seq             int
 	Text, Reasoning string
+	Call, Tool      string
+	Args            string
 }
 
 // The lifecycle events. Created is ordered (Emit); the rest are observe-only

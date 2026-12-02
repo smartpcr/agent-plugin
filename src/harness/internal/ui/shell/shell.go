@@ -764,6 +764,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := routes.Scripts(ctx, PageScripts()...); err != nil {
 		return err
 	}
+	if err := s.AddIsland(ctx, UploadIsland()); err != nil {
+		return err
+	}
 	for _, r := range landmarks {
 		if err := s.Declare(ctx, r); err != nil {
 			return err

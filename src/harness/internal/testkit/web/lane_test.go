@@ -71,9 +71,17 @@ type laneRun struct {
 	b     *scenario.Browser
 	proxy *laneProxy
 	work  string
+	home  string
 }
 
 func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
+	t.Helper()
+	return startLaneWith(t, "", replies...)
+}
+
+// startLaneWith is startLane with insert, more "    - id: …" entries of the
+// layer's insert list, mounted beside the lane's own items.
+func startLaneWith(t *testing.T, insert string, replies ...vocab.Message) *laneRun {
 	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
@@ -97,7 +105,7 @@ func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
 		"    - id: wd\n      name: session.testkit-workdir\n      config:\n        root: " + strconv.Quote(wd) + "\n" +
 		"    - id: sandbox.policy\n      name: sandbox.policy\n      config:\n        defaultMode: workspace-write\n" +
 		"    - id: fs.ops\n      name: fs.ops\n    - id: fs.tools\n      name: fs.tools\n" +
-		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n" +
+		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n" + insert +
 		"- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
 	if err := os.WriteFile(layer, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -109,7 +117,7 @@ func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
 		Layers: []string{layer},
 		Env:    []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
 	})
-	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd}
+	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root}
 	// Stop (idempotent) before the proxy closes: the browser must not see the
 	// proxy go away under its open streams.
 	t.Cleanup(func() { in.Stop() })

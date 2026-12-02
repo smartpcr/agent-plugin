@@ -244,6 +244,7 @@ func newEnvWith(t *testing.T, o envOptions) *env {
 		Interactions: extra.Interactions,
 		Grants:       extra.Grants,
 		Log:          extra.Log,
+		Menus:        extra.Menus,
 	}
 	stores := access.Stores{Sessions: query.New(st, query.WithWorkspaces(e.reg)), Workspaces: e.reg}
 	var origin string

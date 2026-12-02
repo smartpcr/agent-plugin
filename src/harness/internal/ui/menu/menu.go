@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch"
 )
 
 // Item is one menu row: a link (Href) or a request (Do), or, with Separator,
@@ -220,36 +221,28 @@ func (p PickList) Validate() error {
 	return p.Choose.Validate()
 }
 
-// Filter is the options whose label (as rendered for rq) or value contains
-// every rune of query in order, case-folded: the subsequence match of the
-// widget table. It keeps at most limit (0: all) and reports how many matched.
+// Filter is the options whose label (as rendered for rq) or value matches
+// query by the one pick-list rule of DH-D-UTIL-12 (util/textsearch), best
+// match first. It keeps at most limit (0: all) and reports how many matched.
 func Filter(rq ui.Req, query string, opts []Option, limit int) ([]Option, int) {
-	q := []rune(strings.ToLower(strings.TrimSpace(query)))
-	var out []Option
-	n := 0
-	for _, o := range opts {
+	keys := make([]textsearch.Keys, len(opts))
+	for i, o := range opts {
 		label := o.Label.Value()
 		if o.Label.IsMsg() {
 			label = rq.T(o.Label.Key(), o.Label.Args()...)
 		}
-		if subsequence(q, strings.ToLower(label)) || subsequence(q, strings.ToLower(o.Value)) {
-			n++
-			if limit <= 0 || len(out) < limit {
-				out = append(out, o)
-			}
-		}
+		keys[i] = textsearch.Keys{Fuzzy: []string{label, o.Value}}
+	}
+	hits := textsearch.New(keys).Search(query)
+	n := len(hits)
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	var out []Option
+	for _, i := range hits {
+		out = append(out, opts[i])
 	}
 	return out, n
-}
-
-func subsequence(q []rune, s string) bool {
-	i := 0
-	for _, c := range s {
-		if i < len(q) && c == q[i] {
-			i++
-		}
-	}
-	return i == len(q)
 }
 
 // local reports whether href is a path of this origin: it starts with one
@@ -285,13 +278,104 @@ var files embed.FS
 
 var set = template.Must(kit.Template("menu").ParseFS(files, "templates/*.tmpl"))
 
+// Context is a context menu's fragment (DH-D-UIKIT-7), which k-context places
+// at the pointer: a Registry's rows for one target and, when a contribution was
+// left out, a last, disabled row naming it. A menu with no row says so.
+type Context struct {
+	ID      string
+	Label   kit.Text
+	Items   []Item
+	Omitted []string
+}
+
+// OmittedID is the id of the row naming the contributions left out.
+func (c Context) OmittedID() string { return c.ID + "-omitted" }
+
+// OmittedText names the contributions left out.
+func (c Context) OmittedText() kit.Text {
+	return kit.Msg(msg.KitUnavailable, strings.Join(c.Omitted, ", "))
+}
+
+// NoneText is the row of a menu with nothing to offer.
+func (Context) NoneText() kit.Text { return kit.Msg(msg.KitNoActions) }
+
+// NoneID is the id of that row.
+func (c Context) NoneID() string { return c.ID + "-none" }
+
+// Validate refuses a context menu without an id or a label, a bad item and a
+// repeated id.
+func (c Context) Validate() error {
+	if err := validID("context menu", c.ID); err != nil {
+		return err
+	}
+	if c.Label.IsZero() {
+		return invalid("context menu", "%s needs a label", c.ID)
+	}
+	if err := c.Label.Validate(); err != nil {
+		return err
+	}
+	ids := []string{c.ID, c.OmittedID(), c.NoneID()}
+	for _, it := range c.Items {
+		if err := it.validate(); err != nil {
+			return err
+		}
+		if !it.Separator {
+			ids = append(ids, it.ID)
+			if it.Blocked() {
+				ids = append(ids, it.ReasonID())
+			}
+		}
+	}
+	return unique("context menu", ids)
+}
+
+// More is a context-menu target's visible "more actions" link (DH-D-UIKIT-7):
+// Menu is the target's menu address, which k-context opens as a menu and
+// which, without the module, is followed as a link. Name names the target.
+type More struct {
+	ID, Menu, Name string
+}
+
+// Text is the link's accessible name, which includes the target.
+func (m More) Text() kit.Text { return kit.Msg(msg.KitMoreFor, m.Name) }
+
+// Short is its visible label.
+func (More) Short() kit.Text { return kit.Msg(msg.KitMoreActions) }
+
+// Validate refuses a link without an id or a name, or to another origin.
+func (m More) Validate() error {
+	if err := validID("more actions", m.ID); err != nil {
+		return err
+	}
+	if m.Name == "" || !local(m.Menu) {
+		return invalid("more actions", "%s needs a name and a menu address of this origin", m.ID)
+	}
+	return nil
+}
+
+// ContextHost is the page's one k-context element, hidden until a menu opens;
+// it holds the notice shown when a menu cannot be had.
+type ContextHost struct{}
+
+// FailedText is that notice.
+func (ContextHost) FailedText() kit.Text { return kit.Msg(msg.KitMenuFailed) }
+
+// Validate accepts the host.
+func (ContextHost) Validate() error { return nil }
+
 // Views are the registered views of the composite widgets.
 var Views = struct {
-	Menu     ui.View[Menu]
-	Tabs     ui.View[Tabs]
-	PickList ui.View[PickList]
+	Menu        ui.View[Menu]
+	Context     ui.View[Context]
+	More        ui.View[More]
+	ContextHost ui.View[ContextHost]
+	Tabs        ui.View[Tabs]
+	PickList    ui.View[PickList]
 }{
-	Menu:     ui.Register[Menu]("menu/menu", set),
-	Tabs:     ui.Register[Tabs]("menu/tabs", set),
-	PickList: ui.Register[PickList]("menu/picklist", set),
+	Menu:        ui.Register[Menu]("menu/menu", set),
+	Context:     ui.Register[Context]("menu/context", set),
+	More:        ui.Register[More]("menu/more", set),
+	ContextHost: ui.Register[ContextHost]("menu/contexthost", set),
+	Tabs:        ui.Register[Tabs]("menu/tabs", set),
+	PickList:    ui.Register[PickList]("menu/picklist", set),
 }

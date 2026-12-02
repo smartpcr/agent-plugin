@@ -302,7 +302,8 @@ func (d *Driver) retryWait(ss *stepState, turn, n, attempt int, after time.Durat
 }
 
 // frames sends the agent.StreamFrames of one attempt: its Start at once, then
-// a Chunk per text or reasoning delta and its End, with Seq counting from 0.
+// a Chunk per text, reasoning or tool-call delta and its End, with Seq
+// counting from 0.
 // They go to the observers only, never to the log.
 func (d *Driver) frames(turn, step, attempt int) *frameSender {
 	f := &frameSender{d: d, base: agent.StreamFrame{Session: d.o.Agent.Ref().Session, Turn: turn, Step: step, Attempt: attempt}}
@@ -314,6 +315,9 @@ type frameSender struct {
 	d    *Driver
 	base agent.StreamFrame
 	seq  int
+	// calls is each tool-call block's id and name, by block index: a
+	// provider names them on the block's first delta only.
+	calls map[int][2]string
 }
 
 func (f *frameSender) chunk(c vocab.Chunk) {
@@ -322,6 +326,21 @@ func (f *frameSender) chunk(c vocab.Chunk) {
 		f.send(agent.StreamFrame{Kind: agent.FrameChunk, Text: c.Text})
 	case vocab.ReasoningDelta:
 		f.send(agent.StreamFrame{Kind: agent.FrameChunk, Reasoning: c.Text})
+	case vocab.ToolCallDelta:
+		if f.calls == nil {
+			f.calls = map[int][2]string{}
+		}
+		k := f.calls[c.Index]
+		if c.ID != "" {
+			k[0] = c.ID
+		}
+		if c.Name != "" {
+			k[1] = c.Name
+		}
+		f.calls[c.Index] = k
+		if k[0] != "" {
+			f.send(agent.StreamFrame{Kind: agent.FrameChunk, Call: k[0], Tool: k[1], Args: c.ArgsDelta})
+		}
 	}
 }
 

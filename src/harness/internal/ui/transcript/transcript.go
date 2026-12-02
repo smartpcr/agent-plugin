@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
 
 // Role is what a matched event does to its node.
@@ -80,6 +81,11 @@ type NodeDef struct {
 	View func(s State, env ui.Req) Node
 	// Body is an optional lazy body of one part of the node.
 	Body func(s State, part string, env ui.Req) (ui.SafeHTML, error)
+	// Preparing, when set, draws a tool call the in-flight attempt is still
+	// streaming in the live tail (the preparing row, ui-conversation.md sec.
+	// 6.2): its name and the argument fields complete so far. The tail uses
+	// the definition of the least kind name that has one.
+	Preparing func(c live.Call, env ui.Req) (ui.SafeHTML, error)
 }
 
 // Errors of Register.
@@ -121,6 +127,20 @@ func (r *registry) define(d NodeDef) (func(), error) {
 			r.byType[t] = slices.DeleteFunc(r.byType[t], func(k string) bool { return k == d.Kind })
 		}
 	}, nil
+}
+
+// preparing is the Preparing hook of the least kind name that has one, or nil.
+func (r *registry) preparing() func(live.Call, ui.Req) (ui.SafeHTML, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var kind string
+	var f func(live.Call, ui.Req) (ui.SafeHTML, error)
+	for k, d := range r.kinds {
+		if d.Preparing != nil && (f == nil || k < kind) {
+			kind, f = k, d.Preparing
+		}
+	}
+	return f
 }
 
 func (r *registry) def(kind string) (NodeDef, bool) {

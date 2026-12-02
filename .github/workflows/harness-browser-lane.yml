@@ -61,6 +61,8 @@ jobs:
           go -C src/harness test -tags scenario -count=1 -json -artifacts -outputdir "$PWD/artifacts/browser-lane" -run '^TestLane' ./internal/testkit/web/... | tee artifacts/browser-lane/lane.json
           grep -q '"Action":"pass","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json
           if grep -E '"Action":"(skip|fail)","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json; then exit 1; fi
+      - name: DH-S-40 drop and paste upload
+        run: grep -q '"Action":"pass","Package":"[^"]*","Test":"TestLaneDropAndPasteUpload"' artifacts/browser-lane/lane.json
       - name: The control builds of TC-19s fail the lane
         env:
           LANE_CONTROLS: lanecontrol_drop_event lanecontrol_script_error lanecontrol_unused_recording
@@ -112,6 +114,8 @@ jobs:
           go -C src/harness test -tags scenario -count=1 -json -artifacts -outputdir "$PWD/artifacts/browser-lane" -run '^TestLane' ./internal/testkit/web/... | tee artifacts/browser-lane/lane.json
           grep -q '"Action":"pass","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json
           if grep -E '"Action":"(skip|fail)","Package":"[^"]*","Test":"TestLane' artifacts/browser-lane/lane.json; then exit 1; fi
+      - name: DH-S-40 drop and paste upload
+        run: grep -q '"Action":"pass","Package":"[^"]*","Test":"TestLaneDropAndPasteUpload"' artifacts/browser-lane/lane.json
       - name: The control builds of TC-19s fail the lane
         env:
           LANE_CONTROLS: lanecontrol_drop_event lanecontrol_script_error lanecontrol_unused_recording

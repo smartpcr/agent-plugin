@@ -24,6 +24,16 @@ func sessionMenu() menu.Menu {
 	}}
 }
 
+// fileMenu is the context menu a Registry resolved for a file, one
+// contribution of which was left out.
+func fileMenu() menu.Context {
+	return menu.Context{ID: "file-menu", Label: kit.Verbatim("a.go"), Items: []menu.Item{
+		{ID: "open", Label: kit.Verbatim("Open"), Href: "/w/files/a.go"},
+		{Separator: true},
+		{ID: "stage", Label: kit.Verbatim("Stage"), Do: &kit.Request{Route: "git.stage", Path: "/w/git/stage", Token: "tok"}},
+	}, Omitted: []string{"lint"}}
+}
+
 func tabs() menu.Tabs {
 	return menu.Tabs{ID: "views", Label: kit.Verbatim("Views"), Selected: 1, Tabs: []menu.Tab{
 		{ID: "t-chat", Label: kit.Verbatim("Chat"), Href: "/s1?tab=chat", Panel: ui.SafeHTML{}},
@@ -43,6 +53,7 @@ func render(t *testing.T, lang string) string {
 	rq := ui.Req{Lang: lang}
 	for _, f := range []func(*bytes.Buffer) error{
 		func(w *bytes.Buffer) error { return menu.Views.Menu.Render(w, rq, sessionMenu()) },
+		func(w *bytes.Buffer) error { return menu.Views.Context.Render(w, rq, fileMenu()) },
 		func(w *bytes.Buffer) error { return menu.Views.Tabs.Render(w, rq, tabs()) },
 		func(w *bytes.Buffer) error { return menu.Views.PickList.Render(w, rq, pick()) },
 	} {
@@ -77,6 +88,9 @@ func TestWidgetsDegradeWithoutScript(t *testing.T) {
 			`method="post" action="/sessions/s1/archive"`, `name="_token" value="tok"`,
 			`role="separator"`,
 			`aria-disabled="true" aria-describedby="share-why"`,
+			`<ul role="menu" class="k-menu-pop k-context" id="file-menu" aria-label="a.go">`,
+			`method="post" action="/w/git/stage" data-route="git.stage"`,
+			`id="file-menu-omitted" aria-disabled="true">`,
 			`<k-tabs class="k-tabs" data-island>`, `role="tablist" class="k-tablist" id="views" aria-label="Views"`,
 			`id="t-files" href="/s1?tab=files" aria-controls="t-files-panel" aria-selected="true"`,
 			`aria-selected="false"`,
@@ -156,15 +170,17 @@ func TestWidgetsRefuse(t *testing.T) {
 	}
 }
 
-// Filter keeps the options whose label or value holds the query's runes in
-// order, case-folded, up to the limit, and counts every match.
+// Filter keeps the options whose label or value matches the query by the one
+// pick-list rule, best match first, up to the limit, and counts every match.
 //
 //dsh:test DH-T-UIKIT-4
-func TestFilterIsSubsequence(t *testing.T) {
+func TestFilterRanksByTheOneRule(t *testing.T) {
 	opts := []menu.Option{
 		{Value: "deepseek-chat", Label: kit.Verbatim("DeepSeek Chat")},
 		{Value: "deepseek-reasoner", Label: kit.Verbatim("DeepSeek Reasoner")},
 		{Value: "gpt", Label: kit.Msg(msg.KitFilter)},
+		{Value: "rev-flow", Label: kit.Verbatim("Review flow")},
+		{Value: "rv-fl", Label: kit.Verbatim("Rv fl")},
 	}
 	en := ui.Req{Lang: "en"}
 	for _, c := range []struct {
@@ -173,11 +189,15 @@ func TestFilterIsSubsequence(t *testing.T) {
 		want  []string
 		n     int
 	}{
-		{"", 0, []string{"deepseek-chat", "deepseek-reasoner", "gpt"}, 3},
+		{"", 0, []string{"deepseek-chat", "deepseek-reasoner", "gpt", "rev-flow", "rv-fl"}, 5},
 		{"DSC", 0, []string{"deepseek-chat"}, 1},
 		{"dsr", 0, []string{"deepseek-reasoner"}, 1},
 		{"ds", 1, []string{"deepseek-chat"}, 2},
 		{"flt", 0, []string{"gpt"}, 1},
+		// A name prefix ranks above letters in order, though listed later.
+		{"rv fl", 0, []string{"rv-fl", "rev-flow"}, 2},
+		// Letters must start at a word start: "eek" is inside a word only.
+		{"ekc", 0, nil, 0},
 		{"zz", 0, nil, 0},
 	} {
 		got, n := menu.Filter(en, c.q, opts, c.limit)

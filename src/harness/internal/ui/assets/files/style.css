@@ -195,6 +195,21 @@
   [data-tone="success"] { --ui-tone: var(--ui-state-success); }
   [data-tone="warning"] { --ui-tone: var(--ui-state-warning); }
   [data-tone="error"] { --ui-tone: var(--ui-state-error); }
+  /* The dock's panes (DH-D-UIKIT-6): strips on the first row, cells on the
+     second, each in its data-pane's column; k-panes sets a split's ratio. */
+  .k-panes { --k-a: 1fr; --k-b: 1fr; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 0 var(--ui-space-3); min-block-size: 0; }
+  .k-panes[data-arrangement="split"] { grid-template-columns: minmax(0, var(--k-a)) minmax(0, var(--k-b)); }
+  .dockstrip { grid-row: 1; grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2); border-block-end: 1px solid var(--ui-border-light); }
+  .dockcell { grid-row: 2; grid-column: 1; min-inline-size: 0; overflow: auto; }
+  .dockstrip[data-pane="1"], .dockcell[data-pane="1"] { grid-column: 2; }
+  .dockstrip-tabs, .dockstrip-close { display: flex; gap: var(--ui-space-1); margin: 0; padding: 0; list-style: none; }
+  .k-tab { padding: var(--ui-space-2) var(--ui-space-4); border: 0; border-block-end: 2px solid transparent; color: var(--ui-label-secondary); background: transparent; }
+  .k-tab[aria-selected="true"] { color: var(--ui-label-primary); border-block-end-color: var(--ui-accent); }
+  .k-panes[aria-busy="true"] .dockstrip { opacity: 0.6; }
+  /* k-context (DH-D-UIKIT-7) is placed at the pointer or below its target. */
+  .k-context-host { --k-x: 0px; --k-y: 0px; position: fixed; left: var(--k-x); top: var(--k-y); z-index: 30; min-inline-size: 12rem; padding: var(--ui-space-2); border: 1px solid var(--ui-border-light); border-radius: var(--ui-radius-md); color: var(--ui-label-primary); background: var(--ui-bg-primary); }
+  .k-context-host[hidden] { display: none; }
+  .k-context-host > ul { margin: 0; padding: 0; list-style: none; }
   .k-tip { --k-tip-x: 0px; --k-tip-y: 0px; inset: auto; margin: 0; left: var(--k-tip-x); top: calc(var(--k-tip-y) + var(--ui-space-2)); padding: var(--ui-space-2) var(--ui-space-3); border: 0; border-radius: var(--ui-radius-sm); color: var(--ui-label-inverse); background: var(--ui-bg-inverse); font-size: var(--ui-text-sm); }
   @media (hover: hover) {
     .k-button:not(:disabled):not([aria-disabled="true"]):hover { color: var(--ui-label-primary); background: var(--ui-bg-tertiary); }

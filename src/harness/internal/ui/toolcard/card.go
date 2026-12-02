@@ -247,9 +247,10 @@ func headLines(s string, n int) (string, int) {
 // approval and settled by its tool/result.
 func Def() transcript.NodeDef {
 	return transcript.NodeDef{
-		Kind:    Kind,
-		Version: Version,
-		Types:   Types,
+		Kind:      Kind,
+		Version:   Version,
+		Types:     Types,
+		Preparing: preparing,
 		Match: func(ev event.Event) (string, transcript.Role, bool, bool) {
 			id, start, ok := Call(ev)
 			if start {

@@ -156,7 +156,9 @@ func TestShortcutsRoute(t *testing.T) {
 
 // ui.keymap answers GET /ui/keymap with a page holding one form per command,
 // its chord in effect (a rebinding shows at once) in a labelled text field
-// posted to keys.rebind with the form token; anyone not signed in gets no page.
+// posted to keys.rebind with the form token, and this device's Record, Reset
+// and override hidden for keys.js to show; anyone not signed in gets no page.
+// The Chinese page is pinned in keymap.golden.
 func TestKeymapPage(t *testing.T) {
 	root, sh := testkit.Tree(t), shell.New(shell.WithTabIDs(func() string { return "tab" }))
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return "http://dsh.test" },
@@ -213,6 +215,13 @@ func TestKeymapPage(t *testing.T) {
 		`<input type="hidden" name="command" value="composer.send"><label for="keymap-composer-send-chord">`,
 		`id="keymap-composer-send-chord" name="chord" value="Alt&#43;Enter"`,
 		`id="keymap-nav-focus-chord" name="chord" value="Ctrl&#43;K"`,
+		// This device's controls (DH-D-UIKIT-8), shown by keys.js only.
+		`data-label-clash="Already used here by: "`,
+		`<p class="k-hint" id="keymap-unreadable" data-keys-unreadable hidden>`,
+		`<span class="k-keymap-device" id="keymap-composer-send-device" data-keys-device hidden></span>`,
+		`<button type="button" class="k-button" id="keymap-composer-send-record" data-keys-record="composer.send" data-variant="ghost" data-size="small" hidden>Record on this device</button>`,
+		`<button type="button" class="k-button" id="keymap-composer-send-reset" data-keys-reset="composer.send" data-variant="ghost" data-size="small" hidden>Use the default here</button>`,
+		`<span class="k-hint" id="keymap-composer-send-note" data-keys-note role="status"></span></form>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET %s lacks %s:\n%s", keyhelp.KeymapRoutePattern, want, body)
@@ -225,6 +234,7 @@ func TestKeymapPage(t *testing.T) {
 	if err := kit.Lint(h.String()); err != nil {
 		t.Errorf("keymap page: %v\n%s", err, h.String())
 	}
+	golden.Assert(t, "keymap", h.String())
 	// Every page's #header links to the keymap, so a keyboard reaches it by Tab.
 	header := sh.RenderRegion(context.Background(), ui.Req{Lang: "en"}, shell.RegionHeader, shell.Scope{}, ui.SafeHTML{}).String()
 	if want := `<a id="keymap-open" class="k-button" data-variant="ghost" data-size="md" href="/ui/keymap">`; !strings.Contains(header, want) {

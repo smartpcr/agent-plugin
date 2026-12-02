@@ -1,4 +1,5 @@
 home GET / kind=page access=owner() activation=0 params=
+menu.session GET /sessions/{sid}/menus/{kind} kind=fragment access=on(session:sid,opaque:kind) activation=0 params=sid,kind
 session.attachment GET /sessions/{sid}/attachments/{ref} kind=download access=on(session:sid,opaque:ref) activation=0 params=sid,ref
 session.cancel POST /sessions/{sid}/cancel kind=action access=on(session:sid) activation=1 params=sid
 session.complete GET /sessions/{sid}/completions/{kind} kind=fragment access=on(session:sid,opaque:kind) activation=0 params=sid,kind
