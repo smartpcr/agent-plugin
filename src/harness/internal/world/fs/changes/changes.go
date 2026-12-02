@@ -33,7 +33,11 @@
 // With Git, each listed file carries its added and deleted line counts, and
 // the turn's patch (the hunks, at most TurnDiffBytes; past it file by file in
 // path order, the files beyond flagged uncompared) is stored as one data
-// object of the blob store before the event that cites it is appended.
+// object of the blob store before the event that cites it is appended. On the
+// manifest, each captured path is compared in process from its copy, so a file
+// tool's change keeps its status, counts and hunks through a Git failure. Each
+// file is labelled tool (a file tool of the session mutated it in the turn) or
+// other (a shell, an outside writer, a child agent).
 package changes
 
 import (
@@ -65,11 +69,13 @@ import (
 
 // File is one changed path, relative to the working directory with forward
 // slashes; Status is Git's: A added, M modified, D deleted, T type changed.
-// Added and Deleted count its lines (git coverage only); Binary says git
-// counted none, and Uncompared that the turn's hunks blob leaves it out.
+// Source is SourceTool or SourceOther. Added and Deleted count its lines;
+// Binary says none were counted, and Uncompared that the turn's hunks blob
+// leaves it out.
 type File struct {
 	Path       string `json:"path"`
 	Status     string `json:"status"`
+	Source     string `json:"source"`
 	Added      int    `json:"added,omitempty"`
 	Deleted    int    `json:"deleted,omitempty"`
 	Binary     bool   `json:"binary,omitempty"`
@@ -121,8 +127,13 @@ var ChangesType = event.MustDefine(event.Default(), event.Spec[Payload]{Name: "w
 		if p.Turn < 1 || !slices.Contains([]string{CoverageGit, CoverageManifest, CoverageNone}, p.Coverage) || (p.Coverage != CoverageNone && p.Dir == "") {
 			return fmt.Errorf("workspace/changes: turn and a coverage of git, manifest or none (git and manifest with its dir) are required")
 		}
-		if ref, ok := p.HunksRef(); p.Hunks != "" && (!ok || ref.Kind != blob.KindData || p.Coverage != CoverageGit) {
-			return fmt.Errorf("workspace/changes: hunks %q must be a data object of a git-covered turn", p.Hunks)
+		if ref, ok := p.HunksRef(); p.Hunks != "" && (!ok || ref.Kind != blob.KindData || p.Coverage == CoverageNone) {
+			return fmt.Errorf("workspace/changes: hunks %q must be a data object of a git- or manifest-covered turn", p.Hunks)
+		}
+		for _, f := range p.Files {
+			if f.Source != SourceTool && f.Source != SourceOther {
+				return fmt.Errorf("workspace/changes: %s has source %q, want tool or other", f.Path, f.Source)
+			}
 		}
 		return nil
 	}})
@@ -485,6 +496,9 @@ type turn struct {
 	capMu  sync.Mutex
 	caps   map[string]captured
 	capErr error
+	// tools (under capMu) holds every path a file tool of the session mutated
+	// in the turn, captured or not.
+	tools map[string]bool
 }
 
 // capture keeps the state of display (a canonical host path) before its first
@@ -492,7 +506,7 @@ type turn struct {
 func (r *Recorder) capture(id session.ID, display string) {
 	r.mu.Lock()
 	t := r.open[id]
-	if t == nil || t.claimed || t.start == "" {
+	if t == nil || t.claimed || t.startErr != nil {
 		r.mu.Unlock()
 		return
 	}
@@ -503,7 +517,8 @@ func (r *Recorder) capture(id session.ID, display string) {
 	}
 	t.capMu.Lock()
 	defer t.capMu.Unlock()
-	if _, seen := t.caps[rel]; seen || t.capErr != nil {
+	t.tools[rel] = true
+	if _, seen := t.caps[rel]; seen || t.capErr != nil || t.scratch == "" {
 		return
 	}
 	fi, err := os.Lstat(display)
@@ -617,14 +632,16 @@ claim:
 	}
 	g := r.Git
 	g.Plan = r.plan(id)
-	t := &turn{id: id, n: n, git: g, dir: dir, startErr: dirErr, done: make(chan struct{}), canon: dir, caps: map[string]captured{}}
+	t := &turn{id: id, n: n, git: g, dir: dir, startErr: dirErr, done: make(chan struct{}), canon: dir, caps: map[string]captured{}, tools: map[string]bool{}}
 	if c, err := filepath.EvalSymlinks(dir); err == nil {
 		t.canon = c
 	}
 	if t.startErr == nil {
 		t.manifest, t.manifestErr = manifestOf(dir)
+		var scratchErr error
+		t.scratch, scratchErr = os.MkdirTemp("", "dsh-changes-")
 		if t.gitErr = r.GitErr; t.gitErr == nil {
-			if t.scratch, t.gitErr = os.MkdirTemp("", "dsh-changes-"); t.gitErr == nil {
+			if t.gitErr = scratchErr; t.gitErr == nil {
 				if t.start, t.gitErr = g.Snapshot(ctx, t.scratch, dir); t.gitErr == nil {
 					t.ignored, t.gitErr = g.ignoredAt(ctx, t.scratch, dir)
 				}
@@ -712,12 +729,14 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 				err = fmt.Errorf("%w; %w", gitErr, err)
 			} else {
 				p.Files = diffManifests(t.manifest, end)
+				r.withCaptures(ctx, t, &p)
 			}
 		}
 	}
 	if err != nil {
-		p.Files, p.Coverage, p.Reason = []File{}, CoverageNone, err.Error()
+		p.Files, p.Coverage, p.Reason, p.Hunks, p.HunksBytes, p.HunksReason = []File{}, CoverageNone, err.Error(), "", 0, ""
 	}
+	label(p.Files, t.tools)
 	r.mu.Lock()
 	queue := append(r.pending[t.id], p)
 	delete(r.pending, t.id)
@@ -766,10 +785,7 @@ func (r *Recorder) fromGit(ctx context.Context, t *turn, p *Payload) error {
 		p.HunksReason = "no blob store is mounted; the files are listed without hunks"
 		return nil
 	}
-	budget := r.DiffBytes
-	if budget <= 0 {
-		budget = TurnDiffBytes
-	}
+	budget := r.budget()
 	out, err := t.git.patch(ctx, budget, t.scratch, t.dir, start, end)
 	if herr.Kind(err) == subprocess.ReasonOutputLimit {
 		out, err = nil, nil
@@ -794,18 +810,7 @@ func (r *Recorder) fromGit(ctx context.Context, t *turn, p *Payload) error {
 	if err != nil {
 		return err
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	ref, err := r.Blobs.Put(ctx, blob.KindData, bytes.NewReader(out), int64(budget))
-	if err != nil {
-		for i := range p.Files {
-			p.Files[i].Uncompared = true
-		}
-		p.HunksReason = "the hunks were not stored: " + err.Error()
-		return nil
-	}
-	p.Hunks, p.HunksBytes = ref.String(), ref.Size
+	r.store(ctx, p, out)
 	return nil
 }
 

@@ -35,6 +35,7 @@ run on the tree with DH-D-FS-9's line counts, hunk blob and Git-failure fallback
 | Hunks blob read back after a store reopen | Windows | local | required | dev workstation, git, modernc SQLite, blob store on the temp home | passed | `world/fs/changes` `TestChangedFilesFromRealGitSurviveReopen` |
 | Git failure at turn start or end falls back to the manifest with the reason | Windows | local | required | dev workstation, git, refusing sandbox seam | passed | `world/fs/changes` `TestGitFailureFallsBackToTheManifest` |
 | Hunks past `turnDiffBytes` leave files uncompared | Windows | local | required | dev workstation, git, 1 KiB budget | passed | `world/fs/changes` `TestHunksPastTheBudgetLeaveFilesUncompared` |
+| Without Git and on a refused `diff-tree`, captured tool changes keep counts and hunks; shell and child-agent changes are `other` and uncompared; survives reopen | Windows | local | required | dev workstation, git, refusing sandbox seam, blob store | passed | `world/fs/changes` `TestFallbackKeepsCapturedComparisonsAndLabels` |
 | Lagging end's failed append reported and kept | Windows | local | required | dev workstation | passed | `world/fs/changes` `TestLaggingEndAppendFailureIsReportedAndKept` |
 | Repeating agent reminded then stopped | any | local | required | in-process, `testkit/model` | passed | `agent/driver` `TestRepeatGuard*` |
 | Task list fold survives reopen | Windows | local | required | modernc SQLite on a temp home | passed | `tools/items/todo` `TestTodoListFoldsRefusesAndSurvivesReopen` |
@@ -64,6 +65,8 @@ Run from the worktree root with go1.27.4 on Windows, on the tree of iteration 11
 | --- | --- |
 | `go -C src/harness build ./...` | passed |
 | `go -C src/harness test -race ./internal/world/fs/changes ./internal/agent/driver` (iteration 11) | passed |
+| `go -C src/harness test -race ./internal/world/fs/changes ./internal/agent/driver` (iteration 12) | passed |
+| `go -C src/harness test ./internal/world/fs/... ./internal/storage/... ./internal/boot/catalog ./internal/session/store/allevents ./internal/world/deliver/present ./internal/tools/...` (iteration 12) | failed: only allevents `TestInventory` on `agent/inbox/spliced` (base; separate repair workstream) |
 | `go -C src/harness test ./internal/world/fs/... ./internal/agent/driver ./internal/boot/catalog ./internal/storage/...` (iteration 11) | passed |
 | `go vet -vettool=<harness-gate>` (`HARNESS_GATE_VETTOOL=1`; tags none, `replay,scenario,bench`, `e2e`) on `world/fs/changes`, `agent/driver` (iteration 11) | passed |
 | `go -C src/harness test ./internal/tools/... ./internal/agent/driver ./internal/world/fs/... ./internal/world/deliver/... ./internal/boot/catalog ./internal/ui/toolcard` | passed |

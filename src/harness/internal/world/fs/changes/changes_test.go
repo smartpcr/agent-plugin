@@ -135,7 +135,7 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	must(t, rec.End(bg, h, 1)) // an ended turn is not recorded twice
 	helperOnly(t, res, sb, dir)
 
-	want := []changes.File{{Path: "a.txt", Status: "M", Added: 1, Deleted: 1}, {Path: "b.txt", Status: "A", Added: 1}, {Path: "gen.txt", Status: "M", Added: 1, Deleted: 1}}
+	want := []changes.File{{Path: "a.txt", Status: "M", Source: "other", Added: 1, Deleted: 1}, {Path: "b.txt", Status: "A", Source: "other", Added: 1}, {Path: "gen.txt", Status: "M", Source: "other", Added: 1, Deleted: 1}}
 	got := func(recs []sstore.Record) []changes.Payload {
 		var out []changes.Payload
 		for _, r := range recs {
@@ -228,7 +228,7 @@ func TestChangedFilesFromAManifestWithoutGit(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("noise"), 0o644))
 	must(t, rec.End(bg, h, 1))
 
-	want := []changes.File{{Path: "a.txt", Status: "M"}, {Path: "b.txt", Status: "A"}, {Path: "c.txt", Status: "D"}}
+	want := []changes.File{{Path: "a.txt", Status: "M", Source: "other", Uncompared: true}, {Path: "b.txt", Status: "A", Source: "other", Uncompared: true}, {Path: "c.txt", Status: "D", Source: "other", Uncompared: true}}
 	payloads := func(recs []sstore.Record) []changes.Payload {
 		var out []changes.Payload
 		for _, r := range recs {
@@ -361,10 +361,10 @@ func TestGitFailureFallsBackToTheManifest(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	if len(ps) != 3 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, []changes.File{{Path: "n.txt", Status: "A", Added: 1}}) {
+	if len(ps) != 3 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, []changes.File{{Path: "n.txt", Status: "A", Source: "other", Added: 1}}) {
 		t.Fatalf("workspace/changes %+v, want turn 1 git [n.txt A]", ps)
 	}
-	want := []changes.File{{Path: "n.txt", Status: "A"}, {Path: "old.txt", Status: "D"}}
+	want := []changes.File{{Path: "n.txt", Status: "A", Source: "other", Uncompared: true}, {Path: "old.txt", Status: "D", Source: "other", Uncompared: true}}
 	for i, cmd := range []string{"ls-files", "diff-tree"} {
 		if p := ps[i+1]; p.Coverage != changes.CoverageManifest || !reflect.DeepEqual(p.Files, want) || !strings.Contains(p.Reason, cmd+" refused") || p.Hunks != "" {
 			t.Fatalf("turn %d %+v, want the manifest's %+v naming the refused %s", i+2, p, want, cmd)
@@ -410,12 +410,125 @@ func TestHunksPastTheBudgetLeaveFilesUncompared(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	want := []changes.File{{Path: "a.txt", Status: "A", Added: 1}, {Path: "b.txt", Status: "A", Added: 100, Uncompared: true}, {Path: "c.txt", Status: "A", Added: 1}}
+	want := []changes.File{{Path: "a.txt", Status: "A", Source: "other", Added: 1}, {Path: "b.txt", Status: "A", Source: "other", Added: 100, Uncompared: true}, {Path: "c.txt", Status: "A", Source: "other", Added: 1}}
 	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) || !strings.Contains(ps[0].HunksReason, "1024") {
 		t.Fatalf("workspace/changes %+v, want git %+v over a 1024-byte budget", ps, want)
 	}
 	if hunks := readHunks(t, blobs, ps[0]); !strings.Contains(hunks, "+small\n") || !strings.Contains(hunks, "+tail\n") || strings.Contains(hunks, "big file") || len(hunks) > 1024 {
 		t.Fatalf("hunks %q, want a.txt and c.txt only, within the budget", hunks)
+	}
+}
+
+// DH-D-FS-9 fallback with captures and attribution: without Git, and with
+// Git whose diff fails at turn end, a file tool's changes keep their status,
+// line counts and hunks from the captured copies (modified, created, deleted,
+// and a reverted one dropped), labelled tool; a shell's change and a child
+// agent's tool change (another session's mutation) are listed from the
+// manifest, labelled other and uncompared. The events and the hunks they cite
+// read back unchanged after a store reopen.
+func TestFallbackKeepsCapturedComparisonsAndLabels(t *testing.T) {
+	g, gerr := changes.LookupGit()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-fallback"}})
+	must(t, err)
+	blobs, err := blob.New(layout)
+	must(t, err)
+
+	recs := []*changes.Recorder{{GitErr: os.ErrNotExist, Blobs: blobs}}
+	if gerr == nil {
+		recs = append(recs, &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &refusing{cmd: "diff-tree"}, Blobs: blobs})
+	}
+	for i, rec := range recs {
+		n := i + 1
+		dir := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\ntwo\n"), 0o644))
+		must(t, os.WriteFile(filepath.Join(dir, "gone.txt"), []byte("bye\n"), 0o644))
+		must(t, os.WriteFile(filepath.Join(dir, "rev.txt"), []byte("same\n"), 0o644))
+		canon, err := filepath.EvalSymlinks(dir)
+		must(t, err)
+		sub := cordis.New()
+		t.Cleanup(sub.Dispose)
+		must(t, rec.Mount(sub, oneSession{h}, nil, t.Logf))
+		rec.Begin(bg, h.ID(), n, dir)
+		tool := func(id session.ID, name string, body []byte) {
+			must(t, fs.BeforeMutation.Emit(sub, fs.Mutation{Session: id, CallID: "c", Op: fs.OpWrite,
+				Target: fs.Target{Display: filepath.Join(canon, name)}}))
+			if body == nil {
+				must(t, os.Remove(filepath.Join(dir, name)))
+				return
+			}
+			must(t, os.WriteFile(filepath.Join(dir, name), body, 0o644))
+		}
+		tool(h.ID(), "a.txt", []byte("one\nTWO\n"))
+		tool(h.ID(), "new.txt", []byte("made\n"))
+		tool(h.ID(), "gone.txt", nil)
+		tool(h.ID(), "rev.txt", []byte("changed\n"))
+		tool(h.ID(), "rev.txt", []byte("same\n"))
+		tool("s-child", "child.txt", []byte("from a child\n"))
+		must(t, os.WriteFile(filepath.Join(dir, "shell.txt"), []byte("from a shell\n"), 0o644))
+		must(t, rec.End(bg, h, n))
+	}
+
+	payloads := func(recs []sstore.Record) []changes.Payload {
+		var out []changes.Payload
+		for _, r := range recs {
+			if r.Type == changes.ChangesType.Name() {
+				var p changes.Payload
+				must(t, json.Unmarshal([]byte(r.Payload), &p))
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	must(t, h.Close(bg))
+	must(t, st.Flush(bg))
+	before := records(t, st, "s-fallback")
+	must(t, st.Close(bg))
+	st, err = sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	after := records(t, st, "s-fallback")
+	if len(after) != len(before) {
+		t.Fatalf("reopen: %d records, before %d", len(after), len(before))
+	}
+	for i := range before {
+		if !before[i].Equal(after[i]) {
+			t.Fatalf("record %d changed on reopen", i)
+		}
+	}
+	want := []changes.File{
+		{Path: "a.txt", Status: "M", Source: "tool", Added: 1, Deleted: 1},
+		{Path: "child.txt", Status: "A", Source: "other", Uncompared: true},
+		{Path: "gone.txt", Status: "D", Source: "tool", Deleted: 1},
+		{Path: "new.txt", Status: "A", Source: "tool", Added: 1},
+		{Path: "shell.txt", Status: "A", Source: "other", Uncompared: true},
+	}
+	ps := payloads(after)
+	if len(ps) != len(recs) {
+		t.Fatalf("%d workspace/changes after reopen, want %d", len(ps), len(recs))
+	}
+	for i, p := range ps {
+		if p.Coverage != changes.CoverageManifest || p.Reason == "" || !reflect.DeepEqual(p.Files, want) {
+			t.Fatalf("turn %d %+v, want the manifest with captures %+v", i+1, p, want)
+		}
+		hunks := readHunks(t, blobs, p)
+		for _, part := range []string{"--- a/a.txt\n+++ b/a.txt\n", "-two\n+TWO\n", "--- /dev/null\n+++ b/new.txt\n", "+made\n", "--- a/gone.txt\n+++ /dev/null\n", "-bye\n"} {
+			if !strings.Contains(hunks, part) {
+				t.Fatalf("turn %d hunks %q, want %q", i+1, hunks, part)
+			}
+		}
+		if strings.Contains(hunks, "shell") || strings.Contains(hunks, "child") || strings.Contains(hunks, "rev.txt") {
+			t.Fatalf("turn %d hunks %q compare an uncaptured or reverted file", i+1, hunks)
+		}
+	}
+	if gerr == nil && !strings.Contains(ps[1].Reason, "diff-tree refused") {
+		t.Fatalf("turn 2 reason %q, want the refused diff-tree", ps[1].Reason)
 	}
 }
 
@@ -484,7 +597,7 @@ func TestCaptureListsIgnoredToolOutput(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	want := []changes.File{{Path: "gone.out", Status: "D", Deleted: 1}, {Path: "new.out", Status: "A", Added: 1}, {Path: "old.out", Status: "M", Added: 1, Deleted: 1}}
+	want := []changes.File{{Path: "gone.out", Status: "D", Source: "tool", Deleted: 1}, {Path: "new.out", Status: "A", Source: "tool", Added: 1}, {Path: "old.out", Status: "M", Source: "tool", Added: 1, Deleted: 1}}
 	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
 	}
@@ -556,7 +669,7 @@ func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	want := []changes.File{{Path: ".gitignore", Status: "M", Deleted: 1}, {Path: "d.out", Status: "M", Added: 1, Deleted: 1}, {Path: "k.keep", Status: "M", Added: 1, Deleted: 1}}
+	want := []changes.File{{Path: ".gitignore", Status: "M", Source: "other", Deleted: 1}, {Path: "d.out", Status: "M", Source: "tool", Added: 1, Deleted: 1}, {Path: "k.keep", Status: "M", Source: "tool", Added: 1, Deleted: 1}}
 	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
 	}
