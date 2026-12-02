@@ -44,6 +44,7 @@ Feature: Host and UI test sleeps and releases
     And every new bound is at least the replaced sleep plus the existing deadline
 
   Scenario: ledger unchanged
-    Given exceptionsBefore read from the committed baseline golden
+    Given exceptionsBefore, the committed baseline or the line on current main without the S4 commit
     When the gate prints exceptions: on the stage head
     Then the gate's line on the stage head is identical to exceptionsBefore
+    And the S4 commit's own files carry the same exceptions before and after it

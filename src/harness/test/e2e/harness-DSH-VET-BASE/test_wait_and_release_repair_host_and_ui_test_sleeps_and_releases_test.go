@@ -337,10 +337,11 @@ type husState struct {
 	impl, base string
 
 	// browser
-	listenAddr string
-	observed   map[string]string
-	cleanups   []func()
-	attachErr  error
+	listenAddr      string
+	observed        map[string]string
+	observedWithout map[string]string
+	cleanups        []func()
+	attachErr       error
 
 	// bounds
 	golden   husGolden
@@ -348,6 +349,9 @@ type husState struct {
 	implSrc  map[string]string
 	changed  []string
 	exBefore string
+	exGolden string
+	exHead   string
+	exOwn    [2]string
 }
 
 type husSleep struct {
@@ -559,12 +563,39 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func husObserve(t *testing.T, l net.Listener) {
+// husListener records the function that calls each Close, so the observer can tell
+// the test body's deliberate Close from the one its t.Cleanup makes.
+type husListener struct {
+	net.Listener
+	mu      sync.Mutex
+	callers []string
+}
+
+func (h *husListener) Close() error {
+	name := "?"
+	if pc, _, _, ok := runtime.Caller(1); ok {
+		if f := runtime.FuncForPC(pc); f != nil {
+			name = f.Name()
+		}
+	}
+	err := h.Listener.Close()
+	h.mu.Lock()
+	h.callers = append(h.callers, fmt.Sprintf("%s:%t", name[strings.LastIndex(name, ".Test")+1:], err == nil))
+	h.mu.Unlock()
+	return err
+}
+
+// husWrap runs before the test registers its own cleanup, so the t.Cleanup below
+// runs after the test's (cleanups run last-in first-out).
+func husWrap(t *testing.T, l net.Listener) net.Listener {
+	h := &husListener{Listener: l}
 	addr := l.Addr().String()
 	done := make(chan error, 1)
 	go func() {
@@ -579,7 +610,16 @@ func husObserve(t *testing.T, l net.Listener) {
 	}()
 	t.Cleanup(func() {
 		var b strings.Builder
+		h.mu.Lock()
+		callers := strings.Join(h.callers, ",")
+		h.mu.Unlock()
+		cleanup := false
+		for _, c := range h.callers {
+			cleanup = cleanup || strings.HasPrefix(c, t.Name()+".func")
+		}
 		fmt.Fprintf(&b, "addr=%s\n", addr)
+		fmt.Fprintf(&b, "closes=%s\n", callers)
+		fmt.Fprintf(&b, "cleanupclose=%t\n", cleanup)
 		fmt.Fprintf(&b, "closed=%t\n", errors.Is(l.Close(), net.ErrClosed))
 		select {
 		case err := <-done:
@@ -594,79 +634,104 @@ func husObserve(t *testing.T, l net.Listener) {
 		fmt.Fprintf(&b, "dialfails=%t\n", err != nil)
 		_ = os.WriteFile(os.Getenv("HUS_OBSERVE_OUT"), []byte(b.String()), 0o644)
 	})
+	return h
 }
 `
 
+const husTestCleanup = "\tt.Cleanup(func() { _ = l.Close() })\n"
+
 // browserListenerRuns runs the converted TestAttachFailsWithoutARunningBrowser
-// itself under -race, instrumented by husObserveSrc, and reads what its real
-// t.Cleanup left behind.
+// itself under -race, its listener wrapped by husObserveSrc, and reads what its real
+// t.Cleanup left behind. It then runs the same test with that t.Cleanup taken out,
+// so the observation is shown to come from the test's own cleanup.
 func (s *husState) browserListenerRuns() error {
+	var err error
+	if s.observed, err = husObserveRun(false); err != nil {
+		return err
+	}
+	s.listenAddr = s.observed["addr"]
+	if s.observedWithout, err = husObserveRun(true); err != nil {
+		return err
+	}
+	return nil
+}
+
+func husObserveRun(dropCleanup bool) (map[string]string, error) {
 	mod, err := htaModuleRoot()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	testFile := filepath.Join(mod, "internal", "testkit", "browser", "browser_test.go")
 	b, err := os.ReadFile(testFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	src := strings.ReplaceAll(string(b), "\r\n", "\n")
 	fn := strings.Index(src, "func TestAttachFailsWithoutARunningBrowser(t *testing.T) {")
 	anchor := "\taddr := l.Addr().String()\n"
-	k := strings.Index(src[fn:], anchor)
-	if fn < 0 || k < 0 {
-		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser has no %q to observe", anchor)
+	if fn < 0 || !strings.Contains(src[fn:], anchor) || !strings.Contains(src[fn:], husTestCleanup) {
+		return nil, fmt.Errorf("TestAttachFailsWithoutARunningBrowser has no %q and %q to observe", anchor, husTestCleanup)
 	}
-	at := fn + k + len(anchor)
-	instrumented := src[:at] + "\thusObserve(t, l)\n" + src[at:]
-	dir := filepath.Join(husDir(), "observe")
+	body := strings.Replace(src[fn:], anchor, "\tl = husWrap(t, l)\n"+anchor, 1)
+	name := "with"
+	if dropCleanup {
+		body = strings.Replace(body, husTestCleanup, "", 1)
+		name = "without"
+	}
+	instrumented := src[:fn] + body
+	dir := filepath.Join(husDir(), "observe-"+name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	tf, of, out := filepath.Join(dir, "browser_test.go"), filepath.Join(dir, "hus_observe_test.go"), filepath.Join(dir, "observed.txt")
 	if err := os.WriteFile(tf, []byte(instrumented), 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.WriteFile(of, []byte(husObserveSrc), 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	ov, err := json.Marshal(map[string]any{"Replace": map[string]string{
 		testFile: tf,
 		filepath.Join(mod, "internal", "testkit", "browser", "hus_observe_test.go"): of,
 	}})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ovFile := filepath.Join(dir, "overlay.json")
 	if err := os.WriteFile(ovFile, ov, 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	_ = os.Remove(out)
 	res, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1", "HUS_OBSERVE_OUT="+out),
 		"test", "-race", "-count=1", "-overlay", ovFile, "-run", "^TestAttachFailsWithoutARunningBrowser$", "-v", "./internal/testkit/browser/")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if code != 0 || !strings.Contains(res, "--- PASS: TestAttachFailsWithoutARunningBrowser") {
-		return fmt.Errorf("the converted TestAttachFailsWithoutARunningBrowser did not pass under -race (exit %d):\n%s", code, husTail(res))
+		return nil, fmt.Errorf("TestAttachFailsWithoutARunningBrowser (%s its t.Cleanup) did not pass under -race (exit %d):\n%s", name, code, husTail(res))
 	}
 	ob, err := os.ReadFile(out)
 	if err != nil {
-		return fmt.Errorf("the observer recorded nothing after the test's cleanup: %w", err)
+		return nil, fmt.Errorf("the observer recorded nothing after the test's cleanup: %w", err)
 	}
-	s.observed = map[string]string{}
+	observed := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(ob)), "\n") {
 		if k, v, ok := strings.Cut(line, "="); ok {
-			s.observed[k] = v
+			observed[k] = v
 		}
 	}
-	s.listenAddr = s.observed["addr"]
-	return nil
+	return observed, nil
 }
 
 func (s *husState) cleanupClosesListener() error {
+	if s.observed["cleanupclose"] != "true" {
+		return fmt.Errorf("the test's own t.Cleanup never called Close on the listener at %s (Close callers: %s)", s.listenAddr, s.observed["closes"])
+	}
 	if s.observed["closed"] != "true" {
 		return fmt.Errorf("after the test's t.Cleanup the listener at %s was still open (a further Close did not report net.ErrClosed): %v", s.listenAddr, s.observed)
+	}
+	if s.observedWithout["cleanupclose"] != "false" || strings.Contains(s.observedWithout["closes"], ".func") {
+		return fmt.Errorf("with the test's t.Cleanup taken out the observer still recorded a cleanup Close (%v), so it does not tell the cleanup apart", s.observedWithout)
 	}
 	return nil
 }
@@ -1106,7 +1171,114 @@ func husProbeRun(root string) (string, error) {
 	return strings.TrimRight(out, "\r\n"), nil
 }
 
-func (s *husState) exceptionsBeforeFromBase() error {
+// husExceptions is a parsed exceptions: line, as analyzers.ExceptionTotals prints it.
+type husExceptions map[string]int
+
+var husExceptionsLine = regexp.MustCompile(`^exceptions: (\d+)(?: \((.*)\))?$`)
+
+func husParseExceptions(line string) (husExceptions, error) {
+	m := husExceptionsLine.FindStringSubmatch(line)
+	if m == nil {
+		return nil, fmt.Errorf("not an exceptions: line: %q", line)
+	}
+	e, sum := husExceptions{}, 0
+	if m[2] != "" {
+		for _, part := range strings.Split(m[2], ", ") {
+			check, n, ok := strings.Cut(part, " ")
+			v, err := strconv.Atoi(n)
+			if !ok || err != nil {
+				return nil, fmt.Errorf("bad bucket %q in %q", part, line)
+			}
+			e[check] = v
+			sum += v
+		}
+	}
+	if total, _ := strconv.Atoi(m[1]); total != sum {
+		return nil, fmt.Errorf("total %d is not the sum %d of the buckets in %q", total, sum, line)
+	}
+	return e, nil
+}
+
+func (e husExceptions) String() string {
+	var keys []string
+	total := 0
+	for k, v := range e {
+		if v != 0 {
+			keys = append(keys, k)
+			total += v
+		}
+	}
+	if total == 0 {
+		return "exceptions: 0"
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s %d", k, e[k])
+	}
+	return fmt.Sprintf("exceptions: %d (%s)", total, strings.Join(parts, ", "))
+}
+
+// husProbeDirs runs the C2 probe (analyzers.Exceptions with the gate's walk rules)
+// over dirs.
+func husProbeDirs(dirs ...string) (string, error) {
+	repo, err := htaRepoRoot()
+	if err != nil {
+		return "", err
+	}
+	probe := filepath.Join(husDir(), "probe", "probe.go")
+	if err := os.MkdirAll(filepath.Dir(probe), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(probe, []byte(htaProbeSource), 0o644); err != nil {
+		return "", err
+	}
+	out, code, err := htaGo(filepath.Join(repo, "tools", "harness-gate"), htaEnv(), append([]string{"run", probe}, dirs...)...)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("the C2 probe over %v exited %d:\n%s", dirs, code, out)
+	}
+	return strings.TrimRight(out, "\r\n"), nil
+}
+
+// husStageFilesAt writes the stage commit's changed Go files, as they are at commit,
+// under dir (a file the commit adds or deletes is absent on one side).
+func husStageFilesAt(commit, dir string, files []string) error {
+	root, err := htaRepoRoot()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	out, code, err := htaGit(root, append([]string{"ls-tree", "-r", "--name-only", commit, "--"}, files...)...)
+	if err != nil || code != 0 {
+		return fmt.Errorf("git ls-tree %s (exit %d, %v): %s", commit, code, err, out)
+	}
+	for _, f := range strings.Fields(out) {
+		src, err := husShow(commit, f)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, []byte(src), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// exceptionsBeforeOnMain derives exceptionsBefore as e2e-scenarios.md defines it:
+// the committed baseline line, or the line on current main if another story has
+// changed it. Current main is the stage head without the S4 commit's own change:
+// the C2 probe's line over the head's modules, minus the exceptions the S4 commit's
+// Go files carry after it, plus those they carried before it.
+func (s *husState) exceptionsBeforeOnMain() error {
 	var err error
 	if s.impl, s.base, err = husCommits(); err != nil {
 		return err
@@ -1115,10 +1287,69 @@ func (s *husState) exceptionsBeforeFromBase() error {
 	if err != nil {
 		return err
 	}
-	s.exBefore = strings.TrimRight(string(b), "\r\n")
-	if !regexp.MustCompile(`^exceptions: \d+ \(.*\)$`).MatchString(s.exBefore) {
-		return fmt.Errorf("the committed baseline %s is not an exceptions: line: %q", htaGoldenBaseline, s.exBefore)
+	s.exGolden = strings.TrimRight(string(b), "\r\n")
+	if _, err := husParseExceptions(s.exGolden); err != nil {
+		return fmt.Errorf("the committed baseline %s: %w", htaGoldenBaseline, err)
 	}
+	root, err := htaRepoRoot()
+	if err != nil {
+		return err
+	}
+	out, code, err := htaGit(root, "diff", "--name-only", s.base, s.impl, "--", "src")
+	if err != nil || code != 0 {
+		return fmt.Errorf("git diff %s %s (exit %d, %v): %s", s.base, s.impl, code, err, out)
+	}
+	var files []string
+	for _, f := range strings.Fields(out) {
+		if strings.HasSuffix(f, ".go") {
+			files = append(files, f)
+		}
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("the S4 commit %s changes no Go file under src", s.impl)
+	}
+	dir := filepath.Join(husDir(), "ledger")
+	_ = os.RemoveAll(dir)
+	for i, c := range []string{s.base, s.impl} {
+		side := filepath.Join(dir, strconv.Itoa(i))
+		if err := husStageFilesAt(c, side, files); err != nil {
+			return err
+		}
+		if s.exOwn[i], err = husProbeDirs(side); err != nil {
+			return err
+		}
+	}
+	if s.exHead, err = husProbeDirs(filepath.Join(root, "src", "go"), filepath.Join(root, "src", "sdk"), filepath.Join(root, "src", "harness")); err != nil {
+		return err
+	}
+	head, err := husParseExceptions(s.exHead)
+	if err != nil {
+		return err
+	}
+	before, err := husParseExceptions(s.exOwn[0])
+	if err != nil {
+		return err
+	}
+	after, err := husParseExceptions(s.exOwn[1])
+	if err != nil {
+		return err
+	}
+	main := husExceptions{}
+	for k, v := range head {
+		main[k] += v
+	}
+	for k, v := range after {
+		main[k] -= v
+	}
+	for k, v := range before {
+		main[k] += v
+	}
+	for k, v := range main {
+		if v < 0 {
+			return fmt.Errorf("bucket %s goes negative (%d) without the S4 commit: head %q, S4 files before %q, after %q", k, v, s.exHead, s.exOwn[0], s.exOwn[1])
+		}
+	}
+	s.exBefore = main.String()
 	return nil
 }
 
@@ -1134,14 +1365,26 @@ func (s *husState) gatePrintsExceptions() error {
 }
 
 // headLineEqualsBefore requires the gate's own exceptions: line on the stage head
-// to be byte-identical to exceptionsBefore.
+// to be byte-identical to exceptionsBefore and to the C2 probe's line on the head.
 func (s *husState) headLineEqualsBefore() error {
 	g := htaGate()
 	if g.err != nil {
 		return g.err
 	}
 	if g.exceptions != s.exBefore {
-		return fmt.Errorf("the gate printed %q on the stage head, want exceptionsBefore %q", g.exceptions, s.exBefore)
+		return fmt.Errorf("the gate printed %q on the stage head, want exceptionsBefore %q (committed baseline %q; S4 files before the commit %q, after %q)", g.exceptions, s.exBefore, s.exGolden, s.exOwn[0], s.exOwn[1])
+	}
+	if g.exceptions != s.exHead {
+		return fmt.Errorf("the gate printed %q on the stage head but the C2 probe of the same tree printed %q", g.exceptions, s.exHead)
+	}
+	return nil
+}
+
+// ownFilesAddNoException requires the S4 commit's own Go files to carry the same
+// exceptions before and after it: the stage added no //lint:ignore.
+func (s *husState) ownFilesAddNoException() error {
+	if s.exOwn[0] != s.exOwn[1] {
+		return fmt.Errorf("the S4 commit's own files carry %q after it, %q before it", s.exOwn[1], s.exOwn[0])
 	}
 	return nil
 }
@@ -1186,7 +1429,8 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 	ctx.Step(`^every replaced sleep matches the committed bounds golden$`, s.sleepsMatchGolden)
 	ctx.Step(`^every new bound is at least the replaced sleep plus the existing deadline$`, s.boundsAtLeastOld)
 
-	ctx.Step(`^exceptionsBefore read from the committed baseline golden$`, s.exceptionsBeforeFromBase)
+	ctx.Step(`^exceptionsBefore, the committed baseline or the line on current main without the S4 commit$`, s.exceptionsBeforeOnMain)
+	ctx.Step(`^the S4 commit's own files carry the same exceptions before and after it$`, s.ownFilesAddNoException)
 	ctx.Step(`^the gate prints exceptions: on the stage head$`, s.gatePrintsExceptions)
 	ctx.Step(`^the gate's line on the stage head is identical to exceptionsBefore$`, s.headLineEqualsBefore)
 }
