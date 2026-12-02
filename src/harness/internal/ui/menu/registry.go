@@ -145,8 +145,9 @@ type answer struct {
 // Resolve is the menu for t: every contribution of t's kind, by order then id,
 // called concurrently under one deadline, with a separator between two
 // contributions' rows. A contribution that errs, panics or outlasts the
-// deadline is left out and its id is in omitted; its context is cancelled.
-// An item whose request p may not call is left out.
+// deadline is left out and its id is in omitted; its context is cancelled. So
+// is one that returns an invalid item or an item id already used, by itself or
+// by an earlier contribution. An item whose request p may not call is left out.
 func (r *Registry) Resolve(ctx context.Context, p access.Principal, t Target) (items []Item, omitted []string) {
 	r.mu.Lock()
 	cs := slices.Clone(r.byKind[t.Kind])
@@ -184,21 +185,24 @@ wait:
 			break wait
 		}
 	}
+	seen := map[string]bool{}
 	for i, a := range answers {
+		var kept []Item
+		if a.done && a.err == nil {
+			kept, a.err = r.keep(ctx, p, t, cs[i], a.items, seen)
+		}
 		if !a.done || a.err != nil {
 			omitted = append(omitted, cs[i].ID)
 			r.report(cs[i], a)
 			continue
 		}
-		var kept []Item
-		for _, it := range a.items {
-			if it.Do != nil && r.opts.Allows != nil && !r.opts.Allows(ctx, p, it.Do.Route, t) {
-				continue
-			}
-			kept = append(kept, it)
-		}
 		if len(kept) == 0 {
 			continue
+		}
+		for _, it := range kept {
+			for _, id := range rowIDs(it) {
+				seen[id] = true
+			}
 		}
 		if len(items) > 0 {
 			items = append(items, Item{Separator: true})
@@ -206,6 +210,42 @@ wait:
 		items = append(items, kept...)
 	}
 	return items, omitted
+}
+
+// keep is the rows of e's answer that p may use. An invalid row, or a row id
+// used twice or already taken by an earlier contribution's row (in seen), is
+// e's failure: the menu's fragment would refuse it.
+func (r *Registry) keep(ctx context.Context, p access.Principal, t Target, e *entry, answer []Item, seen map[string]bool) ([]Item, error) {
+	var kept []Item
+	mine := map[string]bool{}
+	for _, it := range answer {
+		if err := it.validate(); err != nil {
+			return nil, fmt.Errorf("menu: %s returned a bad item: %w", e.ID, err)
+		}
+		if it.Do != nil && r.opts.Allows != nil && !r.opts.Allows(ctx, p, it.Do.Route, t) {
+			continue
+		}
+		for _, id := range rowIDs(it) {
+			if seen[id] || mine[id] {
+				return nil, fmt.Errorf("menu: %s repeats the item id %q", e.ID, id)
+			}
+			mine[id] = true
+		}
+		kept = append(kept, it)
+	}
+	return kept, nil
+}
+
+// rowIDs are the element ids it takes in a menu.
+func rowIDs(it Item) []string {
+	switch {
+	case it.Separator:
+		return nil
+	case it.Blocked():
+		return []string{it.ID, it.ReasonID()}
+	default:
+		return []string{it.ID}
+	}
 }
 
 // report logs a's failure for e unless e's registration already logged one.
