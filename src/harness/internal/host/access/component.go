@@ -16,10 +16,12 @@ const Name = "host.access"
 // Key is the access service.
 var Key = cordis.NewServiceKey[Service]("host.access")
 
-// Resource is what an action acts on. Kind "global" has no ID.
+// Resource is what an action acts on. Kind "global" has no ID. Session is set
+// only on a workspace Resolve derived from a session: the ID of that session.
 type Resource struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id,omitempty"`
+	Kind    string `json:"kind"`
+	ID      string `json:"id,omitempty"`
+	Session string `json:"session,omitempty"`
 }
 
 // Decision is the answer of Decide: allowed, or denied with a reason.
@@ -100,7 +102,7 @@ func (s *service) Decide(_ context.Context, p Principal, action string, rs []Res
 	}
 	now := time.Now()
 	for _, r := range rs {
-		if !covers(bs, action, r, now) && !(r.Kind == ResourceWorkspace && containedSession(bs, action, rs, now)) {
+		if !covers(bs, action, r, now) && !containedSession(bs, action, r, rs, now) {
 			return Decision{Reason: ReasonNoAllow}
 		}
 	}
@@ -133,23 +135,23 @@ func (s *service) bindings(p Principal) (bs []Binding, reason string) {
 // covers reports whether an unexpired binding allows action on r.
 func covers(bs []Binding, action string, r Resource, now time.Time) bool {
 	for _, b := range bs {
-		if b.Resource == r && b.Role.ResourceKind == r.Kind && live(b, now) && slices.Contains(b.Role.Actions, action) {
+		if b.Resource.Kind == r.Kind && b.Resource.ID == r.ID && b.Role.ResourceKind == r.Kind && live(b, now) && slices.Contains(b.Role.Actions, action) {
 			return true
 		}
 	}
 	return false
 }
 
-// containedSession reports whether a session of the request is covered: a
-// session's resources name its workspace too (Resolve), and a binding on the
-// session lets its holder act in that workspace for that session only.
-func containedSession(bs []Binding, action string, rs []Resource, now time.Time) bool {
-	for _, r := range rs {
-		if r.Kind == ResourceSession && covers(bs, action, r, now) {
-			return true
-		}
+// containedSession reports whether w is the workspace Resolve derived from a
+// session of the request that bs covers: a binding on a session lets its holder
+// act in that session's own workspace, never in another workspace the request
+// names.
+func containedSession(bs []Binding, action string, w Resource, rs []Resource, now time.Time) bool {
+	if w.Kind != ResourceWorkspace || w.Session == "" {
+		return false
 	}
-	return false
+	parent := Resource{Kind: ResourceSession, ID: w.Session}
+	return slices.Contains(rs, parent) && covers(bs, action, parent, now)
 }
 
 func live(b Binding, now time.Time) bool { return b.Until.IsZero() || now.Before(b.Until) }
