@@ -157,7 +157,8 @@ func TestAFeaturesUILeavesWithIt(t *testing.T) {
 		t.Error("the next shell render still shows the unloaded feature's item")
 	}
 	waitFor(t, "the #nav replacement", func() bool { return len(navs()) >= 2 })
-	time.Sleep(50 * time.Millisecond)
+	never(t, 50*time.Millisecond, func() bool { return len(navs()) > 2 },
+		"the unload wrote more than one #nav replacement")
 	got := navs()[1:]
 	if len(got) != 1 {
 		t.Fatalf("the unload wrote %d #nav replacements, want one: %q", len(got), got)

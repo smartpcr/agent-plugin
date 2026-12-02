@@ -106,25 +106,7 @@ func compactJSON(t *testing.T, raw json.RawMessage) string {
 // Only the host's interaction refusals map to their codes: a 403 that is not
 // the not-yours Problem (admission, forgery) is not taken for one.
 func TestHuman2AnswerNamesOnlyTheInteractionRefusals(t *testing.T) {
-	en := func(k ui.MsgKey) string { return ui.Req{Lang: Human2Lang}.T(k) }
-	problem := func(status int, code, detail string) string {
-		b, _ := json.Marshal(map[string]any{"status": status, "code": code, "detail": detail})
-		return string(b)
-	}
-	for _, c := range []struct {
-		name   string
-		status int
-		body   string
-		want   string
-	}{
-		{"not yours", 403, problem(403, "", en(msg.WorkspacesHumanNotYours)), string(human.CodeNotYours)},
-		{"unknown here", 404, problem(404, "", en(msg.WorkspacesNoInteraction)), string(human.CodeUnknown)},
-		{"settled", 409, problem(409, "", en(msg.WorkspacesInteractionSettled)), string(human.CodeSettled)},
-		{"forgery 403", 403, problem(403, "web/forgery", en(msg.WorkspacesHumanNotYours)), ""},
-		{"admission 403", 403, problem(403, "", "access denied"), ""},
-		{"status mismatch", 404, problem(404, "", en(msg.WorkspacesHumanNotYours)), ""},
-		{"html page", 403, "<html>" + en(msg.WorkspacesHumanNotYours) + "</html>", ""},
-	} {
+	for _, c := range human2RefusalCases() {
 		a := ClassifyHuman2Answer(c.status, c.body)
 		if a.Code != c.want || a.Accepted() {
 			t.Errorf("%s: %+v, want code %q and refused", c.name, a, c.want)
@@ -133,8 +115,35 @@ func TestHuman2AnswerNamesOnlyTheInteractionRefusals(t *testing.T) {
 	if a := ClassifyHuman2Answer(http.StatusNoContent, ""); !a.Accepted() || a.Code != "" {
 		t.Errorf("204: %+v, want accepted", a)
 	}
-	if en(msg.WorkspacesHumanNotYours) == string(msg.WorkspacesHumanNotYours) {
+	if (ui.Req{Lang: Human2Lang}).T(msg.WorkspacesHumanNotYours) == string(msg.WorkspacesHumanNotYours) {
 		t.Fatal("the catalogue is not linked")
+	}
+}
+
+// human2RefusalCase is one refused answer of the host and the code it stands for.
+type human2RefusalCase struct {
+	name   string
+	status int
+	body   string
+	want   string
+}
+
+// human2RefusalCases are the refusals ClassifyHuman2Answer reads, shared with
+// the human2-classify verb's test.
+func human2RefusalCases() []human2RefusalCase {
+	en := func(k ui.MsgKey) string { return ui.Req{Lang: Human2Lang}.T(k) }
+	problem := func(status int, code, detail string) string {
+		b, _ := json.Marshal(map[string]any{"status": status, "code": code, "detail": detail})
+		return string(b)
+	}
+	return []human2RefusalCase{
+		{"not yours", 403, problem(403, "", en(msg.WorkspacesHumanNotYours)), string(human.CodeNotYours)},
+		{"unknown here", 404, problem(404, "", en(msg.WorkspacesNoInteraction)), string(human.CodeUnknown)},
+		{"settled", 409, problem(409, "", en(msg.WorkspacesInteractionSettled)), string(human.CodeSettled)},
+		{"forgery 403", 403, problem(403, "web/forgery", en(msg.WorkspacesHumanNotYours)), ""},
+		{"admission 403", 403, problem(403, "", "access denied"), ""},
+		{"status mismatch", 404, problem(404, "", en(msg.WorkspacesHumanNotYours)), ""},
+		{"html page", 403, "<html>" + en(msg.WorkspacesHumanNotYours) + "</html>", ""},
 	}
 }
 

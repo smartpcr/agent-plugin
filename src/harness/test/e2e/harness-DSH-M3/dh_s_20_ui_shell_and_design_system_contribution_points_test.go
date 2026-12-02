@@ -102,11 +102,13 @@ func (j cpJournal) Close()                      {}
 
 func cpWait(what string, cond func() bool) error {
 	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond() {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out waiting for %s", what)
 		}
-		time.Sleep(time.Millisecond)
+		<-tick.C
 	}
 	return nil
 }
@@ -357,8 +359,20 @@ func (s *cpState) oneReplacement(region string) error {
 	if err := cpWait("the "+region+" replacement", func() bool { return len(s.wire.fills(id)) > s.before }); err != nil {
 		return err
 	}
-	// Give a duplicate replacement time to arrive before counting.
-	time.Sleep(100 * time.Millisecond)
+	// Give a duplicate replacement 100 ms to arrive before counting, ending
+	// the window early once one has.
+	window := time.NewTimer(100 * time.Millisecond)
+	defer window.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+hold:
+	for len(s.wire.fills(id))-s.before <= 1 {
+		select {
+		case <-window.C:
+			break hold
+		case <-tick.C:
+		}
+	}
 	if got := s.wire.fills(id)[s.before:]; len(got) != 1 {
 		return fmt.Errorf("the unload wrote %d %s replacements, want one: %q", len(got), region, got)
 	}

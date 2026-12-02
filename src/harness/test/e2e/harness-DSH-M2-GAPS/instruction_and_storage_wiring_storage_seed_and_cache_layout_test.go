@@ -345,17 +345,19 @@ func (w *ssWorld) fiber(id string) (*cordis.Fiber, error) {
 	return w.ldr.Fiber(e), nil
 }
 
+// awaitState settles the fiber through its own signal, Fiber.Wait, then checks
+// its state. Wait's error is the failed load's error, which a Failed
+// expectation wants, so only the state decides. A fiber blocked on a
+// dependency settles as Pending, so callers expecting Active await
+// dependencies before their dependents.
 func (w *ssWorld) awaitState(id string, st cordis.FiberState) error {
 	f, err := w.fiber(id)
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for f.State() != st && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if f.State() != st {
-		return fmt.Errorf("%s is %s (%v), want %s", id, f.State(), f.Err(), st)
+	_ = f.Wait()
+	if got := f.State(); got != st {
+		return fmt.Errorf("%s is %s (%v), want %s", id, got, f.Err(), st)
 	}
 	return nil
 }
@@ -371,15 +373,29 @@ func (w *ssWorld) spillFailsWith(reason string) error {
 	return nil
 }
 
+// spillPolicyPending proves the policy fiber waits on spill.Key rather than
+// being slow: Wait returns once the fiber has settled, and a settled fiber with
+// no error is Pending only while a declared dependency has no provider.
 func (w *ssWorld) spillPolicyPending() error {
-	if err := w.awaitState("storage-spill-policy", cordis.Pending); err != nil {
+	f, err := w.fiber("storage-spill-policy")
+	if err != nil {
 		return err
 	}
-	// Still pending a beat later: it waits on spill.Key, it is not merely slow.
-	time.Sleep(200 * time.Millisecond)
-	return w.awaitState("storage-spill-policy", cordis.Pending)
+	if err := f.Wait(); err != nil {
+		return fmt.Errorf("storage-spill-policy settled with %v, want Pending with no error", err)
+	}
+	if got := f.State(); got != cordis.Pending {
+		return fmt.Errorf("storage-spill-policy settled as %s (%v), want %s", got, f.Err(), cordis.Pending)
+	}
+	name := spill.Key.Name()
+	if !slices.ContainsFunc(f.Inject(), func(d cordis.Dependency) bool { return d.Name == name }) {
+		return fmt.Errorf("storage-spill-policy does not declare %s", name)
+	}
+	if f.Parent().Has(name) {
+		return fmt.Errorf("storage-spill-policy is Pending but %s has a provider", name)
+	}
+	return nil
 }
-
 func (w *ssWorld) unrelatedAreActive() error {
 	for _, id := range []string{"session-scope", "tools-registry", "storage-attachments", "x-session"} {
 		if err := w.awaitState(id, cordis.Active); err != nil {

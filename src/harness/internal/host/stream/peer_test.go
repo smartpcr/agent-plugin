@@ -176,10 +176,18 @@ func TestLiveBaselineFirst(t *testing.T) {
 	}})
 	var mu sync.Mutex
 	var tails []stream.LiveTail
+	// more closes when a second tail is drawn, so the window before the interval
+	// fails at once instead of only at its end.
+	more := make(chan struct{})
+	var moreOnce sync.Once
 	hub.SetRenderer(renderer{live: func(tail stream.LiveTail) {
 		mu.Lock()
 		tails = append(tails, tail)
+		n := len(tails)
 		mu.Unlock()
+		if n > 1 {
+			moreOnce.Do(func() { close(more) })
+		}
 	}})
 	got := func() []stream.LiveTail {
 		mu.Lock()
@@ -195,7 +203,10 @@ func TestLiveBaselineFirst(t *testing.T) {
 	hub.Frame(frame(2))
 	close(release)
 	eventually(t, "the baseline", func() bool { return len(got()) > 0 })
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-more:
+	case <-time.After(20 * time.Millisecond):
+	}
 	if ts := got(); len(ts) != 1 || !ts[0].Baseline || len(ts[0].Frames) != 1 || ts[0].Frames[0].Seq != 1 {
 		t.Fatalf("tails before the interval = %+v, want the baseline of seq 1 alone", ts)
 	}
@@ -495,7 +506,7 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 	hub.SetRenderer(renderer{})
 	j := &follower{ch: make(chan event.Record, 4)}
 	j.ch <- event.Record{Seq: 1, Type: "message.user"}
-	w := &wire{}
+	w := &wire{wrote: make(chan struct{}, 1)}
 	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(owner).ID(), Kind: stream.KindSession,
 		Principal: owner, Session: "s1", Journal: j, Writer: w,
 		Access: access.On(), Action: "session.read", Resources: []access.Resource{{Kind: "session", ID: "s1"}}})
@@ -505,7 +516,10 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 	t.Cleanup(c.Close)
 	eventually(t, "seq 1", func() bool { return c.Cursor() == 1 })
 	hub.Recheck(nil)
-	time.Sleep(10 * time.Millisecond)
+	select {
+	case <-c.Done():
+	case <-time.After(10 * time.Millisecond):
+	}
 	if done(c) {
 		t.Fatal("an allowed stream ended on Recheck")
 	}
@@ -517,9 +531,17 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 		t.Fatalf("err = %v, journal closed %v; want ErrRevoked and closed", c.Err(), j.closed.Load())
 	}
 	before := w.raw()
+	// Every write up to before has signalled already (Write signals under the lock).
+	select {
+	case <-w.wrote:
+	default:
+	}
 	j.ch <- event.Record{Seq: 2, Type: "message.user"}
 	hub.Frame(agent.StreamFrame{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Seq: 1})
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-w.wrote:
+	case <-time.After(20 * time.Millisecond):
+	}
 	if after := w.raw(); after != before {
 		t.Errorf("wrote %q after revocation", strings.TrimPrefix(after, before))
 	}
