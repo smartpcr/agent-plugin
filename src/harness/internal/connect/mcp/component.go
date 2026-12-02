@@ -157,12 +157,15 @@ func (a *admission) close() {
 	a.wg.Wait()
 }
 
-// admitHTTP follows the sharing gate and the egress service: each time both are
-// provided, every remote server is reached under a permit for the mcp kind and
-// added to the fleet in the background; a refusal (the kind off, another
-// origin) is that server's alone and kept for Health. When either service is
-// withdrawn the servers are removed, their permits and clients released with
-// the binding, and they wait for the next provision.
+// admitHTTP follows the sharing gate and the egress service: while both are
+// provided, every remote server is reached under its own permit for the mcp
+// kind and added to the fleet in the background; a refusal (the kind off,
+// another origin) is that server's alone and kept for Health. The gate is
+// configured in place, so each change of its configuration admits again: a
+// refused server is asked for again, and a server whose permit was withdrawn
+// is removed and asked for again. When either service is withdrawn the servers
+// are removed, their permits and clients released, and they wait for the next
+// provision.
 func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admission, remote map[string]ServerConfig) error {
 	if len(remote) == 0 {
 		return nil
@@ -172,41 +175,91 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 		health.setAdded(n, errAwaitingEgress)
 	}
 	_, err := ctx.Inject([]string{sharing.Key.Name(), egress.Key.Name()}, func(c *cordis.Context) error {
-		_, err := c.Effect(ComponentName+".http", func() (cordis.Disposer, error) {
+		gate, err := sharing.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = c.Effect(ComponentName+".http", func() (cordis.Disposer, error) {
 			start, cancel, ok := adm.begin()
 			if !ok {
 				return func() error { return nil }, nil
 			}
+			kick := make(chan struct{}, 1)
+			unwatch := gate.Watch(func() {
+				select {
+				case kick <- struct{}{}:
+				default:
+				}
+			})
 			done := make(chan struct{})
 			go func() {
 				defer adm.wg.Done()
 				defer close(done)
-				for _, n := range names {
-					s := remote[n]
-					h, err := reach(c, n, s.URL)
-					if err == nil {
-						// A start failure leaves the entry Failed in its cell.
-						err = f.Add(start, fleet.Entry{Name: n, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts}, HTTP: h})
-					} else {
-						err = fmt.Errorf("%s: server %q: %w", ComponentName, n, err)
+				in := map[string]admitted{}
+				remove := func(n string) {
+					sctx, stop := context.WithTimeout(context.Background(), stopTimeout)
+					defer stop()
+					_ = f.Remove(sctx, n)
+					in[n].release()
+					delete(in, n)
+				}
+				for {
+					for _, n := range names {
+						if a, ok := in[n]; ok {
+							if a.permit.Err() == nil {
+								continue
+							}
+							remove(n)
+						}
+						health.setAdded(n, admit(start, c, f, n, remote[n], in))
 					}
-					health.setAdded(n, err)
+					select {
+					case <-kick:
+					case <-start.Done():
+						for _, n := range names {
+							if _, ok := in[n]; ok {
+								remove(n)
+							}
+							health.setAdded(n, errAwaitingEgress)
+						}
+						return
+					}
 				}
 			}()
 			return func() error {
+				unwatch()
 				cancel()
 				<-done
-				sctx, stop := context.WithTimeout(context.Background(), stopTimeout)
-				defer stop()
-				for _, n := range names {
-					_ = f.Remove(sctx, n)
-					health.setAdded(n, errAwaitingEgress)
-				}
 				return nil
 			}, nil
 		})
 		return err
 	})
+	return err
+}
+
+// admitted is an HTTP server in the fleet: the context of its permit, and the
+// release of the permit and the client.
+type admitted struct {
+	permit  context.Context
+	release context.CancelFunc
+}
+
+// admit reaches the server and adds it to the fleet, recording it in in while
+// the fleet holds it. A start failure leaves the entry Failed in its cell.
+func admit(start context.Context, c *cordis.Context, f *fleet.Fleet, n string, s ServerConfig, in map[string]admitted) error {
+	owner, release := context.WithCancel(c.Lifetime())
+	h, permit, err := reach(c, owner, n, s.URL)
+	if err != nil {
+		release()
+		return fmt.Errorf("%s: server %q: %w", ComponentName, n, err)
+	}
+	err = f.Add(start, fleet.Entry{Name: n, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts}, HTTP: h})
+	if _, held := f.Status(n); held {
+		in[n] = admitted{permit: permit, release: release}
+	} else {
+		release()
+	}
 	return err
 }
 
@@ -353,35 +406,35 @@ func awaitSandbox(ctx context.Context, scope *cordis.Context) {
 
 // reach returns the endpoint of the HTTP server name at rawURL: a client from
 // the egress service under a permit for the mcp data kind, both released when
-// the entry unloads. The permit's endpoint must name the URL's origin, so a
+// owner ends, and the permit's context, which ends if the gate withdraws it. The permit's endpoint must name the URL's origin, so a
 // server is reached only where the user turned sharing on for it.
-func reach(ctx *cordis.Context, name, rawURL string) (*conn.HTTP, error) {
+func reach(ctx *cordis.Context, owner context.Context, name, rawURL string) (*conn.HTTP, context.Context, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("url %q is not an http(s) URL", rawURL)
+		return nil, nil, fmt.Errorf("url %q is not an http(s) URL", rawURL)
 	}
 	gate, ok := sharing.Key.Lookup(ctx)
 	if !ok {
-		return nil, herr.New(egress.ReasonNotPermitted, "no sharing gate is mounted")
+		return nil, nil, herr.New(egress.ReasonNotPermitted, "no sharing gate is mounted")
 	}
 	svc, ok := egress.Key.Lookup(ctx)
 	if !ok {
-		return nil, herr.New(egress.ReasonNotPermitted, "no egress service is mounted")
+		return nil, nil, herr.New(egress.ReasonNotPermitted, "no egress service is mounted")
 	}
-	p, err := gate.PermitFor(ctx.Lifetime(), sharing.MCP)
+	p, err := gate.PermitFor(owner, sharing.MCP)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !egress.Allows(p.Destination(), u) {
 		p.Release()
-		return nil, herr.Newf(egress.ReasonNotPermitted, "the %s sharing endpoint %q does not name %s", sharing.MCP, p.Destination(), u.Scheme+"://"+u.Host)
+		return nil, nil, herr.Newf(egress.ReasonNotPermitted, "the %s sharing endpoint %q does not name %s", sharing.MCP, p.Destination(), u.Scheme+"://"+u.Host)
 	}
-	c, err := svc.Client(string(sharing.MCP), p, egress.Options{Label: ComponentName + "." + name, Owner: ctx.Lifetime()})
+	c, err := svc.Client(string(sharing.MCP), p, egress.Options{Label: ComponentName + "." + name, Owner: owner})
 	if err != nil {
 		p.Release()
-		return nil, err
+		return nil, nil, err
 	}
-	return &conn.HTTP{URL: rawURL, Client: c}, nil
+	return &conn.HTTP{URL: rawURL, Client: c}, p.Context(), nil
 }
 
 // plan is the sandbox plan of one start of s: the helper policy the resolver

@@ -200,6 +200,73 @@ func TestBridgeRegistersFleetToolsThroughThePipeline(t *testing.T) {
 	eventually(t, "the withdrawal", func() bool { full, _ := declared(t, svc); return len(full) == 0 })
 }
 
+// holdService holds the first RegisterSet of a set named under prefix until
+// release is closed, so the bridge is busy while a test changes the fleet.
+type holdService struct {
+	tools.Service
+	prefix           string
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (h *holdService) RegisterSet(ctx *cordis.Context, ds []*tools.Declaration) (*cordis.EffectHandle, error) {
+	if len(ds) > 0 && strings.HasPrefix(ds[0].Name(), h.prefix) {
+		h.once.Do(func() { close(h.entered); <-h.release })
+	}
+	return h.Service.RegisterSet(ctx, ds)
+}
+
+func (h *holdService) ReplaceSet(ctx *cordis.Context, old, ds []*tools.Declaration) (*cordis.EffectHandle, error) {
+	return h.Service.(tools.Replacer).ReplaceSet(ctx, old, ds)
+}
+
+// An entry removed and added again under its name, with other tools, while the
+// bridge is busy is a new registration: the bridge sees only its connected
+// status, and publishes the new declarations rather than keeping the old ones
+// for a generation number the earlier registration also used.
+func TestBridgeRepublishesAnEntryAddedAgainUnderItsName(t *testing.T) {
+	root, inner := newService(t)
+	svc := &holdService{Service: inner, prefix: "mcp__z__", entered: make(chan struct{}), release: make(chan struct{})}
+	serve := func(o stubmcp.Options) *conn.HTTP {
+		hs := httptest.NewServer(stubmcp.New(o).HTTPHandler())
+		t.Cleanup(hs.Close)
+		return &conn.HTTP{URL: hs.URL, Client: hs.Client()}
+	}
+	ctx := context.Background()
+	f := fleet.New(fleet.Options{Version: "test"})
+	t.Cleanup(func() { _ = f.Close(context.Background()) })
+	if err := f.Add(ctx, fleet.Entry{Name: "s", HTTP: serve(stubmcp.Options{})}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := mcp.New(mcp.Options{Fleet: f, Tools: svc, Scope: root, DeferAbove: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	eventually(t, "the first registration", func() bool { full, _ := declared(t, inner); return slices.Equal(full, []string{"mcp__s__echo"}) })
+
+	if err := f.Add(ctx, fleet.Entry{Name: "z", HTTP: serve(stubmcp.Options{})}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-svc.entered:
+	case <-time.After(10 * time.Second):
+		close(svc.release)
+		t.Fatal("the bridge never published z")
+	}
+	if err := f.Remove(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Add(ctx, fleet.Entry{Name: "s", HTTP: serve(stubmcp.Options{Tools: 2})}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the second registration's connection", func() bool { st, _ := f.Status("s"); return st.State == fleet.Connected })
+	close(svc.release)
+
+	want := []string{"mcp__s__echo", "mcp__s__tool_000", "mcp__s__tool_001", "mcp__z__echo"}
+	eventually(t, "the second registration's tools", func() bool { full, _ := declared(t, inner); return slices.Equal(full, want) })
+}
+
 // A server listing more than DeferAbove tools is declared Deferred, for
 // tool_search to disclose (DH-D-TOOLS-6).
 func TestBridgeDefersLargeToolSets(t *testing.T) {

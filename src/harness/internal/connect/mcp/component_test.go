@@ -187,6 +187,51 @@ func TestComponentAdmitsHTTPWhenEgressArrivesLate(t *testing.T) {
 	}
 }
 
+// The sharing gate is configured in place: boot provides it with every kind
+// off and the host's configuration turns the mcp kind on later, without
+// providing it again. A server refused while the kind is off is admitted when
+// it is turned on, and removed, its client released, when it is turned off.
+func TestComponentFollowsTheGateConfiguredInPlace(t *testing.T) {
+	srv := stubmcp.HTTP(t, stubmcp.Options{}).HTTP.URL
+	root, svc, _ := promptEnv(t)
+	confine(t, root, &approver{}, nil)
+	gate := sharing.New(sharing.Config{}, nil)
+	out := egress.New(egress.Config{})
+	t.Cleanup(out.CloseIdleConnections)
+	if _, err := sharing.Key.Provide(root, gate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := egress.Key.Provide(root, out); err != nil {
+		t.Fatal(err)
+	}
+	child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"web": {URL: srv}}})
+	if err == nil {
+		err = child.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Dispose)
+	refused := func() bool {
+		s := health(t, root).Servers()
+		return len(s) == 1 && !s[0].Listed && s[0].Err != nil && strings.Contains(s[0].Err.Error(), string(sharing.ReasonDisabled))
+	}
+	eventually(t, "the refusal while the kind is off", refused)
+
+	on := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: true, Endpoint: srv}}}
+	gate.Configure(on)
+	eventually(t, "the HTTP server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
+	if h := out.Handed(); len(h) != 1 || h[0].Kind != string(sharing.MCP) {
+		t.Fatalf("handed %+v; want one mcp client", h)
+	}
+
+	gate.Configure(sharing.Config{})
+	eventually(t, "the withdrawal", func() bool {
+		full, _ := declared(t, svc)
+		return !slices.Contains(full, "mcp__web__echo") && len(out.Handed()) == 0 && gate.Live() == 0 && refused()
+	})
+}
+
 // A configuration the component cannot run is refused at load.
 func TestComponentRefusesBadConfig(t *testing.T) {
 	for name, cfg := range map[string]mcp.Config{

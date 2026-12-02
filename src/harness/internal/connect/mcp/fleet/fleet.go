@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
@@ -53,11 +54,15 @@ const (
 
 // Status is the value of an entry's status cell.
 type Status struct {
-	State       State
-	Tools       int    // Connected: callable tools listed
-	Skipped     int    // Connected: tools skipped because they need tasks
-	Revision    string // Connected: the negotiated protocol revision
-	Generation  int    // Connected: bumped on every connection and every tool listing change
+	State    State
+	Tools    int    // Connected: callable tools listed
+	Skipped  int    // Connected: tools skipped because they need tasks
+	Revision string // Connected: the negotiated protocol revision
+	// Generation, when Connected, identifies the published listing: a fresh
+	// value on every connection and every tool listing change, drawn from one
+	// counter for the whole fleet, so an entry removed and added again under
+	// the same name never repeats a value an earlier registration used.
+	Generation  int
 	Confinement string // Connected, stdio: the sandbox state the child runs under
 	Attempt     int    // Reconnecting: the restart being attempted, from 1
 	Next        time.Time
@@ -106,6 +111,7 @@ type Fleet struct {
 	watchMu  sync.Mutex
 	watchers map[int]func(name string, s Status)
 	nextW    int
+	gens     atomic.Int64
 	// stopTree stops a child's process tree; a test replaces it to make a stop
 	// unconfirmed.
 	stopTree func(ctx context.Context, p *subprocess.Process, grace time.Duration) error
@@ -321,7 +327,6 @@ type server struct {
 	status   Status
 	cur      *instance
 	restarts int
-	gen      int
 	// orphan is an instance whose cleanup was not confirmed: while it is set no
 	// instance starts, and stop retries its cleanup.
 	orphan *instance
@@ -457,8 +462,7 @@ func (s *server) connected(inst *instance) {
 	}
 	s.mu.Lock()
 	s.cur = inst
-	s.gen++
-	st.Generation = s.gen
+	st.Generation = int(s.f.gens.Add(1))
 	s.setLocked(st)
 	s.mu.Unlock()
 	inst.sess.OnToolsChanged(func() { go s.relist(s.life, inst) })
@@ -503,9 +507,8 @@ func (s *server) relist(ctx context.Context, inst *instance) error {
 		return nil
 	}
 	inst.tools, inst.skipped = keep, skipped
-	s.gen++
 	st := s.status
-	st.Tools, st.Skipped, st.Generation = len(keep), skipped, s.gen
+	st.Tools, st.Skipped, st.Generation = len(keep), skipped, int(s.f.gens.Add(1))
 	s.setLocked(st)
 	return nil
 }

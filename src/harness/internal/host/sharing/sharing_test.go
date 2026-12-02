@@ -144,6 +144,29 @@ func TestConfigureWithdrawsChangedKindsOnly(t *testing.T) {
 	}
 }
 
+// Watch reports every configuration change, Configure and SetOff alike, until
+// it is stopped: a holder refused a permit learns when to ask again.
+func TestWatchReportsConfigurationChanges(t *testing.T) {
+	g := sharing.New(sharing.Config{}, nil)
+	n := 0
+	stop := g.Watch(func() {
+		if _, err := g.Permit(sharing.Feedback); err == nil {
+			n += 10
+		}
+		n++
+	})
+	g.Configure(everyKindOn())
+	g.SetOff(true)
+	if n != 12 {
+		t.Fatalf("watch saw %d; want the enabled Configure (a permit) and SetOff", n)
+	}
+	stop()
+	g.SetOff(false)
+	if n != 12 {
+		t.Fatalf("watch ran after stop")
+	}
+}
+
 // A real gate's permit withdrawn while its request is in flight: the request is
 // cancelled and the error keeps egress/not-permitted as its kind (not the
 // permit's sharing/withdrawn cause), so the exit status is the egress one.
