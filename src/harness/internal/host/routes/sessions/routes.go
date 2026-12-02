@@ -437,7 +437,10 @@ func (h *handlers) create(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*createForm)
+	f, fbad := web.FormAs[*createForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	key := rq.Principal().ID + "\x00" + f.RequestID
 	ctx := rq.Context()
 	// Claim the key under the short lock: answer a kept result, wait out a
@@ -630,7 +633,10 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*promptForm)
+	f, fbad := web.FormAs[*promptForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	by := rq.Principal().ID
 	var r conversation.Receipt
 	var err error
@@ -726,7 +732,10 @@ func (h *handlers) edit(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*queueForm)
+	f, fbad := web.FormAs[*queueForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	if f.Text == "" && !f.Steer {
 		return invalid("a queue edit needs text or steer")
 	}
@@ -775,7 +784,11 @@ func (h *handlers) rename(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	t, err := ts.Rename(rq.Context(), sessionOf(rq), rq.Form().(*titleForm).Title)
+	tf, fbad := web.FormAs[*titleForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	t, err := ts.Rename(rq.Context(), sessionOf(rq), tf.Title)
 	if r, _ := herr.ReasonOf(err); r == title.CodeInvalid {
 		return invalid("the title is empty once normalized")
 	}
@@ -794,7 +807,10 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*modelForm)
+	f, fbad := web.FormAs[*modelForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	sel := agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model}
 	if err := cmds.CheckModel(sel); err != nil {
 		return h.fail(rq, err)
@@ -817,7 +833,11 @@ func (h *handlers) fork(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f, err := cmds.Fork(rq.Context(), conversation.ForkRequest{Session: sessionOf(rq), At: event.Seq(rq.Form().(*forkForm).Seq)})
+	ff, fbad := web.FormAs[*forkForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	f, err := cmds.Fork(rq.Context(), conversation.ForkRequest{Session: sessionOf(rq), At: event.Seq(ff.Seq)})
 	if err != nil {
 		return h.fail(rq, err)
 	}

@@ -1,7 +1,6 @@
 package dirbrowse
 
 import (
-	"container/heap"
 	"context"
 	"errors"
 	"io"
@@ -77,10 +76,10 @@ func Scan(ctx context.Context, fsys fs.FS, dir string, w Window) (entries []Entr
 				continue
 			}
 			if h.Len() < keep {
-				heap.Push(h, c)
+				h.push(c)
 			} else if before(c, (*h)[0]) {
 				(*h)[0] = c
-				heap.Fix(h, 0)
+				h.fixTop()
 			}
 		}
 		if errors.Is(rerr, io.EOF) || (rerr == nil && len(batch) == 0) {
@@ -173,10 +172,35 @@ type largest []candidate
 func (h largest) Len() int           { return len(h) }
 func (h largest) Less(i, j int) bool { return before(h[j], h[i]) }
 func (h largest) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *largest) Push(x any)        { *h = append(*h, x.(candidate)) }
-func (h *largest) Pop() any {
-	old := *h
-	x := old[len(old)-1]
-	*h = old[:len(old)-1]
-	return x
+
+// push adds c and sifts it up to its place.
+func (h *largest) push(c candidate) {
+	*h = append(*h, c)
+	for i := len(*h) - 1; i > 0; {
+		parent := (i - 1) / 2
+		if !h.Less(i, parent) {
+			break
+		}
+		h.Swap(i, parent)
+		i = parent
+	}
+}
+
+// fixTop sifts the top down after it was replaced.
+func (h *largest) fixTop() {
+	n := len(*h)
+	for i := 0; ; {
+		top, l, r := i, 2*i+1, 2*i+2
+		if l < n && h.Less(l, top) {
+			top = l
+		}
+		if r < n && h.Less(r, top) {
+			top = r
+		}
+		if top == i {
+			return
+		}
+		h.Swap(i, top)
+		i = top
+	}
 }
