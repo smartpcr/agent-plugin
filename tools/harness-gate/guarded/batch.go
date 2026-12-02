@@ -1,0 +1,194 @@
+package guarded
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9):
+// the scenarios it runs, the lanes that run it, and what its run checks besides
+// the scenarios' own verdicts. "harness-gate guarded --batch <step>" runs one.
+type Batch struct {
+	// Step is the impl.md step, for example "27.8"; the entry gate checks the
+	// stage's entry line with this step (closure.CheckStageEntryAt).
+	Step  string
+	Story string
+	Stage string
+	// IDs are the scenarios the batch runs, in order; each must be indexed under
+	// Stage.
+	IDs   []string
+	Lanes []Lane
+	// Environment is the Environment cell of the batch's rows.
+	Environment string
+	// MacOS is set when impl.md names a macOS run of the batch: its macOS rows are
+	// recorded "not run (macos-return-stage)" (D-2, M4-C-3), excluded, not skipped.
+	MacOS bool
+	// NonElevated is set when the batch runs only from a non-elevated account; the
+	// inputs gate refuses an elevated token (whoami /groups).
+	NonElevated bool
+	// ACLInput names the run-time input listing, by the OS path-list separator,
+	// the user's directories whose access-control lists are listed before and
+	// after the scenarios; the batch fails when a listing differs (cleanup left an
+	// entry). Empty: no ACL listing.
+	ACLInput string
+	// ACLDirs is the exact number of directories ACLInput must name.
+	ACLDirs int
+}
+
+// M4Story is the story of the guarded batches.
+const M4Story = "harness:DSH-M4"
+
+// Batches are the guarded batches "harness-gate guarded --batch" runs
+// (harness:DSH-M4 implementation-plan Stage 3.5; e2e-scenarios.md Phase 5).
+var Batches = map[string]Batch{
+	"27.8": {
+		Step: "27.8", Story: M4Story, Stage: "DH-S-27",
+		IDs:         []string{"DH-E-FS-4", "DH-E-CLI-1", "DH-E-CLI-2", "DH-E-VIEW-2"},
+		Lanes:       []Lane{WSL, Windows},
+		Environment: "scratch home and repository",
+		MacOS:       true,
+	},
+	"27.9": {
+		Step: "27.9", Story: M4Story, Stage: "DH-S-27",
+		IDs:         []string{"DH-E-SANDBOX-4"},
+		Lanes:       []Lane{Windows},
+		Environment: "scratch Windows account",
+		NonElevated: true,
+		ACLInput:    "DSH_SCENARIO_SANDBOX4_ROOTS",
+		ACLDirs:     2,
+	},
+}
+
+// ParseBatch reads a --batch value.
+func ParseBatch(s string) (Batch, error) {
+	b, ok := Batches[strings.TrimSpace(s)]
+	if !ok {
+		var known []string
+		for k := range Batches {
+			known = append(known, k)
+		}
+		slices.Sort(known)
+		return Batch{}, fmt.Errorf("batch %q is not one of %s", s, strings.Join(known, ", "))
+	}
+	return b, nil
+}
+
+// RunsOn reports whether lane runs the batch.
+func (b Batch) RunsOn(lane Lane) bool { return slices.Contains(b.Lanes, lane) }
+
+// Select returns the batch's IDs, failing naming each one that stage's indexed
+// IDs (acceptance.Index.Required) do not list: a batch never runs a scenario
+// its stage does not own.
+func (b Batch) Select(indexed []string) ([]string, error) {
+	var missing []string
+	for _, id := range b.IDs {
+		if !slices.Contains(indexed, id) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("batch %s runs %s, which %s does not index", b.Step, strings.Join(missing, ", "), b.Stage)
+	}
+	return slices.Clone(b.IDs), nil
+}
+
+// ACLRoots splits the ACLInput value into its directories exactly as the
+// scenario does (raw filepath.SplitList, no trimming), failing when it names
+// other than ACLDirs entries, an empty or space-padded entry, or a directory
+// twice, so a value the preflight passes is one the scenario accepts.
+func (b Batch) ACLRoots(value string) ([]string, error) {
+	dirs := filepath.SplitList(value)
+	if len(dirs) != b.ACLDirs {
+		return nil, fmt.Errorf("%s names %d directories; batch %s needs exactly the scratch account's %d user directories", b.ACLInput, len(dirs), b.Step, b.ACLDirs)
+	}
+	for i, d := range dirs {
+		if d == "" || strings.TrimSpace(d) != d {
+			return nil, fmt.Errorf("%s entry %d (%q) is empty or space-padded", b.ACLInput, i+1, d)
+		}
+		for _, prev := range dirs[:i] {
+			if samePath(prev, d) {
+				return nil, fmt.Errorf("%s names %s twice", b.ACLInput, d)
+			}
+		}
+	}
+	return dirs, nil
+}
+
+// samePath compares two directories after filepath.Clean, ignoring case on
+// Windows, whose file systems compare names case-insensitively.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// elevatedLabels are the mandatory-label SIDs of an elevated token: high and
+// system integrity. A filtered (non-elevated) administrator and a standard user
+// carry medium (S-1-16-8192).
+var elevatedLabels = []string{"S-1-16-12288", "S-1-16-16384"}
+
+// Elevated reports whether "whoami /groups" output names an elevated token's
+// mandatory label, and which. The SIDs are matched, not the localized names.
+func Elevated(whoamiGroups string) (string, bool) {
+	for _, l := range strings.Split(whoamiGroups, "\n") {
+		for _, sid := range elevatedLabels {
+			if slices.Contains(strings.Fields(l), sid) {
+				return sid, true
+			}
+		}
+	}
+	return "", false
+}
+
+// ACLDiff returns, for each directory whose listing after differs from before, a
+// line naming it and the entries added and removed; none when every listing is
+// unchanged. A directory missing from after counts as changed.
+func ACLDiff(before, after map[string]string) []string {
+	var dirs []string
+	for d := range before {
+		dirs = append(dirs, d)
+	}
+	slices.Sort(dirs)
+	var out []string
+	for _, d := range dirs {
+		a, ok := after[d]
+		if !ok {
+			out = append(out, fmt.Sprintf("%s: no listing after the run", d))
+			continue
+		}
+		b := aclLines(before[d])
+		al := aclLines(a)
+		var added, removed []string
+		for _, l := range al {
+			if !slices.Contains(b, l) {
+				added = append(added, l)
+			}
+		}
+		for _, l := range b {
+			if !slices.Contains(al, l) {
+				removed = append(removed, l)
+			}
+		}
+		if len(added) > 0 || len(removed) > 0 {
+			out = append(out, fmt.Sprintf("%s: added %q, removed %q", d, added, removed))
+		}
+	}
+	return out
+}
+
+// aclLines are a listing's non-blank lines, trimmed: icacls pads continuation
+// lines to the width of the path.
+func aclLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
