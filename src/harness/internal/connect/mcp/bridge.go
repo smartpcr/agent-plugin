@@ -529,14 +529,15 @@ func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.
 		Overlap: overlap,
 		Run: func(ctx context.Context, args json.RawMessage, _ tools.Run) (json.RawMessage, error) {
 			res, err := b.o.Fleet.Call(ctx, server, raw, args)
+			// The session reports an isError result as a ToolError carrying only
+			// its first text block; the model reads the whole rendered result.
+			if res.IsError || conn.KindOf(err) == conn.ToolError {
+				return nil, fleet.ToolError(&conn.Error{Kind: conn.ToolError, Message: render(server, res)})
+			}
 			if err != nil {
 				return nil, fleet.ToolError(err)
 			}
-			text := render(server, res)
-			if res.IsError {
-				return nil, fleet.ToolError(&conn.Error{Kind: conn.ToolError, Message: text})
-			}
-			return json.Marshal(text)
+			return json.Marshal(render(server, res))
 		},
 	})
 }
