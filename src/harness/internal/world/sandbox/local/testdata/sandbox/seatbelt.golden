@@ -6,6 +6,7 @@
 (allow file-write* (subpath "<TMP>"))
 (deny file-write* (subpath "<HOME>"))
 (deny file-write* (literal "<CANARY>") (literal "<DSH>"))
+(deny file-write* (subpath "<ENDPOINT>"))
 (deny file-read* (subpath "<HOME>/secrets"))
 (deny network*)
 (allow network-outbound (subpath "<ENDPOINT>"))
