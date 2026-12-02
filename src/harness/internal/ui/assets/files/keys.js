@@ -10,6 +10,13 @@
 // another form in its scope. A key pressed
 // while an input method composes is left to it. The table is read at each key,
 // so a rebinding the stream redraws applies at once.
+//
+// A person may also rebind a command on this device only (DH-D-UICORE-6,
+// DH-D-UIKIT-8): window.dshKeys.list, set and reset keep those overrides in
+// localStorage under "dsh.keys", read at each key like the table, so a change
+// applies at once and in every tab. set refuses a chord another command of the
+// same scope holds, and an unreadable record is left as it is: the host's
+// table applies and nothing is written until it is reset.
 (function () {
   'use strict';
 
@@ -27,7 +34,10 @@
     return c + k;
   }
 
-  function table() {
+  var STORE = 'dsh.keys';
+  var CHORD = /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Meta\+)?([A-Z0-9]|F[1-9][0-9]?|Enter|Escape|Space|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|[^A-Za-z0-9\s])$/;
+
+  function host() {
     var el = document.getElementById('ui-keys');
     try {
       return JSON.parse((el && el.textContent) || '{}').commands || [];
@@ -35,6 +45,98 @@
       return [];
     }
   }
+
+  // device is this browser's record, {v: 1, bindings: {"scope id": chord}}
+  // ("" unbinds), or null when what is stored cannot be read.
+  function device() {
+    var raw;
+    try {
+      raw = localStorage.getItem(STORE);
+    } catch (_) {
+      return { v: 1, bindings: {} };
+    }
+    if (raw === null) return { v: 1, bindings: {} };
+    try {
+      var rec = JSON.parse(raw);
+      if (!rec || rec.v !== 1 || !rec.bindings || typeof rec.bindings !== 'object' || Array.isArray(rec.bindings)) return null;
+      for (var k in rec.bindings) {
+        var c = rec.bindings[k];
+        if (typeof c !== 'string' || (c !== '' && !CHORD.test(c))) return null;
+      }
+      return rec;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function table() {
+    var commands = host();
+    var rec = device();
+    if (!rec) return commands;
+    return commands.map(function (c) {
+      var k = c.scope + ' ' + c.id;
+      if (!Object.prototype.hasOwnProperty.call(rec.bindings, k)) return c;
+      return { id: c.id, scope: c.scope, chord: rec.bindings[k], default: c.default, device: true };
+    });
+  }
+
+  function save(rec) {
+    try {
+      if (Object.keys(rec.bindings).length) localStorage.setItem(STORE, JSON.stringify(rec));
+      else localStorage.removeItem(STORE);
+      return '';
+    } catch (_) {
+      return 'unstored';
+    }
+  }
+
+  function find(commands, id) {
+    for (var i = 0; i < commands.length; i++) if (commands[i].id === id) return commands[i];
+    return null;
+  }
+
+  window.dshKeys = {
+    // list is every command with the chord that applies here, its default,
+    // and whether this device overrides it; editable is false while the
+    // stored record cannot be read.
+    list: function () {
+      var editable = device() !== null;
+      return table().map(function (c) {
+        return { id: c.id, scope: c.scope, chord: c.chord || '', default: c.default || '', device: !!c.device, editable: editable };
+      });
+    },
+    // set binds id to chord ("" unbinds) on this device: {ok} or
+    // {ok: false, reason, owner} where reason is unknown, invalid, clash,
+    // unreadable or unstored.
+    set: function (id, chord) {
+      var rec = device();
+      if (!rec) return { ok: false, reason: 'unreadable' };
+      var commands = table();
+      var c = find(commands, id);
+      if (!c) return { ok: false, reason: 'unknown' };
+      if (chord !== '' && !CHORD.test(chord)) return { ok: false, reason: 'invalid' };
+      var owner = chord && bound(commands, c.scope, chord);
+      if (owner && owner !== id) return { ok: false, reason: 'clash', owner: owner };
+      var k = c.scope + ' ' + id;
+      var base = find(host(), id);
+      if (base && (base.chord || '') === chord) delete rec.bindings[k];
+      else rec.bindings[k] = chord;
+      var e = save(rec);
+      return e ? { ok: false, reason: e } : { ok: true };
+    },
+    // reset drops this device's override of id, or every override with no id.
+    reset: function (id) {
+      var rec = device();
+      if (!rec && id) return { ok: false, reason: 'unreadable' };
+      if (!rec || !id) rec = { v: 1, bindings: {} };
+      else {
+        var c = find(host(), id);
+        if (c) delete rec.bindings[c.scope + ' ' + id];
+      }
+      var e = save(rec);
+      return e ? { ok: false, reason: e } : { ok: true };
+    }
+  };
 
   function bound(commands, scope, chord) {
     for (var i = 0; i < commands.length; i++) {

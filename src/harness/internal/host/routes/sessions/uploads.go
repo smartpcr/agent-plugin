@@ -23,12 +23,30 @@ const sniffBytes = 512
 // attachments.ImageTypes goes through C88's admission (Store.SaveImage under
 // attachments.DefaultImageLimits), so an image is validated when it is added;
 // any other part is stored verbatim (Store.SaveFile). A ref is the stored
-// object's "kind:digest", which the composer's draft lists.
-func StoreAttachments(s *attachments.Store) Attachments { return storeAttachments{s} }
+// object's "kind:digest", which the composer's draft lists. Each upload is
+// recorded in owners, and a ref is read back only through a session that
+// uploaded it.
+func StoreAttachments(s *attachments.Store, owners *Owners) Attachments {
+	return storeAttachments{s, owners}
+}
 
-type storeAttachments struct{ s *attachments.Store }
+type storeAttachments struct {
+	s      *attachments.Store
+	owners *Owners
+}
 
-func (a storeAttachments) Save(ctx context.Context, _ session.ID, name string, r io.Reader) (Attachment, error) {
+func (a storeAttachments) Save(ctx context.Context, id session.ID, name string, r io.Reader) (Attachment, error) {
+	at, err := a.save(ctx, name, r)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if err := a.owners.add(ctx, id, at.Ref); err != nil {
+		return Attachment{}, err
+	}
+	return at, nil
+}
+
+func (a storeAttachments) save(ctx context.Context, name string, r io.Reader) (Attachment, error) {
 	head, err := readHead(r, sniffBytes)
 	if err != nil {
 		return Attachment{}, herr.Wrap(blob.ReasonReadFailed, err, "routes/sessions: read the upload "+name)
@@ -67,10 +85,18 @@ func readHead(r io.Reader, n int) ([]byte, error) {
 	return head[:got], nil
 }
 
-// Open reads the object ref names. Refs are content addresses shared by every
-// session, so any session's route reads an object whose digest it names.
-func (a storeAttachments) Open(ctx context.Context, _ session.ID, ref string) (string, io.ReadCloser, error) {
+// Open reads the object ref names when session id uploaded it. Refs are
+// content addresses shared by every session; a ref another session uploaded
+// is answered as unknown, so its existence is not revealed either.
+func (a storeAttachments) Open(ctx context.Context, id session.ID, ref string) (string, io.ReadCloser, error) {
+	owned, err := a.owners.has(ctx, id, ref)
+	if err != nil {
+		return "", nil, err
+	}
 	r, ok := attachments.ParseRef(ref)
+	if ok && !owned {
+		ok = false
+	}
 	if ok {
 		// A ref names no size; the stored object's own is read, and Open still
 		// verifies the digest while streaming.

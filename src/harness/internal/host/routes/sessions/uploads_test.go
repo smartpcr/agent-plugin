@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 const uploadOrigin = "http://dsh.test"
@@ -36,11 +37,12 @@ func uploadRig(t *testing.T) (*web.Routes, *attachments.Store, *recordingDrafts)
 		t.Fatal(err)
 	}
 	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
+	owners := must(sessions.OpenOwners(bg, st))
 	drafts := &recordingDrafts{}
 	q := query.New(st)
 	d := sessions.Deps{
 		Query:       func() (*query.Service, bool) { return q, true },
-		Attachments: func() (sessions.Attachments, bool) { return sessions.StoreAttachments(as), true },
+		Attachments: func() (sessions.Attachments, bool) { return sessions.StoreAttachments(as, owners), true },
 		Drafts:      func() (sessions.Drafts, bool) { return drafts, true },
 	}
 	return table(t, r, d, access.Stores{Sessions: q}, func() string { return uploadOrigin }), as, drafts
@@ -134,6 +136,41 @@ func TestUploadOneChipPerFileThroughAdmission(t *testing.T) {
 	routes.ServeHTTP(nf, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/file:"+strings.Repeat("0", 64), nil))
 	if nf.Code != http.StatusNotFound {
 		t.Fatalf("unknown ref: %d, want 404", nf.Code)
+	}
+}
+
+// A stored ref is read back only through the session that uploaded it: the
+// same digest named from another session is unknown there, and the record
+// outlives the store's reopening (operator answer attachment-ref-scoping).
+func TestAttachmentRefsAreScopedToTheUploadingSession(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
+	st, _ := seed(t, root(t), "reply")
+	a := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st)))
+	at, err := a.Save(bg, "s1", "plan.txt", strings.NewReader("the plan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Open(bg, "s2", at.Ref); !herr.Has(err, blob.ReasonNotFound) {
+		t.Fatalf("another session read %s: %v, want not found", at.Ref, err)
+	}
+	reopened := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st)))
+	_, body, err := reopened.Open(bg, "s1", at.Ref)
+	if err != nil {
+		t.Fatalf("the uploading session after a reopen: %v", err)
+	}
+	_ = body.Close()
+	// Uploading the same bytes through s2 makes the ref s2's too.
+	if _, err := a.Save(bg, "s2", "copy.txt", strings.NewReader("the plan")); err != nil {
+		t.Fatal(err)
+	}
+	if _, body, err := a.Open(bg, "s2", at.Ref); err != nil {
+		t.Fatalf("s2 after its own upload: %v", err)
+	} else {
+		_ = body.Close()
 	}
 }
 

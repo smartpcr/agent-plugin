@@ -22,6 +22,10 @@ export default class Composer extends HTMLElement {
     this.saving = null;
     this.inflight = null;
     this.ghost = null;
+    // stored is the text the host holds, so a 409 over it alone (an upload
+    // listed on the draft since) is no other tab's edit.
+    this.stored = this.text.value;
+    this.syncing = null;
     this.onInput = () => { this.keep(); this.changed(SAVE_DELAY); };
     this.onSubmit = (e) => this.submit(e);
     this.onBusy = (e) => this.hold(e.detail.busy);
@@ -111,6 +115,7 @@ export default class Composer extends HTMLElement {
     }
     this.sending = (async () => {
       if (own && this.saving) await this.saving.catch(() => {});
+      if (own && this.syncing) await this.syncing.catch(() => {});
       let r;
       try {
         r = await fetch(form.action, { method: 'POST', body: new FormData(form, by), credentials: 'same-origin' });
@@ -137,6 +142,14 @@ export default class Composer extends HTMLElement {
     this.uploading = busy;
     const send = this.form && this.form.querySelector('#composer-send');
     if (send) send.disabled = busy;
+    // Each upload listed itself on the draft at a new revision: take it, after
+    // a save in flight, so the next save and Send go over it.
+    if (!busy && this.form) {
+      this.syncing = (async () => {
+        if (this.saving) await this.saving.catch(() => {});
+        await this.refresh();
+      })().finally(() => { this.syncing = null; });
+    }
   }
 
   changed(delay) {
@@ -177,6 +190,7 @@ export default class Composer extends HTMLElement {
       if (r.ok) {
         const d = await r.json();
         this.ghost = null;
+        this.stored = text;
         this.set(d.rev, d.requestId);
         this.say('');
         this.delay = SAVE_DELAY;
@@ -189,6 +203,12 @@ export default class Composer extends HTMLElement {
         // The stored text is this browser's own earlier save, landed after the
         // page that sent it went away: save the latest edit over it.
         this.ghost = null;
+        this.dirty = true;
+        return;
+      }
+      if ((p.detail || '') === this.stored) {
+        // Only the attachments moved (an upload landed between): save again
+        // over the revision just read.
         this.dirty = true;
         return;
       }

@@ -250,6 +250,11 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 			}
 			n.uploaded <- fh.Filename
 			<-n.release
+			// As session.upload does: the stored file is listed on the draft.
+			if err := (composer.Hook{S: store}).Attached(r.Context(), access.OwnerPrincipal(), "s1", "att-"+fh.Filename, fh.Filename); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"attachments":[{"ref":"att-` + fh.Filename + `","name":"` + fh.Filename + `"}]}`))
 			return
@@ -413,6 +418,8 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if got := n.sent(); len(got) != 2 || got[1].Get("requestId") != first.RequestID {
 		t.Fatalf("Ctrl+Enter: posts %v, want a second send of the draft", got)
 	}
+	// The send's redirect loads a page; close only once it has.
+	ready()
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -479,6 +486,126 @@ func TestComposerUploadsPastedAndDroppedFiles(t *testing.T) {
 	if len(n.sent()) != 0 {
 		t.Fatalf("uploading sent %d messages, want none", len(n.sent()))
 	}
+
+	// Upload then edit: each upload moved the draft to a new revision, which
+	// the composer takes, so the next save lands with no conflict shown.
+	bg := context.Background()
+	draft := func(fact func(composer.Draft) bool) composer.Draft {
+		t.Helper()
+		var d composer.Draft
+		if !within(t, 15*time.Second, func() bool {
+			var err error
+			d, err = store.Get(bg, access.OwnerPrincipal(), "s1")
+			return err == nil && fact(d)
+		}) {
+			t.Fatalf("stored draft %+v never matched", d)
+		}
+		return d
+	}
+	if err := b.SendKeys("#composer-text", "see files"); err != nil {
+		t.Fatal(err)
+	}
+	draft(func(d composer.Draft) bool { return d.Text == "see files" && len(d.Attachments) == 2 })
+	if s, err := b.Text(".composer-strip"); err == nil && s != "" {
+		t.Fatalf("saving after an upload shows %q, want no conflict", s)
+	}
+
+	// Upload then send: the send carries the revision the last upload stored,
+	// so the host clears exactly the text sent.
+	if !eval(`(() => { const e = new DragEvent('drop', { dataTransfer: ` + file("c.txt") + `, bubbles: true, cancelable: true }); return !document.querySelector('#composer').dispatchEvent(e); })()`) {
+		t.Fatal("the drop of a file was not taken")
+	}
+	chips("a.txt,b.txt,c.txt")
+	last := draft(func(d composer.Draft) bool { return len(d.Attachments) == 3 })
+	if err := b.SendKeys("#composer-text", "\r"); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 })
+	got := n.sent()
+	if len(got) != 1 || got[0].Get("text") != "see files" || got[0].Get("rev") != strconv.FormatUint(last.Rev, 10) {
+		t.Fatalf("sent %v, want the text at the last upload's revision %d", got, last.Rev)
+	}
+	cleared, err := store.Clear(bg, access.OwnerPrincipal(), "s1", got[0].Get("requestId"), last.Rev)
+	if err != nil || !cleared {
+		t.Fatalf("clearing the sent draft: cleared %v, %v; want the sent text cleared", cleared, err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Shortcuts rebound on this device (DH-D-UICORE-6, DH-D-UIKIT-8) in a real
+// Chromium: keys.js lists the host's table, refuses a chord another command of
+// the scope holds, keeps a free one across a reload (the default then does
+// nothing), restores the default on reset, and leaves an unreadable record as
+// it is with the defaults applied and editing refused.
+func TestDeviceShortcutOverrides(t *testing.T) {
+	srv, n := composerPage(t, composer.NewMemory())
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	open := func() {
+		t.Helper()
+		if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(js string) string {
+		t.Helper()
+		v, err := scenario.Eval[string](b, js)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// press dispatches chord on the message and reports whether a send followed.
+	press := func(chord string) bool {
+		t.Helper()
+		before := len(n.sent())
+		run(`(() => { document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', Object.assign(` + chord + `, { bubbles: true, cancelable: true }))); return ''; })()`)
+		sent := within(t, 3*time.Second, func() bool { return len(n.sent()) > before })
+		if sent {
+			open()
+		}
+		return sent
+	}
+	send := `JSON.stringify(window.dshKeys.list().find((c) => c.id === 'composer.send'))`
+	open()
+	if got := run(send); got != `{"id":"composer.send","scope":"composer","chord":"Ctrl+Enter","default":"Ctrl+Enter","device":false,"editable":true}` {
+		t.Fatalf("list: composer.send is %s", got)
+	}
+	if got := run(`JSON.stringify(window.dshKeys.set('composer.send', 'Ctrl+J'))`); got != `{"ok":false,"reason":"clash","owner":"`+composer.CommandNewline+`"}` {
+		t.Fatalf("set to the line break's chord: %s, want a clash naming it", got)
+	}
+	if got := run(`JSON.stringify(window.dshKeys.set('composer.send', 'Alt+S'))`); got != `{"ok":true}` {
+		t.Fatalf("set to a free chord: %s", got)
+	}
+	open()
+	if press(`{ key: 'Enter', ctrlKey: true }`) {
+		t.Fatal("the default Ctrl+Enter still sends after this device rebound it")
+	}
+	if !press(`{ key: 's', altKey: true }`) {
+		t.Fatal("Alt+S, bound on this device, did not send after a reload")
+	}
+	if got := run(`JSON.stringify(window.dshKeys.reset('composer.send'))`); got != `{"ok":true}` {
+		t.Fatalf("reset: %s", got)
+	}
+	if !press(`{ key: 'Enter', ctrlKey: true }`) {
+		t.Fatal("Ctrl+Enter does not send after the reset")
+	}
+	run(`(() => { localStorage.setItem('dsh.keys', '{not json'); return ''; })()`)
+	open()
+	if got := run(`JSON.stringify([window.dshKeys.list()[0].editable, window.dshKeys.set('composer.send', 'Alt+S'), localStorage.getItem('dsh.keys')])`); got != `[false,{"ok":false,"reason":"unreadable"},"{not json"]` {
+		t.Fatalf("with an unreadable record: %s, want editing refused and the bytes kept", got)
+	}
+	if !press(`{ key: 'Enter', ctrlKey: true }`) {
+		t.Fatal("the default does not apply over an unreadable record")
+	}
+	run(`(() => { localStorage.removeItem('dsh.keys'); return ''; })()`)
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}
