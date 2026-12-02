@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic"
 	compactcmd "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref"
@@ -144,7 +145,9 @@ func (c CompactConfig) Validate() error { return c.Config.Validate() }
 // agent preset, it installs basic.Engine as the compaction check of the
 // revision's request pipeline (request.Key). The window of a step's route is
 // the llm catalogue entry's; a route the catalogue does not list is never
-// compacted. The entry's image budget is offloaded to before each dispatch.
+// compacted. The entry's image budget is offloaded to before each dispatch,
+// and an attempt the provider refuses for its images is repaired once on
+// agent.AttemptFailed (basic.Engine.Repair).
 // The backoff is the compaction.state fold of session.views. The summariser is
 // the llm runtime. Where the host has a command registry (human.command), /compact
 // is registered in the revision's scope. Its config is CompactConfig.
@@ -172,12 +175,16 @@ var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c Compac
 		Window:   catalogueWindow(ctx),
 		Images:   catalogueImages(ctx),
 		Model:    basic.RuntimeModel(rt),
+		Efforts:  rt.Efforts,
 		Views:    reg,
 	})
 	if err != nil {
 		return err
 	}
 	if _, err := pipe.UseCompactor(ctx, eng); err != nil {
+		return err
+	}
+	if _, err := agent.AttemptFailed.On(ctx, eng.Repair); err != nil {
 		return err
 	}
 	cmds, ok := command.Key.Lookup(ctx)
@@ -335,6 +342,7 @@ func Context() []catalog.Item {
 		{Name: InstructionsName, Component: contextInstructions, Config: reflect.TypeFor[instructions.Config](), Provides: []string{request.Key.Name()}},
 		{Name: ClockName, Component: contextClock, Config: reflect.TypeFor[ClockConfig]()},
 		{Name: SessionRefName, Component: contextSessionRef, Config: reflect.TypeFor[sessionref.Config]()},
+		{Name: FileRefName, Component: contextFileRef, Config: reflect.TypeFor[fileref.Config](), Provides: []string{fileref.Key.Name()}},
 	}
 }
 
@@ -359,6 +367,31 @@ var contextSessionRef = cordis.Define(SessionRefName, func(ctx *cordis.Context, 
 	_, err = pipe.Register(ctx, sessionref.Contributor{Config: cfg, Source: src})
 	return err
 }, cordis.WithDefaults(sessionref.Default), cordis.WithInject(request.Key.Name()))
+
+// FileRefName is the catalogue name of the local file-reference service
+// (DH-D-CONTEXT-4, C102, DH-ADR-CONTEXT-9).
+const FileRefName = "context.fileref"
+
+// contextFileRef is context.fileref: the one local file-reference component
+// over the filesystem seam under fs.Key. It provides fileref.Key, whose List
+// ranks the mention candidates of a directory (host.routes.files answers them
+// for a session's working directory as it is now), and keeps every index
+// current from fs.Observed for as long as it is mounted.
+var contextFileRef = cordis.Define(FileRefName, func(ctx *cordis.Context, cfg fileref.Config) error {
+	seam, err := fs.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	svc, err := fileref.NewService(seam, cfg)
+	if err != nil {
+		return err
+	}
+	if err := svc.Mount(ctx); err != nil {
+		return err
+	}
+	_, err = fileref.Key.Provide(ctx, svc)
+	return err
+}, cordis.WithDefaults(fileref.Default), cordis.WithInject(fs.Key.Name()))
 
 // storeQuery is the session query service over the store and workspace
 // registry in force at ctx, opened on each call.

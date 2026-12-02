@@ -37,8 +37,8 @@ type Call interface {
 // Model is one catalogue entry of a route.
 type Model struct {
 	Name string
-	// Efforts are the reasoning-effort levels the model accepts; none means the
-	// model takes no effort control.
+	// Efforts are the reasoning-effort levels the model accepts, lowest first;
+	// none means the model takes no effort control.
 	Efforts []string
 }
 
@@ -254,6 +254,21 @@ func (rt *Runtime) Owner(id vocab.RouteID) (owner string, ok bool) {
 		return "", false
 	}
 	return e.reg.owner, true
+}
+
+// Efforts are the reasoning-effort levels the default model of route id
+// accepts, lowest first; nil when the route is not served or its model takes
+// no effort control.
+func (rt *Runtime) Efforts(id vocab.RouteID) []string {
+	e, ok := rt.lookup(id)
+	if !ok {
+		return nil
+	}
+	m, ok := e.route.model("")
+	if !ok {
+		return nil
+	}
+	return slices.Clone(m.Efforts)
 }
 
 func (rt *Runtime) lookup(id vocab.RouteID) (*entry, bool) {

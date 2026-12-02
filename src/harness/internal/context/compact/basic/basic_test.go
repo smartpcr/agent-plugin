@@ -119,6 +119,7 @@ type rig struct {
 	model *agent.Model
 	tab   scope.Table
 	sent  *recorder
+	eng   *basic.Engine
 	turns int
 }
 
@@ -176,7 +177,7 @@ func newRigWith(t *testing.T, st store.Store, tweak func(*basic.Options), turns 
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, root: root, sess: sess, tab: tab, sent: &recorder{Models: rt}}
+	r := &rig{t: t, root: root, sess: sess, tab: tab, sent: &recorder{Models: rt}, eng: eng}
 	r.inbox = must(agent.OpenInbox(bg, sess))
 	r.model = must(agent.OpenModel(bg, sess, agent.ModelOptions{Initial: agent.ModelSelection{Route: route}}))
 	ps := must(prompt.New(root, tab, prompt.Config{}))
@@ -634,5 +635,122 @@ func TestUnstoredCloseIsReported(t *testing.T) {
 	st = views.Refold(compact.StateView(), r.sess.Header(), must(r.sess.Read(bg, 0, 0)))
 	if st.Open != "" || st.Failures != 0 || r.count(compact.EndType.Name()) != 1 {
 		t.Fatalf("compaction.state = %+v after resume; want one interrupted close", st)
+	}
+}
+
+// efforts records the effort each summary call is prepared with.
+type efforts struct {
+	*fakemodel.Adapter
+	mu  sync.Mutex
+	got []string
+}
+
+func (a *efforts) Prepare(ctx context.Context, r vocab.RouteID, m string, cfg vocab.CallConfig) (llm.Call, error) {
+	a.mu.Lock()
+	a.got = append(a.got, cfg.Controls.Effort)
+	a.mu.Unlock()
+	return a.Adapter.Prepare(ctx, r, m, cfg)
+}
+
+// DH-ADR-CONTEXT-5: the summary asks for the lowest effort the route's model
+// accepts, so a route whose default is high still summarises at low.
+func TestSummaryUsesTheLowestEffort(t *testing.T) {
+	summariser := llm.New()
+	ad := &efforts{Adapter: fakemodel.NewAdapter(fakemodel.NewTransport(t, fakemodel.Reply(summary)))}
+	fakemodel.RegisterRoute(t, summariser, llm.Route{
+		ID: route, Models: []llm.Model{{Name: fakemodel.ModelName, Efforts: []string{"low", "medium", "high"}}},
+		Defaults: vocab.Controls{Effort: "high"}, Adapter: ad,
+	})
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+		o.Model = basic.RuntimeModel(summariser)
+		o.Efforts = summariser.Efforts
+	}, fakemodel.Reply(bigAnswer), fakemodel.Reply("second"))
+	r.turn(bigPrompt)
+	r.turn("next")
+	if !slices.Equal(ad.got, []string{"low"}) {
+		t.Fatalf("summary efforts = %v, want [low] over the route's default high", ad.got)
+	}
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		if e.Type() == compact.RequestType.Name() {
+			if req := must(compact.RequestType.Decode(e.Record())); req.Effort != "low" {
+				t.Fatalf("logged summary request effort = %q, want low", req.Effort)
+			}
+		}
+	}
+}
+
+// imagesRefused is a provider's refusal of the request's images.
+var imagesRefused = fakemodel.Turn{Events: []fakemodel.Event{fakemodel.Error(vocab.CodeImageOffloadRequired, "too many images")}}
+
+// repairRig is a rig with Repair on agent.AttemptFailed and a user message
+// carrying two images, sent with "look".
+func repairRig(t *testing.T, turns ...fakemodel.Turn) *rig {
+	t.Helper()
+	r := newRig(t, memstore.New(), turns...)
+	must(agent.AttemptFailed.On(r.root, r.eng.Repair))
+	r.seed(must(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("one"), vocab.ImageBlock("image/png", "att-1"), vocab.ImageBlock("image/png", "att-2"))), "")
+	r.turn("look")
+	return r
+}
+
+func sentImages(req session.Request) int {
+	n := 0
+	for _, m := range must(req.Messages()) {
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// lastTurnEnd is the reason the last turn ended.
+func (r *rig) lastTurnEnd() event.Reason {
+	var end event.TurnEnd
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		if e.Type() == event.TurnEndType.Name() {
+			end = must(event.TurnEndType.Decode(e.Record()))
+		}
+	}
+	return end.Reason
+}
+
+// Architecture F2: an attempt the provider refuses for its images is repaired
+// once: the images are offloaded (reason rejected) and the step retried on the
+// reduced surface, which succeeds.
+func TestRefusedImagesAreRepairedOnce(t *testing.T) {
+	r := repairRig(t, imagesRefused, fakemodel.Reply("seen"))
+	if n := r.count(imageoffload.Type.Name()); n != 1 {
+		t.Fatalf("%d image/offload, want 1", n)
+	}
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		if e.Type() == imageoffload.Type.Name() {
+			if o := must(imageoffload.Type.Decode(e.Record())); o.Reason != imageoffload.ReasonRejected || len(o.Occurrences) != 2 {
+				t.Fatalf("offload %+v, want both images for the rejection", o)
+			}
+		}
+	}
+	sent := r.sent.requests()
+	if len(sent) != 2 || sentImages(sent[0]) != 2 || sentImages(sent[1]) != 0 {
+		t.Fatalf("%d attempts; want 2, the retry without images", len(sent))
+	}
+	if end := r.lastTurnEnd(); end.Failure != nil {
+		t.Fatalf("the repaired turn ended with %+v", end)
+	}
+}
+
+// A second refusal in the same step is not repaired again: the turn ends with
+// the provider's own failure after exactly one repair.
+func TestExhaustedRepairKeepsTheFailure(t *testing.T) {
+	r := repairRig(t, imagesRefused, imagesRefused)
+	if n := r.count(imageoffload.Type.Name()); n != 1 {
+		t.Fatalf("%d image/offload, want 1", n)
+	}
+	if n := len(r.sent.requests()); n != 2 {
+		t.Fatalf("%d attempts, want 2: one repair, no more", n)
+	}
+	if end := r.lastTurnEnd(); end.Failure == nil || end.Failure.Code != vocab.CodeImageOffloadRequired {
+		t.Fatalf("turn ended %+v, want the provider's llm/image-offload-required", end)
 	}
 }

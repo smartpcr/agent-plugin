@@ -228,3 +228,48 @@ func TestProviderFollowsObservations(t *testing.T) {
 		t.Fatalf("after deleting a.go: %v", got)
 	}
 }
+
+// The service lists the directory it is named on each call, so a session whose
+// working directory changes lists the new one, and keeps every listed
+// directory current from fs.Observed while mounted.
+func TestServiceListsTheNamedDirectory(t *testing.T) {
+	ctx := context.Background()
+	m := seed(t, "a.go")
+	if _, err := m.Write(ctx, fs.Ref{Path: abs("/v/z.go")}, []byte("x"), fs.NoGuard, sandboxtest.Policy(sandbox.DangerFullAccess)); err != nil {
+		t.Fatal(err)
+	}
+	c := cordis.New()
+	t.Cleanup(c.Dispose)
+	svc, err := fileref.NewService(m, fileref.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Mount(c); err != nil {
+		t.Fatal(err)
+	}
+	list := func(root, q string) []string {
+		t.Helper()
+		l, err := svc.List(ctx, abs(root), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.Truncated {
+			t.Fatalf("%s: truncated", root)
+		}
+		return paths(l.Candidates)
+	}
+	if got := list("/w", ""); !slices.Equal(got, []string{"a.go"}) {
+		t.Fatalf("/w = %v", got)
+	}
+	if got := list("/v", ""); !slices.Equal(got, []string{"z.go"}) {
+		t.Fatalf("after the directory changed to /v: %v", got)
+	}
+	write(t, m, "b.go", "x")
+	fs.Observed.Notify(c, fs.Observation{Op: fs.OpWrite, Target: fs.Target{Key: fs.TargetKey("b.go"), Display: abs("/w/b.go")}, Present: true})
+	if got := list("/w", "b"); !slices.Equal(got, []string{"b.go"}) {
+		t.Fatalf("/w after creating b.go: %v", got)
+	}
+	if _, err := svc.List(ctx, "w", ""); err == nil {
+		t.Fatal("a relative directory was listed")
+	}
+}

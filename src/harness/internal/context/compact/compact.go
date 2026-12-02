@@ -63,9 +63,9 @@ type Config struct {
 	RetainRatio float64 `json:"retainRatio,omitempty"`
 	// SummaryMaxTokens caps the summariser's reply; 0 is no cap.
 	SummaryMaxTokens int `json:"summaryMaxTokens,omitempty"`
-	// SummaryEffort is the reasoning effort of the summariser call: the
-	// lowest level of the route's model (DH-ADR-CONTEXT-5); "" is the route's
-	// default, for a model whose catalogue entry names no levels.
+	// SummaryEffort overrides the reasoning effort of the summariser call. ""
+	// is the lowest level the route's model accepts (DH-ADR-CONTEXT-5), or the
+	// route's default for a model whose catalogue entry names no levels.
 	SummaryEffort string `json:"summaryEffort,omitempty"`
 	// MaxConsecutiveFailures stops pressure compaction on a route after that
 	// many failures in a row, until one succeeds.

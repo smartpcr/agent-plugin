@@ -62,6 +62,11 @@ type Options struct {
 	// offloading to the provider's rejection.
 	Images func(agent.ModelSelection) (keep int, declared bool)
 	Model  Model
+	// Efforts are the reasoning-effort levels the summary route's model
+	// accepts, lowest first; with Config.SummaryEffort unset the summary asks for
+	// the first (DH-ADR-CONTEXT-5), so a higher route default never applies. Nil
+	// or none leaves the effort to the route.
+	Efforts func(vocab.RouteID) []string
 	// Views is the fold registry the compaction.state fold is read from; nil
 	// is a private one.
 	Views *views.Registry
@@ -81,6 +86,9 @@ type Engine struct {
 
 	mu   sync.Mutex
 	busy map[session.ID]*held
+	// repaired is the step each session's Repair last retried, so a step is
+	// repaired once.
+	repaired map[session.ID]repairedStep
 }
 
 // held is one session's compaction lock and the callers holding or waiting.
@@ -138,7 +146,7 @@ func New(o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{o: o, state: h, busy: map[session.ID]*held{}}, nil
+	return &Engine{o: o, state: h, busy: map[session.ID]*held{}, repaired: map[session.ID]repairedStep{}}, nil
 }
 
 // Consider first offloads the oldest images over the selected model's declared
@@ -321,8 +329,14 @@ func (e *Engine) run(ctx context.Context, sess session.Session, id string, route
 		seqs[i] = n.Seq
 		freed += n.Tokens
 	}
+	effort := e.o.Config.SummaryEffort
+	if effort == "" && e.o.Efforts != nil {
+		if l := e.o.Efforts(route); len(l) > 0 {
+			effort = l[0]
+		}
+	}
 	rc, err := sess.Append(ctx, must(compact.RequestType.Draft(compact.Request{
-		ID: id, Route: route, Instruction: Instruction, Span: seqs, Effort: e.o.Config.SummaryEffort, MaxOutputTokens: e.o.Config.SummaryMaxTokens,
+		ID: id, Route: route, Instruction: Instruction, Span: seqs, Effort: effort, MaxOutputTokens: e.o.Config.SummaryMaxTokens,
 	})))
 	if err != nil {
 		return nil, err

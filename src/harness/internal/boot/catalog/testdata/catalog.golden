@@ -8,6 +8,7 @@ boot.logging              A21   logging.Config            -                     
 cli.headless              A24   headless.Config           human.interactions,human.approval,human.command  -     all
 compact.basic             A14   builtin.CompactConfig     -                                                -     all
 context.clock             A14   builtin.ClockConfig       -                                                -     all
+context.fileref           A14   fileref.Config            context.fileref                                  -     all
 context.instructions      A14   instructions.Config       context.request                                  -     all
 context.sessionref        A14   sessionref.Config         -                                                -     all
 dirbrowse.local           A18   dirbrowse.Config          dirbrowse                                        -     all

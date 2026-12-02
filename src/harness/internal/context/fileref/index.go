@@ -41,10 +41,10 @@ func Default() Config {
 // Candidate is one path offered for a mention: slash-separated, relative to the
 // workspace root, with a trailing slash for a directory.
 type Candidate struct {
-	Path string
-	Dir  bool
+	Path string `json:"path"`
+	Dir  bool   `json:"dir,omitempty"`
 	// Mention is the text that picking the candidate inserts.
-	Mention string
+	Mention string `json:"mention"`
 }
 
 // Index is the bounded path index of one workspace. It is built once by Build;
