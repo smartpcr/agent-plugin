@@ -30,6 +30,10 @@ type Config struct {
 	// never a subagent, which shares its root's). A resumed root keeps the
 	// selection it has.
 	DefaultEnabled bool `json:"defaultEnabled,omitempty"`
+	// ReleaseOnOwnerFailure, on unless set false, releases the tasks of an
+	// owner whose latest run settled as anything but completed: at each
+	// settlement, and at the first read of a resumed root.
+	ReleaseOnOwnerFailure *bool `json:"releaseOnOwnerFailure,omitempty"`
 }
 
 // ConfigPrincipal is the actor of a selection DefaultEnabled saved.
@@ -56,6 +60,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 		return rt.Tree(ctx, root)
 	})
 	b.maxTasks = c.MaxTasks
+	if c.ReleaseOnOwnerFailure == nil || *c.ReleaseOnOwnerFailure {
+		b.ReleasingOnOwnerFailure()
+		if _, err := session.Committed.On(ctx, func(_ *cordis.Context, a session.CommittedArgs) error {
+			return Settle(context.Background(), b, a)
+		}); err != nil {
+			return err
+		}
+	}
 	if c.DefaultEnabled {
 		if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error {
 			return SeedMode(context.Background(), a.Session)
@@ -82,6 +94,20 @@ func SeedMode(ctx context.Context, s session.Session) error {
 		return fmt.Errorf("team.board: saving the default team mode of %s: %w", s.ID(), err)
 	}
 	return nil
+}
+
+// Settle runs the release derivation when a is a subagent/settled committed
+// to a root's ledger; any other event is ignored.
+func Settle(ctx context.Context, b *Board, a session.CommittedArgs) error {
+	if a.Event.Type() != subagent.SettledType.Name() {
+		return nil
+	}
+	l, err := subagent.ReadLedger(ctx, a.Session)
+	if err != nil {
+		return fmt.Errorf("team.board: reading the ledger of %s: %w", a.Session.ID(), err)
+	}
+	_, err = b.ReleaseFailedOwners(ctx, a.Session.ID(), l)
+	return err
 }
 
 // Item is the team.board catalogue item.

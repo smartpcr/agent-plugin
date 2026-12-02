@@ -10,8 +10,11 @@
 // attempt past the script fails with replay/unscripted, and a run that ends with
 // script left fails its unload with replay/unconsumed.
 //
-// Children are not bound by lineage yet: a session with children (H-10) is
-// recorded open, and its replay fails with replay/unscripted or a mismatch.
+// A session with children (H-10) is bound by lineage: the root's export names
+// each child in its ledger (subagent/started), the child's own export is
+// children/NAME.jsonl beside it, and each attempt is served from the script of
+// the session that sent it, found by walking its header's creators to the
+// root and reading the root's ledger.
 package replay
 
 import (
@@ -23,9 +26,11 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -33,6 +38,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -140,9 +146,65 @@ type Turn struct {
 // Load reads the script of an export file: its assistant/message and
 // assistant/attempt events, in log order.
 func Load(r io.Reader) ([]Turn, error) {
+	turns, _, err := load(r)
+	return turns, err
+}
+
+// ChildrenDir is the directory of a scenario holding each child's export as
+// NAME.jsonl, NAME being the child's name in the root's ledger.
+const ChildrenDir = "children"
+
+// Script is a recorded tree: the root's turns and each child's, by the name
+// the root's ledger gives it.
+type Script struct {
+	Root     []Turn
+	Children map[string][]Turn
+}
+
+// LoadScenario reads dir's session.jsonl and, for each child its ledger names,
+// children/NAME.jsonl; a named child without a log fails.
+func LoadScenario(dir string) (Script, error) {
+	read := func(p string) ([]Turn, []string, error) {
+		f, err := os.Open(p)
+		if err != nil {
+			return nil, nil, fmt.Errorf("replay: %w", err)
+		}
+		defer f.Close()
+		return load(f)
+	}
+	root, names, err := read(filepath.Join(dir, SessionFile))
+	if err != nil {
+		return Script{}, err
+	}
+	s := Script{Root: root, Children: map[string][]Turn{}}
+	for len(names) > 0 {
+		name := names[0]
+		names = names[1:]
+		if _, ok := s.Children[name]; ok {
+			continue
+		}
+		if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+			return Script{}, fmt.Errorf("replay: the ledger names a child %q that is no file name", name)
+		}
+		turns, more, err := read(filepath.Join(dir, ChildrenDir, name+".jsonl"))
+		if err != nil {
+			return Script{}, fmt.Errorf("replay: child %q of the recorded tree: %w", name, err)
+		}
+		s.Children[name] = turns
+		names = append(names, more...)
+	}
+	return s, nil
+}
+
+// startedType is subagent/started, the ledger record that names a child.
+const startedType = "subagent/started"
+
+// load is Load and the names of the children the log's ledger starts.
+func load(r io.Reader) ([]Turn, []string, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 64<<20)
 	var turns []Turn
+	var names []string
 	n := 0
 	for sc.Scan() {
 		n++
@@ -152,10 +214,20 @@ func Load(r io.Reader) ([]Turn, error) {
 			Data   string `json:"data"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
-			return nil, fmt.Errorf("replay: line %d: %w", n, err)
+			return nil, nil, fmt.Errorf("replay: line %d: %w", n, err)
 		}
 		if n == 1 && line.Format == nil {
-			return nil, errors.New("replay: line 1 is not an export header")
+			return nil, nil, errors.New("replay: line 1 is not an export header")
+		}
+		if line.Type == startedType {
+			var st struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal([]byte(line.Data), &st); err != nil {
+				return nil, nil, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
+			}
+			names = append(names, st.Name)
+			continue
 		}
 		if line.Type != "assistant/message" && line.Type != "assistant/attempt" {
 			continue
@@ -167,70 +239,187 @@ func Load(r io.Reader) ([]Turn, error) {
 			Failure       *vocab.Failure `json:"failure"`
 		}
 		if err := json.Unmarshal([]byte(line.Data), &p); err != nil {
-			return nil, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
+			return nil, nil, fmt.Errorf("replay: line %d: %s: %w", n, line.Type, err)
 		}
 		if p.Message == nil && p.Failure == nil {
-			return nil, fmt.Errorf("replay: line %d: %s has neither a message nor a failure", n, line.Type)
+			return nil, nil, fmt.Errorf("replay: line %d: %s has neither a message nor a failure", n, line.Type)
 		}
 		turns = append(turns, Turn{Digest: p.RequestDigest, Message: p.Message, Usage: p.Usage, Failure: p.Failure})
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("replay: %w", err)
+		return nil, nil, fmt.Errorf("replay: %w", err)
 	}
 	if n == 0 {
-		return nil, errors.New("replay: the log is empty")
+		return nil, nil, errors.New("replay: the log is empty")
 	}
-	return turns, nil
+	return turns, names, nil
 }
 
-// Player answers attempts from a script, in order.
-type Player struct {
-	requests string
-	check    bool
+// Lineage is the ledger name of the child session id, or "" for a root.
+type Lineage func(ctx context.Context, id string) (string, error)
 
-	mu    sync.Mutex
+// script is one session's turns and the next to serve.
+type script struct {
 	turns []Turn
 	next  int
 }
 
-// NewPlayer plays turns in mode; requests, when set, is Config.Requests.
-func NewPlayer(turns []Turn, mode, requests string) *Player {
-	return &Player{turns: turns, requests: requests, check: mode != ModeRefresh}
+// Player answers attempts from a script, in order; with a lineage, each
+// session of a recorded tree from its own.
+type Player struct {
+	requests string
+	check    bool
+	lineage  Lineage
+
+	mu      sync.Mutex
+	scripts map[string]*script
 }
 
-// Listen is the StreamAround listener: it serves the next turn, or fails the
-// attempt when the script is spent or the request is not the recorded one. A
-// normalised recording holds a typed token, not a digest, in place of each
-// request digest (the digest covers the run's ids); its requests are checked by
-// the runner, which compares them normalised with the committed ones.
+// NewPlayer plays turns in mode; requests, when set, is Config.Requests.
+func NewPlayer(turns []Turn, mode, requests string) *Player {
+	return NewTreePlayer(Script{Root: turns}, mode, requests, nil)
+}
+
+// NewTreePlayer plays s in mode, serving each attempt from the script of the
+// session lineage names; a nil lineage serves every attempt from the root's.
+func NewTreePlayer(s Script, mode, requests string, lineage Lineage) *Player {
+	p := &Player{requests: requests, check: mode != ModeRefresh, lineage: lineage, scripts: map[string]*script{"": {turns: s.Root}}}
+	for name, turns := range s.Children {
+		p.scripts[name] = &script{turns: turns}
+	}
+	return p
+}
+
+// Listen is the StreamAround listener: it serves the next turn of the
+// sending session's script, or fails the attempt when the script is spent or
+// the request is not the recorded one. A normalised recording holds a typed
+// token, not a digest, in place of each request digest (the digest covers the
+// run's ids); its requests are checked by the runner, which compares them
+// normalised with the committed ones. Requests are written as NNN.json for
+// the root and NAME-NNN.json for a child.
 func (p *Player) Listen(_ *cordis.Context, req llm.StreamRequest, _ func() (llm.StreamDecision, error)) (llm.StreamDecision, error) {
+	name := ""
+	if p.lineage != nil {
+		ctx := req.Ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		var err error
+		if name, err = p.lineage(ctx, req.Request.Meta().Session); err != nil {
+			return nil, herr.Newf(Unscripted, "the lineage of session %q: %v", req.Request.Meta().Session, err)
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := p.next
-	p.next++
+	sc, ok := p.scripts[name]
+	if !ok {
+		return nil, herr.Newf(Unscripted, "child %q has no recorded log; re-record the scenario", name)
+	}
+	n := sc.next
+	sc.next++
 	if p.requests != "" {
-		if err := os.WriteFile(filepath.Join(p.requests, fmt.Sprintf("%03d.json", n)), []byte(req.Request.Canonical()+"\n"), 0o600); err != nil {
+		file := fmt.Sprintf("%03d.json", n)
+		if name != "" {
+			file = name + "-" + file
+		}
+		if err := os.WriteFile(filepath.Join(p.requests, file), []byte(req.Request.Canonical()+"\n"), 0o600); err != nil {
 			return nil, fmt.Errorf("replay: writing request %d: %w", n, err)
 		}
 	}
-	if n >= len(p.turns) {
-		return nil, herr.Newf(Unscripted, "attempt %d has no recorded reply (the script has %d); re-record the scenario", n, len(p.turns))
+	if n >= len(sc.turns) {
+		return nil, herr.Newf(Unscripted, "attempt %d%s has no recorded reply (the script has %d); re-record the scenario", n, of(name), len(sc.turns))
 	}
-	t := p.turns[n]
+	t := sc.turns[n]
 	if got := req.Request.Digest(); p.check && strings.HasPrefix(t.Digest, "sha256:") && t.Digest != got {
-		return nil, herr.Newf(RequestMismatch, "attempt %d sent request %s, the recording answered %s; re-record the scenario or fix the change", n, got, t.Digest)
+		return nil, herr.Newf(RequestMismatch, "attempt %d%s sent request %s, the recording answered %s; re-record the scenario or fix the change", n, of(name), got, t.Digest)
 	}
 	return llm.Serve{Stream: t.Stream(), ServedBy: ServedBy}, nil
 }
 
-// Unconsumed fails when turns of the script were not played.
+func of(name string) string {
+	if name == "" {
+		return ""
+	}
+	return " of child " + strconv.Quote(name)
+}
+
+// Unconsumed fails when turns of any script were not played.
 func (p *Player) Unconsumed() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if left := len(p.turns) - p.next; left > 0 {
-		return herr.Newf(Unconsumed, "the run ended with %d of %d recorded replies unplayed; re-record the scenario", left, len(p.turns))
+	names := slices.Sorted(maps.Keys(p.scripts))
+	for _, name := range names {
+		sc := p.scripts[name]
+		if left := len(sc.turns) - sc.next; left > 0 {
+			return herr.Newf(Unconsumed, "the run ended with %d of %d recorded replies%s unplayed; re-record the scenario", left, len(sc.turns), of(name))
+		}
 	}
 	return nil
+}
+
+// SessionLineage is the Lineage over the session service: a session whose
+// header is no subagent's is a root; a child's creators are walked to the
+// root, and its name is the latest the root's ledger gives it.
+func SessionLineage(svc session.Service) Lineage {
+	header := func(ctx context.Context, id string) (session.Header, error) {
+		if s, ok := svc.Get(session.ID(id)); ok {
+			return s.Header(), nil
+		}
+		r, done, err := svc.OpenRead(ctx, session.ID(id))
+		if err != nil {
+			return session.Header{}, err
+		}
+		defer done()
+		return r.Header(), nil
+	}
+	return func(ctx context.Context, id string) (string, error) {
+		h, err := header(ctx, id)
+		if err != nil || h.Origin != "subagent" {
+			return "", err
+		}
+		root := h.Creator
+		for range 64 {
+			rh, err := header(ctx, root)
+			if err != nil {
+				return "", err
+			}
+			if rh.Origin != "subagent" || rh.Creator == "" {
+				break
+			}
+			root = rh.Creator
+		}
+		var evs []event.Event
+		if s, ok := svc.Get(session.ID(root)); ok {
+			evs, err = s.Read(ctx, 0, 0)
+		} else {
+			r, done, oerr := svc.OpenRead(ctx, session.ID(root))
+			if oerr != nil {
+				return "", oerr
+			}
+			defer done()
+			evs, err = r.Read(ctx, 0, 0)
+		}
+		if err != nil {
+			return "", err
+		}
+		name := ""
+		for _, ev := range evs {
+			if ev.Type() != startedType {
+				continue
+			}
+			var st struct {
+				Child string `json:"child"`
+				Name  string `json:"name"`
+			}
+			if json.Unmarshal([]byte(ev.Raw()), &st) == nil && st.Child == id {
+				name = st.Name
+			}
+		}
+		if name == "" {
+			return "", fmt.Errorf("root %q's ledger does not name child %q", root, id)
+		}
+		return name, nil
+	}
 }
 
 // Stream is the turn as a model stream: each block opened, filled and closed,
@@ -296,12 +485,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	case cfg.Mode != "" && cfg.Mode != ModeReplay && cfg.Mode != ModeRefresh:
 		return fmt.Errorf("replay: mode %q is not supported; only %q and %q", cfg.Mode, ModeReplay, ModeRefresh)
 	}
-	f, err := os.Open(filepath.Join(cfg.Scenario, SessionFile))
-	if err != nil {
-		return fmt.Errorf("replay: %w", err)
-	}
-	turns, err := Load(f)
-	f.Close()
+	s, err := LoadScenario(cfg.Scenario)
 	if err != nil {
 		return err
 	}
@@ -309,7 +493,16 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	p := NewPlayer(turns, cfg.Mode, cfg.Requests)
+	// The session service is looked up per attempt: a composition without one
+	// replays a single session, every attempt from the root's script.
+	lineage := func(c context.Context, id string) (string, error) {
+		svc, ok := session.Key.Lookup(ctx)
+		if !ok || id == "" {
+			return "", nil
+		}
+		return SessionLineage(svc)(c, id)
+	}
+	p := NewTreePlayer(s, cfg.Mode, cfg.Requests, lineage)
 	if cfg.Route != "" {
 		model := cfg.Model
 		if model == "" {

@@ -207,16 +207,24 @@ type Board struct {
 	flushFault func() error
 	// maxTasks bounds the live tasks; 0 is DefaultMaxTasks.
 	maxTasks int
+	// release is releaseOnOwnerFailure: the first read of a root in this
+	// process (its resume) releases the tasks of owners that failed while no
+	// board watched, and every settlement does it again (Settle).
+	release bool
 
-	mu    sync.Mutex
-	roots map[session.ID]*sync.Mutex
+	mu      sync.Mutex
+	roots   map[session.ID]*sync.Mutex
+	resumed map[session.ID]bool
 }
 
 // NewBoard is a board over sessions. members, when set, restricts actors and
 // new owners to the root's tree and names owners in views.
 func NewBoard(sessions session.Service, members MembersFunc) *Board {
-	return &Board{sessions: sessions, members: members, roots: map[session.ID]*sync.Mutex{}}
+	return &Board{sessions: sessions, members: members, roots: map[session.ID]*sync.Mutex{}, resumed: map[session.ID]bool{}}
 }
+
+// ReleasingOnOwnerFailure turns releaseOnOwnerFailure on and returns b.
+func (b *Board) ReleasingOnOwnerFailure() *Board { b.release = true; return b }
 
 func (b *Board) lock(root session.ID) func() {
 	b.mu.Lock()
@@ -230,19 +238,50 @@ func (b *Board) lock(root session.ID) func() {
 	return m.Unlock
 }
 
-func (b *Board) read(ctx context.Context, root session.ID) (State, error) {
+// withRoot calls fn with root's log, held or opened for reading.
+func (b *Board) withRoot(ctx context.Context, root session.ID, fn func(session.ReadSession) error) error {
 	if b.sessions == nil {
-		return State{}, refuse(CodeUnavailable, "", 0, "no session service keeps the board")
+		return refuse(CodeUnavailable, "", 0, "no session service keeps the board")
 	}
 	if s, ok := b.sessions.Get(root); ok {
-		return ReadBoard(ctx, s)
+		return fn(s)
 	}
 	r, done, err := b.sessions.OpenRead(ctx, root)
 	if err != nil {
-		return State{}, &Error{Code: CodeUnavailable, Msg: fmt.Sprintf("reading root %q", root), Err: err}
+		return &Error{Code: CodeUnavailable, Msg: fmt.Sprintf("reading root %q", root), Err: err}
 	}
 	defer done()
-	return ReadBoard(ctx, r)
+	return fn(r)
+}
+
+// read is root's board; the caller holds root's lock. With release on, the
+// first read of root in this process runs the release derivation over its
+// ledger, so a tree resumed after its owner failed unwatched is released
+// before anyone sees it.
+func (b *Board) read(ctx context.Context, root session.ID) (State, error) {
+	var s State
+	var l subagent.Ledger
+	b.mu.Lock()
+	resume := b.release && !b.resumed[root]
+	b.mu.Unlock()
+	err := b.withRoot(ctx, root, func(r session.ReadSession) error {
+		var err error
+		if s, err = ReadBoard(ctx, r); err != nil || !resume {
+			return err
+		}
+		l, err = subagent.ReadLedger(ctx, r)
+		return err
+	})
+	if err != nil || !resume {
+		return s, err
+	}
+	if _, err := b.releaseFailed(ctx, root, &s, l); err != nil {
+		return s, err
+	}
+	b.mu.Lock()
+	b.resumed[root] = true
+	b.mu.Unlock()
+	return s, nil
 }
 
 func member(ms []subagent.Member, id session.ID) bool {
@@ -324,6 +363,8 @@ func (b *Board) commitTask(ctx context.Context, root session.ID, t Task) error {
 
 // Mode reports whether the board of root is on.
 func (b *Board) Mode(ctx context.Context, root session.ID) (bool, error) {
+	unlock := b.lock(root)
+	defer unlock()
 	s, err := b.read(ctx, root)
 	return s.On, err
 }
@@ -387,6 +428,8 @@ func (b *Board) Create(ctx context.Context, root session.ID, a Actor, n New) (Vi
 
 // Get reads one live task.
 func (b *Board) Get(ctx context.Context, root session.ID, a Actor, id string) (View, error) {
+	unlock := b.lock(root)
+	defer unlock()
 	ac, s, err := b.open(ctx, root, a)
 	if err != nil {
 		return View{}, err
@@ -400,6 +443,8 @@ func (b *Board) Get(ctx context.Context, root session.ID, a Actor, id string) (V
 
 // List is every live task f matches, in creation order.
 func (b *Board) List(ctx context.Context, root session.ID, a Actor, f Filter) ([]View, error) {
+	unlock := b.lock(root)
+	defer unlock()
 	ac, s, err := b.open(ctx, root, a)
 	if err != nil {
 		return nil, err
@@ -523,6 +568,11 @@ func (b *Board) ReleaseFailedOwners(ctx context.Context, root session.ID, l suba
 	if err != nil {
 		return nil, err
 	}
+	return b.releaseFailed(ctx, root, &s, l)
+}
+
+// releaseFailed is ReleaseFailedOwners over s; the caller holds root's lock.
+func (b *Board) releaseFailed(ctx context.Context, root session.ID, s *State, l subagent.Ledger) ([]Task, error) {
 	latest := map[session.ID]subagent.Run{}
 	for _, r := range l.Runs {
 		latest[r.Child] = r

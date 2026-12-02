@@ -28,6 +28,7 @@ var (
 )
 
 type env struct {
+	c     *cordis.Context
 	sess  session.Service
 	root  session.Handle
 	board *Board
@@ -50,7 +51,7 @@ func newEnv(t *testing.T) *env {
 		return []subagent.Member{{Session: lead, Name: "lead"}, {Session: reviewer, Name: "reviewer", Creator: lead},
 			{Session: checker, Name: "checker", Creator: reviewer}}, nil
 	}
-	e := &env{sess: sess, root: root, board: NewBoard(sess, members)}
+	e := &env{c: c, sess: sess, root: root, board: NewBoard(sess, members)}
 	if err := e.board.SetMode(bg, lead, asOwner, true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +223,74 @@ func TestFailedOwnerLosesItsTaskOnce(t *testing.T) {
 	}
 	if v := must(e.board.Get(bg, lead, asLead, kept.ID)); v.Owner != checker {
 		t.Fatalf("the completed owner lost its task: %+v", v)
+	}
+}
+
+// Scenario: the release derivation runs on settlement and at resume. With
+// releaseOnOwnerFailure on, a child's error settlement committed to the
+// root's log releases its task by one revision; a task whose owner failed
+// while no board watched (the host died before the release) is released by
+// the first read after a restart, and a second restart records nothing.
+func TestReleaseRunsOnSettlementAndAtResume(t *testing.T) {
+	e := newEnv(t)
+	watched := e.update(t, asReviewer, Update{ID: e.create(t, asLead, "a").ID, Op: OpClaim, ExpectedRevision: 1})
+	unwatched := e.update(t, asChecker, Update{ID: e.create(t, asLead, "b").ID, Op: OpClaim, ExpectedRevision: 1})
+	run := func(id string, child session.ID, name string, stop subagent.StopReason) {
+		t.Helper()
+		ds := []event.Draft{
+			must(subagent.StartedType.Draft(subagent.Started{Run: id, Child: child, Name: name, Provider: "local", Kind: subagent.KindSpawn, Depth: 1})),
+			must(subagent.SettledType.Draft(subagent.Settled{Run: id, Child: child, Stop: stop})),
+		}
+		if _, err := e.sess.RecordLogOnly(bg, lead, ds, session.LogOnlyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	released := func(id string) int {
+		t.Helper()
+		n := 0
+		for _, tk := range e.tasks(t) {
+			if tk.ID == id && tk.Owner == "" && tk.Cause != "" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// The host "dies" before any board sees checker's failure.
+	run("r1", checker, "checker", subagent.StopError)
+
+	// Restart: the component's board with the settlement listener.
+	b := NewBoard(e.sess, nil).ReleasingOnOwnerFailure()
+	settled := make(chan error, 8)
+	must(session.Committed.On(e.c, func(_ *cordis.Context, a session.CommittedArgs) error {
+		err := Settle(bg, b, a)
+		if st, aerr := subagent.SettledType.As(a.Event); aerr == nil && st.Child == reviewer {
+			settled <- err
+		}
+		return err
+	}))
+	if v := must(b.Get(bg, lead, asLead, unwatched.ID)); v.Owner != "" || v.Status != StatusPending {
+		t.Fatalf("at resume the failed owner keeps its task: %+v", v)
+	}
+	if n := released(unwatched.ID); n != 1 {
+		t.Fatalf("%d release revisions at resume, want 1", n)
+	}
+
+	// Settlement: reviewer's run errors while the board watches.
+	run("r2", reviewer, "reviewer", subagent.StopError)
+	if err := <-settled; err != nil {
+		t.Fatal(err)
+	}
+	if v := must(b.Get(bg, lead, asLead, watched.ID)); v.Owner != "" || v.Revision != watched.Revision+1 {
+		t.Fatalf("after the settlement = %+v", v)
+	}
+
+	// A second restart over the same log records nothing more.
+	n := len(e.tasks(t))
+	again := NewBoard(e.sess, nil).ReleasingOnOwnerFailure()
+	must(again.List(bg, lead, asLead, Filter{}))
+	if got := len(e.tasks(t)); got != n || released(watched.ID) != 1 || released(unwatched.ID) != 1 {
+		t.Fatalf("%d revisions after the second restart, want %d", got, n)
 	}
 }
 

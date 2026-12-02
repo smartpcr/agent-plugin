@@ -39,6 +39,15 @@ func calls(id, name, args string) fakemodel.Script {
 // that records each assembled request.
 func teamComposition(t *testing.T, cfg team.Config, target subagenttools.Config, scripts ...fakemodel.Script) (*fakemodel.Scripted, *team.Board, *views.Registry, *env, func() subagent.Result) {
 	t.Helper()
+	model := fakemodel.NewScripted(t, scripts...)
+	board, reg, e, lead := treeComposition(t, cfg, target, func(e *env) { fakemodel.RegisterScripted(t, e.models, teamRoute, model) })
+	return model, board, reg, e, lead
+}
+
+// treeComposition is teamComposition with the teamRoute model mount
+// registers on the env's routes.
+func treeComposition(t *testing.T, cfg team.Config, target subagenttools.Config, mount func(*env)) (*team.Board, *views.Registry, *env, func() subagent.Result) {
+	t.Helper()
 	c, err := builtin.Catalog()
 	if err != nil {
 		t.Fatal(err)
@@ -51,9 +60,8 @@ func teamComposition(t *testing.T, cfg team.Config, target subagenttools.Config,
 		}
 		items[name] = it.Component
 	}
-	model := fakemodel.NewScripted(t, scripts...)
 	e := newEnv(t)
-	fakemodel.RegisterScripted(t, e.models, teamRoute, model)
+	mount(e)
 	must(agent.Agents.Provide(e.root, e.reg))
 	e.mountBoundary()
 	reg := views.New()
@@ -78,7 +86,7 @@ func teamComposition(t *testing.T, cfg team.Config, target subagenttools.Config,
 	lead := func() subagent.Result {
 		return settled(t, must(rt.Start(owner, subagent.Spec{Session: "lead", Prompt: "do it", Model: &agent.ModelSelection{Route: teamRoute}})))
 	}
-	return model, board, reg, e, lead
+	return board, reg, e, lead
 }
 
 // teamSeen reports whether request i of model offered the task tools and

@@ -1,0 +1,54 @@
+lead agent/inbox/spliced
+lead turn/start
+lead agent/inbox/spliced
+lead step/start
+lead model/selection
+lead system/message
+lead user/message
+lead user/message
+lead request/header
+lead assistant/message call=subagent_reviewer{"description":"review","name":"rev","prompt":"review the diff","wait":true}
+lead tool/call
+lead subagent/started name=rev kind=spawn depth=2
+lead subagent/settled stop=completed output="looks good"
+lead tool/result
+lead step/end
+lead step/start
+lead model/selection
+lead user/message
+lead assistant/message call=subagent_reviewer{"description":"check","name":"chk","prompt":"check the tests","wait":true}
+lead tool/call
+lead subagent/started name=chk kind=spawn depth=2
+lead subagent/settled stop=completed output="tests pass"
+lead tool/result
+lead step/end
+lead step/start
+lead model/selection
+lead user/message
+lead assistant/message text="done"
+lead step/end
+lead turn/end
+rev agent/inbox/spliced
+rev turn/start
+rev agent/inbox/spliced
+rev step/start
+rev model/selection
+rev system/message
+rev user/message
+rev user/message
+rev request/header
+rev assistant/message text="looks good"
+rev step/end
+rev turn/end
+chk agent/inbox/spliced
+chk turn/start
+chk agent/inbox/spliced
+chk step/start
+chk model/selection
+chk system/message
+chk user/message
+chk user/message
+chk request/header
+chk assistant/message text="tests pass"
+chk step/end
+chk turn/end

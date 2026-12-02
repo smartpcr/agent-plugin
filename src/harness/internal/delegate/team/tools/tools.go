@@ -7,10 +7,12 @@ package teamtools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -34,8 +36,13 @@ const (
 const Policy = `# Team board
 Your delegation tree shares a task board. Use team_task_list to see the tasks and which are ready, team_task_create to add one, and team_task_update to claim, release, edit, complete, reopen or delete one; every update names the expected_revision it read, and a stale one is refused with the current revision, so read again and retry. Claim a ready unowned task before working on it, and complete it when done. Only the lead reassigns a task. Write scopes are advisory: keep your edits inside the scopes of the task you own. A board change does not wake anyone; send a message when another agent must act.`
 
-// RootFunc is the root of agent's delegation tree.
+// RootFunc is the root of agent's delegation tree. An agent outside any tree
+// is an error that Is ErrNoTree (or subagent/not-in-tree); any other error is
+// a failure to find out.
 type RootFunc func(ctx context.Context, agent session.ID) (session.ID, error)
+
+// ErrNoTree reports an agent outside any delegation tree.
+var ErrNoTree = errors.New("teamtools: not in a delegation tree")
 
 // Tools are the task tools of one composition.
 type Tools struct {
@@ -46,27 +53,36 @@ type Tools struct {
 // New is the task tools over board.
 func New(board *team.Board, root RootFunc) *Tools { return &Tools{board: board, root: root} }
 
-// On reports whether agent's tree has the board on; an agent outside any
-// tree, or a root whose log cannot be read, has it off.
-func (t *Tools) On(ctx context.Context, agent session.ID) bool {
+// On reports whether agent's tree has the board on; an agent outside any tree
+// has it off. A root or a board that cannot be read is an error, never "off":
+// a storage failure fails the step's view (tools/activation-failed) rather
+// than silently drop the team's tools and policy.
+func (t *Tools) On(ctx context.Context, agent session.ID) (bool, error) {
 	if agent == "" {
-		return false
+		return false, nil
 	}
 	root, err := t.root(ctx, agent)
-	if err != nil {
-		return false
+	if errors.Is(err, ErrNoTree) || errors.Is(err, &subagent.Error{Code: subagent.CodeNotInTree}) {
+		return false, nil
 	}
-	on, err := t.board.Mode(ctx, root)
-	return err == nil && on
+	if err == nil && root == "" {
+		return false, nil
+	}
+	if err != nil {
+		return false, &team.Error{Code: team.CodeUnavailable, Msg: fmt.Sprintf("finding the tree of %q", agent), Err: err}
+	}
+	return t.board.Mode(ctx, root)
 }
 
 // PolicyFor is the policy text for agent: Policy while its tree's mode is
-// on, otherwise empty, which leaves the section out.
-func (t *Tools) PolicyFor(ctx context.Context, agent session.ID) string {
-	if t.On(ctx, agent) {
-		return Policy
+// on, otherwise empty, which leaves the section out; a failure to read the
+// mode is the section's error.
+func (t *Tools) PolicyFor(ctx context.Context, agent session.ID) (string, error) {
+	on, err := t.On(ctx, agent)
+	if err != nil || !on {
+		return "", err
 	}
-	return ""
+	return Policy, nil
 }
 
 // call is the caller's root and actor.
@@ -223,7 +239,7 @@ func (t *Tools) Update(ctx context.Context, in UpdateIn, run tools.Run) (TaskOut
 // Declarations are the four tools, each shown only while the caller's tree
 // has the board on.
 func (t *Tools) Declarations() []*tools.Declaration {
-	when := func(tg tools.Target) (bool, error) { return t.On(context.Background(), tg.Agent.Session), nil }
+	when := func(tg tools.Target) (bool, error) { return t.On(context.Background(), tg.Agent.Session) }
 	return []*tools.Declaration{
 		tools.Define(tools.Spec[CreateIn, TaskOut]{Name: CreateName, When: when,
 			Description: "Add an unowned pending task to your team's board, optionally blocked by other tasks' ids.",

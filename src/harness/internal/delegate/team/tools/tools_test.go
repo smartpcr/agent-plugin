@@ -8,6 +8,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
@@ -36,7 +37,7 @@ func newTools(t *testing.T) (*Tools, *team.Board) {
 		if r, ok := roots[a]; ok {
 			return r, nil
 		}
-		return "", errors.New("not in a tree")
+		return "", ErrNoTree
 	}), b
 }
 
@@ -61,12 +62,22 @@ func visible(t *testing.T, ts *Tools, id session.ID) []string {
 	return out
 }
 
+// policy is the team policy section's text for id.
+func policy(t *testing.T, ts *Tools, id session.ID) string {
+	t.Helper()
+	p, err := ts.PolicyFor(bg, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 //dsh:test DH-T-SUBAGENT-28
 func TestTeamModeOffHidesTheToolsAndThePolicy(t *testing.T) {
 	ts, b := newTools(t)
 	for _, id := range []session.ID{"lead", "rev"} {
-		if v := visible(t, ts, id); len(v) != 0 || ts.PolicyFor(bg, id) != "" {
-			t.Fatalf("mode off: %s sees tools %v and policy %q", id, v, ts.PolicyFor(bg, id))
+		if v := visible(t, ts, id); len(v) != 0 || policy(t, ts, id) != "" {
+			t.Fatalf("mode off: %s sees tools %v and policy %q", id, v, policy(t, ts, id))
 		}
 	}
 	if _, err := ts.Create(bg, CreateIn{Subject: "x"}, runAs("rev")); !errors.Is(err, &team.Error{Code: team.CodeModeOff}) {
@@ -77,11 +88,45 @@ func TestTeamModeOffHidesTheToolsAndThePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []session.ID{"lead", "rev"} {
-		if v := visible(t, ts, id); len(v) != 4 || ts.PolicyFor(bg, id) != Policy {
-			t.Fatalf("mode on: %s sees tools %v and policy %q", id, v, ts.PolicyFor(bg, id))
+		if v := visible(t, ts, id); len(v) != 4 || policy(t, ts, id) != Policy {
+			t.Fatalf("mode on: %s sees tools %v and policy %q", id, v, policy(t, ts, id))
 		}
 	}
 	if v := visible(t, ts, "stranger"); len(v) != 0 {
+		t.Fatalf("an agent outside any tree sees %v", v)
+	}
+}
+
+// Scenario: a failure to read the tree or the board is an error, not "off".
+// When the root's log cannot be opened, or the tree lookup fails, every task
+// tool's activation and the policy section fail instead of silently dropping
+// the team's tools; an agent outside any tree still just sees nothing.
+func TestAnUnreadableBoardIsAnErrorNotOff(t *testing.T) {
+	_, b := newTools(t)
+	fault := errors.New("disk on fire")
+	ts := New(b, func(_ context.Context, a session.ID) (session.ID, error) {
+		switch a {
+		case "orphan":
+			return "ghost", nil // a root whose log is not in the store
+		case "broken":
+			return "", fault
+		}
+		return "", &subagent.Error{Code: subagent.CodeNotInTree}
+	})
+	for _, id := range []session.ID{"orphan", "broken"} {
+		for _, d := range ts.Declarations() {
+			if ok, err := d.Active(tools.Target{Agent: agent.Ref{Session: id}}); err == nil || ok {
+				t.Fatalf("%s for %s: active %v, err %v; want an error", d.Name(), id, ok, err)
+			}
+		}
+		if p, err := ts.PolicyFor(bg, id); !errors.Is(err, &team.Error{Code: team.CodeUnavailable}) || p != "" {
+			t.Fatalf("policy for %s = %q, %v; want team/board-unavailable", id, p, err)
+		}
+	}
+	if _, err := ts.PolicyFor(bg, "broken"); !errors.Is(err, fault) {
+		t.Fatalf("the cause is lost: %v", err)
+	}
+	if v := visible(t, ts, "stranger"); len(v) != 0 || policy(t, ts, "stranger") != "" {
 		t.Fatalf("an agent outside any tree sees %v", v)
 	}
 }

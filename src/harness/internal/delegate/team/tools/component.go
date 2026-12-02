@@ -53,7 +53,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	_, err = ps.Section(ctx, prompt.Section{Name: SectionName, Order: prompt.OrderTools + 50, Literal: true,
 		Func: func(in prompt.Input) (string, error) {
-			return t.PolicyFor(context.Background(), in.Target().Agent.Session), nil
+			return t.PolicyFor(context.Background(), in.Target().Agent.Session)
 		}})
 	return err
 }, cordis.WithInject(team.Key.Name(), subagent.Key.Name(), tools.Key.Name(), prompt.Key.Name()))
