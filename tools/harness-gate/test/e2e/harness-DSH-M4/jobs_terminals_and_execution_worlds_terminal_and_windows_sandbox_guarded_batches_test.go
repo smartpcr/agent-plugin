@@ -175,6 +175,9 @@ func (n *twNative) runUntil(dir string, env, probe []string, marker string, argv
 		lines = bufio.NewScanner(pr)
 		lines.Buffer(make([]byte, 1<<20), 1<<24)
 	}
+	// A grandchild of dsh can inherit the output pipe and hold it open after the kill;
+	// WaitDelay makes Wait close the pipe and return instead of waiting for its EOF.
+	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
