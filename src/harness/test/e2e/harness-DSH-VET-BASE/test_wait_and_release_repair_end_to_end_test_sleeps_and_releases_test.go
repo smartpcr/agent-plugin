@@ -759,29 +759,200 @@ func tsrRemovedBounds(diff string) []string {
 // check reads it from procwait.go so a change there is seen.
 var tsrPollInterval time.Duration
 
-var tsrDurRe = regexp.MustCompile(`(?:(\d+)\*)?time\.(Hour|Minute|Second|Millisecond)\b`)
-
-// tsrDur is the first constant duration (N*time.Unit or time.Unit) in expr, or 0.
-func tsrDur(expr string) time.Duration {
-	m := tsrDurRe.FindStringSubmatch(tsrNorm(expr))
-	if m == nil {
-		return 0
-	}
-	n := 1
-	if m[1] != "" {
-		n, _ = strconv.Atoi(m[1])
-	}
-	unit := map[string]time.Duration{"Hour": time.Hour, "Minute": time.Minute, "Second": time.Second, "Millisecond": time.Millisecond}[m[2]]
-	return time.Duration(n) * unit
+var tsrUnits = map[string]time.Duration{
+	"Hour": time.Hour, "Minute": time.Minute, "Second": time.Second,
+	"Millisecond": time.Millisecond, "Microsecond": time.Microsecond, "Nanosecond": time.Nanosecond,
 }
 
-// tsrDurSum is the sum of every constant duration term in expr.
-func tsrDurSum(expr string) time.Duration {
-	var sum time.Duration
-	for _, t := range tsrDurRe.FindAllString(tsrNorm(expr), -1) {
-		sum += tsrDur(t)
+// tsrConst evaluates expr when the whole expression is a constant duration:
+// integer literals, time.<Unit>, +, * and parentheses. ok is false for a named
+// constant, variable, call or any other operator, whose value the bounds checks
+// cannot see; callers must then fail the row or prove it expression-identical.
+func tsrConst(expr string) (time.Duration, bool) {
+	e, err := parser.ParseExpr(expr)
+	if err != nil {
+		return 0, false
 	}
-	return sum
+	d, isDur, ok := tsrEval(e)
+	return d, ok && isDur
+}
+
+func tsrEval(e ast.Expr) (v time.Duration, isDur, ok bool) {
+	switch e := e.(type) {
+	case *ast.ParenExpr:
+		return tsrEval(e.X)
+	case *ast.BasicLit:
+		if e.Kind != token.INT {
+			return 0, false, false
+		}
+		n, err := strconv.ParseInt(e.Value, 0, 64)
+		return time.Duration(n), false, err == nil
+	case *ast.SelectorExpr:
+		if x, isIdent := e.X.(*ast.Ident); isIdent && x.Name == "time" {
+			if u, known := tsrUnits[e.Sel.Name]; known {
+				return u, true, true
+			}
+		}
+	case *ast.BinaryExpr:
+		a, ad, aok := tsrEval(e.X)
+		b, bd, bok := tsrEval(e.Y)
+		if !aok || !bok {
+			return 0, false, false
+		}
+		switch {
+		case e.Op == token.ADD && ad == bd:
+			return a + b, ad, true
+		case e.Op == token.MUL && !(ad && bd):
+			return a * b, ad || bd, true
+		}
+	}
+	return 0, false, false
+}
+
+// tsrOperandAt reports whether s[i:j] is a whole operand of the fragment s: a
+// call argument or the right side of :=, with no operator applied to it.
+func tsrOperandAt(s string, i, j int) bool {
+	if i <= 0 || j >= len(s) || !strings.ContainsRune("),;", rune(s[j])) {
+		return false
+	}
+	switch s[i-1] {
+	case ',':
+		return true
+	case '(':
+		if i < 2 {
+			return false
+		}
+		c := s[i-2]
+		return c == '_' || c == ')' || c == ']' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+	case '=':
+		return i >= 2 && s[i-2] == ':'
+	}
+	return false
+}
+
+// tsrHasOperand reports whether expr is a whole operand of frag.
+func tsrHasOperand(frag, expr string) bool {
+	s, e := tsrNorm(frag), tsrNorm(expr)
+	if e == "" {
+		return false
+	}
+	for off := 0; ; {
+		k := strings.Index(s[off:], e)
+		if k < 0 {
+			return false
+		}
+		if i := off + k; tsrOperandAt(s, i, i+len(e)) {
+			return true
+		}
+		off += k + 1
+	}
+}
+
+// tsrConstOperands is every whole operand of frag that is a constant duration
+// containing expr's text.
+func tsrConstOperands(frag, expr string) []time.Duration {
+	s, e := tsrNorm(frag), tsrNorm(expr)
+	var out []time.Duration
+	start := 0
+	for k := 0; k <= len(s); k++ {
+		if k < len(s) && !strings.ContainsRune("(),;{}", rune(s[k])) {
+			continue
+		}
+		if op := s[start:k]; strings.Contains(op, e) && tsrOperandAt(s, start, k) {
+			if d, ok := tsrConst(op); ok {
+				out = append(out, d)
+			}
+		}
+		start = k + 1
+	}
+	return out
+}
+
+// tsrCallArgs is the top-level arguments of the first call to fn (e.g.
+// "time.NewTicker(") in frag, whitespace removed.
+func tsrCallArgs(frag, fn string) ([]string, bool) {
+	s := tsrNorm(frag)
+	i := strings.Index(s, tsrNorm(fn))
+	if i < 0 {
+		return nil, false
+	}
+	s = s[i+len(tsrNorm(fn)):]
+	var args []string
+	depth, start := 1, 0
+	for j := 0; j < len(s); j++ {
+		switch s[j] {
+		case '(', '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case ',':
+			if depth == 1 {
+				args, start = append(args, s[start:j]), j+1
+			}
+		case ')':
+			if depth--; depth == 0 {
+				return append(args, s[start:j]), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// tsrWindowHeld checks that a window row's new fragment holds its old bound.
+// A constant old bound needs a constant whole operand of new, holding its text,
+// at least as long. Any other old bound (a named constant or call) cannot be
+// measured, so it is accepted only as expression-identical: the very same
+// expression is a whole operand of new.
+func tsrWindowHeld(r tsrBound) error {
+	o, ok := tsrConst(tsrNorm(r.old))
+	if !ok {
+		if !tsrHasOperand(r.new, r.old) {
+			return fmt.Errorf("window %q is not a constant duration and is not a whole operand of %q (expression-identical)", r.old, r.new)
+		}
+		return nil
+	}
+	var n time.Duration = -1
+	for _, d := range tsrConstOperands(r.new, r.old) {
+		n = max(n, d)
+	}
+	if n < 0 {
+		return fmt.Errorf("window %v has no constant duration operand in %q", o, r.new)
+	}
+	if n < o {
+		return fmt.Errorf("window %v shortened to %v", o, n)
+	}
+	return nil
+}
+
+// tsrTick evaluates a tick row: the replaced sleep and the new check period
+// (the ticker's period, or procwait.Interval for procwait.Poll). same is true
+// when the ticker's period is the very expression the sleep used, which holds
+// the period without evaluating it. Any other row whose sleep or period is not
+// a constant duration is an error.
+func tsrTick(r tsrBound) (sleep, every time.Duration, same bool, err error) {
+	if strings.Contains(r.new, "procwait.Poll(") {
+		every = tsrPollInterval
+	} else {
+		args, ok := tsrCallArgs(r.new, "time.NewTicker(")
+		if !ok || len(args) != 1 {
+			return 0, 0, false, fmt.Errorf("tick row %q is neither a ticker nor procwait.Poll", r.new)
+		}
+		if args[0] == tsrNorm(r.old) {
+			d, _ := tsrConst(args[0])
+			return d, d, true, nil
+		}
+		if every, ok = tsrConst(args[0]); !ok {
+			return 0, 0, false, fmt.Errorf("ticker period %q is not a constant duration nor the sleep's expression %q", args[0], r.old)
+		}
+	}
+	sleep, ok := tsrConst(tsrNorm(r.old))
+	if !ok {
+		return 0, 0, false, fmt.Errorf("sleep %q is not a constant duration and %q does not reuse it", r.old, r.new)
+	}
+	if every <= 0 {
+		return 0, 0, false, fmt.Errorf("check period %v of %q is not positive", every, r.new)
+	}
+	return sleep, every, false, nil
 }
 
 func tsrReadPollInterval() error {
@@ -797,7 +968,12 @@ func tsrReadPollInterval() error {
 	if m == nil {
 		return errors.New("procwait.go declares no const Interval")
 	}
-	if tsrPollInterval = tsrDur(string(m[1])); tsrPollInterval <= 0 {
+	v := string(m[1])
+	if c := strings.Index(v, "//"); c >= 0 {
+		v = v[:c]
+	}
+	var ok bool
+	if tsrPollInterval, ok = tsrConst(strings.TrimSpace(v)); !ok || tsrPollInterval <= 0 {
 		return fmt.Errorf("procwait.Interval %q is not a constant duration", m[1])
 	}
 	return nil
@@ -832,8 +1008,8 @@ func (s *tsrState) boundsKept() error {
 			if !strings.Contains(tsrNorm(r.new), tsrNorm(r.old)) {
 				bad = append(bad, fmt.Sprintf("%s: window %q replaced by %q, which does not hold the same bound", r.file, r.old, r.new))
 			}
-			if o, n := tsrDur(r.old), tsrDur(r.new); o > 0 && n > 0 && n < o {
-				bad = append(bad, fmt.Sprintf("%s: window %v shortened to %v", r.file, o, n))
+			if err := tsrWindowHeld(r); err != nil {
+				bad = append(bad, fmt.Sprintf("%s: %v", r.file, err))
 			}
 		case "tick":
 			// The loop still ends on the same deadline, and is checked at least as often.
@@ -850,12 +1026,11 @@ func (s *tsrState) boundsKept() error {
 			if !kept {
 				bad = append(bad, fmt.Sprintf("%s: loop bound %q is neither the base file's deadline nor a window row's replacement", r.file, r.bound))
 			}
-			interval := tsrDur(r.new)
-			if strings.Contains(r.new, "procwait.Poll(") {
-				interval = tsrPollInterval
-			}
-			if o := tsrDur(r.old); o > 0 && (interval <= 0 || interval > o) {
-				bad = append(bad, fmt.Sprintf("%s: poll interval %v became %v (%q)", r.file, o, interval, r.new))
+			sleep, every, same, err := tsrTick(r)
+			if err != nil {
+				bad = append(bad, fmt.Sprintf("%s: %v", r.file, err))
+			} else if !same && every > sleep {
+				bad = append(bad, fmt.Sprintf("%s: poll interval %v became %v (%q)", r.file, sleep, every, r.new))
 			}
 		case "signal":
 		default:
@@ -914,32 +1089,51 @@ func (s *tsrState) combinedWindows() error {
 	for _, r := range rows {
 		switch r.kind {
 		case "window":
-			if o, n := tsrDur(r.old), tsrDur(r.new); o > 0 && n < o {
-				bad = append(bad, fmt.Sprintf("%s: sleep %v held only %v before the kept deadlines", r.file, o, n))
+			if err := tsrWindowHeld(r); err != nil {
+				bad = append(bad, fmt.Sprintf("%s: sleep not held before the kept deadlines: %v", r.file, err))
 			}
 			continue
 		case "tick":
 		default:
 			continue
 		}
-		sleep := tsrDur(r.old)
+		sleep, every, same, err := tsrTick(r)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("%s: %v", r.file, err))
+			continue
+		}
 		var grace time.Duration
 		how := ""
 		if strings.Contains(r.new, "procwait.Poll(") {
 			// Poll returns at its context's deadline, so the context must itself
 			// hold the old deadline D (the window row it replaced) plus the sleep.
-			d := time.Duration(-1)
-			for _, w := range rows {
-				if w.file == r.file && w.kind == "window" && tsrNorm(w.new) == tsrNorm(r.bound) {
-					d = tsrDur(w.old)
+			// Both must be constant durations: an unmeasured D or C fails the row.
+			var w *tsrBound
+			for i := range rows {
+				if rows[i].file == r.file && rows[i].kind == "window" && tsrNorm(rows[i].new) == tsrNorm(r.bound) {
+					w = &rows[i]
 				}
 			}
-			if d < 0 {
+			if w == nil {
 				bad = append(bad, fmt.Sprintf("%s: Poll bound %q replaces no window row's deadline", r.file, r.bound))
 				continue
 			}
-			grace = tsrDurSum(r.bound) - d
-			how = fmt.Sprintf("procwait.Poll ends at its %v context", tsrDurSum(r.bound))
+			d, ok := tsrConst(tsrNorm(w.old))
+			if !ok {
+				bad = append(bad, fmt.Sprintf("%s: Poll's replaced deadline %q is not a constant duration", r.file, w.old))
+				continue
+			}
+			args, ok := tsrCallArgs(r.bound, "context.WithTimeout(")
+			var c time.Duration
+			if ok && len(args) == 2 {
+				c, ok = tsrConst(args[1])
+			}
+			if !ok || len(args) != 2 {
+				bad = append(bad, fmt.Sprintf("%s: Poll bound %q has no constant context.WithTimeout duration", r.file, r.bound))
+				continue
+			}
+			grace = c - d
+			how = fmt.Sprintf("procwait.Poll ends at its %v context", c)
 		} else {
 			m := regexp.MustCompile(`(\w+) := time\.NewTicker\(`).FindStringSubmatch(r.new)
 			if m == nil {
@@ -950,8 +1144,12 @@ func (s *tsrState) combinedWindows() error {
 				bad = append(bad, fmt.Sprintf("%s: %v", r.file, err))
 				continue
 			}
-			grace = tsrDur(r.new)
+			grace = every
 			how = "same loop, sleep replaced by <-" + m[1] + ".C"
+			if same {
+				// The ticker period is the sleep's own expression: G = S exactly.
+				continue
+			}
 		}
 		if grace < sleep {
 			bad = append(bad, fmt.Sprintf("%s: deadline %q + sleep %v replaced by deadline + %v (%s): the last check now runs up to %v earlier",
