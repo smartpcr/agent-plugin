@@ -14,6 +14,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
+	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
@@ -285,16 +288,23 @@ func FS() []catalog.Item {
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // the job tools, the todo and present tools and a delegation target
-// (tool.subagent, one per target), which optional.yml covers until the shipped
+// (tool.subagent, one per target) and tool.web (web_search and web_fetch),
+// which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
 // DH-D-CONNECT-2/-3), which runs the configured servers and brings their tools,
 // instructions and resources to the model.
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
+
+// Web is the web family's items (C132, DH-D-CONNECT-6/-7): the web service, the
+// "http" fetch provider over egress and the sharing gate's web-fetch permits,
+// whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
+// until a shipped layer mounts them.
+func Web() []catalog.Item { return []catalog.Item{webconn.Item(), httpfetch.Item()} }
 
 // Program is the program family's items: the script-calling mode (program.mode,
 // DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a
@@ -355,7 +365,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

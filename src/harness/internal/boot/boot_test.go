@@ -122,8 +122,8 @@ func TestBootOrderAndAuditOnFakes(t *testing.T) {
 			if slices.Contains(fakes.ready[:len(want)], true) {
 				t.Errorf("Ready closed before the audit: %v", fakes.ready)
 			}
-			if got := stderr.String(); strings.Count(got, "dsh: audit: outbound permits: none\n") != 1 {
-				t.Errorf("stderr = %q, want one audit line with no permit", got)
+			if got := stderr.String(); strings.Count(got, "dsh: audit: outbound permits: 1: web-fetch\n") != 1 {
+				t.Errorf("stderr = %q, want one audit line with only the per-origin web-fetch permit", got)
 			}
 		})
 	}
