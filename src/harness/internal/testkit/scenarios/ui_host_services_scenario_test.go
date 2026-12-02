@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +43,12 @@ var uiHiLine = regexp.MustCompile(`(?m)^hi[ \t\r]*$`)
 // owner, with a workspace and a session in it.
 func uiHost(t *testing.T) (c *storageClient, sid string) {
 	t.Helper()
+	return uiHostWith(t, dshBinary(t), "")
+}
+
+// uiHostWith is uiHost on bin, with extra (when given) as a second layer.
+func uiHostWith(t *testing.T, bin, extra string) (c *storageClient, sid string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	t.Cleanup(cancel)
 	// A short home: the host's control socket path must fit a Unix socket name.
@@ -51,7 +58,11 @@ func uiHost(t *testing.T) (c *storageClient, sid string) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	home := filepath.Join(root, "home")
-	h := startDshOnTerminal(t, []string{"DSH_HOME=" + home}, dshBinary(t), "--home", home, "--layer", writeLayer(t, s19NoOpen), "web")
+	args := []string{"--home", home, "--layer", writeLayer(t, s19NoOpen)}
+	if extra != "" {
+		args = append(args, "--layer", writeLayer(t, extra))
+	}
+	h := startDshOnTerminal(t, []string{"DSH_HOME=" + home}, bin, append(args, "web")...)
 	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
 	c = storageSignIn(t, ctx, storageLaunchLink(t, h, 2*time.Minute))
 	dir := filepath.Join(t.TempDir(), "workspace")
@@ -179,6 +190,109 @@ func TestSettingsWriteNeedsTheCurrentVersion(t *testing.T) {
 	t.Logf("versions %q, then %q; the stale write was told %q", versions, first.Version, second.Version)
 	if code, body = c.send(http.MethodGet, path, nil, "application/json"); code != http.StatusOK || !strings.Contains(string(body), "ui-scenario-first") || strings.Contains(string(body), "ui-scenario-second") {
 		t.Errorf("the layer after the race answered %d: %s, want the first write's value", code, body)
+	}
+}
+
+// TestRevocationReachesAnOpenPage is the Stage 8.1 policy scenario (DH-T-API-10).
+//
+// Given the testhook dsh web with host.testkit-share inserted, the owner's
+// session and a guest holding the reader role on that session only,
+// When the guest opens the session page and its live stream and the owner
+// revokes the binding,
+// Then the open stream ends with the revoked event and the guest's next request
+// for the session page answers 403.
+// Cleanup: the host stops; the home is removed.
+func TestRevocationReachesAnOpenPage(t *testing.T) {
+	c, sid := uiHostWith(t, dshBinary(t, "testhook"), "- insert:\n    - id: testkit-share\n      name: host.testkit-share\n")
+	sharePath := "/testkit/share/" + url.PathEscape(sid)
+	var cookie struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}
+	var code int
+	var body []byte
+	// The share's routes mount once the tree loads the inserted item.
+	pollUntil(time.Minute, 250*time.Millisecond, func() bool {
+		code, body = c.send(http.MethodPost, sharePath, url.Values{}, "application/json")
+		return code != http.StatusNotFound
+	})
+	if code != http.StatusOK || json.Unmarshal(body, &cookie) != nil || cookie.Value == "" {
+		t.Fatalf("sharing the session answered %d: %s", code, body)
+	}
+
+	guest := &http.Client{}
+	page := func() (int, string) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(c.ctx, http.MethodGet, c.origin+"/sessions/"+url.PathEscape(sid), nil)
+		req.Header.Set("Accept", "text/html")
+		req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+		resp, err := guest.Do(req)
+		if err != nil {
+			t.Fatalf("the guest's session page: %v", errors.Unwrap(err))
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, doc := page()
+	m := s19Tab.FindStringSubmatch(html.UnescapeString(doc))
+	if code != http.StatusOK || m == nil {
+		t.Fatalf("the guest's session page answered %d with no tab id", code)
+	}
+	req, _ := http.NewRequestWithContext(c.ctx, http.MethodGet, c.origin+"/sessions/"+url.PathEscape(sid)+"/live?tab="+url.QueryEscape(m[1]), nil)
+	req.Header.Set("Accept", "text/event-stream")
+	req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+	resp, err := guest.Do(req)
+	if err != nil {
+		t.Fatalf("the guest's live stream: %v", errors.Unwrap(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the guest's live stream answered %d", resp.StatusCode)
+	}
+	events := make(chan string, 64)
+	go func() {
+		defer close(events)
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			if e, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+				events <- e
+			}
+		}
+	}()
+
+	var seen []string
+	select {
+	case e, ok := <-events:
+		if !ok {
+			t.Fatal("the guest's stream ended before its first event")
+		}
+		seen = append(seen, e)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the guest's stream sent nothing within 30s")
+	}
+	if code, body := c.send(http.MethodDelete, sharePath, url.Values{}, "application/json"); code/100 != 2 {
+		t.Fatalf("revoking the share answered %d: %s", code, body)
+	}
+	timeout := time.After(30 * time.Second)
+wait:
+	for {
+		select {
+		case e, ok := <-events:
+			if !ok {
+				t.Fatalf("the stream ended without the revoked event; it sent %q", seen)
+			}
+			seen = append(seen, e)
+			if e == "revoked" {
+				break wait
+			}
+		case <-timeout:
+			t.Fatalf("no revoked event within 30s; the stream sent %q", seen)
+		}
+	}
+	t.Logf("the open stream sent %q", seen)
+	if code, _ := page(); code != http.StatusForbidden {
+		t.Errorf("the guest's session page after the revocation answered %d, want 403", code)
 	}
 }
 

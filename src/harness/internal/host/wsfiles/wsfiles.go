@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"path"
 	"path/filepath"
@@ -47,6 +48,15 @@ func orDefault[T int | int64 | time.Duration](v, d T) T {
 		return d
 	}
 	return v
+}
+
+// Validate refuses a page budget under one rune: a page of a multi-byte rune
+// could not hold it.
+func (c Config) Validate() error {
+	if c.MaxBytes > 0 && c.MaxBytes < utf8.UTFMax {
+		return fmt.Errorf("wsfiles: maxBytes %d is under one rune (%d bytes)", c.MaxBytes, utf8.UTFMax)
+	}
+	return nil
 }
 
 func (c Config) withDefaults() Config {
@@ -100,6 +110,9 @@ type Text struct {
 	NextCol  int    `json:"nextCol,omitempty"`
 	Size     int64  `json:"size"`
 	Version  string `json:"version"`
+	// Changed says the file changed while it was read (api.md §6.3): Version is
+	// the version it ended at, which the lines may not match.
+	Changed bool `json:"changed,omitempty"`
 }
 
 // Download is a whole file for a ranged, conditional answer.
@@ -107,6 +120,9 @@ type Download struct {
 	Name string
 	ETag string
 	Body *bytes.Reader
+	// Changed says the file changed while it was read; ETag is then empty, as
+	// the bytes match no version.
+	Changed bool
 }
 
 // Hit is a search result: Line 0 is a match on the path itself.
@@ -237,17 +253,19 @@ func (s *Service) List(ctx context.Context, root, dir string) (Listing, error) {
 	return out, nil
 }
 
-// read reads the fenced regular file p (a final link refused) whole, up to limit.
-func (s *Service) read(ctx context.Context, root, p string, limit int64) ([]byte, fs.Info, error) {
-	info, err := s.stat(ctx, root, p)
+// read reads the fenced regular file p (a final link refused) whole, up to
+// limit. changed says a Stat after the read found another version than the
+// open's; info is then the version the file ended at.
+func (s *Service) read(ctx context.Context, root, p string, limit int64) (data []byte, info fs.Info, changed bool, err error) {
+	info, err = s.stat(ctx, root, p)
 	if err != nil {
-		return nil, info, err
+		return nil, info, false, err
 	}
 	if info.Type != fs.TypeFile {
-		return nil, info, herr.Newf(fs.CodeNotRegularFile, "%s is a %s, not a regular file", p, info.Type)
+		return nil, info, false, herr.Newf(fs.CodeNotRegularFile, "%s is a %s, not a regular file", p, info.Type)
 	}
 	if info.Size > limit {
-		return nil, info, herr.Newf(fs.CodeTooLarge, "%s is %d bytes, over the %d byte bound", p, info.Size, limit)
+		return nil, info, false, herr.Newf(fs.CodeTooLarge, "%s is %d bytes, over the %d byte bound", p, info.Size, limit)
 	}
 	var rc io.ReadCloser
 	if b, ok := s.fs.(fs.BoundedOpener); ok {
@@ -256,17 +274,32 @@ func (s *Service) read(ctx context.Context, root, p string, limit int64) ([]byte
 		rc, info, err = s.fs.Open(ctx, ref(root, p, true))
 	}
 	if err != nil {
-		return nil, info, err
+		return nil, info, false, err
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	data, err = io.ReadAll(io.LimitReader(rc, limit+1))
 	if err != nil {
-		return nil, info, herr.Wrap(fs.CodeIO, err, "the file cannot be read")
+		return nil, info, false, herr.Wrap(fs.CodeIO, err, "the file cannot be read")
 	}
 	if int64(len(data)) > limit {
-		return nil, info, herr.Newf(fs.CodeTooLarge, "%s grew over the %d byte bound", p, limit)
+		return nil, info, false, herr.Newf(fs.CodeTooLarge, "%s grew over the %d byte bound", p, limit)
 	}
-	return data, info, nil
+	// A provider may stream the file: one that changed under the read is told
+	// apart by a later Stat, compared on what both versions carry.
+	after, err := s.fs.Stat(ctx, ref(root, p, true))
+	switch {
+	case herr.Kind(err) == fs.CodeNotFound || (err == nil && !after.Exists):
+		// Removed under the read: it ended at no version.
+		info.Version, changed = fs.Version{}, true
+	case err == nil && comparable(info.Version, after.Version) && !info.Version.Same(after.Version):
+		info, changed = after, true
+	}
+	return data, info, changed, nil
+}
+
+// comparable reports whether a and b carry a common token Same can decide on.
+func comparable(a, b fs.Version) bool {
+	return (a.HasDigest && b.HasDigest) || (a.Meta != "" && b.Meta != "")
 }
 
 func isText(data []byte) bool {
@@ -289,7 +322,7 @@ func (s *Service) Text(ctx context.Context, root, p string, from, col int) (Text
 	if err != nil {
 		return Text{}, err
 	}
-	data, info, err := s.read(ctx, root, p, s.cfg.MaxFileBytes)
+	data, info, changed, err := s.read(ctx, root, p, s.cfg.MaxFileBytes)
 	if err != nil {
 		return Text{}, err
 	}
@@ -301,7 +334,7 @@ func (s *Service) Text(ctx context.Context, root, p string, from, col int) (Text
 	if n := len(lines); lines[n-1] == "" {
 		lines = lines[:n-1]
 	}
-	out := Text{Path: p, From: from, Total: len(lines), Size: int64(len(data)), Version: version(info), Lines: []Line{}}
+	out := Text{Path: p, From: from, Total: len(lines), Size: int64(len(data)), Version: version(info), Changed: changed, Lines: []Line{}}
 	budget := s.cfg.MaxBytes
 	for i := from - 1; i < len(lines); i++ {
 		if len(out.Lines) == s.cfg.MaxLines || budget <= 0 {
@@ -322,8 +355,8 @@ func (s *Service) Text(ctx context.Context, root, p string, from, col int) (Text
 				cut--
 			}
 			if cut == 0 && len(out.Lines) == 0 {
-				// A budget under one rune still moves forward by that rune.
-				_, cut = utf8.DecodeRuneInString(l.Text)
+				_, n := utf8.DecodeRuneInString(l.Text)
+				return Text{}, herr.Newf(fs.CodeTooLarge, "%s: a %d-byte rune is over the %d-byte page budget", p, n, s.cfg.MaxBytes)
 			}
 			if cut > 0 {
 				out.Lines = append(out.Lines, Line{N: l.N, Col: l.Col, Text: l.Text[:cut], Cut: true})
@@ -343,11 +376,15 @@ func (s *Service) Open(ctx context.Context, root, p string) (Download, error) {
 	if err != nil {
 		return Download{}, err
 	}
-	data, info, err := s.read(ctx, root, p, s.cfg.MaxFileBytes)
+	data, info, changed, err := s.read(ctx, root, p, s.cfg.MaxFileBytes)
 	if err != nil {
 		return Download{}, err
 	}
-	return Download{Name: path.Base(strings.ReplaceAll(p, "\\", "/")), ETag: `"` + version(info) + `"`, Body: bytes.NewReader(data)}, nil
+	d := Download{Name: path.Base(strings.ReplaceAll(p, "\\", "/")), Body: bytes.NewReader(data), Changed: changed}
+	if !changed {
+		d.ETag = `"` + version(info) + `"`
+	}
+	return d, nil
 }
 
 // Search finds q literally in the paths and text lines under root,
@@ -400,7 +437,7 @@ func (s *Service) Search(ctx context.Context, root, q string, o SearchOptions) (
 			case e.Type == fs.TypeDir:
 				queue = append(queue, rel)
 			case e.Type == fs.TypeFile && e.Size <= s.cfg.MaxBytes:
-				data, _, err := s.read(ctx, root, rel, s.cfg.MaxBytes)
+				data, _, _, err := s.read(ctx, root, rel, s.cfg.MaxBytes)
 				if err != nil {
 					res.Unread++
 					continue

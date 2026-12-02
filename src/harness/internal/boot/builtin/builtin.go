@@ -115,7 +115,7 @@ func Host() []catalog.Item {
 		{Name: conversation.Name, Component: conversation.Component, Config: reflect.TypeFor[conversation.Config](), Provides: []string{conversation.Key.Name()}},
 		{Name: sessions.Name, Component: sessions.Component, Config: reflect.TypeFor[sessions.Config]()},
 		{Name: workspaces.Name, Component: workspaces.Component, Config: reflect.TypeFor[workspaces.Config]()},
-		{Name: jobroutes.Name, Component: jobroutes.Component},
+		{Name: jobroutes.Name, Component: jobroutes.Component, Config: reflect.TypeFor[jobroutes.Config]()},
 		{Name: settingroutes.Name, Component: settingroutes.Component},
 		{Name: wsfiles.Name, Component: wsfiles.Component, Config: reflect.TypeFor[wsfiles.Config](), Provides: []string{wsfiles.Key.Name()}},
 		{Name: fileroutes.Name, Component: fileroutes.Component},

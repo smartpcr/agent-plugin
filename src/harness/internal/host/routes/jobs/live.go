@@ -27,10 +27,10 @@ const (
 type Config struct {
 	// OutputFlush is the least time between two redraws of one region; output
 	// written within it is coalesced into the next. Zero is 100 ms.
-	OutputFlush time.Duration
+	OutputFlush time.Duration `json:"outputFlush,omitempty"`
 	// MaxFrameBytes bounds the output tail one redraw carries; earlier output is
 	// paged by offset through job.get. Zero is 65,536.
-	MaxFrameBytes int
+	MaxFrameBytes int `json:"maxFrameBytes,omitempty"`
 }
 
 func (c Config) withDefaults() Config {

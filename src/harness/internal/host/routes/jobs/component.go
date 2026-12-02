@@ -12,8 +12,8 @@ const Name = "host.routes.jobs"
 
 // Component is host.routes.jobs: it registers Routes on the host.web table as
 // its effect, reading the job registry of its tree on each request, and the
-// two live interests on host.stream.
-var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+// two live interests on host.stream, bounded by its Config.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -26,7 +26,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err = routes.Handle(ctx, Routes(Deps{Jobs: lookup, Log: ctx.Logger().Errorf})...); err != nil {
 		return err
 	}
-	live := NewLive(lookup, Config{})
+	live := NewLive(lookup, cfg)
 	for _, s := range live.Sources() {
 		if err := hub.Register(ctx, s); err != nil {
 			return err

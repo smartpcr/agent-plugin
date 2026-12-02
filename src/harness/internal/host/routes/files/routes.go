@@ -141,6 +141,11 @@ func (h handlers) download(rq *web.Request) web.Response {
 	if ct == "" || strings.HasPrefix(ct, "text/html") {
 		ct = "application/octet-stream"
 	}
+	if d.Changed {
+		// Bytes of no one version: no ETag and not a ReadSeeker, so no range or
+		// condition is judged against them.
+		return web.Bytes(ct, io.MultiReader(d.Body), web.CacheControl("no-store"))
+	}
 	// A ReadSeeker: web serves it with Range, If-Match and If-None-Match.
 	return web.Bytes(ct, d.Body, web.ETag(d.ETag), web.CacheControl("private, no-cache"))
 }

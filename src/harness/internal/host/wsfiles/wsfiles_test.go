@@ -369,3 +369,78 @@ func TestAChangeRightAfterWatchReturnsIsReported(t *testing.T) {
 		t.Fatal("a change made right after Watch returned was never reported")
 	}
 }
+
+// A page budget under one rune is refused by Validate, and a service built
+// with one answers a rune over it with an explicit error, never more bytes
+// than the budget; an ASCII line still pages within it.
+func TestABudgetUnderOneRuneIsRefused(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "emoji.txt", "😀\n")
+	write(t, root, "ascii.txt", "abcd\n")
+	ctx := context.Background()
+	for budget := int64(1); budget < utf8.UTFMax; budget++ {
+		cfg := wsfiles.Config{MaxBytes: budget}
+		if cfg.Validate() == nil {
+			t.Errorf("Validate accepted maxBytes %d", budget)
+		}
+		svc := wsfiles.New(local.New(), cfg)
+		page, err := svc.Text(ctx, root, "emoji.txt", 1, 0)
+		wantCode(t, "a 4-byte rune on a small budget", err, fs.CodeTooLarge)
+		if len(page.Lines) != 0 {
+			t.Fatalf("budget %d answered %+v", budget, page)
+		}
+		page, err = svc.Text(ctx, root, "ascii.txt", 1, 0)
+		if err != nil || len(page.Lines) != 1 || int64(len(page.Lines[0].Text)) > budget || !page.More {
+			t.Fatalf("budget %d on ascii: %+v, %v", budget, page, err)
+		}
+	}
+	for _, ok := range []int64{0, utf8.UTFMax} {
+		if err := (wsfiles.Config{MaxBytes: ok}).Validate(); err != nil {
+			t.Errorf("Validate refused maxBytes %d: %v", ok, err)
+		}
+	}
+}
+
+// rewriting rewrites the file it opens right after the provider read it, as a
+// writer racing a streamed read.
+type rewriting struct {
+	fs.FS
+	file, body string
+}
+
+func (r rewriting) Open(ctx context.Context, ref fs.Ref) (io.ReadCloser, fs.Info, error) {
+	rc, info, err := r.FS.Open(ctx, ref)
+	if err == nil && r.file != "" {
+		err = os.WriteFile(r.file, []byte(r.body), 0o644)
+	}
+	return rc, info, err
+}
+
+// A file changed under a read is marked changed with the version it ended at,
+// and its download carries no ETag; an undisturbed read is not marked.
+func TestAChangeDuringAReadIsMarked(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.txt", "one\n")
+	ctx := context.Background()
+	plain := wsfiles.New(local.New(), wsfiles.Config{})
+	still, err := plain.Text(ctx, root, "a.txt", 1, 0)
+	if err != nil || still.Changed {
+		t.Fatalf("an undisturbed read: %+v, %v", still, err)
+	}
+	if d, err := plain.Open(ctx, root, "a.txt"); err != nil || d.Changed || d.ETag == "" {
+		t.Fatalf("an undisturbed download: %+v, %v", d, err)
+	}
+
+	racing := wsfiles.New(rewriting{FS: local.New(), file: filepath.Join(root, "a.txt"), body: "two, longer\n"}, wsfiles.Config{})
+	page, err := racing.Text(ctx, root, "a.txt", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Changed || page.Lines[0].Text != "one" || page.Version == "" || page.Version == still.Version {
+		t.Fatalf("a read raced by a write: %+v, want changed, the read's lines and the version it ended at", page)
+	}
+	d, err := racing.Open(ctx, root, "a.txt")
+	if err != nil || !d.Changed || d.ETag != "" {
+		t.Fatalf("a download raced by a write: %+v, %v", d, err)
+	}
+}
