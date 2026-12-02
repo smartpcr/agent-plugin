@@ -4,6 +4,7 @@ package winacl
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -40,6 +41,44 @@ func (System) Identity(path string) (string, error) {
 		return "", fmt.Errorf("identify %s: %w", path, err)
 	}
 	return fmt.Sprintf("%08x:%08x%08x", fi.VolumeSerialNumber, fi.FileIndexHigh, fi.FileIndexLow), nil
+}
+
+// Preflight checks, changing nothing, that path can be granted
+// (DH-ADR-SANDBOX-6): an existing directory, not a volume's root, on a file
+// system with access lists and labels (NTFS or ReFS), whose access list the
+// caller may read and change.
+func Preflight(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	vol := make([]uint16, windows.MAX_PATH+1)
+	if err := windows.GetVolumePathName(p, &vol[0], uint32(len(vol))); err != nil {
+		return fmt.Errorf("find the volume of %s: %w", path, err)
+	}
+	if strings.EqualFold(strings.TrimRight(windows.UTF16ToString(vol), `\`), strings.TrimRight(path, `\`)) {
+		return fmt.Errorf("%s is the root of a volume; a grant there would reach every directory on it", path)
+	}
+	fsName := make([]uint16, windows.MAX_PATH+1)
+	if err := windows.GetVolumeInformation(&vol[0], nil, 0, nil, nil, nil, &fsName[0], uint32(len(fsName))); err != nil {
+		return fmt.Errorf("read the file system of %s: %w", path, err)
+	}
+	if fs := windows.UTF16ToString(fsName); !strings.EqualFold(fs, "NTFS") && !strings.EqualFold(fs, "ReFS") {
+		return fmt.Errorf("%s is on %s, which keeps no access lists or labels; only NTFS and ReFS can be granted", path, fs)
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fmt.Errorf("you may not change the access list of %s: %w", path, err)
+	}
+	return windows.CloseHandle(h)
 }
 
 // Descriptor is the SDDL of the directory's access list and label. A null
