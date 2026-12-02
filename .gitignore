@@ -19,3 +19,9 @@ dist/
 
 .worktree/
 .forge/
+
+# Python (src/sdk/python, C145)
+__pycache__/
+*.pyc
+.venv/
+*.whl
