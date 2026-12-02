@@ -265,13 +265,10 @@ func (s *Store) checkText(title, prompt string) error {
 // checkCaps refuses a schedule over maxActive (the home) or maxPerSession (the
 // session an agent caller is, or the session a target names).
 func (s *Store) checkCaps(ctx context.Context, tx *sql.Tx, by Caller, t Target) error {
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM schedules WHERE status = 'active'`).Scan(&n); err != nil {
+	if err := s.activeCap(ctx, tx); err != nil {
 		return err
 	}
-	if n >= s.cfg.MaxActive {
-		return Errorf(CodeCap, "the home has %d active schedules, the maxActive cap", n)
-	}
+	var n int
 	key := by.Session
 	if key == "" {
 		key = t.Session
@@ -285,6 +282,19 @@ func (s *Store) checkCaps(ctx context.Context, tx *sql.Tx, by Caller, t Target) 
 	}
 	if n >= s.cfg.MaxPerSession {
 		return Errorf(CodeCap, "session %q has %d schedules, the maxPerSession cap", key, n)
+	}
+	return nil
+}
+
+// activeCap refuses one more active schedule at maxActive; a create and a
+// resume both pass through it in their write transaction.
+func (s *Store) activeCap(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM schedules WHERE status = 'active'`).Scan(&n); err != nil {
+		return err
+	}
+	if n >= s.cfg.MaxActive {
+		return Errorf(CodeCap, "the home has %d active schedules, the maxActive cap", n)
 	}
 	return nil
 }
@@ -452,6 +462,10 @@ func (s *Store) Edit(ctx context.Context, by Caller, r EditRequest) (Schedule, e
 		case ActionResume:
 			if sch.Status == StatusActive {
 				break
+			}
+			// The row is not active, so it does not count against itself.
+			if err := s.activeCap(ctx, tx); err != nil {
+				return err
 			}
 			rule, err := sch.Timing.Rule()
 			if err != nil {

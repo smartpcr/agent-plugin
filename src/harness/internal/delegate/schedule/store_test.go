@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -326,5 +328,169 @@ func TestEveryFloor(t *testing.T) {
 		Timing: every(30 * time.Second), Target: schedule.Target{Kind: schedule.TargetSession, Session: "ses_a"}})
 	if !errors.Is(err, schedule.ErrInvalid) {
 		t.Fatalf("30s interval: %v", err)
+	}
+}
+
+func execSQL(t *testing.T, h *sqlite.Store, q string, args ...any) {
+	t.Helper()
+	if err := h.WriteTx(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(q, args...); return err }); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+// TestResumeRespectsMaxActive: resuming a paused schedule at maxActive is
+// schedule/cap; with room it resumes, not counted against itself.
+func TestResumeRespectsMaxActive(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	cfg := schedule.DefaultConfig()
+	cfg.MaxActive = 1
+	s, err := schedule.Open(ctx, openHome(t, filepath.Join(t.TempDir(), "dsh.db")), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = c.Now
+	op := schedule.Caller{Owner: "op"}
+	to := schedule.Target{Kind: schedule.TargetSession, Session: "ses_a"}
+	a := mustCreate(t, s, op, schedule.CreateRequest{Timing: every(time.Hour), Target: to})
+	if _, err := s.Edit(ctx, op, schedule.EditRequest{ID: a.ID, Action: schedule.ActionPause}); err != nil {
+		t.Fatal(err)
+	}
+	b := mustCreate(t, s, op, schedule.CreateRequest{Timing: every(time.Hour), Target: to})
+	if _, err := s.Edit(ctx, op, schedule.EditRequest{ID: a.ID, Action: schedule.ActionResume}); !errors.Is(err, schedule.ErrCap) {
+		t.Fatalf("resume at maxActive: %v", err)
+	}
+	if got, _ := s.Get(ctx, op, a.ID); got.Status != schedule.StatusPaused {
+		t.Fatalf("the refused resume changed the row: %s", got.Status)
+	}
+	if _, err := s.Edit(ctx, op, schedule.EditRequest{ID: b.ID, Action: schedule.ActionDelete}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Edit(ctx, op, schedule.EditRequest{ID: a.ID, Action: schedule.ActionResume}); err != nil || got.Status != schedule.StatusActive {
+		t.Fatalf("resume with room: %v %v", got.Status, err)
+	}
+}
+
+// TestRowCodec: every timing kind round-trips; an unknown kind or field, an
+// unknown source or a newer version makes the row invalid and inert while
+// the other rows fire; an unreadable table fails Open.
+//
+//dsh:test DH-T-JOBS-9
+func TestRowCodec(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	h := openHome(t, filepath.Join(t.TempDir(), "dsh.db"))
+	s := openStore(t, h, c)
+	op := schedule.Caller{Owner: "op"}
+	to := schedule.Target{Kind: schedule.TargetSession, Session: "ses_a"}
+	kinds := []schedule.Timing{
+		{Kind: schedule.KindAfter, Ms: time.Hour.Milliseconds()},
+		every(time.Hour),
+		{Kind: schedule.KindAt, At: "2026-03-02T11:00:00+01:00"},
+		{Kind: schedule.KindDaily, Clock: "09:30", Zone: "America/New_York"},
+		{Kind: schedule.KindWeekly, Clock: "09:30", Zone: "Europe/Berlin", Days: []string{"FR", "MO"}},
+		{Kind: schedule.KindCron, Expr: "*/5 * * * *", Zone: "UTC"},
+		{Kind: schedule.KindRRule, Expr: "DTSTART:20260302T090000Z\nRRULE:FREQ=HOURLY;COUNT=3"},
+	}
+	var ids []schedule.ID
+	for _, tm := range kinds {
+		made := mustCreate(t, s, op, schedule.CreateRequest{Timing: tm, Target: to})
+		got, err := s.Get(ctx, op, made.ID)
+		if err != nil || got.Status != schedule.StatusActive || got.NextAt.IsZero() || !reflect.DeepEqual(got.Timing, made.Timing) {
+			t.Fatalf("%s round trip: %+v (made %+v), %v", tm.Kind, got.Timing, made.Timing, err)
+		}
+		ids = append(ids, made.ID)
+	}
+	for i, bad := range []string{
+		`UPDATE schedules SET timing = '{"kind":"hourly"}' WHERE id = ?`,
+		`UPDATE schedules SET timing = '{"kind":"every","ms":3600000,"anchor":"x","color":"red"}' WHERE id = ?`,
+		`UPDATE schedules SET source = 'calendar' WHERE id = ?`,
+		`UPDATE schedules SET version = 99 WHERE id = ?`,
+	} {
+		execSQL(t, h, bad, ids[i])
+		got, err := s.Get(ctx, op, ids[i])
+		if err != nil || got.Status != schedule.StatusInvalid || got.Err == "" {
+			t.Fatalf("%s: %+v, %v", bad, got, err)
+		}
+		if _, err := s.Edit(ctx, op, schedule.EditRequest{ID: ids[i], Action: schedule.ActionPause}); !errors.Is(err, schedule.ErrInvalid) {
+			t.Fatalf("pause of an invalid row: %v", err)
+		}
+	}
+	due, err := s.DueAt(ctx, t0.Add(8*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range due {
+		if slices.Contains(ids[:4], d.ID) {
+			t.Fatalf("invalid row %s is due", d.ID)
+		}
+	}
+	if len(due) != 3 {
+		t.Fatalf("due rows = %d, want the 3 valid ones", len(due))
+	}
+	if _, err := s.Edit(ctx, op, schedule.EditRequest{ID: ids[0], Action: schedule.ActionDelete}); err != nil {
+		t.Fatalf("delete of an invalid row: %v", err)
+	}
+	execSQL(t, h, `DROP TABLE schedule_deliveries`)
+	if _, err := schedule.Open(ctx, h, schedule.DefaultConfig()); !errors.Is(err, schedule.ErrUnavailable) {
+		t.Fatalf("Open over an unreadable table: %v", err)
+	}
+}
+
+func deliver(t *testing.T, s *schedule.Store, id schedule.ID, now time.Time) schedule.Delivery {
+	t.Helper()
+	l, err := s.Claim(context.Background(), id, now)
+	if err != nil {
+		t.Fatalf("claim at %v: %v", now, err)
+	}
+	d, err := s.Record(context.Background(), l, schedule.Receipt{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// TestHistoryPrunedAndCountEnds: history keeps deliveryHistoryRecords rows
+// and deliveryHistoryDays days, always the latest; a COUNT rule exhausted
+// during a gap ends the schedule after one catch-up delivery.
+//
+//dsh:test DH-T-JOBS-11
+//dsh:test DH-T-JOBS-12
+func TestHistoryPrunedAndCountEnds(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	cfg := schedule.DefaultConfig()
+	cfg.DeliveryHistoryRecords = 2
+	s, err := schedule.Open(ctx, openHome(t, filepath.Join(t.TempDir(), "dsh.db")), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = c.Now
+	op := schedule.Caller{Owner: "op"}
+	to := schedule.Target{Kind: schedule.TargetSession, Session: "ses_a"}
+	sch := mustCreate(t, s, op, schedule.CreateRequest{Timing: every(time.Hour), Target: to})
+	for i := 1; i <= 3; i++ {
+		deliver(t, s, sch.ID, t0.Add(time.Duration(i)*time.Hour))
+	}
+	hist, err := s.History(ctx, op, sch.ID, 0)
+	if err != nil || len(hist) != 2 || !hist[0].Occurrence.Equal(t0.Add(3*time.Hour)) {
+		t.Fatalf("history by count = %+v, %v", hist, err)
+	}
+	late := deliver(t, s, sch.ID, t0.Add(40*24*time.Hour))
+	if late.Missed == 0 {
+		t.Fatalf("catch-up after 40 days: %+v", late)
+	}
+	if hist, _ = s.History(ctx, op, sch.ID, 0); len(hist) != 1 || hist[0].MessageID != late.MessageID {
+		t.Fatalf("history by age = %+v", hist)
+	}
+
+	counted := mustCreate(t, s, op, schedule.CreateRequest{Target: to,
+		Timing: schedule.Timing{Kind: schedule.KindRRule, Expr: "DTSTART:20260302T090000Z\nRRULE:FREQ=HOURLY;COUNT=3"}})
+	d := deliver(t, s, counted.ID, t0.Add(6*time.Hour))
+	if !d.Occurrence.Equal(t0.Add(2*time.Hour)) || d.Missed != 1 {
+		t.Fatalf("COUNT catch-up delivery = %+v", d)
+	}
+	if got, _ := s.Get(ctx, op, counted.ID); got.Status != schedule.StatusEnded || got.StatusReason != "completed" {
+		t.Fatalf("after COUNT: %s %s", got.Status, got.StatusReason)
 	}
 }

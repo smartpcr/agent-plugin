@@ -213,6 +213,12 @@ const (
 	CodeNotDue      Code = "schedule/not-due"
 	CodeUnavailable Code = "schedule/unavailable"
 	CodeDelegated   Code = "schedule/delegated"
+	// CodeTargetMissing, CodeTargetArchived and CodeTargetHeld are what a
+	// Deliverer reports of the target session: it does not exist, it was
+	// deleted, or another live process holds its lease.
+	CodeTargetMissing  Code = "schedule/target-missing"
+	CodeTargetArchived Code = "schedule/target-archived"
+	CodeTargetHeld     Code = "schedule/target-held"
 )
 
 // Error is a schedule error with its code.
@@ -253,4 +259,8 @@ var (
 	ErrNotDue      = &Error{Code: CodeNotDue}
 	ErrUnavailable = &Error{Code: CodeUnavailable}
 	ErrDelegated   = &Error{Code: CodeDelegated}
+
+	ErrTargetMissing  = &Error{Code: CodeTargetMissing}
+	ErrTargetArchived = &Error{Code: CodeTargetArchived}
+	ErrTargetHeld     = &Error{Code: CodeTargetHeld}
 )

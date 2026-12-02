@@ -2,7 +2,9 @@ package schedule
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"time"
@@ -31,7 +33,13 @@ type Lease struct {
 	Due            Due
 	Target         Target
 	PendingSession string
-	Title, Prompt  string
+	// TargetSession is the session this occurrence goes to: the named one, or
+	// the id reserved in the claim transaction for a new or new_once target.
+	TargetSession string
+	// Create: the target may be created under TargetSession; a session that
+	// already exists is success (a retry after the creation).
+	Create        bool
+	Title, Prompt string
 	Author         Author
 	Creator        string
 	// Takeover: the occurrence was claimed before, by a holder that died or by
@@ -124,9 +132,13 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		} else if d, err = Resolve(rule, sch.NextAt, now, sch.ExpireAfter); err != nil {
 			return err
 		}
+		target, create, err := reserve(ctx, tx, sch)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE schedules SET claim_instance = ?, claim_epoch = claim_epoch + 1,
-			claim_occurrence = ? WHERE id = ? AND revision = ? AND claim_epoch = ?`,
-			me, stored(d.Occurrence), id, sch.Revision, sch.Claim.Epoch)
+			claim_occurrence = ?, pending_session = ? WHERE id = ? AND revision = ? AND claim_epoch = ?`,
+			me, stored(d.Occurrence), pendingOf(sch.Target, target), id, sch.Revision, sch.Claim.Epoch)
 		if err != nil {
 			return err
 		}
@@ -138,11 +150,51 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		}
 		l = Lease{Schedule: id, Instance: me, Epoch: sch.Claim.Epoch + 1, Revision: sch.Revision,
 			Occurrence: d.Occurrence, Generation: sch.Generation, MessageID: MessageID(id, d.Occurrence, sch.Generation),
-			Due: d, Target: sch.Target, PendingSession: sch.PendingSession, Title: sch.Title, Prompt: sch.Prompt,
-			Author: sch.Author, Creator: sch.Creator, Takeover: takeover}
+			Due: d, Target: sch.Target, PendingSession: pendingOf(sch.Target, target), TargetSession: target, Create: create,
+			Title: sch.Title, Prompt: sch.Prompt, Author: sch.Author, Creator: sch.Creator, Takeover: takeover}
 		return nil
 	})
 	return l, err
+}
+
+// reserve is step 4's target, fixed inside the claim transaction: the named
+// session, or for new and new_once the session id already reserved (a retry
+// or a takeover reuses it, so a session created before a crash is found, not
+// created twice) or a fresh one. A new_once target is created only until its
+// first delivery is recorded; after that it must exist.
+func reserve(ctx context.Context, tx *sql.Tx, sch Schedule) (string, bool, error) {
+	switch sch.Target.Kind {
+	case TargetSession:
+		return sch.Target.Session, false, nil
+	case TargetNew:
+		if sch.PendingSession != "" {
+			return sch.PendingSession, true, nil
+		}
+		return newSessionID(), true, nil
+	}
+	if sch.PendingSession == "" {
+		return newSessionID(), true, nil
+	}
+	var delivered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM schedule_deliveries WHERE schedule_id = ?)`,
+		sch.ID).Scan(&delivered)
+	return sch.PendingSession, !delivered, err
+}
+
+// pendingOf is what pending_session holds while target is claimed: the
+// reservation of a new or new_once target, nothing for a named session.
+func pendingOf(t Target, target string) string {
+	if t.Kind == TargetSession {
+		return ""
+	}
+	return target
+}
+
+// newSessionID is a session id in the form the session service mints.
+func newSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return "ses_" + hex.EncodeToString(b[:])
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -185,6 +237,9 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 	if r.State == "" {
 		r.State = DeliveryEnqueued
 	}
+	if r.TargetSession == "" {
+		r.TargetSession = l.TargetSession
+	}
 	if l.Due.Expired {
 		r.State = DeliverySkipped
 	}
@@ -218,8 +273,8 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 			status, reason = StatusEnded, "completed"
 		}
 		pending := sch.PendingSession
-		if sch.Target.Kind == TargetNewOnce && pending == "" {
-			pending = r.TargetSession
+		if sch.Target.Kind == TargetNew {
+			pending = "" // the next occurrence reserves a session of its own
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE schedules SET next_at = ?, status = ?, status_reason = ?,
 			claim_instance = '', claim_occurrence = '', attempts = 0, retry_at = NULL, pending_session = ?,
@@ -298,4 +353,50 @@ func (s *Store) Abandon(ctx context.Context, l Lease, reason string, now time.Ti
 		_, err := bump(ctx, tx)
 		return err
 	})
+}
+
+// Release gives l back without a delivery and without counting an attempt:
+// the target was held by another live process (step 2 found it free, the
+// send did not). The occurrence and its reservation stay, so the next claim
+// delivers the same message id. A stale epoch is schedule/stale-claim.
+func (s *Store) Release(ctx context.Context, l Lease) error {
+	return s.home.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.fenced(ctx, tx, l); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE schedules SET claim_instance = '' WHERE id = ?`, l.Schedule)
+		return err
+	})
+}
+
+// NextDue is the earliest instant an active row is due (next_at or retry_at),
+// zero when none is.
+func (s *Store) NextDue(ctx context.Context) (time.Time, error) {
+	var at sql.NullString
+	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT min(coalesce(retry_at, next_at)) FROM schedules
+			WHERE status = 'active'`).Scan(&at)
+	})
+	if err != nil || !at.Valid || at.String == "" {
+		return time.Time{}, err
+	}
+	t, why := caltime.ParseStored(at.String)
+	if why != caltime.OK {
+		return time.Time{}, Errorf(CodeInvalid, "next due %q: %s", at.String, why)
+	}
+	return t, nil
+}
+
+// Live reports whether the store instance named instance is alive: a lease it
+// holds is not free.
+func (s *Store) Live(ctx context.Context, instance string) (bool, error) {
+	if instance == s.home.Instance() {
+		return true, nil
+	}
+	var live bool
+	err := s.home.WriteTx(ctx, func(tx *sql.Tx) (err error) {
+		live, err = s.home.Alive(ctx, tx, instance)
+		return err
+	})
+	return live, err
 }
