@@ -23,7 +23,8 @@ func (s *Service) WithWatch(e watch.Engine) *Service {
 // where one is given and accepts the file, else from comparing Stat every
 // Config.Poll. The channel holds at most one pending change; it is closed when
 // ctx ends, or earlier when polling cannot read the file's metadata, which
-// marks the view stale.
+// marks the view stale. Watch answers once the polling baseline is taken: a
+// change after it returns is never missed.
 func (s *Service) Watch(ctx context.Context, root, p string) (<-chan struct{}, error) {
 	c, err := s.fence(ctx, root, p)
 	if err != nil {
@@ -48,16 +49,18 @@ func (s *Service) Watch(ctx context.Context, root, p string) (<-chan struct{}, e
 			return out, nil
 		}
 	}
-	go s.poll(ctx, root, c, out, notify)
+	// The baseline is taken before Watch returns, so a change made after it,
+	// even before the caller's first read, is reported.
+	last, err := s.signature(ctx, root, c)
+	if err != nil {
+		return nil, err
+	}
+	go s.poll(ctx, root, c, last, out, notify)
 	return out, nil
 }
 
-func (s *Service) poll(ctx context.Context, root, c string, out chan struct{}, notify func()) {
+func (s *Service) poll(ctx context.Context, root, c, last string, out chan struct{}, notify func()) {
 	defer close(out)
-	last, err := s.signature(ctx, root, c)
-	if err != nil {
-		return
-	}
 	t := time.NewTicker(s.cfg.Poll)
 	defer t.Stop()
 	for {

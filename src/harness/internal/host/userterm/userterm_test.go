@@ -310,6 +310,60 @@ func TestAnAttachAfterTheClaimIsRefused(t *testing.T) {
 	}
 }
 
+// A reclamation whose close fails keeps the record: the roster shows it
+// failed, no attach takes a hold on it, and the next sweep closes it.
+func TestAFailedReclaimIsKeptAndRetried(t *testing.T) {
+	echo := &usertermtest.Echo{PromptText: "$ "}
+	s, terms, _, c := rigWith(t, echo, Options{Reclaim: 2 * time.Hour})
+	ctx := context.Background()
+	create(t, s, "s1", "t1")
+	waitActivity(t, terms, "s1", terminal.Idle)
+	_, _ = s.Reclaim(ctx)
+	c.Add(3 * time.Hour)
+	echo.FailCloses.Store(1)
+	if got, err := s.Reclaim(ctx); err == nil || len(got) != 0 {
+		t.Fatalf("a failed close reported %v, %v", got, err)
+	}
+	if l := s.List("s1"); len(l) != 1 || !l[0].Failed {
+		t.Fatalf("roster after the failed close = %+v, want t1 marked failed", l)
+	}
+	if echo.Running() != 1 {
+		t.Fatal("the program was counted closed although its close failed")
+	}
+	if _, err := s.Attach("s1", "t1", 0); !herr.Has(err, ReasonClosed) {
+		t.Fatalf("attach to a terminal being closed: %v, want %s", err, ReasonClosed)
+	}
+	if _, err := s.Create(ctx, "s1", "t1", size); !herr.Has(err, ReasonClosed) {
+		t.Fatalf("create of a terminal being closed: %v, want %s", err, ReasonClosed)
+	}
+	if got, err := s.Reclaim(ctx); err != nil || len(got) != 1 {
+		t.Fatalf("the retry = %v, %v", got, err)
+	}
+	if l := s.List("s1"); len(l) != 0 || echo.Running() != 0 {
+		t.Fatalf("after the retry: roster %+v, %d running", l, echo.Running())
+	}
+}
+
+// An explicit Close that fails keeps the terminal listed; closing again ends it.
+func TestAFailedCloseCanBeRetried(t *testing.T) {
+	s, _, echo, _ := rig(t, Options{})
+	ctx := context.Background()
+	create(t, s, "s1", "t1")
+	echo.FailCloses.Store(1)
+	if err := s.Close(ctx, "s1", "t1"); err == nil {
+		t.Fatal("Close succeeded although the program's close failed")
+	}
+	if l := s.List("s1"); len(l) != 1 || !l[0].Failed {
+		t.Fatalf("roster = %+v, want t1 marked failed", l)
+	}
+	if err := s.Close(ctx, "s1", "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if echo.Running() != 0 || len(s.List("s1")) != 0 {
+		t.Fatal("the retried close left the terminal")
+	}
+}
+
 func waitActivity(t *testing.T, terms *terminal.Service, session string, want terminal.Activity) {
 	t.Helper()
 	var got terminal.Activity

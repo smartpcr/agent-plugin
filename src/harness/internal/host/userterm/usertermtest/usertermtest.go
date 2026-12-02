@@ -6,6 +6,7 @@ package usertermtest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -15,10 +16,15 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
+var errCloseFailed = errors.New("usertermtest: close failed")
+
 // Echo is a backend whose programs echo their input.
 type Echo struct {
 	// PromptText is the prompt; empty is a program with no observable prompt.
 	PromptText string
+	// FailCloses is how many closes fail, leaving the program running, before
+	// one succeeds.
+	FailCloses atomic.Int32
 
 	started atomic.Int32
 	closed  atomic.Int32
@@ -62,6 +68,10 @@ func (c *conn) Resize(proc.Size) error             { return nil }
 func (c *conn) Signal(subprocess.TermSignal) error { return nil }
 func (c *conn) Exited() <-chan struct{}            { return c.exited }
 func (c *conn) Close(context.Context) error {
+	if c.e.FailCloses.Add(-1) >= 0 {
+		return errCloseFailed
+	}
+	c.e.FailCloses.Store(0)
 	c.once.Do(func() {
 		c.e.closed.Add(1)
 		close(c.exited)

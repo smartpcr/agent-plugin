@@ -73,6 +73,9 @@ type Info struct {
 	Rows   int    `json:"rows"`
 	Holds  int    `json:"holds"`
 	Exited bool   `json:"exited"`
+	// Failed: closing its program failed; the record stays and the close is
+	// retried at each sweep (api.md, "A terminal's cleanup fails").
+	Failed bool `json:"failed,omitempty"`
 }
 
 // idPattern is a client-chosen terminal id.
@@ -86,6 +89,9 @@ type record struct {
 	gen   uint64          // the last generation handed out
 	seq   uint64          // the output seq the clock last saw
 	quiet time.Time       // since when nobody held it and it was seen idle, unchanged
+	// closing: a Close or Reclaim claimed it; no attach may take a hold. failed:
+	// that close failed and the record waits for a retry.
+	closing, failed bool
 }
 
 // owner is the live attachment generation that owns input; s.mu is held.
@@ -144,7 +150,11 @@ func (s *Service) Create(ctx context.Context, session, id string, size proc.Size
 			return Info{}, herr.Newf(ReasonClosed, "terminal %q was closed; open a new id", id)
 		}
 		if r, ok := s.recs[k]; ok {
+			closing := r.closing
 			s.mu.Unlock()
+			if closing {
+				return Info{}, herr.Newf(ReasonClosed, "terminal %q is being closed; open a new id", id)
+			}
 			return s.info(k, r)
 		}
 		wait, busy := s.opening[k]
@@ -235,9 +245,9 @@ func (s *Service) info(k key, r *record) (Info, error) {
 		return Info{}, herr.Newf(ReasonNotFound, "terminal %q has ended", k.id)
 	}
 	s.mu.Lock()
-	holds := len(r.live)
+	holds, failed := len(r.live), r.failed
 	s.mu.Unlock()
-	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited}, nil
+	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed}, nil
 }
 
 func (s *Service) lookup(session, id string) (key, *record, error) {
@@ -300,7 +310,7 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 	// Reclaim either claimed the terminal first (and this attach fails) or
 	// sees the hold and leaves it.
 	s.mu.Lock()
-	if s.recs[k] != r {
+	if s.recs[k] != r || r.closing {
 		s.mu.Unlock()
 		return nil, herr.Newf(ReasonClosed, "terminal %q was closed", id)
 	}
@@ -370,7 +380,23 @@ func (s *Service) Close(ctx context.Context, session, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.terms.Close(ctx, owner(session), r.term); err != nil && !herr.Has(err, terminal.ReasonNotFound) {
+	s.mu.Lock()
+	if s.recs[k] == r {
+		r.closing = true
+	}
+	s.mu.Unlock()
+	return s.finish(ctx, k, r)
+}
+
+// finish closes the claimed r's program. Only a close that succeeded forgets
+// the record and remembers the id as closed; a failed one keeps it listed,
+// marked failed, for the next sweep or Close to retry.
+func (s *Service) finish(ctx context.Context, k key, r *record) error {
+	err := s.terms.Close(ctx, owner(k.session), r.term)
+	if err != nil && !herr.Has(err, terminal.ReasonNotFound) {
+		s.mu.Lock()
+		r.failed = true
+		s.mu.Unlock()
 		return err
 	}
 	s.mu.Lock()
@@ -386,7 +412,8 @@ func (s *Service) Close(ctx context.Context, session, id string) error {
 // its prompt, its output unchanged, for Options.Reclaim, and every exited one
 // nobody holds. Output the clock has not seen, a busy program, unknown activity
 // (a shell with no observable prompt is never reclaimed) and a hold restart the
-// clock. It returns what it closed, as session/id.
+// clock. A terminal whose close failed is closed again. It returns what it
+// closed, as session/id.
 func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	now := s.opts.Now()
 	s.mu.Lock()
@@ -404,8 +431,9 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 		}
 		free := len(r.live) == 0
 		idle := free && now.Sub(r.quiet) >= s.opts.Reclaim
+		retry := r.failed
 		s.mu.Unlock()
-		if idle || (free && (!listed || ti.Exited)) {
+		if retry || idle || (free && (!listed || ti.Exited)) {
 			due = append(due, k)
 		}
 	}
@@ -417,18 +445,18 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	for _, k := range due {
 		r := recs[k]
 		// Claim under mu: a hold taken since the scan keeps the terminal, and
-		// once unpublished no attach can reach it.
+		// once claimed no attach can take one. A failed close is retried; one
+		// still running elsewhere is left to it.
 		s.mu.Lock()
-		claimed := s.recs[k] == r && len(r.live) == 0
+		claimed := s.recs[k] == r && (r.failed || (!r.closing && len(r.live) == 0))
 		if claimed {
-			delete(s.recs, k)
-			s.closed[k] = true
+			r.closing = true
 		}
 		s.mu.Unlock()
 		if !claimed {
 			continue
 		}
-		if err := s.terms.Close(ctx, owner(k.session), r.term); err != nil && !herr.Has(err, terminal.ReasonNotFound) {
+		if err := s.finish(ctx, k, r); err != nil {
 			errs = append(errs, err)
 			continue
 		}

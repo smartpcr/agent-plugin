@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
@@ -324,5 +326,46 @@ func TestSearchReportsWhatItCouldNotRead(t *testing.T) {
 	res, err := svc.Search(ctx, root, "needle", wsfiles.SearchOptions{})
 	if err != nil || res.Unread != 2 || len(res.Hits) != 1 || res.Hits[0].Path != "a.txt" {
 		t.Fatalf("partial search = %+v, %v; want a.txt with 2 unread", res, err)
+	}
+}
+
+// slowSize is a provider whose Stat of a.txt is slow and reports size.
+type slowSize struct {
+	fs.FS
+	size atomic.Int64
+}
+
+func (f *slowSize) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
+	info, err := f.FS.Stat(ctx, r)
+	if err == nil && r.Path == "a.txt" {
+		time.Sleep(20 * time.Millisecond)
+		info.Size = f.size.Load()
+	}
+	return info, err
+}
+
+// A change made as soon as Watch returns, before the caller's first read, is
+// reported: the polling baseline is taken before Watch answers. A baseline taken
+// later, after the slow Stat, would already include the change and miss it.
+func TestAChangeRightAfterWatchReturnsIsReported(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.txt", "one\n")
+	f := &slowSize{FS: local.New()}
+	f.size.Store(1)
+	svc := wsfiles.New(f, wsfiles.Config{Poll: 5 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes, err := svc.Watch(ctx, root, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.size.Store(2)
+	select {
+	case _, ok := <-changes:
+		if !ok {
+			t.Fatal("the watch ended instead of reporting the change")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a change made right after Watch returned was never reported")
 	}
 }
