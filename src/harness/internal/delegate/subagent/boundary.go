@@ -53,11 +53,40 @@ func (a *activation) boundary(sc *cordis.Context, ag agent.Agent, want sandbox.M
 	if err := a.m.boundaryReady(a.creator); err != nil {
 		return err
 	}
-	// A child resumed in a scope that kept its binding is already bound.
-	if _, err := a.m.humans.Bind(sc, ag.Ref(), human.Binding{Via: a.creator}); err != nil && !errors.Is(err, human.ErrTaken) {
-		return err
+	if _, err := a.m.humans.Bind(sc, ag.Ref(), human.Binding{Via: a.creator}); err != nil {
+		if !errors.Is(err, human.ErrTaken) {
+			return err
+		}
+		if err := a.keptBinding(ag.Ref()); err != nil {
+			return err
+		}
 	}
 	return a.capSandbox(sc, ag, want)
+}
+
+// rooter reads the agent at the end of a Via chain; the registry's Root.
+type rooter interface {
+	Root(ref agent.Ref) (agent.Ref, bool)
+}
+
+// keptBinding accepts a child that is already bound (resumed in a scope that
+// kept its binding) only when its interactions still reach its creator's tree
+// root: a child bound to a channel directly, Via an agent of another tree, or
+// to no root is refused. A registry that cannot report roots fails closed.
+func (a *activation) keptBinding(child agent.Ref) error {
+	r, ok := a.m.humans.(rooter)
+	if !ok {
+		return errorf(CodeBoundary, nil, "%s is already bound and the interaction registry cannot show its root", child)
+	}
+	want, ok := r.Root(a.creator)
+	if !ok {
+		return errorf(CodeBoundary, nil, "creator %s of %s has no interaction root", a.creator, child)
+	}
+	got, ok := r.Root(child)
+	if !ok || got == child || got != want {
+		return errorf(CodeBoundary, nil, "%s is already bound outside the interaction tree of its creator %s", child, a.creator)
+	}
+	return nil
 }
 
 // capSandbox caps the child at its creator's mode in the resolver, so no
