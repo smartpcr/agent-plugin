@@ -49,7 +49,8 @@ type RegistryOptions struct {
 	Allows func(ctx context.Context, p access.Principal, route string, t Target) bool
 	// Log reports a contribution's failure (an error, a panic or the deadline),
 	// once per registration: a contribution that keeps failing is logged the
-	// first time only, and again only after it is added anew. nil logs nothing.
+	// first time only, and again only after it is added anew. Nothing is logged
+	// for a menu whose caller's context ended first. nil logs nothing.
 	Log func(format string, args ...any)
 }
 
@@ -193,7 +194,11 @@ wait:
 		}
 		if !a.done || a.err != nil {
 			omitted = append(omitted, cs[i].ID)
-			r.report(cs[i], a)
+			// The caller went away (a closed menu, a superseding fetch): that is
+			// not the contribution's failure, so it must not spend its one log line.
+			if ctx.Err() == nil {
+				r.report(cs[i], a)
+			}
 			continue
 		}
 		if len(kept) == 0 {
