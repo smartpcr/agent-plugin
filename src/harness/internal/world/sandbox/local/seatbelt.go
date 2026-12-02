@@ -47,6 +47,8 @@ type SeatbeltArgs struct {
 //     session scratch, a plugin's state) is allowed again, so a root is never
 //     narrowed by the home and a root holding the home never widens it.
 //   - the canary and the harness binary are denied writes, even below a root.
+//   - the tool endpoint's directory is denied writes whatever the network mode,
+//     even below a root or a temp area, so a command cannot replace its socket.
 //   - <home>/secrets is denied reads.
 //   - under network denied, (deny network*) and then the one rule that lets a
 //     command connect to the tool endpoint's directory.
@@ -88,6 +90,12 @@ func SeatbeltProfile(a SeatbeltArgs) (string, error) {
 		b.rule("(allow file-write*", "subpath", inside...)
 	}
 	b.rule("(deny file-write*", "literal", a.Canary, a.Host.Exe)
+	// The endpoint directory usually lies under $TMPDIR (writable under
+	// workspace-write) or a root; a command able to write there could replace
+	// the socket and collect later scripts' tokens, so it is denied last.
+	if a.Endpoint != "" {
+		b.rule("(deny file-write*", "subpath", a.Endpoint)
+	}
 	if h := a.Host.Home; h != "" {
 		b.rule("(deny file-read*", "subpath", filepath.Join(h, "secrets"))
 	}
