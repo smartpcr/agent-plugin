@@ -79,6 +79,7 @@ func (f *files) runEdit(ctx context.Context, in EditIn, run htools.Run) (string,
 		return "", herr.New(fs.CodeEditNotFound, "old_string and new_string are the same; nothing to change")
 	}
 	c := call(run)
+	c.Intent = fs.OpEdit
 	ref := fs.Ref{Path: in.FilePath}
 	raw, info, err := readAll(ctx, f.ops, c, ref, f.cfg.TextMaxBytes)
 	if err != nil {

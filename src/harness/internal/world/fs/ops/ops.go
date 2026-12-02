@@ -9,9 +9,11 @@
 // notifies fs.Observed. A read skips the policy and BeforeMutation. The roots and
 // the mode come only from the resolver; ops has no configuration of its own.
 //
-// The fs.Intent decision and the durable fs/observed event of filesystem.md
-// sec. 6.2 are later steps (DH-D-FS-5); this package dispatches the two live
-// events the seam defines today.
+// A call may carry an Intent (edit, patch): its reads are the tool's own check
+// before it writes, reported with that op, and its writes reach BeforeMutation
+// with that op, so the read-before-edit policy (world/fs/observe, DH-D-FS-5)
+// tells an edit from a write and does not count an edit's own read as the
+// model having seen the file.
 package ops
 
 import (
@@ -41,6 +43,19 @@ type Call struct {
 	Mode sandbox.Mode
 	// Roots are directories approved as extra write roots of this one call.
 	Roots []string
+	// Intent is what a tool does to the file with this call: fs.OpEdit or
+	// fs.OpPatch for a read-modify-write; "" is the method's own op. Open
+	// reports Intent as the Observation's Op and Write emits it as the
+	// Mutation's Op.
+	Intent fs.Op
+}
+
+// op is the call's Intent, or def when it has none.
+func (c Call) op(def fs.Op) fs.Op {
+	if c.Intent != "" {
+		return c.Intent
+	}
+	return def
 }
 
 // Options are the collaborators of a Service besides the provider and resolver.
@@ -209,12 +224,12 @@ func (s *Service) Open(ctx context.Context, c Call, r fs.Ref) (io.ReadCloser, fs
 	if err != nil {
 		if herr.Kind(err) == fs.CodeNotFound {
 			if mi, serr := s.provider.Stat(ctx, r); serr == nil && !mi.Exists {
-				s.observed(c, fs.OpRead, mi.Target, false, fs.Version{})
+				s.observed(c, c.op(fs.OpRead), mi.Target, false, fs.Version{})
 			}
 		}
 		return nil, fs.Info{}, err
 	}
-	s.observed(c, fs.OpRead, in.Target, true, in.Version)
+	s.observed(c, c.op(fs.OpRead), in.Target, true, in.Version)
 	return rc, in, nil
 }
 
@@ -244,7 +259,7 @@ func (s *Service) Write(ctx context.Context, c Call, r fs.Ref, data []byte, g fs
 	if err != nil {
 		return fs.WriteOutcome{}, err
 	}
-	if err := s.before(c, fs.OpWrite, t); err != nil {
+	if err := s.before(c, c.op(fs.OpWrite), t); err != nil {
 		return fs.WriteOutcome{}, err
 	}
 	out, err := s.provider.Write(ctx, r, data, g, p)
