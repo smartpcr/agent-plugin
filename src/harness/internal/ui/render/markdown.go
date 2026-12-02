@@ -2,6 +2,8 @@ package render
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
@@ -68,9 +70,22 @@ func (r *nodes) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 
 func escape(w util.BufWriter, b []byte) { _, _ = w.WriteString(html.EscapeString(string(b))) }
 
+// errNodeKind is a renderer func handed a node of a kind it was not registered
+// for. goldmark dispatches by kind, so it does not happen; if it did, the error
+// reaches Markdown, which shows the source as escaped text.
+var errNodeKind = errors.New("render: unexpected node kind")
+
+func errUnexpectedNode(n ast.Node) error {
+	return fmt.Errorf("%w: %s", errNodeKind, n.Kind())
+}
+
 // heading is <hN> with no attribute: an id from the text could name a region.
 func (r *nodes) heading(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
-	level := n.(*ast.Heading).Level
+	h, ok := n.(*ast.Heading)
+	if !ok {
+		return ast.WalkStop, errUnexpectedNode(n)
+	}
+	level := h.Level
 	if entering {
 		_, _ = w.WriteString("<h" + string(rune('0'+level)) + ">")
 	} else {
@@ -82,7 +97,11 @@ func (r *nodes) heading(w util.BufWriter, _ []byte, n ast.Node, entering bool) (
 // rawHTML is inline HTML in the source, shown as the text it is.
 func (r *nodes) rawHTML(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
-		escape(w, joined(n.(*ast.RawHTML).Segments, source))
+		raw, ok := n.(*ast.RawHTML)
+		if !ok {
+			return ast.WalkStop, errUnexpectedNode(n)
+		}
+		escape(w, joined(raw.Segments, source))
 	}
 	return ast.WalkSkipChildren, nil
 }
@@ -92,7 +111,10 @@ func (r *nodes) htmlBlock(w util.BufWriter, source []byte, n ast.Node, entering 
 	if !entering {
 		return ast.WalkSkipChildren, nil
 	}
-	b := n.(*ast.HTMLBlock)
+	b, ok := n.(*ast.HTMLBlock)
+	if !ok {
+		return ast.WalkStop, errUnexpectedNode(n)
+	}
 	text := joined(b.Lines(), source)
 	if b.HasClosure() {
 		text = append(text, b.ClosureLine.Value(source)...)
@@ -115,7 +137,11 @@ func (r *nodes) image(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (as
 
 // link is an anchor only for an allowed absolute address; otherwise its text.
 func (r *nodes) link(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
-	href, ok := allowed(string(n.(*ast.Link).Destination))
+	l, ok := n.(*ast.Link)
+	if !ok {
+		return ast.WalkStop, errUnexpectedNode(n)
+	}
+	href, ok := allowed(string(l.Destination))
 	if !ok {
 		return ast.WalkContinue, nil
 	}
@@ -132,7 +158,10 @@ func (r *nodes) autoLink(w util.BufWriter, source []byte, n ast.Node, entering b
 	if !entering {
 		return ast.WalkContinue, nil
 	}
-	l := n.(*ast.AutoLink)
+	l, ok := n.(*ast.AutoLink)
+	if !ok {
+		return ast.WalkStop, errUnexpectedNode(n)
+	}
 	dest, label := string(l.URL(source)), l.Label(source)
 	switch {
 	case l.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(dest), "mailto:"):
@@ -214,7 +243,11 @@ func (r *nodes) codeBlock(w util.BufWriter, source []byte, n ast.Node, entering 
 // bare-$ pair that fails the pandoc guard is drawn as escaped prose instead.
 func (r *nodes) mathInline(w util.BufWriter, source []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
-		seg := n.(*passthrough.PassthroughInline).Segment
+		p, ok := n.(*passthrough.PassthroughInline)
+		if !ok {
+			return ast.WalkStop, errUnexpectedNode(n)
+		}
+		seg := p.Segment
 		value := seg.Value(source)
 		if !dollarMath(value, source, seg.Stop) {
 			escape(w, value)
