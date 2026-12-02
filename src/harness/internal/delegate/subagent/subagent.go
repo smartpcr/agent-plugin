@@ -2,6 +2,7 @@ package subagent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -17,6 +18,11 @@ const SourceSubagent = "subagent"
 
 // SourceSettled is the inbox source of a settlement notice (S7).
 const SourceSettled = "subagent-settled"
+
+// SourceAgentMessage is the inbox source of a message from another agent of
+// the tree (C123). Its record is the inbox splice in the target's log: the
+// message's By is the sender's session, the log's session the target.
+const SourceAgentMessage = "agent-message"
 
 // Spec is one delegation.
 type Spec struct {
@@ -54,6 +60,44 @@ type Spec struct {
 	// TimeLimit, when positive, bounds the run: once it passes, a run still
 	// unsettled is stopped with cause budget and settles aborted (S2).
 	TimeLimit time.Duration
+	// OutputSchema, when set, is a JSON Schema the final answer, one JSON
+	// value of any root, must satisfy (DH-ADR-SUBAGENT-9). The manager checks
+	// it at S3; a child that answers outside it is sent one repair message,
+	// and an answer still invalid settles StopError.
+	OutputSchema json.RawMessage
+}
+
+// Capabilities are the start-time facts a provider declares
+// (DH-ADR-SUBAGENT-5). A request that needs one the provider lacks is refused
+// at A1 with CodeUnsupported, never silently reduced.
+type Capabilities struct {
+	// Continuable: the child keeps a durable session a later run resumes.
+	Continuable bool
+	// InheritsContext: the child begins with its creator's conversation.
+	InheritsContext bool
+	// Preset: the child can be composed from Spec.Preset.
+	Preset bool
+	// ModelOptions: the child takes Spec.Model.
+	ModelOptions bool
+	// CanAsk: the child can ask a person through its creator's answerer.
+	CanAsk bool
+}
+
+// Capable is a provider that declares its Capabilities. A Preparer that does
+// not is in-process and has them all, as does the nil (spawn) provider.
+type Capable interface {
+	Capabilities() Capabilities
+}
+
+// lacks names the first capability s needs that c does not have, "" for none.
+func (c Capabilities) lacks(s Spec) string {
+	switch {
+	case s.Preset != "" && !c.Preset:
+		return "preset"
+	case s.Model != nil && !c.ModelOptions:
+		return "model options"
+	}
+	return ""
 }
 
 // PrepareRequest is what a provider prepares a child from.
@@ -178,6 +222,20 @@ type Runtime interface {
 	Children(owner *cordis.Context) []session.ID
 	// WaitQuiet returns once none of owner's children is working.
 	WaitQuiet(ctx context.Context, owner *cordis.Context) error
+	// Send delivers m from the live agent from to the member to of the same
+	// tree, durably, and returns the inbox receipt (DH-D-SUBAGENT-5); a cold
+	// child is resumed as a run owned by owner. A resend of m.ID is delivered
+	// once.
+	Send(owner *cordis.Context, from agent.Ref, to session.ID, m Message) (agent.Receipt, error)
+	// Interrupt cancels the running turn of target, a descendant of the live
+	// agent by; the target keeps its queue.
+	Interrupt(by agent.Ref, target session.ID) error
+	// Wait blocks until input newer than the log position after is pending on
+	// the live caller's own next-step inbox, or ctx's deadline (TimedOut).
+	Wait(ctx context.Context, caller agent.Ref, after event.Seq) (WaitResult, error)
+	// Tree lists the tree that member belongs to: its root first, then every
+	// child in the root's ledger in start order.
+	Tree(ctx context.Context, member session.ID) ([]Member, error)
 }
 
 // Key is the delegation runtime's service key.
@@ -205,6 +263,17 @@ const (
 	// capped at its mode (no interaction registry, or no resolver that caps);
 	// refused at A1, before anything of the child exists.
 	CodeBoundary Code = "subagent/boundary-unavailable"
+	// The messaging refusals (DH-D-SUBAGENT-5): a target outside the sender's
+	// tree (or no session at all), a send to self, an interrupt by an agent
+	// that is no ancestor of its target, and a target that cannot be woken (a
+	// cold root: only children are resumed).
+	CodeNotInTree      Code = "subagent/not-in-tree"
+	CodeSelfMessage    Code = "subagent/self-message"
+	CodeNotAncestor    Code = "subagent/not-ancestor"
+	CodeTargetInactive Code = "subagent/target-inactive"
+	// CodeUnsupported refuses at A1 a request the provider lacks the
+	// capability for; nothing of the child exists.
+	CodeUnsupported Code = "subagent/unsupported-capability"
 )
 
 // Error is a subagent error with a closed code.
@@ -242,6 +311,12 @@ var (
 	ErrSandboxCap     = &Error{Code: CodeSandboxCap}
 	ErrPrepare        = &Error{Code: CodePrepare}
 	ErrBoundary       = &Error{Code: CodeBoundary}
+
+	ErrNotInTree      = &Error{Code: CodeNotInTree}
+	ErrSelfMessage    = &Error{Code: CodeSelfMessage}
+	ErrNotAncestor    = &Error{Code: CodeNotAncestor}
+	ErrTargetInactive = &Error{Code: CodeTargetInactive}
+	ErrUnsupported    = &Error{Code: CodeUnsupported}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

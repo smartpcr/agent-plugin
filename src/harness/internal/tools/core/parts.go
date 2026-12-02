@@ -88,8 +88,8 @@ func content(v any) (text string, parts []vocab.Part, msg string, ok bool) {
 	return text, parts, "", true
 }
 
-// bodySpill is a copy of the spill reference a body's tools.Content carries, nil
-// for none. Only a tool that bounds its own output (which the spill seat skips)
+// bodySpill is a copy of the spill reference a body's tools.Content (or
+// tools.SpillCiter) carries, nil for none. Only a tool that bounds its own output (which the spill seat skips)
 // may cite its own save, so no seat ever replaces a body's reference.
 func bodySpill(d *tools.Declaration, v any) *event.Spill {
 	if d == nil || !d.BoundsOwnOutput() {
@@ -103,6 +103,8 @@ func bodySpill(d *tools.Declaration, v any) *event.Spill {
 		if x != nil {
 			sp = x.Spill
 		}
+	case tools.SpillCiter:
+		sp = x.CitedSpill()
 	}
 	if sp == nil || sp.Path == "" {
 		return nil

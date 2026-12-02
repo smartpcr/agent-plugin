@@ -163,6 +163,19 @@ func (m *manager) releaseTree(k treeKey, t *tree) {
 	}
 }
 
+// ledger is root's delegation fold, live or stored.
+func (m *manager) ledger(ctx context.Context, root session.ID) (Ledger, error) {
+	if s, ok := m.sessions.Get(root); ok {
+		return ReadLedger(ctx, s)
+	}
+	r, done, err := m.sessions.OpenRead(ctx, root)
+	if err != nil {
+		return Ledger{}, err
+	}
+	defer done()
+	return ReadLedger(ctx, r)
+}
+
 // seed feeds t from root's ledger once: its start count, and an interrupted
 // settlement for every run a dead host left open (DH-T-SUBAGENT-7). It runs
 // before the tree's first admission in this manager, so no open run is ours.
@@ -173,22 +186,7 @@ func (m *manager) seed(ctx context.Context, root session.ID, t *tree) error {
 		t.seeded = true
 		return nil
 	}
-	var (
-		l   Ledger
-		err error
-	)
-	if s, ok := m.sessions.Get(root); ok {
-		l, err = ReadLedger(ctx, s)
-	} else {
-		var (
-			r    session.ReadSession
-			done func()
-		)
-		if r, done, err = m.sessions.OpenRead(ctx, root); err == nil {
-			l, err = ReadLedger(ctx, r)
-			done()
-		}
-	}
+	l, err := m.ledger(ctx, root)
 	if err != nil {
 		return errorf(CodeLedger, err, "reading the ledger of root %q", root)
 	}

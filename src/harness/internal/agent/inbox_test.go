@@ -145,6 +145,55 @@ func TestIdleInjectionOpensNoTurnAndIsClaimedAtTheNextStep(t *testing.T) {
 	}
 }
 
+// DH-T-SUBAGENT-17 (DH-D-SUBAGENT-5): steering parked on an idle agent is
+// roused onto next-turn under its id, in order, after queued follow-ups, with
+// a wake; the move survives a reopen and the id is still taken.
+func TestRouseMovesParkedSteeringToNextTurn(t *testing.T) {
+	st := memstore.New()
+	svc, h := inboxSession(t, st, "s-rouse")
+	in := must(agent.OpenInbox(bg, h))
+	if n, err := in.Rouse(bg); n != 0 || err != nil {
+		t.Fatalf("rouse of an empty inbox = %d, %v", n, err)
+	}
+	select {
+	case <-in.Wake():
+		t.Fatal("an empty rouse woke the agent")
+	default:
+	}
+	must(in.Send(bg, agent.ListNextTurn, userText("t1", "queued")))
+	<-in.Wake()
+	must(in.Send(bg, agent.ListNextStep, userText("s1", "one")))
+	must(in.Send(bg, agent.ListNextStep, userText("s2", "two")))
+	if n, err := in.Rouse(bg); n != 2 || err != nil {
+		t.Fatalf("rouse = %d, %v; want 2 moved", n, err)
+	}
+	select {
+	case <-in.Wake():
+	default:
+		t.Fatal("rouse did not wake the agent")
+	}
+	ids := func(b *agent.Inbox, l agent.List) string {
+		var out []string
+		for _, m := range b.Pending(l) {
+			out = append(out, m.ID+"="+m.Text)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := ids(in, agent.ListNextTurn) + "|" + ids(in, agent.ListNextStep); got != "t1=queued,s1=one,s2=two|" {
+		t.Fatalf("after rouse %q", got)
+	}
+	must(0, h.Close(bg))
+	h2, _ := must2(svc.Open(bg, newEnv(t).root, "s-rouse", session.OpenOptions{}))
+	t.Cleanup(func() { h2.Close(bg) })
+	in2 := must(agent.OpenInbox(bg, h2))
+	if got := ids(in2, agent.ListNextTurn) + "|" + ids(in2, agent.ListNextStep); got != "t1=queued,s1=one,s2=two|" {
+		t.Fatalf("reopened %q", got)
+	}
+	if _, err := in2.Send(bg, agent.ListNextStep, userText("s1", "again")); !errors.Is(err, agent.ErrDuplicateMessage) {
+		t.Fatalf("resend of a roused id = %v", err)
+	}
+}
+
 // DH-T-AGENT-5: two queued follow-ups give two turns; a discarded item opens none.
 func TestQueuedFollowUpsAreOneTurnEach(t *testing.T) {
 	_, h := inboxSession(t, memstore.New(), "s-two")

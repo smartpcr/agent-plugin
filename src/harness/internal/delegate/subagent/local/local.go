@@ -19,6 +19,12 @@ func Spawn() subagent.Preparer { return spawn{} }
 
 type spawn struct{}
 
+// local is what an in-process child can do: it keeps a durable session, takes a
+// preset and a model and asks through its creator's answerer.
+var local = subagent.Capabilities{Continuable: true, Preset: true, ModelOptions: true, CanAsk: true}
+
+func (spawn) Capabilities() subagent.Capabilities { return local }
+
 func (spawn) Prepare(context.Context, subagent.PrepareRequest) (subagent.Seed, error) {
 	return subagent.Seed{Kind: subagent.KindSpawn}, nil
 }
@@ -30,6 +36,12 @@ func (spawn) Prepare(context.Context, subagent.PrepareRequest) (subagent.Seed, e
 func Fork(sessions session.Service) subagent.Preparer { return fork{sessions} }
 
 type fork struct{ sessions session.Service }
+
+func (fork) Capabilities() subagent.Capabilities {
+	c := local
+	c.InheritsContext = true
+	return c
+}
 
 func (f fork) Prepare(ctx context.Context, r subagent.PrepareRequest) (subagent.Seed, error) {
 	if r.Creator.IsZero() {
