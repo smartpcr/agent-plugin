@@ -288,7 +288,11 @@ func (g *Guard) shape(c tools.Call, _ tools.Outcome) tools.PostDecision {
 	if err, ok := v.(error); ok {
 		return tools.AppendNotice(fmt.Sprintf("<system-reminder>%s: this call was not counted for loop detection (%v).</system-reminder>", Unavailable, err))
 	}
-	r := g.Reminder(v.(Chain))
+	ch, ok := v.(Chain)
+	if !ok {
+		return tools.Accept()
+	}
+	r := g.Reminder(ch)
 	if r == "" {
 		return tools.Accept()
 	}

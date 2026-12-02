@@ -1,0 +1,73 @@
+harness-gate evidence record
+commit: 03730dbcfc84f3a5e75b12c50c3df52d790cb8d1
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence /home/dsh/src/dhs24-03730db/docs/stories/harness-DSH-M1/evidence/runs/wsl-03730db-20261202T1511Z.txt
+goos/goarch: linux/amd64
+go version: go version go1.27.4 linux/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: /usr/local/go
+cc: gcc
+cc --version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+host os: Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64
+wsl distro: Ubuntu-24.04
+os-release: Ubuntu 24.04.5 LTS
+kernel: 6.18.58.1-microsoft-standard-WSL2
+children: CI=1
+started: 2026-12-02T15:11:36Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=/usr/local/go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2004 files checked
+harness-gate: PASS gofmt (603ms)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags= -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/go: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags= -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+ok   src/harness: go vet -tags= ./...
+FAIL src/harness: go vet -tags= -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+internal/tools/guard/repeat/repeat.go:291:18: unchecked type assertion to Chain: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)
+internal/delegate/subagent/inherit_test.go:186:5: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/delegate/subagent/inherit_test.go:191:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/delegate/subagent/local_test.go:467:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/agent/driver/changes_test.go:77:97: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/agent/driver/changes_test.go:142:96: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+FAIL src/harness: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+internal/tools/guard/repeat/repeat.go:291:18: unchecked type assertion to Chain: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)
+internal/delegate/subagent/inherit_test.go:186:5: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/delegate/subagent/inherit_test.go:191:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/delegate/subagent/local_test.go:467:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/agent/driver/changes_test.go:77:97: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/agent/driver/changes_test.go:142:96: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/ui/kit/dock/panes_scenario_test.go:334:2: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/ui/kit/dock/panes_scenario_test.go:364:2: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/ui/menu/context_scenario_test.go:98:4: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/ui/menu/context_scenario_test.go:237:21: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+ok   src/harness: go vet -tags=e2e ./...
+FAIL src/harness: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...
+internal/tools/guard/repeat/repeat.go:291:18: unchecked type assertion to Chain: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)
+internal/delegate/subagent/inherit_test.go:186:5: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/delegate/subagent/inherit_test.go:191:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/delegate/subagent/local_test.go:467:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal/agent/driver/changes_test.go:77:97: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal/agent/driver/changes_test.go:142:96: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+test/e2e/harness-DSH-M2/dh_s_18_acceptance_on_real_operating_systems_linux_confinement_and_sandbox_status_linux_test.go:13:2: unsafe imported: write //lint:ignore typeassert <reason> naming the API that needs it (DH-ADR-TOOLCHAIN-8)
+exceptions: 175 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 112, typeassert 56)
+harness-gate: FAIL vet (31.089s)
+src/harness: go vet -tags= -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...: exit status 1
+src/harness: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...: exit status 1
+src/harness: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/35/35e6f67d03d3c5fa6455c43045c0e1e4cf58ec956f3c96ca04f5485effc68e3f-d/harness-gate ./...: exit status 1
+harness-gate: FAILED at gate vet
+--- end of output ---
+ended: 2026-12-02T15:12:10Z
+exit: 1
+sha256: 501134e462fac9843bf0d5922d0c68ac2832afa21f72a51f2ed8561733daf50b

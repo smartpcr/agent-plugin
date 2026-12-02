@@ -23,8 +23,13 @@
 // are added to the end tree whether a .gitignore matches them or not, so a
 // file tool's change to an ignored, untracked file is listed too.
 //
-// Not yet built (iter-notes): line counts, hunks in a blob, skipping the copy
-// for a path the start snapshot covers, and the manifest fallback without Git.
+// A captured copy stands for a path's turn-start state only where an ignore
+// rule hid the path from the start snapshot; elsewhere the snapshot is
+// authoritative. Without Git, a manifest of the working directory (paths,
+// types, sizes, modification times) is taken at both ends instead, and the
+// event's coverage is manifest.
+//
+// Not yet built (iter-notes): line counts and hunks in a blob.
 package changes
 
 import (
@@ -60,8 +65,9 @@ type File struct {
 
 // Coverage says how the event's list was taken.
 const (
-	CoverageGit  = "git"
-	CoverageNone = "none"
+	CoverageGit      = "git"
+	CoverageManifest = "manifest"
+	CoverageNone     = "none"
 )
 
 // Payload is workspace/changes: the files turn Turn changed in Dir.
@@ -77,8 +83,8 @@ type Payload struct {
 // ChangesType is the durable, log-only event of a turn's changed files.
 var ChangesType = event.MustDefine(event.Default(), event.Spec[Payload]{Name: "workspace/changes", Version: 1,
 	Validate: func(p Payload) error {
-		if p.Turn < 1 || (p.Coverage != CoverageGit && p.Coverage != CoverageNone) || (p.Coverage == CoverageGit && p.Dir == "") {
-			return fmt.Errorf("workspace/changes: turn and a coverage of git or none (with its dir) are required")
+		if p.Turn < 1 || !slices.Contains([]string{CoverageGit, CoverageManifest, CoverageNone}, p.Coverage) || (p.Coverage != CoverageNone && p.Dir == "") {
+			return fmt.Errorf("workspace/changes: turn and a coverage of git, manifest or none (git and manifest with its dir) are required")
 		}
 		return nil
 	}})
@@ -119,11 +125,6 @@ func (g Git) run(ctx context.Context, scratch, dir string, args ...string) ([]by
 // start runs one git command in dir with the isolating environment plus
 // extra.
 func (g Git) start(ctx context.Context, scratch, dir string, extra, args []string) ([]byte, error) {
-	return g.startIn(ctx, scratch, dir, extra, args, nil)
-}
-
-// startIn is start with in as the standard input (nil: none).
-func (g Git) startIn(ctx context.Context, scratch, dir string, extra, args []string, in []byte) ([]byte, error) {
 	if g.Plan == nil {
 		return nil, errors.New("git has no sandbox plan; it is never started as a trusted child")
 	}
@@ -144,11 +145,7 @@ func (g Git) startIn(ctx context.Context, scratch, dir string, extra, args []str
 	if err != nil {
 		return nil, fmt.Errorf("git %s: no sandbox plan: %w", args[0], err)
 	}
-	spec := subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: l}
-	if in != nil {
-		spec.Stdin = subprocess.StdinData(in)
-	}
-	res, err := subprocess.Run(ctx, spec,
+	res, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: l},
 		subprocess.RunOptions{Timeout: g.Timeout, MaxOutput: 16 << 20})
 	if err != nil {
 		return nil, err
@@ -253,16 +250,17 @@ type captured struct {
 }
 
 // amend returns the tree start with each captured path the start snapshot
-// does not cover replaced by its copy (or removed when it was absent), built in
-// a separate private index. The snapshot covers a path it holds and one no
-// ignore rule hides from it: their turn-start state is the snapshot's, not a
-// capture taken after a shell may have changed them mid-turn.
-func (g Git) amend(ctx context.Context, scratch, dir, start string, caps map[string]captured) (string, error) {
+// did not cover replaced by its copy (or removed when it was absent), built in
+// a separate private index. The snapshot did not cover only the paths an
+// ignore rule hid from it at turn start (ignored, from ignoredAt); every other
+// path's turn-start state is the snapshot's (held, or absent), not a capture a
+// shell may have changed mid-turn, whatever the ignore rules are by now.
+func (g Git) amend(ctx context.Context, scratch, dir, start string, caps map[string]captured, ignored []string) (string, error) {
 	env := []string{"GIT_DIR=" + filepath.Join(scratch, "git"), "GIT_WORK_TREE=" + dir, "GIT_INDEX_FILE=" + filepath.Join(scratch, "amend")}
 	run := func(args ...string) ([]byte, error) { return g.start(ctx, scratch, dir, env, args) }
-	paths, err := g.uncovered(ctx, scratch, dir, env, start, slices.Sorted(maps.Keys(caps)))
-	if err != nil || len(paths) == 0 {
-		return start, err
+	paths := slices.DeleteFunc(slices.Sorted(maps.Keys(caps)), func(p string) bool { return !hidden(p, ignored) })
+	if len(paths) == 0 {
+		return start, nil
 	}
 	if _, err := run("read-tree", start); err != nil {
 		return "", err
@@ -303,43 +301,31 @@ func (g Git) amend(ctx context.Context, scratch, dir, start string, caps map[str
 	return strings.TrimSpace(string(out)), err
 }
 
-// uncovered is the paths the start tree does not hold and an ignore rule
-// hides from its snapshot.
-func (g Git) uncovered(ctx context.Context, scratch, dir string, env []string, start string, paths []string) ([]string, error) {
-	out, err := g.start(ctx, scratch, dir, env, append([]string{"ls-tree", "-r", "--name-only", "-z", start, "--"}, paths...))
+// ignoredAt lists what an ignore rule hides from the snapshot just taken in
+// scratch: the untracked, ignored paths below dir, an ignored directory as one
+// entry ending in a slash.
+func (g Git) ignoredAt(ctx context.Context, scratch, dir string) ([]string, error) {
+	out, err := g.run(ctx, scratch, dir, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the paths ignored at turn start: %w", err)
 	}
-	held := map[string]bool{}
+	var list []string
 	for _, p := range bytes.Split(out, []byte{0}) {
-		held[string(p)] = true
-	}
-	var rest []string
-	for _, p := range paths {
-		if !held[p] {
-			rest = append(rest, p)
+		if len(p) > 0 {
+			list = append(list, string(p))
 		}
 	}
-	if len(rest) == 0 {
-		return nil, nil
+	return list, nil
+}
+
+// hidden reports that path is one of ignored, or below an ignored directory.
+func hidden(path string, ignored []string) bool {
+	for _, i := range ignored {
+		if path == i || strings.HasSuffix(i, "/") && strings.HasPrefix(path, i) {
+			return true
+		}
 	}
-	var in []byte
-	for _, p := range rest {
-		in = append(append(in, p...), 0)
-	}
-	// check-ignore takes plain paths and refuses the literal pathspec magic.
-	out, err = g.startIn(ctx, scratch, dir, append(slices.Clip(env), "GIT_LITERAL_PATHSPECS=0"), []string{"check-ignore", "--no-index", "--stdin", "-z"}, in)
-	if ee := (*ExitError)(nil); errors.As(err, &ee) && ee.Code == 1 {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	ignored := map[string]bool{}
-	for _, p := range bytes.Split(out, []byte{0}) {
-		ignored[string(p)] = true
-	}
-	return slices.DeleteFunc(rest, func(p string) bool { return !ignored[p] }), nil
+	return false
 }
 
 // Diff lists the paths that differ between trees a and b of scratch, by path.
@@ -387,6 +373,10 @@ type turn struct {
 	dir, scratch string
 	start        string
 	startErr     error
+	// ignored is what an ignore rule hid from the start snapshot (ignoredAt).
+	ignored []string
+	// manifest, without Git, stands in for the start snapshot.
+	manifest Manifest
 	// claimed is set under mu by the one ender; done closes once it finished.
 	claimed bool
 	done    chan struct{}
@@ -404,7 +394,7 @@ type turn struct {
 func (r *Recorder) capture(id session.ID, display string) {
 	r.mu.Lock()
 	t := r.open[id]
-	if t == nil || t.claimed || t.startErr != nil {
+	if t == nil || t.claimed || t.startErr != nil || t.manifest != nil {
 		r.mu.Unlock()
 		return
 	}
@@ -533,12 +523,15 @@ claim:
 	if c, err := filepath.EvalSymlinks(dir); err == nil {
 		t.canon = c
 	}
-	if t.startErr == nil {
-		t.startErr = r.GitErr
-	}
-	if t.startErr == nil {
+	if t.startErr == nil && r.GitErr != nil {
+		if t.manifest, t.startErr = manifestOf(dir); t.startErr != nil {
+			t.startErr = fmt.Errorf("%w; %w", r.GitErr, t.startErr)
+		}
+	} else if t.startErr == nil {
 		if t.scratch, t.startErr = os.MkdirTemp("", "dsh-changes-"); t.startErr == nil {
-			t.start, t.startErr = g.Snapshot(ctx, t.scratch, dir)
+			if t.start, t.startErr = g.Snapshot(ctx, t.scratch, dir); t.startErr == nil {
+				t.ignored, t.startErr = g.ignoredAt(ctx, t.scratch, dir)
+			}
 		}
 	}
 	r.mu.Lock()
@@ -598,13 +591,18 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 	t.capMu.Lock()
 	defer t.capMu.Unlock()
 	err := t.startErr
-	if err == nil {
+	if err == nil && t.manifest != nil {
+		var end Manifest
+		if end, err = manifestOf(t.dir); err == nil {
+			p.Files, p.Coverage = diffManifests(t.manifest, end), CoverageManifest
+		}
+	} else if err == nil {
 		err = t.capErr
 	}
-	if err == nil {
+	if err == nil && t.manifest == nil {
 		start, end := t.start, ""
 		if len(t.caps) > 0 {
-			start, err = t.git.amend(ctx, t.scratch, t.dir, start, t.caps)
+			start, err = t.git.amend(ctx, t.scratch, t.dir, start, t.caps, t.ignored)
 		}
 		if err == nil {
 			if end, err = t.git.snapshot(ctx, t.scratch, t.dir, slices.Sorted(maps.Keys(t.caps))); err == nil {

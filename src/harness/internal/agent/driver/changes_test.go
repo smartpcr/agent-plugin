@@ -64,6 +64,7 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 		},
 		Overlap: func(textIn) tools.Overlap { return tools.Free },
 	})))
+	recorded := changesCommitted(t, root)
 	var r *rig
 	res := &sandboxtest.Resolver{}
 	rec := &changes.Recorder{Git: g, Resolver: res, Sandbox: startsUnconfined{}}
@@ -73,14 +74,8 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 	}})
 	r.send(agent.ListNextTurn, "make a file")
 	r.idle()
-	var ps []changes.Payload
-	for deadline := time.Now().Add(30 * time.Second); len(ps) == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		for _, e := range r.events() {
-			if p, err := changes.ChangesType.As(e); err == nil {
-				ps = append(ps, p)
-			}
-		}
-	}
+	waitFor(t, recorded, 1)
+	ps := recordedChanges(r)
 	want := []changes.File{{Path: "made.txt", Status: "A"}}
 	if len(ps) != 1 || ps[0].Turn != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want turn 1 git %+v", ps, want)
@@ -127,6 +122,7 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 		}
 		return nil
 	}))
+	recorded := changesCommitted(t, root)
 	var r *rig
 	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: startsUnconfined{}}
 	must(0, rec.Mount(root, rigSessions{&r}, fixedDir(dir), t.Logf))
@@ -138,15 +134,8 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 	r.idle()
 	r.send(agent.ListNextTurn, "second")
 	r.idle()
-	var ps []changes.Payload
-	for deadline := time.Now().Add(30 * time.Second); len(ps) < 2 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		ps = ps[:0]
-		for _, e := range r.events() {
-			if p, err := changes.ChangesType.As(e); err == nil {
-				ps = append(ps, p)
-			}
-		}
-	}
+	waitFor(t, recorded, 2)
+	ps := recordedChanges(r)
 	got := map[int][]changes.File{}
 	for _, p := range ps {
 		if p.Coverage != changes.CoverageGit {
@@ -158,4 +147,44 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 	if len(ps) != 2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("workspace/changes %+v, want turn 1 [a.txt A] and turn 2 [b.txt A]", ps)
 	}
+}
+
+// changesCommitted signals each committed workspace/changes event of root.
+func changesCommitted(t *testing.T, root *cordis.Context) <-chan struct{} {
+	t.Helper()
+	ch := make(chan struct{}, 16)
+	must(session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
+		if a.Event.Type() == changes.ChangesType.Name() {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	}))
+	return ch
+}
+
+// waitFor waits for n signals of ch, failing the test after 30 seconds.
+func waitFor(t *testing.T, ch <-chan struct{}, n int) {
+	t.Helper()
+	timeout := time.After(30 * time.Second)
+	for range n {
+		select {
+		case <-ch:
+		case <-timeout:
+			t.Fatalf("fewer than %d workspace/changes events were committed", n)
+		}
+	}
+}
+
+// recordedChanges is the workspace/changes payloads of r's session.
+func recordedChanges(r *rig) []changes.Payload {
+	var ps []changes.Payload
+	for _, e := range r.events() {
+		if p, err := changes.ChangesType.As(e); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	return ps
 }

@@ -22,7 +22,7 @@ type Config struct{}
 // Component is fs.changes (C97, DH-D-FS-9): it records every turn of every live
 // session of the session service as workspace/changes, git found on the host's
 // PATH and each start confined as a helper by the policy resolver and the
-// sandbox seam. Without git every turn is recorded with coverage none.
+// sandbox seam. Without git every turn is recorded from a manifest.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 	ss, err := session.Key.Get(ctx)
 	if err != nil {

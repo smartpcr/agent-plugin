@@ -176,8 +176,70 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	}
 }
 
-// Without Git, or without a sandbox seam to confine it, the turn is still
-// recorded, with coverage none and the reason; git never starts unconfined.
+// Without Git the turn's changes come from a manifest of the working directory
+// taken at both ends: a modified, b added, c deleted, the .git directory not
+// walked; the event (coverage manifest) survives a store reopen byte-equal.
+func TestChangedFilesFromAManifestWithoutGit(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "c.txt"), []byte("gone\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "same.txt"), []byte("kept\n"), 0o644))
+	must(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
+
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-manifest"}})
+	must(t, err)
+
+	rec := &changes.Recorder{GitErr: os.ErrNotExist}
+	rec.Begin(bg, h.ID(), 1, dir)
+	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one, two\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("new\n"), 0o644))
+	must(t, os.Remove(filepath.Join(dir, "c.txt")))
+	must(t, os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("noise"), 0o644))
+	must(t, rec.End(bg, h, 1))
+
+	want := []changes.File{{Path: "a.txt", Status: "M"}, {Path: "b.txt", Status: "A"}, {Path: "c.txt", Status: "D"}}
+	payloads := func(recs []sstore.Record) []changes.Payload {
+		var out []changes.Payload
+		for _, r := range recs {
+			if r.Type == changes.ChangesType.Name() {
+				var p changes.Payload
+				must(t, json.Unmarshal([]byte(r.Payload), &p))
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	must(t, h.Close(bg))
+	must(t, st.Flush(bg))
+	before := records(t, st, "s-manifest")
+	if ps := payloads(before); len(ps) != 1 || ps[0].Coverage != changes.CoverageManifest || !reflect.DeepEqual(ps[0].Files, want) {
+		t.Fatalf("workspace/changes %+v, want one manifest event with %+v", ps, want)
+	}
+	must(t, st.Close(bg))
+	st, err = sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	after := records(t, st, "s-manifest")
+	if len(after) != len(before) {
+		t.Fatalf("reopen: %d records, before %d", len(after), len(before))
+	}
+	for i := range before {
+		if !before[i].Equal(after[i]) {
+			t.Fatalf("record %d changed on reopen", i)
+		}
+	}
+}
+
+// Without Git and without a readable working directory, or without a sandbox
+// seam to confine Git, the turn is still recorded, with coverage none and the
+// reason; git never starts unconfined.
 func TestChangedFilesWithoutGit(t *testing.T) {
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
@@ -191,7 +253,7 @@ func TestChangedFilesWithoutGit(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = h.Close(context.Background()) })
 	rec := &changes.Recorder{GitErr: os.ErrNotExist}
-	rec.Begin(bg, h.ID(), 2, t.TempDir())
+	rec.Begin(bg, h.ID(), 2, filepath.Join(t.TempDir(), "missing"))
 	must(t, rec.End(bg, h, 2))
 	if g, err := changes.LookupGit(); err == nil {
 		unconfined := &changes.Recorder{Git: g}
@@ -354,7 +416,8 @@ func TestCaptureListsIgnoredToolOutput(t *testing.T) {
 // snapshot covers keeps its turn-start state even when a shell changed it
 // before a file tool's first mutation captured it. A shell turns a.txt to
 // "mid" and a file tool restores "old"; a shell creates c.txt and a file tool
-// deletes it: neither is listed. An ignored path only the capture covers is.
+// deletes it: neither is listed. An ignored path only the capture covers is,
+// judged by the ignore rules of turn start, not those a shell left at its end.
 func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
 	g, err := changes.LookupGit()
 	if err != nil {
@@ -362,11 +425,12 @@ func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
 	}
 	dir := t.TempDir()
 	gitIn(t, g, dir, "init", "-q")
-	must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.out\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.out\n*.keep\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("old\n"), 0o644))
 	gitIn(t, g, dir, "add", "-A")
 	gitIn(t, g, dir, "commit", "-q", "-m", "base")
 	must(t, os.WriteFile(filepath.Join(dir, "d.out"), []byte("v1\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "k.keep"), []byte("v1\n"), 0o644))
 	canon, err := filepath.EvalSymlinks(dir)
 	must(t, err)
 
@@ -400,6 +464,10 @@ func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
 	shell("c.txt", "made\n")
 	tool("c.txt", nil)
 	tool("d.out", []byte("v2\n"))
+	// A shell stops ignoring *.keep mid-turn: k.keep, ignored at turn start,
+	// keeps its captured start state, not the end-of-turn rules' (M, not A).
+	shell(".gitignore", "*.out\n")
+	tool("k.keep", []byte("v2\n"))
 	must(t, rec.End(bg, h, 1))
 
 	evs, err := h.Read(bg, 0, 0)
@@ -410,7 +478,7 @@ func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	want := []changes.File{{Path: "d.out", Status: "M"}}
+	want := []changes.File{{Path: ".gitignore", Status: "M"}, {Path: "d.out", Status: "M"}, {Path: "k.keep", Status: "M"}}
 	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
 	}
