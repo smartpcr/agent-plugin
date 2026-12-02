@@ -148,12 +148,11 @@ func TestBridgeRegistersFleetToolsThroughThePipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.Close)
-	if err := b.Sync("stub"); err != nil {
-		t.Fatal(err)
-	}
-	if full, _ := declared(t, svc); !slices.Equal(full, []string{"mcp__stub__echo", "mcp__stub__tick"}) {
-		t.Fatalf("declared %v", full)
-	}
+	// No Sync: New bridges the entries already in the fleet.
+	eventually(t, "the bootstrap", func() bool {
+		full, _ := declared(t, svc)
+		return slices.Equal(full, []string{"mcp__stub__echo", "mcp__stub__tick"})
+	})
 
 	v1, err := svc.Resolve(ctx, tools.Target{Agent: ag})
 	if err != nil {
@@ -213,9 +212,7 @@ func TestBridgeDefersLargeToolSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.Close)
-	if err := b.Sync("big"); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, "the bootstrap", func() bool { _, d := declared(t, svc); return len(d) > 0 })
 	full, deferred := declared(t, svc)
 	if len(full) != 0 || len(deferred) != 6 || deferred[0] != "mcp__big__echo" {
 		t.Fatalf("full %v deferred %v", full, deferred)

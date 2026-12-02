@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -658,4 +659,20 @@ func withDefaults(e Entry) Entry {
 		e.Restart.MaxDelay = DefaultMaxDelay
 	}
 	return e
+}
+
+// ToolError carries an MCP failure across the tool pipeline: a conn.Error
+// becomes a tools.Error of the same "mcp/<reason>" code, so the model and the
+// log see server-restarted, server-unavailable or tool-error rather than
+// tools/failed. Other errors pass unchanged.
+func ToolError(err error) error {
+	var ce *conn.Error
+	if err == nil || !errors.As(err, &ce) {
+		return err
+	}
+	msg := ce.Message
+	if !ce.Kind.OutcomeKnown() {
+		msg = strings.TrimSpace(msg + " (the call's outcome on the server is unknown)")
+	}
+	return &tools.Error{Code: tools.Code(ce.Kind), Msg: msg}
 }

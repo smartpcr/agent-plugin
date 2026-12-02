@@ -8,7 +8,7 @@
 # keychain, human.authorization,
 # human.identity, human.feedback, permission.presets, human.questions,
 # subagent.manager with subagent.spawn and subagent.fork, team.board,
-# schedule.service, goal.service and goal.rounds, mcp.fleet, lsp.service,
+# schedule.service, goal.service and goal.rounds, lsp.service,
 # web.service and web.fetch.http, skill.registry, skill.office, office.service and
 # office.libreoffice, terminal.service and both shells, shellexec.env,
 # tools.endpoint, tools.repeat-guard, compact.imageoffload, boot.plugins and its
@@ -21,3 +21,7 @@
     # title-boot-wiring; the title model, session.title.llm, stays optional.
     - id: session.title
       name: session.title
+    # The MCP fleet (C130, DH-D-CONNECT-2): no servers until the operator configures
+    # them under servers, so the base sends nothing and starts no process.
+    - id: mcp.fleet
+      name: mcp.fleet

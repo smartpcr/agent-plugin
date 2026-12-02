@@ -49,7 +49,8 @@ func Tools(f *fleet.Fleet) []*tools.Declaration {
 			Name: name, Description: desc, When: when, Effects: []tools.Effect{tools.EffectNetwork},
 			Overlap: func(ListInput) tools.Overlap { return tools.Free },
 			Run: func(ctx context.Context, in ListInput, _ tools.Run) (string, error) {
-				return list(ctx, f, in, p)
+				out, err := list(ctx, f, in, p)
+				return out, fleet.ToolError(err)
 			},
 		})
 	}
@@ -79,11 +80,11 @@ func Tools(f *fleet.Fleet) []*tools.Declaration {
 			Run: func(ctx context.Context, in ReadInput, _ tools.Run) (string, error) {
 				s, err := session(f, in.Server)
 				if err != nil {
-					return "", err
+					return "", fleet.ToolError(err)
 				}
 				blocks, err := s.ReadResource(ctx, in.URI)
 				if err != nil {
-					return "", err
+					return "", fleet.ToolError(err)
 				}
 				parts := []string{header(in.Server)}
 				for _, b := range blocks {

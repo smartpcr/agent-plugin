@@ -253,6 +253,10 @@
     "name": "session.title"
   },
   {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
+  },
+  {
     "id": "host.listen",
     "name": "host.listen"
   },
@@ -535,6 +539,10 @@
     "name": "session.title"
   },
   {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
+  },
+  {
     "id": "cli.headless",
     "name": "cli.headless"
   }
@@ -651,6 +659,10 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
   },
   {
     "id": "wire.stdio",
@@ -889,5 +901,9 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
   }
 ]
