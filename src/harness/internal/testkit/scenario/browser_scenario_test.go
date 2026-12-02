@@ -9,12 +9,12 @@ import (
 
 // The facade's browser against a real headless Chromium: it runs on the browser
 // lane (-tags scenario), never in the gate's untagged run, where no Chromium is
-// provided (the stub browser has no headless mode to open).
+// provided; browser_test.go proves the same release against the stub browser.
 
 // OpenBrowser registers its release: once the sub-test that opened the browser
 // ends, its cleanup has closed the browser and waited for its process, so the
 // page no longer answers.
-func TestOpenBrowserReleasesTheBrowserAtCleanup(t *testing.T) {
+func TestOpenBrowserReleasesARealChromiumAtCleanup(t *testing.T) {
 	var b *Browser
 	t.Run("open", func(t *testing.T) {
 		b = OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))

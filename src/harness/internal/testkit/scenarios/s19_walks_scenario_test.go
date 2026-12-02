@@ -163,7 +163,9 @@ func TestS19ManualWalks(t *testing.T) {
 	second.close()
 
 	// (1) Chromium: the page's own stream, cut by closing it, resumed by the page.
-	b := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))
+	// The browser lives within the walk's own bound, as when it ran on ctx.
+	deadline, _ := ctx.Deadline()
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), time.Until(deadline))
 	u, _ := url.Parse(c.origin)
 	for _, ck := range c.http.Jar.Cookies(u) {
 		if err := b.SetCookie(c.origin+"/", ck.Name, ck.Value); err != nil {

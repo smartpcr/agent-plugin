@@ -3,6 +3,7 @@ package scenario
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 )
@@ -12,17 +13,30 @@ import (
 // Evidence, ...) through this package alone (DH-D-UTIL-8).
 type Browser = browser.Browser
 
-// OpenBrowser requires Chromium (browser.Require: a missing, old or hanging
-// Chromium fails t, never skips it -- M3-C-15), opens a browser on profileDir,
-// which must be absent or empty, and registers its Close with t.Cleanup. The
-// browser runs on t's context without its cancellation, which testing delivers
-// before the cleanups run: a browser whose context has ended cannot drain its
-// page. The cleanup closes the browser, waits for its process to end and fails t
-// when the stop fails; a recording fault (incomplete evidence) is logged.
+// BrowserLife bounds the life of a browser OpenBrowser opens: every operation
+// on it (Navigate, WaitVisible, Eval, ...) fails once the bound has passed, so a
+// stuck page cannot hold a scenario past it.
+const BrowserLife = 2 * time.Minute
+
+// OpenBrowser is OpenBrowserWithin with BrowserLife.
 func OpenBrowser(t testing.TB, profileDir string) *Browser {
 	t.Helper()
+	return OpenBrowserWithin(t, profileDir, BrowserLife)
+}
+
+// OpenBrowserWithin requires Chromium (browser.Require: a missing, old or
+// hanging Chromium fails t, never skips it -- M3-C-15), opens a browser on
+// profileDir, which must be absent or empty, and registers its Close with
+// t.Cleanup. The browser lives at most life: its operations fail once life has
+// passed. Its context is t's without t's cancellation, which testing delivers
+// before the cleanups run, so the cleanup can still drain and close the page.
+// The cleanup closes the browser, waits for its process to end and fails t on
+// any error Close reports: a failed stop, or a recording fault (incomplete
+// evidence, or a browser that outlived life).
+func OpenBrowserWithin(t testing.TB, profileDir string, life time.Duration) *Browser {
+	t.Helper()
 	browser.Require(t)
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), life)
 	b, err := browser.New(ctx, profileDir)
 	if err != nil {
 		cancel()
@@ -31,11 +45,7 @@ func OpenBrowser(t testing.TB, profileDir string) *Browser {
 	t.Cleanup(func() {
 		defer cancel()
 		if err := b.Close(); err != nil {
-			if b.Err() == nil {
-				t.Errorf("scenario: closing Chromium: %v", err)
-				return
-			}
-			t.Logf("scenario: closing Chromium: %v", err)
+			t.Errorf("scenario: closing Chromium: %v", err)
 		}
 	})
 	return b
