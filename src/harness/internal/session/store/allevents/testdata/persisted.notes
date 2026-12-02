@@ -34,3 +34,4 @@ tool/endpoint-call 0->1 sha256:29c83e71a23c584e5871712b5c4d22a45553c4c1d9a76e62c
 tool/nested-call 0->1 sha256:edb727024970e7269d29e536da6cb24dabc3fe242210b58572503c5f8ff257b1 initial shape: the log-only start of a call a script made through the tool endpoint (impl.md 26.4, DH-D-TOOLS-4)
 tool/nested-result 0->1 sha256:a480441a8ec2ff8d88d415adebfbdad5a44cda0b4996dde2f44d5e74dc9ee655 initial shape: the log-only result of a nested call, kept out of model history (impl.md 26.4, DH-D-TOOLS-4)
 fs/observed 0->1 sha256:a2dd362b40ee9740e014ba1f8cd3465ec5e96badcc2ee4b537ae04814822df70 initial shape: the log-only observation of one file a call read, wrote, deleted or moved, read-before-edit's evidence (impl.md 24.1, DH-D-FS-5)
+tool/repeat 0->1 sha256:5c8aca50aa0d4ffe6f0dd58c7ca7ac933032b39287b9163d433ddda0d0242e1e initial shape: the log-only record of one counted model tool call, the repeated-call chain's evidence (impl.md 24.5, DH-D-TOOLS-7)

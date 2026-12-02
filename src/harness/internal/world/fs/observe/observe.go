@@ -282,6 +282,7 @@ func (s *Service) check(ctx context.Context, sess session.Session, m fs.Mutation
 	}
 	return true, cur.Exists, seen, nil
 }
+
 // fresh reports whether the file as it is now is what was seen: equal metadata
 // suffices; otherwise the content's digest decides, so a rewrite with the same
 // bytes is not stale.

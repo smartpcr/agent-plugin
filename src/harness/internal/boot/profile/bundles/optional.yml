@@ -160,3 +160,10 @@
   reason: >-
     Agent tools list_session and list_workspace (Stage 2.3); mounted by a preset
     that offers them, so none pays their prompt tokens by default.
+# The repeated-call guard (DH-D-TOOLS-7) appends tool/repeat to every model call
+# it counts; a layer mounts it to turn loop reminders and the loop-detected stop on.
+- name: tools.repeat-guard
+  owner: A03
+  reason: >-
+    Loop reminders and the loop-detected stop (Stage 2.6, plan 24.5); mounted by a
+    layer that wants them, so the shipped logs gain no tool/repeat events by default.

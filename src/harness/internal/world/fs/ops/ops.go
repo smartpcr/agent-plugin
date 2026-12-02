@@ -348,12 +348,12 @@ func (s *Service) Move(ctx context.Context, c Call, src, dst fs.Ref, o fs.MoveOp
 	if err != nil {
 		return fs.MoveOutcome{}, err
 	}
-	// A move publishes under no version guard (MoveOptions has none): the
-	// Precondition judges both ends here and its guards are not kept.
-	if _, err := s.guard(ctx, c, fs.OpMoveSource, st, fs.NoGuard); err != nil {
+	// The Precondition judges both ends; the guards it returns go to the
+	// provider, which checks them under its lock just before the rename.
+	if o.SourceGuard, err = s.guard(ctx, c, fs.OpMoveSource, st, o.SourceGuard); err != nil {
 		return fs.MoveOutcome{}, err
 	}
-	if _, err := s.guard(ctx, c, fs.OpMoveDestination, dt, fs.NoGuard); err != nil {
+	if o.DestinationGuard, err = s.guard(ctx, c, fs.OpMoveDestination, dt, o.DestinationGuard); err != nil {
 		return fs.MoveOutcome{}, err
 	}
 	if err := s.before(c, fs.OpMoveSource, st); err != nil {

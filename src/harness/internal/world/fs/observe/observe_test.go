@@ -54,6 +54,7 @@ type rig struct {
 	root *cordis.Context
 	tsvc htools.Service
 	obs  *observe.Service
+	ops  *ops.Service
 	ss   session.Service
 	st   *sqlite.Store
 	h    session.Handle
@@ -95,6 +96,7 @@ func newRig(t *testing.T, cfg observe.Config) *rig {
 	provider := local.New()
 	wd := dirs{ws}
 	o := ops.New(root, provider, &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd}, ops.Options{Workdir: wd})
+	r.ops = o
 	if _, err := fstools.Mount(root, r.tsvc, o, nil, fstools.Config{}); err != nil {
 		t.Fatal(err)
 	}
@@ -470,3 +472,50 @@ func mustStat(t *testing.T, p string) time.Time {
 	return fi.ModTime()
 }
 
+// A move judged by the policy carries both ends' guards to the provider: an
+// outside writer replacing the observed source, or creating the unseen
+// destination, between the check and the rename makes the move lose.
+func TestApprovedMoveCarriesAtomicGuards(t *testing.T) {
+	move := func(r *rig, src, dst string) error {
+		_, err := r.ops.Move(bg, ops.Call{Session: r.id, CallID: "move-1"}, fs.Ref{Path: r.path(src)}, fs.Ref{Path: r.path(dst)}, fs.MoveOptions{Overwrite: true})
+		return err
+	}
+	t.Run("observed source replaced outside", func(t *testing.T) {
+		r := newRig(t, observe.Config{Enabled: true})
+		r.put("src.txt", "seen\n")
+		r.read("src.txt")
+		r.interloper("src.txt", "replaced outside\n")
+		if err := move(r, "src.txt", "dst.txt"); herr.Kind(err) != fs.CodeStaleVersion {
+			t.Fatalf("move of a replaced source: %v (%s), want %s", err, herr.Kind(err), fs.CodeStaleVersion)
+		}
+		if got := r.disk("src.txt"); got != "replaced outside\n" {
+			t.Fatalf("source %q", got)
+		}
+		if _, err := os.Stat(r.path("dst.txt")); !os.IsNotExist(err) {
+			t.Fatalf("destination published: %v", err)
+		}
+	})
+	t.Run("unseen destination created outside", func(t *testing.T) {
+		r := newRig(t, observe.Config{Enabled: true})
+		r.put("src.txt", "seen\n")
+		r.read("src.txt")
+		r.interloper("dst.txt", "outside\n")
+		if err := move(r, "src.txt", "dst.txt"); herr.Kind(err) != fs.CodeAlreadyExists {
+			t.Fatalf("move over an outside creation: %v (%s), want %s", err, herr.Kind(err), fs.CodeAlreadyExists)
+		}
+		if got := r.disk("dst.txt"); got != "outside\n" {
+			t.Fatalf("outside destination overwritten: %q", got)
+		}
+	})
+	t.Run("fresh ends move", func(t *testing.T) {
+		r := newRig(t, observe.Config{Enabled: true})
+		r.put("src.txt", "seen\n")
+		r.read("src.txt")
+		if err := move(r, "src.txt", "dst.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.disk("dst.txt"); got != "seen\n" {
+			t.Fatalf("destination %q", got)
+		}
+	})
+}
