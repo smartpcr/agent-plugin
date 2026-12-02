@@ -104,6 +104,7 @@ func (r *rig) sent() []url.Values {
 }
 
 // within polls fact (scenario.Poll) for at most d and reports whether it held.
+// Callers pass the old deadline plus the interval the replaced loop slept.
 func within(t *testing.T, d time.Duration, fact func() bool) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), d)
@@ -277,7 +278,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	stored := func(want string) composer.Draft {
 		t.Helper()
 		var d composer.Draft
-		if !within(t, 15*time.Second, func() bool {
+		if !within(t, 15*time.Second+50*time.Millisecond, func() bool {
 			var err error
 			d, err = store.Get(context.Background(), access.OwnerPrincipal(), "s1")
 			if err != nil {
@@ -324,7 +325,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if err := b.SendKeys("#composer-text", " first"); err != nil {
 		t.Fatal(err)
 	}
-	if !within(t, 15*time.Second, func() bool { return n.saves.Load() != before }) {
+	if !within(t, 15*time.Second+20*time.Millisecond, func() bool { return n.saves.Load() != before }) {
 		t.Fatal("no draft save started")
 	}
 	if err := b.SendKeys("#composer-text", " latest"); err != nil {
@@ -378,7 +379,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The count below is the check; a send that never arrives fails it.
-	within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 })
+	within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) > 0 })
 	got := n.sent()
 	if len(got) != 1 {
 		t.Fatalf("Enter sent %d posts, want 1", len(got))
@@ -398,7 +399,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if _, err := browser.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`); err != nil {
 		t.Fatal(err)
 	}
-	within(t, 15*time.Second, func() bool { return len(n.sent()) >= 2 })
+	within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) >= 2 })
 	if got := n.sent(); len(got) != 2 || got[1].Get("requestId") != first.RequestID {
 		t.Fatalf("Ctrl+Enter: posts %v, want a second send of the draft", got)
 	}

@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,7 +97,15 @@ func TestHostileOutputIsInertInBrowser(t *testing.T) {
 		}))
 		// Close stops the listener, so Accept returns net.ErrClosed, and waits
 		// for the handlers; it runs after the scenario's cleanups stop the host.
-		t.Cleanup(rec.Close)
+		// The release is proved by its address no longer taking a connection.
+		t.Cleanup(func() {
+			addr := rec.Listener.Addr().String()
+			rec.Close()
+			if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
+				_ = c.Close()
+				t.Errorf("the recording server still accepts on %s after Close", addr)
+			}
+		})
 
 		h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, "--home", s.Home, "web")
 		s.Cleanup(func() {

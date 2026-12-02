@@ -336,7 +336,8 @@ func state(t *testing.T, b *browser.Browser) string {
 
 func await(t *testing.T, what string, within time.Duration, cond func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), within)
+	// within plus the 20 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), within+20*time.Millisecond)
 	defer cancel()
 	if scenario.Poll(ctx, cond) != nil {
 		t.Fatalf("timed out waiting for %s", what)

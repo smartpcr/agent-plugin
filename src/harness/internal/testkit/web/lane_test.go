@@ -479,7 +479,8 @@ func (r *laneRun) send(t *testing.T, text string) {
 // waitFor polls the boolean expression expr until it holds.
 func (r *laneRun) waitFor(t *testing.T, what, expr string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), laneWait)
+	// The bound is laneWait plus the 100 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), laneWait+100*time.Millisecond)
 	defer cancel()
 	var last error
 	if scenario.Poll(ctx, func() bool {
@@ -586,7 +587,8 @@ func TestLaneNetworkCut(t *testing.T) {
 	if n := r.proxy.Cut(); n == 0 {
 		t.Fatal("no live stream was open to cut")
 	}
-	reconnect, cancel := context.WithTimeout(t.Context(), laneWait)
+	// The bound is laneWait plus the 50 ms interval the loop once slept.
+	reconnect, cancel := context.WithTimeout(t.Context(), laneWait+50*time.Millisecond)
 	defer cancel()
 	if err := scenario.Poll(reconnect, func() bool { return r.proxy.Held() != 0 }); err != nil {
 		t.Fatalf("the page tried no reconnect within %v of the cut", laneWait)

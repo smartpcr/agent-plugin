@@ -179,7 +179,8 @@ func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
 
 func await(t *testing.T, b *browser.Browser, what, cond string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// 5 s plus the 25 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second+25*time.Millisecond)
 	defer cancel()
 	if scenario.Poll(ctx, func() bool { return eval[bool](t, b, "!!("+cond+")") }) != nil {
 		t.Fatalf("%s: %s never held", what, cond)
