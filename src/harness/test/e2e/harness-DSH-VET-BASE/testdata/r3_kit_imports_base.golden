@@ -1,0 +1,12 @@
+internal/testkit/web/lane_test.go: internal/testkit/browser
+internal/testkit/web/lane_test.go: internal/testkit/dshbin
+internal/testkit/web/lane_test.go: internal/testkit/temphome
+internal/ui/composer/composer_scenario_test.go: internal/testkit
+internal/ui/composer/composer_scenario_test.go: internal/testkit/browser
+internal/ui/dock/layout_scenario_test.go: internal/testkit/browser
+internal/ui/gallery/gallery_scenario_test.go: internal/testkit/browser
+internal/ui/menu/widgets_scenario_test.go: internal/testkit/browser
+internal/ui/shell/island_scenario_test.go: internal/testkit
+internal/ui/shell/island_scenario_test.go: internal/testkit/browser
+internal/ui/shell/stream_scenario_test.go: internal/testkit
+internal/ui/shell/stream_scenario_test.go: internal/testkit/browser
