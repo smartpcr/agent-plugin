@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
@@ -328,12 +329,15 @@ func (s *fpbsState) zeroPermits() error {
 	if !audited {
 		return fmt.Errorf("boot never unloaded the tree, so its audit was not captured")
 	}
-	if n := len(a.Allowed()); n != 0 {
-		return fmt.Errorf("%d permits allowed with none configured", n)
+	// With nothing configured, the one kind on is the per-origin web fetch
+	// (C132), which names no destination of its own.
+	allowed := a.Allowed()
+	if len(allowed) != 1 || allowed[0].Kind != string(sharing.WebFetch) || allowed[0].Destination != "" {
+		return fmt.Errorf("permits allowed with none configured: %+v, want only web-fetch", allowed)
 	}
 	got := s.stderr.String()
-	if strings.Count(got, "dsh: audit: outbound permits: none\n") != 1 {
-		return fmt.Errorf("stderr = %q, want one audit line with no permit", got)
+	if strings.Count(got, "dsh: audit: outbound permits: 1: web-fetch\n") != 1 {
+		return fmt.Errorf("stderr = %q, want one audit line with only the web-fetch permit", got)
 	}
 	return nil
 }
@@ -486,7 +490,7 @@ func InitializeScenario_boot_launch_egress_secrets_and_test_kit_fatal_path_boot_
 	ctx.Step(`^the steps were called in the order "([^"]*)"$`, s.stepsInOrder)
 	ctx.Step(`^readiness came only after the audit$`, s.readyAfterAudit)
 	ctx.Step(`^the tree was unloaded after the audit$`, s.unloadedAfterAudit)
-	ctx.Step(`^the audit lists zero permits$`, s.zeroPermits)
+	ctx.Step(`^the audit lists only the default per-origin web-fetch permit$`, s.zeroPermits)
 	ctx.Step(`^boot exits with status (\d+)$`, s.exitsWith)
 
 	ctx.Step(`^a composed tree whose child process ignores termination$`, s.stubbornChildTree)

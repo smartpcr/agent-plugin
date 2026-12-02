@@ -19,7 +19,11 @@ import (
 func everyKindOn() sharing.Config {
 	cfg := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{}}
 	for _, k := range sharing.Kinds() {
-		cfg.Kinds[k] = sharing.Setting{Enabled: true, Endpoint: "https://collector.example/" + string(k)}
+		set := sharing.Setting{Enabled: true, Endpoint: "https://collector.example/" + string(k)}
+		if sharing.PerOrigin(k) {
+			set.Origins = []string{set.Endpoint}
+		}
+		cfg.Kinds[k] = set
 	}
 	return cfg
 }
@@ -31,16 +35,126 @@ func env(vars map[string]string) func(string) (string, bool) {
 	}
 }
 
-// Nothing leaves by default: with no configuration every kind is off.
+// Nothing leaves by default: with no configuration every kind is off, except the
+// per-origin web fetch, whose kind is on but which opts in no origin.
 func TestEveryKindOffByDefault(t *testing.T) {
 	g := sharing.New(sharing.Config{}, nil)
 	for _, st := range g.Senders() {
+		if sharing.PerOrigin(st.Kind) {
+			if st.Kind != sharing.WebFetch || st.State != sharing.StateOn || st.Reason != "" {
+				t.Errorf("default %+v, want only web-fetch per origin, and on", st)
+			}
+			continue
+		}
 		if st.State != sharing.StateOff || st.Reason != sharing.ReasonDisabled || st.Setting == "" || st.About == "" {
 			t.Errorf("default %+v, want off/disabled with a setting and a description", st)
 		}
 		if _, err := g.Permit(st.Kind); herr.Kind(err) != sharing.ReasonDisabled {
 			t.Errorf("Permit(%s) err = %v, want %s", st.Kind, err, sharing.ReasonDisabled)
 		}
+	}
+}
+
+// The web-fetch kind (C132): on, but each origin is off until the operator opts it
+// in; a permit per origin reaches only that origin. The kind's setting, dropping
+// the origin, or the off-switch refuses new permits and withdraws live ones,
+// ending the request in flight.
+//
+//dsh:test DH-T-HOST-18
+func TestWebFetchPermitPerOrigin(t *testing.T) {
+	g := sharing.New(sharing.Config{}, nil)
+	if _, err := g.Permit(sharing.WebFetch); herr.Kind(err) != sharing.ReasonNoEndpoint {
+		t.Fatalf("Permit(web-fetch) err = %v, want %s (no origin)", err, sharing.ReasonNoEndpoint)
+	}
+	if _, err := g.PermitTo(context.Background(), sharing.MCP, "https://a.example"); herr.Kind(err) != sharing.ReasonNotPerOrigin {
+		t.Fatalf("PermitTo(mcp) err = %v, want %s", err, sharing.ReasonNotPerOrigin)
+	}
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, ""); herr.Kind(err) != sharing.ReasonNoEndpoint {
+		t.Fatalf("PermitTo(web-fetch, \"\") err = %v", err)
+	}
+
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		select {
+		case <-block:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(block) })
+
+	// No origin is opted in by default: the kind is on, every origin refused.
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+		t.Fatalf("PermitTo(unlisted origin) err = %v, want %s", err, sharing.ReasonOriginNotAllowed)
+	}
+	optIn := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.WebFetch: {Enabled: true, Origins: []string{strings.ToUpper(srv.URL) + "/"}},
+		sharing.Feedback: {Enabled: true, Endpoint: "https://f.example"},
+	}}
+	g.Configure(optIn)
+	// Opting in one origin opts in no other.
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, "https://other.example"); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+		t.Fatalf("PermitTo(another origin) err = %v, want %s", err, sharing.ReasonOriginNotAllowed)
+	}
+
+	p, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := egress.New(egress.Config{})
+	t.Cleanup(svc.CloseIdleConnections)
+	c, err := svc.Client(string(sharing.WebFetch), p, egress.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get("http://elsewhere.invalid/"); !egress.IsNotPermitted(err) {
+		t.Fatalf("a per-origin permit reached another origin: %v", err)
+	}
+	// A configuration change that keeps the origin opted in keeps the permit.
+	optIn.Kinds[sharing.Feedback] = sharing.Setting{Enabled: true, Endpoint: "https://g.example"}
+	g.Configure(optIn)
+	if p.Context().Err() != nil {
+		t.Fatal("an unrelated configuration change withdrew the per-origin permit")
+	}
+
+	resp, err := c.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	g.SetOff(true)
+	if herr.Kind(context.Cause(p.Context())) != sharing.ReasonWithdrawn {
+		t.Fatalf("cause = %v, want %s", context.Cause(p.Context()), sharing.ReasonWithdrawn)
+	}
+	read := make(chan error, 1)
+	go func() { _, err := io.ReadAll(resp.Body); read <- err }()
+	select {
+	case err := <-read:
+		if err == nil {
+			t.Fatal("the fetch in flight completed after the off-switch")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fetch in flight outlived the off-switch")
+	}
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL); herr.Kind(err) != sharing.ReasonOff {
+		t.Fatalf("PermitTo under the off-switch err = %v, want %s", err, sharing.ReasonOff)
+	}
+
+	g.SetOff(false)
+	// Dropping the origin from the list withdraws its live permit.
+	p2, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: true, Origins: []string{"https://other.example"}}}})
+	if herr.Kind(context.Cause(p2.Context())) != sharing.ReasonWithdrawn {
+		t.Fatalf("permit after its origin was dropped: cause = %v, want %s", context.Cause(p2.Context()), sharing.ReasonWithdrawn)
+	}
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: false, Origins: []string{srv.URL}}}})
+	if _, err := g.PermitTo(context.Background(), sharing.WebFetch, srv.URL); herr.Kind(err) != sharing.ReasonDisabled {
+		t.Fatalf("PermitTo with web-fetch turned off err = %v, want %s", err, sharing.ReasonDisabled)
 	}
 }
 
@@ -296,6 +410,9 @@ func TestEverySharingClientBelongsToAListedSender(t *testing.T) {
 	t.Cleanup(svc.CloseIdleConnections)
 	for _, k := range sharing.Kinds() {
 		p, err := g.Permit(k)
+		if sharing.PerOrigin(k) {
+			p, err = g.PermitTo(context.Background(), k, cfg.Kinds[k].Endpoint)
+		}
 		if err != nil {
 			t.Fatalf("Permit(%s): %v", k, err)
 		}
