@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -159,5 +160,66 @@ func TestSessionPruneCitesAndKeepsTheOriginal(t *testing.T) {
 
 	if again := must(prune.Session(bg, sess, 1000)); len(again.Pruned) != 0 || len(must(sess.Read(bg, 0, 0))) != len(after) {
 		t.Fatal("a second pass pruned again")
+	}
+}
+
+// DH-D-CONTEXT-6: the budget bounds a tool result as a whole. Parts that
+// together exceed it are pruned to an aggregate within it, a part within its
+// share is kept whole, and pruning the result twice changes nothing.
+//
+//dsh:test DH-T-CONTEXT-16
+func TestPruneContentBoundsTheWholeResult(t *testing.T) {
+	part := func(n int) vocab.Part { return vocab.TextPart(strings.Repeat("x", n)) }
+	for _, tc := range []struct {
+		name   string
+		blocks []vocab.Block
+		whole  []int // indexes, in part order, of parts kept unchanged
+	}{
+		{"two parts", []vocab.Block{vocab.ToolResultBlock("c1", false, part(600), part(600))}, nil},
+		{"short part kept", []vocab.Block{vocab.ToolResultBlock("c1", false, part(100), part(900), part(600))}, []int{0}},
+		{"across results", []vocab.Block{vocab.ToolResultBlock("c1", false, part(700)), vocab.ToolResultBlock("c2", false, part(700))}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := prune.Measure(tc.blocks)
+			out, changed := prune.PruneContent(tc.blocks, 1000, "session log seq 7")
+			if !changed || prune.Measure(out) > 1000 {
+				t.Fatalf("%d chars pruned to %d (changed=%v); budget 1000", before, prune.Measure(out), changed)
+			}
+			k := 0
+			for i, b := range out {
+				for j, p := range b.ToolResult.Parts {
+					orig := tc.blocks[i].ToolResult.Parts[j].Text.Text
+					if slices.Contains(tc.whole, k) != (p.Text.Text == orig) {
+						t.Fatalf("part %d kept whole = %v, want %v", k, p.Text.Text == orig, slices.Contains(tc.whole, k))
+					}
+					k++
+				}
+			}
+			if again, changed := prune.PruneContent(out, 1000, "session log seq 7"); changed || prune.Measure(again) != prune.Measure(out) {
+				t.Fatal("pruning the result twice changed it")
+			}
+		})
+	}
+}
+
+// DH-ADR-CONTEXT-6: a locator too long for the budget is shortened, and a
+// budget too small for any marker gets the marker cut, so the pruned text is
+// never over the budget and pruning it again changes nothing.
+//
+//dsh:test DH-T-CONTEXT-16
+func TestPruneBoundsAnOverlongLocator(t *testing.T) {
+	s := strings.Repeat("line of tool output\n", 100)
+	loc := "spill:" + strings.Repeat("p", 300)
+	for _, budget := range []int{prune.MinBudget, 64, 20, 0} {
+		out, cut := prune.Prune(s, budget, loc)
+		if n := utf8.RuneCountInString(out); !cut || n > budget {
+			t.Fatalf("budget %d: pruned to %d chars (cut=%v)", budget, n, cut)
+		}
+		if again, cut := prune.Prune(out, budget, loc); cut || again != out {
+			t.Fatalf("budget %d: pruning twice changed the text", budget)
+		}
+		if budget == prune.MinBudget && !strings.Contains(out, "full output: spill:ppp") {
+			t.Fatalf("budget %d: marker %q lost the locator's head", budget, out)
+		}
 	}
 }

@@ -11,7 +11,7 @@
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
 # components, host.openpath,
-# deliver.changes, context.sessionref, update.check (off) and the
+# deliver.changes, context.fileref, context.sessionref, update.check (off) and the
 # page components of areas C1 to C7.
 
 # The carriers (C38 to C41). Required, after profile.Spine.
@@ -143,12 +143,6 @@
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles
       name: host.wsfiles
-    # The @-mention file candidates (DH-D-CONTEXT-4, C102): one fileref index per
-    # listed directory, kept current from fs.Observed; host.routes.files answers
-    # them for a session's working directory. A host-realm entry, not a preset
-    # child, so the route reaches the service it provides.
-    - id: context.fileref
-      name: context.fileref
     - id: host.routes.files
       name: host.routes.files
     # The person's terminals in the browser (DH-D-API-8): a shell per terminal

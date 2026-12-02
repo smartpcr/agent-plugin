@@ -212,3 +212,10 @@
   reason: >-
     Snapshots of dsh-session:<id> mentions (Stage 2.7, plan 25.2); a layer adds
     it to a preset; only the local owner may cite a session until reviewed.
+- name: context.fileref
+  owner: A14
+  reason: >-
+    The @-mention file candidates host.routes.files answers (Stage 2.7, plan
+    25.2). Off until the completion stage adds its consumer (operator answer);
+    a layer that opts in inserts it as a top-level entry beside
+    host.routes.files, since a preset child would isolate fileref.Key.

@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,19 +39,38 @@ func Marker(removed int, locator string) string {
 
 // Prune is s cut to at most budget characters, marker included, and whether it
 // was cut. Text within the budget is returned unchanged, so pruning twice
-// changes nothing.
+// changes nothing. A marker that would not fit names a shortened locator, then
+// none, and is itself cut as a last resort, so the bound always holds.
 func Prune(s string, budget int, locator string) (string, bool) {
 	rs := []rune(s)
 	n := len(rs)
 	if n <= budget {
 		return s, false
 	}
+	loc, fits := fitLocator(n, budget, locator)
+	if !fits {
+		return string([]rune(Marker(n, ""))[:max(budget, 0)]), true
+	}
 	// The marker for removing all n characters is at least as long as the
 	// final one, so the kept text never overshoots the budget.
-	keep := max(budget-utf8.RuneCountInString(Marker(n, locator)), 0)
+	keep := max(budget-utf8.RuneCountInString(Marker(n, loc)), 0)
 	head := cutHead(rs, keep-keep/2)
 	tail := cutTail(rs, keep/2)
-	return string(rs[:head]) + Marker(n-head-tail, locator) + string(rs[n-tail:]), true
+	return string(rs[:head]) + Marker(n-head-tail, loc) + string(rs[n-tail:]), true
+}
+
+// fitLocator is the locator a marker for removing n characters names within
+// budget: the whole locator, else its head and an ellipsis, else none; and
+// whether even a marker without a locator fits.
+func fitLocator(n, budget int, locator string) (string, bool) {
+	if utf8.RuneCountInString(Marker(n, locator)) <= budget {
+		return locator, true
+	}
+	bare := utf8.RuneCountInString(Marker(n, ""))
+	if room := budget - bare - utf8.RuneCountInString("; full output: …"); locator != "" && room > 0 {
+		return string([]rune(locator)[:room]) + "…", true
+	}
+	return "", bare <= budget
 }
 
 // cutHead is the length of the kept head, at most k: through the last line
@@ -106,11 +126,26 @@ func Measure(blocks []vocab.Block) int {
 	return total
 }
 
-// PruneContent is blocks with each oversized text part of a tool result
-// pruned to budget, and whether any was.
+// PruneContent is blocks with the text parts of their tool results pruned so
+// that together they hold at most budget characters, as Measure counts them,
+// and whether any was. Parts within an even share of the budget are kept
+// whole; the rest split what is left evenly.
 func PruneContent(blocks []vocab.Block, budget int, locator string) ([]vocab.Block, bool) {
+	var lens []int
+	for _, b := range blocks {
+		if b.ToolResult == nil {
+			continue
+		}
+		for _, p := range b.ToolResult.Parts {
+			if p.Text != nil {
+				lens = append(lens, utf8.RuneCountInString(p.Text.Text))
+			}
+		}
+	}
+	caps := shares(lens, budget)
 	out := make([]vocab.Block, len(blocks))
 	changed := false
+	k := 0
 	for i, b := range blocks {
 		out[i] = b.Clone()
 		if b.ToolResult == nil {
@@ -120,13 +155,33 @@ func PruneContent(blocks []vocab.Block, budget int, locator string) ([]vocab.Blo
 			if p.Text == nil {
 				continue
 			}
-			if s, cut := Prune(p.Text.Text, budget, locator); cut {
+			if s, cut := Prune(p.Text.Text, caps[k], locator); cut {
 				out[i].ToolResult.Parts[j] = vocab.TextPart(s)
 				changed = true
 			}
+			k++
 		}
 	}
 	return out, changed
+}
+
+// shares is the characters each part of lens may keep so that together they
+// keep at most budget: shortest first, each gets its length or an even share
+// of what is left, whichever is less. Lengths within budget get themselves,
+// so pruned content is shared out to itself and pruning twice changes nothing.
+func shares(lens []int, budget int) []int {
+	order := make([]int, len(lens))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return lens[a] - lens[b] })
+	caps := make([]int, len(lens))
+	left := max(budget, 0)
+	for k, i := range order {
+		caps[i] = min(lens[i], left/(len(order)-k))
+		left -= caps[i]
+	}
+	return caps
 }
 
 // Target is one pruned tool result: the seq of its surface event and where the

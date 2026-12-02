@@ -19,12 +19,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
 
-// DH-D-CONTEXT-4 (C102): the web profile as shipped mounts context.fileref where
-// host.routes.files reads it. A top-level probe entry -- the realm the route's
+// DH-D-CONTEXT-4 (C102): context.fileref ships off until the completion stage
+// (optional.yml; composed.golden holds the shipped web tree without it). A layer
+// that opts in, inserting it as a top-level entry as optional.yml directs,
+// reaches host.routes.files' realm: a top-level probe -- the realm the route's
 // Mentions looks fileref.Key up in -- is injected with the service and lists a
-// directory through it; installed as a preset child the key would be isolated at
-// the preset revision and the route would answer 503.
-func TestWebProfileMountsFileRefInTheRoutesRealm(t *testing.T) {
+// directory through it. Installed as a preset child the key would be isolated
+// at the preset revision and the route would answer 503.
+func TestOptInFileRefReachesTheRoutesRealm(t *testing.T) {
 	var def profile.Definition
 	for _, d := range profile.Definitions() {
 		if d.Name == profile.Web {
@@ -42,7 +44,7 @@ func TestWebProfileMountsFileRefInTheRoutesRealm(t *testing.T) {
 
 	homeDir := shortHome(t)
 	overlay := filepath.Join(filepath.Dir(homeDir), "route.yml")
-	temphome.Write(t, overlay, routeOverlay(def.Name)+"- insert:\n    - id: probe\n      name: x.fileref-probe\n")
+	temphome.Write(t, overlay, routeOverlay(def.Name)+"- insert:\n    - id: context.fileref\n      name: context.fileref\n    - id: probe\n      name: x.fileref-probe\n")
 	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{fakeRouteItem(t), probe})...)
 	if err != nil {
 		t.Fatal(err)
