@@ -19,6 +19,7 @@ import (
 	sstore "github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
@@ -121,7 +122,9 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	must(t, err)
 
 	res, sb := &sandboxtest.Resolver{}, &seam{}
-	rec := &changes.Recorder{Git: g, Resolver: res, Sandbox: sb}
+	blobs, err := blob.New(layout)
+	must(t, err)
+	rec := &changes.Recorder{Git: g, Resolver: res, Sandbox: sb, Blobs: blobs}
 	rec.Begin(bg, h.ID(), 1, dir)
 	rec.Begin(bg, h.ID(), 1, dir) // the second step of the turn keeps the start
 	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644))
@@ -132,7 +135,7 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	must(t, rec.End(bg, h, 1)) // an ended turn is not recorded twice
 	helperOnly(t, res, sb, dir)
 
-	want := []changes.File{{Path: "a.txt", Status: "M"}, {Path: "b.txt", Status: "A"}, {Path: "gen.txt", Status: "M"}}
+	want := []changes.File{{Path: "a.txt", Status: "M", Added: 1, Deleted: 1}, {Path: "b.txt", Status: "A", Added: 1}, {Path: "gen.txt", Status: "M", Added: 1, Deleted: 1}}
 	got := func(recs []sstore.Record) []changes.Payload {
 		var out []changes.Payload
 		for _, r := range recs {
@@ -171,9 +174,30 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 			t.Fatalf("record %d changed on reopen", i)
 		}
 	}
-	if ps := got(after); len(ps) != 1 || !reflect.DeepEqual(ps[0].Files, want) {
+	ps = got(after)
+	if len(ps) != 1 || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("reopened workspace/changes %+v", ps)
 	}
+	if hunks := readHunks(t, blobs, ps[0]); !strings.Contains(hunks, "-one\n+two\n") || !strings.Contains(hunks, "+new\n") ||
+		!strings.Contains(hunks, "-v1\n+v2\n") || strings.Contains(hunks, "noise") {
+		t.Fatalf("reopened hunks %q, want a.txt, b.txt and gen.txt and not x.log", hunks)
+	}
+}
+
+// readHunks is the text of p's hunks object, which p's BlobRefs cites.
+func readHunks(t *testing.T, blobs *blob.Store, p changes.Payload) string {
+	t.Helper()
+	ref, ok := p.HunksRef()
+	if !ok || ref.Kind != blob.KindData || !reflect.DeepEqual(p.BlobRefs(), []string{ref.String()}) {
+		t.Fatalf("hunks %q (refs %v, reason %q), want a cited data object", p.Hunks, p.BlobRefs(), p.HunksReason)
+	}
+	rc, err := blobs.Open(bg, ref)
+	must(t, err)
+	defer rc.Close()
+	var b bytes.Buffer
+	_, err = b.ReadFrom(rc)
+	must(t, err)
+	return b.String()
 }
 
 // Without Git the turn's changes come from a manifest of the working directory
@@ -237,9 +261,9 @@ func TestChangedFilesFromAManifestWithoutGit(t *testing.T) {
 	}
 }
 
-// Without Git and without a readable working directory, or without a sandbox
-// seam to confine Git, the turn is still recorded, with coverage none and the
-// reason; git never starts unconfined.
+// Without Git and without a readable working directory the turn is still
+// recorded, with coverage none and the reason; without a sandbox seam to
+// confine Git, git never starts and the turn falls back to the manifest.
 func TestChangedFilesWithoutGit(t *testing.T) {
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
@@ -268,35 +292,34 @@ func TestChangedFilesWithoutGit(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	if len(ps) == 0 {
-		t.Fatal("no workspace/changes")
+	if len(ps) == 0 || ps[0].Coverage != changes.CoverageNone || ps[0].Reason == "" || len(ps[0].Files) != 0 {
+		t.Fatalf("workspace/changes %+v, want coverage none with a reason first", ps)
 	}
-	for _, p := range ps {
-		if p.Coverage != changes.CoverageNone || p.Reason == "" || len(p.Files) != 0 {
-			t.Fatalf("workspace/changes %+v, want coverage none with a reason", p)
-		}
-	}
-	if len(ps) == 2 && !strings.Contains(ps[1].Reason, "no sandbox") {
-		t.Fatalf("reason %q, want git refused without a sandbox plan", ps[1].Reason)
+	if len(ps) == 2 && (ps[1].Coverage != changes.CoverageManifest || !strings.Contains(ps[1].Reason, "no sandbox")) {
+		t.Fatalf("turn 3 %+v, want the manifest, git refused without a sandbox plan", ps[1])
 	}
 }
 
-// refusing is a seam that plans every git start but the ls-files of the
-// user's repository, which it refuses.
-type refusing struct{ seam }
+// refusing is a seam that plans every git start but those naming cmd, which
+// it refuses.
+type refusing struct {
+	seam
+	cmd string
+}
 
 func (s *refusing) Prepare(ctx context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
-	if slices.Contains(argv, "ls-files") {
-		return sandbox.Launch{}, errors.New("ls-files refused by the test")
+	if slices.Contains(argv, s.cmd) {
+		return sandbox.Launch{}, errors.New(s.cmd + " refused by the test")
 	}
 	return s.seam.Prepare(ctx, p, argv)
 }
 
-// A dir in no repository has no tracked paths to add and keeps coverage git;
-// any other failure to list them (here a refused sandbox plan) records the
-// turn with coverage none and the reason, never a git list that may miss
-// tracked files.
-func TestTrackedPathFailureIsNotCoverage(t *testing.T) {
+// DH-D-FS-9 degradation: a dir in no repository has no tracked paths to add
+// and keeps coverage git; any git failure, at turn start (the tracked-path
+// listing refused) or at turn end (the diff refused), records the turn from
+// the turn-start manifest with coverage manifest and the git failure as its
+// reason, never a git list that may miss files and never an empty list.
+func TestGitFailureFallsBackToTheManifest(t *testing.T) {
 	g, err := changes.LookupGit()
 	if err != nil {
 		t.Fatalf("the scenario needs the lane's git binary: %v", err)
@@ -319,11 +342,16 @@ func TestTrackedPathFailureIsNotCoverage(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(plain, "n.txt"), []byte("n\n"), 0o644))
 	must(t, ok.End(bg, h, 1))
 
-	repo := t.TempDir()
-	gitIn(t, g, repo, "init", "-q")
-	refused := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &refusing{}}
-	refused.Begin(bg, h.ID(), 2, repo)
-	must(t, refused.End(bg, h, 2))
+	for n, cmd := range []string{"ls-files", "diff-tree"} {
+		repo := t.TempDir()
+		gitIn(t, g, repo, "init", "-q")
+		must(t, os.WriteFile(filepath.Join(repo, "old.txt"), []byte("v1\n"), 0o644))
+		refused := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &refusing{cmd: cmd}}
+		refused.Begin(bg, h.ID(), n+2, repo)
+		must(t, os.WriteFile(filepath.Join(repo, "n.txt"), []byte("n\n"), 0o644))
+		must(t, os.Remove(filepath.Join(repo, "old.txt")))
+		must(t, refused.End(bg, h, n+2))
+	}
 
 	evs, err := h.Read(bg, 0, 0)
 	must(t, err)
@@ -333,11 +361,61 @@ func TestTrackedPathFailureIsNotCoverage(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	if len(ps) != 2 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, []changes.File{{Path: "n.txt", Status: "A"}}) {
+	if len(ps) != 3 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, []changes.File{{Path: "n.txt", Status: "A", Added: 1}}) {
 		t.Fatalf("workspace/changes %+v, want turn 1 git [n.txt A]", ps)
 	}
-	if p := ps[1]; p.Coverage != changes.CoverageNone || len(p.Files) != 0 || !strings.Contains(p.Reason, "ls-files refused") {
-		t.Fatalf("turn 2 %+v, want coverage none naming the refused ls-files", p)
+	want := []changes.File{{Path: "n.txt", Status: "A"}, {Path: "old.txt", Status: "D"}}
+	for i, cmd := range []string{"ls-files", "diff-tree"} {
+		if p := ps[i+1]; p.Coverage != changes.CoverageManifest || !reflect.DeepEqual(p.Files, want) || !strings.Contains(p.Reason, cmd+" refused") || p.Hunks != "" {
+			t.Fatalf("turn %d %+v, want the manifest's %+v naming the refused %s", i+2, p, want, cmd)
+		}
+	}
+}
+
+// DH-D-FS-9 budget: hunks past DiffBytes are kept file by file in path order;
+// a file whose hunks do not fit is listed, with its counts, as uncompared.
+func TestHunksPastTheBudgetLeaveFilesUncompared(t *testing.T) {
+	g, err := changes.LookupGit()
+	if err != nil {
+		t.Fatalf("the scenario needs the lane's git binary: %v", err)
+	}
+	dir := t.TempDir()
+	gitIn(t, g, dir, "init", "-q")
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-budget"}})
+	must(t, err)
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+	blobs, err := blob.New(layout)
+	must(t, err)
+
+	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &seam{}, Blobs: blobs, DiffBytes: 1024}
+	rec.Begin(bg, h.ID(), 1, dir)
+	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("small\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "b.txt"), bytes.Repeat([]byte("a long line of the big file\n"), 100), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "c.txt"), []byte("tail\n"), 0o644))
+	must(t, rec.End(bg, h, 1))
+
+	evs, err := h.Read(bg, 0, 0)
+	must(t, err)
+	var ps []changes.Payload
+	for _, e := range evs {
+		if p, err := changes.ChangesType.As(e); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	want := []changes.File{{Path: "a.txt", Status: "A", Added: 1}, {Path: "b.txt", Status: "A", Added: 100, Uncompared: true}, {Path: "c.txt", Status: "A", Added: 1}}
+	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) || !strings.Contains(ps[0].HunksReason, "1024") {
+		t.Fatalf("workspace/changes %+v, want git %+v over a 1024-byte budget", ps, want)
+	}
+	if hunks := readHunks(t, blobs, ps[0]); !strings.Contains(hunks, "+small\n") || !strings.Contains(hunks, "+tail\n") || strings.Contains(hunks, "big file") || len(hunks) > 1024 {
+		t.Fatalf("hunks %q, want a.txt and c.txt only, within the budget", hunks)
 	}
 }
 
@@ -406,7 +484,7 @@ func TestCaptureListsIgnoredToolOutput(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	want := []changes.File{{Path: "gone.out", Status: "D"}, {Path: "new.out", Status: "A"}, {Path: "old.out", Status: "M"}}
+	want := []changes.File{{Path: "gone.out", Status: "D", Deleted: 1}, {Path: "new.out", Status: "A", Added: 1}, {Path: "old.out", Status: "M", Added: 1, Deleted: 1}}
 	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
 	}
@@ -478,7 +556,7 @@ func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
 			ps = append(ps, p)
 		}
 	}
-	want := []changes.File{{Path: ".gitignore", Status: "M"}, {Path: "d.out", Status: "M"}, {Path: "k.keep", Status: "M"}}
+	want := []changes.File{{Path: ".gitignore", Status: "M", Deleted: 1}, {Path: "d.out", Status: "M", Added: 1, Deleted: 1}, {Path: "k.keep", Status: "M", Added: 1, Deleted: 1}}
 	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
 	}

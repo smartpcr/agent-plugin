@@ -5,9 +5,9 @@ Closure status: open
 Evidence record of impl.md DH-S-24 for story `harness:DSH-M4` (implementation-plan Stage 2.6, file
 features, task list and loop reminders). The steps are built on branch
 `ws/harness-DSH-M4/phase-core-session-and-context-parity-stage-file-features-task-list-and-loop-reminders`
-(not merged). DH-S-24 is **not** `built`: the `03730dbc` lanes stopped at gate 2/14 vet (below), and parts of
-DH-D-FS-7 (`read_image` `region`) and DH-D-FS-9 (line counts and the hunk blob) are still to come, so steps
-24.2 and 24.4 stay unchecked in the implementation plan.
+(not merged). DH-S-24 is **not** `built`: the `03730dbc` lanes stopped at gate 2/14 vet (below), no lane has
+run on the tree with DH-D-FS-9's line counts, hunk blob and Git-failure fallback, and DH-D-FS-7's
+`read_image` `region` waits for the store's crop, so the steps stay unchecked in the implementation plan.
 
 **Kind.** Build, P1. Entry: impl.md DH-S-24 entry line.
 
@@ -18,7 +18,7 @@ DH-D-FS-7 (`read_image` `region`) and DH-D-FS-9 (line counts and the hunk blob) 
 | 24.1 | DH-D-FS-5 (C97) `internal/world/fs/observe` | `f55ee919` to `a1cccf3b` | every read logs an observation; the opt-in policy refuses `not-observed` and `changed-since-read` |
 | 24.2 | DH-D-FS-7 (C97) `read_image` in `internal/world/fs/tools` | iteration 7/8 diff | `AdmitImage` and `SaveAdmitted` of `storage/attachments`; hidden on a route that does not accept images; `region` waits for the store's crop |
 | 24.3 | DH-D-FS-10 (C97) `internal/world/deliver/present`, `internal/tools/prompt/filerefs.go` | iteration 7/8 diff | opt-in `tool.present`; event only for a final, non-error result; guidance only for a carrier that shows links |
-| 24.4 | DH-D-FS-9 (C98) `internal/world/fs/changes`, component `fs.changes` | `6f8c5a23`, `631da234`, iteration 7/8 diff | git as a confined helper; turn barrier for a lagging `turn/end`; capture on `fs.BeforeMutation` (only where an ignore rule hid the path at turn start); manifest without Git; line counts and hunks still to come |
+| 24.4 | DH-D-FS-9 (C98) `internal/world/fs/changes`, component `fs.changes` | `6f8c5a23`, `631da234`, iteration 7/8 diff | git as a confined helper; turn barrier for a lagging `turn/end`; capture on `fs.BeforeMutation` (only where an ignore rule hid the path at turn start); manifest baseline every turn, used without Git and on any Git failure (reason recorded); line counts; hunks as one `data` blob within `turnDiffBytes`, cited by the event |
 | 24.5 | DH-D-TOOLS-7 (C99) repeat guard in `internal/tools` | `185aa57a` to `631da234` | reminder, block and `loop-detected` stop; fails closed when enforcing |
 | 24.6 | DH-D-TOOLS-8 (C100) `internal/tools/items/todo`, `ui/toolcard/todo.go` | `4e83b5f5` | `todo/write` fold cleared at `turn/start`; transcript row |
 
@@ -32,6 +32,9 @@ DH-D-FS-7 (`read_image` `region`) and DH-D-FS-9 (line counts and the hunk blob) 
 | Ignored tool output captured | Windows | local | required | dev workstation, git | passed | `world/fs/changes` `TestCaptureListsIgnoredToolOutput` |
 | Snapshot stays authoritative for covered paths (shell then file tool) | Windows | local | required | dev workstation, git | passed | `world/fs/changes` `TestCaptureKeepsTheSnapshotOfCoveredPaths` |
 | Changed files from a manifest without Git, survives reopen | Windows | local | required | dev workstation, modernc SQLite | passed | `world/fs/changes` `TestChangedFilesFromAManifestWithoutGit` |
+| Hunks blob read back after a store reopen | Windows | local | required | dev workstation, git, modernc SQLite, blob store on the temp home | passed | `world/fs/changes` `TestChangedFilesFromRealGitSurviveReopen` |
+| Git failure at turn start or end falls back to the manifest with the reason | Windows | local | required | dev workstation, git, refusing sandbox seam | passed | `world/fs/changes` `TestGitFailureFallsBackToTheManifest` |
+| Hunks past `turnDiffBytes` leave files uncompared | Windows | local | required | dev workstation, git, 1 KiB budget | passed | `world/fs/changes` `TestHunksPastTheBudgetLeaveFilesUncompared` |
 | Lagging end's failed append reported and kept | Windows | local | required | dev workstation | passed | `world/fs/changes` `TestLaggingEndAppendFailureIsReportedAndKept` |
 | Repeating agent reminded then stopped | any | local | required | in-process, `testkit/model` | passed | `agent/driver` `TestRepeatGuard*` |
 | Task list fold survives reopen | Windows | local | required | modernc SQLite on a temp home | passed | `tools/items/todo` `TestTodoListFoldsRefusesAndSurvivesReopen` |
@@ -55,11 +58,14 @@ Records in `docs/stories/harness-DSH-M1/evidence/runs/`. The vet gate's own anal
 
 ## Package checks
 
-Run from the worktree root with go1.27.4 on Windows, on the tree of the next commit after `03730dbc`:
+Run from the worktree root with go1.27.4 on Windows, on the tree of iteration 11 (after the `dd168a51` base merge):
 
 | Command | Result |
 | --- | --- |
 | `go -C src/harness build ./...` | passed |
+| `go -C src/harness test -race ./internal/world/fs/changes ./internal/agent/driver` (iteration 11) | passed |
+| `go -C src/harness test ./internal/world/fs/... ./internal/agent/driver ./internal/boot/catalog ./internal/storage/...` (iteration 11) | passed |
+| `go vet -vettool=<harness-gate>` (`HARNESS_GATE_VETTOOL=1`; tags none, `replay,scenario,bench`, `e2e`) on `world/fs/changes`, `agent/driver` (iteration 11) | passed |
 | `go -C src/harness test ./internal/tools/... ./internal/agent/driver ./internal/world/fs/... ./internal/world/deliver/... ./internal/boot/catalog ./internal/ui/toolcard` | passed |
 | `go -C src/harness test -race ./internal/world/fs/changes ./internal/world/fs/tools ./internal/agent/driver ./internal/world/deliver/present ./internal/tools/core ./internal/tools/items/todo` | passed |
 | `go -C src/harness test ./internal/boot/profile` | failed: `TestBuiltinProfilesCompose` (`ui.menu` provides `ui.menu.registry` undeclared; base, #440) |

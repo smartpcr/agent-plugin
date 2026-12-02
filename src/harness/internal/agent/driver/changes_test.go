@@ -76,7 +76,7 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 	r.idle()
 	waitFor(t, recorded, 1)
 	ps := recordedChanges(r)
-	want := []changes.File{{Path: "made.txt", Status: "A"}}
+	want := []changes.File{{Path: "made.txt", Status: "A", Added: 1}}
 	if len(ps) != 1 || ps[0].Turn != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
 		t.Fatalf("workspace/changes %+v, want turn 1 git %+v", ps, want)
 	}
@@ -143,7 +143,7 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 		}
 		got[p.Turn] = p.Files
 	}
-	want := map[int][]changes.File{1: {{Path: "a.txt", Status: "A"}}, 2: {{Path: "b.txt", Status: "A"}}}
+	want := map[int][]changes.File{1: {{Path: "a.txt", Status: "A", Added: 1}}, 2: {{Path: "b.txt", Status: "A", Added: 1}}}
 	if len(ps) != 2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("workspace/changes %+v, want turn 1 [a.txt A] and turn 2 [b.txt A]", ps)
 	}

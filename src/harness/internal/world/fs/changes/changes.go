@@ -25,11 +25,15 @@
 //
 // A captured copy stands for a path's turn-start state only where an ignore
 // rule hid the path from the start snapshot; elsewhere the snapshot is
-// authoritative. Without Git, a manifest of the working directory (paths,
-// types, sizes, modification times) is taken at both ends instead, and the
-// event's coverage is manifest.
+// authoritative. A manifest of the working directory (paths, types, sizes,
+// modification times) is taken at turn start as well: without Git, or when any
+// git step of the turn fails, the end manifest is compared with it instead,
+// the event's coverage is manifest and its reason is the git failure.
 //
-// Not yet built (iter-notes): line counts and hunks in a blob.
+// With Git, each listed file carries its added and deleted line counts, and
+// the turn's patch (the hunks, at most TurnDiffBytes; past it file by file in
+// path order, the files beyond flagged uncompared) is stored as one data
+// object of the blob store before the event that cites it is appended.
 package changes
 
 import (
@@ -42,6 +46,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +56,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -58,9 +65,15 @@ import (
 
 // File is one changed path, relative to the working directory with forward
 // slashes; Status is Git's: A added, M modified, D deleted, T type changed.
+// Added and Deleted count its lines (git coverage only); Binary says git
+// counted none, and Uncompared that the turn's hunks blob leaves it out.
 type File struct {
-	Path   string `json:"path"`
-	Status string `json:"status"`
+	Path       string `json:"path"`
+	Status     string `json:"status"`
+	Added      int    `json:"added,omitempty"`
+	Deleted    int    `json:"deleted,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`
+	Uncompared bool   `json:"uncompared,omitempty"`
 }
 
 // Coverage says how the event's list was taken.
@@ -76,8 +89,30 @@ type Payload struct {
 	Dir      string `json:"dir"`
 	Files    []File `json:"files"`
 	Coverage string `json:"coverage"`
-	// Reason says why Coverage is none.
+	// Reason says why Coverage is not git: Git is missing or failed (manifest),
+	// or no list could be taken (none).
 	Reason string `json:"reason,omitempty"`
+	// Hunks is the blob reference ("data:<digest>") of the turn's patch, in
+	// git's unified format, HunksBytes its length; HunksReason says why it is
+	// absent or partial.
+	Hunks       string `json:"hunks,omitempty"`
+	HunksBytes  int64  `json:"hunksBytes,omitempty"`
+	HunksReason string `json:"hunksReason,omitempty"`
+}
+
+// HunksRef is the stored object of p's hunks, to open from the blob store.
+func (p Payload) HunksRef() (blob.Ref, bool) {
+	kind, digest, _ := strings.Cut(p.Hunks, ":")
+	ref := blob.Ref{Kind: blob.Kind(kind), Digest: digest, Size: p.HunksBytes}
+	return ref, p.Hunks != "" && ref.Valid()
+}
+
+// BlobRefs cites the hunks object, so retention keeps it while the event does.
+func (p Payload) BlobRefs() []string {
+	if p.Hunks == "" {
+		return nil
+	}
+	return []string{p.Hunks}
 }
 
 // ChangesType is the durable, log-only event of a turn's changed files.
@@ -86,8 +121,14 @@ var ChangesType = event.MustDefine(event.Default(), event.Spec[Payload]{Name: "w
 		if p.Turn < 1 || !slices.Contains([]string{CoverageGit, CoverageManifest, CoverageNone}, p.Coverage) || (p.Coverage != CoverageNone && p.Dir == "") {
 			return fmt.Errorf("workspace/changes: turn and a coverage of git, manifest or none (git and manifest with its dir) are required")
 		}
+		if ref, ok := p.HunksRef(); p.Hunks != "" && (!ok || ref.Kind != blob.KindData || p.Coverage != CoverageGit) {
+			return fmt.Errorf("workspace/changes: hunks %q must be a data object of a git-covered turn", p.Hunks)
+		}
 		return nil
 	}})
+
+// TurnDiffBytes bounds one turn's patch (changes.Config turnDiffBytes).
+const TurnDiffBytes = 64 << 20
 
 // HelperKind is the helper kind git starts under (sandbox.HelperRequest).
 const HelperKind = "git"
@@ -115,16 +156,22 @@ func LookupGit() (Git, error) {
 
 // run runs git in the private repository of scratch over the work tree dir.
 func (g Git) run(ctx context.Context, scratch, dir string, args ...string) ([]byte, error) {
-	return g.start(ctx, scratch, dir, []string{
+	return g.start(ctx, 0, scratch, dir, private(scratch, dir), args)
+}
+
+// private is the environment of the private repository of scratch over the
+// work tree dir.
+func private(scratch, dir string) []string {
+	return []string{
 		"GIT_DIR=" + filepath.Join(scratch, "git"),
 		"GIT_WORK_TREE=" + dir,
 		"GIT_INDEX_FILE=" + filepath.Join(scratch, "index"),
-	}, args)
+	}
 }
 
 // start runs one git command in dir with the isolating environment plus
-// extra.
-func (g Git) start(ctx context.Context, scratch, dir string, extra, args []string) ([]byte, error) {
+// extra, its output bounded by max bytes (zero is 16 MiB).
+func (g Git) start(ctx context.Context, max int, scratch, dir string, extra, args []string) ([]byte, error) {
 	if g.Plan == nil {
 		return nil, errors.New("git has no sandbox plan; it is never started as a trusted child")
 	}
@@ -145,8 +192,11 @@ func (g Git) start(ctx context.Context, scratch, dir string, extra, args []strin
 	if err != nil {
 		return nil, fmt.Errorf("git %s: no sandbox plan: %w", args[0], err)
 	}
+	if max <= 0 {
+		max = 16 << 20
+	}
 	res, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: l},
-		subprocess.RunOptions{Timeout: g.Timeout, MaxOutput: 16 << 20})
+		subprocess.RunOptions{Timeout: g.Timeout, MaxOutput: max})
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +261,7 @@ func (g Git) snapshot(ctx context.Context, scratch, dir string, force []string) 
 // timeout, too much output, an unreadable index) fails the snapshot, so the
 // turn is recorded with coverage none rather than a partial git list.
 func (g Git) addTracked(ctx context.Context, scratch, dir string, force []string) error {
-	out, err := g.start(ctx, scratch, dir, nil, []string{"ls-files", "-z", "--cached"})
+	out, err := g.start(ctx, 0, scratch, dir, nil, []string{"ls-files", "-z", "--cached"})
 	if notARepository(err) {
 		out, err = nil, nil
 	}
@@ -257,7 +307,7 @@ type captured struct {
 // shell may have changed mid-turn, whatever the ignore rules are by now.
 func (g Git) amend(ctx context.Context, scratch, dir, start string, caps map[string]captured, ignored []string) (string, error) {
 	env := []string{"GIT_DIR=" + filepath.Join(scratch, "git"), "GIT_WORK_TREE=" + dir, "GIT_INDEX_FILE=" + filepath.Join(scratch, "amend")}
-	run := func(args ...string) ([]byte, error) { return g.start(ctx, scratch, dir, env, args) }
+	run := func(args ...string) ([]byte, error) { return g.start(ctx, 0, scratch, dir, env, args) }
 	paths := slices.DeleteFunc(slices.Sorted(maps.Keys(caps)), func(p string) bool { return !hidden(p, ignored) })
 	if len(paths) == 0 {
 		return start, nil
@@ -344,6 +394,46 @@ func (g Git) Diff(ctx context.Context, scratch, dir, a, b string) ([]File, error
 	return files, nil
 }
 
+// numstat sets the added and deleted line counts of files between trees a and
+// b; a file git counts no lines of is Binary.
+func (g Git) numstat(ctx context.Context, scratch, dir, a, b string, files []File) error {
+	out, err := g.run(ctx, scratch, dir, "diff-tree", "-r", "-z", "--no-renames", "--numstat", a, b)
+	if err != nil {
+		return err
+	}
+	at := map[string]int{}
+	for i, f := range files {
+		at[f.Path] = i
+	}
+	for _, rec := range bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0}) {
+		parts := strings.SplitN(string(rec), "\t", 3)
+		i, ok := 0, len(parts) == 3
+		if ok {
+			i, ok = at[parts[2]]
+		}
+		if !ok {
+			continue
+		}
+		if parts[0] == "-" {
+			files[i].Binary = true
+			continue
+		}
+		files[i].Added, _ = strconv.Atoi(parts[0])
+		files[i].Deleted, _ = strconv.Atoi(parts[1])
+	}
+	return nil
+}
+
+// patch is the unified diff of trees a and b, of paths only when any are
+// given, failing with subprocess/output-limit past max bytes.
+func (g Git) patch(ctx context.Context, max int, scratch, dir, a, b string, paths ...string) ([]byte, error) {
+	args := []string{"diff-tree", "-r", "-p", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", a, b}
+	if len(paths) > 0 {
+		args = append(append(args, "--"), paths...)
+	}
+	return g.start(ctx, max, scratch, dir, private(scratch, dir), args)
+}
+
 // Recorder keeps each session's open turn: its directory, scratch and start
 // tree. A turn is ended once, by whoever claims it first: the committed
 // turn/end, or the session's next turn, which ends the previous one itself
@@ -352,8 +442,12 @@ func (g Git) Diff(ctx context.Context, scratch, dir, a, b string) ([]File, error
 type Recorder struct {
 	Git Git
 	// GitErr, when set, is why there is no Git: every turn is then recorded
-	// with coverage none and the reason.
+	// from a manifest, with the reason.
 	GitErr error
+	// Blobs stores each git turn's hunks; without it no hunks are kept.
+	Blobs *blob.Store
+	// DiffBytes bounds a turn's hunks; zero is TurnDiffBytes.
+	DiffBytes int
 	// Resolver issues each git start's helper policy and Sandbox plans it.
 	Resolver sandbox.Resolver
 	Sandbox  sandbox.Service
@@ -373,10 +467,14 @@ type turn struct {
 	dir, scratch string
 	start        string
 	startErr     error
+	// gitErr is why the start snapshot was not taken (start is then empty).
+	gitErr error
 	// ignored is what an ignore rule hid from the start snapshot (ignoredAt).
 	ignored []string
-	// manifest, without Git, stands in for the start snapshot.
-	manifest Manifest
+	// manifest is the turn-start baseline any git failure falls back to;
+	// manifestErr is why there is none.
+	manifest    Manifest
+	manifestErr error
 	// claimed is set under mu by the one ender; done closes once it finished.
 	claimed bool
 	done    chan struct{}
@@ -394,7 +492,7 @@ type turn struct {
 func (r *Recorder) capture(id session.ID, display string) {
 	r.mu.Lock()
 	t := r.open[id]
-	if t == nil || t.claimed || t.startErr != nil || t.manifest != nil {
+	if t == nil || t.claimed || t.start == "" {
 		r.mu.Unlock()
 		return
 	}
@@ -523,15 +621,20 @@ claim:
 	if c, err := filepath.EvalSymlinks(dir); err == nil {
 		t.canon = c
 	}
-	if t.startErr == nil && r.GitErr != nil {
-		if t.manifest, t.startErr = manifestOf(dir); t.startErr != nil {
-			t.startErr = fmt.Errorf("%w; %w", r.GitErr, t.startErr)
-		}
-	} else if t.startErr == nil {
-		if t.scratch, t.startErr = os.MkdirTemp("", "dsh-changes-"); t.startErr == nil {
-			if t.start, t.startErr = g.Snapshot(ctx, t.scratch, dir); t.startErr == nil {
-				t.ignored, t.startErr = g.ignoredAt(ctx, t.scratch, dir)
+	if t.startErr == nil {
+		t.manifest, t.manifestErr = manifestOf(dir)
+		if t.gitErr = r.GitErr; t.gitErr == nil {
+			if t.scratch, t.gitErr = os.MkdirTemp("", "dsh-changes-"); t.gitErr == nil {
+				if t.start, t.gitErr = g.Snapshot(ctx, t.scratch, dir); t.gitErr == nil {
+					t.ignored, t.gitErr = g.ignoredAt(ctx, t.scratch, dir)
+				}
 			}
+			if t.gitErr != nil {
+				t.start = ""
+			}
+		}
+		if t.gitErr != nil && t.manifestErr != nil {
+			t.startErr = fmt.Errorf("%w; %w", t.gitErr, t.manifestErr)
 		}
 	}
 	r.mu.Lock()
@@ -591,22 +694,24 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 	t.capMu.Lock()
 	defer t.capMu.Unlock()
 	err := t.startErr
-	if err == nil && t.manifest != nil {
-		var end Manifest
-		if end, err = manifestOf(t.dir); err == nil {
-			p.Files, p.Coverage = diffManifests(t.manifest, end), CoverageManifest
+	if err == nil {
+		gitErr := t.gitErr
+		if gitErr == nil {
+			gitErr = t.capErr
 		}
-	} else if err == nil {
-		err = t.capErr
-	}
-	if err == nil && t.manifest == nil {
-		start, end := t.start, ""
-		if len(t.caps) > 0 {
-			start, err = t.git.amend(ctx, t.scratch, t.dir, start, t.caps, t.ignored)
+		if gitErr == nil {
+			gitErr = r.fromGit(ctx, t, &p)
 		}
-		if err == nil {
-			if end, err = t.git.snapshot(ctx, t.scratch, t.dir, slices.Sorted(maps.Keys(t.caps))); err == nil {
-				p.Files, err = t.git.Diff(ctx, t.scratch, t.dir, start, end)
+		if gitErr != nil {
+			p.Coverage, p.Reason, p.Hunks, p.HunksBytes, p.HunksReason = CoverageManifest, gitErr.Error(), "", 0, ""
+			var end Manifest
+			if err = t.manifestErr; err == nil {
+				end, err = manifestOf(t.dir)
+			}
+			if err != nil {
+				err = fmt.Errorf("%w; %w", gitErr, err)
+			} else {
+				p.Files = diffManifests(t.manifest, end)
 			}
 		}
 	}
@@ -632,6 +737,75 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 			return fmt.Errorf("turn %d summary kept for the next turn: %w", q.Turn, err)
 		}
 	}
+	return nil
+}
+
+// fromGit lists t's changes from its git snapshots into p, with line counts and
+// the hunks blob; an error leaves the turn to the manifest.
+func (r *Recorder) fromGit(ctx context.Context, t *turn, p *Payload) error {
+	start, end := t.start, ""
+	var err error
+	if len(t.caps) > 0 {
+		if start, err = t.git.amend(ctx, t.scratch, t.dir, start, t.caps, t.ignored); err != nil {
+			return err
+		}
+	}
+	if end, err = t.git.snapshot(ctx, t.scratch, t.dir, slices.Sorted(maps.Keys(t.caps))); err != nil {
+		return err
+	}
+	if p.Files, err = t.git.Diff(ctx, t.scratch, t.dir, start, end); err != nil {
+		return err
+	}
+	if len(p.Files) == 0 {
+		return nil
+	}
+	if err = t.git.numstat(ctx, t.scratch, t.dir, start, end, p.Files); err != nil {
+		return err
+	}
+	if r.Blobs == nil {
+		p.HunksReason = "no blob store is mounted; the files are listed without hunks"
+		return nil
+	}
+	budget := r.DiffBytes
+	if budget <= 0 {
+		budget = TurnDiffBytes
+	}
+	out, err := t.git.patch(ctx, budget, t.scratch, t.dir, start, end)
+	if herr.Kind(err) == subprocess.ReasonOutputLimit {
+		out, err = nil, nil
+		p.HunksReason = fmt.Sprintf("the turn's hunks pass %d bytes; the files beyond are listed without them", budget)
+		for i := range p.Files {
+			left := budget - len(out)
+			if left <= 0 {
+				p.Files[i].Uncompared = true
+				continue
+			}
+			one, perr := t.git.patch(ctx, left, t.scratch, t.dir, start, end, p.Files[i].Path)
+			switch {
+			case herr.Kind(perr) == subprocess.ReasonOutputLimit:
+				p.Files[i].Uncompared = true
+			case perr != nil:
+				return perr
+			default:
+				out = append(out, one...)
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	ref, err := r.Blobs.Put(ctx, blob.KindData, bytes.NewReader(out), int64(budget))
+	if err != nil {
+		for i := range p.Files {
+			p.Files[i].Uncompared = true
+		}
+		p.HunksReason = "the hunks were not stored: " + err.Error()
+		return nil
+	}
+	p.Hunks, p.HunksBytes = ref.String(), ref.Size
 	return nil
 }
 
