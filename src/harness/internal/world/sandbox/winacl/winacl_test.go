@@ -239,6 +239,7 @@ func TestCrashBetweenJournalAndGrantIsCleanedUp(t *testing.T) {
 	// The goroutine stands for a process; once it ends, its holder is dead.
 	winacl.SetAlive(j, func(int) bool { return false })
 	done := make(chan struct{})
+	t.Cleanup(func() { <-done })
 	go func() {
 		defer close(done)
 		_, _ = j.Apply(bg, []winacl.Root{{Path: dir, Owner: winacl.OwnerScratch}})
@@ -429,13 +430,18 @@ func TestGrantReadsTheOriginalUnderTheJournal(t *testing.T) {
 				}
 			}})
 			winacl.SetAlive(cleaner, func(int) bool { return false })
+			// started counts the racing cleanups begun; each closes done.
+			var started sync.WaitGroup
+			t.Cleanup(started.Wait)
 			clean := func() {
+				defer started.Done()
 				defer close(done)
 				if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Undone) != 1 {
 					t.Errorf("the racing cleanup = %+v, %v", rep, err)
 				}
 			}
 			if paused {
+				started.Add(1)
 				go clean()
 				<-claimed
 			}
@@ -457,6 +463,7 @@ func TestGrantReadsTheOriginalUnderTheJournal(t *testing.T) {
 					if paused {
 						close(release)
 					} else {
+						started.Add(1)
 						go clean()
 					}
 					<-done
@@ -474,6 +481,7 @@ func TestGrantReadsTheOriginalUnderTheJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !paused && reads == 0 {
+				started.Add(1)
 				go clean()
 			}
 			<-done
