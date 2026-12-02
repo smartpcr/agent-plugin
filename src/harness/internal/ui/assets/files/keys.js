@@ -125,13 +125,19 @@
       return e ? { ok: false, reason: e } : { ok: true };
     },
     // reset drops this device's override of id, or every override with no id.
+    // It refuses (clash, owner) while another command of the scope holds id's
+    // default here, so a reset never leaves one chord on two commands.
     reset: function (id) {
       var rec = device();
       if (!rec && id) return { ok: false, reason: 'unreadable' };
       if (!rec || !id) rec = { v: 1, bindings: {} };
       else {
         var c = find(host(), id);
-        if (c) delete rec.bindings[c.scope + ' ' + id];
+        if (c) {
+          var owner = c.chord && bound(table(), c.scope, c.chord);
+          if (owner && owner !== id) return { ok: false, reason: 'clash', owner: owner };
+          delete rec.bindings[c.scope + ' ' + id];
+        }
       }
       var e = save(rec);
       return e ? { ok: false, reason: e } : { ok: true };
@@ -174,6 +180,103 @@
     el.click();
     return true;
   }
+
+  // The keymap page's device controls (#keymap, DH-D-UIKIT-8): each row shows
+  // this device's override, Record takes the next chord typed (Escape cancels)
+  // and sets it here, Reset restores the default here, and a refusal (a clash
+  // names the command holding the chord) is said in the row's note. With an
+  // unreadable record only "reset this device's shortcuts" is offered.
+  var recording = null;
+
+  function page() {
+    return document.getElementById('keymap');
+  }
+
+  function label(name) {
+    var p = page();
+    return (p && p.getAttribute('data-label-' + name)) || '';
+  }
+
+  function row(id) {
+    var p = page();
+    return p && p.querySelector('[data-command-row="' + id.replace(/["\\]/g, '') + '"]');
+  }
+
+  function paint() {
+    var p = page();
+    if (!p) return;
+    var editable = device() !== null;
+    p.querySelectorAll('[data-keys-unreadable]').forEach(function (el) { el.hidden = editable; });
+    window.dshKeys.list().forEach(function (c) {
+      var r = row(c.id);
+      if (!r) return;
+      var d = r.querySelector('[data-keys-device]');
+      var rec = r.querySelector('[data-keys-record]');
+      var rs = r.querySelector('[data-keys-reset]');
+      if (d) {
+        d.hidden = !c.device;
+        d.textContent = c.device ? label('device') + (c.chord || label('unbound')) : '';
+      }
+      if (rec) rec.hidden = !editable;
+      if (rs) rs.hidden = !editable || !c.device;
+    });
+  }
+
+  function say(r, res) {
+    var n = r && r.querySelector('[data-keys-note]');
+    if (!n) return;
+    if (res.ok) n.textContent = '';
+    else if (res.reason === 'clash') {
+      var o = row(res.owner);
+      var l = o && o.querySelector('label');
+      n.textContent = label('clash') + (l ? l.textContent : res.owner);
+    } else n.textContent = label(res.reason) || res.reason;
+  }
+
+  function stop() {
+    if (!recording) return;
+    recording.textContent = recording.getAttribute('data-idle');
+    recording.removeAttribute('aria-pressed');
+    recording = null;
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target instanceof Element ? e.target.closest('[data-keys-record],[data-keys-reset],[data-keys-reset-all]') : null;
+    if (!t || !page() || !page().contains(t)) return;
+    stop();
+    if (t.hasAttribute('data-keys-record')) {
+      recording = t;
+      t.setAttribute('data-idle', t.textContent);
+      t.setAttribute('aria-pressed', 'true');
+      t.textContent = label('recording');
+      return;
+    }
+    var all = t.hasAttribute('data-keys-reset-all');
+    var res = all ? window.dshKeys.reset() : window.dshKeys.reset(t.getAttribute('data-keys-reset'));
+    paint();
+    say(all ? null : t.closest('[data-command-row]'), res);
+  });
+
+  // While recording, the chord typed is the new binding, not a command.
+  window.addEventListener('keydown', function (e) {
+    if (!recording || e.isComposing) return;
+    var chord = chordOf(e);
+    if (!chord) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var b = recording;
+    stop();
+    if (chord === 'Escape') return;
+    var res = window.dshKeys.set(b.getAttribute('data-keys-record'), chord);
+    paint();
+    say(b.closest('[data-command-row]'), res);
+    b.focus();
+  }, true);
+
+  window.addEventListener('storage', function (e) { if (e.key === STORE) paint(); });
+  document.addEventListener('htmx:afterSettle', paint);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paint);
+  else paint();
 
   document.addEventListener('keydown', function (e) {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;

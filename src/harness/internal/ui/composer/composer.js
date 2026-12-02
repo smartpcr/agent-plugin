@@ -142,13 +142,21 @@ export default class Composer extends HTMLElement {
     this.uploading = busy;
     const send = this.form && this.form.querySelector('#composer-send');
     if (send) send.disabled = busy;
-    // Each upload listed itself on the draft at a new revision: take it, after
-    // a save in flight, so the next save and Send go over it.
+    // Each upload listed itself on the draft at a new revision: take it so the
+    // next save and Send go over it. A read and a save never overlap: this one
+    // waits for the sync and save before it, and save waits for it, so a late
+    // answer never puts back a revision a later save moved past.
     if (!busy && this.form) {
-      this.syncing = (async () => {
-        if (this.saving) await this.saving.catch(() => {});
+      const prev = this.syncing;
+      const p = (async () => {
+        if (prev) await prev.catch(() => {});
+        while (this.saving) await this.saving.catch(() => {});
         await this.refresh();
-      })().finally(() => { this.syncing = null; });
+      })().finally(() => {
+        if (this.syncing === p) this.syncing = null;
+        if (this.dirty && !this.saving) this.changed(SAVE_DELAY);
+      });
+      this.syncing = p;
     }
   }
 
@@ -173,7 +181,8 @@ export default class Composer extends HTMLElement {
   async save(leaving) {
     clearTimeout(this.timer);
     if (!this.dirty || !this.form) return;
-    if (this.saving) {
+    if (this.saving || this.syncing) {
+      // Saved once the one out ends (an unsent edit is kept in this browser).
       if (!leaving) this.changed(SAVE_DELAY);
       return;
     }
@@ -240,7 +249,7 @@ export default class Composer extends HTMLElement {
 
   // refresh reads the host's draft revision and request id from composer.view.
   async refresh() {
-    const r = await fetch(this.form.dataset.view, { credentials: 'same-origin' });
+    const r = await fetch(this.form.dataset.view, { credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok) throw new Error('composer view: ' + r.status);
     const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
     const g = doc.querySelector('form.composer-form');

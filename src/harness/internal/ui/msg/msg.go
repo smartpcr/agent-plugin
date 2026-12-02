@@ -338,12 +338,21 @@ const (
 	KeysInvalid      Key = "keys.invalid"
 	KeysUnknown      Key = "keys.unknown"
 
-	KeyhelpTitle   Key = "keyhelp.title"
-	KeyhelpCommand Key = "keyhelp.command"
-	KeyhelpKeys    Key = "keyhelp.keys"
-	KeyhelpUnbound Key = "keyhelp.unbound"
-	KeyhelpChord   Key = "keyhelp.chord"
-	KeyhelpSave    Key = "keyhelp.save"
+	KeyhelpTitle      Key = "keyhelp.title"
+	KeyhelpCommand    Key = "keyhelp.command"
+	KeyhelpKeys       Key = "keyhelp.keys"
+	KeyhelpUnbound    Key = "keyhelp.unbound"
+	KeyhelpChord      Key = "keyhelp.chord"
+	KeyhelpSave       Key = "keyhelp.save"
+	KeyhelpDevice     Key = "keyhelp.device"
+	KeyhelpRecord     Key = "keyhelp.record"
+	KeyhelpRecording  Key = "keyhelp.recording"
+	KeyhelpReset      Key = "keyhelp.reset"
+	KeyhelpResetAll   Key = "keyhelp.resetall"
+	KeyhelpClash      Key = "keyhelp.clash"
+	KeyhelpInvalid    Key = "keyhelp.invalid"
+	KeyhelpUnreadable Key = "keyhelp.unreadable"
+	KeyhelpUnstored   Key = "keyhelp.unstored"
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
@@ -478,6 +487,7 @@ var keys = []Key{
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
+	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

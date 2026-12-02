@@ -36,6 +36,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/composer the component under test: its island, form, routes and draft store are mounted in the browser
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/keyhelp serves the keymap page whose device controls rebind the composer's chords in the browser
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/keys the keymap registry and preference the composer's newline and submit chords are read from
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/prefs defines the in-memory preference store the keymap preference is read from
@@ -75,6 +77,11 @@ type rig struct {
 	// answers its chip once release is closed.
 	uploaded chan string
 	release  chan struct{}
+	// slowView holds the answer to the next read of composer.view, made at
+	// once, until viewGo is closed; viewHeld is closed once it is held.
+	slowView atomic.Bool
+	viewHeld chan struct{}
+	viewGo   chan struct{}
 }
 
 // slowFor bounds a slow save's wait for its page to leave: the 2 s the save
@@ -213,7 +220,7 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 		if _, err := routes.Handle(ctx, composer.Routes(store, nil, s, t.Logf)...); err != nil {
 			return err
 		}
-		_, err := routes.Handle(ctx, page)
+		_, err := routes.Handle(ctx, page, keyhelp.KeymapRoute(reg))
 		return err
 	})
 	if err != nil || f.Wait() != nil {
@@ -223,7 +230,8 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 		t.Fatal(err, af.Wait())
 	}
 	routes.SetLayout(s.Render)
-	n := &rig{landed: make(chan struct{}), uploaded: make(chan string, 4), release: make(chan struct{})}
+	n := &rig{landed: make(chan struct{}), uploaded: make(chan string, 4), release: make(chan struct{}),
+		viewHeld: make(chan struct{}), viewGo: make(chan struct{})}
 	close(n.landed)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/sessions/s1/draft" {
@@ -238,6 +246,23 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 				close(n.held())
 				return
 			}
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/sessions/s1/composer" && n.slowView.CompareAndSwap(true, false) {
+			// Read now, answered late: the answer is the revision as it was.
+			rec := httptest.NewRecorder()
+			routes.ServeHTTP(rec, r)
+			close(n.viewHeld)
+			select {
+			case <-n.viewGo:
+			case <-r.Context().Done():
+				return
+			}
+			for k, v := range rec.Header() {
+				w.Header()[k] = v
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/sessions/s1" {
 			n.leave()
@@ -549,23 +574,98 @@ func TestComposerUploadsPastedAndDroppedFiles(t *testing.T) {
 	}
 }
 
-// Shortcuts rebound on this device (DH-D-UICORE-6, DH-D-UIKIT-8) in a real
-// Chromium: keys.js lists the host's table, refuses a chord another command of
-// the scope holds, keeps a free one across a reload (the default then does
-// nothing), restores the default on reset, and leaves an unreadable record as
-// it is with the defaults applied and editing refused.
+// An upload's revision read that answers late (DH-D-UICORE-8): an edit typed
+// while it is out is saved after it, never before, so the late answer cannot
+// put back a revision that save moved past; the stored text and Send carry
+// the latest revision and the host clears what was sent.
+func TestUploadRevisionReadThatAnswersLate(t *testing.T) {
+	store := composer.NewMemory()
+	srv, n := composerPage(t, store)
+	close(n.release)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	eval := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	if !within(t, 15*time.Second, func() bool {
+		return eval(`!!(customElements.get('dsh-upload') && document.querySelector('dsh-upload').wired)`)
+	}) {
+		t.Fatal("<dsh-upload> was not loaded")
+	}
+	n.slowView.Store(true)
+	if !eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['hi'], 'a.txt', { type: 'text/plain' })); return !document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); })()`) {
+		t.Fatal("the drop of a file was not taken")
+	}
+	select {
+	case <-n.viewHeld:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the upload's revision read never reached the host")
+	}
+	if err := b.SendKeys("#composer-text", "late edit"); err != nil {
+		t.Fatal(err)
+	}
+	bg := context.Background()
+	stored := func() bool {
+		d, err := store.Get(bg, access.OwnerPrincipal(), "s1")
+		return err == nil && d.Text == "late edit"
+	}
+	// Room for a save racing the held read to land (it must not).
+	within(t, 4*time.Second, stored)
+	close(n.viewGo)
+	if !within(t, 15*time.Second, stored) {
+		t.Fatal("the edit typed while the read was out was never saved")
+	}
+	d, err := store.Get(bg, access.OwnerPrincipal(), "s1")
+	if err != nil || len(d.Attachments) != 1 {
+		t.Fatalf("stored draft %+v, %v; want the text and one attachment", d, err)
+	}
+	want := strconv.FormatUint(d.Rev, 10)
+	if !within(t, 15*time.Second, func() bool {
+		return eval(`document.querySelector('#composer-form').elements.rev.value === '` + want + `'`)
+	}) {
+		t.Fatalf("the composer did not keep the stored revision %s", want)
+	}
+	if s, err := b.Text(".composer-strip"); err == nil && s != "" {
+		t.Fatalf("the late read shows %q, want no conflict", s)
+	}
+	if err := b.SendKeys("#composer-text", "\r"); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 })
+	got := n.sent()
+	if len(got) != 1 || got[0].Get("text") != "late edit" || got[0].Get("rev") != want {
+		t.Fatalf("sent %v, want the text at revision %s", got, want)
+	}
+	if cleared, err := store.Clear(bg, access.OwnerPrincipal(), "s1", got[0].Get("requestId"), d.Rev); err != nil || !cleared {
+		t.Fatalf("clearing the sent draft: %v, %v", cleared, err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Shortcuts rebound on this device through the keymap page's own controls
+// (DH-D-UIKIT-8, DH-E-UIKIT-4) in a real Chromium: Record takes the keys typed;
+// a chord another command of the scope holds is refused with that command
+// named beside the row, a free one is shown as this device's and kept across a
+// reload, and the composer then sends on it and not on the default. Reset is
+// refused while another command holds the default here, then restores it. An
+// unreadable record is left as it is, editing is withdrawn and only "reset this
+// device's shortcuts" is offered.
 func TestDeviceShortcutOverrides(t *testing.T) {
 	srv, n := composerPage(t, composer.NewMemory())
 	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
-	open := func() {
-		t.Helper()
-		if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
-			t.Fatal(err)
-		}
-	}
+	row := func(id string) string { return "#keymap-" + strings.NewReplacer(".", "-", " ", "-").Replace(id) }
+	send, newline := row("composer.send"), row(composer.CommandNewline)
 	run := func(js string) string {
 		t.Helper()
 		v, err := scenario.Eval[string](b, js)
@@ -574,50 +674,128 @@ func TestDeviceShortcutOverrides(t *testing.T) {
 		}
 		return v
 	}
-	// press dispatches chord on the message and reports whether a send followed.
+	is := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	keymap := func() {
+		t.Helper()
+		if err := b.Navigate(srv.URL + keyhelp.KeymapRoutePattern); err != nil {
+			t.Fatal(err)
+		}
+		if !within(t, 15*time.Second, func() bool { return is(`!!document.getElementById('keymap')`) && is(`document.readyState === 'complete'`) }) {
+			t.Fatal("the keymap page did not load")
+		}
+	}
+	shown := func(sel string) bool { return is(`!document.querySelector('` + sel + `').hidden`) }
+	label := func(name string) string { return run(`document.getElementById('keymap').getAttribute('data-label-` + name + `')`) }
+	note := func(r string) string { return run(`document.querySelector('` + r + `-note').textContent`) }
+	// record clicks the row's Record and types chord, as a person does.
+	record := func(r, chord string) string {
+		t.Helper()
+		if err := b.Click(r + "-record"); err != nil {
+			t.Fatal(err)
+		}
+		if !within(t, 5*time.Second, func() bool { return is(`document.querySelector('` + r + `-record').getAttribute('aria-pressed') === 'true'`) }) {
+			t.Fatalf("%s Record did not start recording", r)
+		}
+		if err := b.PressChord(chord); err != nil {
+			t.Fatal(err)
+		}
+		if !within(t, 5*time.Second, func() bool { return !is(`document.querySelector('` + r + `-record').hasAttribute('aria-pressed')`) }) {
+			t.Fatalf("%s took no chord from %s", r, chord)
+		}
+		return note(r)
+	}
+	// press types chord in the message and reports whether a send followed.
 	press := func(chord string) bool {
 		t.Helper()
+		if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Click("#composer-text"); err != nil {
+			t.Fatal(err)
+		}
 		before := len(n.sent())
-		run(`(() => { document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', Object.assign(` + chord + `, { bubbles: true, cancelable: true }))); return ''; })()`)
+		if err := b.PressChord(chord); err != nil {
+			t.Fatal(err)
+		}
 		sent := within(t, 3*time.Second, func() bool { return len(n.sent()) > before })
 		if sent {
-			open()
+			if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return sent
 	}
-	send := `JSON.stringify(window.dshKeys.list().find((c) => c.id === 'composer.send'))`
-	open()
-	if got := run(send); got != `{"id":"composer.send","scope":"composer","chord":"Ctrl+Enter","default":"Ctrl+Enter","device":false,"editable":true}` {
-		t.Fatalf("list: composer.send is %s", got)
+
+	keymap()
+	if !shown(send+"-record") || shown(send+"-reset") || shown(send+"-device") || shown("#keymap-unreadable") {
+		t.Fatal("with no device record the rows offer Record only")
 	}
-	if got := run(`JSON.stringify(window.dshKeys.set('composer.send', 'Ctrl+J'))`); got != `{"ok":false,"reason":"clash","owner":"`+composer.CommandNewline+`"}` {
-		t.Fatalf("set to the line break's chord: %s, want a clash naming it", got)
+	nlLabel := run(`document.querySelector('` + newline + ` label').textContent`)
+	if got, want := record(send, "Ctrl+J"), label("clash")+nlLabel; got != want {
+		t.Fatalf("recording the line break's chord says %q, want %q", got, want)
 	}
-	if got := run(`JSON.stringify(window.dshKeys.set('composer.send', 'Alt+S'))`); got != `{"ok":true}` {
-		t.Fatalf("set to a free chord: %s", got)
+	if shown(send + "-device") {
+		t.Fatal("a refused chord was kept")
 	}
-	open()
-	if press(`{ key: 'Enter', ctrlKey: true }`) {
+	if got := record(send, "Alt+S"); got != "" {
+		t.Fatalf("recording a free chord says %q", got)
+	}
+	keymap()
+	if got, want := run(`document.querySelector('`+send+`-device').textContent`), label("device")+"Alt+S"; !shown(send+"-device") || got != want || !shown(send+"-reset") {
+		t.Fatalf("after a reload the row shows %q (reset shown %v), want %q", got, shown(send+"-reset"), want)
+	}
+	if press("Ctrl+Enter") {
 		t.Fatal("the default Ctrl+Enter still sends after this device rebound it")
 	}
-	if !press(`{ key: 's', altKey: true }`) {
-		t.Fatal("Alt+S, bound on this device, did not send after a reload")
+	if !press("Alt+S") {
+		t.Fatal("Alt+S, recorded on this device, does not send")
 	}
-	if got := run(`JSON.stringify(window.dshKeys.reset('composer.send'))`); got != `{"ok":true}` {
-		t.Fatalf("reset: %s", got)
+
+	// The default Ctrl+Enter is free here now: another command takes it, and
+	// Reset is refused while it holds it, naming it.
+	keymap()
+	if got := record(newline, "Ctrl+Enter"); got != "" {
+		t.Fatalf("recording the freed default says %q", got)
 	}
-	if !press(`{ key: 'Enter', ctrlKey: true }`) {
+	if err := b.Click(send + "-reset"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := note(send), label("clash")+nlLabel; got != want || !shown(send+"-device") {
+		t.Fatalf("Reset while the line break holds the default says %q, want %q with the override kept", got, want)
+	}
+	for _, r := range []string{newline, send} {
+		if err := b.Click(r + "-reset"); err != nil {
+			t.Fatal(err)
+		}
+		if note(r) != "" || shown(r+"-device") || shown(r+"-reset") {
+			t.Fatalf("%s Reset left %q", r, note(r))
+		}
+	}
+	if !press("Ctrl+Enter") {
 		t.Fatal("Ctrl+Enter does not send after the reset")
 	}
+
 	run(`(() => { localStorage.setItem('dsh.keys', '{not json'); return ''; })()`)
-	open()
-	if got := run(`JSON.stringify([window.dshKeys.list()[0].editable, window.dshKeys.set('composer.send', 'Alt+S'), localStorage.getItem('dsh.keys')])`); got != `[false,{"ok":false,"reason":"unreadable"},"{not json"]` {
-		t.Fatalf("with an unreadable record: %s, want editing refused and the bytes kept", got)
+	keymap()
+	if !shown("#keymap-unreadable") || shown(send+"-record") || run(`localStorage.getItem('dsh.keys')`) != "{not json" {
+		t.Fatal("an unreadable record is not said, editing is not withdrawn, or the record was rewritten")
 	}
-	if !press(`{ key: 'Enter', ctrlKey: true }`) {
+	if !press("Ctrl+Enter") {
 		t.Fatal("the default does not apply over an unreadable record")
 	}
-	run(`(() => { localStorage.removeItem('dsh.keys'); return ''; })()`)
+	keymap()
+	if err := b.Click("#keymap-reset-all"); err != nil {
+		t.Fatal(err)
+	}
+	if shown("#keymap-unreadable") || !shown(send+"-record") || is(`localStorage.getItem('dsh.keys') !== null`) {
+		t.Fatal("resetting this device's shortcuts did not restore editing")
+	}
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}
