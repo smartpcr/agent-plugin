@@ -974,6 +974,95 @@ func (s *husState) noTestOrAssertionRemoved() error {
 			left[a]--
 		}
 	}
+	return s.packageExpectationsKept()
+}
+
+// husExpectLits are the string literals passed (at any depth) to a call whose
+// name holds "await" or "contains" (tab.await, strings.Contains, containsAll...):
+// the fragments a test expects to see drawn.
+func husExpectLits(name, src string) (map[string]int, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var fn string
+		switch x := call.Fun.(type) {
+		case *ast.Ident:
+			fn = x.Name
+		case *ast.SelectorExpr:
+			fn = x.Sel.Name
+		}
+		if l := strings.ToLower(fn); !strings.Contains(l, "await") && !strings.Contains(l, "contains") {
+			return true
+		}
+		for _, a := range call.Args {
+			ast.Inspect(a, func(m ast.Node) bool {
+				if lit, ok := m.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					out[lit.Value]++
+				}
+				return true
+			})
+		}
+		return true
+	})
+	return out, nil
+}
+
+// packageExpectationsKept compares base with the stage head over every
+// non-scenario test file and testdata file of the stage's -race packages, not
+// only the stage commit's files: no expected fragment is dropped and no
+// golden/testdata file under them changes.
+func (s *husState) packageExpectationsKept() error {
+	root, err := htaRepoRoot()
+	if err != nil {
+		return err
+	}
+	args := []string{"diff", "--name-only", s.base, "HEAD", "--"}
+	for _, p := range husRacePkgs {
+		args = append(args, "src/harness/"+strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/..."))
+	}
+	out, code, err := htaGit(root, args...)
+	if err != nil || code != 0 {
+		return fmt.Errorf("git diff %s HEAD (exit %d, %v): %s", s.base, code, err, out)
+	}
+	for _, f := range strings.Fields(out) {
+		switch {
+		case strings.HasSuffix(f, "_scenario_test.go"):
+		case strings.HasSuffix(f, "_test.go"):
+			b, berr := husShow(s.base, f)
+			h, herr := husShow("HEAD", f)
+			if berr != nil || herr != nil {
+				continue // added or deleted: Test* removal is checked above
+			}
+			bl, err := husExpectLits(f, b)
+			if err != nil {
+				return fmt.Errorf("%s at base: %w", f, err)
+			}
+			hl, err := husExpectLits(f, h)
+			if err != nil {
+				return fmt.Errorf("%s at the stage head: %w", f, err)
+			}
+			for lit, n := range bl {
+				if hl[lit] < n {
+					return fmt.Errorf("%s: the expected fragment %s appears %d times at the stage head, %d at base", f, lit, hl[lit], n)
+				}
+			}
+		case strings.Contains(f, "/testdata/") && !strings.HasSuffix(f, ".go"):
+			b, berr := husShow(s.base, f)
+			if berr != nil {
+				continue
+			}
+			if h, herr := husShow("HEAD", f); herr != nil || h != b {
+				return fmt.Errorf("%s: the testdata/golden file differs at the stage head from base", f)
+			}
+		}
+	}
 	return nil
 }
 
