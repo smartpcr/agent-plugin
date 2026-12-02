@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
@@ -44,11 +45,19 @@ type env struct {
 	t    *testing.T
 	root *cordis.Context
 	reg  agent.Registry
+	sess session.Service
 	rt   subagent.Runtime
 	tr   *fakemodel.Transport
 }
 
 func newEnv(t *testing.T, turns ...fakemodel.Turn) *env {
+	t.Helper()
+	return newEnvOn(t, memstore.New(), subagent.Config{}, turns...)
+}
+
+// newEnvOn is newEnv over st with the tree bounds cfg; the manager keeps its
+// ledger through the env's session service.
+func newEnvOn(t *testing.T, st store.Store, cfg subagent.Config, turns ...fakemodel.Turn) *env {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -71,12 +80,13 @@ func newEnv(t *testing.T, turns ...fakemodel.Turn) *env {
 	models := llm.New()
 	e := &env{t: t, root: root, reg: agent.NewRegistry(root), tr: fakemodel.NewTransport(t, turns...)}
 	fakemodel.Register(t, models, route, e.tr)
+	e.sess = session.NewService(root, st, session.Config{})
 	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: root, Sessions: session.NewService(root, memstore.New(), session.Config{}),
+		Context: root, Sessions: e.sess,
 		Scopes: scope.NewTable(root), Models: models, Tools: tsvc, Prompt: ps,
 	}))
 	must(e.reg.SetFactory(root, f))
-	e.rt = subagent.New(e.reg)
+	e.rt = subagent.New(e.reg, subagent.WithSessions(e.sess), subagent.WithConfig(cfg))
 	return e
 }
 
@@ -315,7 +325,7 @@ func TestWaitQuietWaitsForAPendingStart(t *testing.T) {
 func TestManagerComponentProvidesTheSeam(t *testing.T) {
 	e := newEnv(t, fakemodel.Turn{Events: []fakemodel.Event{fakemodel.Text("par")}, Hang: true})
 	must(agent.Agents.Provide(e.root, e.reg))
-	mf := must(e.root.Use(subagent.Component, cordis.None{}))
+	mf := must(e.root.Use(subagent.Component, subagent.Config{}))
 	must(0, mf.Wait())
 
 	var rt subagent.Runtime
@@ -356,7 +366,7 @@ func TestManagerUnloadReleasesItsRuns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t, fakemodel.Turn{Events: []fakemodel.Event{fakemodel.Text("par")}, Hang: true})
 		must(agent.Agents.Provide(e.root, e.reg))
-		mf := must(e.root.Use(subagent.Component, cordis.None{}))
+		mf := must(e.root.Use(subagent.Component, subagent.Config{}))
 		must(0, mf.Wait())
 		var rt subagent.Runtime
 		g := must(e.root.Inject([]string{subagent.Key.Name()}, func(ctx *cordis.Context) (err error) {
@@ -941,37 +951,68 @@ const settleOrder = "settle_order"
 
 // TestSettleOrderGolden: the settle points a run passes come in the fixed order
 // of subagent-team.md §6.2 on each M1 path: a natural end (S1 close), a Dispose
-// and an owner's teardown (S2 stop), then S3 capture, S4 release, S6 free and
-// S7 deliver; testdata/settle_order.golden holds them. S5, the ledger record,
-// and the interrupt and time-limit legs are deferred to DH-S-29 (doc.go;
-// decision M1-D-LOOP-3 B).
+// and an owner's teardown (S2 stop), then S3 capture, S4 release, S5 record,
+// S6 free and S7 deliver; testdata/settle_order.golden holds them. Settled
+// never precedes the record: when a run reaches S6, its subagent/settled is
+// already durable in the root's log. The interrupt and time-limit legs come
+// with the interrupt API and time limits (DH-D-SUBAGENT-5; doc.go).
 //
 //dsh:test DH-T-SUBAGENT-3
 func TestSettleOrderGolden(t *testing.T) {
 	e := newEnv(t, fakemodel.Reply("done"), hang, hang)
 	rec := record(e.rt)
+	lead := e.rootAgent("lead")
 	_, c := e.component("C")
 	df, d := e.component("D")
+	spec := func(id string) subagent.Spec {
+		s := e.spec(id)
+		s.Creator = lead
+		return s
+	}
+	ids := []session.ID{"natural-end", "dispose", "owner-teardown"}
+	for _, id := range ids {
+		reached, proceed := rec.hold(t, id, "S6")
+		goJoined(t, proceed, func() {
+			<-reached
+			defer proceed()
+			s, _ := e.sess.Get("lead")
+			if s.Durable() < s.Len() {
+				t.Errorf("%s reached S6 with the root's log not flushed", id)
+			}
+			l := must(subagent.ReadLedger(bg, s))
+			if i := slices.IndexFunc(l.Runs, func(r subagent.Run) bool { return r.Child == id }); i < 0 || !l.Runs[i].Settled {
+				t.Errorf("%s reached S6 before its subagent/settled: %+v", id, l.Runs)
+			}
+		})
+	}
 
-	natural := must(e.rt.Start(c, e.spec("natural-end")))
+	natural := must(e.rt.Start(c, spec("natural-end")))
 	settled(t, natural)
 
-	disposed := must(e.rt.Start(c, e.spec("dispose")))
+	disposed := must(e.rt.Start(c, spec("dispose")))
 	waitRequests(t, e.tr, 2)
 	must(0, disposed.Dispose(bg))
 
-	torn := must(e.rt.Start(d, e.spec("owner-teardown")))
+	torn := must(e.rt.Start(d, spec("owner-teardown")))
 	waitRequests(t, e.tr, 3)
 	df.Dispose()
 	must(0, df.Wait())
 	settled(t, torn)
 
 	var b strings.Builder
-	for _, id := range []session.ID{"natural-end", "dispose", "owner-teardown"} {
+	for _, id := range ids {
 		fmt.Fprintf(&b, "# %s\n", id)
 		for _, p := range rec.of(id) {
 			b.WriteString(p + "\n")
 		}
 	}
 	golden.Assert(t, settleOrder, b.String())
+}
+
+// rootAgent creates an idle root agent under the env's root and returns its
+// ref; it delegates as a Creator.
+func (e *env) rootAgent(id session.ID) agent.Ref {
+	e.t.Helper()
+	h := must(e.reg.Create(e.root, agent.CreateOptions{Session: id, Model: agent.ModelSelection{Route: route}}))
+	return h.Agent().Ref()
 }

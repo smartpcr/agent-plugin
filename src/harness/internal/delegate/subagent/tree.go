@@ -1,0 +1,227 @@
+package subagent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+)
+
+// Option tunes New.
+type Option func(*manager)
+
+// WithSessions keeps the lineage ledger (DH-D-SUBAGENT-2) in the root's log
+// through s and reads depths and roots from session headers. Without it no
+// run is recorded and every child of an agent is at depth 1.
+func WithSessions(s session.Service) Option { return func(m *manager) { m.sessions = s } }
+
+// WithConfig sets the tree bounds (DH-D-SUBAGENT-3); zero fields are defaults.
+func WithConfig(c Config) Option { return func(m *manager) { m.cfg = c.withDefaults() } }
+
+// maxLineage bounds the walk from a creator up to its root.
+const maxLineage = 64
+
+// treeKey names a tree: its root session, or for a creator that is no agent
+// the owner standing in for one.
+type treeKey struct {
+	root  session.ID
+	owner *cordis.Context
+}
+
+// tree is one delegation tree's counters, guarded by the manager's mu. seedMu
+// serialises the one read of the root's ledger that feeds them at first use.
+type tree struct {
+	seedMu sync.Mutex
+	seeded bool
+	// active are the tree's unsettled runs (its slots); starts every run it
+	// ever recorded, the ledger's included.
+	active, starts int
+}
+
+// header is the header of session id, live or stored.
+func (m *manager) header(ctx context.Context, id session.ID) (session.Header, bool) {
+	if s, ok := m.sessions.Get(id); ok {
+		return s.Header(), true
+	}
+	r, done, err := m.sessions.OpenRead(ctx, id)
+	if err != nil {
+		return session.Header{}, false
+	}
+	defer done()
+	return r.Header(), true
+}
+
+// lineage is the tree root of a run created by creator and the child's depth,
+// the creator's plus one. A creator that is no agent roots nothing.
+func (m *manager) lineage(ctx context.Context, creator agent.Ref) (session.ID, int) {
+	if creator.IsZero() {
+		return "", 1
+	}
+	if m.sessions == nil {
+		return creator.Session, 1
+	}
+	depth := 1
+	if h, ok := m.header(ctx, creator.Session); ok {
+		depth = h.DelegationDepth + 1
+	}
+	root := creator.Session
+	for range maxLineage {
+		h, ok := m.header(ctx, root)
+		if !ok || h.Origin != "subagent" || h.Creator == "" {
+			break
+		}
+		root = session.ID(h.Creator)
+	}
+	return root, depth
+}
+
+// tree is the tree of key, created on first use; the caller holds m.mu.
+func (m *manager) treeLocked(k treeKey) *tree {
+	t, ok := m.trees[k]
+	if !ok {
+		t = &tree{}
+		m.trees[k] = t
+	}
+	return t
+}
+
+// seed feeds t from root's ledger once: its start count, and an interrupted
+// settlement for every run a dead host left open (DH-T-SUBAGENT-7). It runs
+// before the tree's first admission in this manager, so no open run is ours.
+func (m *manager) seed(ctx context.Context, root session.ID, t *tree) error {
+	t.seedMu.Lock()
+	defer t.seedMu.Unlock()
+	if t.seeded || root == "" || m.sessions == nil {
+		t.seeded = true
+		return nil
+	}
+	var (
+		l   Ledger
+		err error
+	)
+	if s, ok := m.sessions.Get(root); ok {
+		l, err = ReadLedger(ctx, s)
+	} else {
+		var (
+			r    session.ReadSession
+			done func()
+		)
+		if r, done, err = m.sessions.OpenRead(ctx, root); err == nil {
+			l, err = ReadLedger(ctx, r)
+			done()
+		}
+	}
+	if err != nil {
+		return errorf(CodeLedger, err, "reading the ledger of root %q", root)
+	}
+	for _, r := range l.Running() {
+		if err := m.record(ctx, root, SettledType, Interrupted(r)); err != nil {
+			return errorf(CodeLedger, err, "closing run %q of root %q", r.Run, root)
+		}
+	}
+	m.mu.Lock()
+	t.starts += l.Starts()
+	m.mu.Unlock()
+	t.seeded = true
+	return nil
+}
+
+// admitLocked is A2's bounds check: a slot and a start from t, or the
+// refusal; the caller holds m.mu.
+func (m *manager) admitLocked(t *tree) error {
+	switch {
+	case over(t.active, m.cfg.MaxActive):
+		return errorf(CodeLimitFanOut, nil, "the tree already runs %d children, its limit; wait for one to finish", t.active)
+	case over(t.starts, m.cfg.MaxStartsPerTree):
+		return errorf(CodeLimitTotalWork, nil, "the tree already started %d runs, its limit", t.starts)
+	}
+	t.active++
+	t.starts++
+	return nil
+}
+
+// record appends one ledger event to root's log and flushes it.
+func record[T any](ctx context.Context, m *manager, root session.ID, typ *event.Type[T], v T) error {
+	d, err := typ.Draft(v)
+	if err != nil {
+		return err
+	}
+	out, err := m.sessions.RecordLogOnly(ctx, root, []event.Draft{d}, session.LogOnlyOptions{})
+	if err != nil {
+		return err
+	}
+	if out.Route != session.LogOnlyApplied {
+		return fmt.Errorf("the root's log took %s as %s", typ.Name(), out.Route)
+	}
+	if s, ok := m.sessions.Get(root); ok {
+		_, err = s.Flush(ctx)
+	}
+	return err
+}
+
+func (m *manager) record(ctx context.Context, root session.ID, typ *event.Type[Settled], v Settled) error {
+	return record(ctx, m, root, typ, v)
+}
+
+// recordStart is A3: subagent/started, flushed before any session of the run
+// exists. A failure gives back the slot and the start; nothing starts.
+func (a *activation) recordStart(s Spec) error {
+	if a.root == "" || a.m.sessions == nil {
+		return nil
+	}
+	v := Started{Run: a.run, Child: a.child, Creator: s.Creator.Session, ToolCall: s.ToolCall, Name: a.name,
+		Provider: ProviderLocal, Kind: KindSpawn, Depth: a.depth}
+	if s.Resume {
+		v.Kind = KindResume
+	}
+	if s.Model != nil {
+		v.Route = string(s.Model.Route)
+	}
+	if err := record(context.Background(), a.m, a.root, StartedType, v); err != nil {
+		a.m.mu.Lock()
+		a.tree.starts--
+		a.m.mu.Unlock()
+		return errorf(CodeLedger, err, "recording the start of %q in root %q", a.child, a.root)
+	}
+	a.mu.Lock()
+	a.recorded = true
+	a.mu.Unlock()
+	return nil
+}
+
+// recordSettled is S5: subagent/settled, flushed before S6 and S7. A failure
+// is logged; the next resume of the root closes the run as interrupted.
+func (a *activation) recordSettled(r Result) {
+	a.mu.Lock()
+	recorded := a.recorded
+	a.mu.Unlock()
+	if !recorded {
+		a.mark("S5", "record none")
+		return
+	}
+	v := Settled{Run: a.run, Child: a.child, Stop: r.Stop, Diagnostic: r.Diagnostic,
+		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup}
+	if err := a.m.record(context.Background(), a.root, SettledType, v); err != nil {
+		slog.Error("subagent: recording subagent/settled failed", "run", a.run, "child", a.child, "err", err)
+		a.mark("S5", "record failed")
+		return
+	}
+	a.mark("S5", "record "+string(r.Stop))
+}
+
+// bound cuts s to at most n bytes on a rune boundary; n < 0 keeps it whole.
+func bound(s string, n int) string {
+	if n < 0 || len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

@@ -17,16 +17,24 @@ import (
 )
 
 // New is the delegation manager over agents.
-func New(agents agent.Registry) Runtime {
-	return &manager{agents: agents, acts: map[session.ID]*activation{}, refusing: make(chan struct{})}
+func New(agents agent.Registry, opts ...Option) Runtime {
+	m := &manager{agents: agents, acts: map[session.ID]*activation{}, trees: map[treeKey]*tree{},
+		refusing: make(chan struct{}), cfg: Config{}.withDefaults()}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
 }
 
 type manager struct {
-	agents agent.Registry
+	agents   agent.Registry
+	sessions session.Service // nil keeps no ledger
+	cfg      Config
 
 	mu      sync.Mutex
 	acts    map[session.ID]*activation // unsettled runs by child
-	closing bool                       // the manager is unloading: no new runs
+	trees   map[treeKey]*tree
+	closing bool // the manager is unloading: no new runs
 	// refusing is closed when closing is set: the tests' signal that every
 	// later Start is refused (export_test.go). Nothing else reads it.
 	refusing chan struct{}
@@ -56,6 +64,13 @@ type activation struct {
 	child   session.ID
 	creator agent.Ref
 
+	// The run's lineage, set at A1 and A2: its ledger id, its tree root
+	// ("" for none), its depth and its tree's counters.
+	run   string
+	root  session.ID
+	depth int
+	tree  *tree
+
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
 	h     agent.Handle
@@ -72,6 +87,7 @@ type activation struct {
 	captured  *Result
 	startErr  error
 	cleanErr  error
+	recorded  bool // A3 wrote subagent/started, so S5 owes subagent/settled
 
 	once    sync.Once
 	settled chan struct{}
@@ -95,21 +111,44 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		s.Session = mint()
 	}
 	a := &activation{m: m, owner: owner, name: s.Name, child: s.Session, creator: s.Creator,
-		settled: make(chan struct{}), ready: make(chan struct{})}
+		run: "run_" + hex8(), settled: make(chan struct{}), ready: make(chan struct{})}
 	if a.name == "" {
 		a.name = string(s.Session)
 	}
+	a.root, a.depth = m.lineage(owner.Lifetime(), s.Creator)
+	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
+		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
+	}
+	key := treeKey{root: a.root}
+	if a.root == "" {
+		key.owner = owner
+	}
+	m.mu.Lock()
+	t := m.treeLocked(key)
+	m.mu.Unlock()
+	if err := m.seed(owner.Lifetime(), a.root, t); err != nil {
+		return nil, err
+	}
+	a.tree = t
 
 	// A2 reserve: one run per child, one name per owner, none once the
-	// manager unloads (closeAll then sees every run admitted before). The
-	// operations on one child are serialised: a start that meets a run of the
-	// same child or name which is already releasing waits for that run to
-	// settle and is then admitted, never refused for a state about to pass
-	// (DH-T-SUBAGENT-9). A run still working holds its child and name.
+	// manager unloads (closeAll then sees every run admitted before), and
+	// none past the tree's slots or start budget. The operations on one child
+	// are serialised: a start that meets a run of the same child or name
+	// which is already releasing waits for that run to settle and is then
+	// admitted, never refused for a state about to pass (DH-T-SUBAGENT-9). A
+	// run still working holds its child and name.
 	if err := m.reserve(owner, a); err != nil {
 		return nil, err
 	}
 	defer close(a.ready)
+
+	// A3 record: subagent/started in the root's log, flushed before any
+	// session of the run exists. A failure starts nothing.
+	if err := a.recordStart(s); err != nil {
+		m.forget(a)
+		return nil, err
+	}
 
 	// A4 materialise: the activation fiber under the owner, then the agent,
 	// owned by that fiber alone.
@@ -124,15 +163,13 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		if fiber != nil {
 			fiber.Dispose()
 		}
-		m.forget(a)
-		return nil, err
+		return nil, a.failEarly(err)
 	}
 	if _, err := a.ctx.Effect("subagent.settle", func() (cordis.Disposer, error) {
 		return func() error { a.settle(); return nil }, nil
 	}); err != nil {
 		fiber.Dispose()
-		m.forget(a)
-		return nil, err
+		return nil, a.failEarly(err)
 	}
 	a.fiber = fiber
 	var model agent.ModelSelection
@@ -144,7 +181,7 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		create = m.agents.Resume
 	}
 	h, err := create(a.ctx, agent.CreateOptions{
-		Session: s.Session, Preset: s.Preset, Parent: s.Creator, Model: model, Setup: a.setup(s.Setup),
+		Session: s.Session, Preset: s.Preset, Parent: s.Creator, Depth: a.depth, Model: model, Setup: a.setup(s.Setup),
 	})
 	if err != nil {
 		return nil, a.abort(err)
@@ -184,6 +221,10 @@ func (m *manager) reserve(owner *cordis.Context, a *activation) error {
 		}
 		busy, err := m.conflict(owner, a)
 		if busy == nil {
+			if err := m.admitLocked(a.tree); err != nil {
+				m.mu.Unlock()
+				return err
+			}
 			m.acts[a.child] = a
 			m.mu.Unlock()
 			return nil
@@ -236,6 +277,16 @@ func (a *activation) abort(err error) error {
 	a.startErr = err
 	a.mu.Unlock()
 	a.fiber.Dispose()
+	return err
+}
+
+// failEarly is a start that failed before its fiber held the settle effect:
+// it settles start-failed here.
+func (a *activation) failEarly(err error) error {
+	a.mu.Lock()
+	a.startErr = err
+	a.mu.Unlock()
+	a.settle()
 	return err
 }
 
@@ -382,7 +433,9 @@ func (a *activation) settle() {
 		}
 		a.result = r
 		a.mu.Unlock()
-		// S5, the ledger record, arrives with DH-D-SUBAGENT-2 (DH-S-29).
+		// S5 record: the settlement is durable in the root's log before the
+		// run frees its slot and anyone sees its result.
+		a.recordSettled(r)
 		a.m.forget(a)
 		a.mark("S6", "free")
 		a.mark("S7", "deliver "+string(r.Stop)+" cleanup "+string(r.Cleanup))
@@ -417,6 +470,7 @@ func (m *manager) forget(a *activation) {
 	m.mu.Lock()
 	if m.acts[a.child] == a {
 		delete(m.acts, a.child)
+		a.tree.active--
 	}
 	m.mu.Unlock()
 }
@@ -507,8 +561,10 @@ func (m *manager) closeAll() {
 	}
 }
 
-func mint() session.ID {
+func mint() session.ID { return session.ID("sub_" + hex8()) }
+
+func hex8() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	return session.ID("sub_" + hex.EncodeToString(b[:]))
+	return hex.EncodeToString(b[:])
 }

@@ -120,7 +120,7 @@ func (f *factory) Build(owner *cordis.Context, o agent.CreateOptions, ref agent.
 		}
 		in.sess, in.report = h, rep
 	} else {
-		hdr := session.Header{ID: string(o.Session), Preset: o.Preset, Cwd: o.Cwd}
+		hdr := session.Header{ID: string(o.Session), Preset: o.Preset, Cwd: o.Cwd, DelegationDepth: o.Depth}
 		if !o.Parent.IsZero() {
 			hdr.Origin, hdr.Creator = "subagent", string(o.Parent.Session)
 		}

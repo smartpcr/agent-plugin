@@ -33,7 +33,52 @@ type Spec struct {
 	// input, and Prompt is its next task. A start that meets a run of the
 	// same child still releasing waits for that run to settle.
 	Resume bool
+	// ToolCall is the creating tool call's id, recorded in subagent/started.
+	ToolCall string
 }
+
+// Config is subagent.Config (UP-CFG-dsh-subagent): the per-tree bounds of
+// DH-ADR-SUBAGENT-4, checked at admission for every start and cold resume. A
+// zero field is its default; a negative one is unlimited. The values live in
+// configuration only, never in the persisted format (M4-C-10).
+type Config struct {
+	// MaxActive bounds a tree's unsettled children (its slots, the fan-out);
+	// the root uses none. Default 8.
+	MaxActive int `json:"maxActive,omitempty"`
+	// MaxDepth bounds a child's depth, the number of creators above it.
+	// Default 1.
+	MaxDepth int `json:"maxDepth,omitempty"`
+	// MaxStartsPerTree bounds the runs a tree ever starts (the total work),
+	// counted from the root's ledger across restarts. Default 200.
+	MaxStartsPerTree int `json:"maxStartsPerTree,omitempty"`
+	// NoticeMaxBytes bounds the output a settlement records. Default 32768.
+	NoticeMaxBytes int `json:"noticeMaxBytes,omitempty"`
+}
+
+// The owner-confirmed slot defaults (M4-C-10).
+const (
+	DefaultMaxActive        = 8
+	DefaultMaxDepth         = 1
+	DefaultMaxStartsPerTree = 200
+	DefaultNoticeMaxBytes   = 32768
+)
+
+// withDefaults fills c's zero fields.
+func (c Config) withDefaults() Config {
+	def := func(v *int, d int) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	def(&c.MaxActive, DefaultMaxActive)
+	def(&c.MaxDepth, DefaultMaxDepth)
+	def(&c.MaxStartsPerTree, DefaultMaxStartsPerTree)
+	def(&c.NoticeMaxBytes, DefaultNoticeMaxBytes)
+	return c
+}
+
+// over reports whether n reaches the bound limit; a negative limit is none.
+func over(n, limit int) bool { return limit >= 0 && n >= limit }
 
 // StopReason is how a run ended.
 type StopReason string
@@ -44,6 +89,8 @@ const (
 	StopAborted     StopReason = "aborted"
 	StopError       StopReason = "error"
 	StopStartFailed StopReason = "start-failed"
+	// StopInterrupted closes a run a dead host left open (ledger only).
+	StopInterrupted StopReason = "interrupted"
 )
 
 // CleanupState is whether releasing the child succeeded.
@@ -104,6 +151,12 @@ const (
 	CodeInvalid   Code = "subagent/invalid-spec"
 	CodeNameTaken Code = "subagent/name-taken"
 	CodeInactive  Code = "subagent/owner-inactive"
+	// The tree bounds (DH-D-SUBAGENT-3): refused at once, never queued.
+	CodeLimitFanOut    Code = "subagent/limit-fan-out"
+	CodeLimitDepth     Code = "subagent/limit-depth"
+	CodeLimitTotalWork Code = "subagent/limit-total-work"
+	// CodeLedger: the root's log did not take subagent/started; nothing started.
+	CodeLedger Code = "subagent/ledger-unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -133,6 +186,11 @@ var (
 	ErrInvalid   = &Error{Code: CodeInvalid}
 	ErrNameTaken = &Error{Code: CodeNameTaken}
 	ErrInactive  = &Error{Code: CodeInactive}
+
+	ErrLimitFanOut    = &Error{Code: CodeLimitFanOut}
+	ErrLimitDepth     = &Error{Code: CodeLimitDepth}
+	ErrLimitTotalWork = &Error{Code: CodeLimitTotalWork}
+	ErrLedger         = &Error{Code: CodeLedger}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {
