@@ -110,8 +110,17 @@ func testCloseBetweenReserveAndLaunch(t *testing.T) {
 			return jobs.Outcome{Status: jobs.StatusFailed}
 		}})
 	closed := make(chan struct{})
+	launched := false
 	go func() { e.reg.Close(); close(closed) }()
 	t.Cleanup(func() {
+		// Close waits on every reserved job, and only launch releases a
+		// reservation: an assertion that ends the test before the launch
+		// below would leave Close, and this goroutine, blocked for good.
+		if !launched {
+			if err := e.reg.launch(ctx, a, j); err != nil {
+				t.Errorf("releasing the reserved job: %v", err)
+			}
+		}
 		select {
 		case <-closed:
 		case <-time.After(5 * time.Second):
@@ -128,7 +137,9 @@ func testCloseBetweenReserveAndLaunch(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Fatal("a stopped reserved job's context is live")
 	}
-	if err := e.reg.launch(ctx, a, j); err != nil {
+	err := e.reg.launch(ctx, a, j)
+	launched = true
+	if err != nil {
 		t.Fatal(err)
 	}
 	select {
