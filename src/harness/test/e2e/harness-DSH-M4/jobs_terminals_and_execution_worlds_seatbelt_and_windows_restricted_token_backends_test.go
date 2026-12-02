@@ -239,6 +239,12 @@ func (s *sbwState) killBetweenJournalAndGrant() error {
 	}
 	var errOut bytes.Buffer
 	cmd.Stderr = &errOut
+	// The preparer's stalled grant reads its stdin until the kill; hold it open.
+	hold, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer hold.Close()
 	if err := cmd.Start(); err != nil {
 		return err
 	}

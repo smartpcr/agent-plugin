@@ -338,7 +338,9 @@ type slowSize struct {
 func (f *slowSize) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
 	info, err := f.FS.Stat(ctx, r)
 	if err == nil && r.Path == "a.txt" {
-		time.Sleep(20 * time.Millisecond)
+		// The fake's own Stat latency (the window a late baseline would fall
+		// into), not a wait for another goroutine or process.
+		<-time.NewTimer(20 * time.Millisecond).C
 		info.Size = f.size.Load()
 	}
 	return info, err

@@ -5,9 +5,9 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -16,12 +16,13 @@ import (
 
 // sbwStallGrant is the real access-control API with the grant replaced by a
 // report and a wait to be killed: the preparer dies after its intent row is
-// committed and before any access list changes.
+// committed and before any access list changes. It waits by reading its stdin,
+// which the suite holds open and never writes.
 type sbwStallGrant struct{ winacl.System }
 
 func (sbwStallGrant) Grant(string, string, string) error {
 	fmt.Println(sbwJournalled)
-	time.Sleep(time.Hour)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	return nil
 }
 

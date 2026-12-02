@@ -6,12 +6,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -89,12 +89,12 @@ func TestSandboxPrepareAsksThenCleanupUndoes(t *testing.T) {
 const cliPrepareEnv = "DSH_CLI_PREPARE"
 
 // stallGrant is the system API with the grant replaced by a report and a wait
-// to be killed.
+// to be killed: it reads its stdin, which the parent holds open and never writes.
 type stallGrant struct{ winacl.System }
 
 func (stallGrant) Grant(string, string, string) error {
 	os.Stdout.WriteString("journalled\n")
-	time.Sleep(time.Hour)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	return nil
 }
 
@@ -134,9 +134,20 @@ func TestSandboxCleanupAfterKilledPreparer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hold, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = hold.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
 	sc := bufio.NewScanner(out)
 	for sc.Scan() && sc.Text() != "journalled" {
 	}
