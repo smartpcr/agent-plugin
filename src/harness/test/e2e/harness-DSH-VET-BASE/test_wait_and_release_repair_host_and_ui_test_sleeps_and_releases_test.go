@@ -305,6 +305,7 @@ type husState struct {
 	changed  []string
 	exBefore string
 	exGolden string
+	mainRef  string // current main as merged into the branch
 	exHead   string
 	exOwn    [2]string
 }
@@ -1366,7 +1367,26 @@ func (s *husState) exceptionsBeforeOnMain() error {
 	if s.exHead, err = husProbeDirs(filepath.Join(root, "src", "go"), filepath.Join(root, "src", "sdk"), filepath.Join(root, "src", "harness")); err != nil {
 		return err
 	}
-	head, err := husParseExceptions(s.exHead)
+	// The before record is independent of the stage head: the C2 probe over a
+	// detached checkout of current main as Forge merged it into this branch
+	// (the second parent of the branch's latest merge), with the S4 commit's
+	// own delta taken out (zero when ownFilesAddNoException holds).
+	merge, code, err := htaGit(root, "rev-list", "--first-parent", "--merges", "-1", "HEAD")
+	if err != nil || code != 0 || strings.TrimSpace(merge) == "" {
+		return fmt.Errorf("finding the branch's latest merge of main (exit %d, %v): %s", code, err, merge)
+	}
+	s.mainRef = strings.TrimSpace(merge) + "^2"
+	tree := filepath.Join(husDir(), "main-tree")
+	_, _, _ = htaGit(root, "worktree", "remove", "--force", tree)
+	if out, code, err := htaGit(root, "worktree", "add", "--detach", tree, s.mainRef); err != nil || code != 0 {
+		return fmt.Errorf("git worktree add %s (exit %d, %v): %s", s.mainRef, code, err, out)
+	}
+	defer htaGit(root, "worktree", "remove", "--force", tree)
+	mainLine, err := husProbeDirs(filepath.Join(tree, "src", "go"), filepath.Join(tree, "src", "sdk"), filepath.Join(tree, "src", "harness"))
+	if err != nil {
+		return err
+	}
+	onMain, err := husParseExceptions(mainLine)
 	if err != nil {
 		return err
 	}
@@ -1379,7 +1399,7 @@ func (s *husState) exceptionsBeforeOnMain() error {
 		return err
 	}
 	main := husExceptions{}
-	for k, v := range head {
+	for k, v := range onMain {
 		main[k] += v
 	}
 	for k, v := range after {
@@ -1390,7 +1410,7 @@ func (s *husState) exceptionsBeforeOnMain() error {
 	}
 	for k, v := range main {
 		if v < 0 {
-			return fmt.Errorf("bucket %s goes negative (%d) without the S4 commit: head %q, S4 files before %q, after %q", k, v, s.exHead, s.exOwn[0], s.exOwn[1])
+			return fmt.Errorf("bucket %s goes negative (%d) without the S4 commit: main %s %q, S4 files before %q, after %q", k, v, s.mainRef, mainLine, s.exOwn[0], s.exOwn[1])
 		}
 	}
 	s.exBefore = main.String()
@@ -1416,7 +1436,7 @@ func (s *husState) headLineEqualsBefore() error {
 		return g.err
 	}
 	if g.exceptions != s.exBefore {
-		return fmt.Errorf("the gate printed %q on the stage head, want exceptionsBefore %q (committed baseline %q; S4 files before the commit %q, after %q)", g.exceptions, s.exBefore, s.exGolden, s.exOwn[0], s.exOwn[1])
+		return fmt.Errorf("the gate printed %q on the stage head, want exceptionsBefore %q from main %s (committed baseline %q; S4 files before the commit %q, after %q)", g.exceptions, s.exBefore, s.mainRef, s.exGolden, s.exOwn[0], s.exOwn[1])
 	}
 	if g.exceptions != s.exHead {
 		return fmt.Errorf("the gate printed %q on the stage head but the C2 probe of the same tree printed %q", g.exceptions, s.exHead)
