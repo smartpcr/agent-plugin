@@ -460,7 +460,18 @@ func (s *session) resize(size proc.Size) error {
 func (s *session) info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate()}
+	return Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate(), Activity: s.activity()}
+}
+
+// activity classifies what the program is doing. Caller holds mu.
+func (s *session) activity() Activity {
+	switch {
+	case s.prompt == "" || s.exited || s.screenErr() != nil:
+		return Unknown
+	case s.seq > 0 && s.atPrompt() && !s.scr.Alternate() && s.holdsForeground():
+		return Idle
+	}
+	return Busy
 }
 
 func (s *session) attach(limit int) (*Attachment, error) {

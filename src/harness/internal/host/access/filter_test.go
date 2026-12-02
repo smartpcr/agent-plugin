@@ -2,7 +2,6 @@ package access_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -61,7 +60,8 @@ func TestFilterIsOwnerOnly(t *testing.T) {
 }
 
 // RegisterKind refuses a duplicate, a malformed name and global; RegisterPolicy
-// refuses every policy, so the owner-only decision stays the only path.
+// refuses the owner's kind, a malformed kind, a nil policy and a second policy
+// for one kind, and an unregistered kind stays denied.
 func TestRegistrationSurface(t *testing.T) {
 	svc, _ := service(t)
 	for _, k := range []access.Kind{{Name: access.ResourceSession}, {Name: ""}, {Name: "Bad"}, {Name: access.ResourceGlobal}} {
@@ -69,21 +69,24 @@ func TestRegistrationSurface(t *testing.T) {
 			t.Errorf("RegisterKind(%q) accepted", k.Name)
 		}
 	}
-	allow := func(context.Context, access.Principal, string, []access.Resource) access.Decision {
-		return access.Decision{Allowed: true}
-	}
-	if err := svc.RegisterPolicy(access.Policy{Name: "share", Principal: "share", Decide: allow}); !errors.Is(err, access.ErrNoPolicies) {
-		t.Fatalf("valid policy: %v, want ErrNoPolicies", err)
-	}
-	for _, p := range []access.Policy{{Principal: "share", Decide: allow}, {Name: "o", Principal: access.KindOwner, Decide: allow},
-		{Name: "n", Principal: "share"}} {
-		if err := svc.RegisterPolicy(p); err == nil || errors.Is(err, access.ErrNoPolicies) {
-			t.Errorf("malformed policy %+v: %v", p, err)
+	none := access.PolicyFunc(func(access.Principal) []access.Binding { return nil })
+	for _, kind := range []string{access.KindOwner, "", "Bad"} {
+		if err := svc.RegisterPolicy(nil, kind, none); err == nil {
+			t.Errorf("RegisterPolicy(%q) accepted", kind)
 		}
 	}
-	share := access.Principal{Kind: "share", ID: "p1"}
-	if d := svc.Decide(context.Background(), share, "session.open", nil); d.Allowed || d.Reason != access.ReasonNoPolicy {
-		t.Fatalf("after RegisterPolicy share decided %+v", d)
+	if err := svc.RegisterPolicy(nil, "share", nil); err == nil {
+		t.Error("a nil policy was accepted")
+	}
+	if err := svc.RegisterPolicy(nil, "share", none); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RegisterPolicy(nil, "share", none); err == nil {
+		t.Error("a second policy for share was accepted")
+	}
+	guest := access.Principal{Kind: "guest", ID: "g1"}
+	if d := svc.Decide(context.Background(), guest, "session.open", nil); d.Allowed || d.Reason != access.ReasonNoPolicy {
+		t.Fatalf("a kind with no policy decided %+v", d)
 	}
 }
 

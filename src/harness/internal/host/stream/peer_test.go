@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -531,6 +532,9 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 		t.Fatalf("err = %v, journal closed %v; want ErrRevoked and closed", c.Err(), j.closed.Load())
 	}
 	before := w.raw()
+	if !strings.Contains(before, "event: "+stream.EventRevoked+"\n") {
+		t.Errorf("a revoked stream did not end with %q: %q", stream.EventRevoked, before)
+	}
 	// Every write up to before has signalled already (Write signals under the lock).
 	select {
 	case <-w.wrote:
@@ -544,6 +548,63 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 	}
 	if after := w.raw(); after != before {
 		t.Errorf("wrote %q after revocation", strings.TrimPrefix(after, before))
+	}
+}
+
+// A non-owner admitted by a policy binding follows its session; when the binding
+// is revoked the re-check ends the stream with revoked and its reconnect is
+// denied, while the stream on a session it still holds stays open.
+//
+//dsh:test DH-T-API-10
+func TestPolicyRevocationEndsTheNonOwnersStream(t *testing.T) {
+	acc := access.NewService(nil)
+	grants := access.NewGrants(acc)
+	if err := acc.RegisterPolicy(nil, "share", grants); err != nil {
+		t.Fatal(err)
+	}
+	guest := access.Principal{Kind: "share", ID: "g1"}
+	reader, _ := access.SessionRole("reader")
+	for _, sid := range []string{"s1", "s2"} {
+		if err := grants.Grant(guest, access.Binding{Role: reader, Resource: access.Resource{Kind: access.ResourceSession, ID: sid}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hub := stream.New(stream.Options{Access: acc})
+	hub.SetRenderer(renderer{})
+	open := func(sid string, w *wire) (*stream.Connection, error) {
+		j := &follower{ch: make(chan event.Record, 4)}
+		j.ch <- event.Record{Seq: 1, Type: "message.user"}
+		return hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(guest).ID(), Kind: stream.KindSession,
+			Principal: guest, Session: session.ID(sid), Journal: j, Writer: w,
+			Access: access.On(), Action: "session.follow", Resources: []access.Resource{{Kind: access.ResourceSession, ID: sid}}})
+	}
+	w1, w2 := &wire{}, &wire{}
+	c1, err := open("s1", w1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c1.Close)
+	c2, err := open("s2", w2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c2.Close)
+	eventually(t, "both streams at seq 1", func() bool { return c1.Cursor() == 1 && c2.Cursor() == 1 })
+
+	grants.Revoke(guest, access.Resource{Kind: access.ResourceSession, ID: "s1"})
+	hub.Recheck(&guest)
+	wait(t, c1)
+	if !errors.Is(c1.Err(), stream.ErrRevoked) || !strings.Contains(w1.raw(), "event: "+stream.EventRevoked+"\n") {
+		t.Fatalf("revoked stream: err %v, wrote %q", c1.Err(), w1.raw())
+	}
+	time.Sleep(20 * time.Millisecond)
+	if done(c2) {
+		t.Fatal("the stream on the session still granted ended")
+	}
+	// The reconnect is decided by the route pipeline with this decision: a 403.
+	s1 := []access.Resource{{Kind: access.ResourceSession, ID: "s1"}}
+	if d := acc.Decide(context.Background(), guest, "session.follow", s1); d.Allowed || d.Reason != access.ReasonNoAllow {
+		t.Fatalf("reconnect decided %+v", d)
 	}
 }
 
@@ -568,7 +629,8 @@ func TestLoggedFailuresAreBounded(t *testing.T) {
 }
 
 // Work waiting when a revocation runs (a region, a notice, a live frame and the
-// next journal record) is dropped: the stream writes nothing after it.
+// next journal record) is dropped: the stream writes nothing after it but the
+// final revoked marker.
 func TestRevocationDropsPendingWork(t *testing.T) {
 	acc := &deciding{Service: access.NewService(nil)}
 	hub := stream.New(stream.Options{Access: acc})
@@ -608,9 +670,11 @@ func TestRevocationDropsPendingWork(t *testing.T) {
 		t.Fatalf("err = %v, want ErrRevoked", c.Err())
 	}
 	raw := w.raw()
+	// Only the final revoked marker may follow seq 1.
 	_, after, _ := strings.Cut(raw, "id: s1:1\n")
-	if got := names(w.events()); strings.Join(got, "|") != "session s1:1" || strings.Contains(after, "event: ") {
-		t.Errorf("wrote %q (raw %q), want nothing after seq 1", got, raw)
+	if got := names(w.events()); strings.Join(got, "|") != "session s1:1|revoked " ||
+		strings.Count(after, "event: ") != 1 || !strings.HasSuffix(raw, "event: revoked\ndata: \n\n") {
+		t.Errorf("wrote %q (raw %q), want nothing after seq 1 but the revoked marker", got, raw)
 	}
 }
 

@@ -1,8 +1,6 @@
 package access
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"regexp"
 
@@ -26,34 +24,6 @@ func (k Kind) validate() error {
 	return nil
 }
 
-// Policy decides for the principals of one kind other than the owner (API-10).
-// The type is the registration surface; M3 registers none (architecture.md §1.3).
-type Policy struct {
-	// Name names the policy in diagnostics.
-	Name string
-	// Principal is the principal kind it decides for; never KindOwner.
-	Principal string
-	// Decide is its decision.
-	Decide func(ctx context.Context, p Principal, action string, rs []Resource) Decision
-}
-
-func (p Policy) validate() error {
-	var errs []error
-	if p.Name == "" {
-		errs = append(errs, errors.New("access: a policy needs a name"))
-	}
-	if p.Principal == KindOwner || !kindName.MatchString(p.Principal) {
-		errs = append(errs, fmt.Errorf("access: policy %q: principal kind %q is not a non-owner kind", p.Name, p.Principal))
-	}
-	if p.Decide == nil {
-		errs = append(errs, fmt.Errorf("access: policy %q has no decision", p.Name))
-	}
-	return errors.Join(errs...)
-}
-
-// ErrNoPolicies refuses a policy: access is owner-only until API-10.
-var ErrNoPolicies = errors.New("no policy can be registered; access is owner-only")
-
 // Change is what Changed carries: the principal whose access may have changed,
 // nil for every principal.
 type Change struct {
@@ -70,13 +40,14 @@ var Changed = cordis.NewEvent[Change]("access.changed")
 type Filter struct {
 	kind string
 	all  bool
+	ids  map[string]bool
 }
 
 // Kind is the resource kind f filters.
 func (f Filter) Kind() string { return f.kind }
 
 // Allows reports whether the resource of f's kind with id may be listed.
-func (f Filter) Allows(id string) bool { return f.all }
+func (f Filter) Allows(id string) bool { return f.all || f.ids[id] }
 
 // Keep is the items f allows, in order; id names each item's resource.
 func Keep[T any](f Filter, items []T, id func(T) string) []T {

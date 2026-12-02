@@ -24,7 +24,7 @@ func TestSetsBuild(t *testing.T) {
 		"boot": Boot(), "host": Host(), "util": Util(),
 		"session": Session(), "agent": Agent(), "jobs": Jobs(), "llm": LLM(), "tools": Tools(),
 		"fs": FS(), "sandbox": Sandbox(), "human": Human(), "tool": Tool(), "program": Program(), "permission": Permission(), "context": Context(),
-		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(),
+		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(), "terminal": Terminal(),
 	}
 	total := 0
 	for family, items := range families {

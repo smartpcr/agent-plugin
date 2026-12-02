@@ -24,6 +24,11 @@ require (
 	// docs/harness/libs/playwright.md DH-ADR-PLAYWRIGHT-1; imported only by
 	// internal/testkit/browser (archtest rule 9), never linked into dsh (M3-C-5); MIT.
 	github.com/chromedp/chromedp v0.24.0
+	// The browser terminal's socket (DH-D-API-8, C150): chosen by docs/harness/libs/ws.md
+	// DH-ADR-WS-1 for a context on every read, write and ping; imported only by
+	// internal/host/wsconn (archtest M4 rule 1); ISC-style licence, no requirements
+	// (RM-10), no cgo.
+	github.com/coder/websocket v1.8.15
 	// The POSIX half of the pseudo-terminal in internal/world/proc (DH-D-EXEC-5, C112):
 	// docs/harness/libs/node-pty.md names it the drop-in for the POSIX allocation; the
 	// Windows half is own ConPTY code on golang.org/x/sys/windows. Imported only by
