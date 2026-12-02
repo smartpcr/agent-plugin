@@ -114,8 +114,9 @@ func TestViewsAfterKillEqualARefold(t *testing.T) {
 			t.Fatalf("stopping the second host: %v", err)
 		}
 
-		// (4) Stored rows equal refolded rows.
-		res := dshIn(t, s, 10*time.Minute, nil, "store", "rebuild", "--session", session, "--verify")
+		// (4) Stored rows equal refolded rows, in the SQLite store the layer
+		// selected for both hosts.
+		res := dshIn(t, s, 10*time.Minute, nil, "--layer", layer, "store", "rebuild", "--session", session, "--verify")
 		out := strings.TrimSpace(res.stdout + "\n" + res.stderr)
 		t.Logf("evidence: DH-E-VIEW-2 (4) dsh store rebuild --session %s --verify: exit %d %s", session, res.code, out)
 		if res.code != 0 || !strings.Contains(strings.ToLower(out), "no difference") {
