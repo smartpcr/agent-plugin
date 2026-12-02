@@ -1207,9 +1207,10 @@ var (
 	ussProbeMemo = map[string]string{}
 )
 
-// ussProbe runs the C2 probe over src/go, src/sdk and src/harness under tree.
-func ussProbe(repo, tree string) (string, error) {
-	dir := filepath.Join(ussTmp, "probe")
+// ussProbe runs the C2 probe over src/go, src/sdk and src/harness under tree,
+// writing the probe source under tmp.
+func ussProbe(tmp, repo, tree string) (string, error) {
+	dir := filepath.Join(tmp, "probe")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -1232,8 +1233,10 @@ func ussProbe(repo, tree string) (string, error) {
 }
 
 // ussProbeAt extracts the Go files and go.mod files of the three modules at
-// commit with git archive and runs the C2 probe over them.
-func ussProbeAt(repo, commit string) (string, error) {
+// commit with git archive under tmp and runs the C2 probe over them. The Stage 1.1
+// suite in this package reuses it with its own temp dir to scope its ledger
+// assertion to its own stage commit.
+func ussProbeAt(tmp, repo, commit string) (string, error) {
 	ussProbeMu.Lock()
 	defer ussProbeMu.Unlock()
 	if line, ok := ussProbeMemo[commit]; ok {
@@ -1243,7 +1246,7 @@ func ussProbeAt(repo, commit string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("fail (preflight: git): %w", err)
 	}
-	tree, err := os.MkdirTemp(ussTmp, "tree-")
+	tree, err := os.MkdirTemp(tmp, "tree-")
 	if err != nil {
 		return "", err
 	}
@@ -1284,7 +1287,7 @@ func ussProbeAt(repo, commit string) (string, error) {
 			return "", err
 		}
 	}
-	line, err := ussProbe(repo, tree)
+	line, err := ussProbe(tmp, repo, tree)
 	if err != nil {
 		return "", err
 	}
@@ -1303,7 +1306,7 @@ func ussFormat(total int, buckets map[string]int, order []string) string {
 
 func (s *ussState) gateEqualsProbe() error {
 	root := s.gateRoot()
-	line, err := ussProbe(root, root)
+	line, err := ussProbe(ussTmp, root, root)
 	if err != nil {
 		return err
 	}
@@ -1314,7 +1317,7 @@ func (s *ussState) gateEqualsProbe() error {
 }
 
 func (s *ussState) baselineCommitProbe() error {
-	line, err := ussProbeAt(s.gateRoot(), ussBaselineCommit)
+	line, err := ussProbeAt(ussTmp, s.gateRoot(), ussBaselineCommit)
 	if err != nil {
 		return err
 	}
@@ -1342,11 +1345,11 @@ func (s *ussState) stageGrowth() error {
 	if err != nil {
 		return err
 	}
-	before, err := ussProbeAt(root, impl+"^1")
+	before, err := ussProbeAt(ussTmp, root, impl+"^1")
 	if err != nil {
 		return err
 	}
-	after, err := ussProbeAt(root, impl)
+	after, err := ussProbeAt(ussTmp, root, impl)
 	if err != nil {
 		return err
 	}
@@ -1370,6 +1373,10 @@ func (s *ussState) stageGrowth() error {
 // stage head, byte for byte, against the committed target golden. No arithmetic:
 // any bucket that moved on this branch (from this stage or an earlier merge)
 // fails here and is named in the error.
+//
+// Only the latest stage's suite asserts the moving HEAD line; earlier stages'
+// ledger scenarios (Stage 1.1's equalsBaseline) probe their own stage commit
+// and its parent, so the package's suites can pass together.
 func (s *ussState) headLineIsGolden() error {
 	b, err := os.ReadFile(ussGoldenAfter)
 	if err != nil {
