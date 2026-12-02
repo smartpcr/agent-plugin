@@ -41,7 +41,8 @@ import (
 // outcome fails; (5)
 // the FAT-class directory is refused with the diagnostic naming its file system
 // (read here first, so a missing or NTFS fixture fails the scenario) and the
-// journal is unchanged, and the drive root changes no journal row; (6)
+// journal is unchanged, and the drive root is refused (non-zero exit) with
+// its icacls listing and the journal unchanged; (6)
 // cleanup undoes W and X, the journal is empty, and the icacls listing of W and
 // X equals the one taken before the run.
 // Not here: (4) the kill of a host mid-start and its sweep, pinned by
@@ -198,12 +199,22 @@ func TestRestrictedTokenRootsConsentJournalCleanup(t *testing.T) {
 			t.Errorf("(5) the refused prepare changed the journal:\n%+v\nwant\n%+v", got, journal)
 		}
 		t.Logf("evidence: DH-E-SANDBOX-4 (5) %s directory %s: exit %d %s; journal unchanged", fs, fat, r.code, strings.TrimSpace(r.stderr))
+		// A grant on the drive root that is not journalled could never be undone
+		// by cleanup, so the root's own access list is compared, not only the journal.
 		vol := filepath.VolumeName(w) + `\`
+		volBefore := aclListing(t, vol)
 		r = dshIn(t, s, 2*time.Minute, env, "sandbox", "prepare", "--yes", vol)
 		t.Logf("evidence: DH-E-SANDBOX-4 (5) drive root %s: exit %d %s", vol, r.code, strings.TrimSpace(r.stderr))
+		if r.code == 0 {
+			t.Errorf("(5) prepare --yes on the drive root %s succeeded:\n%s", vol, r.stdout)
+		}
+		if got := aclListing(t, vol); got != volBefore {
+			t.Errorf("(5) prepare on the drive root %s changed its access list:\n%s\nwant\n%s", vol, got, volBefore)
+		}
 		if got := sandboxGrants(t, s, env); !slices.Equal(got, journal) {
 			t.Errorf("(5) prepare on the drive root %s changed the journal:\n%+v\nwant\n%+v", vol, got, journal)
 		}
+		t.Logf("evidence: DH-E-SANDBOX-4 (5) drive root %s: refused, access list and journal unchanged", vol)
 
 		// (6) Cleanup undoes both roots; the journal is empty and the lists are back.
 		r = dshIn(t, s, 5*time.Minute, env, "sandbox", "cleanup", "--json")
