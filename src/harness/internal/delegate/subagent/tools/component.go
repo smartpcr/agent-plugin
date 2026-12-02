@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -43,7 +44,11 @@ var TargetComponent = cordis.Define(TargetName, func(ctx *cordis.Context, c Conf
 		v, _ := llm.CatalogueKey.Lookup(ctx)
 		return v
 	}
-	d, err := NewTarget(rt, ctx, c, cat, prep).Declaration()
+	spills := func() spill.Store {
+		v, _ := spill.Key.Lookup(ctx)
+		return v
+	}
+	d, err := NewTarget(rt, ctx, c, cat, prep).WithSpill(spills).Declaration()
 	if err != nil {
 		return err
 	}
@@ -51,15 +56,15 @@ var TargetComponent = cordis.Define(TargetName, func(ctx *cordis.Context, c Conf
 	return err
 }, cordis.WithInject(subagent.Key.Name(), tools.Key.Name()))
 
-// ControlConfig is subagent.tools' configuration.
-type ControlConfig struct {
+// Limits is subagent.tools' configuration: the bound on a message.
+type Limits struct {
 	MaxMessageBytes int `json:"maxMessageBytes,omitempty"`
 }
 
 // ControlComponent is subagent.tools: send_message, wait_agent,
 // interrupt_agent and list_agents; a cold target a message resumes is owned
 // by this component.
-var ControlComponent = cordis.Define(ControlName, func(ctx *cordis.Context, c ControlConfig) error {
+var ControlComponent = cordis.Define(ControlName, func(ctx *cordis.Context, c Limits) error {
 	rt, err := subagent.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -83,5 +88,5 @@ func TargetItem() catalog.Item {
 
 // ControlItem is the subagent.tools catalogue item.
 func ControlItem() catalog.Item {
-	return catalog.Item{Name: ControlName, Component: ControlComponent, Config: reflect.TypeFor[ControlConfig]()}
+	return catalog.Item{Name: ControlName, Component: ControlComponent, Config: reflect.TypeFor[Limits]()}
 }

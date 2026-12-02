@@ -22,7 +22,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -67,11 +69,19 @@ type Catalogue func() *llm.Catalogue
 
 // Target is one target's delegation tool.
 type Target struct {
-	rt    subagent.Runtime
-	owner *cordis.Context
-	cfg   Config
-	cat   Catalogue
-	prep  subagent.Preparer
+	rt     subagent.Runtime
+	owner  *cordis.Context
+	cfg    Config
+	cat    Catalogue
+	prep   subagent.Preparer
+	spills func() spill.Store
+}
+
+// WithSpill is t whose cut answers are saved whole through the spill store s
+// returns as of the call (nil when none is mounted), owned by the caller.
+func (t *Target) WithSpill(s func() spill.Store) *Target {
+	t.spills = s
+	return t
 }
 
 // NewTarget is the tool of target cfg: its children are started through rt,
@@ -104,6 +114,10 @@ type DelegateOut struct {
 	Diagnostic string `json:"diagnostic,omitempty"`
 	Answer     string `json:"answer,omitempty"`
 	Truncated  bool   `json:"truncated,omitempty"`
+	// Spill is the locator of the whole answer when it was cut
+	// (DH-ADR-SUBAGENT-9); SpillError says why there is none.
+	Spill      *event.Spill `json:"spill,omitempty"`
+	SpillError string       `json:"spill_error,omitempty"`
 }
 
 // route is the child's model selection: nil for the default, otherwise a
@@ -178,7 +192,27 @@ func (t *Target) Delegate(ctx context.Context, in DelegateIn, run tools.Run) (De
 	}
 	out.Kind, out.Stop, out.Diagnostic = "settled", string(r.Stop), r.Diagnostic
 	out.Answer, out.Truncated = cut(r.Output, t.cfg.NoticeMaxBytes)
+	if out.Truncated {
+		out.Spill, out.SpillError = t.save(ctx, run.Agent.Session, act.Name(), r.Output)
+	}
 	return out, nil
+}
+
+// save keeps the whole answer in the spill store, owned by the calling
+// session so it may read it back; a failure is reported, not fatal.
+func (t *Target) save(ctx context.Context, owner session.ID, name, answer string) (*event.Spill, string) {
+	var st spill.Store
+	if t.spills != nil {
+		st = t.spills()
+	}
+	if st == nil {
+		return nil, "no spill store is mounted; the rest of the answer was not saved"
+	}
+	_, ref, err := spill.Save(ctx, st, string(owner), name+"-answer.txt", []byte(answer), 0)
+	if err != nil {
+		return nil, "the rest of the answer was not saved: " + err.Error()
+	}
+	return ref, ""
 }
 
 // cut is s cut to at most n bytes on a rune boundary.

@@ -3,6 +3,7 @@ package subagenttools_test
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
+	spilllocal "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -160,6 +164,43 @@ func TestDelegationToolWait(t *testing.T) {
 	defer cancel()
 	if _, err := tg.Delegate(ctx, subagenttools.DelegateIn{Prompt: "go", Wait: true}, lead); !errors.Is(err, context.DeadlineExceeded) || rt.disposed != 1 {
 		t.Fatalf("a cancelled wait = %v, disposed %d", err, rt.disposed)
+	}
+	if out.Spill != nil || out.SpillError == "" {
+		t.Fatalf("a cut answer with no spill store = %+v", out)
+	}
+}
+
+// DH-ADR-SUBAGENT-9: a cut answer carries a locator for the rest, which the
+// calling session reads back whole; an answer that fits carries none.
+func TestDelegationToolSpillsTheRestOfACutAnswer(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spilllocal.New(l, spilllocal.DefaultConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &fakeRT{result: make(chan subagent.Result, 2)}
+	tg := subagenttools.NewTarget(rt, nil, subagenttools.Config{NoticeMaxBytes: 4}, nil, nil).
+		WithSpill(func() spill.Store { return sp })
+	whole := "hééllo, the rest"
+	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: whole}
+	out, err := tg.Delegate(context.Background(), subagenttools.DelegateIn{Prompt: "go", Name: "c", Wait: true}, lead)
+	if err != nil || out.Answer != "hé" || out.Spill == nil || out.SpillError != "" || out.Spill.Bytes != int64(len(whole)) {
+		t.Fatalf("a cut answer = %+v, %v", out, err)
+	}
+	r, err := sp.Open(context.Background(), string(lead.Agent.Session), out.Spill.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if b, _ := io.ReadAll(r); string(b) != whole {
+		t.Fatalf("the spilled answer = %q", b)
+	}
+	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: "ok"}
+	if out, err := tg.Delegate(context.Background(), subagenttools.DelegateIn{Prompt: "go", Wait: true}, lead); err != nil || out.Truncated || out.Spill != nil || out.SpillError != "" {
+		t.Fatalf("an answer that fits = %+v, %v", out, err)
 	}
 }
 
