@@ -191,6 +191,10 @@ func TestDelegationToolSpillsTheRestOfACutAnswer(t *testing.T) {
 	if err != nil || out.Answer != "hé" || out.Spill == nil || out.SpillError != "" || out.Spill.Bytes != int64(len(whole)) {
 		t.Fatalf("a cut answer = %+v, %v", out, err)
 	}
+	// The tool/result cites the save, so retention keeps it while cited.
+	if c, ok := any(out).(tools.SpillCiter); !ok || c.CitedSpill() != out.Spill {
+		t.Fatal("the delegation tool's output does not cite its spill")
+	}
 	r, err := sp.Open(context.Background(), string(lead.Agent.Session), out.Spill.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -202,6 +206,25 @@ func TestDelegationToolSpillsTheRestOfACutAnswer(t *testing.T) {
 	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: "ok"}
 	if out, err := tg.Delegate(context.Background(), subagenttools.DelegateIn{Prompt: "go", Wait: true}, lead); err != nil || out.Truncated || out.Spill != nil || out.SpillError != "" {
 		t.Fatalf("an answer that fits = %+v, %v", out, err)
+	}
+}
+
+// The identity context names a nested agent by its path and its creator by
+// the creator's path; a session outside the tree gets none.
+func TestIdentityNamesTheAgentByPath(t *testing.T) {
+	rt := &fakeRT{tree: []subagent.Member{
+		{Session: "lead"},
+		{Session: "s-r", Name: "reviewer", Creator: "lead", Depth: 1},
+		{Session: "s-c", Name: "checker", Creator: "s-r", Depth: 2},
+	}}
+	c := subagenttools.NewControl(rt, nil, 0)
+	text, ok, err := c.Identity(context.Background(), "s-c")
+	if err != nil || !ok || !strings.HasPrefix(text, `You are a subagent delegated by agent "reviewer". Your name is "reviewer/checker".`) ||
+		!strings.Contains(text, "Your tree has 3 agent(s).") {
+		t.Fatalf("identity %q, %v, %v", text, ok, err)
+	}
+	if _, ok, err := c.Identity(context.Background(), "stranger"); ok || err != nil {
+		t.Fatalf("a stranger got an identity: %v, %v", ok, err)
 	}
 }
 

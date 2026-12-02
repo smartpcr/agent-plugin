@@ -120,6 +120,11 @@ type DelegateOut struct {
 	SpillError string       `json:"spill_error,omitempty"`
 }
 
+// CitedSpill makes the save the tool/result's spill citation
+// (tools.SpillCiter), so the session store keeps the answer while the result
+// that cites it is live.
+func (o DelegateOut) CitedSpill() *event.Spill { return o.Spill }
+
 // route is the child's model selection: nil for the default, otherwise a
 // catalogued route (llm/unknown-route when it is not one, byte for byte) the
 // target authorises. It runs before the start, so a refusal creates nothing.
@@ -493,6 +498,40 @@ func label(m subagent.Member) string {
 		return m.Name
 	}
 	return string(m.Session)
+}
+
+// ContextName is the identity and communication runtime context.
+const ContextName = "subagent-identity"
+
+// Identity is the identity and communication guidance of agent self
+// (DH-ADR-SUBAGENT-8): who it is in its tree and how it talks to the other
+// members. It is derived from the live tree at every assembly, so it is right
+// after a fork (a new root) and after a resume, and no inherited history
+// carries a stale one.
+func (c *Control) Identity(ctx context.Context, self session.ID) (string, bool, error) {
+	tree, err := c.rt.Tree(ctx, self)
+	if err != nil {
+		return "", false, err
+	}
+	i := slices.IndexFunc(tree, func(m subagent.Member) bool { return m.Session == self })
+	if i < 0 {
+		return "", false, nil
+	}
+	me, ps := tree[i], paths(tree)
+	var b strings.Builder
+	if me.Depth == 0 {
+		b.WriteString(`You are agent "lead", the root of your agent tree.`)
+	} else {
+		creator := "lead"
+		if p, ok := ps[me.Creator]; ok {
+			creator = p
+		}
+		fmt.Fprintf(&b, "You are a subagent delegated by agent %q. Your name is %q. Your final answer is returned to %q.", creator, ps[self], creator)
+	}
+	fmt.Fprintf(&b, "\nYour tree has %d agent(s). Name an agent by its path from the root (\"lead\" is the root). "+
+		"Use %s to steer an agent of your tree, %s to wait for a message to you, %s to list the agents and their status, "+
+		"and %s to stop the work of an agent you created.", len(tree), SendName, WaitName, ListName, InterruptName)
+	return b.String(), true, nil
 }
 
 // The control tools' names.

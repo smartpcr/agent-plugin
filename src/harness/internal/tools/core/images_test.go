@@ -323,6 +323,37 @@ func TestABodysOwnSpillReachesTheResultAndTheLog(t *testing.T) {
 	}
 }
 
+// A structured body value that cites its own save (tools.SpillCiter) gets the
+// same citation in the result and the log as a tools.Content does.
+func TestAStructuredBodysOwnSpillReachesTheResultAndTheLog(t *testing.T) {
+	e := newEnv(t)
+	svc := e.pipeline(t, core.Config{Checkpoint: recCheckpoint{&trace{}}})
+	ref := &event.Spill{Path: "s1/answer.txt", Bytes: 9000}
+	e.register(t, e.root, tools.Define(tools.Spec[noIn, citing]{
+		Name: "answer", Description: "Gives an answer.", BoundsOwnOutput: true,
+		Run: func(context.Context, noIn, tools.Run) (citing, error) {
+			return citing{Answer: "first part", Spill: ref}, nil
+		},
+	}))
+	call := [2]string{"answer", `{}`}
+	h := openSession(t, memstore.New(), call)
+	r := execute(t, svc, view(t, svc), h, call)[0]
+	if r.IsError || r.Spill == nil || *r.Spill != *ref || r.Spill == ref {
+		t.Fatalf("result %+v, want a copy of the body's spill", r)
+	}
+	logged, _ := resultsOf(t, h)
+	if p := logged["c1"]; p.Spill == nil || len(p.BlobRefs()) != 1 || p.BlobRefs()[0] != "spill:s1/answer.txt" {
+		t.Fatalf("logged spill %+v", p.Spill)
+	}
+}
+
+type citing struct {
+	Answer string       `json:"answer"`
+	Spill  *event.Spill `json:"spill,omitempty"`
+}
+
+func (c citing) CitedSpill() *event.Spill { return c.Spill }
+
 // A shaper that blocks a body's result or replaces its text removes the content
 // the body's spill cited: neither the result nor the log keeps the reference.
 // A body that does not bound its own output cannot cite a save at all.

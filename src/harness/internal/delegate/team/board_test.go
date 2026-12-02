@@ -276,6 +276,50 @@ func TestTeamModeGatesTheBoard(t *testing.T) {
 	}
 }
 
+// defaultEnabled: every new root, a fork included, starts with team mode on,
+// saved by the configuration principal; a subagent session gets no selection
+// (it shares its root's), and a later switch by the root still governs.
+func TestDefaultEnabledSeedsNewRoots(t *testing.T) {
+	c := cordis.New()
+	c.Loggers().ClearExporters()
+	c.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(c.Dispose)
+	if _, err := session.Created.On(c, func(_ *cordis.Context, a session.CreatedArgs) error {
+		return SeedMode(bg, a.Session)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := session.NewService(c, memstore.New(), session.Config{})
+	open := func(h session.Handle, err error) session.Handle {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close(bg) })
+		return h
+	}
+	root := open(sess.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: string(lead)}}))
+	child := open(sess.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: string(reviewer), Origin: "subagent", Creator: string(lead)}}))
+	b := NewBoard(sess, nil)
+	if on, err := b.Mode(bg, lead); err != nil || !on {
+		t.Fatalf("the new root's mode %v, %v", on, err)
+	}
+	if s := must(ReadBoard(bg, child)); s.On {
+		t.Fatal("a subagent got its own team selection")
+	}
+	f, _, err := sess.Fork(bg, nil, session.ForkOptions{Source: lead, Through: root.Len() - 1, Header: session.Header{ID: "fork"}})
+	fork := open(f, err)
+	if s := must(ReadBoard(bg, fork)); !s.On {
+		t.Fatal("the fork did not get its own initial selection")
+	}
+	if err := b.SetMode(bg, lead, asLead, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := b.Mode(bg, lead); on {
+		t.Fatal("the root's own switch did not take precedence")
+	}
+}
+
 func TestBoardHoldsAtMostMaxTasksLiveTasks(t *testing.T) {
 	e := newEnv(t)
 	e.board.maxTasks = 2

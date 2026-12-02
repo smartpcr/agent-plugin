@@ -1,6 +1,7 @@
 package subagenttools
 
 import (
+	"context"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -11,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
 
 // The components' catalogue names.
@@ -62,8 +64,9 @@ type Limits struct {
 }
 
 // ControlComponent is subagent.tools: send_message, wait_agent,
-// interrupt_agent and list_agents; a cold target a message resumes is owned
-// by this component.
+// interrupt_agent and list_agents, and the identity and communication
+// guidance as required runtime context (not suppressible); a cold target a
+// message resumes is owned by this component.
 var ControlComponent = cordis.Define(ControlName, func(ctx *cordis.Context, c Limits) error {
 	rt, err := subagent.Key.Get(ctx)
 	if err != nil {
@@ -73,13 +76,21 @@ var ControlComponent = cordis.Define(ControlName, func(ctx *cordis.Context, c Li
 	if err != nil {
 		return err
 	}
-	for _, d := range NewControl(rt, ctx, c.MaxMessageBytes).Declarations() {
+	ps, err := prompt.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	ctl := NewControl(rt, ctx, c.MaxMessageBytes)
+	for _, d := range ctl.Declarations() {
 		if _, err := tr.Register(ctx, d); err != nil {
 			return err
 		}
 	}
-	return nil
-}, cordis.WithInject(subagent.Key.Name(), tools.Key.Name()))
+	_, err = ps.Context(ctx, prompt.RuntimeContext{Name: ContextName, Func: func(in prompt.Input) (string, bool, error) {
+		return ctl.Identity(context.Background(), in.Target().Agent.Session)
+	}})
+	return err
+}, cordis.WithInject(subagent.Key.Name(), tools.Key.Name(), prompt.Key.Name()))
 
 // TargetItem is the tool.subagent catalogue item.
 func TargetItem() catalog.Item {

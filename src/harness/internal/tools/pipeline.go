@@ -388,6 +388,14 @@ type Content struct {
 	Spill *event.Spill `json:"spill,omitempty"`
 }
 
+// SpillCiter is a structured body value that cites its own save, as
+// Content.Spill does for content: the pipeline takes CitedSpill as
+// Result.Spill under the same rules (BoundsOwnOutput only; dropped with the
+// content a shaper blocks or replaces).
+type SpillCiter interface {
+	CitedSpill() *event.Spill
+}
+
 // ModelTexter is a body value that writes its own model-facing text instead of
 // its JSON encoding. The value is still the call's structured result
 // (Result.Value) and is validated against the output schema as it is.
