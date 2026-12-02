@@ -1,0 +1,87 @@
+package subagenttools
+
+import (
+	"reflect"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+)
+
+// The components' catalogue names.
+const (
+	TargetName  = "tool.subagent"
+	ControlName = "subagent.tools"
+)
+
+// TargetComponent is tool.subagent, one per configured target: it registers
+// the target's delegation tool in the tool registry of the composition that
+// mounts it, and owns the children the tool starts. The model catalogue is
+// looked up at each call, so a route is checked against the one mounted then.
+var TargetComponent = cordis.Define(TargetName, func(ctx *cordis.Context, c Config) error {
+	rt, err := subagent.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	tr, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	prep := local.Spawn()
+	if c.Fork {
+		s, err := session.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		prep = local.Fork(s)
+	}
+	cat := func() *llm.Catalogue {
+		v, _ := llm.CatalogueKey.Lookup(ctx)
+		return v
+	}
+	d, err := NewTarget(rt, ctx, c, cat, prep).Declaration()
+	if err != nil {
+		return err
+	}
+	_, err = tr.Register(ctx, d)
+	return err
+}, cordis.WithInject(subagent.Key.Name(), tools.Key.Name()))
+
+// ControlConfig is subagent.tools' configuration.
+type ControlConfig struct {
+	MaxMessageBytes int `json:"maxMessageBytes,omitempty"`
+}
+
+// ControlComponent is subagent.tools: send_message, wait_agent,
+// interrupt_agent and list_agents; a cold target a message resumes is owned
+// by this component.
+var ControlComponent = cordis.Define(ControlName, func(ctx *cordis.Context, c ControlConfig) error {
+	rt, err := subagent.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	tr, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range NewControl(rt, ctx, c.MaxMessageBytes).Declarations() {
+		if _, err := tr.Register(ctx, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}, cordis.WithInject(subagent.Key.Name(), tools.Key.Name()))
+
+// TargetItem is the tool.subagent catalogue item.
+func TargetItem() catalog.Item {
+	return catalog.Item{Name: TargetName, Component: TargetComponent, Config: reflect.TypeFor[Config]()}
+}
+
+// ControlItem is the subagent.tools catalogue item.
+func ControlItem() catalog.Item {
+	return catalog.Item{Name: ControlName, Component: ControlComponent, Config: reflect.TypeFor[ControlConfig]()}
+}

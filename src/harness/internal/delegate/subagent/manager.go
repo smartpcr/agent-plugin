@@ -610,16 +610,13 @@ func (a *activation) closeWhenIdle() {
 		// here. Input that reached the child after the wait keeps it open,
 		// and so does an inbox that cannot be made durable: the release
 		// would discard what it holds, so the close waits and tries again.
+		// A rouse whose flush failed has moved the steering to next-turn
+		// without waking the child: WaitIdle would block on it for ever. So
+		// the inbox is made durable again (which pays the owed wake) before
+		// the loop waits for idle once more.
 		begun, retry, err := a.idleClose()
 		if err != nil {
-			a.mark("S1", "keep")
-			slog.Warn("subagent: the idle child's inbox is not durable; it stays open", "child", a.child, "in", wait, "err", err)
-			select {
-			case <-time.After(wait):
-			case <-agent.Done(a.h.Agent()):
-			case <-a.m.stopping():
-			}
-			wait = min(2*wait, maxRetry)
+			a.keepOpen(&wait, err)
 			continue
 		}
 		wait = a.m.retry
@@ -632,6 +629,30 @@ func (a *activation) closeWhenIdle() {
 		break
 	}
 	a.fiber.Dispose()
+}
+
+// keepOpen holds a run whose idle close failed with err: it backs off and
+// retries the child's inbox sync until it succeeds, the child's loop stops or
+// the manager stops. *wait is the backoff, doubled up to maxRetry.
+func (a *activation) keepOpen(wait *time.Duration, err error) {
+	ag := a.h.Agent()
+	for err != nil {
+		a.mark("S1", "keep")
+		slog.Warn("subagent: the idle child's inbox is not durable; it stays open", "child", a.child, "in", *wait, "err", err)
+		select {
+		case <-time.After(*wait):
+		case <-agent.Done(ag):
+			return
+		case <-a.m.stopping():
+			return
+		}
+		*wait = min(2**wait, maxRetry)
+		if box, ok := agent.InboxOf(ag); ok {
+			err = box.Sync(context.Background())
+		} else {
+			err = nil
+		}
+	}
 }
 
 // idleClose begins the release of a run whose child went idle by itself. It

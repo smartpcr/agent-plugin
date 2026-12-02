@@ -91,10 +91,12 @@ var errDisk = errors.New("disk gone")
 
 // faultStore fails, for the one session it names, every Flush while flush is
 // set and every Append of a batch that rouses steering while roused is set.
+// With rousedFlush set, an Append that rouses steering succeeds and turns
+// flush on: the rouse lands but is not durable.
 type faultStore struct {
 	store.Store
-	session       string
-	flush, roused atomic.Bool
+	session                    string
+	flush, roused, rousedFlush atomic.Bool
 }
 
 type faultWriter struct {
@@ -127,11 +129,15 @@ func (w *faultWriter) Flush(ctx context.Context) error {
 }
 
 func (w *faultWriter) Append(ctx context.Context, b store.Batch) error {
-	if w.id == w.s.session && w.s.roused.Load() {
+	if w.id == w.s.session && (w.s.roused.Load() || w.s.rousedFlush.Load()) {
 		for _, r := range b.Records {
-			if strings.Contains(r.Payload, agent.CauseRoused) {
+			if !strings.Contains(r.Payload, agent.CauseRoused) {
+				continue
+			}
+			if w.s.roused.Load() {
 				return errDisk
 			}
+			w.s.flush.Store(true)
 		}
 	}
 	return w.Writer.Append(ctx, b)
@@ -168,6 +174,28 @@ func TestResendWaitsForADurableInbox(t *testing.T) {
 // not released, which would discard the message: it stays open, retrying,
 // and once the store recovers the message runs.
 func TestIdleCloseKeepsSteeringItCannotRouse(t *testing.T) {
+	idleCloseKeeps(t, func(st *faultStore) *atomic.Bool {
+		st.roused.Store(true)
+		return &st.roused
+	})
+}
+
+// A rouse that lands but cannot be flushed has moved the steering to
+// next-turn without waking the child. The run stays open, retrying the
+// flush, and once the store recovers the owed wake runs the message with no
+// further send.
+func TestIdleCloseRetriesAFailedRouseFlush(t *testing.T) {
+	idleCloseKeeps(t, func(st *faultStore) *atomic.Bool {
+		st.rousedFlush.Store(true)
+		return &st.flush
+	})
+}
+
+// idleCloseKeeps parks a message on an idle child under the fault arm turns
+// on, checks the run is kept open, then clears the fault the returned flag
+// holds and expects the message to run.
+func idleCloseKeeps(t *testing.T, arm func(*faultStore) *atomic.Bool) {
+	t.Helper()
 	st := &faultStore{Store: memstore.New(), session: "a"}
 	e := newEnvOn(t, st, subagent.Config{}, hang, fakemodel.Reply("a-ack"))
 	subagent.SetRetry(e.rt, 5*time.Millisecond)
@@ -185,10 +213,10 @@ func TestIdleCloseKeepsSteeringItCannotRouse(t *testing.T) {
 	aAct := must(e.rt.Start(c, e.childOf("a", lead)))
 	waitRequests(t, e.tr, 1)
 
-	st.roused.Store(true)
+	fault := arm(st)
 	must(e.rt.Send(c, lead, "a", subagent.Message{ID: "m-a", Text: "hello"}))
 	must(0, e.rt.Interrupt(lead, "a")) // the turn ends; the steering stays parked
-	for range 2 {
+	for range 3 {
 		select {
 		case <-kept:
 		case <-time.After(10 * time.Second):
@@ -198,7 +226,8 @@ func TestIdleCloseKeepsSteeringItCannotRouse(t *testing.T) {
 	if _, ok := e.reg.Get("a"); !ok {
 		t.Fatal("the child was released with its steering")
 	}
-	st.roused.Store(false)
+	st.rousedFlush.Store(false)
+	fault.Store(false)
 	if r := settled(t, aAct); r.Stop != subagent.StopCompleted || r.Output != "a-ack" {
 		t.Fatalf("a after the store recovered: %+v", r)
 	}
