@@ -213,8 +213,10 @@ type pirState struct {
 	gate *skfGateRun
 
 	nameStatus string
-	diff       string // git diff -U0 of the stage commit over src and tools
-	directives int    // added scenarioimport directives
+	diff       string            // git diff -U0 of the stage commit over src and tools
+	lines      []pirDiffLine     // added and removed lines of diff, parsed by a When step
+	base, head map[string]string // R3 file contents at the stage base and head, by R3 path
+	directives int               // added scenarioimport directives
 
 	before, headLine string
 }
@@ -390,10 +392,25 @@ func (s *pirState) stageDiff() error {
 		return fmt.Errorf("git diff -M -U0 exited %d (%v): %s", code, err, out)
 	}
 	s.diff = out
+	s.lines = nil
 	return nil
 }
 
-func (s *pirState) searchDiff() error { return nil }
+// parseDiff splits the stage diff into added and removed lines and caches
+// them for the Then steps. An empty diff or name-status means the Given did
+// not load the stage commit, or the stage commit changes nothing; both fail.
+func (s *pirState) parseDiff() error {
+	if strings.TrimSpace(s.nameStatus) == "" || strings.TrimSpace(s.diff) == "" {
+		return errors.New("no stage diff to search: the stage commit changes nothing under src or tools, or git diff was not run")
+	}
+	s.lines = s.diffLines()
+	if len(s.lines) == 0 {
+		return errors.New("the stage diff has no added or removed lines")
+	}
+	return nil
+}
+
+func (s *pirState) searchDiff() error { return s.parseDiff() }
 
 // pirDiffLine is one added or removed line of a -U0 diff.
 type pirDiffLine struct {
@@ -423,7 +440,7 @@ var pirForbiddenRe = regexp.MustCompile(`//\s*lint:file-ignore\b|//\s*go:build\b
 
 func (s *pirState) noFileIgnoreRetagOrMove() error {
 	var bad []string
-	for _, d := range s.diffLines() {
+	for _, d := range s.lines {
 		if d.added && pirForbiddenRe.MatchString(d.text) {
 			bad = append(bad, fmt.Sprintf("%s: %s", d.file, strings.TrimSpace(d.text)))
 		}
@@ -457,7 +474,7 @@ func (s *pirState) onlyDirectivesOnR3() error {
 	}
 	var bad []string
 	s.directives = 0
-	for _, d := range s.diffLines() {
+	for _, d := range s.lines {
 		if !d.added || !strings.Contains(d.text, "lint:ignore") {
 			continue
 		}
@@ -580,10 +597,14 @@ func (s *pirState) baseAndHead() error {
 	return nil
 }
 
-func (s *pirState) compareFiles() error { return nil }
-
-func (s *pirState) noTestOrAssertionRemoved() error {
-	var bad []string
+// compareFiles parses the stage diff and reads each R3 file at the base and
+// the head, so the Then steps compare what this step loaded.
+func (s *pirState) compareFiles() error {
+	if err := s.parseDiff(); err != nil {
+		return err
+	}
+	s.base = make(map[string]string, len(r3sFiles))
+	s.head = make(map[string]string, len(r3sFiles))
 	for _, f := range r3sFiles {
 		base, err := r3sShow(s.root, s.impl+"^1", f)
 		if err != nil {
@@ -593,6 +614,15 @@ func (s *pirState) noTestOrAssertionRemoved() error {
 		if err != nil {
 			return err
 		}
+		s.base[f], s.head[f] = base, head
+	}
+	return nil
+}
+
+func (s *pirState) noTestOrAssertionRemoved() error {
+	var bad []string
+	for _, f := range r3sFiles {
+		base, head := s.base[f], s.head[f]
 		b, err := r3sFactsOf(f, base)
 		if err != nil {
 			return err
@@ -623,7 +653,7 @@ func (s *pirState) noTestOrAssertionRemoved() error {
 
 func (s *pirState) onlyDirectiveLinesAdded() error {
 	var bad []string
-	for _, d := range s.diffLines() {
+	for _, d := range s.lines {
 		if !d.added {
 			bad = append(bad, fmt.Sprintf("%s: removes %q", d.file, d.text))
 			continue
@@ -641,15 +671,7 @@ func (s *pirState) onlyDirectiveLinesAdded() error {
 func (s *pirState) buildLinesUnchanged() error {
 	var bad []string
 	for _, f := range r3sFiles {
-		base, err := r3sShow(s.root, s.impl+"^1", f)
-		if err != nil {
-			return err
-		}
-		head, err := pirHead(s.root, f)
-		if err != nil {
-			return err
-		}
-		if b, h := kirBuildLine(base), kirBuildLine(head); b != h {
+		if b, h := kirBuildLine(s.base[f]), kirBuildLine(s.head[f]); b != h {
 			bad = append(bad, fmt.Sprintf("%s: %q, was %q", f, h, b))
 		}
 	}
