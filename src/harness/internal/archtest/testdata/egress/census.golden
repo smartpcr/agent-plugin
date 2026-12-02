@@ -17,6 +17,9 @@ github.com/mark3labs/mcp-go/server	never dials: conn.Serve runs it over host-own
 github.com/mark3labs/mcp-go/tracing	never dials: header propagation over http.Header
 github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	local only: dials the host's control endpoint over a unix socket under the run directory, never a network address
 github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	caller-supplied: Dial requires the caller's http.Client for an HTTP server and refuses nil; the mcp.fleet component supplies egress's client under a sharing permit for the mcp data kind
+github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	never dials: classifies addresses and resolves a host through the caller's net.Resolver; its dial guard runs inside egress's dialer
+github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	supplied by egress: web_fetch sends through egress.Service.Client under a per-origin web-fetch sharing permit, with the web/guard dial guard and a redirect check; builds no client of its own
+github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	never dials: imports net only for net.Resolver and netip address checks of web_fetch's policy; fetching goes through web.service's providers
 github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	never dials: serves embedded assets as an http.Handler
 github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	never dials: checks the access of inbound http.Requests
 github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	never dials: inbound http.Handler routes

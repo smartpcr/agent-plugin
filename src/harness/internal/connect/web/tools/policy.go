@@ -1,0 +1,131 @@
+package webtools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+)
+
+// PolicyName is web_fetch's policy listener in tools.Decide.
+const PolicyName = "tool.web/fetch"
+
+// ReasonNetworkDenied refuses a fetch when the agent's sandbox denies the network.
+const ReasonNetworkDenied = "web/network-denied"
+
+// approvalTTL bounds how long the destination of an Ask waits for its call's
+// body; an Ask that was refused leaves an entry no body takes.
+const approvalTTL = 10 * time.Minute
+
+type approval struct {
+	url   string
+	addrs []netip.Addr
+	at    time.Time
+}
+
+// SandboxNetwork is Options.Network over the sandbox resolver: the network
+// setting of the session's resolved policy.
+func SandboxNetwork(r sandbox.Resolver) func(context.Context, session.ID) (bool, error) {
+	return func(ctx context.Context, s session.ID) (bool, error) {
+		p, err := r.Resolve(ctx, sandbox.Request{Session: s})
+		if err != nil {
+			return false, err
+		}
+		return p.Network(), nil
+	}
+}
+
+// Policy is web_fetch's policy listener (§6.2 "Fetch safety", steps 2 and 3);
+// other tools are not its concern. A session whose sandbox denies the network is
+// refused web/network-denied. The host is resolved: a metadata, link-local or
+// other always-forbidden address is refused web/forbidden-address; a loopback or
+// private one, unless the operator exempted it, is an Ask with no subject, so no
+// session grant answers it and it is asked every time. The addresses the Ask
+// named are handed to the approved call's body, which may reach those and no
+// other of their class. Public addresses are allowed.
+func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
+	if c.Name() != FetchName {
+		return tools.Allow()
+	}
+	if s.opts.Network != nil {
+		ok, err := s.opts.Network(ctx, c.Agent().Session)
+		if err != nil {
+			return tools.Deny(ReasonNetworkDenied, fmt.Sprintf("the sandbox policy cannot be resolved: %v", err))
+		}
+		if !ok {
+			return tools.Deny(ReasonNetworkDenied, "the agent's sandbox policy denies the network")
+		}
+	}
+	in, ok := fetchInput(c)
+	if !ok {
+		return tools.Deny(tools.CodeInvalidArguments, "web_fetch's arguments cannot be read")
+	}
+	u, err := guard.CheckURL(in.URL)
+	if err != nil {
+		return tools.Deny(tools.Code(guard.ReasonInvalidURL), err.Error())
+	}
+	addrs, err := guard.Addrs(ctx, s.opts.Resolver, u)
+	if err != nil {
+		// The body resolves again; an answer it gets that is not public and
+		// was not approved here is refused at connection.
+		return tools.Allow()
+	}
+	widest := guard.Policy{AllowLoopback: true, AllowPrivate: true}
+	strict := guard.Policy{Allow: s.opts.Exempt}
+	var ask []netip.Addr
+	for _, a := range addrs {
+		if err := widest.Check(a); err != nil {
+			return tools.Deny(tools.Code(guard.ReasonForbiddenAddress), fmt.Sprintf("%s: %v", u.Hostname(), err))
+		}
+		if strict.Check(a) != nil {
+			ask = append(ask, a)
+		}
+	}
+	if len(ask) == 0 {
+		return tools.Allow()
+	}
+	s.record(callKey(c.Agent(), c.ID()), approval{url: in.URL, addrs: ask, at: time.Now()})
+	return tools.Ask(fmt.Sprintf("web_fetch to %s reaches a loopback or private address (%s)", u.Host, ask[0]),
+		"Fetch "+u.Redacted())
+}
+
+func fetchInput(c tools.Call) (FetchIn, bool) {
+	switch v := c.Input().(type) {
+	case FetchIn:
+		return v, true
+	case *FetchIn:
+		return *v, v != nil
+	}
+	var in FetchIn
+	return in, json.Unmarshal(c.Arguments(), &in) == nil
+}
+
+// callKey names one call across sessions: model call ids repeat between them.
+func callKey(a agent.Ref, id string) string { return fmt.Sprintf("%v/%s", a, id) }
+
+func (s *Set) record(id string, a approval) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.approved {
+		if a.at.Sub(v.at) > approvalTTL {
+			delete(s.approved, k)
+		}
+	}
+	s.approved[id] = a
+}
+
+// take is the destination the Ask of call id named, once.
+func (s *Set) take(id string) (approval, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.approved[id]
+	delete(s.approved, id)
+	return a, ok && time.Since(a.at) <= approvalTTL
+}

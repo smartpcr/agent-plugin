@@ -12,6 +12,7 @@ package web
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -98,6 +99,10 @@ type SearchResult struct {
 type FetchRequest struct {
 	Route string `json:"route,omitempty"`
 	URL   string `json:"url"`
+	// Approved are the loopback or private addresses a person approved for this
+	// one call (web_fetch's destination Ask); a provider that guards addresses
+	// reaches them and no other address of their class.
+	Approved []netip.Addr `json:"-"`
 }
 
 // BodyKind is the closed set of fetch bodies.

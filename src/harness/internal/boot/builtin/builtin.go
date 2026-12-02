@@ -14,6 +14,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
+	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
@@ -265,13 +268,19 @@ func FS() []catalog.Item {
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // which optional.yml covers until the shipped presets layer carries it.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
 // DH-D-CONNECT-2/-3), which runs the configured servers and brings their tools,
 // instructions and resources to the model.
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
+
+// Web is the web family's items (C132, DH-D-CONNECT-6/-7): the web service, the
+// "http" fetch provider over egress and the sharing gate's web-fetch permits,
+// whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
+// until a shipped layer mounts them.
+func Web() []catalog.Item { return []catalog.Item{webconn.Item(), httpfetch.Item()} }
 
 // Program is the program family's items: the script-calling mode (program.mode,
 // DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a
@@ -332,7 +341,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

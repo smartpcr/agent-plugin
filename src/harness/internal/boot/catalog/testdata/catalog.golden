@@ -43,6 +43,7 @@ llm.openai-chat           A04   builtin.KeyedConfig       -                     
 llm.openai-responses      A04   builtin.KeyedConfig       -                                                -     all
 llm.replay                A04   replay.Config             -                                                -     all
 llm.runtime               A04   -                         llm.runtime                                      -     all
+mcp.fleet                 A15   mcp.Config                mcp.fleet.health                                 -     all
 permission.presets        A17   permission.Config         permission.presets                               -     all
 program.mode              A11   program.Config            -                                                -     all
 sandbox.local             A10   local.Config              sandbox                                          -     all
@@ -66,6 +67,7 @@ tool.ask-user             A03   struct {}                 -                     
 tool.jobs                 A03   jobtools.Config           -                                                -     all
 tool.present              A03   present.Config            -                                                -     all
 tool.todo                 A03   todo.Config               -                                                -     all
+tool.web                  A03   struct {}                 -                                                -     all
 tools.endpoint            A03   endpoint.Config           -                                                -     all
 tools.prompt              A03   prompt.Config             tools.prompt                                     -     all
 tools.registry            A03   -                         tools                                            -     all
@@ -87,5 +89,7 @@ ui.toolcard               C1    -                         -                     
 ui.transcript             C1    transcript.Config         ui.transcript                                    -     all
 util.egress               A23   egress.Config             egress                                           -     all
 util.watch                A23   watch.Options             watch                                            -     all
+web.fetch.http            A15   httpfetch.Config          -                                                -     all
+web.service               A15   web.Config                web                                              -     all
 wire.sdk                  A20   -                         human.interactions,human.approval                -     all
 wire.stdio                A20   stdio.Settings            wire.stdio                                       -     all

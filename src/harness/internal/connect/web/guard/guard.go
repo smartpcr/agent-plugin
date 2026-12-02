@@ -182,6 +182,18 @@ func CheckURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// Addrs are the addresses of u's host: a literal address itself, a name resolved
+// with r (nil is the pure-Go resolver).
+func Addrs(ctx context.Context, r *net.Resolver, u *url.URL) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(u.Hostname()); err == nil {
+		return []netip.Addr{a}, nil
+	}
+	if r == nil {
+		r = &net.Resolver{PreferGo: true}
+	}
+	return r.LookupNetIP(ctx, "ip", u.Hostname())
+}
+
 // CheckHost checks u's host before anything is sent: a literal address directly,
 // a name by resolving it with r (nil is the pure-Go resolver) and checking every
 // address of the answer. The dial guard checks again at connection, so an answer
@@ -191,10 +203,7 @@ func (p Policy) CheckHost(ctx context.Context, r *net.Resolver, u *url.URL) erro
 	if a, err := netip.ParseAddr(host); err == nil {
 		return p.Check(a)
 	}
-	if r == nil {
-		r = &net.Resolver{PreferGo: true}
-	}
-	addrs, err := r.LookupNetIP(ctx, "ip", host)
+	addrs, err := Addrs(ctx, r, u)
 	if err != nil {
 		return err
 	}

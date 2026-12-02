@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -170,7 +171,8 @@ func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResu
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
 	defer cancel()
-	if err := p.policy.CheckHost(ctx, p.opts.Resolver, u); err != nil {
+	pol := p.approve(r.Approved)
+	if err := pol.CheckHost(ctx, p.opts.Resolver, u); err != nil {
 		return web.FetchResult{}, err
 	}
 	first := origin(u)
@@ -180,7 +182,7 @@ func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResu
 	}
 	defer release()
 	client, err := p.opts.Egress.Client(PermitKind, permit, egress.Options{
-		Label: "web_fetch", Guard: p.policy.Guard(), Redirect: p.redirect(first), Owner: ctx,
+		Label: "web_fetch", Guard: pol.Guard(), Redirect: p.redirect(pol, first), Owner: ctx,
 	})
 	if err != nil {
 		return web.FetchResult{}, err
@@ -207,12 +209,12 @@ func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResu
 // destination class (so a hop to a forbidden address fails as such, whatever its
 // origin), then same origin and the hop limit. A cross-origin hop ends the call
 // naming its target, so that a new call passes every check for the new host.
-func (p *Provider) redirect(first string) func(*http.Request, []*http.Request) error {
+func (p *Provider) redirect(pol guard.Policy, first string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if _, err := guard.CheckURL(req.URL.String()); err != nil {
 			return err
 		}
-		if err := p.policy.CheckHost(req.Context(), p.opts.Resolver, req.URL); err != nil {
+		if err := pol.CheckHost(req.Context(), p.opts.Resolver, req.URL); err != nil {
 			return fmt.Errorf("redirect hop %s: %w", req.URL.Redacted(), err)
 		}
 		if o := origin(req.URL); o != first {
@@ -223,6 +225,22 @@ func (p *Provider) redirect(first string) func(*http.Request, []*http.Request) e
 		}
 		return nil
 	}
+}
+
+// approve is the provider's policy for one fetch whose call a person approved
+// for the loopback or private addresses addrs: those addresses exactly, so a DNS
+// answer that changes to another one of their class is still refused.
+func (p *Provider) approve(addrs []netip.Addr) guard.Policy {
+	if len(addrs) == 0 {
+		return p.policy
+	}
+	out := p.policy
+	out.Allow = slices.Clone(p.policy.Allow)
+	for _, a := range addrs {
+		a = a.WithZone("").Unmap()
+		out.Allow = append(out.Allow, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out
 }
 
 // read classifies the content type (sniffing when the header names none) and

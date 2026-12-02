@@ -57,6 +57,13 @@ func (l *memLog) Flush(context.Context) (event.Offset, error) {
 // over svc.
 func pipeline(t *testing.T, svc web.Service) tools.Service {
 	t.Helper()
+	return pipelineWith(t, webtools.New(svc, nil), core.Config{})
+}
+
+// pipelineWith is the real tool service with set's tools and its policy
+// listener registered; cfg's Grace and Checkpoint are filled in.
+func pipelineWith(t *testing.T, set *webtools.Set, cfg core.Config) tools.Service {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
@@ -78,8 +85,12 @@ func pipeline(t *testing.T, svc web.Service) tools.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := core.NewWith(root, tab, core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{}})
-	if _, err := ts.RegisterSet(root, webtools.New(svc, nil).Declarations()); err != nil {
+	cfg.Grace, cfg.Checkpoint = time.Second, checkpoint.Default{}
+	ts := core.NewWith(root, tab, cfg)
+	if _, err := ts.RegisterSet(root, set.Declarations()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ts.Decide(root, webtools.PolicyName, set.Policy); err != nil {
 		t.Fatal(err)
 	}
 	return ts

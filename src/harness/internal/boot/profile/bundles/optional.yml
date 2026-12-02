@@ -188,3 +188,22 @@
   reason: >-
     Changed files per turn (Stage 2.6, plan 24.4); mounted by a layer that wants
     them, so the shipped logs gain no workspace/changes events by default.
+# Web access (C132, DH-D-CONNECT-6/-7). base.yml is their design home, but
+# web.fetch.http adds the per-origin web-fetch kind to the release's outbound set,
+# against a default dsh that sends nothing (NG-7, profile.Egress), so until that
+# is settled a layer inserts them; tool.web is a preset child.
+- name: web.service
+  owner: A15
+  reason: >-
+    The web provider registries (web.Key) that web.fetch.http and search
+    connectors register into; inserted by a layer together with them.
+- name: web.fetch.http
+  owner: A15
+  reason: >-
+    The "http" fetch provider; sends to model-chosen origins under per-origin
+    web-fetch permits, so only a layer inserts it until NG-7 is settled.
+- name: tool.web
+  owner: A03
+  reason: >-
+    Preset child offering web_search and web_fetch with web_fetch's policy
+    listener; mounted by a layer that offers web access.

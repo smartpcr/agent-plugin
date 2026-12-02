@@ -12,12 +12,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -66,11 +69,36 @@ type Files interface {
 type Set struct {
 	svc   web.Service
 	files Files
+	opts  Options
+
+	mu       sync.Mutex
+	approved map[string]approval // call id -> the destination its Ask named
+}
+
+// Options are what web_fetch's policy listener needs (Policy).
+type Options struct {
+	// Files keeps fetched PDFs; nil refuses a PDF.
+	Files Files
+	// Network reports whether the calling agent's resolved sandbox policy allows
+	// outbound network; nil allows it. SandboxNetwork adapts the resolver.
+	Network func(ctx context.Context, s session.ID) (bool, error)
+	// Resolver resolves a fetch's host for the destination check; nil is the
+	// pure-Go resolver. It should be the egress service's, so the check and the
+	// connection see one answer.
+	Resolver *net.Resolver
+	// Exempt are the operator's exempted ranges (web.fetch.http
+	// allowDestinations): no Ask for them.
+	Exempt []netip.Prefix
 }
 
 // New is the tool set over svc; files keeps fetched PDFs and may be nil, in
 // which case a PDF is refused.
-func New(svc web.Service, files Files) *Set { return &Set{svc: svc, files: files} }
+func New(svc web.Service, files Files) *Set { return NewWith(svc, Options{Files: files}) }
+
+// NewWith is the tool set over svc with o.
+func NewWith(svc web.Service, o Options) *Set {
+	return &Set{svc: svc, files: o.Files, opts: o, approved: map[string]approval{}}
+}
 
 // Declarations are web_search and web_fetch. Each is offered in a step only
 // while its provider is usable on the step's route (DH-D-CONNECT-6).
@@ -177,7 +205,11 @@ func RenderSearch(queries []string, results []web.SearchResult, errs []error) st
 // redirect rules run in the provider before any byte is read, so a PDF is stored
 // only after they passed.
 func (s *Set) Fetch(ctx context.Context, in FetchIn, run tools.Run) (string, error) {
-	r, err := s.svc.Fetch(ctx, web.FetchRequest{Route: route(run), URL: in.URL})
+	req := web.FetchRequest{Route: route(run), URL: in.URL}
+	if a, ok := s.take(callKey(run.Agent, run.CallID)); ok && a.url == in.URL {
+		req.Approved = a.addrs
+	}
+	r, err := s.svc.Fetch(ctx, req)
 	if err != nil {
 		return "", err
 	}
