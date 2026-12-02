@@ -73,20 +73,27 @@ type Listing struct {
 
 // Line is one line of a page; Cut says a giant line was cut at MaxBytes.
 type Line struct {
-	N    int    `json:"n"`
+	N int `json:"n"`
+	// Col is the byte offset in the line where Text starts: nonzero for the
+	// continuation of a giant line.
+	Col  int    `json:"col,omitempty"`
 	Text string `json:"text"`
 	Cut  bool   `json:"cut,omitempty"`
 }
 
 // Text is a page of a text file from line From, with the file's line total.
 type Text struct {
-	Path    string `json:"path"`
-	From    int    `json:"from"`
-	Lines   []Line `json:"lines"`
-	Total   int    `json:"total"`
-	More    bool   `json:"more,omitempty"`
-	Size    int64  `json:"size"`
-	Version string `json:"version"`
+	Path  string `json:"path"`
+	From  int    `json:"from"`
+	Lines []Line `json:"lines"`
+	Total int    `json:"total"`
+	More  bool   `json:"more,omitempty"`
+	// NextLine and NextCol are where the next page starts when More: a cut
+	// line's next segment, or the next line at column 0.
+	NextLine int    `json:"nextLine,omitempty"`
+	NextCol  int    `json:"nextCol,omitempty"`
+	Size     int64  `json:"size"`
+	Version  string `json:"version"`
 }
 
 // Download is a whole file for a ranged, conditional answer.
@@ -115,6 +122,9 @@ type SearchOptions struct {
 type Results struct {
 	Hits []Hit `json:"hits"`
 	More bool  `json:"more,omitempty"`
+	// Unread counts the directories and files under the root that could not be
+	// read: the results are partial when it is nonzero.
+	Unread int `json:"unread,omitempty"`
 }
 
 // Service is the session file reader over one filesystem provider.
@@ -242,9 +252,11 @@ func version(info fs.Info) string {
 	return hex.EncodeToString([]byte(info.Version.Meta))
 }
 
-// Text answers a page of the text file p from line from (1-based): at most
-// MaxLines lines and MaxBytes of text, a longer line cut, and the line total.
-func (s *Service) Text(ctx context.Context, root, p string, from int) (Text, error) {
+// Text answers a page of the text file p from line from (1-based) and byte col
+// of that line: at most MaxLines lines and MaxBytes of text, a longer line cut
+// at a rune boundary, and the line total. NextLine and NextCol resume a cut line
+// where it stopped, so a giant line reads in segments.
+func (s *Service) Text(ctx context.Context, root, p string, from, col int) (Text, error) {
 	p, err := s.fence(ctx, root, p)
 	if err != nil {
 		return Text{}, err
@@ -265,17 +277,30 @@ func (s *Service) Text(ctx context.Context, root, p string, from int) (Text, err
 	budget := s.cfg.MaxBytes
 	for i := from - 1; i < len(lines); i++ {
 		if len(out.Lines) == s.cfg.MaxLines || budget <= 0 {
-			out.More = true
+			out.More, out.NextLine = true, i+1
 			break
 		}
 		l := Line{N: i + 1, Text: strings.TrimRight(lines[i], "\r\n")}
+		if i == from-1 && col > 0 {
+			l.Col = min(col, len(l.Text))
+			for l.Col > 0 && l.Col < len(l.Text) && !utf8.RuneStart(l.Text[l.Col]) {
+				l.Col--
+			}
+			l.Text = l.Text[l.Col:]
+		}
 		if int64(len(l.Text)) > budget {
 			cut := int(budget)
 			for cut > 0 && !utf8.RuneStart(l.Text[cut]) {
 				cut--
 			}
-			l.Text, l.Cut = l.Text[:cut], true
-			out.Lines, out.More = append(out.Lines, l), true
+			if cut == 0 && len(out.Lines) == 0 {
+				// A budget under one rune still moves forward by that rune.
+				_, cut = utf8.DecodeRuneInString(l.Text)
+			}
+			if cut > 0 {
+				out.Lines = append(out.Lines, Line{N: l.N, Col: l.Col, Text: l.Text[:cut], Cut: true})
+			}
+			out.More, out.NextLine, out.NextCol = true, l.N, l.Col+cut
 			break
 		}
 		budget -= int64(len(l.Text))
@@ -324,7 +349,11 @@ func (s *Service) Search(ctx context.Context, root, q string, o SearchOptions) (
 			res.More = true
 			return res, nil
 		}
+		if err != nil && dir == "" {
+			return Results{}, err
+		}
 		if err != nil {
+			res.Unread++
 			continue
 		}
 		for _, e := range entries {
@@ -344,7 +373,11 @@ func (s *Service) Search(ctx context.Context, root, q string, o SearchOptions) (
 				queue = append(queue, rel)
 			case e.Type == fs.TypeFile && e.Size <= s.cfg.MaxBytes:
 				data, _, err := s.read(ctx, root, rel, s.cfg.MaxBytes)
-				if err != nil || !isText(data) {
+				if err != nil {
+					res.Unread++
+					continue
+				}
+				if !isText(data) {
 					continue
 				}
 				for i, line := range strings.Split(string(data), "\n") {

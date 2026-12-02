@@ -87,7 +87,15 @@ func (h handlers) preview(rq *web.Request) web.Response {
 		}
 		line = n
 	}
-	t, err := svc.Text(rq.Context(), root, q(rq, "path"), line)
+	col := 0
+	if s := q(rq, "col"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			return &web.Problem{Status: http.StatusBadRequest, Detail: "col is a byte offset, zero or more"}
+		}
+		col = n
+	}
+	t, err := svc.Text(rq.Context(), root, q(rq, "path"), line, col)
 	if err != nil {
 		return h.fail(rq, err)
 	}

@@ -15,7 +15,10 @@ github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	never dials: che
 github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	local only: listens on and accepts the host's unix control socket
 github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	never dials: owns the host's inbound listener and its TLS configuration (net.Listen, tls.Config), outbound clients are egress's
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	never dials: writes server-sent events to an inbound http.ResponseWriter
 github.com/smartpcr/agent-plugin/src/harness/internal/host/web	never dials: the inbound mux and its security headers

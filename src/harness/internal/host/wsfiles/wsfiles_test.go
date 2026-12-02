@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -95,24 +96,24 @@ func TestTextPagesAndRefusals(t *testing.T) {
 	svc := wsfiles.New(local.New(), wsfiles.Config{MaxLines: 2, MaxBytes: 15, MaxFileBytes: 64})
 	ctx := context.Background()
 
-	page, err := svc.Text(ctx, root, "five.txt", 2)
+	page, err := svc.Text(ctx, root, "five.txt", 2, 0)
 	if err != nil || page.Total != 5 || len(page.Lines) != 2 || page.Lines[0].N != 2 || page.Lines[0].Text != "two" || !page.More || page.Version == "" {
 		t.Fatalf("page from 2 = %+v, %v", page, err)
 	}
-	if last, _ := svc.Text(ctx, root, "five.txt", 5); last.More || len(last.Lines) != 1 || last.Lines[0].Text != "five" {
+	if last, _ := svc.Text(ctx, root, "five.txt", 5, 0); last.More || len(last.Lines) != 1 || last.Lines[0].Text != "five" {
 		t.Fatalf("last page = %+v", last)
 	}
-	g, err := svc.Text(ctx, root, "giant.txt", 1)
+	g, err := svc.Text(ctx, root, "giant.txt", 1, 0)
 	if err != nil || len(g.Lines) != 1 || !g.Lines[0].Cut || len(g.Lines[0].Text) != 14 || !g.More {
 		t.Fatalf("giant line = %+v, %v; want one line cut at 14 bytes", g, err)
 	}
-	_, err = svc.Text(ctx, root, "bin.dat", 1)
+	_, err = svc.Text(ctx, root, "bin.dat", 1, 0)
 	wantCode(t, "binary", err, fs.CodeNotText)
-	_, err = svc.Text(ctx, root, "big.txt", 1)
+	_, err = svc.Text(ctx, root, "big.txt", 1, 0)
 	wantCode(t, "over MaxFileBytes", err, fs.CodeTooLarge)
-	_, err = svc.Text(ctx, root, "sub", 1)
+	_, err = svc.Text(ctx, root, "sub", 1, 0)
 	wantCode(t, "a directory", err, fs.CodeNotRegularFile)
-	_, err = svc.Text(ctx, root, "nope.txt", 1)
+	_, err = svc.Text(ctx, root, "nope.txt", 1, 0)
 	wantCode(t, "missing", err, fs.CodeNotFound)
 
 	d, err := svc.Open(ctx, root, "sub/in.txt")
@@ -134,7 +135,7 @@ func TestReadsStayInTheSessionDirectory(t *testing.T) {
 	svc := wsfiles.New(local.New(), wsfiles.Config{})
 	ctx := context.Background()
 	for _, p := range []string{"../outside/secret.txt", filepath.Join(outside, "secret.txt"), "/etc/passwd", `..\outside\secret.txt`} {
-		_, err := svc.Text(ctx, root, p, 1)
+		_, err := svc.Text(ctx, root, p, 1, 0)
 		wantCode(t, p, err, fs.CodeInvalidPath)
 	}
 	_, err := svc.List(ctx, root, "..")
@@ -142,7 +143,7 @@ func TestReadsStayInTheSessionDirectory(t *testing.T) {
 
 	// A provider reporting a link anywhere on the path is refused, on any OS.
 	linky := wsfiles.New(linkAt{FS: local.New(), name: "sub"}, wsfiles.Config{})
-	_, err = linky.Text(ctx, root, "sub/x.txt", 1)
+	_, err = linky.Text(ctx, root, "sub/x.txt", 1, 0)
 	wantCode(t, "a reported link", err, fs.CodeSandboxDenied)
 
 	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
@@ -183,5 +184,102 @@ func TestSearchIsBounded(t *testing.T) {
 	few := wsfiles.New(local.New(), wsfiles.Config{Search: wsfiles.SearchConfig{MaxEntries: 1}})
 	if res, _ := few.Search(ctx, root, "needle", wsfiles.SearchOptions{Hidden: true}); !res.More {
 		t.Fatalf("an entry-capped search = %+v, want more", res)
+	}
+}
+
+// A giant line reads in segments: each page holds at most MaxBytes, cuts at a
+// rune boundary, and NextLine/NextCol resume it, so the pages rebuild every
+// line exactly; a col inside a rune backs up to its first byte.
+func TestGiantLineResumesInSegments(t *testing.T) {
+	root := t.TempDir()
+	giant := strings.Repeat("aé€😀", 25) // 1-, 2-, 3- and 4-byte runes
+	write(t, root, "giant.txt", "head\n"+giant+"\ntail\n")
+	const maxBytes = 7
+	svc := wsfiles.New(local.New(), wsfiles.Config{MaxLines: 50, MaxBytes: maxBytes})
+	ctx := context.Background()
+
+	got := map[int]*strings.Builder{}
+	line, col, pages := 1, 0, 0
+	for more := true; more; pages++ {
+		if pages > len(giant) {
+			t.Fatal("the segments do not advance")
+		}
+		page, err := svc.Text(ctx, root, "giant.txt", line, col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := 0
+		for _, l := range page.Lines {
+			size += len(l.Text)
+			if !utf8.ValidString(l.Text) {
+				t.Fatalf("segment %q splits a rune", l.Text)
+			}
+			if got[l.N] == nil {
+				got[l.N] = &strings.Builder{}
+			}
+			if l.Col != got[l.N].Len() {
+				t.Fatalf("line %d resumed at col %d after %d bytes", l.N, l.Col, got[l.N].Len())
+			}
+			got[l.N].WriteString(l.Text)
+		}
+		if size > maxBytes || len(page.Lines) == 0 {
+			t.Fatalf("page %d holds %d bytes in %d lines, want 1..%d bytes", pages, size, len(page.Lines), maxBytes)
+		}
+		more, line, col = page.More, page.NextLine, page.NextCol
+	}
+	for n, want := range []string{"head", giant, "tail"} {
+		if got[n+1] == nil || got[n+1].String() != want {
+			t.Fatalf("line %d rebuilt wrong in %d pages", n+1, pages)
+		}
+	}
+	if pages < len(giant)/maxBytes {
+		t.Fatalf("%d pages for a %d-byte line", pages, len(giant))
+	}
+	// col 2 falls inside é (bytes 1..2): the segment starts at its first byte.
+	if mid, _ := svc.Text(ctx, root, "giant.txt", 2, 2); len(mid.Lines) == 0 || mid.Lines[0].Col != 1 || !strings.HasPrefix(mid.Lines[0].Text, "é") {
+		t.Fatalf("a col inside a rune = %+v", mid)
+	}
+}
+
+// failing fails ReadDir and Open for the paths (relative to the root) it names.
+type failing struct {
+	fs.FS
+	dirs  map[string]bool
+	files map[string]bool
+}
+
+func (f failing) ReadDir(ctx context.Context, r fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
+	if f.dirs[r.Path] {
+		return nil, false, herr.Newf(fs.CodePermission, "%s: permission denied", r.Path)
+	}
+	return f.FS.ReadDir(ctx, r, limit)
+}
+
+func (f failing) Open(ctx context.Context, r fs.Ref) (io.ReadCloser, fs.Info, error) {
+	if f.files[r.Path] {
+		return nil, fs.Info{}, herr.Newf(fs.CodeIO, "%s: i/o error", r.Path)
+	}
+	return f.FS.Open(ctx, r)
+}
+
+// A search whose root cannot be read fails with the provider's error instead
+// of answering a complete empty result; an unreadable directory or file below
+// it is counted in Unread and the rest is still searched.
+func TestSearchReportsWhatItCouldNotRead(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.txt", "needle")
+	write(t, root, "locked/b.txt", "needle")
+	write(t, root, "broken.txt", "needle")
+	ctx := context.Background()
+
+	_, err := wsfiles.New(failing{FS: local.New(), dirs: map[string]bool{".": true}}, wsfiles.Config{}).
+		Search(ctx, root, "needle", wsfiles.SearchOptions{})
+	wantCode(t, "an unreadable root", err, fs.CodePermission)
+
+	svc := wsfiles.New(failing{FS: local.New(), dirs: map[string]bool{"locked": true},
+		files: map[string]bool{"broken.txt": true}}, wsfiles.Config{})
+	res, err := svc.Search(ctx, root, "needle", wsfiles.SearchOptions{})
+	if err != nil || res.Unread != 2 || len(res.Hits) != 1 || res.Hits[0].Path != "a.txt" {
+		t.Fatalf("partial search = %+v, %v; want a.txt with 2 unread", res, err)
 	}
 }

@@ -103,7 +103,7 @@ func deps(root string) files.Deps {
 }
 
 // TestBrowsePreviewSearchDownload is DH-T-API-24's route half: a session's
-// files are listed, previewed by line, searched and downloaded with a range
+// files are listed, previewed by line and column, searched and downloaded with a range
 // and an ETag; a climb out of the directory and an oversized file are refused.
 func TestBrowsePreviewSearchDownload(t *testing.T) {
 	root := t.TempDir()
@@ -127,6 +127,10 @@ func TestBrowsePreviewSearchDownload(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil || page.Total != 2 || page.Lines[0].Text != "// needle" {
 		t.Fatalf("preview = %d %s", resp.StatusCode, body)
 	}
+	resp, body = get(t, srv, "/api/files/s1/preview?path=notes.txt&line=1&col=4")
+	if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil || page.Lines[0].Col != 4 || page.Lines[0].Text != "456789" {
+		t.Fatalf("preview from col 4 = %d %s", resp.StatusCode, body)
+	}
 	if resp, body = get(t, srv, "/api/files/s1/search?q=needle"); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"path":"src/main.go","line":2`) {
 		t.Fatalf("search = %d %s", resp.StatusCode, body)
 	}
@@ -146,11 +150,17 @@ func TestBrowsePreviewSearchDownload(t *testing.T) {
 		"/api/files/s1/preview?path=src":              http.StatusUnprocessableEntity,
 		"/api/files/s1/preview?path=gone.txt":         http.StatusNotFound,
 		"/api/files/s1/preview?path=notes.txt&line=0": http.StatusBadRequest,
+		"/api/files/s1/preview?path=notes.txt&col=-1": http.StatusBadRequest,
 		"/api/files/s2/list":                          http.StatusNotFound,
 	} {
 		if resp, body := get(t, srv, path); resp.StatusCode != want {
 			t.Errorf("%s = %d %s, want %d", path, resp.StatusCode, body, want)
 		}
+	}
+	// A search root that cannot be read is an error, not an empty 200.
+	gone := serve(t, deps(filepath.Join(root, "gone")), owner)
+	if resp, body := get(t, gone, "/api/files/s1/search?q=needle"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("search of a missing root = %d %s, want 404", resp.StatusCode, body)
 	}
 }
 

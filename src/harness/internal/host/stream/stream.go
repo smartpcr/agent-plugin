@@ -57,6 +57,7 @@ const (
 	EventNotice      = "notice"
 	EventReset       = "reset"
 	EventPark        = "park"
+	EventRevoked     = "revoked"
 	EventAttention   = "attention"
 )
 
