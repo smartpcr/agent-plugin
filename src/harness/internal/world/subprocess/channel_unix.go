@@ -35,3 +35,6 @@ func startDetached(build func() *exec.Cmd) (*exec.Cmd, error) {
 	detachCmd(cmd)
 	return cmd, cmd.Start()
 }
+
+// setToken is Windows only; startStaged refuses a token elsewhere.
+func setToken(*exec.Cmd, uintptr) {}

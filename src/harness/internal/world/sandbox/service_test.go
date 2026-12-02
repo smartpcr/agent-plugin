@@ -1,9 +1,11 @@
 package sandbox_test
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
@@ -111,5 +113,46 @@ func TestExpectFromProbeStatuses(t *testing.T) {
 		if c := sandbox.Expect(none); c.State != sandbox.StateUnconfined || c.Backend != sandbox.BackendNone || !slices.Equal(c.Missing, sandbox.Effects) {
 			t.Errorf("Expect(%v) = %+v, want Unconfined under none", none, c)
 		}
+	}
+}
+
+// The typed denial report: every promised effect the start governs is Denied,
+// every other one Missing, so a network-denied start says network-denied
+// (DH-D-SANDBOX-7). A policy carrying the tool endpoint keeps its mode, roots
+// and network, and a relative or unclean endpoint is refused.
+//
+//dsh:test DH-T-SANDBOX-13
+func TestDeniedIsTheGovernedPromise(t *testing.T) {
+	root := t.TempDir()
+	p := sandboxtest.Policy(sandbox.WorkspaceWrite, root)
+	all := sandbox.Promised(p)
+	c := sandbox.Enforce(p, sandbox.Evidence{Backend: sandbox.BackendBwrap, Probe: all, Start: all})
+	if !slices.Equal(c.Denied, all) || len(c.Missing) != 0 || !slices.Contains(c.Denied, sandbox.EffectNetwork) {
+		t.Errorf("all governed: Denied %v, Missing %v; want Denied %v", c.Denied, c.Missing, all)
+	}
+	noNet := slices.DeleteFunc(slices.Clone(all), func(e sandbox.Effect) bool { return e == sandbox.EffectNetwork })
+	c = sandbox.Enforce(p, sandbox.Evidence{Backend: sandbox.BackendLandlock, Probe: noNet, Start: noNet})
+	if !slices.Equal(c.Denied, noNet) || !slices.Equal(c.Missing, []sandbox.Effect{sandbox.EffectNetwork}) {
+		t.Errorf("network ungoverned: Denied %v, Missing %v", c.Denied, c.Missing)
+	}
+	if d := c.Clone(); &d.Denied[0] == &c.Denied[0] {
+		t.Error("Clone shares Denied")
+	}
+
+	ep := filepath.Join(t.TempDir(), "dsh-1")
+	q, err := p.WithEndpoint(ep)
+	if err != nil || q.Endpoint() != ep || p.Endpoint() != "" {
+		t.Fatalf("WithEndpoint = %q, %v (original %q); want %s on a copy", q.Endpoint(), err, p.Endpoint(), ep)
+	}
+	if q.Mode() != p.Mode() || q.Network() != p.Network() || !slices.Equal(q.WriteRoots(), p.WriteRoots()) {
+		t.Errorf("WithEndpoint changed the policy: %v %v %v", q.Mode(), q.Network(), q.WriteRoots())
+	}
+	for _, bad := range []string{"", "rel", ep + string(filepath.Separator) + ".."} {
+		if _, err := p.WithEndpoint(bad); herr.Kind(err) != sandbox.CodeInvalidRoot {
+			t.Errorf("WithEndpoint(%q) = %v, want %s", bad, err, sandbox.CodeInvalidRoot)
+		}
+	}
+	if _, err := (sandbox.Policy{}).WithEndpoint(ep); herr.Kind(err) != sandbox.CodeUnavailable {
+		t.Errorf("zero policy WithEndpoint = %v, want %s", err, sandbox.CodeUnavailable)
 	}
 }

@@ -157,6 +157,17 @@ func (r Run) RevokeScriptEnv() {
 	}
 }
 
+// ScriptDir is the directory of the endpoint the call's script environment
+// names (ScriptHost.Dir, tools.Service.EndpointDir): the one directory a
+// sandbox must admit for the call's command to call tools back. "" for a call
+// that hosts no scripts.
+func (r Run) ScriptDir() string {
+	if r.scripts == nil {
+		return ""
+	}
+	return r.scripts.host.Dir()
+}
+
 // EndpointCall is tool/endpoint-call: a nested call that arrived through the
 // tool endpoint, appended once it settled. It never names the token (INV-2).
 type EndpointCall struct {

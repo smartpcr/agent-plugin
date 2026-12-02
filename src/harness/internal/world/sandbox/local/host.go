@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
@@ -38,6 +39,21 @@ type HostBackend interface {
 	Prefix(h Host, policy sandbox.Policy, canary string) ([]string, error)
 }
 
+// TokenBackend is a HostBackend whose stage the host creates under a token it
+// builds for each start (Windows). Token returns it and the function that closes
+// it; the service calls it after Prefix, and closes the token when the start is
+// released.
+type TokenBackend interface {
+	HostBackend
+	Token(ctx context.Context, h Host, policy sandbox.Policy, canary string) (uintptr, func(), error)
+}
+
+// dbUser is a backend that keeps state in the home database (the Windows grant
+// journal); the component hands it the database when there is one.
+type dbUser interface {
+	useDB(ctx context.Context, db kv.DB) error
+}
+
 // stageRunner runs a probe stage for plan under prefix and returns its ready as
 // a Probe. The command is never started: the decision refuses every ready.
 type stageRunner func(ctx context.Context, h Host, plan launch.Plan, policy sandbox.Policy, prefix []string) (Probe, error)
@@ -58,12 +74,18 @@ var (
 // under prefix, reports ready; the decision records it and refuses it, so the
 // stage ends without running anything.
 func runStage(ctx context.Context, h Host, plan launch.Plan, policy sandbox.Policy, prefix []string) (Probe, error) {
+	return runStageWith(ctx, h, plan, policy, prefix, 0)
+}
+
+// runStageWith is runStage with the stage created under token (zero: the
+// host's own).
+func runStageWith(ctx context.Context, h Host, plan launch.Plan, policy sandbox.Policy, prefix []string, token uintptr) (Probe, error) {
 	if h.Exe == "" {
 		return Probe{}, herr.New(sandbox.CodeUnavailable, "the harness binary is unknown, so no probe stage can run")
 	}
 	var got *launch.Ready
 	l, err := launch.NewLaunch(policy, plan, launch.Hooks{
-		Exe: h.Exe, Prefix: prefix,
+		Exe: h.Exe, Prefix: prefix, Token: token,
 		Confirm: func(_ context.Context, _ launch.Plan, r launch.Ready) (sandbox.Confinement, error) {
 			got = &r
 			return sandbox.Confinement{}, errProbed

@@ -3,6 +3,7 @@ package local
 import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -19,7 +20,17 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			cfg.Home = layout.Root()
 		}
 	}
-	svc, err := New(ctx.Lifetime(), cfg, Platform())
+	chain := Platform()
+	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
+		for _, b := range chain {
+			if u, ok := b.(dbUser); ok {
+				if err := u.useDB(ctx.Lifetime(), db); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	svc, err := New(ctx.Lifetime(), cfg, chain)
 	if err != nil {
 		return err
 	}

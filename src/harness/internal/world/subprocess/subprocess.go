@@ -182,6 +182,8 @@ type Spec struct {
 	waitDelay time.Duration
 	// forced is closed when Run's hard limit passes; see Process.forced.
 	forced <-chan struct{}
+	// token is a staged plan's Windows primary token (sandbox.Wrapped.Token).
+	token uintptr
 }
 
 // Process is one started child and the tree it owns.
@@ -290,6 +292,10 @@ func startStaged(ctx context.Context, spec Spec, st sandbox.Stage) (*Process, er
 	staged.Argv = w.Argv
 	staged.Env = append(slices.Clone(spec.Env), w.Env...)
 	staged.Extra = extra
+	staged.token = w.Token
+	if w.Token != 0 && runtime.GOOS != "windows" {
+		return nil, release(herr.New(sandbox.CodeLaunchFailed, "a start token is a Windows plan's"))
+	}
 	p, err := startCommand(ctx, staged)
 	if err != nil {
 		return nil, release(err)
@@ -366,6 +372,7 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		}
 		setCmdLine(cmd, l.cmdLine)
 		addExtra(cmd, spec.Extra)
+		setToken(cmd, spec.token)
 		if spec.Terminal != nil {
 			attachTerminal(cmd, term)
 		}

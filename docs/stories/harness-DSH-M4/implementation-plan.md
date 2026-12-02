@@ -256,16 +256,16 @@ storyId: "harness:DSH-M4"
 ## Stage 3.4: Seatbelt and Windows Restricted Token Backends
 
 ### Implementation Steps
-- [ ] 27.5 DH-D-SANDBOX-5 (C116): Seatbelt profile builder in `internal/world/sandbox/local` (darwin build tag); built and cross-compiled, profile text golden-tested; its run rows are `not run (macos-return-stage)` (D-2).
-- [ ] 27.6 DH-D-SANDBOX-6 (C117) part 1: add `internal/world/sandbox/winacl` with `CreateRestrictedToken` launch and an ACL grant journal table written before each grant is applied (INV-5).
-- [ ] 27.6 DH-D-SANDBOX-6 part 2: consent prompt for granting roots and `dsh sandbox prepare|status|cleanup` in `cmd/dsh` replaying the journal to undo every grant.
+- [x] 27.5 DH-D-SANDBOX-5 (C116): Seatbelt profile builder in `internal/world/sandbox/local` (darwin build tag); built and cross-compiled, profile text golden-tested; its run rows are `not run (macos-return-stage)` (D-2).
+- [x] 27.6 DH-D-SANDBOX-6 (C117) part 1: add `internal/world/sandbox/winacl` with `CreateRestrictedToken` launch and an ACL grant journal table written before each grant is applied (INV-5).
+- [x] 27.6 DH-D-SANDBOX-6 part 2: consent prompt for granting roots and `dsh sandbox prepare|status|cleanup` in `cmd/dsh` replaying the journal to undo every grant. (`status` stays the read-only probe report; the journal is listed by `dsh sandbox grants`.)
 - [ ] 27.7 DH-D-SANDBOX-7 (C118): bind `tools.Service.EndpointDir()` into bwrap, Landlock, Seatbelt and restricted-token backends with network denial and home protection; every backend returns a typed denial report, closing debt `bash-sandbox.2` and `sandbox.3` (M4-C-19).
 
 ### Dependencies
 - phase-jobs-terminals-and-execution-worlds/stage-pseudo-terminals-screens-and-persistent-shells
 
 ### Test Scenarios
-- [ ] Scenario: Seatbelt profile text stable -- Given a policy with one writable root, network denied and the endpoint directory, When the darwin profile builder runs (as a pure function on any lane), Then the profile equals `testdata/sandbox/seatbelt.golden` [proof: golden; deps: committed profile golden]
+- [x] Scenario: Seatbelt profile text stable -- Given a policy with one writable root, network denied and the endpoint directory, When the darwin profile builder runs (as a pure function on any lane), Then the profile equals `testdata/sandbox/seatbelt.golden` [proof: golden; deps: committed profile golden]
 - [ ] Scenario: ACL grant journalled before applied and undone -- Given the native Windows lane and a scratch directory, When a restricted-token run is prepared, the process is killed between journal insert and grant, and `dsh sandbox cleanup` runs, Then the journal row exists, the directory's ACL equals its pre-run ACL and the journal is empty after cleanup [proof: service:windows-host; deps: gate lane `win.ps1` non-elevated; modernc SQLite journal on a temp home]
 - [ ] Scenario: Endpoint reachable, network denied inside bwrap -- Given the WSL lane with bwrap, When a confined script calls `dsh tool call list_session` and `curl http://1.1.1.1`, Then the tool call succeeds and the network attempt returns the typed `network-denied` report [proof: service:linux-wsl; deps: gate lane `wsl.sh` with `bwrap --version` preflight]
 

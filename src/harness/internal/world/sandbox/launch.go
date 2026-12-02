@@ -40,6 +40,11 @@ type Confinement struct {
 	Backend Backend
 	// Missing are the promised effects the start does not govern.
 	Missing []Effect
+	// Denied are the promised effects the start governs, in Promised order: the
+	// typed denial report every backend returns (DH-D-SANDBOX-7). A command that
+	// fails reaching one of them (EffectNetwork: any connection but the tool
+	// endpoint's) was denied by the sandbox, not by the host it tried.
+	Denied []Effect
 	// Exposed are effects reachable though not promised (delegated-execution).
 	Exposed []Effect
 	// Scratch is the start's scratch directory, if it has one.
@@ -60,7 +65,7 @@ func (c Confinement) Valid() bool {
 
 // Clone is a copy of c that shares no slice with it.
 func (c Confinement) Clone() Confinement {
-	c.Missing, c.Exposed = slices.Clone(c.Missing), slices.Clone(c.Exposed)
+	c.Missing, c.Denied, c.Exposed = slices.Clone(c.Missing), slices.Clone(c.Denied), slices.Clone(c.Exposed)
 	return c
 }
 
@@ -69,10 +74,13 @@ var unconfinedConfinement = Confinement{State: StateUnconfined, Backend: Backend
 
 // Wrapped is the command the starter starts in place of a staged plan's command:
 // the stage's argument list (Argv[0] absolute) and the environment entries the
-// plan adds to the caller's.
+// plan adds to the caller's. Token, on Windows, is the primary token the
+// stage is created under (CreateProcessAsUser, suspended in its job); zero is
+// the caller's own. The Stage owns it and closes it in Release.
 type Wrapped struct {
-	Argv []string
-	Env  []string
+	Argv  []string
+	Env   []string
+	Token uintptr
 }
 
 // Pass hands f to the child beside its standard streams and returns the number

@@ -596,7 +596,7 @@ func (h *mintHost) Open(htools.ScriptGrant) (htools.ScriptLease, error) {
 	return mintLease{fmt.Sprintf("tok-minted-%d-secret", h.n.Add(1))}, nil
 }
 func (*mintHost) Limits() htools.ScriptLimits { return htools.ScriptLimits{} }
-func (*mintHost) Dir() string                 { return "/run/dsh" }
+func (*mintHost) Dir() string                 { return fakeEndpointDir }
 
 // runAgain runs a second call in the last run's session, as the same agent,
 // and returns its result and every event the session log holds.
