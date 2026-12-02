@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -45,7 +49,9 @@ func SandboxNetwork(r sandbox.Resolver) func(context.Context, session.ID) (bool,
 
 // Policy is web_fetch's policy listener (§6.2 "Fetch safety", steps 2 and 3);
 // other tools are not its concern. A session whose sandbox denies the network is
-// refused web/network-denied. The host is resolved: a metadata, link-local or
+// refused web/network-denied, and a fetch whose origin the sharing gate would
+// not permit (Options.Origin) is refused with the gate's reason before anything
+// is resolved. The host is resolved: a metadata, link-local or
 // other always-forbidden address is refused web/forbidden-address; a loopback or
 // private one, unless the operator exempted it, is an Ask with no subject, so no
 // session grant answers it and it is asked every time. The addresses the Ask
@@ -78,8 +84,20 @@ func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 	if err != nil {
 		return tools.Deny(tools.Code(guard.ReasonInvalidURL), err.Error())
 	}
+	// Egress is the only network path: a fetch the sharing gate would not
+	// permit is refused here, before its host is resolved and without an Ask
+	// for a fetch certain to fail.
+	if s.opts.Origin != nil {
+		if err := s.opts.Origin(fetchOrigin(u)); err != nil {
+			code := tools.Code(herr.Kind(err))
+			if code == "" {
+				code = ReasonNetworkDenied
+			}
+			return tools.Deny(code, err.Error())
+		}
+	}
 	always := s.opts.FetchApproval == ApprovalAlways
-	addrs, err := guard.Addrs(ctx, s.opts.Resolver, u)
+	addrs, err := guard.Addrs(ctx, s.resolver(), u)
 	if err != nil {
 		if always {
 			s.record(key, approval{url: in.URL, at: time.Now()})
@@ -124,6 +142,24 @@ func fetchInput(c tools.Call) (FetchIn, bool) {
 
 // callKey names one call across sessions: model call ids repeat between them.
 func callKey(a agent.Ref, id string) string { return fmt.Sprintf("%v/%s", a, id) }
+
+// fetchOrigin is the origin a fetch's first request goes to, in the form the
+// fetch provider asks the sharing gate for (scheme://host[:port]).
+func fetchOrigin(u *url.URL) string {
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+// resolver is Options.Resolver, else the egress service's at this call; nil is
+// guard.Addrs's pure-Go resolver.
+func (s *Set) resolver() *net.Resolver {
+	if s.opts.Resolver != nil {
+		return s.opts.Resolver
+	}
+	if s.opts.LiveResolver != nil {
+		return s.opts.LiveResolver()
+	}
+	return nil
+}
 
 // exempt is Options.Exempt plus the exemptions of the fetch provider the
 // service would use, so the policy and the provider share one destination rule.
