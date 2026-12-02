@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -331,5 +332,94 @@ func TestRestrictedTokenCannotReadTheHome(t *testing.T) {
 	// The harness itself, at Medium, still reads its store.
 	if _, err := os.ReadFile(secret); err != nil {
 		t.Errorf("the harness cannot read its own secret: %v", err)
+	}
+}
+
+// TestRestrictedTokenRefusesAMisplacedEndpoint: a tool endpoint directory that
+// is the home's secrets/, lies inside its run/, or lies inside a write root,
+// named directly or through a junction, is refused sandbox/invalid-root before
+// any label or access list changes (sandbox-ssh.md §6.2): the secrets keep
+// their descriptor and the journal stays empty.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestRestrictedTokenRefusesAMisplacedEndpoint(t *testing.T) {
+	ctx := context.Background()
+	chain := local.Platform()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "home.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	if err := local.UseDB(ctx, chain[0], db); err != nil {
+		t.Fatal(err)
+	}
+	local.SetProbeEnv(t, reexecEnv+"=1")
+	acl := winacl.System{}
+	root, err := acl.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := filepath.Join(root, "home")
+	secrets, run := filepath.Join(h, home.SecretsDir), filepath.Join(h, home.RunDir)
+	inRun := filepath.Join(run, "ep")
+	scratch := filepath.Join(root, "scratch")
+	inScratch := filepath.Join(scratch, "ep")
+	for _, d := range []string{secrets, inRun, inScratch} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	junction := func(name, target string) string {
+		link := filepath.Join(root, name)
+		if out, err := exec.Command(`C:\Windows\System32\cmd.exe`, "/d", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J: %v: %s", err, out)
+		}
+		return link
+	}
+	toRun, toScratch := junction("to-run", inRun), junction("to-scratch", inScratch)
+	before, err := acl.Descriptor(secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := local.New(ctx, local.Config{Home: h}, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	journal, err := winacl.Open(ctx, db, acl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
+	policy := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+		Roots: []mint.Root{{Path: scratch, Source: string(sandbox.SourceScratch)}}})
+	for _, ep := range []string{secrets, inRun, toRun, inScratch, toScratch} {
+		p, err := policy.WithEndpoint(ep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := command(t)
+		l, err := s.Prepare(ctx, p, argv)
+		if herr.Kind(err) != sandbox.CodeInvalidRoot || l.Valid() {
+			t.Errorf("endpoint %s: Prepare = %v, %v; want %s and no plan", ep, l, err, sandbox.CodeInvalidRoot)
+		}
+	}
+	if after, _ := acl.Descriptor(secrets); after != before {
+		t.Errorf("the secrets' descriptor changed: %s -> %s", before, after)
+	}
+	if rows, err := journal.Rows(ctx); err != nil || len(rows) != 0 {
+		t.Errorf("journal = %+v, %v; want no grant", rows, err)
+	}
+	// Beside them the endpoint is admitted.
+	ok, err := policy.WithEndpoint(filepath.Join(root, "ep"))
+	if err == nil {
+		err = os.Mkdir(ok.Endpoint(), 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prepare(ctx, ok, command(t)); err != nil {
+		t.Errorf("an endpoint outside the home and the roots: %v", err)
 	}
 }
