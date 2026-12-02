@@ -124,4 +124,7 @@ func TestLiveOutputAndSettlementReachAnOpenStream(t *testing.T) {
 			t.Fatalf("an unchanged job was redrawn %d times", after-before)
 		}
 	}
+	if after := strings.Count(w.raw(), `data-job="shell-1"`); after != before {
+		t.Errorf("an unchanged job was redrawn %d times", after-before)
+	}
 }

@@ -329,39 +329,51 @@ func TestSearchReportsWhatItCouldNotRead(t *testing.T) {
 	}
 }
 
-// slowSize is a provider whose Stat of a.txt is slow and reports size.
-type slowSize struct {
+// sizeGate is a provider whose Stat of a.txt reports size. Once the test marks
+// Watch as returned, a Stat of a.txt waits for changed, which the test closes
+// after storing the new size: a baseline taken after Watch answers can then only
+// read the changed size, never the one before it.
+type sizeGate struct {
 	fs.FS
-	size atomic.Int64
+	size     atomic.Int64
+	returned atomic.Bool
+	changed  chan struct{}
 }
 
-func (f *slowSize) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
+func (f *sizeGate) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
 	info, err := f.FS.Stat(ctx, r)
-	if err == nil && r.Path == "a.txt" {
-		// The fake's own Stat latency (the window a late baseline would fall
-		// into), not a wait for another goroutine or process.
-		<-time.NewTimer(20 * time.Millisecond).C
-		info.Size = f.size.Load()
+	if err != nil || r.Path != "a.txt" {
+		return info, err
 	}
-	return info, err
+	if f.returned.Load() {
+		select {
+		case <-f.changed:
+		case <-ctx.Done():
+			return info, ctx.Err()
+		}
+	}
+	info.Size = f.size.Load()
+	return info, nil
 }
 
 // A change made as soon as Watch returns, before the caller's first read, is
 // reported: the polling baseline is taken before Watch answers. A baseline taken
-// later, after the slow Stat, would already include the change and miss it.
+// later would already include the change and miss it.
 func TestAChangeRightAfterWatchReturnsIsReported(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "a.txt", "one\n")
-	f := &slowSize{FS: local.New()}
+	f := &sizeGate{FS: local.New(), changed: make(chan struct{})}
 	f.size.Store(1)
 	svc := wsfiles.New(f, wsfiles.Config{Poll: 5 * time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	changes, err := svc.Watch(ctx, root, "a.txt")
+	f.returned.Store(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.size.Store(2)
+	close(f.changed)
 	select {
 	case _, ok := <-changes:
 		if !ok {
