@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -64,50 +63,6 @@ var husScenarioFiles = []string{
 }
 
 var husTmp string // the suite's temp dir
-
-// husTestName is this suite's entry point; TestMain starts its long runs only
-// when the binary will run it.
-const husTestName = "TestE2E_test_wait_and_release_repair_host_and_ui_test_sleeps_and_releases"
-
-// TestMain starts the suite's two long runs (the -race package list and the
-// base tree's -race build) when the test binary starts, so they overlap the
-// other suites of this package instead of adding to the package's time under
-// go test's default timeout. Steps read their memoized results.
-func TestMain(m *testing.M) {
-	flag.Parse()
-	var wg sync.WaitGroup
-	if husSelected() {
-		dir, err := os.MkdirTemp("", "hus-e2e-")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "hus: temp dir:", err)
-			os.Exit(1)
-		}
-		husTmp = dir
-		wg.Add(1)
-		go func() { defer wg.Done(); husRace() }()
-	}
-	code := m.Run()
-	wg.Wait()
-	if husTmp != "" {
-		_ = os.RemoveAll(husTmp)
-	}
-	os.Exit(code)
-}
-
-// husSelected reports whether -test.run (if set) selects the suite's test and
-// -test.list was not asked for.
-func husSelected() bool {
-	if f := flag.Lookup("test.list"); f != nil && f.Value.String() != "" {
-		return false
-	}
-	f := flag.Lookup("test.run")
-	if f == nil || f.Value.String() == "" {
-		return true
-	}
-	first, _, _ := strings.Cut(f.Value.String(), "/")
-	re, err := regexp.Compile(first)
-	return err != nil || re.MatchString(husTestName)
-}
 
 // husDir is this suite's temp dir, or the sibling suite's when that one calls in.
 func husDir() string {
@@ -1443,11 +1398,13 @@ func TestE2E_test_wait_and_release_repair_host_and_ui_test_sleeps_and_releases(t
 		// Run alone: the shared census builds hg.exe here.
 		htaTmp = husTmp
 	}
-	// TestMain started the -race run and the base build; start the census now
-	// (memoized, so a no-op after the sibling suite) to overlap the scenarios.
+	// Start the -race package list and the census now (both memoized; the census
+	// is a no-op after the sibling suite) so they overlap the scenarios. The
+	// package keeps one TestMain, the back-end stage's.
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	t.Cleanup(wg.Wait)
+	go func() { defer wg.Done(); husRace() }()
 	go func() { defer wg.Done(); htaGate() }()
 
 	suite := godog.TestSuite{
