@@ -184,7 +184,10 @@ func (h handlers) add(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*addForm)
+	f, fbad := web.FormAs[*addForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	if bad := badNext(f.Next); bad != nil {
 		return bad
 	}
@@ -232,7 +235,11 @@ func (h handlers) order(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	if err := reg.Order(rq.Context(), rq.Form().(*orderForm).IDs); err != nil {
+	of, fbad := web.FormAs[*orderForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	if err := reg.Order(rq.Context(), of.IDs); err != nil {
 		return h.fail(rq, err)
 	}
 	return web.NoContent()
@@ -245,7 +252,11 @@ func (h handlers) sessionsOrder(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	raw := rq.Form().(*sessionsOrderForm).IDs
+	sf, fbad := web.FormAs[*sessionsOrderForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	raw := sf.IDs
 	ids := make([]session.ID, len(raw))
 	for i, id := range raw {
 		ids[i] = session.ID(id)
@@ -261,7 +272,11 @@ func (h handlers) title(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	w, err := reg.Rename(rq.Context(), rq.Workspace("wid"), rq.Form().(*titleForm).Title)
+	tf, fbad := web.FormAs[*titleForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	w, err := reg.Rename(rq.Context(), rq.Workspace("wid"), tf.Title)
 	if err != nil {
 		return h.fail(rq, err)
 	}
@@ -300,7 +315,11 @@ func (h handlers) archive(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	stop := rq.Form().(*archiveForm).Stop == 1
+	af, fbad := web.FormAs[*archiveForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	stop := af.Stop == 1
 	if err := a.Archive(rq.Context(), session.ID(rq.Session("sid")), workspace.ArchiveOptions{Stop: stop}); err != nil {
 		return h.fail(rq, err)
 	}
@@ -361,7 +380,10 @@ func (h handlers) create(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*createForm)
+	f, fbad := web.FormAs[*createForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	if bad := badNext(f.Next); bad != nil {
 		return bad
 	}
