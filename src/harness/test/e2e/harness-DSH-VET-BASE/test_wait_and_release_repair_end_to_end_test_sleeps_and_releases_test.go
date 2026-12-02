@@ -121,8 +121,38 @@ func (s *tsrState) branchWithHgBuilt() error {
 	if _, code, err := htaGit(s.root, "merge-base", "--is-ancestor", s.impl, "HEAD"); err != nil || code != 0 {
 		return fmt.Errorf("the stage commit %s is not on HEAD (exit %d, %v)", s.impl, code, err)
 	}
+	if err := tsrRebasedOnMain(s.root); err != nil {
+		return err
+	}
 	_, err := htaBuildGate()
 	return err
+}
+
+// tsrRebasedOnMain requires the current main (origin/main, else local main) to be
+// an ancestor of HEAD, so the vet scenario never runs against a stale base.
+func tsrRebasedOnMain(root string) error {
+	var mainRef, mainSha string
+	for _, ref := range []string{"origin/main", "main"} {
+		out, code, err := htaGit(root, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		if err != nil {
+			return err
+		}
+		if code == 0 && strings.TrimSpace(out) != "" {
+			mainRef, mainSha = ref, strings.TrimSpace(out)
+			break
+		}
+	}
+	if mainRef == "" {
+		return errors.New("preflight: neither origin/main nor main resolves in this checkout; fetch main (git fetch origin main) before running this scenario")
+	}
+	_, code, err := htaGit(root, "merge-base", "--is-ancestor", mainSha, "HEAD")
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("preflight: the stage branch is not rebased on current main: %s (%s) is not an ancestor of HEAD (exit %d); rebase onto %s", mainRef, mainSha, code, mainRef)
+	}
+	return nil
 }
 
 func (s *tsrState) eighteenVetRuns() error {
