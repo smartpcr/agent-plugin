@@ -24,7 +24,7 @@ func groupMember(leader, pid int) bool {
 // survivors of DH-T-NODEPROC-7.
 func (o *groupOwner) start(build func() *exec.Cmd) (*exec.Cmd, error) {
 	cmd := build()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = ttyAttr(cmd, &syscall.SysProcAttr{Setpgid: true})
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

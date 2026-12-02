@@ -24,11 +24,24 @@ require (
 	// docs/harness/libs/playwright.md DH-ADR-PLAYWRIGHT-1; imported only by
 	// internal/testkit/browser (archtest rule 9), never linked into dsh (M3-C-5); MIT.
 	github.com/chromedp/chromedp v0.24.0
+	// The POSIX half of the pseudo-terminal in internal/world/proc (DH-D-EXEC-5, C112):
+	// docs/harness/libs/node-pty.md names it the drop-in for the POSIX allocation; the
+	// Windows half is own ConPTY code on golang.org/x/sys/windows. Imported only by
+	// internal/world/proc (archtest M4 rule 1); MIT, no requirements, no cgo (RM-10, F-3).
+	github.com/creack/pty v1.1.24
 	// The Gherkin runner of the harness's e2e suites in test/e2e/harness-DSH (the
 	// Gherkin feature files of each story stage); MIT. Test code only: no package of dsh
 	// imports it, so it is never linked into the binary. The same version as
 	// src/go/test/e2e and tools/harness-gate, so the repository has one Gherkin dialect.
 	github.com/cucumber/godog v0.16.0
+	// The mode names the screen adapter intercepts, from the parser go-headless-term
+	// is built on; imported only by internal/world/terminal/screen/headless.go; MIT.
+	github.com/danielgatis/go-ansicode v1.0.14
+	// The host-side terminal emulator behind the harness Screen interface
+	// (DH-D-EXEC-6, C113): chosen, provisionally, by docs/harness/libs/xterm.md
+	// DH-ADR-XTERM-1; imported only by internal/world/terminal/screen/headless.go;
+	// MIT, requires only MIT modules of the same author and uniwidth (RM-10), no cgo.
+	github.com/danielgatis/go-headless-term v1.0.9
 	// The expression engine behind the loader's Evaluator seam, internal/boot/expr
 	// (DH-D-LOADER-5): chosen by docs/harness/libs/cordis-loader.md (DH-LIB-LOADEREXPR)
 	// for typed checking and no side effects; MIT, no dependencies (RM-10).
@@ -92,6 +105,11 @@ require (
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.
 	golang.org/x/sys v0.50.0
+	// Unicode composition for the screen adapter, which joins a combining mark to the
+	// character before it as go-headless-term keeps one rune per cell (DH-T-XTERM-9);
+	// imported only by internal/world/terminal/screen; BSD-3-Clause, already in the
+	// module graph (RM-10).
+	golang.org/x/text v0.44.0
 	// The session store's engine, imported only by internal/session/store/sqlite
 	// (DH-D-STORE-2): chosen by docs/harness/libs/sqlite.md DH-ADR-SQLITE-1 as pure
 	// Go, so the harness stays a single static binary with no cgo and no system
@@ -106,6 +124,9 @@ require (
 	github.com/aymerick/douceur v0.2.0 // indirect
 	github.com/cucumber/gherkin/go/v42 v42.0.0 // indirect
 	github.com/cucumber/messages/go/v34 v34.2.0 // indirect
+	github.com/danielgatis/go-iterator v0.0.1 // indirect
+	github.com/danielgatis/go-utf8 v1.0.1 // indirect
+	github.com/danielgatis/go-vte v1.0.11 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -118,6 +139,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/unilibs/uniwidth v0.1.0 // indirect
 	// Required by go-landlock's all-threads path, which the harness never calls; without cgo it
 	// uses syscall.AllThreadsSyscall and compiles no C (node-addon-system.md); BSD-3-Clause OR
 	// GPL-2.0-only.

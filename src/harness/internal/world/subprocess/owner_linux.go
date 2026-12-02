@@ -182,12 +182,12 @@ func (o *cgroupOwner) start(build func() *exec.Cmd) (*exec.Cmd, error) {
 	}
 	defer syscall.Close(fd)
 	cmd := build()
-	cmd.SysProcAttr = &syscall.SysProcAttr{
+	cmd.SysProcAttr = ttyAttr(cmd, &syscall.SysProcAttr{
 		Setpgid:     true,
 		UseCgroupFD: true,
 		CgroupFD:    fd,
 		Pdeathsig:   syscall.SIGKILL,
-	}
+	})
 	if err := startIntoGroup(cmd); err != nil {
 		_ = os.Remove(dir)
 		if !cgroupStartError(cmd, err) {
