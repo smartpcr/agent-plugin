@@ -154,10 +154,10 @@ type (
 	}
 	// modelForm names a model: with the model catalogue, its exact id in route
 	// (model, if given, must be the entry's) or, alone, in model, the value a
-	// picker posts (H-5).
+	// picker posts (H-5). One of them is required.
 	modelForm struct {
 		Route string `json:"route,omitempty"`
-		Model string `json:"model" dsh:"min=1"`
+		Model string `json:"model,omitempty"`
 	}
 	forkForm struct {
 		// Seq is the event the fork copies through; 0 is the last completed turn.
@@ -815,6 +815,9 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	f, fbad := web.FormAs[*modelForm](rq)
 	if fbad != nil {
 		return fbad
+	}
+	if f.Route == "" && f.Model == "" {
+		return invalid("a model change needs route or model")
 	}
 	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model})
 	if err != nil {
