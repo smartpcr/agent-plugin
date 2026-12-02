@@ -362,6 +362,22 @@ func tooLarge(n, limit int64) error {
 	return herr.Newf(ReasonTooLarge, "the body declares %d bytes, more than %d", n, limit)
 }
 
+// origin is u's scheme and host in one canonical form, so the permit asked for
+// and the same-origin redirect check agree however the URL spelled them: lower
+// case, no trailing dot on the host, and no port that is the scheme's default
+// (:80 for http, :443 for https).
 func origin(u *url.URL) string {
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
 }
