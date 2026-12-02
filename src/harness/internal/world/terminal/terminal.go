@@ -121,7 +121,23 @@ type Info struct {
 	Seq       uint64
 	Exited    bool
 	Alternate bool
+	// Activity is what the program is observed doing.
+	Activity Activity
 }
+
+// Activity is a terminal's observed activity, as a reclamation clock reads it.
+type Activity string
+
+const (
+	// Idle: the shell's prompt is up, the cursor right after it, and the shell
+	// holds the terminal (the only confirmed idleness).
+	Idle Activity = "idle"
+	// Busy: a prompting program is not at its prompt; something runs.
+	Busy Activity = "busy"
+	// Unknown: the program prints no prompt the host can see, or its screen
+	// cannot be read, so idleness cannot be confirmed.
+	Unknown Activity = "unknown"
+)
 
 // Service is the registry of terminal sessions.
 type Service struct {

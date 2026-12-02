@@ -224,6 +224,43 @@ func TestATerminalSurvivesAReloadAndIsCleanedUp(t *testing.T) {
 	}
 }
 
+// TestASupersededSocketIsAViewer: the latest attachment owns input and resize;
+// an earlier socket still sees output, but what it types or resizes is dropped.
+func TestASupersededSocketIsAViewer(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	old := e.attach(t)
+	latest := e.attach(t)
+	ctx := context.Background()
+	if err := old.Send(ctx, append([]byte{terminals.MsgInput}, "ignored"...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Send(ctx, []byte{terminals.MsgResize, 0, 120, 0, 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := latest.Send(ctx, append([]byte{terminals.MsgInput}, "mine"...)); err != nil {
+		t.Fatal(err)
+	}
+	receiveUntil(t, old, "mine")
+	if err := old.Send(ctx, []byte{9}); err != nil { // processed after the earlier messages
+		t.Fatal(err)
+	}
+	if code := closeCode(t, old); code != 1011 {
+		t.Fatalf("the viewer closed with %d, want 1011 for its bad message", code)
+	}
+	if err := latest.Send(ctx, append([]byte{terminals.MsgInput}, "!"...)); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveUntil(t, latest, "mine!"); strings.Contains(got, "ignored") {
+		t.Fatalf("the superseded socket typed: %q", got)
+	}
+	if l := e.svc.List("s1"); l[0].Cols != 80 || l[0].Rows != 24 {
+		t.Fatalf("the superseded socket resized: %+v", l[0])
+	}
+}
+
 func TestACrossOriginAttachIsRefused(t *testing.T) {
 	e := newEnv(t)
 	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {

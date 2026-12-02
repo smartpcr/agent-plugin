@@ -1,9 +1,10 @@
 // Package userterm is the person's terminals in the browser (DH-D-API-8, C150):
 // one record per terminal under a session over the world terminal service. A
 // terminal is published only once its backend started it, create is idempotent
-// by the client's id, a closed id is remembered and refused, and the reclamation
-// clock runs only while no socket holds the terminal and its output is quiet
-// (api.md §3 "user terminal, hold"). A user terminal runs with the person's
+// by the client's id, a closed id is remembered and refused, the latest live
+// attachment alone types and resizes, and the reclamation clock runs only while
+// no socket holds the terminal and it is confirmed idle at its prompt (api.md
+// §3 "user terminal, hold", DH-ADR-API-7). A user terminal runs with the person's
 // permissions, outside the agent sandbox, and feeds no model input.
 package userterm
 
@@ -30,6 +31,10 @@ const (
 	ReasonClosed   herr.Reason = "userterm/closed"
 	ReasonCap      herr.Reason = "userterm/cap"
 	ReasonBadID    herr.Reason = "userterm/bad-id"
+	// ReasonSuperseded: a later attachment owns input and resize.
+	ReasonSuperseded herr.Reason = "userterm/superseded"
+	// ReasonShutdown: the service is closing every terminal.
+	ReasonShutdown herr.Reason = "userterm/shutdown"
 )
 
 // Options tune the service; zero fields take the defaults.
@@ -76,10 +81,20 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 type key struct{ session, id string }
 
 type record struct {
-	term  string // the world terminal's id
-	holds int
-	seq   uint64    // the output seq the clock last saw
-	quiet time.Time // since when nobody held it and its output stood still
+	term  string          // the world terminal's id
+	live  map[uint64]bool // the live attachments by generation; the highest owns input
+	gen   uint64          // the last generation handed out
+	seq   uint64          // the output seq the clock last saw
+	quiet time.Time       // since when nobody held it and it was seen idle, unchanged
+}
+
+// owner is the live attachment generation that owns input; s.mu is held.
+func (r *record) owner() uint64 {
+	var top uint64
+	for g := range r.live {
+		top = max(top, g)
+	}
+	return top
 }
 
 // Service is the registry of user terminals.
@@ -87,15 +102,21 @@ type Service struct {
 	terms *terminal.Service
 	opts  Options
 
-	mu      sync.Mutex
-	recs    map[key]*record
-	closed  map[key]bool
-	opening map[key]chan struct{}
+	// base ends with CloseAll, cancelling the backend starts still running.
+	base context.Context
+	stop context.CancelFunc
+
+	mu       sync.Mutex
+	recs     map[key]*record
+	closed   map[key]bool
+	opening  map[key]chan struct{}
+	shutdown bool
 }
 
 // New returns a service over terms.
 func New(terms *terminal.Service, opts Options) *Service {
-	return &Service{terms: terms, opts: opts.withDefaults(), recs: map[key]*record{}, closed: map[key]bool{}, opening: map[key]chan struct{}{}}
+	base, stop := context.WithCancel(context.Background())
+	return &Service{terms: terms, opts: opts.withDefaults(), base: base, stop: stop, recs: map[key]*record{}, closed: map[key]bool{}, opening: map[key]chan struct{}{}}
 }
 
 // owner is the world terminal owner of a session's user terminals: never an
@@ -111,6 +132,10 @@ func (s *Service) Create(ctx context.Context, session, id string, size proc.Size
 	k := key{session, id}
 	for {
 		s.mu.Lock()
+		if s.shutdown {
+			s.mu.Unlock()
+			return Info{}, herr.New(ReasonShutdown, "terminals are stopping")
+		}
 		if s.closed[k] {
 			s.mu.Unlock()
 			return Info{}, herr.Newf(ReasonClosed, "terminal %q was closed; open a new id", id)
@@ -155,7 +180,8 @@ func (s *Service) count(session string) int {
 	return n
 }
 
-// open starts the backend and publishes the record only once it runs.
+// open starts the backend and publishes the record only once it runs; a start
+// CloseAll overtook is cancelled, and one that finishes anyway is closed.
 func (s *Service) open(ctx context.Context, k key, size proc.Size, done chan struct{}) (Info, error) {
 	defer func() {
 		s.mu.Lock()
@@ -169,12 +195,22 @@ func (s *Service) open(ctx context.Context, k key, size proc.Size, done chan str
 			req.Dir = dir
 		}
 	}
-	ti, err := s.terms.Open(ctx, s.opts.Type, req)
+	octx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.base, cancel)()
+	ti, err := s.terms.Open(octx, s.opts.Type, req)
 	if err != nil {
+		if s.base.Err() != nil {
+			return Info{}, herr.Wrap(ReasonShutdown, err, "terminals are stopping")
+		}
 		return Info{}, err
 	}
-	r := &record{term: ti.ID, seq: ti.Seq, quiet: s.opts.Now()}
+	r := &record{term: ti.ID, live: map[uint64]bool{}, seq: ti.Seq, quiet: s.opts.Now()}
 	s.mu.Lock()
+	if s.shutdown {
+		s.mu.Unlock()
+		return Info{}, errors.Join(herr.New(ReasonShutdown, "terminals are stopping"), s.terms.Close(context.WithoutCancel(ctx), owner(k.session), ti.ID))
+	}
 	s.recs[k] = r
 	s.mu.Unlock()
 	return s.info(k, r)
@@ -196,7 +232,7 @@ func (s *Service) info(k key, r *record) (Info, error) {
 		return Info{}, herr.Newf(ReasonNotFound, "terminal %q has ended", k.id)
 	}
 	s.mu.Lock()
-	holds := r.holds
+	holds := len(r.live)
 	s.mu.Unlock()
 	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited}, nil
 }
@@ -237,50 +273,79 @@ func (s *Service) List(session string) []Info {
 	return out
 }
 
-// Attach holds the terminal for one socket: the attachment's snapshot restores
-// the screen, then its chunks follow in order. release ends the hold (and the
-// attachment); the reclamation clock restarts when the last hold goes.
-func (s *Service) Attach(session, id string, limit int) (*terminal.Attachment, func(), error) {
-	_, r, err := s.lookup(session, id)
+// Attached is one socket's hold on a terminal: its snapshot restores the
+// screen, then its chunks follow in order. Only the latest live attachment
+// types and resizes (api.md, Terminals); when it goes, the latest remaining one
+// takes over.
+type Attached struct {
+	*terminal.Attachment
+	s    *Service
+	k    key
+	r    *record
+	gen  uint64
+	once sync.Once
+}
+
+// Attach holds the terminal for one socket and makes it the input owner.
+// Release ends the hold; the reclamation clock restarts when the last goes.
+func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
+	k, r, err := s.lookup(session, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	a, err := s.terms.Attach(owner(session), r.term, limit)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	s.mu.Lock()
-	r.holds++
+	r.gen++
+	r.live[r.gen] = true
+	at := &Attached{Attachment: a, s: s, k: k, r: r, gen: r.gen}
 	s.mu.Unlock()
-	var once sync.Once
-	return a, func() {
-		once.Do(func() {
-			a.Close()
-			s.mu.Lock()
-			if r.holds--; r.holds == 0 {
-				r.quiet = s.opts.Now()
-			}
-			s.mu.Unlock()
-		})
-	}, nil
+	return at, nil
 }
 
-// Input types p into the terminal.
-func (s *Service) Input(session, id string, p []byte) error {
-	_, r, err := s.lookup(session, id)
-	if err != nil {
-		return err
-	}
-	return s.terms.Input(owner(session), r.term, p)
+// Owns reports whether this attachment owns input and resize.
+func (a *Attached) Owns() bool {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	return a.r.live[a.gen] && a.r.owner() == a.gen
 }
 
-// Resize resizes the terminal.
-func (s *Service) Resize(session, id string, size proc.Size) error {
-	_, r, err := s.lookup(session, id)
-	if err != nil {
+func (a *Attached) owning() error {
+	if !a.Owns() {
+		return herr.Newf(ReasonSuperseded, "a later attachment of terminal %q owns its input", a.k.id)
+	}
+	return nil
+}
+
+// Input types p into the terminal, if this attachment owns input.
+func (a *Attached) Input(p []byte) error {
+	if err := a.owning(); err != nil {
 		return err
 	}
-	return s.terms.Resize(owner(session), r.term, size)
+	return a.s.terms.Input(owner(a.k.session), a.r.term, p)
+}
+
+// Resize resizes the terminal, if this attachment owns input.
+func (a *Attached) Resize(size proc.Size) error {
+	if err := a.owning(); err != nil {
+		return err
+	}
+	return a.s.terms.Resize(owner(a.k.session), a.r.term, size)
+}
+
+// Release ends the hold and the attachment; it is safe to call twice.
+func (a *Attached) Release() {
+	a.once.Do(func() {
+		a.Attachment.Close()
+		a.s.mu.Lock()
+		delete(a.r.live, a.gen)
+		if len(a.r.live) == 0 {
+			a.r.quiet = a.s.opts.Now()
+		}
+		a.s.mu.Unlock()
+	})
 }
 
 // Close ends the terminal's program, awaits it and remembers the id as closed.
@@ -301,10 +366,11 @@ func (s *Service) Close(ctx context.Context, session, id string) error {
 	return nil
 }
 
-// Reclaim closes every terminal nobody holds whose output has stood still for
-// Options.Reclaim, and every exited one nobody holds. Output the clock has not
-// seen yet (unknown activity) and a hold restart the clock. It returns what it
-// closed, as session/id.
+// Reclaim closes every terminal nobody holds that has been confirmed idle at
+// its prompt, its output unchanged, for Options.Reclaim, and every exited one
+// nobody holds. Output the clock has not seen, a busy program, unknown activity
+// (a shell with no observable prompt is never reclaimed) and a hold restart the
+// clock. It returns what it closed, as session/id.
 func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	now := s.opts.Now()
 	s.mu.Lock()
@@ -317,10 +383,10 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	for k, r := range recs {
 		ti, listed := s.world(k, r)
 		s.mu.Lock()
-		if listed && ti.Seq != r.seq {
+		if listed && (ti.Seq != r.seq || ti.Activity != terminal.Idle) {
 			r.seq, r.quiet = ti.Seq, now
 		}
-		free := r.holds == 0
+		free := len(r.live) == 0
 		idle := free && now.Sub(r.quiet) >= s.opts.Reclaim
 		s.mu.Unlock()
 		if idle || (free && (!listed || ti.Exited)) {
@@ -340,8 +406,24 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	return done, errors.Join(errs...)
 }
 
-// CloseAll closes every terminal (the host stops).
+// CloseAll closes every terminal (the host stops): it refuses new ones, cancels
+// and awaits the starts still running, then closes what is open.
 func (s *Service) CloseAll(ctx context.Context) error {
+	s.mu.Lock()
+	s.shutdown = true
+	waits := make([]chan struct{}, 0, len(s.opening))
+	for _, w := range s.opening {
+		waits = append(waits, w)
+	}
+	s.mu.Unlock()
+	s.stop()
+	for _, w := range waits {
+		select {
+		case <-w:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
 	s.mu.Lock()
 	var ks []key
 	for k := range s.recs {

@@ -1,8 +1,8 @@
 // Package terminals is the browser terminal routes (C150, DH-D-API-8): create,
 // list and close a session's user terminals over host/userterm, and attach to
 // one over a same-origin WebSocket. An attach sends the screen snapshot, then
-// each numbered chunk in order; the latest attachment's input and resize
-// reach the terminal. The socket closes when the terminal ends (1000), when
+// each numbered chunk in order; only the latest live attachment's input and
+// resize reach the terminal, an earlier socket stays a viewer. The socket closes when the terminal ends (1000), when
 // the peer or the host goes, or with 1011 on a message that is neither input
 // nor a resize. It imports no other route package (archtest rule 7).
 package terminals
@@ -115,12 +115,12 @@ func (h handlers) attach(rq *web.Request, svc *userterm.Service) web.Response {
 	sid, id := rq.Session("sid"), rq.Param("id")
 	// Attach before the upgrade, so an unknown or closed terminal is an HTTP
 	// answer, not a socket that closes at once.
-	a, release, err := svc.Attach(sid, id, 0)
+	a, err := svc.Attach(sid, id, 0)
 	if err != nil {
 		return h.fail(rq, err)
 	}
 	return web.Upgrade(func(w http.ResponseWriter, req *http.Request) {
-		defer release()
+		defer a.Release()
 		c, err := wsconn.Accept(w, req, wsconn.Limits{})
 		if err != nil {
 			return
@@ -130,11 +130,11 @@ func (h handlers) attach(rq *web.Request, svc *userterm.Service) web.Response {
 		pumped := make(chan struct{})
 		go func() {
 			defer close(pumped)
-			pump(a, down, stop)
+			pump(a.Attachment, down, stop)
 		}()
-		_ = c.Run(rq.Context(), func(p []byte) error { return message(svc, sid, id, p) }, down)
+		_ = c.Run(rq.Context(), func(p []byte) error { return message(a, p) }, down)
 		close(stop)
-		release() // ends a.C, so a pump waiting for output returns
+		a.Release() // ends a.C, so a pump waiting for output returns
 		<-pumped
 	})
 }
@@ -176,14 +176,23 @@ func pump(a *terminal.Attachment, down chan<- []byte, stop <-chan struct{}) {
 
 var errMessage = errors.New("routes/terminals: a message is neither input nor a resize")
 
-// message applies one client message.
-func message(svc *userterm.Service, sid, id string, p []byte) error {
+// message applies one client message; a superseded socket's input and resize
+// are dropped, its output goes on.
+func message(a *userterm.Attached, p []byte) error {
+	err := apply(a, p)
+	if herr.Has(err, userterm.ReasonSuperseded) {
+		return nil
+	}
+	return err
+}
+
+func apply(a *userterm.Attached, p []byte) error {
 	if len(p) == 0 {
 		return errMessage
 	}
 	switch p[0] {
 	case MsgInput:
-		return svc.Input(sid, id, p[1:])
+		return a.Input(p[1:])
 	case MsgResize:
 		if len(p) != 5 {
 			return errMessage
@@ -192,7 +201,7 @@ func message(svc *userterm.Service, sid, id string, p []byte) error {
 		if !size.Valid() {
 			return errMessage
 		}
-		return svc.Resize(sid, id, size)
+		return a.Resize(size)
 	}
 	return errMessage
 }
@@ -207,7 +216,7 @@ func (h handlers) fail(rq *web.Request, err error) web.Response {
 		return &web.Problem{Status: http.StatusConflict, Reason: string(userterm.ReasonCap), Detail: "the session has as many terminals as it may"}
 	case herr.Has(err, userterm.ReasonBadID):
 		return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Reason: string(userterm.ReasonBadID), Detail: "the terminal id is 1 to 64 letters, digits, - or _"}
-	case herr.Has(err, terminal.ReasonShutdown), errors.Is(err, context.Canceled):
+	case herr.Has(err, terminal.ReasonShutdown), herr.Has(err, userterm.ReasonShutdown), errors.Is(err, context.Canceled):
 		return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "terminals are stopping", RetryAfter: 1}
 	}
 	if h.d.Log != nil {

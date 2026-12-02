@@ -119,7 +119,6 @@ func Host() []catalog.Item {
 		{Name: settingroutes.Name, Component: settingroutes.Component},
 		{Name: wsfiles.Name, Component: wsfiles.Component, Config: reflect.TypeFor[wsfiles.Config](), Provides: []string{wsfiles.Key.Name()}},
 		{Name: fileroutes.Name, Component: fileroutes.Component},
-		terminal.Item(),
 		{Name: userterm.Name, Component: userterm.Component, Config: reflect.TypeFor[userterm.Config](), Provides: []string{userterm.Key.Name()}},
 		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
@@ -133,6 +132,10 @@ func Dirbrowse() []catalog.Item {
 		{Name: dirlocal.Name, Component: dirlocal.Component, Config: reflect.TypeFor[dirbrowse.Config](), Provides: []string{dirbrowse.Key.Name()}},
 	}
 }
+
+// Terminal is the terminal family's items: the world terminal service the
+// shells and the person's browser terminals (host.userterm) open sessions on.
+func Terminal() []catalog.Item { return []catalog.Item{terminal.Item()} }
 
 // Storage is the storage family's items: the home database handle, shared with
 // session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
@@ -314,7 +317,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Context(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

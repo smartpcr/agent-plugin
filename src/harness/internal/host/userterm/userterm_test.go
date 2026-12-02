@@ -29,7 +29,11 @@ func (c *clock) Add(d time.Duration) {
 
 func rig(t *testing.T, opts Options) (*Service, *terminal.Service, *usertermtest.Echo, *clock) {
 	t.Helper()
-	echo := &usertermtest.Echo{}
+	return rigWith(t, &usertermtest.Echo{}, opts)
+}
+
+func rigWith(t *testing.T, echo *usertermtest.Echo, opts Options) (*Service, *terminal.Service, *usertermtest.Echo, *clock) {
+	t.Helper()
 	terms := terminal.New(map[string]terminal.Backend{"echo": echo}, terminal.Options{})
 	t.Cleanup(func() {
 		if err := terms.Shutdown(context.Background()); err != nil {
@@ -88,35 +92,35 @@ func TestASessionHasAtMostItsCap(t *testing.T) {
 func TestAttachRestoresTheScreenThenOrderedOutput(t *testing.T) {
 	s, _, _, _ := rig(t, Options{})
 	create(t, s, "s1", "t1")
-	a, release, err := s.Attach("s1", "t1", 0)
+	a, err := s.Attach("s1", "t1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Input("s1", "t1", []byte("hello")); err != nil {
+	if err := a.Input([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if got := readUntil(t, a, "hello"); got != "hello" {
+	if got := readUntil(t, a.Attachment, "hello"); got != "hello" {
 		t.Fatalf("output %q", got)
 	}
-	release()
+	a.Release()
 	if s.List("s1")[0].Holds != 0 {
 		t.Fatal("the hold outlived its release")
 	}
-	b, release2, err := s.Attach("s1", "t1", 0)
+	b, err := s.Attach("s1", "t1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release2()
+	defer b.Release()
 	if !strings.Contains(string(b.Snapshot.Bytes), "hello") {
 		t.Fatalf("snapshot %q lacks the earlier output", b.Snapshot.Bytes)
 	}
-	if err := s.Input("s1", "t1", []byte(" again")); err != nil {
+	if err := b.Input([]byte(" again")); err != nil {
 		t.Fatal(err)
 	}
-	if got := readUntil(t, b, " again"); got != " again" {
+	if got := readUntil(t, b.Attachment, " again"); got != " again" {
 		t.Fatalf("output after the snapshot %q", got)
 	}
-	if _, _, err := s.Attach("s2", "t1", 0); !herr.Has(err, ReasonNotFound) {
+	if _, err := s.Attach("s2", "t1", 0); !herr.Has(err, ReasonNotFound) {
 		t.Fatalf("another session's attach: %v", err)
 	}
 }
@@ -140,11 +144,51 @@ func readUntil(t *testing.T, a *terminal.Attachment, want string) string {
 	return got.String()
 }
 
-func TestReclaimRunsOnlyWhileUnheldAndQuiet(t *testing.T) {
-	s, terms, echo, c := rig(t, Options{Reclaim: 2 * time.Hour})
+// The latest live attachment owns input and resize; an earlier one is refused
+// until the latest goes, then the latest remaining one takes over.
+func TestTheLatestAttachmentOwnsInputAndResize(t *testing.T) {
+	s, _, _, _ := rig(t, Options{})
+	create(t, s, "s1", "t1")
+	old, err := s.Attach("s1", "t1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Release()
+	latest, err := s.Attach("s1", "t1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Input([]byte("x")); !herr.Has(err, ReasonSuperseded) {
+		t.Fatalf("superseded input: %v, want %s", err, ReasonSuperseded)
+	}
+	if err := old.Resize(proc.Size{Cols: 100, Rows: 30}); !herr.Has(err, ReasonSuperseded) {
+		t.Fatalf("superseded resize: %v, want %s", err, ReasonSuperseded)
+	}
+	if got := s.List("s1")[0]; got.Cols != size.Cols || got.Holds != 2 {
+		t.Fatalf("after a superseded resize: %+v", got)
+	}
+	if err := latest.Input([]byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(t, old.Attachment, "y"); got != "y" {
+		t.Fatalf("the earlier viewer saw %q, want only the latest's input", got)
+	}
+	latest.Release()
+	if err := latest.Input([]byte("z")); !herr.Has(err, ReasonSuperseded) {
+		t.Fatalf("released input: %v, want %s", err, ReasonSuperseded)
+	}
+	if err := old.Resize(proc.Size{Cols: 100, Rows: 30}); err != nil {
+		t.Fatalf("the remaining attachment's resize: %v", err)
+	}
+}
+
+// A program with no observable prompt is never reclaimed: unknown activity.
+// A held terminal is never reclaimed; an exited one nobody holds is.
+func TestReclaimNeverTakesAnUnobservableShell(t *testing.T) {
+	s, _, echo, c := rig(t, Options{Reclaim: 2 * time.Hour})
 	ctx := context.Background()
 	create(t, s, "s1", "t1")
-	_, release, err := s.Attach("s1", "t1", 0)
+	a, err := s.Attach("s1", "t1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,15 +196,51 @@ func TestReclaimRunsOnlyWhileUnheldAndQuiet(t *testing.T) {
 	if got, err := s.Reclaim(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("held: reclaimed %v, %v", got, err)
 	}
-	release() // the clock starts now
-	c.Add(time.Hour)
-	if err := s.Input("s1", "t1", []byte("busy")); err != nil {
+	a.Release()
+	for range 3 {
+		c.Add(10 * time.Hour)
+		if got, _ := s.Reclaim(ctx); len(got) != 0 {
+			t.Fatalf("unknown activity, silent: reclaimed %v", got)
+		}
+	}
+	if echo.Running() != 1 {
+		t.Fatal("the unobservable shell was ended")
+	}
+}
+
+// A shell at its prompt is idle; a command running silently is busy, and busy
+// restarts the clock however long its output stands still. Back at the prompt
+// and unheld for Reclaim, it is reclaimed.
+func TestReclaimWaitsForConfirmedIdleness(t *testing.T) {
+	s, terms, echo, c := rigWith(t, &usertermtest.Echo{PromptText: "$ "}, Options{Reclaim: 2 * time.Hour})
+	ctx := context.Background()
+	create(t, s, "s1", "t1")
+	a, err := s.Attach("s1", "t1", 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitSeq(t, terms, "s1")
-	c.Add(time.Hour + 59*time.Minute) // 2h59 after release, but output the clock had not seen
-	if got, _ := s.Reclaim(ctx); len(got) != 0 {
-		t.Fatalf("unknown activity: reclaimed %v", got)
+	if err := a.Input([]byte("sleep 99999\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitActivity(t, terms, "s1", terminal.Busy)
+	a.Release()
+	for range 3 {
+		c.Add(10 * time.Hour)
+		if got, _ := s.Reclaim(ctx); len(got) != 0 {
+			t.Fatalf("busy and silent: reclaimed %v", got)
+		}
+	}
+	a, err = s.Attach("s1", "t1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Input([]byte(usertermtest.PromptMarker + "$ ")); err != nil {
+		t.Fatal(err)
+	}
+	waitActivity(t, terms, "s1", terminal.Idle)
+	a.Release()
+	if got, _ := s.Reclaim(ctx); len(got) != 0 { // the clock sees the prompt's output now
+		t.Fatalf("just idle: reclaimed %v", got)
 	}
 	c.Add(time.Hour + 59*time.Minute)
 	if got, _ := s.Reclaim(ctx); len(got) != 0 {
@@ -178,15 +258,17 @@ func TestReclaimRunsOnlyWhileUnheldAndQuiet(t *testing.T) {
 	}
 }
 
-// waitSeq waits until the session's terminal has numbered output.
-func waitSeq(t *testing.T, terms *terminal.Service, session string) {
+func waitActivity(t *testing.T, terms *terminal.Service, session string, want terminal.Activity) {
 	t.Helper()
+	var got terminal.Activity
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if l := terms.List(owner(session)); len(l) == 1 && l[0].Seq > 0 {
-			return
+		if l := terms.List(owner(session)); len(l) == 1 {
+			if got = l[0].Activity; got == want {
+				return
+			}
 		}
 	}
-	t.Fatal("no output was numbered")
+	t.Fatalf("activity %q, want %q", got, want)
 }
 
 func TestCloseAllEndsEveryProgram(t *testing.T) {
@@ -198,5 +280,70 @@ func TestCloseAllEndsEveryProgram(t *testing.T) {
 	}
 	if echo.Running() != 0 || len(s.List("s1"))+len(s.List("s2")) != 0 {
 		t.Fatalf("running %d after CloseAll", echo.Running())
+	}
+}
+
+// gate is a backend whose Start blocks until open is closed, honouring its
+// context only when cancellable is set.
+type gate struct {
+	usertermtest.Echo
+	started     chan struct{}
+	open        chan struct{}
+	cancellable bool
+}
+
+func (g *gate) Start(ctx context.Context, req terminal.StartRequest) (terminal.Conn, error) {
+	close(g.started)
+	if g.cancellable {
+		select {
+		case <-g.open:
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		}
+	} else {
+		<-g.open
+	}
+	return g.Echo.Start(ctx, req)
+}
+
+// CloseAll cancels a start still running, or awaits one that will not cancel
+// and closes what it opened: no program outlives it, and creates after it are
+// refused.
+func TestCloseAllCancelsOrAwaitsAStartInFlight(t *testing.T) {
+	for _, cancellable := range []bool{true, false} {
+		g := &gate{started: make(chan struct{}), open: make(chan struct{}), cancellable: cancellable}
+		terms := terminal.New(map[string]terminal.Backend{"gate": g}, terminal.Options{})
+		s := New(terms, Options{Type: "gate"})
+		created := make(chan error, 1)
+		go func() {
+			_, err := s.Create(context.Background(), "s1", "t1", size)
+			created <- err
+		}()
+		<-g.started
+		closed := make(chan error, 1)
+		go func() { closed <- s.CloseAll(context.Background()) }()
+		if !cancellable {
+			select {
+			case err := <-closed:
+				t.Fatalf("CloseAll returned %v while a start was in flight", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(g.open)
+		}
+		if err := <-closed; err != nil {
+			t.Fatalf("cancellable %v: CloseAll: %v", cancellable, err)
+		}
+		if err := <-created; !herr.Has(err, ReasonShutdown) {
+			t.Fatalf("cancellable %v: the overtaken create: %v, want %s", cancellable, err, ReasonShutdown)
+		}
+		if g.Running() != 0 || len(s.List("s1")) != 0 {
+			t.Fatalf("cancellable %v: running %d, roster %v after CloseAll", cancellable, g.Running(), s.List("s1"))
+		}
+		if _, err := s.Create(context.Background(), "s1", "t2", size); !herr.Has(err, ReasonShutdown) {
+			t.Fatalf("create after CloseAll: %v, want %s", err, ReasonShutdown)
+		}
+		if err := terms.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

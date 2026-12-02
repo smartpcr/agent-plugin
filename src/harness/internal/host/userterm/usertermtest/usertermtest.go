@@ -1,5 +1,7 @@
 // Package usertermtest is an echo terminal backend for tests of user terminals:
-// what is typed comes back as output, and Close ends the program.
+// what is typed comes back as output, and Close ends the program. With a
+// prompt it prints the controlled prompt (OSC 133;D, then the text) on start,
+// and typing that sequence brings the prompt back.
 package usertermtest
 
 import (
@@ -15,19 +17,28 @@ import (
 
 // Echo is a backend whose programs echo their input.
 type Echo struct {
+	// PromptText is the prompt; empty is a program with no observable prompt.
+	PromptText string
+
 	started atomic.Int32
 	closed  atomic.Int32
 }
 
 var _ terminal.Backend = (*Echo)(nil)
 
-// Prompt is empty: Open does not wait for one.
-func (*Echo) Prompt() string { return "" }
+// PromptMarker is what a prompt prints before its text.
+const PromptMarker = "\x1b]133;D\x07"
+
+// Prompt is PromptText.
+func (e *Echo) Prompt() string { return e.PromptText }
 
 // Start runs one echo program.
 func (e *Echo) Start(context.Context, terminal.StartRequest) (terminal.Conn, error) {
 	e.started.Add(1)
 	r, w := io.Pipe()
+	if e.PromptText != "" {
+		go func() { _, _ = w.Write([]byte(PromptMarker + e.PromptText)) }()
+	}
 	return &conn{e: e, r: r, w: w, exited: make(chan struct{})}, nil
 }
 
