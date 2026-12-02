@@ -6,21 +6,42 @@
 // to T8) and settles its result before the owner's Wait returns.
 //
 // This is the local, in-process manager of subagent-team.md §6.2 at its
-// lifecycle points A1 admit, A2 reserve, A4 materialise, A5 accept, A6 publish,
-// and S1 to S7 from close to deliver. The ledger (A3, S5), slots and start
-// budgets, providers and the subagent tools arrive with DH-D-SUBAGENT-2 onward.
+// lifecycle points A1 admit, A2 reserve, A3 record, A4 materialise, A5
+// accept, A6 publish, and S1 to S7 from close to deliver. The lineage ledger
+// (DH-D-SUBAGENT-2) is kept in the tree root's log: subagent/started at A3,
+// flushed before the child session exists, and subagent/settled at S5,
+// flushed (retried until durable) before the run frees its slot and
+// delivers; the delegation fold (LedgerView, registered in the process's fold
+// registry) reads it back, and a root created or resumed after a restart
+// closes the runs a dead host left open as interrupted. The lineage (the
+// creator's depth, the walk to the root) is read from the session service,
+// which the manager requires; a read that fails refuses the start. A fresh
+// child whose
+// start fails before A6 is deleted with its run. The tree bounds
+// (DH-D-SUBAGENT-3, Config) refuse a start past the fan-out, depth or
+// total-work limit at once, never queued. There is no remote child (NG-M4-9):
+// every run is in this process.
 //
-// Deferred tests (decision M1-D-LOOP-3 B; impl.md's DH-S-29 section names each
-// one). The grandchild wait (a child that delegated is not released until its
-// own child settles, then wakes with the notice) and the capability check at
-// A1 with the output-schema check at S3 move to DH-S-29, steps 29.1 to 29.4,
-// with the ledger, notices, providers and steering they need. So do the
-// interrupt and time-limit legs of the settle-order golden, and its clause
-// "Settled never precedes the record", which needs S5; the natural-end,
-// dispose and owner-teardown legs are proven in this package
-// (TestSettleOrderGolden).
+// Children (DH-D-SUBAGENT-4): Spec.Provider prepares a child fresh or forked
+// from its creator's last completed turn (package local). Every child of a
+// creator is bound Via it in the interaction registry and capped at its
+// creator's sandbox mode in the resolver (sandbox.Capper), so no policy wider
+// than that is issued for it; without both services such a child is refused
+// at A1 (boundary.go). A child starts in its creator's working directory as
+// of its admission (A2) and, given no Spec.Model, on its creator's current
+// model route; a fork records that route as its selection after the
+// inherited prefix. A run started with Spec.Notify keeps its creator
+// resident until it settles and wakes it with the notice (S7). Spec.TimeLimit
+// stops a run past its limit with cause budget. A settlement a manager
+// unloading (its component's lifetime ended) could not make durable is
+// released marked so (Result's error).
 //
-//dsh:test DH-T-SUBAGENT-3 later DH-S-29
-//dsh:test DH-T-SUBAGENT-4 later DH-S-29
+// The settle-order golden (DH-T-SUBAGENT-3) covers natural end, dispose,
+// owner teardown, an interrupt of the child's turn and a time limit
+// (TestSettleOrderGolden, TestSettledNotDurableHoldsTheResult). Deferred
+// (decision M1-D-LOOP-3 B; impl.md's DH-S-29 section): the capability check
+// at A1 with the output-schema check at S3 needs the capability and schema
+// declarations of Stage 4.2.
+//
 //dsh:test DH-T-SUBAGENT-14 later DH-S-29
 package subagent
