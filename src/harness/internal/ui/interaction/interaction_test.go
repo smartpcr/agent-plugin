@@ -221,7 +221,9 @@ func (s *fakeSub) count(region string) int {
 
 func (s *fakeSub) waitCalls(t *testing.T, region string, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(5 * time.Second); ; <-tick.C {
 		s.mu.Lock()
 		got := s.calls[region]
 		s.mu.Unlock()
