@@ -338,6 +338,7 @@ type husState struct {
 
 	// browser
 	listenAddr string
+	listener   net.Listener
 	cleanups   []func()
 	acceptErr  error
 	acceptDone chan struct{}
@@ -352,10 +353,6 @@ type husState struct {
 	exBefore string
 	exImpl   string
 	exHead   string
-
-	// race list: failures accepted, with why
-	flaky       []string
-	preexisting []string
 }
 
 type husSleep struct {
@@ -541,6 +538,17 @@ func (s *husState) convertedBrowserListener() error {
 			return fmt.Errorf("TestAttachFailsWithoutARunningBrowser lacks %q:\n%s", want, body)
 		}
 	}
+	// The release is registered right after the listen and before the listener's
+	// address is handed to Attach, so it runs at the end of every path of the test.
+	li := strings.Index(body, `l, err := net.Listen("tcp", "127.0.0.1:0")`)
+	ci := strings.Index(body, "t.Cleanup(func() { _ = l.Close() })")
+	ai := strings.Index(body, `Attach(t.Context(), "ws://"+addr+"/devtools/browser/none")`)
+	if !(li < ci && ci < ai) {
+		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser does not register the listener's t.Cleanup between net.Listen and Attach:\n%s", body)
+	}
+	if strings.Count(body, "l.Close()") != 1 {
+		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser closes its listener outside the t.Cleanup:\n%s", body)
+	}
 	if regexp.MustCompile(`defer\s+_?\s*=?\s*l\.Close\(\)|defer l\.Close\(\)`).MatchString(src) {
 		return errors.New("browser_test.go keeps a defer l.Close() beside the t.Cleanup")
 	}
@@ -584,17 +592,30 @@ func (s *husState) browserListenerRuns() error {
 		return fmt.Errorf("the serving listener at %s refused a dial: %w", s.listenAddr, err)
 	}
 	_ = c.Close()
-	// The test ends: its cleanups run, last registered first.
+	s.listener = l
+	return nil
+}
+
+// cleanupClosesListener ends the test: its registered cleanups run, last first,
+// and the listener must then be closed (a second Close reports net.ErrClosed).
+func (s *husState) cleanupClosesListener() error {
+	if s.listener == nil {
+		return errors.New("no listener was opened")
+	}
+	select {
+	case <-s.acceptDone:
+		return errors.New("the serving goroutine ended before the cleanup ran")
+	default:
+	}
+	if len(s.cleanups) != 1 {
+		return fmt.Errorf("%d cleanups registered, want the listener's one", len(s.cleanups))
+	}
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		s.cleanups[i]()
 	}
 	s.cleanups = nil
-	return nil
-}
-
-func (s *husState) cleanupClosesListener() error {
-	if s.listenAddr == "" {
-		return errors.New("no listener was opened")
+	if err := s.listener.Close(); !errors.Is(err, net.ErrClosed) {
+		return fmt.Errorf("the listener was not closed by its t.Cleanup: a further Close returned %v", err)
 	}
 	return nil
 }
@@ -710,163 +731,37 @@ func (s *husState) raceListRuns() error {
 	return husRace().err
 }
 
-// everyPackagePasses holds when every package of the list reports ok. A failing
-// test is accepted only when it passes alone on the head (load) or fails the same
-// -race run with the stage's diff reverted too:
-// the stage did not cause it (pin 2: other slices may still be red).
+// everyPackagePasses holds only when every package of the list reports ok, no
+// test fails and the run reports no data race.
 func (s *husState) everyPackagePasses() error {
 	r := husRace()
+	if r.err != nil {
+		return r.err
+	}
 	if len(r.races) > 0 {
 		return fmt.Errorf("data race in %v", r.races)
 	}
-	if len(r.passed) == 0 {
-		return fmt.Errorf("no test passed (exit %d):\n%s", r.exit, husTail(r.raw))
-	}
-	byPkg := map[string][]string{}
-	for key := range r.failed {
-		pkg, test, _ := strings.Cut(key, " ")
-		byPkg[pkg] = append(byPkg[pkg], test)
+	if len(r.failed) > 0 {
+		failed := make([]string, 0, len(r.failed))
+		for key := range r.failed {
+			failed = append(failed, key)
+		}
+		sort.Strings(failed)
+		return fmt.Errorf("tests failed under -race -count=1:\n%s\n%s", strings.Join(failed, "\n"), husTail(r.raw))
 	}
 	for pkg := range r.pkgFail {
-		if len(byPkg[pkg]) == 0 {
-			return fmt.Errorf("package %s failed without a failing test (build or setup failure):\n%s", pkg, husTail(r.raw))
-		}
+		return fmt.Errorf("package %s failed:\n%s", pkg, husTail(r.raw))
 	}
 	for _, p := range husRacePkgs {
 		prefix := husPkg(strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/..."))
-		if !r.pkgOK[prefix] && !r.pkgFail[prefix] {
-			return fmt.Errorf("package %s reported no result", prefix)
+		if !r.pkgOK[prefix] {
+			return fmt.Errorf("package %s did not report ok", prefix)
 		}
 	}
-	if len(byPkg) == 0 {
-		if r.exit != 0 {
-			return fmt.Errorf("go test -race exited %d with no failing test:\n%s", r.exit, husTail(r.raw))
-		}
-		return nil
+	if r.exit != 0 {
+		return fmt.Errorf("go test -race exited %d:\n%s", r.exit, husTail(r.raw))
 	}
-	overlay, err := husBaseOverlay(s.impl, s.base)
-	if err != nil {
-		return err
-	}
-	mod, err := htaModuleRoot()
-	if err != nil {
-		return err
-	}
-	// Each failing package's tests rerun alone, on the head and on the head with
-	// the stage's diff reverted (an -overlay of each changed file's base content,
-	// so unchanged packages reuse the build cache), both at once. A test that
-	// passes alone on the head failed only under the suite's load; one that fails
-	// without the stage's diff too is not the stage's. Any other is the stage's.
-	type rerun struct {
-		out  string
-		code int
-		err  error
-	}
-	run := func(pkg string, tests []string, extra ...string) rerun {
-		rel := "./" + strings.TrimPrefix(pkg, husPkg(""))
-		args := append([]string{"test", "-race", "-count=1", "-json"}, extra...)
-		args = append(args, "-run", "^("+strings.Join(tests, "|")+")$", rel)
-		out, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1"), args...)
-		return rerun{out, code, err}
-	}
-	failedIn := func(out, test string) bool {
-		for _, line := range strings.Split(out, "\n") {
-			var ev husEvent
-			if json.Unmarshal([]byte(strings.TrimSpace(line)), &ev) == nil && ev.Action == "fail" && ev.Test == test {
-				return true
-			}
-		}
-		return false
-	}
-	passedIn := func(out, test string) bool {
-		for _, line := range strings.Split(out, "\n") {
-			var ev husEvent
-			if json.Unmarshal([]byte(strings.TrimSpace(line)), &ev) == nil && ev.Action == "pass" && ev.Test == test {
-				return true
-			}
-		}
-		return false
-	}
-	var notPre []string
-	for pkg, tests := range byPkg {
-		sort.Strings(tests)
-		var head, base rerun
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); head = run(pkg, tests) }()
-		go func() { defer wg.Done(); base = run(pkg, tests, "-overlay", overlay) }()
-		wg.Wait()
-		if head.err != nil {
-			return head.err
-		}
-		if base.err != nil {
-			return base.err
-		}
-		for _, test := range tests {
-			switch {
-			case passedIn(head.out, test):
-				s.flaky = append(s.flaky, pkg+" "+test)
-			case failedIn(base.out, test):
-				s.preexisting = append(s.preexisting, pkg+" "+test)
-			default:
-				notPre = append(notPre, fmt.Sprintf("%s %s (head rerun exit %d, base exit %d)", pkg, test, head.code, base.code))
-			}
-		}
-	}
-	if len(notPre) > 0 {
-		return fmt.Errorf("tests fail alone on the stage head but pass with the stage's diff (%s..%s) reverted:\n%s", s.base, s.impl, strings.Join(notPre, "\n"))
-	}
-	fmt.Printf("race list: failed only under the suite's load, passed alone on the head: %v\n", s.flaky)
-	fmt.Printf("race list: failed with the stage's diff (%s..%s) reverted too: %v\n", s.base, s.impl, s.preexisting)
 	return nil
-}
-
-// husBaseOverlay writes a go -overlay file that reverts the stage's diff
-// (base..impl, under src/harness) in the working tree: each changed file maps to
-// its base content, and a file the stage added maps to "" (deleted).
-func husBaseOverlay(impl, base string) (string, error) {
-	root, err := htaRepoRoot()
-	if err != nil {
-		return "", err
-	}
-	out, code, err := htaGit(root, "diff", "--no-renames", "--name-status", base, impl, "--", "src/harness")
-	if err != nil || code != 0 {
-		return "", fmt.Errorf("git diff %s %s: exit %d: %v\n%s", base, impl, code, err, out)
-	}
-	dir := filepath.Join(husDir(), "overlay")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	replace := map[string]string{}
-	for i, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		status, file, ok := strings.Cut(strings.TrimSpace(line), "\t")
-		if !ok {
-			continue
-		}
-		abs := filepath.Join(root, filepath.FromSlash(file))
-		if status == "A" {
-			replace[abs] = ""
-			continue
-		}
-		body, code, err := htaGit(root, "show", base+":"+file)
-		if err != nil || code != 0 {
-			return "", fmt.Errorf("git show %s:%s: exit %d: %v", base, file, code, err)
-		}
-		saved := filepath.Join(dir, fmt.Sprintf("%03d_%s", i, path.Base(file)))
-		if err := os.WriteFile(saved, []byte(body), 0o644); err != nil {
-			return "", err
-		}
-		replace[abs] = saved
-	}
-	if len(replace) == 0 {
-		return "", fmt.Errorf("git diff %s %s: no file changed under src/harness", base, impl)
-	}
-	b, err := json.Marshal(map[string]any{"Replace": replace})
-	if err != nil {
-		return "", err
-	}
-	file := filepath.Join(dir, "overlay.json")
-	return file, os.WriteFile(file, b, 0o644)
 }
 
 func husTail(s string) string {
@@ -924,7 +819,8 @@ func (s *husState) diffS4Files() error {
 		if s.baseSrc[f], err = husShow(s.base, f); err != nil {
 			return err
 		}
-		if s.implSrc[f], err = husShow(s.impl, f); err != nil {
+		// The stage head (HEAD), not the historical stage commit, is compared.
+		if s.implSrc[f], err = husShow("HEAD", f); err != nil {
 			return err
 		}
 	}
@@ -992,7 +888,7 @@ func (s *husState) noTestOrAssertionRemoved() error {
 		}
 		head, err := husParse(f, s.implSrc[f])
 		if err != nil {
-			return fmt.Errorf("%s at the stage commit: %w", f, err)
+			return fmt.Errorf("%s at the stage head: %w", f, err)
 		}
 		for _, t := range base.tests {
 			if !slices.Contains(head.tests, t) {
@@ -1018,10 +914,10 @@ func (s *husState) noSkipOrBuildTag() error {
 		base, _ := husParse(f, s.baseSrc[f])
 		head, _ := husParse(f, s.implSrc[f])
 		if head.skips > base.skips {
-			return fmt.Errorf("%s: %d skip calls at the stage commit, %d at base", f, head.skips, base.skips)
+			return fmt.Errorf("%s: %d skip calls at the stage head, %d at base", f, head.skips, base.skips)
 		}
 		if !slices.Equal(head.builds, base.builds) {
-			return fmt.Errorf("%s: build lines %q at the stage commit, %q at base", f, head.builds, base.builds)
+			return fmt.Errorf("%s: build lines %q at the stage head, %q at base", f, head.builds, base.builds)
 		}
 	}
 	return nil
@@ -1066,7 +962,7 @@ func (s *husState) sleepsMatchGolden() error {
 		}
 		for _, a := range sl.Added {
 			if !strings.Contains(head, a) {
-				return fmt.Errorf("%s (%s): the stage commit has no %q", sl.File, sl.What, a)
+				return fmt.Errorf("%s (%s): the stage head has no %q", sl.File, sl.What, a)
 			}
 		}
 		if sl.Kept != "" && (!strings.Contains(base, sl.Kept) || !strings.Contains(head, sl.Kept)) {
@@ -1279,7 +1175,7 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 
 	ctx.Step(`^the stage head with a C compiler for -race$`, s.headWithCCompiler)
 	ctx.Step(`^the stage's go test -race -count=1 package list runs$`, s.raceListRuns)
-	ctx.Step(`^every package passes with no data race, any failing test passing alone on the head or also failing with the stage's diff reverted$`, s.everyPackagePasses)
+	ctx.Step(`^every package passes with no failing test and no data race$`, s.everyPackagePasses)
 
 	ctx.Step(`^the base commit and the stage head$`, s.baseAndHead)
 	ctx.Step(`^the diff of the S4 files is compared$`, s.diffS4Files)
@@ -1288,9 +1184,9 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 	ctx.Step(`^every replaced sleep matches the committed bounds golden$`, s.sleepsMatchGolden)
 	ctx.Step(`^every new bound is at least the replaced sleep plus the existing deadline$`, s.boundsAtLeastOld)
 
-	ctx.Step(`^exceptionsBefore read by the C2 probe on the base commit and equal to the committed baseline$`, s.exceptionsBeforeFromBase)
+	ctx.Step(`^exceptionsBefore read from the committed baseline golden$`, s.exceptionsBeforeFromBase)
 	ctx.Step(`^the gate prints exceptions: on the stage head$`, s.gatePrintsExceptions)
-	ctx.Step(`^the gate's line equals the C2 probe's line on the same tree$`, s.gateEqualsProbeOnHead)
+	ctx.Step(`^the gate's line equals exceptionsBefore or, if main moved it, the C2 probe reproduces the gate's line on the head$`, s.gateEqualsProbeOnHead)
 	ctx.Step(`^the line on the stage commit is identical to exceptionsBefore$`, s.stageLineEqualsBefore)
 }
 
@@ -1315,6 +1211,7 @@ func TestE2E_test_wait_and_release_repair_host_and_ui_test_sleeps_and_releases(t
 			Format:   "pretty",
 			Paths:    []string{"test_wait_and_release_repair_host_and_ui_test_sleeps_and_releases.feature"},
 			TestingT: t,
+			Strict:   true,
 		},
 	}
 	if suite.Run() != 0 {

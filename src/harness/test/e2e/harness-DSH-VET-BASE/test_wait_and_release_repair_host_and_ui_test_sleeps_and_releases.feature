@@ -33,7 +33,7 @@ Feature: Host and UI test sleeps and releases
   Scenario: touched host and UI packages pass under race
     Given the stage head with a C compiler for -race
     When the stage's go test -race -count=1 package list runs
-    Then every package passes with no data race, any failing test passing alone on the head or also failing with the stage's diff reverted
+    Then every package passes with no failing test and no data race
 
   Scenario: no assertion or window weakened
     Given the base commit and the stage head
