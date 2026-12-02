@@ -188,6 +188,18 @@ func (l *mcfLog) count(typ string) int {
 	return n
 }
 
+func (l *mcfLog) ofType(typ string) []event.Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []event.Event
+	for _, ev := range l.evs {
+		if ev.Type() == typ {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
 // disclosed folds the log through tools.disclosed, as the next step would.
 func (l *mcfLog) disclosed() []string {
 	l.mu.Lock()
@@ -241,8 +253,10 @@ type mcfState struct {
 	states *mcfStates
 	log    *mcfLog
 
-	results []tools.Result
-	first   tools.StepView
+	results  []tools.Result
+	first    tools.StepView
+	callName string
+	callID   string
 }
 
 func (s *mcfState) given(f func() error) error { return mcfTry(s.tb, f) }
@@ -406,19 +420,34 @@ func (s *mcfState) theBridgePublishesBehindApprover() error {
 }
 
 func (s *mcfState) theModelCallsWithText(name, text string) error {
-	res, err := s.call(nil, fmt.Sprintf("c%d", len(s.results)+1), name, fmt.Sprintf(`{"text":%q}`, text))
+	id := fmt.Sprintf("c%d", len(s.results)+1)
+	res, err := s.call(nil, id, name, fmt.Sprintf(`{"text":%q}`, text))
 	if err != nil {
 		return err
 	}
+	s.callName, s.callID = name, id
 	s.results = append(s.results, res)
 	return nil
 }
 
 func (s *mcfState) theCallIsLoggedOnce() error {
-	for _, typ := range []string{"tool/call", "tool/result"} {
-		if n := s.log.count(typ); n != 1 {
-			return fmt.Errorf("%d %s events for one call, want 1", n, typ)
-		}
+	calls, results := s.log.ofType("tool/call"), s.log.ofType("tool/result")
+	if len(calls) != 1 || len(results) != 1 {
+		return fmt.Errorf("%d tool/call and %d tool/result events for one call, want 1 each", len(calls), len(results))
+	}
+	var call event.ToolCallPayload
+	if err := json.Unmarshal([]byte(calls[0].Raw()), &call); err != nil {
+		return fmt.Errorf("decode tool/call: %w", err)
+	}
+	var res event.ToolResultPayload
+	if err := json.Unmarshal([]byte(results[0].Raw()), &res); err != nil {
+		return fmt.Errorf("decode tool/result: %w", err)
+	}
+	if call.Name != s.callName || call.CallID != s.callID {
+		return fmt.Errorf("logged tool/call %q id %q, want %q id %q", call.Name, call.CallID, s.callName, s.callID)
+	}
+	if res.CallID != call.CallID {
+		return fmt.Errorf("logged tool/result for call %q, want %q", res.CallID, call.CallID)
 	}
 	return nil
 }
