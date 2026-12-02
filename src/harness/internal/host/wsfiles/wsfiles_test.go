@@ -444,3 +444,52 @@ func TestAChangeDuringAReadIsMarked(t *testing.T) {
 		t.Fatalf("a download raced by a write: %+v, %v", d, err)
 	}
 }
+
+// statFailsAfterOpen opens and reads normally, then fails every Stat once the
+// file was opened, as a provider that loses the file's metadata mid-read.
+type statFailsAfterOpen struct {
+	fs.FS
+	opened *atomic.Bool
+	err    error
+}
+
+func (f statFailsAfterOpen) Open(ctx context.Context, r fs.Ref) (io.ReadCloser, fs.Info, error) {
+	f.opened.Store(true)
+	return f.FS.Open(ctx, r)
+}
+
+func (f statFailsAfterOpen) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
+	if f.opened.Load() {
+		return fs.Info{}, f.err
+	}
+	return f.FS.Stat(ctx, r)
+}
+
+// A read whose closing Stat fails is an error, not an answer that looks
+// verified: a coded failure keeps its code, any other is fs/io.
+func TestAFailedCheckAfterAReadIsAnError(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.txt", "one\n")
+	ctx := context.Background()
+	for _, c := range []struct {
+		err  error
+		code herr.Reason
+	}{
+		{herr.Newf(fs.CodePermission, "denied"), fs.CodePermission},
+		{io.ErrUnexpectedEOF, fs.CodeIO},
+		{context.Canceled, fs.CodeIO},
+	} {
+		svc := wsfiles.New(statFailsAfterOpen{FS: local.New(), opened: &atomic.Bool{}, err: c.err}, wsfiles.Config{})
+		page, err := svc.Text(ctx, root, "a.txt", 1, 0)
+		wantCode(t, "a preview whose check failed", err, c.code)
+		if len(page.Lines) != 0 || page.Version != "" {
+			t.Fatalf("a preview whose check failed answered %+v", page)
+		}
+		svc = wsfiles.New(statFailsAfterOpen{FS: local.New(), opened: &atomic.Bool{}, err: c.err}, wsfiles.Config{})
+		d, err := svc.Open(ctx, root, "a.txt")
+		wantCode(t, "a download whose check failed", err, c.code)
+		if d.ETag != "" || d.Body != nil {
+			t.Fatalf("a download whose check failed answered %+v", d)
+		}
+	}
+}

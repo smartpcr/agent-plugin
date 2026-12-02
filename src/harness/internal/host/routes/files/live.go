@@ -41,13 +41,13 @@ func PreviewRegion(key string) string {
 type previewData struct {
 	ID, Path, Version, Problem string
 	Lines                      []wsfiles.Line
-	More, Stale                bool
+	More, Stale, Changed       bool
 }
 
 var liveViews = template.Must(ui.Template("files.live").Parse(
 	`{{define "files.preview"}}<pre id="{{.ID}}" hx-swap-oob="true" data-topic="file" data-path="{{.Path}}" data-version="{{.Version}}"` +
-		`{{if .Problem}} data-problem="{{.Problem}}"{{end}}{{if .More}} data-more="true"{{end}}{{if .Stale}} data-stale="true"{{end}}>` +
-		`{{range .Lines}}<span data-line="{{.N}}">{{.Text}}</span>{{end}}</pre>{{end}}`))
+		`{{if .Problem}} data-problem="{{.Problem}}"{{end}}{{if .More}} data-more="true"{{end}}{{if .Stale}} data-stale="true"{{end}}{{if .Changed}} data-changed="true"{{end}}>` +
+		`{{range $i, $l := .Lines}}{{if $i}}{{"\n"}}{{end}}<span data-line="{{$l.N}}">{{$l.Text}}</span>{{end}}</pre>{{end}}`))
 
 var previewView = ui.Register[previewData]("files.preview", liveViews)
 
@@ -113,7 +113,7 @@ func (l *Live) follow(sub stream.Subscription) {
 				d.Problem = "unreadable"
 			}
 		} else {
-			d.Version, d.Lines, d.More = t.Version, t.Lines, t.More
+			d.Version, d.Lines, d.More, d.Changed = t.Version, t.Lines, t.More, t.Changed
 		}
 		if !drawn || !reflect.DeepEqual(last, d) {
 			last, drawn = d, true

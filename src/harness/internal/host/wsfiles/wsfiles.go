@@ -291,7 +291,13 @@ func (s *Service) read(ctx context.Context, root, p string, limit int64) (data [
 	case herr.Kind(err) == fs.CodeNotFound || (err == nil && !after.Exists):
 		// Removed under the read: it ended at no version.
 		info.Version, changed = fs.Version{}, true
-	case err == nil && comparable(info.Version, after.Version) && !info.Version.Same(after.Version):
+	case err != nil:
+		// Unverified bytes are not answered as if they were stable.
+		if herr.Kind(err) == "" {
+			err = herr.Wrap(fs.CodeIO, err, "the file could not be checked after its read")
+		}
+		return nil, info, false, err
+	case comparable(info.Version, after.Version) && !info.Version.Same(after.Version):
 		info, changed = after, true
 	}
 	return data, info, changed, nil

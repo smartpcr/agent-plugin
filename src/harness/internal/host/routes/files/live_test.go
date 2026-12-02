@@ -180,3 +180,19 @@ func TestAPreviewOutsideTheDirectoryIsNotFollowed(t *testing.T) {
 	}
 	eventually(t, "the stale marker", w, func(raw string) bool { return strings.Contains(raw, `data-stale="true"`) })
 }
+
+// A preview keeps its lines apart: Line.Text carries no newline, so the
+// region separates the lines itself and a blank line stays a line.
+func TestAPreviewKeepsLineBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.txt"), "first\n")
+	e := &engine{}
+	w := openPreview(t, wsfiles.New(local.New(), wsfiles.Config{Poll: time.Hour}).WithWatch(e), dir)
+	writeFile(t, filepath.Join(dir, "a.txt"), "one\n\nthree\n")
+	e.fire()
+	// An SSE event carries a multi-line payload as one data line per line.
+	want := "<span data-line=\"1\">one</span>\n<span data-line=\"2\"></span>\n<span data-line=\"3\">three</span></pre>"
+	eventually(t, "three separated lines, the second blank", w, func(raw string) bool {
+		return strings.Contains(strings.ReplaceAll(raw, "\ndata: ", "\n"), want)
+	})
+}
