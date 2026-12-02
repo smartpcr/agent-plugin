@@ -31,6 +31,10 @@
 # stage's scenarios with -tags scenario on scratch homes, recorded in
 # docs/stories/harness-DSH-M2/evidence/runs/guarded-wsl-<sha7>-<stamp>.txt.
 # FILE (outside the tree) is sourced with set -a for the DSH_SCENARIO_* inputs.
+# With --batch 27.8 it runs the harness:DSH-M4 guarded batch 27.8 instead
+# (implementation-plan Stage 3.5): `harness-gate guarded --lane wsl --batch 27.8`,
+# recorded in
+# docs/stories/harness-DSH-M4/evidence/runs/DH-S-27-guarded-27.8-wsl-<sha7>-<stamp>.txt.
 # Exit status: the guarded run's (0 every scenario passed, 1 a gate failed, 2
 # setup); 3 when a preflight check fails.
 set -euo pipefail
@@ -40,14 +44,23 @@ fail() {
 	exit 3
 }
 
-usage="usage: wsl.sh [--guarded-preflight | --guarded [--inputs FILE]]"
+usage="usage: wsl.sh [--guarded-preflight | --guarded [--batch 27.8] [--inputs FILE]]"
 guarded_only=
 guarded=
 inputs=
+batch=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--guarded-preflight) guarded_only=1 ;;
 	--guarded) guarded=1 ;;
+	--batch)
+		[ $# -ge 2 ] && [ "$2" = "27.8" ] || {
+			echo "wsl lane: --batch needs 27.8, the batch the WSL lane runs ($usage)" >&2
+			exit 2
+		}
+		batch=$2
+		shift
+		;;
 	--inputs)
 		[ $# -ge 2 ] || {
 			echo "wsl lane: --inputs needs a file ($usage)" >&2
@@ -69,6 +82,10 @@ if [ -n "$guarded_only" ] && [ -n "$guarded" ]; then
 fi
 if [ -n "$inputs" ] && [ -z "$guarded" ]; then
 	echo "wsl lane: --inputs needs --guarded ($usage)" >&2
+	exit 2
+fi
+if [ -n "$batch" ] && [ -z "$guarded" ]; then
+	echo "wsl lane: --batch needs --guarded ($usage)" >&2
 	exit 2
 fi
 
@@ -205,9 +222,15 @@ if [ -n "$guarded" ]; then
 	guarded_preflight
 	gruns="$root/docs/stories/harness-DSH-M2/evidence/runs"
 	grecord="$gruns/guarded-wsl-${sha:0:7}-$stamp.txt"
+	gargs=(--stage DH-S-16)
+	if [ -n "$batch" ]; then
+		gruns="$root/docs/stories/harness-DSH-M4/evidence/runs"
+		grecord="$gruns/DH-S-27-guarded-$batch-wsl-${sha:0:7}-$stamp.txt"
+		gargs=(--batch "$batch")
+	fi
 	mkdir -p "$gruns"
 	set +e
-	GOWORK=off go -C tools/harness-gate run . guarded --root ../.. --lane wsl --stage DH-S-16 --evidence "$grecord"
+	GOWORK=off go -C tools/harness-gate run . guarded --root ../.. --lane wsl "${gargs[@]}" --evidence "$grecord"
 	code=$?
 	set -e
 	echo "wsl lane: guarded exit $code, record $grecord"

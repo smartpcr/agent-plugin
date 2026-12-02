@@ -90,6 +90,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -199,6 +206,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -251,6 +265,14 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
+  },
+  {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
   },
   {
     "id": "host.listen",
@@ -481,6 +503,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -533,6 +562,14 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
+  },
+  {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
   },
   {
     "id": "cli.headless",
@@ -599,6 +636,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -651,6 +695,14 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
+  },
+  {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
   },
   {
     "id": "wire.stdio",
@@ -719,6 +771,13 @@
   {
     "id": "fs.ops",
     "name": "fs.ops"
+  },
+  {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
   },
   {
     "id": "agent.registry",
@@ -837,6 +896,13 @@
     "name": "fs.ops"
   },
   {
+    "id": "fs.observe",
+    "name": "fs.observe",
+    "config": {
+      "enabled": false
+    }
+  },
+  {
     "id": "agent.registry",
     "name": "agent.registry"
   },
@@ -889,5 +955,13 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "sandbox.local",
+    "name": "sandbox.local"
+  },
+  {
+    "id": "mcp.fleet",
+    "name": "mcp.fleet"
   }
 ]

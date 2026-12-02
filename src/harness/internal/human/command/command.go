@@ -35,7 +35,7 @@ const DefaultTimeout = 30 * time.Second
 // Command is one registered command.
 type Command struct {
 	// Name is what follows the slash: 1 to 32 of [a-z0-9-], starting with a
-	// letter.
+	// letter, or an MCP prompt template's mcp:<server>:<prompt>.
 	Name    string
 	Summary string
 	// Args is the shape of typed arguments, given as a JSON object after the
@@ -50,6 +50,12 @@ type Command struct {
 }
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// mcpName is the namespace of an MCP server's prompt templates
+// (DH-D-CONNECT-10): mcp:<server>:<prompt>, registered only by the MCP bridge.
+var mcpName = regexp.MustCompile(`^mcp:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+func valid(name string) bool { return validName.MatchString(name) || mcpName.MatchString(name) }
 
 // Call is what a handler receives.
 type Call struct {
@@ -202,7 +208,7 @@ func NewRegistry(t scope.Table) *Registry {
 // as an effect of ctx's fiber; disposing the handle or unloading the fiber
 // removes it.
 func (r *Registry) Register(ctx *cordis.Context, c Command) (*cordis.EffectHandle, error) {
-	if !validName.MatchString(c.Name) || c.Run == nil {
+	if !valid(c.Name) || c.Run == nil {
 		return nil, fmt.Errorf("%w: %q needs a valid name and a handler", ErrBadCommand, c.Name)
 	}
 	return r.layers.Add(ctx, "command:"+c.Name, func(l layer) func() { return l.Set(c.Name, c) })
@@ -234,7 +240,7 @@ func Parse(line string) (name, rest string, err error) {
 		return "", "", ErrNotCommand
 	}
 	name, rest, _ = strings.Cut(line[1:], " ")
-	if !validName.MatchString(name) {
+	if !valid(name) {
 		return "", "", fmt.Errorf("%w: %q", ErrUnknown, name)
 	}
 	return name, strings.TrimSpace(rest), nil

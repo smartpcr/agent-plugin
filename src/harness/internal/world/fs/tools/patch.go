@@ -91,7 +91,7 @@ func (r *patchRun) state(path string, needText bool) (*simFile, error) {
 		r.sim[k] = s
 	}
 	if needText && s.exists && !s.loaded {
-		raw, info, err := readAll(r.ctx, r.f.ops, r.c, fs.Ref{Path: path}, r.f.cfg.TextMaxBytes)
+		raw, info, err := readAll(r.ctx, r.f.ops, r.as(fs.OpPatch), fs.Ref{Path: path}, r.f.cfg.TextMaxBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -102,6 +102,14 @@ func (r *patchRun) state(path string, needText bool) (*simFile, error) {
 		s.loaded, s.text, s.bom, s.version = true, text, bom, info.Version
 	}
 	return s, nil
+}
+
+// as is the call with intent op: an update's own read and its write are a
+// patch, not a read and a write of their own (ops.Call.Intent).
+func (r *patchRun) as(op fs.Op) ops.Call {
+	c := r.c
+	c.Intent = op
+	return c
 }
 
 func (r *patchRun) encode(s *simFile, text string) []byte {
@@ -207,7 +215,7 @@ func (r *patchRun) commit(st step) (string, error) {
 		return "D " + out.Target.Display, nil
 	}
 	if h.MoveTo == "" || pathKey(h.MoveTo) == pathKey(h.Path) {
-		out, err := r.f.ops.Write(r.ctx, r.c, fs.Ref{Path: h.Path}, st.data, r.guard(h.Path))
+		out, err := r.f.ops.Write(r.ctx, r.as(fs.OpPatch), fs.Ref{Path: h.Path}, st.data, r.guard(h.Path))
 		if err != nil {
 			return "", err
 		}

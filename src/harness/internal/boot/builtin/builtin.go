@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
@@ -61,6 +62,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
@@ -78,8 +80,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -271,6 +276,8 @@ func FS() []catalog.Item {
 	return []catalog.Item{
 		{Name: local.Name, Component: local.Component, Config: reflect.TypeFor[local.Options](), Provides: []string{fs.Key.Name()}},
 		ops.Item(),
+		observe.Item(),
+		changes.Item(),
 		fstools.Item(),
 	}
 }

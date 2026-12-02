@@ -515,7 +515,7 @@ func (s *Service) Assemble(ctx context.Context, in Input) (Assembly, error) {
 		}
 	}
 
-	for _, d := range orderTools(in.View.Tools(), cfg.ToolOrder) {
+	for _, d := range orderTools(tools.Declared(in.View), cfg.ToolOrder) {
 		a.Tools = append(a.Tools, d.Schema())
 	}
 	fp, err := fingerprint(a)
@@ -526,15 +526,11 @@ func (s *Service) Assemble(ctx context.Context, in Input) (Assembly, error) {
 	return a, nil
 }
 
-// orderTools drops deferred tools and orders the rest by toolOrder, or by name
-// when it is unset. A named tool that is not in the view is skipped.
+// orderTools orders the declared tools (tools.Declared: Full and disclosed
+// Deferred) by toolOrder, or by name when it is unset. A named tool that is not
+// in the view is skipped.
 func orderTools(ds []*tools.Declaration, order []string) []*tools.Declaration {
-	var full []*tools.Declaration
-	for _, d := range ds {
-		if d.Disclosure() == tools.Full {
-			full = append(full, d)
-		}
-	}
+	full := slices.Clone(ds)
 	slices.SortFunc(full, func(a, b *tools.Declaration) int { return strings.Compare(a.Name(), b.Name()) })
 	if len(order) == 0 {
 		return full

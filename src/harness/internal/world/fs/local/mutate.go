@@ -624,6 +624,21 @@ func (l *FS) moveAt(ctx context.Context, c *pinned, rec *attemptRec, sp, dp stri
 	rec.capture("source", root, sp, dir, sname)
 	rec.capture("destination", root, dp, dir, dname)
 
+	for _, end := range []struct {
+		name, p string
+		g       fs.Guard
+	}{{sname, sp, o.SourceGuard}, {dname, dp, o.DestinationGuard}} {
+		if end.g == nil || end.g == fs.NoGuard {
+			continue
+		}
+		cur, exists, err := guardedIn(root, end.name, end.p, end.g)
+		if err != nil {
+			return false, rooted(err)
+		}
+		if err := fs.CheckGuard(end.g, exists, cur); err != nil {
+			return false, err
+		}
+	}
 	sfi, err := root.Lstat(sname)
 	if err != nil {
 		return false, rooted(err)

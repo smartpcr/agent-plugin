@@ -182,6 +182,10 @@ type DeleteOutcome struct {
 type MoveOptions struct {
 	// Overwrite lets the move replace an existing destination file.
 	Overwrite bool
+	// SourceGuard and DestinationGuard are checked against each end under the
+	// provider's lock, just before the rename (nil is NoGuard): a source is
+	// moved, and a destination replaced, only in the state they were judged in.
+	SourceGuard, DestinationGuard Guard
 }
 
 // MoveOutcome is the result of a move.

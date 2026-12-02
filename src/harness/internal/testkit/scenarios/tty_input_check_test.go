@@ -22,6 +22,43 @@ func init() {
 	if os.Getenv(terminalProbeEnv) != "" && os.Getenv(terminalHostEnv) == "" {
 		os.Exit(terminalProbe())
 	}
+	if os.Getenv(terminalCwdProbeEnv) != "" && os.Getenv(terminalHostEnv) == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "probe:", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stdout, "cwd=%s\n", cwd)
+		os.Exit(0)
+	}
+}
+
+// terminalCwdProbeEnv makes this test binary a probe that writes its working
+// directory to standard output and exits.
+const terminalCwdProbeEnv = "DSH_SCENARIO_TERMINAL_CWD_PROBE"
+
+// The interactive terminal host runs its binary in the directory the scenario
+// names (startDshOnInteractiveTerminalIn), through the console host on Windows:
+// a guarded scratch repository is where the binary runs, not this package.
+func TestInteractiveTerminalRunsInItsDirectory(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	h, _ := startDshOnInteractiveTerminalIn(t, dir, []string{terminalCwdProbeEnv + "=1"}, self)
+	if !h.await(time.Minute) || h.code() != 0 {
+		t.Fatalf("the probe exited %d:\n%s", h.code(), h.output())
+	}
+	got := strings.TrimPrefix(strings.TrimSpace(h.Stdout.String()), "cwd=")
+	same := func(a, b string) bool {
+		ai, aerr := os.Stat(a)
+		bi, berr := os.Stat(b)
+		return aerr == nil && berr == nil && os.SameFile(ai, bi)
+	}
+	if !same(got, dir) {
+		t.Errorf("the binary ran in %q, want %q", got, dir)
+	}
 }
 
 // terminalProbe asks on standard error, reads one line from the controlling

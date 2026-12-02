@@ -440,6 +440,18 @@ func (m *MemFS) Move(ctx context.Context, src, dst fs.Ref, o fs.MoveOptions, pol
 	if isRoot(sp) || fs.Within(sp, dp) {
 		return fs.MoveOutcome{}, herr.Newf(fs.CodeInvalidPath, "cannot move %s into itself", sp)
 	}
+	for _, end := range []struct {
+		n *node
+		g fs.Guard
+	}{{sn, o.SourceGuard}, {dn, o.DestinationGuard}} {
+		var cur fs.Version
+		if end.n != nil {
+			cur = version(end.n, true)
+		}
+		if err := fs.CheckGuard(end.g, end.n != nil, cur); err != nil {
+			return fs.MoveOutcome{}, err
+		}
+	}
 	if dn != nil {
 		if !o.Overwrite {
 			return fs.MoveOutcome{}, herr.Newf(fs.CodeAlreadyExists, "%s already exists", dp)

@@ -18,6 +18,8 @@ const (
 	OrderTools = 400
 	// OrderEnvironment is facts about the workspace that do not change per step.
 	OrderEnvironment = 600
+	// OrderMCPInstructions is a connected MCP server's instructions, third-party text.
+	OrderMCPInstructions = 700
 	// OrderProject is project instructions (an AGENTS.md and the like).
 	OrderProject = 800
 	// OrderPersonaSuffix is the operator's persona text after everything else.

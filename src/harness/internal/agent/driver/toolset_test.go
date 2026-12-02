@@ -3,6 +3,7 @@ package driver_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -136,5 +137,37 @@ func TestStepToolSetFixedAtStepStart(t *testing.T) {
 	openStep(t, root, 2, h, call...)
 	if r := must(next.Execute(bg, h, call)).Results[0]; r.IsError {
 		t.Fatalf("add in step 2: %+v", r)
+	}
+}
+
+// DH-D-TOOLS-6: the driver declares the Deferred tools the session's
+// tools.disclosed fold names; a disclosure appended later is folded on the
+// next read, and a disclosure of an unknown name declares nothing.
+func TestStepDeclaresDisclosedTools(t *testing.T) {
+	root, svc := setup(t)
+	must(svc.Register(root, tool("echo")))
+	hidden := tools.Define(tools.Spec[textIn, string]{
+		Name: "hidden", Description: "Deferred tool.", Disclosure: tools.Deferred,
+		Run:     func(_ context.Context, in textIn, _ tools.Run) (string, error) { return in.Text, nil },
+		Overlap: func(textIn) tools.Overlap { return tools.Free },
+	})
+	must(svc.Register(root, hidden))
+	a := stubAgent{ref: agent.Ref{Session: "s-driver", Incarnation: 1}}
+	h := openStep(t, root, 1, nil)
+	d := tools.OpenDisclosures(h)
+
+	resolve := func() []string {
+		names := must(d.Names(bg))
+		return schemaNames(must(driver.ResolveStepDisclosed(bg, svc, a, agent.ModelSelection{Route: "r/a"}, names)))
+	}
+	if got := resolve(); !slices.Equal(got, []string{"echo"}) {
+		t.Fatalf("before disclosure %v", got)
+	}
+	must(h.Append(bg, must(tools.DisclosedType.Draft(tools.Disclosed{Names: []string{"hidden", "nope"}}))))
+	if got := resolve(); !slices.Equal(got, []string{"echo", "hidden"}) {
+		t.Fatalf("after disclosure %v", got)
+	}
+	if got := must(tools.OpenDisclosures(h).Names(bg)); !slices.Equal(got, []string{"hidden", "nope"}) {
+		t.Fatalf("a fresh fold (resume) reads %v", got)
 	}
 }

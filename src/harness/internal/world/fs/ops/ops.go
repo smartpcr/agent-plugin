@@ -9,9 +9,11 @@
 // notifies fs.Observed. A read skips the policy and BeforeMutation. The roots and
 // the mode come only from the resolver; ops has no configuration of its own.
 //
-// The fs.Intent decision and the durable fs/observed event of filesystem.md
-// sec. 6.2 are later steps (DH-D-FS-5); this package dispatches the two live
-// events the seam defines today.
+// A call may carry an Intent (edit, patch): its reads are the tool's own check
+// before it writes, reported with that op, and its writes reach BeforeMutation
+// with that op, so the read-before-edit policy (world/fs/observe, DH-D-FS-5)
+// tells an edit from a write and does not count an edit's own read as the
+// model having seen the file.
 package ops
 
 import (
@@ -41,6 +43,19 @@ type Call struct {
 	Mode sandbox.Mode
 	// Roots are directories approved as extra write roots of this one call.
 	Roots []string
+	// Intent is what a tool does to the file with this call: fs.OpEdit or
+	// fs.OpPatch for a read-modify-write; "" is the method's own op. Open
+	// reports Intent as the Observation's Op and Write emits it as the
+	// Mutation's Op.
+	Intent fs.Op
+}
+
+// op is the call's Intent, or def when it has none.
+func (c Call) op(def fs.Op) fs.Op {
+	if c.Intent != "" {
+		return c.Intent
+	}
+	return def
 }
 
 // Options are the collaborators of a Service besides the provider and resolver.
@@ -169,6 +184,30 @@ func (s *Service) target(ctx context.Context, p sandbox.Policy, op fs.Op, r fs.R
 	return in.Target, nil
 }
 
+// Precondition decides the guard a model call's mutation publishes under: given
+// the mutation and the caller's guard it returns the guard the provider
+// enforces when it publishes, or an error that refuses the mutation before
+// BeforeMutation. The read-before-edit policy (world/fs/observe) is one: what it
+// checked stays checked at publication, so an outside writer between the check
+// and the write is caught by the provider, not lost.
+type Precondition interface {
+	Guard(ctx context.Context, m fs.Mutation, g fs.Guard) (fs.Guard, error)
+}
+
+// PreconditionKey is the Precondition ops consults, looked up at each call so
+// the component that provides it may mount after fs.ops. None mounted: the
+// caller's guard is used as it is.
+var PreconditionKey = cordis.NewServiceKey[Precondition]("fs.ops.precondition")
+
+// guard is g after the mounted Precondition, if any.
+func (s *Service) guard(ctx context.Context, c Call, op fs.Op, t fs.Target, g fs.Guard) (fs.Guard, error) {
+	pc, ok := PreconditionKey.Lookup(s.ctx)
+	if !ok || pc == nil {
+		return g, nil
+	}
+	return pc.Guard(ctx, fs.Mutation{Session: c.Session, CallID: c.CallID, Op: op, Target: t}, g)
+}
+
 // before emits BeforeMutation; a listener's error or panic stops the mutation.
 func (s *Service) before(c Call, op fs.Op, t fs.Target) (err error) {
 	defer func() {
@@ -209,12 +248,12 @@ func (s *Service) Open(ctx context.Context, c Call, r fs.Ref) (io.ReadCloser, fs
 	if err != nil {
 		if herr.Kind(err) == fs.CodeNotFound {
 			if mi, serr := s.provider.Stat(ctx, r); serr == nil && !mi.Exists {
-				s.observed(c, fs.OpRead, mi.Target, false, fs.Version{})
+				s.observed(c, c.op(fs.OpRead), mi.Target, false, fs.Version{})
 			}
 		}
 		return nil, fs.Info{}, err
 	}
-	s.observed(c, fs.OpRead, in.Target, true, in.Version)
+	s.observed(c, c.op(fs.OpRead), in.Target, true, in.Version)
 	return rc, in, nil
 }
 
@@ -244,7 +283,10 @@ func (s *Service) Write(ctx context.Context, c Call, r fs.Ref, data []byte, g fs
 	if err != nil {
 		return fs.WriteOutcome{}, err
 	}
-	if err := s.before(c, fs.OpWrite, t); err != nil {
+	if g, err = s.guard(ctx, c, c.op(fs.OpWrite), t, g); err != nil {
+		return fs.WriteOutcome{}, err
+	}
+	if err := s.before(c, c.op(fs.OpWrite), t); err != nil {
 		return fs.WriteOutcome{}, err
 	}
 	out, err := s.provider.Write(ctx, r, data, g, p)
@@ -268,6 +310,9 @@ func (s *Service) Delete(ctx context.Context, c Call, r fs.Ref, g fs.Guard) (fs.
 	}
 	t, err := s.target(ctx, p, fs.OpDelete, r)
 	if err != nil {
+		return fs.DeleteOutcome{}, err
+	}
+	if g, err = s.guard(ctx, c, fs.OpDelete, t, g); err != nil {
 		return fs.DeleteOutcome{}, err
 	}
 	if err := s.before(c, fs.OpDelete, t); err != nil {
@@ -301,6 +346,14 @@ func (s *Service) Move(ctx context.Context, c Call, src, dst fs.Ref, o fs.MoveOp
 	}
 	dt, err := s.target(ctx, p, fs.OpMoveDestination, dst)
 	if err != nil {
+		return fs.MoveOutcome{}, err
+	}
+	// The Precondition judges both ends; the guards it returns go to the
+	// provider, which checks them under its lock just before the rename.
+	if o.SourceGuard, err = s.guard(ctx, c, fs.OpMoveSource, st, o.SourceGuard); err != nil {
+		return fs.MoveOutcome{}, err
+	}
+	if o.DestinationGuard, err = s.guard(ctx, c, fs.OpMoveDestination, dt, o.DestinationGuard); err != nil {
 		return fs.MoveOutcome{}, err
 	}
 	if err := s.before(c, fs.OpMoveSource, st); err != nil {

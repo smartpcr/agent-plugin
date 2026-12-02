@@ -393,7 +393,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	}
 	// Only the outside-roots policy's approved Ask widens the body's sandbox:
 	// another policy's subject is an access permission, never a write root.
-	run := tools.Run{CallID: req.ID, Agent: ag}
+	run := tools.Run{CallID: req.ID, Agent: ag}.WithDisclosure(b.View, b.Log)
 	if dec.Verdict == tools.VerdictAsk && root != nil {
 		run.Approved = root
 	}
@@ -792,6 +792,8 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 			res.Text, res.Parts, res.Spill = text, nil, nil
 		}
 	}
+	// notices are the shapers' AppendNotice texts, added after the spill seat.
+	var notices []string
 	for _, s := range shapers {
 		o := tools.Outcome{IsError: res.IsError, Code: res.Code, Text: res.Text, Parts: tools.CloneParts(res.Parts)}
 		if res.Value != nil {
@@ -802,6 +804,10 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 		case tools.PostAccept:
 		case tools.PostReplaceContent:
 			replace(pd.Text)
+		case tools.PostAppend:
+			if pd.Text != "" {
+				notices = append(notices, pd.Text)
+			}
 		case tools.PostBlock:
 			// Block turns a success into a failure; a failure stays the failure it was.
 			if !res.IsError {
@@ -828,6 +834,26 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 			// A final shaper that cannot answer fails the call, and its text is
 			// replaced whole: what it would have changed is not shown.
 			fail(tools.CodeFailed, s.id, string(tools.CodeFailed)+": the final shaper "+s.id+" did not answer")
+			notices = nil
+		}
+	}
+	// The notices reach the model too, so the final shapers have the last word
+	// on each of them as well; one that cannot answer fails the call and no
+	// notice is shown.
+	for i := 0; i < len(notices); i++ {
+		for _, s := range ls.finals {
+			pd := shape(s, c, tools.Outcome{IsError: res.IsError, Code: res.Code, Text: notices[i]})
+			switch pd.Kind {
+			case tools.PostAccept:
+			case tools.PostReplaceContent:
+				notices[i] = pd.Text
+			default:
+				fail(tools.CodeFailed, s.id, string(tools.CodeFailed)+": the final shaper "+s.id+" did not answer")
+				notices = nil
+			}
+			if notices == nil {
+				break
+			}
 		}
 	}
 
@@ -846,6 +872,14 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 		if failure != "" {
 			res.SpillFailure = failure
 			res.Truncated = r.addNotice(&res, spillFailureNotice(failure))
+		}
+	}
+	for _, n := range notices {
+		if n == "" {
+			continue
+		}
+		if r.addNotice(&res, "\n\n"+n) {
+			res.Truncated = true
 		}
 	}
 	if !res.Truncated {

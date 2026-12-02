@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
 // m4Template is the EV-7 record template of docs/stories/harness-DSH-M4/evidence/
@@ -271,5 +273,69 @@ func TestSkipRejectedOnReplayRow(t *testing.T) {
 	}
 	if b := s.Ready(x, "DH-S-22", m3Record(t, "open", real, m3Row("DH-E-HUMAN-1", "chromium", "acceptance", "replay", "passed")), false); len(naming(b, "DH-E-HUMAN-1")) != 0 {
 		t.Errorf("a passed replay row beside a passed real-model row: blockers %q, want none", b)
+	}
+}
+
+// The committed DH-S-27 record (implementation-plan Stage 3.5): the macOS rows of
+// batch 27.8 read the D-2 label and are excluded, not skipped. With only the Linux
+// (WSL) and Windows rows passed, no scenario of DH-S-27 holds the stage open.
+func TestDHS27RecordExcludesMacOSRows(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	src, err := os.ReadFile(filepath.Join(root, "docs", "stories", "harness-DSH-M4", "evidence", "DH-S-27.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(string(src), "\r\n", "\n")
+	x, err := acceptance.ReadIndex(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := x.Stage("DH-S-27")
+	if !ok || len(entry.Scenarios) == 0 {
+		t.Fatalf("%s has no DH-S-27 scenarios", acceptance.IndexPath)
+	}
+	parse := func(doc string) *Record {
+		t.Helper()
+		rec, err := ParseRecord("DH-S-27.md", strings.NewReader(doc))
+		if err != nil {
+			t.Fatalf("ParseRecord: %v", err)
+		}
+		return rec
+	}
+	rec := parse(doc)
+	if p := ShapeProblems(rec); len(p) != 0 {
+		t.Errorf("DH-S-27.md: shape problems %q, want none", p)
+	}
+	for _, id := range []string{"DH-E-FS-4", "DH-E-CLI-1", "DH-E-CLI-2", "DH-E-VIEW-2"} {
+		if !strings.Contains(doc, "| "+id+" | macOS | guarded | required | | | "+ResultMacOSReturnStage+" | |") {
+			t.Errorf("DH-S-27.md: %s has no macOS row reading %q", id, ResultMacOSReturnStage)
+		}
+	}
+	if b := naming(scenarioBlockers(entry, rec, true), "[macOS]"); len(b) != 0 {
+		t.Errorf("open record: macOS rows blocked %q; want them excluded", b)
+	}
+
+	notRun := regexp.MustCompile(`\| required \| \| \| not run \([^)]*\) \| \|$`)
+	pass := func(label string) string {
+		var out []string
+		for _, l := range strings.Split(doc, "\n") {
+			if strings.HasPrefix(l, "| DH-E-") && !strings.Contains(l, "| macOS |") {
+				l = notRun.ReplaceAllString(l, "| required | scratch home and repository | 0123abc | passed | run.txt |")
+			}
+			if label != "" {
+				l = strings.ReplaceAll(l, ResultMacOSReturnStage, label)
+			}
+			out = append(out, l)
+		}
+		return strings.Join(out, "\n")
+	}
+	if b := scenarioBlockers(entry, parse(pass("")), true); len(b) != 0 {
+		t.Errorf("Linux (WSL) and Windows rows passed: scenario blockers %q, want none", b)
+	}
+	// Any other result on a macOS row is an INV-15 blocker, so the exclusion is the
+	// label's, not the variant's.
+	b := scenarioBlockers(entry, parse(pass("not run (no mac)")), true)
+	if got := naming(b, "[macOS]", "INV-15"); len(got) != 4 {
+		t.Errorf("macOS rows relabelled: blockers %q, want four INV-15 blockers naming [macOS]", b)
 	}
 }

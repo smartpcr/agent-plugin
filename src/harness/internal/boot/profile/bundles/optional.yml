@@ -191,3 +191,31 @@
   reason: >-
     Agent tools list_session and list_workspace (Stage 2.3); mounted by a preset
     that offers them, so none pays their prompt tokens by default.
+# The repeated-call guard (DH-D-TOOLS-7) appends tool/repeat to every model call
+# it counts; a layer mounts it to turn loop reminders and the loop-detected stop on.
+- name: tools.repeat-guard
+  owner: A03
+  reason: >-
+    Loop reminders and the loop-detected stop (Stage 2.6, plan 24.5); mounted by a
+    layer that wants them, so the shipped logs gain no tool/repeat events by default.
+# The model's task list (DH-D-TOOLS-8): todo_write appends todo/write, folded into
+# todos and drawn in the transcript by ui/toolcard.
+- name: tool.todo
+  owner: A03
+  reason: >-
+    The model's task list (Stage 2.6, plan 24.6); mounted by a layer that offers it,
+    so no shipped preset pays its prompt tokens by default.
+# present (DH-D-FS-10) hands the user a finished file: a stored copy and
+# deliver/present; its file-reference guidance follows the carrier's config.
+- name: tool.present
+  owner: A08
+  reason: >-
+    Presented files (Stage 2.6, plan 24.3); mounted by a carrier layer that shows
+    file cards, so no shipped preset pays its prompt tokens by default.
+# fs.changes (DH-D-FS-9) records each turn's changed files as workspace/changes,
+# taken by git as a confined helper over a private repository.
+- name: fs.changes
+  owner: A08
+  reason: >-
+    Changed files per turn (Stage 2.6, plan 24.4); mounted by a layer that wants
+    them, so the shipped logs gain no workspace/changes events by default.

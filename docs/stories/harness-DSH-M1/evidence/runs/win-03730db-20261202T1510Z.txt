@@ -1,0 +1,69 @@
+harness-gate evidence record
+commit: 03730dbcfc84f3a5e75b12c50c3df52d790cb8d1
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence E:\work\lanes\dhs24-03730db\docs\stories\harness-DSH-M1\evidence\runs\win-03730db-20261202T1510Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3501]
+children: CI=1
+started: 2026-12-02T15:10:49Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2004 files checked
+harness-gate: PASS gofmt (3.417s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/go: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+ok   src/harness: go vet -tags= ./...
+FAIL src/harness: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+internal\tools\guard\repeat\repeat.go:291:18: unchecked type assertion to Chain: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)
+internal\delegate\subagent\inherit_test.go:186:5: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\delegate\subagent\inherit_test.go:191:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\delegate\subagent\local_test.go:467:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\agent\driver\changes_test.go:77:97: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\agent\driver\changes_test.go:142:96: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+FAIL src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+internal\tools\guard\repeat\repeat.go:291:18: unchecked type assertion to Chain: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)
+internal\agent\driver\changes_test.go:77:97: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\agent\driver\changes_test.go:142:96: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\delegate\subagent\inherit_test.go:186:5: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\delegate\subagent\inherit_test.go:191:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\delegate\subagent\local_test.go:467:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\ui\menu\context_scenario_test.go:98:4: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\ui\menu\context_scenario_test.go:237:21: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\ui\kit\dock\panes_scenario_test.go:334:2: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\ui\kit\dock\panes_scenario_test.go:364:2: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+ok   src/harness: go vet -tags=e2e ./...
+FAIL src/harness: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...
+internal\tools\guard\repeat\repeat.go:291:18: unchecked type assertion to Chain: use v, ok := x.(T) or a type switch, or write //lint:ignore typeassert <reason> (DH-ADR-TOOLCHAIN-8)
+internal\agent\driver\changes_test.go:77:97: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\agent\driver\changes_test.go:142:96: time.Sleep in a test file: wait on virtual time (testing/synctest) or an explicit signal (QG-4)
+internal\delegate\subagent\inherit_test.go:186:5: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\delegate\subagent\inherit_test.go:191:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+internal\delegate\subagent\local_test.go:467:4: goroutine started in a test without registering its release with t.Cleanup (QG-5)
+exceptions: 175 (SA1019 1, SA2001 1, U1000 1, cleanup 2, errdiscard 1, onespawn 1, scenarioimport 112, typeassert 56)
+harness-gate: FAIL vet (13m28.693s)
+src/harness: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...: exit status 1
+src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...: exit status 1
+src/harness: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build564460161\b001\exe\harness-gate.exe ./...: exit status 1
+harness-gate: FAILED at gate vet
+--- end of output ---
+ended: 2026-12-02T15:24:23Z
+exit: 1
+sha256: e6b1bf456b6d58736342cb9713e0b3766900cac941382fdb7c416b62129e726f
