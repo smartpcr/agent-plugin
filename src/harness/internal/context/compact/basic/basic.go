@@ -7,11 +7,11 @@ package basic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
@@ -50,8 +50,10 @@ type Options struct {
 	Config compact.Config
 	// Sessions is the live session of an agent.
 	Sessions func(agent.Ref) (session.Session, error)
-	// Window is the route's context window and its reserved output tokens.
-	Window func(vocab.RouteID) (window, output int, err error)
+	// Window is the context window of the selected model (its route and model
+	// name) and its reserved output tokens; a window of 0 is unknown and the
+	// step is not measured.
+	Window func(agent.ModelSelection) (window, output int, err error)
 	Model  Model
 	// Count estimates one message; nil is meter.EstimateMessage.
 	Count func(vocab.Message) int
@@ -60,10 +62,11 @@ type Options struct {
 }
 
 // Engine is the basic compaction engine.
+// Its failure count is not kept in memory: it is the session's own run of
+// failed compaction/end events on the route, so one session's failures never
+// stop another's compaction and a restarted host keeps the backoff.
 type Engine struct {
-	o        Options
-	mu       sync.Mutex
-	failures map[vocab.RouteID]int
+	o Options
 }
 
 var _ request.Considerer = (*Engine)(nil)
@@ -82,7 +85,7 @@ func New(o Options) (*Engine, error) {
 	if o.CountHeader == nil {
 		o.CountHeader = meter.EstimateHeader
 	}
-	return &Engine{o: o, failures: map[vocab.RouteID]int{}}, nil
+	return &Engine{o: o}, nil
 }
 
 // Consider measures the agent's surface against the threshold of the trigger's
@@ -91,14 +94,14 @@ func New(o Options) (*Engine, error) {
 // be summarised, auto compaction is off, or the route failed too often.
 func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (*request.Result, error) {
 	route := t.Selection.Route
-	if t.Kind == request.TriggerPressure && (!e.o.Config.Auto || e.stopped(route)) {
+	if t.Kind == request.TriggerPressure && !e.o.Config.Auto {
 		return nil, nil
 	}
 	sess, err := e.o.Sessions(a)
 	if err != nil {
 		return nil, err
 	}
-	w, o, err := e.o.Window(route)
+	w, o, err := e.o.Window(t.Selection)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +118,13 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	if pressure < threshold {
 		return nil, nil
 	}
+	if t.Kind == request.TriggerPressure {
+		// Read only once the threshold is crossed, so a step under it reads
+		// no log.
+		if stop, err := e.stopped(ctx, sess, route); err != nil || stop {
+			return nil, err
+		}
+	}
 	plan := compact.PlanSpan(nodes, e.o.Config.Retain(w, o))
 	if plan.Empty() {
 		return nil, nil
@@ -128,7 +138,6 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	}
 	res, err := e.run(ctx, sess, id, route, span)
 	if err != nil {
-		e.fail(route)
 		outcome := compact.OutcomeFailed
 		switch {
 		case ctx.Err() != nil:
@@ -141,7 +150,6 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		_, _ = sess.Append(context.WithoutCancel(ctx), must(compact.EndType.Draft(compact.End{ID: id, Outcome: outcome, Failure: err.Error()})))
 		return nil, err
 	}
-	e.succeed(route)
 	return res, nil
 }
 
@@ -246,22 +254,48 @@ func unchanged(h surface.History, span []compact.Node) error {
 	return nil
 }
 
-func (e *Engine) stopped(r vocab.RouteID) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.o.Config.MaxConsecutiveFailures > 0 && e.failures[r] >= e.o.Config.MaxConsecutiveFailures
+// stopped reports whether the session's latest compactions on route failed
+// MaxConsecutiveFailures times in a row; a summarised one resets the run.
+func (e *Engine) stopped(ctx context.Context, sess session.Session, route vocab.RouteID) (bool, error) {
+	limit := e.o.Config.MaxConsecutiveFailures
+	if limit <= 0 {
+		return false, nil
+	}
+	evs, err := sess.Read(ctx, 0, 0)
+	if err != nil {
+		return false, err
+	}
+	return Failures(evs, route) >= limit, nil
 }
 
-func (e *Engine) fail(r vocab.RouteID) {
-	e.mu.Lock()
-	e.failures[r]++
-	e.mu.Unlock()
-}
-
-func (e *Engine) succeed(r vocab.RouteID) {
-	e.mu.Lock()
-	delete(e.failures, r)
-	e.mu.Unlock()
+// Failures is the run of failed compactions on route that ends the log evs: the
+// failed or changed compaction/end events after the route's last summarised
+// one. Compactions on other routes do not count either way, and a cancelled one
+// is the turn's, not the route's.
+func Failures(evs []event.Event, route vocab.RouteID) int {
+	routes := map[string]vocab.RouteID{}
+	n := 0
+	for _, ev := range evs {
+		switch ev.Type() {
+		case compact.StartType.Name():
+			var st compact.Start
+			if json.Unmarshal([]byte(ev.Raw()), &st) == nil {
+				routes[st.ID] = st.Route
+			}
+		case compact.EndType.Name():
+			var end compact.End
+			if json.Unmarshal([]byte(ev.Raw()), &end) != nil || routes[end.ID] != route {
+				continue
+			}
+			switch end.Outcome {
+			case compact.OutcomeSummarized:
+				n = 0
+			case compact.OutcomeFailed, compact.OutcomeChanged:
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // must panics on a draft error of a payload this package built: those

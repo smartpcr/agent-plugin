@@ -108,6 +108,9 @@ type rig struct {
 	turns int
 }
 
+// testWindow is the fake 8000-token window of every selection.
+func testWindow(agent.ModelSelection) (int, int, error) { return window, 0, nil }
+
 func newRig(t *testing.T, st store.Store, turns ...fakemodel.Turn) *rig {
 	t.Helper()
 	root := cordis.New()
@@ -136,7 +139,7 @@ func newRig(t *testing.T, st store.Store, turns ...fakemodel.Turn) *rig {
 	eng := must(basic.New(basic.Options{
 		Config:      compact.Default(),
 		Sessions:    func(agent.Ref) (session.Session, error) { return sess, nil },
-		Window:      func(vocab.RouteID) (int, int, error) { return window, 0, nil },
+		Window:      testWindow,
 		Model:       basic.RuntimeModel(rt),
 		Count:       runes,
 		CountHeader: func(surface.RequestHeader) int { return 0 },
@@ -367,4 +370,55 @@ func must2[A, B any](a A, b B, err error) (A, B) {
 		panic(err)
 	}
 	return a, b
+}
+
+// forbidden is a summariser that fails the test when called.
+type forbidden struct{ t *testing.T }
+
+func (f forbidden) Summarize(context.Context, session.Request) (basic.Reply, error) {
+	f.t.Error("the summariser was called after the backoff")
+	return basic.Reply{}, nil
+}
+
+// DH-T-CONTEXT-11 (25.3, §6.2): after MaxConsecutiveFailures failed pressure
+// compactions on a route the session stops compacting on it. The count is the
+// session's log, not engine memory, so a new engine (a restarted host) over the
+// same session keeps the backoff.
+//
+//dsh:test DH-T-CONTEXT-11
+func TestFailedCompactionsBackOffAcrossRestart(t *testing.T) {
+	// Each over-threshold turn first asks for a summary; an empty one fails.
+	r := newRig(t, memstore.New(),
+		fakemodel.Reply(bigAnswer),
+		fakemodel.Reply(""), fakemodel.Reply("s2"),
+		fakemodel.Reply(""), fakemodel.Reply("s3"),
+		fakemodel.Reply(""), fakemodel.Reply("s4"),
+		fakemodel.Reply("s5"))
+	r.turn(bigPrompt)
+	for _, text := range []string{"two", "three", "four", "five"} {
+		r.turn(text)
+	}
+	if n := r.count(compact.EndType.Name()); n != 3 {
+		t.Fatalf("%d compaction/end, want the 3 failures and no fourth try", n)
+	}
+	if n := basic.Failures(must(r.sess.Read(bg, 0, 0)), route); n != 3 {
+		t.Fatalf("Failures = %d, want 3", n)
+	}
+	if n := basic.Failures(must(r.sess.Read(bg, 0, 0)), "r/other"); n != 0 {
+		t.Fatalf("Failures on another route = %d, want 0", n)
+	}
+	fresh := must(basic.New(basic.Options{
+		Config:   compact.Default(),
+		Sessions: func(agent.Ref) (session.Session, error) { return r.sess, nil },
+		Window:   testWindow, Model: forbidden{t}, Count: runes,
+		CountHeader: func(surface.RequestHeader) int { return 0 },
+	}))
+	res, err := fresh.Consider(bg, agent.Ref{Session: session.ID(sessID), Incarnation: 1},
+		request.Trigger{Kind: request.TriggerPressure, Turn: 6, Step: 1, Selection: agent.ModelSelection{Route: route}})
+	if res != nil || err != nil {
+		t.Fatalf("Consider after restart = %+v, %v; want the backoff kept", res, err)
+	}
+	if n := r.count(compact.StartType.Name()); n != 3 {
+		t.Fatalf("%d compaction/start, want 3", n)
+	}
 }

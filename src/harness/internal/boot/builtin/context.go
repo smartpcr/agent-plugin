@@ -16,7 +16,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -181,20 +180,35 @@ func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
 	}
 }
 
-// catalogueWindow is the context window of a route from the llm catalogue in
-// force at ctx; 0 (never compacted) when no catalogue lists the route.
-func catalogueWindow(ctx *cordis.Context) func(vocab.RouteID) (int, int, error) {
-	return func(r vocab.RouteID) (int, int, error) {
+// catalogueWindow is the context window of a selection from the llm catalogue
+// in force at ctx; 0 (never compacted) when no catalogue lists it.
+func catalogueWindow(ctx *cordis.Context) func(agent.ModelSelection) (int, int, error) {
+	return func(sel agent.ModelSelection) (int, int, error) {
 		cat, ok := llm.CatalogueKey.Lookup(ctx)
 		if !ok || cat == nil {
 			return 0, 0, nil
 		}
-		e, err := cat.Lookup(r)
-		if err != nil {
-			return 0, 0, nil
-		}
-		return e.ContextWindow, 0, nil
+		return selectedWindow(cat, sel), 0, nil
 	}
+}
+
+// selectedWindow is the window of the catalogue entry sel names. A selection
+// carries the entry's runtime route and model name (agent.CatalogueDefaults),
+// not its id, so the entry is the one serving that model on that route; a
+// selection whose route is itself an entry id (a model picked by id with no
+// model name) is that entry. 0 when no entry matches.
+func selectedWindow(cat *llm.Catalogue, sel agent.ModelSelection) int {
+	for _, e := range cat.Entries() {
+		if e.Route == sel.Route && e.Model == sel.Model {
+			return e.ContextWindow
+		}
+	}
+	if sel.Model == "" {
+		if e, err := cat.Lookup(sel.Route); err == nil {
+			return e.ContextWindow
+		}
+	}
+	return 0
 }
 
 // ClockName is the catalogue name of the clock contributor (DH-D-CONTEXT-3,
