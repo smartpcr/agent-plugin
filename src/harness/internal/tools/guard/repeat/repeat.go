@@ -164,8 +164,10 @@ type Guard struct {
 	reg      *views.Registry
 	h        views.Handle[Chain]
 	sessions Sessions
-	// mu serialises the guard's read, check and append of a chain.
-	mu sync.Mutex
+	// locksMu guards locks, the per-session locks that serialise the guard's
+	// read, check and append of one session's chain; sessions do not contend.
+	locksMu sync.Mutex
+	locks   map[session.ID]*sessionLock
 	// pending carries a counted call's chain from the guard to its shaper.
 	pending sync.Map
 }
@@ -180,7 +182,35 @@ func New(reg *views.Registry, sessions Sessions, cfg Config) (*Guard, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Guard{cfg: cfg, reg: reg, h: h, sessions: sessions}, nil
+	return &Guard{cfg: cfg, reg: reg, h: h, sessions: sessions, locks: map[session.ID]*sessionLock{}}, nil
+}
+
+// sessionLock is one session's lock and the number of calls holding or
+// waiting for it; the entry is dropped when that number reaches zero.
+type sessionLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the lock of session id and returns its release.
+func (g *Guard) lock(id session.ID) func() {
+	g.locksMu.Lock()
+	l := g.locks[id]
+	if l == nil {
+		l = &sessionLock{}
+		g.locks[id] = l
+	}
+	l.refs++
+	g.locksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		g.locksMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(g.locks, id)
+		}
+		g.locksMu.Unlock()
+	}
 }
 
 // Mount registers the guard and the shaper on svc and the PreStep listener, all
@@ -230,9 +260,8 @@ func (g *Guard) guard(ctx context.Context, c tools.Call) *tools.Denial {
 	sum := sha256.Sum256([]byte(c.Name() + "\x00" + args))
 	p := RepeatPayload{CallID: c.ID(), Tool: c.Name(), Key: hex.EncodeToString(sum[:]), Preview: cut(args, g.cfg.ArgumentsPreviewChars)}
 	// The calls of one batch are admitted one at a time, so each sees the
-	// chain its predecessors left.
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	// chain its predecessors left; only calls of the same session wait.
+	defer g.lock(sess.ID())()
 	ch, err := g.Chain(ctx, sess.ID())
 	if err != nil {
 		return g.unavailable(c, err)
