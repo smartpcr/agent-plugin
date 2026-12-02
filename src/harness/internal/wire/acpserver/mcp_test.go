@@ -3,6 +3,8 @@ package acpserver_test
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -45,6 +47,18 @@ func (s *seam) prepared() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.argvs)
+}
+
+// silentEnv makes the test binary a silent MCP server: it reads its input and
+// never answers, so the handshake stalls until the server is stopped.
+const silentEnv = "ACPSERVER_TEST_SILENT_MCP"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(silentEnv) != "" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	m.Run()
 }
 
 // mcpRig is a connection whose agents may mount MCP servers confined by sm.
@@ -127,5 +141,48 @@ func TestSessionNewRollsBackAFailedMCPServer(t *testing.T) {
 	}
 	if _, err := c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "rel", Command: "stub"}}); acpwire.Code(err) != -32602 {
 		t.Fatalf("a relative command: %v; want invalid params", err)
+	}
+}
+
+// A client that disconnects while its session's MCP servers are still starting
+// ends the wait at once: Serve returns well inside the profile's shutdown budget
+// rather than after MCPWait or the server's startup timeout (30s), and the
+// half-made session is rolled back.
+func TestDisconnectDuringMCPStartupEndsTheWait(t *testing.T) {
+	sm := &seam{}
+	root, reg, _ := newRegistry(t)
+	must(sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{})))
+	must(sandbox.ServiceKey.Provide(root, sandbox.Service(sm)))
+	srv := must(acpserver.New(acpserver.Options{Owner: root, Agents: reg, MCPWait: time.Minute}))
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	t.Cleanup(func() { _ = sw.Close(); _ = cr.Close() })
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), acpwire.Info{Name: "dsh"}, sr, sw) }()
+	c := acpwire.Dial(cr, cw, nil)
+	exe := must(os.Executable())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must(c.Initialize(ctx))
+	go func() {
+		_, _ = c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "silent", Command: exe, Env: []string{silentEnv + "=1"}}})
+	}()
+	for sm.prepared() == 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("the MCP server was never started")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // into the handshake the server never answers
+	start := time.Now()
+	_ = cw.Close()
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Serve still waits %s after the disconnect; the MCP wait ignores it", time.Since(start))
+	}
+	if n := len(reg.List()); n != 0 {
+		t.Fatalf("%d agents live after the disconnect", n)
 	}
 }

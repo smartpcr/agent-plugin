@@ -2,6 +2,7 @@ package acpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,10 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 
@@ -22,8 +25,56 @@ import (
 // session is published.
 const CodeMCPFailed herr.Reason = "acp/mcp-failed"
 
+// CodePresetFailed is the failure code of a session/new or session/resume whose
+// agent cannot be bound to its preset (unknown or broken): nothing of the
+// session is published.
+const CodePresetFailed herr.Reason = "acp/preset-failed"
+
 // DefaultMCPWait is how long a session waits for its client MCP servers.
 const DefaultMCPWait = 30 * time.Second
+
+// setup is the agent's Setup: mount the client's MCP servers (mount), then bind
+// the agent to its preset (bind), the step that appends to the session's log, so
+// a failed mount leaves no trace in the store. Either failing fails the Setup,
+// and Create or Resume rolls the agent back, the fleet and the preset lease with
+// it. ctx is the request's: its end abandons the setup.
+func (s *Server) setup(ctx context.Context, preset string, cause agentpreset.Cause, servers []acpwire.MCPServer) agent.SetupFunc {
+	mount := s.mount(ctx, servers)
+	return func(sc *cordis.Context, a agent.Agent) (func() error, error) {
+		if mount != nil {
+			if _, err := mount(sc, a); err != nil {
+				return nil, err
+			}
+		}
+		return nil, s.bind(ctx, sc, a, preset, cause)
+	}
+}
+
+// bind binds a to preset before it is published (DH-ADR-BUNDLE-3), as the
+// headless carrier does: a resumed agent to the preset its log recorded, else
+// the one its header names, else the default. An unknown or broken preset
+// fails with CodePresetFailed.
+func (s *Server) bind(ctx context.Context, sc *cordis.Context, a agent.Agent, preset string, cause agentpreset.Cause) error {
+	sess, live := s.o.Sessions.Get(a.Ref().Session)
+	own, ok := a.(interface{ OwnScope() *scope.Scope })
+	if !live || !ok {
+		return errors.New("acpserver: the agent's scope or session cannot be bound to a preset")
+	}
+	id := preset
+	if cause == agentpreset.CauseResume {
+		b, err := agentpreset.BindingOf(ctx, a.Session())
+		if err != nil {
+			return err
+		}
+		if id = b.Preset; id == "" {
+			id = a.Session().Header().Preset
+		}
+	}
+	if _, err := s.o.Presets.Bind(ctx, agentpreset.Target{Session: sess, Scope: own.OwnScope(), Owner: sc}, id, cause); err != nil {
+		return herr.Wrap(CodePresetFailed, err, fmt.Sprintf("acpserver: agent preset %q", id))
+	}
+	return nil
+}
 
 // mount is the agent's Setup for the client's MCP servers (sdk-acp-typert.md
 // §6.2, DH-D-CONNECT-2): one mcp.fleet in the agent's own scope, so the servers
@@ -33,8 +84,9 @@ const DefaultMCPWait = 30 * time.Second
 // and Create rolls the agent back, the fleet and its children with it. The
 // servers are confined like the operator's (read-only, no network) and, under
 // launch --safe, not started at all, which fails the Setup rather than leaving a
-// session without the servers it asked for. nil when there are none.
-func (s *Server) mount(servers []acpwire.MCPServer) agent.SetupFunc {
+// session without the servers it asked for. The wait ends early, disposing the
+// fleet, when ctx, the agent or the server's owner ends. nil when there are none.
+func (s *Server) mount(ctx context.Context, servers []acpwire.MCPServer) agent.SetupFunc {
 	if len(servers) == 0 {
 		return nil
 	}
@@ -54,7 +106,7 @@ func (s *Server) mount(servers []acpwire.MCPServer) agent.SetupFunc {
 		if err != nil {
 			return nil, err
 		}
-		if err := s.connected(f, a, len(servers)); err != nil {
+		if err := s.connected(ctx, sc, f, a, len(servers)); err != nil {
 			f.Dispose()
 			return nil, err
 		}
@@ -63,13 +115,17 @@ func (s *Server) mount(servers []acpwire.MCPServer) agent.SetupFunc {
 }
 
 // connected waits until every one of want servers of the fleet f is connected
-// with its tools declared to a, or one fails, or the wait ends.
-func (s *Server) connected(f *cordis.Fiber, a agent.Agent, want int) error {
+// with its tools declared to a, or one fails, or the wait ends: at MCPWait, or
+// as soon as ctx (the request), sc (the agent) or the server's owner ends.
+func (s *Server) connected(ctx context.Context, sc *cordis.Context, f *cordis.Fiber, a agent.Agent, want int) error {
 	wait := s.o.MCPWait
 	if wait <= 0 {
 		wait = DefaultMCPWait
 	}
-	deadline := time.Now().Add(wait)
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		if err := f.Err(); err != nil {
 			return herr.Newf(CodeMCPFailed, "acpserver: the client MCP servers: %v", err)
@@ -94,10 +150,17 @@ func (s *Server) connected(f *cordis.Fiber, a agent.Agent, want int) error {
 		if up == want {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
 			return herr.Newf(CodeMCPFailed, "acpserver: the client MCP servers did not connect within %s", wait)
+		case <-ctx.Done():
+			return herr.Wrap(CodeMCPFailed, context.Cause(ctx), "acpserver: the client MCP servers: the request ended")
+		case <-sc.Lifetime().Done():
+			return herr.New(CodeMCPFailed, "acpserver: the client MCP servers: the agent ended")
+		case <-s.o.Owner.Lifetime().Done():
+			return herr.New(CodeMCPFailed, "acpserver: the client MCP servers: the server's owner ended")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 

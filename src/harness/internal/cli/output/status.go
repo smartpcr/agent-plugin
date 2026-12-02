@@ -78,6 +78,10 @@ var codes = map[herr.Reason]int{
 	"profile/bad-sharing":      Config,
 	"profile/disabled":         Unavailable,
 
+	"acp/turn-failed":   Failed,
+	"acp/mcp-failed":    Unavailable,
+	"acp/preset-failed": Config,
+
 	"attachment/corrupt":          Failed,
 	"attachment/invalid-image":    Invalid,
 	"attachment/not-found":        Invalid,

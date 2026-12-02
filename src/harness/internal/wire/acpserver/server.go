@@ -18,6 +18,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
@@ -31,8 +32,16 @@ type Options struct {
 	// Owner owns the agents the server creates: they are disposed when it unloads.
 	Owner  *cordis.Context
 	Agents agent.Registry
-	// Preset is the preset id every session is composed from, "" for none.
+	// Preset is the preset id every new session is bound to, "" for the
+	// registry's default (DH-ADR-BUNDLE-3); a resumed session gets the one it
+	// recorded.
 	Preset string
+	// Presets binds every created or resumed agent to its preset before the
+	// agent is published; nil is the one Owner sees, and New fails without one.
+	Presets *agentpreset.Registry
+	// Sessions is the session service the agents' logs are opened from; nil is
+	// the one Owner sees, and New fails without one.
+	Sessions session.Service
 	// Status is the launch's admission label reported on initialize and
 	// session/status: "enabled" or "acceptance-candidate".
 	Status string
@@ -61,6 +70,15 @@ type Server struct {
 func New(o Options) (*Server, error) {
 	if o.Owner == nil || o.Agents == nil {
 		return nil, errors.New("acpserver: Owner and Agents are required")
+	}
+	if o.Presets == nil {
+		o.Presets, _ = agentpreset.Key.Lookup(o.Owner)
+	}
+	if o.Sessions == nil {
+		o.Sessions, _ = session.Key.Lookup(o.Owner)
+	}
+	if o.Presets == nil || o.Sessions == nil {
+		return nil, errors.New("acpserver: an agent preset registry and a session service are required")
 	}
 	return &Server{o: o, sessions: map[string]*record{}}, nil
 }
@@ -149,14 +167,18 @@ func (s *Server) file(id, cwd string, h agent.Handle) {
 	s.mu.Unlock()
 }
 
-// NewSession creates an agent for a new session in cwd, an absolute path, with
-// the client's MCP servers mounted in its scope (mount).
-func (s *Server) NewSession(_ context.Context, cwd string, mcp []acpwire.MCPServer) (string, error) {
+// NewSession creates an agent for a new session in cwd, an absolute path, bound
+// to its preset and with the client's MCP servers mounted in its scope (setup).
+// A cancelled ctx (the connection's end) abandons the setup and the agent.
+func (s *Server) NewSession(ctx context.Context, cwd string, mcp []acpwire.MCPServer) (string, error) {
 	if !filepath.IsAbs(cwd) {
 		return "", fmt.Errorf("%w: cwd %q is not absolute", acpwire.ErrInvalidParams, cwd)
 	}
-	id := newID()
-	h, err := s.o.Agents.Create(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset, Cwd: cwd, Setup: s.mount(mcp)})
+	id, preset := newID(), s.o.Preset
+	if preset == "" {
+		preset = s.o.Presets.Default()
+	}
+	h, err := s.o.Agents.Create(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: preset, Cwd: cwd, Setup: s.setup(ctx, preset, agentpreset.CauseCreate, mcp)})
 	if err != nil {
 		return "", err
 	}
@@ -189,10 +211,10 @@ func (s *Server) ListSessions(ctx context.Context, cwd, cursor string) ([]acpwir
 }
 
 // ResumeSession is idempotent for an open session; a closed or stored one is
-// resumed from the store, with the client's MCP servers mounted as NewSession
-// mounts them. An open session keeps the servers it has: asking for others is
-// invalid params.
-func (s *Server) ResumeSession(_ context.Context, id, cwd string, mcp []acpwire.MCPServer) error {
+// resumed from the store, bound again to the preset it recorded and with the
+// client's MCP servers mounted as NewSession mounts them. An open session keeps
+// the servers it has: asking for others is invalid params.
+func (s *Server) ResumeSession(ctx context.Context, id, cwd string, mcp []acpwire.MCPServer) error {
 	if !filepath.IsAbs(cwd) {
 		return fmt.Errorf("%w: cwd %q is not absolute", acpwire.ErrInvalidParams, cwd)
 	}
@@ -202,7 +224,7 @@ func (s *Server) ResumeSession(_ context.Context, id, cwd string, mcp []acpwire.
 		}
 		return nil
 	}
-	h, err := s.o.Agents.Resume(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset, Setup: s.mount(mcp)})
+	h, err := s.o.Agents.Resume(s.o.Owner, agent.CreateOptions{Session: session.ID(id), Preset: s.o.Preset, Setup: s.setup(ctx, "", agentpreset.CauseResume, mcp)})
 	if err != nil {
 		return err
 	}

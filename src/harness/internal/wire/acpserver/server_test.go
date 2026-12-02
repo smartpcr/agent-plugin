@@ -11,6 +11,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -93,7 +95,42 @@ func newRegistryOn(t *testing.T, st store.Store, turns ...fakemodel.Turn) (*cord
 		Defaults: fixedModel{},
 	}))
 	must(reg.SetFactory(root, f))
+	must(session.Key.Provide(root, svc))
+	must(agentpreset.Key.Provide(root, newPresets(t, root, table)))
 	return root, reg, tr
+}
+
+// presetTool is the tool the preset "tooled" gives its agents.
+const presetTool = "preset_tool"
+
+// newPresets is a preset registry on root: "plain", the default, has no
+// children; "tooled" registers presetTool; "broken" has a child that fails.
+func newPresets(t *testing.T, root *cordis.Context, table scope.Table) *agentpreset.Registry {
+	t.Helper()
+	tool := cordis.Define("x.tool", func(ctx *cordis.Context, _ cordis.None) error {
+		svc, err := tools.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = svc.Register(ctx, tools.Define(tools.Spec[struct{}, struct{}]{
+			Name: presetTool, Description: "The tooled preset's tool.",
+			Run: func(context.Context, struct{}, tools.Run) (struct{}, error) { return struct{}{}, nil },
+		}))
+		return err
+	}, cordis.WithInject(tools.Key.Name()))
+	broken := cordis.Define("x.broken", func(*cordis.Context, cordis.None) error { return errors.New("x.broken never starts") })
+	cat := must(catalog.Build([]catalog.Item{
+		{Name: "session.scope", Component: scope.Component},
+		{Name: "x.tool", Component: tool},
+		{Name: "x.broken", Component: broken},
+	}))
+	presets := must(agentpreset.New(root, agentpreset.Options{Catalogue: cat, Scopes: table, Version: "test"}))
+	must(0, presets.Load(agentpreset.Config{Default: "plain"}, []agentpreset.Declaration{
+		{ID: "plain"},
+		{ID: "tooled", Children: map[string]*agentpreset.Child{"x.tool": {}}},
+		{ID: "broken", Children: map[string]*agentpreset.Child{"x.broken": {}}},
+	}))
+	return presets
 }
 
 // register registers d on root, so every agent's view has it.

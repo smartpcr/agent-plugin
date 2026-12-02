@@ -5,6 +5,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -83,4 +84,4 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return func() error { cancel(); <-done; return srv.Close(context.Background()) }, nil
 	})
 	return err
-}, cordis.WithInject(agent.Agents.Name(), stdio.Key.Name()))
+}, cordis.WithInject(agent.Agents.Name(), stdio.Key.Name(), agentpreset.Key.Name(), session.Key.Name()))
