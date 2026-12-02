@@ -26,13 +26,13 @@ Feature: Host and UI test sleeps and releases
 
   Scenario: transcript and stream goroutines released
     Given the goroutines at live_test.go:472, nodes_test.go:287 and routes_test.go:210 each awaited by a t.Cleanup
-    When their tests run under -race -count=1
+    When their tests run under -race
     Then each of those tests passes
     And no test reports goroutine not released
 
   Scenario: touched host and UI packages pass under race
     Given the stage head with a C compiler for -race
-    When the stage's go test -race -count=1 package list runs
+    When the stage's go test -race package list runs
     Then every package passes with no failing test and no data race
 
   Scenario: no assertion or window weakened

@@ -220,7 +220,9 @@ type husEvent struct {
 	Output  string
 }
 
-// husRaceRun is the one -race -count=1 -json run of the Stage 2.2 package list.
+// husRaceRun is the one -race -json run of the Stage 2.2 package list. It uses
+// the test cache (no -count=1, per the Go test workflow policy): a cached
+// package replays its recorded -json output, so every check below still holds.
 type husRaceRun struct {
 	raw      string
 	exit     int
@@ -247,7 +249,7 @@ func husRace() *husRaceRun {
 			r.err = err
 			return
 		}
-		args := append([]string{"test", "-race", "-count=1", "-json"}, husRacePkgs...)
+		args := append([]string{"test", "-race", "-json"}, husRacePkgs...)
 		r.raw, r.exit, r.err = htaGo(mod, htaEnv("CGO_ENABLED=1"), args...)
 		if r.err != nil {
 			return
@@ -658,6 +660,8 @@ func husObserveRun(dropCleanup bool) (map[string]string, error) {
 		return nil, err
 	}
 	_ = os.Remove(out)
+	// -count=1 here only: the observer's record is a file the run writes, which a
+	// cached replay would not write again.
 	res, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1", "HUS_OBSERVE_OUT="+out),
 		"test", "-race", "-count=1", "-overlay", ovFile, "-run", "^TestAttachFailsWithoutARunningBrowser$", "-v", "./internal/testkit/browser/")
 	if err != nil {
@@ -769,7 +773,7 @@ func (s *husState) releaseTestsPass() error {
 	for _, rt := range husReleaseTests {
 		key := husPkg(rt.pkg) + " " + rt.test
 		if !r.passed[key] {
-			return fmt.Errorf("%s in %s did not pass under -race -count=1 (failed %t)", rt.test, rt.pkg, r.failed[key])
+			return fmt.Errorf("%s in %s did not pass under -race (failed %t)", rt.test, rt.pkg, r.failed[key])
 		}
 	}
 	return nil
@@ -816,7 +820,7 @@ func (s *husState) everyPackagePasses() error {
 			failed = append(failed, key)
 		}
 		sort.Strings(failed)
-		return fmt.Errorf("tests failed under -race -count=1:\n%s\n%s", strings.Join(failed, "\n"), husTail(r.raw))
+		return fmt.Errorf("tests failed under -race:\n%s\n%s", strings.Join(failed, "\n"), husTail(r.raw))
 	}
 	for pkg := range r.pkgFail {
 		return fmt.Errorf("package %s failed:\n%s", pkg, husTail(r.raw))
@@ -1478,12 +1482,12 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 	ctx.Step(`^browser\.Attach to that address fails without a browser$`, s.attachFails)
 
 	ctx.Step(`^the goroutines at live_test\.go:472, nodes_test\.go:287 and routes_test\.go:210 each awaited by a t\.Cleanup$`, s.goroutinesAwaited)
-	ctx.Step(`^their tests run under -race -count=1$`, s.raceRunsReleaseTests)
+	ctx.Step(`^their tests run under -race$`, s.raceRunsReleaseTests)
 	ctx.Step(`^each of those tests passes$`, s.releaseTestsPass)
 	ctx.Step(`^no test reports goroutine not released$`, s.noGoroutineNotReleased)
 
 	ctx.Step(`^the stage head with a C compiler for -race$`, s.headWithCCompiler)
-	ctx.Step(`^the stage's go test -race -count=1 package list runs$`, s.raceListRuns)
+	ctx.Step(`^the stage's go test -race package list runs$`, s.raceListRuns)
 	ctx.Step(`^every package passes with no failing test and no data race$`, s.everyPackagePasses)
 
 	ctx.Step(`^the base commit and the stage head$`, s.baseAndHead)
