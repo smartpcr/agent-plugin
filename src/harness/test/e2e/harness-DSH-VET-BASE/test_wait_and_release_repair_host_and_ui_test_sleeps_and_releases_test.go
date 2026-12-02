@@ -338,11 +338,8 @@ type husState struct {
 
 	// browser
 	listenAddr string
-	listener   net.Listener
+	observed   map[string]string
 	cleanups   []func()
-	acceptErr  error
-	acceptDone chan struct{}
-	dialErr    error
 	attachErr  error
 
 	// bounds
@@ -351,8 +348,6 @@ type husState struct {
 	implSrc  map[string]string
 	changed  []string
 	exBefore string
-	exImpl   string
-	exHead   string
 }
 
 type husSleep struct {
@@ -552,90 +547,146 @@ func (s *husState) convertedBrowserListener() error {
 	return nil
 }
 
-// browserListenerRuns runs the unit test under -race (the shared race run) and,
-// in-process, the same pattern with a serving goroutine: listen on loopback,
-// register the release, run the registered releases as the test's end does.
-func (s *husState) browserListenerRuns() error {
-	r := husRace()
-	if r.err != nil {
-		return r.err
-	}
-	key := husPkg("internal/testkit/browser") + " TestAttachFailsWithoutARunningBrowser"
-	if !r.passed[key] {
-		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser did not pass under -race -count=1 (failed %t)", r.failed[key])
-	}
+// husObserveSrc is added to package browser through a go test -overlay. Called
+// right after the converted test's net.Listen, it serves the listener from a
+// goroutine and registers a t.Cleanup that, being registered before the test's
+// own, runs after it (cleanups run last-registered first) and records what the
+// test's real release left: the listener closed, Accept ended, a dial refused.
+const husObserveSrc = `package browser
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("fail (preflight: loopback-net): %w", err)
-	}
-	s.listenAddr = l.Addr().String()
-	s.acceptDone = make(chan struct{})
-	s.cleanups = append(s.cleanups, func() { _ = l.Close() })
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func husObserve(t *testing.T, l net.Listener) {
+	addr := l.Addr().String()
+	done := make(chan error, 1)
 	go func() {
-		defer close(s.acceptDone)
 		for {
 			c, err := l.Accept()
 			if err != nil {
-				s.acceptErr = err
+				done <- err
 				return
 			}
 			_ = c.Close()
 		}
 	}()
-	// The listener serves before the test ends.
-	c, err := net.DialTimeout("tcp", s.listenAddr, 5*time.Second)
+	t.Cleanup(func() {
+		var b strings.Builder
+		fmt.Fprintf(&b, "addr=%s\n", addr)
+		fmt.Fprintf(&b, "closed=%t\n", errors.Is(l.Close(), net.ErrClosed))
+		select {
+		case err := <-done:
+			fmt.Fprintf(&b, "accept=%t %v\n", errors.Is(err, net.ErrClosed), err)
+		case <-time.After(5 * time.Second):
+			b.WriteString("accept=timeout\n")
+		}
+		c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		fmt.Fprintf(&b, "dialfails=%t\n", err != nil)
+		_ = os.WriteFile(os.Getenv("HUS_OBSERVE_OUT"), []byte(b.String()), 0o644)
+	})
+}
+`
+
+// browserListenerRuns runs the converted TestAttachFailsWithoutARunningBrowser
+// itself under -race, instrumented by husObserveSrc, and reads what its real
+// t.Cleanup left behind.
+func (s *husState) browserListenerRuns() error {
+	mod, err := htaModuleRoot()
 	if err != nil {
-		return fmt.Errorf("the serving listener at %s refused a dial: %w", s.listenAddr, err)
+		return err
 	}
-	_ = c.Close()
-	s.listener = l
+	testFile := filepath.Join(mod, "internal", "testkit", "browser", "browser_test.go")
+	b, err := os.ReadFile(testFile)
+	if err != nil {
+		return err
+	}
+	src := strings.ReplaceAll(string(b), "\r\n", "\n")
+	fn := strings.Index(src, "func TestAttachFailsWithoutARunningBrowser(t *testing.T) {")
+	anchor := "\taddr := l.Addr().String()\n"
+	k := strings.Index(src[fn:], anchor)
+	if fn < 0 || k < 0 {
+		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser has no %q to observe", anchor)
+	}
+	at := fn + k + len(anchor)
+	instrumented := src[:at] + "\thusObserve(t, l)\n" + src[at:]
+	dir := filepath.Join(husDir(), "observe")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tf, of, out := filepath.Join(dir, "browser_test.go"), filepath.Join(dir, "hus_observe_test.go"), filepath.Join(dir, "observed.txt")
+	if err := os.WriteFile(tf, []byte(instrumented), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(of, []byte(husObserveSrc), 0o644); err != nil {
+		return err
+	}
+	ov, err := json.Marshal(map[string]any{"Replace": map[string]string{
+		testFile: tf,
+		filepath.Join(mod, "internal", "testkit", "browser", "hus_observe_test.go"): of,
+	}})
+	if err != nil {
+		return err
+	}
+	ovFile := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(ovFile, ov, 0o644); err != nil {
+		return err
+	}
+	_ = os.Remove(out)
+	res, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1", "HUS_OBSERVE_OUT="+out),
+		"test", "-race", "-count=1", "-overlay", ovFile, "-run", "^TestAttachFailsWithoutARunningBrowser$", "-v", "./internal/testkit/browser/")
+	if err != nil {
+		return err
+	}
+	if code != 0 || !strings.Contains(res, "--- PASS: TestAttachFailsWithoutARunningBrowser") {
+		return fmt.Errorf("the converted TestAttachFailsWithoutARunningBrowser did not pass under -race (exit %d):\n%s", code, husTail(res))
+	}
+	ob, err := os.ReadFile(out)
+	if err != nil {
+		return fmt.Errorf("the observer recorded nothing after the test's cleanup: %w", err)
+	}
+	s.observed = map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(ob)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			s.observed[k] = v
+		}
+	}
+	s.listenAddr = s.observed["addr"]
 	return nil
 }
 
-// cleanupClosesListener ends the test: its registered cleanups run, last first,
-// and the listener must then be closed (a second Close reports net.ErrClosed).
 func (s *husState) cleanupClosesListener() error {
-	if s.listener == nil {
-		return errors.New("no listener was opened")
-	}
-	select {
-	case <-s.acceptDone:
-		return errors.New("the serving goroutine ended before the cleanup ran")
-	default:
-	}
-	if len(s.cleanups) != 1 {
-		return fmt.Errorf("%d cleanups registered, want the listener's one", len(s.cleanups))
-	}
-	for i := len(s.cleanups) - 1; i >= 0; i-- {
-		s.cleanups[i]()
-	}
-	s.cleanups = nil
-	if err := s.listener.Close(); !errors.Is(err, net.ErrClosed) {
-		return fmt.Errorf("the listener was not closed by its t.Cleanup: a further Close returned %v", err)
+	if s.observed["closed"] != "true" {
+		return fmt.Errorf("after the test's t.Cleanup the listener at %s was still open (a further Close did not report net.ErrClosed): %v", s.listenAddr, s.observed)
 	}
 	return nil
 }
 
 func (s *husState) acceptReturnsErrClosed() error {
-	select {
-	case <-s.acceptDone:
-	case <-time.After(5 * time.Second):
-		return errors.New("goroutine not released: Accept did not return within 5s of the cleanup")
-	}
-	if !errors.Is(s.acceptErr, net.ErrClosed) {
-		return fmt.Errorf("Accept returned %v, want an error satisfying errors.Is(err, net.ErrClosed)", s.acceptErr)
+	if !strings.HasPrefix(s.observed["accept"], "true") {
+		return fmt.Errorf("the serving goroutine's Accept: %q, want an error satisfying errors.Is(err, net.ErrClosed) within 5s", s.observed["accept"])
 	}
 	return nil
 }
 
 func (s *husState) laterDialFails() error {
+	if s.observed["dialfails"] != "true" {
+		return fmt.Errorf("a dial to %s succeeded after the test's cleanup", s.listenAddr)
+	}
 	c, err := net.DialTimeout("tcp", s.listenAddr, 2*time.Second)
 	if err == nil {
 		_ = c.Close()
-		return fmt.Errorf("a dial to %s succeeded after the cleanup closed its listener", s.listenAddr)
+		return fmt.Errorf("a dial to %s succeeded after the test ended", s.listenAddr)
 	}
-	s.dialErr = err
 	return nil
 }
 
@@ -1082,54 +1133,15 @@ func (s *husState) gatePrintsExceptions() error {
 	return nil
 }
 
-// gateEqualsProbeOnHead takes the gate's own line on the head. When main has moved
-// it off exceptionsBefore, the C2 probe must reproduce it on the same tree, so the
-// probe is a sound instrument for the stage commit's line.
-func (s *husState) gateEqualsProbeOnHead() error {
+// headLineEqualsBefore requires the gate's own exceptions: line on the stage head
+// to be byte-identical to exceptionsBefore.
+func (s *husState) headLineEqualsBefore() error {
 	g := htaGate()
 	if g.err != nil {
 		return g.err
 	}
-	s.exHead = g.exceptions
-	if s.exHead == s.exBefore {
-		return nil
-	}
-	root, err := htaRepoRoot()
-	if err != nil {
-		return err
-	}
-	probe, err := husProbe(root)
-	if err != nil {
-		return err
-	}
-	if probe != g.exceptions {
-		return fmt.Errorf("C2 probe line %q, gate line %q on the same tree", probe, g.exceptions)
-	}
-	return nil
-}
-
-func (s *husState) stageLineEqualsBefore() error {
-	root, err := htaRepoRoot()
-	if err != nil {
-		return err
-	}
-	head, _, err := htaGit(root, "rev-parse", "HEAD")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(head) == s.impl || s.exHead == s.exBefore {
-		s.exImpl = s.exHead
-	} else {
-		tree, err := husTree(s.impl)
-		if err != nil {
-			return err
-		}
-		if s.exImpl, err = husProbe(tree); err != nil {
-			return err
-		}
-	}
-	if s.exImpl != s.exBefore {
-		return fmt.Errorf("exceptions on the stage commit %q, want exceptionsBefore %q", s.exImpl, s.exBefore)
+	if g.exceptions != s.exBefore {
+		return fmt.Errorf("the gate printed %q on the stage head, want exceptionsBefore %q", g.exceptions, s.exBefore)
 	}
 	return nil
 }
@@ -1142,13 +1154,6 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 		for i := len(s.cleanups) - 1; i >= 0; i-- {
 			s.cleanups[i]()
 		}
-		if s.acceptDone != nil {
-			select {
-			case <-s.acceptDone:
-			case <-time.After(5 * time.Second):
-				return c, errors.New("goroutine not released: the scenario's Accept loop did not end")
-			}
-		}
 		return c, nil
 	})
 
@@ -1159,7 +1164,7 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 	ctx.Step(`^the S4 commit left the shell island and stream scenario files untouched$`, s.scenarioFilesUntouched)
 
 	ctx.Step(`^the converted browser_test\.go listener$`, s.convertedBrowserListener)
-	ctx.Step(`^TestAttachFailsWithoutARunningBrowser runs under -race -count=1 and the same listener pattern runs in-process$`, s.browserListenerRuns)
+	ctx.Step(`^TestAttachFailsWithoutARunningBrowser runs under -race -count=1 with an observer of its own cleanup$`, s.browserListenerRuns)
 	ctx.Step(`^its t\.Cleanup closes the listener$`, s.cleanupClosesListener)
 	ctx.Step(`^the serving goroutine's Accept returns an error satisfying errors\.Is\(err, net\.ErrClosed\) within the deadline$`, s.acceptReturnsErrClosed)
 	ctx.Step(`^a later net\.Dial to its address fails$`, s.laterDialFails)
@@ -1183,8 +1188,7 @@ func InitializeScenario_test_wait_and_release_repair_host_and_ui_test_sleeps_and
 
 	ctx.Step(`^exceptionsBefore read from the committed baseline golden$`, s.exceptionsBeforeFromBase)
 	ctx.Step(`^the gate prints exceptions: on the stage head$`, s.gatePrintsExceptions)
-	ctx.Step(`^the gate's line equals exceptionsBefore or, if main moved it, the C2 probe reproduces the gate's line on the head$`, s.gateEqualsProbeOnHead)
-	ctx.Step(`^the line on the stage commit is identical to exceptionsBefore$`, s.stageLineEqualsBefore)
+	ctx.Step(`^the gate's line on the stage head is identical to exceptionsBefore$`, s.headLineEqualsBefore)
 }
 
 func TestE2E_test_wait_and_release_repair_host_and_ui_test_sleeps_and_releases(t *testing.T) {

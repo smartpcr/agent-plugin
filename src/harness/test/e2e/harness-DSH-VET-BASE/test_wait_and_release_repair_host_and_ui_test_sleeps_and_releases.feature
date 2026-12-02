@@ -18,7 +18,7 @@ Feature: Host and UI test sleeps and releases
 
   Scenario: browser test listener is released
     Given the converted browser_test.go listener
-    When TestAttachFailsWithoutARunningBrowser runs under -race -count=1 and the same listener pattern runs in-process
+    When TestAttachFailsWithoutARunningBrowser runs under -race -count=1 with an observer of its own cleanup
     Then its t.Cleanup closes the listener
     And the serving goroutine's Accept returns an error satisfying errors.Is(err, net.ErrClosed) within the deadline
     And a later net.Dial to its address fails
@@ -46,5 +46,4 @@ Feature: Host and UI test sleeps and releases
   Scenario: ledger unchanged
     Given exceptionsBefore read from the committed baseline golden
     When the gate prints exceptions: on the stage head
-    Then the gate's line equals exceptionsBefore or, if main moved it, the C2 probe reproduces the gate's line on the head
-    And the line on the stage commit is identical to exceptionsBefore
+    Then the gate's line on the stage head is identical to exceptionsBefore
