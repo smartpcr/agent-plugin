@@ -342,7 +342,9 @@ func TestBaselineKeepsEveryAnswerableQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for deadline := time.Now().Add(10 * time.Second); len(h.reg.PendingAll()) > 0; time.Sleep(10 * time.Millisecond) {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for deadline := time.Now().Add(10 * time.Second); len(h.reg.PendingAll()) > 0; <-tick.C {
 		if time.Now().After(deadline) {
 			t.Fatal("the questions did not time out")
 		}

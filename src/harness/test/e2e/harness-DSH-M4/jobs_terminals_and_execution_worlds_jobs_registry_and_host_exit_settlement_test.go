@@ -578,7 +578,9 @@ func (s *jrhState) finishingJob(out string) error {
 	}
 	s.jobID = id
 	// Poll, not Wait: a settlement that releases a live Wait is not notified.
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(10 * time.Second); ; <-tick.C {
 		v, err := s.reg.Get(id, jobs.AgentCaller(s.owner))
 		if err != nil {
 			return err
@@ -666,7 +668,9 @@ func (s *jrhState) exactlyOneNotice(kind string) error {
 	}
 	// Bounded watch for any late second delivery (e.g. a racing notice with
 	// another id): claims, model requests and pending lists must stay at one.
-	for end := time.Now().Add(jrhQuietWindow); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	quiet := time.NewTicker(10 * time.Millisecond)
+	defer quiet.Stop()
+	for end := time.Now().Add(jrhQuietWindow); time.Now().Before(end); <-quiet.C {
 		if err := s.oneDelivery(want); err != nil {
 			return err
 		}

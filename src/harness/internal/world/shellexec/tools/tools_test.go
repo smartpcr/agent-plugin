@@ -806,18 +806,31 @@ func TestRealOwnerRungOnTheGateHost(t *testing.T) {
 	}
 }
 
-type fakeLease struct{ revoked *atomic.Int32 }
+type fakeLease struct {
+	revoked *atomic.Int32
+	revokes chan<- struct{}
+}
 
 func (fakeLease) Env() []string {
 	return []string{"DSH_TOOL_ENDPOINT=/run/dsh/ep.sock", "DSH_TOOL_TOKEN=tok-under-test"}
 }
-func (l fakeLease) Revoke() { l.revoked.Add(1) }
+func (l fakeLease) Revoke() {
+	l.revoked.Add(1)
+	select {
+	case l.revokes <- struct{}{}:
+	default:
+	}
+}
 
-type fakeHost struct{ opened, revoked atomic.Int32 }
+type fakeHost struct {
+	opened, revoked atomic.Int32
+	// revokes receives one value per revoke (dropped when full).
+	revokes chan struct{}
+}
 
 func (h *fakeHost) Open(htools.ScriptGrant) (htools.ScriptLease, error) {
 	h.opened.Add(1)
-	return fakeLease{&h.revoked}, nil
+	return fakeLease{&h.revoked, h.revokes}, nil
 }
 func (*fakeHost) Limits() htools.ScriptLimits { return htools.ScriptLimits{} }
 func (*fakeHost) Dir() string                 { return "/run/dsh" }
@@ -848,7 +861,7 @@ func scriptRig(t *testing.T, tree *fakeTree, allow bool, ring int) (*rig, *fakeH
 	if _, err := reg.Register(e); err != nil {
 		t.Fatal(err)
 	}
-	host := &fakeHost{}
+	host := &fakeHost{revokes: make(chan struct{}, 8)}
 	r := newRigMounted(t, reg, sandbox.DangerFullAccess, func(root *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
 		if _, err := shelltools.Mount(root, svc, deps, shelltools.OneShotConfig{}); err != nil {
 			return err
@@ -954,7 +967,15 @@ func TestShellStopRevokesTheTokenFirst(t *testing.T) {
 	revokedWhileRunning := int32(-1)
 	tree := &fakeTree{settle: func() {
 		revokedWhileRunning = host.revoked.Load()
-		time.Sleep(50 * time.Millisecond)
+		for range revokedWhileRunning {
+			<-host.revokes
+		}
+		// The command keeps settling for 50ms; a further revoke in that
+		// window is counted by the check below.
+		select {
+		case <-host.revokes:
+		case <-time.After(50 * time.Millisecond):
+		}
 	}}
 	r, h, _ := scriptRig(t, tree, true, 0)
 	host = h

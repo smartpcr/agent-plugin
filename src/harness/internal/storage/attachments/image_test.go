@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,9 +358,28 @@ func TestAdmitImageDecodesShareAPixelBudget(t *testing.T) {
 		<-release
 		return attachments.DecodeFull(typ, data)
 	})
+	var releaseOnce sync.Once
+	open := func() { releaseOnce.Do(func() { close(release) }) }
+	actx, acancel := context.WithCancel(bg)
+	released := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	t.Cleanup(func() {
+		acancel()
+		open()
+		for _, r := range released {
+			select {
+			case <-r:
+			case <-time.After(5 * time.Second):
+				t.Error("goroutine not released")
+			}
+		}
+	})
 	done := make(chan error, 2)
-	for range 2 {
-		go func() { _, err := attachments.AdmitImage(bg, photo, attachments.DefaultImageLimits); done <- err }()
+	for i := range 2 {
+		go func() {
+			defer close(released[i])
+			_, err := attachments.AdmitImage(actx, photo, attachments.DefaultImageLimits)
+			done <- err
+		}()
 	}
 	<-entered
 	select {
@@ -369,12 +389,16 @@ func TestAdmitImageDecodesShareAPixelBudget(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(bg)
 	cancelled := make(chan error, 1)
-	go func() { _, err := attachments.AdmitImage(ctx, photo, attachments.DefaultImageLimits); cancelled <- err }()
+	go func() {
+		defer close(released[2])
+		_, err := attachments.AdmitImage(ctx, photo, attachments.DefaultImageLimits)
+		cancelled <- err
+	}()
 	cancel()
 	if err := <-cancelled; !errors.Is(err, context.Canceled) {
 		t.Fatalf("a cancelled wait: %v", err)
 	}
-	close(release)
+	open()
 	for range 2 {
 		if err := <-done; err != nil {
 			t.Fatal(err)

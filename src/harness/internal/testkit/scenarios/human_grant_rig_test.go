@@ -10,19 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // This file is the unmarked helper of DH-E-HUMAN-1 and DH-E-HUMAN-7: the marked
 // scenarios are authored ahead of the stages they require, so they import only
 // what acceptance.BoundaryImport allows and reach the browser and the scenario
 // driver through grantRig here, as host_browser_test.go does for the DH-S-21
-// browser scenarios.
+// browser scenarios. The rig itself reaches the browser through the scenario
+// kit and the answer classifier through the built dsh-scenario-driver
+// (human2-classify), so it imports no internal package either.
 
 // grantRig is the shared setup of DH-E-HUMAN-1 and DH-E-HUMAN-7: one web host on
 // a fresh home with the signed-in claude-code route, a workspace with sibling
@@ -37,7 +40,9 @@ type grantRig struct {
 	drive           *chromium
 	host            *dshHost
 	origin, session string
-	tabA, tabB      *browser.Browser
+	tabA, tabB      *scenario.Browser
+	driver          string   // the built dsh-scenario-driver
+	lang            string   // the language the classifier reads answers in
 	sent            int      // prompts sent from tab A
 	last            string   // the path the last prompt named
 	prompted        []string // every path a prompt named, each once
@@ -65,6 +70,11 @@ func newGrantRig(t *testing.T, promptVar string) *grantRig {
 	}
 	layer := expand(layerT, map[string]string{"route": r.ID, "model": r.model(t)})
 	g.args = []string{"--home", g.home, "--layer", writeLayer(t, layer), "--layer", writeLayer(t, s19NoOpen), "web"}
+	g.driver = launcher.Build(t, filepath.Join(repositoryRoot(t), "src", "harness"),
+		"./internal/testkit/scenariodriver/cmd/dsh-scenario-driver", "testhook", "e2e")
+	if g.lang = g.classify(t, http.StatusNoContent, "").Lang; g.lang == "" {
+		t.Fatal("human2-classify names no answer language")
+	}
 	g.drive = newChromium(t)
 	g.host = startDshOnTerminal(t, nil, g.bin, g.args...)
 	g.origin = g.drive.signIn(t, g.host.waitFor(t, bound, "readiness with a launch token", human6Link))
@@ -87,7 +97,7 @@ func (r clientRoute) evidence(t *testing.T) {
 }
 
 // open loads the session's page in tab b.
-func (g *grantRig) open(t *testing.T, b *browser.Browser) {
+func (g *grantRig) open(t *testing.T, b *scenario.Browser) {
 	t.Helper()
 	if err := b.Navigate(g.origin + "/sessions/" + g.session); err != nil {
 		t.Fatalf("opening session %s: %v", g.session, err)
@@ -115,23 +125,21 @@ type pageTurn struct {
 func (g *grantRig) settle(t *testing.T) {
 	t.Helper()
 	var turns []pageTurn
-	deadline := time.Now().Add(g.bound)
-	for {
+	var running []string
+	ctx, cancel := context.WithTimeout(t.Context(), g.bound)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool {
 		evalIn(t, g.tabA, chromiumTurns, &turns)
-		var running []string
+		running = running[:0]
 		for _, x := range turns {
 			if x.Reason == "" {
 				running = append(running, x.Turn)
 			}
 		}
-		if len(turns) >= g.sent && len(running) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the turn of the prompt for %s did not end within %s: tab A shows %d turns for %d prompts, still running %v",
-				g.last, g.bound, len(turns), g.sent, running)
-		}
-		time.Sleep(200 * time.Millisecond)
+		return len(turns) >= g.sent && len(running) == 0
+	}) != nil {
+		t.Fatalf("the turn of the prompt for %s did not end within %s: tab A shows %d turns for %d prompts, still running %v",
+			g.last, g.bound, len(turns), g.sent, running)
 	}
 }
 
@@ -188,9 +196,9 @@ type pageToolCard struct {
 	Text     string `json:"text"`
 }
 
-func evalIn(t *testing.T, b *browser.Browser, expr string, out any) {
+func evalIn(t *testing.T, b *scenario.Browser, expr string, out any) {
 	t.Helper()
-	raw, err := browser.Eval[json.RawMessage](b, expr)
+	raw, err := scenario.Eval[json.RawMessage](b, expr)
 	if err == nil {
 		err = json.Unmarshal(raw, out)
 	}
@@ -199,14 +207,14 @@ func evalIn(t *testing.T, b *browser.Browser, expr string, out any) {
 	}
 }
 
-func (g *grantRig) approvals(t *testing.T, b *browser.Browser) []pageApproval {
+func (g *grantRig) approvals(t *testing.T, b *scenario.Browser) []pageApproval {
 	t.Helper()
 	var out []pageApproval
 	evalIn(t, b, chromiumApprovals, &out)
 	return out
 }
 
-func (g *grantRig) toolCards(t *testing.T, b *browser.Browser) []pageToolCard {
+func (g *grantRig) toolCards(t *testing.T, b *scenario.Browser) []pageToolCard {
 	t.Helper()
 	var out []pageToolCard
 	evalIn(t, b, chromiumToolCards, &out)
@@ -214,36 +222,32 @@ func (g *grantRig) toolCards(t *testing.T, b *browser.Browser) []pageToolCard {
 }
 
 // asked waits until tab b shows a pending approval naming path's file.
-func (g *grantRig) asked(t *testing.T, b *browser.Browser, path string) pageApproval {
+func (g *grantRig) asked(t *testing.T, b *scenario.Browser, path string) pageApproval {
 	t.Helper()
 	var got pageApproval
-	deadline := time.Now().Add(g.bound)
-	for {
-		found := false
+	ctx, cancel := context.WithTimeout(t.Context(), g.bound)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool {
 		for _, a := range g.approvals(t, b) {
 			if a.State == "pending" && strings.Contains(a.Text, filepath.Base(path)) {
-				got, found = a, true
-				break
+				got = a
+				return true
 			}
 		}
-		if found {
-			break
-		}
-		if time.Now().After(deadline) {
-			// Name what the model did instead: its tool cards and turns.
-			var turns []pageTurn
-			evalIn(t, g.tabA, chromiumTurns, &turns)
-			t.Fatalf("no pending approval for %s within %s; tab A's turns %+v, tool cards %+v",
-				filepath.Base(path), g.bound, turns, g.toolCards(t, g.tabA))
-		}
-		time.Sleep(200 * time.Millisecond)
+		return false
+	}) != nil {
+		// Name what the model did instead: its tool cards and turns.
+		var turns []pageTurn
+		evalIn(t, g.tabA, chromiumTurns, &turns)
+		t.Fatalf("no pending approval for %s within %s; tab A's turns %+v, tool cards %+v",
+			filepath.Base(path), g.bound, turns, g.toolCards(t, g.tabA))
 	}
 	got.Call, _, _ = strings.Cut(strings.TrimSpace(got.Call), " ")
 	return got
 }
 
 // decide submits outcome on approval a's card in tab b and requires a 2xx.
-func (g *grantRig) decide(t *testing.T, b *browser.Browser, a pageApproval, outcome string) {
+func (g *grantRig) decide(t *testing.T, b *scenario.Browser, a pageApproval, outcome string) {
 	t.Helper()
 	from := len(b.Evidence().Requests)
 	var action string
@@ -268,24 +272,59 @@ func (g *grantRig) decide(t *testing.T, b *browser.Browser, a pageApproval, outc
 			Status int    `json:"status"`
 			Body   string `json:"body"`
 		}
-		evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome="+outcome)), &res)
+		evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(g.lang), jsString("outcome="+outcome)), &res)
 		t.Fatalf("answering %s on %s answered %d (a raw repeat answered %d: %s)", outcome, a.ID, status, res.Status, res.Body)
 	}
 }
 
 // again posts outcome to approval a's form action from tab b, as a second
 // submission of a card that tab still shows, and reads the host's answer as
-// scenariodriver.ClassifyHuman2Answer does: a settled interaction's 409 names
-// no problem code, only its localized detail, so the request asks for
-// Human2Lang and the classifier maps that detail to interaction/settled.
-func (g *grantRig) again(t *testing.T, b *browser.Browser, a pageApproval, outcome string) scenariodriver.Human2Answer {
+// the driver's human2-classify does: a settled interaction's 409 names no
+// problem code, only its localized detail, so the request asks for the
+// classifier's language and it maps that detail to interaction/settled.
+func (g *grantRig) again(t *testing.T, b *scenario.Browser, a pageApproval, outcome string) grantAnswer {
 	t.Helper()
 	var res struct {
 		Status int    `json:"status"`
 		Body   string `json:"body"`
 	}
-	evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome="+outcome)), &res)
-	return scenariodriver.ClassifyHuman2Answer(res.Status, res.Body)
+	evalIn(t, b, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(g.lang), jsString("outcome="+outcome)), &res)
+	return g.classify(t, res.Status, res.Body)
+}
+
+// grantAnswer is what human2-classify prints: the answer's status, the
+// interaction code a refusal stands for ("" for none), its detail, and the
+// language the classifier reads details in.
+type grantAnswer struct {
+	Status int    `json:"status"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+	Lang   string `json:"lang"`
+}
+
+// Accepted reports whether the host took the answer.
+func (a grantAnswer) Accepted() bool { return a.Status >= 200 && a.Status < 300 }
+
+// classify runs the built driver's human2-classify on the host's answer status
+// and body.
+func (g *grantRig) classify(t *testing.T, status int, body string) grantAnswer {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "answer")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := launcher.Run(t, g.bound, launcher.Program{Argv: []string{g.driver, "human2-classify", "--status", strconv.Itoa(status), "--body-file", path}})
+	if err != nil {
+		t.Fatalf("human2-classify: %v; stderr %s", err, h.Stderr.String())
+	}
+	if code := h.Process.ExitCode(); code != 0 {
+		t.Fatalf("human2-classify exited %d: %s", code, h.Stderr.String())
+	}
+	var a grantAnswer
+	if err := json.Unmarshal([]byte(h.Stdout.String()), &a); err != nil {
+		t.Fatalf("human2-classify printed %q: %v", h.Stdout.String(), err)
+	}
+	return a
 }
 
 // card waits until tab A shows call's tool card with all of state, decision
@@ -296,21 +335,19 @@ func (g *grantRig) card(t *testing.T, call, state, decision, code string) pageTo
 	t.Helper()
 	var got pageToolCard
 	seen := false
-	deadline := time.Now().Add(g.bound)
-	for {
+	ctx, cancel := context.WithTimeout(t.Context(), g.bound)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool {
 		for _, c := range g.toolCards(t, g.tabA) {
 			if c.Call == call {
 				got, seen = c, true
 			}
 		}
-		if seen && got.State == state && got.Decision == decision && got.Code == code {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no tool card %s %s/%s/%s within %s (last seen %+v, seen %v)", call, state, decision, code, g.bound, got, seen)
-		}
-		time.Sleep(200 * time.Millisecond)
+		return seen && got.State == state && got.Decision == decision && got.Code == code
+	}) != nil {
+		t.Fatalf("no tool card %s %s/%s/%s within %s (last seen %+v, seen %v)", call, state, decision, code, g.bound, got, seen)
 	}
+	return got
 }
 
 // lands waits until path exists.
@@ -366,7 +403,7 @@ func (g *grantRig) finish(t *testing.T) {
 				Status int    `json:"status"`
 				Body   string `json:"body"`
 			}
-			evalIn(t, g.tabA, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(scenariodriver.Human2Lang), jsString("outcome=denied")), &res)
+			evalIn(t, g.tabA, fmt.Sprintf(chromiumPostRaw, jsString(a.Action), jsString(g.lang), jsString("outcome=denied")), &res)
 			if res.Status/100 != 2 {
 				t.Fatalf("denying the pending approval %s answered %d: %s", a.ID, res.Status, res.Body)
 			}
@@ -412,7 +449,7 @@ func (g *grantRig) byGrant(t *testing.T, dir, name, grant string) {
 	if d := g.decision(t, card.Call); d.Outcome != "allowed-by-grant" || d.Grant != grant {
 		t.Errorf("the write of %s was decided %+v, want allowed-by-grant by %s", name, d, grant)
 	}
-	for i, b := range []*browser.Browser{g.tabA, g.tabB} {
+	for i, b := range []*scenario.Browser{g.tabA, g.tabB} {
 		if n := len(g.approvals(t, b)); n != before[i] {
 			t.Errorf("tab %c shows %d approvals after the write by grant, want %d (no prompt)", 'A'+i, n, before[i])
 		}
@@ -422,7 +459,7 @@ func (g *grantRig) byGrant(t *testing.T, dir, name, grant string) {
 // strips waits until both tabs' live grant strips list exactly ids.
 func (g *grantRig) strips(t *testing.T, ids ...string) {
 	t.Helper()
-	for i, b := range []*browser.Browser{g.tabA, g.tabB} {
+	for i, b := range []*scenario.Browser{g.tabA, g.tabB} {
 		var got []string
 		waitUntil(t, g.bound, fmt.Sprintf("tab %c's grant strip listing %v", 'A'+i, ids), func() bool {
 			evalIn(t, b, chromiumStrip, &got)
@@ -451,7 +488,7 @@ func (x pageGrant) over(dir string) bool {
 	return err == nil && os.SameFile(a, b)
 }
 
-func (g *grantRig) grants(t *testing.T, b *browser.Browser) []pageGrant {
+func (g *grantRig) grants(t *testing.T, b *scenario.Browser) []pageGrant {
 	t.Helper()
 	var out []pageGrant
 	evalIn(t, b, fmt.Sprintf(chromiumGrants, jsString("/sessions/"+g.session+"/grants")), &out)
@@ -459,7 +496,7 @@ func (g *grantRig) grants(t *testing.T, b *browser.Browser) []pageGrant {
 }
 
 // revoke clicks grant id's revoke button in tab b and requires a 204.
-func (g *grantRig) revoke(t *testing.T, b *browser.Browser, id string) {
+func (g *grantRig) revoke(t *testing.T, b *scenario.Browser, id string) {
 	t.Helper()
 	from := len(b.Evidence().Requests)
 	var clicked bool

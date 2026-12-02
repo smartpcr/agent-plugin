@@ -13,10 +13,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 )
 
 // notices is the job notices pending in a's next-turn list, waiting up to 5s
-// for want of them.
+// for want of them. Call it only inside clock.Run.
 func notices(t *testing.T, a agent.Agent, want int) []agent.InboxMessage {
 	t.Helper()
 	in, ok := agent.InboxOf(a)
@@ -24,17 +25,15 @@ func notices(t *testing.T, a agent.Agent, want int) []agent.InboxMessage {
 		t.Fatal("the agent keeps no inbox")
 	}
 	var got []agent.InboxMessage
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	eventually(5*time.Second, func() bool {
 		got = got[:0]
 		for _, m := range in.Pending(agent.ListNextTurn) {
 			if m.Source == NoticeSource {
 				got = append(got, m)
 			}
 		}
-		if len(got) >= want {
-			break
-		}
-	}
+		return len(got) >= want
+	})
 	return got
 }
 
@@ -42,7 +41,9 @@ func notices(t *testing.T, a agent.Agent, want int) []agent.InboxMessage {
 // exactly one job-finished notice, with its output inline, on its owner's
 // next-turn list, also with a second notifier; the output stays unread until a
 // turn claims the notice, and is read once it has.
-func TestModelNotifiedOnJobFinish(t *testing.T) {
+func TestModelNotifiedOnJobFinish(t *testing.T) { clock.Run(t, testModelNotifiedOnJobFinish) }
+
+func testModelNotifiedOnJobFinish(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	if _, err := w.reg.Notify(w.root); err != nil {
@@ -63,7 +64,7 @@ func TestModelNotifiedOnJobFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := notices(t, a.Agent(), 1)
-	time.Sleep(20 * time.Millisecond) // a duplicate would have arrived by now
+	clock.Advance(20 * time.Millisecond) // a duplicate would have arrived by now
 	if got = notices(t, a.Agent(), 1); len(got) != 1 || got[0].ID != NoticeID(id) {
 		t.Fatalf("notices %+v, want one %s", got, NoticeID(id))
 	}
@@ -84,7 +85,9 @@ func TestModelNotifiedOnJobFinish(t *testing.T) {
 
 // A discarded notice commits nothing; output too large to inline is only
 // pointed at.
-func TestDiscardedNoticeCommitsNothing(t *testing.T) {
+func TestDiscardedNoticeCommitsNothing(t *testing.T) { clock.Run(t, testDiscardedNoticeCommitsNothing) }
+
+func testDiscardedNoticeCommitsNothing(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-discard"})
@@ -130,7 +133,9 @@ func TestDiscardedNoticeCommitsNothing(t *testing.T) {
 // The registry flags a settlement that released a live Wait and a kill by the
 // owner's agent, and the notifier sends nothing for them nor for teardown and
 // host-exit; a principal's kill is still reported.
-func TestNoticeSuppression(t *testing.T) {
+func TestNoticeSuppression(t *testing.T) { clock.Run(t, testNoticeSuppression) }
+
+func testNoticeSuppression(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, Config{})
 	a := e.agent(t, "s1")
@@ -153,16 +158,23 @@ func TestNoticeSuppression(t *testing.T) {
 	}
 	release := make(chan struct{})
 	waited, _ := e.held(t, a, true, release)
+	waitCtx, cancelWait := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { _, _ = e.reg.Wait(ctx, waited, jobs.AgentCaller(a.ref)); close(done) }()
-	for {
-		e.reg.mu.Lock()
-		n := e.reg.jobs[waited].waiters
-		e.reg.mu.Unlock()
-		if n > 0 {
-			break
+	go func() { _, _ = e.reg.Wait(waitCtx, waited, jobs.AgentCaller(a.ref)); close(done) }()
+	t.Cleanup(func() {
+		cancelWait()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("goroutine not released")
 		}
-		time.Sleep(time.Millisecond)
+	})
+	if !eventually(5*time.Second, func() bool {
+		e.reg.mu.Lock()
+		defer e.reg.mu.Unlock()
+		return e.reg.jobs[waited].waiters > 0
+	}) {
+		t.Fatal("Wait never registered as a waiter")
 	}
 	close(release)
 	<-done
@@ -220,16 +232,22 @@ func finished(t *testing.T, w *world, owner agent.Ref, out string) jobs.ID {
 }
 
 // listOf is the inbox list job id's notice is pending on, waiting up to 5s.
+// Call it only inside clock.Run.
 func listOf(t *testing.T, in *agent.Inbox, id jobs.ID) agent.List {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	var found agent.List
+	if eventually(5*time.Second, func() bool {
 		for _, l := range []agent.List{agent.ListNextTurn, agent.ListNextStep} {
 			for _, m := range in.Pending(l) {
 				if m.ID == NoticeID(id) {
-					return l
+					found = l
+					return true
 				}
 			}
 		}
+		return false
+	}) {
+		return found
 	}
 	t.Fatalf("no notice of %s", id)
 	return ""
@@ -241,6 +259,10 @@ func listOf(t *testing.T, in *agent.Inbox, id jobs.ID) agent.List {
 //
 //dsh:test DH-T-JOBS-7
 func TestPendingNoticeCommitsAfterNotifierReload(t *testing.T) {
+	clock.Run(t, testPendingNoticeCommitsAfterNotifierReload)
+}
+
+func testPendingNoticeCommitsAfterNotifierReload(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	a, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-reload"})
@@ -268,6 +290,10 @@ func TestPendingNoticeCommitsAfterNotifierReload(t *testing.T) {
 // it, neither is kept and the job stays open with its notice owed; the next
 // incarnation writes the real settlement and the notice together, once.
 func TestRefusedSettlementIsToldOnResume(t *testing.T) {
+	clock.Run(t, testRefusedSettlementIsToldOnResume)
+}
+
+func testRefusedSettlementIsToldOnResume(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	a1, err := w.agents.Create(w.root, agent.CreateOptions{Session: "s-owed"})
@@ -276,16 +302,12 @@ func TestRefusedSettlementIsToldOnResume(t *testing.T) {
 	}
 	w.refuse.Store(true)
 	id := finished(t, w, a1.Agent().Ref(), "out\n")
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	if !eventually(5*time.Second, func() bool {
 		w.reg.mu.Lock()
-		owed := w.reg.jobs[id].noticeOwed
-		w.reg.mu.Unlock()
-		if owed {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("the refused notice is not owed")
-		}
+		defer w.reg.mu.Unlock()
+		return w.reg.jobs[id].noticeOwed
+	}) {
+		t.Fatal("the refused notice is not owed")
 	}
 	w.refuse.Store(false)
 	if got := strings.Join(jobEvents(t, w, "s-owed"), ","); got != "registered:"+string(id) {
@@ -360,6 +382,10 @@ func TestRefusedHostExitGroupKeepsNothing(t *testing.T) {
 // kept, a job started first and finished last is still told with its output,
 // and the earlier-settled record is the one forgotten.
 func TestRetentionKeepsTheNoticeOfTheLastSettled(t *testing.T) {
+	clock.Run(t, testRetentionKeepsTheNoticeOfTheLastSettled)
+}
+
+func testRetentionKeepsTheNoticeOfTheLastSettled(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	w.reg.cfg.MaxSettledPerOwner = 1
@@ -405,6 +431,10 @@ func TestRetentionKeepsTheNoticeOfTheLastSettled(t *testing.T) {
 // its settlement and its notice must not prune the first, or its notice would
 // be lost.
 func TestRetentionSparesARecordStillPublishing(t *testing.T) {
+	clock.Run(t, testRetentionSparesARecordStillPublishing)
+}
+
+func testRetentionSparesARecordStillPublishing(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	w.reg.cfg.MaxSettledPerOwner = 1
@@ -475,16 +505,12 @@ func TestRetentionSparesARecordStillPublishing(t *testing.T) {
 	// not first, whose subscriber still reads its output.
 	<-inSub
 	third := finished(t, w, ref, "third out\n")
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	if !eventually(5*time.Second, func() bool {
 		w.reg.mu.Lock()
-		done := w.reg.jobs[third] != nil && w.reg.jobs[third].told
-		w.reg.mu.Unlock()
-		if done {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatalf("job %s was not told", third)
-		}
+		defer w.reg.mu.Unlock()
+		return w.reg.jobs[third] != nil && w.reg.jobs[third].told
+	}) {
+		t.Fatalf("job %s was not told", third)
 	}
 	waitGone(t, w, second)
 	close(release)
@@ -500,19 +526,16 @@ func TestRetentionSparesARecordStillPublishing(t *testing.T) {
 	}
 }
 
-// waitGone waits up to 5s for retention to forget job id.
+// waitGone waits up to 5s for retention to forget job id. Call it only inside
+// clock.Run.
 func waitGone(t *testing.T, w *world, id jobs.ID) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	if !eventually(5*time.Second, func() bool {
 		w.reg.mu.Lock()
-		held := w.reg.jobs[id] != nil
-		w.reg.mu.Unlock()
-		if !held {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatalf("job %s outlived a retention of one", id)
-		}
+		defer w.reg.mu.Unlock()
+		return w.reg.jobs[id] == nil
+	}) {
+		t.Fatalf("job %s outlived a retention of one", id)
 	}
 }
 
@@ -520,7 +543,9 @@ func waitGone(t *testing.T, w *world, id jobs.ID) {
 // subscribers run, and keeps it if the log refuses its notice: with one slot
 // and one retained record, overlapping publications and refusals never admit
 // a start nor hold more than the two records the caps allow.
-func TestPublishingHoldsAdmission(t *testing.T) {
+func TestPublishingHoldsAdmission(t *testing.T) { clock.Run(t, testPublishingHoldsAdmission) }
+
+func testPublishingHoldsAdmission(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	w.reg.cfg.MaxSettledPerOwner = 1
@@ -580,16 +605,17 @@ func TestPublishingHoldsAdmission(t *testing.T) {
 	told <- struct{}{}
 	waitAdmits := func() jobs.ID {
 		t.Helper()
-		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-			id, err := w.reg.Start(ctx, jobs.Spec{Kind: "shell", Owner: ref,
+		var id jobs.ID
+		var err error
+		eventually(5*time.Second, func() bool {
+			id, err = w.reg.Start(ctx, jobs.Spec{Kind: "shell", Owner: ref,
 				Run: func(context.Context, jobs.Handle) jobs.Outcome { return jobs.Outcome{Status: jobs.StatusCompleted} }})
-			if err == nil {
-				return id
-			}
-			if !errors.Is(err, jobs.ErrCapacity) || time.Now().After(end) {
-				t.Fatalf("a start once the settled job was told: %v", err)
-			}
+			return err == nil || !errors.Is(err, jobs.ErrCapacity)
+		})
+		if err != nil {
+			t.Fatalf("a start once the settled job was told: %v", err)
 		}
+		return id
 	}
 	// The next job's publication overlaps a refused log: it is owed, so it
 	// keeps the slot, and the told record of ok is the one retained.
@@ -613,6 +639,10 @@ func TestPublishingHoldsAdmission(t *testing.T) {
 // but hold admission slots, so repeated refusals cannot grow the backlog past
 // MaxConcurrentJobsPerOwner; the resume that tells them frees the slots.
 func TestOwedNoticesAreBoundedByAdmission(t *testing.T) {
+	clock.Run(t, testOwedNoticesAreBoundedByAdmission)
+}
+
+func testOwedNoticesAreBoundedByAdmission(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	w.reg.cfg.MaxSettledPerOwner = 1
@@ -653,15 +683,19 @@ func TestOwedNoticesAreBoundedByAdmission(t *testing.T) {
 	// filling the slots holds 2 + 1 records, within the caps' bound of 3.
 	ref2 := a2.Agent().Ref()
 	var ids []jobs.ID
-	for end := time.Now().Add(5 * time.Second); len(ids) < 2; time.Sleep(time.Millisecond) {
-		id, err := w.reg.Start(ctx, block(ref2))
-		if err == nil {
+	var startErr error
+	eventually(5*time.Second, func() bool {
+		for len(ids) < 2 {
+			id, err := w.reg.Start(ctx, block(ref2))
+			if startErr = err; err != nil {
+				return !errors.Is(err, jobs.ErrCapacity)
+			}
 			ids = append(ids, id)
-			continue
 		}
-		if !errors.Is(err, jobs.ErrCapacity) || time.Now().After(end) {
-			t.Fatalf("start %d after the resume told the backlog: %v", len(ids)+1, err)
-		}
+		return true
+	})
+	if len(ids) < 2 {
+		t.Fatalf("start %d after the resume told the backlog: %v", len(ids)+1, startErr)
 	}
 	t.Cleanup(func() {
 		for _, id := range ids {
@@ -679,19 +713,16 @@ func TestOwedNoticesAreBoundedByAdmission(t *testing.T) {
 	}
 }
 
-// waitOwed waits up to 5s for job id's refused notice to be owed.
+// waitOwed waits up to 5s for job id's refused notice to be owed. Call it only
+// inside clock.Run.
 func waitOwed(t *testing.T, w *world, id jobs.ID) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	if !eventually(5*time.Second, func() bool {
 		w.reg.mu.Lock()
-		owed := w.reg.jobs[id] != nil && w.reg.jobs[id].noticeOwed
-		w.reg.mu.Unlock()
-		if owed {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatalf("the refused notice of %s is not owed", id)
-		}
+		defer w.reg.mu.Unlock()
+		return w.reg.jobs[id] != nil && w.reg.jobs[id].noticeOwed
+	}) {
+		t.Fatalf("the refused notice of %s is not owed", id)
 	}
 }
 
@@ -701,7 +732,9 @@ func waitOwed(t *testing.T, w *world, id jobs.ID) {
 // delivery never wakes.
 //
 //dsh:test DH-T-JOBS-8
-func TestWakeBudget(t *testing.T) {
+func TestWakeBudget(t *testing.T) { clock.Run(t, testWakeBudget) }
+
+func testWakeBudget(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t, memstore.New(), nil)
 	clock := newFakeClock()

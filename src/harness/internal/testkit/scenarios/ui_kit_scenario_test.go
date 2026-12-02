@@ -3,13 +3,13 @@
 package scenarios
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -86,7 +86,7 @@ func keyTo(t *testing.T, drive *chromium, what, key, want string) {
 // any tab of either window.
 func noPageFaults(t *testing.T, drive *chromium) {
 	t.Helper()
-	for i, b := range append(append([]*browser.Browser(nil), drive.tabs...), drive.private) {
+	for i, b := range append(append([]*scenario.Browser(nil), drive.tabs...), drive.private) {
 		if b == nil {
 			continue
 		}
@@ -206,12 +206,12 @@ const galleryKitBlocked = `(() => {
 // the normal window's active tab) do not reach.
 type page2 struct {
 	t *testing.T
-	b *browser.Browser
+	b *scenario.Browser
 }
 
 func (p page2) eval(expr string, out any) {
 	p.t.Helper()
-	raw, err := browser.Eval[json.RawMessage](p.b, expr)
+	raw, err := scenario.Eval[json.RawMessage](p.b, expr)
 	if err == nil {
 		err = json.Unmarshal(raw, out)
 	}
@@ -230,15 +230,14 @@ func (p page2) press(key string) {
 func (p page2) await(within time.Duration, what, cond string) {
 	p.t.Helper()
 	var last error
-	for end := time.Now().Add(within); ; time.Sleep(50 * time.Millisecond) {
-		ok, err := browser.Eval[bool](p.b, "!!("+cond+")")
-		if err == nil && ok {
-			return
-		}
+	ctx, cancel := context.WithTimeout(p.t.Context(), within)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool {
+		ok, err := scenario.Eval[bool](p.b, "!!("+cond+")")
 		last = err
-		if time.Now().After(end) {
-			p.t.Fatalf("second profile: %s: %s did not hold within %s (last error: %v)", what, cond, within, last)
-		}
+		return err == nil && ok
+	}) != nil {
+		p.t.Fatalf("second profile: %s: %s did not hold within %s (last error: %v)", what, cond, within, last)
 	}
 }
 
@@ -346,7 +345,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 	t.Logf("evidence: the gallery shows %d overlay openers: %s", len(openers), strings.Join(openers, ", "))
 	for _, opener := range openers {
 		focusOn(t, drive, opener)
-		drive.press(t, browser.KeyEnter)
+		drive.press(t, keyEnter)
 		// Settled too: htmx focuses the swap's [autofocus] as it settles, after the
 		// dialog is already modal.
 		drive.awaitTrue(t, 5*time.Second, opener+" open", `document.querySelector('#dialogs dialog')?.matches(':modal') && !document.querySelector('.htmx-added, .htmx-settling, .htmx-swapping')`)
@@ -484,11 +483,10 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 	var choice string
 	drive.eval(t, `document.getElementById('gallery-pick-o1').value`, &choice)
 	from = len(b.Evidence().Requests)
-	drive.press(t, browser.KeyEnter)
-	deadline := time.Now().Add(10 * time.Second)
-	for !requested(b, from, "choice="+choice) && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-	}
+	drive.press(t, keyEnter)
+	chosen, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	_ = scenario.Poll(chosen, func() bool { return requested(b, from, "choice="+choice) })
+	cancel()
 	if !requested(b, from, "choice="+choice) {
 		t.Errorf("Enter on the active option requested no choice=%s; requests: %s", choice, requestLog(b, from))
 	}
@@ -515,7 +513,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 	p.await(10*time.Second, "k-menu is blocked", `window.dshBlocked.includes('k-menu') && !customElements.get('k-menu')`)
 
 	p.focus("gallery-menu-open")
-	p.press(browser.KeyEnter)
+	p.press(keyEnter)
 	p.await(5*time.Second, "Enter opens the menu", `document.getElementById('gallery-menu').matches(':popover-open')`)
 	for _, want := range []string{"gallery-menu-link", "gallery-menu-do", "gallery-menu-blocked"} {
 		p.press(keyTab)
@@ -526,7 +524,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 
 	opener := openers[len(openers)-1]
 	p.focus(opener)
-	p.press(browser.KeyEnter)
+	p.press(keyEnter)
 	p.await(5*time.Second, opener+" opens", `document.querySelector('#dialogs dialog')?.open && !document.querySelector('.htmx-request, .htmx-added, .htmx-settling, .htmx-swapping')`)
 	p.await(10*time.Second, "k-dialog is blocked", `window.dshBlocked.includes('k-dialog') && !customElements.get('k-dialog') && !document.querySelector('#dialogs dialog').matches(':modal')`)
 	var ids []string
@@ -545,7 +543,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 		t.Fatalf("second profile: %s: the dialog has no Close button", opener)
 	}
 	p.focus(closer)
-	p.press(browser.KeyEnter)
+	p.press(keyEnter)
 	p.await(5*time.Second, "the Close button closes the dialog", `!document.querySelector('#dialogs dialog[open]')`)
 
 	noPageFaults(t, drive)
@@ -567,7 +565,7 @@ func TestDialogTrapsAndReturnsFocus(t *testing.T) {
 const uikit1Summary = "partial, open: nested layers, k-submit composition, k-copy, a11y tree, narrowed list, blocked-kit dialog"
 
 // requested reports whether b requested a URL containing part since from.
-func requested(b *browser.Browser, from int, part string) bool {
+func requested(b *scenario.Browser, from int, part string) bool {
 	for _, r := range b.Evidence().Requests[from:] {
 		if strings.Contains(r.URL, part) {
 			return true
@@ -577,7 +575,7 @@ func requested(b *browser.Browser, from int, part string) bool {
 }
 
 // requestLog lists b's requests since from, for a failure message.
-func requestLog(b *browser.Browser, from int) string {
+func requestLog(b *scenario.Browser, from int) string {
 	var s strings.Builder
 	for _, r := range b.Evidence().Requests[from:] {
 		fmt.Fprintf(&s, "\n  %s %s %d", r.Method, r.URL, r.Status)
@@ -746,7 +744,7 @@ func TestDarkAppearanceApplied(t *testing.T) {
 	drive, origin, host := startGallery(t)
 
 	// load navigates b to url with galleryFrames already installed on b.
-	load := func(b *browser.Browser, what, url string) {
+	load := func(b *scenario.Browser, what, url string) {
 		t.Helper()
 		from := len(b.Evidence().Requests)
 		if err := b.Navigate(url); err != nil {
@@ -756,7 +754,7 @@ func TestDarkAppearanceApplied(t *testing.T) {
 			t.Fatalf("%s: %d loading %s", what, s, url)
 		}
 	}
-	watch := func(b *browser.Browser, what string) {
+	watch := func(b *scenario.Browser, what string) {
 		t.Helper()
 		if err := b.BeforeEachDocument(galleryFrames); err != nil {
 			t.Fatalf("%s: installing the frame sampler: %v", what, err)
@@ -954,7 +952,7 @@ func TestDarkAppearanceApplied(t *testing.T) {
 	dark(second, "second profile")
 	noClientStore(second, "second profile")
 
-	for i, tb := range append(append([]*browser.Browser(nil), drive.tabs...), drive.private) {
+	for i, tb := range append(append([]*scenario.Browser(nil), drive.tabs...), drive.private) {
 		for _, r := range tb.Evidence().Requests {
 			if r.URL != origin && !strings.HasPrefix(r.URL, origin+"/") && !strings.HasPrefix(r.URL, "data:") && !strings.HasPrefix(r.URL, "blob:") {
 				t.Errorf("page %d requested %s %s, off the origin %s", i+1, r.Method, r.URL, origin)

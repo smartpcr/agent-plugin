@@ -166,7 +166,9 @@ func s74StandIn(role string) int {
 		if from != nil {
 			_, _ = from.ReadBytes('\n')
 		} else {
-			time.Sleep(time.Hour)
+			// Hang, as the stand-in's "hang" mode does, until the host kills
+			// this process; the hour only bounds an orphan.
+			<-time.NewTimer(time.Hour).C
 		}
 	}
 	if srv != nil {

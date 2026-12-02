@@ -1108,7 +1108,12 @@ func (b *gtwBoot) startAll(web, headless string) error {
 			if time.Now().After(deadline) {
 				return fmt.Errorf("process %s published no control at %s.addr within %s; stderr:\n%s", n, base, gtwStartBound, p.stderr.String())
 			}
-			time.Sleep(50 * time.Millisecond)
+			pause := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-p.proc.Exited():
+			case <-pause.C:
+			}
+			pause.Stop()
 		}
 	}
 	return nil
@@ -1157,6 +1162,8 @@ func (b *gtwBoot) inspect(name string) (map[string]gtwProbeState, error) {
 // until polls cond every 25 ms until it holds or within passes.
 func (b *gtwBoot) until(what string, within time.Duration, cond func() (string, bool, error)) error {
 	deadline := time.Now().Add(within)
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		last, ok, err := cond()
 		if err != nil {
@@ -1168,7 +1175,7 @@ func (b *gtwBoot) until(what string, within time.Duration, cond func() (string, 
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s not within %s: last %s", what, within, last)
 		}
-		time.Sleep(25 * time.Millisecond)
+		<-tick.C
 	}
 }
 
@@ -1250,8 +1257,9 @@ func (b *gtwBoot) bReportsWithin() error {
 }
 
 func (b *gtwBoot) cUnchanged() error {
-	// C has had at least as long as B to reload; it must not have.
-	time.Sleep(500 * time.Millisecond)
+	// C has had at least as long as B to reload; hold a further 500 ms window
+	// in which it must not.
+	<-time.NewTimer(500 * time.Millisecond).C
 	s, err := b.inspect("c")
 	if err != nil {
 		return err

@@ -80,6 +80,7 @@ func hccTesthookDsh() (string, error) {
 type hccApp struct {
 	calls   atomic.Int32
 	stopped chan struct{}
+	again   chan struct{} // closed by a second, unexpected Stop
 	once    sync.Once
 	reason  atomic.Value
 	status  atomic.Int32
@@ -88,7 +89,9 @@ type hccApp struct {
 func (a *hccApp) Ready() <-chan struct{}    { return nil }
 func (a *hccApp) Stopping() <-chan struct{} { return a.stopped }
 func (a *hccApp) Stop(r launch.Reason, status int) {
-	a.calls.Add(1)
+	if a.calls.Add(1) == 2 {
+		close(a.again)
+	}
 	a.reason.Store(r)
 	a.status.Store(int32(status))
 	a.once.Do(func() { close(a.stopped) })
@@ -137,7 +140,7 @@ func (s *hccState) diagGoWithTempPath() error {
 	}
 	s.stderr = &bytes.Buffer{}
 	s.path = diag.New(diag.Config{Reports: s.reportsDir, Stderr: s.stderr})
-	s.app = &hccApp{stopped: make(chan struct{})}
+	s.app = &hccApp{stopped: make(chan struct{}), again: make(chan struct{})}
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
@@ -170,8 +173,13 @@ func (s *hccState) goroutinePanics(kind string) error {
 	case <-time.After(30 * time.Second):
 		return errors.New("diag.Go did not call the fatal stop within 30s")
 	}
-	// Let a second, unexpected stop show up before counting.
-	time.Sleep(100 * time.Millisecond)
+	// Hold a 100 ms window for a second, unexpected stop before counting.
+	window := time.NewTimer(100 * time.Millisecond)
+	defer window.Stop()
+	select {
+	case <-s.app.again:
+	case <-window.C:
+	}
 	return nil
 }
 
