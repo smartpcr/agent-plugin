@@ -56,6 +56,9 @@ type PersistentConfig struct {
 	Description string        `json:"description,omitempty"`
 	// Grace is how long an interrupted command has to reach the prompt (3s).
 	Grace time.Duration `json:"grace,omitempty"`
+	// OpenTimeout bounds starting a call's shell (30s); it is not part of the
+	// command's timeout.
+	OpenTimeout time.Duration `json:"openTimeout,omitempty"`
 	// RunDir is where command files are delivered; empty is dsh/run under the
 	// user cache directory. It must be readable inside the sandbox, so it is
 	// never under /tmp or $XDG_RUNTIME_DIR, which confined modes replace.
@@ -75,6 +78,9 @@ func (c PersistentConfig) withDefaults() PersistentConfig {
 	}
 	if c.Grace <= 0 {
 		c.Grace = 3 * time.Second
+	}
+	if c.OpenTimeout <= 0 {
+		c.OpenTimeout = 30 * time.Second
 	}
 	return c
 }
@@ -222,10 +228,11 @@ func (p *Persistent) plan(ctx context.Context, _ terminal.StartRequest, argv []s
 // Declaration is the model-facing tool.
 func (p *Persistent) Declaration() *htools.Declaration {
 	return htools.Define(htools.Spec[PersistentIn, PersistentResult]{
-		Name:            p.cfg.Backend,
-		Description:     p.description(),
-		Run:             p.Run,
-		Timeout:         p.cfg.MaxTimeout + 2*p.cfg.Grace + 5*time.Second,
+		Name:        p.cfg.Backend,
+		Description: p.description(),
+		Run:         p.Run,
+		// queue wait + command (MaxTimeout), shell open, interrupt and probe.
+		Timeout:         p.cfg.MaxTimeout + p.cfg.OpenTimeout + 2*p.cfg.Grace + 5*time.Second,
 		Grace:           min(2*p.cfg.Grace+2*time.Second, htools.MaxGrace),
 		BoundsOwnOutput: true,
 		Effects:         []htools.Effect{htools.EffectFiles, htools.EffectProcess, htools.EffectNetwork},
@@ -239,7 +246,7 @@ func (p *Persistent) description() string {
 	}
 	return fmt.Sprintf("Run a %s command in your persistent shell, under the session's sandbox policy. The shell starts in the session's working directory on your first call;"+
 		" the directory, variables and functions carry to your next calls, which run one at a time in order. restart starts a fresh shell first."+
-		" timeoutMs: default %d, at most %d; a command past it is interrupted, and the result says whether the shell was kept or reset."+
+		" timeoutMs: default %d, at most %d; it counts from the call's arrival, including waiting for your earlier calls; a command past it is interrupted, and the result says whether the shell was kept or reset."+
 		" The result is JSON: outcome, exitCode, cwd, output (its tail when cut), shellState.", p.cfg.Backend, p.cfg.Timeout.Milliseconds(), p.cfg.MaxTimeout.Milliseconds())
 }
 
@@ -259,22 +266,41 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 	if budget <= 0 {
 		budget = p.cfg.Timeout
 	}
-	done, life, err := p.enqueue(ctx, owner)
+	// The budget runs from the call's arrival, so waiting behind the owner's
+	// earlier calls counts against it: the call ends within the tool's
+	// declared Timeout as timed-out, not cut by the pipeline as cancelled.
+	// Opening the shell does not count; it has its own bound (OpenTimeout),
+	// which the declared Timeout includes.
+	start := time.Now()
+	res := PersistentResult{Shell: p.cfg.Backend, Command: in.Command, ExitCode: -1, ShellState: ShellKept, TimeoutMs: budget.Milliseconds()}
+	qctx, qcancel := context.WithDeadlineCause(ctx, start.Add(budget), errBudget)
+	done, life, err := p.enqueue(qctx, owner)
+	qcancel()
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, errBudget) {
+			return p.queuedOut(owner, budget, start, res), nil
+		}
 		return PersistentResult{}, err
 	}
 	defer done()
+	remaining := budget - time.Since(start)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(life, func() { cancel(context.Cause(life)) })()
-	start := time.Now()
-	res := PersistentResult{Shell: p.cfg.Backend, Command: in.Command, ExitCode: -1, ShellState: ShellKept, TimeoutMs: budget.Milliseconds()}
+	if remaining <= 0 {
+		return p.queuedOut(owner, budget, start, res), nil
+	}
 	if in.Restart {
 		if err := p.reset(ctx, owner); err != nil {
 			return PersistentResult{}, err
 		}
 	}
-	id, started, err := p.shell(ctx, owner, run)
+	octx, ocancel := context.WithTimeoutCause(ctx, p.cfg.OpenTimeout, errOpenTimeout)
+	id, started, err := p.shell(octx, owner, run)
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(octx), errOpenTimeout) {
+		err = herr.Wrap(terminal.ReasonSetupFailed, err, fmt.Sprintf("the shell did not start within %s", p.cfg.OpenTimeout))
+	}
+	ocancel()
 	if err != nil {
 		return PersistentResult{}, err
 	}
@@ -297,7 +323,7 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 	out, err := p.deps.Terminals.Send(ctx, owner, id, terminal.SendRequest{
 		Input:   []byte(shellpty.RunLine(p.dialect, nonce)),
 		Until:   until,
-		Timeout: budget,
+		Timeout: remaining,
 		From:    from,
 		// Only the end line settles a command; a prompt, a read or silence do not.
 		UntilOnly: true,
@@ -323,6 +349,33 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 	p.parse(out, nonce, secrets, &res)
 	res.DurationMs = time.Since(start).Milliseconds()
 	return res, nil
+}
+
+var (
+	// errBudget is the cause when a call's budget ends while it is queued.
+	errBudget = errors.New("the call's timeout passed while it waited for the owner's earlier calls")
+	// errOpenTimeout is the cause when the shell does not open in OpenTimeout.
+	errOpenTimeout = errors.New("the shell did not open in time")
+)
+
+// queuedOut is the timed-out result of a call whose budget ended while it
+// waited behind the owner's earlier calls: the command did not run. The shell
+// is kept when the owner has one open, else the next call starts one.
+func (p *Persistent) queuedOut(owner terminal.Owner, budget time.Duration, start time.Time, res PersistentResult) PersistentResult {
+	p.mu.Lock()
+	open := false
+	if st := p.owners[owner]; st != nil {
+		open = st.id != "" && !st.doomed
+	}
+	p.mu.Unlock()
+	res.ShellState = ShellKept
+	if !open {
+		res.ShellState = ShellReset
+	}
+	res.Outcome, res.Stop = OutcomeTimedOut, &Stop{Reason: StopTimeout, BudgetMs: budget.Milliseconds()}
+	res.Notice = "the timeout passed while the call waited for your earlier calls; the command was not run"
+	res.DurationMs = time.Since(start).Milliseconds()
+	return res
 }
 
 // enqueue waits for the owner's earlier calls; done lets the next one run.
