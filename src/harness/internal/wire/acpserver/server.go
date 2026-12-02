@@ -213,12 +213,17 @@ func (s *Server) ListSessions(ctx context.Context, cwd, cursor string) ([]acpwir
 // ResumeSession is idempotent for an open session; a closed or stored one is
 // resumed from the store, bound again to the preset it recorded and with the
 // client's MCP servers mounted as NewSession mounts them. An open session keeps
-// the servers it has: asking for others is invalid params.
+// the servers it has: asking for others is invalid params. A session keeps the
+// cwd its header recorded (a resume ignores agent.CreateOptions.Cwd): a cwd that
+// differs from it is invalid params, and a just-resumed agent is disposed again.
 func (s *Server) ResumeSession(ctx context.Context, id, cwd string, mcp []acpwire.MCPServer) error {
 	if !filepath.IsAbs(cwd) {
 		return fmt.Errorf("%w: cwd %q is not absolute", acpwire.ErrInvalidParams, cwd)
 	}
-	if _, err := s.open(id); err == nil {
+	if r, err := s.open(id); err == nil {
+		if !sameDir(r.cwd, cwd) {
+			return cwdMismatch(id, r.cwd, cwd)
+		}
 		if len(mcp) > 0 {
 			return fmt.Errorf("%w: session %s is open; its MCP servers cannot change", acpwire.ErrInvalidParams, id)
 		}
@@ -228,8 +233,19 @@ func (s *Server) ResumeSession(ctx context.Context, id, cwd string, mcp []acpwir
 	if err != nil {
 		return err
 	}
+	if stored := h.Agent().Session().Header().Cwd; !sameDir(stored, cwd) {
+		return errors.Join(cwdMismatch(id, stored, cwd), h.Dispose(context.WithoutCancel(ctx)))
+	}
 	s.file(id, cwd, h)
 	return nil
+}
+
+func sameDir(stored, cwd string) bool {
+	return stored != "" && filepath.Clean(stored) == filepath.Clean(cwd)
+}
+
+func cwdMismatch(id, stored, cwd string) error {
+	return fmt.Errorf("%w: session %s works in %q, not %q", acpwire.ErrInvalidParams, id, stored, cwd)
 }
 
 // Prompt queues text as the session's next turn and settles at quiescence: the
