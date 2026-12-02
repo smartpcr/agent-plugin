@@ -39,6 +39,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
 
@@ -478,15 +479,16 @@ func (r *laneRun) send(t *testing.T, text string) {
 // waitFor polls the boolean expression expr until it holds.
 func (r *laneRun) waitFor(t *testing.T, what, expr string) {
 	t.Helper()
-	deadline := time.Now().Add(laneWait)
+	// The bound is laneWait plus the 100 ms interval the loop once slept.
+	ctx, cancel := context.WithTimeout(t.Context(), laneWait+100*time.Millisecond)
+	defer cancel()
 	var last error
-	for time.Now().Before(deadline) {
+	if scenario.Poll(ctx, func() bool {
 		ok, err := browser.Eval[bool](r.b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
-		if err == nil && ok {
-			return
-		}
 		last = err
-		time.Sleep(100 * time.Millisecond)
+		return err == nil && ok
+	}) == nil {
+		return
 	}
 	t.Fatalf("waited %v for %s (%v); transcript: %q", laneWait, what, last, r.transcript(t))
 }
@@ -585,12 +587,11 @@ func TestLaneNetworkCut(t *testing.T) {
 	if n := r.proxy.Cut(); n == 0 {
 		t.Fatal("no live stream was open to cut")
 	}
-	deadline := time.Now().Add(laneWait)
-	for r.proxy.Held() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the page tried no reconnect within %v of the cut", laneWait)
-		}
-		time.Sleep(50 * time.Millisecond)
+	// The bound is laneWait plus the 50 ms interval the loop once slept.
+	reconnect, cancel := context.WithTimeout(t.Context(), laneWait+50*time.Millisecond)
+	defer cancel()
+	if err := scenario.Poll(reconnect, func() bool { return r.proxy.Held() != 0 }); err != nil {
+		t.Fatalf("the page tried no reconnect within %v of the cut", laneWait)
 	}
 	if err := r.b.Click(pending); err != nil {
 		t.Fatalf("allow once: %v", err)
@@ -733,7 +734,16 @@ func TestLaneHostileOutputIsInert(t *testing.T) {
 	r.waitFor(t, "the live answer to be inert", laneInert)
 	r.reloadEquals(t, r.transcript(t))
 	r.waitFor(t, "the reloaded answer to be inert", laneInert)
-	time.Sleep(time.Second) // a load trigger or a broken image would have fired by now
+	// A load trigger or a broken image fires within a second: watch the whole
+	// second for the answer coming alive, then check it once more.
+	window, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if scenario.Poll(window, func() bool {
+		ok, err := browser.Eval[bool](r.b, laneInert)
+		return err == nil && !ok
+	}) == nil {
+		t.Error("the hostile answer came alive within a second of the reload")
+	}
 	if ok, err := browser.Eval[bool](r.b, laneInert); err != nil || !ok {
 		t.Errorf("the hostile answer came alive (%v)", err)
 	}
