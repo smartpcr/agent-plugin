@@ -15,7 +15,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
-	spilllocal "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint"
@@ -24,18 +23,26 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh"
 	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
-// TestRestrictedTokenShellCallsTools (DH-D-SANDBOX-7, M4-C-19): the pwsh tool
-// under the production restricted token (sandbox.local loaded with the home
-// database, as the host loads it), workspace-write over a scratch with the
-// network allowed, which is all a token can run, runs the real `dsh tool call`
-// and reaches the real tool endpoint: its directory is granted through the
-// journal for the identifier the start's token carries. The Windows half of
-// DH-E-SANDBOX-5.
-func TestRestrictedTokenShellCallsTools(t *testing.T) {
+type confinedIn struct{}
+
+type confinedOut struct {
+	Exit                    int
+	Stdout, Stderr, Backend string
+}
+
+// TestRestrictedTokenCallsTools (DH-D-SANDBOX-7, M4-C-19): a tool that hosts
+// scripts starts the real `dsh tool call` under the production restricted token
+// (sandbox.local loaded with the home database, as the host loads it),
+// workspace-write over a scratch with the network allowed, which is all a token
+// can run, and it reaches the real tool endpoint: its directory is granted
+// through the journal for the identifier the start's token carries. The
+// Windows half of DH-E-SANDBOX-5. A .NET shell (pwsh) cannot start under the
+// token (winacl.RestrictedToken), so the program is started directly.
+func TestRestrictedTokenCallsTools(t *testing.T) {
 	dsh := dshbin.Path(t)
 	l := home.New(t.TempDir())
 	if err := home.Ensure(l); err != nil {
@@ -89,23 +96,6 @@ func TestRestrictedTokenShellCallsTools(t *testing.T) {
 		t.Fatalf("the restricted token is required on the Windows lane: %+v", st)
 	}
 
-	h := shellexec.LocalHost(os.Environ())
-	p, err := pwsh.Find("", false, h)
-	if err != nil {
-		t.Fatalf("pwsh is required on the Windows lane: %v", err)
-	}
-	sp, err := spilllocal.New(l, spilllocal.DefaultConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := pwsh.New(pwsh.Config{Path: p.Path, Timeout: 60 * time.Second}, h, shellexec.Options{Sandbox: sb, Env: builder(), Spill: sp})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := shellexec.NewRegistry()
-	if _, err := reg.Register(e); err != nil {
-		t.Fatal(err)
-	}
 	scratch, err := winacl.System{}.Canonical(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -115,18 +105,45 @@ func TestRestrictedTokenShellCallsTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// confined hosts scripts as the shell tools do: it mints the call's script
+	// environment, admits the endpoint's directory into the policy and starts
+	// the real `dsh tool call` under the production sandbox.
+	resolver := &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Scratch: scratch, Network: true}
+	confined := htools.Define(htools.Spec[confinedIn, confinedOut]{Name: "confined", Description: "Calls a tool from a confined program.",
+		HostsScripts: htools.HostsCall,
+		Run: func(ctx context.Context, _ confinedIn, run htools.Run) (confinedOut, error) {
+			env, err := run.ScriptEnv()
+			if err != nil {
+				return confinedOut{}, err
+			}
+			p, err := resolver.Resolve(ctx, sandbox.Request{})
+			if err == nil {
+				p, err = p.WithEndpoint(run.ScriptDir())
+			}
+			if err != nil {
+				return confinedOut{}, err
+			}
+			argv := []string{dsh, "tool", "call", "read_file", "--arg", "path=" + file}
+			launch, err := sb.Prepare(ctx, p, argv)
+			if err != nil {
+				return confinedOut{}, err
+			}
+			res, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Launch: launch,
+				Env: append(subprocess.Env{"SystemRoot=" + os.Getenv("SystemRoot")}, env...)}, subprocess.RunOptions{Timeout: time.Minute})
+			if err != nil {
+				return confinedOut{}, err
+			}
+			return confinedOut{Exit: res.ExitCode, Stdout: string(res.Stdout.Bytes), Stderr: string(res.Stderr.Bytes), Backend: string(res.Confinement.Backend)}, nil
+		}})
+
 	var dir string
-	r := newRigAt(t, l, reg, sandbox.WorkspaceWrite, func(root *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
-		deps.Resolver = &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Scratch: scratch, Network: true}
-		if _, err := shelltools.Mount(root, svc, deps, shelltools.OneShotConfig{}); err != nil {
-			return err
-		}
+	r := newRigAt(t, l, shellexec.NewRegistry(), sandbox.WorkspaceWrite, func(root *cordis.Context, svc htools.Service, _ shelltools.Deps) error {
 		read := htools.Define(htools.Spec[fileIn, fileOut]{Name: "read_file", Description: "Reads a file.",
 			Run: func(_ context.Context, in fileIn, _ htools.Run) (fileOut, error) {
 				b, err := os.ReadFile(in.Path)
 				return fileOut{Text: string(b)}, err
 			}})
-		if _, err := svc.RegisterSet(root, []*htools.Declaration{read}); err != nil {
+		if _, err := svc.RegisterSet(root, []*htools.Declaration{read, confined}); err != nil {
 			return err
 		}
 		ep, err := endpoint.New(svc, endpoint.Config{})
@@ -138,22 +155,20 @@ func TestRestrictedTokenShellCallsTools(t *testing.T) {
 		if _, err := svc.SetScriptHost(root, endpoint.Name, ep); err != nil {
 			return err
 		}
-		_, err = svc.AllowScriptCalls(root, shelltools.PwshName)
+		_, err = svc.AllowScriptCalls(root, "confined")
 		return err
 	})
 
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	cmd := "& " + q(dsh) + " tool call read_file --arg " + q("path="+file) + "; exit $LASTEXITCODE"
-	got, _ := r.run(shelltools.PwshName, map[string]any{"command": cmd})
-	out, ok := got.Value.(shelltools.Result)
+	got, _ := r.run("confined", map[string]any{})
+	out, ok := got.Value.(confinedOut)
 	if got.IsError || !ok {
 		t.Fatalf("confined call: %+v", got)
 	}
-	if out.ExitCode != 0 || !strings.Contains(out.Stdout.Tail, "restricted endpoint contents") {
-		t.Fatalf("confined call: exit %d, stdout %q, stderr %q; want the tool's result", out.ExitCode, out.Stdout.Tail, out.Stderr.Tail)
+	if out.Exit != 0 || !strings.Contains(out.Stdout, "restricted endpoint contents") {
+		t.Fatalf("confined call: exit %d, stdout %q, stderr %q; want the tool's result", out.Exit, out.Stdout, out.Stderr)
 	}
-	if c := out.Confinement; c.Backend != string(sandbox.BackendRestrictedToken) {
-		t.Errorf("Confinement = %+v; want the restricted token", c)
+	if out.Backend != string(sandbox.BackendRestrictedToken) {
+		t.Errorf("backend = %q; want the restricted token", out.Backend)
 	}
 	ep, err := winacl.System{}.Canonical(dir)
 	if err != nil {

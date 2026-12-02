@@ -4,9 +4,11 @@ package local
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -75,11 +77,18 @@ func (b *restrictedBackend) Prefix(Host, sandbox.Policy, string) ([]string, erro
 // (sandbox/consent-denied) and no access list is changed. The tool endpoint's
 // directory is the harness's own too: it is granted without asking, with
 // winacl.Connect rights (connect to the socket, nothing else), so a confined
-// script can call tools back.
-func (b *restrictedBackend) Token(ctx context.Context, _ Host, p sandbox.Policy, _ string) (uintptr, func(), error) {
+// script can call tools back. The home's secrets/ and run/ are sealed first
+// (winacl.SealHome): the start can neither read the store nor connect to a
+// socket there.
+func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy, _ string) (uintptr, func(), error) {
 	if !p.Network() {
 		return 0, nil, herr.New(sandbox.CodeNetworkUnenforceable,
 			"the policy denies the network, which a Windows restricted token cannot enforce; it was not started")
+	}
+	if h.Home != "" {
+		if err := winacl.SealHome(filepath.Join(h.Home, home.SecretsDir), filepath.Join(h.Home, home.RunDir)); err != nil {
+			return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "seal the harness home")
+		}
 	}
 	roots := p.WriteRoots()
 	b.mu.Lock()

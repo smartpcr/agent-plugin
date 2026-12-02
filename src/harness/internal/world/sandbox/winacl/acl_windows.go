@@ -3,6 +3,7 @@
 package winacl
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -122,6 +123,42 @@ func (System) Descriptor(path string) (string, error) {
 		}
 	}
 	return s, nil
+}
+
+// sealLabel is a Medium mandatory label, inherited by everything below, that
+// forbids a lower integrity level both writing and reading.
+const sealLabel = "S:(ML;OICI;NWNR;;;ME)"
+
+// SealHome gives each of dirs that exists sealLabel (DH-D-SANDBOX-7): a Low
+// token can then neither read what is in it nor connect to a socket in it.
+// The harness created these directories and nobody below Medium may use them,
+// so the label is kept and not journalled; a directory that already carries
+// it is left alone.
+func SealHome(dirs ...string) error {
+	sd, err := windows.SecurityDescriptorFromString(sealLabel)
+	if err != nil {
+		return err
+	}
+	sacl, _, err := sd.SACL()
+	if err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		cur, err := windows.GetNamedSecurityInfo(d, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read the label of %s: %w", d, err)
+		}
+		if strings.Contains(cur.String(), sealLabel[2:]) {
+			continue
+		}
+		if err := windows.SetNamedSecurityInfo(d, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
+			return fmt.Errorf("label %s against reading from below: %w", d, err)
+		}
+	}
+	return nil
 }
 
 // Grant adds, in one call, an inheritable allow of read, write and execute for
@@ -281,10 +318,12 @@ const (
 // logon session (a write needs both the user and one of these to be allowed),
 // and Low integrity. The caller closes it.
 //
-// Everyone is a restricting SID too: .NET (pwsh, powershell) fails its
-// start-up (BCrypt) without it. It widens nothing a Low token could write: an
-// object without a label is Medium and refuses a Low writer, so Everyone only
-// reaches objects that both grant Everyone write and carry a Low label.
+// Nothing broader is a restricting SID. In particular Everyone is not, though
+// .NET (pwsh, powershell) cannot start without it: bcrypt.dll opens the
+// kernel's random-number device (\Device\CNG) for writing, which grants write
+// only to Everyone and to app containers (whose SIDs cannot restrict a token).
+// As a restricting SID Everyone would let the start write any Low-labelled
+// object that grants Everyone write, outside every granted root.
 func RestrictedToken(sids []string) (windows.Token, error) {
 	var cur windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(),
@@ -300,11 +339,6 @@ func RestrictedToken(sids []string) (windows.Token, error) {
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
 	}
-	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
-	if err != nil {
-		return 0, err
-	}
-	restrict = append(restrict, windows.SIDAndAttributes{Sid: everyone})
 	groups, err := cur.GetTokenGroups()
 	if err != nil {
 		return 0, err

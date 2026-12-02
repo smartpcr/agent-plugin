@@ -93,8 +93,18 @@ func reexec(args []string) int {
 		}
 		return 0
 	}
+	if len(args) == 2 && args[0] == readRole {
+		if _, err := os.ReadFile(args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, "read:", err)
+			return 1
+		}
+		return 0
+	}
 	return 3
 }
+
+// readRole reads a file: it exits 0 when it could and 1 when it could not.
+const readRole = "read"
 
 // fake is a backend whose probe reports a fixed result.
 type fake struct {

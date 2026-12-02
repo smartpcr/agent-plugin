@@ -53,13 +53,37 @@ func TestRestrictedTokenWritesOnlyGrantedRoots(t *testing.T) {
 		return err
 	}
 	inside, beside := filepath.Join(root, "in.txt"), filepath.Join(other, "out.txt")
+	// A directory nobody granted that a Low writer in Everyone may write: only
+	// the token's restricting SIDs keep the start out of it.
+	open := t.TempDir()
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;WD)S:(ML;OICI;NW;;;LW)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sacl, _, err := sd.SACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(open, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, nil, nil, dacl, sacl); err != nil {
+		t.Fatal(err)
+	}
+	lowOpen := filepath.Join(open, "out.txt")
 	_ = write(inside)
 	_ = write(beside)
+	_ = write(lowOpen)
 	if _, err := os.Stat(inside); err != nil {
 		t.Errorf("the confined command could not write inside its root: %v", err)
 	}
 	if _, err := os.Stat(beside); err == nil {
 		t.Errorf("the confined command wrote outside its root: %s", beside)
+	}
+	if _, err := os.Stat(lowOpen); err == nil {
+		t.Errorf("the confined command wrote in a Low directory that grants Everyone write: %s", lowOpen)
 	}
 
 	if rep, err := j.Cleanup(bg); err != nil || len(rep.Left) != 0 || len(rep.Undone) != 1 {

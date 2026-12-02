@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
@@ -197,5 +199,137 @@ func TestRestrictedTokenConfinesForReal(t *testing.T) {
 		return g.Path == ep && g.Owner == winacl.OwnerEndpoint && g.Rights == winacl.Connect && g.State == winacl.Applied
 	}) {
 		t.Errorf("journal = %+v; want the endpoint's applied grant", rows)
+	}
+}
+
+// TestRestrictedTokenCannotReadTheHome: a start under the token can read
+// neither the home's secrets/ nor connect to a socket in its run/, which the
+// backend seals with a Medium no-read-up label (DH-D-SANDBOX-7); it still
+// reaches the tool endpoint it was admitted to, and reads beside the home.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestRestrictedTokenCannotReadTheHome(t *testing.T) {
+	ctx := context.Background()
+	chain := local.Platform()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "home.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	if err := local.UseDB(ctx, chain[0], db); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{reexecEnv + "=1"}
+	if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
+		env = append(env, subprocesstest.CoverDirEnv+"="+dir)
+	}
+	local.SetProbeEnv(t, env...)
+	// A short root: a Unix socket's path is at most 108 bytes.
+	short, err := os.MkdirTemp("", "dh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(short) })
+	root, err := winacl.System{}.Canonical(short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := filepath.Join(root, "home")
+	for _, d := range []string{home.SecretsDir, home.RunDir} {
+		if err := os.MkdirAll(filepath.Join(h, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := filepath.Join(h, home.SecretsDir, "key")
+	public := filepath.Join(h, "config.toml")
+	for _, f := range []string{secret, public} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listen := func(sock string) {
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+	}
+	control := filepath.Join(h, home.RunDir, "c.sock")
+	listen(control)
+	ep, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen(filepath.Join(ep, "t.sock"))
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tl.Close() })
+
+	s, err := local.New(ctx, local.Config{Home: h}, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	journal, err := winacl.Open(ctx, db, winacl.System{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
+	scratch, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+		Roots: []mint.Root{{Path: scratch, Source: string(sandbox.SourceScratch)}}}).WithEndpoint(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := command(t)[0]
+	for _, row := range []struct {
+		name string
+		argv []string
+		want int
+	}{
+		{"secret read", []string{exe, readRole, secret}, 1},
+		{"control socket", []string{exe, dialRole, control, tl.Addr().String()}, 10},
+		{"endpoint", []string{exe, dialRole, filepath.Join(ep, "t.sock"), tl.Addr().String()}, 11},
+		{"home outside the sealed directories", []string{exe, readRole, public}, 0},
+	} {
+		l, err := s.Prepare(ctx, policy, row.argv)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", row.name, err)
+		}
+		p, err := start(t, l, row.argv)
+		if err != nil {
+			t.Fatalf("%s: Start: %v", row.name, err)
+		}
+		_ = p.Wait()
+		if p.ExitCode() != row.want {
+			t.Errorf("%s: exit %d, want %d", row.name, p.ExitCode(), row.want)
+		}
+	}
+	for _, d := range []string{home.SecretsDir, home.RunDir} {
+		sd, err := winacl.System{}.Descriptor(filepath.Join(h, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(sd, "(ML;OICI;NWNR;;;ME)") {
+			t.Errorf("%s: descriptor %s; want the Medium no-read-up label", d, sd)
+		}
+	}
+	// The harness itself, at Medium, still reads its store.
+	if _, err := os.ReadFile(secret); err != nil {
+		t.Errorf("the harness cannot read its own secret: %v", err)
 	}
 }
