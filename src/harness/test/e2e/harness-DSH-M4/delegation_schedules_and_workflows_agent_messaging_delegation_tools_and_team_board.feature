@@ -16,9 +16,9 @@ Feature: Agent messaging, delegation tools and team board
   Scenario: Message to a child survives host restart
     Given two dsh processes run one after the other on one temporary home
     When the root messages its waiting child and the first host is killed before delivery
-    Then the child has not taken the message before the restart
-    When the second host resumes the root
-    Then the child receives the message exactly once
+    Then the original message is persisted in the child's inbox but not yet taken
+    When the second host resumes the root, whose model resends call m1 with different text
+    Then the child receives the persisted original exactly once, never the resent text
     And the child was resumed once, by the resent send_message call
 
   # proof: in-process

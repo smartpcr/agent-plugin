@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -278,6 +281,67 @@ func (r *amdCountingRT) Start(owner *cordis.Context, s subagent.Spec) (subagent.
 	return r.Runtime.Start(owner, s)
 }
 
+// amdResendText is what the root's model asks to send after the restart, by
+// the same call id as the original: the message id is derived from the call,
+// so delivery must serve the persisted original, never this text.
+const amdResendText = "RESENT AFTER RESTART -- must never reach the child"
+
+// newAMDModels is newAMSModels whose post-restart resend carries
+// amdResendText instead of the original payload.
+func newAMDModels() *amsModels {
+	m := &amsModels{kidBusy: make(chan struct{}), kidAnswer: make(chan struct{})}
+	stop := make(chan struct{})
+	send := func(text string) string {
+		return amsTool("m1", "send_message", map[string]string{"agent": "kid", "message": text})
+	}
+	wait := func(r *http.Request, ch chan struct{}) {
+		select {
+		case <-ch:
+		case <-r.Context().Done():
+		case <-time.After(time.Minute):
+		}
+	}
+	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.root++
+		n := m.root
+		m.mu.Unlock()
+		switch n {
+		case 1:
+			amsSSE(w, amsTool("c1", "subagent", map[string]any{"description": "kid", "prompt": "work on the build", "name": "kid", "provider": "kid"}), amsCalls)
+		case 2:
+			wait(r, m.kidBusy)
+			amsSSE(w, send(amsText), amsTool("c2", "testkit_sleep", map[string]any{}), amsCalls)
+		case 3:
+			amsSSE(w, send(amdResendText), amsCalls)
+		default:
+			wait(r, m.kidAnswer)
+			amsSSE(w, amsAnswer("done"))
+		}
+	}))
+	kid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.kid++
+		n := m.kid
+		m.mu.Unlock()
+		if n == 1 {
+			close(m.kidBusy)
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+			return
+		}
+		amsSSE(w, amsAnswer("kid saw it"))
+		if n == 2 {
+			close(m.kidAnswer)
+		}
+	}))
+	m.rootURL, m.kidURL = root.URL, kid.URL
+	m.close = func() { close(stop); root.Close(); kid.Close() }
+	return m
+}
+
 // amdLog is session id's records of type typ in the dsh home dir's database.
 func amdLog(ctx context.Context, dir, id, typ string) []string {
 	st := sllMust(sqlite.Open(ctx, home.New(dir).DB()))
@@ -286,7 +350,7 @@ func amdLog(ctx context.Context, dir, id, typ string) []string {
 	defer func() { _ = rd.Close(ctx) }()
 	var out []string
 	for _, r := range sllMust(rd.Read(ctx, 0, 0, store.ReadOptions{})) {
-		if r.Type == typ {
+		if typ == "" || r.Type == typ {
 			out = append(out, r.Payload)
 		}
 	}
@@ -313,6 +377,8 @@ type amdState struct {
 	models *amsModels
 	root   string
 	kid    string
+	// persisted is kid's inbox entry for the message before the restart.
+	persisted agent.InboxMessage
 
 	// unknown route
 	target  *subagenttools.Target
@@ -432,7 +498,7 @@ func (s *amdState) twoDshProcessesOnOneHome() error {
 		ctx, cancel := context.WithTimeout(amdBG, 4*time.Minute)
 		s.tb.Cleanup(cancel)
 		s.ctx = ctx
-		s.models = newAMSModels()
+		s.models = newAMDModels()
 		s.tb.Cleanup(s.models.close)
 		s.home = temphome.New(s.tb).Root()
 		temphome.Layer(s.tb, s.home, profile.Headless, amsLayer(s.models))
@@ -507,11 +573,40 @@ func (s *amdState) rootMessagesChildAndHostIsKilled() error {
 	})
 }
 
-func (s *amdState) childHasNotTakenTheMessage() error {
+// messageID is the inbox id of the root's send_message call m1.
+func (s *amdState) messageID() string {
+	return subagenttools.MessageID(tools.Run{CallID: "m1", Agent: agent.Ref{Session: session.ID(s.root)}})
+}
+
+// queued are the messages inserted into kid's inbox under the id of the
+// root's send_message call, as its log holds them.
+func (s *amdState) queued() []agent.InboxMessage {
+	var out []agent.InboxMessage
+	for _, p := range amdLog(s.ctx, s.home, s.kid, agent.SplicedType.Name()) {
+		var sp agent.Splice
+		sllMust(0, json.Unmarshal([]byte(p), &sp))
+		for _, in := range sp.Inserted {
+			if in.ID == s.messageID() {
+				out = append(out, in)
+			}
+		}
+	}
+	return out
+}
+
+func (s *amdState) originalIsPersistedNotTaken() error {
 	return s.do(func() error {
+		q := s.queued()
+		if len(q) != 1 {
+			return fmt.Errorf("kid's log holds %d inserts of message %s before the restart; want the one original", len(q), s.messageID())
+		}
+		if q[0].Source != subagent.SourceAgentMessage || q[0].By != s.root || !strings.Contains(q[0].Text, amsText) {
+			return fmt.Errorf("the persisted message is %+v; want the root's %q", q[0], amsText)
+		}
 		if n := s.admitted(); n != 0 {
 			return fmt.Errorf("kid took the message %d times before the restart; want 0", n)
 		}
+		s.persisted = q[0]
 		return nil
 	})
 }
@@ -535,6 +630,23 @@ func (s *amdState) childReceivesExactlyOnce() error {
 	return s.do(func() error {
 		if n := s.admitted(); n != 1 {
 			return fmt.Errorf("kid took the message %d times; want exactly once", n)
+		}
+		// Recovery may move the persisted entry between lists (roused from
+		// next-step into next-turn), but every insert under the id must be the
+		// message persisted before the restart, never one rebuilt from the resend.
+		q := s.queued()
+		if len(q) == 0 {
+			return fmt.Errorf("kid's log lost message %s", s.messageID())
+		}
+		for _, in := range q {
+			if !reflect.DeepEqual(in, s.persisted) {
+				return fmt.Errorf("kid's log holds %+v under %s after the restart; want the persisted original %+v", in, s.messageID(), s.persisted)
+			}
+		}
+		for _, p := range amdLog(s.ctx, s.home, s.kid, "") {
+			if strings.Contains(p, amdResendText) {
+				return fmt.Errorf("the resend's fresh payload reached kid's log: %s", p)
+			}
 		}
 		if r, k := s.models.counts(); r != 4 || k != 2 {
 			return fmt.Errorf("%d root and %d kid model requests; want 4 and 2", r, k)
@@ -632,9 +744,9 @@ func InitializeScenario_delegation_schedules_and_workflows_agent_messaging_deleg
 
 	ctx.Step(`^two dsh processes run one after the other on one temporary home$`, s.twoDshProcessesOnOneHome)
 	ctx.Step(`^the root messages its waiting child and the first host is killed before delivery$`, s.rootMessagesChildAndHostIsKilled)
-	ctx.Step(`^the child has not taken the message before the restart$`, s.childHasNotTakenTheMessage)
-	ctx.Step(`^the second host resumes the root$`, s.secondHostResumesRoot)
-	ctx.Step(`^the child receives the message exactly once$`, s.childReceivesExactlyOnce)
+	ctx.Step(`^the original message is persisted in the child's inbox but not yet taken$`, s.originalIsPersistedNotTaken)
+	ctx.Step(`^the second host resumes the root, whose model resends call m1 with different text$`, s.secondHostResumesRoot)
+	ctx.Step(`^the child receives the persisted original exactly once, never the resent text$`, s.childReceivesExactlyOnce)
 	ctx.Step(`^the child was resumed once, by the resent send_message call$`, s.childResumedOnceByTheResend)
 
 	ctx.Step(`^the subagent tool for target "([^"]+)" authorised for route "([^"]+)"$`, s.theSubagentToolForTarget)
