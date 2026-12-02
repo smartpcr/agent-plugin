@@ -60,7 +60,7 @@ func (l *log) count(typ string) int {
 	return n
 }
 
-func newService(t *testing.T) (*cordis.Context, tools.Service) {
+func newService(t *testing.T, cfg ...core.Config) (*cordis.Context, tools.Service) {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -83,7 +83,11 @@ func newService(t *testing.T) (*cordis.Context, tools.Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return root, core.NewWith(root, tab, core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{}})
+	c := core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{}}
+	if len(cfg) > 0 {
+		c.Approval = cfg[0].Approval
+	}
+	return root, core.NewWith(root, tab, c)
 }
 
 var ag = agent.Ref{Session: session.ID("bridge"), Incarnation: 1}

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +164,18 @@ func (f *Fleet) Session(name string) *conn.Session {
 		return nil
 	}
 	return s.cur.sess
+}
+
+// Names returns the listed entries, sorted.
+func (f *Fleet) Names() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.servers))
+	for n := range f.servers {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (f *Fleet) get(name string) *server {
