@@ -45,9 +45,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	// The carrier owns the human plane, as wire.sdk does for its profile: human.Key
-	// and the approval service share this one registry. The server does not yet
-	// answer approvals over session/request_permission, so with no answerer bound an
-	// approval settles unavailable (fail closed).
+	// and the approval service share this one registry. Known gap (DH-D-SDK-9,
+	// docs/harness/areas/sdk-acp-typert.md §10 "approvals are not yet forwarded
+	// over ACP"): the server does not yet answer approvals over
+	// session/request_permission, so with no answerer bound every approval-gated
+	// tool call settles unavailable (fail closed) instead of reaching the client.
 	interactions := human.New()
 	grants := approval.NewGrants()
 	approvals := approval.New(approval.Config{Registry: interactions, Grants: grants, Sessions: sessions})
