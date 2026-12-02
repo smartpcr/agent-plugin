@@ -196,9 +196,26 @@ func (s *rsdState) finalCommit() error {
 
 // ---------------------------------------------------------------- gate
 
+// hgBuilt builds hg.exe from the final commit's tools/harness-gate into this
+// suite's own temp dir. It does not reuse htaBuildGate, whose memoized binary
+// may be from a sibling suite whose temp dir is already gone.
 func (s *rsdState) hgBuilt() error {
-	_, err := htaBuildGate()
-	return err
+	root, err := htaRepoRoot()
+	if err != nil {
+		return err
+	}
+	bin := filepath.Join(rsdTmp, "hg.exe")
+	out, code, err := htaGo(root, htaEnv(), "-C", filepath.Join(root, "tools", "harness-gate"), "build", "-o", bin, ".")
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("GOWORK=off go -C tools/harness-gate build exited %d:\n%s", code, out)
+	}
+	if fi, err := os.Stat(bin); err != nil || fi.Size() == 0 {
+		return fmt.Errorf("go build exited 0 but left no hg.exe at %s: %v", bin, err)
+	}
+	return nil
 }
 
 func (s *rsdState) gateRuns() error {
@@ -869,11 +886,19 @@ func InitializeScenario_story_closeout_residual_sweep_and_done_check(ctx *godog.
 
 func TestE2E_story_closeout_residual_sweep_and_done_check(t *testing.T) {
 	rsdTmp = t.TempDir()
-	// The shared gate builds hg.exe under htaTmp; point it at this suite (a
-	// sibling suite's temp dir may already be gone) and restore it after.
-	prev := htaTmp
-	htaTmp = rsdTmp
-	t.Cleanup(func() { htaTmp = prev })
+	if htaTmp == "" {
+		htaTmp = rsdTmp
+	}
+	// A sibling suite may have built the shared hg.exe in its own temp dir,
+	// which is removed when it finishes. If the gate has not run yet, drop that
+	// stale build so htaGate rebuilds under this suite's dir. No goroutine
+	// touches these yet: earlier suites wait for their gate runs to finish.
+	if htaGateBin != "" {
+		if _, err := os.Stat(htaGateBin); err != nil {
+			htaTmp = rsdTmp
+			htaBuildOnce, htaGateBin, htaBuildErr = sync.Once{}, "", nil
+		}
+	}
 	// The gate's vet runs and the -race union are the long runs; together they
 	// exceed go test's default 10-minute timeout when run one after the other,
 	// so each starts now on its own goroutine, overlapping the other and the
