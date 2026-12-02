@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 )
@@ -65,6 +66,7 @@ func TestCommandErrorsMapToProblems(t *testing.T) {
 	}{
 		{conversation.ErrInvalid, http.StatusBadRequest, "web/bad-request"},
 		{conversation.ErrModelUnavailable, http.StatusUnprocessableEntity, "web/bad-request"},
+		{fmt.Errorf("x: %w", &llm.UnknownRouteError{ID: "vendor/model-"}), http.StatusBadRequest, "web/bad-request"},
 		{conversation.ErrNotContinuable, http.StatusConflict, ""},
 		{fmt.Errorf("x: %w", store.ErrOwned), http.StatusConflict, "session/writer-held"},
 		{store.ErrNotFound, http.StatusNotFound, ""},

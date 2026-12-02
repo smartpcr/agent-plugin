@@ -8,6 +8,7 @@ session.fork POST /sessions/{sid}/fork kind=action access=on(session:sid) activa
 session.history GET /sessions/{sid}/events kind=fragment access=on(session:sid) activation=0 params=sid
 session.list GET /sessions kind=list access=on() activation=0 params=
 session.model PUT /sessions/{sid}/model kind=action access=on(session:sid) activation=2 params=sid
+session.models GET /models kind=list access=on() activation=0 params=
 session.open GET /sessions/{sid} kind=page access=on(session:sid) activation=0 params=sid
 session.prompt POST /sessions/{sid}/prompt kind=action access=on(session:sid) activation=2 params=sid
 session.queue PUT /sessions/{sid}/inbox/{mid} kind=action access=on(session:sid,opaque:mid) activation=2 params=sid,mid

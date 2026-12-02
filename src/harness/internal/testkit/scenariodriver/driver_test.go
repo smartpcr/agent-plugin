@@ -261,8 +261,13 @@ func TestServeDrivesARealDshAndRefusesAHeldDelete(t *testing.T) {
 	dsh := dshbin.Path(t, "testhook")
 	drv := dshbin.Program(t, driverPkg, "testhook", "e2e")
 	root := newHome(t)
+	// The attachment store lets create --image carry a picture (DH-E-STORAGE-2).
+	attach := filepath.Join(t.TempDir(), "attach.yml")
+	if err := os.WriteFile(attach, []byte("- insert:\n    - id: attach\n      name: storage.attachments\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	serve := launcher.Spawn(t, launcher.Program{Argv: []string{drv, "serve", "--home", root, "--proc", "p1", "--bin", dsh, "--replay", "8"}})
+	serve := launcher.Spawn(t, launcher.Program{Argv: []string{drv, "serve", "--home", root, "--proc", "p1", "--bin", dsh, "--replay", "8", "--layer", attach}})
 	var st State
 	wait, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -344,6 +349,28 @@ func TestServeDrivesARealDshAndRefusesAHeldDelete(t *testing.T) {
 	runDriver(t, ExitOK, drv, "delete", "--home", root, "--session", id)
 	if _, err := readLog(t.Context(), root, id); err == nil {
 		t.Fatal("the released session survived its delete")
+	}
+
+	// DH-E-STORAGE-2's ATTACH: create --image carries the file inline, stored once.
+	png := filepath.Join(t.TempDir(), "attach.png")
+	if err := os.WriteFile(png, pngPixel(7), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aout := verb(ExitOK, "create", "--image", png, "--text", "describe the image")
+	aid := regexp.MustCompile(`(?m)^session=(\S+)\s*$`).FindStringSubmatch(aout)
+	if aid == nil {
+		t.Fatalf("create --image printed %q", aout)
+	}
+	verb(ExitOK, "close", "--session", aid[1])
+	im := regexp.MustCompile(`(?m)^image=(.+?)\s*$`).FindAllStringSubmatch(runDriver(t, ExitOK, drv, "images", "--home", root, "--session", aid[1]), -1)
+	if len(im) != 1 {
+		t.Fatalf("images of the attached session = %q, want one", im)
+	}
+	if got, err := os.ReadFile(im[0][1]); err != nil || !bytes.Equal(got, pngPixel(7)) {
+		t.Fatalf("the stored image %s is not the attached file (%v)", im[0][1], err)
+	}
+	if out := runDriver(t, ExitUsage, drv, "create", "--home", root, "--proc", "p1", "--image", filepath.Join(root, "absent.png")); !strings.Contains(out, "--image") {
+		t.Fatalf("create with a missing --image printed %q", out)
 	}
 
 	// E2E-G2-07 through the host: create --seed runs a turn, releases the

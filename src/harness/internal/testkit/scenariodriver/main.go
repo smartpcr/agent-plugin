@@ -25,6 +25,7 @@ const (
 // Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
+	"upload-begin", "maintain",
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log"}
 
 type multi []string
@@ -62,6 +63,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	proc := fs.String("proc", "", "the serve to use (session verbs, serve, kill)")
 	session := fs.String("session", "", "the session id")
 	text := fs.String("text", "", "the prompt text (create, resume, begin, prompt)")
+	image := fs.String("image", "", "create, resume, prompt: an image file the prompt carries inline")
 	bin := fs.String("bin", "", "serve: the dsh binary (default $DSH_BIN)")
 	workspace := fs.String("workspace", "", "serve: the dsh child's and its sessions' working directory")
 	route := fs.String("route", "", "serve: the provider route of every session")
@@ -69,6 +71,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	replay := fs.Int("replay", 0, "serve: add a keyless llm.replay route of n replies and select it")
 	seed := fs.Bool("seed", false, "create: add the STORE-6 images and spill file once the turn is done")
 	noTurn := fs.Bool("no-turn", false, "resume: take the lease only, run no turn")
+	genJPEG := fs.Int("gen-jpeg", 0, "create, resume, upload-begin: carry the generated 20MP JPEG of this seed (>0) as --image")
+	awaitServe := fs.Bool("await-serve", false, "session verbs: wait up to ServeWait for the serve of --proc to come up, rather than refusing driver/no-serve")
+	sent := fs.Bool("sent", false, "create, resume: print image_seen and image_sha256 of the image the requests the verb caused carried")
 	var layers, insert multi
 	fs.Var(&insert, "insert", "serve: a catalogue item to insert ("+ClaudeCodeItem+", over the claude on PATH)")
 	fs.Var(&layers, "layer", "serve: a --layer file for dsh (repeatable)")
@@ -88,9 +93,43 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return ExitUsage
 	}
+	if *image != "" {
+		if *image, err = filepath.Abs(*image); err == nil {
+			_, err = os.Stat(*image)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "usage: --image: %v\n", err)
+			return ExitUsage
+		}
+	}
+	if *genJPEG > 0 {
+		if *image != "" {
+			fmt.Fprintln(stderr, "usage: --gen-jpeg and --image exclude each other")
+			return ExitUsage
+		}
+		if *image, err = GenJPEG(abs, *genJPEG); err != nil {
+			fmt.Fprintf(stderr, "usage: --gen-jpeg: %v\n", err)
+			return ExitUsage
+		}
+	}
+	if *awaitServe {
+		if err := AwaitServe(abs, *proc, ServeWait); err != nil {
+			fmt.Fprintf(stdout, "error: %v\n", err)
+			return ExitRefused
+		}
+	}
+	var before map[string]string
+	if *sent {
+		before = captureFiles(abs, *proc)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	lines, err := run(ctx, verb, abs, *proc, *session, *text, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	lines, err := run(ctx, verb, abs, *proc, *session, *text, *image, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	if *sent && err == nil {
+		var more []string
+		more, err = SentImage(abs, *proc, before)
+		lines = append(lines, more...)
+	}
 	for _, l := range lines {
 		fmt.Fprintln(stdout, l)
 	}
@@ -116,7 +155,7 @@ func needs(verb string, vals map[string]string) error {
 	return nil
 }
 
-func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
+func run(ctx context.Context, verb, root, proc, session, text, image, bin, workspace, route, model string, insert []string, replay int, layers []string, seed, noTurn bool, stderr io.Writer) ([]string, error) {
 	switch verb {
 	case "serve":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
@@ -127,12 +166,12 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
 		}
-		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text})
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text, Image: image})
 	case "create":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
 		}
-		lines, err := Send(ctx, root, proc, Call{Verb: verb, Text: text})
+		lines, err := Send(ctx, root, proc, Call{Verb: verb, Text: text, Image: image})
 		if err != nil || !seed {
 			return lines, err
 		}
@@ -148,7 +187,10 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 		if verb == "resume" && noTurn {
 			verb = "acquire"
 		}
-		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text})
+		if verb != "resume" {
+			image = ""
+		}
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text, Image: image})
 	case "kill":
 		if err := needs(verb, map[string]string{"proc": proc}); err != nil {
 			return nil, err
@@ -165,6 +207,13 @@ func run(ctx context.Context, verb, root, proc, session, text, bin, workspace, r
 			return nil, err
 		}
 		return Requests(ctx, root, proc, session)
+	case "upload-begin":
+		if err := needs(verb, map[string]string{"proc": proc, "session": session}); err != nil {
+			return nil, err
+		}
+		return Send(ctx, root, proc, Call{Verb: verb, Session: session, Text: text, Image: image})
+	case "maintain":
+		return Maintain(ctx, root)
 	}
 	if err := needs(verb, map[string]string{"session": session}); err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -67,6 +68,13 @@ var (
 	detailInternal       = detailOf(msg.ConversationInternal)
 )
 
+// UnknownModel is the detail of a model request naming id, which the model
+// catalogue does not hold exactly (H-5): the text names the id.
+func UnknownModel(id string) Detail {
+	k := msg.ConversationUnknownModel
+	return Detail{Key: string(k), En: msg.T(ui.Req{Lang: "en"}, k, id), Zh: msg.T(ui.Req{Lang: "zh"}, k, id)}
+}
+
 // NotAvailable is the detail drawn for what H-5 and H-6 hold open: a model of
 // another provider and skill completions.
 func NotAvailable() Detail { return detailNotAvailable }
@@ -84,6 +92,9 @@ func Map(err error) Mapping {
 			}
 			return Mapping{Status: status, Detail: d, RetryAfter: max(1, int(math.Ceil(f.RetryAfter.Seconds())))}
 		}
+	}
+	if u, ok := errors.AsType[*llm.UnknownRouteError](err); ok {
+		return Mapping{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: UnknownModel(string(u.ID))}
 	}
 	switch {
 	case errors.Is(err, ErrInvalid):

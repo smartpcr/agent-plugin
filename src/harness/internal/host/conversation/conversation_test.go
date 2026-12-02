@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -417,20 +419,83 @@ func TestContinueAfterAContinuableFailure(t *testing.T) {
 	}
 }
 
-// H-5, H-6: a model the one provider does not offer is refused, and skill
-// completions answer an empty list.
+// Without the model catalogue, a model the one configured provider does not
+// offer is refused model-unavailable; H-6: skill completions answer an empty
+// list.
 func TestHeldOpenModelAndSkill(t *testing.T) {
 	r := newRig(t, dbPath(t))
-	if err := r.cmds.CheckModel(agent.ModelSelection{Route: route, Model: model.ModelName}); err != nil {
-		t.Errorf("offered model refused: %v", err)
+	if r.cmds.Catalogue() != nil {
+		t.Fatal("a catalogue without llm.catalogue")
+	}
+	offered := agent.ModelSelection{Route: route, Model: model.ModelName}
+	if got, err := r.cmds.ResolveModel(offered); err != nil || got.Route != offered.Route || got.Model != offered.Model {
+		t.Errorf("offered model = %+v, %v; want itself", got, err)
 	}
 	for _, sel := range []agent.ModelSelection{{Route: "other/r", Model: model.ModelName}, {Route: route, Model: "elsewhere"}} {
-		if err := r.cmds.CheckModel(sel); !errors.Is(err, conversation.ErrModelUnavailable) {
-			t.Errorf("CheckModel(%+v) = %v, want model-unavailable", sel, err)
+		if _, err := r.cmds.ResolveModel(sel); !errors.Is(err, conversation.ErrModelUnavailable) {
+			t.Errorf("ResolveModel(%+v) = %v, want model-unavailable", sel, err)
 		}
 	}
 	if got := r.cmds.Completions(conversation.CompletionSkill, ""); got == nil || len(got) != 0 {
 		t.Errorf("skill completions = %#v, want an empty list", got)
+	}
+}
+
+// H-5: with the model catalogue, a model request names a catalogue id exactly
+// (in route, or alone in model) and resolves to the entry's route and model; a
+// prefix, another case, an unknown id or a model other than the entry's is an
+// unknown route the problem map answers 400 naming the id, and Create starts
+// no session for it.
+func TestCatalogueResolvesModelsByExactID(t *testing.T) {
+	ctx := testCtx(t)
+	r := newEnv(t, dbPath(t))
+	cat, err := llm.NewCatalogue("vendor/model-a",
+		llm.Entry{ID: "vendor/model-a", Route: route, Model: model.ModelName, Wire: llm.WireAnthropic, DisplayName: "A", ContextWindow: 1000},
+		llm.Entry{ID: "vendor/model-b", Route: route, Model: "other", Wire: llm.WireAnthropic, DisplayName: "B", ContextWindow: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := conversation.New(conversation.Options{Owner: r.root, Agents: r.reg, Sessions: r.svc, Store: r.st,
+		Presets: r.presets, Views: r.views, Config: testConfig, Catalogue: func() *llm.Catalogue { return cat }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmds.Catalogue() != cat {
+		t.Fatal("Catalogue is not the provided catalogue")
+	}
+	want := agent.ModelSelection{Route: route, Model: model.ModelName}
+	for _, sel := range []agent.ModelSelection{{Route: "vendor/model-a"}, {Model: "vendor/model-a"}, {Route: "vendor/model-a", Model: model.ModelName}} {
+		if got, err := cmds.ResolveModel(sel); err != nil || got.Route != want.Route || got.Model != want.Model {
+			t.Errorf("ResolveModel(%+v) = %+v, %v; want %+v", sel, got, err, want)
+		}
+	}
+	for _, sel := range []agent.ModelSelection{{Route: "vendor/model-"}, {Route: "VENDOR/model-a"}, {Model: "vendor/model-c"}, {Route: "vendor/model-a", Model: "other"}} {
+		_, err := cmds.ResolveModel(sel)
+		if !errors.Is(err, llm.ErrUnknownRoute) {
+			t.Errorf("ResolveModel(%+v) = %v, want llm/unknown-route", sel, err)
+			continue
+		}
+		m := conversation.Map(err)
+		id := string(sel.Route)
+		if id == "" {
+			id = sel.Model
+		}
+		if m.Status != http.StatusBadRequest || m.Code != "web/bad-request" || !strings.Contains(m.Detail.En, strconv.Quote(id)) || !strings.Contains(m.Detail.Zh, strconv.Quote(id)) {
+			t.Errorf("Map(%v) = %+v, want 400 naming %q", err, m, id)
+		}
+	}
+	if _, err := cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
+		Model: agent.ModelSelection{Route: "vendor/model-"}}); !errors.Is(err, llm.ErrUnknownRoute) {
+		t.Errorf("create with an inexact id = %v, want llm/unknown-route", err)
+	}
+	c, err := cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
+		Model: agent.ModelSelection{Route: "vendor/model-a"}})
+	if err != nil {
+		t.Fatalf("create with a catalogue id: %v", err)
+	}
+	cont, err := cmds.Continuation(ctx, c.Session)
+	if err != nil || cont.Model.Route != route || cont.Model.Model != model.ModelName {
+		t.Errorf("created session's model = %+v, %v; want %s %s", cont.Model, err, route, model.ModelName)
 	}
 }
 

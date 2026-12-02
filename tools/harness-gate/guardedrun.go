@@ -281,6 +281,11 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 		if missing := guarded.Missing(names, lookup); len(missing) > 0 {
 			errs = append(errs, fmt.Errorf("%s: unset: %s (the lane's --inputs file exports them)", s.ID, strings.Join(missing, ", ")))
 		}
+		if contract, ok := guarded.NoReplay[s.ID]; ok {
+			if replay := guarded.Replays(names, lookup); len(replay) > 0 {
+				errs = append(errs, fmt.Errorf("%s: %s select the replay provider, which is no guarded record of it (%s)", s.ID, strings.Join(replay, ", "), contract))
+			}
+		}
 		for _, n := range names {
 			if service, ok := guarded.Programs[n]; ok {
 				if v, set := lookup(n); set && strings.TrimSpace(v) != "" {

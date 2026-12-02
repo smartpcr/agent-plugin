@@ -27,9 +27,11 @@ func (c *commands) Create(ctx context.Context, r CreateRequest) (Created, error)
 	if err != nil {
 		return Created{}, err
 	}
-	if err := c.CheckModel(r.Model); err != nil {
+	sel, err := c.ResolveModel(r.Model)
+	if err != nil {
 		return Created{}, err
 	}
+	r.Model = sel
 	preset := r.Preset
 	if preset == "" {
 		preset = c.o.Presets.Default()

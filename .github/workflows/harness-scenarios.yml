@@ -24,6 +24,10 @@
 #              tools/harness-gate/inputs/s17.env into $GITHUB_ENV ("harness-gate
 #              inputs"; a runner-set name is kept), runs both signed-in route
 #              preflights, then the 14 DH-S-17 scenarios (s17_job.golden).
+#   s23        stage DH-S-23 only, dispatch-only, in place of preflight and
+#              scenarios: impl.md 23.14, the guarded DH-E-STORAGE-2 batch on the lab
+#              WSL runner ("harness-gate guarded --stage DH-S-23 --lane wsl" with
+#              tools/harness-gate/inputs/guarded-dh-s-23.env), its record uploaded.
 #   s18        stage DH-S-18 only (implementation-plan Stage 8.1), in place of the
 #              two jobs above: one job per in-scope variant of
 #              docs/stories/harness-DSH-M2/evidence/variants.md, on that variant's
@@ -58,7 +62,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: inputs.stage != 'DH-S-18'
+    if: inputs.stage != 'DH-S-18' && inputs.stage != 'DH-S-23'
     runs-on: ubuntu-latest
     outputs:
       count: ${{ steps.preflight.outputs.count }}
@@ -219,6 +223,43 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: harness-s17
+          path: artifacts/harness/
+          if-no-files-found: warn
+
+  s23:
+    # Stage 2.5, impl.md 23.14: DH-E-STORAGE-2, the one guarded scenario of
+    # DH-S-23, on the lab WSL runner only (e2e-scenarios.md Phase 3). Dispatch of
+    # DH-S-23 only; never a required check. Without an online runner carrying
+    # these labels the job is never scheduled and 23.14 stays open. It reads no
+    # secret: the model is the runner's signed-in claude-code route, as the
+    # contract requires (no replay row counts; inputs/guarded-dh-s-23.env), and
+    # the gate refuses replay inputs for DH-E-STORAGE-2 (guarded.NoReplay).
+    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-23'
+    runs-on: [self-hosted, forge-lab-hw, linux, wsl, dsh-m4-guarded, dsh-signed-in-claude]
+    environment: dsh-m4-guarded
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: Load the committed DH-S-23 guarded inputs
+        run: GOWORK=off go -C tools/harness-gate run . inputs --root ../.. --file tools/harness-gate/inputs/guarded-dh-s-23.env --github-env
+      - name: Run the DH-S-23 guarded batch (entry, require, inputs, build, preflight, scenarios, scratch listings)
+        run: |
+          mkdir -p artifacts/harness
+          GOWORK=off go -C tools/harness-gate run . guarded --root ../.. --story harness:DSH-M4 --stage DH-S-23 --lane wsl --evidence "../../artifacts/harness/DH-S-23-guarded-$GITHUB_SHA.txt"
+      - name: Upload the guarded record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-guarded-dh-s-23
           path: artifacts/harness/
           if-no-files-found: warn
 
