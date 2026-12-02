@@ -2,17 +2,34 @@
 S1 close
 S3 capture completed
 S4 release ok
+S5 record completed
 S6 free
 S7 deliver completed cleanup ok
 # dispose
 S2 stop parent
 S3 capture aborted
 S4 release ok
+S5 record aborted
 S6 free
 S7 deliver aborted cleanup ok
 # owner-teardown
 S2 stop parent
 S3 capture aborted
 S4 release ok
+S5 record aborted
+S6 free
+S7 deliver aborted cleanup ok
+# interrupt
+S1 close
+S3 capture aborted
+S4 release ok
+S5 record aborted
+S6 free
+S7 deliver aborted cleanup ok
+# time-limit
+S2 stop budget
+S3 capture aborted
+S4 release ok
+S5 record aborted
 S6 free
 S7 deliver aborted cleanup ok

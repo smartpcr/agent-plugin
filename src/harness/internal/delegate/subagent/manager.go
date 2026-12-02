@@ -5,28 +5,53 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // New is the delegation manager over agents.
-func New(agents agent.Registry) Runtime {
-	return &manager{agents: agents, acts: map[session.ID]*activation{}, refusing: make(chan struct{})}
+func New(agents agent.Registry, opts ...Option) Runtime {
+	m := &manager{agents: agents, acts: map[session.ID]*activation{}, trees: map[treeKey]*tree{},
+		owed: map[session.ID]int{}, owing: make(chan struct{}), retry: 100 * time.Millisecond,
+		refusing: make(chan struct{}), cfg: Config{}.withDefaults()}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
 }
 
 type manager struct {
-	agents agent.Registry
+	agents   agent.Registry
+	sessions session.Service // nil keeps no ledger
+	humans   human.Registry  // nil binds no child Via its creator
+	sandbox  sandbox.Resolver
+	cfg      Config
 
 	mu      sync.Mutex
 	acts    map[session.ID]*activation // unsettled runs by child
-	closing bool                       // the manager is unloading: no new runs
+	trees   map[treeKey]*tree
+	closing bool // the manager is unloading: no new runs
+	// life is the component's lifetime, nil for a manager built by New alone:
+	// once it ends the manager is unloading too (isClosing).
+	life context.Context
+	// owed counts, per creator, its unsettled runs with parent delivery whose
+	// notice is not yet sent; owing is closed and replaced at every decrement.
+	owed  map[session.ID]int
+	owing chan struct{}
 	// refusing is closed when closing is set: the tests' signal that every
 	// later Start is refused (export_test.go). Nothing else reads it.
 	refusing chan struct{}
@@ -35,6 +60,11 @@ type manager struct {
 	// a run passes, S1 to S7, with the child and a detail (export_test.go).
 	// It is set before the first Start and never changed.
 	trace func(child session.ID, point, detail string)
+	// fault is a test seam, nil in production: a non-nil error it returns for
+	// a ledger event type fails that append (export_test.go).
+	fault func(typ string) error
+	// retry is the first wait before S5 retries a failed record.
+	retry time.Duration
 }
 
 // mark records point at the trace seam, if one is set.
@@ -56,6 +86,22 @@ type activation struct {
 	child   session.ID
 	creator agent.Ref
 
+	// The run's lineage, set at A1 and A2: its ledger id, its tree root
+	// ("" for none), its depth and its tree's counters.
+	run   string
+	root  session.ID
+	depth int
+	tree  *tree
+	// notify is parent delivery (Spec.Notify); seed is how the child begins.
+	notify bool
+	seed   Seed
+	// fresh is a start whose child session did not exist before A4: a start
+	// that fails deletes what it created.
+	fresh bool
+	// cwd is the creator's working directory captured at A2, where the child
+	// starts; unavailable for a child of no agent.
+	cwd workdir.WorkingDirectory
+
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
 	h     agent.Handle
@@ -64,6 +110,11 @@ type activation struct {
 	mu      sync.Mutex
 	from    session.Offset // the child's log length before it went live
 	stopped bool           // S2 cancelled a still-working run; named in the Diagnostic when no turn end records it
+	// cause is S2's cancel cause: parent, or budget once the time limit
+	// passed (expired is then that limit); limit is its timer.
+	cause   agent.Cause
+	expired time.Duration
+	limit   *time.Timer
 	// releasing is set by the first trigger that releases the run (S1's close,
 	// Dispose, or the release effect of an owner's teardown): a Start for the
 	// same child or name then waits for this run to settle instead of being
@@ -72,6 +123,8 @@ type activation struct {
 	captured  *Result
 	startErr  error
 	cleanErr  error
+	recorded  bool  // A3 wrote subagent/started, so S5 owes subagent/settled
+	lost      error // S5 gave up: the settlement was released though not durable
 
 	once    sync.Once
 	settled chan struct{}
@@ -95,21 +148,75 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		s.Session = mint()
 	}
 	a := &activation{m: m, owner: owner, name: s.Name, child: s.Session, creator: s.Creator,
-		settled: make(chan struct{}), ready: make(chan struct{})}
+		run: "run_" + hex8(), settled: make(chan struct{}), ready: make(chan struct{}),
+		notify: s.Notify && !s.Creator.IsZero(), seed: Seed{Kind: KindSpawn}}
 	if a.name == "" {
 		a.name = string(s.Session)
 	}
+	if err := m.boundaryReady(s.Creator); err != nil {
+		return nil, err
+	}
+	var err error
+	if a.root, a.depth, err = m.lineage(owner.Lifetime(), s.Creator); err != nil {
+		return nil, err
+	}
+	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
+		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
+	}
+	if s.Resume {
+		a.seed.Kind = KindResume
+	} else if s.Provider != nil {
+		seed, err := s.Provider.Prepare(owner.Lifetime(), PrepareRequest{Creator: s.Creator, Child: s.Session})
+		if err != nil {
+			return nil, errorf(CodePrepare, err, "preparing child %q", s.Session)
+		}
+		if seed.ForkOf != "" && m.sessions == nil {
+			return nil, errorf(CodePrepare, nil, "a fork needs the session service")
+		}
+		a.seed = seed
+	}
+	key := treeKey{root: a.root}
+	if a.root == "" {
+		key.owner = owner
+	}
+	m.mu.Lock()
+	t := m.treeLocked(key)
+	m.mu.Unlock()
+	if err := m.seed(owner.Lifetime(), a.root, t); err != nil {
+		return nil, err
+	}
+	a.tree = t
 
 	// A2 reserve: one run per child, one name per owner, none once the
-	// manager unloads (closeAll then sees every run admitted before). The
-	// operations on one child are serialised: a start that meets a run of the
-	// same child or name which is already releasing waits for that run to
-	// settle and is then admitted, never refused for a state about to pass
-	// (DH-T-SUBAGENT-9). A run still working holds its child and name.
+	// manager unloads (closeAll then sees every run admitted before), and
+	// none past the tree's slots or start budget. The operations on one child
+	// are serialised: a start that meets a run of the same child or name
+	// which is already releasing waits for that run to settle and is then
+	// admitted, never refused for a state about to pass (DH-T-SUBAGENT-9). A
+	// run still working holds its child and name.
 	if err := m.reserve(owner, a); err != nil {
 		return nil, err
 	}
 	defer close(a.ready)
+	// What the child inherits is captured once it is admitted, so a start
+	// that waited in preparation or for a releasing run sees where its
+	// creator is now.
+	if err := m.inherit(owner.Lifetime(), a, &s); err != nil {
+		m.mu.Lock()
+		a.tree.starts--
+		m.mu.Unlock()
+		m.forget(a)
+		m.paid(a)
+		return nil, err
+	}
+
+	// A3 record: subagent/started in the root's log, flushed before any
+	// session of the run exists. A failure starts nothing.
+	if err := a.recordStart(s); err != nil {
+		m.forget(a)
+		m.paid(a)
+		return nil, err
+	}
 
 	// A4 materialise: the activation fiber under the owner, then the agent,
 	// owned by that fiber alone.
@@ -124,15 +231,19 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		if fiber != nil {
 			fiber.Dispose()
 		}
-		m.forget(a)
-		return nil, err
+		return nil, a.failEarly(err)
 	}
 	if _, err := a.ctx.Effect("subagent.settle", func() (cordis.Disposer, error) {
 		return func() error { a.settle(); return nil }, nil
 	}); err != nil {
 		fiber.Dispose()
-		m.forget(a)
-		return nil, err
+		return nil, a.failEarly(err)
+	}
+	if _, err := a.ctx.Effect("subagent.discard", func() (cordis.Disposer, error) {
+		return func() error { a.discard(); return nil }, nil
+	}); err != nil {
+		a.fiber = fiber
+		return nil, a.abort(err)
 	}
 	a.fiber = fiber
 	var model agent.ModelSelection
@@ -142,11 +253,27 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	create := m.agents.Create
 	if s.Resume {
 		create = m.agents.Resume
+	} else if m.sessions != nil {
+		// Only a child found absent is this start's to delete on failure; a
+		// session that cannot be read is never taken for absent.
+		_, exists, err := m.header(owner.Lifetime(), s.Session)
+		if err != nil {
+			return nil, a.abort(errorf(CodeLedger, err, "reading child %q", s.Session))
+		}
+		a.fresh = !exists
+	}
+	if a.seed.ForkOf != "" {
+		if err := a.fork(s, model); err != nil {
+			a.disown(err)
+			return nil, a.abort(err)
+		}
+		create = m.agents.Resume
 	}
 	h, err := create(a.ctx, agent.CreateOptions{
-		Session: s.Session, Preset: s.Preset, Parent: s.Creator, Model: model, Setup: a.setup(s.Setup),
+		Session: s.Session, Preset: s.Preset, Cwd: a.cwdPath(), Parent: s.Creator, Depth: a.depth, Model: model, Setup: a.setup(s),
 	})
 	if err != nil {
+		a.disown(err)
 		return nil, a.abort(err)
 	}
 	a.h = h
@@ -164,9 +291,66 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	}
 
 	// A6 publish.
+	if s.TimeLimit > 0 {
+		a.mu.Lock()
+		a.limit = time.AfterFunc(s.TimeLimit, func() { a.expire(s.TimeLimit) })
+		a.mu.Unlock()
+	}
 	a.watch.Add(1)
 	go a.closeWhenIdle()
 	return a, nil
+}
+
+// inherit is what a child of an agent takes from its creator at A2: the
+// creator's working directory now, and, unless s names an authorised one, the
+// model route the creator's next step would use. A creator that cannot be
+// read fails the start; one with no route leaves the child to its defaults.
+func (m *manager) inherit(ctx context.Context, a *activation, s *Spec) error {
+	if s.Creator.IsZero() {
+		return nil
+	}
+	wd, err := m.workdirOf(ctx, s.Creator.Session)
+	if err != nil {
+		return errorf(CodeLedger, err, "reading the working directory of creator %q", s.Creator.Session)
+	}
+	a.cwd = wd
+	if s.Model != nil {
+		return nil
+	}
+	ca, ok := m.agents.Get(s.Creator.Session)
+	if !ok {
+		return nil
+	}
+	sel, _, err := agent.CurrentModel(ctx, ca)
+	switch {
+	case err == nil:
+		s.Model = &sel
+	case !errors.Is(err, &agent.Error{Code: agent.CodeNoModel}):
+		return errorf(CodePrepare, err, "reading the model route of creator %q", s.Creator.Session)
+	}
+	return nil
+}
+
+// cwdPath is the directory a created child starts in, "" for none.
+func (a *activation) cwdPath() string {
+	if a.cwd.State != workdir.Available {
+		return ""
+	}
+	return a.cwd.Path
+}
+
+// expire is the time limit passing (S2): a run no other trigger is releasing
+// is stopped with cause budget, then released and settled as by Dispose.
+func (a *activation) expire(d time.Duration) {
+	a.mu.Lock()
+	first := !a.releasing
+	if first {
+		a.releasing, a.cause, a.expired = true, agent.CauseBudget, d
+	}
+	a.mu.Unlock()
+	if first {
+		a.fiber.Dispose()
+	}
 }
 
 // reserve is A2: it registers a under owner, or refuses it. A run of the same
@@ -178,13 +362,20 @@ func (m *manager) reserve(owner *cordis.Context, a *activation) error {
 			return errorf(CodeInactive, err, "the owner is not active")
 		}
 		m.mu.Lock()
-		if m.closing {
+		if m.closingLocked() {
 			m.mu.Unlock()
 			return errorf(CodeInactive, nil, "the subagent manager is unloading")
 		}
 		busy, err := m.conflict(owner, a)
 		if busy == nil {
+			if err := m.admitLocked(a.tree); err != nil {
+				m.mu.Unlock()
+				return err
+			}
 			m.acts[a.child] = a
+			if a.notify {
+				m.owed[a.creator.Session]++
+			}
 			m.mu.Unlock()
 			return nil
 		}
@@ -230,7 +421,8 @@ func (a *activation) isReleasing() bool {
 }
 
 // abort is a failed start: the run settles start-failed once its fiber, and
-// with it anything created, is gone.
+// with it anything created, is gone; the discard effect deletes a child
+// session this start created first (discard).
 func (a *activation) abort(err error) error {
 	a.mu.Lock()
 	a.startErr = err
@@ -239,12 +431,124 @@ func (a *activation) abort(err error) error {
 	return err
 }
 
+// discard deletes the child session of a failed fresh start, after the agent
+// is gone and before the run settles: no unpublished child outlives its start
+// and its id can be used again. A resumed child's session is kept.
+func (a *activation) discard() {
+	a.mu.Lock()
+	failed := a.startErr != nil
+	a.mu.Unlock()
+	if !failed || !a.fresh {
+		return
+	}
+	ctx := context.Background()
+	if _, exists, err := a.m.header(ctx, a.child); err != nil || !exists {
+		if err != nil {
+			slog.Error("subagent: reading the child of a failed start; it is kept", "child", a.child, "err", err)
+			a.mark("A4", "discard failed")
+		}
+		return
+	}
+	if err := a.m.sessions.Delete(ctx, a.child); err != nil {
+		slog.Error("subagent: deleting the child of a failed start", "child", a.child, "err", err)
+		a.mark("A4", "discard failed")
+		return
+	}
+	a.mark("A4", "discard")
+}
+
+// disown is a creation that failed because the child session already exists:
+// another start made it, so this one does not delete it.
+func (a *activation) disown(err error) {
+	if errors.Is(err, store.ErrExists) {
+		a.fresh = false
+	}
+}
+
+// fork is A4 for a forked child: its session is created from the seed's
+// prefix with the child's lineage header, then closed so the agent resumes it.
+// The prefix is kept byte for byte; after it the fork moves to the directory
+// captured at A2 and records model as its selection, which ranks above the
+// copied request headers, so the child runs on the route its start chose.
+func (a *activation) fork(s Spec, model agent.ModelSelection) error {
+	ctx := context.Background()
+	src, _, err := a.m.header(ctx, a.seed.ForkOf)
+	if err != nil {
+		return errorf(CodePrepare, err, "reading %q to fork it", a.seed.ForkOf)
+	}
+	hdr := session.Header{ID: string(a.child), Preset: s.Preset, Cwd: src.Cwd, Origin: "subagent",
+		Creator: string(s.Creator.Session), DelegationDepth: a.depth}
+	h, _, err := a.m.sessions.Fork(ctx, nil, session.ForkOptions{Source: a.seed.ForkOf, Through: a.seed.Through, Header: hdr})
+	if err != nil {
+		return errorf(CodePrepare, err, "forking %q through seq %d", a.seed.ForkOf, a.seed.Through)
+	}
+	err = a.moveTo(ctx, h)
+	if err == nil && model.Route != "" {
+		err = selectOn(ctx, h, a.child, model)
+	}
+	return errors.Join(err, h.Close(ctx))
+}
+
+// selectOn records sel as the next selection of fork child, as
+// agent.SelectModel does for a live agent.
+func selectOn(ctx context.Context, h session.Handle, child session.ID, sel agent.ModelSelection) error {
+	d, err := agent.SelectionType.Draft(agent.SelectionRecord{Selection: sel, Source: agent.SourceSelect})
+	if err == nil {
+		_, err = h.Append(ctx, d)
+	}
+	if err != nil {
+		return errorf(CodePrepare, err, "selecting route %s for fork %q", sel.Route, child)
+	}
+	return nil
+}
+
+// moveTo moves a forked child, whose prefix may end before its creator's
+// last move, to the directory captured at A2, as the working-directory
+// service records a move: the change and its context line, in one group.
+func (a *activation) moveTo(ctx context.Context, h session.Handle) error {
+	if a.cwd.State != workdir.Available {
+		return nil
+	}
+	at, err := foldWorkdir(ctx, h)
+	if err != nil {
+		return errorf(CodePrepare, err, "reading the working directory of fork %q", a.child)
+	}
+	if at.State == workdir.Available && at.Path == a.cwd.Path && at.Root == a.cwd.Root {
+		return nil
+	}
+	change, err := workdir.ChangeType.Draft(workdir.ChangePayload{Directory: a.cwd.Path, Workspace: a.cwd.Workspace, Root: a.cwd.Root, Cause: workdir.CauseMove})
+	if err != nil {
+		return errorf(CodePrepare, err, "moving fork %q", a.child)
+	}
+	line, err := event.RequestContext.Draft(event.RequestContextPayload{Key: workdir.ContextKey, Value: workdir.ContextLine(a.cwd.Path)})
+	if err != nil {
+		return errorf(CodePrepare, err, "moving fork %q", a.child)
+	}
+	if _, err := h.AppendGroup(ctx, []event.Draft{change, line}); err != nil {
+		return errorf(CodePrepare, err, "moving fork %q to %s", a.child, a.cwd.Path)
+	}
+	return nil
+}
+
+// failEarly is a start that failed before its fiber held the settle effect:
+// it settles start-failed here.
+func (a *activation) failEarly(err error) error {
+	a.mu.Lock()
+	a.startErr = err
+	a.mu.Unlock()
+	a.settle()
+	return err
+}
+
 // setup puts the capture (S3) in the child's scope ahead of the caller's
 // Setup: the scope closes at teardown's T5, after the driver wrote the turn's
 // closers and before the session closes, whichever trigger released it.
 // The run's start offset is sampled here, before the caller's Setup and
-// before the agent goes live, so no turn of the run can precede it.
-func (a *activation) setup(user agent.SetupFunc) agent.SetupFunc {
+// before the agent goes live, so no turn of the run can precede it. The
+// boundary (Via binding, sandbox cap) is crossed here too, before the child
+// is published or given its task.
+func (a *activation) setup(s Spec) agent.SetupFunc {
+	user := s.Setup
 	return func(sc *cordis.Context, ag agent.Agent) (func() error, error) {
 		a.mu.Lock()
 		a.from = ag.Session().Len()
@@ -252,6 +556,9 @@ func (a *activation) setup(user agent.SetupFunc) agent.SetupFunc {
 		if _, err := sc.Effect("subagent.capture", func() (cordis.Disposer, error) {
 			return func() error { a.capture(ag.Session()); return nil }, nil
 		}); err != nil {
+			return nil, err
+		}
+		if err := a.boundary(sc, ag, s.Sandbox); err != nil {
 			return nil, err
 		}
 		if user != nil {
@@ -262,10 +569,24 @@ func (a *activation) setup(user agent.SetupFunc) agent.SetupFunc {
 }
 
 // closeWhenIdle is S1: a run closes by itself once its child is idle with no
-// waking input. Its release then unloads the activation fiber.
+// waking input and is owed no notice by a run it created with parent
+// delivery; such a notice wakes it, and it closes when idle again. Its
+// release then unloads the activation fiber.
 func (a *activation) closeWhenIdle() {
 	defer a.watch.Done()
-	_ = agent.WaitIdle(context.Background(), a.h.Agent())
+	for {
+		_ = agent.WaitIdle(context.Background(), a.h.Agent())
+		n, owing := a.m.owedTo(a.child)
+		if n == 0 || a.isReleasing() {
+			break
+		}
+		a.mark("S1", fmt.Sprintf("wait %d", n))
+		select {
+		case <-owing:
+		case <-agent.Done(a.h.Agent()):
+		case <-a.ctx.Lifetime().Done():
+		}
+	}
 	// Another trigger that began first (Dispose, the owner's teardown) is
 	// what woke the wait; only a run that went idle by itself closes here.
 	if a.begin() {
@@ -274,20 +595,83 @@ func (a *activation) closeWhenIdle() {
 	a.fiber.Dispose()
 }
 
+// owedTo is how many notices creator is owed, and a channel closed at the
+// next one paid.
+func (m *manager) owedTo(creator session.ID) (int, <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.owed[creator], m.owing
+}
+
+// paid ends what a's creator is owed for a.
+func (m *manager) paid(a *activation) {
+	if !a.notify {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.owed[a.creator.Session]--; m.owed[a.creator.Session] <= 0 {
+		delete(m.owed, a.creator.Session)
+	}
+	close(m.owing)
+	m.owing = make(chan struct{})
+}
+
+// notice is S7's delivery to the creator: a user-role message with source
+// subagent-settled, a steer for a running creator, a follow-up for an idle
+// one. A creator no longer resident is not told; the ledger has the outcome.
+func (a *activation) notice(r Result) {
+	if !a.notify {
+		return
+	}
+	defer a.m.paid(a)
+	if r.Stop == StopStartFailed {
+		return // Start returned the failure to its caller
+	}
+	c, ok := a.m.agents.Get(a.creator.Session)
+	if !ok {
+		a.mark("S7", "notice none")
+		return
+	}
+	list := agent.ListNextTurn
+	if c.Status() == agent.StatusRunning {
+		list = agent.ListNextStep
+	}
+	text := fmt.Sprintf("Subagent %q (run %s, session %s) settled: %s.", a.name, a.run, a.child, r.Stop)
+	if r.Diagnostic != "" {
+		text += "\nDiagnostic: " + r.Diagnostic
+	}
+	if r.Output != "" {
+		text += "\nOutput:\n" + bound(r.Output, a.m.cfg.NoticeMaxBytes)
+	}
+	if _, err := agent.Send(context.Background(), c, list, agent.InboxMessage{Source: SourceSettled, By: string(a.child), Text: text}); err != nil {
+		slog.Warn("subagent: the creator refused the notice", "run", a.run, "creator", a.creator.Session, "err", err)
+		a.mark("S7", "notice refused")
+		return
+	}
+	a.mark("S7", "notice "+string(list))
+}
+
 // release is S2 and S4: a run still working is cancelled with cause parent
 // and its pending input discarded; then the handle is disposed, which waits
 // for the child's driver goroutine to exit. S3 runs inside that disposal.
 func (a *activation) release() error {
 	a.begin()
+	a.mu.Lock()
+	cause := a.cause
+	a.mu.Unlock()
+	if cause == "" {
+		cause = agent.CauseParent
+	}
 	ag := a.h.Agent()
 	if ag.Status() == agent.StatusRunning {
 		a.mu.Lock()
 		a.stopped = true
 		a.mu.Unlock()
-		a.mark("S2", "stop "+string(agent.CauseParent))
+		a.mark("S2", "stop "+string(cause))
 	}
 	err := errors.Join(
-		agent.Cancel(ag, agent.CauseParent, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard}),
+		agent.Cancel(ag, cause, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard}),
 		a.h.Dispose(context.Background()),
 	)
 	if err != nil {
@@ -376,15 +760,38 @@ func (a *activation) settle() {
 			r = Result{Stop: StopAborted, Diagnostic: "released before the run was captured"}
 		}
 		r.Cleanup = CleanupOK
+		if a.expired > 0 {
+			r.Diagnostic = strings.TrimSpace(fmt.Sprintf("time limit %s reached; ", a.expired) + r.Diagnostic)
+		}
+		if a.limit != nil {
+			a.limit.Stop()
+		}
 		if a.cleanErr != nil {
 			r.Cleanup = CleanupFailed
 			r.Diagnostic = strings.TrimSpace(r.Diagnostic + "; cleanup: " + a.cleanErr.Error())
 		}
 		a.result = r
 		a.mu.Unlock()
-		// S5, the ledger record, arrives with DH-D-SUBAGENT-2 (DH-S-29).
+		// S5 record: the settlement is durable in the root's log before the
+		// run frees its slot and anyone sees its result. One a manager
+		// unloading gave up on is released marked not durable: Result returns
+		// it with a subagent/ledger-unavailable error, and no notice tells the
+		// creator it completed.
+		if err := a.recordSettled(r); err != nil {
+			a.mu.Lock()
+			a.lost = errorf(CodeLedger, err, "the settlement of %q is not durable", a.child)
+			a.result.Diagnostic = strings.TrimSpace(a.result.Diagnostic + "; not recorded: " + err.Error())
+			r = a.result
+			a.mu.Unlock()
+		}
 		a.m.forget(a)
 		a.mark("S6", "free")
+		if a.lost != nil {
+			a.m.paid(a)
+			a.mark("S7", "notice withheld")
+		} else {
+			a.notice(r)
+		}
 		a.mark("S7", "deliver "+string(r.Stop)+" cleanup "+string(r.Cleanup))
 		close(a.settled)
 	})
@@ -394,10 +801,12 @@ func (a *activation) Child() session.ID  { return a.child }
 func (a *activation) Name() string       { return a.name }
 func (a *activation) Agent() agent.Agent { return a.h.Agent() }
 
+// Result is the settlement, and with it a subagent/ledger-unavailable error
+// when it was released though not durable (the manager unloading).
 func (a *activation) Result(ctx context.Context) (Result, error) {
 	select {
 	case <-a.settled:
-		return a.result, nil
+		return a.result, a.lost
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	}
@@ -406,8 +815,10 @@ func (a *activation) Result(ctx context.Context) (Result, error) {
 func (a *activation) Dispose(ctx context.Context) error {
 	a.begin()
 	a.fiber.Dispose()
-	if _, err := a.Result(ctx); err != nil {
-		return err
+	select {
+	case <-a.settled:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	a.watch.Wait()
 	return nil
@@ -417,6 +828,7 @@ func (m *manager) forget(a *activation) {
 	m.mu.Lock()
 	if m.acts[a.child] == a {
 		delete(m.acts, a.child)
+		a.tree.active--
 	}
 	m.mu.Unlock()
 }
@@ -507,8 +919,10 @@ func (m *manager) closeAll() {
 	}
 }
 
-func mint() session.ID {
+func mint() session.ID { return session.ID("sub_" + hex8()) }
+
+func hex8() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	return session.ID("sub_" + hex.EncodeToString(b[:]))
+	return hex.EncodeToString(b[:])
 }

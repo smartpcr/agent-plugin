@@ -29,6 +29,10 @@ func (r *Resolver) Escalate(ctx context.Context, req sandbox.EscalationRequest) 
 	if err != nil {
 		return sandbox.Policy{}, err
 	}
+	// Past a ceiling nobody is asked: no approval can widen a capped session.
+	if err := r.Check(req.Session, to); err != nil {
+		return sandbox.Policy{}, err
+	}
 	if strings.TrimSpace(req.Justification) == "" {
 		return sandbox.Policy{}, herr.New(sandbox.CodeEscalationRejected, "an escalation needs a justification")
 	}
@@ -182,6 +186,9 @@ func (r *Resolver) SetMode(ctx context.Context, s session.ID, m sandbox.Mode) er
 	}
 	if !m.Valid() {
 		return herr.Newf(sandbox.CodeInvalidMode, "%q is not a sandbox mode", m)
+	}
+	if err := r.Check(s, m); err != nil {
+		return err
 	}
 	if r.deps.Sessions == nil {
 		return herr.New(sandbox.CodeUnavailable, "set mode: the resolver has no session log to write sandbox/mode to")
