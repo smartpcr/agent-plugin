@@ -82,7 +82,7 @@ func (s Stores) Resolve(ctx context.Context, f From, value string) ([]Resource, 
 		}
 		rs := []Resource{{Kind: ResourceSession, ID: value}}
 		if ws != "" {
-			rs = append(rs, Resource{Kind: ResourceWorkspace, ID: ws})
+			rs = append(rs, Resource{Kind: ResourceWorkspace, ID: ws, Session: value})
 		}
 		return rs, nil
 	case FromWorkspace:
