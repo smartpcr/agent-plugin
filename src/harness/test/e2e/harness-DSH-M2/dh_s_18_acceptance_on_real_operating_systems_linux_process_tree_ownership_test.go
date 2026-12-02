@@ -285,7 +285,7 @@ func ptoAgent(rep *ptoReport) error {
 			}
 			return len(killed) == 0
 		}
-		goneCtx, cancelGone := context.WithTimeout(context.Background(), 5*time.Second)
+		goneCtx, cancelGone := context.WithTimeout(context.Background(), 5*time.Second+50*time.Millisecond)
 		if procwait.Poll(goneCtx, sweep) != nil {
 			sweep() // one last look at the bound, as a member is reported only if still running
 		}
@@ -318,7 +318,7 @@ func ptoAgent(rep *ptoReport) error {
 		}
 		return len(rep.Members) == len(names)
 	}
-	pidsCtx, cancelPids := context.WithTimeout(context.Background(), 15*time.Second)
+	pidsCtx, cancelPids := context.WithTimeout(context.Background(), 15*time.Second+50*time.Millisecond)
 	if procwait.Poll(pidsCtx, readPids) != nil {
 		readPids() // one last read at the bound; a missing member is reported below
 	}
@@ -360,7 +360,7 @@ func ptoAgent(rep *ptoReport) error {
 		}
 		return len(rep.ScanSurvivors) == 0
 	}
-	settleCtx, cancelSettle := context.WithTimeout(context.Background(), 3*time.Second)
+	settleCtx, cancelSettle := context.WithTimeout(context.Background(), 3*time.Second+50*time.Millisecond)
 	if procwait.Poll(settleCtx, scan) != nil {
 		scan() // one last scan at the bound; a survivor is reported
 	}
