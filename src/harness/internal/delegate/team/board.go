@@ -515,6 +515,12 @@ func (b *Board) Update(ctx context.Context, root session.ID, a Actor, u Update) 
 		}
 		next.BlockedBy = slices.Clone(u.BlockedBy)
 	case OpComplete:
+		switch {
+		case t.Status == StatusCompleted:
+			return View{}, refuse(CodeInvalid, t.ID, t.Revision, "task %q is already completed", t.ID)
+		case !s.ready(t):
+			return View{}, refuse(CodeNotReady, t.ID, t.Revision, "task %q has unfinished blockers", t.ID)
+		}
 		next.Status = StatusCompleted
 	case OpReopen:
 		if t.Status != StatusCompleted {
