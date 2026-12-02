@@ -812,7 +812,10 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	f := rq.Form().(*modelForm)
+	f, fbad := web.FormAs[*modelForm](rq)
+	if fbad != nil {
+		return fbad
+	}
 	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model})
 	if err != nil {
 		return h.fail(rq, err)
