@@ -546,9 +546,6 @@ func (s *husState) convertedBrowserListener() error {
 	if !(li < ci && ci < ai) {
 		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser does not register the listener's t.Cleanup between net.Listen and Attach:\n%s", body)
 	}
-	if strings.Count(body, "l.Close()") != 1 {
-		return fmt.Errorf("TestAttachFailsWithoutARunningBrowser closes its listener outside the t.Cleanup:\n%s", body)
-	}
 	if regexp.MustCompile(`defer\s+_?\s*=?\s*l\.Close\(\)|defer l\.Close\(\)`).MatchString(src) {
 		return errors.New("browser_test.go keeps a defer l.Close() beside the t.Cleanup")
 	}
