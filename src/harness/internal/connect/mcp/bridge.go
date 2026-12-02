@@ -116,6 +116,8 @@ type Bridge struct {
 
 	mu      sync.Mutex
 	pending map[string]bool
+	running map[string]bool // under mu: entries whose loop Sync is in flight
+	syncs   sync.WaitGroup  // the loop's Syncs in flight
 	kick    chan struct{}
 	quit    chan struct{}
 	done    chan struct{}
@@ -215,7 +217,7 @@ func New(o Options) (*Bridge, error) {
 	if o.RetryDelay == 0 {
 		o.RetryDelay = DefaultRetryDelay
 	}
-	b := &Bridge{o: o, pending: map[string]bool{}, kick: make(chan struct{}, 1),
+	b := &Bridge{o: o, pending: map[string]bool{}, running: map[string]bool{}, kick: make(chan struct{}, 1),
 		quit: make(chan struct{}), done: make(chan struct{}), regs: map[string]*generation{}, errs: map[string]error{}}
 	b.life, b.end = context.WithCancel(context.Background())
 	b.prompt, b.cmdReg = o.Prompt, o.Commands
@@ -246,8 +248,12 @@ func (b *Bridge) note(name string, _ fleet.Status) {
 	}
 }
 
+// loop runs each queued entry's Sync on its own goroutine, so a server whose
+// prompt listing is slow holds back no other server. An entry has at most one
+// loop Sync in flight; one queued meanwhile stays pending and runs after it.
 func (b *Bridge) loop() {
 	defer close(b.done)
+	defer b.syncs.Wait()
 	for {
 		select {
 		case <-b.quit:
@@ -255,15 +261,32 @@ func (b *Bridge) loop() {
 		case <-b.kick:
 		}
 		b.mu.Lock()
-		names := make([]string, 0, len(b.pending))
+		var names []string
 		for n := range b.pending {
-			names = append(names, n)
+			if !b.running[n] {
+				names = append(names, n)
+				delete(b.pending, n)
+				b.running[n] = true
+			}
 		}
-		clear(b.pending)
+		b.syncs.Add(len(names))
 		b.mu.Unlock()
 		for _, n := range names {
-			// Sync records its failure for Err; the next status change retries.
-			_ = b.Sync(n)
+			go func() {
+				defer b.syncs.Done()
+				// Sync records its failure for Err; the next status change retries.
+				_ = b.Sync(n)
+				b.mu.Lock()
+				delete(b.running, n)
+				again := b.pending[n]
+				b.mu.Unlock()
+				if again {
+					select {
+					case b.kick <- struct{}{}:
+					default:
+					}
+				}
+			}()
 		}
 	}
 }
@@ -282,8 +305,18 @@ func (b *Bridge) Err(name string) error {
 // generation is published again and the failure is returned and kept for Err.
 func (b *Bridge) Sync(name string) error {
 	b.regMu.Lock()
-	err := b.sync(name)
+	g, err := b.sync(name)
+	var gen int
+	var reg *command.Registry
+	if g != nil {
+		gen, reg = g.gen, b.cmdReg
+	}
 	b.regMu.Unlock()
+	if g != nil {
+		// Listing prompts is a network call: it runs outside regMu, so a slow
+		// server holds back neither other servers nor SetPrompt/SetCommands.
+		err = errors.Join(err, b.refresh(name, g, gen, reg))
+	}
 	b.mu.Lock()
 	if err != nil {
 		b.errs[name] = err
@@ -294,22 +327,24 @@ func (b *Bridge) Sync(name string) error {
 	return err
 }
 
-func (b *Bridge) sync(name string) error {
+// sync publishes the entry's tools and instructions under regMu. It returns the
+// generation whose prompts are to be listed next, or nil when none are.
+func (b *Bridge) sync(name string) (*generation, error) {
 	st, ok := b.o.Fleet.Status(name)
 	cur := b.regs[name]
 	switch {
 	case ok && (st.State == fleet.Connecting || st.State == fleet.Reconnecting):
-		return nil
+		return nil, nil
 	case !ok || st.State != fleet.Connected:
 		if cur != nil {
 			b.dispose(cur)
 			delete(b.regs, name)
 		}
-		return nil
+		return nil, nil
 	case cur != nil && cur.gen == st.Generation && cur.cmdsGen == st.Generation:
-		return nil
+		return nil, nil
 	case cur != nil && cur.gen == st.Generation:
-		return b.refresh(name, cur)
+		return cur, nil
 	}
 	ds, text, warn := b.build(name)
 	g := cur
@@ -325,7 +360,7 @@ func (b *Bridge) sync(name string) error {
 			Func: func(in prompt.Input) (string, error) { return b.instructions(name, g, in), nil },
 		})
 		if err != nil {
-			return errors.Join(warn, fmt.Errorf("mcp: %s: instructions section: %w", name, err))
+			return nil, errors.Join(warn, fmt.Errorf("mcp: %s: instructions section: %w", name, err))
 		}
 		g.section = sh
 	}
@@ -337,7 +372,7 @@ func (b *Bridge) sync(name string) error {
 		if cur == nil {
 			b.dispose(g)
 		}
-		return errors.Join(warn, err)
+		return nil, errors.Join(warn, err)
 	}
 	old := g.h
 	g.gen, g.ds, g.h = st.Generation, ds, h
@@ -351,22 +386,68 @@ func (b *Bridge) sync(name string) error {
 		// Replaced: its handle no longer owns any name in the layer.
 		old.Dispose()
 	}
-	return errors.Join(warn, b.refresh(name, g))
+	return g, warn
 }
 
-// refresh lists the server's prompts for g's generation and replaces g's
-// commands. A command name the new list keeps is rebound before the old handle
+// refresh lists the server's prompts for generation gen of g into reg, without
+// regMu, then replaces g's commands under regMu unless g was replaced or
+// withdrawn, or the registry changed, meanwhile (whatever changed it queues its
+// own Sync). A command name the new list keeps is rebound before the old handle
 // is disposed, and that disposal leaves the new binding alone. A failed listing
 // keeps the commands g has and is retried after RetryDelay.
-func (b *Bridge) refresh(name string, g *generation) error {
-	cmds, err := b.commands(name)
-	if errors.Is(err, errListing) {
+func (b *Bridge) refresh(name string, g *generation, gen int, reg *command.Registry) error {
+	ps, err := b.listPrompts(name, reg)
+	if err != nil {
 		time.AfterFunc(b.o.RetryDelay, func() { b.note(name, fleet.Status{}) })
 		return err
 	}
+	b.regMu.Lock()
+	defer b.regMu.Unlock()
+	if b.regs[name] != g || g.gen != gen || b.cmdReg != reg {
+		return nil
+	}
+	cmds, warn := b.registerPrompts(name, reg, ps)
 	disposeAll(g.cmds)
-	g.cmds, g.cmdsGen = cmds, g.gen
-	return err
+	g.cmds, g.cmdsGen = cmds, gen
+	return warn
+}
+
+// listPrompts asks the connected server for its prompt templates, bounded by
+// DiscoverTimeout and cancelled when the bridge closes. With no registry, or a
+// server without prompts, there is nothing to list.
+func (b *Bridge) listPrompts(server string, reg *command.Registry) ([]conn.Prompt, error) {
+	if reg == nil {
+		return nil, nil
+	}
+	sess := b.o.Fleet.Session(server)
+	if sess == nil || !sess.Server().Prompts {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(b.life, b.o.DiscoverTimeout)
+	defer cancel()
+	ps, err := sess.ListPrompts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: %s: %w: %w", server, errListing, err)
+	}
+	return ps, nil
+}
+
+// registerPrompts registers one owner-only command per listed prompt. A prompt
+// the registry cannot carry is skipped and reported in warn.
+func (b *Bridge) registerPrompts(server string, reg *command.Registry, ps []conn.Prompt) (hs []*cordis.EffectHandle, warn error) {
+	for _, p := range ps {
+		c, err := b.command(server, p)
+		if err == nil {
+			var h *cordis.EffectHandle
+			if h, err = reg.Register(b.o.Scope, c); err == nil {
+				hs = append(hs, h)
+			}
+		}
+		if err != nil {
+			warn = errors.Join(warn, fmt.Errorf("mcp: %s: prompt %q: %w", server, p.Name, err))
+		}
+	}
+	return hs, warn
 }
 
 func disposeAll(hs []*cordis.EffectHandle) {
