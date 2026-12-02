@@ -26,7 +26,7 @@ const (
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
 	"upload-begin", "maintain",
-	"human2-sdk", "human2-web", "human2-log", "human6-log"}
+	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log"}
 
 type multi []string
 
