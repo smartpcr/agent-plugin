@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -95,15 +96,18 @@ func TestHostileOutputIsInertInBrowser(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		}))
-		// Close stops the listener, so Accept returns net.ErrClosed, and waits
-		// for the handlers; it runs after the scenario's cleanups stop the host.
-		// The release is proved by its address no longer taking a connection.
-		t.Cleanup(func() {
-			addr := rec.Listener.Addr().String()
+		// Close stops the listener and waits for the handlers. Scenario cleanups
+		// run last first, so the host's (registered below) stops it before this
+		// runs, and a failed release fails the scenario's row. The release is
+		// proved by the listener's Accept returning net.ErrClosed, not by dialing
+		// its address, which the OS may already have reused.
+		s.Cleanup(func() {
 			rec.Close()
-			if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
-				_ = c.Close()
-				t.Errorf("the recording server still accepts on %s after Close", addr)
+			if c, err := rec.Listener.Accept(); !errors.Is(err, net.ErrClosed) {
+				if c != nil {
+					_ = c.Close()
+				}
+				s.Errorf("the recording server's listener is not closed after Close: Accept returned %v", err)
 			}
 		})
 
