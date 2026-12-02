@@ -1038,8 +1038,9 @@ func (s *s17aState) whenCancelAfterFirstChunk() error {
 	// event (only assistant/attempt and assistant/message, at settle) and the
 	// sdk host sends no session.stream yet, so the test cannot see that dsh
 	// consumed the flushed chunk before the cancel. It holds the same 500 ms the
-	// sleep did, failing early if dsh exits. Open question
-	// e2e-unobservable-readiness asks whether to add an observable receipt.
+	// sleep did, failing early if dsh exits. The operator accepted this
+	// allowance (e2e-unobservable-readiness); a follow-up story adds an
+	// observable chunk receipt so this can wait on it instead.
 	delivered := time.NewTimer(500 * time.Millisecond)
 	defer delivered.Stop()
 	select {

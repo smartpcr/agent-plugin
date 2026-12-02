@@ -650,8 +650,9 @@ func (w *rifWorld) webRewritesAndRunsAgain(text, again string) error {
 	// watch notice outside its process (the instructions reconciler only marks
 	// the chain dirty, and nothing reaches the log until the next step), so the
 	// test cannot see that the rewrite was noticed. It holds the same 2 s the
-	// sleep did, ending early only if dsh web exits. Open question
-	// e2e-unobservable-readiness asks whether to add an observable notice.
+	// sleep did, ending early only if dsh web exits. The operator accepted this
+	// allowance (e2e-unobservable-readiness); a follow-up story adds an
+	// observable watch notice so this can wait on it instead.
 	w.settle(2*time.Second, func() bool { return false })
 	if err := w.prompt("turn-2", again); err != nil {
 		return err
