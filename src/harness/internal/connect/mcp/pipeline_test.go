@@ -49,15 +49,11 @@ func call(t *testing.T, svc tools.Service, l *log, name, args string) tools.Resu
 // TC-18, DH-E-CONNECT-2: given the stub MCP server over stdio, when the model
 // calls its echo tool, the call is logged once through the tool service, the
 // approval it asks for applies one-shot (the next call asks again), and the
-// result reaches the model.
+// result reaches the model. The ask comes from the bridge's own unknown-effects
+// policy, not from a listener the test installs.
 func TestMCPToolCallPassesThePipeline(t *testing.T) {
 	reg := &approver{}
 	root, svc := newService(t, core.Config{Approval: approval.New(approval.Config{Registry: reg})})
-	if _, err := svc.Decide(root, "policy", func(context.Context, tools.Call) tools.Decision {
-		return tools.Ask("mcp", "")
-	}); err != nil {
-		t.Fatal(err)
-	}
 	bin := stubmcp.Build(t)
 	f := fleet.New(fleet.Options{Version: "test"})
 	ctx := context.Background()

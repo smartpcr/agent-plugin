@@ -12,11 +12,13 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -50,13 +52,24 @@ type ServerConfig struct {
 	// a sharing data kind (see the open question of Stage 6.1).
 	URL         string `json:"url,omitempty"`
 	MaxRestarts int    `json:"maxRestarts,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
+	// Disabled leaves the server stopped; unset, it is launch.safe, so --safe
+	// starts no server unless its entry says disabled: false (DH-D-CONNECT-2).
+	Disabled *bool `json:"disabled,omitempty"`
+	// The server is confined by default (DH-ADR-CONNECT-2): read-only, plus
+	// WriteRoots and the network when asked. Unconfined asks the policy resolver
+	// for an unconfined helper plan, which it grants only to a kind it lists.
+	Network    bool     `json:"network,omitempty"`
+	WriteRoots []string `json:"writeRoots,omitempty"`
+	Unconfined bool     `json:"unconfined,omitempty"`
 }
+
+// HelperKind is the sandbox helper kind of an MCP server (Resolver.ForHelper).
+const HelperKind = "mcp"
 
 var serverName = regexp.MustCompile(`^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$`)
 
 // entries validates the configuration into fleet entries.
-func (c Config) entries() ([]fleet.Entry, error) {
+func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error)) ([]fleet.Entry, error) {
 	var out []fleet.Entry
 	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
 		s := c.Servers[name]
@@ -72,13 +85,12 @@ func (c Config) entries() ([]fleet.Entry, error) {
 		if s.MaxRestarts < 0 {
 			return nil, fmt.Errorf("%s: server %q: maxRestarts %d is negative", ComponentName, name, s.MaxRestarts)
 		}
-		if s.Disabled {
+		if s.Disabled == nil && safe || s.Disabled != nil && *s.Disabled {
 			continue
 		}
 		out = append(out, fleet.Entry{
 			Name: name, Argv: s.Command, Dir: s.Dir, Env: s.Env,
-			// The model writes the server's tool arguments, so its tree is untrusted.
-			Launch:  sandbox.Untrusted("MCP server " + name + ", configured by the operator; unconfined until the sandbox seam prepares confined plans"),
+			Prepare: confine(s),
 			Restart: fleet.Budget{MaxRestarts: s.MaxRestarts},
 		})
 	}
@@ -96,7 +108,10 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	if err != nil {
 		return err
 	}
-	entries, err := cfg.entries()
+	ld, _ := launch.DataKey.Lookup(ctx)
+	entries, err := cfg.entries(ld.Safe, func(s ServerConfig) func(context.Context) (sandbox.Launch, error) {
+		return func(c context.Context) (sandbox.Launch, error) { return plan(c, ctx, s) }
+	})
 	if err != nil {
 		return err
 	}
@@ -139,6 +154,28 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	}
 	return err
 }, cordis.WithInject(tools.Key.Name()))
+
+// plan is the sandbox plan of one start of s: the helper policy the resolver
+// issues, then the seam's confining plan. A missing resolver or seam refuses the
+// start with sandbox/unavailable; nothing falls back to an unconfined plan.
+func plan(ctx context.Context, scope *cordis.Context, s ServerConfig) (sandbox.Launch, error) {
+	r, ok := sandbox.ResolverKey.Lookup(scope)
+	if !ok {
+		return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "no sandbox policy resolver is mounted")
+	}
+	p, err := r.ForHelper(ctx, sandbox.HelperRequest{Kind: HelperKind, Unconfined: s.Unconfined, Network: s.Network, WriteRoots: s.WriteRoots})
+	if err != nil {
+		return sandbox.Launch{}, err
+	}
+	if s.Unconfined {
+		return sandbox.Helper(p, HelperKind)
+	}
+	seam, ok := sandbox.ServiceKey.Lookup(scope)
+	if !ok {
+		return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "no sandbox seam is mounted, so a confined MCP server cannot start")
+	}
+	return seam.Prepare(ctx, p, s.Command)
+}
 
 // Item is the mcp.fleet catalogue item.
 func Item() catalog.Item {

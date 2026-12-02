@@ -81,8 +81,11 @@ type Entry struct {
 	Argv   []string
 	Dir    string
 	Env    []string
-	Launch sandbox.Launch // the child's sandbox plan; required for stdio
-	HTTP   *conn.HTTP
+	Launch sandbox.Launch // the child's sandbox plan; required for stdio unless Prepare is set
+	// Prepare, when set, makes the plan for each start (a confined plan holds
+	// per-start state); its error fails the start and nothing runs.
+	Prepare func(ctx context.Context) (sandbox.Launch, error)
+	HTTP    *conn.HTTP
 
 	Revision                                  string
 	MaxPages                                  int
@@ -400,6 +403,14 @@ func (s *server) start(ctx context.Context) (*instance, error) {
 // launch starts the child under life: the subprocess watch stops the tree when
 // life ends, so it must be the entry's lifetime, never a startup deadline.
 func (s *server) launch(life context.Context, inst *instance) (*conn.Stdio, error) {
+	plan := s.e.Launch
+	if s.e.Prepare != nil {
+		l, err := s.e.Prepare(life)
+		if err != nil {
+			return nil, fmt.Errorf("fleet: %s: sandbox: %w", s.e.Name, err)
+		}
+		plan = l
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -415,7 +426,7 @@ func (s *server) launch(life context.Context, inst *instance) (*conn.Stdio, erro
 	p, err := subprocess.Start(life, subprocess.Spec{
 		Argv: s.e.Argv, Dir: s.e.Dir, Env: env,
 		Stdin: inR, Stdout: outW, Stderr: inst.stderr,
-		Grace: s.e.CloseTimeout, Launch: s.e.Launch,
+		Grace: s.e.CloseTimeout, Launch: plan,
 	})
 	inR.Close()
 	outW.Close()

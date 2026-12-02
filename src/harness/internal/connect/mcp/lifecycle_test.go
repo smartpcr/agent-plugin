@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
@@ -20,7 +22,9 @@ import (
 
 // A replacement generation is all or nothing: a tool set the registry refuses
 // (here a name collision) leaves the previous generation published, the failure
-// readable through Err, and a later Sync retries the same generation.
+// readable through Err, and a later Sync retries the same generation. Every
+// registry change during the swaps shows the server's tools whole: no change
+// observes the old set withdrawn before the new one is in (DH-ADR-CONNECT-4).
 func TestBridgeReplacementIsAtomic(t *testing.T) {
 	root, svc := newService(t)
 	srv := stubmcp.New(stubmcp.Options{})
@@ -37,6 +41,23 @@ func TestBridgeReplacementIsAtomic(t *testing.T) {
 	}
 	t.Cleanup(b.Close)
 	eventually(t, "the bootstrap", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__stub__echo") })
+
+	var mu sync.Mutex
+	var gaps [][]string
+	changes := 0
+	if _, err := tools.Changed.On(root, func(*cordis.Context, tools.ChangedArgs) error {
+		mu.Lock()
+		changes++
+		mu.Unlock()
+		if full, _ := declared(t, svc); !slices.Contains(full, "mcp__stub__echo") {
+			mu.Lock()
+			gaps = append(gaps, full)
+			mu.Unlock()
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	squat, err := svc.Register(root, tools.Dynamic(tools.DynamicSpec{
 		Name: "mcp__stub__late", Description: "Holds the name.", Origin: "test", Schema: json.RawMessage(`{"type":"object"}`),
@@ -67,6 +88,14 @@ func TestBridgeReplacementIsAtomic(t *testing.T) {
 	l := &log{}
 	if res := call(t, svc, l, "mcp__stub__late", `{}`); res.IsError {
 		t.Fatalf("the replacement's late tool %+v", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if changes < 3 {
+		t.Fatalf("%d registry changes; the squat, its removal and the swap each notify", changes)
+	}
+	if len(gaps) > 0 {
+		t.Fatalf("changes observed the server's tools withdrawn mid-swap: %v", gaps)
 	}
 }
 

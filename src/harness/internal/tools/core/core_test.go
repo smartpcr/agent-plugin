@@ -369,6 +369,57 @@ func TestRegisterSetSnapshotsInput(t *testing.T) {
 	}
 }
 
+// ReplaceSet swaps a set in one commit (DH-ADR-CONNECT-4): every Changed sees
+// either the old set or the new one whole; a name held outside the old set
+// refuses the replacement and leaves the old set; disposing the old handle after
+// a replacement removes nothing of the new set.
+func TestReplaceSetSwapsInOneCommit(t *testing.T) {
+	e := newEnv(t)
+	s := e.scope(t, "s")
+	rep, ok := e.svc.(tools.Replacer)
+	if !ok {
+		t.Fatal("the registry is no tools.Replacer")
+	}
+	oldKeep := named("keep")
+	old := []*tools.Declaration{oldKeep, named("gone")}
+	oh := must(t)(e.svc.RegisterSet(s.Ctx(), old))
+	e.register(t, s.Ctx(), named("taken"))
+	var seen [][]string
+	if _, err := tools.Changed.On(e.root, func(*cordis.Context, tools.ChangedArgs) error {
+		seen = append(seen, names(e.resolve(t, s.Key())))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if h, err := rep.ReplaceSet(s.Ctx(), old, []*tools.Declaration{named("keep"), named("taken")}); !errors.Is(err, tools.ErrDuplicate) || h != nil {
+		t.Fatalf("a replacement colliding outside the old set: %v, %v", h, err)
+	}
+	v := e.resolve(t, s.Key())
+	if got := names(v); !slices.Equal(got, []string{"gone", "keep", "taken"}) || lookup(t, v, "keep") != oldKeep {
+		t.Fatalf("after a refused replacement %v: the old set must stay", got)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("a refused replacement notified %v", seen)
+	}
+
+	newKeep := named("keep")
+	nh := must(t)(rep.ReplaceSet(s.Ctx(), old, []*tools.Declaration{newKeep, named("fresh")}))
+	want := []string{"fresh", "keep", "taken"}
+	if len(seen) != 1 || !slices.Equal(seen[0], want) {
+		t.Fatalf("Changed saw %v, want one commit of %v", seen, want)
+	}
+	oh.Dispose()
+	v = e.resolve(t, s.Key())
+	if got := names(v); !slices.Equal(got, want) || lookup(t, v, "keep") != newKeep {
+		t.Fatalf("after disposing the replaced handle %v", got)
+	}
+	nh.Dispose()
+	if got := names(e.resolve(t, s.Key())); !slices.Equal(got, []string{"taken"}) {
+		t.Fatalf("after disposing the new handle %v", got)
+	}
+}
+
 func must(t *testing.T) func(*cordis.EffectHandle, error) *cordis.EffectHandle {
 	return func(h *cordis.EffectHandle, err error) *cordis.EffectHandle {
 		t.Helper()

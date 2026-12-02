@@ -1,9 +1,19 @@
 package mcp_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources"
@@ -17,6 +27,8 @@ import (
 // unloading the component withdraws everything.
 func TestComponentMountsConfiguredServers(t *testing.T) {
 	root, svc, ps := promptEnv(t)
+	reg := &approver{}
+	seam := confine(t, root, reg, nil)
 	bin := stubmcp.Build(t)
 	child, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"stub": {Command: []string{bin}}}})
 	if err == nil {
@@ -35,8 +47,12 @@ func TestComponentMountsConfiguredServers(t *testing.T) {
 	if text, ok := section(t, svc, ps, mcp.SectionName("stub")); !ok || !strings.Contains(text, stubmcp.Instructions) {
 		t.Fatalf("instructions section %v %q", ok, text)
 	}
-	if res := call(t, svc, &log{}, "mcp__stub__echo", `{"text":"mounted"}`); res.IsError || !strings.Contains(res.Text, "mounted") {
-		t.Fatalf("echo %+v", res)
+	if res := call(t, svc, &log{}, "mcp__stub__echo", `{"text":"mounted"}`); res.IsError || !strings.Contains(res.Text, "mounted") ||
+		res.Approval != string(approval.OutcomeAllowedOnce) || reg.asks.Load() != 1 {
+		t.Fatalf("echo %+v after %d asks: an MCP call asks under the production policy", res, reg.asks.Load())
+	}
+	if got := seam.prepared(); len(got) != 1 || got[0].argv[0] != bin || got[0].mode != sandbox.ReadOnly {
+		t.Fatalf("seam prepared %+v; want one read-only plan of %s", got, bin)
 	}
 
 	child.Dispose()
@@ -64,5 +80,121 @@ func TestComponentRefusesBadConfig(t *testing.T) {
 				t.Fatal("loaded")
 			}
 		})
+	}
+}
+
+type preparedPlan struct {
+	mode sandbox.Mode
+	argv []string
+}
+
+// seam is a sandbox.Service that records each Prepare and, unless err is set,
+// returns a plan that runs the stub as is.
+type seam struct {
+	mu    sync.Mutex
+	plans []preparedPlan
+	err   error
+}
+
+func (s *seam) Describe(context.Context) []sandbox.Status { return nil }
+func (s *seam) Reprobe(context.Context) []sandbox.Status  { return nil }
+func (s *seam) Prepare(_ context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.plans = append(s.plans, preparedPlan{p.Mode(), slices.Clone(argv)})
+	if s.err != nil {
+		return sandbox.Launch{}, s.err
+	}
+	return sandbox.Trusted("component test: the seam's plan of the stub MCP server"), nil
+}
+
+func (s *seam) prepared() []preparedPlan {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.plans)
+}
+
+// confine mounts the approval service over reg, a policy resolver that lets
+// unconfinedKinds run unconfined, and a recording seam.
+func confine(t *testing.T, root *cordis.Context, reg *approver, unconfinedKinds []string) *seam {
+	t.Helper()
+	s := &seam{}
+	if _, err := approval.Key.Provide(root, approval.New(approval.Config{Registry: reg})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{UnconfinedKinds: unconfinedKinds})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sandbox.ServiceKey.Provide(root, sandbox.Service(s)); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func mount(t *testing.T, root *cordis.Context, cfg mcp.Config) {
+	t.Helper()
+	child, err := root.Use(mcp.Component, cfg)
+	if err == nil {
+		err = child.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// DH-ADR-CONNECT-2: a server is confined by default and a plan the seam refuses
+// starts nothing, as does an unconfined entry whose kind the resolver does not
+// allow; neither falls back to an unconfined start.
+func TestComponentRefusesUnconfinedFallback(t *testing.T) {
+	bin := stubmcp.Build(t)
+	for name, tc := range map[string]struct {
+		srv       mcp.ServerConfig
+		seamErr   error
+		unconfine []string
+		prepares  int
+	}{
+		"seam unavailable":       {srv: mcp.ServerConfig{Command: []string{bin}}, seamErr: errors.New("sandbox/unavailable: no backend"), prepares: 1},
+		"unconfined not allowed": {srv: mcp.ServerConfig{Command: []string{bin}, Unconfined: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, svc, _ := promptEnv(t)
+			s := confine(t, root, &approver{}, tc.unconfine)
+			s.err = tc.seamErr
+			mount(t, root, mcp.Config{Servers: map[string]mcp.ServerConfig{"stub": tc.srv}})
+			r, _ := sandbox.ResolverKey.Lookup(root)
+			eventually(t, "the start attempt", func() bool { return len(r.(*sandboxtest.Resolver).Helpers()) > 0 })
+			time.Sleep(500 * time.Millisecond)
+			if full, _ := declared(t, svc); slices.Contains(full, "mcp__stub__echo") {
+				t.Fatalf("a refused plan started the server: %v", full)
+			}
+			if got := r.(*sandboxtest.Resolver).Helpers(); got[0].Kind != mcp.HelperKind || got[0].Unconfined != tc.srv.Unconfined {
+				t.Fatalf("helper requests %+v", got)
+			}
+			if n := len(s.prepared()); n != tc.prepares {
+				t.Fatalf("%d prepares, want %d", n, tc.prepares)
+			}
+		})
+	}
+}
+
+// DH-D-CONNECT-2: under --safe a server starts only when its entry says
+// disabled: false.
+func TestComponentSafeModeStartsOnlyExplicitServers(t *testing.T) {
+	bin := stubmcp.Build(t) // built first, so its directory outlives the server
+	root, svc, _ := promptEnv(t)
+	if _, err := launch.DataKey.Provide(root, launch.Data{Safe: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := confine(t, root, &approver{}, nil)
+	mount(t, root, mcp.Config{Servers: map[string]mcp.ServerConfig{
+		"off": {Command: []string{bin}},
+		"on":  {Command: []string{bin}, Disabled: ptr(false)},
+	}})
+	eventually(t, "the explicit server", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__on__echo") })
+	full, _ := declared(t, svc)
+	if slices.ContainsFunc(full, func(n string) bool { return strings.HasPrefix(n, "mcp__off__") }) || len(s.prepared()) != 1 {
+		t.Fatalf("declared %v after %d starts: the default server ran under --safe", full, len(s.prepared()))
 	}
 }

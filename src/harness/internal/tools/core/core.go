@@ -112,6 +112,16 @@ func (r *registry) Register(ctx *cordis.Context, d *tools.Declaration) (*cordis.
 }
 
 func (r *registry) RegisterSet(ctx *cordis.Context, ds []*tools.Declaration) (*cordis.EffectHandle, error) {
+	return r.register(ctx, nil, ds)
+}
+
+// ReplaceSet implements tools.Replacer.
+func (r *registry) ReplaceSet(ctx *cordis.Context, old, ds []*tools.Declaration) (*cordis.EffectHandle, error) {
+	return r.register(ctx, slices.Clone(old), ds)
+}
+
+// register files ds, taking the names old holds in the layer in the same commit.
+func (r *registry) register(ctx *cordis.Context, old, ds []*tools.Declaration) (*cordis.EffectHandle, error) {
 	if len(ds) == 0 {
 		return nil, &tools.Error{Code: tools.CodeInvalidDeclaration, Msg: "the set is empty"}
 	}
@@ -137,9 +147,14 @@ func (r *registry) RegisterSet(ctx *cordis.Context, ds []*tools.Declaration) (*c
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		for _, d := range ds {
-			if _, taken := l.tools[d.Name()]; taken {
+			if cur, taken := l.tools[d.Name()]; taken && !slices.Contains(old, cur) {
 				refused = &tools.Error{Code: tools.CodeDuplicate, Tool: d.Name(), Msg: "already registered in " + k.String()}
 				return nil
+			}
+		}
+		for _, o := range old {
+			if o != nil && l.tools[o.Name()] == o {
+				delete(l.tools, o.Name())
 			}
 		}
 		for _, d := range ds {

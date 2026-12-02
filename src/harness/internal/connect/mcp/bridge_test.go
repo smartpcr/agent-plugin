@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -84,6 +85,9 @@ func newService(t *testing.T, cfg ...core.Config) (*cordis.Context, tools.Servic
 		t.Fatal(err)
 	}
 	c := core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{}}
+	// MCP calls ask (the bridge's unknown-effects policy): by default an
+	// approver allows every ask once.
+	c.Approval = approval.New(approval.Config{Registry: &approver{}})
 	if len(cfg) > 0 {
 		c.Approval = cfg[0].Approval
 	}

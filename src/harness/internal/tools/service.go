@@ -75,6 +75,17 @@ type FinalShaper interface {
 	ShapeFinal(ctx *cordis.Context, id string, s Shaper) (*cordis.EffectHandle, error)
 }
 
+// Replacer is the optional part of a Service that swaps one registered set for
+// another in one step (a connector's whole-generation swap, DH-ADR-CONNECT-4).
+type Replacer interface {
+	// ReplaceSet files ds in the layer of ctx's scope in place of old, a set
+	// RegisterSet or ReplaceSet filed there: one commit and one Changed, so no
+	// Resolve sees both sets, neither, or a mix. A name of ds held by a tool
+	// outside old refuses the whole of ds and leaves old as it was. The returned
+	// handle owns ds; disposing old's handle afterwards removes nothing of ds.
+	ReplaceSet(ctx *cordis.Context, old, ds []*Declaration) (*cordis.EffectHandle, error)
+}
+
 // Key is the tool registry's service key.
 var Key = cordis.NewServiceKey[Service]("tools")
 
