@@ -350,8 +350,10 @@ type SendOut struct {
 	MessageID string `json:"messageId"`
 }
 
-// Send is send_message: it steers message to agent; the call id is the
-// message id, so a replayed call is delivered once.
+// Send is send_message: it steers message to agent. The message id is the
+// sender's session and the call id, so a replayed call is delivered once
+// while senders (or turns of a provider that reuses call ids such as
+// "call_0") never collide in the target's inbox, which dedupes by id.
 func (c *Control) Send(ctx context.Context, in SendIn, run tools.Run) (SendOut, error) {
 	if len(in.Message) > c.maxBytes {
 		return SendOut{}, &subagent.Error{Code: subagent.CodeInvalid, Msg: fmt.Sprintf("the message is over %d bytes", c.maxBytes)}
@@ -363,11 +365,20 @@ func (c *Control) Send(ctx context.Context, in SendIn, run tools.Run) (SendOut, 
 	if !ok {
 		return SendOut{}, &subagent.Error{Code: subagent.CodeNotInTree, Msg: fmt.Sprintf("no agent %q in your tree", in.Agent)}
 	}
-	r, err := c.rt.Send(c.owner, run.Agent, m.Session, subagent.Message{ID: run.CallID, Text: in.Message, ToolCall: run.CallID})
+	r, err := c.rt.Send(c.owner, run.Agent, m.Session, subagent.Message{ID: MessageID(run), Text: in.Message, ToolCall: run.CallID})
 	if err != nil {
 		return SendOut{}, err
 	}
 	return SendOut{MessageID: r.MessageID}, nil
+}
+
+// MessageID is the inbox id of the message run's send_message call sends;
+// an empty call id leaves the runtime to mint a fresh one.
+func MessageID(run tools.Run) string {
+	if run.CallID == "" {
+		return ""
+	}
+	return "am_" + string(run.Agent.Session) + "_" + run.CallID
 }
 
 // WaitIn is wait_agent's input.
