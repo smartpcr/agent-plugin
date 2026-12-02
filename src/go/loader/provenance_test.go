@@ -58,12 +58,15 @@ func TestProvenanceFollowsTheApplicationHoldingTheLoader(t *testing.T) {
 
 			first, second := make(chan error, 1), make(chan error, 1)
 			go func() { first <- ldr.ApplyLayers([]loader.Layer{insert(stuck, other)}) }()
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.After(10 * time.Second)
+			tick := time.NewTicker(5 * time.Millisecond)
+			defer tick.Stop()
 			for len(ldr.Snapshot()) != 1 {
-				if time.Now().After(deadline) {
+				select {
+				case <-deadline:
 					t.Fatal("application A never reached the loader")
+				case <-tick.C:
 				}
-				time.Sleep(5 * time.Millisecond)
 			}
 			go func() { second <- ldr.ApplyLayers([]loader.Layer{insert(queued, other)}) }()
 			select {

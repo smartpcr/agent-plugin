@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 
 type logNote struct {
@@ -147,12 +148,11 @@ func TestLogOnlyQueuedChangesAppliedExactlyOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(10 * time.Second)
-		for len(must(stB.Requests(bg, "S", store.RequestPending))) > 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("the restarted holder did not apply the queued changes")
-			}
-			time.Sleep(10 * time.Millisecond)
+		// The queue is in the SQLite file, drained by the holder's poll.
+		wctx, cancel := context.WithTimeout(bg, 10*time.Second)
+		defer cancel()
+		if err := procwait.Poll(wctx, func() bool { return len(must(stB.Requests(bg, "S", store.RequestPending))) == 0 }); err != nil {
+			t.Fatal("the restarted holder did not apply the queued changes")
 		}
 		if _, err := h.Flush(bg); err != nil {
 			t.Fatal(err)

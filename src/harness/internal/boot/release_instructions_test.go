@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 )
 
 // K13, G6 of DSH-M2-GAPS: in one release process (the release catalogue, no
@@ -53,7 +54,7 @@ func TestReleaseLiveAgentSeesAnExternalInstructionEdit(t *testing.T) {
 	probe := catalog.Item{Name: "x.owner", Component: cordis.Define("x.owner", func(ctx *cordis.Context, _ cordis.None) error {
 		owners <- ctx
 		return nil
-	}, cordis.WithInject(agent.Agents.Name(), agentpreset.Key.Name(), session.Key.Name()))}
+	}, cordis.WithInject(agent.Agents.Name(), agentpreset.Key.Name(), session.Key.Name(), watch.Key.Name()))}
 	if opts.Catalog, err = catalog.Build(opts.Catalog.Items(), []catalog.Item{probe}); err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +115,23 @@ func TestReleaseLiveAgentSeesAnExternalInstructionEdit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	a := liveAgent(t, ctx, owner, workdir)
+	// A watch of our own on AGENTS.md, on the same util.watch service the
+	// instruction chain uses, reports the external edit once it has settled.
+	watcher, err := watch.Key.Get(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	wh, err := watcher.Watch(owner, watch.Target{Path: agentsMD, Settle: 2 * time.Second}, func(err error) {
+		select {
+		case changed <- err:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wh.Close()
 	turn := func(n int, text string) string {
 		t.Helper()
 		if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, By: "test", Text: text}); err != nil {
@@ -142,9 +160,16 @@ func TestReleaseLiveAgentSeesAnExternalInstructionEdit(t *testing.T) {
 		}
 	}
 	temphome.Write(t, agentsMD, "T2: answer in prose, at length.\n")
-	// The watch settles (100 ms by default) and marks the chain; nothing outside
-	// reports that, so the next request waits well past it.
-	time.Sleep(2 * time.Second)
+	// The chain's watch settles (100 ms by default) and marks the chain; ours
+	// settles 2s after the same edit, so the next request waits well past it.
+	select {
+	case err := <-changed:
+		if err != nil {
+			t.Fatalf("the watch of AGENTS.md failed: %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("util.watch never reported the AGENTS.md edit:\n%s", stderr.String())
+	}
 	r = turn(2, "again")
 	if !strings.Contains(r, "T2: answer in prose, at length.") {
 		t.Fatalf("turn two's request lacks the edited AGENTS.md:\n%s", r)

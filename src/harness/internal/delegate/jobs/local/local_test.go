@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 )
 
 // fakeClock is virtual time: timers fire only on Advance.
@@ -153,22 +154,33 @@ func (e *env) held(t *testing.T, a *fakeAgent, ignore bool, release chan struct{
 	return id, <-hc
 }
 
-// toldOf waits up to 5s until the settlement of id has been told to the
-// registry's subscribers, which is when its admission slot frees and it
-// becomes a retention candidate (Wait returns before that).
-func toldOf(t *testing.T, r *Registry, id jobs.ID) {
-	t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		r.mu.Lock()
-		j := r.jobs[id]
-		told := j == nil || j.told
-		r.mu.Unlock()
-		if told {
-			return
+// eventually checks fact, then lets a millisecond of the bubble's virtual time
+// pass (clock.Advance) between checks, until fact holds; it reports false once
+// within of virtual time has passed without it. Call it only inside clock.Run.
+func eventually(within time.Duration, fact func() bool) bool {
+	for end := time.Now().Add(within); ; clock.Advance(time.Millisecond) {
+		if fact() {
+			return true
 		}
 		if time.Now().After(end) {
-			t.Fatalf("the settlement of %s was not told", id)
+			return false
 		}
+	}
+}
+
+// toldOf waits up to 5s until the settlement of id has been told to the
+// registry's subscribers, which is when its admission slot frees and it
+// becomes a retention candidate (Wait returns before that). Call it only
+// inside clock.Run.
+func toldOf(t *testing.T, r *Registry, id jobs.ID) {
+	t.Helper()
+	if !eventually(5*time.Second, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		j := r.jobs[id]
+		return j == nil || j.told
+	}) {
+		t.Fatalf("the settlement of %s was not told", id)
 	}
 }
 
@@ -265,7 +277,9 @@ func TestOversizedChunkKeepsValidUTF8Tail(t *testing.T) {
 // DH-D-JOBS-1 admission refuses in a fixed order and leaves nothing behind.
 //
 //dsh:test DH-T-JOBS-1
-func TestAdmissionOrder(t *testing.T) {
+func TestAdmissionOrder(t *testing.T) { clock.Run(t, testAdmissionOrder) }
+
+func testAdmissionOrder(t *testing.T) {
 	e := newEnv(t, Config{MaxConcurrentJobsPerOwner: 1})
 	a := e.agent(t, "s1")
 	run := func(ctx context.Context, _ jobs.Handle) jobs.Outcome { <-ctx.Done(); return jobs.Outcome{} }
@@ -372,7 +386,9 @@ func TestAdmissionOrder(t *testing.T) {
 // changes nothing but the detached flag (first outcome wins).
 //
 //dsh:test DH-T-JOBS-3
-func TestKillGraceAndFirstOutcomeWins(t *testing.T) {
+func TestKillGraceAndFirstOutcomeWins(t *testing.T) { clock.Run(t, testKillGraceAndFirstOutcomeWins) }
+
+func testKillGraceAndFirstOutcomeWins(t *testing.T) {
 	e := newEnv(t, Config{StopGrace: 5 * time.Second, MaxConcurrentJobsPerOwner: 1})
 	a := e.agent(t, "s1")
 	c := jobs.AgentCaller(a.ref)
@@ -406,11 +422,10 @@ func TestKillGraceAndFirstOutcomeWins(t *testing.T) {
 	id3, _ := e.held(t, a, false, nil)
 	_, _ = e.reg.Kill(id3, c, "")
 	close(release)
-	deadline := time.Now().Add(5 * time.Second)
-	for v.Detached && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	eventually(5*time.Second, func() bool {
 		v, _ = e.reg.Get(id2, c)
-	}
+		return !v.Detached
+	})
 	if v.Detached || v.Status != jobs.StatusFailed || v.Settled.ProducerReported {
 		t.Fatalf("after late return: %+v detached %v", v.Settled, v.Detached)
 	}
@@ -436,7 +451,9 @@ func TestDeadline(t *testing.T) {
 // them; settled records are capped per owner.
 //
 //dsh:test DH-T-JOBS-3
-func TestOwnershipTeardownAndRetention(t *testing.T) {
+func TestOwnershipTeardownAndRetention(t *testing.T) { clock.Run(t, testOwnershipTeardownAndRetention) }
+
+func testOwnershipTeardownAndRetention(t *testing.T) {
 	e := newEnv(t, Config{MaxSettledPerOwner: 2})
 	a, b := e.agent(t, "s1"), e.agent(t, "s2")
 	id, _ := e.held(t, a, false, nil)
