@@ -1,0 +1,11 @@
+# Stage 2.3 rewritten conditions: every removed assertion, if or return line of an S5
+# file that is not on the stage commit verbatim, with the stage-commit line that now
+# holds the same check (whitespace-insensitive).
+# columns, tab-separated: file (under src/harness/test/e2e/), removed line, line on the stage commit
+harness-DSH-M2-GAPS/instruction_and_storage_wiring_storage_seed_and_cache_layout_test.go	if f.State() != st {	if got := f.State(); got != st {
+harness-DSH-M2-GAPS/instruction_and_storage_wiring_storage_seed_and_cache_layout_test.go	return fmt.Errorf("%s is %s (%v), want %s", id, f.State(), f.Err(), st)	return fmt.Errorf("%s is %s (%v), want %s", id, got, f.Err(), st)
+harness-DSH-M2-GAPS/instruction_and_storage_wiring_storage_seed_and_cache_layout_test.go	if err := w.awaitState("storage-spill-policy", cordis.Pending); err != nil {	if got := f.State(); got != cordis.Pending {
+harness-DSH-M2-GAPS/instruction_and_storage_wiring_storage_seed_and_cache_layout_test.go	return w.awaitState("storage-spill-policy", cordis.Pending)	return fmt.Errorf("storage-spill-policy settled as %s (%v), want %s", got, f.Err(), cordis.Pending)
+harness-DSH-M2/dh_s_18_acceptance_on_real_operating_systems_linux_process_tree_ownership_test.go	if len(killed) == 0 || time.Now().After(gone) {	return len(killed) == 0
+harness-DSH-M2/dh_s_18_acceptance_on_real_operating_systems_linux_process_tree_ownership_test.go	if len(rep.Members) == len(names) || time.Now().After(deadline) {	return len(rep.Members) == len(names)
+harness-DSH-M2/dh_s_18_acceptance_on_real_operating_systems_linux_process_tree_ownership_test.go	if len(rep.ScanSurvivors) == 0 || time.Now().After(settle) {	return len(rep.ScanSurvivors) == 0

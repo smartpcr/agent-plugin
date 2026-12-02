@@ -514,9 +514,10 @@ func s18cRunInProcess(ctx context.Context, bin string) *s18cResult {
 		h.kill()
 		h.exited(s18cExitWithin)
 	}
-	removeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	removeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second+100*time.Millisecond)
 	defer cancel()
-	// Best effort, as before: a directory still held after 10 s is left behind.
+	// Best effort, as before: a directory still held after 10 s plus the old
+	// 100 ms pause is left behind.
 	_ = procwait.Poll(removeCtx, func() bool { return os.RemoveAll(dir) == nil })
 	return r
 }
