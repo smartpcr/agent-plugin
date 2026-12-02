@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
@@ -83,6 +84,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	o := Options{Owner: ctx, Agents: reg, Sessions: sessions, Routes: rt, Info: protocol.Implementation{Name: "dsh"}, Interactions: interactions}
+	// The catalogue and the attachment store are optional and looked up on each
+	// request, as agent.driver reads the catalogue: one mounted after this
+	// carrier, or replaced while it runs, is the one the next request sees.
+	o.Catalogue = func() *llm.Catalogue {
+		if cat, ok := llm.CatalogueKey.Lookup(ctx); ok {
+			return cat
+		}
+		return nil
+	}
+	o.Attachments = func() *attachments.Store {
+		if st, ok := attachments.Key.Lookup(ctx); ok {
+			return st
+		}
+		return nil
+	}
 	app, hasApp := launch.AppKey.Lookup(ctx)
 	if hasApp {
 		o.Ready = app.Ready()

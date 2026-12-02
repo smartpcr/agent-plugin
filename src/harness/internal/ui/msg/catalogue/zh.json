@@ -103,6 +103,7 @@
   "conversation.invalid": "请求无效。",
   "conversation.not-continuable": "没有可以继续的内容。",
   "conversation.not-available-yet": "暂不可用。",
+  "conversation.unknown-model": "没有登记为 %q 的模型。",
   "conversation.subagent-session": "请改为向父会话发送提示。",
   "conversation.writer-held": "另一个进程正在写入此会话。",
   "conversation.not-found": "会话不存在。",

@@ -17,18 +17,30 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/access builds the access service and owner principal that gate the host/web routes the browser signs into; neither scenario nor launcher exposes them
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/assets mounts the host's asset component so the page loads the real served scripts and styles under test
 	hostassets "github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/listen listen.Peer is the type the in-process host/web server's peer resolver returns to name the scenario's owner
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/web serves the page and routes under test in process through the product's own web server, config and response types
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/session creates the session the page under test renders, through the product session service
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/session/query builds the query service the page under test reads sessions through
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/session/store/sqlite opens the embedded SQLite store under t.TempDir() that backs the session the page renders
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui registers the composer's templates and request (ui.Register, Req, SafeHTML, Template) on the page under test
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/composer the component under test: its island, form, routes and draft store are mounted in the browser
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/keys the keymap registry and preference the composer's newline and submit chords are read from
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/prefs defines the in-memory preference store the keymap preference is read from
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/shell the shell that hosts the composer island, its regions and page scripts on the page under test
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 

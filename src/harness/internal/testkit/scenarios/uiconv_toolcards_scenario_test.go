@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req is the request type the product renderer and message catalogue take; the expected text is computed from it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/msg msg.ToolcardReturnedLater and msg.ToolcardReturnedFailed are the catalogue keys whose text the late-return cards must show
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/toolcard toolcard.Failed, Finished and OutcomeUnknown are the product's card states the assertions compare against
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 )
 

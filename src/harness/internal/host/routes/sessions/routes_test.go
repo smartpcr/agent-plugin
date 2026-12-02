@@ -347,6 +347,13 @@ func bareHost(t *testing.T, turns ...model.Turn) *rig {
 
 func newRig(t *testing.T, path string, backends bool, turns ...model.Turn) *rig {
 	t.Helper()
+	return newRigWith(t, path, backends, nil, turns...)
+}
+
+// newRigWith is newRig whose conversation commands read the model catalogue
+// models; nil is no catalogue.
+func newRigWith(t *testing.T, path string, backends bool, models *llm.Catalogue, turns ...model.Turn) *rig {
+	t.Helper()
 	st := must(sqlite.Open(bg, path))
 	r := cordis.New()
 	r.Loggers().ClearExporters()
@@ -379,7 +386,7 @@ func newRig(t *testing.T, path string, backends bool, turns ...model.Turn) *rig 
 		t.Fatal(err)
 	}
 	cmds := must(conversation.New(conversation.Options{Owner: r, Agents: reg, Sessions: svc, Store: st, Presets: presets,
-		Views: folds, Config: conversation.Config{Route: route, Models: []string{model.ModelName}}}))
+		Views: folds, Config: conversation.Config{Route: route, Models: []string{model.ModelName}}, Catalogue: func() *llm.Catalogue { return models }}))
 	titles := must(title.New(views.New()))
 	for _, provide := range []func() error{
 		func() error { _, err := conversation.Key.Provide(r, cmds); return err },

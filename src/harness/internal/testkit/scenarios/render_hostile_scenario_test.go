@@ -18,7 +18,9 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req is the request type the product renderer and message catalogue take; the golden is computed from it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/render render.Markdown is the renderer whose default-config output is the golden the browser leg is compared with
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 )
 

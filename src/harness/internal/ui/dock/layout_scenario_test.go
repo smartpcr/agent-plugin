@@ -17,10 +17,15 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req renders the dock and menu views on the page under test
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/assets serves the real kit stylesheet and scripts (KitDock, KitMenu) the layout is drawn with
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/dock the component under test: its arrangement, drawer, intents and prefs are driven in the browser
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/kit kit.Verbatim wraps the fixture markup the dock page embeds
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/menu the menu placed in the dock's drawer, whose Escape handling the drawer test checks
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 )
 

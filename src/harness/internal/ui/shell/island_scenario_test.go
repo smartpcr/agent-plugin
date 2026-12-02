@@ -14,13 +14,20 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/access builds the access service and owner key that gate the host/web routes the islands load through; neither scenario nor launcher exposes them
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/assets mounts the host's asset component so the page loads the real served scripts and styles under test
 	hostassets "github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/listen listen.Peer is the type the in-process host/web server's peer resolver returns to name the scenario's owner
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/web serves the page and routes under test in process through the product's own web server, config and response types
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Integrity, Req and SafeHTML build the island module tags and page under test
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/assets serves the real frame bootstrap and asset URLs the island loader fetches
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/shell the component under test: its island loader, frame path and page scripts run in the browser
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 

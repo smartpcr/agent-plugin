@@ -32,10 +32,15 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/agent seeds the session's model selection record (agent.SelectionType) so the built dsh web routes it to the replay model
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/llm/vocab builds the replay recording's assistant messages (vocab.RestoreMessage, TextBlock, ToolUseBlock) the lane answers with
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/session creates the lane's session in the home store before the built dsh web starts on it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/session/store/sqlite opens the home's embedded SQLite store to seed the lane's session
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/storage/home names the dsh home directory the seeded store and the built dsh web share
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
