@@ -77,7 +77,7 @@ func openJournal(st *state) (*adminTree, *winacl.Journal, error) {
 }
 
 func runSandboxPrepare(st *state, v *cmdline.Values) error {
-	_, preflight, err := grantSystem()
+	acl, preflight, err := grantSystem()
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,10 @@ func runSandboxPrepare(st *state, v *cmdline.Values) error {
 		if !filepath.IsAbs(a) {
 			a = filepath.Join(st.env.Request.Cwd, a)
 		}
-		p := filepath.Clean(a)
+		p, err := acl.Canonical(filepath.Clean(a))
+		if err != nil {
+			return herr.Wrap(sandbox.CodePreparationFailed, err, "preflight of "+a+"; nothing was changed")
+		}
 		if err := preflight(p); err != nil {
 			return herr.Wrap(sandbox.CodePreparationFailed, err, "preflight of "+p+"; nothing was changed")
 		}

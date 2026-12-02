@@ -22,7 +22,7 @@ import (
 //
 //dsh:test DH-T-SANDBOX-9
 func TestRestrictedTokenWritesOnlyGrantedRoots(t *testing.T) {
-	root, other := t.TempDir(), t.TempDir()
+	root, other := canonical(t, t.TempDir()), t.TempDir()
 	acl := winacl.System{}
 	before, err := acl.Descriptor(root)
 	if err != nil {
@@ -80,7 +80,7 @@ func TestRestrictedTokenWritesOnlyGrantedRoots(t *testing.T) {
 //
 //dsh:test DH-T-SANDBOX-8
 func TestCleanupKeepsAnEntryAddedAfterTheGrant(t *testing.T) {
-	root := t.TempDir()
+	root := canonical(t, t.TempDir())
 	acl := winacl.System{}
 	j := openJournal(t, openStore(t, filepath.Join(t.TempDir(), "dsh.db")), acl)
 	if _, err := j.Apply(bg, []winacl.Root{{Path: root, Owner: winacl.OwnerRoot}}); err != nil {
@@ -124,7 +124,7 @@ func TestCleanupKeepsAnEntryAddedAfterTheGrant(t *testing.T) {
 //
 //dsh:test DH-T-SANDBOX-8
 func TestCleanupPutsBackAnExplicitLabel(t *testing.T) {
-	root := t.TempDir()
+	root := canonical(t, t.TempDir())
 	medium, err := windows.SecurityDescriptorFromString("S:(ML;OICI;NW;;;ME)")
 	if err != nil {
 		t.Fatal(err)
@@ -219,5 +219,56 @@ func TestKilledPreparerIsCleanedUp(t *testing.T) {
 	}
 	if after, _ := acl.Descriptor(dir); after != before || len(rows(t, j)) != 0 {
 		t.Errorf("after cleanup the descriptor is %s (want %s), journal %+v", after, before, rows(t, j))
+	}
+}
+
+// canonical is p as grants name it.
+func canonical(t *testing.T, p string) string {
+	t.Helper()
+	c, err := winacl.System{}.Canonical(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// A directory granted through a junction and by its own path is one root: one
+// SID and one journal row under the target's path; cleanup puts its
+// descriptor back (DH-D-SANDBOX-6).
+//
+//dsh:test DH-T-SANDBOX-8
+func TestAJunctionAndItsTargetShareOneGrant(t *testing.T) {
+	target := canonical(t, t.TempDir())
+	link := filepath.Join(t.TempDir(), "link")
+	if out, err := exec.Command(`C:\Windows\System32\cmd.exe`, "/d", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v: %s", err, out)
+	}
+	acl := winacl.System{}
+	if got := canonical(t, link); got != target {
+		t.Fatalf("Canonical(%s) = %s, want %s", link, got, target)
+	}
+	before, err := acl.Descriptor(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := openJournal(t, openStore(t, filepath.Join(t.TempDir(), "dsh.db")), acl)
+	if _, err := j.Apply(bg, []winacl.Root{{Path: link, Owner: winacl.OwnerRoot}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Apply(bg, []winacl.Root{{Path: target, Owner: winacl.OwnerRoot}}); err != nil {
+		t.Fatal(err)
+	}
+	rs := rows(t, j)
+	if len(rs) != 1 || rs[0].Path != target || rs[0].SID != winacl.RootSID(target) {
+		t.Fatalf("journal: %+v; want one row for %s", rs, target)
+	}
+	if d, _ := acl.Descriptor(target); strings.Count(d, "(A;OICI;0x1301bf;;;"+rs[0].SID+")") != 1 {
+		t.Errorf("the target holds the SID other than once: %s", d)
+	}
+	if rep, err := j.Cleanup(bg); err != nil || len(rep.Undone) != 1 || len(rep.Left) != 0 {
+		t.Fatalf("cleanup: %+v, %v", rep, err)
+	}
+	if after, _ := acl.Descriptor(target); after != before {
+		t.Errorf("cleanup left %s, want %s", after, before)
 	}
 }

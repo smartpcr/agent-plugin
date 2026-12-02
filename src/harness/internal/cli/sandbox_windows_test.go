@@ -44,7 +44,7 @@ func descriptor(t *testing.T, dir string) string {
 // cleanup puts its descriptor back and empties the journal. A volume root fails
 // the preflight.
 func TestSandboxPrepareAsksThenCleanupUndoes(t *testing.T) {
-	root, dir := t.TempDir(), t.TempDir()
+	root, dir := t.TempDir(), canonicalDir(t, t.TempDir())
 	before := descriptor(t, dir)
 
 	r := adminRun(t, "y\n", "--home", root, "sandbox", "prepare", dir)
@@ -123,7 +123,7 @@ func TestHelperCLIPrepareAndStall(t *testing.T) {
 //
 //dsh:test DH-T-SANDBOX-8
 func TestSandboxCleanupAfterKilledPreparer(t *testing.T) {
-	root, dir := t.TempDir(), t.TempDir()
+	root, dir := t.TempDir(), canonicalDir(t, t.TempDir())
 	if err := home.Ensure(home.New(root)); err != nil {
 		t.Fatal(err)
 	}
@@ -163,4 +163,14 @@ func TestSandboxCleanupAfterKilledPreparer(t *testing.T) {
 	if rows := grantRows(t, root); len(rows) != 0 {
 		t.Errorf("journal after cleanup: %+v", rows)
 	}
+}
+
+// canonicalDir is p as the grant journal names it.
+func canonicalDir(t *testing.T, p string) string {
+	t.Helper()
+	c, err := winacl.System{}.Canonical(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }

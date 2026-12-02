@@ -55,7 +55,10 @@ func TestRestrictedTokenConfinesForReal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := t.TempDir()
+	scratch, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
 	policy := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
 		Roots: []mint.Root{{Path: scratch, Source: string(sandbox.SourceScratch)}}})

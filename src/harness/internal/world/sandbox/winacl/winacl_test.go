@@ -28,6 +28,8 @@ type fakeACL struct {
 	ident        map[string]string
 	onGrant      func(path string) error
 	onDescriptor func(path string)
+	// alias maps another spelling of a directory (a link) to its canonical path.
+	alias map[string]string
 }
 
 const lowLabel = "S:(ML;OICI;NW;;;LW)"
@@ -42,6 +44,15 @@ func newFake(paths ...string) *fakeACL {
 }
 
 func entry(sid string) string { return "(A;OICI;0x1301bf;;;" + sid + ")" }
+
+func (f *fakeACL) Canonical(p string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.alias[p]; ok {
+		return c, nil
+	}
+	return p, nil
+}
 
 func (f *fakeACL) Identity(p string) (string, error) {
 	f.mu.Lock()
@@ -318,6 +329,88 @@ func TestConcurrentPreparersShareTheJournal(t *testing.T) {
 	}
 	if rs := rows(t, ja); len(rs) != 3 || strings.Count(acl.get(c), entry(winacl.RootSID(c))) != 1 {
 		t.Errorf("after the refused claim: journal %+v, %s %s", rs, c, acl.get(c))
+	}
+}
+
+// Two cleanups read the same applied row; the first reverts and deletes it and
+// a start grants the directory again. The second, acting on its stale read,
+// must not touch the new grant: it claims a row before reverting anything, and
+// the row it read is gone. A start meanwhile cannot grant a directory whose
+// row is being revoked.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestStaleCleanupLeavesTheRegrant(t *testing.T) {
+	dir := `C:\work\dir`
+	acl := newFake(dir)
+	db := openStore(t, filepath.Join(t.TempDir(), "dsh.db"))
+	prep, second := openJournal(t, db, acl), openJournal(t, db, acl)
+	if _, err := prep.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	stale := rows(t, second)
+
+	acl.onGrant = func(string) error { t.Error("a directory being revoked was granted"); return nil }
+	revoking := false
+	first := openJournal(t, db, &revokeHook{fakeACL: acl, during: func() {
+		revoking = true
+		if _, err := prep.Apply(bg, []winacl.Root{{Path: dir}}); herr.Kind(err) != sandbox.CodePreparationFailed {
+			t.Errorf("a start granting a directory mid-revoke = %v, want %s", err, sandbox.CodePreparationFailed)
+		}
+	}})
+	if rep, err := first.Cleanup(bg); err != nil || len(rep.Undone) != 1 || !revoking {
+		t.Fatalf("first cleanup: %+v, %v", rep, err)
+	}
+	acl.onGrant = nil
+	if _, err := prep.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	regrant := rows(t, prep)
+	if undone, left := winacl.Undo(second, stale); len(undone) != 0 || len(left) != 0 {
+		t.Fatalf("the stale cleanup undid %+v, left %v; want it to skip the row it no longer holds", undone, left)
+	}
+	if got := rows(t, prep); len(got) != 1 || got[0].State != winacl.Applied || got[0].Seq != regrant[0].Seq {
+		t.Errorf("journal after the stale cleanup: %+v; want the regrant %+v", got, regrant)
+	}
+	if !strings.Contains(acl.get(dir), entry(winacl.RootSID(dir))) || !strings.Contains(acl.get(dir), lowLabel) {
+		t.Errorf("the stale cleanup reverted the regrant: %s", acl.get(dir))
+	}
+}
+
+// revokeHook runs during before each revoke.
+type revokeHook struct {
+	*fakeACL
+	during func()
+}
+
+func (r *revokeHook) Revoke(p, sid, original string, dropLabel bool) error {
+	r.during()
+	return r.fakeACL.Revoke(p, sid, original, dropLabel)
+}
+
+// A directory named through a link and by its own path is one root: one SID,
+// one journal row, under the canonical path (DH-D-SANDBOX-6).
+//
+//dsh:test DH-T-SANDBOX-8
+func TestALinkAndItsTargetShareOneGrant(t *testing.T) {
+	dir, link := `C:\work\dir`, `C:\link`
+	acl := newFake(dir)
+	acl.alias = map[string]string{link: dir}
+	j := openJournal(t, openStore(t, filepath.Join(t.TempDir(), "dsh.db")), acl)
+	if _, err := j.Apply(bg, []winacl.Root{{Path: link}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	rs := rows(t, j)
+	if len(rs) != 1 || rs[0].Path != dir || rs[0].SID != winacl.RootSID(dir) {
+		t.Fatalf("journal: %+v; want one row for %s", rs, dir)
+	}
+	if n := strings.Count(acl.get(dir), entry(winacl.RootSID(dir))); n != 1 {
+		t.Errorf("%s granted %d times: %s", dir, n, acl.get(dir))
+	}
+	if rep, err := j.Cleanup(bg); err != nil || len(rep.Undone) != 1 || acl.get(dir) != "D:(A;OICI;FA;;;OW)" {
+		t.Errorf("cleanup: %+v, %v; %s", rep, err, acl.get(dir))
 	}
 }
 

@@ -24,6 +24,32 @@ const descInfo = windows.DACL_SECURITY_INFORMATION | windows.LABEL_SECURITY_INFO
 // lowLabel is the Low mandatory label, inherited, forbidding write-up.
 const lowLabel = "S:(ML;OICI;NW;;;LW)"
 
+// Canonical is the final path of the directory, from its open handle: every
+// link, junction and short name resolved, in the volume's case, as a DOS path.
+func (System) Canonical(path string) (string, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(p, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	// Flags 0: FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", path, err)
+	}
+	s := windows.UTF16ToString(buf[:n])
+	if rest, ok := strings.CutPrefix(s, `\\?\UNC\`); ok {
+		return `\\` + rest, nil
+	}
+	return strings.TrimPrefix(s, `\\?\`), nil
+}
+
 // Identity is the volume serial and file index of the directory.
 func (System) Identity(path string) (string, error) {
 	p, err := windows.UTF16PtrFromString(path)

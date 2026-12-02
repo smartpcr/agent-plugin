@@ -50,6 +50,11 @@ const (
 	Intent State = "intent"
 	// Applied is written once the change is made.
 	Applied State = "applied"
+	// Revoking is written, with the revoking process as Holder, before a
+	// grant is taken back: the row is that process's alone until it is
+	// deleted, so no other cleanup reverts the directory and no start grants
+	// it again meanwhile (the per-directory lock, kept in the journal row).
+	Revoking State = "revoking"
 )
 
 // Owner says why the harness granted a directory.
@@ -98,6 +103,10 @@ func (g Grant) Key() string { return fmt.Sprintf("%020d", g.Seq) }
 
 // ACL is the access-control API the grants go through.
 type ACL interface {
+	// Canonical is the directory's one name: links, junctions and short names
+	// resolved, in its file system's own case, so every spelling of it gets
+	// one SID and one journal row.
+	Canonical(path string) (string, error)
 	// Identity is the directory's volume and file identity.
 	Identity(path string) (string, error)
 	// Descriptor is the directory's descriptor as text.
@@ -206,6 +215,9 @@ func (j *Journal) Apply(ctx context.Context, roots []Root) ([]Grant, error) {
 // grant claims, then applies, one root; journalled is true once its intent row
 // is committed by this call.
 func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, err error) {
+	if r.Path, err = j.acl.Canonical(r.Path); err != nil {
+		return Grant{}, false, err
+	}
 	sid := RootSID(r.Path)
 	id, err := j.acl.Identity(r.Path)
 	if err != nil {
@@ -235,7 +247,7 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 				reuse = true
 				return nil
 			}
-			return fmt.Errorf("%s has an unfinished grant (journal row %d): another start is preparing it, or one died; run `dsh sandbox cleanup`", r.Path, row.Seq)
+			return fmt.Errorf("%s has an unfinished grant (journal row %d, %s): another process is granting or revoking it, or one died; run `dsh sandbox cleanup`", r.Path, row.Seq, row.State)
 		}
 		g.Seq = seq + 1
 		return tx.Put(g.Key(), g)
@@ -246,10 +258,11 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	if err := j.acl.Grant(r.Path, sid); err != nil {
 		return g, true, err
 	}
+	intent := g
 	g.State = Applied
 	lost := false
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
-		if row, ok, err := tx.Get(g.Key()); err != nil || !ok || row.Holder != g.Holder || row.SID != g.SID {
+		if row, ok, err := tx.Get(g.Key()); err != nil || !ok || !same(row, intent) {
 			lost = err == nil
 			return err
 		}
@@ -268,9 +281,12 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 }
 
 // undo revokes and forgets rows newest first; keep are rows that stay (their
-// labels are not removed from under them). It returns the rows undone, for each
-// row it could not undo (which stays journalled) its path and why, and the
-// paths whose label was left because it was not the harness's alone.
+// labels are not removed from under them). Each row is first claimed (claim):
+// one that changed since rows were read (another cleanup took it, or the
+// directory was granted again) is not this call's and is skipped, its directory
+// untouched. It returns the rows undone, for each row it could not undo (which
+// stays journalled) its path and why, and the paths whose label was left
+// because it was not the harness's alone.
 func (j *Journal) undo(ctx context.Context, rows, keep []Grant) (undone []Grant, left, shared []string) {
 	for i := len(rows) - 1; i >= 0; i-- {
 		g := rows[i]
@@ -278,10 +294,18 @@ func (j *Journal) undo(ctx context.Context, rows, keep []Grant) (undone []Grant,
 		needed := slices.ContainsFunc(others, func(o Grant) bool {
 			return o.Seq != g.Seq && (o.Identity == g.Identity || strings.EqualFold(o.Path, g.Path))
 		})
-		err := j.revoke(g, !needed)
+		mine, claimed, err := j.claim(ctx, g)
+		if err == nil && !claimed {
+			continue
+		}
+		if err == nil {
+			if err = j.revoke(g, !needed); err != nil {
+				_ = j.release(ctx, mine, g)
+			}
+		}
 		if err == nil {
 			err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
-				if row, ok, err := tx.Get(g.Key()); err != nil || !ok || row.Holder != g.Holder || row.SID != g.SID {
+				if row, ok, err := tx.Get(g.Key()); err != nil || !ok || !same(row, mine) {
 					return err
 				}
 				return tx.Delete(g.Key())
@@ -298,6 +322,37 @@ func (j *Journal) undo(ctx context.Context, rows, keep []Grant) (undone []Grant,
 		undone = append(undone, g)
 	}
 	return undone, left, shared
+}
+
+// same reports whether row is still the one a was read as.
+func same(row, a Grant) bool {
+	return row.Seq == a.Seq && row.SID == a.SID && row.Holder == a.Holder && row.State == a.State && row.At.Equal(a.At)
+}
+
+// claim takes g for revoking in one write transaction: the row must still be
+// exactly g, and it becomes Revoking under this journal. claimed is false when
+// the row changed or is gone.
+func (j *Journal) claim(ctx context.Context, g Grant) (mine Grant, claimed bool, err error) {
+	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
+		row, ok, err := tx.Get(g.Key())
+		if err != nil || !ok || !same(row, g) {
+			return err
+		}
+		row.State, row.Holder = Revoking, j.holder
+		mine, claimed = row, true
+		return tx.Put(g.Key(), row)
+	})
+	return mine, claimed, err
+}
+
+// release gives a claimed row back as it was read, after its revoke failed.
+func (j *Journal) release(ctx context.Context, mine, g Grant) error {
+	return j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
+		if row, ok, err := tx.Get(g.Key()); err != nil || !ok || !same(row, mine) {
+			return err
+		}
+		return tx.Put(g.Key(), g)
+	})
 }
 
 // revoke removes g's grant from the directory it was made on; a directory
@@ -327,9 +382,10 @@ type Report struct {
 // Cleanup replays the journal newest first (`dsh sandbox cleanup`): every
 // applied row, and every intent row whose preparing process has died, has its
 // entries removed, its original label put back unless another grant still
-// needs Low, and is deleted. Entries others added since stay. An intent row
-// whose holder still runs is mid-grant: it is left, named in Left, and its
-// directory is untouched.
+// needs Low, and is deleted. Entries others added since stay. An intent or
+// revoking row whose holder still runs is mid-change: it is left, named in
+// Left, and its directory is untouched. Each row is claimed before its
+// directory is touched, so two cleanups at once never revert one grant twice.
 func (j *Journal) Cleanup(ctx context.Context) (Report, error) {
 	rows, err := j.Rows(ctx)
 	if err != nil {
@@ -338,9 +394,13 @@ func (j *Journal) Cleanup(ctx context.Context) (Report, error) {
 	var todo, busy []Grant
 	var left []string
 	for _, g := range rows {
-		if g.State == Intent && g.PID() != 0 && j.alive(g.PID()) {
+		if (g.State == Intent || g.State == Revoking) && g.PID() != 0 && j.alive(g.PID()) {
 			busy = append(busy, g)
-			left = append(left, fmt.Sprintf("%s (being granted by process %d)", g.Path, g.PID()))
+			verb := "granted"
+			if g.State == Revoking {
+				verb = "revoked"
+			}
+			left = append(left, fmt.Sprintf("%s (being %s by process %d)", g.Path, verb, g.PID()))
 			continue
 		}
 		todo = append(todo, g)

@@ -100,14 +100,18 @@ func (b *restrictedBackend) Token(ctx context.Context, _ Host, p sandbox.Policy,
 		}
 		var unasked []string
 		for _, r := range roots {
-			sid := winacl.RootSID(r.Path)
+			path, err := b.acl.Canonical(r.Path)
+			if err != nil {
+				return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "resolve write root "+r.Path)
+			}
+			sid := winacl.RootSID(path)
 			owner := winacl.OwnerRoot
 			if r.Source == sandbox.SourceScratch {
 				owner = winacl.OwnerScratch
 			} else if !granted[sid] {
-				unasked = append(unasked, r.Path)
+				unasked = append(unasked, path)
 			}
-			want = append(want, winacl.Root{Path: r.Path, Owner: owner})
+			want = append(want, winacl.Root{Path: path, Owner: owner})
 			sids = append(sids, sid)
 		}
 		if len(unasked) > 0 {
