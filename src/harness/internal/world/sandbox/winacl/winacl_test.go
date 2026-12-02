@@ -20,14 +20,16 @@ var bg = context.Background()
 // fakeACL is an access-control API over descriptors held as text. A grant
 // adds an entry for the SID and sets the Low label in place of any other, as
 // System does; onGrant runs
-// first and may fail or end the calling goroutine. onDescriptor runs before a
-// descriptor is read, which is before the journal is written.
+// first and may fail or end the calling goroutine. onIdentity runs before an
+// identity is read, the last step before a start reserves its row;
+// onDescriptor just after a descriptor is read.
 type fakeACL struct {
 	mu           sync.Mutex
 	desc         map[string]string
 	ident        map[string]string
 	onGrant      func(path string) error
 	onDescriptor func(path string)
+	onIdentity   func(path string)
 	// alias maps another spelling of a directory (a link) to its canonical path.
 	alias map[string]string
 }
@@ -55,18 +57,22 @@ func (f *fakeACL) Canonical(p string) (string, error) {
 }
 
 func (f *fakeACL) Identity(p string) (string, error) {
+	if f.onIdentity != nil {
+		f.onIdentity(p)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.ident[p], nil
 }
 
 func (f *fakeACL) Descriptor(p string) (string, error) {
+	f.mu.Lock()
+	d := f.desc[p]
+	f.mu.Unlock()
 	if f.onDescriptor != nil {
 		f.onDescriptor(p)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.desc[p], nil
+	return d, nil
 }
 
 func (f *fakeACL) Grant(p, sid string) error {
@@ -282,7 +288,7 @@ func TestCleanupLeavesAReplacedDirectory(t *testing.T) {
 }
 
 // Two homes open on one database prepare at once. The second claims its
-// directory while the first has read its descriptor but not yet journalled:
+// directory while the first has read its identity but not yet journalled:
 // both rows survive with their own keys. A directory the other start has
 // journalled but not yet granted is refused, not granted twice; one it has
 // granted is reused.
@@ -295,7 +301,7 @@ func TestConcurrentPreparersShareTheJournal(t *testing.T) {
 	ja, jb := openJournal(t, openStore(t, path), acl), openJournal(t, openStore(t, path), acl)
 
 	raced := false
-	acl.onDescriptor = func(p string) {
+	acl.onIdentity = func(p string) {
 		if p == a && !raced {
 			raced = true
 			if _, err := jb.Apply(bg, []winacl.Root{{Path: b}, {Path: a}}); err != nil {
@@ -306,7 +312,7 @@ func TestConcurrentPreparersShareTheJournal(t *testing.T) {
 	if _, err := ja.Apply(bg, []winacl.Root{{Path: a}}); err != nil {
 		t.Fatal(err)
 	}
-	acl.onDescriptor = nil
+	acl.onIdentity = nil
 	rs := rows(t, ja)
 	if len(rs) != 2 || rs[0].Path != b || rs[1].Path != a || rs[0].Seq == rs[1].Seq {
 		t.Fatalf("journal after two starts: %+v; want one row for each directory", rs)
@@ -385,6 +391,54 @@ type revokeHook struct {
 func (r *revokeHook) Revoke(p, sid, original string, dropLabel bool) error {
 	r.during()
 	return r.fakeACL.Revoke(p, sid, original, dropLabel)
+}
+
+// A start reads the descriptor it will journal as the directory's original
+// only inside the transaction that reserves its row. Had it read it before, a
+// cleanup between that read and the reservation would leave it journalling a
+// descriptor that still holds the grant the cleanup removed, and its own
+// cleanup would later restore the low label it never added. Here the cleanup
+// runs at the first moment the start reads the descriptor: the directory still
+// ends exactly as it began.
+//
+//dsh:test DH-T-SANDBOX-8
+func TestGrantReadsTheOriginalUnderTheJournal(t *testing.T) {
+	dir := `C:\work\dir`
+	acl := newFake(dir)
+	pristine := acl.get(dir)
+	path := filepath.Join(t.TempDir(), "dsh.db")
+	db := openStore(t, path)
+	first, cleaner := openJournal(t, db, acl), openJournal(t, db, acl)
+	winacl.SetAlive(cleaner, func(int) bool { return false })
+	if _, err := first.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+		t.Fatal(err)
+	}
+
+	start := openJournal(t, openStore(t, path), acl)
+	fired := false
+	acl.onDescriptor = func(p string) {
+		if p == dir && !fired {
+			fired = true
+			if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Undone) != 1 {
+				t.Errorf("cleanup between the read and the reservation = %+v, %v", rep, err)
+			}
+		}
+	}
+	if _, err := start.Apply(bg, []winacl.Root{{Path: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	acl.onDescriptor = nil
+	for _, g := range rows(t, start) {
+		if strings.Contains(g.Original, lowLabel) || strings.Contains(g.Original, entry(g.SID)) {
+			t.Errorf("journalled original %q holds the grant a cleanup removed", g.Original)
+		}
+	}
+	if rep, err := cleaner.Cleanup(bg); err != nil || len(rep.Left) != 0 {
+		t.Fatalf("final cleanup = %+v, %v", rep, err)
+	}
+	if got := acl.get(dir); got != pristine || len(rows(t, cleaner)) != 0 {
+		t.Errorf("after cleanup: descriptor %q, journal %+v; want %q and no rows", got, rows(t, cleaner), pristine)
+	}
 }
 
 // A directory named through a link and by its own path is one root: one SID,

@@ -223,7 +223,7 @@ func (b *seatbeltBackend) Prefix(h Host, p sandbox.Policy, canary string) ([]str
 	if _, err := b.stat(b.exec); err != nil {
 		return nil, herr.Wrap(sandbox.CodeUnavailable, err, "sandbox-exec not found")
 	}
-	text, err := SeatbeltProfile(SeatbeltArgs{Host: h, Canary: canary, Temp: b.temp(), Canon: resolve, Policy: p})
+	text, err := SeatbeltProfile(SeatbeltArgs{Host: h, Canary: canary, Temp: b.temp(), Endpoint: p.Endpoint(), Canon: resolve, Policy: p})
 	if err != nil {
 		return nil, err
 	}

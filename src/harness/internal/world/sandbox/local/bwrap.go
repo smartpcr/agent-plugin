@@ -45,6 +45,10 @@ type BwrapArgs struct {
 //     workspaces, grants, the scratch directory).
 //   - --ro-bind-try H H for the harness home, then --bind again each write root
 //     inside it, so a root is never narrowed by the home.
+//   - --ro-bind E E for the policy's tool endpoint directory (DH-D-SANDBOX-7):
+//     the tmpfs over the runtime directory or /tmp would hide it, and a
+//     command connects to its socket even with the network unshared; read-only,
+//     so the socket cannot be replaced.
 //   - --ro-bind of the canary and of the harness binary: neither is writable even
 //     when it lies below a root or the runtime directory hides it.
 //
@@ -79,6 +83,9 @@ func BwrapArgv(a BwrapArgs) ([]string, error) {
 				argv = append(argv, "--bind", r, r)
 			}
 		}
+	}
+	if ep := a.Policy.Endpoint(); ep != "" {
+		argv = append(argv, "--ro-bind", ep, ep)
 	}
 	argv = append(argv, "--ro-bind", a.Canary, a.Canary, "--ro-bind", a.Host.Exe, a.Host.Exe, "--")
 	return argv, nil

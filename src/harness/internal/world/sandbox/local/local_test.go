@@ -3,6 +3,8 @@ package local_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +27,26 @@ import (
 const reexecEnv = "LOCALTEST_REEXEC"
 
 const markerRole = "marker"
+
+// dialRole connects to a Unix socket and then to a TCP address: it exits 0 when
+// the socket answers and the TCP connection fails, 10 when the socket cannot be
+// reached and 11 when the TCP connection succeeds.
+const dialRole = "dial"
+
+func dial(sock, tcp string) int {
+	c, err := net.DialTimeout("unix", sock, 5*time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "unix:", err)
+		return 10
+	}
+	_ = c.Close()
+	if c, err = net.DialTimeout("tcp", tcp, 2*time.Second); err == nil {
+		_ = c.Close()
+		return 11
+	}
+	fmt.Fprintln(os.Stderr, "tcp:", err)
+	return 0
+}
 
 // stageEnv makes the re-executed stage fail before ready: "dies" exits at once,
 // "hangs" never sends ready. stageLogEnv names a file each such stage appends a
@@ -61,6 +83,9 @@ func reexec(args []string) int {
 	}
 	if code, ok := launch.ServeIfAsked(args, os.Stderr); ok {
 		return code
+	}
+	if len(args) == 3 && args[0] == dialRole {
+		return dial(args[1], args[2])
 	}
 	if len(args) == 2 && args[0] == markerRole {
 		if err := os.WriteFile(args[1], []byte("ran"), 0o644); err != nil {

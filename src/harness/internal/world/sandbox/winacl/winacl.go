@@ -223,11 +223,7 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 	if err != nil {
 		return Grant{}, false, err
 	}
-	orig, err := j.acl.Descriptor(r.Path)
-	if err != nil {
-		return Grant{}, false, err
-	}
-	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: Edits, Original: orig, State: Intent, Owner: r.Owner, At: j.now().UTC(), Holder: j.holder}
+	g = Grant{Path: r.Path, Identity: id, SID: sid, Rights: Edits, State: Intent, Owner: r.Owner, At: j.now().UTC(), Holder: j.holder}
 	reuse := false
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Grant]) error {
 		var seq int64
@@ -249,7 +245,17 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 			}
 			return fmt.Errorf("%s has an unfinished grant (journal row %d, %s): another process is granting or revoking it, or one died; run `dsh sandbox cleanup`", r.Path, row.Seq, row.State)
 		}
-		g.Seq = seq + 1
+		// The original descriptor is read here, inside the write transaction
+		// that reserves the row: a cleanup claims its row and deletes it in
+		// transactions of its own, so this read comes either before its claim
+		// (the row is still there and reused above), while it is Revoking
+		// (refused above), or after its delete, when the directory no longer
+		// holds the grant it removed. Read earlier, it could hold that grant.
+		orig, err := j.acl.Descriptor(r.Path)
+		if err != nil {
+			return err
+		}
+		g.Seq, g.Original = seq+1, orig
 		return tx.Put(g.Key(), g)
 	})
 	if err != nil || reuse {
@@ -272,7 +278,7 @@ func (j *Journal) grant(ctx context.Context, r Root) (g Grant, journalled bool, 
 		// The row was cleaned up under this grant: no row may describe the
 		// change, so it is taken back here and the start refused.
 		err = fmt.Errorf("the journal row of %s was removed while it was being granted", r.Path)
-		if rerr := j.acl.Revoke(r.Path, sid, orig, true); rerr != nil {
+		if rerr := j.acl.Revoke(r.Path, sid, g.Original, true); rerr != nil {
 			err = fmt.Errorf("%w; revoking it failed, the directory keeps the grant untracked: %v", err, rerr)
 		}
 		return Grant{}, false, err

@@ -161,6 +161,18 @@ func TestSeatbeltWrapsTheStage(t *testing.T) {
 	if len(prefix) != 4 || prefix[0] != exec || prefix[1] != "-p" || prefix[3] != "--" || !strings.Contains(prefix[2], "(version 1)") {
 		t.Errorf("prefix = %q; want sandbox-exec -p <profile> --", prefix)
 	}
+	if strings.Contains(prefix[2], "(allow network-outbound") {
+		t.Errorf("a policy without an endpoint admitted one:\n%s", prefix[2])
+	}
+	ep := t.TempDir()
+	withEP, err := sandboxtest.Policy(sandbox.ReadOnly).WithEndpoint(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, prefix, err = local.PreparedPrefix(context.Background(), s, withEP, command(t))
+	if err != nil || len(prefix) != 4 || !strings.Contains(prefix[2], "(allow network-outbound (subpath ") {
+		t.Fatalf("prefix of a policy carrying the endpoint %s = %q, %v; want the endpoint admitted", ep, prefix, err)
+	}
 
 	gone := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 	none := newService(t, local.NewSeatbelt(exec, gone, nil, stage.run))

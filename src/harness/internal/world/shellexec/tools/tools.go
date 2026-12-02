@@ -228,6 +228,10 @@ type Confinement struct {
 	State   string   `json:"state"`
 	Backend string   `json:"backend"`
 	Missing []string `json:"missing,omitempty"`
+	// Denied is the typed denial report (DH-D-SANDBOX-7): `<effect>-denied` for
+	// each promised effect the sandbox governs, e.g. network-denied when no
+	// connection but the tool endpoint's leaves the command.
+	Denied  []string `json:"denied,omitempty"`
 	Exposed []string `json:"exposed,omitempty"`
 }
 
@@ -374,6 +378,13 @@ func (s *shell) run(ctx context.Context, in In, run htools.Run) (Result, error) 
 	scriptEnv, _ := run.ScriptEnv()
 	if len(scriptEnv) > 0 {
 		scriptEnv = withSelfOnPath(scriptEnv)
+		// The confined command reaches the endpoint only if its backend admits
+		// the endpoint's directory (DH-D-SANDBOX-7).
+		if d := run.ScriptDir(); d != "" {
+			if pol, err = pol.WithEndpoint(d); err != nil {
+				return Result{}, err
+			}
+		}
 	}
 	var mask []string
 	var revoke func(context.Context) error
@@ -537,6 +548,9 @@ func confinement(pol sandbox.Policy, c sandbox.Confinement) Confinement {
 	out := Confinement{Mode: string(pol.Mode()), State: string(c.State), Backend: string(c.Backend)}
 	for _, m := range c.Missing {
 		out.Missing = append(out.Missing, string(m))
+	}
+	for _, m := range c.Denied {
+		out.Denied = append(out.Denied, string(m)+"-denied")
 	}
 	for _, m := range c.Exposed {
 		out.Exposed = append(out.Exposed, string(m))

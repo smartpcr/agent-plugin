@@ -148,6 +148,7 @@ type value struct {
 	network     bool
 	require     Require
 	textVersion string
+	endpoint    string
 }
 
 // Issue validates s and returns the Policy it describes. Only packages under
@@ -228,6 +229,32 @@ func (p Policy) TextVersion() string {
 		return ""
 	}
 	return p.v.textVersion
+}
+
+// WithEndpoint returns p admitting dir, the directory of the call's tool
+// endpoint (tools.Service.EndpointDir()): the one directory every backend lets
+// a confined command reach whatever its mode and network, so that it can call
+// tools back (DH-D-SANDBOX-7). It is reachable, not writable; dir must be an
+// absolute, clean path. The zero Policy stays zero.
+func (p Policy) WithEndpoint(dir string) (Policy, error) {
+	if p.v == nil {
+		return p, p.Validate()
+	}
+	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return Policy{}, herr.Newf(CodeInvalidRoot, "tool endpoint directory %q is not an absolute, clean path", dir)
+	}
+	v := *p.v
+	v.roots, v.endpoint = slices.Clone(p.v.roots), dir
+	return Policy{v: &v}, nil
+}
+
+// Endpoint is the tool endpoint directory admitted by WithEndpoint; "" when
+// none was.
+func (p Policy) Endpoint() string {
+	if p.v == nil {
+		return ""
+	}
+	return p.v.endpoint
 }
 
 // Request asks for the policy of one call of a session.

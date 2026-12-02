@@ -833,7 +833,11 @@ func (h *fakeHost) Open(htools.ScriptGrant) (htools.ScriptLease, error) {
 	return fakeLease{&h.revoked, h.revokes}, nil
 }
 func (*fakeHost) Limits() htools.ScriptLimits { return htools.ScriptLimits{} }
-func (*fakeHost) Dir() string                 { return "/run/dsh" }
+func (*fakeHost) Dir() string                 { return fakeEndpointDir }
+
+// fakeEndpointDir is the script hosts' endpoint directory: absolute on every
+// system, as a policy admits only an absolute endpoint.
+var fakeEndpointDir = filepath.Join(os.TempDir(), "dsh-endpoint")
 
 // scriptRig is a rig whose bash executor starts tree, with a spill store of
 // its own under a ring of ring bytes, and whose script host is a fakeHost;
@@ -897,6 +901,9 @@ func TestShellHandsScriptEnvironment(t *testing.T) {
 		ep, tok := env.Get("DSH_TOOL_ENDPOINT"), env.Get("DSH_TOOL_TOKEN")
 		if allow && (ep != "/run/dsh/ep.sock" || tok != "tok-under-test" || host.opened.Load() != 1 || host.revoked.Load() != 1) {
 			t.Errorf("allowed: endpoint %q token %q opened %d revoked %d", ep, tok, host.opened.Load(), host.revoked.Load())
+		}
+		if got, want := tree.specs[0].Launch.Policy().Endpoint(), map[bool]string{true: fakeEndpointDir}[allow]; got != want {
+			t.Errorf("allow=%v: the command's policy admits endpoint %q, want %q", allow, got, want)
 		}
 		if !allow && (env.Has("DSH_TOOL_ENDPOINT") || env.Has("DSH_TOOL_TOKEN") || host.opened.Load() != 0) {
 			t.Errorf("not allowed: endpoint %q token %q opened %d", ep, tok, host.opened.Load())

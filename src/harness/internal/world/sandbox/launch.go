@@ -40,6 +40,11 @@ type Confinement struct {
 	Backend Backend
 	// Missing are the promised effects the start does not govern.
 	Missing []Effect
+	// Denied are the promised effects the start governs, in Promised order: the
+	// typed denial report every backend returns (DH-D-SANDBOX-7). A command that
+	// fails reaching one of them (EffectNetwork: any connection but the tool
+	// endpoint's) was denied by the sandbox, not by the host it tried.
+	Denied []Effect
 	// Exposed are effects reachable though not promised (delegated-execution).
 	Exposed []Effect
 	// Scratch is the start's scratch directory, if it has one.
@@ -60,7 +65,7 @@ func (c Confinement) Valid() bool {
 
 // Clone is a copy of c that shares no slice with it.
 func (c Confinement) Clone() Confinement {
-	c.Missing, c.Exposed = slices.Clone(c.Missing), slices.Clone(c.Exposed)
+	c.Missing, c.Denied, c.Exposed = slices.Clone(c.Missing), slices.Clone(c.Denied), slices.Clone(c.Exposed)
 	return c
 }
 
