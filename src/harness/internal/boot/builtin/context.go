@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -172,7 +173,7 @@ var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c Compac
 	eng, err := basic.New(basic.Options{
 		Config:   cfg,
 		Sessions: liveSessions(agents),
-		Window:   catalogueWindow(ctx),
+		Window:   catalogueWindow(ctx, rt.Defaults),
 		Images:   catalogueImages(ctx),
 		Model:    basic.RuntimeModel(rt),
 		Efforts:  rt.Efforts,
@@ -215,14 +216,24 @@ func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
 }
 
 // catalogueWindow is the context window of a selection from the llm catalogue
-// in force at ctx; 0 (never compacted) when no catalogue lists it.
-func catalogueWindow(ctx *cordis.Context) func(agent.ModelSelection) (int, int, error) {
+// in force at ctx, 0 (never compacted) when no catalogue lists it, and the
+// output the request reserves: the selection's max_output_tokens, else the
+// one its route fills in (defaults), as the runtime will send it.
+func catalogueWindow(ctx *cordis.Context, defaults func(vocab.RouteID) vocab.Controls) func(agent.ModelSelection) (int, int, error) {
 	return func(sel agent.ModelSelection) (int, int, error) {
 		cat, ok := llm.CatalogueKey.Lookup(ctx)
 		if !ok || cat == nil {
 			return 0, 0, nil
 		}
-		return selectedWindow(cat, sel), 0, nil
+		w := selectedWindow(cat, sel)
+		if w == 0 {
+			return 0, 0, nil
+		}
+		out := sel.Controls.MaxOutputTokens
+		if out == 0 && defaults != nil {
+			out = defaults(sel.Route).MaxOutputTokens
+		}
+		return w, out, nil
 	}
 }
 

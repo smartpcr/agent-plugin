@@ -202,6 +202,42 @@ func TestPruneContentBoundsTheWholeResult(t *testing.T) {
 	}
 }
 
+// DH-ADR-CONTEXT-6: however many parts a result has, what pruning removes is
+// named by one marker with the count and the locator: 1000 one-character parts
+// under a budget of 256 keep a head and a tail, drop the parts between, and say
+// so once.
+//
+//dsh:test DH-T-CONTEXT-16
+func TestPruneContentMarksEveryRemoval(t *testing.T) {
+	parts := make([]vocab.Part, 1000)
+	for i := range parts {
+		parts[i] = vocab.TextPart(string(rune('a' + i%26)))
+	}
+	loc := "spill:abc123"
+	out, changed := prune.PruneContent([]vocab.Block{vocab.ToolResultBlock("c1", false, parts...)}, prune.MinBudget, loc)
+	kept := out[0].ToolResult.Parts
+	var text strings.Builder
+	for _, p := range kept {
+		text.WriteString(p.Text.Text)
+	}
+	got := text.String()
+	if !changed || utf8.RuneCountInString(got) > prune.MinBudget {
+		t.Fatalf("pruned to %d chars (changed=%v), budget %d", utf8.RuneCountInString(got), changed, prune.MinBudget)
+	}
+	if strings.Count(got, "[... pruned ") != 1 {
+		t.Fatalf("want exactly one marker in %q", got)
+	}
+	i := strings.Index(got, "\n[... pruned ")
+	j := strings.Index(got, " ...]\n") + len(" ...]\n")
+	removed := 1000 - utf8.RuneCountInString(got[:i]) - utf8.RuneCountInString(got[j:])
+	if got[i:j] != prune.Marker(removed, loc) {
+		t.Fatalf("marker %q, want %q", got[i:j], prune.Marker(removed, loc))
+	}
+	if again, changed := prune.PruneContent(out, prune.MinBudget, loc); changed || len(again[0].ToolResult.Parts) != len(kept) {
+		t.Fatal("pruning the result twice changed it")
+	}
+}
+
 // DH-ADR-CONTEXT-6: a locator too long for the budget is shortened, and a
 // budget too small for any marker gets the marker cut, so the pruned text is
 // never over the budget and pruning it again changes nothing.

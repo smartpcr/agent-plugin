@@ -171,6 +171,26 @@ func TestIndexHonoursIgnoreFiles(t *testing.T) {
 	}
 }
 
+// DH-T-CONTEXT-9 (DH-ADR-CONTEXT-9): bracket classes match one character of
+// the class ([!...] outside it, - as a range or, first, literally), and a
+// backslash makes a leading *, # or the next character literal rather than a
+// wildcard or a comment.
+//
+//dsh:test DH-T-CONTEXT-9
+func TestIgnoreClassesAndEscapes(t *testing.T) {
+	m := seed(t, "file1.txt", "file9.txt", "fileA.txt", "a.md", "#notes", "b1.go", "bb.go", "x-y.txt", "xzy.txt")
+	write(t, m, ".gitignore", "file[0-9].txt\n\\*.md\n\\#notes\nb[!0-9].go\nx[-]y.txt\n")
+	ix, err := fileref.Build(context.Background(), m, abs("/w"), fileref.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := ix.List("")
+	want := []string{".gitignore", "a.md", "b1.go", "fileA.txt", "xzy.txt"}
+	if !slices.Equal(paths(all), want) {
+		t.Fatalf("List() = %v, want %v", paths(all), want)
+	}
+}
+
 // DH-T-CONTEXT-9 (DH-ADR-CONTEXT-9): the provider's index follows fs.Observed.
 // A created, deleted or newly ignored path rebuilds it on the next use; a read
 // of an indexed file and a change outside the root keep the same index.

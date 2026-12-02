@@ -110,12 +110,15 @@ const (
 
 // Trigger is what the pipeline asks a Considerer about. Previous is the last
 // step's selection, nil for an agent's first step; a model-switch trigger
-// always has it set, naming another route than Selection.
+// always has it set, naming another route than Selection. Pending is the
+// step's entered batch, which joins the history after the check, so a budget
+// planned before dispatch counts it; nil outside a step.
 type Trigger struct {
 	Kind       TriggerKind
 	Turn, Step int
 	Selection  agent.ModelSelection
 	Previous   *agent.ModelSelection
+	Pending    []vocab.Message
 }
 
 // Result is what a compaction committed (context-compaction-skill.md §6.1):
@@ -360,7 +363,7 @@ func (p *Pipeline) preStep(_ *cordis.Context, req agent.PreStepRequest, next fun
 		if ctx.Err() != nil {
 			return enter, nil
 		}
-		if rej, ok := p.compact(ctx, c, req); ok {
+		if rej, ok := p.compact(ctx, c, req, enter.Messages); ok {
 			return rej, nil
 		}
 	}
@@ -417,8 +420,8 @@ func (p *Pipeline) preStep(_ *cordis.Context, req agent.PreStepRequest, next fun
 // compact runs the compaction check of an entered step. It returns a Reject
 // and true when a model-switch compaction failed; a failed pressure
 // compaction, or a failure the turn's cancel caused, lets the step proceed.
-func (p *Pipeline) compact(ctx context.Context, c Considerer, req agent.PreStepRequest) (agent.PreStepDecision, bool) {
-	t := Trigger{Kind: TriggerPressure, Turn: req.Turn, Step: req.Step, Selection: cloneSelection(req.Selection)}
+func (p *Pipeline) compact(ctx context.Context, c Considerer, req agent.PreStepRequest, pending []vocab.Message) (agent.PreStepDecision, bool) {
+	t := Trigger{Kind: TriggerPressure, Turn: req.Turn, Step: req.Step, Selection: cloneSelection(req.Selection), Pending: slices.Clone(pending)}
 	if req.Previous != nil {
 		prev := cloneSelection(*req.Previous)
 		t.Previous = &prev

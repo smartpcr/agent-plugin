@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -126,62 +125,72 @@ func Measure(blocks []vocab.Block) int {
 	return total
 }
 
-// PruneContent is blocks with the text parts of their tool results pruned so
-// that together they hold at most budget characters, as Measure counts them,
-// and whether any was. Parts within an even share of the budget are kept
-// whole; the rest split what is left evenly.
+// PruneContent is blocks with the text parts of their tool results pruned as
+// one text to at most budget characters, as Measure counts them, and whether
+// any was. The head and tail are kept across parts as Prune keeps them, and a
+// single marker for everything removed goes where the cut starts: a part wholly
+// inside the cut is dropped, so no part loses text without the marker naming
+// it. Within the budget nothing changes, so pruning twice changes nothing.
 func PruneContent(blocks []vocab.Block, budget int, locator string) ([]vocab.Block, bool) {
-	var lens []int
+	var all []rune
 	for _, b := range blocks {
 		if b.ToolResult == nil {
 			continue
 		}
 		for _, p := range b.ToolResult.Parts {
 			if p.Text != nil {
-				lens = append(lens, utf8.RuneCountInString(p.Text.Text))
+				all = append(all, []rune(p.Text.Text)...)
 			}
 		}
 	}
-	caps := shares(lens, budget)
+	n := len(all)
 	out := make([]vocab.Block, len(blocks))
-	changed := false
-	k := 0
 	for i, b := range blocks {
 		out[i] = b.Clone()
-		if b.ToolResult == nil {
+	}
+	if n <= budget {
+		return out, false
+	}
+	marker := Marker(n, "")
+	head, tail := 0, 0
+	if loc, fits := fitLocator(n, budget, locator); fits {
+		keep := max(budget-utf8.RuneCountInString(Marker(n, loc)), 0)
+		head, tail = cutHead(all, keep-keep/2), cutTail(all, keep/2)
+		marker = Marker(n-head-tail, loc)
+	} else {
+		marker = string([]rune(marker)[:max(budget, 0)])
+	}
+	cut, end := head, n-tail
+	at, placed := 0, false
+	for i := range out {
+		if out[i].ToolResult == nil {
 			continue
 		}
-		for j, p := range out[i].ToolResult.Parts {
+		parts := out[i].ToolResult.Parts[:0:0]
+		for _, p := range out[i].ToolResult.Parts {
 			if p.Text == nil {
+				parts = append(parts, p)
 				continue
 			}
-			if s, cut := Prune(p.Text.Text, caps[k], locator); cut {
-				out[i].ToolResult.Parts[j] = vocab.TextPart(s)
-				changed = true
+			rs := []rune(p.Text.Text)
+			from, to := at, at+len(rs)
+			at = to
+			if to <= cut || from >= end {
+				parts = append(parts, p)
+				continue
 			}
-			k++
+			text := string(rs[:max(cut-from, 0)])
+			if !placed {
+				text, placed = text+marker, true
+			}
+			text += string(rs[len(rs)-max(to-end, 0):])
+			if text != "" {
+				parts = append(parts, vocab.TextPart(text))
+			}
 		}
+		out[i].ToolResult.Parts = parts
 	}
-	return out, changed
-}
-
-// shares is the characters each part of lens may keep so that together they
-// keep at most budget: shortest first, each gets its length or an even share
-// of what is left, whichever is less. Lengths within budget get themselves,
-// so pruned content is shared out to itself and pruning twice changes nothing.
-func shares(lens []int, budget int) []int {
-	order := make([]int, len(lens))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return lens[a] - lens[b] })
-	caps := make([]int, len(lens))
-	left := max(budget, 0)
-	for k, i := range order {
-		caps[i] = min(lens[i], left/(len(order)-k))
-		left -= caps[i]
-	}
-	return caps
+	return out, true
 }
 
 // Target is one pruned tool result: the seq of its surface event and where the

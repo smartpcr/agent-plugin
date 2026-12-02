@@ -547,6 +547,42 @@ func TestDeclaredImageBudgetOffloadsBeforeDispatch(t *testing.T) {
 	}
 }
 
+// DH-ADR-CONTEXT-6: the budget counts the step's incoming images, which
+// enter the history after the check. One stored image plus one incoming
+// under keep=1 dispatches only the incoming one.
+func TestImageBudgetCountsTheIncomingBatch(t *testing.T) {
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+		o.Images = func(sel agent.ModelSelection) (int, bool) { return 1, sel.Route == route }
+	}, fakemodel.Reply("seen"))
+	r.seed(must(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("one"), vocab.ImageBlock("image/png", "att-old"))), "")
+	must(r.inbox.Send(bg, agent.ListNextTurn, agent.InboxMessage{ID: "m-img", Source: agent.SourceUser, Text: "look",
+		Images: []vocab.Image{{MediaType: "image/png", Ref: "att-new"}}}))
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	if err := r.drv.WaitIdle(ctx); err != nil {
+		t.Fatalf("wait idle: %v", err)
+	}
+
+	sent := r.sent.requests()
+	if len(sent) != 1 {
+		t.Fatalf("%d step requests, want 1", len(sent))
+	}
+	var refs []string
+	for _, m := range must(sent[0].Messages()) {
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				refs = append(refs, b.Image.Ref)
+			}
+		}
+	}
+	if !slices.Equal(refs, []string{"att-new"}) {
+		t.Fatalf("sent images %v, want only the incoming one", refs)
+	}
+	if n := r.count(imageoffload.Type.Name()); n != 1 {
+		t.Fatalf("%d image/offload, want 1", n)
+	}
+}
+
 // DH-T-CONTEXT-11 (25.3, §6.2): the backoff lasts until the route changes or
 // the history shrinks. A step captured on another route resets the run, so
 // changing away and back retries; a closed bracket leaves none open.
@@ -635,6 +671,66 @@ func TestUnstoredCloseIsReported(t *testing.T) {
 	st = views.Refold(compact.StateView(), r.sess.Header(), must(r.sess.Read(bg, 0, 0)))
 	if st.Open != "" || st.Failures != 0 || r.count(compact.EndType.Name()) != 1 {
 		t.Fatalf("compaction.state = %+v after resume; want one interrupted close", st)
+	}
+}
+
+// says is a summariser that always answers text.
+type says string
+
+func (s says) Summarize(context.Context, string, session.Request) (basic.Reply, error) {
+	return basic.Reply{Text: string(s)}, nil
+}
+
+// flushFails is a session whose store cannot flush once a group is appended.
+type flushFails struct {
+	session.Session
+	grouped bool
+}
+
+func (s *flushFails) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
+	s.grouped = true
+	return s.Session.AppendGroup(ctx, ds)
+}
+
+func (s *flushFails) Flush(ctx context.Context) (session.Offset, error) {
+	if s.grouped {
+		return s.Session.Durable(), errors.New("fsync: disk full")
+	}
+	return s.Session.Flush(ctx)
+}
+
+// 25.3 (§7 "commit as one group, then flush"): a /compact reports success only
+// once its group is durable, and a flush that fails after the group is stored
+// is the /compact's failure, with the one end already stored and no second.
+func TestManualCompactionFlushesItsGroup(t *testing.T) {
+	ref := agent.Ref{Session: session.ID(sessID), Incarnation: 1}
+	manual := request.Trigger{Kind: request.TriggerManual, Turn: 2, Step: 1, Selection: agent.ModelSelection{Route: route}}
+	eng := func(s session.Session) *basic.Engine {
+		return must(basic.New(basic.Options{
+			Config: compact.Default(), Sessions: func(agent.Ref) (session.Session, error) { return s, nil },
+			Window: testWindow, Model: says(summary), Count: runes,
+			CountHeader: func(surface.RequestHeader) int { return 0 },
+			Views:       views.New(),
+		}))
+	}
+
+	r := newRig(t, memstore.New(), fakemodel.Reply(bigAnswer))
+	r.turn(bigPrompt)
+	if res, err := eng(r.sess).Consider(bg, ref, manual); err != nil || res == nil || res.Outcome != compact.OutcomeSummarized {
+		t.Fatalf("Consider = %+v, %v", res, err)
+	}
+	if durable, stored := r.sess.Durable(), len(must(r.sess.Read(bg, 0, 0))); int(durable) < stored {
+		t.Fatalf("durable offset %d after /compact, want the %d stored events", durable, stored)
+	}
+
+	r = newRig(t, memstore.New(), fakemodel.Reply(bigAnswer))
+	r.turn(bigPrompt)
+	res, err := eng(&flushFails{Session: r.sess}).Consider(bg, ref, manual)
+	if res != nil || err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("Consider = %+v, %v; want the flush failure", res, err)
+	}
+	if _, ends := r.compactions(); len(ends) != 1 || ends[0].Outcome != compact.OutcomeSummarized {
+		t.Fatalf("ends %+v, want the one stored summarised end", ends)
 	}
 }
 
@@ -824,6 +920,35 @@ func TestFailedOverflowCompactionKeepsTheOverflow(t *testing.T) {
 	}
 	if end := r.lastTurnEnd(); end.Failure == nil || end.Failure.Code != vocab.CodeContextWindowExceeded {
 		t.Fatalf("turn ended %+v, want the provider's llm/context-window-exceeded", end)
+	}
+}
+
+// DH-D-CONTEXT-6 step 3 for an overflow: a model-free prune that brings the
+// request under the threshold closes the overflow compaction as reduced, with
+// no summariser call, even though older history is left to summarise; the
+// step is retried on the pruned surface. The script has no summary turn.
+func TestOverflowReducedByPruneSkipsTheSummary(t *testing.T) {
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+		o.Config.Auto, o.Config.PruneChars = false, 1000
+	}, overflowed, fakemodel.Reply("ok"))
+	must(agent.AttemptFailed.On(r.root, r.eng.Repair))
+	big := strings.Repeat("line of tool output\n", 350)
+	r.seed(must(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock(strings.Repeat("u", 3000)))), big)
+	r.turn("next")
+
+	starts, ends := r.compactions()
+	if len(starts) != 1 || starts[0].Trigger != string(request.TriggerOverflow) || len(ends) != 1 || ends[0].Outcome != compact.OutcomeReduced {
+		t.Fatalf("compactions %+v ended %+v, want one overflow compaction reduced", starts, ends)
+	}
+	if n := r.count(compact.RequestType.Name()); n != 0 {
+		t.Fatalf("%d compaction/request, want no summariser call", n)
+	}
+	sent := r.sent.requests()
+	if len(sent) != 2 || strings.Contains(sent[1].Canonical(), big) {
+		t.Fatalf("%d step attempts; want 2, the retry on the pruned surface", len(sent))
+	}
+	if end := r.lastTurnEnd(); end.Failure != nil {
+		t.Fatalf("the repaired turn ended with %+v", end)
 	}
 }
 

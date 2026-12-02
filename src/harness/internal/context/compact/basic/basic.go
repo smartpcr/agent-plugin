@@ -170,8 +170,13 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	}
 	if e.o.Images != nil {
 		// Planned before dispatch (DH-ADR-CONTEXT-6): the request never
-		// carries more images than the model's entry declares.
+		// carries more images than the model's entry declares. The step's
+		// pending batch enters the history after this check and its images
+		// are the newest, so they are reserved first and history keeps the
+		// rest. A batch alone over the budget offloads all of history; its
+		// own excess is the provider's to refuse and Repair's to offload.
 		if keep, ok := e.o.Images(t.Selection); ok {
+			keep = max(keep-images(t.Pending), 0)
 			if _, err := imageoffload.Session(ctx, sess, keep, imageoffload.ReasonBudget); err != nil {
 				return nil, err
 			}
@@ -211,7 +216,12 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	}))); err != nil {
 		return nil, err
 	}
-	res, err := e.reduce(ctx, sess, id, t.Selection, nodes, budget{w: w, o: o, threshold: threshold, pressure: pressure, prune: prunable, manual: forced})
+	res, err := e.reduce(ctx, sess, id, t.Selection, nodes, budget{w: w, o: o, threshold: threshold, pressure: pressure, prune: prunable, manual: t.Kind == request.TriggerManual})
+	var done *committed
+	if errors.As(err, &done) {
+		// The compaction's end is stored; only its flush failed.
+		return nil, err
+	}
 	if err != nil {
 		outcome := compact.OutcomeFailed
 		switch {
@@ -257,7 +267,9 @@ func (e *Engine) recover(ctx context.Context, sess session.Session) (compact.Sta
 
 // budget is what Consider measured: the window w, the reserved output o, the
 // threshold, the pressure, whether a tool result is over the prune limit, and
-// whether a /compact or an overflow asked, which a prune alone never satisfies.
+// whether a /compact asked, which a prune alone never satisfies. An overflow
+// qualifies regardless of pressure, but a prune that brings it under the
+// threshold is enough: the retry then needs no summariser.
 type budget struct {
 	w, o, threshold, pressure int
 	prune, manual             bool
@@ -292,6 +304,9 @@ func (e *Engine) reduce(ctx context.Context, sess session.Session, id string, se
 		}
 		if (now < b.threshold && !b.manual) || compact.PlanSpan(after, e.o.Config.Retain(b.w, b.o)).Empty() {
 			if _, err := sess.Append(ctx, must(compact.EndType.Draft(compact.End{ID: id, Outcome: compact.OutcomeReduced}))); err != nil {
+				return nil, err
+			}
+			if err := flush(ctx, sess, id); err != nil {
 				return nil, err
 			}
 			return &request.Result{ID: id, Freed: b.pressure - now, Outcome: compact.OutcomeReduced}, nil
@@ -391,7 +406,46 @@ func (e *Engine) run(ctx context.Context, sess session.Session, id string, sel a
 	if err != nil {
 		return nil, err
 	}
+	if err := flush(ctx, sess, id); err != nil {
+		return nil, err
+	}
 	return &request.Result{ID: id, Summary: rcs[0].Seq, Checkpoint: rcs[1].Seq, Shadowed: seqs, Freed: freed - tokens, Outcome: compact.OutcomeSummarized}, nil
+}
+
+// images is the number of image blocks in msgs.
+func images(msgs []vocab.Message) int {
+	n := 0
+	for _, m := range msgs {
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// committed is the failure to make durable a compaction whose end is already
+// appended: the bracket is closed, so Consider appends no second end, and the
+// caller (a /compact, a step) learns that the result is not yet on disk.
+type committed struct {
+	id  string
+	err error
+}
+
+func (c *committed) Error() string {
+	return fmt.Sprintf("compact: %s is stored but not flushed: %v", c.id, c.err)
+}
+
+func (c *committed) Unwrap() error { return c.err }
+
+// flush is the barrier after a compaction's closing append ("commit as one
+// group, then flush"): success is reported only once the group is durable.
+func flush(ctx context.Context, sess session.Session, id string) error {
+	if _, err := sess.Flush(ctx); err != nil {
+		return &committed{id: id, err: err}
+	}
+	return nil
 }
 
 // unchanged checks that the span's nodes are still the surface's, in order,
