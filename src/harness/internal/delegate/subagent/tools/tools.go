@@ -272,22 +272,66 @@ func NewControl(rt subagent.Runtime, owner *cordis.Context, maxBytes int) *Contr
 	return &Control{rt: rt, owner: owner, maxBytes: maxBytes, last: map[agent.Ref]event.Seq{}}
 }
 
-// member resolves name in caller's tree: "lead" is the root, otherwise a
-// member's name or session id.
-func (c *Control) member(ctx context.Context, caller agent.Ref, name string) (subagent.Member, bool, error) {
+// member resolves agent in caller's tree: "lead" is the root, otherwise a
+// session id or a path of names from the root ("reviewer/checker", an
+// optional "lead/" in front). A bare name is the path of a root's child only,
+// so equal names in two branches never select the wrong agent.
+func (c *Control) member(ctx context.Context, caller agent.Ref, ref string) (subagent.Member, bool, error) {
 	tree, err := c.rt.Tree(ctx, caller.Session)
 	if err != nil {
 		return subagent.Member{}, false, err
 	}
-	if name == "lead" && len(tree) > 0 {
+	if ref == "lead" && len(tree) > 0 {
 		return tree[0], true, nil
 	}
 	for _, m := range tree {
-		if m.Name == name || string(m.Session) == name {
+		if string(m.Session) == ref {
 			return m, true, nil
 		}
 	}
-	return subagent.Member{}, false, nil
+	want := strings.TrimPrefix(ref, "lead/")
+	ps := paths(tree)
+	var found []subagent.Member
+	for _, m := range tree {
+		if m.Depth > 0 && ps[m.Session] == want {
+			found = append(found, m)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return subagent.Member{}, false, nil
+	case 1:
+		return found[0], true, nil
+	}
+	return subagent.Member{}, false, &subagent.Error{Code: subagent.CodeInvalid, Msg: fmt.Sprintf("%q names %d agents; use a session id", ref, len(found))}
+}
+
+// paths is every member's path: "lead" for the root, otherwise its creator's
+// path (without "lead") and its own name joined by "/".
+func paths(tree []subagent.Member) map[session.ID]string {
+	by := make(map[session.ID]subagent.Member, len(tree))
+	for _, m := range tree {
+		by[m.Session] = m
+	}
+	out := make(map[session.ID]string, len(tree))
+	var path func(m subagent.Member, hops int) string
+	path = func(m subagent.Member, hops int) string {
+		if p, ok := out[m.Session]; ok {
+			return p
+		}
+		p := label(m)
+		if m.Depth > 0 {
+			if c, ok := by[m.Creator]; ok && c.Depth > 0 && hops < len(tree) {
+				p = path(c, hops+1) + "/" + p
+			}
+		}
+		out[m.Session] = p
+		return p
+	}
+	for _, m := range tree {
+		path(m, 0)
+	}
+	return out
 }
 
 // SendIn is send_message's input.
@@ -429,10 +473,10 @@ func (c *Control) List(ctx context.Context, in ListIn, run tools.Run) (ListOut, 
 	if err != nil {
 		return ListOut{}, err
 	}
-	out := ListOut{Agents: []Row{}}
+	out, ps := ListOut{Agents: []Row{}}, paths(tree)
 	for i := from; i < len(tree) && len(out.Agents) < limit; i++ {
 		m := tree[i]
-		out.Agents = append(out.Agents, Row{Name: label(m), Session: string(m.Session), Status: string(m.Status), Creator: string(m.Creator)})
+		out.Agents = append(out.Agents, Row{Name: ps[m.Session], Session: string(m.Session), Status: string(m.Status), Creator: string(m.Creator)})
 	}
 	if next := from + len(out.Agents); next < len(tree) {
 		out.Cursor = strconv.Itoa(next)

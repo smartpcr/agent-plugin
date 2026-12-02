@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -260,8 +261,49 @@ func TestControlTools(t *testing.T) {
 	}
 }
 
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
 func must2[T any](_ T, err error) {
 	if err != nil {
 		panic(err)
+	}
+}
+
+// Agents are addressed by path from the root: two branches each have a
+// "checker", and reviewer/checker selects the reviewer's one whichever comes
+// first in the tree; a bare "checker" names no root child, and list_agents
+// shows the paths.
+func TestControlToolsResolvePaths(t *testing.T) {
+	rt := &fakeRT{tree: []subagent.Member{
+		{Session: "lead", Status: subagent.MemberRunning},
+		{Session: "s-w", Name: "writer", Creator: "lead", Depth: 1},
+		{Session: "s-r", Name: "reviewer", Creator: "lead", Depth: 1},
+		{Session: "s-wc", Name: "checker", Creator: "s-w", Depth: 2},
+		{Session: "s-rc", Name: "checker", Creator: "s-r", Depth: 2},
+	}}
+	c := subagenttools.NewControl(rt, nil, 64)
+	bg := context.Background()
+	for _, p := range []string{"reviewer/checker", "lead/reviewer/checker"} {
+		must2(c.Send(bg, subagenttools.SendIn{Agent: p, Message: "hi"}, lead))
+	}
+	must2(c.Send(bg, subagenttools.SendIn{Agent: "writer/checker", Message: "hi"}, lead))
+	if want := []session.ID{"s-rc", "s-rc", "s-wc"}; !slices.Equal(rt.sentTo, want) {
+		t.Fatalf("sent to %v, want %v", rt.sentTo, want)
+	}
+	if _, err := c.Send(bg, subagenttools.SendIn{Agent: "checker", Message: "hi"}, lead); !errors.Is(err, subagent.ErrNotInTree) {
+		t.Fatalf("a bare grandchild name = %v, want not-in-tree", err)
+	}
+	l := must(c.List(bg, subagenttools.ListIn{}, lead))
+	var names []string
+	for _, r := range l.Agents {
+		names = append(names, r.Name)
+	}
+	if want := []string{"lead", "writer", "reviewer", "writer/checker", "reviewer/checker"}; !slices.Equal(names, want) {
+		t.Fatalf("listed %v, want %v", names, want)
 	}
 }

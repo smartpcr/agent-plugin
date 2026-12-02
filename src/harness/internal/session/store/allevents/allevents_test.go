@@ -25,6 +25,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
