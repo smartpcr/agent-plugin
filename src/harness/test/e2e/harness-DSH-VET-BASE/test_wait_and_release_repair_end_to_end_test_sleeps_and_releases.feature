@@ -33,6 +33,7 @@ Feature: End-to-end test sleeps and releases
     And no Test function or assertion is removed and no t.Skip is added
     And no //go:build line changes
     And every replaced sleep and existing deadline keeps a bound at least as long
+    And every new bound is at least the replaced sleep plus the existing deadline
 
   Scenario: ledger unchanged
     Given exceptionsBefore recorded in the Stage Report and reproduced on the stage base tree

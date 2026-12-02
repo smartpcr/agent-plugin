@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"os"
@@ -856,6 +857,153 @@ func (s *tsrState) boundsKept() error {
 	return nil
 }
 
+// combinedWindows checks the plan's numeric rule, "every new bound is at least
+// the replaced sleep plus the existing deadline", for every sleep that paced a
+// deadline loop (tick rows). The old loop checked its fact, then the deadline,
+// then slept S, so its last check could run as late as D+S. The new loop's last
+// check runs as late as D+G:
+//   - a ticker loop proved by AST to be the base loop with only the sleep
+//     replaced by a wait on the ticker (or a select whose other cases the base
+//     loop already had) gets G = the ticker period T;
+//   - procwait.Poll returns when its context's deadline passes, and any final
+//     look runs at once, so G = 0.
+//
+// Window rows hold the replaced sleep S as a timer or context of the same
+// duration, ahead of every kept deadline D, so their total stays S+D; signal
+// rows end on the fact itself. Every tick row must have D+G >= D+S.
+func (s *tsrState) combinedWindows() error {
+	if err := tsrReadPollInterval(); err != nil {
+		return err
+	}
+	rows, err := tsrReadBounds()
+	if err != nil {
+		return err
+	}
+	var bad []string
+	for _, r := range rows {
+		switch r.kind {
+		case "window":
+			if o, n := tsrDur(r.old), tsrDur(r.new); o > 0 && n < o {
+				bad = append(bad, fmt.Sprintf("%s: sleep %v held only %v before the kept deadlines", r.file, o, n))
+			}
+			continue
+		case "tick":
+		default:
+			continue
+		}
+		sleep := tsrDur(r.old)
+		var grace time.Duration
+		how := ""
+		if strings.Contains(r.new, "procwait.Poll(") {
+			how = "procwait.Poll ends at the bound"
+		} else {
+			m := regexp.MustCompile(`(\w+) := time\.NewTicker\(`).FindStringSubmatch(r.new)
+			if m == nil {
+				bad = append(bad, fmt.Sprintf("%s: tick row %q is neither a ticker nor procwait.Poll", r.file, r.new))
+				continue
+			}
+			if err := tsrSameLoop(s.baseSrc[r.file], s.headSrc[r.file], r.old, m[1]); err != nil {
+				bad = append(bad, fmt.Sprintf("%s: %v", r.file, err))
+				continue
+			}
+			grace = tsrDur(r.new)
+			how = "same loop, sleep replaced by <-" + m[1] + ".C"
+		}
+		if grace < sleep {
+			bad = append(bad, fmt.Sprintf("%s: deadline %q + sleep %v replaced by deadline + %v (%s): the last check now runs up to %v earlier",
+				r.file, r.bound, sleep, grace, how, sleep-grace))
+		}
+	}
+	if len(bad) > 0 {
+		return errors.New(strings.Join(bad, "\n"))
+	}
+	return nil
+}
+
+// tsrSameLoop proves that some loop of base holding time.Sleep(sleepExpr) equals
+// the head loop that waits on <-tick.C, once the sleep is read as that wait. A
+// head select around the tick wait is accepted only when each of its other
+// cases is already in the base loop.
+func tsrSameLoop(baseSrc, headSrc, sleepExpr, tick string) error {
+	fset := token.NewFileSet()
+	bf, err := parser.ParseFile(fset, "base.go", baseSrc, 0)
+	if err != nil {
+		return err
+	}
+	hf, err := parser.ParseFile(fset, "head.go", headSrc, 0)
+	if err != nil {
+		return err
+	}
+	src := func(n ast.Node) string {
+		var b strings.Builder
+		_ = format.Node(&b, fset, n)
+		return strings.Join(strings.Fields(b.String()), "")
+	}
+	wait := "<-" + tick + ".C"
+	isLoop := func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return true
+		}
+		return false
+	}
+	innermost := func(f *ast.File, holds func(ast.Node) bool) []ast.Node {
+		var out []ast.Node
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n != nil && isLoop(n) && holds(n) {
+				inner := false
+				ast.Inspect(n, func(c ast.Node) bool {
+					if c != nil && c != n && isLoop(c) && holds(c) {
+						inner = true
+					}
+					return !inner
+				})
+				if !inner {
+					out = append(out, n)
+				}
+			}
+			return true
+		})
+		return out
+	}
+	sleepCall := "time.Sleep(" + strings.Join(strings.Fields(sleepExpr), "") + ")"
+	bases := innermost(bf, func(n ast.Node) bool { return strings.Contains(src(n), sleepCall) })
+	heads := innermost(hf, func(n ast.Node) bool { return strings.Contains(src(n), wait) })
+	if len(bases) == 0 || len(heads) == 0 {
+		return fmt.Errorf("no base loop with %s or no head loop with %s", sleepCall, wait)
+	}
+	for _, h := range heads {
+		ht := src(h)
+		var sel *ast.SelectStmt
+		ast.Inspect(h, func(c ast.Node) bool {
+			if s, ok := c.(*ast.SelectStmt); ok && strings.Contains(src(s), "case"+wait+":") {
+				sel = s
+			}
+			return sel == nil
+		})
+		var extra []string
+		if sel != nil {
+			for _, c := range sel.Body.List {
+				if cc, ok := c.(*ast.CommClause); ok && src(cc) != "case"+wait+":" {
+					extra = append(extra, src(cc))
+				}
+			}
+			ht = strings.Replace(ht, src(sel), wait, 1)
+		}
+		for _, b := range bases {
+			bt := src(b)
+			ok := strings.Replace(bt, sleepCall, wait, 1) == ht
+			for _, e := range extra {
+				ok = ok && strings.Contains(bt, e)
+			}
+			if ok {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("the loop waiting on %s is not the base loop with %s replaced", wait, sleepCall)
+}
+
 // ---------------------------------------------------------------- ledger
 
 var (
@@ -984,6 +1132,7 @@ func InitializeScenario_test_wait_and_release_repair_end_to_end_test_sleeps_and_
 	ctx.Step(`^no Test function or assertion is removed and no t\.Skip is added$`, s.noTestOrAssertRemoved)
 	ctx.Step(`^no //go:build line changes$`, s.noBuildLineChanged)
 	ctx.Step(`^every replaced sleep and existing deadline keeps a bound at least as long$`, s.boundsKept)
+	ctx.Step(`^every new bound is at least the replaced sleep plus the existing deadline$`, s.combinedWindows)
 
 	ctx.Step(`^exceptionsBefore recorded in the Stage Report and reproduced on the stage base tree$`, s.exceptionsBefore)
 	ctx.Step(`^the gate prints its exceptions: line on the stage head$`, s.gatePrintsExceptions)
