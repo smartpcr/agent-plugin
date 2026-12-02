@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"fmt"
 	"go/build"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -137,7 +138,8 @@ type rsdState struct {
 	baseline string         // the A-8 golden line
 	added    []rsdDirective // directives on the final commit and not on the base
 	removed  []rsdDirective // directives on the base and not on the final commit
-	k, d     int            // counted unsafe typeassert and R3 scenarioimport directives
+	k, d     int            // counted (built on this GOOS) unsafe typeassert and R3 scenarioimport directives
+	u        int            // all reasoned unsafe typeassert directives, whatever this GOOS
 
 	modules map[string][]string // touched package dirs by module (go, sdk, harness)
 
@@ -416,7 +418,31 @@ func rsdBuilds(root, rel string) bool {
 	return err == nil && ok
 }
 
-var rsdWindowsFile = regexp.MustCompile(`_windows(_test)?\.go$`)
+// rsdOtherGOOS are the non-Windows targets a Windows-only file must not build for.
+var rsdOtherGOOS = []string{"aix", "android", "darwin", "dragonfly", "freebsd", "illumos", "ios", "js", "linux", "netbsd", "openbsd", "plan9", "solaris", "wasip1"}
+
+// rsdWindowsOnly reports whether src, the HEAD content of the repository file
+// rel, builds for windows and for no other GOOS under the gate's tag sets,
+// judged from its filename suffix and its //go:build constraints alike.
+func rsdWindowsOnly(rel, src string) (bool, error) {
+	match := func(goos string) (bool, error) {
+		ctx := build.Default
+		ctx.GOOS = goos
+		ctx.BuildTags = []string{"replay", "scenario", "bench", "e2e"}
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(src)), nil }
+		return ctx.MatchFile(path.Dir(rel), path.Base(rel))
+	}
+	ok, err := match("windows")
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, goos := range rsdOtherGOOS {
+		if ok, err := match(goos); err != nil || ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
 
 func (s *rsdState) onlyAllowedDirectives() error {
 	if len(s.removed) > 0 {
@@ -426,7 +452,7 @@ func (s *rsdState) onlyAllowedDirectives() error {
 		}
 		return fmt.Errorf("%d directive(s) of %s are gone on the final commit, so the baseline no longer describes the tree:\n%s", len(l), rsdStoryBase, strings.Join(l, "\n"))
 	}
-	s.k, s.d = 0, 0
+	s.k, s.u, s.d = 0, 0, 0
 	var bad []string
 	for _, d := range s.added {
 		switch d.bucket {
@@ -435,6 +461,7 @@ func (s *rsdState) onlyAllowedDirectives() error {
 				bad = append(bad, err.Error())
 				continue
 			}
+			s.u++
 			if rsdBuilds(s.root, d.file) {
 				s.k++
 			}
@@ -462,12 +489,14 @@ func (s *rsdState) onlyAllowedDirectives() error {
 // unsafeDirective checks that d is a reasoned directive directly above an
 // "unsafe" import of a Windows file.
 func (s *rsdState) unsafeDirective(d rsdDirective) error {
-	if !rsdWindowsFile.MatchString(d.file) {
-		return fmt.Errorf("%s: %s: a typeassert directive outside a _windows.go file, so not one naming the Windows API that needs unsafe", d.file, d.text)
-	}
 	src, err := rsdGit(s.root, "-c", "core.autocrlf=false", "show", "HEAD:"+d.file)
 	if err != nil {
 		return err
+	}
+	if win, err := rsdWindowsOnly(d.file, src); err != nil {
+		return fmt.Errorf("%s: reading its build constraints: %v", d.file, err)
+	} else if !win {
+		return fmt.Errorf("%s: %s: a typeassert directive in a file that is not Windows-only by its filename or build constraints, so not one naming the Windows API that needs unsafe", d.file, d.text)
 	}
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	for i, l := range lines {
@@ -540,8 +569,10 @@ func (s *rsdState) lineWithinAllowance() error {
 		return fmt.Errorf("the final commit's ledger reads\n  %s\nwant the baseline\n  %s\nwith typeassert +%d (reasoned unsafe directives) and scenarioimport +%d (Stage 3.4 R3 directives):\n  %s",
 			got, s.baseline, s.k, s.d, want)
 	}
-	if s.k < 2 {
-		return fmt.Errorf("only %d unsafe directives were added; the 2 unsafe imports reported at %s still need theirs", s.k, rsdStoryBase)
+	// The floor counts every reasoned unsafe directive whatever this controller's
+	// GOOS; only the ledger delta above is limited to the ones the gate builds here.
+	if s.u < 2 {
+		return fmt.Errorf("only %d unsafe directives were added; the 2 unsafe imports reported at %s still need theirs", s.u, rsdStoryBase)
 	}
 	return nil
 }
