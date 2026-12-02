@@ -159,3 +159,39 @@ func TestACatalogueTitleSurvivesJSON(t *testing.T) {
 		Tab: Tab{ID: "k", Kind: "keys", Address: "/ui/keymap", Title: kit.Msg(msg.KeyhelpTitle)}})
 	roundTrip(t, l)
 }
+
+// A reorder inside the second pane of a split keeps the split, even when the
+// tab is the pane's only one.
+func TestReorderingASolePaneTabKeepsTheSplit(t *testing.T) {
+	l := New()
+	for n := range 3 {
+		l = apply(t, l, Intent{Op: Open, Tab: tab(n), Index: -1})
+	}
+	l = apply(t, l, Intent{Op: SplitOp, Tab: tab(2)})
+	for _, at := range []int{0, -1} {
+		l = apply(t, l, Intent{Op: Move, Tab: tab(2), Pane: 1, Index: at})
+		if l.Arrangement != Split || len(l.Panes[1].Tabs) != 1 || l.Panes[1].Active != "t2" {
+			t.Fatalf("Move(t2, pane 1, %d) of the pane's only tab: %+v", at, l)
+		}
+	}
+	l = apply(t, l, Intent{Op: Move, Tab: tab(0), Pane: 0, Index: 1})
+	if l.Arrangement != Split || l.Panes[0].Tabs[1].ID != "t0" {
+		t.Fatalf("reordering pane 0: %+v", l)
+	}
+}
+
+// -1 is the only index meaning "the end"; any other negative index is refused
+// and the layout stays as it was.
+func TestANegativeIndexOtherThanTheEndIsRefused(t *testing.T) {
+	l := apply(t, New(), Intent{Op: Open, Tab: tab(0), Index: -1})
+	l = apply(t, l, Intent{Op: Open, Tab: tab(1), Index: -1})
+	for _, in := range []Intent{
+		{Op: Open, Tab: tab(2), Index: -2, Rev: l.Rev},
+		{Op: Move, Tab: tab(0), Index: -2, Rev: l.Rev},
+	} {
+		got, err := Apply(l, in, Limits{})
+		if !errors.Is(err, ErrInvalid) || !reflect.DeepEqual(got, l) {
+			t.Errorf("%s at index -2: %v, layout %+v", in.Op, err, got)
+		}
+	}
+}

@@ -278,13 +278,66 @@ var files embed.FS
 
 var set = template.Must(kit.Template("menu").ParseFS(files, "templates/*.tmpl"))
 
+// Context is a context menu's fragment (DH-D-UIKIT-7), which k-context places
+// at the pointer: a Registry's rows for one target and, when a contribution was
+// left out, a last, disabled row naming it. A menu with no row says so.
+type Context struct {
+	ID      string
+	Label   kit.Text
+	Items   []Item
+	Omitted []string
+}
+
+// OmittedID is the id of the row naming the contributions left out.
+func (c Context) OmittedID() string { return c.ID + "-omitted" }
+
+// OmittedText names the contributions left out.
+func (c Context) OmittedText() kit.Text {
+	return kit.Msg(msg.KitUnavailable, strings.Join(c.Omitted, ", "))
+}
+
+// NoneText is the row of a menu with nothing to offer.
+func (Context) NoneText() kit.Text { return kit.Msg(msg.KitNoActions) }
+
+// NoneID is the id of that row.
+func (c Context) NoneID() string { return c.ID + "-none" }
+
+// Validate refuses a context menu without an id or a label, a bad item and a
+// repeated id.
+func (c Context) Validate() error {
+	if err := validID("context menu", c.ID); err != nil {
+		return err
+	}
+	if c.Label.IsZero() {
+		return invalid("context menu", "%s needs a label", c.ID)
+	}
+	if err := c.Label.Validate(); err != nil {
+		return err
+	}
+	ids := []string{c.ID, c.OmittedID(), c.NoneID()}
+	for _, it := range c.Items {
+		if err := it.validate(); err != nil {
+			return err
+		}
+		if !it.Separator {
+			ids = append(ids, it.ID)
+			if it.Blocked() {
+				ids = append(ids, it.ReasonID())
+			}
+		}
+	}
+	return unique("context menu", ids)
+}
+
 // Views are the registered views of the composite widgets.
 var Views = struct {
 	Menu     ui.View[Menu]
+	Context  ui.View[Context]
 	Tabs     ui.View[Tabs]
 	PickList ui.View[PickList]
 }{
 	Menu:     ui.Register[Menu]("menu/menu", set),
+	Context:  ui.Register[Context]("menu/context", set),
 	Tabs:     ui.Register[Tabs]("menu/tabs", set),
 	PickList: ui.Register[PickList]("menu/picklist", set),
 }

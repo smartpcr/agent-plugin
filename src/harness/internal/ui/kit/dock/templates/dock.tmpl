@@ -1,0 +1,18 @@
+{{- /* The dock's two panes of tabs (DH-D-UIKIT-6). Every control is a submit
+button of a hidden intent form of its pane, so each intent is a plain POST. */ -}}
+
+{{define "kit/panes"}}{{check .}}<div class="k-panes" id="{{.ID}}" role="region" aria-label="{{template "kit/text" .Label}}" data-arrangement="{{.Layout.Arrangement}}" data-rev="{{.Layout.Rev}}"{{if .Split}} data-ratio="{{.Layout.Ratio}}"{{end}}>
+{{- range $pv := .Used}}<div class="dockstrip" data-pane="{{$pv.Index}}">
+{{- range $op := $.Ops}}<form id="{{$.FormID $op $pv.Index}}" method="post" action="{{$.Intent.Path}}" data-route="{{$.Intent.Route}}" hidden><input type="hidden" name="_token" value="{{$.Intent.Token}}"><input type="hidden" name="op" value="{{$op}}"><input type="hidden" name="rev" value="{{$.Layout.Rev}}">
+{{- if eq $op "move"}}<input type="hidden" name="pane" value="{{$.Other $pv.Index}}"><input type="hidden" name="index" value="-1">{{end}}</form>{{end -}}
+<div role="tablist" class="dockstrip-tabs" aria-label="{{template "kit/text" $.Label}}">
+{{- range $pv.Tabs}}<button type="submit" role="tab" class="k-tab" id="{{$.TabID .ID}}" form="{{$.FormID "focus" $pv.Index}}" name="tab" value="{{.ID}}" aria-controls="{{$.CellID .ID}}" aria-selected="{{eq .ID $pv.Active}}">{{template "kit/text" .Title}}</button>{{end -}}
+</div><ul class="dockstrip-close">
+{{- range $pv.Tabs}}<li><button type="submit" id="{{$.ID}}-x-{{.ID}}" class="k-button" data-variant="ghost" data-size="sm" form="{{$.FormID "close" $pv.Index}}" name="tab" value="{{.ID}}" aria-describedby="{{$.TabID .ID}}">{{template "kit/text" $.CloseText}}</button></li>{{end -}}
+</ul><div class="dockstrip-actions">
+{{- if $.Split}}<button type="submit" id="{{$.ID}}-to-{{$pv.Index}}" class="k-button" data-variant="ghost" data-size="sm" form="{{$.FormID "move" $pv.Index}}" name="tab" value="{{$pv.Active}}">{{template "kit/text" $.MoveText}}</button><button type="submit" id="{{$.ID}}-join-{{$pv.Index}}" class="k-button" data-variant="ghost" data-size="sm" form="{{$.FormID "merge" $pv.Index}}">{{template "kit/text" $.MergeText}}</button>
+{{- else if $.CanSplit}}<button type="submit" id="{{$.ID}}-part-{{$pv.Index}}" class="k-button" data-variant="ghost" data-size="sm" form="{{$.FormID "split" $pv.Index}}" name="tab" value="{{$pv.Active}}">{{template "kit/text" $.SplitText}}</button>
+{{- else}}<button type="button" id="{{$.ID}}-part-{{$pv.Index}}" class="k-button" data-variant="ghost" data-size="sm" aria-disabled="true" aria-describedby="{{$.WhyID}}">{{template "kit/text" $.SplitText}}</button><span class="k-reason" id="{{$.WhyID}}">{{template "kit/text" $.SplitReason}}</span>{{end -}}
+</div></div>{{end}}
+{{- range .AllCells}}<div class="dockcell" id="{{$.CellID .ID}}" role="tabpanel" aria-labelledby="{{$.TabID .ID}}" data-pane="{{.Pane}}"{{if not .Shown}} hidden{{end}}>{{$.Body .ID}}</div>{{end -}}
+</div>{{end}}

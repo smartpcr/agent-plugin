@@ -1,0 +1,197 @@
+package menu
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+)
+
+// Target is the thing a context menu is for, captured when its page was
+// rendered: a session, a file, a link. Ref is a path, an address or a tab id.
+type Target struct {
+	Kind      string
+	Session   session.ID
+	Workspace string
+	Ref       string
+}
+
+// Contribution is one feature's actions for a kind of target (DH-D-UIKIT-7).
+// Resolve answers the rows it offers for t; it is called concurrently with the
+// kind's other contributions and must return when ctx ends.
+type Contribution struct {
+	ID, Kind string
+	Order    int
+	Resolve  func(ctx context.Context, p access.Principal, t Target) ([]Item, error)
+}
+
+// DefaultResolveTimeout bounds a menu's resolution when RegistryOptions names
+// no bound.
+const DefaultResolveTimeout = 500 * time.Millisecond
+
+// ErrDuplicate is a second contribution with one id for one kind.
+var ErrDuplicate = errors.New("menu: duplicate contribution")
+
+// RegistryOptions configure a Registry.
+type RegistryOptions struct {
+	// ResolveTimeout is the one deadline every contribution of a menu shares.
+	ResolveTimeout time.Duration
+	// Allows reports whether p may call the route an item's request names, for
+	// t; nil allows every route. An item p may not use is left out.
+	Allows func(ctx context.Context, p access.Principal, route string, t Target) bool
+}
+
+// Registry holds the loaded features' contributions, by kind.
+type Registry struct {
+	opts   RegistryOptions
+	mu     sync.Mutex
+	byKind map[string][]*Contribution
+}
+
+// NewRegistry is an empty registry.
+func NewRegistry(o RegistryOptions) *Registry {
+	if o.ResolveTimeout <= 0 {
+		o.ResolveTimeout = DefaultResolveTimeout
+	}
+	return &Registry{opts: o, byKind: map[string][]*Contribution{}}
+}
+
+// Add puts c in the registry until the returned remove is called; a second id
+// for one kind fails.
+func (r *Registry) Add(c Contribution) (remove func(), err error) {
+	if c.ID == "" || c.Kind == "" || c.Resolve == nil {
+		return nil, fmt.Errorf("menu: contribution %q of kind %q lacks an id, a kind or Resolve", c.ID, c.Kind)
+	}
+	p := &c
+	r.mu.Lock()
+	for _, o := range r.byKind[c.Kind] {
+		if o.ID == c.ID {
+			r.mu.Unlock()
+			return nil, fmt.Errorf("%w: %s for %s", ErrDuplicate, c.ID, c.Kind)
+		}
+	}
+	r.byKind[c.Kind] = append(r.byKind[c.Kind], p)
+	r.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			kept := slices.DeleteFunc(r.byKind[c.Kind], func(o *Contribution) bool { return o == p })
+			if len(kept) == 0 {
+				delete(r.byKind, c.Kind)
+				return
+			}
+			r.byKind[c.Kind] = kept
+		})
+	}, nil
+}
+
+// Register adds c as an effect of owner: unloading owner removes it.
+func (r *Registry) Register(owner *cordis.Context, c Contribution) error {
+	_, err := owner.Effect("menu contribution "+c.Kind+" "+c.ID, func() (cordis.Disposer, error) {
+		remove, err := r.Add(c)
+		if err != nil {
+			return nil, err
+		}
+		return func() error { remove(); return nil }, nil
+	})
+	return err
+}
+
+// Kinds are the kinds some contribution offers actions for, sorted.
+func (r *Registry) Kinds() []string {
+	r.mu.Lock()
+	out := make([]string, 0, len(r.byKind))
+	for k := range r.byKind {
+		out = append(out, k)
+	}
+	r.mu.Unlock()
+	slices.Sort(out)
+	return out
+}
+
+// Has reports whether some contribution offers actions for kind.
+func (r *Registry) Has(kind string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.byKind[kind]) > 0
+}
+
+type answer struct {
+	items []Item
+	err   error
+	done  bool
+}
+
+// Resolve is the menu for t: every contribution of t's kind, by order then id,
+// called concurrently under one deadline, with a separator between two
+// contributions' rows. A contribution that errs, panics or outlasts the
+// deadline is left out and its id is in omitted; its context is cancelled.
+// An item whose request p may not call is left out.
+func (r *Registry) Resolve(ctx context.Context, p access.Principal, t Target) (items []Item, omitted []string) {
+	r.mu.Lock()
+	cs := slices.Clone(r.byKind[t.Kind])
+	r.mu.Unlock()
+	slices.SortFunc(cs, func(a, b *Contribution) int {
+		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID))
+	})
+	rctx, cancel := context.WithTimeout(ctx, r.opts.ResolveTimeout)
+	defer cancel()
+	type result struct {
+		i int
+		answer
+	}
+	results := make(chan result, len(cs))
+	for i, c := range cs {
+		go func() {
+			res := result{i: i}
+			defer func() {
+				if v := recover(); v != nil {
+					res.err = fmt.Errorf("menu: %s panicked: %v", c.ID, v)
+				}
+				res.done = true
+				results <- res
+			}()
+			res.items, res.err = c.Resolve(rctx, p, t)
+		}()
+	}
+	answers := make([]answer, len(cs))
+wait:
+	for range cs {
+		select {
+		case res := <-results:
+			answers[res.i] = res.answer
+		case <-rctx.Done():
+			break wait
+		}
+	}
+	for i, a := range answers {
+		if !a.done || a.err != nil {
+			omitted = append(omitted, cs[i].ID)
+			continue
+		}
+		var kept []Item
+		for _, it := range a.items {
+			if it.Do != nil && r.opts.Allows != nil && !r.opts.Allows(ctx, p, it.Do.Route, t) {
+				continue
+			}
+			kept = append(kept, it)
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		if len(items) > 0 {
+			items = append(items, Item{Separator: true})
+		}
+		items = append(items, kept...)
+	}
+	return items, omitted
+}

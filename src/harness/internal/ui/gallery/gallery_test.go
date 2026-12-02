@@ -97,6 +97,8 @@ var required = map[string][]string{
 	"frame/tooltip": {"text"},
 
 	"menu/menu":     {"actions"},
+	"menu/context":  {"omitted", "none"},
+	"kit/panes":     {"single", "split", "blocked"},
 	"menu/tabs":     {"first", "second"},
 	"menu/picklist": {"results", "empty"},
 }

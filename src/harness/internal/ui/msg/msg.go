@@ -187,6 +187,13 @@ const (
 	KitShowMore    Key = "kit.show-more"
 	KitFilter      Key = "kit.filter"
 	KitResults     Key = "kit.results"
+	KitUnavailable Key = "kit.unavailable"
+	KitNoActions   Key = "kit.no-actions"
+	KitDockClose   Key = "kit.dock.close"
+	KitDockSplit   Key = "kit.dock.split"
+	KitDockMerge   Key = "kit.dock.merge"
+	KitDockMove    Key = "kit.dock.move"
+	KitDockOneTab  Key = "kit.dock.one-tab"
 )
 
 // The notice internal/ui/render appends once when it cut model or tool text at
@@ -465,7 +472,7 @@ var keys = []Key{
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationUnknownModel, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
 	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
-	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults,
+	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults, KitUnavailable, KitNoActions, KitDockClose, KitDockSplit, KitDockMerge, KitDockMove, KitDockOneTab,
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,

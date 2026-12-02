@@ -1,0 +1,4 @@
+<!-- en -->
+<ul role="menu" class="k-menu-pop k-context" id="gallery-context-none" aria-label="More actions"><li role="none"><button type="button" role="menuitem" class="k-menu-item" id="gallery-context-none-none" aria-disabled="true">No actions</button></li></ul>
+<!-- zh -->
+<ul role="menu" class="k-menu-pop k-context" id="gallery-context-none" aria-label="更多操作"><li role="none"><button type="button" role="menuitem" class="k-menu-item" id="gallery-context-none-none" aria-disabled="true">没有可用操作</button></li></ul>

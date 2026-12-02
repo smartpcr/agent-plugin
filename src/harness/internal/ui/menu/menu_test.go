@@ -24,6 +24,16 @@ func sessionMenu() menu.Menu {
 	}}
 }
 
+// fileMenu is the context menu a Registry resolved for a file, one
+// contribution of which was left out.
+func fileMenu() menu.Context {
+	return menu.Context{ID: "file-menu", Label: kit.Verbatim("a.go"), Items: []menu.Item{
+		{ID: "open", Label: kit.Verbatim("Open"), Href: "/w/files/a.go"},
+		{Separator: true},
+		{ID: "stage", Label: kit.Verbatim("Stage"), Do: &kit.Request{Route: "git.stage", Path: "/w/git/stage", Token: "tok"}},
+	}, Omitted: []string{"lint"}}
+}
+
 func tabs() menu.Tabs {
 	return menu.Tabs{ID: "views", Label: kit.Verbatim("Views"), Selected: 1, Tabs: []menu.Tab{
 		{ID: "t-chat", Label: kit.Verbatim("Chat"), Href: "/s1?tab=chat", Panel: ui.SafeHTML{}},
@@ -43,6 +53,7 @@ func render(t *testing.T, lang string) string {
 	rq := ui.Req{Lang: lang}
 	for _, f := range []func(*bytes.Buffer) error{
 		func(w *bytes.Buffer) error { return menu.Views.Menu.Render(w, rq, sessionMenu()) },
+		func(w *bytes.Buffer) error { return menu.Views.Context.Render(w, rq, fileMenu()) },
 		func(w *bytes.Buffer) error { return menu.Views.Tabs.Render(w, rq, tabs()) },
 		func(w *bytes.Buffer) error { return menu.Views.PickList.Render(w, rq, pick()) },
 	} {
@@ -77,6 +88,9 @@ func TestWidgetsDegradeWithoutScript(t *testing.T) {
 			`method="post" action="/sessions/s1/archive"`, `name="_token" value="tok"`,
 			`role="separator"`,
 			`aria-disabled="true" aria-describedby="share-why"`,
+			`<ul role="menu" class="k-menu-pop k-context" id="file-menu" aria-label="a.go">`,
+			`method="post" action="/w/git/stage" data-route="git.stage"`,
+			`id="file-menu-omitted" aria-disabled="true">`,
 			`<k-tabs class="k-tabs" data-island>`, `role="tablist" class="k-tablist" id="views" aria-label="Views"`,
 			`id="t-files" href="/s1?tab=files" aria-controls="t-files-panel" aria-selected="true"`,
 			`aria-selected="false"`,

@@ -234,6 +234,18 @@ func (l *Layout) move(in Intent) error {
 		return invalid("index %d in pane %d", in.Index, to)
 	}
 	t := l.Panes[p].Tabs[i]
+	if p == to {
+		// A reorder never leaves the pane empty, so it never merges.
+		tabs := l.Panes[p].Tabs
+		rest := append(tabs[:i:i], tabs[i+1:]...)
+		at := in.Index
+		if at < 0 {
+			at = len(rest)
+		}
+		l.Panes[p].Tabs = append(rest[:at:at], append([]Tab{t}, rest[at:]...)...)
+		l.Panes[p].Active = t.ID
+		return nil
+	}
 	if l.remove(p, i) {
 		to = 0
 	}
@@ -271,11 +283,11 @@ func (l *Layout) insert(p, at int, t Tab) error {
 		return invalid("no pane %d", p)
 	}
 	tabs := l.Panes[p].Tabs
-	if at < 0 {
-		at = len(tabs)
-	}
-	if at > len(tabs) {
+	if at < -1 || at > len(tabs) {
 		return invalid("index %d in pane %d", at, p)
+	}
+	if at == -1 {
+		at = len(tabs)
 	}
 	l.Panes[p].Tabs = append(tabs[:at:at], append([]Tab{t}, tabs[at:]...)...)
 	l.Panes[p].Active = t.ID
