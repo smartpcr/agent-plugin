@@ -119,6 +119,11 @@ func (g Git) run(ctx context.Context, scratch, dir string, args ...string) ([]by
 // start runs one git command in dir with the isolating environment plus
 // extra.
 func (g Git) start(ctx context.Context, scratch, dir string, extra, args []string) ([]byte, error) {
+	return g.startIn(ctx, scratch, dir, extra, args, nil)
+}
+
+// startIn is start with in as the standard input (nil: none).
+func (g Git) startIn(ctx context.Context, scratch, dir string, extra, args []string, in []byte) ([]byte, error) {
 	if g.Plan == nil {
 		return nil, errors.New("git has no sandbox plan; it is never started as a trusted child")
 	}
@@ -139,7 +144,11 @@ func (g Git) start(ctx context.Context, scratch, dir string, extra, args []strin
 	if err != nil {
 		return nil, fmt.Errorf("git %s: no sandbox plan: %w", args[0], err)
 	}
-	res, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: l},
+	spec := subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: l}
+	if in != nil {
+		spec.Stdin = subprocess.StdinData(in)
+	}
+	res, err := subprocess.Run(ctx, spec,
 		subprocess.RunOptions{Timeout: g.Timeout, MaxOutput: 16 << 20})
 	if err != nil {
 		return nil, err
@@ -243,13 +252,17 @@ type captured struct {
 	mode string
 }
 
-// amend returns the tree start with each captured path replaced by its copy
-// (or removed when it was absent), built in a separate private index.
+// amend returns the tree start with each captured path the start snapshot
+// does not cover replaced by its copy (or removed when it was absent), built in
+// a separate private index. The snapshot covers a path it holds and one no
+// ignore rule hides from it: their turn-start state is the snapshot's, not a
+// capture taken after a shell may have changed them mid-turn.
 func (g Git) amend(ctx context.Context, scratch, dir, start string, caps map[string]captured) (string, error) {
-	paths := slices.Sorted(maps.Keys(caps))
-	idx := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "amend")}
-	run := func(args ...string) ([]byte, error) {
-		return g.start(ctx, scratch, dir, append([]string{"GIT_DIR=" + filepath.Join(scratch, "git"), "GIT_WORK_TREE=" + dir}, idx...), args)
+	env := []string{"GIT_DIR=" + filepath.Join(scratch, "git"), "GIT_WORK_TREE=" + dir, "GIT_INDEX_FILE=" + filepath.Join(scratch, "amend")}
+	run := func(args ...string) ([]byte, error) { return g.start(ctx, scratch, dir, env, args) }
+	paths, err := g.uncovered(ctx, scratch, dir, env, start, slices.Sorted(maps.Keys(caps)))
+	if err != nil || len(paths) == 0 {
+		return start, err
 	}
 	if _, err := run("read-tree", start); err != nil {
 		return "", err
@@ -290,6 +303,45 @@ func (g Git) amend(ctx context.Context, scratch, dir, start string, caps map[str
 	return strings.TrimSpace(string(out)), err
 }
 
+// uncovered is the paths the start tree does not hold and an ignore rule
+// hides from its snapshot.
+func (g Git) uncovered(ctx context.Context, scratch, dir string, env []string, start string, paths []string) ([]string, error) {
+	out, err := g.start(ctx, scratch, dir, env, append([]string{"ls-tree", "-r", "--name-only", "-z", start, "--"}, paths...))
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for _, p := range bytes.Split(out, []byte{0}) {
+		held[string(p)] = true
+	}
+	var rest []string
+	for _, p := range paths {
+		if !held[p] {
+			rest = append(rest, p)
+		}
+	}
+	if len(rest) == 0 {
+		return nil, nil
+	}
+	var in []byte
+	for _, p := range rest {
+		in = append(append(in, p...), 0)
+	}
+	// check-ignore takes plain paths and refuses the literal pathspec magic.
+	out, err = g.startIn(ctx, scratch, dir, append(slices.Clip(env), "GIT_LITERAL_PATHSPECS=0"), []string{"check-ignore", "--no-index", "--stdin", "-z"}, in)
+	if ee := (*ExitError)(nil); errors.As(err, &ee) && ee.Code == 1 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ignored := map[string]bool{}
+	for _, p := range bytes.Split(out, []byte{0}) {
+		ignored[string(p)] = true
+	}
+	return slices.DeleteFunc(rest, func(p string) bool { return !ignored[p] }), nil
+}
+
 // Diff lists the paths that differ between trees a and b of scratch, by path.
 func (g Git) Diff(ctx context.Context, scratch, dir, a, b string) ([]File, error) {
 	out, err := g.run(ctx, scratch, dir, "diff-tree", "-r", "-z", "--no-renames", "--name-status", a, b)
@@ -321,6 +373,11 @@ type Recorder struct {
 	Sandbox  sandbox.Service
 	mu       sync.Mutex
 	open     map[session.ID]*turn
+	// pending holds each session's summaries whose append failed, oldest
+	// first; the session's next finish appends them before its own.
+	pending map[session.ID][]Payload
+	// warn (set by Mount) reports a turn a lagging end could not record.
+	warn func(string, ...any)
 }
 
 type turn struct {
@@ -456,9 +513,15 @@ claim:
 			r.mu.Unlock()
 			var sess session.Session
 			if sessions != nil {
-				sess, _ = sessions.Get(id)
+				var live bool
+				if sess, live = sessions.Get(id); !live {
+					sess = nil
+					r.report("fs.changes: session %s turn %d: the session is not live; the turn is not recorded", id, old.n)
+				}
 			}
-			r.finish(ctx, old, sess)
+			if err := r.finish(ctx, old, sess); err != nil {
+				r.report("fs.changes: session %s turn %d: %v", id, old.n, err)
+			}
 			continue
 		}
 		r.mu.Unlock()
@@ -506,8 +569,16 @@ func (r *Recorder) End(ctx context.Context, sess session.Session, n int) error {
 	return r.finish(ctx, t, sess)
 }
 
-// finish ends the claimed turn t: with sess, it appends t's workspace/changes;
-// it always removes t's scratch, closes it and releases a waiting begin.
+func (r *Recorder) report(format string, args ...any) {
+	if r.warn != nil {
+		r.warn(format, args...)
+	}
+}
+
+// finish ends the claimed turn t: with sess, it appends t's workspace/changes,
+// after any of the session's earlier summaries whose append failed; a summary
+// that fails to append is kept for the next finish. It always removes t's
+// scratch, closes it and releases a waiting begin.
 func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) error {
 	defer func() {
 		if t.scratch != "" {
@@ -544,11 +615,26 @@ func (r *Recorder) finish(ctx context.Context, t *turn, sess session.Session) er
 	if err != nil {
 		p.Files, p.Coverage, p.Reason = []File{}, CoverageNone, err.Error()
 	}
-	d, err := ChangesType.Draft(p)
-	if err == nil {
-		_, err = sess.Append(ctx, d)
+	r.mu.Lock()
+	queue := append(r.pending[t.id], p)
+	delete(r.pending, t.id)
+	r.mu.Unlock()
+	for i, q := range queue {
+		d, err := ChangesType.Draft(q)
+		if err == nil {
+			_, err = sess.Append(ctx, d)
+		}
+		if err != nil {
+			r.mu.Lock()
+			if r.pending == nil {
+				r.pending = map[session.ID][]Payload{}
+			}
+			r.pending[t.id] = append(queue[i:len(queue):len(queue)], r.pending[t.id]...)
+			r.mu.Unlock()
+			return fmt.Errorf("turn %d summary kept for the next turn: %w", q.Turn, err)
+		}
 	}
-	return err
+	return nil
 }
 
 // Sessions finds a live session; session.Service is one.
@@ -563,6 +649,7 @@ type Sessions interface {
 // turn/end ends its turn, if still open, on its own goroutine, since a
 // Committed listener must not append.
 func (r *Recorder) Mount(ctx *cordis.Context, sessions Sessions, dirs workdir.Lookup, warn func(string, ...any)) error {
+	r.warn = warn
 	if _, err := agent.PreStep.On(ctx, func(_ *cordis.Context, req agent.PreStepRequest, next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
 		c := req.Ctx
 		if c == nil {

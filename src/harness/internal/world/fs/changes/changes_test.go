@@ -350,6 +350,72 @@ func TestCaptureListsIgnoredToolOutput(t *testing.T) {
 	}
 }
 
+// DH-D-FS-9 capture keeps the snapshot authoritative: a path the start
+// snapshot covers keeps its turn-start state even when a shell changed it
+// before a file tool's first mutation captured it. A shell turns a.txt to
+// "mid" and a file tool restores "old"; a shell creates c.txt and a file tool
+// deletes it: neither is listed. An ignored path only the capture covers is.
+func TestCaptureKeepsTheSnapshotOfCoveredPaths(t *testing.T) {
+	g, err := changes.LookupGit()
+	if err != nil {
+		t.Fatalf("the scenario needs the lane's git binary: %v", err)
+	}
+	dir := t.TempDir()
+	gitIn(t, g, dir, "init", "-q")
+	must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.out\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("old\n"), 0o644))
+	gitIn(t, g, dir, "add", "-A")
+	gitIn(t, g, dir, "commit", "-q", "-m", "base")
+	must(t, os.WriteFile(filepath.Join(dir, "d.out"), []byte("v1\n"), 0o644))
+	canon, err := filepath.EvalSymlinks(dir)
+	must(t, err)
+
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	layout := home.New(t.TempDir())
+	must(t, home.Ensure(layout))
+	st, err := sqlite.OpenHome(bg, layout)
+	must(t, err)
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{Folder: views.New()}).
+		Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-covered"}})
+	must(t, err)
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+
+	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: &seam{}}
+	must(t, rec.Mount(root, oneSession{h}, nil, t.Logf))
+	rec.Begin(bg, h.ID(), 1, dir)
+	shell := func(name, body string) { must(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)) }
+	tool := func(name string, body []byte) {
+		must(t, fs.BeforeMutation.Emit(root, fs.Mutation{Session: h.ID(), CallID: "c", Op: fs.OpWrite,
+			Target: fs.Target{Display: filepath.Join(canon, name)}}))
+		if body == nil {
+			must(t, os.Remove(filepath.Join(dir, name)))
+			return
+		}
+		must(t, os.WriteFile(filepath.Join(dir, name), body, 0o644))
+	}
+	shell("a.txt", "mid\n")
+	tool("a.txt", []byte("old\n"))
+	shell("c.txt", "made\n")
+	tool("c.txt", nil)
+	tool("d.out", []byte("v2\n"))
+	must(t, rec.End(bg, h, 1))
+
+	evs, err := h.Read(bg, 0, 0)
+	must(t, err)
+	var ps []changes.Payload
+	for _, e := range evs {
+		if p, err := changes.ChangesType.As(e); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	want := []changes.File{{Path: "d.out", Status: "M"}}
+	if len(ps) != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
+		t.Fatalf("workspace/changes %+v, want git %+v", ps, want)
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

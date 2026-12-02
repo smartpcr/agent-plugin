@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -127,9 +128,11 @@ func readImage(ctx context.Context, o *ops.Service, im Images, c ops.Call, path 
 	return imageContent(text+", attachment "+ir.Ref.String(), ir.MediaType, ir.Ref), nil
 }
 
-// existingImage is an object the store already holds: its reference is
-// returned as it is, nothing is stored again. Its bytes are admitted once more
-// only to learn the media type it was stored as.
+// existingImage is an object the store already holds. When admission keeps
+// its bytes as they are, its reference is returned with nothing stored again;
+// when admission changes them (an animated GIF or an oversized picture stored
+// as a plain file), the admitted form is stored and its own reference
+// returned, so the type and size shown always describe the referenced bytes.
 func existingImage(ctx context.Context, im Images, ref blob.Ref, shown string) (htools.Content, error) {
 	rc, err := im.Store.Open(ctx, ref)
 	if err != nil {
@@ -143,6 +146,13 @@ func existingImage(ctx context.Context, im Images, ref blob.Ref, shown string) (
 	a, err := attachments.AdmitImage(ctx, data, im.Limits)
 	if err != nil {
 		return htools.Content{}, err
+	}
+	if !bytes.Equal(a.Data, data) {
+		ir, err := im.Store.SaveAdmitted(ctx, filepath.Base(shown), a)
+		if err != nil {
+			return htools.Content{}, err
+		}
+		return imageContent(fmt.Sprintf("%s: %s, %dx%d, attachment %s (admitted from %s)", shown, ir.MediaType, ir.Width, ir.Height, ir.Ref, ref), ir.MediaType, ir.Ref), nil
 	}
 	return imageContent(fmt.Sprintf("%s: %s, %dx%d, attachment %s (already stored)", shown, a.MediaType, a.Width, a.Height, ref), a.MediaType, ref), nil
 }

@@ -2,8 +2,10 @@ package tools_test
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"os"
 	"strings"
@@ -134,5 +136,48 @@ func TestReadImageNeedsTheAttachmentStore(t *testing.T) {
 		if e.Name == fstools.ReadImageName {
 			t.Fatal("read_image is registered without an attachment store")
 		}
+	}
+}
+
+// An animated GIF stored as a plain file is not a model-ready image: read by
+// its reference, its admitted first frame is stored and returned under its own
+// reference, and the type and size shown describe the referenced bytes.
+func TestReadImageOfAPlainFileAttachmentDescribesTheReferencedBytes(t *testing.T) {
+	r, att := imageRig(t)
+	r.route = "v/eyes"
+	pal := color.Palette{color.Black, color.White}
+	frame := func(c uint8) *image.Paletted {
+		f := image.NewPaletted(image.Rect(0, 0, 4, 3), pal)
+		f.SetColorIndex(1, 1, c)
+		return f
+	}
+	var b bytes.Buffer
+	if err := gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{frame(0), frame(1)}, Delay: []int{10, 10}}); err != nil {
+		t.Fatal(err)
+	}
+	fr, err := att.SaveFile(t.Context(), "anim.gif", bytes.NewReader(b.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _ := r.run(fstools.ReadImageName, map[string]any{"file_path": fr.Ref.String()})
+	mt, ref := imagePart(t, res)
+	if ref == fr.Ref.String() {
+		t.Fatalf("read_image returned the animated GIF's own reference %s as %s", ref, mt)
+	}
+	br, ok := attachments.ParseRef(ref)
+	if !ok {
+		t.Fatalf("%q is not an attachment reference", ref)
+	}
+	host, ok := att.HostPath(attachments.FileRef{Ref: br})
+	if !ok {
+		t.Fatalf("the store holds no object for %s", ref)
+	}
+	stored, err := os.ReadFile(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := attachments.AdmitImage(t.Context(), stored, attachments.DefaultImageLimits)
+	if err != nil || a.MediaType != mt || !bytes.Equal(a.Data, stored) || !strings.Contains(res.Text, fmt.Sprintf("%dx%d", a.Width, a.Height)) {
+		t.Fatalf("returned %s (%q) for stored bytes admitted as %s %dx%d (err %v, unchanged %v)", mt, res.Text, a.MediaType, a.Width, a.Height, err, bytes.Equal(a.Data, stored))
 	}
 }

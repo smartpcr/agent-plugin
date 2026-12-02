@@ -29,6 +29,8 @@ DH-D-FS-7 and DH-D-FS-9 listed below are still to come.
 | Changed files recorded from real Git | Windows | local | required | dev workstation, git on PATH, modernc SQLite | passed | `world/fs/changes` `TestChangedFilesFromRealGitSurviveReopen` |
 | Changed files of a real agent turn, lagging `turn/end` | Windows | local | required | dev workstation, git | passed | `agent/driver` `TestTurnRecordsChangedFiles`, `TestTurnChangesSurviveLaggingDelivery` |
 | Ignored tool output captured | Windows | local | required | dev workstation, git | passed | `world/fs/changes` `TestCaptureListsIgnoredToolOutput` |
+| Snapshot stays authoritative for covered paths (shell then file tool) | Windows | local | required | dev workstation, git | passed | `world/fs/changes` `TestCaptureKeepsTheSnapshotOfCoveredPaths` |
+| Lagging end's failed append reported and kept | Windows | local | required | dev workstation | passed | `world/fs/changes` `TestLaggingEndAppendFailureIsReportedAndKept` |
 | Repeating agent reminded then stopped | any | local | required | in-process, `testkit/model` | passed | `agent/driver` `TestRepeatGuard*` |
 | Task list fold survives reopen | Windows | local | required | modernc SQLite on a temp home | passed | `tools/items/todo` `TestTodoListFoldsRefusesAndSurvivesReopen` |
 | `read_image` admission and refusal | Windows | local | required | dev workstation | passed | `world/fs/tools` `TestReadImage*` |
