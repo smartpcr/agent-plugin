@@ -195,17 +195,17 @@ func TestRestrictedTokenCallsTools(t *testing.T) {
 	}
 }
 
-// TestRestrictedTokenShellCallsTools (DH-D-SANDBOX-7, M4-C-19, DH-E-SANDBOX-4):
-// the production pwsh tool (pwsh.New, shelltools.Mount) under the production
-// restricted token, workspace-write over a scratch with the network allowed,
-// runs the real `dsh tool call` and reaches the real tool endpoint.
-//
-// It fails today: .NET cannot initialise bcrypt.dll under a token whose
+// TestRestrictedTokenShellCannotStartDotNet pins a known limitation
+// (DH-E-SANDBOX-4, operator decision dotnet-shells-under-token): the production
+// pwsh tool (pwsh.New, shelltools.Mount) under the production restricted token
+// does not start. .NET cannot initialise bcrypt.dll under a token whose
 // restricting SIDs omit Everyone (\Device\CNG grants write only to Everyone and
-// app containers), and Everyone is kept out because it would let the start
-// write any Low-labelled object that grants Everyone write. The operator decides
-// between the two (open question dotnet-shells-under-token).
-func TestRestrictedTokenShellCallsTools(t *testing.T) {
+// app containers), and Everyone stays out because it would let the start write
+// any Low-labelled object that grants Everyone write. The start is still
+// confined (restricted-token backend, endpoint granted) and fails rather than
+// running unconfined. If pwsh ever starts here, the gap has closed: turn this
+// back into the positive DH-E-SANDBOX-4 test (the tool call returns the file).
+func TestRestrictedTokenShellCannotStartDotNet(t *testing.T) {
 	dsh := dshbin.Path(t)
 	l, journal, sb := restrictedSandbox(t)
 	h := shellexec.LocalHost(os.Environ())
@@ -271,8 +271,12 @@ func TestRestrictedTokenShellCallsTools(t *testing.T) {
 	if c := out.Confinement; c.Backend != string(sandbox.BackendRestrictedToken) {
 		t.Errorf("Confinement = %+v; want the restricted token", c)
 	}
-	if out.ExitCode != 0 || !strings.Contains(out.Stdout.Tail, "restricted endpoint contents") {
-		t.Fatalf("confined call: exit %d, stdout %q, stderr %q; want the tool's result", out.ExitCode, out.Stdout.Tail, out.Stderr.Tail)
+	if out.ExitCode == 0 || strings.Contains(out.Stdout.Tail, "restricted endpoint contents") {
+		t.Fatalf("pwsh ran under the restricted token (exit %d, stdout %q): the known gap has closed; restore the positive DH-E-SANDBOX-4 test", out.ExitCode, out.Stdout.Tail)
+	}
+	// 0xE0434352 is the CLR's unhandled-exception code: .NET failed to start.
+	if uint32(out.ExitCode) != 0xE0434352 && !strings.Contains(out.Stderr.Tail, "BCrypt") {
+		t.Errorf("pwsh under the restricted token: exit %d (%#x), stderr %q; want the known .NET start failure", out.ExitCode, uint32(out.ExitCode), out.Stderr.Tail)
 	}
 	ep, err := winacl.System{}.Canonical(dir)
 	if err != nil {
