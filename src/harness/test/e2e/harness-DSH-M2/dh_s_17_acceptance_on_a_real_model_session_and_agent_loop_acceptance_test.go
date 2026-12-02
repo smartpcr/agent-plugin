@@ -1034,9 +1034,12 @@ func (s *s17aState) whenCancelAfterFirstChunk() error {
 	case <-time.After(time.Minute):
 		return errors.New("the route was asked for no answer within 1m")
 	}
-	// Loopback delivery of a flushed chunk takes far less than 500 ms, and dsh
-	// reports no receipt the test can wait on: hold that window, failing
-	// early if dsh exits.
+	// Readiness allowance, not an observed fact: dsh commits no streaming-delta
+	// event (only assistant/attempt and assistant/message, at settle) and the
+	// sdk host sends no session.stream yet, so the test cannot see that dsh
+	// consumed the flushed chunk before the cancel. It holds the same 500 ms the
+	// sleep did, failing early if dsh exits. Open question
+	// e2e-unobservable-readiness asks whether to add an observable receipt.
 	delivered := time.NewTimer(500 * time.Millisecond)
 	defer delivered.Stop()
 	select {

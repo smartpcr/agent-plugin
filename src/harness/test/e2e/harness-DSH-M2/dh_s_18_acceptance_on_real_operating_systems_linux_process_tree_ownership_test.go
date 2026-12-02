@@ -923,9 +923,7 @@ func (w *ptoWorld) thenGroupRemoved() error {
 func (w *ptoWorld) thenScopeGone() error {
 	unit := w.report.Scope
 	var out string
-	// Each try asks systemctl, so the 50 tries are 200 ms ticks apart.
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
+	// 50 tries, each a systemctl call followed by a full 200 ms pause.
 	for range 50 {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var err error
@@ -946,7 +944,7 @@ func (w *ptoWorld) thenScopeGone() error {
 			}
 			return nil
 		}
-		<-tick.C
+		<-time.NewTimer(200 * time.Millisecond).C
 	}
 	return fmt.Errorf("after the host exited the scope %s remains on %s:\n%s", unit, w.target.name(), out)
 }

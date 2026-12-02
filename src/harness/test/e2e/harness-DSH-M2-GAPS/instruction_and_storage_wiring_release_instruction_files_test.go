@@ -646,8 +646,12 @@ func (w *rifWorld) webRewritesAndRunsAgain(text, again string) error {
 	if err := rifWrite(w.agentsMD, text+"\n"); err != nil {
 		return err
 	}
-	// The rewrite has no signal outside the process: hold the 2 s window,
-	// ending it early only when dsh web exits.
+	// Readiness allowance, not an observed fact: the release dsh web reports no
+	// watch notice outside its process (the instructions reconciler only marks
+	// the chain dirty, and nothing reaches the log until the next step), so the
+	// test cannot see that the rewrite was noticed. It holds the same 2 s the
+	// sleep did, ending early only if dsh web exits. Open question
+	// e2e-unobservable-readiness asks whether to add an observable notice.
 	w.settle(2*time.Second, func() bool { return false })
 	if err := w.prompt("turn-2", again); err != nil {
 		return err

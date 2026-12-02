@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -374,17 +375,48 @@ func (w *ssWorld) spillPolicyPending() error {
 		return err
 	}
 	// Still pending a beat later: it waits on spill.Key, it is not merely slow.
-	// Hold the 200 ms window, ending it early if the fiber leaves Pending; the
-	// awaitState below judges either way.
+	// Any departure from Pending inside the 200 ms window fails, even if the
+	// fiber is back in Pending by the end of it.
 	f, err := w.fiber("storage-spill-policy")
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	// Poll's error is the window passing with the fiber still Pending.
-	_ = procwait.Poll(ctx, func() bool { return f.State() != cordis.Pending })
+	if err := ssHeldFor(200*time.Millisecond, f.State, cordis.Pending); err != nil {
+		return fmt.Errorf("storage-spill-policy: %w (%v)", err, f.Err())
+	}
 	return w.awaitState("storage-spill-policy", cordis.Pending)
+}
+
+// ssHeldFor watches state for the whole window d and fails on the first
+// reading other than want; only an uninterrupted window passes.
+func ssHeldFor(d time.Duration, state func() cordis.FiberState, want cordis.FiberState) error {
+	var left cordis.FiberState
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	if procwait.Poll(ctx, func() bool {
+		left = state()
+		return left != want
+	}) == nil {
+		return fmt.Errorf("left %s for %s within %s", want, left, d)
+	}
+	return nil
+}
+
+func TestSsHeldForLatchesATemporaryDeparture(t *testing.T) {
+	var reads atomic.Int32
+	// Pending, then one Active reading, then Pending again for good.
+	state := func() cordis.FiberState {
+		if reads.Add(1) == 3 {
+			return cordis.Active
+		}
+		return cordis.Pending
+	}
+	if err := ssHeldFor(200*time.Millisecond, state, cordis.Pending); err == nil {
+		t.Fatal("a departure from Pending that returned within the window passed")
+	}
+	if err := ssHeldFor(50*time.Millisecond, func() cordis.FiberState { return cordis.Pending }, cordis.Pending); err != nil {
+		t.Fatalf("an uninterrupted Pending window failed: %v", err)
+	}
 }
 
 func (w *ssWorld) unrelatedAreActive() error {
