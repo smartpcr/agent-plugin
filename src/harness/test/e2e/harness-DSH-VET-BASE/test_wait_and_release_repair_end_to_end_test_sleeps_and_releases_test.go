@@ -1,0 +1,1016 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cucumber/godog"
+)
+
+// This suite shares the package's memoized gate run (htaGate, --through vet) with
+// the Stage 1.1 suite, so one go test of the package runs the 18 vet runs once.
+
+// tsrImplSubject names Stage 2.3's implementation commit; its first parent is the
+// stage base commit.
+const tsrImplSubject = "[impl] End-to-end test sleeps and releases"
+
+const (
+	tsrGoldenFiles   = "testdata/s5_files.golden"
+	tsrGoldenBounds  = "testdata/s5_bounds.golden"
+	tsrGoldenRewrite = "testdata/s5_rewritten.golden"
+	// Stage 2.3's exceptionsBefore: the 101 baseline plus the nosleep directive
+	// Stage 2.1 merged before this stage's branch was cut.
+	tsrGoldenLedger   = "testdata/exceptions_before_stage_2_3.golden"
+	tsrStage12File    = "s510_capture_windows_test.go"
+	tsrLiveTailSuffix = "_live_tail_streaming_test.go"
+)
+
+// tsrBound is one row of the bounds golden.
+type tsrBound struct {
+	file, kind, old, new, bound string
+}
+
+type tsrState struct {
+	root string
+
+	// vet
+	gate *htaGateRun
+
+	// race compile
+	cmdOut  string
+	cmdCode int
+
+	// live tail
+	liveTail    string // module-relative, forward slashes
+	liveTailSrc []byte
+	liveTailRun *htaVetStep
+
+	// diff
+	impl, base string
+	files      []string
+	baseSrc    map[string]string
+	headSrc    map[string]string
+	diff       map[string]string
+
+	// ledger
+	before string
+	gateLn string
+}
+
+func tsrNorm(s string) string { return strings.Join(strings.Fields(s), "") }
+
+func tsrImplCommit(root string) (string, error) {
+	out, code, err := htaGit(root, "log", "-1", "--format=%H", "--fixed-strings", "--grep="+tsrImplSubject, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(out)
+	if code != 0 || sha == "" {
+		return "", fmt.Errorf("no commit %q on HEAD (git exit %d): %s", tsrImplSubject, code, out)
+	}
+	return sha, nil
+}
+
+func (s *tsrState) stageCommits() error {
+	root, err := htaRepoRoot()
+	if err != nil {
+		return err
+	}
+	s.root = root
+	if s.impl, err = tsrImplCommit(root); err != nil {
+		return err
+	}
+	out, code, err := htaGit(root, "rev-parse", "--verify", s.impl+"^1")
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("the stage commit %s has no parent: %s", s.impl, out)
+	}
+	s.base = strings.TrimSpace(out)
+	return nil
+}
+
+func tsrIsS5(file string) bool {
+	return strings.HasPrefix(file, "test/e2e/") && strings.HasSuffix(file, "_test.go") && !strings.HasSuffix(file, "/"+tsrStage12File) && file != tsrStage12File
+}
+
+// ---------------------------------------------------------------- S5 vet
+
+func (s *tsrState) branchWithHgBuilt() error {
+	if err := s.stageCommits(); err != nil {
+		return err
+	}
+	if _, code, err := htaGit(s.root, "merge-base", "--is-ancestor", s.impl, "HEAD"); err != nil || code != 0 {
+		return fmt.Errorf("the stage commit %s is not on HEAD (exit %d, %v)", s.impl, code, err)
+	}
+	_, err := htaBuildGate()
+	return err
+}
+
+func (s *tsrState) eighteenVetRuns() error {
+	h := &htaState{}
+	if err := h.eighteenVetRuns(); err != nil {
+		return err
+	}
+	s.gate = h.gate
+	return nil
+}
+
+func (s *tsrState) nineStandardRunsPass() error {
+	return (&htaState{gate: s.gate}).nineStandardRunsPass()
+}
+
+func (s *tsrState) noS5Finding() error {
+	var bad []string
+	e2eTool := 0
+	for _, st := range s.gate.steps {
+		if !st.vettool || filepath.ToSlash(st.module) != "src/harness" {
+			continue
+		}
+		if st.tags == "-tags=e2e" {
+			e2eTool++
+		}
+		for _, f := range st.findings {
+			file := tsrModRel(f.file)
+			if tsrIsS5(file) && (strings.Contains(f.msg, "(QG-4)") || strings.Contains(f.msg, "(QG-5)")) {
+				bad = append(bad, fmt.Sprintf("src/harness/%s:%d (%s): %s", file, f.line, st.tags, f.msg))
+			}
+		}
+	}
+	if e2eTool != 1 {
+		return fmt.Errorf("%d src/harness -tags=e2e vettool runs, want 1:\n%s", e2eTool, s.gate.output)
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("QG-4/QG-5 findings remain in the S5 slice:\n%s", strings.Join(bad, "\n"))
+	}
+	return nil
+}
+
+// tsrModRel is a finding's file relative to src/harness, forward slashes.
+func tsrModRel(file string) string {
+	file = strings.TrimPrefix(filepath.ToSlash(file), "./")
+	if i := strings.Index(file, "src/harness/"); i >= 0 {
+		file = file[i+len("src/harness/"):]
+	}
+	return file
+}
+
+// ---------------------------------------------------------------- race compile
+
+var (
+	tsrRaceOnce sync.Once
+	tsrRaceOut  string
+	tsrRaceCode int
+	tsrRaceErr  error
+)
+
+// tsrRace runs the compile-and-link proof once for the suite: every e2e package
+// built with -race under the e2e tag, no test run.
+func tsrRace() (string, int, error) {
+	tsrRaceOnce.Do(func() {
+		mod, err := htaModuleRoot()
+		if err != nil {
+			tsrRaceErr = err
+			return
+		}
+		tsrRaceOut, tsrRaceCode, tsrRaceErr = htaGo(mod, htaEnv("CGO_ENABLED=1"), "test", "-race", "-tags=e2e", "-run", "^$", "./test/e2e/...")
+	})
+	return tsrRaceOut, tsrRaceCode, tsrRaceErr
+}
+
+func (s *tsrState) convertedFilesAndCC() error {
+	mod, err := htaModuleRoot()
+	if err != nil {
+		return err
+	}
+	files, err := tsrReadFiles()
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(mod, filepath.FromSlash(strings.TrimPrefix(f, "src/harness/"))))
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), "time.Sleep(") {
+			return fmt.Errorf("%s still calls time.Sleep: the converted file is not on this tree", f)
+		}
+	}
+	return htaCCompiler(mod)
+}
+
+func (s *tsrState) raceCompileRuns() error {
+	var err error
+	s.cmdOut, s.cmdCode, err = tsrRace()
+	return err
+}
+
+func (s *tsrState) everyPackageLinks() error {
+	if s.cmdCode != 0 {
+		return fmt.Errorf("go test -race -tags=e2e -run '^$' ./test/e2e/... exited %d:\n%s", s.cmdCode, s.cmdOut)
+	}
+	pkgs := map[string]bool{}
+	for _, line := range strings.Split(s.cmdOut, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "FAIL") || strings.Contains(line, "[build failed]") || strings.Contains(line, "[setup failed]") {
+			return fmt.Errorf("a package failed to build or link: %s\n%s", line, s.cmdOut)
+		}
+		f := strings.Fields(line)
+		if len(f) >= 2 && (f[0] == "ok" || f[0] == "?") {
+			pkgs[f[1]] = true
+		}
+	}
+	files, err := tsrReadFiles()
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		dir := filepath.ToSlash(filepath.Dir(strings.TrimPrefix(f, "src/harness/")))
+		found := false
+		for p := range pkgs {
+			if strings.HasSuffix(p, "/"+dir) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("package %s of %s was not built and linked:\n%s", dir, f, s.cmdOut)
+		}
+	}
+	return nil
+}
+
+// untaggedHelpers runs the plan's default-tag command. It passes when the run
+// exits 0, or when Go reports no package because every Go file under test/e2e is
+// e2e-tagged (no untagged helper exists to test); any untagged file must then
+// have made the run match and pass.
+func (s *tsrState) untaggedHelpers() error {
+	mod, err := htaModuleRoot()
+	if err != nil {
+		return err
+	}
+	out, code, err := htaGo(mod, htaEnv("CGO_ENABLED=1"), "test", "-race", "./test/e2e/...")
+	if err != nil {
+		return err
+	}
+	if code == 0 {
+		return nil
+	}
+	if !strings.Contains(out, "matched no packages") {
+		return fmt.Errorf("go test -race ./test/e2e/... exited %d:\n%s", code, out)
+	}
+	var untagged []string
+	err = filepath.WalkDir(filepath.Join(mod, "test", "e2e"), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		m := tsrBuildRe.Find(b)
+		if m == nil || !regexp.MustCompile(`\be2e\b`).Match(m) || strings.Contains(string(m), "!e2e") {
+			untagged = append(untagged, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(untagged) > 0 {
+		return fmt.Errorf("go test -race ./test/e2e/... matched no packages, yet these files build without the e2e tag:\n%s", strings.Join(untagged, "\n"))
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- live tail
+
+func (s *tsrState) liveTailFile() error {
+	files, err := tsrReadFiles()
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if strings.HasPrefix(f, "src/harness/test/e2e/harness-DSH-M3/") && strings.HasSuffix(f, tsrLiveTailSuffix) {
+			s.liveTail = strings.TrimPrefix(f, "src/harness/")
+		}
+	}
+	if s.liveTail == "" {
+		return errors.New("the S5 file list names no harness-DSH-M3 live-tail streaming test")
+	}
+	mod, err := htaModuleRoot()
+	if err != nil {
+		return err
+	}
+	s.liveTailSrc, err = os.ReadFile(filepath.Join(mod, filepath.FromSlash(s.liveTail)))
+	return err
+}
+
+func (s *tsrState) liveTailVettool() error {
+	g := htaGate()
+	if g.err != nil {
+		return g.err
+	}
+	if !g.gofmtPassed {
+		return fmt.Errorf("gate 1 (gofmt) did not pass, so gate 2 never ran:\n%s", g.output)
+	}
+	for i := range g.steps {
+		st := &g.steps[i]
+		if st.vettool && st.tags == "-tags=e2e" && filepath.ToSlash(st.module) == "src/harness" {
+			s.liveTailRun = st
+		}
+	}
+	if s.liveTailRun == nil {
+		return fmt.Errorf("the gate ran no src/harness -tags=e2e vettool run:\n%s", g.output)
+	}
+	return nil
+}
+
+func (s *tsrState) noQG5ForLiveTail() error {
+	for _, f := range s.liveTailRun.findings {
+		if tsrModRel(f.file) == s.liveTail && (strings.Contains(f.msg, "(QG-5)") || strings.Contains(f.msg, "(QG-4)")) {
+			return fmt.Errorf("src/harness/%s:%d: %s", s.liveTail, f.line, f.msg)
+		}
+	}
+	return nil
+}
+
+// cleanupCancelsAndWaits finds, in the function that starts the live handler
+// goroutine (go func() { defer close(done); ... }()), a later t.Cleanup whose
+// function calls cancel() and selects on <-done and on <-time.After(d).
+func (s *tsrState) cleanupCancelsAndWaits() error {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, s.liveTail, s.liveTailSrc, 0)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		blk, ok := n.(*ast.BlockStmt)
+		if !ok {
+			return true
+		}
+		for i, st := range blk.List {
+			if !tsrStartsDoneGoroutine(st) {
+				continue
+			}
+			pos := fset.Position(st.Pos())
+			cleanup := false
+			for _, later := range blk.List[i+1:] {
+				if lit := tsrCleanupLit(later); lit != nil {
+					if err := tsrCancelsAndWaits(lit); err != nil {
+						problems = append(problems, fmt.Sprintf("%s: %v", pos, err))
+					} else {
+						cleanup = true
+					}
+					break
+				}
+			}
+			if !cleanup {
+				problems = append(problems, fmt.Sprintf("%s: the done goroutine has no t.Cleanup that cancels and waits", pos))
+			}
+			found = true
+		}
+		return true
+	})
+	if !found {
+		return fmt.Errorf("%s starts no go func() { defer close(done); ... }() goroutine", s.liveTail)
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "\n"))
+	}
+	src := string(s.liveTailSrc)
+	if !strings.Contains(src, "ctx, cancel := context.WithCancel(") || !strings.Contains(src, "httptest.NewRequestWithContext(ctx,") {
+		return errors.New("the live request is not bound to the cancelled context")
+	}
+	return nil
+}
+
+func tsrStartsDoneGoroutine(st ast.Stmt) bool {
+	g, ok := st.(*ast.GoStmt)
+	if !ok {
+		return false
+	}
+	lit, ok := g.Call.Fun.(*ast.FuncLit)
+	if !ok || len(lit.Body.List) == 0 {
+		return false
+	}
+	d, ok := lit.Body.List[0].(*ast.DeferStmt)
+	if !ok {
+		return false
+	}
+	fn, ok := d.Call.Fun.(*ast.Ident)
+	if !ok || fn.Name != "close" || len(d.Call.Args) != 1 {
+		return false
+	}
+	arg, ok := d.Call.Args[0].(*ast.Ident)
+	return ok && arg.Name == "done"
+}
+
+func tsrCleanupLit(st ast.Stmt) *ast.FuncLit {
+	es, ok := st.(*ast.ExprStmt)
+	if !ok {
+		return nil
+	}
+	call, ok := es.X.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Cleanup" {
+		return nil
+	}
+	lit, _ := call.Args[0].(*ast.FuncLit)
+	return lit
+}
+
+func tsrCancelsAndWaits(lit *ast.FuncLit) error {
+	cancelled, onDone, onDeadline := false, false, false
+	for _, st := range lit.Body.List {
+		switch st := st.(type) {
+		case *ast.ExprStmt:
+			if call, ok := st.X.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "cancel" && !onDone {
+					cancelled = true
+				}
+			}
+		case *ast.SelectStmt:
+			for _, c := range st.Body.List {
+				cc, ok := c.(*ast.CommClause)
+				if !ok || cc.Comm == nil {
+					continue
+				}
+				es, ok := cc.Comm.(*ast.ExprStmt)
+				if !ok {
+					continue
+				}
+				recv, ok := es.X.(*ast.UnaryExpr)
+				if !ok || recv.Op != token.ARROW {
+					continue
+				}
+				switch x := recv.X.(type) {
+				case *ast.Ident:
+					onDone = onDone || x.Name == "done"
+				case *ast.CallExpr:
+					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "After" && len(x.Args) == 1 {
+						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "time" {
+							onDeadline = true
+						}
+					}
+				}
+			}
+		}
+	}
+	switch {
+	case !cancelled:
+		return errors.New("the t.Cleanup does not call cancel() before waiting")
+	case !onDone:
+		return errors.New("the t.Cleanup does not wait on <-done")
+	case !onDeadline:
+		return errors.New("the t.Cleanup's wait on done has no time.After deadline")
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- no weakening
+
+func tsrReadFiles() ([]string, error) {
+	b, err := os.ReadFile(tsrGoldenFiles)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			files = append(files, l)
+		}
+	}
+	return files, nil
+}
+
+func tsrReadBounds() ([]tsrBound, error) {
+	f, err := os.Open(tsrGoldenBounds)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var rows []tsrBound
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		l := strings.TrimRight(sc.Text(), "\r")
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		p := strings.Split(l, "|")
+		if len(p) != 5 {
+			return nil, fmt.Errorf("bad bounds row %q", l)
+		}
+		rows = append(rows, tsrBound{file: "src/harness/test/e2e/" + p[0], kind: p[1], old: p[2], new: p[3], bound: p[4]})
+	}
+	return rows, sc.Err()
+}
+
+// tsrReadRewrites is the rewritten-conditions golden: file, removed line, new line.
+func tsrReadRewrites() ([][3]string, error) {
+	b, err := os.ReadFile(tsrGoldenRewrite)
+	if err != nil {
+		return nil, err
+	}
+	var rows [][3]string
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		p := strings.Split(l, "\t")
+		if len(p) != 3 {
+			return nil, fmt.Errorf("bad rewrite row %q", l)
+		}
+		rows = append(rows, [3]string{"src/harness/test/e2e/" + p[0], p[1], p[2]})
+	}
+	return rows, nil
+}
+
+func (s *tsrState) baseAndStageCommits() error {
+	return s.stageCommits()
+}
+
+func (s *tsrState) s5DiffCompared() error {
+	out, code, err := htaGit(s.root, "diff", "--name-only", s.base, s.impl)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("git diff --name-only exited %d: %s", code, out)
+	}
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r", ""), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			s.files = append(s.files, l)
+		}
+	}
+	slices.Sort(s.files)
+	s.baseSrc, s.headSrc, s.diff = map[string]string{}, map[string]string{}, map[string]string{}
+	for _, f := range s.files {
+		for rev, m := range map[string]map[string]string{s.base: s.baseSrc, s.impl: s.headSrc} {
+			src, code, err := htaGit(s.root, "show", rev+":"+f)
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				return fmt.Errorf("git show %s:%s exited %d: %s", rev, f, code, src)
+			}
+			m[f] = strings.ReplaceAll(src, "\r\n", "\n")
+		}
+		d, code, err := htaGit(s.root, "diff", "--unified=0", s.base, s.impl, "--", f)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("git diff %s exited %d", f, code)
+		}
+		s.diff[f] = strings.ReplaceAll(d, "\r\n", "\n")
+	}
+	return nil
+}
+
+func (s *tsrState) filesMatchGolden() error {
+	want, err := tsrReadFiles()
+	if err != nil {
+		return err
+	}
+	slices.Sort(want)
+	if !slices.Equal(s.files, want) {
+		return fmt.Errorf("the stage changed %v, want the S5 golden %v", s.files, want)
+	}
+	for _, f := range s.files {
+		if !tsrIsS5(strings.TrimPrefix(f, "src/harness/")) {
+			return fmt.Errorf("%s is outside slice S5", f)
+		}
+	}
+	return nil
+}
+
+var (
+	tsrTestFuncRe = regexp.MustCompile(`(?m)^func (Test\w*)\(`)
+	tsrAssertRe   = regexp.MustCompile(`\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(|\bfmt\.Errorf\(|\berrors\.New\(`)
+	tsrSkipRe     = regexp.MustCompile(`\.(Skip|Skipf|SkipNow)\(`)
+	tsrBuildRe    = regexp.MustCompile(`(?m)^//go:build .*$`)
+)
+
+func (s *tsrState) noTestOrAssertRemoved() error {
+	var bad []string
+	for _, f := range s.files {
+		base, head := s.baseSrc[f], s.headSrc[f]
+		var heads []string
+		for _, m := range tsrTestFuncRe.FindAllStringSubmatch(head, -1) {
+			heads = append(heads, m[1])
+		}
+		for _, m := range tsrTestFuncRe.FindAllStringSubmatch(base, -1) {
+			if !slices.Contains(heads, m[1]) {
+				bad = append(bad, fmt.Sprintf("%s: %s removed", f, m[1]))
+			}
+		}
+		if b, h := len(tsrAssertRe.FindAllString(base, -1)), len(tsrAssertRe.FindAllString(head, -1)); h < b {
+			bad = append(bad, fmt.Sprintf("%s: %d assertions at base, %d at the stage commit", f, b, h))
+		}
+		for _, l := range strings.Split(s.diff[f], "\n") {
+			if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") && tsrSkipRe.MatchString(l) {
+				bad = append(bad, fmt.Sprintf("%s: skip added: %s", f, l))
+			}
+		}
+	}
+	// Line level: every removed assertion, condition or return line is on the stage
+	// commit verbatim (moved), or is a golden rewrite whose new line is there.
+	rewrites, err := tsrReadRewrites()
+	if err != nil {
+		return err
+	}
+	used := make([]bool, len(rewrites))
+	for _, f := range s.files {
+		head := tsrNorm(s.headSrc[f])
+		for _, l := range strings.Split(s.diff[f], "\n") {
+			if !strings.HasPrefix(l, "-") || strings.HasPrefix(l, "---") {
+				continue
+			}
+			line := strings.TrimSpace(l[1:])
+			if !tsrAssertRe.MatchString(line) && !strings.HasPrefix(line, "if ") && !strings.HasPrefix(line, "return ") {
+				continue
+			}
+			if strings.Contains(head, tsrNorm(line)) {
+				continue
+			}
+			ok := false
+			for i, r := range rewrites {
+				if r[0] == f && tsrNorm(r[1]) == tsrNorm(line) && strings.Contains(head, tsrNorm(r[2])) {
+					ok, used[i] = true, true
+					break
+				}
+			}
+			if !ok {
+				bad = append(bad, fmt.Sprintf("%s: check %q removed with no golden rewrite on the stage commit", f, line))
+			}
+		}
+	}
+	for i, r := range rewrites {
+		if !used[i] {
+			bad = append(bad, fmt.Sprintf("golden rewrite %q of %s matches no removed line", r[1], r[0]))
+		}
+	}
+	if len(bad) > 0 {
+		return errors.New(strings.Join(bad, "\n"))
+	}
+	return nil
+}
+
+func (s *tsrState) noBuildLineChanged() error {
+	for _, f := range s.files {
+		b, h := tsrBuildRe.FindAllString(s.baseSrc[f], -1), tsrBuildRe.FindAllString(s.headSrc[f], -1)
+		if !slices.Equal(b, h) {
+			return fmt.Errorf("%s: //go:build lines %q became %q", f, b, h)
+		}
+		if !slices.Contains(h, "//go:build e2e") {
+			return fmt.Errorf("%s: no //go:build e2e line", f)
+		}
+	}
+	return nil
+}
+
+// tsrRemovedBounds is every time.Sleep(x) and time.Now().Add(x) argument on a
+// removed line of a file's diff.
+func tsrRemovedBounds(diff string) []string {
+	var out []string
+	for _, l := range strings.Split(diff, "\n") {
+		if !strings.HasPrefix(l, "-") || strings.HasPrefix(l, "---") {
+			continue
+		}
+		for _, open := range []string{"time.Sleep(", "time.Now().Add("} {
+			rest := l
+			for {
+				i := strings.Index(rest, open)
+				if i < 0 {
+					break
+				}
+				rest = rest[i+len(open):]
+				depth, j := 1, 0
+				for ; j < len(rest) && depth > 0; j++ {
+					switch rest[j] {
+					case '(':
+						depth++
+					case ')':
+						depth--
+					}
+				}
+				out = append(out, tsrNorm(rest[:j-1]))
+			}
+		}
+	}
+	return out
+}
+
+// tsrPollInterval is procwait.Interval, the period of procwait.Poll; the bounds
+// check reads it from procwait.go so a change there is seen.
+var tsrPollInterval time.Duration
+
+var tsrDurRe = regexp.MustCompile(`(?:(\d+)\*)?time\.(Hour|Minute|Second|Millisecond)\b`)
+
+// tsrDur is the first constant duration (N*time.Unit or time.Unit) in expr, or 0.
+func tsrDur(expr string) time.Duration {
+	m := tsrDurRe.FindStringSubmatch(tsrNorm(expr))
+	if m == nil {
+		return 0
+	}
+	n := 1
+	if m[1] != "" {
+		n, _ = strconv.Atoi(m[1])
+	}
+	unit := map[string]time.Duration{"Hour": time.Hour, "Minute": time.Minute, "Second": time.Second, "Millisecond": time.Millisecond}[m[2]]
+	return time.Duration(n) * unit
+}
+
+func tsrReadPollInterval() error {
+	mod, err := htaModuleRoot()
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(mod, "internal", "testkit", "procwait", "procwait.go"))
+	if err != nil {
+		return err
+	}
+	m := regexp.MustCompile(`(?m)^const Interval = (.+)$`).FindSubmatch(b)
+	if m == nil {
+		return errors.New("procwait.go declares no const Interval")
+	}
+	if tsrPollInterval = tsrDur(string(m[1])); tsrPollInterval <= 0 {
+		return fmt.Errorf("procwait.Interval %q is not a constant duration", m[1])
+	}
+	return nil
+}
+
+func (s *tsrState) boundsKept() error {
+	if err := tsrReadPollInterval(); err != nil {
+		return err
+	}
+	rows, err := tsrReadBounds()
+	if err != nil {
+		return err
+	}
+	var bad []string
+	byFile := map[string][]string{}
+	for _, r := range rows {
+		byFile[r.file] = append(byFile[r.file], tsrNorm(r.old))
+		head, ok := s.headSrc[r.file]
+		if !ok {
+			bad = append(bad, fmt.Sprintf("bounds row names %s, which the stage did not change", r.file))
+			continue
+		}
+		if !strings.Contains(tsrNorm(head), tsrNorm(r.new)) {
+			bad = append(bad, fmt.Sprintf("%s: replacement %q not in the stage commit", r.file, r.new))
+		}
+		if strings.Contains(tsrNorm(head), "time.Sleep(") {
+			bad = append(bad, fmt.Sprintf("%s: still calls time.Sleep", r.file))
+		}
+		switch r.kind {
+		case "window":
+			// The same duration expression holds the new window or deadline.
+			if !strings.Contains(tsrNorm(r.new), tsrNorm(r.old)) {
+				bad = append(bad, fmt.Sprintf("%s: window %q replaced by %q, which does not hold the same bound", r.file, r.old, r.new))
+			}
+			if o, n := tsrDur(r.old), tsrDur(r.new); o > 0 && n > 0 && n < o {
+				bad = append(bad, fmt.Sprintf("%s: window %v shortened to %v", r.file, o, n))
+			}
+		case "tick":
+			// The loop still ends on the same deadline, and is checked at least as often.
+			if r.bound == "" || !strings.Contains(tsrNorm(head), tsrNorm(r.bound)) {
+				bad = append(bad, fmt.Sprintf("%s: tick %q has no loop bound %q on the stage commit", r.file, r.old, r.bound))
+				break
+			}
+			kept := strings.Contains(tsrNorm(s.baseSrc[r.file]), tsrNorm(r.bound))
+			for _, w := range rows {
+				if w.file == r.file && w.kind == "window" && tsrNorm(w.new) == tsrNorm(r.bound) {
+					kept = true
+				}
+			}
+			if !kept {
+				bad = append(bad, fmt.Sprintf("%s: loop bound %q is neither the base file's deadline nor a window row's replacement", r.file, r.bound))
+			}
+			interval := tsrDur(r.new)
+			if strings.Contains(r.new, "procwait.Poll(") {
+				interval = tsrPollInterval
+			}
+			if o := tsrDur(r.old); o > 0 && (interval <= 0 || interval > o) {
+				bad = append(bad, fmt.Sprintf("%s: poll interval %v became %v (%q)", r.file, o, interval, r.new))
+			}
+		case "signal":
+		default:
+			bad = append(bad, fmt.Sprintf("%s: unknown kind %q", r.file, r.kind))
+		}
+	}
+	for _, f := range s.files {
+		got := tsrRemovedBounds(s.diff[f])
+		want := byFile[f]
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			bad = append(bad, fmt.Sprintf("%s: removed bounds %q, golden rows %q", f, got, want))
+		}
+	}
+	// A deadline the stage kept (not removed) is unchanged: every time.Now().Add
+	// of the base file is still in the head file.
+	addRe := regexp.MustCompile(`time\.Now\(\)\.Add\([^\n]*?\)`)
+	for _, f := range s.files {
+		for _, d := range addRe.FindAllString(s.baseSrc[f], -1) {
+			if !strings.Contains(s.headSrc[f], d) && !slices.Contains(byFile[f], tsrNorm(strings.TrimSuffix(strings.TrimPrefix(d, "time.Now().Add("), ")"))) {
+				bad = append(bad, fmt.Sprintf("%s: deadline %s dropped without a bounds row", f, d))
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return errors.New(strings.Join(bad, "\n"))
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- ledger
+
+var (
+	tsrBaseOnce  sync.Once
+	tsrBaseLine  string
+	tsrBaseErr   error
+	tsrLedgerTmp string
+	tsrLineRe    = regexp.MustCompile(`^exceptions: \d+ \([^)]*\)$`)
+)
+
+// tsrBaseExceptions runs the C2 probe (analyzers.Exceptions, as the vet gate
+// prints it) over the three modules of the stage base tree, exported by git
+// archive into a temp dir; it is never committed.
+func tsrBaseExceptions(root, base string) (string, error) {
+	tsrBaseOnce.Do(func() {
+		dir := filepath.Join(tsrLedgerTmp, "base")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			tsrBaseErr = err
+			return
+		}
+		tarball := filepath.Join(tsrLedgerTmp, "base.tar")
+		if out, code, err := htaGit(root, "archive", "--format=tar", "-o", tarball, base, "src/go", "src/sdk", "src/harness"); err != nil || code != 0 {
+			tsrBaseErr = fmt.Errorf("git archive exited %d (%v): %s", code, err, out)
+			return
+		}
+		tar, err := tsrToolPath("tar")
+		if err != nil {
+			tsrBaseErr = err
+			return
+		}
+		if out, code, err := htaRun(dir, htaEnv(), tar, "-xf", tarball); err != nil || code != 0 {
+			tsrBaseErr = fmt.Errorf("tar -xf exited %d (%v): %s", code, err, out)
+			return
+		}
+		probe := filepath.Join(tsrLedgerTmp, "probe.go")
+		if err := os.WriteFile(probe, []byte(htaProbeSource), 0o644); err != nil {
+			tsrBaseErr = err
+			return
+		}
+		args := []string{"run", probe}
+		for _, m := range []string{"go", "sdk", "harness"} {
+			args = append(args, filepath.Join(dir, "src", m))
+		}
+		out, code, err := htaGo(filepath.Join(root, "tools", "harness-gate"), htaEnv(), args...)
+		if err != nil || code != 0 {
+			tsrBaseErr = fmt.Errorf("the C2 probe exited %d (%v):\n%s", code, err, out)
+			return
+		}
+		tsrBaseLine = strings.TrimRight(out, "\r\n")
+	})
+	return tsrBaseLine, tsrBaseErr
+}
+
+func tsrToolPath(name string) (string, error) {
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("fail (preflight: %s): %w", name, err)
+	}
+	return p, nil
+}
+
+func (s *tsrState) exceptionsBefore() error {
+	if err := s.stageCommits(); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(tsrGoldenLedger)
+	if err != nil {
+		return err
+	}
+	s.before = strings.TrimRight(string(b), "\r\n")
+	if !tsrLineRe.MatchString(s.before) {
+		return fmt.Errorf("golden %s is %q, not an exceptions: line", tsrGoldenLedger, s.before)
+	}
+	got, err := tsrBaseExceptions(s.root, s.base)
+	if err != nil {
+		return err
+	}
+	if got != s.before {
+		return fmt.Errorf("the stage base tree %s prints %q, the Stage Report records %q", s.base, got, s.before)
+	}
+	return nil
+}
+
+func (s *tsrState) gatePrintsExceptions() error {
+	g := htaGate()
+	if g.err != nil {
+		return g.err
+	}
+	if !tsrLineRe.MatchString(g.exceptions) {
+		return fmt.Errorf("the gate printed no exceptions: line (got %q):\n%s", g.exceptions, g.output)
+	}
+	s.gateLn = g.exceptions
+	return nil
+}
+
+func (s *tsrState) identicalToBefore() error {
+	if s.gateLn != s.before {
+		return fmt.Errorf("gate line %q, want exceptionsBefore %q byte for byte", s.gateLn, s.before)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- wiring
+
+func InitializeScenario_test_wait_and_release_repair_end_to_end_test_sleeps_and_releases(ctx *godog.ScenarioContext) {
+	s := &tsrState{}
+
+	ctx.Step(`^the stage branch rebased on current main and hg\.exe built from the tree$`, s.branchWithHgBuilt)
+	ctx.Step(`^the 18 vet runs execute from src/go, src/sdk and src/harness$`, s.eighteenVetRuns)
+	ctx.Step(`^all 9 standard runs exit 0$`, s.nineStandardRunsPass)
+	ctx.Step(`^no vettool run reports a QG-4 or QG-5 finding under src/harness/test/e2e/ other than in files owned by Stage 1\.2$`, s.noS5Finding)
+
+	ctx.Step(`^the converted S5 files on this tree and a C compiler for -race$`, s.convertedFilesAndCC)
+	ctx.Step(`^go test -race -tags=e2e -run '\^\$' \./test/e2e/\.\.\. runs in src/harness$`, s.raceCompileRuns)
+	ctx.Step(`^every e2e package builds and links and the run exits 0$`, s.everyPackageLinks)
+	ctx.Step(`^the default-tag go test -race \./test/e2e/\.\.\. passes or finds only e2e-tagged files$`, s.untaggedHelpers)
+
+	ctx.Step(`^the live-tail streaming test file of harness-DSH-M3$`, s.liveTailFile)
+	ctx.Step(`^the vettool run with -tags=e2e analyses its package$`, s.liveTailVettool)
+	ctx.Step(`^no QG-5 finding is reported for that file$`, s.noQG5ForLiveTail)
+	ctx.Step(`^the registered t\.Cleanup both cancels the goroutine's context and waits on its done channel with a deadline$`, s.cleanupCancelsAndWaits)
+
+	ctx.Step(`^the stage base commit and the stage commit$`, s.baseAndStageCommits)
+	ctx.Step(`^the diff of the S5 files is compared$`, s.s5DiffCompared)
+	ctx.Step(`^the changed files are exactly the committed S5 file list$`, s.filesMatchGolden)
+	ctx.Step(`^no Test function or assertion is removed and no t\.Skip is added$`, s.noTestOrAssertRemoved)
+	ctx.Step(`^no //go:build line changes$`, s.noBuildLineChanged)
+	ctx.Step(`^every replaced sleep and existing deadline keeps a bound at least as long$`, s.boundsKept)
+
+	ctx.Step(`^exceptionsBefore recorded in the Stage Report and reproduced on the stage base tree$`, s.exceptionsBefore)
+	ctx.Step(`^the gate prints its exceptions: line on the stage head$`, s.gatePrintsExceptions)
+	ctx.Step(`^the line is identical to exceptionsBefore$`, s.identicalToBefore)
+}
+
+func TestE2E_test_wait_and_release_repair_end_to_end_test_sleeps_and_releases(t *testing.T) {
+	tsrLedgerTmp = t.TempDir()
+	if htaTmp == "" {
+		htaTmp = t.TempDir()
+	}
+	// The gate run (shared and memoized) and the -race compile are the long runs;
+	// start both now so they overlap. Steps read their memoized results.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	t.Cleanup(wg.Wait)
+	go func() { defer wg.Done(); htaGate() }()
+	go func() { defer wg.Done(); tsrRace() }()
+	suite := godog.TestSuite{
+		ScenarioInitializer: InitializeScenario_test_wait_and_release_repair_end_to_end_test_sleeps_and_releases,
+		Options: &godog.Options{
+			Format:   "pretty",
+			Paths:    []string{"test_wait_and_release_repair_end_to_end_test_sleeps_and_releases.feature"},
+			TestingT: t,
+		},
+	}
+	if suite.Run() != 0 {
+		t.Fatal("non-zero status returned, failed to run feature tests")
+	}
+}
