@@ -70,7 +70,7 @@ func TestOneLaunchCommandAcrossStops(t *testing.T) {
 		env := []string{"DSH_HOME=" + s.Home}
 		typers := map[*dshHost]func(string){}
 		web := func(args ...string) (*dshHost, string) {
-			h, k := startDshOnInteractiveTerminal(t, env, s.Bin, append([]string{"--home", s.Home}, append(args, "web")...)...)
+			h, k := startDshOnInteractiveTerminalIn(t, s.Workspace, env, s.Bin, append([]string{"--home", s.Home}, append(args, "web")...)...)
 			typers[h] = k
 			return h, h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
 		}

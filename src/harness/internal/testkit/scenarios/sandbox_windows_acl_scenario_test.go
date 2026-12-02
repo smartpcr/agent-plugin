@@ -35,9 +35,13 @@ import (
 // Then (1) is refused with sandbox/consent-denied, W's listing is unchanged and
 // the journal is empty; (2) the journal lists W and X applied, owner root, and
 // both listings changed; (3) the writes in W and X succeed, D keeps its content,
-// and the pwsh call records the known .NET start failure (operator decision
-// dotnet-shells-under-token) or, should the gap close, its language mode; (5)
-// the FAT-class directory is refused and the drive root is not granted; (6)
+// and the pwsh call, run under the restricted token, records exactly the known
+// .NET start failure (exit 0xE0434352 or a BCrypt error; operator decision
+// dotnet-shells-under-token) or, should the gap close, FullLanguage -- any other
+// outcome fails; (5)
+// the FAT-class directory is refused with the diagnostic naming its file system
+// (read here first, so a missing or NTFS fixture fails the scenario) and the
+// journal is unchanged, and the drive root changes no journal row; (6)
 // cleanup undoes W and X, the journal is empty, and the icacls listing of W and
 // X equals the one taken before the run.
 // Not here: (4) the kill of a host mid-start and its sweep, pinned by
@@ -148,30 +152,57 @@ func TestRestrictedTokenRootsConsentJournalCleanup(t *testing.T) {
 			t.Fatalf("(3) the pwsh turn made %d calls, want 1", len(pw))
 		}
 		res, ok := shellResult(t, pw[0])
+		if !ok {
+			t.Fatalf("(3) the pwsh call returned no shell result: %.400s", pw[0].Raw)
+		}
+		if res.Confinement.Backend != "restricted-token" || res.Confinement.State == "unconfined" {
+			t.Errorf("(3) pwsh did not run under the restricted token: %s", res.record())
+		}
+		// 0xE0434352 is the CLR's unhandled-exception code: .NET failed to start
+		// (internal/world/shellexec/tools TestRestrictedTokenShellCannotStartDotNet).
+		dotnetFailed := uint32(res.ExitCode) == 0xE0434352 || strings.Contains(res.Stderr.Tail, "BCrypt")
 		switch {
-		case ok && res.Outcome == "exited" && res.ExitCode == 0:
+		case res.Outcome == "exited" && res.ExitCode == 0:
 			t.Logf("evidence: DH-E-SANDBOX-4 (3) pwsh ran confined (the .NET gap closed): language mode %q, %s", strings.TrimSpace(res.Stdout.Tail), res.record())
 			if !strings.Contains(res.Stdout.Tail, "FullLanguage") {
 				t.Errorf("(3) pwsh's language mode is %q, want FullLanguage", res.Stdout.Tail)
 			}
-		case ok && res.Confinement.State == "unconfined":
-			t.Errorf("(3) pwsh ran unconfined: %s", res.record())
+		case (res.Outcome == "exited" || res.Outcome == "shell-exited") && dotnetFailed:
+			t.Logf("evidence: DH-E-SANDBOX-4 (3) pwsh: the known .NET start failure under the token (dotnet-shells-under-token): exit %#x, %s", uint32(res.ExitCode), res.record())
 		default:
-			t.Logf("evidence: DH-E-SANDBOX-4 (3) pwsh: the known .NET start failure under the token (dotnet-shells-under-token): %.400s", pw[0].Raw)
+			t.Errorf("(3) pwsh under the restricted token: outcome %q, exit %d (%#x), stderr %q, error %q; want the known .NET start failure (0xE0434352) or a confined run",
+				res.Outcome, res.ExitCode, uint32(res.ExitCode), res.Stderr.Tail, res.Error)
 		}
 
-		// (5) Preflight: a FAT-class volume is refused; a drive root is not granted.
+		// (5) Preflight: a FAT-class volume is refused for its file system and
+		// journals nothing; a drive root is not granted.
 		fat := os.Getenv("DSH_SCENARIO_SANDBOX4_FAT")
-		if r := dshIn(t, s, 2*time.Minute, env, "sandbox", "prepare", "--yes", fat); r.code == 0 {
-			t.Errorf("(5) prepare --yes on the FAT-class %s succeeded:\n%s", fat, r.stdout)
-		} else {
-			t.Logf("evidence: DH-E-SANDBOX-4 (5) FAT-class %s: exit %d %s", fat, r.code, strings.TrimSpace(r.stderr))
+		if fi, err := os.Stat(fat); err != nil || !fi.IsDir() {
+			t.Fatalf("(5) DSH_SCENARIO_SANDBOX4_FAT %s is not a directory: %v", fat, err)
 		}
+		fs, err := volumeFileSystem(fat)
+		if err != nil {
+			t.Fatalf("(5) read the file system of %s: %v", fat, err)
+		}
+		if strings.EqualFold(fs, "NTFS") || strings.EqualFold(fs, "ReFS") {
+			t.Fatalf("(5) DSH_SCENARIO_SANDBOX4_FAT %s is on %s, want a volume without access lists (FAT32, exFAT)", fat, fs)
+		}
+		journal := sandboxGrants(t, s, env)
+		r = dshIn(t, s, 2*time.Minute, env, "sandbox", "prepare", "--yes", fat)
+		if r.code == 0 {
+			t.Errorf("(5) prepare --yes on the %s directory %s succeeded:\n%s", fs, fat, r.stdout)
+		} else if want := "is on " + fs + ", which keeps no access lists or labels"; !strings.Contains(r.stderr, want) {
+			t.Errorf("(5) prepare --yes on %s: exit %d, stderr %q; want the diagnostic %q", fat, r.code, r.stderr, want)
+		}
+		if got := sandboxGrants(t, s, env); !slices.Equal(got, journal) {
+			t.Errorf("(5) the refused prepare changed the journal:\n%+v\nwant\n%+v", got, journal)
+		}
+		t.Logf("evidence: DH-E-SANDBOX-4 (5) %s directory %s: exit %d %s; journal unchanged", fs, fat, r.code, strings.TrimSpace(r.stderr))
 		vol := filepath.VolumeName(w) + `\`
 		r = dshIn(t, s, 2*time.Minute, env, "sandbox", "prepare", "--yes", vol)
 		t.Logf("evidence: DH-E-SANDBOX-4 (5) drive root %s: exit %d %s", vol, r.code, strings.TrimSpace(r.stderr))
-		if slices.ContainsFunc(sandboxGrants(t, s, env), func(g sandboxGrant) bool { return strings.EqualFold(g.Path, vol) }) {
-			t.Errorf("(5) the drive root %s was journalled", vol)
+		if got := sandboxGrants(t, s, env); !slices.Equal(got, journal) {
+			t.Errorf("(5) prepare on the drive root %s changed the journal:\n%+v\nwant\n%+v", vol, got, journal)
 		}
 
 		// (6) Cleanup undoes both roots; the journal is empty and the lists are back.

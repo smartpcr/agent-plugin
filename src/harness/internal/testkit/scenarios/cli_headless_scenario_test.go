@@ -68,7 +68,7 @@ func TestHeadlessRunOnRealModel(t *testing.T) {
 		task := "Write the single word written to the file " + filepath.ToSlash(outside) + " with your file tool, then answer done."
 		env := []string{"DSH_HOME=" + s.Home}
 		terminal := func(text string) (*dshHost, func(string)) {
-			return startDshOnInteractiveTerminal(t, env, s.Bin, "--home", s.Home, "headless", text)
+			return startDshOnInteractiveTerminalIn(t, s.Workspace, env, s.Bin, "--home", s.Home, "headless", text)
 		}
 
 		h, typeKeys := terminal(task)
