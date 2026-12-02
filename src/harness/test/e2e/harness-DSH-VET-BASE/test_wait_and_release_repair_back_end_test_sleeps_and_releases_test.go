@@ -65,6 +65,11 @@ type besRunResult struct {
 var (
 	besRunsMu sync.Mutex
 	besRuns   = map[string]*besRunOnce{}
+	// besRaceSlot lets one go test -race invocation run at a time. The scenarios
+	// assert timing-bounded tests (endpoint's 2s overlap bound, wall-clock boot
+	// polls, -count=3 jobs/local, the 30/40/50ms negative windows), so they must
+	// not compete with each other for CPU; only the gate's vet runs overlap them.
+	besRaceSlot = make(chan struct{}, 1)
 )
 
 type besRunOnce struct {
@@ -97,20 +102,24 @@ func besGoTestIn(mod string, args ...string) besRunResult {
 			r.res.err = err
 			return
 		}
+		besRaceSlot <- struct{}{}
+		defer func() { <-besRaceSlot }()
 		r.res.out, r.res.code, r.res.err = htaGo(mod, htaEnv("CGO_ENABLED=1"), append([]string{"test"}, args...)...)
 	})
 	return r.res
 }
 
+// Multi-package runs pass -p=1 so their test binaries run one after another
+// rather than side by side (see besRaceSlot).
 var (
 	besLocalCount3 = []string{"-race", "-count=3", "-v", "./internal/delegate/jobs/local/"}
 	besLocalCount1 = []string{"-race", "-count=1", "-v", "./internal/delegate/jobs/local/"}
-	besIOPkgs      = []string{"-race", "-count=1", "-v", "./internal/tools/endpoint/", "./internal/storage/attachments/", "./internal/util/search/"}
-	besBootPkgs    = []string{"-race", "-count=1", "-v", "./internal/boot/..."}
+	besIOPkgs      = []string{"-race", "-count=1", "-p=1", "-v", "./internal/tools/endpoint/", "./internal/storage/attachments/", "./internal/util/search/"}
+	besBootPkgs    = []string{"-race", "-count=1", "-p=1", "-v", "./internal/boot/..."}
 	// The rest of the packages the stage touched, under -race. jobs/local is in
 	// the -count=1 run, endpoint, attachments and search in the I/O run.
 	besLoaderPkgs = []string{"-race", "-count=1", "./loader/"}
-	besRestPkgs   = []string{"-race", "-count=1", "./internal/delegate/jobs/tools/", "./internal/session/", "./internal/world/shellexec/tools/"}
+	besRestPkgs   = []string{"-race", "-count=1", "-p=1", "./internal/delegate/jobs/tools/", "./internal/session/", "./internal/world/shellexec/tools/"}
 )
 
 var besTopRe = regexp.MustCompile(`^--- (PASS|FAIL|SKIP): (Test\w+) `)
@@ -1399,8 +1408,9 @@ func TestE2E_test_wait_and_release_repair_back_end_test_sleeps_and_releases(t *t
 	// A sibling suite may have set htaTmp to its own t.TempDir, which is gone once
 	// that test ends; the gate's run is memoized, so point new files at this test's dir.
 	htaTmp = t.TempDir()
-	// The gate's vet runs and the -race runs are the long runs; start them all now
-	// so they overlap. Steps read their memoized results.
+	// The gate's vet runs and the -race runs are the long runs; start them now so
+	// the gate overlaps them. The -race runs take besRaceSlot in turn, so only one
+	// runs at a time. Steps read their memoized results.
 	var wg sync.WaitGroup
 	t.Cleanup(wg.Wait)
 	wg.Add(1)
@@ -1424,19 +1434,22 @@ func TestE2E_test_wait_and_release_repair_back_end_test_sleeps_and_releases(t *t
 	}
 }
 
-// TestMain starts the long -race runs of this suite before any test, so they
-// overlap the sibling suites that run first; the steps read their memoized
-// results. It is skipped when -run selects no part of this suite.
+// TestMain starts the long -race runs of this suite before any test; they run
+// one after another (besRaceSlot) in the background while the sibling suites
+// run, and the steps read their memoized results. It is skipped when -run
+// selects no part of this suite.
 func TestMain(m *testing.M) {
 	flag.Parse()
 	var wg sync.WaitGroup
 	if besSelected() {
-		for _, args := range [][]string{besLocalCount3, besLocalCount1, besIOPkgs, besBootPkgs, besRestPkgs} {
-			wg.Add(1)
-			go func() { defer wg.Done(); besGoTest(args...) }()
-		}
 		wg.Add(1)
-		go func() { defer wg.Done(); besGoTestIn("src/go", besLoaderPkgs...) }()
+		go func() {
+			defer wg.Done()
+			for _, args := range [][]string{besLocalCount3, besLocalCount1, besIOPkgs, besBootPkgs, besRestPkgs} {
+				besGoTest(args...)
+			}
+			besGoTestIn("src/go", besLoaderPkgs...)
+		}()
 	}
 	code := m.Run()
 	wg.Wait()
