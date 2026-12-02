@@ -53,6 +53,7 @@ type field struct {
 	name       string
 	start, end int // value offsets in buf; end is -1 while the value is open
 	dec        *decoder
+	seen       bool // a value of this key has closed before
 }
 
 // Reader indexes streamed JSON object text. The zero value is ready to use. A
@@ -70,13 +71,17 @@ type Reader struct {
 	byName   map[string]*field
 	err      error
 	decoded  int // fields whose decoding was started, for the package's tests
-	closed   int // top-level values closed, repeats included
+	changes  int // top-level values closed or reopened, repeats included
+	added    int // keys whose first value closed
 }
 
-// Closed counts the top-level values that have fully arrived, a repeated key's
-// included. It changes exactly when Fields or a Raw value may have changed, so a
-// caller that keeps what it drew can skip the rest.
-func (r *Reader) Closed() int { return r.closed }
+// Progress reports changes, which grows exactly when Fields or a Raw value may
+// have changed (a value closing, or a repeated key's next value beginning and
+// so hiding the field until it closes), and added, which grows when a key's
+// first value closes. A caller that keeps what it drew skips the rest while
+// changes is unchanged, and may only extend what it drew while both grew by
+// the same amount and the fields it drew still lead Fields.
+func (r *Reader) Progress() (changes, added int) { return r.changes, r.added }
 
 // Append adds the next fragment of the argument text and scans it.
 func (r *Reader) Append(delta string) {
@@ -208,6 +213,9 @@ func (r *Reader) scan() {
 			}
 			r.st = stValue
 		case stValue:
+			if r.cur.end >= 0 {
+				r.changes++
+			}
 			r.cur.start, r.cur.end, r.cur.dec = r.pos, -1, nil
 			switch {
 			case c == '"':
@@ -282,7 +290,11 @@ func (r *Reader) nested(c byte) {
 }
 
 func (r *Reader) close(end int) {
-	r.closed++
+	r.changes++
+	if !r.cur.seen {
+		r.cur.seen = true
+		r.added++
+	}
 	r.cur.end = end
 	r.cur = nil
 	r.st = stNext

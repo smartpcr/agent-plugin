@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -147,52 +149,58 @@ func TestEveryStateMatchesItsGolden(t *testing.T) {
 }
 
 // A preparing card shows the argument fields complete so far while the model
-// writes the call (DH-D-UTIL-12, TC-28 gate half): fed one byte at a time
-// through one Stream, the card at every step holds exactly the fields whose
-// values have fully arrived, and each value is read once across all updates
-// (the reader is kept, not rebuilt per draw). A repeated key shows its last value.
+// writes the call (DH-D-UTIL-12, TC-28 gate half): its argument deltas fed one
+// byte per frame through the transcript's live tail (Service.Live, the path
+// the stream hub draws), the tail's row at every step holds exactly the fields
+// whose values have fully arrived. The live tail keeps one reader per call;
+// transcript/live's tests pin that each value is read once.
 //
 //dsh:test DH-T-UTIL-10
 func TestPreparingCardShowsFieldsCompleteSoFar(t *testing.T) {
 	full := `{"path":"/home/me/repo/a.go","line":12,"opts":{"all":true}}`
 	want := map[int][]string{
 		len(`{"path":"/home/me/re`):                    nil,
-		len(`{"path":"/home/me/repo/a.go",`):           {`"path": "./a.go"`},
-		len(`{"path":"/home/me/repo/a.go","line":12`):  {`"path": "./a.go"`},
-		len(`{"path":"/home/me/repo/a.go","line":12,`): {`"path": "./a.go"`, `"line": 12`},
-		len(full) - 1: {`"path": "./a.go"`, `"line": 12`, `"all": true`},
-		len(full):     {`"path": "./a.go"`, `"line": 12`, `"all": true`},
+		len(`{"path":"/home/me/repo/a.go",`):           {`"path": "/home/me/repo/a.go"`},
+		len(`{"path":"/home/me/repo/a.go","line":12`):  {`"path": "/home/me/repo/a.go"`},
+		len(`{"path":"/home/me/repo/a.go","line":12,`): {`"path": "/home/me/repo/a.go"`, `"line": 12`},
+		len(full) - 1: {`"path": "/home/me/repo/a.go"`, `"line": 12`, `"all": true`},
+		len(full):     {`"path": "/home/me/repo/a.go"`, `"line": 12`, `"all": true`},
 	}
-	s := &Stream{Call: "c1", Name: "read"}
+	tr := transcript.New(transcript.Options{})
+	if _, err := tr.Define(Def()); err != nil {
+		t.Fatal(err)
+	}
+	env := ui.Req{Lang: "en", Tab: "t1"}
+	frame := func(seq int, f agent.StreamFrame) stream.LiveTail {
+		f.Session, f.Turn, f.Step, f.Attempt, f.Seq = "s1", 1, 1, 1, seq
+		return stream.LiveTail{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Frames: []agent.StreamFrame{f}}
+	}
+	tr.Live(env, "s1", frame(0, agent.StreamFrame{Kind: agent.FrameStart}))
+	var row string
 	for i := range len(full) {
-		s.Append(full[i : i+1])
-		f := s.Facts()
-		f.Cwd = "/home/me/repo"
+		f := agent.StreamFrame{Kind: agent.FrameChunk, Call: "c1", Args: full[i : i+1]}
+		if i == 0 {
+			f.Tool = "read"
+		}
+		// A flush that changes nothing draws nothing; the row stays as drawn.
+		if h := tr.Live(env, "s1", frame(i+1, f)).String(); h != "" {
+			row = html.UnescapeString(h)
+		}
 		w, check := want[i+1]
 		if !check {
 			continue
 		}
-		call := html.UnescapeString(must(Draw(ui.Req{Lang: "en"}, f)).Call.String())
+		if !strings.Contains(row, `class="t-live-call"`) || !strings.Contains(row, "read") {
+			t.Fatalf("after %d bytes the live tail has no preparing row for read:\n%s", i+1, row)
+		}
 		for _, x := range w {
-			if !strings.Contains(call, x) {
-				t.Errorf("after %d bytes the card lacks %s:\n%s", i+1, x, call)
+			if !strings.Contains(row, x) {
+				t.Errorf("after %d bytes the row lacks %s:\n%s", i+1, x, row)
 			}
 		}
-		if len(w) == 0 && strings.Contains(call, "tc-args") {
-			t.Errorf("after %d bytes the card shows arguments before any field is complete:\n%s", i+1, call)
+		if len(w) == 0 && strings.Contains(row, "tc-args") {
+			t.Errorf("after %d bytes the row shows arguments before any field is complete:\n%s", i+1, row)
 		}
-	}
-	if s.raws != 3 {
-		t.Errorf("%d values read over %d updates, want each of the 3 read once", s.raws, len(full))
-	}
-
-	r := &Stream{Call: "c2"}
-	for _, d := range []string{`{"a":1,`, `"b":2,"a":`, `3,`} {
-		r.Append(d)
-		r.Facts()
-	}
-	if got := r.Facts().Args; got != `{"a":3,"b":2}` {
-		t.Errorf("repeated key: args %s, want {\"a\":3,\"b\":2}", got)
 	}
 }
 

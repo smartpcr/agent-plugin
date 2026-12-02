@@ -23,10 +23,15 @@ type Upload struct {
 	Form       ui.SafeHTML
 }
 
+// UploadTemplate defines "shell/upload-open", the control's opening tag for an
+// Upload, for a view that draws its own form inside the element and closes it
+// with </dsh-upload>: parse it into that view's template set.
+const UploadTemplate = `{{define "shell/upload-open"}}<dsh-upload data-island=""{{with .For}} for="{{.}}"{{end}}{{with .Chips}} chips="{{.}}"{{end}}{{with .MaxBytes}} max-bytes="{{.}}"{{end}}` +
+	` label-cancel="{{t "upload.cancel"}}" label-retry="{{t "upload.retry"}}" label-failed="{{t "upload.failed"}}"` +
+	` label-cancelled="{{t "upload.cancelled"}}" label-too-large="{{t "upload.too-large"}}">{{end}}`
+
 var uploadView = ui.Register[Upload]("shell/upload", template.Must(ui.Template("shell.upload").Parse(
-	`{{define "shell/upload"}}<dsh-upload data-island=""{{with .For}} for="{{.}}"{{end}}{{with .Chips}} chips="{{.}}"{{end}}{{with .MaxBytes}} max-bytes="{{.}}"{{end}}` +
-		` label-cancel="{{t "upload.cancel"}}" label-retry="{{t "upload.retry"}}" label-failed="{{t "upload.failed"}}"` +
-		` label-cancelled="{{t "upload.cancelled"}}" label-too-large="{{t "upload.too-large"}}">{{.Form.HTML}}</dsh-upload>{{end}}`)))
+	UploadTemplate+`{{define "shell/upload"}}{{template "shell/upload-open" .}}{{.Form.HTML}}</dsh-upload>{{end}}`)))
 
 // UploadControl draws u: the <dsh-upload> element, marked for the island
 // loader, holding u's form.

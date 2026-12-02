@@ -24,10 +24,12 @@ export default class Composer extends HTMLElement {
     this.ghost = null;
     this.onInput = () => { this.keep(); this.changed(SAVE_DELAY); };
     this.onSubmit = (e) => this.submit(e);
+    this.onBusy = (e) => this.hold(e.detail.busy);
     this.onHide = () => { if (document.visibilityState === 'hidden') this.save(true); };
     this.onLeave = () => this.save(true);
     this.text.addEventListener('input', this.onInput);
     this.addEventListener('submit', this.onSubmit);
+    this.addEventListener('dsh:upload-busy', this.onBusy);
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
@@ -39,6 +41,7 @@ export default class Composer extends HTMLElement {
     clearTimeout(this.timer);
     this.text.removeEventListener('input', this.onInput);
     this.removeEventListener('submit', this.onSubmit);
+    this.removeEventListener('dsh:upload-busy', this.onBusy);
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onLeave);
     this.form = null;
@@ -94,9 +97,10 @@ export default class Composer extends HTMLElement {
   // sent.
   submit(e) {
     const form = e.target;
-    if (!(form instanceof HTMLFormElement) || form.method !== 'post' || form.hasAttribute('hx-post')) return;
+    // A submit <dsh-upload> took (its form's files) is not the island's.
+    if (e.defaultPrevented || !(form instanceof HTMLFormElement) || form.method !== 'post' || form.hasAttribute('hx-post')) return;
     e.preventDefault();
-    if (this.sending) return;
+    if (this.sending || (form === this.form && this.uploading)) return;
     // Sent: no longer ready for input until the page the answer leads to is.
     delete this.dataset.ready;
     const by = e.submitter;
@@ -125,6 +129,14 @@ export default class Composer extends HTMLElement {
       const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
       document.replaceChild(document.adoptNode(doc.documentElement), document.documentElement);
     })().finally(() => { this.sending = null; });
+  }
+
+  // hold keeps Send from posting while <dsh-upload> still has files to send,
+  // so the message goes with every attachment it shows.
+  hold(busy) {
+    this.uploading = busy;
+    const send = this.form && this.form.querySelector('#composer-send');
+    if (send) send.disabled = busy;
   }
 
   changed(delay) {

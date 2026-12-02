@@ -59,6 +59,10 @@ type rig struct {
 	// gone is closed when a GET of the session page arrives: the page that
 	// sent the slow save has left.
 	gone chan struct{}
+	// uploaded receives each file name posted to the upload route, which
+	// answers its chip once release is closed.
+	uploaded chan string
+	release  chan struct{}
 }
 
 // slowFor bounds a slow save's wait for its page to leave: the 2 s the save
@@ -191,6 +195,9 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 		if err := s.AddIsland(ctx, composer.Island()); err != nil {
 			return err
 		}
+		if err := s.AddIsland(ctx, shell.UploadIsland()); err != nil {
+			return err
+		}
 		if _, err := routes.Handle(ctx, composer.Routes(store, nil, s, t.Logf)...); err != nil {
 			return err
 		}
@@ -204,7 +211,7 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 		t.Fatal(err, af.Wait())
 	}
 	routes.SetLayout(s.Render)
-	n := &rig{landed: make(chan struct{})}
+	n := &rig{landed: make(chan struct{}), uploaded: make(chan string, 4), release: make(chan struct{})}
 	close(n.landed)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/sessions/s1/draft" {
@@ -233,6 +240,18 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 			n.posts = append(n.posts, r.PostForm)
 			n.mu.Unlock()
 			http.Redirect(w, r, "/sessions/s1", http.StatusSeeOther)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/sessions/s1/uploads" {
+			_, fh, err := r.FormFile("file")
+			if err != nil || r.FormValue("_token") != "form-p1" {
+				http.Error(w, "bad upload", http.StatusBadRequest)
+				return
+			}
+			n.uploaded <- fh.Filename
+			<-n.release
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"attachments":[{"ref":"att-` + fh.Filename + `","name":"` + fh.Filename + `"}]}`))
 			return
 		}
 		routes.ServeHTTP(w, r)
@@ -393,6 +412,72 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) >= 2 })
 	if got := n.sent(); len(got) != 2 || got[1].Get("requestId") != first.RequestID {
 		t.Fatalf("Ctrl+Enter: posts %v, want a second send of the draft", got)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The composer's <dsh-upload> in a real Chromium (DH-D-UICORE-8,
+// DH-T-UICORE-14 browser half): on a draft with no attachments, a file pasted
+// in the message is posted to session.upload with the form token while Send
+// is held, and its chip shows in the (until then hidden) attachment list with
+// no reload; a file dropped on the composer follows. Neither sends a message.
+func TestComposerUploadsPastedAndDroppedFiles(t *testing.T) {
+	store := composer.NewMemory()
+	srv, n := composerPage(t, store)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	eval := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	if !within(t, 15*time.Second, func() bool {
+		return eval(`!!(customElements.get('dsh-upload') && document.querySelector('dsh-upload').wired)`)
+	}) {
+		t.Fatal("<dsh-upload> was not loaded around the composer's upload form")
+	}
+	if !eval(`(() => { const ul = document.querySelector('#composer-attachments'); return !!ul && ul.hidden && ul.children.length === 0; })()`) {
+		t.Fatal("an empty draft has no hidden #composer-attachments list for the first chip")
+	}
+	file := func(name string) string {
+		return `(() => { const d = new DataTransfer(); d.items.add(new File(['hello'], '` + name + `', { type: 'text/plain' })); return d; })()`
+	}
+	if !eval(`(() => { const e = new ClipboardEvent('paste', { clipboardData: ` + file("a.txt") + `, bubbles: true, cancelable: true }); return !document.querySelector('#composer-text').dispatchEvent(e); })()`) {
+		t.Fatal("the paste of a file was not taken")
+	}
+	select {
+	case got := <-n.uploaded:
+		if got != "a.txt" {
+			t.Fatalf("uploaded %q, want a.txt", got)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the pasted file was not posted to session.upload")
+	}
+	if !eval(`document.querySelector('#composer-send').disabled && document.querySelector('dsh-upload').hasAttribute('busy')`) {
+		t.Fatal("Send is not held while the upload is in flight")
+	}
+	close(n.release)
+	chips := func(want string) {
+		t.Helper()
+		js := `(() => { const ul = document.querySelector('#composer-attachments'); return !ul.hidden && Array.from(ul.querySelectorAll('li[data-ref]'), (li) => li.textContent).join(',') === '` + want + `' && !document.querySelector('#composer-send').disabled; })()`
+		if !within(t, 15*time.Second, func() bool { return eval(js) }) {
+			h, _ := scenario.Eval[string](b, `document.querySelector('#composer').outerHTML`)
+			t.Fatalf("chips not %q with Send released: %s", want, h)
+		}
+	}
+	chips("a.txt")
+	if !eval(`(() => { const e = new DragEvent('drop', { dataTransfer: ` + file("b.txt") + `, bubbles: true, cancelable: true }); return !document.querySelector('#composer').dispatchEvent(e); })()`) {
+		t.Fatal("the drop of a file was not taken")
+	}
+	chips("a.txt,b.txt")
+	if len(n.sent()) != 0 {
+		t.Fatalf("uploading sent %d messages, want none", len(n.sent()))
 	}
 	if err := b.Err(); err != nil {
 		t.Fatal(err)

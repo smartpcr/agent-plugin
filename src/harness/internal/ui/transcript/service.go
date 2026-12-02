@@ -668,6 +668,13 @@ func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.Safe
 	if shown.Text != "" {
 		d.Text, d.Shown = render.Markdown(env, shown.Text), true
 	}
+	if draw := s.reg.preparing(); draw != nil {
+		for _, c := range shown.Calls {
+			if h, err := draw(c, env); err == nil {
+				d.Calls = append(d.Calls, h)
+			}
+		}
+	}
 	return must(liveView.HTML(env, d))
 }
 
