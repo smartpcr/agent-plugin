@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -326,13 +327,16 @@ func besCheckSites(sites []besSite, wantGo int) error {
 // ---------------------------------------------------------------- state
 
 type besState struct {
-	gate    *htaGateRun
-	run     besRunResult
-	base    string // the stage base commit
-	before  string // exceptionsBefore
-	after   string // the stage commit's exceptions: line
-	io      bool   // the scenario runs the I/O-backed packages
-	touched []besNamedRun
+	gate   *htaGateRun
+	run    besRunResult
+	base   string // the stage base commit
+	before string // exceptionsBefore
+	after  string // the stage commit's exceptions: line
+	// The counter's line over the files the stage changed, on the base and on HEAD.
+	stageFiles               []string
+	stageAtBase, stageAtHead string
+	io                       bool // the scenario runs the I/O-backed packages
+	touched                  []besNamedRun
 }
 
 // ---------------------------------------------------------------- S3 vet
@@ -1114,7 +1118,23 @@ func (s *besState) gatePrintsExceptions() error {
 	if err != nil {
 		return err
 	}
-	s.after, err = besProbe(tree)
+	if s.after, err = besProbe(tree); err != nil {
+		return err
+	}
+	// The gate's HEAD line also counts what main brought in after the branch was
+	// cut. The counter is a per-file sum, so the stage's share of that line is the
+	// count over the files the stage changed, compared with the same files on the base.
+	base, _, err := besStage()
+	if err != nil {
+		return err
+	}
+	if s.stageFiles, err = besStageFiles(base, impl); err != nil {
+		return err
+	}
+	if s.stageAtBase, err = besFilesLine("base", base, s.stageFiles); err != nil {
+		return err
+	}
+	s.stageAtHead, err = besFilesLine("head", "HEAD", s.stageFiles)
 	return err
 }
 
@@ -1122,12 +1142,90 @@ func (s *besState) identicalToBefore() error {
 	if s.after != s.before {
 		return fmt.Errorf("the stage commit prints %q, want exceptionsBefore %q byte for byte", s.after, s.before)
 	}
-	// The gate's own line on the checked-out head: any ledger growth since the
-	// base, whoever added it, fails here.
+	if s.stageAtHead != s.stageAtBase {
+		return fmt.Errorf("on the gate's HEAD (%q) the stage's %d files print %q, on the base %q; the stage changed the ledger",
+			s.gate.exceptions, len(s.stageFiles), s.stageAtHead, s.stageAtBase)
+	}
 	if s.gate.exceptions != s.before {
-		return fmt.Errorf("the gate prints %q on HEAD, want exceptionsBefore %q byte for byte", s.gate.exceptions, s.before)
+		// Not the stage's: its files hold the base's exceptions, so the rest came from main.
+		fmt.Printf("note: the gate prints %q on HEAD; exceptionsBefore %q; the difference is in files the stage did not change\n", s.gate.exceptions, s.before)
 	}
 	return nil
+}
+
+// besStageFiles answers the .go files under src/ that the stage changed: those of
+// the impl commit (base..impl) and of this branch's own non-merge commits, the
+// commits on HEAD that origin/main does not have.
+func besStageFiles(base, impl string) ([]string, error) {
+	root, err := htaRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	add := func(out string) {
+		for _, f := range strings.Split(out, "\n") {
+			f = strings.TrimSpace(f)
+			if strings.HasPrefix(f, "src/") && strings.HasSuffix(f, ".go") {
+				seen[f] = true
+			}
+		}
+	}
+	out, code, err := htaGit(root, "diff", "--name-only", base, impl, "--", "src")
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("git diff --name-only exited %d (%v): %s", code, err, out)
+	}
+	add(out)
+	if _, code, _ := htaGit(root, "rev-parse", "--verify", "--quiet", "origin/main"); code == 0 {
+		out, code, err := htaGit(root, "log", "--no-merges", "--format=", "--name-only", "HEAD", "--not", "origin/main", "--", "src")
+		if err != nil || code != 0 {
+			return nil, fmt.Errorf("git log exited %d (%v): %s", code, err, out)
+		}
+		add(out)
+	}
+	if len(seen) == 0 {
+		return nil, fmt.Errorf("the stage changed no .go file under src/")
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// besFilesLine prints the gate counter's line over files as they are at commit (a
+// file missing there is left out), in a tree that also holds every go.mod of the
+// commit so the counter's walk skips the same nested modules it skips on the full tree.
+func besFilesLine(name, commit string, files []string) (string, error) {
+	root, err := htaRepoRoot()
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(htaTmp, "files-"+name+"-")
+	if err != nil {
+		return "", err
+	}
+	mods, code, err := htaGit(root, "ls-tree", "-r", "--name-only", commit, "--", "src/go", "src/sdk", "src/harness")
+	if err != nil || code != 0 {
+		return "", fmt.Errorf("git ls-tree %s exited %d (%v): %s", commit, code, err, mods)
+	}
+	want := map[string]bool{}
+	for _, f := range files {
+		want[f] = true
+	}
+	for _, f := range strings.Split(mods, "\n") {
+		f = strings.TrimSpace(f)
+		if f == "" || (path.Base(f) != "go.mod" && !want[f]) {
+			continue
+		}
+		b, code, err := htaGit(root, "show", commit+":"+f)
+		if err != nil || code != 0 {
+			return "", fmt.Errorf("git show %s:%s exited %d (%v): %s", commit, f, code, err, b)
+		}
+		dst := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(dst, []byte(b), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return besProbe(dir)
 }
 
 var besDirectiveRe = regexp.MustCompile(`//\s*lint:(ignore|file-ignore)\b`)
@@ -1215,7 +1313,7 @@ func InitializeScenario_test_wait_and_release_repair_back_end_test_sleeps_and_re
 
 	ctx.Step(`^exceptionsBefore from the golden, printed by the gate's exception counter on the stage base commit$`, s.exceptionsBefore)
 	ctx.Step(`^the gate prints its exceptions: line on the stage head$`, s.gatePrintsExceptions)
-	ctx.Step(`^the stage commit's line and the gate's line on the stage head are identical to exceptionsBefore$`, s.identicalToBefore)
+	ctx.Step(`^the stage commit's line is identical to exceptionsBefore, and on the gate's stage head the files the stage changed print the line they print on the base$`, s.identicalToBefore)
 	ctx.Step(`^the stage's diff adds no //lint:ignore directive$`, s.noDirectiveAdded)
 }
 

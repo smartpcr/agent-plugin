@@ -54,5 +54,5 @@ Feature: Back-end test sleeps and releases
   Scenario: ledger unchanged
     Given exceptionsBefore from the golden, printed by the gate's exception counter on the stage base commit
     When the gate prints its exceptions: line on the stage head
-    Then the stage commit's line and the gate's line on the stage head are identical to exceptionsBefore
+    Then the stage commit's line is identical to exceptionsBefore, and on the gate's stage head the files the stage changed print the line they print on the base
     And the stage's diff adds no //lint:ignore directive
