@@ -1,2 +1,38 @@
-# minimal: bundle layer of the minimal profile family; content is DH-D-BUNDLE-1's.
-[]
+# minimal: the layer of the minimal preset family (bundle-preset.md §6.2,
+# DH-D-BUNDLE-8); sdk-minimal stacks core, minimal and sdk. It adds the minimal
+# declaration (agentpreset/presets/minimal.yml, kept equal by a test), makes it
+# the registry's default, and mounts what its children need on the kernel-only
+# host plane: the attachment store read_image reads through and the terminal host
+# of the persistent shell. The sandbox mode stays workspace-write: a disposable
+# container opts into danger-full-access through DSH_PERMISSION_MODE or the SDK's
+# per-session mode. No vendor log row.
+- insert:
+    - id: storage.attachments
+      name: storage.attachments
+    - id: terminal.service
+      name: terminal.service
+    - id: preset.minimal
+      name: agent.preset
+      config:
+        id: minimal
+        name: Minimal
+        description: A small, explicit capability set for an embedding program.
+        children:
+          persona:
+            component: agent.persona
+            config:
+              prefix: '${{ env.DSH_SYSTEM_PROMPT ?? "You are a helpful agent. Use the tools you have to do what you are asked." }}'
+              complete: true
+              includeRuntimeContext: false
+          fs.tools:
+            config:
+              tools: [read_image]
+          shell:
+            component: shellexec.tools-persistent
+            config:
+              backend: '${{ os == "windows" ? "pwsh" : "bash" }}'
+
+- id: agent.presets
+  name: agent.presets
+  merge:
+    default: minimal

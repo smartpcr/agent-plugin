@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -156,9 +157,16 @@ func stopReason(r event.Reason) (acpwire.StopReason, error) {
 		return acpwire.MaxTurnRequests, nil
 	case event.ReasonRefusal:
 		return acpwire.Refusal, nil
-	case event.ReasonAborted, event.ReasonInterrupted:
-		return acpwire.Cancelled, nil
-	case event.ReasonError, event.ReasonBlocked:
+	case event.ReasonAborted:
+		// Only a user cancel (session/cancel) is ACP's cancelled; an abort by a
+		// parent, an extension, disposal or a budget is a normal end.
+		if r.Cause == string(agent.CauseUser) {
+			return acpwire.Cancelled, nil
+		}
+		return acpwire.EndTurn, nil
+	case event.ReasonBlocked, event.ReasonInterrupted:
+		return acpwire.EndTurn, nil
+	case event.ReasonError:
 		return "", fmt.Errorf("acpserver: the turn ended %s", r.Kind)
 	}
 	return "", fmt.Errorf("acpserver: the turn ended with the unknown reason %q", r.Kind)

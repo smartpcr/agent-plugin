@@ -13,14 +13,14 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 )
@@ -38,6 +38,8 @@ type Options struct {
 	// Window is the context window of a route, the size of a usage update; nil
 	// or 0 when unknown.
 	Window func(vocab.RouteID) int64
+	// Query lists the stored sessions for session/list; nil lists none.
+	Query *query.Service
 }
 
 // Server answers ACP clients; each connection's sessions are its own.
@@ -154,19 +156,28 @@ func (s *Server) NewSession(_ context.Context, cwd string) (string, error) {
 	return id, nil
 }
 
-// ListSessions is the sessions open on this server, in id order, those in cwd
-// when cwd is not "".
-func (s *Server) ListSessions(_ context.Context, cwd string) ([]acpwire.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []acpwire.Session
-	for _, r := range s.sessions {
-		if !r.isClosed() && (cwd == "" || r.cwd == cwd) {
-			out = append(out, acpwire.Session{ID: r.id, Cwd: r.cwd})
-		}
+// ListSessions is one page of the stored root sessions, those in cwd when cwd
+// is not "" (query.List, DH-D-SDK-9): sessions closed or opened by another
+// connection are listed, subagent sessions are not. With no Query it lists none.
+func (s *Server) ListSessions(ctx context.Context, cwd, cursor string) ([]acpwire.Session, string, error) {
+	if s.o.Query == nil {
+		return nil, "", nil
 	}
-	slices.SortFunc(out, func(a, b acpwire.Session) int { return strings.Compare(a.ID, b.ID) })
-	return out, nil
+	page, err := s.o.Query.List(ctx, query.ListOptions{Cwd: cwd, Cursor: cursor})
+	if errors.Is(err, store.ErrInvalidBoundary) {
+		return nil, "", fmt.Errorf("%w: %v", acpwire.ErrInvalidParams, err)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	var out []acpwire.Session
+	for _, e := range page.Entries {
+		if e.Header.Origin == "subagent" {
+			continue
+		}
+		out = append(out, acpwire.Session{ID: string(e.ID), Cwd: e.Header.Cwd, Title: e.Summary.Preview})
+	}
+	return out, page.Next, nil
 }
 
 // ResumeSession is idempotent for an open session; a closed or stored one is

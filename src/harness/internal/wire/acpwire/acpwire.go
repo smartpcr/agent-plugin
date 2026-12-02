@@ -99,7 +99,9 @@ type Update struct {
 // session's prompt in flight with Cancelled.
 type Agent interface {
 	NewSession(ctx context.Context, cwd string) (string, error)
-	ListSessions(ctx context.Context, cwd string) ([]Session, error)
+	// ListSessions is one page of sessions, those in cwd when cwd is not "", from
+	// cursor ("" for the first); next is "" on the last page.
+	ListSessions(ctx context.Context, cwd, cursor string) (list []Session, next string, err error)
 	ResumeSession(ctx context.Context, id, cwd string) error
 	Prompt(ctx context.Context, id, text string, emit func(Update) error) (StopReason, error)
 	Cancel(ctx context.Context, id string) error
@@ -122,9 +124,11 @@ type Info struct {
 // Serve owns the transport: when ctx ends it closes the reader it hands the SDK,
 // which ends the SDK's reader and cancels every request in flight; Serve then
 // refuses new requests and waits for the handlers still running before it
-// returns, so a caller may dispose the sessions behind a once Serve is back. A
-// read of r already blocked is left to finish on its own; what it reads is
-// dropped.
+// returns, so a caller may dispose the sessions behind a once Serve is back.
+// When r is an io.Closer, Serve also closes r, which ends a read of r already
+// blocked, and joins the goroutine reading r before it returns. A reader that
+// cannot be closed (the process's standard input, owned by wire.stdio) is left
+// to finish its read on its own; what it reads is dropped.
 func Serve(ctx context.Context, a Agent, info Info, r io.Reader, w io.Writer) error {
 	in, start, stop := closable(r)
 	s := &server{a: a, info: info}
@@ -147,17 +151,33 @@ func Serve(ctx context.Context, a Agent, info Info, r io.Reader, w io.Writer) er
 // errStopped is what the SDK's reader reads once Serve has stopped.
 var errStopped = errors.New("acpwire: serving stopped")
 
-// closable is r behind a pipe Serve can close: once started, r is copied into
-// the pipe until it ends or stop closes the pipe's reader.
+// closable is r behind a pipe Serve can close: once started, a pump copies r
+// into the pipe until r ends or the pipe is closed. stop closes the pipe's
+// reader; when r is an io.Closer it closes r too, so a pump blocked reading r
+// ends, and waits for the pump to return.
 func closable(r io.Reader) (in io.Reader, start, stop func()) {
 	pr, pw := io.Pipe()
+	var pumped chan struct{} // set by start; start and stop run on Serve's goroutine
 	start = func() {
+		pumped = make(chan struct{})
 		go func() {
+			defer close(pumped)
 			_, err := io.Copy(pw, r)
 			_ = pw.CloseWithError(err)
 		}()
 	}
-	return pr, start, func() { _ = pr.CloseWithError(errStopped) }
+	stop = func() {
+		_ = pr.CloseWithError(errStopped)
+		c, ok := r.(io.Closer)
+		if !ok {
+			return
+		}
+		_ = c.Close()
+		if pumped != nil {
+			<-pumped
+		}
+	}
+	return pr, start, stop
 }
 
 // server adapts Agent to the SDK's agent interfaces. It implements no
@@ -267,11 +287,18 @@ func (s *server) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (a
 	if p.Cwd != nil {
 		cwd = *p.Cwd
 	}
-	list, err := s.a.ListSessions(ctx, cwd)
+	var cursor string
+	if p.Cursor != nil {
+		cursor = *p.Cursor
+	}
+	list, next, err := s.a.ListSessions(ctx, cwd, cursor)
 	if err != nil {
 		return acp.ListSessionsResponse{}, toACP(err)
 	}
 	out := acp.ListSessionsResponse{Sessions: make([]acp.SessionInfo, 0, len(list))}
+	if next != "" {
+		out.NextCursor = &next
+	}
 	for _, x := range list {
 		info := acp.SessionInfo{SessionId: acp.SessionId(x.ID), Cwd: x.Cwd}
 		if x.Title != "" {

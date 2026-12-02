@@ -20,11 +20,15 @@ func TestShippedPresetsLoadOverTheCatalogue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// standard's shell child is built with testhook only (DSH-M2-GAPS R-10), so the
-	// release check is that script adds no issue of its own.
+	// standard's and minimal's shell children are built with testhook only
+	// (DSH-M2-GAPS R-10), so the release check is that script and minimal add no
+	// other issue of their own.
 	for _, is := range agentpreset.Validate(agentpreset.Config{Default: agentpreset.Standard}, decls, cat) {
 		if strings.HasPrefix(is.String(), "preset script") {
 			t.Errorf("script.yml: %v", is)
+		}
+		if s := is.String(); strings.HasPrefix(s, "preset minimal") && !strings.HasPrefix(s, "preset minimal.children.shell:") {
+			t.Errorf("minimal.yml: %v", is)
 		}
 	}
 	script, err := agentpreset.Shipped("script")

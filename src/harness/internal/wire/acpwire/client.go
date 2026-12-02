@@ -83,8 +83,12 @@ func (c *Client) CloseSession(ctx context.Context, id string) error {
 }
 
 // ListSessions sends session/list.
-func (c *Client) ListSessions(ctx context.Context) ([]Session, error) {
-	r, err := c.conn.ListSessions(ctx, acp.ListSessionsRequest{})
+func (c *Client) ListSessions(ctx context.Context, cwd string) ([]Session, error) {
+	req := acp.ListSessionsRequest{}
+	if cwd != "" {
+		req.Cwd = &cwd
+	}
+	r, err := c.conn.ListSessions(ctx, req)
 	out := make([]Session, 0, len(r.Sessions))
 	for _, s := range r.Sessions {
 		x := Session{ID: string(s.SessionId), Cwd: s.Cwd}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,8 +155,51 @@ func TestPromptSettlesAtTreeQuiescence(t *testing.T) {
 	}
 }
 
+// session/cancel aborts the turn with cause user: the prompt settles as
+// cancelled, not as a failure or end_turn.
+func TestSessionCancelSettlesAsCancelled(t *testing.T) {
+	root, reg, tr := newRegistry(t, fakemodel.Turn{Hang: true})
+	srv := must(acpserver.New(acpserver.Options{Owner: root, Agents: reg}))
+	c := dial(t, srv, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	must(c.Initialize(ctx))
+	id := must(c.NewSession(ctx, t.TempDir()))
+	type result struct {
+		stop acpwire.StopReason
+		err  error
+	}
+	settled := make(chan result, 1)
+	go func() {
+		stop, err := c.Prompt(ctx, id, "hang")
+		settled <- result{stop, err}
+	}()
+	must(0, tr.WaitRequests(ctx, 1))
+	must(0, c.Cancel(ctx, id))
+	if r := <-settled; r.err != nil || r.stop != acpwire.Cancelled {
+		t.Fatalf("prompt = %q, %v; want cancelled", r.stop, r.err)
+	}
+}
+
+// trackedReader counts the reads of a closable transport still in flight.
+type trackedReader struct {
+	r       *io.PipeReader
+	reads   atomic.Int32
+	reading atomic.Int32
+}
+
+func (t *trackedReader) Read(p []byte) (int, error) {
+	t.reads.Add(1)
+	t.reading.Add(1)
+	defer t.reading.Add(-1)
+	return t.r.Read(p)
+}
+
+func (t *trackedReader) Close() error { return t.r.Close() }
+
 // Cancelling Serve with the client's pipes still open ends the connection: the
-// prompt in flight is cancelled, Serve returns and every session is closed.
+// prompt in flight is cancelled, Serve returns, every session is closed and no
+// read of the transport is left blocked behind it.
 func TestServeStopsOnCancelWithPipesOpen(t *testing.T) {
 	root, reg, tr := newRegistry(t, fakemodel.Turn{Hang: true})
 	srv := must(acpserver.New(acpserver.Options{Owner: root, Agents: reg}))
@@ -164,7 +208,8 @@ func TestServeStopsOnCancelWithPipesOpen(t *testing.T) {
 	t.Cleanup(func() { _ = cw.Close(); _ = sw.Close() })
 	serveCtx, stopServe := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- srv.Serve(serveCtx, acpwire.Info{Name: "dsh"}, sr, sw) }()
+	in := &trackedReader{r: sr}
+	go func() { served <- srv.Serve(serveCtx, acpwire.Info{Name: "dsh"}, in, sw) }()
 	c := acpwire.Dial(cr, cw, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -181,5 +226,8 @@ func TestServeStopsOnCancelWithPipesOpen(t *testing.T) {
 	}
 	if st := must(srv.Status(ctx, id)); st.Open {
 		t.Fatal("the session is still open after Serve returned")
+	}
+	if in.reads.Load() == 0 || in.reading.Load() != 0 {
+		t.Fatalf("after Serve returned: %d reads, %d still blocked; want none blocked", in.reads.Load(), in.reading.Load())
 	}
 }

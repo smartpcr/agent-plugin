@@ -15,6 +15,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -58,6 +60,12 @@ func (fixedModel) Current(scope.Key) (agent.ModelSelection, bool, error) {
 // turns in order, every agent on route, and the root that owns it.
 func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.Registry, *fakemodel.Transport) {
 	t.Helper()
+	return newRegistryOn(t, memstore.New(), turns...)
+}
+
+// newRegistryOn is newRegistry over st.
+func newRegistryOn(t *testing.T, st store.Store, turns ...fakemodel.Turn) (*cordis.Context, agent.Registry, *fakemodel.Transport) {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
@@ -70,7 +78,7 @@ func newRegistry(t *testing.T, turns ...fakemodel.Turn) (*cordis.Context, agent.
 		tsvc, err = tools.Key.Get(c)
 		return err
 	})).Wait())
-	svc := session.NewService(root, memstore.New(), session.Config{})
+	svc := session.NewService(root, st, session.Config{})
 	reg := agent.NewRegistry(root)
 	rt := llm.New()
 	tr := fakemodel.NewTransport(t, turns...)
@@ -99,8 +107,9 @@ func register(t *testing.T, root *cordis.Context, d *tools.Declaration) {
 }
 
 func newServer(t *testing.T, status string, turns ...fakemodel.Turn) *acpserver.Server {
-	root, reg, _ := newRegistry(t, turns...)
-	return must(acpserver.New(acpserver.Options{Owner: root, Agents: reg, Status: status}))
+	st := memstore.New()
+	root, reg, _ := newRegistryOn(t, st, turns...)
+	return must(acpserver.New(acpserver.Options{Owner: root, Agents: reg, Status: status, Query: query.New(st)}))
 }
 
 // dial serves srv on one end of a pair of pipes and returns an ACP client on the
@@ -155,13 +164,13 @@ func TestACPRoundTripOverPipes(t *testing.T) {
 	if err := c.LoadSession(ctx, id, t.TempDir()); acpwire.Code(err) != acpwire.CodeMethodNotFound {
 		t.Fatalf("session/load = %v; want method-not-found", err)
 	}
-	if list := must(c.ListSessions(ctx)); len(list) != 1 || list[0].ID != id {
-		t.Fatalf("session/list = %+v; want [%s]", list, id)
-	}
 
 	stop := must(c.Prompt(ctx, id, "hi"))
 	if stop != acpwire.EndTurn {
 		t.Fatalf("stopReason = %q; want end_turn", stop)
+	}
+	if list := must(c.ListSessions(ctx, "")); len(list) != 1 || list[0].ID != id {
+		t.Fatalf("session/list = %+v; want [%s]", list, id)
 	}
 	mu.Lock()
 	got := append([]string(nil), updates...)

@@ -43,6 +43,7 @@ llm.openai-chat           A04   builtin.KeyedConfig       -                     
 llm.openai-responses      A04   builtin.KeyedConfig       -                                                -     all
 llm.replay                A04   replay.Config             -                                                -     all
 llm.runtime               A04   -                         llm.runtime                                      -     all
+mcp.fleet                 A15   mcp.Config                mcp.fleet.health                                 -     all
 permission.presets        A17   permission.Config         permission.presets                               -     all
 program.mode              A11   program.Config            -                                                -     all
 sandbox.local             A10   local.Config              sandbox                                          -     all
