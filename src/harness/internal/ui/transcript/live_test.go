@@ -29,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
@@ -454,6 +455,46 @@ func TestSettleUnnamed(t *testing.T) {
 		if got := tail(end); !strings.Contains(got, emptiedTail) {
 			t.Errorf("the End drew %q, want the emptied tail", got)
 		}
+	}
+}
+
+// A preparing row its definition cannot draw is reported, not silently
+// dropped: the tail keeps the rows that drew and the warning names the call.
+func TestPreparingRowThatFailsIsReported(t *testing.T) {
+	var warns []string
+	svc := transcript.New(transcript.Options{
+		Warn: func(format string, args ...any) { warns = append(warns, fmt.Sprintf(format, args...)) },
+	})
+	if _, err := svc.Define(transcript.NodeDef{
+		Kind:  "call",
+		Types: []string{event.UserMessage.Name()},
+		Match: func(event.Event) (string, transcript.Role, bool, bool) { return "", transcript.Start, false, false },
+		Fold:  func(prev transcript.State, _ event.Event) transcript.State { return prev },
+		View:  func(transcript.State, ui.Req) transcript.Node { return transcript.Node{} },
+		Preparing: func(c live.Call, env ui.Req) (ui.SafeHTML, error) {
+			if c.Name == "broken" {
+				return ui.SafeHTML{}, fmt.Errorf("no view for %s", c.Name)
+			}
+			return render.Markdown(env, "row-"+c.Name), nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame := func(seq int, f agent.StreamFrame) stream.LiveTail {
+		f.Session, f.Turn, f.Step, f.Attempt, f.Seq = "s1", 1, 1, 1, seq
+		return stream.LiveTail{Session: "s1", Turn: 1, Step: 1, Attempt: 1, Frames: []agent.StreamFrame{f}}
+	}
+	env := ui.Req{Tab: "t1"}
+	svc.Live(env, "s1", frame(0, agent.StreamFrame{Kind: agent.FrameStart}))
+	svc.Live(env, "s1", frame(1, agent.StreamFrame{Kind: agent.FrameChunk, Call: "c1", Tool: "read", Args: `{}`}))
+	out := svc.Live(env, "s1", frame(2, agent.StreamFrame{Kind: agent.FrameChunk, Call: "c2", Tool: "broken", Args: `{}`})).String()
+	if !strings.Contains(out, "row-read") || strings.Contains(out, "row-broken") {
+		t.Errorf("the tail drew %q, want the read row only", out)
+	}
+	if !slices.ContainsFunc(warns, func(w string) bool {
+		return strings.Contains(w, "preparing call c2 (broken) of s1 not drawn: no view for broken")
+	}) {
+		t.Errorf("warnings %q, want the failed preparing row reported", warns)
 	}
 }
 

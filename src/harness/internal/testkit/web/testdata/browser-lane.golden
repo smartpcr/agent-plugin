@@ -4,6 +4,7 @@ job lane-linux runs-on ubuntu-latest
   step Export the preinstalled Chrome as DSH_BROWSER
   step Build dsh
   step Lane
+  step DH-S-40 drop and paste upload
   step The control builds of TC-19s fail the lane
     control lanecontrol_drop_event must fail
     control lanecontrol_script_error must fail
@@ -15,6 +16,7 @@ job lane-windows runs-on windows-latest
   step Export the preinstalled Chrome as DSH_BROWSER
   step Build dsh
   step Lane
+  step DH-S-40 drop and paste upload
   step The control builds of TC-19s fail the lane
     control lanecontrol_drop_event must fail
     control lanecontrol_script_error must fail

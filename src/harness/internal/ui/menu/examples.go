@@ -32,6 +32,14 @@ var _ = []ui.Example{
 		{Separator: true},
 		{ID: "gallery-menu-blocked", Label: sampleItem(3), Href: "/gallery", Reason: kit.Msg(msg.GallerySampleReason)},
 	}}),
+	ui.AddExample(Views.Context, "omitted", Context{ID: "gallery-context", Label: kit.Msg(msg.KitMoreActions), Items: []Item{
+		{ID: "gallery-context-link", Label: sampleItem(1), Href: "/gallery"},
+		{Separator: true},
+		{ID: "gallery-context-do", Label: sampleItem(2), Do: sampleGet},
+	}, Omitted: []string{"git"}}),
+	ui.AddExample(Views.Context, "none", Context{ID: "gallery-context-none", Label: kit.Msg(msg.KitMoreActions)}),
+	ui.AddExample(Views.More, "file", More{ID: "gallery-more", Menu: "/sessions/s1/menus/file?ref=main.go", Name: "main.go"}),
+	ui.AddExample(Views.ContextHost, "hidden", ContextHost{}),
 	ui.AddExample(Views.Tabs, "first", sampleTabs("gallery-tabs", 0)),
 	ui.AddExample(Views.Tabs, "second", sampleTabs("gallery-tabs-second", 1)),
 	ui.AddExample(Views.PickList, "results", samplePick("gallery-pick", []Option{

@@ -6,6 +6,7 @@
 package live
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,11 +24,20 @@ type TailPosition struct {
 	FrameSeq int
 }
 
-// Shown is what the tail region draws: the attempt's text and reasoning so far.
+// Shown is what the tail region draws: the attempt's text and reasoning so
+// far, and its tool calls being prepared, in the order they began, once each
+// is named.
 type Shown struct {
 	Text      string
 	Reasoning string
+	Calls     []Call
 }
+
+func (s Shown) equal(o Shown) bool {
+	return s.Text == o.Text && s.Reasoning == o.Reasoning && slices.Equal(s.Calls, o.Calls)
+}
+
+func (s Shown) empty() bool { return s.equal(Shown{}) }
 
 // MaxTails bounds the tabs and sessions a Tails remembers; past it the least
 // recently touched is forgotten (its next flush or baseline starts it again).
@@ -60,6 +70,7 @@ type tail struct {
 	seq      int
 	text     strings.Builder
 	thinking strings.Builder
+	calls    []*call
 	// done is the latest attempt settled; its flushes, and those of every
 	// attempt before it, are dropped, even ones that arrive before any was drawn.
 	done    Attempt
@@ -81,12 +92,33 @@ type tail struct {
 	touched   uint64
 }
 
-func (t *tail) shown() Shown { return Shown{Text: t.text.String(), Reasoning: t.thinking.String()} }
+func (t *tail) shown() Shown {
+	s := Shown{Text: t.text.String(), Reasoning: t.thinking.String()}
+	for _, c := range t.calls {
+		if c.name != "" {
+			s.Calls = append(s.Calls, c.view())
+		}
+	}
+	return s
+}
+
+// call is the tail's call id, begun on its first frame.
+func (t *tail) call(id string) *call {
+	for _, c := range t.calls {
+		if c.id == id {
+			return c
+		}
+	}
+	c := &call{id: id}
+	t.calls = append(t.calls, c)
+	return c
+}
 
 func (t *tail) reset() {
 	t.active, t.seq, t.doubt, t.ended, t.flushed = false, -1, false, false, false
 	t.text.Reset()
 	t.thinking.Reset()
+	t.calls = nil
 }
 
 // Tails is the tail state of every tab following a session. It is safe for
@@ -154,7 +186,7 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 		// have been drawn before any of its frames were flushed.
 		again := !lt.Baseline && lt.Ended && t.clearedOK && t.byEnd && t.cleared == at
 		t.reset()
-		return Shown{}, lt.Baseline || again || before != Shown{}
+		return Shown{}, lt.Baseline || again || !before.empty()
 	}
 	if n := len(lt.Frames); !lt.Baseline && n > 0 && t.active && t.at == at && t.flushed && lt.Frames[n-1].Seq == t.seq {
 		return before, true
@@ -170,7 +202,13 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 			continue
 		}
 		t.seq, t.flushed = f.Seq, !lt.Baseline
-		if f.Kind == agent.FrameChunk {
+		if f.Kind == agent.FrameChunk && f.Call != "" {
+			c := t.call(f.Call)
+			if c.name == "" {
+				c.name = f.Tool
+			}
+			c.append(f.Args)
+		} else if f.Kind == agent.FrameChunk {
 			t.text.WriteString(f.Text)
 			t.thinking.WriteString(f.Reasoning)
 		}
@@ -178,10 +216,10 @@ func (ts *Tails) Apply(tab string, lt stream.LiveTail) (Shown, bool) {
 	t.ended = t.ended || lt.Ended
 	if t.ended && t.doubt {
 		t.clear(at, true)
-		return Shown{}, lt.Baseline || before != Shown{}
+		return Shown{}, lt.Baseline || !before.empty()
 	}
 	now := t.shown()
-	return now, lt.Baseline || now != before
+	return now, lt.Baseline || !now.equal(before)
 }
 
 // Settle reports whether the journal record that settled attempt at (its

@@ -96,9 +96,13 @@ var required = map[string][]string{
 	"frame/confirm": {"default", "danger"},
 	"frame/tooltip": {"text"},
 
-	"menu/menu":     {"actions"},
-	"menu/tabs":     {"first", "second"},
-	"menu/picklist": {"results", "empty"},
+	"menu/menu":        {"actions"},
+	"menu/context":     {"omitted", "none"},
+	"menu/more":        {"file"},
+	"menu/contexthost": {"hidden"},
+	"kit/panes":        {"single", "split", "blocked"},
+	"menu/tabs":        {"first", "second"},
+	"menu/picklist":    {"results", "empty"},
 }
 
 // drawn are markup each partial's examples must draw between them, derived
