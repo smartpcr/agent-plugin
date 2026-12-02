@@ -114,7 +114,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	recs     map[key]*record
-	closed   map[key]bool
+	closed   map[key]time.Time // closed ids, by when; see remember
 	opening  map[key]chan struct{}
 	shutdown bool
 
@@ -125,7 +125,7 @@ type Service struct {
 // New returns a service over terms.
 func New(terms *terminal.Service, opts Options) *Service {
 	base, stop := context.WithCancel(context.Background())
-	return &Service{terms: terms, opts: opts.withDefaults(), base: base, stop: stop, recs: map[key]*record{}, closed: map[key]bool{}, opening: map[key]chan struct{}{}}
+	return &Service{terms: terms, opts: opts.withDefaults(), base: base, stop: stop, recs: map[key]*record{}, closed: map[key]time.Time{}, opening: map[key]chan struct{}{}}
 }
 
 // owner is the world terminal owner of a session's user terminals: never an
@@ -145,7 +145,7 @@ func (s *Service) Create(ctx context.Context, session, id string, size proc.Size
 			s.mu.Unlock()
 			return Info{}, herr.New(ReasonShutdown, "terminals are stopping")
 		}
-		if s.closed[k] {
+		if _, gone := s.closed[k]; gone {
 			s.mu.Unlock()
 			return Info{}, herr.Newf(ReasonClosed, "terminal %q was closed; open a new id", id)
 		}
@@ -256,7 +256,7 @@ func (s *Service) lookup(session, id string) (key, *record, error) {
 	defer s.mu.Unlock()
 	r, ok := s.recs[k]
 	if !ok {
-		if s.closed[k] {
+		if _, gone := s.closed[k]; gone {
 			return k, nil, herr.Newf(ReasonClosed, "terminal %q was closed", id)
 		}
 		return k, nil, herr.Newf(ReasonNotFound, "no terminal %q", id)
@@ -402,10 +402,48 @@ func (s *Service) finish(ctx context.Context, k key, r *record) error {
 	s.mu.Lock()
 	if s.recs[k] == r {
 		delete(s.recs, k)
-		s.closed[k] = true
+		s.remember(k)
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// maxClosed caps how many closed ids a session remembers.
+const maxClosed = 256
+
+// remember records k as closed; s.mu is held. A closed id is remembered for
+// Options.Reclaim (Reclaim forgets older ones) and a session keeps at most
+// maxClosed, the oldest forgotten first, so client-chosen ids cannot grow the
+// set without bound.
+func (s *Service) remember(k key) {
+	s.closed[k] = s.opts.Now()
+	var n int
+	var oldest key
+	var at time.Time
+	for c, t := range s.closed {
+		if c.session != k.session {
+			continue
+		}
+		n++
+		if n == 1 || t.Before(at) {
+			oldest, at = c, t
+		}
+	}
+	if n > maxClosed {
+		delete(s.closed, oldest)
+	}
+}
+
+// Forget drops what the service remembers of session's closed ids, for when
+// the session is deleted.
+func (s *Service) Forget(session string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.closed {
+		if k.session == session {
+			delete(s.closed, k)
+		}
+	}
 }
 
 // Reclaim closes every terminal nobody holds that has been confirmed idle at
@@ -413,10 +451,15 @@ func (s *Service) finish(ctx context.Context, k key, r *record) error {
 // nobody holds. Output the clock has not seen, a busy program, unknown activity
 // (a shell with no observable prompt is never reclaimed) and a hold restart the
 // clock. A terminal whose close failed is closed again. It returns what it
-// closed, as session/id.
+// closed, as session/id. It forgets ids closed longer than Options.Reclaim ago.
 func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	now := s.opts.Now()
 	s.mu.Lock()
+	for k, t := range s.closed {
+		if now.Sub(t) >= s.opts.Reclaim {
+			delete(s.closed, k)
+		}
+	}
 	recs := make(map[key]*record, len(s.recs))
 	for k, r := range s.recs {
 		recs[k] = r
