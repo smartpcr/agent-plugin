@@ -62,12 +62,16 @@ type Target struct {
 	Agent agent.Ref
 	Scope scope.Key
 	Model agent.ModelSelection
+	// Disclosed is the sorted names the session disclosed (the tools.disclosed
+	// fold): Deferred tools it names are declared in full (DH-D-TOOLS-6).
+	Disclosed []string
 }
 
 // Clone is a deep copy: the model controls' pointers and stop list are not
 // shared, so a step view's target cannot be changed through a caller's copy.
 func (t Target) Clone() Target {
 	t.Model.Controls = t.Model.Controls.Clone()
+	t.Disclosed = slices.Clone(t.Disclosed)
 	return t
 }
 
@@ -81,7 +85,8 @@ type Run struct {
 	// for this call, nil when the call passed no Ask naming a valid subject.
 	Approved *Subject
 
-	scripts *scriptSeat
+	scripts  *scriptSeat
+	disclose *discloseSeat
 }
 
 // Overlap classifies one call for the batch scheduler (DH-ADR-AGENT-11): an

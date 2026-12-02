@@ -1,0 +1,179 @@
+// Package stubmcp is the service:stub-mcp fixture: an MCP server with an echo
+// tool, optionally many more tools, a prompt and a resource, reachable in-process
+// over pipes, over HTTP, or as a real stdio child (cmd/stub-mcp, built by Build).
+//
+// It is built through connect/mcp/conn, the only package that may import the MCP
+// library, so it exercises the same wire code the harness uses.
+package stubmcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+)
+
+// Package is the import path of the stub's program, for Build.
+const Package = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp"
+
+// Instructions is what the stub announces in its handshake unless overridden.
+const Instructions = "Use echo to repeat text."
+
+// EchoSchema is the input schema of the echo tool.
+const EchoSchema = `{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`
+
+// Options configure the stub. The zero value serves echo, one prompt and one
+// resource, and never crashes.
+type Options struct {
+	Name         string // server name; empty is "stub"
+	Instructions string // empty is Instructions
+	// Tools adds that many extra tools, tool_000 .. tool_NNN, each answering with
+	// its own name: the large-tool-set configuration.
+	Tools int
+	// CrashFrom, when positive, makes the CrashFrom-th tool call and every later
+	// one call Crash instead of answering. Calls are counted in CountFile when it
+	// is set, so the count survives restarts of the stub's process.
+	CrashFrom int
+	CountFile string
+	// Crash is what a crashing call does; the program exits the process. Nil
+	// makes the call hang until its context ends.
+	Crash func()
+}
+
+// Flags renders o as the program's command-line arguments.
+func (o Options) Flags() []string {
+	var f []string
+	if o.Tools > 0 {
+		f = append(f, "-tools", strconv.Itoa(o.Tools))
+	}
+	if o.CrashFrom > 0 {
+		f = append(f, "-crash-from", strconv.Itoa(o.CrashFrom))
+	}
+	if o.CountFile != "" {
+		f = append(f, "-count-file", o.CountFile)
+	}
+	return f
+}
+
+// New builds the stub server.
+func New(o Options) *conn.Server {
+	name := o.Name
+	if name == "" {
+		name = "stub"
+	}
+	instr := o.Instructions
+	if instr == "" {
+		instr = Instructions
+	}
+	srv := conn.NewServer(name, "1.0.0", instr)
+	c := &counter{file: o.CountFile}
+	crashed := func(ctx context.Context) bool {
+		if o.CrashFrom <= 0 || c.next() < o.CrashFrom {
+			return false
+		}
+		if o.Crash != nil {
+			o.Crash()
+		}
+		<-ctx.Done()
+		return true
+	}
+	srv.AddTool(conn.Tool{Name: "echo", Description: "Repeats text.", InputSchema: json.RawMessage(EchoSchema)},
+		func(ctx context.Context, args json.RawMessage) (conn.Result, error) {
+			if crashed(ctx) {
+				return conn.Result{}, ctx.Err()
+			}
+			var in struct{ Text string }
+			if err := json.Unmarshal(args, &in); err != nil {
+				return conn.Result{}, err
+			}
+			return conn.Result{Blocks: []conn.Block{{Type: "text", Text: in.Text}}}, nil
+		})
+	for i := range o.Tools {
+		tn := fmt.Sprintf("tool_%03d", i)
+		srv.AddTool(conn.Tool{Name: tn, Description: "Stub tool " + tn + ".", InputSchema: json.RawMessage(`{"type":"object"}`)},
+			func(ctx context.Context, _ json.RawMessage) (conn.Result, error) {
+				if crashed(ctx) {
+					return conn.Result{}, ctx.Err()
+				}
+				return conn.Result{Blocks: []conn.Block{{Type: "text", Text: tn}}}, nil
+			})
+	}
+	srv.AddPrompt(conn.Prompt{Name: "greet", Description: "Greets someone.", Arguments: []conn.PromptArgument{{Name: "who", Required: true}}},
+		func(_ context.Context, args map[string]string) ([]conn.PromptMessage, error) {
+			return []conn.PromptMessage{{Role: "user", Block: conn.Block{Type: "text", Text: "Hello, " + args["who"] + "."}}}, nil
+		})
+	srv.AddResource(conn.Resource{URI: "stub://readme", Name: "readme", MIMEType: "text/plain"},
+		func(_ context.Context, uri string) ([]conn.Block, error) {
+			return []conn.Block{{Type: "text", URI: uri, MIMEType: "text/plain", Text: "stub readme"}}, nil
+		})
+	return srv
+}
+
+// counter counts tool calls, in a file when one is named.
+type counter struct {
+	mu   sync.Mutex
+	n    int
+	file string
+}
+
+func (c *counter) next() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == "" {
+		c.n++
+		return c.n
+	}
+	b, _ := os.ReadFile(c.file)
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	n++
+	_ = os.WriteFile(c.file, []byte(strconv.Itoa(n)), 0o600)
+	return n
+}
+
+// Pipe serves the stub in-process and returns the stdio Spec a client dials. The
+// server stops when the test ends.
+func Pipe(t testing.TB, o Options) conn.Spec {
+	t.Helper()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	srv := New(o)
+	go func() {
+		defer close(served)
+		_ = srv.Serve(ctx, c2sR, s2cW)
+		_ = s2cW.Close()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = c2sW.Close()
+		_ = s2cW.Close()
+		<-served
+	})
+	return conn.Spec{Stdio: &conn.Stdio{In: s2cR, Out: c2sW}}
+}
+
+// HTTP serves the stub over streamable HTTP and returns the Spec a client dials,
+// carrying the test server's client. The server closes when the test ends.
+func HTTP(t testing.TB, o Options) conn.Spec {
+	t.Helper()
+	hs := httptest.NewServer(New(o).HTTPHandler())
+	t.Cleanup(hs.Close)
+	return conn.Spec{HTTP: &conn.HTTP{URL: hs.URL, Client: hs.Client()}}
+}
+
+// Build compiles the stub's program and returns its absolute path. Run it with
+// Options.Flags; it serves on its standard input and output.
+func Build(t testing.TB) string {
+	t.Helper()
+	return launcher.Build(t, ".", Package)
+}

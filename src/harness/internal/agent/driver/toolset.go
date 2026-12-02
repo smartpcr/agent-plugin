@@ -23,12 +23,20 @@ type StepTools struct {
 	view tools.StepView
 }
 
-// ResolveStep resolves the step tool set for a, at its scope, under sel.
+// ResolveStep resolves the step tool set for a, at its scope, under sel, with
+// nothing disclosed.
 func ResolveStep(ctx context.Context, svc tools.Service, a agent.Agent, sel agent.ModelSelection) (*StepTools, error) {
+	return ResolveStepDisclosed(ctx, svc, a, sel, nil)
+}
+
+// ResolveStepDisclosed is ResolveStep with the session's disclosed tool names
+// (the tools.disclosed fold): the Deferred tools they name are declared in full
+// this step (DH-D-TOOLS-6).
+func ResolveStepDisclosed(ctx context.Context, svc tools.Service, a agent.Agent, sel agent.ModelSelection, disclosed []string) (*StepTools, error) {
 	if svc == nil {
 		return nil, fmt.Errorf("driver: the step tool set needs the tool service")
 	}
-	v, err := svc.Resolve(ctx, tools.Target{Agent: a.Ref(), Scope: a.ScopeKey(), Model: sel})
+	v, err := svc.Resolve(ctx, tools.Target{Agent: a.Ref(), Scope: a.ScopeKey(), Model: sel, Disclosed: disclosed})
 	if err != nil {
 		return nil, fmt.Errorf("driver: resolve the step tool set: %w", err)
 	}
@@ -38,9 +46,10 @@ func ResolveStep(ctx context.Context, svc tools.Service, a agent.Agent, sel agen
 // View is the step's view, for prompt assembly and nested calls.
 func (s *StepTools) View() tools.StepView { return s.view }
 
-// Schemas is the function schemas the model is shown this step, sorted by name.
+// Schemas is the function schemas the model is shown this step (tools.Declared:
+// Full and disclosed Deferred tools), sorted by name.
 func (s *StepTools) Schemas() []vocab.ToolSchema {
-	ds := s.view.Tools()
+	ds := tools.Declared(s.view)
 	out := make([]vocab.ToolSchema, 0, len(ds))
 	for _, d := range ds {
 		out = append(out, d.Schema())

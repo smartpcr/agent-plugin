@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
@@ -863,6 +864,42 @@ func walkEntries(entries []loader.EntryOptions, ancestors []loader.EntryOptions,
 // which are e's own: none of those entries waits on e.
 func providedBy(t *testing.T, cat *catalog.Catalog, e loader.EntryOptions, entries map[string]loader.EntryOptions) []string {
 	t.Helper()
+	root, svc := loaderTree(t, cat)
+	deps := providers(cat, e, entries)
+	if err := svc.Apply(deps); err != nil {
+		t.Fatalf("the providers of %s do not load: %v", e.Name, err)
+	}
+	// Providers that inject one another settle in turn; wait, so what they
+	// provide is not seen as e's.
+	svc.WaitAll()
+	var got []string
+	ch := make(chan string, 64)
+	remove := root.Internal().OnService(func(name string, value any) {
+		// A preset revision's own loader is provided in the revision's scope, not
+		// by the entry.
+		if value != nil && name != loader.Key.Name() {
+			ch <- name
+		}
+	})
+	defer remove()
+	if err := svc.Apply(append(slices.Clone(deps), e)); err != nil {
+		t.Fatalf("%s does not load over its providers: %v", e.Name, err)
+	}
+	svc.WaitAll()
+	for {
+		select {
+		case name := <-ch:
+			got = append(got, name)
+		default:
+			return got
+		}
+	}
+}
+
+// loaderTree is a test tree with what boot provides (home, sharing, the preset
+// host, the stop control, client pipes) and a loader over cat.
+func loaderTree(t *testing.T, cat *catalog.Catalog) (*cordis.Context, *loader.Service) {
+	t.Helper()
 	// The home is made before the tree, so its cleanup runs after the tree's and
 	// the store is closed before the directory goes.
 	layout := home.New(t.TempDir())
@@ -900,35 +937,7 @@ func providedBy(t *testing.T, cat *catalog.Catalog, e loader.EntryOptions, entri
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := providers(cat, e, entries)
-	if err := svc.Apply(deps); err != nil {
-		t.Fatalf("the providers of %s do not load: %v", e.Name, err)
-	}
-	// Providers that inject one another settle in turn; wait, so what they
-	// provide is not seen as e's.
-	svc.WaitAll()
-	var got []string
-	ch := make(chan string, 64)
-	remove := root.Internal().OnService(func(name string, value any) {
-		// A preset revision's own loader is provided in the revision's scope, not
-		// by the entry.
-		if value != nil && name != loader.Key.Name() {
-			ch <- name
-		}
-	})
-	defer remove()
-	if err := svc.Apply(append(slices.Clone(deps), e)); err != nil {
-		t.Fatalf("%s does not load over its providers: %v", e.Name, err)
-	}
-	svc.WaitAll()
-	for {
-		select {
-		case name := <-ch:
-			got = append(got, name)
-		default:
-			return got
-		}
-	}
+	return root, svc
 }
 
 // providers are the entries of entries whose items provide what e injects, and

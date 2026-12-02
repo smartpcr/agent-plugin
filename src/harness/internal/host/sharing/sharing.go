@@ -39,6 +39,7 @@ const (
 	AccountNotices         Kind = "account-notices"
 	Translation            Kind = "translation"
 	SpeechAudio            Kind = "speech-audio"
+	MCP                    Kind = "mcp"
 )
 
 // EnvOff is the environment variable that sets the off-switch when non-empty.
@@ -79,6 +80,7 @@ var table = []Info{
 	{AccountNotices, "Polling the vendor account for notices, and the notice reports (A17)"},
 	{Translation, "One paragraph of model reasoning and two language codes to a translation endpoint (X6)"},
 	{SpeechAudio, "One recording to the remote speech provider the user configured (X4)"},
+	{MCP, "Tool calls, resource reads and prompt requests to an HTTP MCP server the user configured (C130)"},
 }
 
 // Kinds returns every kind, in table order.
@@ -210,6 +212,8 @@ type Gate struct {
 	envOff  bool
 	permits map[*Permit]struct{}
 	claimed bool
+	watch   map[int]func()
+	nextW   int
 }
 
 // New returns a gate over cfg. lookup reads the launch environment for EnvOff; nil
@@ -311,8 +315,40 @@ func (g *Gate) Off() (off, lockedByEnvironment bool) {
 // withdrawn: its context ends.
 func (g *Gate) Configure(cfg Config) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.configureLocked(clone(cfg))
+	fns := g.watchersLocked()
+	g.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// Watch calls fn after every change of the configuration (Configure, SetOff)
+// until the returned stop is called, so a holder that was refused a permit can
+// ask again when a kind is turned on. fn runs outside the gate's lock and must
+// not block.
+func (g *Gate) Watch(fn func()) (stop func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.watch == nil {
+		g.watch = map[int]func(){}
+	}
+	id := g.nextW
+	g.nextW++
+	g.watch[id] = fn
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		delete(g.watch, id)
+	}
+}
+
+func (g *Gate) watchersLocked() []func() {
+	fns := make([]func(), 0, len(g.watch))
+	for _, fn := range g.watch {
+		fns = append(fns, fn)
+	}
+	return fns
 }
 
 // configureLocked installs cfg (already owned by the gate) and withdraws every
@@ -336,10 +372,14 @@ func (g *Gate) configureLocked(cfg Config) {
 // changes nothing.
 func (g *Gate) SetOff(off bool) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	cfg := clone(g.cfg)
 	cfg.Off = off
 	g.configureLocked(cfg)
+	fns := g.watchersLocked()
+	g.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 // claim marks the gate configured by one entry; a second claim fails.
