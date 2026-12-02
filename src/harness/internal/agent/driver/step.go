@@ -266,7 +266,7 @@ func (d *Driver) call(t *turnState, ss *stepState, n int, sel agent.ModelSelecti
 		dec, err := agent.AskAttemptFailed(d.o.Context, d.o.Agent.ScopeKey(), agent.AttemptFailure{
 			Ctx: ss.ctx, Agent: d.o.Agent.Ref(), Turn: t.turn, Step: n, Attempt: attempt, Failure: f,
 			Policy: retryPolicy(p.Retry(), maxAttempts), AttemptsLeft: maxAttempts - attempt, StepStarted: started,
-			RoutePolicy: p.Retry(),
+			RoutePolicy: p.Retry(), Selection: sel,
 		})
 		if err != nil {
 			d.failed(t.turn, n, err)

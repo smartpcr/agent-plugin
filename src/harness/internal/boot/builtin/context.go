@@ -376,7 +376,9 @@ const FileRefName = "context.fileref"
 // over the filesystem seam under fs.Key. It provides fileref.Key, whose List
 // ranks the mention candidates of a directory (host.routes.files answers them
 // for a session's working directory as it is now), and keeps every index
-// current from fs.Observed for as long as it is mounted.
+// current from fs.Observed for as long as it is mounted. The web bundle mounts it
+// as a host-realm entry beside host.routes.files: a preset child would isolate
+// fileref.Key at the preset revision, out of the route's reach.
 var contextFileRef = cordis.Define(FileRefName, func(ctx *cordis.Context, cfg fileref.Config) error {
 	seam, err := fs.Key.Get(ctx)
 	if err != nil {

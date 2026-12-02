@@ -400,7 +400,7 @@ func must2[A, B any](a A, b B, err error) (A, B) {
 // forbidden is a summariser that fails the test when called.
 type forbidden struct{ t *testing.T }
 
-func (f forbidden) Summarize(context.Context, session.Request) (basic.Reply, error) {
+func (f forbidden) Summarize(context.Context, string, session.Request) (basic.Reply, error) {
 	f.t.Error("the summariser was called after the backoff")
 	return basic.Reply{}, nil
 }
@@ -587,7 +587,7 @@ func TestBackoffResetsWhenTheRouteChanges(t *testing.T) {
 // down is a summariser whose model is unreachable.
 type down struct{}
 
-func (down) Summarize(context.Context, session.Request) (basic.Reply, error) {
+func (down) Summarize(context.Context, string, session.Request) (basic.Reply, error) {
 	return basic.Reply{}, errors.New("model unreachable")
 }
 
@@ -638,16 +638,18 @@ func TestUnstoredCloseIsReported(t *testing.T) {
 	}
 }
 
-// efforts records the effort each summary call is prepared with.
+// efforts records the effort and model each summary call is prepared with.
 type efforts struct {
 	*fakemodel.Adapter
-	mu  sync.Mutex
-	got []string
+	mu     sync.Mutex
+	got    []string
+	models []string
 }
 
 func (a *efforts) Prepare(ctx context.Context, r vocab.RouteID, m string, cfg vocab.CallConfig) (llm.Call, error) {
 	a.mu.Lock()
 	a.got = append(a.got, cfg.Controls.Effort)
+	a.models = append(a.models, m)
 	a.mu.Unlock()
 	return a.Adapter.Prepare(ctx, r, m, cfg)
 }
@@ -752,5 +754,107 @@ func TestExhaustedRepairKeepsTheFailure(t *testing.T) {
 	}
 	if end := r.lastTurnEnd(); end.Failure == nil || end.Failure.Code != vocab.CodeImageOffloadRequired {
 		t.Fatalf("turn ended %+v, want the provider's llm/image-offload-required", end)
+	}
+}
+
+var overflowed = fakemodel.Turn{Events: []fakemodel.Event{fakemodel.Error(vocab.CodeContextWindowExceeded, "prompt is too long")}}
+
+// overflowRig is a rig with Repair on agent.AttemptFailed and pressure
+// compaction off, whose session holds the 7600-token first turn; the second
+// turn, "next", is sent by the test.
+func overflowRig(t *testing.T, turns ...fakemodel.Turn) *rig {
+	t.Helper()
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) { o.Config.Auto = false }, append([]fakemodel.Turn{fakemodel.Reply(bigAnswer)}, turns...)...)
+	must(agent.AttemptFailed.On(r.root, r.eng.Repair))
+	r.turn(bigPrompt)
+	r.turn("next")
+	return r
+}
+
+// compactions are the session's compaction/start and compaction/end records.
+func (r *rig) compactions() ([]compact.Start, []compact.End) {
+	var starts []compact.Start
+	var ends []compact.End
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		switch e.Type() {
+		case compact.StartType.Name():
+			starts = append(starts, must(compact.StartType.Decode(e.Record())))
+		case compact.EndType.Name():
+			ends = append(ends, must(compact.EndType.Decode(e.Record())))
+		}
+	}
+	return starts, ends
+}
+
+// DH-E-CONTEXT-4 (1), in-process: with automatic pressure off, an attempt the
+// provider refuses as too long runs one compaction with trigger overflow and
+// is retried once in the same step on the summarised surface, which succeeds.
+func TestOverflowIsCompactedAndRetriedOnce(t *testing.T) {
+	r := overflowRig(t, overflowed, fakemodel.Reply(summary), fakemodel.Reply("ok"))
+	starts, ends := r.compactions()
+	if len(starts) != 1 || starts[0].Trigger != string(request.TriggerOverflow) || len(ends) != 1 || ends[0].Outcome != compact.OutcomeSummarized {
+		t.Fatalf("compactions %+v ended %+v, want one overflow compaction summarised", starts, ends)
+	}
+	sent := r.sent.requests()
+	if len(sent) != 3 {
+		t.Fatalf("%d step attempts, want 3: the first turn, the refused one and its retry", len(sent))
+	}
+	if before, after := len(must(sent[1].Messages())), len(must(sent[2].Messages())); after >= before {
+		t.Fatalf("the retry carried %d messages, the refused attempt %d; want the summarised surface", after, before)
+	}
+	if end := r.lastTurnEnd(); end.Failure != nil {
+		t.Fatalf("the repaired turn ended with %+v", end)
+	}
+}
+
+// DH-E-CONTEXT-4 (2), in-process: a summariser that cannot serve closes the
+// overflow compaction failed, the step is not retried, and the turn ends with
+// the provider's original overflow, not the summariser's failure.
+func TestFailedOverflowCompactionKeepsTheOverflow(t *testing.T) {
+	r := overflowRig(t, overflowed, fakemodel.Status(401))
+	starts, ends := r.compactions()
+	if len(starts) != 1 || starts[0].Trigger != string(request.TriggerOverflow) || len(ends) != 1 || ends[0].Outcome != compact.OutcomeFailed {
+		t.Fatalf("compactions %+v ended %+v, want one overflow compaction failed", starts, ends)
+	}
+	if n := r.count(compact.AttemptType.Name()); n != 1 {
+		t.Fatalf("%d compaction/attempt, want the one failed call", n)
+	}
+	if n := len(r.sent.requests()); n != 2 {
+		t.Fatalf("%d step attempts, want 2: no retry after a failed repair", n)
+	}
+	if end := r.lastTurnEnd(); end.Failure == nil || end.Failure.Code != vocab.CodeContextWindowExceeded {
+		t.Fatalf("turn ended %+v, want the provider's llm/context-window-exceeded", end)
+	}
+}
+
+// The summary is served by the model the compaction was measured for, not the
+// route's default: with "second" selected on a route whose default is "first",
+// the call is prepared on "second" at that model's lowest effort, and the
+// logged compaction/request names it.
+func TestSummaryUsesTheSelectedModel(t *testing.T) {
+	summariser := llm.New()
+	ad := &efforts{Adapter: fakemodel.NewAdapter(fakemodel.NewTransport(t, fakemodel.Reply(summary)))}
+	fakemodel.RegisterRoute(t, summariser, llm.Route{
+		ID: route, Models: []llm.Model{{Name: "first", Efforts: []string{"high"}}, {Name: "second", Efforts: []string{"medium", "high"}}},
+		Adapter: ad,
+	})
+	r := newRigWith(t, memstore.New(), func(o *basic.Options) {
+		o.Model = basic.RuntimeModel(summariser)
+		o.Efforts = summariser.Efforts
+	}, fakemodel.Reply(bigAnswer))
+	r.turn(bigPrompt)
+	sel := agent.ModelSelection{Route: route, Model: "second"}
+	if res, err := r.eng.Consider(bg, agent.Ref{Session: session.ID(sessID), Incarnation: 1}, request.Trigger{Kind: request.TriggerManual, Selection: sel}); err != nil || res == nil {
+		t.Fatalf("Consider = %+v, %v", res, err)
+	}
+	if !slices.Equal(ad.models, []string{"second"}) || !slices.Equal(ad.got, []string{"medium"}) {
+		t.Fatalf("summary prepared on models %v at efforts %v, want [second] at [medium]", ad.models, ad.got)
+	}
+	for _, e := range must(r.sess.Read(bg, 0, 0)) {
+		if e.Type() == compact.RequestType.Name() {
+			if req := must(compact.RequestType.Decode(e.Record())); req.Model != "second" {
+				t.Fatalf("logged summary request model = %q, want second", req.Model)
+			}
+		}
 	}
 }

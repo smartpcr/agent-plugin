@@ -419,6 +419,10 @@
     "name": "host.wsfiles"
   },
   {
+    "id": "context.fileref",
+    "name": "context.fileref"
+  },
+  {
     "id": "host.routes.files",
     "name": "host.routes.files"
   },

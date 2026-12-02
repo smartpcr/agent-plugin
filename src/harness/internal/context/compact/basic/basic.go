@@ -43,9 +43,10 @@ type Reply struct {
 	Usage  *vocab.Usage
 }
 
-// Model makes the one summariser call of a compaction.
+// Model makes the one summariser call of a compaction on model, the selected
+// model of the request's route ("" is its default).
 type Model interface {
-	Summarize(ctx context.Context, req session.Request) (Reply, error)
+	Summarize(ctx context.Context, model string, req session.Request) (Reply, error)
 }
 
 // Options are the engine's dependencies.
@@ -62,11 +63,11 @@ type Options struct {
 	// offloading to the provider's rejection.
 	Images func(agent.ModelSelection) (keep int, declared bool)
 	Model  Model
-	// Efforts are the reasoning-effort levels the summary route's model
+	// Efforts are the reasoning-effort levels the summary route's selected model
 	// accepts, lowest first; with Config.SummaryEffort unset the summary asks for
 	// the first (DH-ADR-CONTEXT-5), so a higher route default never applies. Nil
 	// or none leaves the effort to the route.
-	Efforts func(vocab.RouteID) []string
+	Efforts func(route vocab.RouteID, model string) []string
 	// Views is the fold registry the compaction.state fold is read from; nil
 	// is a private one.
 	Views *views.Registry
@@ -193,7 +194,8 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		return nil, err
 	}
 	threshold := e.o.Config.Threshold(w, o)
-	if pressure < threshold && t.Kind != request.TriggerManual {
+	forced := t.Kind == request.TriggerManual || t.Kind == request.TriggerOverflow
+	if pressure < threshold && !forced {
 		return nil, nil
 	}
 	if t.Kind == request.TriggerPressure && st.Backoff(route, pressure, e.o.Config.MaxConsecutiveFailures) {
@@ -209,7 +211,7 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 	}))); err != nil {
 		return nil, err
 	}
-	res, err := e.reduce(ctx, sess, id, route, nodes, budget{w: w, o: o, threshold: threshold, pressure: pressure, prune: prunable, manual: t.Kind == request.TriggerManual})
+	res, err := e.reduce(ctx, sess, id, t.Selection, nodes, budget{w: w, o: o, threshold: threshold, pressure: pressure, prune: prunable, manual: forced})
 	if err != nil {
 		outcome := compact.OutcomeFailed
 		switch {
@@ -255,7 +257,7 @@ func (e *Engine) recover(ctx context.Context, sess session.Session) (compact.Sta
 
 // budget is what Consider measured: the window w, the reserved output o, the
 // threshold, the pressure, whether a tool result is over the prune limit, and
-// whether a /compact asked, which a prune alone never satisfies.
+// whether a /compact or an overflow asked, which a prune alone never satisfies.
 type budget struct {
 	w, o, threshold, pressure int
 	prune, manual             bool
@@ -279,7 +281,7 @@ func (e *Engine) prunable(nodes []compact.Node) bool {
 // when the request still does not fit, the summary of the span planned on the
 // pruned surface. A prune that is enough, or after which nothing is left to
 // summarise, closes the compaction as reduced with no model call.
-func (e *Engine) reduce(ctx context.Context, sess session.Session, id string, route vocab.RouteID, nodes []compact.Node, b budget) (*request.Result, error) {
+func (e *Engine) reduce(ctx context.Context, sess session.Session, id string, sel agent.ModelSelection, nodes []compact.Node, b budget) (*request.Result, error) {
 	if b.prune {
 		if _, err := prune.Session(ctx, sess, e.o.Config.PruneChars); err != nil {
 			return nil, err
@@ -297,7 +299,7 @@ func (e *Engine) reduce(ctx context.Context, sess session.Session, id string, ro
 		nodes = after
 	}
 	plan := compact.PlanSpan(nodes, e.o.Config.Retain(b.w, b.o))
-	return e.run(ctx, sess, id, route, nodes[plan.Start:plan.End])
+	return e.run(ctx, sess, id, sel, nodes[plan.Start:plan.End])
 }
 
 func (e *Engine) measure(sess session.Session) ([]compact.Node, int, error) {
@@ -321,8 +323,9 @@ func (e *Engine) measure(sess session.Session) ([]compact.Node, int, error) {
 
 // run is the transaction after compaction/start: the logged and flushed
 // request, the one model call, its attempt record, the validation and the
-// committed group.
-func (e *Engine) run(ctx context.Context, sess session.Session, id string, route vocab.RouteID, span []compact.Node) (*request.Result, error) {
+// committed group, on the selected model sel.
+func (e *Engine) run(ctx context.Context, sess session.Session, id string, sel agent.ModelSelection, span []compact.Node) (*request.Result, error) {
+	route := sel.Route
 	seqs := make([]event.Seq, len(span))
 	freed := 0
 	for i, n := range span {
@@ -331,12 +334,12 @@ func (e *Engine) run(ctx context.Context, sess session.Session, id string, route
 	}
 	effort := e.o.Config.SummaryEffort
 	if effort == "" && e.o.Efforts != nil {
-		if l := e.o.Efforts(route); len(l) > 0 {
+		if l := e.o.Efforts(route, sel.Model); len(l) > 0 {
 			effort = l[0]
 		}
 	}
 	rc, err := sess.Append(ctx, must(compact.RequestType.Draft(compact.Request{
-		ID: id, Route: route, Instruction: Instruction, Span: seqs, Effort: effort, MaxOutputTokens: e.o.Config.SummaryMaxTokens,
+		ID: id, Route: route, Model: sel.Model, Instruction: Instruction, Span: seqs, Effort: effort, MaxOutputTokens: e.o.Config.SummaryMaxTokens,
 	})))
 	if err != nil {
 		return nil, err
@@ -348,7 +351,7 @@ func (e *Engine) run(ctx context.Context, sess session.Session, id string, route
 	if err != nil {
 		return nil, err
 	}
-	reply, callErr := e.o.Model.Summarize(ctx, req)
+	reply, callErr := e.o.Model.Summarize(ctx, sel.Model, req)
 	text := strings.TrimSpace(reply.Text)
 	att := compact.Attempt{ID: id, RequestSeq: rc.Seq, Outcome: compact.OutcomeSucceeded, RequestDigest: reply.Digest, Usage: reply.Usage}
 	if callErr == nil && text == "" {
@@ -424,9 +427,9 @@ type runtimeModel struct{ rt *llm.Runtime }
 // RuntimeModel is the Model over the llm runtime.
 func RuntimeModel(rt *llm.Runtime) Model { return runtimeModel{rt: rt} }
 
-func (m runtimeModel) Summarize(ctx context.Context, req session.Request) (Reply, error) {
+func (m runtimeModel) Summarize(ctx context.Context, model string, req session.Request) (Reply, error) {
 	var rec *llm.Attempt
-	_, err := m.rt.Complete(ctx, req, llm.AttemptSinkFunc(func(a llm.Attempt) error {
+	_, err := m.rt.CompleteModel(ctx, model, req, llm.AttemptSinkFunc(func(a llm.Attempt) error {
 		rec = &a
 		if !a.Succeeded() {
 			return errOnce

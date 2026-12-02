@@ -86,6 +86,10 @@ type AttemptFailure struct {
 	// applies the route's Mode, RetryAfterCap, Jitter and MaxElapsed; zero when
 	// the raiser does not know it.
 	RoutePolicy llm.RetryPolicy
+	// Selection is the model the failed attempt was sent to, so a listener that
+	// repairs the request (an overflow compaction) measures it against that
+	// model's window; zero when the raiser does not know it.
+	Selection ModelSelection
 }
 
 // AttemptDecision is Retry or GiveUp.

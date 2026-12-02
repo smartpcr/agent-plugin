@@ -46,7 +46,7 @@ func (a idleAgent) CurrentModel(context.Context) (agent.ModelSelection, agent.Se
 
 type summariser struct{ calls int }
 
-func (s *summariser) Summarize(context.Context, session.Request) (basic.Reply, error) {
+func (s *summariser) Summarize(context.Context, string, session.Request) (basic.Reply, error) {
 	s.calls++
 	return basic.Reply{Text: "The user and the assistant exchanged two long messages."}, nil
 }

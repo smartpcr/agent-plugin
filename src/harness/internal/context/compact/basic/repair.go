@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 )
 
@@ -17,15 +18,20 @@ type repairedStep struct {
 }
 
 // Repair is the engine's agent.AttemptFailed listener (architecture F2,
-// DH-ADR-CONTEXT-6): an attempt the provider refused for its images
-// (llm/image-offload-required) is repaired once per step. Every image left on
-// the surface is offloaded (reason rejected), oversized tool output is pruned,
-// and the attempt is retried at once on the request rebuilt from the reduced
-// surface. A second refusal in the same step, a failure of another code, or a
-// surface with nothing to reduce is passed on unchanged, so the turn ends with
-// the provider's own failure.
+// DH-ADR-CONTEXT-6, DH-D-CONTEXT-5), repairing a refused attempt once per step.
+//   - llm/image-offload-required: every image left on the surface is offloaded
+//     (reason rejected) and oversized tool output is pruned.
+//   - llm/context-window-exceeded: one compaction with trigger overflow runs
+//     against the failed attempt's model, regardless of the threshold, the
+//     backoff or auto.
+//
+// The attempt is then retried at once on the request rebuilt from the reduced
+// surface. A second refusal in the same step, a failure of another code, a
+// surface with nothing to reduce, or a compaction that failed (its bracket closed
+// failed) is passed on unchanged, so the turn ends with the provider's own
+// failure.
 func (e *Engine) Repair(_ *cordis.Context, f agent.AttemptFailure, next func(agent.AttemptFailure) (agent.AttemptDecision, error)) (agent.AttemptDecision, error) {
-	if f.Failure == nil || f.Failure.Code != vocab.CodeImageOffloadRequired {
+	if f.Failure == nil || (f.Failure.Code != vocab.CodeImageOffloadRequired && f.Failure.Code != vocab.CodeContextWindowExceeded) {
 		return next(f)
 	}
 	sess, err := e.o.Sessions(f.Agent)
@@ -37,7 +43,6 @@ func (e *Engine) Repair(_ *cordis.Context, f agent.AttemptFailure, next func(age
 		ctx = context.Background()
 	}
 	key := repairedStep{agent: f.Agent, turn: f.Turn, step: f.Step}
-	defer e.lock(sess.ID())()
 	e.mu.Lock()
 	again := e.repaired[sess.ID()] == key
 	e.repaired[sess.ID()] = key
@@ -45,6 +50,15 @@ func (e *Engine) Repair(_ *cordis.Context, f agent.AttemptFailure, next func(age
 	if again {
 		return next(f)
 	}
+	if f.Failure.Code == vocab.CodeContextWindowExceeded {
+		// Consider takes the session's lock itself.
+		res, err := e.Consider(ctx, f.Agent, request.Trigger{Kind: request.TriggerOverflow, Turn: f.Turn, Step: f.Step, Selection: f.Selection})
+		if err != nil || res == nil {
+			return next(f)
+		}
+		return agent.Retry{Reason: string(vocab.CodeContextWindowExceeded)}, nil
+	}
+	defer e.lock(sess.ID())()
 	occ, err := imageoffload.Session(ctx, sess, 0, imageoffload.ReasonRejected)
 	if err != nil {
 		return nil, err

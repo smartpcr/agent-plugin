@@ -256,15 +256,15 @@ func (rt *Runtime) Owner(id vocab.RouteID) (owner string, ok bool) {
 	return e.reg.owner, true
 }
 
-// Efforts are the reasoning-effort levels the default model of route id
-// accepts, lowest first; nil when the route is not served or its model takes
-// no effort control.
-func (rt *Runtime) Efforts(id vocab.RouteID) []string {
+// Efforts are the reasoning-effort levels the named model of route id accepts,
+// lowest first ("" is the route's default model); nil when the route or model
+// is not served or the model takes no effort control.
+func (rt *Runtime) Efforts(id vocab.RouteID, model string) []string {
 	e, ok := rt.lookup(id)
 	if !ok {
 		return nil
 	}
-	m, ok := e.route.model("")
+	m, ok := e.route.model(model)
 	if !ok {
 		return nil
 	}

@@ -179,10 +179,13 @@ type Start struct {
 // session's own prefix. The request is rebuilt from it and the folds as of it
 // (session.RequestFrom) after it is flushed (DH-ADR-CONTEXT-5): the tools of
 // the request header in force and every surface node up to the span's last,
-// replayed byte for byte, then the one instruction.
+// replayed byte for byte, then the one instruction. Model is the selected model
+// of Route whose window the compaction was measured against, which serves the
+// call; "" is the route's default model.
 type Request struct {
 	ID              string        `json:"id"`
 	Route           vocab.RouteID `json:"route"`
+	Model           string        `json:"model,omitempty"`
 	Instruction     string        `json:"instruction"`
 	Span            []event.Seq   `json:"span"`
 	Effort          string        `json:"effort,omitempty"`

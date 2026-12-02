@@ -31,7 +31,7 @@ type gated struct {
 	calls            atomic.Int32
 }
 
-func (g *gated) Summarize(ctx context.Context, _ session.Request) (basic.Reply, error) {
+func (g *gated) Summarize(ctx context.Context, _ string, _ session.Request) (basic.Reply, error) {
 	if g.calls.Add(1) == 1 {
 		close(g.entered)
 	}

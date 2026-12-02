@@ -48,3 +48,4 @@ compaction/request 0->1 sha256:e418eb9c26e26b804d6497eab8ef21ff843bb5d1ca874d65b
 compaction/start 0->1 sha256:a1e3f89d653f030a761232ec32489d18f0442ea2da7228e6538e006fbc381c04 initial shape: opens one compaction (impl.md 25.3, DH-D-CONTEXT-5)
 compaction/summary 0->1 sha256:d10bbb14bae58bd2fd78c27ac6d19d47ba936830d6e201ec9b0abb9158b11506 initial shape: the summary and the shadowed seqs (impl.md 25.3, DH-ADR-CONTEXT-10)
 image/offload 0->1 sha256:3f5cbc4897661416d48ab95824115d122e48a871ca18a9febc0722899b90d6dd initial shape: a typed rewrite replacing named images with placeholder text (impl.md 25.4, DH-ADR-CONTEXT-6)
+compaction/request 1->1 sha256:649429c797193f6a73fe73269398b0c02f2f22a84ca3e60bb28f7dbe11066244 compatible: gained the optional model (omitempty, stage 2.7), the selected model of the route that serves the summary; an older binary's decoder ignores the unknown field, and a record without it is served by the route's default model

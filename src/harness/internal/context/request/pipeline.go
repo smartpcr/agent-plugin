@@ -102,6 +102,10 @@ const (
 	// TriggerManual is a /compact: the threshold does not apply and a backoff
 	// does not stop it.
 	TriggerManual TriggerKind = "manual"
+	// TriggerOverflow is a step whose attempt the provider refused as too long
+	// (llm/context-window-exceeded): like manual, the threshold and a backoff do
+	// not apply, and the step is retried once on what the compaction left.
+	TriggerOverflow TriggerKind = "overflow"
 )
 
 // Trigger is what the pipeline asks a Considerer about. Previous is the last
