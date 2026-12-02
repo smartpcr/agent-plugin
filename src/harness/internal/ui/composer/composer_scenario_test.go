@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
@@ -49,16 +50,22 @@ var (
 type rig struct {
 	mu    sync.Mutex
 	posts []url.Values
-	// slowSave holds the next draft save for slowFor before the host sees it;
-	// saves counts the draft saves the server received.
+	// slowSave holds the next draft save until the page that sent it has left
+	// (its reload's GET reached the server), at most slowFor, before the host
+	// sees it; saves counts the draft saves the server received.
 	slowSave atomic.Bool
 	saves    atomic.Int32
 	// landed is closed once the slow save has reached the host; the session
 	// page is not served while a slow save is out.
 	landed chan struct{}
+	// gone is closed when a GET of the session page arrives: the page that
+	// sent the slow save has left.
+	gone chan struct{}
 }
 
-const slowFor = 2 * time.Second
+// slowFor bounds a slow save's wait for its page to leave: the 2 s the save
+// was once held for plus the 15 s the test waits on a stored draft.
+const slowFor = 17 * time.Second
 
 func (r *rig) held() chan struct{} {
 	r.mu.Lock()
@@ -66,10 +73,42 @@ func (r *rig) held() chan struct{} {
 	return r.landed
 }
 
+// left returns gone, made on first use.
+func (r *rig) left() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gone == nil {
+		r.gone = make(chan struct{})
+	}
+	return r.gone
+}
+
+// leave closes gone once.
+func (r *rig) leave() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gone == nil {
+		r.gone = make(chan struct{})
+	}
+	select {
+	case <-r.gone:
+	default:
+		close(r.gone)
+	}
+}
+
 func (r *rig) sent() []url.Values {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]url.Values(nil), r.posts...)
+}
+
+// within polls fact (scenario.Poll) for at most d and reports whether it held.
+func within(t *testing.T, d time.Duration, fact func() bool) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	return scenario.Poll(ctx, fact) == nil
 }
 
 // registry is ui.keys' registry as the product composes it: its own Defaults
@@ -173,13 +212,17 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 			n.saves.Add(1)
 			if n.slowSave.CompareAndSwap(true, false) {
 				// The save lands even though the page that sent it has gone.
-				time.Sleep(slowFor)
+				select {
+				case <-n.left():
+				case <-time.After(slowFor):
+				}
 				routes.ServeHTTP(w, r.WithContext(context.WithoutCancel(r.Context())))
 				close(n.held())
 				return
 			}
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/sessions/s1" {
+			n.leave()
 			<-n.held()
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/sessions/s1/prompt" {
@@ -233,20 +276,18 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	}
 	stored := func(want string) composer.Draft {
 		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			d, err := store.Get(context.Background(), access.OwnerPrincipal(), "s1")
+		var d composer.Draft
+		if !within(t, 15*time.Second, func() bool {
+			var err error
+			d, err = store.Get(context.Background(), access.OwnerPrincipal(), "s1")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d.Text == want {
-				return d
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("stored draft %+v, want text %q", d, want)
-			}
-			time.Sleep(50 * time.Millisecond)
+			return d.Text == want
+		}) {
+			t.Fatalf("stored draft %+v, want text %q", d, want)
 		}
+		return d
 	}
 	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
 		t.Fatal(err)
@@ -273,6 +314,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	// saves it over that save, with no conflict shown.
 	n.mu.Lock()
 	n.landed = make(chan struct{})
+	n.gone = make(chan struct{})
 	n.mu.Unlock()
 	n.slowSave.Store(true)
 	before := n.saves.Load()
@@ -282,11 +324,8 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if err := b.SendKeys("#composer-text", " first"); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(15 * time.Second); n.saves.Load() == before; {
-		if time.Now().After(deadline) {
-			t.Fatal("no draft save started")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !within(t, 15*time.Second, func() bool { return n.saves.Load() != before }) {
+		t.Fatal("no draft save started")
 	}
 	if err := b.SendKeys("#composer-text", " latest"); err != nil {
 		t.Fatal(err)
@@ -338,10 +377,8 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if err := b.SendKeys("#composer-text", "\r"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for len(n.sent()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
+	// The count below is the check; a send that never arrives fails it.
+	within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 })
 	got := n.sent()
 	if len(got) != 1 {
 		t.Fatalf("Enter sent %d posts, want 1", len(got))
@@ -361,9 +398,7 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if _, err := browser.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(15 * time.Second); len(n.sent()) < 2 && time.Now().Before(deadline); {
-		time.Sleep(50 * time.Millisecond)
-	}
+	within(t, 15*time.Second, func() bool { return len(n.sent()) >= 2 })
 	if got := n.sent(); len(got) != 2 || got[1].Get("requestId") != first.RequestID {
 		t.Fatalf("Ctrl+Enter: posts %v, want a second send of the draft", got)
 	}

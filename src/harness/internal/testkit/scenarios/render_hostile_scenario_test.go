@@ -94,7 +94,9 @@ func TestHostileOutputIsInertInBrowser(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		}))
-		s.Cleanup(rec.Close)
+		// Close stops the listener, so Accept returns net.ErrClosed, and waits
+		// for the handlers; it runs after the scenario's cleanups stop the host.
+		t.Cleanup(rec.Close)
 
 		h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, "--home", s.Home, "web")
 		s.Cleanup(func() {

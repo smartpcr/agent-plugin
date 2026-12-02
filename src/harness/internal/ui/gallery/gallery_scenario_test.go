@@ -13,6 +13,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 )
@@ -28,12 +29,10 @@ func eval[T any](t *testing.T, b *browser.Browser, expr string) T {
 
 func await(t *testing.T, b *browser.Browser, what, cond string) {
 	t.Helper()
-	end := time.Now().Add(5 * time.Second)
-	for !eval[bool](t, b, "!!("+cond+")") {
-		if time.Now().After(end) {
-			t.Fatalf("%s: %s never held", what, cond)
-		}
-		time.Sleep(25 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if scenario.Poll(ctx, func() bool { return eval[bool](t, b, "!!("+cond+")") }) != nil {
+		t.Fatalf("%s: %s never held", what, cond)
 	}
 }
 

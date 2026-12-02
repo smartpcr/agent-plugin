@@ -202,13 +202,15 @@ func TestIslandLoaderInABrowser(t *testing.T) {
 	await(t, "the failed import's response in the page", 10*time.Second, func() bool {
 		return eval[bool](t, b, `performance.getEntriesByName(location.origin + '/islands/late.js').length > 0`)
 	})
-	time.Sleep(300 * time.Millisecond)
+	broke(t, 300*time.Millisecond, func() bool {
+		return n.late.Load() != 1 || eval[bool](t, b, `!!customElements.get('dsh-late')`)
+	})
 	if eval[bool](t, b, `!!customElements.get('dsh-late')`) || n.late.Load() != 1 ||
 		eval[string](t, b, `document.querySelector('dsh-late .fallback').textContent`) != "late" {
 		t.Fatalf("after a failed import: defined or refetched (%d) or the fallback is gone", n.late.Load())
 	}
 	toggle(t, b, "dsh-late", true)
-	time.Sleep(300 * time.Millisecond)
+	broke(t, 300*time.Millisecond, func() bool { return n.late.Load() != 1 })
 	if n.late.Load() != 1 {
 		t.Fatalf("hidden island imported again: %d", n.late.Load())
 	}
@@ -267,7 +269,7 @@ func TestIslandLoaderInABrowser(t *testing.T) {
 		t.Errorf("mounted dsh-shaky: fallback and frames %q, %d module requests (%d failed), %d frame requests", got, n.shaky.Load(), failed, n.shakyFrame.Load())
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	broke(t, 200*time.Millisecond, func() bool { return len(b.Evidence().Violations) != 0 })
 	if v := b.Evidence().Violations; len(v) != 0 {
 		t.Errorf("policy violations: %+v", v)
 	}
