@@ -12,9 +12,12 @@ import (
 
 // keepsReadOnly reports a backend that can keep a path read-only inside a write
 // root: bubblewrap mounts the harness binary and the harness home read-only over
-// the roots (BwrapArgv). Landlock only adds access beneath a root, so under it a
-// root is writable all the way down.
-func keepsReadOnly(b sandbox.Backend) bool { return b == sandbox.BackendBwrap }
+// the roots (BwrapArgv), and a Seatbelt profile denies writes to them after it
+// allows the roots (SeatbeltProfile). Landlock only adds access beneath a root,
+// so under it a root is writable all the way down.
+func keepsReadOnly(b sandbox.Backend) bool {
+	return b == sandbox.BackendBwrap || b == sandbox.BackendSeatbelt
+}
 
 // protect is Prepare's refusal of DH-ADR-SANDBOX-5 (a): a confined policy under
 // which the running harness binary or any part of the harness home would be

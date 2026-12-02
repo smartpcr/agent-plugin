@@ -104,6 +104,36 @@ func newTree() *tree {
 					Options: []cmdline.Option{jsonOption()}},
 				run:    runSandboxStatus,
 				access: adminRead,
+			}, {
+				spec: cmdline.Spec{Name: "dsh sandbox prepare", Summary: "Grant directories to the Windows sandbox, with consent",
+					Description: "Checks each <dir> (an NTFS or ReFS directory, not a volume root, whose access\n" +
+						"list you may change), asks on the terminal, then journals and grants it to the\n" +
+						"restricted token. Without a terminal the grant needs --yes; nothing is changed\n" +
+						"otherwise (sandbox/consent-denied).",
+					Options: []cmdline.Option{{Name: "yes", Kind: cmdline.Bool, Help: "Consent to the grants without being asked"}, jsonOption()},
+					Args:    cmdline.Args{Name: "dir", Help: "A directory commands may write", Min: 1, Max: -1},
+					Examples: []cmdline.Example{
+						{Command: `dsh sandbox prepare C:\src\project`},
+						{Command: `dsh sandbox prepare --yes C:\src\project C:\scratch`},
+					}},
+				run:    runSandboxPrepare,
+				access: adminWrite,
+			}, {
+				spec: cmdline.Spec{Name: "dsh sandbox grants", Summary: "List the journalled access-list grants",
+					Description: "Prints every row of the grant journal: its state (intent or applied), owner,\n" +
+						"SID and directory. Changes no access list.",
+					Options: []cmdline.Option{jsonOption()}},
+				run:    runSandboxGrants,
+				access: adminWrite,
+			}, {
+				spec: cmdline.Spec{Name: "dsh sandbox cleanup", Summary: "Undo every journalled access-list grant",
+					Description: "Replays the grant journal newest first: removes each grant's entries, puts the\n" +
+						"original label back unless another grant needs Low, and deletes the row. A row\n" +
+						"still being granted by a live process, or one that cannot be undone, stays and\n" +
+						"is named; the command then fails.",
+					Options: []cmdline.Option{jsonOption()}},
+				run:    runSandboxCleanup,
+				access: adminWrite,
 			}},
 		},
 		toolCommand(),

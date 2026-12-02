@@ -49,6 +49,10 @@ func TestBwrapArgvFromPolicy(t *testing.T) {
 		{Path: path("<G>", "granted"), Source: string(sandbox.SourceGrant)},
 		{Path: path("<S>", "scratch"), Source: string(sandbox.SourceScratch)},
 	}})
+	p, err := p.WithEndpoint(path("<ENDPOINT>", "endpoint"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	argv, err := local.BwrapArgv(local.BwrapArgs{
 		Bwrap:  path("<BWRAP>", "bwrap"),
 		Host:   local.Host{Exe: path("<DSH>", "dsh"), Home: path("<HOME>", "home"), RuntimeDir: path("<RUNTIME>", "run")},

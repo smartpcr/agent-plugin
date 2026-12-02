@@ -447,6 +447,14 @@ func (p *Persistent) shell(ctx context.Context, owner terminal.Owner, run htools
 	if err := pol.Validate(); err != nil {
 		return "", false, err
 	}
+	// The shell outlives this call, but the endpoint directory is the
+	// service's, the same for every later call that hands it a script
+	// environment, so the shell is opened able to reach it (DH-D-SANDBOX-7).
+	if d := run.ScriptDir(); d != "" {
+		if pol, err = pol.WithEndpoint(d); err != nil {
+			return "", false, err
+		}
+	}
 	var dir string
 	if p.deps.Workdir != nil {
 		a, err := p.deps.Workdir.Access(run.Agent.Session)

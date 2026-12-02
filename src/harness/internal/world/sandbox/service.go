@@ -71,7 +71,8 @@ type Evidence struct {
 // under backend none is Unconfined with every effect missing. A policy no
 // resolver issued, a confined policy under backend none, or danger-full-access
 // under a confining backend gives the zero Confinement, which no start may run
-// under. Delegated execution is governed only when the stage observed that no
+// under. Every governed promised effect is listed in Denied, the start's typed
+// denial report. Delegated execution is governed only when the stage observed that no
 // session bus or service manager is reachable; otherwise the start is Partial
 // naming it (S13 default, I2 Q4: partial when delegated execution cannot be
 // stopped).
@@ -92,6 +93,8 @@ func Enforce(p Policy, e Evidence) Confinement {
 	for _, want := range Promised(p) {
 		if !slices.Contains(e.Probe, want) || !slices.Contains(e.Start, want) {
 			c.Missing = append(c.Missing, want)
+		} else {
+			c.Denied = append(c.Denied, want)
 		}
 	}
 	for _, x := range e.Exposed {

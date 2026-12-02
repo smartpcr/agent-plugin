@@ -26,6 +26,9 @@
 <HOME>
 <HOME>
 --ro-bind
+<ENDPOINT>
+<ENDPOINT>
+--ro-bind
 <CANARY>
 <CANARY>
 --ro-bind

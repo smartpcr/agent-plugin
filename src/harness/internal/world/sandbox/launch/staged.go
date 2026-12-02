@@ -43,6 +43,9 @@ type Hooks struct {
 	// first element is an absolute path (bubblewrap: `bwrap <args> --`); nil
 	// when the stage confines itself or the plan is unconfined.
 	Prefix []string
+	// Token is the Windows primary token the stage is created under
+	// (sandbox.Wrapped.Token); zero is the host's own. Release closes it.
+	Token uintptr
 	// Limit bounds Confirm (DefaultLimit when zero).
 	Limit time.Duration
 }
@@ -124,7 +127,7 @@ func (s *staged) Wrap(argv []string, keep []uintptr, pass sandbox.Pass) (sandbox
 	}
 	s.plan = p
 	stage := append(slices.Clone(s.hooks.Prefix), s.hooks.Exe, Mode)
-	return sandbox.Wrapped{Argv: append(stage, p.Args()...)}, nil
+	return sandbox.Wrapped{Argv: append(stage, p.Args()...), Token: s.hooks.Token}, nil
 }
 
 // Confirm is the exchange: ready, the decision, then go or a rejection.
