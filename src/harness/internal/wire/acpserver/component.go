@@ -29,9 +29,8 @@ const Name = "wire.acp"
 // boot reads as one to its client. When the client disconnects the owner asks
 // the App to stop with InputClosed; a failed connection stops it Failed. It
 // provides the interaction registry (human.Key) and the approval service
-// (approval.Key), so a tool call a policy puts to approval reaches the client as
-// session/request_permission (DH-D-SDK-9), and registers the approval-policy
-// prompt section on prompt.Key as wire.sdk does.
+// (approval.Key), and registers the approval-policy prompt section on prompt.Key
+// as wire.sdk does.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := agent.Agents.Get(ctx)
 	if err != nil {
@@ -45,9 +44,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	// The carrier owns the human plane, as wire.sdk does for its profile. human.Key,
-	// the approval service and Options.Interactions must all be this one registry,
-	// or a tools.Ask decision never reaches the client as session/request_permission.
+	// The carrier owns the human plane, as wire.sdk does for its profile: human.Key
+	// and the approval service share this one registry. Known gap (DH-D-SDK-9,
+	// docs/harness/areas/sdk-acp-typert.md §10 "approvals are not yet forwarded
+	// over ACP"): the server does not yet answer approvals over
+	// session/request_permission, so with no answerer bound every approval-gated
+	// tool call settles unavailable (fail closed) instead of reaching the client.
 	interactions := human.New()
 	grants := approval.NewGrants()
 	approvals := approval.New(approval.Config{Registry: interactions, Grants: grants, Sessions: sessions})
@@ -75,7 +77,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}); err != nil {
 		return err
 	}
-	o := Options{Owner: ctx, Agents: reg, Sessions: sessions, Interactions: interactions}
+	o := Options{Owner: ctx, Agents: reg, Sessions: sessions}
 	if d, ok := launch.DataKey.Lookup(ctx); ok {
 		o.Status = d.Status
 	}
