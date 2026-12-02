@@ -6,13 +6,17 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
@@ -39,8 +43,40 @@ const originPrefix = "mcp:"
 // SectionName is the prompt section holding a server's instructions.
 func SectionName(server string) string { return "mcp-instructions-" + server }
 
-// ToolName is the harness name of a server's tool.
-func ToolName(server, raw string) string { return "mcp__" + server + "__" + raw }
+// DefaultDiscoverTimeout bounds listing a server's prompts (syncTimeout).
+const DefaultDiscoverTimeout = 30 * time.Second
+
+// DefaultRetryDelay is how long a failed prompt listing waits to be retried.
+const DefaultRetryDelay = 5 * time.Second
+
+// maxToolName is the model-facing bound on a tool name (tools.Declaration).
+const maxToolName = 64
+
+// hashLen is the hex length of the suffix a lossy or long name carries.
+const hashLen = 12
+
+// ToolName is the harness name of a server's tool, mcp__<server>__<raw>, a pure
+// function of its inputs. A raw name with characters outside [A-Za-z0-9_-] has
+// each replaced by _; such a lossy name, or one past 64 characters, is cut to fit
+// and ends in _ and the first 12 hex digits of the raw name's SHA-256, so two raw
+// names never share a public name by normalisation (DH-D-CONNECT-3).
+func ToolName(server, raw string) string {
+	prefix := "mcp__" + server + "__"
+	norm := []byte(raw)
+	lossy := raw == ""
+	for i, c := range norm {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			norm[i], lossy = '_', true
+		}
+	}
+	name := prefix + string(norm)
+	if !lossy && len(name) <= maxToolName {
+		return name
+	}
+	sum := sha256.Sum256([]byte(raw))
+	keep := max(0, min(len(norm), maxToolName-len(prefix)-1-hashLen))
+	return prefix + string(norm[:keep]) + "_" + hex.EncodeToString(sum[:])[:hashLen]
+}
 
 // Options configures a Bridge.
 type Options struct {
@@ -59,6 +95,13 @@ type Options struct {
 	// Commands, when set, receives a server's prompt templates as owner-only
 	// commands, replaced and removed with its generation (DH-D-CONNECT-10).
 	Commands *command.Registry
+	// ParallelTools lists, per server, the raw tool names whose calls may
+	// overlap with others; every other tool runs exclusive (parallelTools).
+	ParallelTools map[string][]string
+	// DiscoverTimeout bounds a prompt listing: 0 is DefaultDiscoverTimeout.
+	DiscoverTimeout time.Duration
+	// RetryDelay: 0 is DefaultRetryDelay.
+	RetryDelay time.Duration
 }
 
 // Bridge keeps one registered tool set per connected fleet entry. A set is a
@@ -75,10 +118,13 @@ type Bridge struct {
 	done    chan struct{}
 	unwatch func()
 	decide  *cordis.EffectHandle
+	errs    map[string]error // under mu, so Err never waits for a Sync
+	// life ends when the bridge closes: a listing in flight is cancelled.
+	life context.Context
+	end  context.CancelFunc
 
 	regMu sync.Mutex
 	regs  map[string]*generation
-	errs  map[string]error
 	// texts binds each published declaration to its generation's instructions,
 	// so a prompt shows the instructions of the tools its step view holds.
 	texts sync.Map // *tools.Declaration -> string
@@ -96,6 +142,7 @@ type generation struct {
 	h       *cordis.EffectHandle // owns ds; nil when ds is empty
 	section *cordis.EffectHandle
 	cmds    []*cordis.EffectHandle // the server's prompt commands
+	cmdsGen int                    // the generation cmds were listed for
 	loose   atomic.Pointer[string]
 }
 
@@ -161,8 +208,15 @@ func New(o Options) (*Bridge, error) {
 	if o.MaxInstructionBytes == 0 {
 		o.MaxInstructionBytes = DefaultMaxInstructionBytes
 	}
+	if o.DiscoverTimeout == 0 {
+		o.DiscoverTimeout = DefaultDiscoverTimeout
+	}
+	if o.RetryDelay == 0 {
+		o.RetryDelay = DefaultRetryDelay
+	}
 	b := &Bridge{o: o, pending: map[string]bool{}, kick: make(chan struct{}, 1),
 		quit: make(chan struct{}), done: make(chan struct{}), regs: map[string]*generation{}, errs: map[string]error{}}
+	b.life, b.end = context.WithCancel(context.Background())
 	if _, ok := o.Tools.(tools.Replacer); !ok {
 		return nil, errors.New("mcp: the tool service cannot replace a set in one step (tools.Replacer)")
 	}
@@ -214,8 +268,8 @@ func (b *Bridge) loop() {
 
 // Err is the last Sync failure of the entry, nil once a Sync succeeds.
 func (b *Bridge) Err(name string) error {
-	b.regMu.Lock()
-	defer b.regMu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.errs[name]
 }
 
@@ -226,13 +280,15 @@ func (b *Bridge) Err(name string) error {
 // generation is published again and the failure is returned and kept for Err.
 func (b *Bridge) Sync(name string) error {
 	b.regMu.Lock()
-	defer b.regMu.Unlock()
 	err := b.sync(name)
+	b.regMu.Unlock()
+	b.mu.Lock()
 	if err != nil {
 		b.errs[name] = err
 	} else {
 		delete(b.errs, name)
 	}
+	b.mu.Unlock()
 	return err
 }
 
@@ -248,8 +304,10 @@ func (b *Bridge) sync(name string) error {
 			delete(b.regs, name)
 		}
 		return nil
-	case cur != nil && cur.gen == st.Generation:
+	case cur != nil && cur.gen == st.Generation && cur.cmdsGen == st.Generation:
 		return nil
+	case cur != nil && cur.gen == st.Generation:
+		return b.refresh(name, cur)
 	}
 	ds, text, warn := b.build(name)
 	g := cur
@@ -292,12 +350,22 @@ func (b *Bridge) sync(name string) error {
 		// Replaced: its handle no longer owns any name in the layer.
 		old.Dispose()
 	}
-	// A command name the new generation keeps is rebound before the old
-	// handle is disposed, and that disposal leaves the new binding alone.
-	cmds, cwarn := b.commands(name)
+	return errors.Join(warn, b.refresh(name, g))
+}
+
+// refresh lists the server's prompts for g's generation and replaces g's
+// commands. A command name the new list keeps is rebound before the old handle
+// is disposed, and that disposal leaves the new binding alone. A failed listing
+// keeps the commands g has and is retried after RetryDelay.
+func (b *Bridge) refresh(name string, g *generation) error {
+	cmds, err := b.commands(name)
+	if errors.Is(err, errListing) {
+		time.AfterFunc(b.o.RetryDelay, func() { b.note(name, fleet.Status{}) })
+		return err
+	}
 	disposeAll(g.cmds)
-	g.cmds = cmds
-	return errors.Join(warn, cwarn)
+	g.cmds, g.cmdsGen = cmds, g.gen
+	return err
 }
 
 func disposeAll(hs []*cordis.EffectHandle) {
@@ -363,6 +431,12 @@ func (b *Bridge) policy(_ context.Context, c tools.Call) tools.Decision {
 }
 func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.Declaration {
 	raw := t.Name
+	// A server's tool has effects the harness cannot know: it runs alone unless
+	// the entry lists it in parallelTools. A nil Overlap is Exclusive.
+	var overlap func(json.RawMessage) tools.Overlap
+	if slices.Contains(b.o.ParallelTools[server], raw) {
+		overlap = func(json.RawMessage) tools.Overlap { return tools.Free }
+	}
 	schema := t.InputSchema
 	if len(schema) == 0 {
 		schema = json.RawMessage(`{"type":"object"}`)
@@ -370,13 +444,13 @@ func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.
 	return tools.Dynamic(tools.DynamicSpec{
 		Name: ToolName(server, raw), Description: t.Description, Origin: originPrefix + server,
 		Schema: schema, Disclosure: d, Reach: tools.ReachDirect,
-		Overlap: func(json.RawMessage) tools.Overlap { return tools.Free },
+		Overlap: overlap,
 		Run: func(ctx context.Context, args json.RawMessage, _ tools.Run) (json.RawMessage, error) {
 			res, err := b.o.Fleet.Call(ctx, server, raw, args)
 			if err != nil {
 				return nil, fleet.ToolError(err)
 			}
-			text := render(res)
+			text := render(server, res)
 			if res.IsError {
 				return nil, fleet.ToolError(&conn.Error{Kind: conn.ToolError, Message: text})
 			}
@@ -385,18 +459,23 @@ func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.
 	})
 }
 
-// render is a result as the model reads it: its text blocks, and a line per
-// other block naming its type.
-func render(r conn.Result) string {
+// render is a result as the model reads it (the connector's Result
+// projection): text blocks as they are; an embedded text resource as its text
+// under a line naming its URI and the server; a resource link by name and URI;
+// any other content (image, audio, binary) as a line naming its type, media type
+// and size, since a tool result carries no binary part to a model.
+func render(server string, r conn.Result) string {
 	var parts []string
 	for _, bl := range r.Blocks {
 		switch {
 		case bl.Type == "text":
 			parts = append(parts, bl.Text)
-		case bl.URI != "":
-			parts = append(parts, fmt.Sprintf("[%s %s]", bl.Type, bl.URI))
+		case bl.Type == "resource" && bl.Data == "":
+			parts = append(parts, "["+words("resource", bl.URI, bl.MIMEType, "from MCP server", strconv.Quote(server))+"]", bl.Text)
+		case bl.Type == "resource_link":
+			parts = append(parts, "["+words("resource link", bl.Name, bl.URI, bl.MIMEType)+"]")
 		default:
-			parts = append(parts, fmt.Sprintf("[%s %s]", bl.Type, bl.MIMEType))
+			parts = append(parts, fmt.Sprintf("[%s content, %d base64 bytes, not shown]", words(bl.Type, bl.URI, bl.MIMEType), len(bl.Data)))
 		}
 	}
 	if len(parts) == 0 && len(r.Structured) > 0 {
@@ -405,8 +484,15 @@ func render(r conn.Result) string {
 	return strings.Join(parts, "\n")
 }
 
-// Close stops following the fleet and withdraws every registered set.
+// words joins the non-empty ws with spaces.
+func words(ws ...string) string {
+	return strings.Join(slices.DeleteFunc(ws, func(w string) bool { return w == "" }), " ")
+}
+
+// Close stops following the fleet and withdraws every registered set. A
+// prompt listing in flight is cancelled, so a stalled server does not hold it.
 func (b *Bridge) Close() {
+	b.end()
 	b.unwatch()
 	close(b.quit)
 	<-b.done

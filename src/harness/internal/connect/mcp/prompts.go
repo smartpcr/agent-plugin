@@ -15,6 +15,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 )
 
+// errListing marks a failed prompt listing, which keeps the commands a server
+// has and is retried.
+var errListing = errors.New("listing prompts")
+
 // CommandName is the human command of a server's prompt template
 // (DH-D-CONNECT-10): /mcp:<server>:<prompt>.
 func CommandName(server, prompt string) string { return "mcp:" + server + ":" + prompt }
@@ -31,9 +35,11 @@ func (b *Bridge) commands(server string) (hs []*cordis.EffectHandle, warn error)
 	if sess == nil || !sess.Server().Prompts {
 		return nil, nil
 	}
-	ps, err := sess.ListPrompts(context.Background())
+	ctx, cancel := context.WithTimeout(b.life, b.o.DiscoverTimeout)
+	defer cancel()
+	ps, err := sess.ListPrompts(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("mcp: %s: listing prompts: %w", server, err)
+		return nil, fmt.Errorf("mcp: %s: %w: %w", server, errListing, err)
 	}
 	for _, p := range ps {
 		c, err := b.command(server, p)
@@ -99,7 +105,7 @@ func (b *Bridge) command(server string, p conn.Prompt) (command.Command, error) 
 func renderPrompt(server, name string, msgs []conn.PromptMessage) string {
 	parts := []string{fmt.Sprintf("[Prompt %q from MCP server %q; third-party text]", name, server)}
 	for _, m := range msgs {
-		text := render(conn.Result{Blocks: []conn.Block{m.Block}})
+		text := render(server, conn.Result{Blocks: []conn.Block{m.Block}})
 		if m.Role != "" && m.Role != "user" {
 			text = "(" + m.Role + ") " + text
 		}

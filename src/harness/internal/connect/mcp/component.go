@@ -68,6 +68,9 @@ type ServerConfig struct {
 	Network    bool     `json:"network,omitempty"`
 	WriteRoots []string `json:"writeRoots,omitempty"`
 	Unconfined bool     `json:"unconfined,omitempty"`
+	// ParallelTools names the server's tools whose calls may overlap with
+	// others; every other tool of the server runs exclusive.
+	ParallelTools []string `json:"parallelTools,omitempty"`
 }
 
 // HelperKind is the sandbox helper kind of an MCP server (Resolver.ForHelper).
@@ -132,9 +135,22 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	ps, _ := prompt.Key.Lookup(ctx)
 	cmds, _ := command.Key.Lookup(ctx)
 	f := fleet.New(fleet.Options{Version: clientVersion})
+	parallel := map[string][]string{}
+	for name, s := range cfg.Servers {
+		parallel[name] = s.ParallelTools
+	}
 	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps, Commands: cmds,
-		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes})
+		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel})
 	if err != nil {
+		return err
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name
+	}
+	health := newHealth(f, b, names)
+	if _, err := HealthKey.Provide(ctx, health); err != nil {
+		b.Close()
 		return err
 	}
 	ds := resources.Tools(f)
@@ -154,8 +170,9 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 				awaitSandbox(start, ctx)
 			}
 			for _, e := range entries {
-				// A start failure leaves the entry Failed in its status cell.
-				_ = f.Add(start, e)
+				// A start failure leaves the entry Failed in its status cell;
+				// a refused add is kept for Health.
+				health.setAdded(e.Name, f.Add(start, e))
 			}
 		}()
 		return func() error {
@@ -257,5 +274,6 @@ func plan(ctx context.Context, scope *cordis.Context, s ServerConfig) (sandbox.L
 
 // Item is the mcp.fleet catalogue item.
 func Item() catalog.Item {
-	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config]()}
+	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config](),
+		Provides: []string{HealthKey.Name()}}
 }
