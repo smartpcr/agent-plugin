@@ -26,7 +26,7 @@ Feature: Scenario sleeps and releases in R3 files
     Then both exit 0 and report ok for every package
 
   Scenario: no assertion or window weakened
-    Given the base commit and the stage head of the 7 files
+    Given the base commit, and the 7 files at the stage commit and at branch HEAD
     When the diff of the 7 files is compared against the committed bounds golden
     Then no Test function or failure assertion is removed
     And no t.Skip is added and no //go:build line changes

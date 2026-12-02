@@ -152,9 +152,11 @@ type r3sState struct {
 	// go test
 	raceOut, proofOut   string
 	raceCode, proofCode int
+	noTestsDefault      []string
 
 	// golden diff
-	base, head map[string]string
+	base  map[string]string
+	heads []r3sHead
 
 	// ledger
 	before, headLine string
@@ -421,11 +423,50 @@ func (s *r3sState) raceAndCompileProof() error {
 	if s.raceOut, s.raceCode, err = skfGo(mod, env, append([]string{"test", "-race"}, args...)...); err != nil {
 		return err
 	}
-	s.proofOut, s.proofCode, err = skfGo(mod, env, append([]string{"test", "-race", r3sScenarioTags, "-run", "^$"}, args...)...)
+	if s.proofOut, s.proofCode, err = skfGo(mod, env, append([]string{"test", "-race", r3sScenarioTags, "-run", "^$"}, args...)...); err != nil {
+		return err
+	}
+	s.noTestsDefault, err = r3sNoTestPackages(mod, "-tags=")
 	return err
 }
 
-func r3sAllOK(what, out string, code int) error {
+// r3sNoTestPackages are the six packages that go list reports with no test
+// file under tags: every R3 file is scenario-tagged, so a package whose only
+// tests are R3 files (internal/testkit/scenarios) has none under default tags,
+// and go test rightly prints "[no test files]" for it.
+func r3sNoTestPackages(mod, tags string) ([]string, error) {
+	args := []string{"list", tags, "-f", "{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}"}
+	for _, p := range r3sSixPackages {
+		args = append(args, "./"+p)
+	}
+	out, code, err := skfGo(mod, skfEnv(), args...)
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("go list %s exited %d:\n%s", tags, code, out)
+	}
+	var none []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) != 3 {
+			return nil, fmt.Errorf("go list printed %q", l)
+		}
+		if f[1] == "0" && f[2] == "0" {
+			for _, p := range r3sSixPackages {
+				if strings.HasSuffix(f[0], "/"+p) {
+					none = append(none, p)
+				}
+			}
+		}
+	}
+	return none, nil
+}
+
+// r3sAllOK requires exit 0 and, for each of the six packages, an "ok" line;
+// "[no test files]" stands in only for a package in noTests (go list's own
+// verdict), never for a package that has tests.
+func r3sAllOK(what, out string, code int, noTests []string) error {
 	if code != 0 {
 		return fmt.Errorf("%s exited %d:\n%s", what, code, out)
 	}
@@ -433,18 +474,23 @@ func r3sAllOK(what, out string, code int) error {
 		return fmt.Errorf("%s:\n%s", what, out)
 	}
 	for _, pkg := range r3sSixPackages {
-		if !regexp.MustCompile(`(?m)^ok\s+\S*/` + regexp.QuoteMeta(pkg) + `\s`).MatchString(out) {
-			return fmt.Errorf("%s did not report ok for %s:\n%s", what, pkg, out)
+		q := regexp.QuoteMeta(pkg)
+		if regexp.MustCompile(`(?m)^ok\s+\S*/` + q + `\s`).MatchString(out) {
+			continue
 		}
+		if slices.Contains(noTests, pkg) && regexp.MustCompile(`(?m)^\?\s+\S*/`+q+`\s+\[no test files\]`).MatchString(out) {
+			continue
+		}
+		return fmt.Errorf("%s did not report ok for %s (go list: no test files in %v):\n%s", what, pkg, noTests, out)
 	}
 	return nil
 }
 
 func (s *r3sState) bothExitZero() error {
-	if err := r3sAllOK("the default-tag -race run", s.raceOut, s.raceCode); err != nil {
+	if err := r3sAllOK("the default-tag -race run", s.raceOut, s.raceCode, s.noTestsDefault); err != nil {
 		return err
 	}
-	return r3sAllOK("the scenario-tag compile proof", s.proofOut, s.proofCode)
+	return r3sAllOK("the scenario-tag compile proof", s.proofOut, s.proofCode, nil)
 }
 
 // ---------------------------------------------------------------- golden diff
@@ -472,16 +518,30 @@ func (s *r3sState) baseAndHeadOfSeven() error {
 	if !slices.Equal(changed, want) {
 		return fmt.Errorf("the stage commit changes %v, want the 7 files %v", changed, want)
 	}
-	s.base, s.head = map[string]string{}, map[string]string{}
+	s.base = map[string]string{}
+	s.heads = []r3sHead{{label: "the stage commit", files: map[string]string{}}, {label: "branch HEAD (worktree)", files: map[string]string{}}}
 	for _, f := range r3sSlice {
 		if s.base[f], err = r3sShow(s.root, s.impl+"^1", f); err != nil {
 			return err
 		}
-		if s.head[f], err = r3sShow(s.root, s.impl, f); err != nil {
+		if s.heads[0].files[f], err = r3sShow(s.root, s.impl, f); err != nil {
 			return err
 		}
+		// Branch HEAD as Forge prepared it: the worktree file the gate vets,
+		// so a later commit that weakens a wait is judged too.
+		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f)))
+		if err != nil {
+			return err
+		}
+		s.heads[1].files[f] = strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	return nil
+}
+
+// r3sHead is one version of the 7 files judged against the stage base.
+type r3sHead struct {
+	label string
+	files map[string]string
 }
 
 // r3sFacts are the checkable facts of one version of a file.
@@ -620,8 +680,10 @@ func (s *r3sState) diffAgainstGolden() error {
 			}
 		}
 		for frag, n := range headUse[file] {
-			if got := strings.Count(s.head[file], frag); got < n {
-				bad = append(bad, fmt.Sprintf("%s at the stage commit holds %q %d times, the golden uses it %d times", file, frag, got, n))
+			for _, h := range s.heads {
+				if got := strings.Count(h.files[file], frag); got < n {
+					bad = append(bad, fmt.Sprintf("%s at %s holds %q %d times, the golden uses it %d times", file, h.label, frag, got, n))
+				}
 			}
 		}
 	}
@@ -647,18 +709,20 @@ func (s *r3sState) noTestOrAssertRemoved() error {
 		if err != nil {
 			return err
 		}
-		hf, err := r3sFactsOf(f, s.head[f])
-		if err != nil {
-			return err
-		}
-		for _, name := range bf.tests {
-			if !slices.Contains(hf.tests, name) {
-				bad = append(bad, fmt.Sprintf("%s: %s removed", f, name))
+		for _, h := range s.heads {
+			hf, err := r3sFactsOf(f, h.files[f])
+			if err != nil {
+				return err
 			}
-		}
-		for k, n := range bf.asserts {
-			if hf.asserts[k] < n {
-				bad = append(bad, fmt.Sprintf("%s: failure call %s appears %d times, was %d", f, k, hf.asserts[k], n))
+			for _, name := range bf.tests {
+				if !slices.Contains(hf.tests, name) {
+					bad = append(bad, fmt.Sprintf("%s at %s: %s removed", f, h.label, name))
+				}
+			}
+			for k, n := range bf.asserts {
+				if hf.asserts[k] < n {
+					bad = append(bad, fmt.Sprintf("%s at %s: failure call %s appears %d times, was %d", f, h.label, k, hf.asserts[k], n))
+				}
 			}
 		}
 	}
@@ -675,15 +739,17 @@ func (s *r3sState) noSkipNoBuildChange() error {
 		if err != nil {
 			return err
 		}
-		hf, err := r3sFactsOf(f, s.head[f])
-		if err != nil {
-			return err
-		}
-		if hf.skips > bf.skips {
-			bad = append(bad, fmt.Sprintf("%s: %d skip calls, was %d", f, hf.skips, bf.skips))
-		}
-		if !slices.Equal(hf.build, bf.build) {
-			bad = append(bad, fmt.Sprintf("%s: //go:build %q, was %q", f, hf.build, bf.build))
+		for _, h := range s.heads {
+			hf, err := r3sFactsOf(f, h.files[f])
+			if err != nil {
+				return err
+			}
+			if hf.skips > bf.skips {
+				bad = append(bad, fmt.Sprintf("%s at %s: %d skip calls, was %d", f, h.label, hf.skips, bf.skips))
+			}
+			if !slices.Equal(hf.build, bf.build) {
+				bad = append(bad, fmt.Sprintf("%s at %s: //go:build %q, was %q", f, h.label, hf.build, bf.build))
+			}
 		}
 	}
 	if len(bad) > 0 {
@@ -699,12 +765,14 @@ func (s *r3sState) boundsNotShorter() error {
 	}
 	var bad []string
 	for _, f := range r3sSlice {
-		hf, err := r3sFactsOf(f, s.head[f])
-		if err != nil {
-			return err
-		}
-		if hf.sleeps != 0 {
-			bad = append(bad, fmt.Sprintf("%s still calls time.Sleep %d times at the stage commit", f, hf.sleeps))
+		for _, h := range s.heads {
+			hf, err := r3sFactsOf(f, h.files[f])
+			if err != nil {
+				return err
+			}
+			if hf.sleeps != 0 {
+				bad = append(bad, fmt.Sprintf("%s still calls time.Sleep %d times at %s", f, hf.sleeps, h.label))
+			}
 		}
 	}
 	for _, r := range rows {
@@ -801,7 +869,7 @@ func InitializeScenario_scenario_file_repair_scenario_sleeps_and_releases_in_r3_
 	ctx.Step(`^the default-tag -race run and the -tags=replay,scenario,bench -run '\^\$' compile proof run over the six packages$`, s.raceAndCompileProof)
 	ctx.Step(`^both exit 0 and report ok for every package$`, s.bothExitZero)
 
-	ctx.Step(`^the base commit and the stage head of the 7 files$`, s.baseAndHeadOfSeven)
+	ctx.Step(`^the base commit, and the 7 files at the stage commit and at branch HEAD$`, s.baseAndHeadOfSeven)
 	ctx.Step(`^the diff of the 7 files is compared against the committed bounds golden$`, s.diffAgainstGolden)
 	ctx.Step(`^no Test function or failure assertion is removed$`, s.noTestOrAssertRemoved)
 	ctx.Step(`^no t\.Skip is added and no //go:build line changes$`, s.noSkipNoBuildChange)
