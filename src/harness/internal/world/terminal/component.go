@@ -27,7 +27,7 @@ type Config struct {
 // session's mode cannot change under its open terminals. Backends and their
 // consumers inject Key, so they unload first.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
-	svc := New(nil, Options{SendTimeout: cfg.SendTimeout, IdleSilence: cfg.IdleSilence})
+	svc := New(nil, Options{SendTimeout: cfg.SendTimeout, IdleSilence: cfg.IdleSilence, Warn: ctx.Logger().Warnf})
 	wait := cfg.CloseTimeout
 	if wait <= 0 {
 		wait = 10 * time.Second

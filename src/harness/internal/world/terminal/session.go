@@ -24,8 +24,12 @@ const (
 	// Completed: the request's Until matched the screen text (a bracketed
 	// command's end line).
 	Completed Readiness = "completed"
-	// Prompt: the program printed its prompt and the cursor sits after it.
+	// Prompt: the program printed its prompt marker, the cursor sits after the
+	// prompt text and, on POSIX, the shell holds the foreground group.
 	Prompt Readiness = "prompt"
+	// StdinWait (Linux only): the foreground group is provably blocked reading
+	// the terminal: no member runnable, one asleep in read(2) on it.
+	StdinWait Readiness = "stdin_wait"
 	// InferredIdle: output stopped for the idle silence.
 	InferredIdle Readiness = "inferred_idle"
 	// Timeout: the deadline passed first.
@@ -44,7 +48,24 @@ type SendRequest struct {
 	// From, when set, is where Text starts instead of the row the send starts
 	// on: a recovery Send reads the interrupted command's whole output.
 	From Mark
+	// UntilOnly: only Until, the deadline or the program's exit end the wait;
+	// prompt, stdin_wait and inferred_idle do not.
+	UntilOnly bool
 }
+
+// Foreground is a Conn that reports the process group holding its terminal
+// (subprocess.Terminal on POSIX). A Conn without it, or one answering
+// proc/unsupported (Windows), gets no foreground checks.
+type Foreground interface {
+	ForegroundGroup() (int, error)
+}
+
+// stdinSettle is how long output must be quiet before stdin_wait is probed,
+// and stdinPoll how often it is probed while nothing else happens.
+const (
+	stdinSettle = 150 * time.Millisecond
+	stdinPoll   = 100 * time.Millisecond
+)
 
 // Result is a Send's outcome: the tier, the screen text from the row the send
 // started on, and the last chunk seq it reflects.
@@ -78,6 +99,11 @@ type session struct {
 	changed chan struct{} // closed and replaced after every chunk
 	exited  bool
 	done    chan struct{} // the pump has ended
+	// shellGroup is the foreground group at the first prompt, the shell's;
+	// a later prompt counts only while it holds the terminal. 0: unchecked.
+	shellGroup int
+	failed     bool // the screen's failure has been reported
+	probeStdin bool // the conn reports its foreground group and stdin_wait is probed
 
 	closeMu sync.Mutex
 	closed  bool
@@ -92,6 +118,8 @@ func newSession(owner Owner, typ, prompt string, conn Conn, size proc.Size, opts
 		done:    make(chan struct{}),
 		lastOut: time.Now(),
 	}
+	_, fg := conn.(Foreground)
+	s.probeStdin = canProbeStdin && fg
 	go s.pump()
 	return s
 }
@@ -126,8 +154,16 @@ func (s *session) pump() {
 func (s *session) feed(p []byte) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	replies, _ := s.scr.Write(p)
+	replies, err := s.scr.Write(p)
 	s.seq++
+	if err != nil && !s.failed {
+		// Once, with the chunk's number and never its bytes (xterm.md, Failure):
+		// reads fail from now on, attachments keep getting the raw output.
+		s.failed = true
+		if s.opts.Warn != nil {
+			s.opts.Warn("terminal %s of %v: the screen failed at chunk %d (%v); reads of it fail, the program and its attachments go on", s.typ, s.owner, s.seq, err)
+		}
+	}
 	joined := append(s.tail, p...)
 	s.markers += bytes.Count(joined, promptMarker)
 	if keep := len(promptMarker) - 1; len(joined) > keep {
@@ -160,6 +196,30 @@ func (s *session) screenErr() error {
 	return nil
 }
 
+// foregroundGroup is the group holding c's terminal; 0 when c cannot tell.
+func foregroundGroup(c Conn) (int, error) {
+	fg, ok := c.(Foreground)
+	if !ok {
+		return 0, nil
+	}
+	g, err := fg.ForegroundGroup()
+	if herr.Has(err, proc.ReasonUnsupported) {
+		return 0, nil
+	}
+	return g, err
+}
+
+// holdsForeground reports whether the shell holds the terminal, as a prompt
+// needs (DH-ADR-EXEC-6): a foreground program can print the prompt's marker
+// and text and still be running. Caller holds mu.
+func (s *session) holdsForeground() bool {
+	if s.shellGroup == 0 {
+		return true
+	}
+	g, err := foregroundGroup(s.conn)
+	return err == nil && g == s.shellGroup
+}
+
 // atPrompt reports whether the cursor sits right after the prompt text. Caller
 // holds mu.
 func (s *session) atPrompt() bool {
@@ -181,6 +241,13 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 		case broken != nil:
 			return herr.Wrap(ReasonSetupFailed, broken, "wait for the first prompt")
 		case ready:
+			g, err := foregroundGroup(s.conn)
+			if err != nil {
+				return herr.Wrap(ReasonSetupFailed, err, "read the shell's foreground group")
+			}
+			s.mu.Lock()
+			s.shellGroup = g
+			s.mu.Unlock()
 			return nil
 		case exited:
 			return herr.New(ReasonSetupFailed, "the terminal program ended before its first prompt")
@@ -228,8 +295,9 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 	for {
 		s.mu.Lock()
 		if err := s.screenErr(); err != nil {
+			seq := s.seq
 			s.mu.Unlock()
-			return Result{Seq: s.seq}, err
+			return Result{Seq: seq}, err
 		}
 		lines, trunc := s.scr.Lines(mark)
 		text := strings.Join(lines, "\n")
@@ -240,7 +308,7 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		}
 		// A marker after the send, or, when the PTY host dropped the OSC, the
 		// prompt text alone once output has moved on.
-		prompted := s.seq > seq0 && s.atPrompt() && (s.markers > markers0 || s.markers == 0)
+		prompted := !req.UntilOnly && s.seq > seq0 && s.atPrompt() && (s.markers > markers0 || s.markers == 0) && s.holdsForeground()
 		switch {
 		case req.Until != nil && req.Until(text):
 			res.Ready = Completed
@@ -248,15 +316,33 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 			res.Ready = Prompt
 		case s.exited:
 			res.Ready = SessionExit
-		case quiet >= idle:
+		case !req.UntilOnly && quiet >= idle:
 			res.Ready = InferredIdle
 		}
+		// stdin_wait is probed off the lock once output has settled after the
+		// input was taken (it echoed, or there was none).
+		probe := res.Ready == "" && !req.UntilOnly && s.probeStdin && quiet >= stdinSettle && (s.seq > seq0 || len(req.Input) == 0)
 		ch := s.changed
 		s.mu.Unlock()
+		if probe && s.stdinWait() {
+			s.mu.Lock()
+			same := s.seq == res.Seq
+			s.mu.Unlock()
+			if same {
+				res.Ready = StdinWait
+			}
+		}
 		if res.Ready != "" {
 			return res, nil
 		}
-		idleTimer := time.NewTimer(idle - quiet)
+		wait := idle - quiet
+		if req.UntilOnly {
+			wait = timeout
+		}
+		if s.probeStdin && wait > stdinPoll {
+			wait = stdinPoll
+		}
+		idleTimer := time.NewTimer(wait)
 		select {
 		case <-ch:
 		case <-idleTimer.C:
@@ -270,6 +356,13 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		}
 		idleTimer.Stop()
 	}
+}
+
+// stdinWait reports whether the terminal's foreground group is provably
+// blocked reading it (Linux; false elsewhere).
+func (s *session) stdinWait() bool {
+	g, err := foregroundGroup(s.conn)
+	return err == nil && g > 0 && readingTerminal(g)
 }
 
 func (s *session) text() (string, uint64, error) {

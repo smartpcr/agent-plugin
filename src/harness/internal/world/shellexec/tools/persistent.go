@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -141,6 +142,11 @@ type ownerShell struct {
 	// doomed: the shell was reset but its close failed. It is never used
 	// again; each call retries the close and refuses until it succeeds.
 	doomed bool
+	// secrets are the script tokens of every call the owner made, masked in
+	// all its later output too: a shell variable, a file or a background job
+	// can keep a revoked token and print it in a later call (tools.md: a token
+	// is never written to the session log). Kept until the owner ends.
+	secrets []string
 	// life ends when the owner does (Forget, Close): its queued and running
 	// calls, and an open in flight, are cancelled.
 	life context.Context
@@ -262,6 +268,7 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 	if started {
 		res.ShellState = ShellStarted
 	}
+	secrets := p.remember(owner, env) // before the shell sees the token
 	nonce, err := p.deliver(in.Command, env)
 	if err != nil {
 		return PersistentResult{}, err
@@ -278,8 +285,9 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 		Input:   []byte(shellpty.RunLine(p.dialect, nonce)),
 		Until:   until,
 		Timeout: budget,
-		Idle:    budget + time.Minute, // never cut short by silence
 		From:    from,
+		// Only the end line settles a command; a prompt, a read or silence do not.
+		UntilOnly: true,
 	})
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -299,7 +307,7 @@ func (p *Persistent) run(ctx context.Context, in PersistentIn, run htools.Run, e
 	default:
 		res.Outcome = OutcomeExited
 	}
-	p.parse(out, nonce, tokens(env), &res)
+	p.parse(out, nonce, secrets, &res)
 	res.DurationMs = time.Since(start).Milliseconds()
 	return res, nil
 }
@@ -469,7 +477,7 @@ func (p *Persistent) recover(ctx context.Context, call htools.Run, owner termina
 	call.RevokeScriptEnv()
 	run := context.WithoutCancel(ctx)
 	out, err := p.deps.Terminals.Send(run, owner, id, terminal.SendRequest{
-		Input: []byte{0x03}, Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second, From: from,
+		Input: []byte{0x03}, Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, From: from, UntilOnly: true,
 	})
 	if err == nil && (out.Ready == terminal.Completed || p.probe(run, owner, id)) {
 		res.Notice = "the command was interrupted; the shell was kept"
@@ -492,7 +500,7 @@ func (p *Persistent) probe(ctx context.Context, owner terminal.Owner, id string)
 	}
 	defer p.discard(nonce)
 	out, err := p.deps.Terminals.Send(ctx, owner, id, terminal.SendRequest{
-		Input: []byte(shellpty.RunLine(p.dialect, nonce)), Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, Idle: p.cfg.Grace + time.Second,
+		Input: []byte(shellpty.RunLine(p.dialect, nonce)), Until: ended(nonce, p.prompt()), Timeout: p.cfg.Grace, UntilOnly: true,
 	})
 	return err == nil && out.Ready == terminal.Completed
 }
@@ -532,16 +540,19 @@ func (p *Persistent) forget(ctx context.Context, owner terminal.Owner) error {
 	return nil
 }
 
-// tokens are the call's secret values in env (its script token), masked in
-// whatever the shell echoes back.
-func tokens(env []string) []string {
-	var out []string
+// remember adds the call's script token in env to the owner's secrets and
+// returns them all: this call's output is masked for every token the owner's
+// calls were given, not only its own.
+func (p *Persistent) remember(owner terminal.Owner, env []string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.ownerLocked(owner)
 	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, htools.EnvToken+"="); ok && v != "" {
-			out = append(out, v)
+		if v, ok := strings.CutPrefix(kv, htools.EnvToken+"="); ok && v != "" && !slices.Contains(st.secrets, v) {
+			st.secrets = append(st.secrets, v)
 		}
 	}
-	return out
+	return slices.Clone(st.secrets)
 }
 
 // parse fills the result from the text between the start and end lines. The

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,6 +295,160 @@ func TestBrokenScreenFailsReads(t *testing.T) {
 		if !herr.Has(err, terminal.ReasonScreenFailed) {
 			t.Errorf("%s on a broken screen = %v; want %s", op, err, terminal.ReasonScreenFailed)
 		}
+	}
+}
+
+// The screen failing while a Send waits and output keeps coming: the Send
+// fails with screen-failed (race-checked against the pump), the failure is
+// logged once with the chunk's number and never the terminal's contents, and
+// an attachment keeps getting the raw chunks.
+//
+//dsh:test DH-T-XTERM-7
+func TestScreenFailsDuringASend(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		warns []string
+	)
+	b := &fakeBackend{prompt: "$ "}
+	s := terminal.New(map[string]terminal.Backend{"fake": b}, terminal.Options{SendTimeout: 5 * time.Second, IdleSilence: time.Minute,
+		Warn: func(format string, args ...any) {
+			mu.Lock()
+			warns = append(warns, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	info := open(t, s, "alice")
+	att, err := s.Attach("alice", info.ID, 0)
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer att.Close()
+	c := b.conn(0)
+	stop := make(chan struct{})
+	pumped := make(chan struct{})
+	go func() {
+		defer close(pumped)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := c.outW.Write([]byte(fmt.Sprintf("secret-content-%d\r\n", i))); err != nil {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	type sent struct {
+		res terminal.Result
+		err error
+	}
+	done := make(chan sent, 1)
+	go func() {
+		res, err := s.Send(context.Background(), "alice", info.ID, terminal.SendRequest{
+			Input: []byte("run\r"), Until: func(string) bool { return false }, UntilOnly: true})
+		done <- sent{res, err}
+	}()
+	<-c.typed
+	time.Sleep(50 * time.Millisecond)
+	terminal.FailScreen(s, info.ID)
+	var got sent
+	select {
+	case got = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the Send did not end when the screen failed")
+	}
+	if !herr.Has(got.err, terminal.ReasonScreenFailed) || got.res.Seq == 0 {
+		t.Fatalf("Send = %+v, %v; want %s with the seq reached", got.res, got.err, terminal.ReasonScreenFailed)
+	}
+	// Chunks after the failure still reach the viewer.
+	var after uint64
+	for deadline := time.After(3 * time.Second); after < got.res.Seq+5; {
+		select {
+		case ev := <-att.C:
+			att.Ack(len(ev.Bytes))
+			after = ev.Seq
+		case <-deadline:
+			t.Fatalf("the attachment stopped at seq %d after the failure at %d", after, got.res.Seq)
+		}
+	}
+	close(stop)
+	<-pumped
+	mu.Lock()
+	defer mu.Unlock()
+	if len(warns) != 1 {
+		t.Fatalf("warnings = %q; want the failure once", warns)
+	}
+	if !strings.Contains(warns[0], "chunk ") || strings.Contains(warns[0], "secret-content") {
+		t.Errorf("warning %q: want the chunk's number, not the terminal's contents", warns[0])
+	}
+}
+
+// fgConn is a fakeConn whose terminal is held by group.
+type fgConn struct {
+	*fakeConn
+	group *atomic.Int64
+}
+
+func (c fgConn) ForegroundGroup() (int, error) { return int(c.group.Load()), nil }
+
+type fgBackend struct {
+	*fakeBackend
+	group atomic.Int64
+}
+
+func (b *fgBackend) Start(ctx context.Context, req terminal.StartRequest) (terminal.Conn, error) {
+	c, err := b.fakeBackend.Start(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return fgConn{c.(*fakeConn), &b.group}, nil
+}
+
+// A foreground child that prints the prompt's marker and text is not the
+// shell's prompt: Prompt needs the shell's group back on the terminal.
+//
+//dsh:test DH-T-EXEC-11
+func TestPromptNeedsTheShellInTheForeground(t *testing.T) {
+	b := &fgBackend{fakeBackend: &fakeBackend{prompt: "$ "}}
+	b.group.Store(100)
+	s := terminal.New(map[string]terminal.Backend{"fake": b}, terminal.Options{SendTimeout: 5 * time.Second, IdleSilence: time.Minute})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	info, err := s.Open(context.Background(), "fake", terminal.StartRequest{Owner: "alice", Size: size})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	c := b.conn(0)
+	send := func(timeout time.Duration, then func()) terminal.Result {
+		t.Helper()
+		done := make(chan terminal.Result, 1)
+		go func() {
+			res, err := s.Send(context.Background(), "alice", info.ID, terminal.SendRequest{Input: []byte("x\r"), Timeout: timeout})
+			if err != nil {
+				t.Errorf("Send: %v", err)
+			}
+			done <- res
+		}()
+		<-c.typed
+		then()
+		return <-done
+	}
+	// The child (group 200) holds the terminal and prints the prompt.
+	res := send(time.Second, func() {
+		b.group.Store(200)
+		c.emit(t, "x\r\n"+marker+"$ ")
+	})
+	if res.Ready != terminal.Timeout {
+		t.Fatalf("a child's prompt-shaped output = %s; want %s", res.Ready, terminal.Timeout)
+	}
+	// The shell takes the terminal back and prompts.
+	res = send(5*time.Second, func() {
+		b.group.Store(100)
+		c.emit(t, "\r\n"+marker+"$ ")
+	})
+	if res.Ready != terminal.Prompt {
+		t.Fatalf("the shell's prompt = %s; want %s", res.Ready, terminal.Prompt)
 	}
 }
 

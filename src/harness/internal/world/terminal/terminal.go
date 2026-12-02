@@ -87,6 +87,9 @@ type Options struct {
 	SendTimeout time.Duration // Send's default deadline (30s)
 	IdleSilence time.Duration // silence that reads as inferred_idle (3s)
 	OpenTimeout time.Duration // wait for the first prompt (SendTimeout)
+	// Warn reports a session's failures that reach no caller (a broken screen);
+	// nil drops them.
+	Warn func(format string, args ...any)
 }
 
 func (o Options) withDefaults() Options {

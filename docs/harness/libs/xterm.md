@@ -277,8 +277,9 @@ All tests are local and need no terminal device: they feed recorded byte sequenc
 the adapter. `DH-T-XTERM-4` and `DH-T-XTERM-9` additionally need xterm.js, run in the
 browser test harness the UI specification chooses. `DH-T-XTERM-9` has been run: its
 xterm.js 6.0.0 grids are generated once by `screen/testdata/xterm/gen.mjs` and committed,
-so the Go test needs no browser; it passes on `go-headless-term` (execution.md
-DH-ADR-EXEC-5, gate result).
+so the Go test needs no browser; it passes on `go-headless-term` for the corpus
+recorded so far. The choice stays provisional until the Server 2022 ConPTY recording is
+added and passes (execution.md DH-ADR-EXEC-5, gate result).
 
 | Test ID | Kind | Proves | How |
 |---|---|---|---|

@@ -2,19 +2,24 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -503,6 +508,117 @@ func TestPersistentMasksTheToken(t *testing.T) {
 	for what, s := range map[string]string{"result text": got.Text, "logged result": logged} {
 		if strings.Contains(s, tok) {
 			t.Errorf("the %s carries the token: %s", what, s)
+		}
+	}
+}
+
+// mintHost hands every call a token of its own, as the real script host does.
+type mintHost struct{ n atomic.Int32 }
+
+type mintLease struct{ tok string }
+
+func (l mintLease) Env() []string {
+	return []string{"DSH_TOOL_ENDPOINT=/run/dsh/ep.sock", "DSH_TOOL_TOKEN=" + l.tok}
+}
+func (mintLease) Revoke() {}
+
+func (h *mintHost) Open(htools.ScriptGrant) (htools.ScriptLease, error) {
+	return mintLease{fmt.Sprintf("tok-minted-%d-secret", h.n.Add(1))}, nil
+}
+func (*mintHost) Limits() htools.ScriptLimits { return htools.ScriptLimits{} }
+func (*mintHost) Dir() string                 { return "/run/dsh" }
+
+// runAgain runs a second call in the last run's session, as the same agent,
+// and returns its result and every event the session log holds.
+func (r *rig) runAgain(name string, args map[string]any) (htools.Result, []string) {
+	r.t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	id := session.ID(fmt.Sprintf("s-shell-tools-%d", r.n))
+	h := r.handles[len(r.handles)-1]
+	c := htools.CallRequest{ID: "c2", Name: name, Arguments: string(raw)}
+	asked, err := vocab.RestoreMessage("a2", vocab.RoleAssistant, nil, vocab.ToolUseBlock(c.ID, c.Name, json.RawMessage(c.Arguments)))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, mk := range []func() (event.Draft, error){
+		func() (event.Draft, error) { return event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}) },
+		func() (event.Draft, error) { return event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 2}) },
+		func() (event.Draft, error) {
+			return event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: asked})
+		},
+	} {
+		d, err := mk()
+		if err == nil {
+			_, err = h.Append(bg, d)
+		}
+		if err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	v, err := r.svc.Resolve(bg, htools.Target{Agent: agent.Ref{Session: id, Incarnation: 1}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer v.Release()
+	res, err := r.svc.ExecuteBatch(bg, htools.Batch{View: v, Log: h, Calls: []htools.CallRequest{c}})
+	if err != nil || len(res.Results) != 1 {
+		r.t.Fatalf("second call: %v, %+v", err, res)
+	}
+	evs, err := h.Read(bg, 0, 0)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var all []string
+	for _, ev := range evs {
+		all = append(all, ev.Type()+" "+ev.Raw())
+	}
+	return res.Results[0], all
+}
+
+// Scenario: An earlier call's token stays masked (tools.md: a token is never
+// written to the session log). Given two calls of one agent through the real
+// pipeline, each minted its own token, When call 1 keeps its token in a shell
+// variable and call 2 prints it beside its own, Then neither token is in call
+// 2's result or anywhere in the session log.
+//
+//dsh:test DH-T-TOOLS-10
+func TestPersistentMasksEarlierCallsTokens(t *testing.T) {
+	sh := persistentShell(t)
+	terms := terminal.New(nil, terminal.Options{})
+	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
+	host := &mintHost{}
+	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
+		p, err := shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+		if err == nil {
+			_, err = svc.SetScriptHost(c, "test", host)
+		}
+		if err == nil {
+			_, err = svc.AllowScriptCalls(c, p.Declaration().Name())
+		}
+		return err
+	})
+	keep := map[string]string{"bash": `export DSH_KEEP="$DSH_TOOL_TOKEN"; echo kept`, "pwsh": `$global:keep = $env:DSH_TOOL_TOKEN; 'kept'`}[sh.backend]
+	show := map[string]string{"bash": `echo "old=$DSH_KEEP new=$DSH_TOOL_TOKEN"`, "pwsh": `"old=$global:keep new=$env:DSH_TOOL_TOKEN"`}[sh.backend]
+	if got, _ := r.run(sh.backend, map[string]any{"command": keep}); got.IsError || !strings.Contains(got.Text, "kept") {
+		t.Fatalf("call 1 = %+v", got)
+	}
+	got, log := r.runAgain(sh.backend, map[string]any{"command": show})
+	if host.n.Load() != 2 {
+		t.Fatalf("%d tokens minted; want one per call", host.n.Load())
+	}
+	want := "old=" + subprocess.MaskText + " new=" + subprocess.MaskText
+	if got.IsError || !strings.Contains(got.Text, want) || !strings.Contains(got.Text, `"shellState":"kept"`) {
+		t.Fatalf("call 2 = %+v; want %q from the same shell", got, want)
+	}
+	for _, ev := range append(log, got.Text) {
+		for _, tok := range []string{"tok-minted-1-secret", "tok-minted-2-secret"} {
+			if strings.Contains(ev, tok) {
+				t.Errorf("%s is written: %s", tok, ev)
+			}
 		}
 	}
 }
