@@ -13,7 +13,10 @@
 // flushed (retried until durable) before the run frees its slot and
 // delivers; the delegation fold (LedgerView, registered in the process's fold
 // registry) reads it back, and a root created or resumed after a restart
-// closes the runs a dead host left open as interrupted. A fresh child whose
+// closes the runs a dead host left open as interrupted. The lineage (the
+// creator's depth, the walk to the root) is read from the session service,
+// which the manager requires; a read that fails refuses the start. A fresh
+// child whose
 // start fails before A6 is deleted with its run. The tree bounds
 // (DH-D-SUBAGENT-3, Config) refuse a start past the fan-out, depth or
 // total-work limit at once, never queued. There is no remote child (NG-M4-9):
@@ -24,10 +27,13 @@
 // creator is bound Via it in the interaction registry and capped at its
 // creator's sandbox mode in the resolver (sandbox.Capper), so no policy wider
 // than that is issued for it; without both services such a child is refused
-// at A1 (boundary.go). A run started with Spec.Notify keeps its creator
+// at A1 (boundary.go). A child starts in its creator's working directory as
+// of the start and, given no Spec.Model, on its creator's current model
+// route. A run started with Spec.Notify keeps its creator
 // resident until it settles and wakes it with the notice (S7). Spec.TimeLimit
 // stops a run past its limit with cause budget. A settlement a manager
-// unloading could not make durable is released marked so (Result's error).
+// unloading (its component's lifetime ended) could not make durable is
+// released marked so (Result's error).
 //
 // The settle-order golden (DH-T-SUBAGENT-3) covers natural end, dispose,
 // owner teardown, an interrupt of the child's turn and a time limit

@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -44,6 +45,9 @@ type manager struct {
 	acts    map[session.ID]*activation // unsettled runs by child
 	trees   map[treeKey]*tree
 	closing bool // the manager is unloading: no new runs
+	// life is the component's lifetime, nil for a manager built by New alone:
+	// once it ends the manager is unloading too (isClosing).
+	life context.Context
 	// owed counts, per creator, its unsettled runs with parent delivery whose
 	// notice is not yet sent; owing is closed and replaced at every decrement.
 	owed  map[session.ID]int
@@ -94,6 +98,9 @@ type activation struct {
 	// fresh is a start whose child session did not exist before A4: a start
 	// that fails deletes what it created.
 	fresh bool
+	// cwd is the creator's working directory captured at A2, where the child
+	// starts; unavailable for a child of no agent.
+	cwd workdir.WorkingDirectory
 
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
@@ -146,11 +153,17 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	if a.name == "" {
 		a.name = string(s.Session)
 	}
-	a.root, a.depth = m.lineage(owner.Lifetime(), s.Creator)
+	if err := m.boundaryReady(s.Creator); err != nil {
+		return nil, err
+	}
+	var err error
+	if a.root, a.depth, err = m.lineage(owner.Lifetime(), s.Creator); err != nil {
+		return nil, err
+	}
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
 	}
-	if err := m.boundaryReady(s.Creator); err != nil {
+	if err := m.inherit(owner.Lifetime(), a, &s); err != nil {
 		return nil, err
 	}
 	if s.Resume {
@@ -249,7 +262,7 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 		create = m.agents.Resume
 	}
 	h, err := create(a.ctx, agent.CreateOptions{
-		Session: s.Session, Preset: s.Preset, Parent: s.Creator, Depth: a.depth, Model: model, Setup: a.setup(s),
+		Session: s.Session, Preset: s.Preset, Cwd: a.cwdPath(), Parent: s.Creator, Depth: a.depth, Model: model, Setup: a.setup(s),
 	})
 	if err != nil {
 		a.disown(err)
@@ -280,6 +293,44 @@ func (m *manager) Start(owner *cordis.Context, s Spec) (Activation, error) {
 	return a, nil
 }
 
+// inherit is what a child of an agent takes from its creator at A2: the
+// creator's working directory now, and, unless s names an authorised one, the
+// model route the creator's next step would use. A creator that cannot be
+// read fails the start; one with no route leaves the child to its defaults.
+func (m *manager) inherit(ctx context.Context, a *activation, s *Spec) error {
+	if s.Creator.IsZero() {
+		return nil
+	}
+	wd, err := m.workdirOf(ctx, s.Creator.Session)
+	if err != nil {
+		return errorf(CodeLedger, err, "reading the working directory of creator %q", s.Creator.Session)
+	}
+	a.cwd = wd
+	if s.Model != nil {
+		return nil
+	}
+	ca, ok := m.agents.Get(s.Creator.Session)
+	if !ok {
+		return nil
+	}
+	sel, _, err := agent.CurrentModel(ctx, ca)
+	switch {
+	case err == nil:
+		s.Model = &sel
+	case !errors.Is(err, &agent.Error{Code: agent.CodeNoModel}):
+		return errorf(CodePrepare, err, "reading the model route of creator %q", s.Creator.Session)
+	}
+	return nil
+}
+
+// cwdPath is the directory a created child starts in, "" for none.
+func (a *activation) cwdPath() string {
+	if a.cwd.State != workdir.Available {
+		return ""
+	}
+	return a.cwd.Path
+}
+
 // expire is the time limit passing (S2): a run no other trigger is releasing
 // is stopped with cause budget, then released and settled as by Dispose.
 func (a *activation) expire(d time.Duration) {
@@ -303,7 +354,7 @@ func (m *manager) reserve(owner *cordis.Context, a *activation) error {
 			return errorf(CodeInactive, err, "the owner is not active")
 		}
 		m.mu.Lock()
-		if m.closing {
+		if m.closingLocked() {
 			m.mu.Unlock()
 			return errorf(CodeInactive, nil, "the subagent manager is unloading")
 		}
@@ -410,13 +461,45 @@ func (a *activation) disown(err error) {
 // prefix with the child's lineage header, then closed so the agent resumes it.
 func (a *activation) fork(s Spec) error {
 	ctx := context.Background()
-	hdr := session.Header{ID: string(a.child), Preset: s.Preset, Origin: "subagent",
+	src, _, err := a.m.header(ctx, a.seed.ForkOf)
+	if err != nil {
+		return errorf(CodePrepare, err, "reading %q to fork it", a.seed.ForkOf)
+	}
+	hdr := session.Header{ID: string(a.child), Preset: s.Preset, Cwd: src.Cwd, Origin: "subagent",
 		Creator: string(s.Creator.Session), DelegationDepth: a.depth}
 	h, _, err := a.m.sessions.Fork(ctx, nil, session.ForkOptions{Source: a.seed.ForkOf, Through: a.seed.Through, Header: hdr})
 	if err != nil {
 		return errorf(CodePrepare, err, "forking %q through seq %d", a.seed.ForkOf, a.seed.Through)
 	}
-	return h.Close(ctx)
+	return errors.Join(a.moveTo(ctx, h), h.Close(ctx))
+}
+
+// moveTo moves a forked child, whose prefix may end before its creator's
+// last move, to the directory captured at A2, as the working-directory
+// service records a move: the change and its context line, in one group.
+func (a *activation) moveTo(ctx context.Context, h session.Handle) error {
+	if a.cwd.State != workdir.Available {
+		return nil
+	}
+	at, err := foldWorkdir(ctx, h)
+	if err != nil {
+		return errorf(CodePrepare, err, "reading the working directory of fork %q", a.child)
+	}
+	if at.State == workdir.Available && at.Path == a.cwd.Path && at.Root == a.cwd.Root {
+		return nil
+	}
+	change, err := workdir.ChangeType.Draft(workdir.ChangePayload{Directory: a.cwd.Path, Workspace: a.cwd.Workspace, Root: a.cwd.Root, Cause: workdir.CauseMove})
+	if err != nil {
+		return errorf(CodePrepare, err, "moving fork %q", a.child)
+	}
+	line, err := event.RequestContext.Draft(event.RequestContextPayload{Key: workdir.ContextKey, Value: workdir.ContextLine(a.cwd.Path)})
+	if err != nil {
+		return errorf(CodePrepare, err, "moving fork %q", a.child)
+	}
+	if _, err := h.AppendGroup(ctx, []event.Draft{change, line}); err != nil {
+		return errorf(CodePrepare, err, "moving fork %q to %s", a.child, a.cwd.Path)
+	}
+	return nil
 }
 
 // failEarly is a start that failed before its fiber held the settle effect:

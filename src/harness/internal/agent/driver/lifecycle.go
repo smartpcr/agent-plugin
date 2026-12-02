@@ -320,6 +320,11 @@ func (in *instance) Cancel(c agent.Cause, o agent.CancelOptions) error {
 	return agent.CheckCancel(c, o)
 }
 
+// CurrentModel implements agent.ModelReader.
+func (in *instance) CurrentModel(ctx context.Context) (agent.ModelSelection, agent.SelectionSource, error) {
+	return in.model.Current(ctx)
+}
+
 // SelectModel implements agent.ModelSelector: it applies from the next step;
 // from T1 on it is refused with agent/closing.
 func (in *instance) SelectModel(ctx context.Context, sel agent.ModelSelection) (event.Receipt, error) {

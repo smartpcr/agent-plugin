@@ -258,6 +258,23 @@ func SelectModel(ctx context.Context, a Agent, sel ModelSelection) (event.Receip
 	return event.Receipt{}, errorf(CodeInvalid, "%s has no model selection", a.Ref())
 }
 
+// ModelReader is an Instance whose current model selection can be read; the
+// driver implements it.
+type ModelReader interface {
+	CurrentModel(ctx context.Context) (ModelSelection, SelectionSource, error)
+}
+
+// CurrentModel is the selection a's next step would capture (Model.Current):
+// a delegated child inherits its creator's route through it. An agent whose
+// instance is no ModelReader refuses with agent/invalid-options.
+func CurrentModel(ctx context.Context, a Agent) (ModelSelection, SelectionSource, error) {
+	a, _ = unwrap(a)
+	if r, ok := a.(ModelReader); ok {
+		return r.CurrentModel(ctx)
+	}
+	return ModelSelection{}, "", errorf(CodeInvalid, "%s has no model selection", a.Ref())
+}
+
 // Current is the selection the next step would capture, and its source: a
 // recorded Select not yet used, else the latest request header's, else the
 // creation options', else the default nearest on the agent's scope chain. With

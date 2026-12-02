@@ -24,6 +24,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -51,6 +53,10 @@ type env struct {
 	sess session.Service
 	rt   subagent.Runtime
 	tr   *fakemodel.Transport
+	// models is the routes' registry; wd the driver's working-directory
+	// service, nil unless newEnvWith hosts one.
+	models *llm.Runtime
+	wd     *workdir.Service
 }
 
 func newEnv(t *testing.T, turns ...fakemodel.Turn) *env {
@@ -61,6 +67,13 @@ func newEnv(t *testing.T, turns ...fakemodel.Turn) *env {
 // newEnvOn is newEnv over st with the tree bounds cfg; the manager keeps its
 // ledger through the env's session service.
 func newEnvOn(t *testing.T, st store.Store, cfg subagent.Config, turns ...fakemodel.Turn) *env {
+	t.Helper()
+	return newEnvWith(t, st, cfg, false, turns...)
+}
+
+// newEnvWith is newEnvOn whose driver hosts, with workdirs, the real
+// working-directory service over the real filesystem.
+func newEnvWith(t *testing.T, st store.Store, cfg subagent.Config, workdirs bool, turns ...fakemodel.Turn) *env {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -81,13 +94,26 @@ func newEnvOn(t *testing.T, st store.Store, cfg subagent.Config, turns ...fakemo
 	}))
 	must(0, g.Wait())
 	models := llm.New()
-	e := &env{t: t, root: root, reg: agent.NewRegistry(root), tr: fakemodel.NewTransport(t, turns...)}
+	e := &env{t: t, root: root, reg: agent.NewRegistry(root), tr: fakemodel.NewTransport(t, turns...), models: models}
 	fakemodel.Register(t, models, route, e.tr)
-	e.sess = session.NewService(root, st, session.Config{})
-	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: root, Sessions: e.sess,
-		Scopes: scope.NewTable(root), Models: models, Tools: tsvc, Prompt: ps,
-	}))
+	opts := driver.FactoryOptions{Context: root, Scopes: scope.NewTable(root), Models: models, Tools: tsvc, Prompt: ps}
+	scfg := session.Config{}
+	if workdirs {
+		reg := views.New()
+		scfg.Folder = reg
+		e.wd = must(workdir.New(reg, statSeam{}))
+		opts.Workdir = e.wd
+		// The workdir guard is filed in the agent's scope: the scopes are the
+		// table the tools service layers by.
+		g := must(root.Inject([]string{scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+			opts.Scopes, err = scope.TableKey.Get(c)
+			return err
+		}))
+		must(0, g.Wait())
+	}
+	e.sess = session.NewService(root, st, scfg)
+	opts.Sessions = e.sess
+	f := must(driver.NewFactory(opts))
 	must(e.reg.SetFactory(root, f))
 	e.rt = subagent.New(e.reg, append(e.boundary(), subagent.WithSessions(e.sess), subagent.WithConfig(cfg))...)
 	return e
@@ -100,9 +126,11 @@ func (e *env) boundary() []subagent.Option {
 		subagent.WithSandbox(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite})}
 }
 
-// mountBoundary provides the boundary services under the env's root, for the
-// manager component, which injects them.
+// mountBoundary provides the services under the env's root that the manager
+// component injects besides the agent registry: the session service and the
+// boundary's.
 func (e *env) mountBoundary() {
+	must(session.Key.Provide(e.root, e.sess))
 	must(human.Key.Provide(e.root, human.Registry(human.New())))
 	must(sandbox.ResolverKey.Provide(e.root, sandbox.Resolver(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite})))
 }

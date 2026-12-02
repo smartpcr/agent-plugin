@@ -372,7 +372,6 @@ func TestManagerRegistersTheLedgerView(t *testing.T) {
 	e := newEnvOn(t, memstore.New(), subagent.Config{}, fakemodel.Reply("done"))
 	vr := views.New()
 	must(agent.Agents.Provide(e.root, e.reg))
-	must(session.Key.Provide(e.root, e.sess))
 	must(views.Key.Provide(e.root, vr))
 	e.mountBoundary()
 	must(0, must(e.root.Use(subagent.Component, subagent.Config{})).Wait())
@@ -432,11 +431,25 @@ func TestFailedStartKeepsAStoredSessionItCannotRead(t *testing.T) {
 // DH-D-SUBAGENT-2, S5: when the manager unloads while subagent/settled cannot
 // be made durable (its append, or its flush, fails), the run is released
 // marked as such: Result returns it with subagent/ledger-unavailable, and the
-// creator is sent no notice that would pass for a settlement.
+// creator is sent no notice that would pass for a settlement. The manager is
+// the mounted component and the run's owner a fiber that depends on it, so
+// the owner's run settles while the component is already unloading.
 func TestUnloadReleasesANonDurableSettlementAsSuch(t *testing.T) {
 	for _, stage := range []string{"", "/flush"} {
 		t.Run("append"+stage, func(t *testing.T) {
 			e := newEnv(t, hang)
+			must(agent.Agents.Provide(e.root, e.reg))
+			e.mountBoundary()
+			mf := must(e.root.Use(subagent.Component, subagent.Config{}))
+			must(0, mf.Wait())
+			var c *cordis.Context
+			cf := must(e.root.Inject([]string{subagent.Key.Name()}, func(ctx *cordis.Context) (err error) {
+				c = ctx
+				e.rt, err = subagent.Key.Get(ctx)
+				return err
+			}))
+			must(0, cf.Wait())
+			subagent.SetRetry(e.rt, time.Millisecond)
 			subagent.SetFault(e.rt, func(typ string) error {
 				if typ == subagent.SettledType.Name()+stage {
 					return errors.New("disk full")
@@ -445,13 +458,14 @@ func TestUnloadReleasesANonDurableSettlementAsSuch(t *testing.T) {
 			})
 			rec := record(e.rt)
 			lead := e.rootAgent("lead")
-			_, c := e.component("C")
 			s := e.childOf("k1", lead)
 			s.Notify = true
 			act := must(e.rt.Start(c, s))
 			waitRequests(t, e.tr, 1)
 
-			subagent.CloseAll(e.rt)
+			unloaded := make(chan struct{})
+			go func() { mf.Dispose(); close(unloaded) }()
+			within(t, unloaded, "the manager's unload")
 			r, err := act.Result(bg)
 			if !errors.Is(err, subagent.ErrLedger) || r.Stop != subagent.StopAborted || !strings.Contains(r.Diagnostic, "not recorded: disk full") {
 				t.Fatalf("result %+v, %v; want it marked not durable", r, err)
@@ -472,16 +486,17 @@ func TestUnloadReleasesANonDurableSettlementAsSuch(t *testing.T) {
 	}
 }
 
-// DH-D-SUBAGENT-4: the boundary fails closed. A manager with no interaction
-// registry, or no resolver that caps, refuses a child of an agent before
-// anything of it exists; a component's own child crosses no boundary. The
-// manager component waits for both services, mounted late.
+// DH-D-SUBAGENT-4: the boundary fails closed. A manager with no session
+// service, no interaction registry, or no resolver that caps, refuses a child
+// of an agent before anything of it exists; a component's own child crosses
+// no boundary. The manager component waits for all three, mounted late.
 func TestBoundaryServicesAreRequired(t *testing.T) {
 	e := newEnv(t, fakemodel.Reply("done"))
 	lead := e.rootAgent("lead")
 	_, c := e.component("C")
 	for name, rt := range map[string]subagent.Runtime{
 		"no services":     subagent.New(e.reg, subagent.WithSessions(e.sess)),
+		"no sessions":     subagent.New(e.reg, e.boundary()...),
 		"no interactions": subagent.New(e.reg, subagent.WithSessions(e.sess), e.boundary()[1]),
 		"a resolver that cannot cap": subagent.New(e.reg, subagent.WithSessions(e.sess), e.boundary()[0],
 			subagent.WithSandbox(struct{ sandbox.Resolver }{})),
@@ -511,6 +526,13 @@ func TestBoundaryServicesAreRequired(t *testing.T) {
 		t.Fatal("the manager was provided without its boundary services")
 	case <-time.After(50 * time.Millisecond):
 	}
-	e.mountBoundary()
-	within(t, got, "the manager once its boundary services are mounted")
+	must(human.Key.Provide(e.root, human.Registry(human.New())))
+	must(sandbox.ResolverKey.Provide(e.root, sandbox.Resolver(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite})))
+	select {
+	case <-got:
+		t.Fatal("the manager was provided without the session service")
+	case <-time.After(50 * time.Millisecond):
+	}
+	must(session.Key.Provide(e.root, e.sess))
+	within(t, got, "the manager once its services are mounted")
 }

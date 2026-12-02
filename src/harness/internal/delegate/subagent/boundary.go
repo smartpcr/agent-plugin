@@ -25,10 +25,14 @@ const DelegationPrincipal = "delegation"
 
 // boundaryReady is A1's check that a child of creator can cross the
 // boundary: the boundary fails closed, so a manager composed without the
-// interaction registry or a capping resolver starts no child of an agent.
+// session service (lineage, depth, ledger), the interaction registry or a
+// capping resolver starts no child of an agent.
 func (m *manager) boundaryReady(creator agent.Ref) error {
 	if creator.IsZero() {
 		return nil
+	}
+	if m.sessions == nil {
+		return errorf(CodeBoundary, nil, "no session service keeps the lineage of a child of an agent")
 	}
 	if m.humans == nil {
 		return errorf(CodeBoundary, nil, "no interaction registry binds a child Via its creator")

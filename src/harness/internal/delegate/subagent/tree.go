@@ -14,14 +14,16 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 )
 
 // Option tunes New.
 type Option func(*manager)
 
 // WithSessions keeps the lineage ledger (DH-D-SUBAGENT-2) in the root's log
-// through s and reads depths and roots from session headers. Without it no
-// run is recorded and every child of an agent is at depth 1.
+// through s and reads depths, roots and the creator's working directory from
+// it. Without it a child of an agent is refused; a component's own child is
+// recorded nowhere.
 func WithSessions(s session.Service) Option { return func(m *manager) { m.sessions = s } }
 
 // WithConfig sets the tree bounds (DH-D-SUBAGENT-3); zero fields are defaults.
@@ -65,27 +67,70 @@ func (m *manager) header(ctx context.Context, id session.ID) (session.Header, bo
 }
 
 // lineage is the tree root of a run created by creator and the child's depth,
-// the creator's plus one. A creator that is no agent roots nothing.
-func (m *manager) lineage(ctx context.Context, creator agent.Ref) (session.ID, int) {
+// the creator's plus one. A creator that is no agent roots nothing. The
+// creator and each ancestor must be read: a header that cannot be, or a
+// session that is gone, fails the start (subagent/ledger-unavailable) rather
+// than guess a depth or a root, which would bypass the depth limit or split
+// the tree's budget.
+func (m *manager) lineage(ctx context.Context, creator agent.Ref) (session.ID, int, error) {
 	if creator.IsZero() {
-		return "", 1
+		return "", 1, nil
 	}
-	if m.sessions == nil {
-		return creator.Session, 1
-	}
-	depth := 1
-	if h, ok, _ := m.header(ctx, creator.Session); ok {
-		depth = h.DelegationDepth + 1
-	}
-	root := creator.Session
-	for range maxLineage {
-		h, ok, _ := m.header(ctx, root)
-		if !ok || h.Origin != "subagent" || h.Creator == "" {
-			break
+	root, depth := creator.Session, 0
+	for i := range maxLineage {
+		h, ok, err := m.header(ctx, root)
+		if err == nil && !ok {
+			err = store.ErrNotFound
+		}
+		if err != nil {
+			return "", 0, errorf(CodeLedger, err, "reading the lineage of creator %q at %q", creator.Session, root)
+		}
+		if i == 0 {
+			depth = h.DelegationDepth + 1
+		}
+		if h.Origin != "subagent" || h.Creator == "" {
+			return root, depth, nil
 		}
 		root = session.ID(h.Creator)
 	}
-	return root, depth
+	return "", 0, errorf(CodeLedger, nil, "the lineage of creator %q is deeper than %d", creator.Session, maxLineage)
+}
+
+// workdirOf is the working directory of session id now (the workingDirectory
+// fold of its header and its workspace-root/change events): a child starts
+// where its creator is when it is admitted.
+func (m *manager) workdirOf(ctx context.Context, id session.ID) (workdir.WorkingDirectory, error) {
+	if s, ok := m.sessions.Get(id); ok {
+		return foldWorkdir(ctx, s)
+	}
+	r, done, err := m.sessions.OpenRead(ctx, id)
+	if err != nil {
+		return workdir.WorkingDirectory{}, err
+	}
+	defer done()
+	return foldWorkdir(ctx, r)
+}
+
+func foldWorkdir(ctx context.Context, r session.ReadSession) (workdir.WorkingDirectory, error) {
+	def := workdir.FoldView()
+	w := def.Init(r.Header())
+	const page = 256
+	for from := session.Offset(0); from < r.Len(); {
+		evs, err := r.Read(ctx, from, page)
+		if err != nil {
+			return workdir.WorkingDirectory{}, err
+		}
+		if len(evs) == 0 {
+			break
+		}
+		for _, ev := range evs {
+			if ev.Type() == workdir.ChangeType.Name() {
+				w, _ = def.Apply(w, ev)
+			}
+		}
+		from = evs[len(evs)-1].Seq() + 1
+	}
+	return w, nil
 }
 
 // tree is the tree of key, created on first use; the caller holds m.mu.
@@ -263,7 +308,10 @@ func (a *activation) recordSettled(r Result) error {
 			return err
 		}
 		slog.Warn("subagent: recording subagent/settled failed; retrying", "run", a.run, "child", a.child, "in", wait, "err", err)
-		time.Sleep(wait)
+		select {
+		case <-time.After(wait):
+		case <-a.m.stopping():
+		}
 		wait = min(2*wait, maxRetry)
 	}
 	a.mark("S5", "record "+string(r.Stop))
@@ -273,10 +321,27 @@ func (a *activation) recordSettled(r Result) error {
 // maxRetry bounds the wait between S5's attempts.
 const maxRetry = 5 * time.Second
 
+// isClosing is a manager unloading: closeAll began, or the component's
+// lifetime ended. The lifetime ends when the unload begins, before the
+// dependents' teardown releases their runs, so a run settled by that
+// teardown does not retry S5 forever while it holds the unload back.
 func (m *manager) isClosing() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.closing
+	return m.closingLocked()
+}
+
+func (m *manager) closingLocked() bool {
+	return m.closing || (m.life != nil && m.life.Err() != nil)
+}
+
+// stopping is closed once the component's lifetime ends; never for a manager
+// built by New alone.
+func (m *manager) stopping() <-chan struct{} {
+	if m.life == nil {
+		return nil
+	}
+	return m.life.Done()
 }
 
 // recover closes, when root is created or resumed, the runs its ledger left
