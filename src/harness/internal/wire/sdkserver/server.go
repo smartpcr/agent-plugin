@@ -37,6 +37,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -102,6 +103,11 @@ type Options struct {
 	// into (C88, H-3): each is decoded, admitted by attachments.AdmitImage and
 	// stored once before the message is sent. nil, or a nil result, refuses an
 	// image block with sdk/invalid-content and initialize reports no images.
+	// With a catalogue, the images of one prompt are also held to the image
+	// budget of the session's model entry (llm.ImageBudget): an entry with no
+	// images block accepts none, and more images than MaxImages, or an admitted
+	// image over MaxBytes, is sdk/invalid-content; admission downscales to
+	// MaxEdge. Nothing is stored for a refused prompt.
 	Attachments func() *attachments.Store
 	// Permissions applies a requested permissionMode; nil refuses one with
 	// permission/unavailable. A create or resume without one keeps the
@@ -165,9 +171,12 @@ type Conn struct {
 	defaults protocol.Defaults
 	caps     protocol.ClientCapabilities
 	// zone is initialize's timeZone; zones the session/create overrides.
-	zone   string
-	zones  map[session.ID]string
-	owned  map[session.ID]agent.Handle
+	zone  string
+	zones map[session.ID]string
+	owned map[session.ID]agent.Handle
+	// models is what this connection selected for each owned session: its
+	// creation selection and the catalogue id last chosen (imageBudget).
+	models map[session.ID]sessionModel
 	closed bool
 	// out is where notifications go, nil until Attach; fwd is the forwarder of
 	// each session reported to it (forward.go).
@@ -182,7 +191,7 @@ func (s *Server) Connect() (*Conn, error) {
 	s.conns++
 	name := "sdk.conn." + strconv.Itoa(s.conns)
 	s.mu.Unlock()
-	c := &Conn{s: s, name: name, owned: map[session.ID]agent.Handle{}, zones: map[session.ID]string{}}
+	c := &Conn{s: s, name: name, owned: map[session.ID]agent.Handle{}, zones: map[session.ID]string{}, models: map[session.ID]sessionModel{}}
 	f, err := s.o.Owner.Apply(name, func(ctx *cordis.Context) error { c.owner = ctx; return nil })
 	if err != nil {
 		return nil, fmt.Errorf("sdkserver: open the connection fiber: %w", err)
@@ -331,6 +340,7 @@ func (c *Conn) Close(ctx context.Context) error {
 	owned := c.owned
 	c.owned = map[session.ID]agent.Handle{}
 	c.zones = map[session.ID]string{}
+	c.models = map[session.ID]sessionModel{}
 	c.mu.Unlock()
 	errs := []error{c.stopForwarders(ctx)}
 	for _, id := range slices.Sorted(maps.Keys(owned)) {
@@ -437,8 +447,9 @@ func (c *Conn) initialize(ctx context.Context, p protocol.InitializeParams) (pro
 		c.defaults = *p.Defaults
 	}
 	c.mu.Unlock()
-	// Inline images are offered when an attachment store is mounted (H-3);
-	// commands and client tools are later stages.
+	// Inline images are offered when an attachment store is mounted (H-3): the
+	// capability is the host's, and each prompt is still held to its session
+	// model's image budget (admit). Commands and client tools are later stages.
 	limits := c.s.o.Limits
 	images := c.s.attachments() != nil
 	if images {
@@ -493,6 +504,7 @@ func (c *Conn) create(ctx context.Context, p protocol.SessionCreateParams) (prot
 	if err != nil {
 		return protocol.SessionCreateResult{}, err
 	}
+	c.created(id, sel, route)
 	// A create that fails after adopt closes the session: the client may never
 	// have learned its id, so nothing could close, drive or resume it.
 	if err := c.bind(a); err != nil {
@@ -530,6 +542,7 @@ func (c *Conn) resume(ctx context.Context, p protocol.SessionResumeParams) (prot
 			if _, err := agent.SelectModel(ctx, a, sel); err != nil {
 				return protocol.SessionResumeResult{}, wire(err)
 			}
+			c.chose(id, p.Model)
 		}
 		if err := c.applyPreset(ctx, a, p.PermissionMode); err != nil {
 			return protocol.SessionResumeResult{}, errors.Join(err, c.drop(ctx, id))
@@ -544,6 +557,7 @@ func (c *Conn) resume(ctx context.Context, p protocol.SessionResumeParams) (prot
 		c.s.release(id, c)
 		return protocol.SessionResumeResult{}, err
 	}
+	c.created(id, sel, p.Model)
 	rep, _ := agent.OpenReport(a)
 	// As on create, a resume that fails after filing the session closes it. The
 	// binding is new: nothing answered on another connection carries over.
@@ -589,6 +603,7 @@ func (c *Conn) drop(ctx context.Context, id session.ID) error {
 	h, ok := c.owned[id]
 	delete(c.owned, id)
 	delete(c.zones, id)
+	delete(c.models, id)
 	c.mu.Unlock()
 	if !ok {
 		return nil
@@ -687,6 +702,7 @@ func (c *Conn) closeSession(ctx context.Context, p protocol.SessionRef) (protoco
 	h, ok := c.owned[id]
 	delete(c.owned, id)
 	delete(c.zones, id)
+	delete(c.models, id)
 	c.mu.Unlock()
 	if !ok {
 		_, err := c.driven(p.SessionID)
@@ -762,9 +778,9 @@ func (c *Conn) send(ctx context.Context, id string, list agent.List, msgID strin
 		return agent.Receipt{}, err
 	}
 	// Images are admitted and stored only for a session this connection
-	// drives, before the send; an object a failed send leaves unreferenced is
-	// collected by retention.
-	images, err := c.s.admit(ctx, inline)
+	// drives, under its model's image budget, before the send; an object a
+	// failed send leaves unreferenced is collected by retention.
+	images, err := c.admit(ctx, a, inline)
 	if err != nil {
 		return agent.Receipt{}, err
 	}
@@ -994,6 +1010,7 @@ func (c *Conn) setModel(ctx context.Context, p protocol.ModelSetParams) (protoco
 	if _, err := agent.SelectModel(ctx, a, sel); err != nil {
 		return protocol.ModelSetResult{}, wire(err)
 	}
+	c.chose(session.ID(p.SessionID), &p.Model)
 	return protocol.ModelSetResult{Model: p.Model}, nil
 }
 
@@ -1157,34 +1174,180 @@ func (s *Server) decodeImage(i int, b protocol.ContentBlock) (inlineImage, error
 
 // admit runs each decoded image through image admission (storage/attachments,
 // the only decoder of untrusted images) and stores its one admitted form; equal
-// admitted bytes are one object. A refused image is sdk/invalid-content naming
-// its block and the admission's reason.
-func (s *Server) admit(ctx context.Context, images []inlineImage) ([]vocab.Image, error) {
+// admitted bytes are one object. With a catalogue the prompt is first held to
+// the image budget of a's model entry (imageBudget): no image for an entry that
+// accepts none, at most MaxImages, each downscaled to MaxEdge and at most
+// MaxBytes once admitted. Every image is admitted before any is stored, so a
+// refused prompt stores nothing. A refused image is sdk/invalid-content naming
+// its block and the reason.
+func (c *Conn) admit(ctx context.Context, a agent.Agent, images []inlineImage) ([]vocab.Image, error) {
 	if len(images) == 0 {
 		return nil, nil
 	}
-	store := s.attachments()
+	store := c.s.attachments()
 	if store == nil {
 		return nil, fail(protocol.ReasonInvalidContent, "image blocks are not supported by this host")
 	}
 	lim := attachments.DefaultImageLimits
-	lim.MaxBytes = s.inlineLimit()
-	out := make([]vocab.Image, 0, len(images))
+	lim.MaxBytes = c.s.inlineLimit()
+	budget, entry, err := c.imageBudget(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	if budget != nil {
+		if !budget.Accepts() {
+			return nil, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: model %q accepts no image", images[0].index, entry))
+		}
+		if len(images) > budget.MaxImages {
+			return nil, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: model %q accepts at most %d images in one prompt, not %d", images[budget.MaxImages].index, entry, budget.MaxImages, len(images)))
+		}
+		lim.MaxLongEdge = min(lim.MaxLongEdge, budget.MaxEdge)
+		lim.TargetBytes = int(min(int64(lim.TargetBytes), budget.MaxBytes))
+	}
+	admitted := make([]attachments.AdmittedImage, 0, len(images))
 	for _, img := range images {
-		a, err := attachments.AdmitImage(ctx, img.data, lim)
+		ad, err := attachments.AdmitImage(ctx, img.data, lim)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, err
 			}
 			return nil, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: the image is refused: %v", img.index, err))
 		}
-		ir, err := store.SaveAdmitted(ctx, img.name, a)
+		if budget != nil && int64(len(ad.Data)) > budget.MaxBytes {
+			return nil, fail(protocol.ReasonInvalidContent, fmt.Sprintf("content[%d]: the admitted image is %d bytes, over model %q's %d", img.index, len(ad.Data), entry, budget.MaxBytes))
+		}
+		admitted = append(admitted, ad)
+	}
+	out := make([]vocab.Image, 0, len(images))
+	for i, img := range images {
+		ir, err := store.SaveAdmitted(ctx, img.name, admitted[i])
 		if err != nil {
 			return nil, fmt.Errorf("sdkserver: store content[%d]'s image: %w", img.index, err)
 		}
 		out = append(out, vocab.Image{MediaType: ir.MediaType, Ref: ir.Ref.String()})
 	}
 	return out, nil
+}
+
+// imageBudget is the image budget of the catalogue entry a's next step runs on,
+// and that entry's id; nil without a catalogue. The selection is folded from
+// a's log as the driver captures it (a pending session/model/set, else the
+// latest request header, else the selection this connection created or resumed
+// a with, else the saved or catalogue default). Entries may share a route and
+// model, so the entry is the catalogue id this connection last chose for a,
+// else the default's id, when that entry serves the selection; else the one
+// budget all entries serving it agree on. A selection no entry serves, or one
+// served by entries that disagree, is refused: its budget is unknown.
+func (c *Conn) imageBudget(ctx context.Context, a agent.Agent) (*llm.ImageBudget, vocab.RouteID, error) {
+	cat := c.s.catalogue()
+	if cat == nil {
+		return nil, "", nil
+	}
+	saved := c.s.savedDefault()
+	sm := c.modelOf(a.Ref().Session)
+	m, err := agent.OpenModel(ctx, readLog{a.Session()}, agent.ModelOptions{
+		Initial:  sm.initial,
+		Defaults: agent.CatalogueDefaults(cat, saved),
+		Scope:    a.ScopeKey(),
+	})
+	if err != nil {
+		return nil, "", wire(err)
+	}
+	sel, _, err := m.Current(ctx)
+	if err != nil {
+		return nil, "", wire(err)
+	}
+	var serving []llm.Entry
+	for _, e := range cat.Entries() {
+		if e.Route == sel.Route && (sel.Model == "" || e.Model == sel.Model) {
+			serving = append(serving, e)
+		}
+	}
+	if len(serving) == 0 {
+		return nil, "", fail(protocol.ReasonInvalidContent, fmt.Sprintf("the session's model %q on route %q is not in the model catalogue, so it accepts no image", sel.Model, sel.Route))
+	}
+	for _, id := range []vocab.RouteID{sm.entry, defaultEntry(cat, saved)} {
+		for _, e := range serving {
+			if id != "" && e.ID == id {
+				return &e.Images, e.ID, nil
+			}
+		}
+	}
+	for _, e := range serving[1:] {
+		if e.Images != serving[0].Images {
+			return nil, "", fail(protocol.ReasonInvalidContent, fmt.Sprintf("the session's model on route %q names no single catalogue entry, so its image budget is unknown", sel.Route))
+		}
+	}
+	return &serving[0].Images, serving[0].ID, nil
+}
+
+// defaultEntry is the id of the entry a session with no selection of its own
+// runs on: the saved default when the catalogue holds it, else the catalogue's.
+func defaultEntry(cat *llm.Catalogue, saved agent.SavedDefault) vocab.RouteID {
+	if saved != nil {
+		if id, ok, err := saved.Saved(); err == nil && ok {
+			if _, err := cat.Lookup(id); err == nil {
+				return id
+			}
+		}
+	}
+	return cat.Default().ID
+}
+
+// readLog is a session's log as agent.Model folds it, read-only: imageBudget
+// folds the selection and never selects.
+type readLog struct{ session.ReadSession }
+
+func (readLog) Append(context.Context, event.Draft) (event.Receipt, error) {
+	return event.Receipt{}, errors.New("sdkserver: the model selection is read-only here")
+}
+
+// savedDefault is the user's saved default model when storage.default-model is
+// mounted, as agent.driver reads it.
+func (s *Server) savedDefault() agent.SavedDefault {
+	if d, ok := settings.DefaultModelKey.Lookup(s.o.Owner); ok && d != nil {
+		return d
+	}
+	return nil
+}
+
+// sessionModel is what a connection selected for one owned session: initial is
+// its creation selection (the rank the driver gives ModelOptions.Initial) and
+// entry the catalogue id it last chose, "" for none.
+type sessionModel struct {
+	initial agent.ModelSelection
+	entry   vocab.RouteID
+}
+
+// created records the selection id was created or resumed with from route.
+func (c *Conn) created(id session.ID, sel agent.ModelSelection, route *protocol.ModelRoute) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.models[id] = sessionModel{initial: sel, entry: c.s.entryOf(route)}
+}
+
+// chose records route as the catalogue entry last chosen for id.
+func (c *Conn) chose(id session.ID, route *protocol.ModelRoute) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.models[id]
+	m.entry = c.s.entryOf(route)
+	c.models[id] = m
+}
+
+func (c *Conn) modelOf(id session.ID) sessionModel {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.models[id]
+}
+
+// entryOf is the catalogue id an accepted route names, "" without a
+// catalogue or a route.
+func (s *Server) entryOf(route *protocol.ModelRoute) vocab.RouteID {
+	if route == nil || s.catalogue() == nil {
+		return ""
+	}
+	return vocab.RouteID(route.Provider)
 }
 
 func (c *Conn) defaultsOf() protocol.Defaults {
