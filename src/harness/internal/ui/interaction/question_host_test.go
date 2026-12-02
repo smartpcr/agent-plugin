@@ -455,9 +455,9 @@ func (g gated) Append(ctx context.Context, d event.Draft) (event.Receipt, error)
 
 // TestLiveAnswerAndDenialRedrawFromTheFold is flow F4b on a live session: a
 // question answered or denied through interaction.answer, whose settlement
-// the log takes only later, is drawn pending (answerable through
-// question.reply) until then, and redrawn from the fold, answered with its
-// text, once its question/answered is journaled.
+// the log takes only later, is drawn settling (no form: a question.reply now
+// would take the question from that answer) until then, and redrawn from the
+// fold, answered with its text, once its question/answered is journaled.
 func TestLiveAnswerAndDenialRedrawFromTheFold(t *testing.T) {
 	for _, tc := range []struct {
 		outcome, text, note string
@@ -495,7 +495,9 @@ func TestLiveAnswerAndDenialRedrawFromTheFold(t *testing.T) {
 			if status, body := h.do(t, http.MethodPost, "/interactions/"+res.ID, fields); status != http.StatusNoContent {
 				t.Fatalf("interaction.answer: %d %s", status, body)
 			}
-			tb.await(t, stream.EventInteraction, region, `data-state="pending"`, `action="/sessions/`+string(sid)+`/questions/c1"`)
+			if data := tb.await(t, stream.EventInteraction, region, `data-state="settling"`); strings.Contains(data, "<form") {
+				t.Fatalf("settling card = %s, want no form until the log has its settlement", data)
+			}
 			close(g.gate)
 			data := tb.await(t, stream.EventInteraction, region, `data-state="answered"`)
 			if !containsAll(data, []string{"Ship it?", tc.note}) || strings.Contains(data, "<form") || strings.Contains(data, `data-state="settled"`) {

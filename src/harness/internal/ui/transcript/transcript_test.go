@@ -303,18 +303,21 @@ func TestUserTextStaysPlain(t *testing.T) {
 	}
 }
 
-// H-8 is held open, and visibly so (tech-spec sec. 4.6): under the plain user
-// text each language draws the "not available yet" notice for chips and masked
-// credentials, the text itself unchanged.
+// H-8 is held open, and visibly so (tech-spec sec. 4.6): each language draws
+// the "not available yet" notice for chips and masked credentials once per
+// transcript, beside the live region, and the user text itself stays plain.
 func TestUserTextMarksChipsNotAvailableYet(t *testing.T) {
 	r := record(t)
 	r.user(t, "u1", "hello")
 	for _, lang := range ui.Langs {
 		h := ok(r.svc(nil).Page(bg, ui.Req{Lang: lang}, "s1")).Main.String()
-		want := `<div class="t-user">hello</div><p class="not-available-yet" data-held-open="H-8">` +
-			msg.Table(lang)[msg.TranscriptChipsNotAvailableYet] + `</p>`
-		if msg.Table(lang)[msg.TranscriptChipsNotAvailableYet] == "" || !strings.Contains(h, want) {
-			t.Errorf("%s: the user node does not mark H-8 (%s):\n%s", lang, want, h)
+		note := msg.Table(lang)[msg.TranscriptChipsNotAvailableYet]
+		want := `<div id="transcript-live" class="transcript-live"></div><p class="not-available-yet" id="transcript-chips" data-held-open="H-8">` + note + `</p>`
+		if note == "" || !strings.Contains(h, want) || strings.Count(h, `data-held-open="H-8"`) != 1 {
+			t.Errorf("%s: the transcript does not mark H-8 once (%s):\n%s", lang, want, h)
+		}
+		if !strings.Contains(h, `<div class="t-user">hello</div></article>`) {
+			t.Errorf("%s: the user text is not drawn plain:\n%s", lang, h)
 		}
 	}
 }
