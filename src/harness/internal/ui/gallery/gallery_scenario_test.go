@@ -13,7 +13,9 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/assets serves the real kit assets the gallery page loads
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/gallery the component under test: its kit route and element ids are driven in the browser
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 )
 
