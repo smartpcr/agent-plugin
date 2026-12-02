@@ -179,8 +179,15 @@ func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResu
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
 	defer cancel()
 	pol := p.approve(r.Approved)
-	if err := pol.CheckHost(ctx, p.opts.Resolver, u); err != nil {
-		return web.FetchResult{}, err
+	// A literal address is checked locally before the permit; a name is resolved
+	// only once the sharing gate has granted the origin, so a refused origin or
+	// the off-switch sends nothing, not even a DNS question.
+	_, literalErr := netip.ParseAddr(u.Hostname())
+	literal := literalErr == nil
+	if literal {
+		if err := pol.CheckHost(ctx, p.opts.Resolver, u); err != nil {
+			return web.FetchResult{}, err
+		}
 	}
 	first := origin(u)
 	permit, release, err := p.opts.Permits(ctx, first)
@@ -188,6 +195,11 @@ func (p *Provider) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResu
 		return web.FetchResult{}, err
 	}
 	defer release()
+	if !literal {
+		if err := pol.CheckHost(ctx, p.opts.Resolver, u); err != nil {
+			return web.FetchResult{}, err
+		}
+	}
 	client, err := p.opts.Egress.Client(PermitKind, permit, egress.Options{
 		Label: "web_fetch", Guard: pol.Guard(), Redirect: p.redirect(pol, first), Owner: ctx,
 	})
