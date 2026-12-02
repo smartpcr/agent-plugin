@@ -37,6 +37,8 @@ func TestMain(m *testing.M) {
 		os.Exit(run(os.Args[1:]))
 	case "mcp":
 		os.Exit(serveMCP())
+	case "mcp-exit":
+		os.Exit(exitMCP())
 	}
 	os.Exit(m.Run())
 }
@@ -70,6 +72,12 @@ func serveMCP() int {
 		}
 	}
 	record("exited")
+	return 0
+}
+
+// exitMCP reads the first request and leaves without answering it.
+func exitMCP() int {
+	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 	return 0
 }
 
@@ -118,9 +126,15 @@ func serve(t *testing.T) (*answers, string) {
 // the mcp role recording to record.
 func mcpConfig(t *testing.T, command, record string) string {
 	t.Helper()
+	return mcpConfigRole(t, command, "mcp", record)
+}
+
+// mcpConfigRole is mcpConfig with the server playing role.
+func mcpConfigRole(t *testing.T, command, role, record string) string {
+	t.Helper()
 	b, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"dsh": map[string]any{
 		"type": "stdio", "command": command, "args": []string{},
-		"env": map[string]string{roleEnv: "mcp", recordEnv: record},
+		"env": map[string]string{roleEnv: role, recordEnv: record},
 	}}})
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +245,25 @@ func TestStartFailure(t *testing.T) {
 	}
 	if want := golden(t, "start_failure.golden.txt", prefix+"\n"); !strings.HasPrefix(r.stderr, strings.TrimSuffix(want, "\n")) || strings.Count(strings.TrimSuffix(r.stderr, "\n"), "\n") != 0 {
 		t.Errorf("stderr %q, want one line starting %q", r.stderr, strings.TrimSuffix(want, "\n"))
+	}
+	if runs := a.seen(); len(runs) != 0 {
+		t.Errorf("server was called: %+v", runs)
+	}
+}
+
+// A listing server that leaves before answering fails the run with the listing
+// error: its end of output reaches the stand-in without waiting on the reaping.
+func TestListingServerExitsEarly(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := mcpConfigRole(t, exe, "mcp-exit", filepath.Join(t.TempDir(), "record"))
+	a, url := serve(t)
+
+	r := standin(t, t.TempDir(), url, "hello", "--mcp-config", cfg, "-p")
+	if r.code != 1 || r.stdout != "" || !strings.HasPrefix(r.stderr, "claudestandin: listing server:") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 1, none and claudestandin: listing server:", r.code, r.stdout, r.stderr)
 	}
 	if runs := a.seen(); len(runs) != 0 {
 		t.Errorf("server was called: %+v", runs)

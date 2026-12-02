@@ -102,9 +102,9 @@ const grace = 5 * time.Second
 
 type server struct {
 	proc *subprocess.Process
-	in   *io.PipeWriter
+	in   *os.File
 	out  *bufio.Reader
-	rd   *io.PipeReader
+	rd   *os.File
 }
 
 // startServer starts the "dsh" stdio server of the MCP configuration at path.
@@ -138,8 +138,18 @@ func startServer(path string) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
+	// The child gets the files themselves, so no host copy sits between: its exit
+	// alone ends what the stand-in reads, as with the os/exec pipes this replaced.
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, err
+	}
 	p, err := subprocess.Start(context.Background(), subprocess.Spec{
 		Argv:   append([]string{prog}, srv.Args...),
 		Env:    env,
@@ -148,15 +158,14 @@ func startServer(path string) (*server, error) {
 		Grace:  grace,
 		Launch: sandbox.Trusted("claudestandin: the listing MCP server the real client starts"),
 	})
+	// The child holds its own ends now; the host keeps only its own.
+	_ = inR.Close()
+	_ = outW.Close()
 	if err != nil {
 		_ = inW.Close()
 		_ = outR.Close()
 		return nil, err
 	}
-	go func() {
-		_ = p.Wait()
-		_ = outW.Close()
-	}()
 	return &server{proc: p, in: inW, out: bufio.NewReader(outR), rd: outR}, nil
 }
 
