@@ -773,7 +773,7 @@ type twWorld struct {
 	runner map[guarded.Lane]string
 
 	// 27.8 on the real runner
-	gate                string
+	gate                map[string]string // checkout -> harness-gate built from it
 	scratch, scratchSHA string
 	rootState           map[string]string
 	admitted            map[guarded.Lane]twAdmitted
@@ -1091,7 +1091,7 @@ func (w *twWorld) runnerAgrees() error {
 	if len(refused) == 0 {
 		return fmt.Errorf("the DH-S-27 entry line admits step %s on HEAD: the guarded batch is lane evidence run outside this suite (not launched here); record it in docs/stories/harness-DSH-M4/evidence/DH-S-27.md and drop this entry check", w.batch.Step)
 	}
-	bin, err := w.gateBin(root)
+	bin, err := w.gateBin(head)
 	if err != nil {
 		return err
 	}
@@ -1202,19 +1202,25 @@ type twAdmitted struct {
 	code         int
 }
 
-// gateBin builds harness-gate once from the repository.
-func (w *twWorld) gateBin(root string) (string, error) {
-	if w.gate != "" {
-		return w.gate, nil
+// gateBin builds harness-gate once from the checkout it then runs on (the
+// clone of HEAD, or the scratch commit), never from the user's working tree:
+// the runner's code is the recorded commit's, as on the WSL lane, which builds
+// it from the archived scratch commit (twWSLAdmit). The binary is written
+// outside the checkout, so the build leaves it clean.
+func (w *twWorld) gateBin(checkout string) (string, error) {
+	if bin, ok := w.gate[checkout]; ok {
+		return bin, nil
 	}
 	bin := filepath.Join(twOuterT.TempDir(), "harness-gate"+filepath.Ext(os.Args[0]))
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = filepath.Join(root, "tools", "harness-gate")
+	build := exec.Command("go", "-C", filepath.Join(checkout, "tools", "harness-gate"), "build", "-o", bin, ".")
 	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
 	if b, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build harness-gate: %v\n%s", err, b)
+		return "", fmt.Errorf("go build harness-gate in %s: %v\n%s", checkout, err, b)
 	}
-	w.gate = bin
+	if w.gate == nil {
+		w.gate = map[string]string{}
+	}
+	w.gate[checkout] = bin
 	return bin, nil
 }
 
@@ -1415,17 +1421,13 @@ func twInputsEnv(lane guarded.Lane) string {
 // scratch commit, failID set as TW_BOUNDED_FAIL; for the real bodies the lane's
 // operator inputs file, when named, is exported into the run.
 func (w *twWorld) admit(lane guarded.Lane, failID string) (twAdmitted, error) {
-	root, err := twRepoRoot()
-	if err != nil {
-		return twAdmitted{}, err
-	}
 	limit, file := twAdmitLimit, ""
 	if !w.bounded {
 		limit, file = twRealLimit, os.Getenv(twInputsEnv(lane))
 	}
 	switch {
 	case lane == guarded.Windows && runtime.GOOS == "windows", lane == guarded.WSL && runtime.GOOS == "linux":
-		bin, err := w.gateBin(root)
+		bin, err := w.gateBin(w.scratch)
 		if err != nil {
 			return twAdmitted{}, err
 		}
