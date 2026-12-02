@@ -63,6 +63,8 @@ type Resolver struct {
 	OnModeChanging func(sandbox.ModeChange) error
 	// UnconfinedKinds are the helper kinds allowed to run unconfined.
 	UnconfinedKinds []string
+	// Ceilings bound what is issued per session, as the real resolver's do.
+	sandbox.Ceilings
 
 	mu      sync.Mutex
 	modes   map[session.ID]sandbox.Mode
@@ -72,7 +74,10 @@ type Resolver struct {
 	setting map[session.ID]chan struct{}
 }
 
-var _ sandbox.Resolver = (*Resolver)(nil)
+var (
+	_ sandbox.Resolver = (*Resolver)(nil)
+	_ sandbox.Capper   = (*Resolver)(nil)
+)
 
 // Resolve implements sandbox.Resolver.
 func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Policy, error) {
@@ -85,6 +90,9 @@ func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Po
 	} else if !m.Valid() {
 		return sandbox.Policy{}, herr.Newf(sandbox.CodeInvalidMode, "%q is not a mode", m)
 	}
+	if err := r.Check(req.Session, m); err != nil {
+		return sandbox.Policy{}, err
+	}
 	return r.issue(req.Session, m, req.Roots)
 }
 
@@ -96,8 +104,14 @@ func (r *Resolver) Escalate(ctx context.Context, req sandbox.EscalationRequest) 
 	if r.Approve == nil {
 		return sandbox.Policy{}, herr.New(sandbox.CodeEscalationRejected, "escalation was not approved")
 	}
+	if err := r.Check(req.Session, req.Mode); err != nil {
+		return sandbox.Policy{}, err
+	}
 	m, approved, err := r.Approve(req)
 	if err != nil {
+		return sandbox.Policy{}, err
+	}
+	if err := r.Check(req.Session, m); err != nil {
 		return sandbox.Policy{}, err
 	}
 	// Normalize once so the widening check and Issue see the same paths.
@@ -199,6 +213,9 @@ func (r *Resolver) SetMode(ctx context.Context, s session.ID, m sandbox.Mode) er
 	}
 	if !m.Valid() {
 		return herr.Newf(sandbox.CodeInvalidMode, "%q is not a mode", m)
+	}
+	if err := r.Check(s, m); err != nil {
+		return err
 	}
 	r.mu.Lock()
 	if r.setting == nil {

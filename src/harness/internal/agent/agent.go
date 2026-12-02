@@ -84,6 +84,9 @@ type CreateOptions struct {
 	Cwd string
 	// Parent is the agent that spawned this one, zero for a root agent.
 	Parent Ref
+	// Depth is a spawned agent's delegation depth, its creators above it,
+	// recorded in a created session's header; 0 for a root agent.
+	Depth int
 	// Model is the agent's initial model selection, a blank Route for none; it
 	// ranks below a recorded Select and the latest request header
 	// (ModelOptions.Initial).

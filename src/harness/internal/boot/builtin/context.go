@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
@@ -30,7 +31,8 @@ const ViewsName = "session.views"
 // session.title, ...) registers its own fold in it at mount. The registry seals
 // at its first fold, which a session's attach can reach before a preset child
 // mounts, so instructions.visible is registered here; context.instructions'
-// Ensure then finds it. session.core is not given the registry as its Folder
+// Ensure then finds it. The delegation ledger fold is registered here for the
+// same reason; subagent.manager's Ensure finds it. session.core is not given the registry as its Folder
 // yet, so a read rebuilds the fold from the log and no checkpoint is stored.
 var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.None) error {
 	reg := views.New()
@@ -38,6 +40,9 @@ var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.N
 		return err
 	}
 	if _, err := views.Ensure(reg, instructions.FoldView()); err != nil {
+		return err
+	}
+	if _, err := views.Ensure(reg, subagent.LedgerView()); err != nil {
 		return err
 	}
 	_, err := views.Key.Provide(ctx, reg)
