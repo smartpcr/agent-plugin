@@ -14,6 +14,7 @@ Feature: Back-end test sleeps and releases
     When the 18 vet runs execute from src/go, src/sdk and src/harness
     Then all 9 standard runs exit 0
     And no vettool run reports a QG-4 or QG-5 finding in a _test.go file under src/go/ or src/harness/internal/{boot,delegate,tools,session,storage,world,util}/
+    And no vettool run reports any finding in a file the stage changed, so the stage adds none outside the S3 slice
 
   Scenario: jobs/local tests on virtual time
     Given the converted internal/delegate/jobs/local tests running in clock.Run bubbles

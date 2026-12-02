@@ -391,6 +391,37 @@ func (s *besState) noS3Finding() error {
 	return nil
 }
 
+// The analyzers report on the lines of a file, so a finding the stage added is in
+// a file the stage changed. No vettool run may report any finding, of any
+// analyzer and in any slice, in those files.
+func (s *besState) noFindingInStageFiles() error {
+	_, files, err := besStage()
+	if err != nil {
+		return err
+	}
+	stage := map[string]bool{}
+	for _, f := range files {
+		stage[f] = true
+	}
+	var bad []string
+	for _, st := range s.gate.steps {
+		if !st.vettool {
+			continue
+		}
+		mod := strings.TrimPrefix(filepath.ToSlash(st.module), "./")
+		for _, f := range st.findings {
+			p := path.Clean(mod + "/" + f.file)
+			if stage[p] {
+				bad = append(bad, fmt.Sprintf("%s:%d (%s): %s", p, f.line, st.tags, f.msg))
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("the vettool runs report findings in files the stage changed:\n%s", strings.Join(bad, "\n"))
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------- jobs/local
 
 var besLocalFiles = []string{
@@ -613,8 +644,11 @@ func (s *besState) bootPasses() error {
 			return fmt.Errorf("%s: PASS %d, FAIL %d, SKIP %d; want PASS 1:\n%s", name, v["PASS"], v["FAIL"], v["SKIP"], besFailures(r.out))
 		}
 	}
-	if !regexp.MustCompile(`(?m)^ok\s+\S+/internal/boot\s`).MatchString(r.out) {
-		return fmt.Errorf("package internal/boot did not report ok:\n%s", besFailures(r.out))
+	// The boot packages the stage touched pass outright.
+	for _, p := range []string{"internal/boot", "internal/boot/builtin"} {
+		if !regexp.MustCompile(`(?m)^ok\s+\S+/` + regexp.QuoteMeta(p) + `\s`).MatchString(r.out) {
+			return fmt.Errorf("package %s did not report ok:\n%s", p, besFailures(r.out))
+		}
 	}
 	// A failure elsewhere in ./internal/boot/... must be in a test the stage did
 	// not touch; it is reported, never hidden.
@@ -949,6 +983,7 @@ func (s *besState) touchedRuns() error {
 		{"src/harness " + strings.Join(besRestPkgs, " "), besGoTest(besRestPkgs...)},
 		{"src/harness " + strings.Join(besLocalCount1, " "), besGoTest(besLocalCount1...)},
 		{"src/harness " + strings.Join(besIOPkgs, " "), besGoTest(besIOPkgs...)},
+		{"src/harness " + strings.Join(besBootPkgs, " "), besGoTest(besBootPkgs...)},
 	}
 	for _, r := range s.touched {
 		if r.res.err != nil {
@@ -971,11 +1006,47 @@ func (s *besState) touchedPass() error {
 		if strings.Contains(r.res.out, "WARNING: DATA RACE") {
 			return fmt.Errorf("%s: data race:\n%s", r.name, r.res.out)
 		}
-		if r.res.code != 0 || strings.Contains(r.res.out, "\nFAIL") || !strings.Contains(r.res.out, "ok ") {
+		// The ./internal/boot/... run also covers boot packages the stage did not
+		// touch; those are judged below by package, every other run as a whole.
+		if r.name != "src/harness "+strings.Join(besBootPkgs, " ") &&
+			(r.res.code != 0 || strings.Contains(r.res.out, "\nFAIL") || !strings.Contains(r.res.out, "ok ")) {
 			return fmt.Errorf("%s exited %d:\n%s", r.name, r.res.code, r.res.out)
 		}
 	}
+	// Every package the stage changed reports ok under -race, boot/builtin included.
+	pkgs, err := besTouchedImportPaths()
+	if err != nil {
+		return err
+	}
+	for _, p := range pkgs {
+		ok := regexp.MustCompile(`(?m)^ok\s+` + regexp.QuoteMeta(p) + `\s`)
+		fail := regexp.MustCompile(`(?m)^FAIL\s+` + regexp.QuoteMeta(p) + `\s`)
+		seen := false
+		for _, r := range s.touched {
+			if fail.MatchString(r.res.out) {
+				return fmt.Errorf("%s, a package the stage changed, fails in %s:\n%s", p, r.name, besFailures(r.res.out))
+			}
+			seen = seen || ok.MatchString(r.res.out)
+		}
+		if !seen {
+			return fmt.Errorf("%s, a package the stage changed, reports no ok in any -race run", p)
+		}
+	}
 	return nil
+}
+
+// besTouchedImportPaths answers the import path of the package of every file the
+// stage changed.
+func besTouchedImportPaths() ([]string, error) {
+	_, files, err := besStage()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		seen["github.com/smartpcr/agent-plugin/"+path.Dir(f)] = true
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
 }
 
 // ---------------------------------------------------------------- ledger
@@ -1277,6 +1348,7 @@ func InitializeScenario_test_wait_and_release_repair_back_end_test_sleeps_and_re
 	ctx.Step(`^the 18 vet runs execute from src/go, src/sdk and src/harness$`, s.eighteenVetRuns)
 	ctx.Step(`^all 9 standard runs exit 0$`, s.nineStandardRunsPass)
 	ctx.Step(`^no vettool run reports a QG-4 or QG-5 finding in a _test\.go file under src/go/ or src/harness/internal/\{boot,delegate,tools,session,storage,world,util\}/$`, s.noS3Finding)
+	ctx.Step(`^no vettool run reports any finding in a file the stage changed, so the stage adds none outside the S3 slice$`, s.noFindingInStageFiles)
 
 	ctx.Step(`^the converted internal/delegate/jobs/local tests running in clock\.Run bubbles$`, s.localInBubbles)
 	ctx.Step(`^go test -race -count=3 \./internal/delegate/jobs/local/ runs$`, s.localCount3Runs)
