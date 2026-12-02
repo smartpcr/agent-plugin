@@ -17,6 +17,7 @@ const (
 	TagDialog   = "k-dialog"
 	TagDock     = "k-dock"
 	TagMenu     = "k-menu"
+	TagPanes    = "k-panes"
 	TagTabs     = "k-tabs"
 	TagTip      = "k-tip"
 	TagCombobox = "k-combobox"
@@ -28,6 +29,7 @@ var modules = map[string]string{
 	TagDialog:   assets.KitDialog,
 	TagDock:     assets.KitDock,
 	TagMenu:     assets.KitMenu,
+	TagPanes:    assets.KitPanes,
 	TagTabs:     assets.KitTabs,
 	TagTip:      assets.KitTip,
 }
@@ -37,7 +39,7 @@ var modules = map[string]string{
 // fallback; drawn bare by the shell an island holds nothing.
 func Islands() []shell.Island {
 	out := make([]shell.Island, 0, len(modules))
-	for _, tag := range []string{TagCombobox, TagDialog, TagDock, TagMenu, TagTabs, TagTip} {
+	for _, tag := range []string{TagCombobox, TagDialog, TagDock, TagMenu, TagPanes, TagTabs, TagTip} {
 		out = append(out, shell.Island{Tag: tag, Module: shell.AssetModule(modules[tag]), Fallback: bare})
 	}
 	return out

@@ -4,6 +4,8 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -20,6 +22,34 @@ const (
 	FieldIndex = "index"
 	FieldRev   = "rev"
 )
+
+// ReadIntent is the intent a Panes form posted: its op, tab, revision and,
+// for a move, the pane and index. It refuses an op no form posts and a field
+// that is not a number.
+func ReadIntent(f url.Values) (Intent, error) {
+	in := Intent{Op: f.Get(FieldOp), Tab: Tab{ID: f.Get(FieldTab)}, Index: -1}
+	switch in.Op {
+	case Focus, Close, Move, SplitOp, Merge:
+	default:
+		return in, invalid("op %q", in.Op)
+	}
+	rev, err := strconv.ParseUint(f.Get(FieldRev), 10, 64)
+	if err != nil {
+		return in, invalid("rev %q", f.Get(FieldRev))
+	}
+	in.Rev = rev
+	for _, n := range []struct {
+		name string
+		to   *int
+	}{{FieldPane, &in.Pane}, {FieldIndex, &in.Index}} {
+		if v := f.Get(n.name); v != "" {
+			if *n.to, err = strconv.Atoi(v); err != nil {
+				return in, invalid("%s %q", n.name, v)
+			}
+		}
+	}
+	return in, nil
+}
 
 // Panes is the dock's markup (DH-D-UIKIT-6): per pane a dockstrip (a tab list,
 // a close button per tab and the pane's actions) and, after the strips, one

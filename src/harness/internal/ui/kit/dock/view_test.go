@@ -3,6 +3,8 @@ package dock_test
 import (
 	"bytes"
 	"errors"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -54,7 +56,7 @@ func TestPanesDrawStripsCellsAndPlainForms(t *testing.T) {
 	}{
 		{"split", panes(t, two, kit.Text{}), []string{
 			`<div class="dockstrip" data-pane="0">`, `<div class="dockstrip" data-pane="1">`,
-			`role="tablist"`, `id="dk-tab-b" form="dk-focus-0" name="tab" value="b" aria-controls="dk-cell-b" aria-selected="true"`,
+			`<k-panes class="k-panes" data-island id="dk"`, `role="tablist"`, `id="dk-tab-b" form="dk-focus-0" name="tab" value="b" aria-controls="dk-cell-b" aria-selected="true"`,
 			`id="dk-tab-a" form="dk-focus-0" name="tab" value="a" aria-controls="dk-cell-a" aria-selected="false"`,
 			`id="dk-cell-a" role="tabpanel" aria-labelledby="dk-tab-a" data-pane="0" hidden`,
 			`id="dk-cell-b" role="tabpanel" aria-labelledby="dk-tab-b" data-pane="0">`,
@@ -110,6 +112,26 @@ func TestPanesRefuseWhatTheyCannotDraw(t *testing.T) {
 		var w bytes.Buffer
 		if err := dock.View.Render(&w, ui.Req{Lang: "en"}, p); !errors.Is(err, kit.ErrInvalid) || w.Len() != 0 {
 			t.Errorf("%s: err %v, wrote %q", name, err, w.String())
+		}
+	}
+}
+
+// A posted form reads back as the intent its control asked for; an unknown op
+// or a field that is not a number is refused.
+func TestReadIntentReadsWhatTheFormsPost(t *testing.T) {
+	in, err := dock.ReadIntent(url.Values{"op": {"move"}, "tab": {"a"}, "rev": {"7"}, "pane": {"1"}, "index": {"-1"}, "_token": {"tok"}})
+	if err != nil || !reflect.DeepEqual(in, dock.Intent{Op: dock.Move, Tab: dock.Tab{ID: "a"}, Pane: 1, Index: -1, Rev: 7}) {
+		t.Fatalf("move: %+v %v", in, err)
+	}
+	if in, err := dock.ReadIntent(url.Values{"op": {"merge"}, "rev": {"3"}}); err != nil || in.Op != dock.Merge || in.Rev != 3 {
+		t.Fatalf("merge: %+v %v", in, err)
+	}
+	for _, f := range []url.Values{
+		{"op": {"open"}, "rev": {"1"}}, {"op": {"focus"}}, {"op": {"focus"}, "rev": {"-1"}},
+		{"op": {"move"}, "rev": {"1"}, "pane": {"x"}},
+	} {
+		if _, err := dock.ReadIntent(f); !errors.Is(err, dock.ErrInvalid) {
+			t.Errorf("%v: %v", f, err)
 		}
 	}
 }

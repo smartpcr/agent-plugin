@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
@@ -158,6 +160,28 @@ func TestACatalogueTitleSurvivesJSON(t *testing.T) {
 	l := apply(t, New(), Intent{Op: Open, Index: -1,
 		Tab: Tab{ID: "k", Kind: "keys", Address: "/ui/keymap", Title: kit.Msg(msg.KeyhelpTitle)}})
 	roundTrip(t, l)
+}
+
+// A title's message arguments keep their kind through JSON, so a numbered
+// title still reads "Item 1" after the layout is stored and read back.
+func TestATitleWithArgumentsSurvivesJSON(t *testing.T) {
+	l := apply(t, New(), Intent{Op: Open, Index: -1,
+		Tab: Tab{ID: "n", Kind: "file", Address: "/f/n", Title: kit.Msg(msg.GallerySampleItem, 1)}})
+	roundTrip(t, l)
+	b, _ := json.Marshal(l)
+	var back Layout
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := kit.Views.Text.HTML(ui.Req{Lang: "en"}, kit.Msg(msg.GallerySampleItem, 1))
+	got, err := kit.Views.Text.HTML(ui.Req{Lang: "en"}, back.Panes[0].Tabs[0].Title)
+	if err != nil || got.String() != want.String() || strings.Contains(got.String(), "%!") {
+		t.Fatalf("title after JSON: %q (%v), want %q", got.String(), err, want.String())
+	}
+	var bad Layout
+	if err := json.Unmarshal([]byte(`{"panes":[{"tabs":[{"id":"x","titleKey":"gallery.sample.item","titleArgs":[{"a":1}]}]}]}`), &bad); err == nil {
+		t.Fatal("an object title argument was read")
+	}
 }
 
 // A reorder inside the second pane of a split keeps the split, even when the

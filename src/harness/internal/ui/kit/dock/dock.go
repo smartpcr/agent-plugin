@@ -5,9 +5,11 @@
 package dock
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -389,12 +391,37 @@ func (t Tab) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON reads what MarshalJSON wrote.
 func (t *Tab) UnmarshalJSON(b []byte) error {
 	var w tabJSON
-	if err := json.Unmarshal(b, &w); err != nil {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if err := d.Decode(&w); err != nil {
 		return err
+	}
+	for i, a := range w.TitleArgs {
+		arg, err := titleArg(a)
+		if err != nil {
+			return fmt.Errorf("dock: tab %s: title argument %d: %w", w.ID, i, err)
+		}
+		w.TitleArgs[i] = arg
 	}
 	*t = Tab{ID: w.ID, Kind: w.Kind, Address: w.Address, Title: kit.Verbatim(w.Title)}
 	if w.TitleKey != "" {
 		t.Title = kit.Msg(w.TitleKey, w.TitleArgs...)
 	}
 	return nil
+}
+
+// titleArg gives back a title argument as the message formats it: a whole
+// number as an int (so %d still formats it), any other number as a float64,
+// and a string or bool as itself. Anything else is no message argument.
+func titleArg(a any) (any, error) {
+	switch v := a.(type) {
+	case json.Number:
+		if n, err := strconv.ParseInt(string(v), 10, 0); err == nil {
+			return int(n), nil
+		}
+		return v.Float64()
+	case string, bool:
+		return v, nil
+	}
+	return nil, invalid("%T is not a message argument", a)
 }

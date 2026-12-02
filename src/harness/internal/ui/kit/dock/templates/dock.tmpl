@@ -1,7 +1,8 @@
 {{- /* The dock's two panes of tabs (DH-D-UIKIT-6). Every control is a submit
-button of a hidden intent form of its pane, so each intent is a plain POST. */ -}}
+button of a hidden intent form of its pane, so each intent is a plain POST; the
+k-panes island posts it itself and applies the answer to the cells it has. */ -}}
 
-{{define "kit/panes"}}{{check .}}<div class="k-panes" id="{{.ID}}" role="region" aria-label="{{template "kit/text" .Label}}" data-arrangement="{{.Layout.Arrangement}}" data-rev="{{.Layout.Rev}}"{{if .Split}} data-ratio="{{.Layout.Ratio}}"{{end}}>
+{{define "kit/panes"}}{{check .}}<k-panes class="k-panes" data-island id="{{.ID}}" role="region" aria-label="{{template "kit/text" .Label}}" data-arrangement="{{.Layout.Arrangement}}" data-rev="{{.Layout.Rev}}"{{if .Split}} data-ratio="{{.Layout.Ratio}}"{{end}}>
 {{- range $pv := .Used}}<div class="dockstrip" data-pane="{{$pv.Index}}">
 {{- range $op := $.Ops}}<form id="{{$.FormID $op $pv.Index}}" method="post" action="{{$.Intent.Path}}" data-route="{{$.Intent.Route}}" hidden><input type="hidden" name="_token" value="{{$.Intent.Token}}"><input type="hidden" name="op" value="{{$op}}"><input type="hidden" name="rev" value="{{$.Layout.Rev}}">
 {{- if eq $op "move"}}<input type="hidden" name="pane" value="{{$.Other $pv.Index}}"><input type="hidden" name="index" value="-1">{{end}}</form>{{end -}}
@@ -15,4 +16,4 @@ button of a hidden intent form of its pane, so each intent is a plain POST. */ -
 {{- else}}<button type="button" id="{{$.ID}}-part-{{$pv.Index}}" class="k-button" data-variant="ghost" data-size="sm" aria-disabled="true" aria-describedby="{{$.WhyID}}">{{template "kit/text" $.SplitText}}</button><span class="k-reason" id="{{$.WhyID}}">{{template "kit/text" $.SplitReason}}</span>{{end -}}
 </div></div>{{end}}
 {{- range .AllCells}}<div class="dockcell" id="{{$.CellID .ID}}" role="tabpanel" aria-labelledby="{{$.TabID .ID}}" data-pane="{{.Pane}}"{{if not .Shown}} hidden{{end}}>{{$.Body .ID}}</div>{{end -}}
-</div>{{end}}
+</k-panes>{{end}}

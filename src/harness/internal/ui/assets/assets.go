@@ -90,6 +90,9 @@ const (
 	// KitDock is the frame's island (DH-D-UIKIT-5): ui/dock's stored widths and
 	// the modal navigation drawer.
 	KitDock = "kit/dock.js"
+	// KitPanes is the dock's two panes of tabs (DH-D-UIKIT-6): it posts a
+	// layout intent and applies the answer to the cells it already has.
+	KitPanes = "kit/panes.js"
 	// Upload is the <dsh-upload> island (DH-D-UICORE-8): pick, drop and paste
 	// posted through session.upload, one file at a time.
 	Upload = "upload.js"
@@ -99,7 +102,7 @@ const (
 var Sprites = []string{Glyphs, Artwork}
 
 // KitModules are the kit's widget island modules.
-var KitModules = []string{KitCombobox, KitDialog, KitDock, KitMenu, KitTabs, KitTip}
+var KitModules = []string{KitCombobox, KitDialog, KitDock, KitMenu, KitPanes, KitTabs, KitTip}
 
 // KitModuleLimit is the most bytes a kit island module may hold (DH-D-UIKIT-4).
 const KitModuleLimit = 4096
@@ -126,10 +129,11 @@ var manifest = []Row{
 	{Path: KitDialog, Hash: "7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429", Bytes: 2019, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitDock, Hash: "9dfa120bf6d2704d963ca6215568963b7de372c6e7882e7c7b97d0d4dc8b5817", Bytes: 4084, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitMenu, Hash: "d53c2f882073f0565eed1981d08b97ae2d6be626bfe388684007d91c8b99d449", Bytes: 3175, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: KitPanes, Hash: "3ba15671b382ad481cde3d93f998552ce64689d7588e252e305500639e372ad1", Bytes: 3817, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTabs, Hash: "8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73", Bytes: 1929, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "a5e32e2696de7ac9ac3516b6ab915496878a0f3af3d25715ce5935e6abb7eb6f", Bytes: 16377, Source: "dsh", Version: "5", Licence: "MIT"},
-	{Path: Style, Hash: "caba192755badac577fbcb995b1651fdb081f0acc03e973ce23ef0a7cd407cb2", Bytes: 16593, Source: "dsh", Version: "2", Licence: "MIT"},
+	{Path: Style, Hash: "aea21503758452777a386fae3592a7db34e7ab86f17e1d9ea370a04308ca12f6", Bytes: 17822, Source: "dsh", Version: "2", Licence: "MIT"},
 	{Path: Upload, Hash: "0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0", Bytes: 5364, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
