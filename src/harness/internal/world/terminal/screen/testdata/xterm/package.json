@@ -1,0 +1,8 @@
+{
+  "name": "dsh-xterm-corpus",
+  "private": true,
+  "description": "DH-T-XTERM-9 reference grids: xterm.js pinned at the version DH-ADR-EXEC-5 names",
+  "dependencies": {
+    "@xterm/headless": "6.0.0"
+  }
+}

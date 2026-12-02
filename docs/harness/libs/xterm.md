@@ -275,7 +275,10 @@ panic is logged with the offending chunk's sequence number, not its content.
 
 All tests are local and need no terminal device: they feed recorded byte sequences to
 the adapter. `DH-T-XTERM-4` and `DH-T-XTERM-9` additionally need xterm.js, run in the
-browser test harness the UI specification chooses. Nothing has been run.
+browser test harness the UI specification chooses. `DH-T-XTERM-9` has been run: its
+xterm.js 6.0.0 grids are generated once by `screen/testdata/xterm/gen.mjs` and committed,
+so the Go test needs no browser; it passes on `go-headless-term` (execution.md
+DH-ADR-EXEC-5, gate result).
 
 | Test ID | Kind | Proves | How |
 |---|---|---|---|

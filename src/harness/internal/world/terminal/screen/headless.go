@@ -4,9 +4,12 @@ import (
 	"errors"
 	"image/color"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	ansicode "github.com/danielgatis/go-ansicode"
 	ht "github.com/danielgatis/go-headless-term"
+	"golang.org/x/text/unicode/norm"
 )
 
 // headless adapts go-headless-term to Screen. This is the only file that imports an
@@ -41,6 +44,42 @@ func New(o Options) Screen {
 	s.pen = ht.New(ht.WithSize(1, 1))
 	swap := ansicode.TerminalModeSwapScreenAndSetRestoreCursor
 	mw := &ht.Middleware{
+		Input: func(r rune, next func(rune)) {
+			if !s.combine(r) {
+				next(r)
+			}
+		},
+		// An erase that starts at a row's first column ends the line above there, as
+		// xterm.js does; line editors redraw a wrapped command line so (DH-T-XTERM-9).
+		ClearLine: func(m ansicode.LineClearMode, next func(ansicode.LineClearMode)) {
+			row, col := s.term.CursorPos()
+			next(m)
+			if m == ansicode.LineClearModeAll || m == ansicode.LineClearModeRight && col == 0 {
+				s.unwrap(row)
+			}
+		},
+		ClearScreen: func(m ansicode.ClearMode, next func(ansicode.ClearMode)) {
+			row, col := s.term.CursorPos()
+			next(m)
+			from, to := 0, -1
+			switch m {
+			case ansicode.ClearModeBelow:
+				from, to = row+1, s.term.Rows()-1
+				if col == 0 {
+					from = row
+				}
+			case ansicode.ClearModeAbove:
+				to = row
+				if col+1 >= s.term.Cols() {
+					to = row + 1
+				}
+			case ansicode.ClearModeAll:
+				to = s.term.Rows() - 1
+			}
+			for r := from; r <= to; r++ {
+				s.unwrap(r)
+			}
+		},
 		SetMode: func(m ansicode.TerminalMode, next func(ansicode.TerminalMode)) {
 			if m == swap && !s.term.IsAlternateScreen() {
 				s.primary = s.gridRows()
@@ -77,6 +116,35 @@ func New(o Options) Screen {
 	s.term = ht.New(ht.WithSize(o.Rows, o.Cols), ht.WithScrollback(s.hist),
 		ht.WithPTYWriter(&s.replies), ht.WithMiddleware(mw))
 	return s
+}
+
+// unwrap makes row start a line of its own; the module flags the row above.
+func (s *headless) unwrap(row int) {
+	if row > 0 && row < s.term.Rows() {
+		s.term.SetWrapped(row-1, false)
+	}
+}
+
+// combine joins a combining mark to the character before the cursor, which the
+// module would drop: a cell holds one rune, so the pair is kept in its composed
+// (NFC) form, canonically equal to what xterm.js shows. A mark with no composed
+// form, or with nothing before it, is dropped as before.
+func (s *headless) combine(r rune) bool {
+	if !unicode.In(r, unicode.Mn, unicode.Me) {
+		return false
+	}
+	row, col := s.term.CursorPos()
+	c := s.term.Cell(row, col-1)
+	if c != nil && c.Flags&ht.CellFlagWideCharSpacer != 0 {
+		c = s.term.Cell(row, col-2)
+	}
+	if c == nil || c.Char == 0 {
+		return true
+	}
+	if comp := norm.NFC.String(string(c.Char) + string(r)); utf8.RuneCountInString(comp) == 1 {
+		c.Char, _ = utf8.DecodeRuneInString(comp)
+	}
+	return true
 }
 
 // save records the save slot as the module is about to fill it.

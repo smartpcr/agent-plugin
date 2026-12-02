@@ -105,6 +105,11 @@ require (
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.
 	golang.org/x/sys v0.50.0
+	// Unicode composition for the screen adapter, which joins a combining mark to the
+	// character before it as go-headless-term keeps one rune per cell (DH-T-XTERM-9);
+	// imported only by internal/world/terminal/screen; BSD-3-Clause, already in the
+	// module graph (RM-10).
+	golang.org/x/text v0.44.0
 	// The session store's engine, imported only by internal/session/store/sqlite
 	// (DH-D-STORE-2): chosen by docs/harness/libs/sqlite.md DH-ADR-SQLITE-1 as pure
 	// Go, so the harness stays a single static binary with no cgo and no system
