@@ -127,6 +127,9 @@ type Engine struct {
 	mu   sync.Mutex
 	runs map[workflow.RunID]*run
 	shut bool
+	// admitting counts the starts admitted before Close set shut and not yet
+	// registered, so Close cannot miss a run that is about to start.
+	admitting sync.WaitGroup
 }
 
 var _ workflow.Service = (*Engine)(nil)
@@ -228,7 +231,9 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 		e.mu.Unlock()
 		return nil, workflow.Errorf(workflow.CodeUnavailable, "the engine is unloading")
 	}
+	e.admitting.Add(1)
 	e.mu.Unlock()
+	defer e.admitting.Done()
 
 	id := newID()
 	dir := filepath.Join(e.opt.RunRoot, string(id))
@@ -250,7 +255,7 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	limits := workflow.Limits{MaxAgents: maxAgents, MaxConcurrent: e.cfg.MaxConcurrentAgents, BudgetMs: budget.Milliseconds()}
 	d, err := workflow.RunStartType.Draft(workflow.RunStart{RunID: id, HostingCall: req.Hosting, Meta: req.Meta,
 		Interpreter: in.Name, ScriptSHA256: hex.EncodeToString(sum[:]), ScriptOrigin: req.Script.Origin,
-		Dir: req.Dir, Limits: limits})
+		Dir: req.Dir, Limits: limits, Sandbox: sandboxOf(req)})
 	if err == nil {
 		if _, err = req.Log.Append(ctx, d); err == nil {
 			_, err = req.Log.Flush(ctx)
@@ -273,8 +278,8 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	e.mu.Lock()
 	e.runs[id] = r
 	e.mu.Unlock()
-	tree, err := e.opt.Supervisor.Launch(Launch{Run: id, Argv: append(slices.Clone(in.Argv), script), Dir: req.Dir,
-		Env: env, MaxStdout: e.cfg.MaxStdoutBytes, Narrate: r.narrate})
+	tree, err := e.opt.Supervisor.Launch(ctx, Launch{Run: id, Argv: append(slices.Clone(in.Argv), script), Dir: req.Dir,
+		Env: env, Policy: req.Policy, MaxStdout: e.cfg.MaxStdoutBytes, Narrate: r.narrate})
 	if err != nil {
 		r.settle(workflow.StopFailed, workflow.CodeStartFailed, err, workflow.Cleanup{State: workflow.CleanupComplete})
 		return r, nil
@@ -333,11 +338,21 @@ func (e *Engine) Cancel(_ context.Context, by agent.Ref, id workflow.RunID, caus
 // ErrUnload is the cause of the runs the engine stops when it unloads.
 var ErrUnload = errors.New("the workflow engine is unloading")
 
-// Close refuses new runs, cancels every held run and waits until each settled
-// or ctx ends.
+// Close refuses new runs, waits for the starts admitted before it to register
+// their runs (so none launches after the snapshot), cancels every held run and
+// waits until each settled or ctx ends.
 func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Lock()
 	e.shut = true
+	e.mu.Unlock()
+	admitted := make(chan struct{})
+	go func() { e.admitting.Wait(); close(admitted) }()
+	select {
+	case <-admitted:
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	e.mu.Lock()
 	rs := make([]*run, 0, len(e.runs))
 	for _, r := range e.runs {
 		rs = append(rs, r)
@@ -354,6 +369,16 @@ func (e *Engine) Close(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// sandboxOf is what run-start says of the sandbox: the policy's mode; the
+// confirmed backend and enforcement are known only once the script started
+// and go to run-end.
+func sandboxOf(req workflow.Request) workflow.Sandbox {
+	if req.Policy.IsZero() {
+		return workflow.Sandbox{}
+	}
+	return workflow.Sandbox{Mode: string(req.Policy.Mode())}
 }
 
 func (e *Engine) drop(id workflow.RunID) {

@@ -73,10 +73,12 @@ type RunEnd struct {
 	AgentsStarted int            `json:"agentsStarted"`
 	Members       map[string]int `json:"members,omitempty"`
 	Cleanup       Cleanup        `json:"cleanup"`
-	ResultBytes   int64          `json:"resultBytes"`
-	Truncated     bool           `json:"truncated,omitempty"`
-	Spill         string         `json:"spill,omitempty"`
-	Usage         Usage          `json:"usage,omitzero"`
+	// Sandbox is the confinement the start was confirmed under.
+	Sandbox     Sandbox `json:"sandbox,omitzero"`
+	ResultBytes int64   `json:"resultBytes"`
+	Truncated   bool    `json:"truncated,omitempty"`
+	Spill       string  `json:"spill,omitempty"`
+	Usage       Usage   `json:"usage,omitzero"`
 }
 
 var stops = []StopReason{StopCompleted, StopFailed, StopCancelled, StopTimeout, StopInterrupted}
@@ -216,6 +218,9 @@ func ApplyRuns(s Runs, ev event.Event) (Runs, bool) {
 		}
 		return s.edit(p.RunID, func(r *Row) {
 			r.State, r.Stop, r.Code, r.Cleanup = StateSettled, p.Stop, p.Code, p.Cleanup
+			if p.Sandbox != (Sandbox{}) {
+				r.Sandbox = p.Sandbox
+			}
 		})
 	}
 	return s, false

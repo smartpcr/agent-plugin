@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"context"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Clock is the engine's time: the budget timer and the ladder's waits. Tests
@@ -26,6 +28,8 @@ type Launch struct {
 	// Env is the whole environment: the scrubbed base, the script environment
 	// and the three workflow variables.
 	Env []string
+	// Policy is the hosting session's sandbox policy the plan is made under.
+	Policy sandbox.Policy
 	// MaxStdout bounds the collected standard output.
 	MaxStdout int
 	// Narrate receives standard error line by line.
@@ -35,7 +39,7 @@ type Launch struct {
 // Supervisor starts a run's process tree. The production one goes through
 // world/subprocess under the session's launch plan; tests pass a fake.
 type Supervisor interface {
-	Launch(l Launch) (Tree, error)
+	Launch(ctx context.Context, l Launch) (Tree, error)
 }
 
 // Tree is one started script and every process it started. The engine owns
@@ -57,4 +61,9 @@ type Tree interface {
 	// Stdout is the collected standard output, its full size and whether it
 	// was cut at Launch.MaxStdout.
 	Stdout() (data []byte, total int64, truncated bool)
+	// Sandbox is the confinement the start was confirmed under.
+	Sandbox() workflow.Sandbox
+	// Close releases what the supervisor holds for the tree; the engine calls it
+	// once, after the stop ladder.
+	Close()
 }

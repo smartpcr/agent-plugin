@@ -119,17 +119,27 @@ func (f *fakeTree) Kill() error {
 	return nil
 }
 func (f *fakeTree) Survivors() []string { return []string{"pid 4242"} }
+func (f *fakeTree) Sandbox() workflow.Sandbox {
+	return workflow.Sandbox{Mode: "workspace-write", Backend: "fake", Enforcement: "full"}
+}
+func (f *fakeTree) Close() { f.rec.add("close") }
 func (f *fakeTree) Stdout() ([]byte, int64, bool) {
 	return []byte(f.stdout), int64(len(f.stdout)), false
 }
 
 type fakeSup struct {
-	tree *fakeTree
-	err  error
-	n    int
+	// entered and release, when set, hold Launch until the test lets it go.
+	entered, release chan struct{}
+	tree             *fakeTree
+	err              error
+	n                int
 }
 
-func (s *fakeSup) Launch(l engine.Launch) (engine.Tree, error) {
+func (s *fakeSup) Launch(_ context.Context, l engine.Launch) (engine.Tree, error) {
+	if s.entered != nil {
+		close(s.entered)
+		<-s.release
+	}
 	s.n++
 	if s.err != nil {
 		return nil, s.err
@@ -140,14 +150,18 @@ func (s *fakeSup) Launch(l engine.Launch) (engine.Tree, error) {
 
 // fakeLog is a session that stamps what it is given.
 type fakeLog struct {
-	mu        sync.Mutex
-	evs       []event.Event
-	failFlush bool
+	mu         sync.Mutex
+	evs        []event.Event
+	failFlush  bool
+	failAppend bool
 }
 
 func (l *fakeLog) Append(_ context.Context, d event.Draft) (event.Receipt, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failAppend {
+		return event.Receipt{}, errors.New("log closed")
+	}
 	seq := event.Seq(len(l.evs) + 1)
 	r, err := d.Stamp(seq, int64(seq))
 	if err != nil {
@@ -269,8 +283,8 @@ func TestStopLadderOrder(t *testing.T) {
 	}
 	r.clk.Advance(time.Millisecond)
 	res := settled(t, run)
-	if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "interrupt", "kill"}) {
-		t.Fatalf("ladder %v, want [revoke interrupt kill]", got)
+	if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "interrupt", "kill", "close"}) {
+		t.Fatalf("ladder %v, want [revoke interrupt kill close]", got)
 	}
 	if res.Stop != workflow.StopCancelled || res.Code != workflow.CodeCancelled || res.Cause != "operator stop" {
 		t.Fatalf("result %+v, want cancelled by operator stop", res)
@@ -304,8 +318,8 @@ func TestExitEndsRunAndRevokes(t *testing.T) {
 			t.Fatalf("exit %d: result %+v", tc.exit, res)
 		}
 		// The token dies with the run even when the script ended by itself (INV-11).
-		if got := r.rec.get(); !slices.Equal(got, []string{"revoke"}) {
-			t.Fatalf("exit %d: ladder %v, want only the revoke", tc.exit, got)
+		if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "close"}) {
+			t.Fatalf("exit %d: ladder %v, want only the revoke and the release", tc.exit, got)
 		}
 	}
 }
@@ -325,7 +339,7 @@ func TestBudgetEndsRunTimeout(t *testing.T) {
 	if res.Stop != workflow.StopTimeout || res.Code != workflow.CodeTimeout || res.ExitCode != -1 {
 		t.Fatalf("result %+v", res)
 	}
-	if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "interrupt"}) {
+	if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "interrupt", "close"}) {
 		t.Fatalf("ladder %v: a tree gone at the interrupt is not killed", got)
 	}
 }
@@ -507,5 +521,69 @@ func TestEventsFoldToSettledRow(t *testing.T) {
 	}
 	if len(s.Open()) != 0 {
 		t.Fatal("a settled run is open in the fold")
+	}
+}
+
+// TestRunEndRecordFailureIsReported: a run whose run-end cannot be made
+// durable says so in its result instead of reporting a clean settlement.
+func TestRunEndRecordFailureIsReported(t *testing.T) {
+	for name, fail := range map[string]func(*fakeLog){
+		"append": func(l *fakeLog) { l.mu.Lock(); l.failAppend = true; l.mu.Unlock() },
+		"flush":  func(l *fakeLog) { l.mu.Lock(); l.failFlush = true; l.mu.Unlock() },
+	} {
+		r := newRig(t)
+		run, err := r.e.Start(context.Background(), r.req())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fail(r.log)
+		r.tree.exit(0)
+		res := settled(t, run)
+		if !strings.Contains(res.RecordError, "workflow/run-end "+name) {
+			t.Fatalf("%s: record error %q", name, res.RecordError)
+		}
+		if res.Stop != workflow.StopCompleted {
+			t.Fatalf("%s: the stop reason changed: %+v", name, res)
+		}
+	}
+}
+
+// TestCloseWaitsForAdmittedStart: a Start admitted before Close is either
+// refused or registered and stopped by Close; it never outlives the engine.
+func TestCloseWaitsForAdmittedStart(t *testing.T) {
+	r := newRig(t)
+	r.tree.exitOnInterrupt = true
+	r.sup.entered, r.sup.release = make(chan struct{}), make(chan struct{})
+	started := make(chan workflow.Run, 1)
+	go func() {
+		run, err := r.e.Start(context.Background(), r.req())
+		if err != nil {
+			t.Error(err)
+		}
+		started <- run
+	}()
+	<-r.sup.entered
+	closed := make(chan error, 1)
+	go func() { closed <- r.e.Close(context.Background()) }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned %v while an admitted start was launching", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := r.e.Start(context.Background(), r.req()); code(err) != workflow.CodeUnavailable {
+		t.Fatalf("a start after Close: %v", err)
+	}
+	close(r.sup.release)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	run := <-started
+	select {
+	case <-run.Done():
+	default:
+		t.Fatal("Close returned before the admitted run settled")
+	}
+	if res := run.Result(); res.Stop != workflow.StopCancelled || res.Cause != engine.ErrUnload.Error() {
+		t.Fatalf("result %+v", res)
 	}
 }

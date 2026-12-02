@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -165,9 +166,16 @@ func (r *run) ladder() workflow.Cleanup {
 	return workflow.Cleanup{State: workflow.CleanupComplete}
 }
 
-// settle removes the run directory, appends workflow/run-end and closes Done.
+// settle releases the tree, removes the run directory, appends
+// workflow/run-end and closes Done.
 func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, cleanup workflow.Cleanup) {
 	r.revoke()
+	r.mu.Lock()
+	tree := r.tree
+	r.mu.Unlock()
+	if tree != nil {
+		tree.Close()
+	}
 	if err := os.RemoveAll(r.dir); err != nil && cleanup.State == workflow.CleanupComplete {
 		cleanup = workflow.Cleanup{State: workflow.CleanupIncomplete, Survivors: []string{"run directory: " + err.Error()}}
 	}
@@ -181,6 +189,7 @@ func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, 
 			res.ExitCode = r.tree.ExitCode()
 		}
 		res.Stdout, res.Total, res.Truncated = r.tree.Stdout()
+		res.Sandbox = r.tree.Sandbox()
 	}
 	res.StderrTail = slices.Clone(r.ring[max(0, len(r.ring)-stderrTail):])
 	res.Members = slices.Clone(r.info.Members)
@@ -195,13 +204,10 @@ func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, 
 		counts[m.Outcome]++
 	}
 	end := workflow.RunEnd{RunID: r.info.ID, Stop: stop, Code: code, Cause: res.Cause, ExitCode: res.ExitCode,
-		AgentsStarted: res.AgentsStarted, Members: counts, Cleanup: cleanup, ResultBytes: res.Total, Truncated: res.Truncated}
-	if d, err := workflow.RunEndType.Draft(end); err == nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.e.cfg.SettleTimeout)
-		if _, err := r.req.Log.Append(ctx, d); err == nil {
-			_, _ = r.req.Log.Flush(ctx)
-		}
-		cancel()
+		AgentsStarted: res.AgentsStarted, Members: counts, Cleanup: cleanup, Sandbox: res.Sandbox,
+		ResultBytes: res.Total, Truncated: res.Truncated}
+	if err := r.record(end); err != nil {
+		res.RecordError = err.Error()
 	}
 	r.mu.Lock()
 	r.result = res
@@ -209,4 +215,22 @@ func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, 
 	r.mu.Unlock()
 	r.e.drop(r.info.ID)
 	close(r.done)
+}
+
+// record appends and flushes run-end, bounded by the settle timeout and
+// detached from the hosting call, whose context may already have ended.
+func (r *run) record(end workflow.RunEnd) error {
+	d, err := workflow.RunEndType.Draft(end)
+	if err != nil {
+		return fmt.Errorf("workflow/run-end: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.e.cfg.SettleTimeout)
+	defer cancel()
+	if _, err := r.req.Log.Append(ctx, d); err != nil {
+		return fmt.Errorf("workflow/run-end append: %w", err)
+	}
+	if _, err := r.req.Log.Flush(ctx); err != nil {
+		return fmt.Errorf("workflow/run-end flush: %w", err)
+	}
+	return nil
 }

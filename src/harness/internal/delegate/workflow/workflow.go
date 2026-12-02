@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Name is the engine component's catalogue name.
@@ -167,6 +168,9 @@ type Request struct {
 	Dir string
 	// Env is the scrubbed base environment of the script.
 	Env []string
+	// Policy is the hosting session's sandbox policy, the endpoint directory
+	// admitted; the script's launch plan is made under it.
+	Policy sandbox.Policy
 	// ScriptEnv is the hosting call's script environment (DSH_TOOL_ENDPOINT and
 	// DSH_TOOL_TOKEN), from tools.Run.ScriptEnv.
 	ScriptEnv []string
@@ -239,6 +243,13 @@ type Result struct {
 	AgentsStarted int
 	Members       []Member
 	Cleanup       Cleanup
+	// Sandbox is the confinement the script ran under; zero when it never
+	// started.
+	Sandbox Sandbox
+	// RecordError is why workflow/run-end could not be made durable; "" when
+	// it was. A run whose end is not recorded stays open in the log until the
+	// resume closer ends it interrupted.
+	RecordError string
 }
 
 // Run is a caller's access to one run; the engine owns it.
