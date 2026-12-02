@@ -89,6 +89,30 @@ type Options struct {
 	// Exempt are the operator's exempted ranges (web.fetch.http
 	// allowDestinations): no Ask for them.
 	Exempt []netip.Prefix
+	// FetchApproval is when web_fetch asks: ApprovalPrivate ("" too) asks for
+	// loopback and private destinations, ApprovalAlways for every fetch.
+	FetchApproval string
+}
+
+// The fetchApproval settings; "never" is not offered.
+const (
+	ApprovalPrivate = "private"
+	ApprovalAlways  = "always"
+)
+
+// Config is tool.web's configuration (UP-CFG-dsh-tool-web).
+type Config struct {
+	// FetchApproval is ApprovalPrivate (the default) or ApprovalAlways.
+	FetchApproval string `json:"fetchApproval,omitempty"`
+}
+
+// Validate refuses a fetchApproval other than private or always.
+func (c Config) Validate() error {
+	switch c.FetchApproval {
+	case "", ApprovalPrivate, ApprovalAlways:
+		return nil
+	}
+	return fmt.Errorf("tool.web: fetchApproval %q is not %q or %q", c.FetchApproval, ApprovalPrivate, ApprovalAlways)
 }
 
 // New is the tool set over svc; files keeps fetched PDFs and may be nil, in

@@ -50,7 +50,8 @@ func SandboxNetwork(r sandbox.Resolver) func(context.Context, session.ID) (bool,
 // private one, unless the operator exempted it, is an Ask with no subject, so no
 // session grant answers it and it is asked every time. The addresses the Ask
 // named are handed to the approved call's body, which may reach those and no
-// other of their class. Public addresses are allowed.
+// other of their class. Public addresses are allowed, unless FetchApproval is
+// ApprovalAlways: then every fetch the destination check passes is an Ask.
 func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 	if c.Name() != FetchName {
 		return tools.Allow()
@@ -77,8 +78,13 @@ func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 	if err != nil {
 		return tools.Deny(tools.Code(guard.ReasonInvalidURL), err.Error())
 	}
+	always := s.opts.FetchApproval == ApprovalAlways
 	addrs, err := guard.Addrs(ctx, s.opts.Resolver, u)
 	if err != nil {
+		if always {
+			s.record(key, approval{url: in.URL, at: time.Now()})
+			return tools.Ask(fmt.Sprintf("web_fetch to %s (fetchApproval: always)", u.Host), "Fetch "+u.Redacted())
+		}
 		// The body resolves again; an answer it gets that is not public and
 		// was not approved here is refused at connection.
 		return tools.Allow()
@@ -94,10 +100,13 @@ func (s *Set) Policy(ctx context.Context, c tools.Call) tools.Decision {
 			ask = append(ask, a)
 		}
 	}
-	if len(ask) == 0 {
+	if len(ask) == 0 && !always {
 		return tools.Allow()
 	}
 	s.record(key, approval{url: in.URL, addrs: ask, at: time.Now()})
+	if len(ask) == 0 {
+		return tools.Ask(fmt.Sprintf("web_fetch to %s (fetchApproval: always)", u.Host), "Fetch "+u.Redacted())
+	}
 	return tools.Ask(fmt.Sprintf("web_fetch to %s reaches a loopback or private address (%s)", u.Host, ask[0]),
 		"Fetch "+u.Redacted())
 }

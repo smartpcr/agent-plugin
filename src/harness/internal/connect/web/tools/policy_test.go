@@ -209,3 +209,46 @@ func TestWebFetchRefusedCandidateNeverApproves(t *testing.T) {
 		t.Fatalf("asks %d, approved per fetch %v; want one body run carrying no approved address", a.asks.Load(), f.approved)
 	}
 }
+
+// fetchApproval: always asks before every fetch: an approved public fetch is
+// sent, a refused one sends nothing, a private destination still carries its
+// approved address, and metadata is refused before anyone is asked.
+func TestWebFetchApprovalAlways(t *testing.T) {
+	rec := egresstest.New(t)
+	rec.Host("public.test", "93.184.216.34")
+	rec.Host("private.test", "10.0.0.7")
+	rec.Host("meta.test", "169.254.169.254")
+	f := &approvedSeen{}
+	reg := web.New(web.Config{})
+	if _, err := reg.RegisterFetch(f); err != nil {
+		t.Fatal(err)
+	}
+	a := &approver{outcome: human.OutcomeDenied}
+	ts := pipelineWith(t, webtools.NewWith(reg, webtools.Options{Resolver: rec.Resolver(), FetchApproval: webtools.ApprovalAlways}),
+		core.Config{Approval: approval.New(approval.Config{Registry: a})})
+
+	if _, res := step(t, ts, "", webtools.FetchName, `{"url":"https://public.test/a"}`); !res.IsError || a.asks.Load() != 1 || len(f.approved) != 0 {
+		t.Fatalf("refused public fetch: %+v, asks %d, sent %d; want one Ask and nothing sent", res, a.asks.Load(), len(f.approved))
+	}
+	a.outcome = human.OutcomeAllowedOnce
+	if _, res := step(t, ts, "", webtools.FetchName, `{"url":"https://public.test/a"}`); res.IsError || a.asks.Load() != 2 || len(f.approved) != 1 || len(f.approved[0]) != 0 {
+		t.Fatalf("approved public fetch: %+v, asks %d, approved %v; want a second Ask and one send with no approved address", res, a.asks.Load(), f.approved)
+	}
+	if _, res := step(t, ts, "", webtools.FetchName, `{"url":"http://private.test/a"}`); res.IsError || a.asks.Load() != 3 ||
+		len(f.approved) != 2 || !slices.Equal(f.approved[1], []netip.Addr{netip.MustParseAddr("10.0.0.7")}) {
+		t.Fatalf("approved private fetch: %+v, asks %d, approved %v; want an Ask and 10.0.0.7 approved", res, a.asks.Load(), f.approved)
+	}
+	_, res := step(t, ts, "", webtools.FetchName, `{"url":"http://meta.test/latest"}`)
+	if !res.IsError || !strings.Contains(string(res.Code)+res.Text, "web/forbidden-address") || a.asks.Load() != 3 || len(f.approved) != 2 {
+		t.Fatalf("metadata: %+v, asks %d; want web/forbidden-address with no Ask and nothing sent", res, a.asks.Load())
+	}
+}
+
+// tool.web's configuration offers private and always, and refuses never.
+func TestConfigFetchApproval(t *testing.T) {
+	for v, ok := range map[string]bool{"": true, "private": true, "always": true, "never": false, "Always": false} {
+		if err := (webtools.Config{FetchApproval: v}).Validate(); (err == nil) != ok {
+			t.Errorf("fetchApproval %q: err %v, want ok %v", v, err, ok)
+		}
+	}
+}

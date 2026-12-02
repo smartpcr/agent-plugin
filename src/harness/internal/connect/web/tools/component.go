@@ -22,8 +22,12 @@ const Name = "tool.web"
 // in the tool registry with web_fetch's policy listener (Policy). The sandbox
 // resolver and the attachment store are looked up at each call: with no
 // resolver mounted a fetch is refused web/network-denied (fail closed), and with
-// no store a fetched PDF is refused.
-var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+// no store a fetched PDF is refused. Config.FetchApproval selects when a fetch
+// asks (private by default, or always).
+var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	svc, err := web.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -33,7 +37,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	set := NewWith(svc, Options{
-		Files: liveFiles{ctx},
+		Files:         liveFiles{ctx},
+		FetchApproval: cfg.FetchApproval,
 		Network: func(c context.Context, s session.ID) (bool, error) {
 			r, ok := sandbox.ResolverKey.Lookup(ctx)
 			if !ok || r == nil {
@@ -64,5 +69,5 @@ func (f liveFiles) SaveFile(c context.Context, name string, r io.Reader) (attach
 
 // Item is the tool.web catalogue item.
 func Item() catalog.Item {
-	return catalog.Item{Name: Name, Component: Component, Config: reflect.TypeFor[cordis.None]()}
+	return catalog.Item{Name: Name, Component: Component, Config: reflect.TypeFor[Config]()}
 }

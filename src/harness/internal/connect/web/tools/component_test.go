@@ -45,9 +45,9 @@ type composed struct {
 	fetch *cordis.Fiber
 }
 
-// compose mounts web.service, web.fetch.http with fetchCfg, and tool.web; a
+// compose mounts web.service, web.fetch.http with fetchCfg, and tool.web with toolCfg; a
 // non-nil sb is provided as the sandbox policy resolver first.
-func compose(t *testing.T, fetchCfg httpfetch.Config, sb sandbox.Resolver) *composed {
+func compose(t *testing.T, fetchCfg httpfetch.Config, toolCfg webtools.Config, sb sandbox.Resolver) *composed {
 	t.Helper()
 	c := &composed{}
 	c.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -76,7 +76,7 @@ func compose(t *testing.T, fetchCfg httpfetch.Config, sb sandbox.Resolver) *comp
 	use(t, root, core.Component, cordis.None{})
 	use(t, root, web.Item().Component, web.Config{})
 	c.fetch = use(t, root, httpfetch.Item().Component, fetchCfg)
-	use(t, root, webtools.Item().Component, cordis.None{})
+	use(t, root, webtools.Item().Component, toolCfg)
 
 	g, err := root.Inject([]string{tools.Key.Name()}, func(x *cordis.Context) (err error) {
 		c.ts, err = tools.Key.Get(x)
@@ -94,7 +94,7 @@ func compose(t *testing.T, fetchCfg httpfetch.Config, sb sandbox.Resolver) *comp
 // provider is mounted, and the composed policy listener refuses a session with
 // no sandbox policy to read web/network-denied before anything is sent.
 func TestComponentsOfferWebFetch(t *testing.T) {
-	c := compose(t, httpfetch.Config{}, nil)
+	c := compose(t, httpfetch.Config{}, webtools.Config{}, nil)
 	ts, srv, rec, fetch := c.ts, c.srv, c.rec, c.fetch
 	hits := &c.hits
 	offered := func() []string {
@@ -131,7 +131,7 @@ func TestComponentsOfferWebFetch(t *testing.T) {
 // operator did not exempt still raises the Ask (here nobody can answer it, so
 // it ends at the approval stage, unsent), and metadata stays forbidden.
 func TestComposedExemptionsSkipTheAsk(t *testing.T) {
-	c := compose(t, httpfetch.Config{AllowDestinations: []string{"127.0.0.1"}},
+	c := compose(t, httpfetch.Config{AllowDestinations: []string{"127.0.0.1"}}, webtools.Config{},
 		&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Network: true})
 
 	ok, res := step(t, c.ts, "", webtools.FetchName, `{"url":"`+c.srv.URL+`/page"}`)
@@ -148,5 +148,17 @@ func TestComposedExemptionsSkipTheAsk(t *testing.T) {
 	}
 	if got := c.hits.Load(); got != 1 {
 		t.Fatalf("the page saw %d requests; want only the exempt one", got)
+	}
+}
+
+// tool.web's fetchApproval: always reaches the composed policy: even an
+// operator-exempted destination asks (nobody can answer here, so it stops at
+// the approval stage, unsent).
+func TestComposedFetchApprovalAlways(t *testing.T) {
+	c := compose(t, httpfetch.Config{AllowDestinations: []string{"127.0.0.1"}}, webtools.Config{FetchApproval: webtools.ApprovalAlways},
+		&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Network: true})
+	ok, res := step(t, c.ts, "", webtools.FetchName, `{"url":"`+c.srv.URL+`/page"}`)
+	if !ok || !res.IsError || res.Stage != tools.StageApproval || c.hits.Load() != 0 {
+		t.Fatalf("always: %+v, hits %d; want it stopped at the approval stage, unsent", res, c.hits.Load())
 	}
 }

@@ -33,6 +33,7 @@ here. DH-S-33 is **not** `built` until they do and the open items below close.
 | Composed components offer `web_fetch` and refuse without a sandbox policy | `webtools.TestComponentsOfferWebFetch` | pass |
 | A refused Ask never authorizes a later call reusing its call id (DNS turned public) | `webtools.TestWebFetchRefusedCandidateNeverApproves` | pass |
 | `allowDestinations` reaches the composed policy: exempt skips the Ask, non-exempt private asks, metadata forbidden | `webtools.TestComposedExemptionsSkipTheAsk` | pass |
+| `fetchApproval: always` asks before every fetch (a refused public fetch sends nothing; metadata stays forbidden with no Ask); `never` is refused | `webtools.TestWebFetchApprovalAlways`, `TestComposedFetchApprovalAlways`, `TestConfigFetchApproval` | pass |
 | Off-switch withdraws a web-fetch permit in flight | `httpfetch.TestGatePermitsHonourTheOffSwitch` | pass |
 
 Command: `go -C src/harness test -race ./internal/connect/web/...`.
@@ -43,4 +44,3 @@ Command: `go -C src/harness test -race ./internal/connect/web/...`.
   mounting the fetch provider adds `web-fetch` to the release's outbound set, against NG-7 (a default
   dsh sends nothing). This waits on an operator decision.
 - `web_search` has no shipped search backend; only test providers register.
-- `fetchApproval: always` is not implemented; loopback and private destinations ask every time.

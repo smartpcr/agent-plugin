@@ -67,7 +67,7 @@ tool.ask-user             A03   struct {}                 -                     
 tool.jobs                 A03   jobtools.Config           -                                                -     all
 tool.present              A03   present.Config            -                                                -     all
 tool.todo                 A03   todo.Config               -                                                -     all
-tool.web                  A03   struct {}                 -                                                -     all
+tool.web                  A03   webtools.Config           -                                                -     all
 tools.endpoint            A03   endpoint.Config           -                                                -     all
 tools.prompt              A03   prompt.Config             tools.prompt                                     -     all
 tools.registry            A03   -                         tools                                            -     all
