@@ -597,7 +597,7 @@ func TestGuardedBatch357KeychainPreflightAndSecretScan(t *testing.T) {
 		var w bytes.Buffer
 		err := errors.Join(g.batchPreflight(context.Background(), func(string) (string, bool) { return "", false }, &w)...)
 		if tc.want == "" {
-			if err != nil || !strings.Contains(w.String(), "stored, returned and deleted a probe item") {
+			if err != nil || !strings.Contains(w.String(), "stored, read back, deleted and verified gone a probe item") {
 				t.Errorf("%s: %v\n%s", tc.name, err, w.String())
 			}
 			continue
@@ -610,6 +610,50 @@ func TestGuardedBatch357KeychainPreflightAndSecretScan(t *testing.T) {
 		keychain: func(context.Context) error { t.Error("batch 27.9 probed the keychain"); return nil }}).batchPreflight(context.Background(),
 		func(string) (string, bool) { return t.TempDir() + string(os.PathListSeparator) + t.TempDir(), true }, io.Discard)...) != nil {
 		t.Error("batch 27.9's preflight failed")
+	}
+
+	// With no probe set, the preflight is the product's keychain test, run with
+	// its env switch: only its PASS passes; a skip, a mismatched or unreadable
+	// read-back, a failed cleanup or a failed run fails the preflight.
+	root := t.TempDir()
+	c := &Config{Root: root, Modules: []string{filepath.Join(root, "src", "harness")}, Go: "go"}
+	for _, tc := range []struct {
+		name, out string
+		runErr    error
+		want      string
+	}{
+		{"pass", "--- PASS: TestSystemKeychainPreflight (0.01s)\nok\n", nil, ""},
+		{"skip", "--- SKIP: TestSystemKeychainPreflight (0.00s)\n", nil, "skipped"},
+		{"other value", "os-keychain: read back: the keychain returns a different value than was stored\n--- FAIL: TestSystemKeychainPreflight (0.01s)\n", errors.New("exit status 1"), "did not pass"},
+		{"cleanup", "os-keychain: verify gone: dsh/probe-guarded-1: dbus: no reply\n--- FAIL: TestSystemKeychainPreflight (0.01s)\n", errors.New("exit status 1"), "exit status 1"},
+	} {
+		var env, args []string
+		g := &guardedRun{batch: &b, goTest: func(_ context.Context, _ *Config, dir string, e, a []string, _ io.Writer) (string, error) {
+			env, args = e, a
+			return tc.out, tc.runErr
+		}}
+		err := g.keychainPreflight(context.Background(), c, io.Discard)
+		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+		if !slices.Contains(env, KeychainPreflightEnv+"=1") || !slices.Contains(args, "^"+KeychainPreflightTest+"$") || args[len(args)-1] != "./internal/human/secret/keychain" {
+			t.Errorf("%s: env %v args %v", tc.name, env, args)
+		}
+	}
+
+	// DH-E-STORE-1 runs in its feedback form only: the takeover form DH-S-16
+	// runs does not stand in for it.
+	takeover := acceptance.Scenario{ID: "DH-E-STORE-1", Test: "TestTwoProcessesShareOneHomeWithOneWriter"}
+	feedbackForm := acceptance.Scenario{ID: "DH-E-STORE-1", Test: guarded.FeedbackFormTest}
+	form := b.Forms["DH-E-STORE-1"]
+	if _, err := pickScenario([]acceptance.Scenario{takeover}, "DH-E-STORE-1", form); err == nil || !strings.Contains(err.Error(), "the form the batch runs") {
+		t.Errorf("the takeover form alone: %v; want no scenario test of the feedback form", err)
+	}
+	if sc, err := pickScenario([]acceptance.Scenario{takeover, feedbackForm}, "DH-E-STORE-1", form); err != nil || sc != feedbackForm {
+		t.Errorf("both forms: %+v, %v; want the feedback form", sc, err)
+	}
+	if sc, err := pickScenario([]acceptance.Scenario{takeover, feedbackForm}, "DH-E-STORE-1", ""); err != nil || sc != takeover {
+		t.Errorf("no form: %+v, %v; want the first", sc, err)
 	}
 
 	const key = "vendor-test-account-key-0123456789"

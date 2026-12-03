@@ -41,6 +41,10 @@ const (
 	LogOnlyQueued LogOnlyRoute = "queued"
 	// LogOnlyHeldElsewhere: refused, another process holds the session.
 	LogOnlyHeldElsewhere LogOnlyRoute = "held-elsewhere"
+	// LogOnlyRefused and LogOnlyExpired: the holder settled the filed change
+	// without applying it; RecordLogOnly also returns CodeRequestRefused.
+	LogOnlyRefused LogOnlyRoute = "refused"
+	LogOnlyExpired LogOnlyRoute = "expired"
 )
 
 // LogOnlyOptions tunes RecordLogOnly.
@@ -342,7 +346,11 @@ func (v *service) settled(ctx context.Context, id ID, rq store.Requests, rid str
 		}
 		return out, nil
 	default:
-		return LogOnlyOutcome{Request: rid}, errorf(CodeRequestRefused, "request %q is %s: %s", rid, r.State, r.Error)
+		route := LogOnlyRefused
+		if r.State == store.RequestExpired {
+			route = LogOnlyExpired
+		}
+		return LogOnlyOutcome{Route: route, Request: rid}, errorf(CodeRequestRefused, "request %q is %s: %s", rid, r.State, r.Error)
 	}
 }
 

@@ -3,7 +3,9 @@
 // events and folded into the current items with per-item versions.
 //
 // Recording is local and only local (DH-ADR-HUMAN-13, INV-14): an operation
-// appends one attributed event, flushes it, and acknowledges from the fold. The
+// records one attributed event through session.Service.RecordLogOnly and
+// acknowledges an applied one from the fold, or reports it pending, refused or
+// expired when another process holds the session. The
 // package holds no client, imports nothing that dials and offers no upload
 // control; sending, preview and export are separate steps of area A06.
 package feedback
@@ -26,6 +28,7 @@ const (
 	ReasonUnknown   herr.Reason = "feedback/unknown"
 	ReasonWithdrawn herr.Reason = "feedback/withdrawn"
 	ReasonFull      herr.Reason = "feedback/full"
+	ReasonRefused   herr.Reason = "feedback/refused"
 )
 
 // FoldKey is the feedback fold's key.
@@ -181,6 +184,12 @@ type Item struct {
 	Versions []Version `json:"versions"`
 }
 
+// clone is a copy of i that shares no slice with it.
+func (i Item) clone() Item {
+	i.Versions = slices.Clone(i.Versions)
+	return i
+}
+
 // State is the item's current state.
 func (i Item) State() State { return i.Current.State }
 
@@ -198,6 +207,13 @@ func (s Items) find(id string) (Item, int) {
 		}
 	}
 	return Item{}, -1
+}
+
+// next reports whether version is the next one of item id: 1 for a new item.
+// A change queued behind another edit of the same version is dropped.
+func (s Items) next(id string, version int) bool {
+	cur, _ := s.find(id)
+	return version == cur.Current.Version+1
 }
 
 // put returns s with v applied to item id (made of kind and ref when new); the
@@ -228,30 +244,33 @@ func Fold() views.Definition[Items] {
 			switch ev.Type() {
 			case RecordType.Name():
 				p, err := RecordType.As(ev)
-				if err != nil {
+				if err != nil || !s.next(p.ID, p.Version) {
 					return s, false
 				}
 				return s.put(p.ID, KindRemark, p.Ref, Version{Version: p.Version, Seq: ev.Seq(), State: Active,
 					Category: p.Category, Text: p.Text, By: p.By}), true
 			case WithdrawnType.Name():
 				p, err := WithdrawnType.As(ev)
-				if err != nil {
+				if err != nil || !s.next(p.ID, p.Version) {
 					return s, false
 				}
-				cur, _ := s.find(p.ID)
+				cur, i := s.find(p.ID)
+				if i < 0 || cur.Kind != KindRemark {
+					return s, false
+				}
 				v := cur.Current
 				v.Version, v.Seq, v.State, v.By = p.Version, ev.Seq(), StateWithdrawn, p.By
 				return s.put(p.ID, KindRemark, cur.Ref, v), true
 			case MessagePutType.Name():
 				p, err := MessagePutType.As(ev)
-				if err != nil {
+				if err != nil || !s.next(p.ID, p.Version) {
 					return s, false
 				}
 				return s.put(p.ID, KindRating, p.Seq, Version{Version: p.Version, Seq: ev.Seq(), State: Active,
 					Rating: p.Rating, Note: p.Note, By: p.By}), true
 			case MessageDeleteType.Name():
 				p, err := MessageDeleteType.As(ev)
-				if err != nil {
+				if err != nil || !s.next(p.ID, p.Version) {
 					return s, false
 				}
 				return s.put(p.ID, KindRating, p.Seq, Version{Version: p.Version, Seq: ev.Seq(), State: StateWithdrawn, By: p.By}), true

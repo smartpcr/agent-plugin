@@ -2,20 +2,25 @@ package feedback_test
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -23,8 +28,16 @@ import (
 var bg = context.Background()
 
 type rig struct {
-	svc  *feedback.Service
-	sess session.Session
+	svc *feedback.Service
+	id  session.ID
+}
+
+// applied is the item of a change that must have been applied.
+func applied(res feedback.Result, err error) (feedback.Item, error) {
+	if err == nil && res.Outcome != feedback.Applied {
+		err = fmt.Errorf("outcome %s, want applied", res.Outcome)
+	}
+	return res.Item, err
 }
 
 // newRig opens a SQLite store on a temp home, a session service over it, and
@@ -46,6 +59,10 @@ func newRig(t *testing.T, cfg feedback.Config) rig {
 	if err != nil || f.Wait() != nil {
 		t.Fatal(err)
 	}
+	sessions := session.NewService(root, store, session.Config{Folder: reg})
+	if _, err := session.Key.Provide(root, sessions); err != nil {
+		t.Fatal(err)
+	}
 	fiber, err := root.Use(feedback.Component, cfg)
 	if err != nil || fiber.Wait() != nil {
 		t.Fatalf("human.feedback: %v", err)
@@ -54,13 +71,13 @@ func newRig(t *testing.T, cfg feedback.Config) rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := session.NewService(root, store, session.Config{Folder: reg}).Create(bg, nil,
+	h, err := sessions.Create(bg, nil,
 		session.CreateOptions{Header: session.Header{ID: "s-fb"}, Scope: scope.Key{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.Close(bg) })
-	return rig{svc: svc, sess: h}
+	return rig{svc: svc, id: h.ID()}
 }
 
 var alice = feedback.By{Principal: "alice", Channel: "tui"}
@@ -70,21 +87,21 @@ var alice = feedback.By{Principal: "alice", Channel: "tui"}
 func TestRecordEditWithdrawKeepsThreeVersionsLocally(t *testing.T) {
 	rec := egresstest.New(t)
 	r := newRig(t, feedback.Config{})
-	it, err := r.svc.Record(bg, r.sess, alice, feedback.Remark{Category: "bug", Text: "the diff view wraps badly"})
+	it, err := applied(r.svc.Record(bg, r.id, alice, feedback.Remark{Category: "bug", Text: "the diff view wraps badly"}))
 	if err != nil || it.Current.Version != 1 || it.State() != feedback.Active {
 		t.Fatalf("record = %+v, %v", it, err)
 	}
 	bob := feedback.By{Principal: "bob"}
-	if it, err = r.svc.Record(bg, r.sess, bob, feedback.Remark{ID: it.ID, Category: "bug", Text: "wraps at 80 columns", Version: 1}); err != nil {
+	if it, err = applied(r.svc.Record(bg, r.id, bob, feedback.Remark{ID: it.ID, Category: "bug", Text: "wraps at 80 columns", Version: 1})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.svc.Record(bg, r.sess, alice, feedback.Remark{ID: it.ID, Text: "late", Version: 1}); herr.Kind(err) != feedback.ReasonStale {
+	if _, err := r.svc.Record(bg, r.id, alice, feedback.Remark{ID: it.ID, Text: "late", Version: 1}); herr.Kind(err) != feedback.ReasonStale {
 		t.Errorf("edit at an old version: %v, want stale", err)
 	}
-	if it, err = r.svc.Withdraw(bg, r.sess, alice, it.ID, 2); err != nil {
+	if it, err = applied(r.svc.Withdraw(bg, r.id, alice, it.ID, 2)); err != nil {
 		t.Fatal(err)
 	}
-	items, err := r.svc.List(bg, r.sess)
+	items, err := r.svc.List(bg, r.id)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("list = %+v, %v", items, err)
 	}
@@ -102,10 +119,10 @@ func TestRecordEditWithdrawKeepsThreeVersionsLocally(t *testing.T) {
 			t.Errorf("version %d = %+v", i+1, v)
 		}
 	}
-	if _, err := r.svc.Record(bg, r.sess, alice, feedback.Remark{ID: it.ID, Text: "again", Version: 3}); herr.Kind(err) != feedback.ReasonWithdrawn {
+	if _, err := r.svc.Record(bg, r.id, alice, feedback.Remark{ID: it.ID, Text: "again", Version: 3}); herr.Kind(err) != feedback.ReasonWithdrawn {
 		t.Errorf("edit of a withdrawn remark: %v", err)
 	}
-	if _, err := r.svc.Withdraw(bg, r.sess, alice, "nope", 1); herr.Kind(err) != feedback.ReasonUnknown {
+	if _, err := r.svc.Withdraw(bg, r.id, alice, "nope", 1); herr.Kind(err) != feedback.ReasonUnknown {
 		t.Errorf("withdraw of an unknown remark: %v", err)
 	}
 	if n := len(rec.Requests()) + len(rec.Lookups()); n != 0 {
@@ -115,29 +132,29 @@ func TestRecordEditWithdrawKeepsThreeVersionsLocally(t *testing.T) {
 
 func TestRatingsPutAndRemove(t *testing.T) {
 	r := newRig(t, feedback.Config{MaxNoteBytes: 8})
-	if _, err := r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1, Rating: feedback.Up, Note: "123456789"}); herr.Kind(err) != feedback.ReasonInvalid {
+	if _, err := r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1, Rating: feedback.Up, Note: "123456789"}); herr.Kind(err) != feedback.ReasonInvalid {
 		t.Errorf("over-long note: %v", err)
 	}
-	if _, err := r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1}); herr.Kind(err) != feedback.ReasonUnknown {
+	if _, err := r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1}); herr.Kind(err) != feedback.ReasonUnknown {
 		t.Errorf("removing no rating: %v", err)
 	}
-	if _, err := r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1, Rating: "meh"}); herr.Kind(err) != feedback.ReasonInvalid {
+	if _, err := r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1, Rating: "meh"}); herr.Kind(err) != feedback.ReasonInvalid {
 		t.Errorf("rating meh: %v", err)
 	}
-	it, err := r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1, Rating: feedback.Up, Note: "good"})
+	it, err := applied(r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1, Rating: feedback.Up, Note: "good"}))
 	if err != nil || it.Kind != feedback.KindRating || it.Ref != 1 || it.Current.Rating != feedback.Up {
 		t.Fatalf("rate = %+v, %v", it, err)
 	}
-	if _, err := r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1, Rating: feedback.Down}); herr.Kind(err) != feedback.ReasonStale {
+	if _, err := r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1, Rating: feedback.Down}); herr.Kind(err) != feedback.ReasonStale {
 		t.Errorf("re-rate at version 0: %v", err)
 	}
-	if it, err = r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1, Rating: feedback.Down, Version: 1}); err != nil || it.Current.Rating != feedback.Down {
+	if it, err = applied(r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1, Rating: feedback.Down, Version: 1})); err != nil || it.Current.Rating != feedback.Down {
 		t.Fatalf("re-rate = %+v, %v", it, err)
 	}
-	if it, err = r.svc.RateMessage(bg, r.sess, alice, feedback.Rate{Seq: 1, Version: 2}); err != nil || it.State() != feedback.StateWithdrawn || len(it.Versions) != 3 {
+	if it, err = applied(r.svc.RateMessage(bg, r.id, alice, feedback.Rate{Seq: 1, Version: 2})); err != nil || it.State() != feedback.StateWithdrawn || len(it.Versions) != 3 {
 		t.Fatalf("remove = %+v, %v", it, err)
 	}
-	if _, err := r.svc.Withdraw(bg, r.sess, alice, it.ID, 3); herr.Kind(err) != feedback.ReasonUnknown {
+	if _, err := r.svc.Withdraw(bg, r.id, alice, it.ID, 3); herr.Kind(err) != feedback.ReasonUnknown {
 		t.Errorf("withdrawing a rating as a remark: %v", err)
 	}
 }
@@ -145,22 +162,22 @@ func TestRatingsPutAndRemove(t *testing.T) {
 func TestCapsRefuse(t *testing.T) {
 	r := newRig(t, feedback.Config{MaxTextBytes: 4, MaxEventsPerSession: 2})
 	for _, rm := range []feedback.Remark{{Text: ""}, {Text: "12345"}, {Text: "ok", Category: "rant"}, {Text: "ok", Version: 1}} {
-		if _, err := r.svc.Record(bg, r.sess, alice, rm); herr.Kind(err) != feedback.ReasonInvalid {
+		if _, err := r.svc.Record(bg, r.id, alice, rm); herr.Kind(err) != feedback.ReasonInvalid {
 			t.Errorf("record %+v: %v, want invalid", rm, err)
 		}
 	}
-	if _, err := r.svc.Record(bg, r.sess, feedback.By{}, feedback.Remark{Text: "ok"}); herr.Kind(err) != feedback.ReasonInvalid {
+	if _, err := r.svc.Record(bg, r.id, feedback.By{}, feedback.Remark{Text: "ok"}); herr.Kind(err) != feedback.ReasonInvalid {
 		t.Errorf("record with no principal: %v", err)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := r.svc.Record(bg, r.sess, alice, feedback.Remark{Text: "n" + strconv.Itoa(i)}); err != nil {
+		if _, err := r.svc.Record(bg, r.id, alice, feedback.Remark{Text: "n" + strconv.Itoa(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := r.svc.Record(bg, r.sess, alice, feedback.Remark{Text: "more"}); herr.Kind(err) != feedback.ReasonFull {
+	if _, err := r.svc.Record(bg, r.id, alice, feedback.Remark{Text: "more"}); herr.Kind(err) != feedback.ReasonFull {
 		t.Errorf("third event: %v, want full", err)
 	}
-	if _, err := feedback.New(nil, feedback.Config{}); herr.Kind(err) != feedback.ReasonInvalid {
+	if _, err := feedback.New(nil, nil, feedback.Config{}); herr.Kind(err) != feedback.ReasonInvalid {
 		t.Errorf("New(nil): %v", err)
 	}
 }
@@ -183,5 +200,139 @@ func TestPackageImportsNothingThatDials(t *testing.T) {
 				t.Errorf("%s imports %s", f, p)
 			}
 		}
+	}
+}
+
+// Listed and returned items are copies: changing one, its current version or
+// its history changes nothing a later read or version check sees.
+func TestReturnedItemsDoNotAliasTheFold(t *testing.T) {
+	r := newRig(t, feedback.Config{})
+	it, err := applied(r.svc.Record(bg, r.id, alice, feedback.Remark{Text: "first"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.Versions[0].Text, it.Current.Version = "forged", 7
+	items, err := r.svc.List(bg, r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items[0].Versions[0].Text, items[0].Current.Version = "forged", 7
+	items[0].Versions = append(items[0].Versions, feedback.Version{Version: 8})
+	again, err := r.svc.List(bg, r.id)
+	if err != nil || len(again) != 1 {
+		t.Fatalf("list = %+v, %v", again, err)
+	}
+	if got := again[0]; got.Current.Version != 1 || len(got.Versions) != 1 || got.Versions[0].Text != "first" {
+		t.Fatalf("a caller's change reached the fold: %+v", got)
+	}
+	if _, err := r.svc.Record(bg, r.id, alice, feedback.Remark{ID: it.ID, Text: "edit", Version: 7}); herr.Kind(err) != feedback.ReasonStale {
+		t.Errorf("an edit at the forged version: %v, want stale", err)
+	}
+	if _, err := applied(r.svc.Record(bg, r.id, alice, feedback.Remark{ID: it.ID, Text: "edit", Version: 1})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fbProcess is one process's feedback service over its own store of a shared
+// home.
+func fbProcess(t *testing.T, st store.Store) (*feedback.Service, session.Service) {
+	t.Helper()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	reg := views.New()
+	sessions := session.NewService(root, st, session.Config{Folder: reg, RequestPoll: 10 * time.Millisecond})
+	svc, err := feedback.New(reg, sessions, feedback.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, sessions
+}
+
+func openStore(t *testing.T, home home.Layout) *sqlite.Store {
+	t.Helper()
+	st, err := sqlite.OpenHome(bg, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(bg) })
+	return st
+}
+
+// Feedback on a session another process holds is filed for the holder
+// (pending), not written past it. The holder dies without applying it; a
+// restarted holder takes the session over and applies the queued remark once,
+// while a change the table expired stays out of the log and settles expired.
+func TestFeedbackQueuedForAnotherProcessSurvivesHolderDeath(t *testing.T) {
+	hm := temphome.New(t)
+	stA, stB := openStore(t, hm), openStore(t, hm)
+	// A holds S and never applies: its store hides the request table.
+	_, a := fbProcess(t, struct{ store.Store }{stA})
+	held, err := a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}, Scope: scope.Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	b, _ := fbProcess(t, stB)
+	first, err := b.Record(bg, "S", alice, feedback.Remark{Text: "queued while held"})
+	if err != nil || first.Outcome != feedback.Pending || first.Request == "" || first.Version != 1 {
+		t.Fatalf("record while held = %+v, %v; want pending", first, err)
+	}
+	second, err := b.RateMessage(bg, "S", alice, feedback.Rate{Seq: 0, Rating: feedback.Up})
+	if err != nil || second.Outcome != feedback.Pending {
+		t.Fatalf("rate while held = %+v, %v; want pending", second, err)
+	}
+	if again, err := b.Settle(bg, "S", first); err != nil || again.Outcome != feedback.Pending || again.Request != first.Request {
+		t.Fatalf("settle while held = %+v, %v; want still pending", again, err)
+	}
+	if items, err := b.List(bg, "S"); err != nil || len(items) != 0 {
+		t.Fatalf("list before the holder applied = %+v, %v; want none", items, err)
+	}
+	if err := stB.SettleRequest(bg, second.Request, store.RequestExpired, "too old"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A dies: a restarted A takes S over without a close and drains the table.
+	_, re := fbProcess(t, openStore(t, hm))
+	h, _, err := re.Open(bg, nil, "S", session.OpenOptions{Takeover: store.Force})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	if err := procwait.Poll(wctx, func() bool {
+		p, err := stB.Requests(bg, "S", store.RequestPending)
+		return err == nil && len(p) == 0
+	}); err != nil {
+		t.Fatal("the restarted holder did not apply the queued remark")
+	}
+	if _, err := h.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := b.Settle(bg, "S", first)
+	if err != nil || got.Outcome != feedback.Applied || got.Item.Current.Version != 1 || got.Item.Current.Text != "queued while held" {
+		t.Fatalf("settle after the takeover = %+v, %v; want applied", got, err)
+	}
+	if got, err := b.Settle(bg, "S", second); got.Outcome != feedback.Expired || herr.Kind(err) != feedback.ReasonRefused {
+		t.Fatalf("settle of the expired rating = %+v, %v", got, err)
+	}
+	items, err := b.List(bg, "S")
+	if err != nil || len(items) != 1 || items[0].ID != first.Item.ID || len(items[0].Versions) != 1 {
+		t.Fatalf("list = %+v, %v; want the remark once", items, err)
+	}
+	// The restarted holder applies b's next change through its poll.
+	w, err := b.Withdraw(bg, "S", alice, first.Item.ID, 1)
+	if err != nil || w.Outcome != feedback.Pending {
+		t.Fatalf("withdraw while the new holder lives = %+v, %v; want pending", w, err)
+	}
+	if err := procwait.Poll(wctx, func() bool {
+		got, err := b.Settle(bg, "S", w)
+		return err == nil && got.Outcome == feedback.Applied && got.Item.State() == feedback.StateWithdrawn
+	}); err != nil {
+		t.Fatal("the new holder did not apply the withdrawal")
 	}
 }

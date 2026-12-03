@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -54,7 +56,11 @@ func TestOTLPExporterAndFeedbackLoadFromTheReleaseCatalogue(t *testing.T) {
 	if _, err := egress.Key.Provide(root, rec.Service()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := views.Key.Provide(root, views.New()); err != nil {
+	reg := views.New()
+	if _, err := views.Key.Provide(root, reg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Key.Provide(root, session.NewService(root, memstore.New(), session.Config{Folder: reg})); err != nil {
 		t.Fatal(err)
 	}
 	f, err := root.Use(loader.Component, loader.Options{Resolver: cat})

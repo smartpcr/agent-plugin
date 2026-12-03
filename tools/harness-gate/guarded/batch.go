@@ -25,7 +25,12 @@ type Batch struct {
 	// stage's batch (35.7 reruns DH-E-STORE-1 in its feedback form, M4-I-7).
 	// Lend checks each against the index.
 	Borrowed map[string]string
-	Lanes    []Lane
+	// Forms maps an ID with more than one scenario test to the one the batch
+	// runs: 35.7 runs DH-E-STORE-1 in its feedback form, which files the request
+	// through human.feedback, not the takeover form DH-S-16 runs. A batch whose
+	// form has no scenario test starts no scenario.
+	Forms map[string]string
+	Lanes []Lane
 	// Environment is the Environment cell of the batch's rows.
 	Environment string
 	// MacOS is set when impl.md names a macOS run of the batch: its macOS rows are
@@ -60,6 +65,11 @@ type Batch struct {
 // ScratchListing is the remote command that lists the scratch account's home,
 // three levels deep, in a stable order.
 const ScratchListing = `cd && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort`
+
+// FeedbackFormTest is DH-E-STORE-1's feedback form (M4-I-7): two real dsh
+// processes on one home, the non-holder filing feedback through human.feedback
+// while the holder lives and across its death.
+const FeedbackFormTest = "TestTwoProcessesFileFeedbackAcrossATakeover"
 
 // M4Story is the story of the guarded batches.
 const M4Story = "harness:DSH-M4"
@@ -122,6 +132,7 @@ var Batches = map[string]Batch{
 		Step: "35.7", Story: M4Story, Stage: "DH-S-35",
 		IDs:         []string{"DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6", "DH-E-STORE-1"},
 		Borrowed:    map[string]string{"DH-E-STORE-1": "DH-S-16"},
+		Forms:       map[string]string{"DH-E-STORE-1": FeedbackFormTest},
 		Lanes:       []Lane{WSL, Windows},
 		Environment: "scratch homes, OS keychain and vendor test account",
 		MacOS:       true,

@@ -222,8 +222,8 @@ type guardedRun struct {
 	// the inputs gate.
 	ssh     func(ctx context.Context, alias, remote string) (string, error)
 	sshHost string
-	// keychain writes, reads and deletes one probe item in the OS keychain; nil
-	// runs the OS tool (execKeychain).
+	// keychain stores, reads back, deletes and verifies gone one probe item in
+	// the OS keychain; nil runs the product's backend (keychainPreflight).
 	keychain func(ctx context.Context) error
 	// goTest runs go with args in dir and env, its output teed to w, and
 	// returns that output; nil is the Config's go (execGoTest).
@@ -339,13 +339,17 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	}
 	errs := []error{acceptance.Check(x, scenarios), g.requiresBuilt(c, x, run)}
 	for _, id := range run {
-		i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id })
-		if i < 0 {
-			errs = append(errs, fmt.Errorf("required scenario %s has no scenario test", id))
+		var form string
+		if g.batch != nil {
+			form = g.batch.Forms[id]
+		}
+		sc, err := pickScenario(scenarios, id, form)
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		g.plan.Scenarios = append(g.plan.Scenarios, scenarios[i])
-		fmt.Fprintf(w, "require: %s  %s (%s)\n", id, scenarios[i].Test, scenarios[i].File)
+		g.plan.Scenarios = append(g.plan.Scenarios, sc)
+		fmt.Fprintf(w, "require: %s  %s (%s)\n", id, sc.Test, sc.File)
 	}
 	if err := errors.Join(errs...); err != nil {
 		g.plan = acceptance.Plan{}
@@ -353,6 +357,19 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "require: %s=%s\n", acceptance.RequireEnv, strings.Join(run, ","))
 	return nil
+}
+
+// pickScenario is the scenario test of id: the one named form when the batch
+// runs id in a form (guarded.Batch.Forms), else the first.
+func pickScenario(scenarios []acceptance.Scenario, id, form string) (acceptance.Scenario, error) {
+	i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id && (form == "" || s.Test == form) })
+	switch {
+	case i >= 0:
+		return scenarios[i], nil
+	case form != "":
+		return acceptance.Scenario{}, fmt.Errorf("required scenario %s has no scenario test %s, the form the batch runs", id, form)
+	}
+	return acceptance.Scenario{}, fmt.Errorf("required scenario %s has no scenario test", id)
 }
 
 // requiresBuilt is guarded.RequiresBuilt; a harness:DSH-M4 run judges each
@@ -466,6 +483,9 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 			}
 		}
 	}
+	if g.keychain == nil {
+		g.keychain = func(ctx context.Context) error { return g.keychainPreflight(ctx, c, w) }
+	}
 	errs = append(errs, g.batchPreflight(ctx, lookup, w)...)
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("no scenario is started:\n%w", err)
@@ -527,14 +547,12 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 		}
 	}
 	if b.Keychain {
-		probe := g.keychain
-		if probe == nil {
-			probe = execKeychain
-		}
-		if err := probe(ctx); err != nil {
+		if g.keychain == nil {
+			errs = append(errs, fmt.Errorf("batch %s: %s: no keychain probe is configured", b.Step, closure.PreflightFailure("os-keychain")))
+		} else if err := g.keychain(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Step, closure.PreflightFailure("os-keychain"), err))
 		} else {
-			fmt.Fprintf(w, "inputs: batch %s: the OS keychain stored, returned and deleted a probe item\n", b.Step)
+			fmt.Fprintf(w, "inputs: batch %s: the OS keychain stored, read back, deleted and verified gone a probe item\n", b.Step)
 		}
 	}
 	return errs
