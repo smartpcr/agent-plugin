@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
@@ -157,6 +159,27 @@ type DeepSeekConfig struct {
 	// shipped default) leaves every listed model with a minimum version
 	// unavailable (DH-ADR-LLM-6).
 	Compat string `json:"compat,omitempty"`
+	// Listing is "follow" or "off"; empty follows the vendor listing on the
+	// official origin only, so a custom endpoint is never asked for one unless
+	// configured to (llm.md sec. 4).
+	Listing string `json:"listing,omitempty"`
+}
+
+// listingNamespace is the machine-state namespace of the last good DeepSeek
+// listing, keyed by deepseek's endpoint and credential fingerprint.
+const listingNamespace = "llm.deepseek.listing"
+
+// kvListings is deepseek.ListingStore over a derived kv namespace.
+type kvListings struct {
+	ns *kv.Namespace[deepseek.Listing]
+}
+
+func (s kvListings) Load(_ context.Context, scope string) (deepseek.Listing, bool, error) {
+	return s.ns.Get(scope)
+}
+
+func (s kvListings) Save(ctx context.Context, scope string, l deepseek.Listing) error {
+	return s.ns.Update(ctx, func(tx *kv.Txn[deepseek.Listing]) error { return tx.Put(scope, l) })
 }
 
 var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSeekConfig) error {
@@ -195,28 +218,11 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
 	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent}
-	// A changed listing replaces the route's models atomically (llm.ModelsChanged);
-	// a call already prepared keeps the route it captured.
-	var reg atomic.Pointer[llm.Registration]
-	log := ctx.Logger()
-	lister, err := deepseek.NewLister(base, deepseek.ListOptions{Compat: cfg.Compat, Owner: ctx.Lifetime(), OnChange: func(deepseek.Listing) {
-		g := reg.Load()
-		if g == nil {
-			return
-		}
-		r, err := deepseek.Route(base)
-		if err == nil {
-			err = g.Replace(r)
-		}
-		if err != nil {
-			log.Warnf("%s: the refreshed listing was not applied: %v", DeepSeekName, err)
-		}
-	}})
+	lister, reg, err := deepSeekLister(ctx, cfg, &base)
 	if err != nil {
 		permit.Release()
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
-	base.Lister = lister
 	route, err := deepseek.Route(base)
 	if err != nil {
 		permit.Release()
@@ -228,10 +234,59 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 			return nil, err
 		}
 		reg.Store(g)
-		return func() error { lister.Close(); g.Close(); permit.Release(); return nil }, nil
+		return func() error {
+			if lister != nil {
+				lister.Close()
+			}
+			g.Close()
+			permit.Release()
+			return nil
+		}, nil
 	})
 	return err
 }, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.Key.Name()))
+
+// deepSeekLister sets base's lister when the route follows the vendor listing:
+// the last good listing is kept in machine state when storage.db is mounted,
+// and a changed listing replaces the route's models atomically (a call already
+// prepared keeps the route it captured), then notifies llm.ModelsChanged.
+func deepSeekLister(ctx *cordis.Context, cfg DeepSeekConfig, base *deepseek.Config) (*deepseek.Lister, *atomic.Pointer[llm.Registration], error) {
+	reg := &atomic.Pointer[llm.Registration]{}
+	follow, err := deepseek.FollowsListing(cfg.Listing, cfg.BaseURL)
+	if err != nil || !follow {
+		return nil, reg, err
+	}
+	log := ctx.Logger()
+	o := deepseek.ListOptions{Compat: cfg.Compat, Owner: ctx.Lifetime(), Warn: func(err error) { log.Warnf("%s: %v", DeepSeekName, err) }}
+	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
+		ns, err := kv.Open(ctx.Lifetime(), db, kv.Spec[deepseek.Listing]{Namespace: listingNamespace, Version: 1, Authority: kv.Derived})
+		if err != nil {
+			return nil, reg, err
+		}
+		o.Store = kvListings{ns}
+	}
+	o.OnChange = func(deepseek.Listing) {
+		g := reg.Load()
+		if g == nil {
+			return
+		}
+		r, err := deepseek.Route(*base)
+		if err == nil {
+			err = g.Replace(r)
+		}
+		if err != nil {
+			log.Warnf("%s: the refreshed listing was not applied: %v", DeepSeekName, err)
+			return
+		}
+		llm.ModelsChanged.Notify(ctx, llm.ModelsUpdate{Route: deepseek.RouteID})
+	}
+	lister, err := deepseek.NewLister(*base, o)
+	if err != nil {
+		return nil, reg, err
+	}
+	base.Lister = lister
+	return lister, reg, nil
+}
 
 // deepSeekItem is the llm.deepseek catalogue item.
 func deepSeekItem() catalog.Item {

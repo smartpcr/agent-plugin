@@ -40,7 +40,27 @@ type Model struct {
 	// Efforts are the reasoning-effort levels the model accepts, lowest first;
 	// none means the model takes no effort control.
 	Efforts []string
+	// ContextWindow, MaxOutputTokens and Inputs are the facts a vendor listing
+	// declares; zero or nil when nothing declared them.
+	ContextWindow   int
+	MaxOutputTokens int
+	Inputs          []string
+	// Unavailable is why the route cannot serve the model (a listing's version
+	// gate or capability check): the model is shown, not hidden, and Prepare
+	// refuses it with UnavailableCode (llm/model-unsupported when empty) before
+	// the adapter is asked, so nothing is sent (DH-ADR-LLM-6).
+	Unavailable     string
+	UnavailableCode vocab.Code
 }
+
+// ModelsUpdate is the payload of ModelsChanged: the route whose models changed.
+type ModelsUpdate struct {
+	Route vocab.RouteID
+}
+
+// ModelsChanged is notified when a route's models change (a refreshed vendor
+// listing, DH-D-LLM-5); a model picker reloads them through Runtime.Models.
+var ModelsChanged = cordis.NewEvent[ModelsUpdate]("llm/models-updated")
 
 // Wire is the HTTP request and streamed response format a keyed route speaks
 // (docs/harness/areas/llm.md sec. 2); the set is closed. A route has exactly one
@@ -90,6 +110,7 @@ func (r Route) clone() Route {
 	r.Models = slices.Clone(r.Models)
 	for i := range r.Models {
 		r.Models[i].Efforts = slices.Clone(r.Models[i].Efforts)
+		r.Models[i].Inputs = slices.Clone(r.Models[i].Inputs)
 	}
 	r.Defaults = r.Defaults.Clone()
 	return r
@@ -269,6 +290,16 @@ func (rt *Runtime) Efforts(id vocab.RouteID, model string) []string {
 		return nil
 	}
 	return slices.Clone(m.Efforts)
+}
+
+// Models is route id's catalogue with each model's facts and availability; nil
+// when the route is not served.
+func (rt *Runtime) Models(id vocab.RouteID) []Model {
+	e, ok := rt.lookup(id)
+	if !ok {
+		return nil
+	}
+	return e.route.clone().Models
 }
 
 // Defaults are the controls route id fills in for a caller that leaves them

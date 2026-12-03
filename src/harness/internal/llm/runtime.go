@@ -130,6 +130,13 @@ func (rt *Runtime) prepareOn(ctx context.Context, route Route, slots chan struct
 		}
 		return nil, failure(vocab.CodeUnknownModel, "route %q has no model %q", r, model)
 	}
+	if m.Unavailable != "" {
+		code := m.UnavailableCode
+		if code == "" {
+			code = vocab.CodeModelUnsupported
+		}
+		return nil, failure(code, "model %q of route %q is unavailable: %s", m.Name, r, m.Unavailable)
+	}
 	cfg := materialise(c.Clone(), route.Defaults)
 	if err := cfg.Validate(); err != nil {
 		return nil, failure(vocab.CodeUnsupportedOption, "%v", err)

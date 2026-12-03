@@ -2,15 +2,18 @@ package deepseek
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/version"
 )
 
 // ProductKey is the key a listing entry's client_requirements and
@@ -68,6 +72,9 @@ type Listed struct {
 	// BadgeInvalid is why a declared badge is not shown; display only.
 	BadgeInvalid string `json:"badgeInvalid,omitempty"`
 	Unavailable  string `json:"unavailable,omitempty"`
+	// Code is the failure a refused request gets: llm/client-upgrade-required
+	// for the version gate, llm/model-unsupported otherwise.
+	Code vocab.Code `json:"code,omitempty"`
 }
 
 // Listing is a decoded listing in listing order. Skipped counts rows without a
@@ -81,8 +88,13 @@ type Listing struct {
 
 // ParseListing decodes a /models body row by row, so one bad row never rejects
 // the listing, and gates each entry against compat, this build's compatibility
-// version ("" in a shipped build: any minimum version is unmet).
+// version ("" in a shipped build: any minimum version is unmet). Versions are
+// semantic versions compared by util/version, pre-releases included.
 func ParseListing(body []byte, compat string) (Listing, error) {
+	have, err := compatVersion(compat)
+	if err != nil {
+		return Listing{}, err
+	}
 	var top struct {
 		Data []json.RawMessage `json:"data"`
 	}
@@ -99,7 +111,7 @@ func ParseListing(body []byte, compat string) (Listing, error) {
 			continue
 		}
 		seen[id] = true
-		out.Models = append(out.Models, entry(id, row, compat))
+		out.Models = append(out.Models, entry(id, row, have))
 	}
 	if len(out.Models) == 0 {
 		return Listing{}, transport.Fail(vocab.CodeMalformedResponse, "deepseek: the model listing names no model")
@@ -107,7 +119,18 @@ func ParseListing(body []byte, compat string) (Listing, error) {
 	return out, nil
 }
 
-func entry(id string, row map[string]json.RawMessage, compat string) Listed {
+func compatVersion(compat string) (version.Version, error) {
+	if compat == "" {
+		return version.Version{}, nil
+	}
+	v, err := version.Parse(compat)
+	if err != nil {
+		return version.Version{}, fmt.Errorf("deepseek: compat: %w", err)
+	}
+	return v, nil
+}
+
+func entry(id string, row map[string]json.RawMessage, have version.Version) Listed {
 	e := Listed{ID: id}
 	_ = json.Unmarshal(row["name"], &e.Name)
 	min, reqErr := requirement(row["client_requirements"])
@@ -119,8 +142,17 @@ func entry(id string, row map[string]json.RawMessage, compat string) Listed {
 		e.Unavailable = why
 	case reqErr != "":
 		e.Unavailable = reqErr
-	case min != "" && !meets(compat, min):
-		e.Unavailable = "needs a newer build (minimum version " + min + ")"
+	case min != "":
+		want, err := version.Parse(min)
+		if err != nil {
+			e.Unavailable = fmt.Sprintf("its min_version %q is not a semantic version", min)
+		} else if !version.AtLeast(have, want) {
+			e.Unavailable = "needs a newer build (minimum version " + min + ")"
+			e.Code = vocab.CodeClientUpgradeRequired
+		}
+	}
+	if e.Unavailable != "" && e.Code == "" {
+		e.Code = vocab.CodeModelUnsupported
 	}
 	return e
 }
@@ -279,46 +311,48 @@ func capacity(raw json.RawMessage) (int, bool) {
 	return int(n), true
 }
 
-// meets reports whether dotted numeric version have is at least want; an unset
-// or unreadable have meets nothing.
-func meets(have, want string) bool {
-	h, w := strings.Split(have, "."), strings.Split(want, ".")
-	if have == "" {
-		return false
-	}
-	for i := range max(len(h), len(w)) {
-		a, b := part(h, i), part(w, i)
-		if a < 0 || b < 0 {
-			return false
-		}
-		if a != b {
-			return a > b
-		}
-	}
-	return true
-}
-
-func part(p []string, i int) int {
-	if i >= len(p) {
-		return 0
-	}
-	n, err := strconv.Atoi(p[i])
-	if err != nil || n < 0 {
-		return -1
-	}
-	return n
-}
-
-// ListedModels is the route's catalogue: the embedded Models, then every
-// available listed model the catalogue does not name, in listing order.
+// ListedModels is the route's catalogue: the embedded Models, then every listed
+// model the catalogue does not name, in listing order. A listed model carries
+// its facts and, when refused, its reason and code: it is shown, and the
+// runtime refuses it before any I/O, an embedded one included.
 func ListedModels(l Listing) []llm.Model {
 	out := slices.Clone(Models)
 	for _, m := range l.Models {
-		if m.Unavailable == "" && !slices.ContainsFunc(out, func(c llm.Model) bool { return c.Name == m.ID }) {
-			out = append(out, llm.Model{Name: m.ID})
+		lm := llm.Model{Name: m.ID, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens, Inputs: slices.Clone(m.InputModalities), Unavailable: m.Unavailable, UnavailableCode: m.Code}
+		if i := slices.IndexFunc(out, func(c llm.Model) bool { return c.Name == m.ID }); i >= 0 {
+			lm.Efforts = out[i].Efforts
+			out[i] = lm
+		} else {
+			out = append(out, lm)
 		}
 	}
 	return out
+}
+
+// FollowsListing resolves a route's listing setting: "follow", "off", or ""
+// for the default, which follows the listing on the official origin only
+// (llm.md sec. 4, deepseek.APIKeyConfig) so a custom endpoint is never asked
+// for one unless configured to.
+func FollowsListing(mode, base string) (bool, error) {
+	switch mode {
+	case "follow":
+		return true, nil
+	case "off":
+		return false, nil
+	case "":
+		if base == "" {
+			return true, nil
+		}
+		return ListingURL(base) == ListingURL(BaseURL), nil
+	}
+	return false, fmt.Errorf("deepseek: listing %q is not follow or off", mode)
+}
+
+// ListingStore keeps the last good listing per scope, an endpoint and
+// credential fingerprint that is a keyed hash, never the key (llm.md sec. 5).
+type ListingStore interface {
+	Load(ctx context.Context, scope string) (Listing, bool, error)
+	Save(ctx context.Context, scope string, l Listing) error
 }
 
 // ListOptions configures a Lister.
@@ -330,10 +364,11 @@ type ListOptions struct {
 	// DefaultListingTTL. There is no idle timer (DH-ADR-LLM-7).
 	TTL time.Duration
 	Now func() time.Time
-	// Load and Save keep the last good listing across starts; nil keeps it in
-	// memory only.
-	Load func(ctx context.Context) (Listing, bool, error)
-	Save func(ctx context.Context, l Listing) error
+	// Store keeps the last good listing across starts, served stale until a
+	// read succeeds; nil keeps it in memory only.
+	Store ListingStore
+	// Warn is told each failure to load or save the stored listing; nil drops it.
+	Warn func(error)
 	// OnChange is told each listing whose models differ from the last
 	// (llm.ModelsChanged).
 	OnChange func(Listing)
@@ -352,6 +387,7 @@ type Lister struct {
 	at      time.Time
 	tried   time.Time // the last read attempt; a failure waits out the TTL too
 	closed  bool
+	loaded  bool // the store was asked once
 	running bool
 	bg      sync.WaitGroup
 }
@@ -376,6 +412,12 @@ func NewLister(cfg Config, o ListOptions) (*Lister, error) {
 	if o.Owner == nil {
 		o.Owner = context.Background()
 	}
+	if o.Warn == nil {
+		o.Warn = func(error) {}
+	}
+	if _, err := compatVersion(o.Compat); err != nil {
+		return nil, err
+	}
 	return &Lister{cfg: cfg, o: o}, nil
 }
 
@@ -383,13 +425,37 @@ func NewLister(cfg Config, o ListOptions) (*Lister, error) {
 func (l *Lister) Current(ctx context.Context) (Listing, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.have && l.o.Load != nil {
-		if got, ok, err := l.o.Load(ctx); err == nil && ok {
+	if !l.have && !l.loaded && l.o.Store != nil {
+		l.loaded = true
+		got, ok, err := l.load(ctx)
+		if err != nil {
+			l.o.Warn(fmt.Errorf("deepseek: the stored listing was not loaded: %w", err))
+		} else if ok {
 			got.Stale = true
 			l.cur, l.have = got, true
 		}
 	}
 	return l.cur, l.have
+}
+
+func (l *Lister) load(ctx context.Context) (Listing, bool, error) {
+	scope, err := l.scope(ctx)
+	if err != nil {
+		return Listing{}, false, err
+	}
+	return l.o.Store.Load(ctx, scope)
+}
+
+// scope is HMAC-SHA256 keyed by the credential over the listing URL: the same
+// endpoint and key find their listing; the key cannot be recovered from it.
+func (l *Lister) scope(ctx context.Context) (string, error) {
+	key, _, err := l.cfg.Secrets.Resolve(ctx, l.cfg.Key)
+	if err != nil {
+		return "", errors.New(l.cfg.Secrets.MaskString(err.Error()))
+	}
+	mac := hmac.New(sha256.New, []byte(key.Reveal()))
+	mac.Write([]byte("deepseek listing\x00" + ListingURL(l.cfg.BaseURL)))
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // Refresh reads the listing unless the last read is within the TTL. On a failed
@@ -415,8 +481,14 @@ func (l *Lister) Refresh(ctx context.Context) (Listing, error) {
 	changed := !l.have || !sameModels(l.cur, got)
 	l.cur, l.have, l.at = got, true, l.o.Now()
 	l.mu.Unlock()
-	if l.o.Save != nil {
-		_ = l.o.Save(ctx, got)
+	if l.o.Store != nil {
+		scope, err := l.scope(ctx)
+		if err == nil {
+			err = l.o.Store.Save(ctx, scope, got)
+		}
+		if err != nil {
+			l.o.Warn(fmt.Errorf("deepseek: the listing was not stored: %w", err))
+		}
 	}
 	if changed && l.o.OnChange != nil {
 		l.o.OnChange(got)
@@ -478,7 +550,5 @@ func (l *Lister) read(ctx context.Context) (Listing, error) {
 }
 
 func sameModels(a, b Listing) bool {
-	return slices.EqualFunc(a.Models, b.Models, func(x, y Listed) bool {
-		return x.ID == y.ID && x.Unavailable == y.Unavailable
-	})
+	return reflect.DeepEqual(a.Models, b.Models)
 }
