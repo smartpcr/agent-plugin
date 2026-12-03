@@ -201,8 +201,28 @@ func (s *SignIn) Authorize(ctx context.Context, a *authz.Attempt) error {
 		return err
 	}
 	settled = true
-	cb.close(ex.AuthorizedURL)
+	if completionPage(ex.AuthorizedURL, init.AuthorizeURL, s.o.PlatformOrigin) {
+		cb.close(ex.AuthorizedURL)
+	} else {
+		cb.close(completedLocally)
+	}
 	return nil
+}
+
+// completionPage reports whether the vendor's completion page is safe to
+// redirect the browser to: https, no userinfo, and on the authorize URL's or
+// the platform's host, so the loopback callback is never an open redirect.
+func completionPage(to string, origins ...string) bool {
+	u, err := url.Parse(to)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Opaque != "" {
+		return false
+	}
+	for _, o := range origins {
+		if v, err := url.Parse(o); err == nil && v.Host != "" && strings.EqualFold(v.Host, u.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 func expired(ctx context.Context) error {
@@ -338,18 +358,25 @@ func (c *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.code <- q.Get("code")
 	select {
 	case to := <-c.done:
-		if to != "" {
-			http.Redirect(w, r, to, http.StatusFound)
-			return
-		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = fmt.Fprint(w, "Sign-in did not complete. Close this tab and try again.")
+		switch to {
+		case "":
+			_, _ = fmt.Fprint(w, "Sign-in did not complete. Close this tab and try again.")
+		case completedLocally:
+			_, _ = fmt.Fprint(w, "Sign-in complete. You can close this tab.")
+		default:
+			http.Redirect(w, r, to, http.StatusFound)
+		}
 	case <-r.Context().Done():
 	}
 }
 
-// close settles the held browser request once: to is the completion page, ""
-// a failure.
+// completedLocally settles a successful attempt whose completion page was not
+// safe to redirect to; it can never be a valid URL.
+const completedLocally = "\x00completed"
+
+// close settles the held browser request once: to is the completion page,
+// completedLocally a success without one, "" a failure.
 func (c *callback) close(to string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
