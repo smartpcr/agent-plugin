@@ -1,0 +1,125 @@
+package driver_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+)
+
+// memWriter is a writable secret source holding nothing; Unset only succeeds.
+type memWriter struct{}
+
+func (memWriter) Origin() string { return "file" }
+func (memWriter) Lookup(context.Context, secret.Ref) (secret.Value, bool, error) {
+	return secret.Value{}, false, nil
+}
+func (memWriter) Set(context.Context, secret.Ref, secret.Value, string) (string, error) {
+	return "1", nil
+}
+func (memWriter) Unset(context.Context, secret.Ref) error { return nil }
+func (memWriter) Stat(context.Context, secret.Ref) (secret.Stat, error) {
+	return secret.Stat{Revision: secret.RevisionAbsent}, nil
+}
+func (memWriter) Stored(context.Context) ([]secret.Ref, error) { return nil, nil }
+
+// DH-T-LLM-14: unsetting an account credential cancels the turn of every agent
+// whose request header in force names it, mid tool call and with the model
+// provider already removed, and the agent keeps its parked input; an agent
+// whose header names the same reference as an API key runs on. The watch is
+// set before human.secrets is provided, as a tree that loads it later does.
+func TestSignOutCancelsAgentsByTheirLoggedCredential(t *testing.T) {
+	started, ended := make(chan string, 4), make(chan string, 4)
+	block := tools.Define(tools.Spec[textIn, string]{
+		Name: "block", Description: "Tool block.",
+		Run: func(ctx context.Context, in textIn, _ tools.Run) (string, error) {
+			started <- in.Text
+			<-ctx.Done()
+			ended <- in.Text
+			return "", ctx.Err()
+		},
+		Overlap: func(textIn) tools.Overlap { return tools.Free },
+	})
+	m := &credModels{}
+	l := newLife(t, lifeOptions{
+		tools:  []*tools.Declaration{block},
+		models: func(d driver.Models) driver.Models { m.Models = d; return m },
+		turns: []fakemodel.Turn{
+			fakemodel.Calls(fakemodel.Tool("c1", "block", `{"text":"account"}`)),
+			fakemodel.Calls(fakemodel.Tool("c2", "block", `{"text":"api-key"}`)),
+		},
+	})
+	ref := secret.MustParse("secret://deepseek/account")
+	store := secret.NewStore(memWriter{})
+	watch := must(driver.WatchSignOut(l.drvCtx, l.reg))
+	must(0, must(l.root.Apply("secrets", func(c *cordis.Context) error {
+		_, err := secret.Key.Provide(c, store)
+		return err
+	})).Wait())
+	must(0, watch.Wait())
+
+	_, owner := l.fiber("owner")
+	run := func(id, text string, cred vocab.Credential) agent.Agent {
+		t.Helper()
+		m.cred.Store(&cred)
+		a := must(l.create(owner, id, nil)).Agent()
+		must(agent.Send(bg, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: "go"}))
+		select {
+		case got := <-started:
+			if got != text {
+				t.Fatalf("%s started the tool of %s", id, got)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s never reached its tool call", id)
+		}
+		return a
+	}
+	acct := run("acct", "account", vocab.Credential{Kind: "account", Ref: ref.String(), Origin: "https://api.deepseek.com"})
+	key := run("key", "api-key", vocab.Credential{Kind: "api-key", Ref: ref.String(), Origin: "https://api.deepseek.com"})
+	must(agent.Send(bg, acct, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: "queued"}))
+
+	l.route.Close()
+	if err := store.Unset(bg, ref); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	must(0, agent.WaitIdle(ctx, acct))
+	evs := must(acct.Session().Read(bg, 0, 0))
+	if got := turnEnds(t, evs); len(got) != 1 || got[0].Kind != event.ReasonAborted || got[0].Cause != string(agent.CauseExtension) {
+		t.Fatalf("turn/end %+v, want one aborted{extension}", got)
+	}
+	in, _ := agent.InboxOf(acct)
+	var parked []string
+	for _, p := range in.Pending(agent.ListNextTurn) {
+		parked = append(parked, p.Text)
+	}
+	if !slices.Equal(parked, []string{"queued"}) {
+		t.Fatalf("parked input %v, want [queued]", parked)
+	}
+	select {
+	case got := <-ended:
+		if got != "account" {
+			t.Fatalf("sign-out ended the tool call of %s", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the account agent's tool call was not cancelled")
+	}
+	select {
+	case got := <-ended:
+		t.Fatalf("the tool call of %s ended without a sign-out of its credential", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if st := key.Status(); st == agent.StatusIdle {
+		t.Fatalf("the api-key agent is %s", st)
+	}
+}

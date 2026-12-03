@@ -102,7 +102,28 @@ func (l *Lease) String() string { return "lease " + l.ref.String() + " from " + 
 // LogValue implements slog.LogValuer.
 func (l *Lease) LogValue() slog.Value { return slog.StringValue(l.String()) }
 
-// revoke signals every lease of r and forgets them.
+// OnRevoke calls fn, after the leases of the reference have been signalled,
+// each time this store rotates ("rotated") or unsets ("unset") a reference,
+// whether or not anything holds a lease on it: a holder that keeps only the
+// reference, such as a request header naming the credential a turn runs
+// under, learns of a sign-out without a lease. fn must not block. The returned
+// func removes it.
+func (s *Store) OnRevoke(fn func(r Ref, cause string)) (remove func()) {
+	p := &fn
+	s.mu.Lock()
+	if s.watchers == nil {
+		s.watchers = map[*func(Ref, string)]struct{}{}
+	}
+	s.watchers[p] = struct{}{}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.watchers, p)
+		s.mu.Unlock()
+	}
+}
+
+// revoke signals every lease of r and forgets them, then tells the watchers.
 func (s *Store) revoke(r Ref, cause string) {
 	s.mu.Lock()
 	held := s.leases[r]
@@ -111,6 +132,7 @@ func (s *Store) revoke(r Ref, cause string) {
 	for _, l := range held {
 		l.end(cause)
 	}
+	s.notify(r, cause)
 }
 
 // Refresh looks up every leased reference again and revokes the leases whose
@@ -153,8 +175,24 @@ func (s *Store) Refresh(ctx context.Context) (int, error) {
 				revoked++
 			}
 		}
+		if len(stale) > 0 {
+			s.notify(r, cause)
+		}
 	}
 	return revoked, nil
+}
+
+// notify tells the watchers that r was rotated or unset.
+func (s *Store) notify(r Ref, cause string) {
+	s.mu.Lock()
+	watchers := make([]func(Ref, string), 0, len(s.watchers))
+	for p := range s.watchers {
+		watchers = append(watchers, *p)
+	}
+	s.mu.Unlock()
+	for _, fn := range watchers {
+		fn(r, cause)
+	}
 }
 
 // lookup is Resolve without naming or releasing: the first source's value.

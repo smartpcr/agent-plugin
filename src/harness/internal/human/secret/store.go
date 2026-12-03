@@ -123,6 +123,7 @@ type Store struct {
 	named    []Ref
 	released []string
 	leases   map[Ref][]*Lease
+	watchers map[*func(Ref, string)]struct{}
 }
 
 // NewStore returns a store over sources, highest precedence first.
