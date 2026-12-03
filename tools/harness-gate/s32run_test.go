@@ -449,6 +449,78 @@ func TestS32LoggingProxyPreflight(t *testing.T) {
 	}
 }
 
+// Scenario: OS proxy scenario on Windows (step 32.3). The DH-E-UTIL-4 preflight
+// reads the WinINET setting: the proxy is enabled there, is the logging proxy, is no
+// PAC address, and no proxy variable is in the environment; otherwise it fails.
+func TestS32SystemProxyPreflight(t *testing.T) {
+	const proxy = "http://127.0.0.1:8888"
+	reg := func(lines ...string) string {
+		return "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n" +
+			"    MigrateProxy    REG_DWORD    0x1\r\n" + strings.Join(lines, "\r\n") + "\r\n"
+	}
+	on := []string{"    ProxyEnable    REG_DWORD    0x1", "    ProxyServer    REG_SZ    127.0.0.1:8888"}
+	for _, tc := range []struct {
+		name, goos, out string
+		code            int
+		env             map[string]string
+		ok              bool
+	}{
+		{"system proxy is the logging proxy", "windows", reg(on...), 0, nil, true},
+		{"per-protocol list, https entry", "windows", reg("    ProxyEnable    REG_DWORD    0x1", "    ProxyServer    REG_SZ    http=10.0.0.1:80;https=127.0.0.1:8888"), 0, nil, true},
+		{"not windows", "linux", reg(on...), 0, nil, false},
+		{"HTTPS_PROXY also set", "windows", reg(on...), 0, map[string]string{"HTTPS_PROXY": proxy}, false},
+		{"all_proxy also set", "windows", reg(on...), 0, map[string]string{"all_proxy": proxy}, false},
+		{"proxy disabled", "windows", reg("    ProxyEnable    REG_DWORD    0x0", "    ProxyServer    REG_SZ    127.0.0.1:8888"), 0, nil, false},
+		{"no ProxyServer", "windows", reg("    ProxyEnable    REG_DWORD    0x1"), 0, nil, false},
+		{"another proxy", "windows", reg("    ProxyEnable    REG_DWORD    0x1", "    ProxyServer    REG_SZ    127.0.0.1:9999"), 0, nil, false},
+		{"PAC address set", "windows", reg(append(on, "    AutoConfigURL    REG_SZ    http://127.0.0.1/proxy.pac")...), 0, nil, false},
+		{"reg query fails", "windows", "", 1, nil, false},
+		{"no logging proxy named", "windows", reg(on...), 0, map[string]string{"DSH_TLS_PROXY_URL": ""}, false},
+	} {
+		env := map[string]string{"DSH_TLS_PROXY_URL": proxy}
+		for k, v := range tc.env {
+			env[k] = v
+		}
+		var asked []string
+		h := s32Probe{goos: tc.goos, getenv: func(n string) string { return env[n] }, run: func(_ context.Context, name string, args ...string) ([]byte, int, error) {
+			asked = append([]string{name}, args...)
+			return []byte(tc.out), tc.code, nil
+		}}
+		err := h.check(context.Background(), acceptance.ServiceSystemProxy)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err %v, want ok=%v", tc.name, err, tc.ok)
+		}
+		if tc.ok && !slices.Equal(asked, []string{"reg", "query", winINETKey}) {
+			t.Errorf("%s: ran %q, want reg query of the WinINET key", tc.name, asked)
+		}
+	}
+}
+
+// Step 32.3: a DH-E-UTIL-4 run on the Windows lane records its Windows row with the
+// owner key's account class, and its macOS half "not run (macos-return-stage)".
+func TestS32Util4RecordsTheMacOSHalf(t *testing.T) {
+	f := &s32Fake{env: map[string]string{acceptance.OwnerKeyEnv: "owner-key-0123456789", acceptance.OwnerAccountEnv: "owner's DeepSeek API account"}}
+	var out bytes.Buffer
+	res := Run(context.Background(), &out, (&Config{Root: s32Fixture("closed")}).S32Gates("win", acceptance.RouteClaudeCode, s32Select(t, "win"), f.deps()))
+	if ExitCode(res) != 0 {
+		t.Fatalf("exit %d:\n%s", ExitCode(res), out.String())
+	}
+	for _, want := range []string{
+		"DH-E-UTIL-4 (step 32.3, lane win, credential owner-runtime-key): preflight windows-host, owner-runtime-key, logging-proxy, system-proxy: ready; account class: owner's DeepSeek API account",
+		"row: DH-E-UTIL-4 [macOS]: not run (macos-return-stage)",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("record lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "owner-key-0123456789") {
+		t.Error("the record holds the owner key")
+	}
+	if !slices.Equal(f.probed, []acceptance.Service{acceptance.ServiceWindowsHost, acceptance.ServiceLoggingProxy, acceptance.ServiceSystemProxy}) {
+		t.Errorf("probed %v", f.probed)
+	}
+}
+
 // TestS32WorkflowRows binds the s32 job of harness-scenarios.yml to acceptance.S32Rows:
 // one matrix row per DH-S-32 row with its step, lane and credential column; session
 // and keyless rows run "harness-gate acceptance" under DSH_REQUIRE_SCENARIOS, and

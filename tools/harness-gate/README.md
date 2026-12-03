@@ -202,9 +202,14 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   before any row), gate `preflight` (each service once: `linux-wsl`, the route's
   one tiny completion, `chromium` for 32.6 and 32.10 (major >= 150 and one
   headless start), `logging-proxy` for UTIL-4 (`CONNECT` to `DSH_TLS_PROXY_URL`, over a
-  verified TLS handshake for https trusting `DSH_EXTRA_CA_CERTS`),
-  and the D-3 owner key read only from the shell; a failed row records `fail (preflight: <service>)` and does
-  not run), then gate `scenarios`. The secret scan (`acceptance.CheckSecrets`)
+  verified TLS handshake for https trusting `DSH_EXTRA_CA_CERTS`), `system-proxy`
+  for UTIL-4 on Windows (Stage 5.2: `reg query` of the WinINET key reads
+  `ProxyEnable` 1, no `AutoConfigURL`, `ProxyServer` equal to the logging proxy, and
+  no proxy variable in the environment),
+  and the D-3 owner key read only from the shell together with its account class
+  `DSH_OWNER_ACCOUNT_CLASS` (one line, never holding the key); a failed row records `fail (preflight: <service>)` and does
+  not run; a ready row's line names its credential kind and account class, and the
+  UTIL-4 row adds its macOS half `not run (macos-return-stage)`), then gate `scenarios`. The secret scan (`acceptance.CheckSecrets`)
   then reads the record and each `--log` on every run and fails it on a key,
   session or call token value, naming file and line, never the value; its verdict
   is written into the record before the exit line and sha256. `--route` runs only

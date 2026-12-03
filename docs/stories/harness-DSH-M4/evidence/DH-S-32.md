@@ -37,7 +37,8 @@ row `fail (preflight: <service>)`, never a skip.
 | `service:model-route-claude-code` or `service:model-route-copilot` | `claude-session` / `copilot-session` rows | one tiny completion on the selected route |
 | `service:chromium` | 32.6 (`DH-E-UICONV-5`), 32.10 (`DH-E-SUBAGENT-3`) | E5 Chrome for Testing: major >= 150 and one headless start |
 | `service:logging-proxy` | `DH-E-UTIL-4` | the logging proxy named by `DSH_TLS_PROXY_URL` answers `CONNECT` |
-| `service:owner-runtime-key` | `DH-E-LLM-2`, `DH-E-LLM-4`, `DH-E-CONTEXT-4`, `DH-E-UTIL-4` | D-3: `DSH_OWNER_RUNTIME_KEY` read only from the tester's shell; absent fails |
+| `service:system-proxy` | `DH-E-UTIL-4` | Windows only: WinINET (`reg query HKCU\...\Internet Settings`) has `ProxyEnable` 1, no `AutoConfigURL`, `ProxyServer` equal to the logging proxy; no `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` in the environment |
+| `service:owner-runtime-key` | `DH-E-LLM-2`, `DH-E-LLM-4`, `DH-E-CONTEXT-4`, `DH-E-UTIL-4` | D-3: `DSH_OWNER_RUNTIME_KEY` read only from the tester's shell, plus its account class `DSH_OWNER_ACCOUNT_CLASS` (one line, never holding the key); absent fails |
 
 The probes are `hostServiceProbe` in `tools/harness-gate/s32run.go`: linux-wsl is Linux with
 `WSL_DISTRO_NAME` set or `/proc/version` naming microsoft; the route is one `claude -p` / `copilot -p`
@@ -78,10 +79,46 @@ interactively (e2e-scenarios.md, D-3).
 | --- | --- | --- | --- | --- |
 | Every DH-S-32 row of `test/harness/acceptance-index.yaml` (`acceptance.S32Rows`) | 32.1..32.11 | wsl / win | none, claude-session, copilot-session, owner-runtime-key | not run (entry refused) |
 
+### Stage 5.2 runs (steps 32.1..32.4)
+
+Each ready row's preflight line records its credential kind and account class
+(`acceptance.AccountClass`): `owner-runtime-key` rows the owner's `DSH_OWNER_ACCOUNT_CLASS`,
+session rows "operator's signed-in Claude Code account" or "... GitHub Copilot account"; never a value.
+Build identity is the record's `commit:` line; the run id is the record name
+`artifacts/harness/DH-S-32-<run>.txt` with its `sha256:` line.
+
+Runs attempted on commit `cdb0da49505c48f7643594332392738b3160cd34` (clean tree), both refused at
+gate `entry` before any preflight or scenario (10 refusals: DH-S-23..DH-S-26, DH-S-29..DH-S-31 not
+built; DH-S-17, DH-S-18 not closed; DH-S-22 has no closed `ClosureRecord`, open through step 22.12).
+Secret scan: passed on both.
+
+| Run id | Command | Exit | sha256 |
+| --- | --- | --- | --- |
+| `s52-wsl-cdb0da49` | `acceptance --lane wsl --route claude-code --scenario DH-E-LLM-2,DH-E-LLM-4,DH-E-VIEW-3,DH-E-CONTEXT-1,DH-E-CONTEXT-3,DH-E-CONTEXT-4,DH-E-CONTEXT-5` (from the Windows host; the entry refuses before the lane host is probed) | 1 | `92b52b1bfd019e77ab0974d13758d0545959994aaeac47bda8e2d94034546a1b` |
+| `s52-win-cdb0da49` | `acceptance --lane win --route claude-code --scenario DH-E-UTIL-4` | 1 | `e636f3ec94e6e0508a0281cac9ed514e0d33fabee909bd07d788edd158d2e45f` |
+
+| Scenario | Step | Lane | Credential | Account class | Run id | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-LLM-2 | 32.1 | wsl | owner-runtime-key | not recorded (no preflight ran) | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-LLM-4 | 32.1 | wsl | owner-runtime-key | not recorded (no preflight ran) | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-VIEW-3 | 32.2 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-CONTEXT-1 | 32.3 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-CONTEXT-3 | 32.3 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-CONTEXT-4 | 32.3 | wsl | owner-runtime-key | not recorded (no preflight ran) | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-UTIL-4 (Windows) | 32.3 | win | owner-runtime-key | not recorded (no preflight ran) | `s52-win-cdb0da49` | not run (entry refused) |
+| DH-E-UTIL-4 (macOS) | 32.3 | -- | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-CONTEXT-5 | 32.4 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+
+None of these rows is `pass`; each stays open until a scored run after the entry admits DH-S-32. The
+records are local artifacts (`artifacts/` is git-ignored); their checksums above bind them.
+
 ## Evidence record (impl.md sec. 7.3)
 
 ### Exact tests and commands
 - `go test ./acceptance/ ./closure/` in `tools/harness-gate` (`GOWORK=off`): ok.
+- Stage 5.2: `go test ./acceptance/` (`TestS32OwnerAccountClass`), `go test -race -run TestS32 .`
+  (`TestS32SystemProxyPreflight`, `TestS32Util4RecordsTheMacOSHalf`), and
+  `go test -tags e2e ./test/e2e/harness-DSH-M4/ -run TestE2E_core_acceptance_on_linux_core_acceptance_preflight_and_credentials`: ok.
 - `go test -run 'TestM4|Entry' .` in `tools/harness-gate`: ok.
 - `go test -run 'TestS32|TestS17|Workflow|ModelKey|Keyless' .` in `tools/harness-gate`: ok.
 - `go test -run 'TestS32' .` (route, proxy, chrome, secret-in-record tests): ok.
@@ -92,3 +129,6 @@ interactively (e2e-scenarios.md, D-3).
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
 - No lane has run on an evidence commit.
+- Steps 32.1..32.4 have no `pass`: they need the entry admitted, the owner's key and account class in
+  the tester's shell (LLM-2, LLM-4, CONTEXT-4, UTIL-4), the signed-in route on the WSL lane, and a
+  Windows host whose WinINET proxy is the logging proxy (this host reads `ProxyEnable` 0x0).
