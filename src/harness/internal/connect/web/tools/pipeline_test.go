@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
@@ -252,4 +253,87 @@ func TestSearchResultShapeAcrossBackends(t *testing.T) {
 
 	norm := strings.NewReplacer(a.srv.URL, "http://alpha.test", b.srv.URL, "http://beta.test").Replace(got.String())
 	golden.Assert(t, "web/search-result", norm)
+}
+
+// headerLog is a session log whose request header in force names cred.
+type headerLog struct {
+	memLog
+	cred *vocab.Credential
+}
+
+func (l *headerLog) RequestHeader() (surface.RequestHeader, bool) {
+	return surface.RequestHeader{Route: "r/x", Credential: l.cred}, true
+}
+
+// credSeen is a search and fetch provider recording the credential each Check
+// and each request was given.
+type credSeen struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (c *credSeen) note(ctx context.Context, what string) {
+	got, _ := web.CredentialOf(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = append(c.seen, what+" "+got.Kind+" "+got.Ref+" "+got.Origin)
+}
+func (c *credSeen) Info() web.ProviderInfo { return web.ProviderInfo{ID: "seen"} }
+func (c *credSeen) Check(ctx context.Context, _ string) web.Availability {
+	c.note(ctx, "check")
+	return web.Availability{Usable: true, Provider: "seen"}
+}
+func (c *credSeen) Search(ctx context.Context, r web.SearchRequest) (web.SearchResult, error) {
+	c.note(ctx, "search")
+	return web.SearchResult{Provider: "seen", Query: r.Query, Sources: []web.Source{{Title: "t", URL: "https://a.test/"}}}, nil
+}
+func (c *credSeen) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResult, error) {
+	c.note(ctx, "fetch")
+	return web.FetchResult{Provider: "seen", URL: r.URL, Body: web.Body{Kind: web.BodyText, Text: "x"}}, nil
+}
+
+// DH-D-CONNECT-8: web_search and web_fetch give the provider, for its Check and
+// its request, the credential the step's logged request header names, so a
+// replayed or re-registered route bills the credential the step ran under; a
+// header naming none gives none.
+func TestToolsCarryTheLoggedCredential(t *testing.T) {
+	svc := web.New(web.Config{})
+	p := &credSeen{}
+	if _, err := svc.RegisterSearch(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RegisterFetch(p); err != nil {
+		t.Fatal(err)
+	}
+	ts := pipeline(t, svc)
+	cred := &vocab.Credential{Kind: "api-key", Ref: "secret://deepseek/route-key", Origin: "https://api.deepseek.com"}
+	run := func(log tools.Log, name, args string) {
+		t.Helper()
+		v, err := ts.Resolve(context.Background(), tools.Target{Agent: who, Model: agent.ModelSelection{Route: "r/x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Release()
+		out, err := ts.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: log,
+			Calls: []tools.CallRequest{{ID: "c1", Name: name, Arguments: args}}})
+		if err != nil || out.Results[0].IsError {
+			t.Fatalf("%s: %v %+v", name, err, out.Results)
+		}
+	}
+	run(&headerLog{cred: cred}, "web_search", `{"queries":"q"}`)
+	run(&headerLog{cred: cred}, "web_fetch", `{"url":"https://page.example/"}`)
+	want := " api-key secret://deepseek/route-key https://api.deepseek.com"
+	for _, s := range p.seen {
+		if !strings.HasSuffix(s, want) && !strings.HasPrefix(s, "check   ") {
+			t.Errorf("provider saw %q, want the logged credential", s)
+		}
+	}
+	if !slices.Contains(p.seen, "search"+want) || !slices.Contains(p.seen, "fetch"+want) {
+		t.Fatalf("requests saw %q", p.seen)
+	}
+	p.seen = nil
+	run(&headerLog{}, "web_search", `{"queries":"q"}`)
+	if !slices.Contains(p.seen, "search   ") {
+		t.Fatalf("a header naming no credential gave %q", p.seen)
+	}
 }

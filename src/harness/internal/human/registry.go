@@ -103,18 +103,27 @@ func unavailable(detail string) (Answer, Actor, error) {
 }
 
 func (r *registry) Ask(ctx context.Context, it Item) (Answer, Actor, error) {
-	if it.Kind != KindApproval && it.Kind != KindQuestion {
-		return Answer{}, Actor{}, errorf(CodeInvalid, "kind %q is not approval or question", it.Kind)
-	}
-	if it.To.Agent.IsZero() {
-		return Answer{}, Actor{}, errorf(CodeInvalid, "an interaction needs its agent")
+	switch it.Kind {
+	case KindApproval, KindQuestion:
+		if it.To.Agent.IsZero() || it.To.peerAddressed() {
+			return Answer{}, Actor{}, errorf(CodeInvalid, "a %s needs its agent and no peer", it.Kind)
+		}
+	case KindAuthorization:
+		if !it.To.Agent.IsZero() || !it.To.peerAddressed() || it.To.Channel == "" {
+			return Answer{}, Actor{}, errorf(CodeInvalid, "an authorization needs a channel and a peer and no agent")
+		}
+	default:
+		return Answer{}, Actor{}, errorf(CodeInvalid, "kind %q is not approval, question or authorization", it.Kind)
 	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return unavailable("host-stopping")
 	}
-	ch, path, ok := r.rootLocked(it.To.Agent)
+	ch, path, ok := it.To.Channel, []agent.Ref(nil), true
+	if !it.To.peerAddressed() {
+		ch, path, ok = r.rootLocked(it.To.Agent)
+	}
 	if !ok {
 		r.mu.Unlock()
 		return unavailable("unbound")
@@ -214,7 +223,7 @@ func validAnswer(k Kind, a Answer) bool {
 	switch k {
 	case KindApproval:
 		return a.Outcome == OutcomeAllowedOnce || a.Outcome == OutcomeAllowedSession || a.Outcome == OutcomeDenied
-	case KindQuestion:
+	case KindQuestion, KindAuthorization:
 		return a.Outcome == OutcomeAnswered && a.Text != "" || a.Outcome == OutcomeDenied
 	}
 	return false
@@ -232,6 +241,8 @@ func (r *registry) Answer(_ context.Context, by Actor, id ID, a Answer) error {
 		return errorf(CodeUnknown, "no item %q", id)
 	case by.Channel != x.channel:
 		return errorf(CodeNotYours, "item %q is answered on %q, not %q", id, x.channel, by.Channel)
+	case x.it.To.peerAddressed() && by.Peer != x.it.To.Peer:
+		return errorf(CodeNotYours, "item %q is answered by the peer that began it, not %q", id, by.Peer)
 	case !validAnswer(x.it.Kind, a):
 		return errorf(CodeInvalid, "%q is not an answer to a %s", a.Outcome, x.it.Kind)
 	}
@@ -269,7 +280,7 @@ func (r *registry) list(match func(*item) bool) []Item {
 }
 
 func (r *registry) Pending(ref agent.Ref) []Item {
-	return r.list(func(x *item) bool { return x.it.To.Agent == ref })
+	return r.list(func(x *item) bool { return !x.it.To.peerAddressed() && x.it.To.Agent == ref })
 }
 
 func (r *registry) PendingAll() []Item { return r.list(func(*item) bool { return true }) }

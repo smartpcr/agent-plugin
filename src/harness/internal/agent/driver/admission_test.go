@@ -538,3 +538,60 @@ func TestCrashBetweenClaimAndAdmit(t *testing.T) {
 		t.Fatalf("user messages %v: the discarded item ran", users)
 	}
 }
+
+// credModels attributes every prepared call to the credential current at its
+// Prepare, as *llm.Runtime does for a route that names one.
+type credModels struct {
+	driver.Models
+	cred atomic.Pointer[vocab.Credential]
+}
+
+type credPrepared struct {
+	llm.Prepared
+	cred *vocab.Credential
+}
+
+func (p credPrepared) Credential() (vocab.Credential, bool) {
+	if p.cred == nil {
+		return vocab.Credential{}, false
+	}
+	return *p.cred, true
+}
+
+func (m *credModels) Prepare(ctx context.Context, r vocab.RouteID, model string, c vocab.Controls) (llm.Prepared, error) {
+	p, err := m.Models.Prepare(ctx, r, model, c)
+	if err != nil {
+		return nil, err
+	}
+	return credPrepared{Prepared: p, cred: m.cred.Load()}, nil
+}
+
+// The request header names the route's credential: a rotation between steps
+// writes a header naming the new one, and an unchanged credential none.
+func TestHeaderRecordsTheCredential(t *testing.T) {
+	m := &credModels{}
+	a := vocab.Credential{Kind: "api-key", Ref: "secret://deepseek/api-key", Origin: "https://api.deepseek.com"}
+	b := a
+	b.Ref = "secret://deepseek/rotated"
+	m.cred.Store(&a)
+	hooks := driver.Hooks{ContinueOrStop: func(_, step int) {
+		if step == 1 {
+			m.cred.Store(&b)
+		}
+	}}
+	r := newRig(t, rigOptions{hooks: hooks, turns: []fakemodel.Turn{fakemodel.Calls(echo("c1")), fakemodel.Calls(echo("c2")), fakemodel.Reply("done")},
+		options: func(o *driver.Options) { m.Models, o.Models = o.Models, m }})
+	r.send(agent.ListNextTurn, "go")
+	r.idle()
+	evs := r.events()
+	if got := between(evs, 2); !slices.Contains(got, "request/header") {
+		t.Fatalf("the rotation wrote no header: %v", got)
+	}
+	if got := between(evs, 3); len(got) != 0 {
+		t.Fatalf("an unchanged credential admitted %v", got)
+	}
+	if cur, _ := r.sess.RequestHeader(); cur.Credential == nil || *cur.Credential != b {
+		t.Fatalf("the header in force names %+v", cur.Credential)
+	}
+	checkClosed(t, r.sess)
+}

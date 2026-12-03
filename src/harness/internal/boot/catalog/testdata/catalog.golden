@@ -38,6 +38,7 @@ host.userterm               A18   userterm.Config           host.userterm       
 host.web                    A18   web.Config                host.web                                              -     all
 host.wsfiles                A18   wsfiles.Config            host.wsfiles                                          -     all
 human.approval              A17   -                         human.approval                                        -     all
+human.authorization         A17   authz.Config              human.authorization                                   -     all
 human.interactions          A17   -                         human.interactions                                    -     all
 human.secrets               A17   file.Config               secret.store                                          -     all
 jobs.goal                   A13   goal.Config               goal.service                                          -     all
@@ -119,6 +120,7 @@ util.egress                 A23   egress.Config             egress              
 util.watch                  A23   watch.Options             watch                                                 -     all
 web.fetch.http              A15   httpfetch.Config          -                                                     -     all
 web.service                 A15   web.Config                web                                                   -     all
+web.vendor.api              A15   deepseekapi.Config        -                                                     -     all
 wire.acp                    A20   -                         -                                                     -     all
 wire.sdk                    A20   -                         human.interactions,human.approval,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                            -     all

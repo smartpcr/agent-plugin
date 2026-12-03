@@ -3,6 +3,7 @@ package anthropic
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -90,6 +91,91 @@ func TestEncodeRefuses(t *testing.T) {
 		var f *vocab.Failure
 		if !errors.As(err, &f) || f.Code != tc.code {
 			t.Errorf("%s: err = %v, want %s", name, err, tc.code)
+		}
+	}
+}
+
+// With an image source, images and tool-result images go inline; the encoded
+// image bytes are bounded across the whole request.
+func TestEncodeImagesInline(t *testing.T) {
+	src := surface{msgs: []vocab.Message{
+		msg(t, "u", vocab.RoleUser, vocab.ImageBlock("image/png", "blob:1")),
+		msg(t, "a", vocab.RoleAssistant, vocab.ToolUseBlock("c1", "look", json.RawMessage(`{}`))),
+		msg(t, "t", vocab.RoleTool, vocab.ToolResultBlock("c1", false, vocab.Part{Image: &vocab.Image{MediaType: "image/jpeg", Ref: "blob:2"}})),
+	}}
+	cfg := vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 1}}
+	images := func(img vocab.Image) ([]byte, error) { return []byte(img.Ref), nil }
+	got, err := EncodeWith(src, "m", cfg, Options{Images: images})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YmxvYjox"}}`,
+		`"content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"YmxvYjoy"}}]`,
+	} {
+		if !strings.Contains(string(got.Body), want) {
+			t.Fatalf("%s not in %s", want, got.Body)
+		}
+	}
+	_, err = EncodeWith(src, "m", cfg, Options{Images: images, MaxImageBytes: 7})
+	var f *vocab.Failure
+	if !errors.As(err, &f) || f.Code != vocab.CodeInvalidRequest {
+		t.Fatalf("a newest image over the byte bound: %v", err)
+	}
+}
+
+// An over-budget request sends its oldest images as text, removed in whole
+// count or byte quanta and never the newest; each image is 8 encoded bytes.
+func TestEncodeImageBudgetQuanta(t *testing.T) {
+	var blocks []vocab.Block
+	for i := range 10 {
+		blocks = append(blocks, vocab.ImageBlock("image/png", fmt.Sprintf("blob:%d", i)))
+	}
+	src := surface{msgs: []vocab.Message{msg(t, "u", vocab.RoleUser, blocks...)}}
+	cfg := vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 1}}
+	images := func(img vocab.Image) ([]byte, error) { return []byte(img.Ref), nil }
+	for name, tc := range map[string]struct {
+		o    Options
+		kept int
+	}{
+		"within":               {Options{MaxImages: 10, MaxImageBytes: 80}, 10},
+		"one over the count":   {Options{MaxImages: 9, ImageCountQuantum: 4}, 6},
+		"count quantum capped": {Options{MaxImages: 1, ImageCountQuantum: 4}, 1},
+		"one byte over":        {Options{MaxImageBytes: 79, ImageByteQuantum: 20}, 7},
+		"bytes cut deeper":     {Options{MaxImages: 9, ImageCountQuantum: 1, MaxImageBytes: 60, ImageByteQuantum: 1}, 7},
+		"bytes keep the last":  {Options{MaxImageBytes: 8, ImageByteQuantum: 1000}, 1},
+	} {
+		tc.o.Images = images
+		got, err := EncodeWith(src, "m", cfg, tc.o)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		body := string(got.Body)
+		removed := strings.Count(body, vocab.ImageRemoved)
+		if kept := strings.Count(body, `"type":"image"`); kept != tc.kept || removed != 10-tc.kept || !strings.Contains(body, "YmxvYjo5") {
+			t.Errorf("%s: kept %d, removed %d", name, kept, removed)
+		}
+		if removed > 0 && (len(got.Diagnostics) != 1 || !strings.HasPrefix(got.Diagnostics[0], "llm-pi-ai.2")) {
+			t.Errorf("%s: diagnostics %v", name, got.Diagnostics)
+		}
+	}
+}
+
+// Only user and tool messages carry images; elsewhere an image is the
+// placeholder text a text-only route sends, with or without an image source.
+func TestEncodeImageRoles(t *testing.T) {
+	cfg := vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 1}}
+	img := vocab.ImageBlock("image/png", "blob:1")
+	for _, role := range []vocab.Role{vocab.RoleSystem, vocab.RoleDeveloper, vocab.RoleAssistant} {
+		src := surface{msgs: []vocab.Message{msg(t, "x", role, vocab.TextBlock("see"), img), msg(t, "u", vocab.RoleUser, vocab.TextBlock("hi"))}}
+		for _, o := range []Options{{}, {Images: func(vocab.Image) ([]byte, error) { return []byte("x"), nil }}} {
+			got, err := EncodeWith(src, "m", cfg, o)
+			if err != nil {
+				t.Fatalf("%s: %v", role, err)
+			}
+			if !strings.Contains(string(got.Body), `"text":"`+vocab.ImagePlaceholder+`"`) || strings.Contains(string(got.Body), `"type":"image"`) {
+				t.Errorf("%s: %s", role, got.Body)
+			}
 		}
 	}
 }

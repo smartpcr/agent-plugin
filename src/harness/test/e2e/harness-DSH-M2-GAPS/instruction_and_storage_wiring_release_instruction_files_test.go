@@ -1147,7 +1147,7 @@ func (w *rifWorld) secretsRefusesBackend(backend string) error {
 	if err := w.headless(layer, "ping"); err != nil {
 		return err
 	}
-	want := fmt.Sprintf("backend %q is not built; the only backend is file", backend)
+	want := fmt.Sprintf("backend %q is not built; the backends are file, keychain and auto", backend)
 	if w.code == 0 || !strings.Contains(w.out, want) {
 		return fmt.Errorf("release headless with human.secrets backend %q exit %d, want a refusal %q:\n%s", backend, w.code, want, w.out)
 	}

@@ -17,6 +17,28 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
+// Credential is the credential the step a call serves ran under, as its logged
+// request header names it: the kind, the secret reference and the origin, never
+// the value. A provider that bills a route's credential bills this one, also
+// when the route's registration has since changed or gone.
+type Credential struct {
+	Kind, Ref, Origin string
+}
+
+type credentialKey struct{}
+
+// WithCredential is ctx carrying c to the providers Check and the request
+// methods consult.
+func WithCredential(ctx context.Context, c Credential) context.Context {
+	return context.WithValue(ctx, credentialKey{}, c)
+}
+
+// CredentialOf is the credential ctx carries; false for none.
+func CredentialOf(ctx context.Context) (Credential, bool) {
+	c, ok := ctx.Value(credentialKey{}).(Credential)
+	return c, ok
+}
+
 // Kind is the operation a provider serves.
 type Kind string
 

@@ -435,6 +435,10 @@
     }
   },
   {
+    "id": "human.authorization",
+    "name": "human.authorization"
+  },
+  {
     "id": "host.wsfiles",
     "name": "host.wsfiles"
   },

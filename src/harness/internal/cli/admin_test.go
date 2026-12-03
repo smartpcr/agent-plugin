@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
@@ -51,14 +52,32 @@ const (
 	readTrace  = "boot.logging,host.sharing,sandbox.local"
 )
 
-// stored reports whether the managed store of root holds ref.
+// stored reports whether the managed store of root holds ref, reading it with
+// the key a launch selects (the default backend "auto").
 func stored(t *testing.T, root string, ref secret.Ref) bool {
 	t.Helper()
-	st, err := file.New(home.New(root).Secrets(), file.Options{}).Stat(context.Background(), ref)
+	dir := home.New(root).Secrets()
+	keys, err := file.SelectKeys(file.BackendAuto, dir, keychain.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := file.New(dir, file.Options{Keys: keys}).Stat(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("stat %s: %v", ref, err)
 	}
 	return st.Present
+}
+
+// forgetKey deletes, when the test ends, the keychain item a write to root's
+// store created, so a test run leaves nothing in the user's keychain. A store
+// that fell back to store.key, or was never written, does not touch the keychain.
+func forgetKey(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := file.ForgetKeychainKey(context.Background(), home.New(root).Secrets(), keychain.Default()); err != nil {
+			t.Errorf("the keychain item of %s outlives the test: %v", root, err)
+		}
+	})
 }
 
 // TC-13b, in process: the value of `dsh secret set` comes from standard input
@@ -68,6 +87,7 @@ func stored(t *testing.T, root string, ref secret.Ref) bool {
 //dsh:test DH-T-CLI-16
 func TestSecretSetReadsStandardInputOnly(t *testing.T) {
 	root := t.TempDir()
+	forgetKey(t, root)
 	ref := secret.MustParse("secret://test/k")
 	r := adminRun(t, "v\n", "--home", root, "secret", "set", "TEST_K")
 	if r.status != output.OK || r.stdout != "stored secret://test/k (revision 1)\n" {
@@ -81,6 +101,7 @@ func TestSecretSetReadsStandardInputOnly(t *testing.T) {
 	}
 
 	other := t.TempDir()
+	forgetKey(t, other)
 	for _, args := range [][]string{
 		{"--home", other, "secret", "set", "TEST_K", "sk-in-argv"},
 		{"--home", other, "secret", "set", "sk-in-argv"},
@@ -162,6 +183,7 @@ func dshProcess(t *testing.T, bin, stdin string, args ...string) run {
 func TestAdminTreeBuildsNoAgent(t *testing.T) {
 	bin := buildDsh(t)
 	root := filepath.Join(t.TempDir(), "home")
+	forgetKey(t, root)
 
 	r := dshProcess(t, bin, "", "--home", root, "sandbox", "status")
 	if r.status != output.OK || !strings.HasPrefix(r.stdout, "state:   ") || !strings.Contains(r.stdout, "\nbackend: ") {
@@ -226,6 +248,7 @@ func TestReadOnlyViewWritesNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
+			forgetKey(t, root)
 			if r := adminRun(t, "v\n", "--home", root, "secret", "set", "TEST_K"); r.status != output.OK {
 				t.Fatalf("secret set: %+v", r)
 			}

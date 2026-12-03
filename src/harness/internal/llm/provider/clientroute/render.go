@@ -18,7 +18,7 @@ type Surface interface {
 
 // ImagePlaceholder is the text an image becomes: both client routes take text
 // only (DH-D-LLM-12, Capabilities).
-const ImagePlaceholder = "[image omitted: this route accepts text only]"
+const ImagePlaceholder = vocab.ImagePlaceholder
 
 // RenderOptions shape the rendering per client.
 type RenderOptions struct {

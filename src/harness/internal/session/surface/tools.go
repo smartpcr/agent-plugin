@@ -20,12 +20,18 @@ type RequestHeader struct {
 	// of a request.
 	Fingerprint string
 	Manifest    []event.ManifestEntry
+	// Credential is the credential the header names (version 3); nil for none.
+	Credential *vocab.Credential
 }
 
 func (h RequestHeader) clone() RequestHeader {
 	h.Controls = h.Controls.Clone()
 	h.Tools = cloneTools(h.Tools)
 	h.Manifest = slices.Clone(h.Manifest)
+	if h.Credential != nil {
+		c := *h.Credential
+		h.Credential = &c
+	}
 	return h
 }
 

@@ -13,10 +13,12 @@ linked module updates its row here.
 | Module | Version | Licence | Linked by |
 |---|---|---|---|
 | `github.com/aymerick/douceur` | v0.2.0 | MIT | bluemonday (render) |
+| `github.com/danieljoos/wincred` | v1.2.3 | MIT | go-keyring (human/secret/keychain, Windows) |
 | `github.com/dustin/go-humanize` | v1.1.0 | MIT | modernc.org/libc |
 | `github.com/expr-lang/expr` | v1.17.8 | MIT | internal/boot/expr |
 | `github.com/fsnotify/fsnotify` | v1.10.1 | BSD-3-Clause | internal/util/watch |
 | `github.com/gohugoio/hugo-goldmark-extensions/passthrough` | v0.6.0 | Apache-2.0 | internal/ui/render |
+| `github.com/godbus/dbus/v5` | v5.2.2 | BSD-2-Clause | go-keyring (human/secret/keychain, Linux) |
 | `github.com/google/jsonschema-go` | v0.4.3 | MIT | internal/schema |
 | `github.com/google/uuid` | v1.6.0 | BSD-3-Clause | modernc.org/libc (Linux), mcp-go (connect/mcp/conn) |
 | `github.com/gorilla/css` | v1.0.1 | BSD-3-Clause | douceur (render) |
@@ -35,6 +37,7 @@ linked module updates its row here.
 | `github.com/spf13/pflag` | v1.0.10 | BSD-3-Clause | internal/cli |
 | `github.com/yosida95/uritemplate/v3` | v3.0.2 | BSD-3-Clause | mcp-go (connect/mcp/conn) |
 | `github.com/yuin/goldmark` | v1.8.7 | MIT | internal/ui/render |
+| `github.com/zalando/go-keyring` | v0.2.8 | MIT | internal/human/secret/keychain (Windows, Linux) |
 | `go.yaml.in/yaml/v4` | v4.0.0 | Apache-2.0, MIT | internal/boot/yamlx |
 | `golang.org/x/net` | v0.63.0 | BSD-3-Clause | bluemonday (render) |
 | `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | internal/util/fsx |

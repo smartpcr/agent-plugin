@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
 // life is the driver's factory seated in a registry over a session service.
@@ -36,6 +37,8 @@ type life struct {
 	reg    agent.Registry
 	tr     *fakemodel.Transport
 	sent   *recorder
+	// route is the fake model's registration; closing it removes the provider.
+	route *llm.Registration
 
 	mu  sync.Mutex
 	log []string
@@ -52,12 +55,19 @@ type lifeOptions struct {
 	// working-directory component, registered in it. nil is none.
 	folder  *views.Registry
 	workdir driver.Workdir
+	// models wraps the models the factory prepares through; tools are
+	// registered beside echo.
+	models func(driver.Models) driver.Models
+	tools  []*tools.Declaration
 }
 
 func newLife(t *testing.T, o lifeOptions) *life {
 	t.Helper()
 	root, tsvc := setup(t)
 	must(tsvc.Register(root, tool("echo")))
+	for _, d := range o.tools {
+		must(tsvc.Register(root, d))
+	}
 	if o.store == nil {
 		o.store = memstore.New()
 	}
@@ -70,8 +80,13 @@ func newLife(t *testing.T, o lifeOptions) *life {
 	l.reg = agent.NewRegistry(root)
 	rt := llm.New()
 	l.tr = fakemodel.NewTransport(t, o.turns...)
-	fakemodel.Register(t, rt, route, l.tr)
+	l.route = must(rt.Register("testkit", llm.Route{ID: route, Models: []llm.Model{{Name: fakemodel.ModelName}}, Adapter: fakemodel.NewAdapter(l.tr)}))
+	t.Cleanup(l.route.Close)
 	l.sent = &recorder{Models: rt}
+	var models driver.Models = l.sent
+	if o.models != nil {
+		models = o.models(models)
+	}
 	l.drv = must(root.Apply("driver", func(c *cordis.Context) error { l.drvCtx = c; return nil }))
 	must(0, l.drv.Wait())
 	scopes := scope.NewTable(root)
@@ -85,7 +100,7 @@ func newLife(t *testing.T, o lifeOptions) *life {
 		must(0, g.Wait())
 	}
 	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: l.drvCtx, Sessions: l.svc, Scopes: scopes, Models: l.sent, Tools: tsvc, Workdir: o.workdir,
+		Context: l.drvCtx, Sessions: l.svc, Scopes: scopes, Models: models, Tools: tsvc, Workdir: o.workdir,
 		Prompt: newTestPrompt(defaultPrompt), FinalFlushTimeout: o.flushLimit,
 		Observe: func(_ agent.Ref, p string) { l.note(p) },
 	}))

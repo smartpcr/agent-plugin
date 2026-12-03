@@ -112,6 +112,7 @@ func TestSecretSetOnPseudoTerminalHidesInput(t *testing.T) {
 	}()
 
 	root := t.TempDir()
+	forgetKey(t, root)
 	var out, errOut lockedBuffer
 	env := Env{
 		Request: launch.Request{Args: []string{"dsh", "--home", root, "secret", "set", "TEST_K"}, Cwd: t.TempDir(), OS: runtime.GOOS},
@@ -190,6 +191,7 @@ func TestSecretSetInterruptedOnPseudoTerminalRestoresIt(t *testing.T) {
 	}()
 
 	root := t.TempDir()
+	forgetKey(t, root)
 	cmd := exec.Command(bin, "--home", root, "secret", "set", "TEST_K")
 	cmd.Dir = t.TempDir()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = pts, pts, pts

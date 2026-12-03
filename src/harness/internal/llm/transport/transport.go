@@ -101,6 +101,8 @@ type Classifier func(status int, h http.Header, body []byte) *vocab.Failure
 
 // Request is one model request a driver built.
 type Request struct {
+	// Method is the HTTP method; empty is POST. A listing is a GET.
+	Method string
 	URL    string
 	Header http.Header
 	Body   []byte
@@ -124,7 +126,11 @@ type Response struct {
 // failure is llm/transport or llm/timeout. A cancelled ctx returns ctx's error.
 func (t *Transport) Post(ctx context.Context, r Request) (*Response, error) {
 	actx, cancel := context.WithCancelCause(ctx)
-	hreq, err := http.NewRequestWithContext(actx, http.MethodPost, r.URL, bytes.NewReader(r.Body))
+	method := r.Method
+	if method == "" {
+		method = http.MethodPost
+	}
+	hreq, err := http.NewRequestWithContext(actx, method, r.URL, bytes.NewReader(r.Body))
 	if err != nil {
 		cancel(nil)
 		return nil, fail(vocab.CodeInvalidRequest, "the request cannot be built: %v", err)

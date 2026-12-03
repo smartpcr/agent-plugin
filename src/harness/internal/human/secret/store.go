@@ -123,6 +123,10 @@ type Store struct {
 	named    []Ref
 	released []string
 	leases   map[Ref][]*Lease
+	watchers map[*func(Ref, string)]struct{}
+	// suppliers and seen are WatchRefs' references and Refresh's last look.
+	suppliers map[*func() []Ref]struct{}
+	seen      map[Ref]watched
 }
 
 // NewStore returns a store over sources, highest precedence first.

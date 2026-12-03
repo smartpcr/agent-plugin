@@ -8,8 +8,9 @@
 //	            "generation":N,"nonce":<base64>,"sealed":<base64>}
 //	store.lock  the cross-process lock every writer holds (fsx.Lock, waited for a
 //	            bounded time)
-//	store.key   the 32-byte data key, owner-only (protection "file"; the keychain
-//	            backend of DH-D-HUMAN-8 replaces it)
+//	store.key   the 32-byte data key, owner-only (protection "file"); with
+//	            protection "keychain" the key is an OS keychain item instead
+//	            (package secret/keychain, DH-D-HUMAN-8) and no key file exists
 //
 // The sealed part is AES-256-GCM over {"entries":[{"ref","value","revision"}]},
 // with the envelope's format, protection and generation as additional data, so a
@@ -36,6 +37,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -134,13 +136,59 @@ func (s *Store) Stat(ctx context.Context, r secret.Ref) (secret.Stat, error) {
 	}
 	out := secret.Stat{Revision: secret.RevisionAbsent, Protection: s.Protection()}
 	if st.keyLost {
-		out.Reason = "key-lost"
+		reason, err := s.lostReason(ctx)
+		if err != nil {
+			return secret.Stat{}, err
+		}
+		out.Reason = strings.TrimPrefix(string(reason), "secret/")
 		return out, nil
 	}
 	if e, ok := st.find(r); ok {
 		out.Present, out.Revision = true, revision(e.Revision)
 	}
 	return out, nil
+}
+
+// Get reads r from this store alone and, unlike Lookup, fails when the store
+// cannot be read: ReasonKeyMissing when the key's keychain item is gone,
+// ReasonKeyLost when the key does not open the store, ReasonNotConfigured when r
+// is not stored.
+func (s *Store) Get(ctx context.Context, r secret.Ref) (secret.Value, error) {
+	st, err := s.read(ctx)
+	if err != nil {
+		return secret.Value{}, err
+	}
+	if st.keyLost {
+		reason, err := s.lostReason(ctx)
+		if err != nil {
+			return secret.Value{}, err
+		}
+		return secret.Value{}, herr.Newf(reason, "%s: the secret store cannot be read: its key is %s", r, strings.TrimPrefix(string(reason), "secret/key-"))
+	}
+	e, ok := st.find(r)
+	if !ok {
+		return secret.Value{}, herr.Newf(secret.ReasonNotConfigured, "%s is not in the secret store", r)
+	}
+	return secret.NewValue(e.Value), nil
+}
+
+// lostReason tells a key whose keychain item is gone (ReasonKeyMissing) from one
+// that is present but does not open the store (ReasonKeyLost).
+func (s *Store) lostReason(ctx context.Context) (herr.Reason, error) {
+	m, ok := s.keys.(interface {
+		Missing(context.Context) (bool, error)
+	})
+	if !ok {
+		return secret.ReasonKeyLost, nil
+	}
+	missing, err := m.Missing(ctx)
+	if err != nil {
+		return "", err
+	}
+	if missing {
+		return secret.ReasonKeyMissing, nil
+	}
+	return secret.ReasonKeyLost, nil
 }
 
 // Stored implements secret.Writer: the stored references in order.

@@ -26,6 +26,10 @@ var RevealCallers = []string{
 	// that child's environment entry; the value is masked in its diagnostics
 	// and the lease ends when the child's tree is confirmed gone.
 	"internal/wire/plugin/host",
+	// The vendor account's Authorizer (DH-D-HUMAN-9, DH-ADR-HUMAN-11): Reveal()
+	// is called once, in Authorizer.Authorize, inside Store.Use, straight into the
+	// Authorization header of a request to the configured inference origin only.
+	"internal/human/account",
 }
 
 // EnvWriter is the directory, relative to the harness module root, below which

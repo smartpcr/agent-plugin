@@ -12,6 +12,8 @@ const (
 	ReasonReadOnly herr.Reason = "secret/read-only"
 	ReasonStale    herr.Reason = "secret/stale-revision"
 	ReasonKeyLost  herr.Reason = "secret/key-lost"
+	// ReasonKeyMissing: the store exists but its key's keychain item does not.
+	ReasonKeyMissing herr.Reason = "secret/key-missing"
 	ReasonCorrupt  herr.Reason = "secret/store-corrupt"
 	ReasonBusy     herr.Reason = "secret/store-busy"
 	ReasonRevoked  herr.Reason = "secret/revoked"
@@ -47,8 +49,8 @@ type Writer interface {
 type Stat struct {
 	Present    bool
 	Revision   string // RevisionAbsent when not present
-	Protection string // "file", later "keychain"
-	Reason     string // why a present-looking store gives nothing, e.g. "key-lost"
+	Protection string // "file" or "keychain"
+	Reason     string // why a present-looking store gives nothing: "key-lost", "key-missing"
 }
 
 // Info describes a reference without its value.
@@ -162,6 +164,16 @@ func (s *Store) Describe(ctx context.Context, r Ref) (Info, error) {
 		break
 	}
 	return info, nil
+}
+
+// Stored lists the references the managed store holds; with no writable store
+// it is empty.
+func (s *Store) Stored(ctx context.Context) ([]Ref, error) {
+	w := s.writer()
+	if w == nil {
+		return nil, nil
+	}
+	return w.Stored(ctx)
 }
 
 // NameStored names every reference the managed store holds, so References and
