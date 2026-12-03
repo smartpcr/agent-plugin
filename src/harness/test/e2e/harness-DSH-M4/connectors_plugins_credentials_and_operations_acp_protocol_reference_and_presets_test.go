@@ -299,13 +299,16 @@ func (f *aprSteps) Facts(_ context.Context, s *boot.State) error {
 	s.Data, s.Env = d, env
 	return err
 }
-func (f *aprSteps) Home(_ context.Context, s *boot.State) error    { f.record(s, "home"); return nil }
-func (f *aprSteps) Guards(_ context.Context, s *boot.State) error  { f.record(s, "guards"); return nil }
-func (f *aprSteps) Layers(_ context.Context, s *boot.State) error  { f.record(s, "layers"); return nil }
-func (f *aprSteps) Compose(_ context.Context, s *boot.State) error { f.record(s, "compose"); return nil }
-func (f *aprSteps) Tree(_ context.Context, s *boot.State) error    { f.record(s, "tree"); return nil }
-func (f *aprSteps) Settle(_ context.Context, s *boot.State) error  { f.record(s, "settle"); return nil }
-func (f *aprSteps) Audit(_ context.Context, s *boot.State) error   { f.record(s, "audit"); return nil }
+func (f *aprSteps) Home(_ context.Context, s *boot.State) error   { f.record(s, "home"); return nil }
+func (f *aprSteps) Guards(_ context.Context, s *boot.State) error { f.record(s, "guards"); return nil }
+func (f *aprSteps) Layers(_ context.Context, s *boot.State) error { f.record(s, "layers"); return nil }
+func (f *aprSteps) Compose(_ context.Context, s *boot.State) error {
+	f.record(s, "compose")
+	return nil
+}
+func (f *aprSteps) Tree(_ context.Context, s *boot.State) error   { f.record(s, "tree"); return nil }
+func (f *aprSteps) Settle(_ context.Context, s *boot.State) error { f.record(s, "settle"); return nil }
+func (f *aprSteps) Audit(_ context.Context, s *boot.State) error  { f.record(s, "audit"); return nil }
 
 type aprBootResult struct {
 	booted  bool

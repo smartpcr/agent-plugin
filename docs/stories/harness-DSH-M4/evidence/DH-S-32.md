@@ -37,7 +37,8 @@ row `fail (preflight: <service>)`, never a skip.
 | `service:model-route-claude-code` or `service:model-route-copilot` | `claude-session` / `copilot-session` rows | one tiny completion on the selected route |
 | `service:chromium` | 32.6 (`DH-E-UICONV-5`), 32.10 (`DH-E-SUBAGENT-3`) | E5 Chrome for Testing: major >= 150 and one headless start |
 | `service:logging-proxy` | `DH-E-UTIL-4` | the logging proxy named by `DSH_TLS_PROXY_URL` answers `CONNECT` |
-| `service:owner-runtime-key` | `DH-E-LLM-2`, `DH-E-LLM-4`, `DH-E-CONTEXT-4`, `DH-E-UTIL-4` | D-3: `DSH_OWNER_RUNTIME_KEY` read only from the tester's shell; absent fails |
+| `service:system-proxy` | `DH-E-UTIL-4` | Windows only: WinINET (`reg query HKCU\...\Internet Settings`) has `ProxyEnable` 1, no `AutoConfigURL`, the https address of `ProxyServer` equal to the logging proxy (an `http=`-only or empty `https=` list fails: the product sends https direct), `ProxyOverride` bypasses only loopback and `<local>`; no `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` in the environment |
+| `service:owner-runtime-key` | `DH-E-LLM-2`, `DH-E-LLM-4`, `DH-E-CONTEXT-4`, `DH-E-UTIL-4` | D-3: `DSH_OWNER_RUNTIME_KEY` read only from the tester's shell, plus its account class `DSH_OWNER_ACCOUNT_CLASS` (one line, never holding the key); absent fails |
 
 The probes are `hostServiceProbe` in `tools/harness-gate/s32run.go`: linux-wsl is Linux with
 `WSL_DISTRO_NAME` set or `/proc/version` naming microsoft; the route is one `claude -p` / `copilot -p`
@@ -78,6 +79,39 @@ interactively (e2e-scenarios.md, D-3).
 | --- | --- | --- | --- | --- |
 | Every DH-S-32 row of `test/harness/acceptance-index.yaml` (`acceptance.S32Rows`) | 32.1..32.11 | wsl / win | none, claude-session, copilot-session, owner-runtime-key | not run (entry refused) |
 
+### Stage 5.2 runs (steps 32.1..32.4)
+
+Each ready row's preflight line records its credential kind and account class
+(`acceptance.AccountClass`): `owner-runtime-key` rows the owner's `DSH_OWNER_ACCOUNT_CLASS`,
+session rows "operator's signed-in Claude Code account" or "... GitHub Copilot account"; never a value.
+Build identity is the record's `commit:` line; the run id is the record name
+`artifacts/harness/DH-S-32-<run>.txt` with its `sha256:` line.
+
+Runs attempted on commit `cdb0da49505c48f7643594332392738b3160cd34` (clean tree), both refused at
+gate `entry` before any preflight or scenario (10 refusals: DH-S-23..DH-S-26, DH-S-29..DH-S-31 not
+built; DH-S-17, DH-S-18 not closed; DH-S-22 has no closed `ClosureRecord`, open through step 22.12).
+Secret scan: passed on both.
+
+| Run id | Command | Exit | sha256 |
+| --- | --- | --- | --- |
+| `s52-wsl-cdb0da49` | `acceptance --lane wsl --route claude-code --scenario DH-E-LLM-2,DH-E-LLM-4,DH-E-VIEW-3,DH-E-CONTEXT-1,DH-E-CONTEXT-3,DH-E-CONTEXT-4,DH-E-CONTEXT-5` (from the Windows host; the entry refuses before the lane host is probed) | 1 | `92b52b1bfd019e77ab0974d13758d0545959994aaeac47bda8e2d94034546a1b` |
+| `s52-win-cdb0da49` | `acceptance --lane win --route claude-code --scenario DH-E-UTIL-4` | 1 | `e636f3ec94e6e0508a0281cac9ed514e0d33fabee909bd07d788edd158d2e45f` |
+
+| Scenario | Step | Lane | Credential | Account class | Run id | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-LLM-2 | 32.1 | wsl | owner-runtime-key | not recorded (no preflight ran) | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-LLM-4 | 32.1 | wsl | owner-runtime-key | not recorded (no preflight ran) | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-VIEW-3 | 32.2 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-CONTEXT-1 | 32.3 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-CONTEXT-3 | 32.3 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-CONTEXT-4 | 32.3 | wsl | owner-runtime-key | not recorded (no preflight ran) | `s52-wsl-cdb0da49` | not run (entry refused) |
+| DH-E-UTIL-4 (Windows) | 32.3 | win | owner-runtime-key | not recorded (no preflight ran) | `s52-win-cdb0da49` | not run (entry refused) |
+| DH-E-UTIL-4 (macOS) | 32.3 | -- | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-CONTEXT-5 | 32.4 | wsl | claude-session | operator's signed-in Claude Code account | `s52-wsl-cdb0da49` | not run (entry refused) |
+
+None of these rows is `pass`; each stays open until a scored run after the entry admits DH-S-32. The
+records are local artifacts (`artifacts/` is git-ignored); their checksums above bind them.
+
 ### Stage 5.3 rows (steps 32.5 to 32.11)
 
 Runners in `src/harness/internal/testkit/scenarios/`. Each new runner runs one leg per route `DSH_SCENARIO_ROUTES` selects (`forEachRoute`), so `--route` picks the leg. No run id is attached: the entry is refused, so no row has run.
@@ -96,10 +130,51 @@ Runners in `src/harness/internal/testkit/scenarios/`. Each new runner runs one l
 
 The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderField`, `numbered`, `recoveryFaults`, `roundOpen`) are checked by `dhs32_stage53_check_test.go`.
 
+## Quality lanes (impl.md sec. 7.3)
+
+The lanes ran twice, each time on a clean Stage 5.2 commit (WSL from a native ext4 clone,
+`~/src/dhs32-<sha7>`). Both are pre-merge: the PR head is `e1fcda91` plus merge `6837a2e0`, which brings in
+#473's code from `origin/main`; no lane has run on that merged head, so these records do not prove it. Records are in `docs/stories/harness-DSH-M1/evidence/runs/`. No lane is
+green: the gate stops at a gate whose failures are all in files this stage does not change.
+
+| run id | commit | lane | exit | first failing gate | sha256 |
+|--------|--------|------|------|--------------------|--------|
+| `win-a49ef61-20261203T1011Z` | `a49ef612` (pre-merge) | `lanes/win.ps1` | 1 | 2/14 vet (`src/harness` only) | `8a99cd5241b538750476d8c8b24e6f21bbceff2534ff9add378a75a85e2b719f` |
+| `wsl-a49ef61-20261203T1012Z` | `a49ef612` (pre-merge) | `lanes/wsl.sh` | 1 | 2/14 vet (`src/harness` only) | `b96bdf3fe871a079459c14eb5a86fd192faa473d4ac1e5b8ead40945a5209b3f` |
+| `wsl-a49ef61-20261203T1012Z-rehearse` | `a49ef612` (pre-merge) | `lanes/wsl.sh` (rehearse) | 0 | none | `7ebce8562a978e721333bf46ff588962e1d6b05fe9a535a00120ccff08328f8e` |
+| `win-75b5fa2-20261203T0956Z` | `75b5fa24` | `lanes/win.ps1` | 1 | 1/14 gofmt | `0a4aa90b472c65fe5d28006adffd897368a0ce2663cbbf124000928b97079fe4` |
+| `wsl-75b5fa2-20261203T0956Z` | `75b5fa24` | `lanes/wsl.sh` | 1 | 1/14 gofmt | `2008018a7b7074a040274a1a70f06beb6095e61da5404eda26daa3d76cdbbe13` |
+| `wsl-75b5fa2-20261203T0956Z-rehearse` | `75b5fa24` | `lanes/wsl.sh` (rehearse) | 0 | none | `1ce7e086201b1425c8a442de66ccf021b57467b567aa53f2cd10e1a0a2d160ce` |
+
+**`75b5fa24`, gofmt (fixed).** Two inherited files were unformatted:
+`src/harness/internal/world/fs/changes/component.go` (#442) and
+`src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go`
+(#453). Commit `a49ef612` formats both with the go1.27.4 `gofmt` and nothing else; gofmt passes there.
+
+**`a49ef612`, vet (external).** In the vet gate, `src/go` and `src/sdk` pass every tag set; all six
+`src/harness` runs fail. The Windows record holds 96 unique findings in 42 files, none changed on this
+branch (`git diff --name-only cdb0da49 HEAD` shares no path with them):
+- 1 compile error: `internal/wire/plugin/proto/session.go:95: unknown field Unknown in struct literal of
+  type jsonrpc.Options`. `src/sdk/jsonrpc/conn.go:61` has the field, but `src/harness/go.mod` pins
+  `src/sdk v0.0.0-20261127083844-3527b3c66344`, which predates it, and a `GOWORK=off` gate resolves the pin.
+  Introduced by #464 / #472 (plugin stages); `origin/main` has the same pin.
+- 95 analyzer findings from the project's own analyzers: QG-4 `time.Sleep` in tests (41), QG-5 goroutine or
+  listener without `t.Cleanup` (41), DH-D-EXEC-4 `subprocess.Spec` without `Launch` (6, `world/ssh/helper`),
+  DH-ADR-TOOLCHAIN-8 `Root`/unchecked type assertion (4), DH-D-UTIL-8 (3), in `connect/mcp`,
+  `delegate/{workflow,schedule,subagent,goal}`, `context/compact`, `boot` and others.
+
+Repairing these is work for the stages that own those packages (about 42 files across a dozen
+packages, past this stage's step boundary); this stage leaves them unchanged. The
+`tools/harness-gate` changes of this stage pass their own package checks (below). The lanes become
+evidence of record once those owners land their fixes and the lanes are rerun on the merged commit.
+
 ## Evidence record (impl.md sec. 7.3)
 
 ### Exact tests and commands
 - `go test ./acceptance/ ./closure/` in `tools/harness-gate` (`GOWORK=off`): ok.
+- Stage 5.2: `go test ./acceptance/` (`TestS32OwnerAccountClass`), `go test -race -run TestS32 .`
+  (`TestS32SystemProxyPreflight`, `TestS32Util4RecordsTheMacOSHalf`), and
+  `go test -tags e2e ./test/e2e/harness-DSH-M4/ -run TestE2E_core_acceptance_on_linux_core_acceptance_preflight_and_credentials`: ok.
 - `go test -run 'TestM4|Entry' .` in `tools/harness-gate`: ok.
 - `go test -run 'TestS32|TestS17|Workflow|ModelKey|Keyless' .` in `tools/harness-gate`: ok.
 - `go test -run 'TestS32' .` (route, proxy, chrome, secret-in-record tests): ok.
@@ -109,7 +184,13 @@ The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderF
 
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
-- No lane has run on an evidence commit.
+- No lane is green. On the last pre-merge commit `a49ef612` both lanes fail at gate 2/14 vet on 96 inherited
+  `src/harness` findings (stale `src/sdk` pin plus analyzer findings; see "Quality lanes"); this
+  waits on the owning stages, and the lanes are rerun after their fixes merge. No lane has run on
+  the merged PR head (`e1fcda91` + merge `6837a2e0`).
+- Steps 32.1..32.4 have no `pass`: they need the entry admitted, the owner's key and account class in
+  the tester's shell (LLM-2, LLM-4, CONTEXT-4, UTIL-4), the signed-in route on the WSL lane, and a
+  Windows host whose WinINET proxy is the logging proxy (this host reads `ProxyEnable` 0x0).
 - Stage 5.3: DH-E-SUBAGENT-3's no-browser half runs on a headless `dsh sdk` host whose root has no answerer bound. This follows DH-ADR-SUBAGENT-6: "when nobody answers for the root, the request settles `unavailable` and the call is denied". A web host with its tabs closed keeps its UI answerer bound (`ui/interaction/component.go`), so a request there would wait, not settle. The runner asserts `approval/unavailable`, that the file is absent, a non-empty child report and the root's settlement notice for that run.
 - Stage 5.3: the brief's "host kill with children ... `host-exit`" scenario is DH-E-SUBAGENT-2 in `docs/harness/areas/subagent-team.md`, whose ledger stop is `interrupted`; the runners follow the area doc (operator answer `subagent6-label`).
 - Stage 5.3: per operator answer `s32-entry-refused`, the runners are authored and the lanes run once DH-S-17/18/22 close and a signed-in route, WSL lane and E5 Chromium are available.
