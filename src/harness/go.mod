@@ -101,7 +101,7 @@ require (
 	github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203110817-47d8e0937b48
 	// The SDK module (jsonrpc codec, protocol message types and schema) the harness
 	// serves (design.md sec. 4.2, DH-ADR-26, RM-4): pinned the same way.
-	github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110817-47d8e0937b48
+	github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce
 	// The fixed command tree, help routing and completion scripts of internal/cli
 	// (DH-D-CLI-1): chosen by docs/harness/libs/commander.md section 5
 	// (DH-LIB-COMMANDER); Apache-2.0, links pflag and, on Windows only, mousetrap.
