@@ -227,17 +227,21 @@ func runPluginAdd(st *state, v *cmdline.Values) (err error) {
 	}
 	defer st.closeManager(m, &err)
 	rep, _ := m.Inspect(st.ctx, dir)
+	// A bare name grants the capability as the manifest requests it: every
+	// request of that name (credential.use once per credential), as Grant does.
 	var grants []plugin.Capability
 	for _, name := range v.Strings("grant") {
-		g := plugin.Capability{Name: name}
+		bare := true
 		if rep.Manifest != nil {
 			for _, c := range rep.Manifest.Capabilities {
 				if c.Name == name {
-					g = plugin.Capability{Name: c.Name, Parameters: c.Parameters}
+					grants, bare = append(grants, plugin.Capability{Name: c.Name, Parameters: c.Parameters}), false
 				}
 			}
 		}
-		grants = append(grants, g)
+		if bare {
+			grants = append(grants, plugin.Capability{Name: name})
+		}
 	}
 	res, err := m.Add(st.ctx, dir, digest, grants, plugins.AddOptions{AcceptUnenforced: v.Bool("accept-unenforced")})
 	if err != nil {
