@@ -123,6 +123,15 @@ func (a *Authorizer) Authorize(ctx context.Context, req *http.Request, route str
 	})
 }
 
+// Describe describes the stored credential of kind k, without its value: a
+// caller tells a changed credential from the one a vendor rejected by it.
+func (a *Authorizer) Describe(ctx context.Context, k Kind) (secret.Info, error) {
+	if k == KindAccount {
+		return a.store.Describe(ctx, a.cfg.Grant)
+	}
+	return a.store.Describe(ctx, a.cfg.APIKey)
+}
+
 // CheckRedirect is the http.Client.CheckRedirect of a client that carries a
 // released credential: it follows no redirect.
 func CheckRedirect(req *http.Request, _ []*http.Request) error {

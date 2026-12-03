@@ -1,0 +1,394 @@
+package deepseekapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+var (
+	bg     = context.Background()
+	apiKey = secret.MustParse("secret://deepseek/api-key")
+	grant  = secret.MustParse("secret://deepseek/account")
+)
+
+const keyValue = "sk-vendor-dummy-1234"
+
+// vendor is a loopback fake of the vendor's Search and Fetch APIs. Every event,
+// the provider's pre-send record and the server's receipt, lands in one log.
+type vendor struct {
+	t      *testing.T
+	srv    *httptest.Server
+	mu     sync.Mutex
+	events []string
+	bodies []map[string]any
+	auths  []string
+	answer func(n int, w http.ResponseWriter, r *http.Request)
+}
+
+func (v *vendor) log(e string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.events = append(v.events, e)
+}
+
+func (v *vendor) hits() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.bodies)
+}
+
+type clock struct {
+	mu    sync.Mutex
+	now   time.Time
+	slept []time.Duration
+}
+
+func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *clock) Sleep(_ context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.slept = append(c.slept, d)
+	c.now = c.now.Add(d)
+	return nil
+}
+
+type fixture struct {
+	v      *vendor
+	store  *secret.Store
+	clock  *clock
+	search *deepseekapi.Search
+	fetch  *deepseekapi.Fetch
+}
+
+func setup(t *testing.T, cfg deepseekapi.Config, routes account.RouteKind, question string) *fixture {
+	t.Helper()
+	v := &vendor{t: t}
+	v.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(data, &body)
+		v.mu.Lock()
+		v.bodies = append(v.bodies, body)
+		v.auths = append(v.auths, r.Header.Get("Authorization"))
+		n := len(v.bodies)
+		v.events = append(v.events, "recv "+r.URL.Path)
+		v.mu.Unlock()
+		if v.answer != nil {
+			v.answer(n, w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/tools/search":
+			_, _ = io.WriteString(w, `{"results":[{"title":"A","url":"https://a.example/","snippet":"sa","date":null},`+
+				`{"title":"B","url":"https://b.example/","snippet":"","summary":"sum-b","date":"2026-01-01"}]}`)
+		case "/v1/tools/fetch":
+			_, _ = io.WriteString(w, `{"content":"# page"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(v.srv.Close)
+	dir := filepath.Join(t.TempDir(), "secrets")
+	st := secret.NewStore(file.New(dir, file.Options{Keys: file.KeyFile(dir)}))
+	if _, err := st.Set(bg, apiKey, secret.NewValue(keyValue), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	auth := account.NewAuthorizer(account.Config{APIKey: apiKey, Grant: grant, InferenceOrigin: v.srv.URL}, st, routes)
+	clk := &clock{now: time.Unix(1_800_000_000, 0)}
+	o := deepseekapi.Options{
+		Auth: auth, InferenceOrigin: v.srv.URL, Now: clk.Now, Sleep: clk.Sleep, Mask: st.MaskString,
+		Clients: func(_ context.Context, _ string, redirect func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+			c := *v.srv.Client()
+			c.CheckRedirect = redirect
+			return &c, func() {}, nil
+		},
+		Record: func(r deepseekapi.Request) {
+			if strings.Contains(r.Endpoint, keyValue) {
+				t.Errorf("the record carries the key: %+v", r)
+			}
+			v.log("record " + r.Provider + " " + string(r.Kind))
+		},
+		Question: func(context.Context) string { return question },
+	}
+	s, f, err := deepseekapi.New(cfg, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{v: v, store: st, clock: clk, search: s, fetch: f}
+}
+
+// DH-T-CONNECT-19: mapping and count; no prompt text by default; the record of a
+// request precedes it and holds no secret; a fetch result has no status.
+//
+//dsh:test DH-T-CONNECT-19
+func TestSearchAndFetchMapping(t *testing.T) {
+	fx := setup(t, deepseekapi.Config{}, nil, "what is   the weather")
+	res, err := fx.search.Search(bg, web.SearchRequest{Query: "weather", MaxResults: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []web.Source{{Title: "A", URL: "https://a.example/", Snippet: "sa"}, {Title: "B", URL: "https://b.example/", Snippet: "sum-b"}}
+	if res.Provider != deepseekapi.SearchID || res.Query != "weather" || len(res.Sources) != 2 || res.Sources[0] != want[0] || res.Sources[1] != want[1] {
+		t.Fatalf("mapped %+v", res)
+	}
+	body := fx.v.bodies[0]
+	if body["count"] != float64(3) || body["query"] != "weather" || body["need_content"] != false {
+		t.Errorf("request body %v", body)
+	}
+	if _, ok := body["ori_question"]; ok {
+		t.Error("the user's question was sent with sendOriginalQuestion off")
+	}
+	if fx.v.auths[0] != "Bearer "+keyValue {
+		t.Errorf("authorization %q", fx.v.auths[0])
+	}
+	got, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://page.example/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != deepseekapi.FetchID || got.Status != 0 || got.FinalURL != "" || got.Body.Kind != web.BodyText || got.Body.Text != "# page" {
+		t.Errorf("fetch %+v", got)
+	}
+	wantEvents := []string{"record deepseek-search-api api-key", "recv /v1/tools/search", "record deepseek-fetch-api api-key", "recv /v1/tools/fetch"}
+	if strings.Join(fx.v.events, "|") != strings.Join(wantEvents, "|") {
+		t.Errorf("events %q", fx.v.events)
+	}
+
+	fx = setup(t, deepseekapi.Config{SendOriginalQuestion: true, Count: 2}, nil, "  what  is\n"+strings.Repeat("é", 200))
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", MaxResults: 7}); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := fx.v.bodies[0]["ori_question"].(string)
+	if !strings.HasPrefix(q, "what is é") || len([]rune(q)) != 128 || fx.v.bodies[0]["count"] != float64(2) {
+		t.Errorf("bounded question %q, count %v", q, fx.v.bodies[0]["count"])
+	}
+}
+
+// The limiter, shared by search and fetch, holds the third start in one second.
+func TestLimiterOnFakeClock(t *testing.T) {
+	fx := setup(t, deepseekapi.Config{RequestsPerSecond: 2}, nil, "")
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fx.clock.slept) != 0 {
+		t.Fatalf("slept before the limit: %v", fx.clock.slept)
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fx.clock.slept) != 1 || fx.clock.slept[0] != time.Second+time.Millisecond {
+		t.Errorf("third start waited %v", fx.clock.slept)
+	}
+}
+
+// One bounded retry on 429: after the named wait; never a second; not when the
+// wait would pass the call's deadline.
+func TestOneRetryOnRateLimit(t *testing.T) {
+	limited := func(times int) func(int, http.ResponseWriter, *http.Request) {
+		return func(n int, w http.ResponseWriter, _ *http.Request) {
+			if n <= times {
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = io.WriteString(w, `{"results":[]}`)
+		}
+	}
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	fx.v.answer = limited(1)
+	if res, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); err != nil || len(res.Sources) != 0 {
+		t.Fatalf("retry: %+v, %v", res, err)
+	}
+	if fx.v.hits() != 2 || len(fx.clock.slept) != 1 || fx.clock.slept[0] != 2*time.Second {
+		t.Errorf("hits %d, slept %v", fx.v.hits(), fx.clock.slept)
+	}
+
+	fx = setup(t, deepseekapi.Config{}, nil, "")
+	fx.v.answer = limited(5)
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); !herr.Has(err, deepseekapi.ReasonRateLimited) {
+		t.Fatalf("two 429s = %v", err)
+	}
+	if fx.v.hits() != 2 {
+		t.Errorf("hits %d, want 2", fx.v.hits())
+	}
+
+	fx = setup(t, deepseekapi.Config{}, nil, "")
+	fx.v.answer = limited(5)
+	ctx, cancel := context.WithDeadline(bg, fx.clock.Now().Add(time.Second))
+	defer cancel()
+	if _, err := fx.search.Search(ctx, web.SearchRequest{Query: "q"}); !herr.Has(err, deepseekapi.ReasonRateLimited) {
+		t.Fatalf("past the deadline = %v", err)
+	}
+	if fx.v.hits() != 1 {
+		t.Errorf("retried past the deadline: %d hits", fx.v.hits())
+	}
+}
+
+// A 401 withholds the provider, with no further request, until the credential
+// changes.
+func TestRejectedCredentialWithheldUntilChanged(t *testing.T) {
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	fx.v.answer = func(n int, w http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"bad key `+keyValue+`"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"content":"ok"}`)
+	}
+	_, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"})
+	if !herr.Has(err, deepseekapi.ReasonCredentialRejected) || strings.Contains(err.Error(), keyValue) {
+		t.Fatalf("401 = %v", err)
+	}
+	if a := fx.fetch.Check(bg, ""); a.Usable || a.Reason != deepseekapi.ReasonCredentialRejected {
+		t.Errorf("after 401 Check = %+v", a)
+	}
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); !herr.Has(err, deepseekapi.ReasonCredentialRejected) || fx.v.hits() != 1 {
+		t.Fatalf("withheld fetch = %v after %d hits", err, fx.v.hits())
+	}
+	if _, err := fx.store.Set(bg, apiKey, secret.NewValue("sk-vendor-dummy-5678"), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); err != nil || got.Body.Text != "ok" {
+		t.Fatalf("after the key changed: %+v, %v", got, err)
+	}
+}
+
+// Billing picks one kind and never falls back: account billing is refused while
+// sign-in is disabled, and a route on the account is not given the API key.
+func TestBillingChoosesOneKind(t *testing.T) {
+	onAccount := func(string) (account.Kind, bool) { return account.KindAccount, true }
+	fx := setup(t, deepseekapi.Config{SearchBilling: deepseekapi.BillingAccount}, onAccount, "")
+	if a := fx.search.Check(bg, "r"); a.Usable || a.Reason != account.ReasonSignInDisabled {
+		t.Errorf("account billing = %+v", a)
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); !herr.Has(err, account.ReasonSignInDisabled) {
+		t.Errorf("search = %v", err)
+	}
+	fx1 := setup(t, deepseekapi.Config{SearchBilling: deepseekapi.BillingAccount}, nil, "")
+	if a := fx1.search.Check(bg, "r"); a.Usable || a.Reason != account.ReasonNotAccepted {
+		t.Errorf("api-key route with account billing = %+v", a)
+	}
+	fx2 := setup(t, deepseekapi.Config{FetchBilling: deepseekapi.BillingAPIKey}, onAccount, "")
+	if a := fx2.fetch.Check(bg, "r"); a.Usable || a.Reason != account.ReasonNotAccepted {
+		t.Errorf("account route with api-key billing = %+v", a)
+	}
+	if fx.v.hits()+fx1.v.hits()+fx2.v.hits() != 0 {
+		t.Error("a refused kind still sent a request")
+	}
+}
+
+// A redirect is not followed with the credential; a bad body is a provider error.
+func TestRedirectRefusedAndInvalidBody(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the redirect target was reached")
+	}))
+	defer other.Close()
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	fx.v.answer = func(_ int, w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); !herr.Has(err, account.ReasonRedirectRefused) {
+		t.Errorf("redirect = %v", err)
+	}
+	fx.v.answer = func(_ int, w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"results":[{"url":""}]}`)
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); herr.Kind(err) != web.ReasonProviderError {
+		t.Errorf("invalid body = %v", err)
+	}
+	fx.v.answer = func(_ int, w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":"upstream down"}`)
+	}
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); herr.Kind(err) != web.ReasonProviderError || !strings.Contains(err.Error(), "upstream down") {
+		t.Errorf("502 = %v", err)
+	}
+}
+
+// Behind the seam, the providers are selected like any other.
+func TestRegistersBehindTheSeam(t *testing.T) {
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	r := web.New(web.Config{})
+	if _, err := r.RegisterSearch(fx.search); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RegisterFetch(fx.fetch); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.Check(bg, web.KindSearch, ""); !a.Usable || a.Provider != deepseekapi.SearchID {
+		t.Errorf("search check %+v", a)
+	}
+	if res, err := r.Search(bg, web.SearchRequest{Query: "q", Region: "de"}); err != nil || res.Controls[web.ControlRegion] != web.ControlIgnored {
+		t.Errorf("seam search %+v, %v", res, err)
+	}
+}
+
+// Refusals before any request, a cancelled wait on the real clock, and the
+// vendor's error-text forms.
+func TestRefusalsAndErrorTexts(t *testing.T) {
+	if _, _, err := deepseekapi.New(deepseekapi.Config{}, deepseekapi.Options{}); err == nil {
+		t.Error("New without an authorizer")
+	}
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	if err := fx.store.Unset(bg, apiKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); !herr.Has(err, secret.ReasonNotConfigured) {
+		t.Errorf("no key = %v", err)
+	}
+	fx = setup(t, deepseekapi.Config{}, nil, "")
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "file:///etc/passwd"}); err == nil || fx.v.hits() != 0 {
+		t.Errorf("a non-web URL = %v", err)
+	}
+	for body, want := range map[string]string{`{"error":{"message":"m1"}}`: ": m1", `{"message":"m2"}`: ": m2", `not json`: "HTTP 500 from"} {
+		fx.v.answer = func(_ int, w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, body)
+		}
+		if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); err == nil || !strings.HasSuffix(err.Error(), strings.TrimPrefix(want, "HTTP 500 from")) || !strings.Contains(err.Error(), "HTTP 500") {
+			t.Errorf("%s = %v", body, err)
+		}
+	}
+	fx.v.answer = func(_ int, w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); herr.Kind(err) != web.ReasonProviderError {
+		t.Errorf("no content = %v", err)
+	}
+
+	_, real, err := deepseekapi.New(deepseekapi.Config{RequestsPerSecond: 1}, deepseekapi.Options{
+		Auth: account.NewAuthorizer(account.Config{APIKey: apiKey, InferenceOrigin: fx.v.srv.URL}, fx.store, nil),
+		Clients: func(context.Context, string, func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+			return fx.v.srv.Client(), func() {}, nil
+		},
+		InferenceOrigin: fx.v.srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.v.answer = nil
+	if _, err := real.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 50*time.Millisecond)
+	defer cancel()
+	if _, err := real.Fetch(ctx, web.FetchRequest{URL: "https://p.example/"}); err == nil {
+		t.Error("the limiter's wait outlived its context")
+	}
+}

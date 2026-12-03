@@ -2,8 +2,10 @@ package account_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
@@ -108,5 +110,22 @@ func TestAuthorizerDefaultsAndMissingOrigin(t *testing.T) {
 	none := account.NewAuthorizer(account.Config{APIKey: apiKey}, nil, nil)
 	if _, err := none.Authorize(bg, request(t, origin+"/chat"), "any", account.KindAPIKey); !herr.Has(err, account.ReasonOriginRefused) {
 		t.Fatalf("no origin = %v", err)
+	}
+}
+
+// Describe names the stored credential of a kind without its value.
+func TestAuthorizerDescribe(t *testing.T) {
+	a := authorizer(t, account.Config{}, nil)
+	for _, tc := range []struct {
+		k   account.Kind
+		ref secret.Ref
+	}{{account.KindAPIKey, apiKey}, {account.KindAccount, grant}} {
+		info, err := a.Describe(bg, tc.k)
+		if err != nil || !info.Configured || info.Ref != tc.ref || info.Revision == "" {
+			t.Errorf("%s: %+v, %v", tc.k, info, err)
+		}
+		if strings.Contains(fmt.Sprintf("%+v", info), keyValue) {
+			t.Errorf("%s: the description carries the value", tc.k)
+		}
 	}
 }

@@ -258,6 +258,39 @@ func TestDeclineNoAnswererAndCancelSettleCancelled(t *testing.T) {
 		}
 	})
 
+	// Authorize's own context ends (the request that began the sign-in went
+	// away): a callback committing with a live context afterwards writes nothing
+	// and the attempt settles cancelled, not authorized.
+	t.Run("late commit after the caller's context ends", func(t *testing.T) {
+		st := store(t)
+		svc := authz.New(authz.Options{Store: st})
+		started := make(chan struct{})
+		var late error
+		register(t, svc, &flow{key: grant, run: func(ctx context.Context, a *authz.Attempt) error {
+			close(started)
+			<-ctx.Done()
+			late = a.Commit(context.Background(), secret.NewValue(token))
+			return nil
+		}})
+		parent, stop := context.WithCancel(ctx)
+		done := make(chan authz.Outcome)
+		go func() {
+			out, _ := svc.Authorize(parent, grant, "p")
+			done <- out
+		}()
+		<-started
+		stop()
+		if out := <-done; out != authz.OutcomeCancelled {
+			t.Fatalf("outcome %s, want cancelled", out)
+		}
+		if !herr.Has(late, authz.ReasonEnded) {
+			t.Fatalf("late commit = %v, want %s", late, authz.ReasonEnded)
+		}
+		if info, _ := st.Describe(ctx, grant); info.Configured {
+			t.Fatal("a late commit wrote the record after the caller's context ended")
+		}
+	})
+
 	// An attempt kept by its flow past settlement cannot commit either.
 	t.Run("commit after settlement", func(t *testing.T) {
 		st := store(t)

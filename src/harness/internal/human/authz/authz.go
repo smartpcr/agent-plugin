@@ -177,6 +177,7 @@ type Attempt struct {
 	s      *Service
 	key    secret.Ref
 	peer   string
+	ctx    context.Context // the attempt's lifetime: Authorize's context, until settled
 	cancel context.CancelFunc
 
 	mu        sync.Mutex // orders Commit against the attempt's end
@@ -208,12 +209,13 @@ func (a *Attempt) Ask(ctx context.Context, p Prompt) (Reply, error) {
 
 // Commit writes the record's value through the store; the service observes it
 // before reporting the attempt authorized.
-// A commit after the attempt was cancelled or settled is refused with
+// A commit after the attempt was cancelled (by Cancel or by Authorize's own
+// context) or settled is refused with
 // authz/attempt-ended and writes nothing: a late callback cannot revive it.
 func (a *Attempt) Commit(ctx context.Context, v secret.Value) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.ended {
+	if a.ended || a.ctx.Err() != nil {
 		return herr.Newf(ReasonEnded, "the sign-in for %s has ended; its grant is not kept", a.key)
 	}
 	if err := ctx.Err(); err != nil {
@@ -241,7 +243,7 @@ func (s *Service) Authorize(ctx context.Context, key secret.Ref, peer string) (O
 		return OutcomeFailed, herr.Newf(ReasonBusy, "a sign-in for %s is already running", key)
 	}
 	actx, cancel := context.WithCancel(ctx)
-	a := &Attempt{s: s, key: key, peer: peer, cancel: cancel}
+	a := &Attempt{s: s, key: key, peer: peer, ctx: actx, cancel: cancel}
 	s.attempts[key] = a
 	s.mu.Unlock()
 
