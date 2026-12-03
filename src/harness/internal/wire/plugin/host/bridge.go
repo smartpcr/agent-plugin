@@ -33,12 +33,17 @@ func ToolName(id plugin.ID, raw string) string { return ToolPrefix + string(id) 
 // withdrawn when the process stops, and the host/callTool of a served call run
 // through the pipeline under that call.
 type bridge struct {
-	owner *cordis.Context
-	svc   tools.Service
-	reg   skill.Registry // nil: no skill registry in scope
-	id    plugin.ID
-	p     *Plugin
-	ready chan struct{} // closed once p is set
+	owner  *cordis.Context
+	svc    tools.Service
+	reg    skill.Registry // nil: no skill registry in scope
+	id     plugin.ID
+	p      *Plugin
+	ready  chan struct{} // closed once p is set
+	feed   *feed
+	notify func(plugin.Descriptor) // plugin.StateChanged for a refreshed listing
+
+	gen   sync.Mutex // one publish at a time: a status change or a refresh
+	stale bool       // a change was announced before its process was running
 
 	mu     sync.Mutex
 	set    *cordis.EffectHandle
@@ -46,8 +51,10 @@ type bridge struct {
 	served map[string]tools.Run // the tools/call in flight, by call id
 }
 
-func newBridge(owner *cordis.Context, svc tools.Service, reg skill.Registry, id plugin.ID) *bridge {
-	return &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}}
+func newBridge(owner *cordis.Context, svc tools.Service, reg skill.Registry, id plugin.ID, notify func(plugin.Descriptor)) *bridge {
+	b := &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}, notify: notify}
+	b.feed = newFeed(EventQueue, b.sendEvent)
+	return b
 }
 
 func (b *bridge) attach(p *Plugin) {
@@ -55,13 +62,30 @@ func (b *bridge) attach(p *Plugin) {
 	close(b.ready)
 }
 
+// sendEvent sends one feed item to the running process.
+func (b *bridge) sendEvent(method string, params any) error {
+	select {
+	case <-b.ready:
+	default:
+		return errNotRunning
+	}
+	sess := b.p.Session()
+	if sess == nil {
+		return errNotRunning
+	}
+	return sess.Notify(method, params)
+}
+
 // change follows the plugin's status: a running generation's tools and skills
-// replace the last ones; any other state withdraws them. It returns d as the
-// bridge left it, the registered tool names or the refusal in it, for
-// plugin.StateChanged.
+// replace the last ones; any other state withdraws them and ends the process's
+// subscriptions. It returns d as the bridge left it, the registered tool names
+// or the refusal in it, for plugin.StateChanged.
 func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
+	b.gen.Lock()
+	defer b.gen.Unlock()
 	if d.Status.State != plugin.StateRunning {
 		b.withdraw()
+		b.feed.reset()
 		return d
 	}
 	<-b.ready
@@ -69,13 +93,64 @@ func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 	if sess == nil {
 		return d
 	}
+	if b.stale {
+		b.stale = false
+		ctx, cancel := context.WithTimeout(context.Background(), proto.DefaultCallTimeout)
+		_ = sess.Relist(ctx, plugin.MethodToolsChanged)
+		_ = sess.Relist(ctx, plugin.MethodSkillsChanged)
+		cancel()
+	}
+	defer b.feed.running()
+	return b.publish(sess, d)
+}
+
+// notified takes the plugin's change notifications: tools/changed and
+// skills/changed list again and swap one generation of contributions
+// (extensions.md §6.2), off the connection's reader.
+func (b *bridge) notified(method string, _ json.RawMessage) {
+	if method == plugin.MethodToolsChanged || method == plugin.MethodSkillsChanged {
+		go b.refresh(method)
+	}
+}
+
+func (b *bridge) refresh(method string) {
+	<-b.ready
+	b.gen.Lock()
+	defer b.gen.Unlock()
+	sess := b.p.Session()
+	d := b.p.Descriptor()
+	if sess == nil || d.Status.State != plugin.StateRunning {
+		b.stale = true // the running report lists again
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), proto.DefaultCallTimeout)
+	defer cancel()
+	if err := sess.Relist(ctx, method); err != nil {
+		b.p.quiet(func(d *plugin.Descriptor) { d.Status.Message = "listing again after " + method + ": " + err.Error() })
+		return
+	}
+	d = b.publish(sess, d)
+	if b.notify != nil {
+		b.notify(d)
+	}
+}
+
+// publish registers sess's current listings as one generation in place of the
+// last; b.gen held.
+func (b *bridge) publish(sess *proto.Session, d plugin.Descriptor) plugin.Descriptor {
 	var ds []*tools.Declaration
 	var names []string
 	for _, t := range sess.Tools() {
 		ds = append(ds, b.declare(t))
 		names = append(names, ToolName(b.id, t.Name))
 	}
+	skillNames := []string{}
+	for _, s := range sess.Skills() {
+		skillNames = append(skillNames, s.Name)
+	}
 	b.withdraw()
+	b.p.quiet(func(d *plugin.Descriptor) { d.Skills = skillNames })
+	d.Skills = slices.Clone(skillNames)
 	if err := b.offerSkills(sess); err != nil {
 		refuse := func(d *plugin.Descriptor) { d.Skills, d.Status.Message = nil, "skills refused: "+err.Error() }
 		b.p.quiet(refuse)
@@ -146,6 +221,7 @@ func (b *bridge) declare(t proto.Tool) *tools.Declaration {
 			b.mu.Lock()
 			b.served[run.CallID] = run
 			b.mu.Unlock()
+			b.feed.served(string(run.Agent.Session))
 			defer func() {
 				b.mu.Lock()
 				delete(b.served, run.CallID)

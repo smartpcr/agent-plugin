@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,18 @@ type Options struct {
 	// Skill, when set, makes the stub provide that skill (skills.provide), its
 	// text "# <Skill>" then "Steps the stub plugin gives for <Skill>.".
 	Skill string
+	// Subscribe, when set, makes the stub subscribe to these event types once
+	// initialized (session.events.read); every notification it then gets, and
+	// the outcome of each request it makes, is a JSON line in EventsFile.
+	Subscribe  []string
+	EventsFile string
+	// Record, when set, makes the stub append record Record (with the event's
+	// seq) into each event's session, then try the session "elsewhere".
+	Record string
+	// Announce, when set, makes the stub's first event replace its tools and
+	// skills with one tool and one skill of that name, sending tools/changed
+	// and skills/changed.
+	Announce string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -58,6 +71,14 @@ func (o Options) Flags() []string {
 	}
 	if o.Skill != "" {
 		f = append(f, "-skill", o.Skill)
+	}
+	if len(o.Subscribe) > 0 {
+		f = append(f, "-subscribe", strings.Join(o.Subscribe, ","))
+	}
+	for _, kv := range [][2]string{{"-events-file", o.EventsFile}, {"-record", o.Record}, {"-announce", o.Announce}} {
+		if kv[1] != "" {
+			f = append(f, kv[0], kv[1])
+		}
 	}
 	if o.StderrEnv != "" {
 		f = append(f, "-stderr-env", o.StderrEnv)

@@ -15,8 +15,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
@@ -86,6 +88,12 @@ func source(t *testing.T, o stubplugin.Options, creds []plugin.Credential, refs 
 	caps := []plugin.Capability{{Name: plugin.CapToolsOffer}}
 	if o.Skill != "" {
 		caps = append(caps, plugin.Capability{Name: plugin.CapSkillsProvide})
+	}
+	if len(o.Subscribe) > 0 {
+		caps = append(caps, plugin.Capability{Name: plugin.CapEventsRead, Parameters: &plugin.Parameters{Types: o.Subscribe}})
+	}
+	if o.Record != "" {
+		caps = append(caps, plugin.Capability{Name: plugin.CapRecordsWrite})
 	}
 	for _, c := range creds {
 		caps = append(caps, plugin.Capability{Name: plugin.CapCredentialUse, Parameters: &plugin.Parameters{Name: c.Name}})
@@ -489,5 +497,150 @@ func TestCredentialMaskedInDiagnostics(t *testing.T) {
 	d := got[slices.IndexFunc(got, func(d plugin.Descriptor) bool { return d.Status.State == plugin.StateRestarting })]
 	if !strings.Contains(d.Status.Message, "stub-plugin: token "+secret.Redacted) {
 		t.Fatalf("the crash diagnostics lost the masked stderr: %q", d.Status.Message)
+	}
+}
+
+// DH-T-EXT-10 with DH-D-EXT-9 through the manager: a running stub subscribed
+// to plugin:writer/note is sent only that type, and records into the event's
+// session land as plugin:stub/<record> (the owner set by the host), while a
+// session it never served nor heard from is plugin/capability-denied. Its
+// tools/changed and skills/changed make the host list again: the new tool
+// and skill replace the old ones without a restart. Unload ends delivery.
+func TestPluginEventsRecordsAndAnnouncedChanges(t *testing.T) {
+	root, svc, rec := scoped(t, nil)
+	sessions := session.NewService(root, memstore.New(), session.Config{})
+	reg := skill.New(skill.Default(), nil)
+	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
+	for _, err := range []error{
+		second(session.Key.Provide(root, sessions)),
+		second(skill.Key.Provide(root, skill.Registry(reg))),
+		second(plugin.Key.Provide(root, plugin.Service(m))),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	o := stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Skill: "deploy",
+		Subscribe: []string{"plugin:writer/note"}, EventsFile: file, Record: "seen", Announce: "fresh"}
+	h, err := m.Run(root, source(t, o, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	pid := m.Plugins()[0].Pid
+	lines := awaitLines(t, file, func(ls []map[string]any) bool { return len(ls) >= 1 })
+	if lines[0]["request"] != plugin.MethodSubscribe || lines[0]["outcome"] != "ok" {
+		t.Fatalf("subscribe: %v", lines[0])
+	}
+
+	ctx := context.Background()
+	s, err := sessions.Create(ctx, nil, session.CreateOptions{Scope: scope.Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(ctx)
+	for _, typ := range []string{"plugin:writer/other", "plugin:writer/note"} {
+		if _, err := s.AppendPluginRecord(ctx, typ, json.RawMessage(`{"n":1}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines = awaitLines(t, file, func(ls []map[string]any) bool { return len(ls) >= 4 })
+	var notified, outcomes []string
+	for _, l := range lines {
+		if l["method"] == plugin.MethodEventsNotify {
+			var ev struct{ Type, Session string }
+			b, _ := json.Marshal(l["params"])
+			_ = json.Unmarshal(b, &ev)
+			notified = append(notified, ev.Type)
+			if ev.Session != string(s.ID()) {
+				t.Fatalf("event of session %q, want %q", ev.Session, s.ID())
+			}
+		}
+		if l["request"] == plugin.MethodAppendRecord {
+			outcomes = append(outcomes, l["outcome"].(string))
+		}
+	}
+	if !slices.Equal(notified, []string{"plugin:writer/note"}) {
+		t.Fatalf("notified %v, want only the subscribed type", notified)
+	}
+	if len(outcomes) != 2 || outcomes[0] != "ok" || !strings.HasPrefix(outcomes[1], plugin.ReasonCapabilityDenied) {
+		t.Fatalf("record outcomes %v, want ok then capability-denied", outcomes)
+	}
+	evs, err := s.Read(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	for _, ev := range evs {
+		types = append(types, ev.Type())
+	}
+	if !slices.Contains(types, "plugin:stub/seen") {
+		t.Fatalf("log %v has no plugin:stub/seen", types)
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		d := m.Plugins()[0]
+		if slices.Equal(d.Tools, []string{"plugin__stub__fresh"}) && slices.Equal(d.Skills, []string{"fresh"}) {
+			if d.Pid != pid {
+				t.Fatalf("the refresh restarted the process: pid %d, was %d", d.Pid, pid)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("descriptor after the announcement: %+v", d)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if names := declared(t, svc); !slices.Contains(names, "plugin__stub__fresh") || slices.Contains(names, "plugin__stub__greet") {
+		t.Fatalf("declared after the announcement: %v", names)
+	}
+	cat, err := reg.Snapshot(ctx, skill.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cat.Lookup("fresh"); !ok {
+		t.Fatal("the announced skill is not in the catalogue")
+	}
+	if _, ok := cat.Lookup("deploy"); ok {
+		t.Fatal("the withdrawn skill stayed in the catalogue")
+	}
+
+	h.Dispose()
+	before := len(awaitLines(t, file, func([]map[string]any) bool { return true }))
+	if _, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{"n":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if after := awaitLines(t, file, func([]map[string]any) bool { return true }); len(after) != before {
+		t.Fatalf("delivered after unload: %v", after[before:])
+	}
+	if names := declared(t, svc); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "plugin__stub__") }) {
+		t.Fatalf("tools after unload: %v", names)
+	}
+}
+
+// awaitLines reads the stub's JSON-lines file until ok holds.
+func awaitLines(t *testing.T, file string, ok func([]map[string]any) bool) []map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var ls []map[string]any
+		if b, err := os.ReadFile(file); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+				var l map[string]any
+				if json.Unmarshal([]byte(line), &l) == nil {
+					ls = append(ls, l)
+				}
+			}
+		}
+		if ok(ls) {
+			return ls
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %v", file, ls)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
@@ -207,16 +208,37 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		}
 		r.lock = lock
 		reg, _ := skill.Key.Lookup(owner)
-		b := newBridge(owner, svc, reg, id)
 		notify := Notifier(owner)
+		b := newBridge(owner, svc, reg, id, notify)
+		fail = func(err error) (cordis.Disposer, error) {
+			b.feed.close()
+			m.release(r)
+			m.drop(id)
+			return nil, err
+		}
+		var feedH *cordis.EffectHandle
+		if slices.ContainsFunc(e.Grants, func(c plugin.Capability) bool { return c.Name == plugin.CapEventsRead }) {
+			if feedH, err = session.Committed.On(owner, b.feed.committed); err != nil {
+				return fail(err)
+			}
+		}
 		p, err := start(context.Background(), Spec{
 			Manifest: rep.Manifest, Entry: e, Code: code, StateDir: state, Trust: TrustInstalled,
 			Acquire: acquire, Secrets: secrets, Mask: store.MaskString,
 			Prepare: Confined(owner, state, e.Grants), HostVersion: m.version,
-			Handlers: map[string]jsonrpc.Handler{plugin.MethodCallTool: b.callTool},
+			Handlers: map[string]jsonrpc.Handler{
+				plugin.MethodCallTool:     b.callTool,
+				plugin.MethodSubscribe:    b.subscribeHandler(true),
+				plugin.MethodUnsubscribe:  b.subscribeHandler(false),
+				plugin.MethodAppendRecord: b.appendRecord,
+			},
+			OnNotify: b.notified,
 			OnChange: func(d plugin.Descriptor) { notify(b.change(d)) },
 		}, m.stopTree)
 		if err != nil {
+			if feedH != nil {
+				feedH.Dispose()
+			}
 			return fail(err)
 		}
 		b.attach(p)
@@ -227,6 +249,10 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			ctx, cancel := context.WithTimeout(context.Background(), 4*DefaultCloseTimeout)
 			defer cancel()
 			defer b.withdraw()
+			if feedH != nil {
+				feedH.Dispose()
+			}
+			b.feed.close()
 			return m.finish(ctx, id, r)
 		}, nil
 	})
