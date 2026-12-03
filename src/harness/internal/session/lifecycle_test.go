@@ -123,6 +123,15 @@ func TestAppendRefusalsAndPluginRecords(t *testing.T) {
 	if rs, err := h.CloseOpen(bg, surface.CauseFailed); err != nil || rs != nil {
 		t.Fatalf("CloseOpen with nothing open = %v, %v", rs, err)
 	}
+
+	// A group built for a head another append moved is refused whole.
+	stale := h.Len() - 1
+	if _, err := h.AppendGroupAt(bg, stale, []event.Draft{ctxDraft(t, "a")}); !errors.Is(err, session.ErrMoved) || h.Len() != stale+1 {
+		t.Fatalf("AppendGroupAt a moved head = %v, len %d", err, h.Len())
+	}
+	if rs, err := h.AppendGroupAt(bg, h.Len(), []event.Draft{ctxDraft(t, "a")}); err != nil || rs[0].Seq != stale+1 {
+		t.Fatalf("AppendGroupAt the head = %v, %v", rs, err)
+	}
 }
 
 // A read-only open of a session left inside a turn serves the closers it folds

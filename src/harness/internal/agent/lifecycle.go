@@ -141,6 +141,26 @@ func WaitIdle(ctx context.Context, a Agent) error {
 	return nil
 }
 
+// Maintainer is an Instance whose loop runs maintenance tasks between turns
+// (DH-D-AGENT-8): no turn opens, and no other task runs, while one does.
+type Maintainer interface {
+	Maintain(ctx context.Context, fn func(context.Context) error) error
+}
+
+// Maintain runs fn as a maintenance task of a: after a's running turn settles,
+// with no turn opening until fn returns. An agent with no loop runs no turn: fn
+// runs once a is idle.
+func Maintain(ctx context.Context, a Agent, fn func(context.Context) error) error {
+	inner, _ := unwrap(a)
+	if m, ok := inner.(Maintainer); ok {
+		return m.Maintain(ctx, fn)
+	}
+	if err := WaitIdle(ctx, a); err != nil {
+		return err
+	}
+	return fn(ctx)
+}
+
 // Send queues m on a's list. A closing or disposed agent refuses with
 // agent/closing; an agent that takes no input refuses with agent/invalid-options.
 func Send(ctx context.Context, a Agent, list List, m InboxMessage) (Receipt, error) {
