@@ -94,6 +94,7 @@ var codes = map[herr.Reason]int{
 	"session/owned":          Busy,
 	"session/not-found":      Invalid,
 	"session/exists":         Busy,
+	"session/seq-conflict":   Busy,
 	"store/damaged":          Failed,
 	"store/busy":             Busy,
 	"store/invalid-export":   Invalid,

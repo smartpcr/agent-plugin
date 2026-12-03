@@ -116,12 +116,11 @@ func TestSurfaceUsageIsTheHelpUsage(t *testing.T) {
 // The session and store admin commands DH-D-CLI-7 delivers (app-cli §6.2.2),
 // with their admin class, written out here rather than read from the tree, so a
 // command dropped from the tree fails this test instead of leaving the golden.
-// dsh store rebuild is not yet delivered (no production refold provider).
 func TestSurfaceHasTheStoreAdminCommands(t *testing.T) {
 	want := map[string]string{
 		"dsh session list": "read", "dsh session show": "read", "dsh session export": "read",
 		"dsh session import": "write", "dsh session delete": "write",
-		"dsh store check": "read",
+		"dsh store check": "read", "dsh store rebuild": "write",
 	}
 	got := map[string]string{}
 	for _, c := range SurfaceDoc().Commands {

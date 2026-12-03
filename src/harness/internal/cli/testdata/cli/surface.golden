@@ -1093,7 +1093,7 @@
     },
     {
       "name": "dsh store",
-      "summary": "Check the session store of the home",
+      "summary": "Check and rebuild the session store of the home",
       "usage": "dsh store [options] \u003ccommand\u003e...",
       "options": [
         {
@@ -1104,7 +1104,8 @@
         }
       ],
       "commands": [
-        "check"
+        "check",
+        "rebuild"
       ],
       "args": {
         "name": "command",
@@ -1131,6 +1132,35 @@
         }
       ],
       "admin": "read"
+    },
+    {
+      "name": "dsh store rebuild",
+      "summary": "Discard and refold the derived data of the store",
+      "usage": "dsh store rebuild [options]",
+      "options": [
+        {
+          "name": "session",
+          "kind": "string",
+          "help": "Rebuild only this session"
+        },
+        {
+          "name": "verify",
+          "kind": "bool",
+          "help": "Compare with the stored rows and change nothing"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "write"
     },
     {
       "name": "dsh config",

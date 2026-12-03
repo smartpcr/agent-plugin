@@ -290,3 +290,61 @@ func TestExportMissing(t *testing.T) {
 		t.Fatalf("Export(nope) = %v with %d bytes; want %s and nothing", err, buf.Len(), store.CodeNotFound)
 	}
 }
+
+// Written is the count of the export's own snapshot: with a writer appending to
+// the session meanwhile (a live host's turn), every export's reported count
+// equals the events its trailer and its lines hold.
+func TestExportWrittenMatchesItsSnapshot(t *testing.T) {
+	path := dbPath(t)
+	s := open(t, path)
+	w, err := s.Create(bg, store.Header{ID: "live"}, store.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close(bg)
+	if err := w.Append(bg, store.Batch{First: 0, Records: []store.Record{call(t, 0)}}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := sqlite.Inspect(bg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close(bg)
+	done := make(chan error, 1)
+	stop := make(chan struct{})
+	go func() {
+		for seq := store.Seq(1); ; seq++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if err := w.Append(bg, store.Batch{First: seq, Records: []store.Record{call(t, seq)}}); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	seen := map[int64]bool{}
+	for i := 0; i < 40; i++ {
+		var buf bytes.Buffer
+		var n int64 = -1
+		if err := reader.Export(bg, &buf, "live", sqlite.ExportOptions{Written: &n}); err != nil {
+			t.Fatalf("Export: %v", err)
+		}
+		lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+		trailer := lines[len(lines)-1]
+		if want := fmt.Sprintf(`{"dsh_export_end":{"events":%d,`, n); !strings.HasPrefix(trailer, want) || int64(len(lines)-2) != n {
+			t.Fatalf("export %d: Written %d, %d event lines, trailer %s", i, n, len(lines)-2, trailer)
+		}
+		seen[n] = true
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if len(seen) < 2 {
+		t.Logf("the appends raced no export (counts %v)", seen)
+	}
+}

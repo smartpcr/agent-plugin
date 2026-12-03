@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -52,7 +54,7 @@ func Inspect(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	case err != nil:
 		return nil, &store.Error{Code: CodeIO, Msg: err.Error(), Err: err}
 	}
-	rdb, err := sql.Open("sqlite", dsn(path, false, s.busy))
+	rdb, err := sql.Open("sqlite", readOnlyDSN(path, s.busy))
 	if err != nil {
 		return nil, translate(ctx, err)
 	}
@@ -82,4 +84,13 @@ func Inspect(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 	s.rdb, s.layout = rdb, s.target
 	return s, nil
+}
+
+// readOnlyDSN opens path read-only through a file: URI (mode=ro), not only with
+// query_only: a read-write connection that is the last to close a WAL database
+// checkpoints the WAL into it and removes dsh.db-wal, so even reading would write
+// the commits a crashed writer left. A read-only connection still reads them.
+func readOnlyDSN(path string, busy time.Duration) string {
+	p := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(path))
+	return fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(1)", p, busy.Milliseconds())
 }

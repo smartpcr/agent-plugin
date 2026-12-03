@@ -23,7 +23,7 @@ Commands:
   tool        Call a tool from a script through the tool endpoint
   plugin      Manage a profile's entries and local plugins
   session     List, show, export, import and delete the sessions of the home
-  store       Check the session store of the home
+  store       Check and rebuild the session store of the home
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
   crash       Print the path of the newest crash report
@@ -831,10 +831,11 @@ Examples:
 ```text
 Usage: dsh store [options] <command>...
 
-Check the session store of the home
+Check and rebuild the session store of the home
 
 Commands:
-  check  Check the integrity of the session store
+  check    Check the integrity of the session store
+  rebuild  Discard and refold the derived data of the store
 
 Options:
   -h, --help  Show this help
@@ -858,6 +859,30 @@ Options:
 Examples:
   dsh store check
   dsh --home ./h store check --json
+```
+
+## dsh store rebuild
+
+```text
+Usage: dsh store rebuild [options]
+
+Discard and refold the derived data of the store
+
+Replays each session's events from the start and replaces its derived data (the
+core checkpoint and the search documents) with what the replay gives, for the
+whole home or one session. Events are never changed. A session a host appended
+to during its replay is left as it was and named. With --verify it compares and
+changes nothing; a difference is printed on standard error and exits 1.
+
+Options:
+      --session <value>  Rebuild only this session
+      --verify           Compare with the stored rows and change nothing
+      --json             Print the result as one JSON value
+  -h, --help             Show this help
+
+Examples:
+  dsh store rebuild
+  dsh store rebuild --session 01J9Z3K7Q8 --verify
 ```
 
 ## dsh config

@@ -45,6 +45,8 @@ const (
 	reasonInvalidExport herr.Reason = "store/invalid-export"
 	// reasonExportTooLarge: the file to import decompresses past the limit.
 	reasonExportTooLarge herr.Reason = "store/export-too-large"
+	// reasonSeqConflict: the session grew while it was being rebuilt.
+	reasonSeqConflict herr.Reason = "session/seq-conflict"
 )
 
 // storeReasons maps the store codes the commands translate to their reasons.
@@ -56,6 +58,7 @@ var storeReasons = map[store.Code]herr.Reason{
 	sqlite.CodeBusy:           reasonStoreBusy,
 	sqlite.CodeInvalidExport:  reasonInvalidExport,
 	sqlite.CodeExportTooLarge: reasonExportTooLarge,
+	store.CodeSeqConflict:     reasonSeqConflict,
 }
 
 func sessionCommand() *command {
@@ -119,7 +122,7 @@ func sessionCommand() *command {
 
 func storeCommand() *command {
 	return &command{
-		spec: cmdline.Spec{Name: "dsh store", Summary: "Check the session store of the home"},
+		spec: cmdline.Spec{Name: "dsh store", Summary: "Check and rebuild the session store of the home"},
 		children: []*command{{
 			spec: cmdline.Spec{Name: "dsh store check", Summary: "Check the integrity of the session store",
 				Description: "Runs SQLite's integrity check and the store's own checks in one snapshot and\n" +
@@ -129,6 +132,18 @@ func storeCommand() *command {
 				Examples: []cmdline.Example{{Command: "dsh store check"}, {Command: "dsh --home ./h store check --json"}}},
 			run:    runStoreCheck,
 			access: adminRead,
+		}, {
+			spec: cmdline.Spec{Name: "dsh store rebuild", Summary: "Discard and refold the derived data of the store",
+				Description: "Replays each session's events from the start and replaces its derived data (the\n" +
+					"core checkpoint and the search documents) with what the replay gives, for the\n" +
+					"whole home or one session. Events are never changed. A session a host appended\n" +
+					"to during its replay is left as it was and named. With --verify it compares and\n" +
+					"changes nothing; a difference is printed on standard error and exits 1.",
+				Options: []cmdline.Option{{Name: "session", Kind: cmdline.String, Help: "Rebuild only this session"},
+					{Name: "verify", Kind: cmdline.Bool, Help: "Compare with the stored rows and change nothing"}, jsonOption()},
+				Examples: []cmdline.Example{{Command: "dsh store rebuild"}, {Command: "dsh store rebuild --session 01J9Z3K7Q8 --verify"}}},
+			run:    runStoreRebuild,
+			access: adminWrite,
 		}},
 	}
 }
@@ -339,8 +354,8 @@ func runSessionExport(st *state, v *cmdline.Values) error {
 		return err
 	}
 	defer st.closeInspect(t, s)
-	sum, err := st.stat(s, id)
-	if err != nil {
+	if s == nil {
+		_, err := st.stat(s, id)
 		return err
 	}
 	gz := strings.HasSuffix(out, ".gz")
@@ -350,13 +365,16 @@ func runSessionExport(st *state, v *cmdline.Values) error {
 	if !filepath.IsAbs(out) {
 		out = filepath.Join(st.env.Request.Cwd, out)
 	}
+	// The count is the export's own snapshot's: a host appending meanwhile
+	// cannot make it differ from the file's trailer.
+	var events int64
 	if err := writeWhole(out, func(w io.Writer) error {
-		return s.Export(st.ctx, w, id, sqlite.ExportOptions{Gzip: gz})
+		return s.Export(st.ctx, w, id, sqlite.ExportOptions{Gzip: gz, Written: &events})
 	}); err != nil {
 		return storeErr(err)
 	}
 	if st.res.JSON() {
-		return st.res.Value(exportDoc{ID: id, Out: out, Events: int64(sum.Durable), Gzip: gz})
+		return st.res.Value(exportDoc{ID: id, Out: out, Events: events, Gzip: gz})
 	}
 	return st.res.Line(fmt.Sprintf("exported %s to %s", id, out))
 }
@@ -497,6 +515,52 @@ func runStoreCheck(st *state, _ *cmdline.Values) error {
 	}
 	for _, p := range rep.Backups {
 		fmt.Fprintf(&b, "layout backup kept: %s\n", p)
+	}
+	return st.res.Text(b.String())
+}
+
+// rebuildDoc is the JSON form of `dsh store rebuild --json`.
+type rebuildDoc struct {
+	Sessions    int      `json:"sessions"`
+	Verify      bool     `json:"verify"`
+	Differences []string `json:"differences"`
+	Conflicts   []string `json:"conflicts"`
+}
+
+func runStoreRebuild(st *state, v *cmdline.Values) error {
+	verify := v.Bool("verify")
+	t, s, err := st.openStore()
+	if err != nil {
+		return err
+	}
+	defer t.close(st.env.Stderr)
+	rb, ok := s.(interface {
+		Rebuild(context.Context, sqlite.RebuildOptions) (sqlite.RebuildReport, error)
+	})
+	if !ok {
+		return fmt.Errorf("the home's session store (%T) has no rebuild", s)
+	}
+	rep, err := rb.Rebuild(st.ctx, sqlite.RebuildOptions{Session: v.String("session"), Verify: verify,
+		Refold: session.RefoldCore(nil)})
+	if err != nil {
+		return storeErr(err)
+	}
+	if verify && len(rep.Differences) > 0 {
+		_, _ = io.WriteString(st.env.Stderr, strings.Join(rep.Differences, "\n")+"\n")
+		return herr.Newf(reasonStoreDamaged, "the derived data of the store differs from a refold in %d place(s)", len(rep.Differences))
+	}
+	if st.res.JSON() {
+		return st.res.Value(rebuildDoc{Sessions: rep.Sessions, Verify: verify,
+			Differences: orNone(rep.Differences), Conflicts: orNone(rep.Conflicts)})
+	}
+	var b strings.Builder
+	if verify {
+		fmt.Fprintf(&b, "ok: %d session(s) verified\n", rep.Sessions)
+	} else {
+		fmt.Fprintf(&b, "rebuilt %d session(s), %d derived row(s) replaced\n", rep.Sessions, len(rep.Differences))
+	}
+	for _, id := range rep.Conflicts {
+		fmt.Fprintf(&b, "left as it was (it grew during the rebuild): %s\n", id)
 	}
 	return st.res.Text(b.String())
 }

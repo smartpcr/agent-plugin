@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -88,5 +89,77 @@ func TestInspectChangesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Errorf("the writing Open left the tombstone's spill files: %v", err)
+	}
+}
+
+// DH-O-2 on a crash-left WAL: a writer that committed and died without closing
+// leaves its commits in dsh.db-wal. Inspect reads them (live-WAL visibility) but,
+// opened read-only, never checkpoints them into dsh.db nor removes the WAL on
+// Close: both files keep their bytes.
+func TestInspectLeavesACrashLeftWAL(t *testing.T) {
+	path := dbPath(t)
+	s, err := sqlite.Open(bg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Seed(bg, store.Header{ID: "base"}, stamped(t, 2, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	// A second writer commits into the WAL; the files are snapshotted while it
+	// is still open, which is what a process killed at that point leaves.
+	s, err = sqlite.Open(bg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Seed(bg, store.Header{ID: "walonly"}, stamped(t, 4, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	crash := filepath.Join(t.TempDir(), "dsh.db")
+	for _, suffix := range []string{"", "-wal"} {
+		b, err := os.ReadFile(path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(crash+suffix, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	db, wal := read(crash), read(crash+"-wal")
+	if len(wal) == 0 {
+		t.Fatal("the crash left an empty WAL; the test needs commits in it")
+	}
+
+	in, err := sqlite.Inspect(bg, crash)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if sum, err := in.Stat(bg, "walonly"); err != nil || sum.Durable != 4 {
+		t.Errorf("Stat(walonly), committed only in the WAL = %+v, %v", sum, err)
+	}
+	if rep, err := in.Check(bg); err != nil || !rep.Clean() || rep.Sessions != 2 {
+		t.Errorf("Check = %+v, %v", rep, err)
+	}
+	if err := in.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read(crash), db) {
+		t.Error("Inspect wrote into dsh.db (checkpointed the WAL)")
+	}
+	if !bytes.Equal(read(crash+"-wal"), wal) {
+		t.Error("Inspect changed or removed dsh.db-wal")
 	}
 }

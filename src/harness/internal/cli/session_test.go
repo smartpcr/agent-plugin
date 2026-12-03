@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -43,7 +44,11 @@ func holdSession(t *testing.T, root, id string, events int) func() {
 	}
 	recs := make([]store.Record, events)
 	for i := range recs {
-		d, err := event.ToolCall.Draft(event.ToolCallPayload{CallID: fmt.Sprintf("c%d", i), Name: "grep", Arguments: `{"q":"x"}`})
+		m, err := vocab.NewMessage(vocab.RoleUser, vocab.TextBlock(fmt.Sprintf("q%d", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,5 +343,69 @@ func TestStoreErrMapsTheStoreCode(t *testing.T) {
 	plain := io.ErrUnexpectedEOF
 	if storeErr(plain) != plain || storeErr(nil) != nil {
 		t.Error("storeErr changed an error without a store code")
+	}
+}
+
+// DH-D-CLI-7, DH-D-STORE-6: `dsh store rebuild --verify` reports a session whose
+// core checkpoint is missing or tampered with (status 1) and changes nothing;
+// `dsh store rebuild` refolds it from the events so a second verify is clean, and
+// an unknown --session is session/not-found (status 5).
+func TestStoreRebuildRefoldsTheCoreCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	holdSession(t, root, "S1", 3)()
+	coreState := func() string {
+		db, err := sql.Open("sqlite", home.New(root).DB())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var s string
+		if err := db.QueryRow(`SELECT state FROM checkpoints WHERE key = 'core/surface'`).Scan(&s); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--verify"); r.status != output.Failed || !strings.Contains(r.stderr, "S1") {
+		t.Fatalf("verify without a checkpoint: %+v", r)
+	}
+	if coreState() != "" {
+		t.Fatal("verify wrote a checkpoint")
+	}
+	r := adminRun(t, "", "--home", root, "store", "rebuild", "--json")
+	var doc rebuildDoc
+	if r.status != output.OK || json.Unmarshal([]byte(r.stdout), &doc) != nil || doc.Sessions != 1 || len(doc.Differences) != 1 || len(doc.Conflicts) != 0 {
+		t.Fatalf("rebuild: %+v", r)
+	}
+	if traceLine(t, r.stderr) != writeTrace {
+		t.Errorf("rebuild trace = %q, want %s", traceLine(t, r.stderr), writeTrace)
+	}
+	good := coreState()
+	if good == "" {
+		t.Fatal("rebuild wrote no core checkpoint")
+	}
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--verify"); r.status != output.OK || r.stdout != "ok: 1 session(s) verified\n" {
+		t.Fatalf("verify after rebuild: %+v", r)
+	}
+
+	db, err := sql.Open("sqlite", home.New(root).DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE checkpoints SET state = '{}' WHERE key = 'core/surface'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--session", "S1", "--verify", "--json"); r.status != output.Failed || !strings.Contains(r.stdout, `"store/damaged"`) {
+		t.Fatalf("verify of a tampered checkpoint: %+v", r)
+	}
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--session", "S1"); r.status != output.OK || r.stdout != "rebuilt 1 session(s), 1 derived row(s) replaced\n" {
+		t.Fatalf("rebuild of one session: %+v", r)
+	}
+	if coreState() != good {
+		t.Error("the rebuilt checkpoint differs from the first refold")
+	}
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--session", "nope"); r.status != output.Invalid || !strings.Contains(r.stderr, "session/not-found") {
+		t.Errorf("rebuild of an unknown session: %+v", r)
 	}
 }
