@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"events/notify","params":{"session":"s-1","seq":42,"type":"message","payload":{"role":"user"}}}
