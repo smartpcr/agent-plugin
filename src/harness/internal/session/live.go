@@ -279,6 +279,10 @@ func (s *live) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Recei
 	return s.appendDrafts(ctx, ds, false, false)
 }
 
+func (s *live) AppendGroupAt(ctx context.Context, first Offset, ds []event.Draft) ([]event.Receipt, error) {
+	return s.appendDraftsAt(ctx, ds, false, false, &first)
+}
+
 func (s *live) AppendPluginRecord(ctx context.Context, typ string, data json.RawMessage) (event.Receipt, error) {
 	owner, record, ok := event.ParsePluginType(typ)
 	if !ok {
@@ -308,6 +312,12 @@ func (s *live) CloseOpen(ctx context.Context, cause surface.Cause) ([]event.Rece
 // appendDrafts is the append path: the drafts' parts were encoded when they were
 // built; here they are admitted and size-checked outside the lock.
 func (s *live) appendDrafts(ctx context.Context, ds []event.Draft, byCore, reuseTime bool) ([]event.Receipt, error) {
+	return s.appendDraftsAt(ctx, ds, byCore, reuseTime, nil)
+}
+
+// appendDraftsAt is appendDrafts that, when at is set, refuses with ErrMoved
+// unless the group's first seq is *at.
+func (s *live) appendDraftsAt(ctx context.Context, ds []event.Draft, byCore, reuseTime bool, at *Offset) ([]event.Receipt, error) {
 	if len(ds) == 0 {
 		return nil, errorf(CodeEmptyGroup, "an append group needs at least one draft")
 	}
@@ -321,6 +331,9 @@ func (s *live) appendDrafts(ctx context.Context, ds []event.Draft, byCore, reuse
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if at != nil && !s.closed && s.st.Len() != *at {
+		return nil, errorf(CodeMoved, "session %q: the group was built for seq %d, the head is %d", s.id, *at, s.st.Len())
+	}
 	return s.appendLocked(ctx, ds, byCore, reuseTime)
 }
 

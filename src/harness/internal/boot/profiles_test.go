@@ -93,7 +93,22 @@ func launchOptionsAt(t *testing.T, def profile.Definition, homeDir string, tree 
 		temphome.Write(t, overlay, routeOverlay(def.Name))
 		overlays = []string{overlay}
 	}
-	route := catalog.Item{Name: "x.route", Component: cordis.Define("x.route", func(ctx *cordis.Context, _ cordis.None) error {
+	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{fakeRouteItem(t, turns...)})...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Options{
+		Request: launch.Request{Args: []string{"dsh", def.Name}, Cwd: root, Home: homeDir, Profile: def.Name, Overlays: overlays},
+		Profile: def,
+		Catalog: cat,
+		Steps:   composedSteps{tree: tree},
+	}
+}
+
+// fakeRouteItem is the x.route catalogue item: it registers fakeRoute, scripted
+// with turns, on llm.runtime for as long as its fiber lives.
+func fakeRouteItem(t *testing.T, turns ...fakemodel.Turn) catalog.Item {
+	return catalog.Item{Name: "x.route", Component: cordis.Define("x.route", func(ctx *cordis.Context, _ cordis.None) error {
 		rt, err := llm.RuntimeKey.Get(ctx)
 		if err != nil {
 			return err
@@ -108,16 +123,6 @@ func launchOptionsAt(t *testing.T, def profile.Definition, homeDir string, tree 
 		})
 		return err
 	}, cordis.WithInject(llm.RuntimeKey.Name()))}
-	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{route})...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Options{
-		Request: launch.Request{Args: []string{"dsh", def.Name}, Cwd: root, Home: homeDir, Profile: def.Name, Overlays: overlays},
-		Profile: def,
-		Catalog: cat,
-		Steps:   composedSteps{tree: tree},
-	}
 }
 
 // turnsOf are the fake route's turns for the profile name: the sdk client's one
