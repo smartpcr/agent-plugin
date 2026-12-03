@@ -95,3 +95,18 @@ func m4Contains(s string, parts ...string) bool {
 	}
 	return true
 }
+
+// An admitted scored DH-S-32 run cites the closure commit of each closed
+// prerequisite (tech-spec sec. 3.1), over the committed closure fixture.
+func TestM4EntryCitesClosureCommits(t *testing.T) {
+	root := filepath.Join("closure", "testdata", "dhs32_entry", "closed")
+	var out, errb bytes.Buffer
+	if code := runEntry([]string{"--story", m4Story, "--stage", "DH-S-32", "--scored", "--root", root}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d, want 0: %s%s", code, out.String(), errb.String())
+	}
+	for _, want := range []string{"admitted", "DH-S-17 closed at 17b2e4f", "DH-S-18 closed at 18a0c1d", "DH-S-22 closed at 22c9d07"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}

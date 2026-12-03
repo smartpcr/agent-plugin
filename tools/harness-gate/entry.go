@@ -163,5 +163,12 @@ func runM4Entry(root, stage string, scored bool, step string, stdout, stderr io.
 		return 1
 	}
 	fmt.Fprintf(stdout, "harness-gate entry: %s: %s admitted: the impl.md %s entry line holds\n", m4Story, run, stage)
+	if x, err := acceptance.ReadIndex(abs); err == nil {
+		if states, err := closure.ReadStageStates(abs, x, closure.StageEntryNeeds(stage, step)); err == nil {
+			for _, c := range closure.ClosureCitations(stage, states) {
+				fmt.Fprintf(stdout, "  %s\n", c)
+			}
+		}
+	}
 	return 0
 }
