@@ -106,8 +106,8 @@ github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 h1:KRzFb2m7YtdldCEkzs6KqmJw4nqEV
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.2/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203110817-47d8e0937b48 h1:9tim1c0iqvJYf3kHFnE79NYEcwuj6k4kqyu5aF4DIco=
 github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203110817-47d8e0937b48/go.mod h1:ZDOTK32XUqH6d5cR5VIuaLgc/FyssscZAswpGp7Z6Dc=
-github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110817-47d8e0937b48 h1:bFObbmRnFubqnj2Tw9qXUG1sAQnpoozWdu4CCXP5dx4=
-github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110817-47d8e0937b48/go.mod h1:EkSiR6OdDuM6hcoi6BjDCloABIoQrnSRDyqaUcfzV5g=
+github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce h1:/jxiCVLRoLqcA9CI99t1gbNcddCqvB9NuUrNlYyTnjc=
+github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce/go.mod h1:EkSiR6OdDuM6hcoi6BjDCloABIoQrnSRDyqaUcfzV5g=
 github.com/spf13/cast v1.7.1 h1:cuNEagBQEHWN1FnbGEjCXL2szYEXqfJPbP2HNUaca9Y=
 github.com/spf13/cast v1.7.1/go.mod h1:ancEpBxwJDODSW/UG4rDrAqiKolqNNh2DX3mk86cAdo=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
