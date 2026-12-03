@@ -81,6 +81,10 @@ const (
 	ssgRequireEnv  = "DSH_REQUIRE_SCENARIOS"
 	ssgIndex       = "test/harness/acceptance-index.yaml"
 	ssgPass        = "pass"
+	// ssgStandInPass is what a row records when it passed on the scripted
+	// in-process route; it never equals ssgPass, so it cannot stand for a
+	// live run on the signed-in route.
+	ssgStandInPass = "pass (stand-in: scripted route)"
 	// ssgSleepRunning is the line testkit_sleep writes once its body runs (boot/builtin/testhook.go).
 	ssgSleepRunning = "testkit_sleep: running"
 )
@@ -1544,8 +1548,8 @@ var ssgRows = []struct {
 	{"DH-E-PTC-1", (*ssgState).rowPTC1},
 }
 
-// standIn records each row pass only when its runner is wired and its own
-// behaviour holds on the testhook dsh.
+// standIn records each row a stand-in pass only when its runner is wired and
+// its own behaviour holds on the testhook dsh.
 func (s *ssgState) standIn() {
 	for _, r := range ssgRows {
 		err := ssgWiring(r.row)
@@ -1557,7 +1561,7 @@ func (s *ssgState) standIn() {
 			s.notes = append(s.notes, r.row+": "+err.Error())
 			continue
 		}
-		s.records[r.row] = ssgPass
+		s.records[r.row] = ssgStandInPass
 	}
 }
 
@@ -1573,9 +1577,32 @@ func (s *ssgState) delegationRowsRun() error {
 	return nil
 }
 
+// ssgRequired reports whether DSH_REQUIRE_SCENARIOS names the row, so a
+// stand-in may not answer for it.
+func ssgRequired(row string) bool {
+	for _, r := range ssgSplit(os.Getenv(ssgRequireEnv)) {
+		if r == row {
+			return true
+		}
+	}
+	return false
+}
+
+// rowsRecord checks each row records want for the mode that actually ran: a
+// "pass" means a live pass on the signed-in route, and without one each row
+// must record the distinct stand-in pass unless the row is required live.
 func (s *ssgState) rowsRecord(list, want string) error {
 	var bad []string
 	for _, r := range ssgSplit(list) {
+		want := want
+		if want == ssgPass && !s.live && !ssgRequired(r) {
+			want = ssgStandInPass
+		}
+		mode := "live (" + ssgRouteID() + ")"
+		if !s.live {
+			mode = "stand-in (scripted route)"
+		}
+		ssgOuterT.Logf("evidence: %s ran %s and records %q", r, mode, s.records[r])
 		if got := s.records[r]; got != want {
 			bad = append(bad, fmt.Sprintf("%s records %q", r, got))
 		}
@@ -1887,8 +1914,8 @@ var ssgBrowserRows = map[string]func(*ssgState) error{
 	"DH-E-SUBAGENT-3": (*ssgState).rowSubagent3,
 }
 
-// browserStandIn records each browser row pass only when its runner is wired
-// and its own behaviour holds in Chromium on the testhook dsh web.
+// browserStandIn records each browser row a stand-in pass only when its runner
+// is wired and its own behaviour holds in Chromium on the testhook dsh web.
 func (s *ssgState) browserStandIn(rows []string) error {
 	for _, r := range rows {
 		err := ssgWiring(r)
@@ -1900,7 +1927,7 @@ func (s *ssgState) browserStandIn(rows []string) error {
 			s.notes = append(s.notes, r+": "+err.Error())
 			continue
 		}
-		s.records[r] = ssgPass
+		s.records[r] = ssgStandInPass
 	}
 	return nil
 }
@@ -2512,5 +2539,3 @@ func ssgUntruthful(detached, returned, reloaded map[string]ssgCard, before, afte
 	}
 	return miss
 }
-
-
