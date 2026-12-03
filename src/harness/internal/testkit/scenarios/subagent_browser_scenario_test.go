@@ -41,7 +41,9 @@ import (
 func TestChildApprovalReachesABrowser(t *testing.T) {
 	delegate := need(t, "DSH_SCENARIO_SUB3_PROMPT", "a prompt over {path} that makes the root delegate one file write at {path} to a child and wait")
 	forEachRoute(t, func(t *testing.T, r clientRoute) {
-		sub := s53LayerText(t, r, "DSH_SCENARIO_SUB3_LAYER", "a layer mounting the in-process subagent tool", map[string]string{"workspace": t.TempDir()})
+		// {workspace} stays a template: newGrantRigOn expands it to the session's
+		// workspace W, so the child shares the root's workspace and D is outside it.
+		sub := s53LayerText(t, r, "DSH_SCENARIO_SUB3_LAYER", "a layer mounting the in-process subagent tool", map[string]string{})
 		g := newGrantRigOn(t, r, "DSH_SCENARIO_SUB3_DIRECT_PROMPT", sub)
 		r.evidence(t)
 
