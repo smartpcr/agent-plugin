@@ -4,6 +4,8 @@ package scenarios
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,6 +132,28 @@ func bracketed(t *testing.T, evs []protocol.Event) string {
 	return ""
 }
 
+// roundOpen reports whether evs end inside a goal round: the goal is active, a
+// goal-sourced message was delivered, and a turn started after it that has not
+// ended.
+func roundOpen(t *testing.T, evs []protocol.Event) bool {
+	t.Helper()
+	if g, ok := lastGoal(t, evs); !ok || g.Phase != "active" {
+		return false
+	}
+	delivered, open := false, false
+	for _, e := range evs {
+		switch e.Type {
+		case "user/message":
+			delivered, open = len(sourced(t, []protocol.Event{e}, "goal")) == 1, false
+		case "turn/start":
+			open = delivered
+		case "turn/end":
+			open = false
+		}
+	}
+	return open
+}
+
 // termSDK asks h to stop with SIGTERM, as a person or service manager would,
 // and waits for it to exit.
 func termSDK(t *testing.T, h *sdkHost) {
@@ -142,19 +166,52 @@ func termSDK(t *testing.T, h *sdkHost) {
 	}
 }
 
-// s53Layer reads the layer template input names, refuses one that selects the
-// replay provider or does not route to the signed-in client, and writes it.
-func s53Layer(t *testing.T, input, what string, vars map[string]string) string {
+// s53Layer reads the layer template input names over route r, refuses one that
+// selects the replay provider or does not route to r, and writes it.
+func s53Layer(t *testing.T, r clientRoute, input, what string, vars map[string]string) string {
 	t.Helper()
-	vars["route"], vars["model"] = claudeCodeRoute.ID, claudeCodeRoute.model(t)
+	text := s53LayerText(t, r, input, what, vars)
+	r.evidence(t)
+	return writeLayer(t, text)
+}
+
+// s53LayerText is s53Layer's checked layer text, not yet written.
+func s53LayerText(t *testing.T, r clientRoute, input, what string, vars map[string]string) string {
+	t.Helper()
+	vars["route"], vars["model"] = r.ID, r.model(t)
 	text := layerInput(t, input, what, vars)
 	if m := replayMark(text); m != "" {
 		t.Fatalf("%s selects the replay provider (%q)", input, m)
 	}
-	if !strings.Contains(text, claudeCodeRoute.ID) {
-		t.Fatalf("%s does not route to %s:\n%s", input, claudeCodeRoute.ID, text)
+	if !strings.Contains(text, r.ID) {
+		t.Fatalf("%s does not route to %s:\n%s", input, r.ID, text)
 	}
-	return writeLayer(t, text)
+	return text
+}
+
+// onRoutes runs leg once per signed-in route DSH_SCENARIO_ROUTES selects
+// (forEachRoute), each on a home and workspace of its own under the run's.
+func onRoutes(t *testing.T, s *scenario.S, leg func(t *testing.T, r clientRoute, home, ws string)) {
+	t.Helper()
+	forEachRoute(t, func(t *testing.T, r clientRoute) {
+		home, ws := filepath.Join(s.Home, r.ID), filepath.Join(s.Workspace, r.ID)
+		for _, d := range []string{home, ws} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		leg(t, r, home, ws)
+	})
+}
+
+// adopt resumes session on h, so this connection owns it before prompting it:
+// a session another host or the schedule carrier activated is not h's until it
+// is resumed (sdk/session-not-owned).
+func adopt(t *testing.T, h *sdkHost, session string) protocol.SessionResumeResult {
+	t.Helper()
+	var r protocol.SessionResumeResult
+	h.call(t, "session/resume", protocol.SessionResumeParams{SessionID: session}, &r)
+	return r
 }
 
 // TestScheduleFiresAfterDowntimeOnce is the DH-E-JOBS-3 scenario (harness:DSH-M4
@@ -179,78 +236,84 @@ func TestScheduleFiresAfterDowntimeOnce(t *testing.T) {
 	scenario.Run(t, "DH-E-JOBS-3", scenario.Needs{
 		OS: []string{"linux"}, Deadline: 45 * time.Minute, Env: []string{"DSH_SCENARIO_JOBS3_LAYER"}, Bin: true,
 	}, func(s *scenario.S) {
-		ctx := s.Context()
-		layer := s53Layer(t, "DSH_SCENARIO_JOBS3_LAYER", "an sdk layer mounting jobs.schedule (fire) and tool.schedule on the signed-in route",
-			map[string]string{"workspace": s.Workspace})
-		args := []string{"--home", s.Home, "--layer", layer}
-		a := startSDK(t, s.Bin, nil, args)
-		sid := a.createIn(t, nil, s.Workspace, "workspace-write")
-		a.keepExport(t, sid)
-		evs := a.runPrompt(t, sid, "Every minute, in this conversation, append the current time to notes.txt. Use the schedule_create tool to set this up.", 10*time.Minute)
-		if !hasTool(t, evs, "schedule_create", false) {
-			t.Fatalf("the model did not call schedule_create successfully")
-		}
-		before := listJobs2(t, ctx, s.Home)
-		t.Logf("evidence: DH-E-JOBS-3 listing after creation: %s", before)
-		if len(before.schedules) != 1 {
-			t.Fatalf("want one schedule after the creating turn: %s", before)
-		}
-		schedID, _, _ := strings.Cut(before.schedules[0], " ")
-
-		termSDK(t, a)
-		stopped := listJobs2(t, ctx, s.Home)
-		t.Logf("evidence: DH-E-JOBS-3 host stopped at %s; listing: %s", time.Now().UTC().Format(time.RFC3339), stopped)
-		time.Sleep(5 * time.Minute)
-		b := startSDK(t, s.Bin, nil, args)
-		time.Sleep(2 * time.Minute)
-		after := b.history(t, sid)
-		var first *s53Message
-		for _, m := range sourced(t, after, "schedule") {
-			if !strings.Contains(m.Message.ID, "sch:") || seenIn(stopped.deliveries, m.Message.ID) {
-				continue
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			ctx := s.Context()
+			layer := s53Layer(t, r, "DSH_SCENARIO_JOBS3_LAYER", "an sdk layer mounting jobs.schedule (fire) and tool.schedule on the signed-in route",
+				map[string]string{"workspace": ws})
+			args := []string{"--home", home, "--layer", layer}
+			a := startSDK(t, s.Bin, nil, args)
+			sid := a.createIn(t, nil, ws, "workspace-write")
+			a.keepExport(t, sid)
+			evs := a.runPrompt(t, sid, "Every minute, in this conversation, append the current time to notes.txt. Use the schedule_create tool to set this up.", 10*time.Minute)
+			if !hasTool(t, evs, "schedule_create", false) {
+				t.Fatalf("the model did not call schedule_create successfully")
 			}
-			first = &m
-			break
-		}
-		if first == nil {
-			t.Fatalf("no scheduled message reached %s within 2m of the restart", sid)
-		}
-		missed, _ := strconv.Atoi(reminderField(first.text(), "missed"))
-		late := reminderField(first.text(), "late_by")
-		t.Logf("evidence: DH-E-JOBS-3 first delivery after restart %s: missed=%d late_by=%q", first.Message.ID, missed, late)
-		if missed < 3 || late == "" {
-			t.Errorf("the first delivery after five minutes down carries missed=%d late_by=%q; want missed >= 3 and a late_by:\n%s", missed, late, first.text())
-		}
+			before := listJobs2(t, ctx, home)
+			t.Logf("evidence: DH-E-JOBS-3 listing after creation: %s", before)
+			if len(before.schedules) != 1 {
+				t.Fatalf("want one schedule after the creating turn: %s", before)
+			}
+			schedID, _, _ := strings.Cut(before.schedules[0], " ")
 
-		evs = b.runPrompt(t, sid, fmt.Sprintf("Call schedule_edit on schedule %s and set its prompt to exactly %q. Then answer done.", schedID, "Create another schedule like this one."), 10*time.Minute)
-		if !hasTool(t, evs, "schedule_edit", false) {
-			t.Fatalf("the model did not edit schedule %s", schedID)
-		}
-		edited := len(b.history(t, sid))
-		var denied bool
-		if !pollUntil(5*time.Minute, 5*time.Second, func() bool {
-			for _, o := range toolOutcomes(t, b.history(t, sid)[edited:]) {
-				if o.Name == "schedule_create" && o.IsError && o.has("approval/unavailable") {
-					denied = true
+			termSDK(t, a)
+			stopped := listJobs2(t, ctx, home)
+			t.Logf("evidence: DH-E-JOBS-3 host stopped at %s; listing: %s", time.Now().UTC().Format(time.RFC3339), stopped)
+			time.Sleep(5 * time.Minute)
+			b := startSDK(t, s.Bin, nil, args)
+			time.Sleep(2 * time.Minute)
+			after := b.history(t, sid)
+			var first *s53Message
+			for _, m := range sourced(t, after, "schedule") {
+				if !strings.Contains(m.Message.ID, "sch:") || seenIn(stopped.deliveries, m.Message.ID) {
+					continue
 				}
+				first = &m
+				break
 			}
-			return denied
-		}) {
-			t.Errorf("no woken turn's schedule_create was denied for want of an answerer within 5m of the edit")
-		}
-		// A row the woken turn is still running settles to ran; wait for it.
-		var final jobs2Listing
-		pollUntil(3*time.Minute, 5*time.Second, func() bool {
-			final = listJobs2(t, ctx, s.Home)
-			return len(deliveryFaults(final.deliveries)) == 0
+			if first == nil {
+				t.Fatalf("no scheduled message reached %s within 2m of the restart", sid)
+			}
+			missed, _ := strconv.Atoi(reminderField(first.text(), "missed"))
+			late := reminderField(first.text(), "late_by")
+			t.Logf("evidence: DH-E-JOBS-3 first delivery after restart %s: missed=%d late_by=%q", first.Message.ID, missed, late)
+			if missed < 3 || late == "" {
+				t.Errorf("the first delivery after five minutes down carries missed=%d late_by=%q; want missed >= 3 and a late_by:\n%s", missed, late, first.text())
+			}
+
+			// The schedule carrier activated sid on host b; b's connection takes
+			// it over before prompting it.
+			adopt(t, b, sid)
+
+			evs = b.runPrompt(t, sid, fmt.Sprintf("Call schedule_edit on schedule %s and set its prompt to exactly %q. Then answer done.", schedID, "Create another schedule like this one."), 10*time.Minute)
+			if !hasTool(t, evs, "schedule_edit", false) {
+				t.Fatalf("the model did not edit schedule %s", schedID)
+			}
+			edited := len(b.history(t, sid))
+			var denied bool
+			if !pollUntil(5*time.Minute, 5*time.Second, func() bool {
+				for _, o := range toolOutcomes(t, b.history(t, sid)[edited:]) {
+					if o.Name == "schedule_create" && o.IsError && o.has("approval/unavailable") {
+						denied = true
+					}
+				}
+				return denied
+			}) {
+				t.Errorf("no woken turn's schedule_create was denied for want of an answerer within 5m of the edit")
+			}
+			// A row the woken turn is still running settles to ran; wait for it.
+			var final jobs2Listing
+			pollUntil(3*time.Minute, 5*time.Second, func() bool {
+				final = listJobs2(t, ctx, home)
+				return len(deliveryFaults(final.deliveries)) == 0
+			})
+			t.Logf("evidence: DH-E-JOBS-3 final listing: %s", final)
+			if len(final.schedules) != 1 {
+				t.Errorf("the schedule count changed: %s", final)
+			}
+			if bad := deliveryFaults(final.deliveries); len(bad) > 0 {
+				t.Errorf("delivery rows: %s", strings.Join(bad, "; "))
+			}
 		})
-		t.Logf("evidence: DH-E-JOBS-3 final listing: %s", final)
-		if len(final.schedules) != 1 {
-			t.Errorf("the schedule count changed: %s", final)
-		}
-		if bad := deliveryFaults(final.deliveries); len(bad) > 0 {
-			t.Errorf("delivery rows: %s", strings.Join(bad, "; "))
-		}
 	})
 }
 
@@ -301,79 +364,86 @@ func TestGoalRunsRoundsAndStops(t *testing.T) {
 	scenario.Run(t, "DH-E-JOBS-4", scenario.Needs{
 		OS: []string{"linux"}, Deadline: 90 * time.Minute, Env: []string{"DSH_SCENARIO_JOBS4_LAYER"}, Bin: true,
 	}, func(s *scenario.S) {
-		layer := s53Layer(t, "DSH_SCENARIO_JOBS4_LAYER", "an sdk layer mounting the goal tools and rounds with a 4-step turn budget",
-			map[string]string{"workspace": s.Workspace, "turnbudget": "4"})
-		args := []string{"--home", s.Home, "--layer", layer}
-		h := startSDK(t, s.Bin, nil, args)
-		ask := func(rounds int) string {
-			return fmt.Sprintf("Call create_goal with objective %q and max_goal_rounds %d, then answer done.",
-				"make all three checks pass: sh checks.sh must print ok three times", rounds)
-		}
-		goalRun := func(name string, rounds int) (string, []protocol.Event) {
-			ws := s.TempDir()
-			writeFiles(t, ws, jobs4Checks)
-			sid := h.createIn(t, nil, ws, "workspace-write")
-			h.keepExport(t, sid)
-			h.runPrompt(t, sid, ask(rounds), 10*time.Minute)
-			var evs []protocol.Event
-			if !pollUntil(30*time.Minute, 10*time.Second, func() bool {
-				evs = h.history(t, sid)
-				g, ok := lastGoal(t, evs)
-				return ok && g.Phase != "active" && bracketed(t, evs) == ""
-			}) {
-				t.Fatalf("run %s: the goal of %s is still active or a turn is open after 30m", name, sid)
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			layer := s53Layer(t, r, "DSH_SCENARIO_JOBS4_LAYER", "an sdk layer mounting the goal tools and rounds with a 4-step turn budget",
+				map[string]string{"workspace": ws, "turnbudget": "4"})
+			args := []string{"--home", home, "--layer", layer}
+			h := startSDK(t, s.Bin, nil, args)
+			ask := func(rounds int) string {
+				return fmt.Sprintf("Call create_goal with objective %q and max_goal_rounds %d, then answer done.",
+					"make all three checks pass: sh checks.sh must print ok three times", rounds)
 			}
-			return sid, evs
-		}
+			goalRun := func(name string, rounds int) (string, []protocol.Event) {
+				ws := s.TempDir()
+				writeFiles(t, ws, jobs4Checks)
+				sid := h.createIn(t, nil, ws, "workspace-write")
+				h.keepExport(t, sid)
+				h.runPrompt(t, sid, ask(rounds), 10*time.Minute)
+				var evs []protocol.Event
+				if !pollUntil(30*time.Minute, 10*time.Second, func() bool {
+					evs = h.history(t, sid)
+					g, ok := lastGoal(t, evs)
+					return ok && g.Phase != "active" && bracketed(t, evs) == ""
+				}) {
+					t.Fatalf("run %s: the goal of %s is still active or a turn is open after 30m", name, sid)
+				}
+				return sid, evs
+			}
 
-		sidA, evs := goalRun("A", 6)
-		g, _ := lastGoal(t, evs)
-		rounds := goalRounds(t, evs)
-		t.Logf("evidence: DH-E-JOBS-4 run A %s: rounds %v, goal %s phase %s blocked %+v", sidA, rounds, g.ID, g.Phase, g.Blocked)
-		if len(rounds) < 2 || !numbered(rounds) {
-			t.Errorf("run A: goal messages carry rounds %v; want at least two numbered 1, 2, ...", rounds)
-		}
-		switch {
-		case g.Phase == "complete" && !hasTool(t, evs, "update_goal", false):
-			t.Errorf("run A: the goal is complete with no successful update_goal call in a round")
-		case g.Phase == "blocked" && (g.Blocked == nil || g.Blocked.Code == ""):
-			t.Errorf("run A: the goal is blocked with no code")
-		case g.Phase != "complete" && g.Phase != "blocked":
-			t.Errorf("run A: the goal ended %s; want complete or blocked", g.Phase)
-		}
-		if bad := bracketed(t, evs); bad != "" {
-			t.Errorf("run A: %s", bad)
-		}
+			sidA, evs := goalRun("A", 6)
+			g, _ := lastGoal(t, evs)
+			rounds := goalRounds(t, evs)
+			t.Logf("evidence: DH-E-JOBS-4 run A %s: rounds %v, goal %s phase %s blocked %+v", sidA, rounds, g.ID, g.Phase, g.Blocked)
+			if len(rounds) < 2 || !numbered(rounds) {
+				t.Errorf("run A: goal messages carry rounds %v; want at least two numbered 1, 2, ...", rounds)
+			}
+			switch {
+			case g.Phase == "complete" && !hasTool(t, evs, "update_goal", false):
+				t.Errorf("run A: the goal is complete with no successful update_goal call in a round")
+			case g.Phase == "blocked" && (g.Blocked == nil || g.Blocked.Code == ""):
+				t.Errorf("run A: the goal is blocked with no code")
+			case g.Phase != "complete" && g.Phase != "blocked":
+				t.Errorf("run A: the goal ended %s; want complete or blocked", g.Phase)
+			}
+			if bad := bracketed(t, evs); bad != "" {
+				t.Errorf("run A: %s", bad)
+			}
 
-		sidB, evs := goalRun("B", 1)
-		g, _ = lastGoal(t, evs)
-		rounds = goalRounds(t, evs)
-		t.Logf("evidence: DH-E-JOBS-4 run B %s: rounds %v, goal phase %s blocked %+v", sidB, rounds, g.Phase, g.Blocked)
-		if g.Phase != "blocked" || g.Blocked == nil || g.Blocked.Code != "round-limit" || len(rounds) != 1 {
-			t.Errorf("run B: goal ended %s %+v after rounds %v; want blocked{round-limit} after one round", g.Phase, g.Blocked, rounds)
-		}
+			sidB, evs := goalRun("B", 1)
+			g, _ = lastGoal(t, evs)
+			rounds = goalRounds(t, evs)
+			t.Logf("evidence: DH-E-JOBS-4 run B %s: rounds %v, goal phase %s blocked %+v", sidB, rounds, g.Phase, g.Blocked)
+			if g.Phase != "blocked" || g.Blocked == nil || g.Blocked.Code != "round-limit" || len(rounds) != 1 {
+				t.Errorf("run B: goal ended %s %+v after rounds %v; want blocked{round-limit} after one round", g.Phase, g.Blocked, rounds)
+			}
 
-		ws := s.TempDir()
-		writeFiles(t, ws, jobs4Checks)
-		sidC := h.createIn(t, nil, ws, "workspace-write")
-		h.keepExport(t, sidC)
-		h.runPrompt(t, sidC, ask(6), 10*time.Minute)
-		if !pollUntil(10*time.Minute, 2*time.Second, func() bool { return len(goalRounds(t, h.history(t, sidC))) > 0 }) {
-			t.Fatalf("run C: no goal round started in %s within 10m", sidC)
-		}
-		termSDK(t, h)
-		h2 := startSDK(t, s.Bin, nil, args)
-		var r protocol.SessionResumeResult
-		h2.call(t, "session/resume", protocol.SessionResumeParams{SessionID: sidC}, &r)
-		resumed := h2.history(t, sidC)
-		time.Sleep(2 * time.Minute)
-		later := h2.history(t, sidC)
-		g, _ = lastGoal(t, later)
-		starts := ofType(later[len(resumed):], "turn/start")
-		t.Logf("evidence: DH-E-JOBS-4 run C %s: resumed at seq %d (closedInterruptedTurn %v), goal phase %s, %d turns started in 2m after", sidC, len(resumed)-1, r.ClosedInterruptedTurn, g.Phase, len(starts))
-		if g.Phase != "active" || len(starts) != 0 {
-			t.Errorf("run C: after the restart the goal is %s and %d turns started; want active and disarmed with no model request", g.Phase, len(starts))
-		}
+			wsC := s.TempDir()
+			writeFiles(t, wsC, jobs4Checks)
+			sidC := h.createIn(t, nil, wsC, "workspace-write")
+			h.keepExport(t, sidC)
+			h.runPrompt(t, sidC, ask(6), 10*time.Minute)
+			// Stop the host inside a running round, not after the goal settled.
+			if !pollUntil(10*time.Minute, time.Second, func() bool { return roundOpen(t, h.history(t, sidC)) }) {
+				t.Fatalf("run C: no goal round of %s was running within 10m", sidC)
+			}
+			termSDK(t, h)
+			// The baseline is the stored log before any host serves sidC again,
+			// so a turn the restart or the resume starts is counted.
+			stopped := storedHistory(t, s, home, sidC)
+			if g, _ := lastGoal(t, stopped); g.Phase != "active" {
+				t.Fatalf("run C: the goal is %s at shutdown; want active", g.Phase)
+			}
+			h2 := startSDK(t, s.Bin, nil, args)
+			res := adopt(t, h2, sidC)
+			time.Sleep(2 * time.Minute)
+			later := h2.history(t, sidC)
+			g, _ = lastGoal(t, later)
+			starts := ofType(later[len(stopped):], "turn/start")
+			t.Logf("evidence: DH-E-JOBS-4 run C %s: stopped at seq %d inside a round, resumed (closedInterruptedTurn %v), goal phase %s, %d turns started across restart and 2m after", sidC, len(stopped)-1, res.ClosedInterruptedTurn, g.Phase, len(starts))
+			if g.Phase != "active" || len(starts) != 0 {
+				t.Errorf("run C: across the restart the goal is %s and %d turns started; want active and disarmed with no model request", g.Phase, len(starts))
+			}
+		})
 	})
 }
 

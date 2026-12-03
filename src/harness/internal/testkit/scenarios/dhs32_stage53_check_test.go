@@ -3,7 +3,10 @@
 package scenarios
 
 import (
+	"encoding/json"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 // The DH-E-SUBAGENT-6 board oracle accepts a release with a cause followed by a
@@ -77,6 +80,59 @@ func TestNumbered(t *testing.T) {
 		}
 		if got := numbered(rs); got != want {
 			t.Errorf("numbered(%v) = %v, want %v", rs, got, want)
+		}
+	}
+}
+
+// DH-E-SUBAGENT-2 run B settles each run the kill left open once, interrupted,
+// with one notice naming it, and nothing else.
+func TestRecoveryFaults(t *testing.T) {
+	started := []subStarted{{Run: "r1"}, {Run: "r2"}, {Run: "r3"}}
+	since := []subSettled{{Run: "r1", Stop: "interrupted"}, {Run: "r2", Stop: "interrupted"}, {Run: "r3", Stop: "interrupted"}}
+	notice := func(run string) string { return `Subagent "c" (run ` + run + `, session s) settled: interrupted.` }
+	notices := []string{notice("r1"), notice("r2"), notice("r3")}
+	if bad := recoveryFaults(started, nil, since, notices); len(bad) > 0 {
+		t.Errorf("a good recovery was refused: %v", bad)
+	}
+	for name, c := range map[string]struct {
+		before, since []subSettled
+		notices       []string
+	}{
+		"settled before resume": {before: since[:1], since: since[1:], notices: notices},
+		"missing settlement":    {since: since[:2], notices: notices},
+		"twice settled":         {since: append(since[:3:3], since[0]), notices: notices},
+		"not interrupted":       {since: []subSettled{since[0], since[1], {Run: "r3", Stop: "completed"}}, notices: notices},
+		"foreign settlement":    {since: append(since[:3:3], subSettled{Run: "r9", Stop: "interrupted"}), notices: notices},
+		"missing notice":        {since: since, notices: notices[:2]},
+		"notice of a prefix":    {since: since, notices: []string{notice("r1"), notice("r2"), notice("r33")}},
+	} {
+		if bad := recoveryFaults(started, c.before, c.since, c.notices); len(bad) == 0 {
+			t.Errorf("%s: the recovery oracle accepted it", name)
+		}
+	}
+}
+
+// DH-E-JOBS-4 run C stops the host only inside a round of an active goal.
+func TestRoundOpen(t *testing.T) {
+	ev := func(typ, data string) protocol.Event { return protocol.Event{Type: typ, Data: json.RawMessage(data)} }
+	active := ev("goal/change", `{"id":"g","phase":"active"}`)
+	round := ev("user/message", `{"message":{"id":"m","role":"user","source":{"kind":"goal","producers":["goal:g:1:1"]}}}`)
+	prompt := ev("user/message", `{"message":{"id":"p","role":"user"}}`)
+	start, end := ev("turn/start", `{"turn":2}`), ev("turn/end", `{"turn":2}`)
+	for name, c := range map[string]struct {
+		evs  []protocol.Event
+		want bool
+	}{
+		"running round":    {[]protocol.Event{active, round, start}, true},
+		"round ended":      {[]protocol.Event{active, round, start, end}, false},
+		"round queued":     {[]protocol.Event{active, round}, false},
+		"user turn":        {[]protocol.Event{active, prompt, start}, false},
+		"goal complete":    {[]protocol.Event{active, round, start, ev("goal/change", `{"id":"g","phase":"complete"}`)}, false},
+		"no goal":          {[]protocol.Event{round, start}, false},
+		"user after round": {[]protocol.Event{active, round, start, end, prompt, start}, false},
+	} {
+		if got := roundOpen(t, c.evs); got != c.want {
+			t.Errorf("%s: roundOpen = %v, want %v", name, got, c.want)
 		}
 	}
 }
