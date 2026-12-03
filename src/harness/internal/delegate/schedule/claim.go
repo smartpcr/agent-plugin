@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -89,16 +90,83 @@ func (s *Store) DueAt(ctx context.Context, now time.Time) ([]Schedule, error) {
 	return out, nil
 }
 
+// flights are the claims this process has in flight: claimed and not yet
+// settled (recorded, failed, abandoned or released) or given up with the
+// claiming context. The row alone cannot tell a delivery in flight from a claim
+// this instance left behind (a cancelled pass, a settle that failed), so a
+// claim held by this instance is refused only while it is here, and otherwise
+// taken over like a dead holder's.
+var flights = struct {
+	sync.Mutex
+	m map[flightKey]flight
+}{m: map[flightKey]flight{}}
+
+type flightKey struct {
+	instance string
+	id       ID
+}
+
+type flight struct {
+	epoch int64
+	stop  func() bool
+}
+
+func inFlight(instance string, id ID) bool {
+	flights.Lock()
+	defer flights.Unlock()
+	_, ok := flights.m[flightKey{instance, id}]
+	return ok
+}
+
+// board marks l in flight; done, when set, stops l's context watch.
+func board(l Lease, done func() bool) {
+	flights.Lock()
+	defer flights.Unlock()
+	k := flightKey{l.Instance, l.Schedule}
+	if f, ok := flights.m[k]; ok && f.stop != nil && f.epoch != l.Epoch {
+		f.stop()
+	}
+	flights.m[k] = flight{epoch: l.Epoch, stop: done}
+}
+
+// land ends l's flight; a later claim's flight (another epoch) stays.
+func land(l Lease) {
+	flights.Lock()
+	defer flights.Unlock()
+	k := flightKey{l.Instance, l.Schedule}
+	if f, ok := flights.m[k]; ok && f.epoch == l.Epoch {
+		if f.stop != nil {
+			f.stop()
+		}
+		delete(flights.m, k)
+	}
+}
+
+// settleTimeout bounds a settle (Fail, Abandon, Release) that runs on after
+// its caller's context was cancelled.
+const settleTimeout = 15 * time.Second
+
+// settling is the context a settle runs under: the caller's values without its
+// cancellation, so a pass cancelled mid-delivery (a fiber unload) still gives
+// its claim back instead of leaving it held by a live instance.
+func settling(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+}
+
 // Claim is step 3 of firing: one write transaction that takes the due
 // occurrence of schedule id for this instance and raises its claim epoch. It
-// is refused with schedule/claimed while another live instance holds the claim
-// (or this one does: a delivery is in flight); a claim whose holder is not
-// live is taken over, keeping its occurrence and so its message id. A row that
-// is not due is schedule/not-due.
+// is refused with schedule/claimed while another live instance holds the claim,
+// or this one does with the delivery still in flight; a claim whose holder is
+// not live, or that this instance left behind (its delivery no longer in
+// flight), is taken over, keeping its occurrence and so its message id. A row
+// that is not due is schedule/not-due. The lease is in flight until it is
+// settled or ctx ends.
 func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) {
 	me := s.home.Instance()
 	var l Lease
+	var boarded []Lease
 	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
+		l = Lease{}
 		sch, err := s.read(ctx, tx, Caller{}, id)
 		if err != nil {
 			return err
@@ -112,14 +180,17 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		takeover := !sch.Claim.Occurrence.IsZero()
 		if holder := sch.Claim.Instance; holder != "" {
 			if holder == me {
-				return Errorf(CodeClaimed, "schedule %q is being delivered by this instance", id)
-			}
-			live, err := s.home.Alive(ctx, tx, holder)
-			if err != nil {
-				return err
-			}
-			if live {
-				return Errorf(CodeClaimed, "schedule %q is claimed by live instance %s", id, holder)
+				if inFlight(me, id) {
+					return Errorf(CodeClaimed, "schedule %q is being delivered by this instance", id)
+				}
+			} else {
+				live, err := s.home.Alive(ctx, tx, holder)
+				if err != nil {
+					return err
+				}
+				if live {
+					return Errorf(CodeClaimed, "schedule %q is claimed by live instance %s", id, holder)
+				}
 			}
 		}
 		rule, err := sch.Timing.Rule()
@@ -172,9 +243,25 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 			Occurrence: d.Occurrence, Generation: sch.Generation, MessageID: MessageID(id, d.Occurrence, sch.Generation),
 			Due: d, Target: sch.Target, PendingSession: pendingOf(sch.Target, target), TargetSession: target, Create: create,
 			Title: sch.Title, Prompt: sch.Prompt, Author: sch.Author, Creator: sch.Creator, Takeover: takeover}
+		// In flight before the commit, so a claim of this process that runs
+		// right after it is refused, not taken over.
+		board(l, nil)
+		boarded = append(boarded, l)
 		return nil
 	})
-	return l, err
+	if err != nil {
+		for _, b := range boarded {
+			land(b)
+		}
+		return Lease{}, err
+	}
+	// A pass that ends (cancelled) without settling its claim leaves no
+	// delivery in flight: the next claim of this process takes it over.
+	board(l, context.AfterFunc(ctx, func() { land(l) }))
+	if ctx.Err() != nil {
+		land(l)
+	}
+	return l, nil
 }
 
 // reserve is step 4's target, fixed inside the claim transaction: the named
@@ -452,6 +539,15 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		}
 		return s.prune(ctx, tx, l.Schedule, d.MessageID, now)
 	})
+	switch {
+	case err == nil || errors.Is(err, ErrStaleClaim):
+		land(l)
+	case ctx.Err() != nil:
+		// The caller gives up on a cancelled receipt: the claim is given back
+		// (Release lands it), so the next pass claims the occurrence again and
+		// sends the same message id.
+		_ = s.Release(ctx, l)
+	}
 	return d, err
 }
 
@@ -479,8 +575,12 @@ func (s *Store) prune(ctx context.Context, tx *sql.Tx, id ID, latest string, now
 // Fail releases l after a delivery that did not happen: attempts grows and the
 // occurrence is due again at retry_at by retryBackoff, under the same message
 // id; after maxDeliveryAttempts the schedule is paused with delivery-failed.
-// A stale epoch is schedule/stale-claim.
+// A stale epoch is schedule/stale-claim. It runs on if ctx is cancelled, and
+// l is no longer in flight whatever it returns.
 func (s *Store) Fail(ctx context.Context, l Lease, now time.Time) (Schedule, error) {
+	defer land(l)
+	ctx, cancel := settling(ctx)
+	defer cancel()
 	var out Schedule
 	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
 		sch, err := s.fenced(ctx, tx, l)
@@ -511,8 +611,12 @@ func (s *Store) Fail(ctx context.Context, l Lease, now time.Time) (Schedule, err
 
 // Abandon pauses the schedule of l with reason (target-missing,
 // target-archived) and drops the occurrence; nothing was delivered. A stale
-// epoch is schedule/stale-claim.
+// epoch is schedule/stale-claim. It runs on if ctx is cancelled, and l is no
+// longer in flight whatever it returns.
 func (s *Store) Abandon(ctx context.Context, l Lease, reason string, now time.Time) error {
+	defer land(l)
+	ctx, cancel := settling(ctx)
+	defer cancel()
 	return s.home.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := s.fenced(ctx, tx, l); err != nil {
 			return err
@@ -530,8 +634,13 @@ func (s *Store) Abandon(ctx context.Context, l Lease, reason string, now time.Ti
 // Release gives l back without a delivery and without counting an attempt:
 // the target was held by another live process (step 2 found it free, the
 // send did not). The occurrence and its reservation stay, so the next claim
-// delivers the same message id. A stale epoch is schedule/stale-claim.
+// delivers the same message id. A stale epoch is schedule/stale-claim. It runs
+// on if ctx is cancelled, and l is no longer in flight whatever it returns: a
+// claim this instance failed to give back is taken over by its next claim.
 func (s *Store) Release(ctx context.Context, l Lease) error {
+	defer land(l)
+	ctx, cancel := settling(ctx)
+	defer cancel()
 	return s.home.WriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := s.fenced(ctx, tx, l); err != nil {
 			return err
