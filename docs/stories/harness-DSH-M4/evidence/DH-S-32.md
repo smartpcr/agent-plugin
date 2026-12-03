@@ -114,21 +114,40 @@ records are local artifacts (`artifacts/` is git-ignored); their checksums above
 
 ## Quality lanes (impl.md sec. 7.3)
 
-Both lanes ran on the Stage 5.2 source commit `75b5fa24` (clean tree; WSL from a native ext4
-clone, `~/src/dhs32-75b5fa2`). Records are in `docs/stories/harness-DSH-M1/evidence/runs/`.
+The lanes ran twice, each time on a clean Stage 5.2 commit (WSL from a native ext4 clone,
+`~/src/dhs32-<sha7>`). Records are in `docs/stories/harness-DSH-M1/evidence/runs/`. No lane is
+green: the gate stops at a gate whose failures are all in files this stage does not change.
 
-| run id | lane | exit | first failing gate | sha256 |
-|--------|------|------|--------------------|--------|
-| `win-75b5fa2-20261203T0956Z` | `lanes/win.ps1` | 1 | 1/14 gofmt | `0a4aa90b472c65fe5d28006adffd897368a0ce2663cbbf124000928b97079fe4` |
-| `wsl-75b5fa2-20261203T0956Z` | `lanes/wsl.sh` | 1 | 1/14 gofmt | `2008018a7b7074a040274a1a70f06beb6095e61da5404eda26daa3d76cdbbe13` |
-| `wsl-75b5fa2-20261203T0956Z-rehearse` | `lanes/wsl.sh` (rehearse) | 0 | none | `1ce7e086201b1425c8a442de66ccf021b57467b567aa53f2cd10e1a0a2d160ce` |
+| run id | commit | lane | exit | first failing gate | sha256 |
+|--------|--------|------|------|--------------------|--------|
+| `win-a49ef61-20261203T1011Z` | `a49ef612` (final) | `lanes/win.ps1` | 1 | 2/14 vet (`src/harness` only) | `8a99cd5241b538750476d8c8b24e6f21bbceff2534ff9add378a75a85e2b719f` |
+| `wsl-a49ef61-20261203T1012Z` | `a49ef612` (final) | `lanes/wsl.sh` | 1 | 2/14 vet (`src/harness` only) | `b96bdf3fe871a079459c14eb5a86fd192faa473d4ac1e5b8ead40945a5209b3f` |
+| `wsl-a49ef61-20261203T1012Z-rehearse` | `a49ef612` (final) | `lanes/wsl.sh` (rehearse) | 0 | none | `7ebce8562a978e721333bf46ff588962e1d6b05fe9a535a00120ccff08328f8e` |
+| `win-75b5fa2-20261203T0956Z` | `75b5fa24` | `lanes/win.ps1` | 1 | 1/14 gofmt | `0a4aa90b472c65fe5d28006adffd897368a0ce2663cbbf124000928b97079fe4` |
+| `wsl-75b5fa2-20261203T0956Z` | `75b5fa24` | `lanes/wsl.sh` | 1 | 1/14 gofmt | `2008018a7b7074a040274a1a70f06beb6095e61da5404eda26daa3d76cdbbe13` |
+| `wsl-75b5fa2-20261203T0956Z-rehearse` | `75b5fa24` | `lanes/wsl.sh` (rehearse) | 0 | none | `1ce7e086201b1425c8a442de66ccf021b57467b567aa53f2cd10e1a0a2d160ce` |
 
-Both gate runs stopped at gofmt on two files this stage never touched, inherited from `main` and
-still unformatted on `origin/main`: `src/harness/internal/world/fs/changes/component.go` (#442,
-missing final newline) and
+**`75b5fa24`, gofmt (fixed).** Two inherited files were unformatted:
+`src/harness/internal/world/fs/changes/component.go` (#442) and
 `src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go`
-(#453). The next commit formats both with the go1.27.4 `gofmt` and makes no other change to them;
-the lanes run again on that commit, and their run ids replace this table's.
+(#453). Commit `a49ef612` formats both with the go1.27.4 `gofmt` and nothing else; gofmt passes there.
+
+**`a49ef612`, vet (external).** In the vet gate, `src/go` and `src/sdk` pass every tag set; all six
+`src/harness` runs fail. The Windows record holds 96 unique findings in 42 files, none changed on this
+branch (`git diff --name-only cdb0da49 HEAD` shares no path with them):
+- 1 compile error: `internal/wire/plugin/proto/session.go:95: unknown field Unknown in struct literal of
+  type jsonrpc.Options`. `src/sdk/jsonrpc/conn.go:61` has the field, but `src/harness/go.mod` pins
+  `src/sdk v0.0.0-20261127083844-3527b3c66344`, which predates it, and a `GOWORK=off` gate resolves the pin.
+  Introduced by #464 / #472 (plugin stages); `origin/main` has the same pin.
+- 95 analyzer findings from the project's own analyzers: QG-4 `time.Sleep` in tests (41), QG-5 goroutine or
+  listener without `t.Cleanup` (41), DH-D-EXEC-4 `subprocess.Spec` without `Launch` (6, `world/ssh/helper`),
+  DH-ADR-TOOLCHAIN-8 `Root`/unchecked type assertion (4), DH-D-UTIL-8 (3), in `connect/mcp`,
+  `delegate/{workflow,schedule,subagent,goal}`, `context/compact`, `boot` and others.
+
+Repairing these is work for the stages that own those packages (about 42 files across a dozen
+packages, past this stage's step boundary); this stage leaves them unchanged. The
+`tools/harness-gate` changes of this stage pass their own package checks (below). The lanes become
+evidence of record once those owners land their fixes and the lanes are rerun on the merged commit.
 
 ## Evidence record (impl.md sec. 7.3)
 
@@ -146,8 +165,9 @@ the lanes run again on that commit, and their run ids replace this table's.
 
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
-- The lanes on `75b5fa24` fail at gofmt on two inherited files (see "Quality lanes"); no lane is
-  green yet. They run again on the commit with the gofmt fix.
+- No lane is green. On the final commit `a49ef612` both lanes fail at gate 2/14 vet on 96 inherited
+  `src/harness` findings (stale `src/sdk` pin plus analyzer findings; see "Quality lanes"); this
+  waits on the owning stages, and the lanes are rerun after their fixes merge.
 - Steps 32.1..32.4 have no `pass`: they need the entry admitted, the owner's key and account class in
   the tester's shell (LLM-2, LLM-4, CONTEXT-4, UTIL-4), the signed-in route on the WSL lane, and a
   Windows host whose WinINET proxy is the logging proxy (this host reads `ProxyEnable` 0x0).
