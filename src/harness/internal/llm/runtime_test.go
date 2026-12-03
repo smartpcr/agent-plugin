@@ -668,3 +668,28 @@ func TestSlotHeldUntilTheProviderExits(t *testing.T) {
 		t.Fatalf("after the provider exited: %+v", recs[2].Finish)
 	}
 }
+
+// Stage 6.5: a prepared call names the credential of the registration it was
+// prepared on. A Replace (or Close) between Prepare and the header's admission
+// does not change the attribution of the call that will be sent.
+func TestPreparedCallKeepsItsCredential(t *testing.T) {
+	a := vocab.Credential{Kind: "api-key", Ref: "secret://v/a", Origin: "https://a.test"}
+	b := vocab.Credential{Kind: "account", Ref: "secret://v/b", Origin: "https://b.test"}
+	named := func(c vocab.Credential) func(context.Context) (vocab.Credential, bool) {
+		return func(context.Context) (vocab.Credential, bool) { return c, true }
+	}
+	rt := llm.New()
+	reg := must(rt.Register("fake", llm.Route{ID: "r/a", Models: []llm.Model{{Name: "m"}}, Adapter: &fake{}, Credential: named(a)}))
+	p := must(rt.Prepare(bg, "r/a", "m", vocab.Controls{}))
+	must(0, reg.Replace(llm.Route{ID: "r/a", Models: []llm.Model{{Name: "m"}}, Adapter: &fake{}, Credential: named(b)}))
+	if got, ok := p.(llm.Attributed).Credential(); !ok || got != a {
+		t.Fatalf("after a Replace the prepared call names %+v, %v; want %+v", got, ok, a)
+	}
+	reg.Close()
+	if got, ok := p.(llm.Attributed).Credential(); !ok || got != a {
+		t.Fatalf("after a Close the prepared call names %+v, %v", got, ok)
+	}
+	if now, _ := rt.Credential(bg, "r/a"); now == a {
+		t.Fatal("the runtime still names the replaced credential")
+	}
+}

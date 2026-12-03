@@ -3,6 +3,7 @@ package deepseekapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,12 @@ type fixture struct {
 
 func setup(t *testing.T, cfg deepseekapi.Config, routes account.RouteKind, question string) *fixture {
 	t.Helper()
+	return setupWith(t, cfg, routes, question, nil)
+}
+
+// setupWith is setup with edit applied to the options before New.
+func setupWith(t *testing.T, cfg deepseekapi.Config, routes account.RouteKind, question string, edit func(*deepseekapi.Options, *vendor, *secret.Store)) *fixture {
+	t.Helper()
 	v := &vendor{t: t}
 	v.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
@@ -124,6 +131,9 @@ func setup(t *testing.T, cfg deepseekapi.Config, routes account.RouteKind, quest
 			v.log("record " + r.Provider + " " + string(r.Kind))
 		},
 		Question: func(context.Context) string { return question },
+	}
+	if edit != nil {
+		edit(&o, v, st)
 	}
 	s, f, err := deepseekapi.New(cfg, o)
 	if err != nil {
@@ -498,5 +508,57 @@ func TestRefusalsAndErrorTexts(t *testing.T) {
 	defer cancel()
 	if _, err := real.Fetch(ctx, web.FetchRequest{URL: "https://p.example/"}); err == nil {
 		t.Error("the limiter's wait outlived its context")
+	}
+}
+
+// DH-D-CONNECT-8: a request on a conversation route that names its credential
+// takes the credential and the endpoint from that one route; the configured
+// ones (here another origin) serve only a route naming none, and a route on the
+// account is refused, never given a key.
+func TestRequestsTakeTheirRoutesCredential(t *testing.T) {
+	routeKey := secret.MustParse("secret://deepseek/route-key")
+	fx := setupWith(t, deepseekapi.Config{}, nil, "", func(o *deepseekapi.Options, v *vendor, st *secret.Store) {
+		if _, err := st.Set(bg, routeKey, secret.NewValue("sk-route-5678"), secret.AnyRevision); err != nil {
+			t.Fatal(err)
+		}
+		o.Auth = account.NewAuthorizer(account.Config{APIKey: apiKey, InferenceOrigin: "https://elsewhere.test"}, st, nil)
+		o.InferenceOrigin, o.Store = "https://elsewhere.test", st
+		loopback := o.Clients
+		o.Clients = func(ctx context.Context, origin string, redirect func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+			if origin != v.srv.URL {
+				return nil, nil, errors.New("client refused for " + origin)
+			}
+			return loopback(ctx, origin, redirect)
+		}
+		o.Routes = func(_ context.Context, route string) (deepseekapi.RouteCredential, bool) {
+			switch route {
+			case "r/key":
+				return deepseekapi.RouteCredential{Kind: account.KindAPIKey, Ref: routeKey, Origin: v.srv.URL}, true
+			case "r/account":
+				return deepseekapi.RouteCredential{Kind: account.KindAccount, Ref: grant, Origin: v.srv.URL}, true
+			}
+			return deepseekapi.RouteCredential{}, false
+		}
+	})
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", Route: "r/key"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://page.example/", Route: "r/key"}); err != nil {
+		t.Fatal(err)
+	}
+	if fx.v.hits() != 2 || fx.v.auths[0] != "Bearer sk-route-5678" || fx.v.auths[1] != "Bearer sk-route-5678" {
+		t.Fatalf("hits %d, authorizations %q", fx.v.hits(), fx.v.auths)
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", Route: "r/account"}); !herr.Has(err, account.ReasonSignInDisabled) {
+		t.Fatalf("account route: %v", err)
+	}
+	if a := fx.search.Check(bg, "r/account"); a.Usable {
+		t.Fatal("an account route was usable with sign-in disabled")
+	}
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", Route: "r/none"}); err == nil || !strings.Contains(err.Error(), "elsewhere.test") {
+		t.Fatalf("a route naming no credential did not use the configured origin: %v", err)
+	}
+	if fx.v.hits() != 2 {
+		t.Fatalf("%d requests reached the vendor", fx.v.hits())
 	}
 }

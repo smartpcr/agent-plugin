@@ -528,3 +528,71 @@ func TestRotationRefusesAtTheRuntime(t *testing.T) {
 		t.Fatalf("%d requests reached the vendor", posts.Load())
 	}
 }
+
+// The reverse of TestRotationRefusesAtTheRuntime: the registered snapshot
+// refuses the model under key A, but the runtime asks the adapter, so a
+// rotation to key B, whose stored listing allows it, admits the model, and an
+// on-access refresh that lifts A's refusal admits it without a re-registration.
+func TestRefusedSnapshotYieldsToTheCurrentListing(t *testing.T) {
+	var allowA atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caps := `"anthropic_messages":{}`
+		if r.Header.Get("x-api-key") == "sk-key-a" && !allowA.Load() {
+			caps = `"openai_embeddings":{}`
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-chat","api_capabilities":{` + caps + `}}]}`))
+	}))
+	defer srv.Close()
+	var key atomic.Value
+	store := &memListings{m: map[string]Listing{}}
+	key.Store("sk-key-b")
+	b, _ := NewLister(rotating(srv.URL, srv.Client().Transport, &key), ListOptions{Store: store})
+	if _, err := b.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+
+	var now atomic.Int64
+	key.Store("sk-key-a")
+	cfg := rotating(srv.URL, srv.Client().Transport, &key)
+	l, _ := NewLister(cfg, ListOptions{TTL: time.Minute, Store: store, Now: func() time.Time { return time.Unix(now.Load(), 0) }})
+	defer l.Close()
+	if _, err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Lister = l
+	route, err := Route(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := llm.New()
+	if _, err := rt.Register("deepseek", route); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() error {
+		_, err := rt.Prepare(context.Background(), RouteID, "deepseek-chat", vocab.Controls{})
+		return err
+	}
+	var f *vocab.Failure
+	if err := prepare(); !errors.As(err, &f) || f.Code != vocab.CodeModelUnsupported {
+		t.Fatalf("key A: %v, want %s", err, vocab.CodeModelUnsupported)
+	}
+	key.Store("sk-key-b")
+	if err := prepare(); err != nil {
+		t.Fatalf("key B's listing allows the model: %v", err)
+	}
+
+	key.Store("sk-key-a")
+	allowA.Store(true)
+	now.Add(120)
+	err = prepare() // the access starts the due refresh
+	l.Close()       // and joins it
+	if err == nil {
+		if cur, _ := l.Current(context.Background()); cur.Models[0].Unavailable != "" {
+			t.Fatal("admitted before the refresh lifted the refusal")
+		}
+	}
+	if err := prepare(); err != nil {
+		t.Fatalf("the refreshed listing allows the model: %v", err)
+	}
+}

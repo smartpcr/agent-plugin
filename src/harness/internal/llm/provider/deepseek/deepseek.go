@@ -97,13 +97,19 @@ func (c Config) kind() (account.Kind, error) {
 	return c.Account.Kind(string(RouteID), account.KindAPIKey, account.KindAccount)
 }
 
-// credential names the credential the route sends now; false when its kind is
-// refused.
+// credential names the credential the route is configured to send, even while
+// its kind is refused: a consumer bound to the route (web.vendor.api) must
+// fail with it rather than fall back to another credential.
 func (c Config) credential(context.Context) (vocab.Credential, bool) {
-	k, err := c.kind()
-	if err != nil {
-		return vocab.Credential{}, false
+	k := account.KindAPIKey
+	if c.Account != nil {
+		k = c.Account.Configured(string(RouteID))
 	}
+	return c.credentialOf(k)
+}
+
+// credentialOf names a credential of kind k on the route.
+func (c Config) credentialOf(k account.Kind) (vocab.Credential, bool) {
 	ref := c.Key
 	if k == account.KindAccount {
 		ref = c.Account.Ref(k)
@@ -169,25 +175,45 @@ func (a *adapter) Prepare(ctx context.Context, route vocab.RouteID, model string
 		return nil, transport.Fail(vocab.CodeInvalidCredential, "deepseek: %v", err)
 	}
 	images := false
-	if a.cfg.Lister != nil {
-		// The runtime's model snapshot may predate a credential rotation; the
-		// listing bound to the credential now in use has the last word.
-		a.cfg.Lister.Touch(ctx)
-		if cur, ok := a.cfg.Lister.Current(ctx); ok {
-			if i := slices.IndexFunc(cur.Models, func(e Listed) bool { return e.ID == model }); i >= 0 {
-				e := cur.Models[i]
-				if e.Unavailable != "" {
-					code := e.Code
-					if code == "" {
-						code = vocab.CodeModelUnsupported
-					}
-					return nil, transport.Fail(code, "deepseek: %s is unavailable: %s", model, e.Unavailable)
-				}
-				images = slices.Contains(e.InputModalities, "image")
+	// The runtime's model snapshot may predate a credential rotation; the
+	// listing bound to the credential now in use has the last word.
+	if e, ok := a.listed(ctx, model); ok {
+		if e.Unavailable != "" {
+			code := e.Code
+			if code == "" {
+				code = vocab.CodeModelUnsupported
 			}
+			return nil, transport.Fail(code, "deepseek: %s is unavailable: %s", model, e.Unavailable)
 		}
+		images = slices.Contains(e.InputModalities, "image")
 	}
 	return &call{cfg: a.cfg, model: model, call: cfg, images: images, kind: kind}, nil
+}
+
+// listed is model's entry in the listing of the key now in use, touching the
+// listing first so a due refresh starts.
+func (a *adapter) listed(ctx context.Context, model string) (Listed, bool) {
+	if a.cfg.Lister == nil {
+		return Listed{}, false
+	}
+	a.cfg.Lister.Touch(ctx)
+	cur, ok := a.cfg.Lister.Current(ctx)
+	if !ok {
+		return Listed{}, false
+	}
+	i := slices.IndexFunc(cur.Models, func(e Listed) bool { return e.ID == model })
+	if i < 0 {
+		return Listed{}, false
+	}
+	return cur.Models[i], true
+}
+
+// Available is the llm.ModelGate: the runtime's refusal from an older snapshot
+// yields to the current key's listing, so a rotation or a refresh that lifts a
+// refusal admits the model.
+func (a *adapter) Available(ctx context.Context, model string) (string, vocab.Code, bool) {
+	e, ok := a.listed(ctx, model)
+	return e.Unavailable, e.Code, ok
 }
 
 // encodeOptions sends images inline when the model takes them; otherwise an
@@ -218,6 +244,10 @@ type call struct {
 	kind   account.Kind
 }
 
+// Credential is the llm.CallCredential: the kind fixed at Prepare, its
+// reference and the route's origin.
+func (c *call) Credential() (vocab.Credential, bool) { return c.cfg.credentialOf(c.kind) }
+
 // Attempt encodes req, resolves the key, posts and decodes the stream. Every
 // failure text passes through the store's mask, so the key never reaches a
 // settlement or a log.
@@ -234,7 +264,14 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 				c.cfg.Diagnose(d)
 			}
 		}
-		h, err := c.headers(ctx)
+		ctx, stop, err := c.revocable(ctx)
+		if err == nil {
+			defer stop()
+		}
+		var h http.Header
+		if err == nil {
+			h, err = c.headers(ctx)
+		}
 		if err != nil {
 			code := vocab.CodeInvalidCredential
 			if herr.Has(err, secret.ReasonNotConfigured) {
@@ -247,7 +284,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			URL: Endpoint(c.cfg.BaseURL), Header: h, Body: enc.Body, Classify: Classify(mask),
 		})
 		if err != nil {
-			yield(nil, masked(err, mask))
+			yield(nil, masked(revoked(ctx, err), mask))
 			return
 		}
 		defer resp.Body.Close()
@@ -257,7 +294,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 				if errors.As(err, &f) && f.RequestID == "" {
 					f.RequestID = resp.RequestID
 				}
-				err = masked(err, mask)
+				err = masked(revoked(ctx, err), mask)
 			}
 			if f, ok := ch.(vocab.Finish); ok && f.Failure != nil {
 				if f.Failure.RequestID == "" {
@@ -273,6 +310,45 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			}
 		}
 	}
+}
+
+// revocable binds an account attempt to a lease on the account credential:
+// when sign-out or a rotation revokes it, the returned context ends with the
+// lease's revoked cause and the request with it (DH-D-LLM-5). An api-key
+// attempt is not bound. stop releases the lease.
+func (c *call) revocable(ctx context.Context) (context.Context, func(), error) {
+	if c.kind != account.KindAccount {
+		return ctx, func() {}, nil
+	}
+	lease, err := c.cfg.Secrets.Acquire(ctx, c.cfg.Account.Ref(account.KindAccount))
+	if err != nil {
+		return ctx, nil, err
+	}
+	rctx, cancel := context.WithCancelCause(ctx)
+	done, exited := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(exited)
+		select {
+		case <-lease.Revoked():
+			cancel(lease.Err())
+		case <-done:
+		}
+	}()
+	return rctx, func() {
+		close(done)
+		<-exited
+		lease.Release()
+		cancel(nil)
+	}, nil
+}
+
+// revoked is err, or the aborted failure naming the revocation when the
+// attempt's credential was revoked under it.
+func revoked(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); herr.Has(cause, secret.ReasonRevoked) {
+		return transport.Fail(vocab.CodeAborted, "deepseek: the request ended: %s", cause.Error())
+	}
+	return err
 }
 
 // headers are the attempt's request headers: an api-key route's Headers, or an

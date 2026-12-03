@@ -76,6 +76,19 @@ type Prepared interface {
 	Stream(ctx context.Context, req session.Request, sink AttemptSink) iter.Seq[vocab.Chunk]
 }
 
+// Attributed is the side of a Prepared call naming the credential it sends,
+// captured with the call: a later Replace or Close of the route does not change
+// it. ok is false when the call names none.
+type Attributed interface {
+	Credential() (c vocab.Credential, ok bool)
+}
+
+// CallCredential is a Call that names its own credential, fixed at Prepare.
+// A call that does not falls back to its captured route's Route.Credential.
+type CallCredential interface {
+	Credential() (vocab.Credential, bool)
+}
+
 type prepared struct {
 	rt    *Runtime
 	route Route // captured at Prepare; a later Replace does not reach it
@@ -84,6 +97,14 @@ type prepared struct {
 	cfg   vocab.CallConfig
 	call  Call
 	used  atomic.Bool // set by the first Stream: a prepared call runs once
+	cred  *vocab.Credential
+}
+
+func (p *prepared) Credential() (vocab.Credential, bool) {
+	if p.cred == nil {
+		return vocab.Credential{}, false
+	}
+	return *p.cred, true
 }
 
 func (p *prepared) Route() vocab.RouteID { return p.route.ID }
@@ -130,12 +151,11 @@ func (rt *Runtime) prepareOn(ctx context.Context, route Route, slots chan struct
 		}
 		return nil, failure(vocab.CodeUnknownModel, "route %q has no model %q", r, model)
 	}
-	if m.Unavailable != "" {
-		code := m.UnavailableCode
+	if why, code := availability(ctx, route, m); why != "" {
 		if code == "" {
 			code = vocab.CodeModelUnsupported
 		}
-		return nil, failure(code, "model %q of route %q is unavailable: %s", m.Name, r, m.Unavailable)
+		return nil, failure(code, "model %q of route %q is unavailable: %s", m.Name, r, why)
 	}
 	cfg := materialise(c.Clone(), route.Defaults)
 	if err := cfg.Validate(); err != nil {
@@ -155,7 +175,37 @@ func (rt *Runtime) prepareOn(ctx context.Context, route Route, slots chan struct
 	if call == nil {
 		return nil, failure(vocab.CodeInvalidRequest, "route %q prepared no call", r)
 	}
-	return &prepared{rt: rt, route: route, slots: slots, model: m.Name, cfg: cfg, call: call}, nil
+	p := &prepared{rt: rt, route: route, slots: slots, model: m.Name, cfg: cfg, call: call}
+	if cc, ok := call.(CallCredential); ok {
+		if c, ok := cc.Credential(); ok {
+			p.cred = &c
+		}
+	} else if route.Credential != nil {
+		if c, ok := route.Credential(ctx); ok {
+			p.cred = &c
+		}
+	}
+	return p, nil
+}
+
+// ModelGate is an adapter that knows a model's availability at access from
+// facts fresher than the route's model snapshot, such as a listing bound to
+// the credential now in use. Available reports why the model is refused (`"`
+// when it is not) and whether the adapter knows the model at all.
+type ModelGate interface {
+	Available(ctx context.Context, model string) (why string, code vocab.Code, known bool)
+}
+
+// availability is why m cannot be served now: the snapshot's refusal, unless
+// the adapter gates models itself and knows m, in which case its answer stands
+// (a rotation or an on-access refresh may have lifted or added a refusal).
+func availability(ctx context.Context, route Route, m Model) (string, vocab.Code) {
+	if g, ok := route.Adapter.(ModelGate); ok && m.Unavailable != "" {
+		if why, code, known := g.Available(ctx, m.Name); known {
+			return why, code
+		}
+	}
+	return m.Unavailable, m.UnavailableCode
 }
 
 // callPrepare runs the adapter's Prepare with its panic contained.

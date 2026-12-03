@@ -209,8 +209,8 @@ func (d *Driver) call(t *turnState, ss *stepState, n int, sel agent.ModelSelecti
 		}
 		adm.route, adm.first = p.Route(), attempt == 1
 		adm.credential = nil
-		if c, ok := d.o.Models.(Credentials); ok {
-			if cred, ok := c.Credential(ss.ctx, adm.route); ok {
+		if a, ok := p.(llm.Attributed); ok {
+			if cred, ok := a.Credential(); ok {
 				adm.credential = &cred
 			}
 		}

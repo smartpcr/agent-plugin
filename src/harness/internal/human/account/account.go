@@ -89,15 +89,22 @@ func NewAuthorizer(cfg Config, store *secret.Store, routes RouteKind) *Authorize
 	return &Authorizer{cfg: cfg, store: store, routes: routes, salt: salt}
 }
 
+// Configured is the kind route is configured with (or its logged request
+// header names), or the default, whether or not it is usable now: a refused
+// kind is still the route's, never replaced by another.
+func (a *Authorizer) Configured(route string) Kind {
+	if a.routes != nil {
+		if rk, ok := a.routes(route); ok {
+			return rk
+		}
+	}
+	return a.cfg.Default
+}
+
 // Kind is the one kind a request on route gets: the route's, or the default. A
 // kind outside accepts is refused, never replaced by another.
 func (a *Authorizer) Kind(route string, accepts ...Kind) (Kind, error) {
-	k := a.cfg.Default
-	if a.routes != nil {
-		if rk, ok := a.routes(route); ok {
-			k = rk
-		}
-	}
+	k := a.Configured(route)
 	switch k {
 	case KindAPIKey, KindAccount:
 	default:

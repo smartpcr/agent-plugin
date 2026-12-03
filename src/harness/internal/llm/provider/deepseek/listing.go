@@ -544,7 +544,8 @@ func (l *Lister) Refresh(ctx context.Context) (Listing, error) {
 
 // Touch is the route's access hook: it re-binds to the present key, telling
 // OnChange when that changed the listing, and refreshes in the background when
-// the listing is due, at most one at a time. Nothing starts after Close.
+// the listing is due, at most one at a time. Nothing starts after Close; a
+// refresh running then still follows a rebind it raced.
 func (l *Lister) Touch(ctx context.Context) {
 	l.sync(ctx)
 	l.mu.Lock()
@@ -559,6 +560,7 @@ func (l *Lister) Touch(ctx context.Context) {
 	if refresh {
 		l.running = true
 	}
+	scope := l.scopeID
 	l.bg.Add(1)
 	l.mu.Unlock()
 	go func() {
@@ -567,10 +569,14 @@ func (l *Lister) Touch(ctx context.Context) {
 			cur, _ := l.Current(l.o.Owner)
 			l.o.OnChange(cur)
 		}
-		if refresh {
+		// A rebind while this refresh ran left the new scope's due refresh to
+		// it: the result read under the old key is not served.
+		for refresh {
 			_, _ = l.Refresh(l.o.Owner)
 			l.mu.Lock()
-			l.running = false
+			refresh = l.scopeID != scope && (l.tried.IsZero() || l.o.Now().Sub(l.tried) >= l.o.TTL)
+			scope = l.scopeID
+			l.running = refresh
 			l.mu.Unlock()
 		}
 	}()

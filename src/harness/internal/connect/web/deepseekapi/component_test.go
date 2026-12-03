@@ -1,6 +1,8 @@
 package deepseekapi_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,17 +16,20 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 type mounted struct {
-	svc   web.Service
-	rec   *egresstest.Recorder
-	fiber *cordis.Fiber
-	mu    sync.Mutex
-	auths map[string]string
+	svc    web.Service
+	rec    *egresstest.Recorder
+	fiber  *cordis.Fiber
+	origin string
+	mu     sync.Mutex
+	auths  map[string]string
 }
 
 func (m *mounted) auth(path string) string { m.mu.Lock(); defer m.mu.Unlock(); return m.auths[path] }
@@ -33,6 +38,12 @@ func (m *mounted) auth(path string) string { m.mu.Lock(); defer m.mu.Unlock(); r
 // sharing gate whose model-request is enabled when modelRequest is, and a store
 // holding the default key plus a separate fetch key.
 func mount(t *testing.T, modelRequest bool) *mounted {
+	t.Helper()
+	return mountWith(t, modelRequest, nil)
+}
+
+// mountWith is mount with rt provided as llm.runtime when it is not nil.
+func mountWith(t *testing.T, modelRequest bool, rt *llm.Runtime) *mounted {
 	t.Helper()
 	m := &mounted{auths: map[string]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,12 +60,12 @@ func mount(t *testing.T, modelRequest bool) *mounted {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	m.rec = egresstest.New(t, srv.URL)
+	m.rec, m.origin = egresstest.New(t, srv.URL), srv.URL
 
 	dir := filepath.Join(t.TempDir(), "secrets")
 	st := secret.NewStore(file.New(dir, file.Options{Keys: file.KeyFile(dir)}))
 	fetchKey := secret.MustParse("secret://deepseek/fetch-key")
-	for ref, v := range map[secret.Ref]string{deepseekapi.DefaultCredential: keyValue, fetchKey: "sk-fetch-dummy-9"} {
+	for ref, v := range map[secret.Ref]string{deepseekapi.DefaultCredential: keyValue, fetchKey: "sk-fetch-dummy-9", routeKey: "sk-route-dummy-7"} {
 		if _, err := st.Set(bg, ref, secret.NewValue(v), secret.AnyRevision); err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +83,11 @@ func mount(t *testing.T, modelRequest bool) *mounted {
 	}
 	if _, err := secret.Key.Provide(root, st); err != nil {
 		t.Fatal(err)
+	}
+	if rt != nil {
+		if _, err := llm.RuntimeKey.Provide(root, rt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	use := func(c *cordis.Component, cfg any) *cordis.Fiber {
 		f, err := root.Use(c, cfg)
@@ -141,5 +157,43 @@ func TestMountedProvidersNeedModelRequestConsent(t *testing.T) {
 	}
 	if n := len(m.rec.Requests()); n != 0 {
 		t.Errorf("egress recorded %d requests with model-request off", n)
+	}
+}
+
+var routeKey = secret.MustParse("secret://deepseek/route-key")
+
+type noAdapter struct{}
+
+func (noAdapter) Prepare(context.Context, vocab.RouteID, string, vocab.CallConfig) (llm.Call, error) {
+	return nil, errors.New("not called")
+}
+
+// DH-D-CONNECT-8: mounted with llm.runtime, a request on a conversation route
+// is sent with that route's credential to that route's origin, not with the
+// configured search and fetch keys; a request naming no route keeps them.
+func TestMountedProvidersFollowTheConversationRoute(t *testing.T) {
+	rt := llm.New()
+	m := mountWith(t, true, rt)
+	cred := vocab.Credential{Kind: "api-key", Ref: routeKey.String(), Origin: m.origin}
+	if _, err := rt.Register("test", llm.Route{ID: "deepseek-official", Models: []llm.Model{{Name: "m"}}, Adapter: noAdapter{},
+		Credential: func(context.Context) (vocab.Credential, bool) { return cred, true }}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.svc.Search(bg, web.SearchRequest{Query: "q", Route: "deepseek-official"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.svc.Fetch(bg, web.FetchRequest{URL: "https://a.example/", Route: "deepseek-official"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/tools/search", "/v1/tools/fetch"} {
+		if a := m.auth(path); a != "Bearer sk-route-dummy-7" {
+			t.Errorf("%s sent %q, want the route's key", path, a)
+		}
+	}
+	if _, err := m.svc.Fetch(bg, web.FetchRequest{URL: "https://a.example/"}); err != nil {
+		t.Fatal(err)
+	}
+	if a := m.auth("/v1/tools/fetch"); a != "Bearer sk-fetch-dummy-9" {
+		t.Errorf("a request on no route sent %q, want the fetchCredential key", a)
 	}
 }

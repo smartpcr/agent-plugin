@@ -12,6 +12,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
@@ -29,7 +31,10 @@ var DefaultCredential = secret.MustParse("secret://deepseek/api-key")
 // providers registered in web.service while mounted. Their requests go to the
 // vendor's origin through egress under the model-request permit, the consent
 // that already sends the conversation to that vendor; each is logged before it
-// is sent, naming the credential kind and never the credential.
+// is sent, naming the credential kind and never the credential. A request on a
+// conversation route that names its credential (llm.runtime's route, as its
+// request header records it) uses that route's kind, credential and origin;
+// the configured credentials and origin serve a route that names none.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	svc, err := web.Key.Get(ctx)
 	if err != nil {
@@ -68,9 +73,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
+	var routes func(context.Context, string) (RouteCredential, bool)
+	if rt, ok := llm.RuntimeKey.Lookup(ctx); ok && rt != nil {
+		routes = RuntimeRoutes(rt)
+	}
 	log := ctx.Logger()
 	s, f, err := New(cfg, Options{
-		Auth: sa, FetchAuth: fa, InferenceOrigin: origin,
+		Auth: sa, FetchAuth: fa, InferenceOrigin: origin, Routes: routes, Store: store,
 		Clients: EgressClients(eg, gate),
 		Record: func(r Request) {
 			log.Infof("%s: request %d to %s with the %s credential", r.Provider, r.Attempt, r.Endpoint, r.Kind)
@@ -94,6 +103,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	})
 	return err
 }, cordis.WithInject(web.Key.Name(), secret.Key.Name(), egress.Key.Name(), sharing.Key.Name()))
+
+// RuntimeRoutes resolves a conversation route's credential from rt: the kind,
+// secret reference and origin the route sends now. A route naming an
+// unreadable reference resolves to no secret, so its requests fail rather than
+// fall back to another credential.
+func RuntimeRoutes(rt *llm.Runtime) func(context.Context, string) (RouteCredential, bool) {
+	return func(ctx context.Context, route string) (RouteCredential, bool) {
+		c, ok := rt.Credential(ctx, vocab.RouteID(route))
+		if !ok {
+			return RouteCredential{}, false
+		}
+		ref, _ := secret.Parse(c.Ref)
+		return RouteCredential{Kind: account.Kind(c.Kind), Ref: ref, Origin: c.Origin}, true
+	}
+}
 
 // EgressClients is the production client source: one egress client per request
 // under a model-request permit owned by the request's context, both released

@@ -27,12 +27,6 @@ type Models interface {
 	Prepare(ctx context.Context, route vocab.RouteID, model string, c vocab.Controls) (llm.Prepared, error)
 }
 
-// Credentials is the optional side of Models that names the credential a route
-// sends, recorded in the request header; *llm.Runtime is one.
-type Credentials interface {
-	Credential(ctx context.Context, route vocab.RouteID) (vocab.Credential, bool)
-}
-
 // Prompter assembles a step's system prompt and tool list (point 4) and renders
 // the system prompt text; *prompt.Service, the tools.prompt component's service
 // under prompt.Key, is one. Assemble runs once per proposed step, and the step's

@@ -539,18 +539,31 @@ func TestCrashBetweenClaimAndAdmit(t *testing.T) {
 	}
 }
 
-// credModels names a credential for every route, as *llm.Runtime does for a
-// route that has one.
+// credModels attributes every prepared call to the credential current at its
+// Prepare, as *llm.Runtime does for a route that names one.
 type credModels struct {
 	driver.Models
 	cred atomic.Pointer[vocab.Credential]
 }
 
-func (m *credModels) Credential(context.Context, vocab.RouteID) (vocab.Credential, bool) {
-	if c := m.cred.Load(); c != nil {
-		return *c, true
+type credPrepared struct {
+	llm.Prepared
+	cred *vocab.Credential
+}
+
+func (p credPrepared) Credential() (vocab.Credential, bool) {
+	if p.cred == nil {
+		return vocab.Credential{}, false
 	}
-	return vocab.Credential{}, false
+	return *p.cred, true
+}
+
+func (m *credModels) Prepare(ctx context.Context, r vocab.RouteID, model string, c vocab.Controls) (llm.Prepared, error) {
+	p, err := m.Models.Prepare(ctx, r, model, c)
+	if err != nil {
+		return nil, err
+	}
+	return credPrepared{Prepared: p, cred: m.cred.Load()}, nil
 }
 
 // The request header names the route's credential: a rotation between steps

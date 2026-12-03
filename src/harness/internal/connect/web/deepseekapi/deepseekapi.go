@@ -29,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -99,9 +100,26 @@ type Request struct {
 	Attempt  int
 }
 
+// RouteCredential is the credential a conversation route sends: its kind, the
+// secret it reads and the one origin it is released to.
+type RouteCredential struct {
+	Kind   account.Kind
+	Ref    secret.Ref
+	Origin string
+}
+
 // Options are what the providers are built over.
 type Options struct {
-	Auth *account.Authorizer
+	// Routes names the credential of a conversation route (its configuration,
+	// or the request header a replayed conversation logged). A request on a
+	// route that names one takes the kind, the credential and the origin from
+	// that route, and its endpoint from that origin unless a base URL is
+	// configured; a route naming none keeps Auth. nil names none.
+	Routes func(ctx context.Context, route string) (RouteCredential, bool)
+	// Store is the secret store a route's credential is read from; required
+	// with Routes.
+	Store *secret.Store
+	Auth  *account.Authorizer
 	// FetchAuth authorizes fetches; nil is Auth.
 	FetchAuth *account.Authorizer
 	Clients   Clients
@@ -124,6 +142,9 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 	if o.Auth == nil || o.Clients == nil {
 		return nil, nil, fmt.Errorf("deepseekapi: an authorizer and a client source are required")
 	}
+	if o.Routes != nil && o.Store == nil {
+		return nil, nil, fmt.Errorf("deepseekapi: route credentials need the secret store")
+	}
 	for field, b := range map[string]Billing{"searchBilling": cfg.SearchBilling, "fetchBilling": cfg.FetchBilling} {
 		if !validBilling(b) {
 			return nil, nil, fmt.Errorf("deepseekapi: %s %q is not one of auto, api-key, account", field, b)
@@ -135,6 +156,7 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 	if cfg.RequestsPerSecond <= 0 {
 		cfg.RequestsPerSecond = DefaultRequestsPerSecond
 	}
+	fixed := map[string]bool{SearchID: cfg.SearchBaseURL != "", FetchID: cfg.FetchBaseURL != ""}
 	base := strings.TrimSuffix(o.InferenceOrigin, "/") + BasePath
 	if cfg.SearchBaseURL == "" {
 		cfg.SearchBaseURL = base
@@ -157,7 +179,7 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 		fo.Auth = o.FetchAuth
 	}
 	mk := func(id, base string, b Billing, o Options) *core {
-		return &core{id: id, endpoint: strings.TrimSuffix(base, "/"), accepts: accepts(b), opts: o, lim: lim}
+		return &core{id: id, endpoint: strings.TrimSuffix(base, "/"), fixed: fixed[id], accepts: accepts(b), opts: o, lim: lim}
 	}
 	return &Search{core: mk(SearchID, cfg.SearchBaseURL, cfg.SearchBilling, o), cfg: cfg},
 		&Fetch{core: mk(FetchID, cfg.FetchBaseURL, cfg.FetchBilling, fo)}, nil
@@ -269,12 +291,45 @@ func (f *Fetch) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResult,
 type core struct {
 	id       string
 	endpoint string
+	fixed    bool // the endpoint was configured, not derived from an origin
 	accepts  []account.Kind
 	opts     Options
 	lim      *limiter
 
 	mu       sync.Mutex
 	rejected map[account.Kind][]string // Identities of credentials a 401 rejected, oldest first
+	bound    map[RouteCredential]*account.Authorizer
+}
+
+// bind is the authorizer and endpoint of a request on route: the route's own
+// credential and origin when it names one, else the configured ones. A route's
+// authorizer is kept, so its credential identities (and rejections) are stable.
+func (c *core) bind(ctx context.Context, route string) (*account.Authorizer, string) {
+	if c.opts.Routes == nil {
+		return c.opts.Auth, c.endpoint
+	}
+	rc, ok := c.opts.Routes(ctx, route)
+	if !ok {
+		return c.opts.Auth, c.endpoint
+	}
+	c.mu.Lock()
+	a := c.bound[rc]
+	if a == nil {
+		cfg := account.Config{Default: rc.Kind, InferenceOrigin: rc.Origin, APIKey: rc.Ref}
+		if rc.Kind == account.KindAccount {
+			cfg.APIKey, cfg.Grant = secret.Ref{}, rc.Ref
+		}
+		a = account.NewAuthorizer(cfg, c.opts.Store, nil)
+		if c.bound == nil {
+			c.bound = map[RouteCredential]*account.Authorizer{}
+		}
+		c.bound[rc] = a
+	}
+	c.mu.Unlock()
+	if c.fixed {
+		return a, c.endpoint
+	}
+	return a, strings.TrimSuffix(rc.Origin, "/") + BasePath
 }
 
 // Check answers whether the provider is usable on route: its kind is accepted and
@@ -287,11 +342,16 @@ func (c *core) Check(ctx context.Context, route string) web.Availability {
 }
 
 func (c *core) check(ctx context.Context, route string) error {
-	k, err := c.opts.Auth.Kind(route, c.accepts...)
+	auth, _ := c.bind(ctx, route)
+	return c.checkWith(ctx, auth, route)
+}
+
+func (c *core) checkWith(ctx context.Context, auth *account.Authorizer, route string) error {
+	k, err := auth.Kind(route, c.accepts...)
 	if err != nil {
 		return err
 	}
-	id, err := c.opts.Auth.Identity(ctx, k)
+	id, err := auth.Identity(ctx, k)
 	if err != nil {
 		return err
 	}
@@ -332,14 +392,15 @@ func (c *core) reject(rel account.Released) {
 
 // do posts body to the endpoint + path and decodes the answer into out.
 func (c *core) do(ctx context.Context, route, path string, body any, out any) error {
-	if err := c.check(ctx, route); err != nil {
+	auth, base := c.bind(ctx, route)
+	if err := c.checkWith(ctx, auth, route); err != nil {
 		return err
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return herr.Wrap(web.ReasonProviderError, err, "encode the request")
 	}
-	endpoint := c.endpoint + path
+	endpoint := base + path
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return herr.Wrap(web.ReasonProviderError, err, "the endpoint is not a URL")
@@ -354,7 +415,7 @@ func (c *core) do(ctx context.Context, route, path string, body any, out any) er
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
-		rel, err := c.opts.Auth.Release(ctx, req, route, c.accepts...)
+		rel, err := auth.Release(ctx, req, route, c.accepts...)
 		if err != nil {
 			return err
 		}
