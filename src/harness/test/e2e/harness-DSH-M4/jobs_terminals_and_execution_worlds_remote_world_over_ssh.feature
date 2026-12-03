@@ -41,14 +41,21 @@ Feature: Remote World over SSH
     And the reconnected helper is a fresh instance
 
   # proof: service:ssh-scratch-account; deps: guarded venue (tools/harness-gate batch 28.3).
-  # With DSH_SSH_HOST_ALIAS set (provided instance), the operator's scratch
-  # account is reached through OpenSSH: the preflight is
-  # `ssh -o BatchMode=yes host true`, the batch's three scenario tests run
-  # against it, and its home is listed with the batch's ScratchListing. With
-  # DSH_SSH_HOST_ALIAS unset (ephemeral instance), a temp directory stands for
-  # the account's home, reached through service:fake-ssh. The batch's three
-  # legs then run in-process: install and pinned check through the built dsh,
-  # remote file tools, a killed connection and 2 MB of remote stdout.
+  # Provided instance (DSH_SSH_HOST_ALIAS set): the operator's scratch account
+  # is reached through OpenSSH. The preflight is `ssh -o BatchMode=yes host true`,
+  # the batch's three scenario tests run against it, and its home is listed
+  # with the batch's ScratchListing.
+  # Ephemeral instance (unset): a temp directory stands for the account's home,
+  # reached through service:fake-ssh, and each leg replays its declared test's
+  # scripted tool calls through the built dsh (headless --replay; testhook build
+  # for the one-shot bash tool) with fs.ssh and shellexec.ssh mounted on the
+  # account. The verdicts come from those tool outcomes:
+  # - DH-E-SANDBOX-6: `dsh ssh install` and `dsh ssh check` pinned, a replaced
+  #   helper refused, then a write whose ssh child is cut mid-body.
+  # - DH-E-FS-5: file tools local vs remote, the fstest suite over fs.ssh, and
+  #   a cut edit.
+  # - DH-E-STORAGE-4: 2 MB of remote stdout spilled and read back through
+  #   spill_read's Read, owner-checked.
   Scenario: Guarded 28.3 against a scratch account
     Given an operator SSH host with a scratch account holding a bystander file
     And the guarded venue declares batch "28.3" running "DH-E-SANDBOX-6", "DH-E-FS-5" and "DH-E-STORAGE-4" on input "DSH_SSH_HOST_ALIAS"
@@ -56,6 +63,7 @@ Feature: Remote World over SSH
     And the scratch account's home is listed before the batch
     When the 28.3 batch installs the helper, runs file tools remotely and kills the connection
     Then "DH-E-SANDBOX-6", "DH-E-FS-5" and "DH-E-STORAGE-4" record "pass"
+    And each of them logged the evidence its verdict rests on
     And the after-listing of the scratch account shows only the helper and the run's files
     And the bystander file is unchanged
 

@@ -6,7 +6,6 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -21,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,36 +32,93 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
+	spilllocal "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local"
+	spilltool "github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
-	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 )
 
-// rwsPrintEnv makes this test binary, run as a remote program, print
-// rwsPrintLines numbered lines and exit (the DH-E-STORAGE-4 leg's 2 MB of remote
-// stdout). It has no DSH_ prefix because the environment builder strips DSH_*.
-const rwsPrintEnv = "RWSE2E_PRINT"
+// The 28.3 legs' sizes, as the declared scenario tests use them.
+const (
+	rwsSandbox6Payload = 700_000   // the write cut mid-body (DH-E-SANDBOX-6)
+	rwsFS5BigSize      = 580_000   // the file whose edit is cut (DH-E-FS-5)
+	rwsCutAt           = 256 << 10 // bytes the cut ssh child forwards first
+	rwsStorage4Lines   = 160_000   // 13-byte lines the remote command prints (DH-E-STORAGE-4)
+)
 
-// rwsPrintLines is how many 13-byte lines ("line 0000001\n") the remote program
-// prints: 2,080,000 bytes.
-const rwsPrintLines = 160_000
+var rwsStorage4Command = `awk 'BEGIN { for (i = 1; i <= 160000; i++) printf "line %07d\n", i }'`
+
+// rwsCutEnv makes this test binary the ssh program of fs.ssh (the sandbox6Cutter
+// of the declared tests): it runs the fake ssh in RWSE2E_CUT_FAKE with dsh's
+// argv, copies what each child carries to <dir>/out.<n> and its argv to
+// <dir>/argv.<n>; the first child forwards rwsCutAt bytes, then ends the
+// helper's channel and its own stdout mid-call and exits 255. No DSH_ prefix:
+// the environment builder strips DSH_*.
+const (
+	rwsCutEnv     = "RWSE2E_CUT_DIR"
+	rwsCutFakeEnv = "RWSE2E_CUT_FAKE"
+)
 
 func init() {
-	if os.Getenv(rwsPrintEnv) != "1" {
-		return
+	if d := os.Getenv(rwsCutEnv); d != "" {
+		os.Exit(rwsCutter(d, os.Getenv(rwsCutFakeEnv), os.Args[1:]))
 	}
-	w := bufio.NewWriterSize(os.Stdout, 1<<16)
-	for i := 1; i <= rwsPrintLines; i++ {
-		fmt.Fprintf(w, "line %07d\n", i)
+}
+
+// rwsTee copies to the child's file, and to stdout until stdout is closed.
+type rwsTee struct{ f *os.File }
+
+func (t rwsTee) Write(p []byte) (int, error) {
+	_, _ = os.Stdout.Write(p)
+	return t.f.Write(p)
+}
+
+func rwsCutter(dir, fake string, args []string) int {
+	n := 1
+	for os.Mkdir(filepath.Join(dir, fmt.Sprintf("child.%d", n)), 0o700) != nil {
+		n++
 	}
-	_ = w.Flush()
-	os.Exit(0)
+	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("argv.%d", n)), []byte(strings.Join(args, "\n")), 0o600)
+	out, err := os.Create(filepath.Join(dir, fmt.Sprintf("out.%d", n)))
+	if err != nil {
+		return 255
+	}
+	defer out.Close()
+	cmd := exec.Command(fake, args...)
+	cmd.Stderr = os.Stderr
+	if n > 1 {
+		cmd.Stdin, cmd.Stdout = os.Stdin, rwsTee{out}
+		var ee *exec.ExitError
+		if err := cmd.Run(); errors.As(err, &ee) {
+			return ee.ExitCode()
+		} else if err != nil {
+			return 255
+		}
+		return 0
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return 255
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return 255
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = io.Copy(rwsTee{out}, stdout) }()
+	got, _ := io.CopyN(in, os.Stdin, rwsCutAt)
+	_ = os.WriteFile(filepath.Join(dir, "cut"), fmt.Appendf(nil, "cut ssh pid %d after it was handed %d bytes", cmd.Process.Pid, got), 0o600)
+	_ = in.Close()        // the helper's channel ends: it cleans up and leaves a receipt
+	_ = os.Stdout.Close() // dsh's transport ends mid-call
+	<-done
+	_ = cmd.Wait()
+	return 255
 }
 
 // The suite's builds, made once by the test entry on its own goroutine.
@@ -69,7 +126,9 @@ var (
 	rwsFake    string // the fake ssh, alone in its directory
 	rwsFakeDir string
 	rwsDsh     string // the release dsh built from ./cmd/dsh
-	rwsTestBin string // this test binary (the remote program of the storage leg)
+	rwsDshHook string // dsh built with -tags testhook: headless with the one-shot bash tool
+	rwsTestBin string // this test binary (the cutting ssh program)
+	rwsT       *testing.T
 )
 
 // rwsBatchIDs are the scenarios of guarded batch 28.3.
@@ -124,6 +183,10 @@ type rwsState struct {
 	after         []string
 	allowed       []string
 	verdicts      map[string]string
+	evidence      map[string][]string // per leg: what its verdict rests on
+	leg           string
+	batchHome     string
+	helperDigest  string
 	preflightErr  error
 
 	home       string
@@ -565,16 +628,27 @@ func (s *rwsState) runBatch() error {
 	if s.alias != "" {
 		return s.realBatch()
 	}
-	s.verdicts = map[string]string{}
-	for id, leg := range map[string]func() error{
-		"DH-E-SANDBOX-6": s.legSandbox6,
-		"DH-E-FS-5":      s.legFS5,
-		"DH-E-STORAGE-4": s.legStorage4,
-	} {
-		if err := leg(); err != nil {
+	// Ephemeral account: each leg replays its declared scenario's scripted
+	// tool calls through the built dsh (headless --replay, the llm.replay
+	// model) with fs.ssh and shellexec.ssh mounted on the account through the
+	// fake ssh, and its verdict is what those tool outcomes and the account's
+	// files show. The helper is installed once by `dsh ssh install`.
+	s.verdicts, s.evidence = map[string]string{}, map[string][]string{}
+	if err := s.installHelper(); err != nil {
+		for _, id := range rwsBatchIDs {
 			s.verdicts[id] = "fail: " + err.Error()
+		}
+		return nil
+	}
+	for _, leg := range []struct {
+		id  string
+		run func() error
+	}{{"DH-E-SANDBOX-6", s.legSandbox6}, {"DH-E-FS-5", s.legFS5}, {"DH-E-STORAGE-4", s.legStorage4}} {
+		s.leg = leg.id
+		if err := leg.run(); err != nil {
+			s.verdicts[leg.id] = "fail: " + err.Error()
 		} else {
-			s.verdicts[id] = "pass"
+			s.verdicts[leg.id] = "pass"
 		}
 	}
 	return nil
@@ -595,191 +669,667 @@ func (s *rwsState) realBatch() error {
 		"-run", "^("+strings.Join(names, "|")+")$", "./internal/testkit/scenarios/")
 	cmd.Dir = mod
 	out, _ := cmd.Output()
-	s.verdicts = map[string]string{}
+	s.verdicts, s.evidence = map[string]string{}, map[string][]string{}
 	for _, line := range strings.Split(string(out), "\n") {
-		var ev struct{ Action, Test string }
-		if json.Unmarshal([]byte(line), &ev) != nil || strings.Contains(ev.Test, "/") {
+		var ev struct{ Action, Test, Output string }
+		if json.Unmarshal([]byte(line), &ev) != nil {
 			continue
 		}
-		if id, ok := rwsBatchTests[ev.Test]; ok && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip") {
+		top, _, _ := strings.Cut(ev.Test, "/")
+		id, ok := rwsBatchTests[top]
+		switch {
+		case !ok:
+		case ev.Test == top && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip"):
 			s.verdicts[id] = ev.Action
+		case ev.Action == "output" && strings.Contains(ev.Output, "evidence:"):
+			s.evidence[id] = append(s.evidence[id], strings.TrimSpace(ev.Output))
 		}
 	}
 	return nil
 }
 
-// legSandbox6 installs the helper through dsh, checks it pinned to its receipt,
-// refuses a replaced helper, then kills the connection under a running program:
-// ssh/outcome-unknown, run once, and the next write lands on a fresh helper.
-func (s *rwsState) legSandbox6() error {
+// note records a piece of evidence for the running leg.
+func (s *rwsState) note(format string, a ...any) {
+	s.evidence[s.leg] = append(s.evidence[s.leg], fmt.Sprintf(format, a...))
+}
+
+// installHelper is `dsh ssh install` of the release dsh onto the account,
+// pinned in the batch's home.
+func (s *rwsState) installHelper() error {
 	h, err := s.mkdir("home-28.3")
 	if err != nil {
 		return err
 	}
-	env := s.fakeEnv(fakessh.Options{})
-	inst := func() (install.Receipt, error) {
-		r := rwsDshRun(s.ctx, env, "--home", h, "ssh", "install", "--ssh", rwsFake, "--path", rwsHelperPath, "--binary", rwsDsh, "--json", "scratch")
-		var rc install.Receipt
-		if r.code != 0 || json.Unmarshal([]byte(r.stdout), &rc) != nil {
-			return rc, fmt.Errorf("dsh ssh install: exit %d\n%s%s", r.code, r.stdout, r.stderr)
-		}
-		return rc, nil
-	}
-	rc, err := inst()
-	if err != nil {
+	s.batchHome = h
+	if s.helperDigest, err = ssh.FileDigest(rwsDsh); err != nil {
 		return err
 	}
-	want, err := ssh.FileDigest(rwsDsh)
+	rc, err := s.install()
 	if err != nil {
 		return err
 	}
 	onHost, err := ssh.FileDigest(filepath.Join(s.acct, filepath.FromSlash(rwsHelperPath)))
-	if err != nil || rc.Digest != want || onHost != want {
-		return fmt.Errorf("installed digest %s, on the account %s (%v), want %s", rc.Digest, onHost, err, want)
+	if err != nil || rc.Digest != s.helperDigest || onHost != s.helperDigest {
+		return fmt.Errorf("installed digest %s, on the account %s (%v), want %s", rc.Digest, onHost, err, s.helperDigest)
 	}
-	check := func(digest string) rwsRun {
-		return rwsDshRun(s.ctx, s.fakeEnv(fakessh.Options{Digest: digest}), "--home", h, "ssh", "check", "--ssh", rwsFake, "--json", "scratch")
+	return nil
+}
+
+func (s *rwsState) install() (install.Receipt, error) {
+	r := rwsDshRun(s.ctx, s.fakeEnv(fakessh.Options{}), "--home", s.batchHome, "ssh", "install", "--ssh", rwsFake, "--path", rwsHelperPath, "--binary", rwsDsh, "--json", "scratch")
+	var rc install.Receipt
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &rc) != nil {
+		return rc, fmt.Errorf("dsh ssh install: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	return rc, nil
+}
+
+// rwsCall is one scripted model tool call.
+type rwsCall struct {
+	Name string
+	Args map[string]any
+}
+
+// rwsOutcome is what one scripted call came to, read from the --json events.
+type rwsOutcome struct {
+	Name    string
+	IsError bool
+	Text    string
+	Calls   int // tool/call events: a call is never retried
+}
+
+type rwsHeadless struct {
+	session string
+	outs    []*rwsOutcome // in script order
+	tools   map[string]any
+}
+
+// rwsWorld is the execution world of one headless run.
+type rwsWorld struct {
+	remote  bool
+	program string // the ssh program fs.ssh runs
+	ws      string
+	shell   bool // shellexec.tools (testhook): the one-shot bash tool
+	files   bool // fs.tools
+	spill   bool // storage.spill and its policy, naming spill_read
+}
+
+func rwsQ(v string) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// layer is the headless run's layer over the default world.
+func (w rwsWorld) layer() string {
+	var b strings.Builder
+	if w.remote {
+		// The local world's file system, sandbox and the skills read from it
+		// give way to fs.ssh and shellexec.ssh; fs.ssh keeps its receipts in
+		// storage.db.
+		b.WriteString("- id: fs.local\n  remove: true\n- id: sandbox.local\n  remove: true\n- id: skill.filesystem\n  remove: true\n")
+		b.WriteString("- insert:\n    - id: storage.db\n      name: storage.db\n")
+		fmt.Fprintf(&b, "    - id: fs.ssh\n      name: fs.ssh\n      config: {host: scratch, program: %s, workspace: %s, locks: /dsh-run/locks}\n", rwsQ(w.program), rwsQ(w.ws))
+		fmt.Fprintf(&b, "    - id: shellexec.ssh\n      name: shellexec.ssh\n      config: {bash: %s}\n", rwsQ(rwsBash()))
+		if w.spill {
+			b.WriteString("    - id: spill\n      name: storage.spill\n    - id: spillpolicy\n      name: storage.spill.policy\n      config: {readTool: spill_read}\n")
+		}
+	}
+	b.WriteString("- id: sandbox.policy\n  merge: {defaultMode: danger-full-access}\n")
+	b.WriteString("- id: preset.standard\n  name: agent.preset\n  merge:\n    children: {context.instructions: null")
+	if w.shell {
+		b.WriteString(", shellexec.tools: {}")
+	}
+	if w.files {
+		b.WriteString(", fs.tools: {}")
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// rwsBash is the bash shellexec.ssh runs a command with on this machine.
+func rwsBash() string {
+	if gb := `C:\Program Files\Git\bin\bash.exe`; filepath.Separator == '\\' {
+		if _, err := os.Stat(gb); err == nil {
+			return gb
+		}
+	}
+	if p, err := exec.LookPath("bash"); err == nil {
+		return p
+	}
+	return "/bin/bash"
+}
+
+// writeReplay writes a --replay scenario playing calls one per model step,
+// then "Done.".
+func rwsWriteReplay(dir string, calls []rwsCall) error {
+	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scenario.json"), []byte(`{"profile":"headless","input":"Run the scripted calls.","recording":"authored","route":"replay","model":"replay"}`), 0o600); err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	b.WriteString(`{"dsh_export":1}` + "\n")
+	step := func(seq int, block map[string]any) {
+		data, _ := json.Marshal(map[string]any{
+			"message":        map[string]any{"id": fmt.Sprintf("m-%05d", seq+1), "role": "assistant", "blocks": []any{block}},
+			"request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1},
+		})
+		line, _ := json.Marshal(map[string]any{"seq": seq, "type": "assistant/message", "pv": 4, "data": string(data)})
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	for i, c := range calls {
+		step(i, map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": fmt.Sprintf("rws-%d", i+1), "name": c.Name, "args": c.Args}})
+	}
+	step(len(calls), map[string]any{"kind": "text", "text": map[string]any{"text": "Done."}})
+	return os.WriteFile(filepath.Join(dir, "session.jsonl"), b.Bytes(), 0o600)
+}
+
+// headless runs calls in one headless dsh session over world w and reads each
+// call's outcome from its --json events.
+func (s *rwsState) headless(w rwsWorld, env []string, calls []rwsCall) (*rwsHeadless, error) {
+	dir, err := os.MkdirTemp(s.tmp, "replay-")
+	if err != nil {
+		return nil, err
+	}
+	if err := rwsWriteReplay(filepath.Join(dir, "scenario"), calls); err != nil {
+		return nil, err
+	}
+	layer := filepath.Join(dir, "layer.yml")
+	if err := os.WriteFile(layer, []byte(w.layer()), 0o600); err != nil {
+		return nil, err
+	}
+	r := rwsExec(s.ctx, rwsDshHook, env, "--home", s.batchHome, "--layer", layer, "headless", "--json",
+		"--replay", filepath.Join(dir, "scenario"), "--replay-workspace", w.ws)
+	h := &rwsHeadless{}
+	byID := map[string]*rwsOutcome{}
+	reason := ""
+	for _, line := range strings.Split(r.stdout, "\n") {
+		var ev struct{ Type, Session, Reason, Data string }
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "run/result":
+			h.session, reason = ev.Session, ev.Reason
+		case "request/header":
+			var d struct{ Tools []map[string]any }
+			if h.tools == nil && json.Unmarshal([]byte(ev.Data), &d) == nil {
+				h.tools = map[string]any{}
+				for _, t := range d.Tools {
+					if n, _ := t["name"].(string); n != "" {
+						h.tools[n] = t
+					}
+				}
+			}
+		case "tool/call":
+			var d struct {
+				CallID string `json:"call_id"`
+				Name   string
+			}
+			if json.Unmarshal([]byte(ev.Data), &d) == nil {
+				if byID[d.CallID] == nil {
+					byID[d.CallID] = &rwsOutcome{}
+				}
+				byID[d.CallID].Name, byID[d.CallID].Calls = d.Name, byID[d.CallID].Calls+1
+			}
+		case "tool/result":
+			var d struct {
+				CallID  string `json:"call_id"`
+				Message struct {
+					Blocks []struct {
+						ToolResult *struct {
+							IsError bool `json:"is_error"`
+							Parts   []struct{ Text *struct{ Text string } }
+						} `json:"tool_result"`
+					}
+				}
+			}
+			if json.Unmarshal([]byte(ev.Data), &d) != nil || byID[d.CallID] == nil {
+				continue
+			}
+			for _, bl := range d.Message.Blocks {
+				if tr := bl.ToolResult; tr != nil {
+					byID[d.CallID].IsError = tr.IsError
+					for _, p := range tr.Parts {
+						if p.Text != nil {
+							byID[d.CallID].Text += p.Text.Text
+						}
+					}
+				}
+			}
+		}
+	}
+	if r.code != 0 || reason != "completed" {
+		return h, fmt.Errorf("headless dsh over %s: exit %d, %q\n%s", w.ws, r.code, reason, r.stderr)
+	}
+	for i := range calls {
+		o := byID[fmt.Sprintf("rws-%d", i+1)]
+		if o == nil {
+			return h, fmt.Errorf("session %s: scripted call %d (%s) did not run", h.session, i+1, calls[i].Name)
+		}
+		h.outs = append(h.outs, o)
+	}
+	s.note("headless session %s over %s ran %d scripted calls", h.session, w.ws, len(calls))
+	return h, nil
+}
+
+// runWS is a fresh, empty workspace under the account's dsh-run.
+func (s *rwsState) runWS(name string) (string, error) {
+	ws := filepath.Join(s.acct, "dsh-run", name)
+	return ws, os.MkdirAll(ws, 0o700)
+}
+
+// pinnedEnv is the fake account answering as the installed helper, with
+// extra switches for the cutter.
+func (s *rwsState) pinnedEnv(extra ...string) []string {
+	return append(s.fakeEnv(fakessh.Options{Digest: s.helperDigest}), extra...)
+}
+
+// legSandbox6 is DH-E-SANDBOX-6: dsh checks the helper pinned to its receipt,
+// refuses a replaced one, reinstalls; then a headless write whose ssh child is
+// cut mid-body is ssh/outcome-unknown and run once, the next write lands on a
+// fresh helper, the cut file is absent or whole, and the killed instance left
+// a clean receipt. Every ssh child dsh started ran batch mode with strict host
+// keys.
+func (s *rwsState) legSandbox6() error {
+	check := func() rwsRun {
+		return rwsDshRun(s.ctx, s.fakeEnv(fakessh.Options{Digest: s.digestOnHost()}), "--home", s.batchHome, "ssh", "check", "--ssh", rwsFake, "--json", "scratch")
 	}
 	var ok struct {
 		Receipt  install.Receipt `json:"receipt"`
 		Instance string          `json:"instance"`
 	}
-	if r := check(want); r.code != 0 || json.Unmarshal([]byte(r.stdout), &ok) != nil || ok.Instance == "" || ok.Receipt.Digest != want {
+	if r := check(); r.code != 0 || json.Unmarshal([]byte(r.stdout), &ok) != nil || ok.Instance == "" || ok.Receipt.Digest != s.helperDigest {
 		return fmt.Errorf("dsh ssh check after install: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	other := sha256.Sum256([]byte("a replaced helper"))
-	if r := check(hex.EncodeToString(other[:])); r.code == 0 || !strings.Contains(r.stdout+r.stderr, string(ssh.ReasonHelperMismatch)) {
-		return fmt.Errorf("check of a replaced helper: exit %d, want %s\n%s%s", r.code, ssh.ReasonHelperMismatch, r.stdout, r.stderr)
-	}
-	if _, err := inst(); err != nil {
+	helper := filepath.Join(s.acct, filepath.FromSlash(rwsHelperPath))
+	f, err := os.OpenFile(helper, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
 		return err
 	}
-	if r := check(want); r.code != 0 {
+	_, err = f.WriteString("replaced")
+	if cerr := f.Close(); err != nil || cerr != nil {
+		return errors.Join(err, cerr)
+	}
+	if r := check(); r.code == 0 || !strings.Contains(r.stdout+r.stderr, string(ssh.ReasonHelperMismatch)) {
+		return fmt.Errorf("check of a replaced helper (digest %s): exit %d, want %s\n%s%s", s.digestOnHost(), r.code, ssh.ReasonHelperMismatch, r.stdout, r.stderr)
+	}
+	if _, err := s.install(); err != nil {
+		return err
+	}
+	if r := check(); r.code != 0 {
 		return fmt.Errorf("check after reinstall: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
+	s.note("pinned check answered as %s; a replaced helper failed %s; reinstalled", ok.Instance, ssh.ReasonHelperMismatch)
 
-	ws, err := s.runWorkspace()
+	ws, err := s.runWS("sandbox6-ws")
 	if err != nil {
 		return err
 	}
-	rec := filepath.Join(s.tmp, "record-28.3-cut")
-	c, err := s.open(ssh.Config{Host: "scratch", HelperPath: rwsHelperPath, HelperDigest: want, Workspace: ws, Locks: "/dsh-run/locks",
-		Program: rwsFake, Env: s.fakeEnv(fakessh.Options{Digest: want, Record: rec, ExitAfter: 16 << 10}), Lease: 5 * time.Second})
+	big, after := filepath.Join(ws, "big.txt"), filepath.Join(ws, "after.txt")
+	cut, err := s.mkdir("cut-sandbox6")
 	if err != nil {
 		return err
 	}
-	defer c.Close(s.ctx)
-	if err := c.Connect(s.ctx); err != nil {
+	h, err := s.headless(rwsWorld{remote: true, program: rwsTestBin, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut, rwsCutFakeEnv+"="+rwsFake), []rwsCall{
+		{"write", map[string]any{"file_path": big, "content": strings.Repeat("0123456789abcde\n", rwsSandbox6Payload/16)}},
+		{"write", map[string]any{"file_path": after, "content": "after the cut\n"}},
+	})
+	if err != nil {
 		return err
 	}
-	first, _ := c.Hello()
-	in := strings.Repeat(strings.Repeat("x", 100)+"\n", 2000) + "exit\n"
-	_, err = c.Run(s.ctx, ssh.RunParams{Argv: []string{rwsFake, "fake-echo"}, Dir: ws, Unbounded: true, Stdin: []byte(in)}, &bytes.Buffer{})
-	if !herr.Has(err, ssh.ReasonOutcomeUnknown) || !herr.Has(err, ssh.ReasonConnectionLost) {
-		return fmt.Errorf("run across the killed connection: %v, want %s over %s", err, ssh.ReasonOutcomeUnknown, ssh.ReasonConnectionLost)
+	if err := rwsCutHappened(cut); err != nil {
+		return err
 	}
-	if n := s.count(rec, "start"); n != 1 || s.count(rec, "cut") != 1 {
-		return fmt.Errorf("the cut run was retried: %d helper starts, want 1", n)
+	if o := h.outs[0]; !o.IsError || !strings.Contains(o.Text, "outcome-unknown") || o.Calls != 1 {
+		return fmt.Errorf("the cut write: error %t, %d calls: %.300s; want ssh/outcome-unknown, run once", o.IsError, o.Calls, o.Text)
 	}
-	pol := sandboxtest.Policy(sandbox.WorkspaceWrite, ws)
-	if _, err := remotefs.New(c).Write(s.ctx, wfs.Ref{Path: "after.txt", Dir: ws}, []byte("after the cut\n"), wfs.NoGuard, pol); err != nil {
-		return fmt.Errorf("the write after the cut did not reconnect: %w", err)
+	if o := h.outs[1]; o.IsError {
+		return fmt.Errorf("the write after the cut failed; the connection was not reacquired: %.300s", o.Text)
 	}
-	if b, _ := os.ReadFile(filepath.Join(ws, "after.txt")); string(b) != "after the cut\n" {
-		return fmt.Errorf("after.txt holds %q", b)
+	if b, err := os.ReadFile(after); err != nil || string(b) != "after the cut\n" {
+		return fmt.Errorf("after.txt holds %q, %v", b, err)
 	}
-	if h, _ := c.Hello(); c.Dials() != 2 || h.Instance == "" || h.Instance == first.Instance {
-		return fmt.Errorf("after the cut: %d dials, instance %q (first %q); want 2 and a fresh one", c.Dials(), h.Instance, first.Instance)
+	if fi, err := os.Stat(big); err == nil && fi.Size() != rwsSandbox6Payload {
+		return fmt.Errorf("the cut file is torn: %d bytes, want absent or %d", fi.Size(), rwsSandbox6Payload)
 	}
-	return c.Close(s.ctx)
+	if err := s.killedReceipt(cut); err != nil {
+		return err
+	}
+	return rwsStrictArgv(cut)
 }
 
-func (s *rwsState) runWorkspace() (string, error) {
-	ws := filepath.Join(s.acct, "dsh-run", "ws")
-	return ws, os.MkdirAll(ws, 0o700)
+// digestOnHost is the digest of the helper file on the account; the fake's
+// helper reports it in its hello as a real helper hashes itself.
+func (s *rwsState) digestOnHost() string {
+	d, _ := ssh.FileDigest(filepath.Join(s.acct, filepath.FromSlash(rwsHelperPath)))
+	return d
 }
 
-// pinnedConn is a connection to the installed helper over the run's workspace.
-func (s *rwsState) pinnedConn() (*ssh.Connection, string, error) {
-	ws, err := s.runWorkspace()
+var (
+	rwsHelloInstance = regexp.MustCompile(`"instance":"([^"]+)"`)
+	rwsHelloLost     = regexp.MustCompile(`"lost":(\[[^\]]*\])`)
+)
+
+func rwsCutHappened(dir string) error {
+	how, err := os.ReadFile(filepath.Join(dir, "cut"))
 	if err != nil {
-		return nil, "", err
+		return fmt.Errorf("the first ssh child was not cut: %v", err)
 	}
-	c, err := s.open(ssh.Config{Host: "scratch", HelperPath: rwsHelperPath, Workspace: ws, Locks: "/dsh-run/locks",
-		Program: rwsFake, Env: s.fakeEnv(fakessh.Options{}), Lease: 5 * time.Second})
-	return c, ws, err
+	if !strings.Contains(string(how), fmt.Sprintf("handed %d bytes", rwsCutAt)) {
+		return fmt.Errorf("the cut came early: %s", how)
+	}
+	return nil
 }
 
-// legFS5 drives the file tools' seam (fs.FS) on the remote world: write, read
-// back with its digest, list, a stale guard refused, move, delete, and a write
-// outside the helper's workspace refused with the bystander untouched.
+// killedReceipt correlates the cut helper (its hello in out.1) with its
+// cleanup receipt: reported lost to a later hello, or still in receipts.
+func (s *rwsState) killedReceipt(dir string) error {
+	first, _ := os.ReadFile(filepath.Join(dir, "out.1"))
+	m := rwsHelloInstance.FindSubmatch(first)
+	if m == nil {
+		return fmt.Errorf("no hello in what the cut ssh child carried (%d bytes)", len(first))
+	}
+	killed := string(m[1])
+	type receipt struct {
+		Instance string `json:"instance"`
+		Why      string `json:"why"`
+		Stopped  int    `json:"stopped"`
+		Clean    bool   `json:"clean"`
+	}
+	var found *receipt
+	fresh := ""
+	for n := 2; ; n++ {
+		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("out.%d", n)))
+		if err != nil {
+			break
+		}
+		if m := rwsHelloInstance.FindSubmatch(data); m != nil && fresh == "" {
+			fresh = string(m[1])
+		}
+		for _, l := range rwsHelloLost.FindAllSubmatch(data, -1) {
+			var lost []receipt
+			_ = json.Unmarshal(l[1], &lost)
+			for i := range lost {
+				if lost[i].Instance == killed {
+					found = &lost[i]
+				}
+			}
+		}
+	}
+	if fresh == "" || fresh == killed {
+		return fmt.Errorf("the call after the cut answered as instance %q, want a fresh one (cut %s)", fresh, killed)
+	}
+	for deadline := time.Now().Add(time.Minute); found == nil; time.Sleep(200 * time.Millisecond) {
+		files, _ := filepath.Glob(filepath.Join(s.acct, ".dsh", "bin", "receipts", "*"))
+		for _, f := range files {
+			var r receipt
+			if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &r) == nil && r.Instance == killed {
+				found = &r
+			}
+		}
+		if found == nil && time.Now().After(deadline) {
+			return fmt.Errorf("no cleanup receipt of the cut instance %s", killed)
+		}
+	}
+	if found.Why != "channel-ended" || !found.Clean || found.Stopped != 0 {
+		return fmt.Errorf("the cut instance's receipt %+v, want why channel-ended, clean, nothing stopped", *found)
+	}
+	s.note("cut instance %s left receipt %+v; the next call answered as %s", killed, *found, fresh)
+	return nil
+}
+
+// rwsStrictArgv checks every ssh child dsh started ran in batch mode with
+// strict host keys (the fake cannot hold a known_hosts, so this is where the
+// host-key half of the leg is observable).
+func rwsStrictArgv(dir string) error {
+	files, _ := filepath.Glob(filepath.Join(dir, "argv.*"))
+	if len(files) < 2 {
+		return fmt.Errorf("%d ssh children recorded, want the cut one and a fresh one", len(files))
+	}
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		argv := strings.Split(string(b), "\n")
+		if !slices.Contains(argv, "BatchMode=yes") || !slices.Contains(argv, "StrictHostKeyChecking=yes") {
+			return fmt.Errorf("ssh child %s ran %q, want BatchMode=yes and StrictHostKeyChecking=yes", filepath.Base(f), argv)
+		}
+	}
+	return nil
+}
+
+// rwsFS5Calls are the DH-E-FS-5 scripted file-tool calls on workspace ws.
+func rwsFS5Calls(ws string) []rwsCall {
+	a, b := filepath.Join(ws, "a.txt"), filepath.Join(ws, "sub", "b.txt")
+	patch := "*** Begin Patch\n*** Update File: " + a + "\n@@\n-alpha\n+delta\n*** Add File: " + b + "\n+bravo\n*** End Patch\n"
+	return []rwsCall{
+		{"write", map[string]any{"file_path": a, "content": "alpha\nbeta\n"}},
+		{"read", map[string]any{"file_path": a, "offset": 1, "limit": 1}},
+		{"edit", map[string]any{"file_path": a, "old_string": "beta", "new_string": "gamma"}},
+		{"apply_patch", map[string]any{"input": patch}},
+		{"glob", map[string]any{"pattern": "**/*.txt", "path": ws}},
+		{"grep", map[string]any{"pattern": "gam+a", "path": ws}},
+	}
+}
+
+// rwsJSON decodes the JSON value a result starts with; the shell tool's result
+// is that value followed by plain lines (confinement, owner, limits).
+func rwsJSON(text string, v any) error {
+	return json.NewDecoder(strings.NewReader(text)).Decode(v)
+}
+
+// rwsShape is the structure of a result, its keys and value kinds, with no
+// values: paths and digests that differ between worlds do not count.
+func rwsShape(text string) any {
+	var v any
+	if rwsJSON(text, &v) != nil {
+		return "text"
+	}
+	var shape func(v any) any
+	shape = func(v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			m := map[string]any{}
+			for k, e := range x {
+				m[k] = shape(e)
+			}
+			return m
+		case []any:
+			if len(x) == 0 {
+				return []any{}
+			}
+			return []any{shape(x[0])}
+		default:
+			return fmt.Sprintf("%T", x)
+		}
+	}
+	return shape(v)
+}
+
+// legFS5 is DH-E-FS-5: the same scripted file-tool calls in a local-world and
+// a remote-world session give the same tool schemas, result shapes and files;
+// the fs.FS conformance suite passes over fs.ssh on the account; and an edit
+// whose ssh child is cut mid-write is outcome-unknown, run once, and leaves
+// the file old or new, never torn, as the next read shows.
 func (s *rwsState) legFS5() error {
-	c, ws, err := s.pinnedConn()
+	lws := filepath.Join(s.tmp, "fs5-local-ws")
+	local, err := s.headless(rwsWorld{ws: lws, files: true}, nil, rwsFS5Calls(lws))
 	if err != nil {
 		return err
 	}
-	defer c.Close(s.ctx)
-	f := remotefs.New(c)
-	pol := sandboxtest.Policy(sandbox.WorkspaceWrite, ws)
-	ref := func(p string) wfs.Ref { return wfs.Ref{Path: p, Dir: ws} }
-	body := []byte("# notes\nfirst line\n")
-	if out, err := f.Write(s.ctx, ref("src/a.txt"), body, wfs.CreateIfAbsent, pol); err != nil || !out.Created || out.Version.Digest != sha256.Sum256(body) {
-		return fmt.Errorf("write of a new remote file: %+v, %v", out, err)
-	}
-	rc, info, err := f.Open(s.ctx, ref("src/a.txt"))
+	rws, err := s.runWS("fs5-ws")
 	if err != nil {
 		return err
 	}
-	got, err := io.ReadAll(rc)
-	_ = rc.Close()
-	if err != nil || !bytes.Equal(got, body) || !info.Version.HasDigest || info.Version.Digest != sha256.Sum256(body) {
-		return fmt.Errorf("read back %q (%v), info %+v", got, err, info)
-	}
-	ents, _, err := f.ReadDir(s.ctx, ref("src"), 0)
-	if err != nil || len(ents) != 1 || ents[0].Name != "a.txt" {
-		return fmt.Errorf("list of src: %+v, %v", ents, err)
-	}
-	stale := wfs.ReplaceIfVersion{Version: wfs.Version{Digest: sha256.Sum256([]byte("other")), HasDigest: true}}
-	if _, err := f.Write(s.ctx, ref("src/a.txt"), []byte("x"), stale, pol); !herr.Has(err, wfs.CodeStaleVersion) {
-		return fmt.Errorf("write with a stale version: %v, want %s", err, wfs.CodeStaleVersion)
-	}
-	if _, err := f.Move(s.ctx, ref("src/a.txt"), ref("notes.md"), wfs.MoveOptions{}, pol); err != nil {
-		return fmt.Errorf("move: %w", err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(ws, "notes.md")); !bytes.Equal(b, body) {
-		return fmt.Errorf("the moved file holds %q", b)
-	}
-	if _, err := f.Write(s.ctx, ref("scratch.tmp"), []byte("t"), wfs.NoGuard, pol); err != nil {
+	remote, err := s.headless(rwsWorld{remote: true, program: rwsFake, ws: rws, files: true}, s.pinnedEnv(), rwsFS5Calls(rws))
+	if err != nil {
 		return err
 	}
-	if d, err := f.Delete(s.ctx, ref("scratch.tmp"), wfs.NoGuard, pol); err != nil || !d.Existed {
-		return fmt.Errorf("delete: %+v, %v", d, err)
+	var diffs []string
+	for _, name := range []string{"write", "read", "edit", "apply_patch", "glob", "grep"} {
+		if local.tools[name] == nil || !reflect.DeepEqual(local.tools[name], remote.tools[name]) {
+			diffs = append(diffs, fmt.Sprintf("the %s tool sent to the model differs:\nlocal  %v\nremote %v", name, local.tools[name], remote.tools[name]))
+		}
 	}
-	wide := sandboxtest.Policy(sandbox.WorkspaceWrite, ws, s.acct)
-	if _, err := f.Write(s.ctx, wfs.Ref{Path: s.bystander}, []byte("overwritten"), wfs.NoGuard, wide); !herr.Has(err, wfs.CodeSandboxDenied) {
-		return fmt.Errorf("write outside the helper's workspace: %v, want %s", err, wfs.CodeSandboxDenied)
+	for i, l := range local.outs {
+		r := remote.outs[i]
+		if l.Name != r.Name || l.IsError || r.IsError || !reflect.DeepEqual(rwsShape(l.Text), rwsShape(r.Text)) {
+			diffs = append(diffs, fmt.Sprintf("call %d (%s) differs:\nlocal  error %t %.300s\nremote error %t %.300s", i+1, l.Name, l.IsError, l.Text, r.IsError, r.Text))
+		}
 	}
-	return c.Close(s.ctx)
+	for _, rel := range []string{"a.txt", filepath.Join("sub", "b.txt")} {
+		want, err := os.ReadFile(filepath.Join(lws, rel))
+		got, rerr := os.ReadFile(filepath.Join(rws, rel))
+		if err != nil || rerr != nil || !bytes.Equal(got, want) {
+			diffs = append(diffs, fmt.Sprintf("%s: local %q (%v), remote %q (%v)", rel, want, err, got, rerr))
+		}
+	}
+	if len(diffs) > 0 {
+		return errors.New(strings.Join(diffs, "\n"))
+	}
+	s.note("6 file-tool calls matched the local world in schema, result shape and files")
+
+	if err := s.fs5Conformance(); err != nil {
+		return err
+	}
+	return s.fs5CutEdit()
 }
 
-// legStorage4 runs a remote program printing about 2 MB and checks every byte
-// of its stdout came back over its stream: the 10,000th and the last line.
-func (s *rwsState) legStorage4() error {
-	c, ws, err := s.pinnedConn()
+// fs5Conformance runs the fs.FS conformance suite (DH-T-FS-8) over fs.ssh on
+// the account, each subtest over its own connection and directory.
+func (s *rwsState) fs5Conformance() error {
+	root, err := s.runWS("fstest")
 	if err != nil {
 		return err
 	}
-	defer c.Close(s.ctx)
-	var out bytes.Buffer
-	r, err := c.Run(s.ctx, ssh.RunParams{Argv: []string{rwsTestBin}, Dir: ws, Env: []string{rwsPrintEnv + "=1"}, Unbounded: true}, &out)
-	if err != nil || r.ExitCode != 0 {
-		return fmt.Errorf("the remote program: exit %d, %v: %.300s", r.ExitCode, err, out.String())
+	var symlink func(target, link string) error
+	if probe := filepath.Join(root, "probe"); os.Symlink(root, probe) == nil {
+		_ = os.Remove(probe)
+		symlink = os.Symlink
 	}
-	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if out.Len() != rwsPrintLines*13 || len(lines) != rwsPrintLines || lines[9999] != "line 0010000" || lines[len(lines)-1] != fmt.Sprintf("line %07d", rwsPrintLines) {
-		return fmt.Errorf("remote stdout: %d bytes in %d lines, want %d in %d", out.Len(), len(lines), rwsPrintLines*13, rwsPrintLines)
+	n := 0
+	passed := rwsT.Run("DH-E-FS-5 fstest over fs.ssh", func(t *testing.T) {
+		fstest.Run(t, func(st *testing.T) fstest.Subject {
+			n++
+			base := filepath.Join(root, fmt.Sprintf("%03d", n))
+			if err := os.MkdirAll(base, 0o700); err != nil {
+				st.Fatal(err)
+			}
+			c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: rwsHelperPath, HelperDigest: s.helperDigest, Workspace: base,
+				Locks: "/dsh-run/locks", Program: rwsFake, Env: s.pinnedEnv(), Lease: 5 * time.Second}, nil)
+			if err != nil {
+				st.Fatal(err)
+			}
+			st.Cleanup(func() { _ = c.Close(context.Background()) })
+			return fstest.Subject{FS: remotefs.New(c), Base: func(*testing.T) string { return base }, Symlink: symlink}
+		})
+	})
+	if !passed {
+		return fmt.Errorf("fs.ssh failed the conformance suite on the account (%d subtests; see the test log)", n)
 	}
-	return c.Close(s.ctx)
+	s.note("the fstest suite passed over fs.ssh in %d subtests (symlinks %t)", n, symlink != nil)
+	return nil
+}
+
+// fs5CutEdit is the leg's interrupted edit of a large remote file.
+func (s *rwsState) fs5CutEdit() error {
+	dir, err := s.runWS("fs5-big")
+	if err != nil {
+		return err
+	}
+	big := filepath.Join(dir, "big.txt")
+	body := "MARK-OLD\n" + strings.Repeat("0123456789abcdef\n", rwsFS5BigSize/17+1)[:rwsFS5BigSize-9]
+	if err := os.WriteFile(big, []byte(body), 0o600); err != nil {
+		return err
+	}
+	ws, err := s.runWS("fs5-cut-ws")
+	if err != nil {
+		return err
+	}
+	cut, err := s.mkdir("cut-fs5")
+	if err != nil {
+		return err
+	}
+	h, err := s.headless(rwsWorld{remote: true, program: rwsTestBin, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut, rwsCutFakeEnv+"="+rwsFake), []rwsCall{
+		{"edit", map[string]any{"file_path": big, "old_string": "MARK-OLD", "new_string": "MARK-NEW"}},
+		{"read", map[string]any{"file_path": big, "limit": 1}},
+	})
+	if err != nil {
+		return err
+	}
+	if err := rwsCutHappened(cut); err != nil {
+		return err
+	}
+	if e := h.outs[0]; !e.IsError || !strings.Contains(e.Text, "outcome-unknown") || e.Calls != 1 {
+		return fmt.Errorf("the cut edit: error %t, %d calls: %.300s; want ssh/outcome-unknown, run once", e.IsError, e.Calls, e.Text)
+	}
+	got, err := os.ReadFile(big)
+	head, _, _ := strings.Cut(string(got), "\n")
+	if err != nil || (head != "MARK-OLD" && head != "MARK-NEW") || len(got) != rwsFS5BigSize {
+		return fmt.Errorf("the large file after the cut is torn: starts %q, %d bytes, %v", head, len(got), err)
+	}
+	other := map[string]string{"MARK-OLD": "MARK-NEW", "MARK-NEW": "MARK-OLD"}[head]
+	if r := h.outs[1]; r.IsError || !strings.Contains(r.Text, head) || strings.Contains(r.Text, other) {
+		return fmt.Errorf("the read after the cut does not show the host's %s: error %t: %.300s", head, r.IsError, r.Text)
+	}
+	s.note("after the cut edit the file starts %s, as the next read showed", head)
+	return nil
+}
+
+// legStorage4 is DH-E-STORAGE-4: a remote command printing 2,080,000 bytes
+// through the bash tool on shellexec.ssh keeps a tail and names a spill id,
+// not a path of this machine; the whole stdout reads back through spill_read's
+// Read over the home's spill store for that session, and another session gets
+// spill/not-owner.
+func (s *rwsState) legStorage4() error {
+	ws, err := s.runWS("storage4-ws")
+	if err != nil {
+		return err
+	}
+	h, err := s.headless(rwsWorld{remote: true, program: rwsFake, ws: ws, shell: true, spill: true}, s.pinnedEnv(), []rwsCall{
+		{"bash", map[string]any{"command": rwsStorage4Command}},
+	})
+	if err != nil {
+		return err
+	}
+	o := h.outs[0]
+	var res struct {
+		ExitCode int `json:"exit_code"`
+		Stdout   struct {
+			Tail      string
+			Bytes     int64
+			Truncated bool
+			Spill     *struct {
+				ID    string
+				Bytes int64
+			}
+		}
+	}
+	if o.IsError || rwsJSON(o.Text, &res) != nil || res.ExitCode != 0 {
+		return fmt.Errorf("the remote command: error %t: %.400s", o.IsError, o.Text)
+	}
+	last := fmt.Sprintf("line %07d\n", rwsStorage4Lines)
+	if res.Stdout.Bytes != rwsStorage4Lines*13 || !res.Stdout.Truncated || !strings.HasSuffix(res.Stdout.Tail, last) || strings.Contains(res.Stdout.Tail, "line 0010000") {
+		return fmt.Errorf("the shell result keeps %d bytes (truncated %t), want the tail of %d: %.200s", res.Stdout.Bytes, res.Stdout.Truncated, rwsStorage4Lines*13, o.Text)
+	}
+	sp := res.Stdout.Spill
+	if sp == nil || sp.Bytes != res.Stdout.Bytes || !strings.Contains(sp.ID, "/") || filepath.IsAbs(sp.ID) || strings.HasPrefix(sp.ID, "/") || strings.Contains(sp.ID, s.batchHome) {
+		return fmt.Errorf("the stdout spill %+v is not a spill id of the whole stdout", sp)
+	}
+	store, err := spilllocal.New(home.New(s.batchHome), spilllocal.DefaultConfig)
+	if err != nil {
+		return err
+	}
+	line, err := spilltool.Read(s.ctx, store, h.session, spilltool.In{Ref: sp.ID, Pattern: "^line 0010000$"}, 0)
+	if err != nil || !strings.Contains(line, ":line 0010000") || strings.Contains(line, "line 0010001") {
+		return fmt.Errorf("spill_read of %s for session %s: %q, %v; want line 10,000", sp.ID, h.session, line, err)
+	}
+	if _, err := spilltool.Read(s.ctx, store, "ses_another", spilltool.In{Ref: sp.ID}, 0); !herr.Has(err, spill.ReasonNotOwner) {
+		return fmt.Errorf("another session's spill_read of %s: %v, want %s", sp.ID, err, spill.ReasonNotOwner)
+	}
+	s.note("2,080,000 remote bytes spilled as %s; line 10,000 read back as %q; another session got %s", sp.ID, strings.TrimSpace(line), spill.ReasonNotOwner)
+	return nil
 }
 
 func (s *rwsState) recordPass(a, b, c, verdict string) error {
@@ -791,6 +1341,25 @@ func (s *rwsState) recordPass(a, b, c, verdict string) error {
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("want %q for every scenario of the batch: %s", verdict, strings.Join(bad, "; "))
+	}
+	return nil
+}
+
+// evidenceLogged prints each leg's evidence: headless sessions and tool
+// outcomes in the ephemeral mode, the scenario tests' evidence lines in the
+// provided one. A leg with none did not run.
+func (s *rwsState) evidenceLogged() error {
+	var none []string
+	for _, id := range rwsBatchIDs {
+		if len(s.evidence[id]) == 0 {
+			none = append(none, id)
+		}
+		for _, e := range s.evidence[id] {
+			fmt.Printf("    evidence %s: %s\n", id, e)
+		}
+	}
+	if len(none) > 0 {
+		return fmt.Errorf("no evidence logged for %s", strings.Join(none, ", "))
 	}
 	return nil
 }
@@ -861,9 +1430,13 @@ func (s *rwsState) nothingWritten() error {
 // --- Scenario 4: the install receipt in dsh.db ---
 
 func rwsDshRun(ctx context.Context, env []string, args ...string) rwsRun {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	return rwsExec(ctx, rwsDsh, env, args...)
+}
+
+func rwsExec(ctx context.Context, bin string, env []string, args ...string) rwsRun {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, rwsDsh, args...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -1034,6 +1607,7 @@ func InitializeScenario_jobs_terminals_and_execution_worlds_remote_world_over_ss
 	ctx.Step(`^the scratch account's home is listed before the batch$`, s.listBefore)
 	ctx.Step(`^the 28\.3 batch installs the helper, runs file tools remotely and kills the connection$`, s.runBatch)
 	ctx.Step(`^"([^"]*)", "([^"]*)" and "([^"]*)" record "([^"]*)"$`, s.recordPass)
+	ctx.Step(`^each of them logged the evidence its verdict rests on$`, s.evidenceLogged)
 	ctx.Step(`^the after-listing of the scratch account shows only the helper and the run's files$`, s.afterListing)
 	ctx.Step(`^the bystander file is unchanged$`, s.bystanderUnchanged)
 	ctx.Step(`^a scratch account whose ssh refuses the connection$`, s.refusingAccount)
@@ -1060,10 +1634,12 @@ func TestE2E_jobs_terminals_and_execution_worlds_remote_world_over_ssh(t *testin
 	}
 	rwsFake, rwsFakeDir = fake, dir
 	rwsDsh = launcher.Build(t, filepath.Join("..", "..", ".."), "./cmd/dsh")
+	rwsDshHook = launcher.Build(t, filepath.Join("..", "..", ".."), "./cmd/dsh", "testhook")
 	if rwsTestBin, err = os.Executable(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { rwsFake, rwsFakeDir, rwsDsh = "", "", "" })
+	rwsT = t
+	t.Cleanup(func() { rwsFake, rwsFakeDir, rwsDsh, rwsDshHook, rwsT = "", "", "", "", nil })
 
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_jobs_terminals_and_execution_worlds_remote_world_over_ssh,
