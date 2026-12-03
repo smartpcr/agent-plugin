@@ -174,7 +174,9 @@ func (s *SignIn) Authorize(ctx context.Context, a *authz.Attempt) error {
 			s.cancelRemote(init.AuthorizeID, verifier)
 		}
 	}()
-	ctx, stop := context.WithTimeout(ctx, time.Duration(init.ExpiresIn*float64(time.Second)))
+	// Clamp before converting: a huge or +Inf expires_in would overflow time.Duration.
+	// The outer context already caps the flow at s.o.Timeout.
+	ctx, stop := context.WithTimeout(ctx, time.Duration(min(init.ExpiresIn, s.o.Timeout.Seconds())*float64(time.Second)))
 	defer stop()
 	if err := s.o.Open(ctx, init.AuthorizeURL); err != nil {
 		return err
