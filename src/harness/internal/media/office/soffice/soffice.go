@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,6 +116,9 @@ type Options struct {
 	Publish func(office.Status)
 	// Observe, when set, is told about every soffice run.
 	Observe func(Run)
+	// Log receives each failed run's output tail; engine diagnostics never reach
+	// the caller's error (DH-LIB-LIBREOFFICEKIT-R10). nil discards.
+	Log *slog.Logger
 	// Timeout bounds one run; zero is DefaultTimeout.
 	Timeout time.Duration
 	// TailBytes bounds the output kept of one run; zero is DefaultTailBytes.
@@ -183,6 +188,9 @@ func New(o Options) (*Engine, error) {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
 	}
 	e := &Engine{o: o, min: min, slots: make(chan int, o.Slots), dirty: make([]bool, o.Slots)}
 	for i := range o.Slots {
@@ -342,6 +350,9 @@ func trimZeros(s string) string {
 }
 
 func (e *Engine) readVersion(ctx context.Context, path string) (version.Version, error) {
+	if err := os.MkdirAll(e.o.Home, 0o700); err != nil {
+		return version.Version{}, err
+	}
 	dir, err := os.MkdirTemp(e.o.Home, "probe-")
 	if err != nil {
 		return version.Version{}, err
@@ -401,11 +412,21 @@ func (e *Engine) plan(ctx context.Context, argv, roots []string) (sandbox.Launch
 	return e.o.Plan(ctx, argv, roots)
 }
 
-// fileURL is the file: URL of an absolute directory, as -env:UserInstallation takes it.
+// fileURL is the file: URL of an absolute directory, as -env:UserInstallation
+// takes it. Every byte outside the path-safe set is percent-encoded, so a '#',
+// '%', '?' or space in the directory cannot end the path or start an escape.
 func fileURL(dir string) string {
 	p := filepath.ToSlash(dir)
-	if !strings.HasPrefix(p, "/") {
+	u := url.URL{Scheme: "file"}
+	if strings.HasPrefix(p, "//") { // a UNC path: //host/share/...
+		host, rest, _ := strings.Cut(p[2:], "/")
+		u.Host, p = host, "/"+rest
+	} else if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	return "file://" + strings.ReplaceAll(p, " ", "%20")
+	u.Path = p
+	if u.Host == "" {
+		return "file://" + u.EscapedPath()
+	}
+	return u.String()
 }

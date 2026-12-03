@@ -1,8 +1,10 @@
 package soffice_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,7 +71,9 @@ func scratch(t *testing.T, name string) string {
 
 func newEngine(t *testing.T, o soffice.Options, rec *recorder) *soffice.Engine {
 	t.Helper()
-	o.Home = t.TempDir()
+	if o.Home == "" {
+		o.Home = t.TempDir()
+	}
 	if o.Locations == nil {
 		o.Locations = []string{}
 	}
@@ -159,7 +163,9 @@ func gone(t *testing.T, record string) {
 	}
 }
 
-// TestFakeSoffice runs the engine against service:fake-soffice (TC-23): the\n// classified outcomes, a gone process tree and a bounded tail\n// (DH-T-MEDIA-5, DH-T-LIBREOFFICEKIT-1).
+// TestFakeSoffice runs the engine against service:fake-soffice (TC-23): the
+// classified outcomes, a gone process tree and a bounded tail
+// (DH-T-MEDIA-5, DH-T-LIBREOFFICEKIT-1).
 func TestFakeSoffice(t *testing.T) {
 	bin := fakesoffice.Build(t)
 	engine := func(t *testing.T, fo fakesoffice.Options, o soffice.Options) (*soffice.Engine, *recorder, string) {
@@ -228,14 +234,46 @@ func TestFakeSoffice(t *testing.T) {
 		gone(t, record)
 	})
 
-	t.Run("a failing soffice reports a bounded tail", func(t *testing.T) {
-		e, _, record := engine(t, fakesoffice.Options{Exit: 3, Noise: 256 << 10}, soffice.Options{TailBytes: 1 << 10})
+	t.Run("a failing soffice logs a bounded tail and returns a stable error", func(t *testing.T) {
+		var logged bytes.Buffer
+		e, _, record := engine(t, fakesoffice.Options{Exit: 3, Noise: 256 << 10},
+			soffice.Options{TailBytes: 1 << 10, Log: slog.New(slog.NewTextHandler(&logged, nil))})
 		in := scratch(t, "source.odt")
 		err := e.Convert(t.Context(), in, filepath.Join(filepath.Dir(in), "out.docx"), office.FormatDOCX, "")
-		if herr.Kind(err) != office.ReasonFailed || !strings.Contains(err.Error(), "failing as asked") || len(err.Error()) > 2<<10 {
-			t.Fatalf("Convert = %d bytes: %.300v", len(err.Error()), err)
+		if herr.Kind(err) != office.ReasonFailed || !strings.Contains(err.Error(), "exited 3") {
+			t.Fatalf("Convert = %.300v", err)
+		}
+		if strings.Contains(err.Error(), "failing as asked") || strings.Contains(err.Error(), "noise") {
+			t.Fatalf("engine diagnostics reached the caller: %.300v", err)
+		}
+		if !strings.Contains(logged.String(), "failing as asked") || logged.Len() > 4<<10 {
+			t.Fatalf("log kept %d bytes, want the bounded tail: %.300s", logged.Len(), logged.String())
 		}
 		gone(t, record)
+	})
+
+	t.Run("a CSV with no sheet named exports the first sheet to one file", func(t *testing.T) {
+		e, rec, _ := engine(t, fakesoffice.Options{}, soffice.Options{})
+		in := scratch(t, "book.xlsx")
+		out := filepath.Join(filepath.Dir(in), "out.csv")
+		if err := e.Convert(t.Context(), in, out, office.FormatCSV, ""); err != nil {
+			t.Fatalf("Convert to csv = %v", err)
+		}
+		if _, x := rec.last(); !slices.Contains(x.Argv, "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,1") {
+			t.Fatalf("argv = %v", x.Argv)
+		}
+		if _, err := os.Stat(out); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("a profile home with URL-reserved characters", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "a #b %41 c")
+		e, _, _ := engine(t, fakesoffice.Options{}, soffice.Options{Home: home})
+		in := scratch(t, "source.docx")
+		if err := e.ToPDF(t.Context(), in, filepath.Join(filepath.Dir(in), "out.pdf")); err != nil {
+			t.Fatalf("ToPDF = %v (the fake could not find the profile its URL names)", err)
+		}
 	})
 
 	t.Run("same-family conversion, CSV sheet and recalculation", func(t *testing.T) {

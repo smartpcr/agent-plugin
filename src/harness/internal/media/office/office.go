@@ -9,9 +9,11 @@ package office
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 )
 
 // The outcome codes this area owns (document-browser-computer.md §6.2).
@@ -140,6 +142,49 @@ type Engine interface {
 
 // EngineKey is the key the LibreOffice provider provides its Engine under.
 var EngineKey = cordis.NewServiceKey[Engine]("office.engine")
+
+// Source is a document the caller has already authorised. Size and Version are
+// what the caller resolved; Open runs only after admission, once per call, and
+// returns the version it opened so a change in between is caught.
+type Source struct {
+	// Key names the document for the source-version index (a resolved path).
+	Key string
+	// Ext is the document's format, without the dot.
+	Ext     Format
+	Size    int64
+	Version fs.Version
+	Open    func(ctx context.Context) (io.ReadCloser, fs.Version, error)
+}
+
+// Target is a conversion's output format; Sheet, for CSV only, is the 1-based
+// position of the worksheet.
+type Target struct {
+	Format Format
+	Sheet  string
+}
+
+// Result is a finished output held in the service's cache. It stays readable
+// until Release, even if the cache drops it meanwhile.
+type Result interface {
+	Open() (io.ReadCloser, error)
+	Size() int64
+	// Pages is a PDF's page count; zero for other formats.
+	Pages() int
+	MissingFonts() []string
+	Engine() EngineInfo
+	Release()
+}
+
+// Service is the bounded, shared, cached office service (DH-D-MEDIA-1).
+type Service interface {
+	Status() Status
+	PDF(ctx context.Context, src Source) (Result, error)
+	Convert(ctx context.Context, src Source, t Target) (Result, error)
+	Recalculate(ctx context.Context, src Source, f Format) (Result, error)
+}
+
+// Key is the key office.service provides its Service under.
+var Key = cordis.NewServiceKey[Service]("office.service")
 
 // StatusChanged is notified with the new Status each time an engine's state or
 // identity changes, including the first probe.

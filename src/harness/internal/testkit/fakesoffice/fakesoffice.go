@@ -24,7 +24,7 @@ const Package = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/f
 const Version = "LibreOffice 24.2.0.3 420(Build:3)"
 
 // PDF is the fixed document the fake writes for a PDF conversion.
-const PDF = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 1 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"
+const PDF = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"
 
 // Build compiles the fake into a temp directory and returns its absolute path;
 // the file is named soffice (soffice.exe on Windows).

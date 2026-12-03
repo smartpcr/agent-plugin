@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,10 @@ func main() {
 	}
 	in := args[len(args)-1]
 	record(fmt.Sprintf("convert %d %s", os.Getpid(), strings.Join(args, " ")))
+	if err := checkProfile(args); err != nil {
+		fmt.Fprintln(os.Stderr, "fake soffice:", err)
+		os.Exit(3)
+	}
 	if n, _ := strconv.Atoi(os.Getenv("FAKE_SOFFICE_NOISE")); n > 0 {
 		noise := strings.Repeat("warn: fake soffice noise line\n", n/30+1)[:n]
 		os.Stderr.WriteString(noise)
@@ -52,12 +57,63 @@ func main() {
 		}
 		body = b
 	}
-	out := filepath.Join(outdir, strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))+"."+ext)
-	if err := os.WriteFile(out, body, 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "fake soffice:", err)
-		os.Exit(1)
+	stem := strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))
+	names := []string{stem + "." + ext}
+	if ext == "csv" && csvSheet(to) == "-1" {
+		// Like LibreOffice: every sheet to its own sheet-suffixed file.
+		names = []string{stem + "-Sheet1.csv", stem + "-Sheet2.csv"}
 	}
-	fmt.Printf("convert %s -> %s using filter : %s\n", in, out, to)
+	for _, name := range names {
+		out := filepath.Join(outdir, name)
+		if err := os.WriteFile(out, body, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "fake soffice:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("convert %s -> %s using filter : %s\n", in, out, to)
+	}
+}
+
+// checkProfile decodes -env:UserInstallation as LibreOffice does and fails
+// unless it names an existing directory, so a badly encoded URL is caught.
+func checkProfile(args []string) error {
+	for _, a := range args {
+		raw, ok := strings.CutPrefix(a, "-env:UserInstallation=")
+		if !ok {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "file" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("UserInstallation %q is not a plain file URL", raw)
+		}
+		p := u.Path
+		if u.Host != "" {
+			p = "//" + u.Host + p
+		} else if len(p) > 2 && p[0] == '/' && p[2] == ':' {
+			p = p[1:] // /C:/x -> C:/x
+		}
+		if fi, err := os.Stat(filepath.FromSlash(p)); err != nil || !fi.IsDir() {
+			return fmt.Errorf("UserInstallation %q is not a directory", raw)
+		}
+		return nil
+	}
+	return fmt.Errorf("no -env:UserInstallation")
+}
+
+// csvSheet is the 12th filter-option token of a csv --convert-to value.
+func csvSheet(to string) string {
+	_, opts, ok := strings.Cut(to, ":")
+	if !ok {
+		return ""
+	}
+	_, opts, ok = strings.Cut(opts, ":")
+	if !ok {
+		return ""
+	}
+	tokens := strings.Split(opts, ",")
+	if len(tokens) < 12 {
+		return ""
+	}
+	return tokens[11]
 }
 
 func has(args []string, flag string) bool {

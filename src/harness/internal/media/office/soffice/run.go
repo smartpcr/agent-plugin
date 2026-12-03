@@ -74,7 +74,10 @@ func (e *Engine) Convert(ctx context.Context, in, out string, f office.Format, s
 		return herr.Newf(office.ReasonUnsupportedFormat, "cannot convert %q to %s", filepath.Base(in), f)
 	}
 	if f == office.FormatCSV {
-		n := -1
+		// The 12th token selects the worksheet by 1-based position. -1 would
+		// export every sheet to <stem>-<sheet>.csv, which is not one result, so
+		// with no sheet named the first is exported to <stem>.csv.
+		n := 1
 		if sheet != "" {
 			v, err := strconv.Atoi(sheet)
 			if err != nil || v < 1 {
@@ -83,7 +86,7 @@ func (e *Engine) Convert(ctx context.Context, in, out string, f office.Format, s
 			n = v
 		}
 		// Comma, double quote, UTF-8, first line 1, no column types, then the
-		// sheet selector (the 12th token).
+		// sheet selector.
 		return e.run(ctx, "convert", in, out, fmt.Sprintf("csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,%d", n))
 	}
 	if sheet != "" {
@@ -150,23 +153,32 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 	if e.o.Observe != nil {
 		e.o.Observe(Run{Argv: argv, ExitCode: r.ExitCode, Confinement: r.Confinement, Tail: got.Tail, Written: got.Written, Err: err})
 	}
-	said := strings.TrimSpace(string(got.Tail))
+	// What soffice printed goes to the log only; the caller gets a stable error.
+	diag := func(msg string) {
+		e.o.Log.Warn(msg, "op", op, "input", filepath.Base(in), "exit", r.ExitCode,
+			"written", got.Written, "tail", string(got.Tail), "err", err)
+	}
 	switch {
 	case herr.Has(err, subprocess.ReasonDeadline) || herr.Has(err, subprocess.ReasonHardLimit):
 		e.spoil(slot)
+		diag("office: LibreOffice timed out")
 		return herr.Newf(office.ReasonTimeout, "LibreOffice did not %s %q within %v; it was stopped", op, filepath.Base(in), e.o.Timeout)
 	case err != nil && r.Started:
 		e.spoil(slot)
+		diag("office: LibreOffice run ended early")
 		return err
 	case err != nil:
-		return herr.Newf(office.ReasonFailed, "LibreOffice could not start: %v", err)
+		diag("office: LibreOffice could not start")
+		return herr.Newf(office.ReasonFailed, "LibreOffice could not start for %s of %q", op, filepath.Base(in))
 	case r.ExitCode != 0:
-		return herr.Newf(office.ReasonFailed, "LibreOffice exited %d during %s of %q: %s", r.ExitCode, op, filepath.Base(in), said)
+		diag("office: LibreOffice failed")
+		return herr.Newf(office.ReasonFailed, "LibreOffice exited %d during %s of %q", r.ExitCode, op, filepath.Base(in))
 	}
 	ext, _, _ := strings.Cut(convertTo, ":")
 	made := filepath.Join(outdir, strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))+"."+ext)
 	if fi, err := os.Lstat(made); err != nil || !fi.Mode().IsRegular() {
-		return herr.Newf(office.ReasonFailed, "LibreOffice wrote no %s for %q: %s", ext, filepath.Base(in), said)
+		diag("office: LibreOffice wrote no output")
+		return herr.Newf(office.ReasonFailed, "LibreOffice wrote no %s for %q", ext, filepath.Base(in))
 	}
 	if err := os.Rename(made, out); err != nil {
 		return herr.Wrap(office.ReasonFailed, err, "moving the LibreOffice output")
