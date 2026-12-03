@@ -6,12 +6,12 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -222,18 +222,29 @@ func TestScriptCallingModeLoopsFromOneScript(t *testing.T) {
 	})
 }
 
-// wholeNumber is a run of digits standing alone: "f13" and "13a" hold none.
-var wholeNumber = regexp.MustCompile(`\b[0-9]+\b`)
-
-// countAnswer is the one whole number in the final answer text, and false when
-// it holds none or more than one (an answer that also names a file number or a
-// total is ambiguous, and the prompt asks for the count as digits).
+// countAnswer is the count the final answer text gives, and false unless
+// exactly one of its tokens holds a digit and that token is the count written
+// as plain digits. A token keeps any sign, decimal point or letters around its
+// digits, so "-13", "+13", "13.5" and "f13.txt" are not the count 13; an answer
+// that also names a file number or a total is ambiguous, and the prompt asks
+// for the count as digits. Only spaces and markup separate tokens, and a
+// sentence's closing "." or "," is dropped.
 func countAnswer(text string) (int, bool) {
-	nums := wholeNumber.FindAllString(text, -1)
-	if len(nums) != 1 {
+	tokens := strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("*_`\"'()[]{}:;!?", r)
+	})
+	var answer string
+	found := 0
+	for _, tok := range tokens {
+		if strings.ContainsFunc(tok, unicode.IsDigit) {
+			found++
+			answer = strings.TrimRight(tok, ".,")
+		}
+	}
+	if found != 1 || answer == "" || strings.ContainsFunc(answer, func(r rune) bool { return r < '0' || r > '9' }) {
 		return 0, false
 	}
-	n, err := strconv.Atoi(nums[0])
+	n, err := strconv.Atoi(answer)
 	return n, err == nil
 }
 
@@ -241,15 +252,16 @@ func countAnswer(text string) (int, bool) {
 // fails before any model call.
 func selfCheckCountOracle(t *testing.T) {
 	t.Helper()
-	for text, want := range map[string]int{"13": 13, "13\n": 13, "The count is 13.": 13, "**13**": 13, "013": 13} {
+	for text, want := range map[string]int{"13": 13, "13\n": 13, "The count is 13.": 13, "**13**": 13, "013": 13, "130": 130, "`13`": 13} {
 		if n, ok := countAnswer(text); !ok || n != want {
 			t.Fatalf("self-check: countAnswer(%q) = %d, %v; want %d", text, n, ok, want)
 		}
 	}
-	for _, text := range []string{"", "thirteen", "130", "1 3", "13 or 14", "13 of the 40 files",
-		"I read f13.txt", "f01.txt to f40.txt", "13a"} {
-		if n, ok := countAnswer(text); ok && n == 13 {
-			t.Fatalf("self-check: countAnswer(%q) accepted 13", text)
+	for _, text := range []string{"", "thirteen", "1 3", "13 or 14", "13 of the 40 files",
+		"I read f13.txt", "f01.txt to f40.txt", "13a", "-13", "-013", "The count is -13.", "+13", "\u221213", "\u201313",
+		"13.5", "13.0", "1,3", "#13", "13-14", "13/40"} {
+		if n, ok := countAnswer(text); ok {
+			t.Fatalf("self-check: countAnswer(%q) = %d; want no count", text, n)
 		}
 	}
 }
