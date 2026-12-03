@@ -208,6 +208,12 @@ func (d *Driver) call(t *turnState, ss *stepState, n int, sel agent.ModelSelecti
 			return nil, errorReason("driver/prepare", err), nil
 		}
 		adm.route, adm.first = p.Route(), attempt == 1
+		adm.credential = nil
+		if c, ok := d.o.Models.(Credentials); ok {
+			if cred, ok := c.Credential(ss.ctx, adm.route); ok {
+				adm.credential = &cred
+			}
+		}
 		if err := d.admitBatch(ss.ctx, ss, adm); err != nil {
 			return nil, nil, err
 		}

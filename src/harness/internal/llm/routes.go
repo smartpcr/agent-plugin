@@ -104,6 +104,9 @@ type Route struct {
 	// Retry is the route's retry policy; zero never retries.
 	Retry   RetryPolicy
 	Adapter Adapter
+	// Credential names the credential the route sends now; ok is false when it
+	// names none or its kind is refused. Nil names none.
+	Credential func(ctx context.Context) (c vocab.Credential, ok bool)
 }
 
 func (r Route) clone() Route {
@@ -300,6 +303,15 @@ func (rt *Runtime) Models(id vocab.RouteID) []Model {
 		return nil
 	}
 	return e.route.clone().Models
+}
+
+// Credential is the credential route id sends now, for its request header.
+func (rt *Runtime) Credential(ctx context.Context, id vocab.RouteID) (vocab.Credential, bool) {
+	e, ok := rt.lookup(id)
+	if !ok || e.route.Credential == nil {
+		return vocab.Credential{}, false
+	}
+	return e.route.Credential(ctx)
 }
 
 // Defaults are the controls route id fills in for a caller that leaves them

@@ -99,6 +99,14 @@ func ToolResultBlock(callID string, isError bool, parts ...Part) Block {
 	return b.Clone()
 }
 
+// ImagePlaceholder is the text an image becomes where it cannot be sent: on a
+// text-only route, or in a role the route's protocol cannot carry (DH-D-LLM-5).
+const ImagePlaceholder = "[image omitted: this route accepts text only]"
+
+// ImageRemoved is the text an image becomes when the request's image budget
+// removes it.
+const ImageRemoved = "[image removed: over the request's image budget]"
+
 // ImageBlock is an image block.
 func ImageBlock(mediaType, ref string) Block {
 	return Block{Kind: KindImage, Image: &Image{MediaType: mediaType, Ref: ref}}

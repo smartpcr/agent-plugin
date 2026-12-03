@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,4 +178,31 @@ func modelNames(ms []llm.Model) []string {
 		out[i] = m.Name
 	}
 	return out
+}
+
+// The mounted route names its credential for the request header; an account
+// route mounts but is refused before I/O while sign-in is disabled, and an
+// unknown kind does not mount.
+func TestDeepSeekCredentialKinds(t *testing.T) {
+	v := newListingVendor(t)
+	ctx := context.Background()
+	_, rt, err := bootDeepSeek(t, v, nil, DeepSeekConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := rt.Credential(ctx, deepseek.RouteID); !ok || c != (vocab.Credential{Kind: "api-key", Ref: deepseek.KeyRef.String(), Origin: v.srv.URL}) {
+		t.Fatalf("api-key route names %+v, %v", c, ok)
+	}
+	_, rt, err = bootDeepSeek(t, v, nil, DeepSeekConfig{Credential: "account"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt.Prepare(ctx, deepseek.RouteID, "deepseek-chat", vocab.Controls{})
+	var f *vocab.Failure
+	if !errors.As(err, &f) || f.Code != vocab.CodeInvalidCredential || !strings.Contains(f.Message, "sign-in") {
+		t.Fatalf("account route: %v", err)
+	}
+	if _, _, err := bootDeepSeek(t, v, nil, DeepSeekConfig{Credential: "password"}); err == nil {
+		t.Fatal("an unknown credential kind mounted")
+	}
 }

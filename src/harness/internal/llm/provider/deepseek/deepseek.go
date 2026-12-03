@@ -18,9 +18,11 @@ import (
 	"errors"
 	"iter"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
@@ -76,6 +78,41 @@ type Config struct {
 	// MaxImageBytes bounds a request's encoded images; zero is
 	// anthropic.DefaultMaxImageBytes.
 	MaxImageBytes int
+	// MaxImages bounds a request's image count; zero is
+	// anthropic.DefaultMaxImages.
+	MaxImages int
+	// Account, when set, picks each request's credential kind (DH-D-HUMAN-9):
+	// an api-key route sends Key as before; an account route sends only the
+	// signed-in grant, released by Account to its inference origin, and never
+	// falls back to the key. While sign-in is disabled (M4-DIS-1) an account
+	// route is refused before I/O. Nil is an api-key route.
+	Account *account.Authorizer
+}
+
+// kind is the credential kind of a request on the route.
+func (c Config) kind() (account.Kind, error) {
+	if c.Account == nil {
+		return account.KindAPIKey, nil
+	}
+	return c.Account.Kind(string(RouteID), account.KindAPIKey, account.KindAccount)
+}
+
+// credential names the credential the route sends now; false when its kind is
+// refused.
+func (c Config) credential(context.Context) (vocab.Credential, bool) {
+	k, err := c.kind()
+	if err != nil {
+		return vocab.Credential{}, false
+	}
+	ref := c.Key
+	if k == account.KindAccount {
+		ref = c.Account.Ref(k)
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return vocab.Credential{}, false
+	}
+	return vocab.Credential{Kind: string(k), Ref: ref.String(), Origin: u.Scheme + "://" + u.Host}, true
 }
 
 // Route is the deepseek-official route over cfg.
@@ -111,6 +148,7 @@ func Route(cfg Config) (llm.Route, error) {
 		MaxConcurrent: cfg.MaxConcurrent,
 		Retry:         cfg.Retry,
 		Adapter:       &adapter{cfg: cfg},
+		Credential:    cfg.credential,
 	}, nil
 }
 
@@ -126,21 +164,36 @@ func (a *adapter) Prepare(ctx context.Context, route vocab.RouteID, model string
 	if cfg.Controls.Effort != "" {
 		return nil, transport.Fail(vocab.CodeUnsupportedReasoningEffort, "deepseek: %s takes no effort", model)
 	}
+	kind, err := a.cfg.kind()
+	if err != nil {
+		return nil, transport.Fail(vocab.CodeInvalidCredential, "deepseek: %v", err)
+	}
 	images := false
 	if a.cfg.Lister != nil {
+		// The runtime's model snapshot may predate a credential rotation; the
+		// listing bound to the credential now in use has the last word.
 		a.cfg.Lister.Touch(ctx)
 		if cur, ok := a.cfg.Lister.Current(ctx); ok {
-			i := slices.IndexFunc(cur.Models, func(e Listed) bool { return e.ID == model })
-			images = i >= 0 && cur.Models[i].Unavailable == "" && slices.Contains(cur.Models[i].InputModalities, "image")
+			if i := slices.IndexFunc(cur.Models, func(e Listed) bool { return e.ID == model }); i >= 0 {
+				e := cur.Models[i]
+				if e.Unavailable != "" {
+					code := e.Code
+					if code == "" {
+						code = vocab.CodeModelUnsupported
+					}
+					return nil, transport.Fail(code, "deepseek: %s is unavailable: %s", model, e.Unavailable)
+				}
+				images = slices.Contains(e.InputModalities, "image")
+			}
 		}
 	}
-	return &call{cfg: a.cfg, model: model, call: cfg, images: images}, nil
+	return &call{cfg: a.cfg, model: model, call: cfg, images: images, kind: kind}, nil
 }
 
 // encodeOptions sends images inline when the model takes them; otherwise an
 // image fails the attempt before anything is sent.
 func (c *call) encodeOptions(ctx context.Context) anthropic.Options {
-	o := anthropic.Options{MaxImageBytes: c.cfg.MaxImageBytes}
+	o := anthropic.Options{MaxImageBytes: c.cfg.MaxImageBytes, MaxImages: c.cfg.MaxImages}
 	if c.cfg.Images == nil {
 		return o
 	}
@@ -162,6 +215,7 @@ type call struct {
 	model  string
 	call   vocab.CallConfig
 	images bool
+	kind   account.Kind
 }
 
 // Attempt encodes req, resolves the key, posts and decodes the stream. Every
@@ -180,7 +234,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 				c.cfg.Diagnose(d)
 			}
 		}
-		key, _, err := c.cfg.Secrets.Resolve(ctx, c.cfg.Key)
+		h, err := c.headers(ctx)
 		if err != nil {
 			code := vocab.CodeInvalidCredential
 			if herr.Has(err, secret.ReasonNotConfigured) {
@@ -189,7 +243,6 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			yield(nil, transport.Fail(code, "deepseek: %s", mask(err.Error())))
 			return
 		}
-		h := Headers(key)
 		resp, err := c.cfg.Transport.Post(ctx, transport.Request{
 			URL: Endpoint(c.cfg.BaseURL), Header: h, Body: enc.Body, Classify: Classify(mask),
 		})
@@ -222,11 +275,38 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 	}
 }
 
+// headers are the attempt's request headers: an api-key route's Headers, or an
+// account route's grant as released by the Authorizer, accepting no other kind.
+func (c *call) headers(ctx context.Context) (http.Header, error) {
+	if c.kind != account.KindAccount {
+		key, _, err := c.cfg.Secrets.Resolve(ctx, c.cfg.Key)
+		if err != nil {
+			return nil, err
+		}
+		return Headers(key), nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Endpoint(c.cfg.BaseURL), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header = baseHeaders()
+	if _, err := c.cfg.Account.Release(ctx, req, string(RouteID), account.KindAccount); err != nil {
+		return nil, err
+	}
+	return req.Header, nil
+}
+
 // Headers are the request headers for key: x-api-key, the dialect version and
 // the content negotiation. The key is the only secret among them.
 func Headers(key secret.Value) http.Header {
-	h := http.Header{}
+	h := baseHeaders()
 	h.Set("x-api-key", key.Reveal())
+	return h
+}
+
+// baseHeaders are the dialect version and the content negotiation.
+func baseHeaders() http.Header {
+	h := http.Header{}
 	h.Set("anthropic-version", anthropic.Version)
 	h.Set("content-type", "application/json")
 	h.Set("accept", "text/event-stream")

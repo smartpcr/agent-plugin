@@ -44,6 +44,8 @@ const maxAdmitTries = 4
 type admission struct {
 	route    vocab.RouteID
 	controls vocab.Controls
+	// credential is the route's credential for the header; nil for none.
+	credential *vocab.Credential
 	// first is the step's first attempt: only it admits the system prompt, the
 	// entered messages and the runtime contexts. A retry admits a changed header
 	// only.
@@ -144,6 +146,7 @@ func (d *Driver) admissionDrafts(ss *stepState, a admission, base event.Seq, dro
 		ds = append(ds, cds...)
 	}
 	hp := headerPayload(a.route, ss.asm, a.controls)
+	hp.Credential = a.credential
 	if !(a.series && a.first) && !replaced && hasHead && sameHeader(cur, hp) {
 		return ds, false, pinned, nil
 	}
@@ -331,7 +334,8 @@ func sameHeader(cur surface.RequestHeader, p event.RequestHeaderPayload) bool {
 		c = *p.Controls
 	}
 	return cur.Route == p.Route && sameTools(cur.Tools, p.Tools) && reflect.DeepEqual(cur.Controls, c) &&
-		cur.Fingerprint == p.Fingerprint && slices.Equal(cur.Manifest, p.Manifest)
+		cur.Fingerprint == p.Fingerprint && slices.Equal(cur.Manifest, p.Manifest) &&
+		reflect.DeepEqual(cur.Credential, p.Credential)
 }
 
 // sameTools compares two tool lists by name, description and the canonical

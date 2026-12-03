@@ -473,3 +473,58 @@ func TestHeldListingKeepsItsKey(t *testing.T) {
 		t.Fatalf("key A's listing was not stored under key A: %v %v, scopes %d", ok, cur.Stale, len(store.m))
 	}
 }
+
+// The runtime admits a model from its registered snapshot, but the adapter
+// re-checks the listing bound to the key now in use: after a rotation to a key
+// whose stored listing refuses the model, Prepare fails and nothing is sent.
+func TestRotationRefusesAtTheRuntime(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			posts.Add(1)
+		}
+		caps := `"anthropic_messages":{}`
+		if r.Header.Get("x-api-key") == "sk-key-b" {
+			caps = `"openai_embeddings":{}`
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-chat","api_capabilities":{` + caps + `}}]}`))
+	}))
+	defer srv.Close()
+	var key atomic.Value
+	store := &memListings{m: map[string]Listing{}}
+	key.Store("sk-key-b")
+	b, _ := NewLister(rotating(srv.URL, srv.Client().Transport, &key), ListOptions{Store: store})
+	if _, err := b.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+
+	key.Store("sk-key-a")
+	cfg := rotating(srv.URL, srv.Client().Transport, &key)
+	l, _ := NewLister(cfg, ListOptions{TTL: time.Hour, Store: store})
+	defer l.Close()
+	if _, err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Lister = l
+	route, err := Route(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := llm.New()
+	if _, err := rt.Register("deepseek", route); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Prepare(context.Background(), RouteID, "deepseek-chat", vocab.Controls{}); err != nil {
+		t.Fatalf("key A: %v", err)
+	}
+	key.Store("sk-key-b")
+	_, err = rt.Prepare(context.Background(), RouteID, "deepseek-chat", vocab.Controls{})
+	var f *vocab.Failure
+	if !errors.As(err, &f) || f.Code != vocab.CodeModelUnsupported {
+		t.Fatalf("key B: %v, want %s", err, vocab.CodeModelUnsupported)
+	}
+	if posts.Load() != 0 {
+		t.Fatalf("%d requests reached the vendor", posts.Load())
+	}
+}

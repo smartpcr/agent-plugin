@@ -156,6 +156,10 @@ func (a *Authorizer) Identity(ctx context.Context, k Kind) (string, error) {
 	return id, err
 }
 
+// Ref is the secret reference the credential of kind k resolves; it names the
+// credential in a request header, never its value.
+func (a *Authorizer) Ref(k Kind) secret.Ref { return a.ref(k) }
+
 func (a *Authorizer) ref(k Kind) secret.Ref {
 	if k == KindAccount {
 		return a.cfg.Grant

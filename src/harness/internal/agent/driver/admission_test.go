@@ -538,3 +538,47 @@ func TestCrashBetweenClaimAndAdmit(t *testing.T) {
 		t.Fatalf("user messages %v: the discarded item ran", users)
 	}
 }
+
+// credModels names a credential for every route, as *llm.Runtime does for a
+// route that has one.
+type credModels struct {
+	driver.Models
+	cred atomic.Pointer[vocab.Credential]
+}
+
+func (m *credModels) Credential(context.Context, vocab.RouteID) (vocab.Credential, bool) {
+	if c := m.cred.Load(); c != nil {
+		return *c, true
+	}
+	return vocab.Credential{}, false
+}
+
+// The request header names the route's credential: a rotation between steps
+// writes a header naming the new one, and an unchanged credential none.
+func TestHeaderRecordsTheCredential(t *testing.T) {
+	m := &credModels{}
+	a := vocab.Credential{Kind: "api-key", Ref: "secret://deepseek/api-key", Origin: "https://api.deepseek.com"}
+	b := a
+	b.Ref = "secret://deepseek/rotated"
+	m.cred.Store(&a)
+	hooks := driver.Hooks{ContinueOrStop: func(_, step int) {
+		if step == 1 {
+			m.cred.Store(&b)
+		}
+	}}
+	r := newRig(t, rigOptions{hooks: hooks, turns: []fakemodel.Turn{fakemodel.Calls(echo("c1")), fakemodel.Calls(echo("c2")), fakemodel.Reply("done")},
+		options: func(o *driver.Options) { m.Models, o.Models = o.Models, m }})
+	r.send(agent.ListNextTurn, "go")
+	r.idle()
+	evs := r.events()
+	if got := between(evs, 2); !slices.Contains(got, "request/header") {
+		t.Fatalf("the rotation wrote no header: %v", got)
+	}
+	if got := between(evs, 3); len(got) != 0 {
+		t.Fatalf("an unchanged credential admitted %v", got)
+	}
+	if cur, _ := r.sess.RequestHeader(); cur.Credential == nil || *cur.Credential != b {
+		t.Fatalf("the header in force names %+v", cur.Credential)
+	}
+	checkClosed(t, r.sess)
+}

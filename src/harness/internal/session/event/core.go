@@ -201,6 +201,9 @@ type RequestHeaderPayload struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// Manifest names the assembly's sections, in order, with their owners.
 	Manifest []ManifestEntry `json:"manifest,omitempty"`
+	// Credential is the credential the route sends (version 3), never its
+	// value; nil for a route that names none. It is not part of a request.
+	Credential *vocab.Credential `json:"credential,omitempty"`
 }
 
 // ManifestEntry names one section of a prompt assembly, its order and the
@@ -302,9 +305,9 @@ var (
 		}})
 
 	// Version 2 of request/header adds the optional fingerprint and manifest of
-	// the prompt assembly (plan 17.1.3).
-	RequestHeader = mustCore(Spec[RequestHeaderPayload]{Name: "request/header", Version: 2,
-		Upgrades: map[int]Upgrade{1: upgradeAddedPrompt}})
+	// the prompt assembly (plan 17.1.3); version 3 the optional credential.
+	RequestHeader = mustCore(Spec[RequestHeaderPayload]{Name: "request/header", Version: 3,
+		Upgrades: map[int]Upgrade{1: upgradeAddedPrompt, 2: upgradeAddedCredential}})
 	RequestContext = mustCore(Spec[RequestContextPayload]{Name: "request/context", Version: 1,
 		Validate: func(p RequestContextPayload) error {
 			if p.Key == "" {
@@ -339,6 +342,10 @@ func upgradeAddedClient(raw json.RawMessage) (json.RawMessage, error) { return r
 // optional fingerprint and manifest, and a version-1 header, which has neither,
 // names no prompt assembly.
 func upgradeAddedPrompt(raw json.RawMessage) (json.RawMessage, error) { return raw, nil }
+
+// upgradeAddedCredential is the identity: version 3 of request/header only adds
+// the optional credential, and an older header, which has none, names none.
+func upgradeAddedCredential(raw json.RawMessage) (json.RawMessage, error) { return raw, nil }
 
 // upgradeAddedStepCause is the identity: version 2 of step/end only adds the
 // optional cause, and a version-1 step, which has none, was not cancelled.
