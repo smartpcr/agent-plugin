@@ -209,6 +209,14 @@ func materialise(c, d vocab.Controls) vocab.CallConfig {
 // ended during a wait), and a sink error is returned as itself, never as an llm
 // failure.
 func (rt *Runtime) Complete(ctx context.Context, req session.Request, sink AttemptSink) (vocab.Message, error) {
+	return rt.CompleteModel(ctx, "", req, sink)
+}
+
+// CompleteModel is Complete on the named model of the request's route; "" is
+// the route's default model, as Complete. A caller whose request was built for
+// a selected model (a summary measured against that model's window) names it,
+// so the call is not served by another model of the route.
+func (rt *Runtime) CompleteModel(ctx context.Context, model string, req session.Request, sink AttemptSink) (vocab.Message, error) {
 	if sink == nil {
 		return vocab.Message{}, errors.New("llm: Complete needs an attempt sink")
 	}
@@ -222,7 +230,7 @@ func (rt *Runtime) Complete(ctx context.Context, req session.Request, sink Attem
 	// The first attempt captures the route (adapter, credential reference, models
 	// and retry policy), its slots and the model; every later attempt of the call
 	// is prepared on that capture, so a Replace meanwhile reaches none of them.
-	first, err := rt.Prepare(ctx, req.Route(), "", req.Controls())
+	first, err := rt.Prepare(ctx, req.Route(), model, req.Controls())
 	if err != nil {
 		return vocab.Message{}, err
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -34,7 +35,9 @@ const (
 
 // maxAdmitTries bounds the retries of one admission whose tool-change notice was
 // refused: once for a concurrent append that moved the header's position, once
-// for a header the session folded as a new series.
+// for a header the session folded as a new series. It also bounds the rebuilds
+// of a group whose Admitted drafts name positions, refused because a concurrent
+// append (an inbox splice) moved the head after the group was built.
 const maxAdmitTries = 4
 
 // admission is what point 8 admits for one attempt.
@@ -52,6 +55,8 @@ type admission struct {
 	// holds the ids of those already in the log (a kept-open turn's insert).
 	entered []vocab.Message
 	logged  map[string]bool
+	// admitted is Enter.Admitted.
+	admitted func([]event.NodeView) ([]event.Draft, error)
 }
 
 // admitBatch is point 8: in one AppendGroup, the system/message when the
@@ -65,7 +70,7 @@ func (d *Driver) admitBatch(parent context.Context, ss *stepState, a admission) 
 	dropNotice := false
 	for try := 1; ; try++ {
 		base := s.Len()
-		ds, notice, err := d.admissionDrafts(ss, a, base, dropNotice)
+		ds, notice, pinned, err := d.admissionDrafts(ss, a, base, dropNotice)
 		if err != nil {
 			return err
 		}
@@ -73,9 +78,18 @@ func (d *Driver) admitBatch(parent context.Context, ss *stepState, a admission) 
 			return nil
 		}
 		err = d.write(parent, func(ctx context.Context) error {
+			if pinned {
+				// The Admitted drafts name the batch by the seqs it holds
+				// from base: append only at base, or build again.
+				_, err := s.AppendGroupAt(ctx, base, ds)
+				return err
+			}
 			_, err := s.AppendGroup(ctx, ds)
 			return err
 		})
+		if pinned && errors.Is(err, session.ErrMoved) && try < maxAdmitTries {
+			continue
+		}
 		if err == nil || !notice || !errors.Is(err, event.ErrInvalidSurface) || try >= maxAdmitTries {
 			return err
 		}
@@ -90,61 +104,71 @@ func (d *Driver) admitBatch(parent context.Context, ss *stepState, a admission) 
 }
 
 // admissionDrafts builds the batch for a log whose next position is base. notice
-// reports a tool-change notice in it.
-func (d *Driver) admissionDrafts(ss *stepState, a admission, base event.Seq, dropNotice bool) (ds []event.Draft, notice bool, err error) {
+// reports a tool-change notice in it; pinned reports Admitted drafts, which
+// name the batch's messages by their seqs from base.
+func (d *Driver) admissionDrafts(ss *stepState, a admission, base event.Seq, dropNotice bool) (ds []event.Draft, notice, pinned bool, err error) {
 	s := d.o.Session
 	cur, hasHead := s.RequestHeader()
 	replaced := false
 	if a.first {
 		dr, rep, ok, err := d.promptDraft(ss, cur, hasHead)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if ok {
 			ds, replaced = append(ds, dr), rep
 		}
+		var logged []event.NodeView
 		for _, m := range a.entered {
 			if a.logged[m.ID()] {
 				continue
 			}
 			dr, err := messageDraft(m)
 			if err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			}
+			logged = append(logged, event.NodeView{Seq: base + event.Seq(len(ds)), Type: dr.Type(), Message: m})
 			ds = append(ds, dr)
+		}
+		if a.admitted != nil && len(logged) > 0 {
+			extra, err := a.admitted(logged)
+			if err != nil {
+				return nil, false, false, err
+			}
+			ds, pinned = append(ds, extra...), len(extra) > 0
 		}
 		cds, err := d.contextDrafts(ss.asm.Contexts)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		ds = append(ds, cds...)
 	}
 	hp := headerPayload(a.route, ss.asm, a.controls)
 	if !(a.series && a.first) && !replaced && hasHead && sameHeader(cur, hp) {
-		return ds, false, nil
+		return ds, false, pinned, nil
 	}
 	hdr, err := event.RequestHeader.Draft(hp)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	at := base + event.Seq(len(ds))
 	ds = append(ds, hdr)
 	if dropNotice || !hasHead || replaced {
-		return ds, false, nil
+		return ds, false, pinned, nil
 	}
 	th := s.ToolHistory()
 	if !th.HasBase || restartsSeries(th, cur, hp.Tools) {
-		return ds, false, nil
+		return ds, false, pinned, nil
 	}
 	added, removed := toolChange(th.Active(), hp.Tools)
 	if len(added) == 0 && len(removed) == 0 {
-		return ds, false, nil
+		return ds, false, pinned, nil
 	}
 	nd, err := toolNotice(at, added, removed)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	return append(ds, nd), true, nil
+	return append(ds, nd), true, pinned, nil
 }
 
 // promptDraft is the step's system/message, when the prompt changed: ok is

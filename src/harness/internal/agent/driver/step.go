@@ -112,6 +112,7 @@ func (d *Driver) step(t *turnState, n int, batch []vocab.Message, logged map[str
 
 	msg, reason, err := d.call(t, ss, n, cp.Selection, admission{
 		controls: cp.Selection.Controls, series: out.Enter.StartsSeries, entered: out.Enter.Messages, logged: logged,
+		admitted: out.Enter.Admitted,
 	})
 	if err != nil {
 		return res, err
@@ -266,7 +267,7 @@ func (d *Driver) call(t *turnState, ss *stepState, n int, sel agent.ModelSelecti
 		dec, err := agent.AskAttemptFailed(d.o.Context, d.o.Agent.ScopeKey(), agent.AttemptFailure{
 			Ctx: ss.ctx, Agent: d.o.Agent.Ref(), Turn: t.turn, Step: n, Attempt: attempt, Failure: f,
 			Policy: retryPolicy(p.Retry(), maxAttempts), AttemptsLeft: maxAttempts - attempt, StepStarted: started,
-			RoutePolicy: p.Retry(),
+			RoutePolicy: p.Retry(), Selection: sel,
 		})
 		if err != nil {
 			d.failed(t.turn, n, err)

@@ -27,11 +27,16 @@ const (
 	KindClock           = "clock"
 	KindTmux            = "tmux"
 	KindSkillInvocation = "skill-invocation"
+
+	// KindSessionReference places its snapshot directly after the citing
+	// message (Output.After); its place in the order sorts it among other
+	// After messages of the same message.
+	KindSessionReference = "session-reference"
 )
 
 // order is the one contributor order: background first, the text to act on
 // last. It is not load order.
-var order = []string{KindInstructions, KindSkillCatalog, KindClock, KindTmux, KindSkillInvocation}
+var order = []string{KindInstructions, KindSkillCatalog, KindClock, KindTmux, KindSessionReference, KindSkillInvocation}
 
 // Order is a fresh copy of the contributor order table.
 func Order() []string { return slices.Clone(order) }
@@ -94,16 +99,26 @@ const (
 	// TriggerModelSwitch is a step whose route differs from the last step's:
 	// history is measured against the new route.
 	TriggerModelSwitch TriggerKind = "model-switch"
+	// TriggerManual is a /compact: the threshold does not apply and a backoff
+	// does not stop it.
+	TriggerManual TriggerKind = "manual"
+	// TriggerOverflow is a step whose attempt the provider refused as too long
+	// (llm/context-window-exceeded): like manual, the threshold and a backoff do
+	// not apply, and the step is retried once on what the compaction left.
+	TriggerOverflow TriggerKind = "overflow"
 )
 
 // Trigger is what the pipeline asks a Considerer about. Previous is the last
 // step's selection, nil for an agent's first step; a model-switch trigger
-// always has it set, naming another route than Selection.
+// always has it set, naming another route than Selection. Pending is the
+// step's entered batch, which joins the history after the check, so a budget
+// planned before dispatch counts it; nil outside a step.
 type Trigger struct {
 	Kind       TriggerKind
 	Turn, Step int
 	Selection  agent.ModelSelection
 	Previous   *agent.ModelSelection
+	Pending    []vocab.Message
 }
 
 // Result is what a compaction committed (context-compaction-skill.md §6.1):
@@ -126,6 +141,30 @@ type Result struct {
 // failed compaction the engine has recorded.
 type Considerer interface {
 	Consider(ctx context.Context, a agent.Ref, t Trigger) (*Result, error)
+}
+
+// PendingAdmitter is the optional part of the seam that keeps a step's batch
+// within the selected model's declared limits through a typed rewrite logged
+// with the batch: the pipeline sets the returned hook, when not nil, as the
+// Enter's Admitted, so the admitted messages are logged unchanged.
+type PendingAdmitter interface {
+	AdmitPending(sel agent.ModelSelection) func([]event.NodeView) ([]event.Draft, error)
+}
+
+// chainAdmitted is an Admitted hook running first and then next, their drafts
+// in that order; first may be nil.
+func chainAdmitted(first, next func([]event.NodeView) ([]event.Draft, error)) func([]event.NodeView) ([]event.Draft, error) {
+	if first == nil {
+		return next
+	}
+	return func(b []event.NodeView) ([]event.Draft, error) {
+		a, err := first(b)
+		if err != nil {
+			return nil, err
+		}
+		n, err := next(b)
+		return append(a, n...), err
+	}
 }
 
 // ByCompaction is the Reject.By of a step whose model-switch compaction
@@ -208,11 +247,19 @@ var SkippedType = event.MustDefine(event.Default(), event.Spec[Skipped]{
 	},
 })
 
+// Key is the request pipeline of a preset revision's scope. context.instructions
+// builds and provides it; the preset's other context children (compact.basic,
+// context.clock) inject it, since a revision's children share one realm.
+var Key = cordis.NewServiceKey[*Pipeline]("context.request")
+
 // Pipeline is the context area's one PreStep listener and its contributors.
 type Pipeline struct {
 	o Options
 	// mu orders a registration's duplicate check with its binding.
 	mu sync.Mutex
+	// cmu guards compactor, the engine UseCompactor installed.
+	cmu       sync.Mutex
+	compactor Considerer
 	// layers holds the contributors of each scope by kind: a contributor
 	// mounted in a preset serves only that preset's agents
 	// (DH-ADR-CONTEXT-1), and the nearest scope's contributor of a kind wins.
@@ -260,6 +307,41 @@ func (p *Pipeline) Register(owner *cordis.Context, c Contributor) (*cordis.Effec
 	})
 }
 
+// UseCompactor installs c as the pipeline's compaction check, in place of
+// Options.Compact, as an effect of owner: it is removed when owner's fiber
+// unloads or the handle is disposed. One compactor at a time: a second, or one
+// over a pipeline built with Options.Compact, is refused.
+func (p *Pipeline) UseCompactor(owner *cordis.Context, c Considerer) (*cordis.EffectHandle, error) {
+	if owner == nil || c == nil {
+		return nil, errors.New("request: UseCompactor needs an owner and a compactor")
+	}
+	return owner.Effect("context.request:compact", func() (cordis.Disposer, error) {
+		p.cmu.Lock()
+		defer p.cmu.Unlock()
+		if p.compactor != nil || p.o.Compact != nil {
+			return nil, errors.New("request: a compactor is already installed")
+		}
+		p.compactor = c
+		return func() error {
+			p.cmu.Lock()
+			defer p.cmu.Unlock()
+			p.compactor = nil
+			return nil
+		}, nil
+	})
+}
+
+// considerer is the compaction check in force: the installed one, else
+// Options.Compact; nil runs none.
+func (p *Pipeline) considerer() Considerer {
+	p.cmu.Lock()
+	defer p.cmu.Unlock()
+	if p.compactor != nil {
+		return p.compactor
+	}
+	return p.o.Compact
+}
+
 // contributors is, in table order, the contributor of each kind visible at
 // k: its own scope's, else the nearest enclosing scope's, else the global one.
 func (p *Pipeline) contributors(k scope.Key) []Contributor {
@@ -301,11 +383,16 @@ func (p *Pipeline) preStep(_ *cordis.Context, req agent.PreStepRequest, next fun
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if p.o.Compact != nil {
+	if c := p.considerer(); c != nil {
 		if ctx.Err() != nil {
 			return enter, nil
 		}
-		if rej, ok := p.compact(ctx, req); ok {
+		if f, ok := c.(PendingAdmitter); ok {
+			if hook := f.AdmitPending(cloneSelection(req.Selection)); hook != nil {
+				enter.Admitted = chainAdmitted(enter.Admitted, hook)
+			}
+		}
+		if rej, ok := p.compact(ctx, c, req, enter.Messages); ok {
 			return rej, nil
 		}
 	}
@@ -362,8 +449,8 @@ func (p *Pipeline) preStep(_ *cordis.Context, req agent.PreStepRequest, next fun
 // compact runs the compaction check of an entered step. It returns a Reject
 // and true when a model-switch compaction failed; a failed pressure
 // compaction, or a failure the turn's cancel caused, lets the step proceed.
-func (p *Pipeline) compact(ctx context.Context, req agent.PreStepRequest) (agent.PreStepDecision, bool) {
-	t := Trigger{Kind: TriggerPressure, Turn: req.Turn, Step: req.Step, Selection: cloneSelection(req.Selection)}
+func (p *Pipeline) compact(ctx context.Context, c Considerer, req agent.PreStepRequest, pending []vocab.Message) (agent.PreStepDecision, bool) {
+	t := Trigger{Kind: TriggerPressure, Turn: req.Turn, Step: req.Step, Selection: cloneSelection(req.Selection), Pending: slices.Clone(pending)}
 	if req.Previous != nil {
 		prev := cloneSelection(*req.Previous)
 		t.Previous = &prev
@@ -371,7 +458,7 @@ func (p *Pipeline) compact(ctx context.Context, req agent.PreStepRequest) (agent
 			t.Kind = TriggerModelSwitch
 		}
 	}
-	err := consider(ctx, p.o.Compact, req.Agent, t)
+	err := consider(ctx, c, req.Agent, t)
 	if err == nil || ctx.Err() != nil || t.Kind != TriggerModelSwitch {
 		// Pressure: the step proceeds with full history; the engine recorded
 		// its failure and backs off (§6.2).
