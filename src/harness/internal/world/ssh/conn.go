@@ -502,6 +502,10 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 	if err != nil {
 		return RunResult{}, err
 	}
+	if err := l.holdLong("run a program"); err != nil {
+		return RunResult{}, err
+	}
+	defer l.releaseLong()
 	st, err := l.mux.Open()
 	if err != nil {
 		return RunResult{}, c.classify(l, err, true)
@@ -575,7 +579,7 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 func (c *Connection) stopRun(ctx context.Context, l *link, stream uint32) error {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopWait)
 	defer cancel()
-	err := l.rpc.Call(sctx, MethodRunStop, RunStopParams{Stream: stream}, nil)
+	err := l.callReserved(sctx, MethodRunStop, RunStopParams{Stream: stream}, nil)
 	switch {
 	case err == nil:
 		return nil
@@ -605,14 +609,19 @@ func (c *Connection) OpenTerminal(ctx context.Context, p TermParams) (*Terminal,
 	if err != nil {
 		return nil, err
 	}
+	if err := l.holdLong("open a terminal"); err != nil {
+		return nil, err
+	}
 	st, err := l.mux.Open()
 	if err != nil {
+		l.releaseLong()
 		return nil, c.classify(l, err, true)
 	}
 	p.Stream = st.ID()
 	t := &Terminal{c: c, l: l, st: st, done: make(chan struct{})}
 	go func() {
 		defer close(t.done)
+		defer l.releaseLong()
 		t.err = c.call(context.WithoutCancel(ctx), l, MethodTermOpen, p, &t.res, true)
 	}()
 	return t, nil
@@ -673,9 +682,61 @@ type link struct {
 	hello  HelloResult
 	beat   chan struct{}
 	once   sync.Once
+
+	// long counts the requests that stay pending for a program's life (an
+	// open terminal's term.open, a run's proc.run); longMax bounds them below
+	// MaxPending so heartbeats, stops and other control calls always have room.
+	longMu  sync.Mutex
+	long    int
+	longMax int
 }
 
 func (l *link) dead() bool { return l.mux.Closed() }
+
+// reservedPending is how many of MaxPending's request slots a link keeps from
+// long-lived requests: at least two, so a heartbeat and a stop fit together.
+func reservedPending(maxPending int) int { return max(2, maxPending/4) }
+
+// holdLong takes a long-lived request slot, or refuses at once with
+// jsonrpc/too-many-pending when the link's share is used up, so the lease
+// renewals never starve behind open terminals and runs.
+func (l *link) holdLong(what string) error {
+	l.longMu.Lock()
+	defer l.longMu.Unlock()
+	if l.long >= l.longMax {
+		return herr.Newf(herr.Reason(jsonrpc.ReasonTooManyPending),
+			"cannot %s: %d terminals and programs are already open on this ssh connection; close one first", what, l.long)
+	}
+	l.long++
+	return nil
+}
+
+func (l *link) releaseLong() {
+	l.longMu.Lock()
+	l.long--
+	l.longMu.Unlock()
+}
+
+// reservedRetry is how long a reserved call waits before retrying a request
+// refused because short control calls briefly filled every pending slot.
+var reservedRetry = 50 * time.Millisecond
+
+// callReserved makes a call that must not be lost to a momentary burst of
+// control calls (a heartbeat, a stop): a jsonrpc/too-many-pending refusal is
+// retried until ctx ends.
+func (l *link) callReserved(ctx context.Context, method string, params, result any) error {
+	for {
+		err := l.rpc.Call(ctx, method, params, result)
+		if !jsonrpc.HasReason(err, jsonrpc.ReasonTooManyPending) {
+			return err
+		}
+		select {
+		case <-time.After(reservedRetry):
+		case <-ctx.Done():
+			return err
+		}
+	}
+}
 
 // Argv is the ssh command line of cfg without the program: upstream's options
 // minus connection sharing (DH-ADR-SANDBOX-7), the alias, and the helper mode.
@@ -778,7 +839,8 @@ func dial(ctx context.Context, cfg Config, wsPin string) (*link, error) {
 		closeFiles(inW, outR)
 		return nil, herr.Wrap(ReasonConnectFailed, err, "start "+prog)
 	}
-	l := &link{proc: p, stdin: inW, stdout: outR, stderr: errTail, beat: make(chan struct{})}
+	l := &link{proc: p, stdin: inW, stdout: outR, stderr: errTail, beat: make(chan struct{}),
+		longMax: max(cfg.MaxPending-reservedPending(cfg.MaxPending), 0)}
 	mux, ctl, err := ClientMux(pipeRWC{r: outR, w: inW}, MuxOptions{MaxUnclaimed: cfg.MaxPending})
 	if err != nil {
 		l.kill()
@@ -830,7 +892,7 @@ func (l *link) heartbeat(cfg Config) {
 		select {
 		case <-t.C:
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			err := l.rpc.Call(ctx, MethodHeartbeat, nil, nil)
+			err := l.callReserved(ctx, MethodHeartbeat, nil, nil)
 			cancel()
 			if err == nil {
 				failed = 0
