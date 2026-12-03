@@ -33,8 +33,8 @@ the evidence commit. Iteration 7 added the rest:
 | Real `dsh` on a temp home: a script's `dsh tool call` works during the run, and the old token is `tools/token-rejected` after completion and after a stop (TC-17) | Windows | local | required | dev workstation, Windows, go1.27.4, `dsh` built by `testkit/launcher` on a `testkit/temphome` home | iteration 6 (uncommitted) | passed (`delegate/workflow/tools` `TestRealDshTokenRejectedAfterTheRun`, both subtests) | |
 | TC-17 real `dsh` | Linux (WSL) | local | required | | | not run (WSL lane not run on the evidence commit) | |
 | Two-member workflow cancelled mid-run over the SDK (`session/cancel`) on real `dsh`: no script or member process survives, both child turns are stopped, the old token is `tools/token-rejected`, and the log shows two cancelled member-ends plus run-end `cancelled` with `cleanup.state=complete` | Windows | local (e2e) | required | dev workstation, Windows, go1.27.4, `dsh` built with `testhook`, temp home, fake model route | iteration 7 (uncommitted) | passed (`test/e2e/harness-DSH-M4` `TestE2E_foreground_workflows_two_member_run_cancelled_leaves_no_process_or_token`) | |
-| DH-E-PTC-1 | Linux (WSL) | acceptance (DH-S-32) | required | | | authored (`TestRealModelWorkflowLogsEveryMember`); runs at DH-S-32 | |
-| DH-E-PTC-5 | Linux (WSL) | acceptance (DH-S-32) | required | | | authored (`TestScriptCallingModeLoopsFromOneScript`); runs at DH-S-32 | |
+| DH-E-PTC-1 | Linux (WSL) | acceptance (DH-S-32) | required | | | authored (`TestRealModelWorkflowLogsEveryMember`; session created in the fixture workspace under `workspace-write`); runs at DH-S-32 | |
+| DH-E-PTC-5 | Linux (WSL) | acceptance (DH-S-32) | required | | | authored (`TestScriptCallingModeLoopsFromOneScript`; session in the fixture workspace; the final assistant text must hold exactly one whole number, equal to 13, checked by `selfCheckCountOracle`); runs at DH-S-32 | |
 
 ## Manual checks register
 

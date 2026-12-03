@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,7 +53,7 @@ func TestRealModelWorkflowLogsEveryMember(t *testing.T) {
 		writeFiles(t, ws, files)
 		vars := map[string]string{"workspace": filepath.ToSlash(ws), "route": r.ID}
 		h := startSDK(t, bin, nil, []string{"--layer", writeLayer(t, expand(layerT, vars))})
-		session := h.create(t, &protocol.ModelRoute{Provider: r.ID, Model: model})
+		session := h.createIn(t, &protocol.ModelRoute{Provider: r.ID, Model: model}, ws, "workspace-write")
 		h.keepExport(t, session)
 
 		prompt := "Use one workflow: review each of the six files unit1.go to unit6.go in the workspace with its own agent, " +
@@ -162,6 +163,7 @@ func assertWorkflowLogged(t *testing.T, evs []protocol.Event, members int) {
 //
 //dsh:scenario DH-E-PTC-5
 func TestScriptCallingModeLoopsFromOneScript(t *testing.T) {
+	selfCheckCountOracle(t)
 	mounted := need(t, "DSH_SCENARIO_PTC5_LAYER", "a layer over {route} and {workspace} with program.mode and a shell tool")
 	bare := need(t, "DSH_SCENARIO_PTC5_BARE_LAYER", "the PTC5 layer without program.mode")
 	bin := dshBinary(t)
@@ -186,7 +188,7 @@ func TestScriptCallingModeLoopsFromOneScript(t *testing.T) {
 				writeFiles(t, ws, files)
 				vars := map[string]string{"workspace": filepath.ToSlash(ws), "route": r.ID}
 				h := startSDK(t, bin, nil, []string{"--layer", writeLayer(t, expand(leg.layer, vars))})
-				session := h.create(t, &protocol.ModelRoute{Provider: r.ID, Model: r.model(t)})
+				session := h.createIn(t, &protocol.ModelRoute{Provider: r.ID, Model: r.model(t)}, ws, "workspace-write")
 				h.keepExport(t, session)
 				evs := h.runPrompt(t, session, prompt, 20*time.Minute)
 
@@ -210,12 +212,46 @@ func TestScriptCallingModeLoopsFromOneScript(t *testing.T) {
 					t.Fatal(`no shell call uses "dsh tool call"`)
 				}
 				assertNestedPaired(t, ofType(evs, "tool/nested-call", "tool/nested-result"), shell)
-				if !anyHolds(ofType(evs, "assistant/message"), strconv.Itoa(marked)) {
-					t.Fatalf("the answer does not give the count %d", marked)
+				answer := lastAssistantText(t, evs)
+				if n, ok := countAnswer(answer); !ok || n != marked {
+					t.Fatalf("the final answer %q does not give the count %d", answer, marked)
 				}
+				t.Logf("evidence: final answer %q", answer)
 			})
 		}
 	})
+}
+
+// wholeNumber is a run of digits standing alone: "f13" and "13a" hold none.
+var wholeNumber = regexp.MustCompile(`\b[0-9]+\b`)
+
+// countAnswer is the one whole number in the final answer text, and false when
+// it holds none or more than one (an answer that also names a file number or a
+// total is ambiguous, and the prompt asks for the count as digits).
+func countAnswer(text string) (int, bool) {
+	nums := wholeNumber.FindAllString(text, -1)
+	if len(nums) != 1 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(nums[0])
+	return n, err == nil
+}
+
+// selfCheckCountOracle runs countAnswer on known answers, so a broken oracle
+// fails before any model call.
+func selfCheckCountOracle(t *testing.T) {
+	t.Helper()
+	for text, want := range map[string]int{"13": 13, "13\n": 13, "The count is 13.": 13, "**13**": 13, "013": 13} {
+		if n, ok := countAnswer(text); !ok || n != want {
+			t.Fatalf("self-check: countAnswer(%q) = %d, %v; want %d", text, n, ok, want)
+		}
+	}
+	for _, text := range []string{"", "thirteen", "130", "1 3", "13 or 14", "13 of the 40 files",
+		"I read f13.txt", "f01.txt to f40.txt", "13a"} {
+		if n, ok := countAnswer(text); ok && n == 13 {
+			t.Fatalf("self-check: countAnswer(%q) accepted 13", text)
+		}
+	}
 }
 
 // assertNestedPaired checks that the nested calls are under the shell call,
