@@ -200,7 +200,7 @@ func TestListerRefreshOnAccess(t *testing.T) {
 		t.Fatalf("after a listing: %v", names(route.Models))
 	}
 
-	l.Touch()
+	l.Touch(context.Background())
 	if _, err := l.Refresh(context.Background()); err != nil || v.reads.Load() != 1 {
 		t.Fatalf("within the TTL: %v, reads %d", err, v.reads.Load())
 	}
@@ -210,7 +210,7 @@ func TestListerRefreshOnAccess(t *testing.T) {
 	if err == nil || !stale.Stale || len(stale.Models) != len(got.Models) || strings.Contains(err.Error(), testKey) {
 		t.Fatalf("failed refresh: %v stale=%v", err, stale.Stale)
 	}
-	l.Touch()
+	l.Touch(context.Background())
 	if v.reads.Load() != 2 {
 		t.Fatalf("a closed lister read: %d", v.reads.Load())
 	}
@@ -219,7 +219,7 @@ func TestListerRefreshOnAccess(t *testing.T) {
 	if _, err := down.Refresh(context.Background()); err == nil {
 		t.Fatal("a down vendor listed")
 	}
-	down.Touch()
+	down.Touch(context.Background())
 	down.Close()
 	if v.reads.Load() != 3 {
 		t.Fatalf("a failed read was retried within the TTL: %d", v.reads.Load())
@@ -352,5 +352,124 @@ func TestStoredListingServedOffline(t *testing.T) {
 	l, _ := NewLister(v.config(), ListOptions{Store: &memListings{m: map[string]Listing{}, fail: store.fail}, Warn: func(err error) { warned = append(warned, err) }})
 	if _, err := l.Refresh(context.Background()); err != nil || len(warned) != 1 || !strings.Contains(warned[0].Error(), "disk full") {
 		t.Fatalf("a failed save: %v, warned %v", err, warned)
+	}
+}
+
+// A stored listing is re-gated against the build that loads it: a model the
+// storing build could drive is refused by a build below its minimum version,
+// and the inverse; refusals for other reasons stand.
+func TestStoredListingRegatedOnLoad(t *testing.T) {
+	v := newVendor(t, vendorListing)
+	avail := func(compat string, store *memListings) map[string]vocab.Code {
+		l, err := NewLister(v.config(), ListOptions{Store: store, Compat: compat})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		cur, ok := l.Current(context.Background())
+		if !ok {
+			t.Fatal("nothing stored")
+		}
+		out := map[string]vocab.Code{}
+		for _, m := range cur.Models {
+			out[m.ID] = m.Code
+		}
+		return out
+	}
+	for _, c := range []struct{ stored, loaded string }{{"9.0.0", ""}, {"", "9.0.0"}} {
+		store := &memListings{m: map[string]Listing{}}
+		w, _ := NewLister(v.config(), ListOptions{Store: store, Compat: c.stored})
+		if _, err := w.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		v.fail.Store(true)
+		got := avail(c.loaded, store)
+		v.fail.Store(false)
+		gated := vocab.Code("")
+		if c.loaded == "" {
+			gated = vocab.CodeClientUpgradeRequired
+		}
+		if got["deepseek-reasoner"] != gated || got["deepseek-v5"] != gated || got["deepseek-odd"] != vocab.CodeModelUnsupported || got["deepseek-embed"] != vocab.CodeModelUnsupported || got["deepseek-v4"] != "" {
+			t.Fatalf("stored with %q, loaded with %q: %v", c.stored, c.loaded, got)
+		}
+	}
+}
+
+// rotating is a route config whose key is whatever key holds.
+func rotating(base string, rt http.RoundTripper, key *atomic.Value) Config {
+	keys := secret.NewStore(secret.EnvSource(func(name string) (string, bool) {
+		return key.Load().(string), name == KeyRef.EnvName()
+	}))
+	return Config{BaseURL: base + "/anthropic", Secrets: keys, Transport: transport.Over(rt, transport.Options{})}
+}
+
+// A warm listing is not served once the key changes: the state is dropped,
+// OnChange is told, and the next read uses and is stored under the new key.
+func TestListingRebindsOnKeyRotation(t *testing.T) {
+	v := newVendor(t, vendorListing)
+	var key atomic.Value
+	key.Store("sk-key-a")
+	store := &memListings{m: map[string]Listing{}}
+	changes := make(chan Listing, 4)
+	l, _ := NewLister(rotating(v.srv.URL, v.srv.Client().Transport, &key), ListOptions{TTL: time.Hour, Store: store, OnChange: func(got Listing) { changes <- got }})
+	defer l.Close()
+	if _, err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-changes
+	key.Store("sk-key-b")
+	if _, ok := l.Current(context.Background()); ok {
+		t.Fatal("key A's warm listing was served for key B")
+	}
+	reads := v.reads.Load()
+	l.Touch(context.Background())
+	if got := <-changes; len(got.Models) != 0 {
+		t.Fatalf("rebinding announced %v", got.Models)
+	}
+	if got := <-changes; len(got.Models) == 0 {
+		t.Fatal("key B's read did not announce its listing")
+	}
+	v.mu.Lock()
+	sent := v.header.Get("x-api-key")
+	v.mu.Unlock()
+	if v.reads.Load() != reads+1 || sent != "sk-key-b" || len(store.m) != 2 {
+		t.Fatalf("reads %d, sent %q, stored scopes %d", v.reads.Load()-reads, sent, len(store.m))
+	}
+}
+
+// A read in flight across a rotation is stored under the key it was sent with
+// and is not served for the new key.
+func TestHeldListingKeepsItsKey(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") == "sk-key-a" {
+			close(entered)
+			<-release
+		}
+		_, _ = w.Write([]byte(vendorListing))
+	}))
+	t.Cleanup(srv.Close)
+	var key atomic.Value
+	key.Store("sk-key-a")
+	store := &memListings{m: map[string]Listing{}}
+	cfg := rotating(srv.URL, srv.Client().Transport, &key)
+	l, _ := NewLister(cfg, ListOptions{Store: store})
+	defer l.Close()
+	done := make(chan error)
+	go func() { _, err := l.Refresh(context.Background()); done <- err }()
+	<-entered
+	key.Store("sk-key-b")
+	l.Current(context.Background())
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.Current(context.Background()); ok {
+		t.Fatal("key A's listing was served for key B")
+	}
+	key.Store("sk-key-a")
+	if cur, ok := l.Current(context.Background()); !ok || !cur.Stale || len(store.m) != 1 {
+		t.Fatalf("key A's listing was not stored under key A: %v %v, scopes %d", ok, cur.Stale, len(store.m))
 	}
 }

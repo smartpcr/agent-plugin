@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -60,9 +61,33 @@ type content struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
+	Source    *imageSource    `json:"source,omitempty"`
 	Content   []content       `json:"content,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
 }
+
+// imageSource is an inline image: the harness-held bytes, never a URL
+// (DH-ADR-LLM-3).
+type imageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
+// Images resolves an image block's stored bytes.
+type Images func(vocab.Image) ([]byte, error)
+
+// Options extends Encode for a route that accepts images.
+type Options struct {
+	// Images sends each image inline; nil refuses images.
+	Images Images
+	// MaxImageBytes bounds the request's encoded image bytes; zero is
+	// DefaultMaxImageBytes.
+	MaxImageBytes int
+}
+
+// DefaultMaxImageBytes is the default bound on a request's encoded images.
+const DefaultMaxImageBytes = 8 << 20
 
 type tool struct {
 	Name        string          `json:"name"`
@@ -89,7 +114,18 @@ func str(s string) *string { return &s }
 // consecutive messages of one role merge. An image, which this route does not
 // accept, is llm/unsupported-content; a zero max_tokens is llm/invalid-request.
 func Encode(src Surface, model string, cfg vocab.CallConfig) (Encoded, error) {
+	return EncodeWith(src, model, cfg, Options{})
+}
+
+// EncodeWith is Encode under o: with o.Images, image blocks and tool-result
+// images are sent inline as base64, and a request whose encoded images exceed
+// the bound is llm/invalid-request before anything is sent.
+func EncodeWith(src Surface, model string, cfg vocab.CallConfig, o Options) (Encoded, error) {
 	var out Encoded
+	if o.MaxImageBytes <= 0 {
+		o.MaxImageBytes = DefaultMaxImageBytes
+	}
+	e := &encoder{o: o}
 	c := cfg.Controls
 	if c.MaxOutputTokens <= 0 {
 		return out, failf(vocab.CodeInvalidRequest, "anthropic: max_tokens is required and must be positive")
@@ -124,7 +160,7 @@ func Encode(src Surface, model string, cfg vocab.CallConfig) (Encoded, error) {
 		}
 		var blocks []content
 		for _, b := range m.Blocks() {
-			cb, keep, err := block(b)
+			cb, keep, err := e.block(b)
 			if err != nil {
 				return out, err
 			}
@@ -171,7 +207,27 @@ func Encode(src Surface, model string, cfg vocab.CallConfig) (Encoded, error) {
 	return out, nil
 }
 
-func block(b vocab.Block) (content, bool, error) {
+type encoder struct {
+	o     Options
+	spent int
+}
+
+func (e *encoder) image(img vocab.Image) (content, error) {
+	if e.o.Images == nil {
+		return content{}, failf(vocab.CodeUnsupportedContent, "anthropic: this route does not accept images")
+	}
+	data, err := e.o.Images(img)
+	if err != nil {
+		return content{}, err
+	}
+	enc := base64.StdEncoding.EncodeToString(data)
+	if e.spent += len(enc); e.spent > e.o.MaxImageBytes {
+		return content{}, failf(vocab.CodeInvalidRequest, "anthropic: the request's images exceed %d encoded bytes", e.o.MaxImageBytes)
+	}
+	return content{Type: "image", Source: &imageSource{Type: "base64", MediaType: img.MediaType, Data: enc}}, nil
+}
+
+func (e *encoder) block(b vocab.Block) (content, bool, error) {
 	switch b.Kind {
 	case vocab.KindText:
 		if b.Text.Text == "" {
@@ -198,9 +254,17 @@ func block(b vocab.Block) (content, bool, error) {
 		r := b.ToolResult
 		parts := []content{}
 		var text []string
+		var images []content
 		for _, p := range r.Parts {
 			if p.Image != nil {
-				return content{}, false, failf(vocab.CodeUnsupportedContent, "anthropic: tool result %s carries an image", r.CallID)
+				if e.o.Images == nil {
+					return content{}, false, failf(vocab.CodeUnsupportedContent, "anthropic: tool result %s carries an image", r.CallID)
+				}
+				img, err := e.image(*p.Image)
+				if err != nil {
+					return content{}, false, err
+				}
+				images = append(images, img)
 			}
 			if p.Text != nil {
 				text = append(text, p.Text.Text)
@@ -209,9 +273,11 @@ func block(b vocab.Block) (content, bool, error) {
 		if s := strings.Join(text, "\n"); s != "" {
 			parts = append(parts, content{Type: "text", Text: str(s)})
 		}
+		parts = append(parts, images...)
 		return content{Type: "tool_result", ToolUseID: r.CallID, Content: parts, IsError: r.IsError}, true, nil
 	case vocab.KindImage:
-		return content{}, false, failf(vocab.CodeUnsupportedContent, "anthropic: this route does not accept images")
+		c, err := e.image(*b.Image)
+		return c, err == nil, err
 	}
 	return content{}, false, failf(vocab.CodeUnsupportedContent, "anthropic: block kind %q", b.Kind)
 }

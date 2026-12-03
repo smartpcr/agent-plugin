@@ -69,6 +69,13 @@ type Config struct {
 	// models, and each Prepare is an access that refreshes a due listing. Nil
 	// serves Models alone.
 	Lister *Lister
+	// Images reads a stored image's bytes. A model whose listing declares image
+	// input gets its images inline; any other model's image is refused before
+	// I/O. Nil refuses every image.
+	Images func(context.Context, vocab.Image) ([]byte, error)
+	// MaxImageBytes bounds a request's encoded images; zero is
+	// anthropic.DefaultMaxImageBytes.
+	MaxImageBytes int
 }
 
 // Route is the deepseek-official route over cfg.
@@ -112,23 +119,49 @@ func Endpoint(base string) string { return strings.TrimSuffix(base, "/") + "/v1/
 
 type adapter struct{ cfg Config }
 
-func (a *adapter) Prepare(_ context.Context, route vocab.RouteID, model string, cfg vocab.CallConfig) (llm.Call, error) {
+func (a *adapter) Prepare(ctx context.Context, route vocab.RouteID, model string, cfg vocab.CallConfig) (llm.Call, error) {
 	if route != RouteID {
 		return nil, transport.Fail(vocab.CodeNoRoute, "deepseek: asked for route %q", route)
 	}
 	if cfg.Controls.Effort != "" {
 		return nil, transport.Fail(vocab.CodeUnsupportedReasoningEffort, "deepseek: %s takes no effort", model)
 	}
+	images := false
 	if a.cfg.Lister != nil {
-		a.cfg.Lister.Touch()
+		a.cfg.Lister.Touch(ctx)
+		if cur, ok := a.cfg.Lister.Current(ctx); ok {
+			i := slices.IndexFunc(cur.Models, func(e Listed) bool { return e.ID == model })
+			images = i >= 0 && cur.Models[i].Unavailable == "" && slices.Contains(cur.Models[i].InputModalities, "image")
+		}
 	}
-	return &call{cfg: a.cfg, model: model, call: cfg}, nil
+	return &call{cfg: a.cfg, model: model, call: cfg, images: images}, nil
+}
+
+// encodeOptions sends images inline when the model takes them; otherwise an
+// image fails the attempt before anything is sent.
+func (c *call) encodeOptions(ctx context.Context) anthropic.Options {
+	o := anthropic.Options{MaxImageBytes: c.cfg.MaxImageBytes}
+	if c.cfg.Images == nil {
+		return o
+	}
+	o.Images = func(img vocab.Image) ([]byte, error) {
+		if !c.images {
+			return nil, transport.Fail(vocab.CodeUnsupportedContent, "deepseek: %s takes no image input", c.model)
+		}
+		b, err := c.cfg.Images(ctx, img)
+		if err != nil {
+			return nil, transport.Fail(vocab.CodeInvalidRequest, "deepseek: image %s: %v", img.Ref, err)
+		}
+		return b, nil
+	}
+	return o
 }
 
 type call struct {
-	cfg   Config
-	model string
-	call  vocab.CallConfig
+	cfg    Config
+	model  string
+	call   vocab.CallConfig
+	images bool
 }
 
 // Attempt encodes req, resolves the key, posts and decodes the stream. Every
@@ -137,7 +170,7 @@ type call struct {
 func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab.Chunk, error] {
 	return func(yield func(vocab.Chunk, error) bool) {
 		mask := c.cfg.Secrets.MaskString
-		enc, err := anthropic.Encode(req, c.model, c.call)
+		enc, err := anthropic.EncodeWith(req, c.model, c.call, c.encodeOptions(ctx))
 		if err != nil {
 			yield(nil, err)
 			return

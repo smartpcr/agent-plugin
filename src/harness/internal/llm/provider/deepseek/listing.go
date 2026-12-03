@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -143,18 +144,24 @@ func entry(id string, row map[string]json.RawMessage, have version.Version) List
 	case reqErr != "":
 		e.Unavailable = reqErr
 	case min != "":
-		want, err := version.Parse(min)
-		if err != nil {
-			e.Unavailable = fmt.Sprintf("its min_version %q is not a semantic version", min)
-		} else if !version.AtLeast(have, want) {
-			e.Unavailable = "needs a newer build (minimum version " + min + ")"
-			e.Code = vocab.CodeClientUpgradeRequired
-		}
+		gate(&e, have)
 	}
 	if e.Unavailable != "" && e.Code == "" {
 		e.Code = vocab.CodeModelUnsupported
 	}
 	return e
+}
+
+// gate refuses e when this build does not meet its minimum version.
+func gate(e *Listed, have version.Version) {
+	want, err := version.Parse(e.MinVersion)
+	if err != nil {
+		e.Unavailable = fmt.Sprintf("its min_version %q is not a semantic version", e.MinVersion)
+		e.Code = vocab.CodeModelUnsupported
+	} else if !version.AtLeast(have, want) {
+		e.Unavailable = "needs a newer build (minimum version " + e.MinVersion + ")"
+		e.Code = vocab.CodeClientUpgradeRequired
+	}
 }
 
 // own is the ProductKey member of an optional object: null or absent is none,
@@ -377,18 +384,24 @@ type ListOptions struct {
 }
 
 // Lister reads the vendor's listing with the route's credential and transport.
+// Its state belongs to one credential fingerprint (scope): when the route's key
+// changes, the state is dropped and the new scope's stored listing, if any, is
+// loaded, so a listing is never served for a key it was not read with.
 type Lister struct {
-	cfg Config
-	o   ListOptions
+	cfg    Config
+	o      ListOptions
+	compat version.Version
 
 	mu      sync.Mutex
+	synced  bool
+	scopeID string // the scope cur belongs to; "" when the key does not resolve
 	cur     Listing
 	have    bool
 	at      time.Time
 	tried   time.Time // the last read attempt; a failure waits out the TTL too
 	closed  bool
-	loaded  bool // the store was asked once
 	running bool
+	rebound bool // a rebind changed the listing; the next Touch tells OnChange
 	bg      sync.WaitGroup
 }
 
@@ -415,52 +428,85 @@ func NewLister(cfg Config, o ListOptions) (*Lister, error) {
 	if o.Warn == nil {
 		o.Warn = func(error) {}
 	}
-	if _, err := compatVersion(o.Compat); err != nil {
+	compat, err := compatVersion(o.Compat)
+	if err != nil {
 		return nil, err
 	}
-	return &Lister{cfg: cfg, o: o}, nil
+	return &Lister{cfg: cfg, o: o, compat: compat}, nil
 }
 
-// Current is the listing last read or loaded, and whether there is one.
+// Current is the listing of the route's present key, read or loaded, and
+// whether there is one.
 func (l *Lister) Current(ctx context.Context) (Listing, bool) {
+	l.sync(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.have && !l.loaded && l.o.Store != nil {
-		l.loaded = true
-		got, ok, err := l.load(ctx)
+	return l.cur, l.have
+}
+
+// sync binds the state to the present key's scope. On a change it drops the
+// listing, its age and its last attempt, and loads the new scope's stored
+// listing re-gated against this build. A rebind after the first that changes
+// the served listing is left for the next Touch to announce.
+func (l *Lister) sync(ctx context.Context) {
+	var scope string
+	key, _, err := l.cfg.Secrets.Resolve(ctx, l.cfg.Key)
+	if err == nil {
+		scope = l.scopeOf(key)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.synced && scope == l.scopeID {
+		return
+	}
+	had, first := l.have, !l.synced
+	l.synced, l.scopeID = true, scope
+	l.cur, l.have, l.at, l.tried = Listing{}, false, time.Time{}, time.Time{}
+	if scope != "" && l.o.Store != nil {
+		got, ok, err := l.o.Store.Load(ctx, scope)
 		if err != nil {
 			l.o.Warn(fmt.Errorf("deepseek: the stored listing was not loaded: %w", err))
 		} else if ok {
+			got = regate(got, l.compat)
 			got.Stale = true
 			l.cur, l.have = got, true
 		}
 	}
-	return l.cur, l.have
+	l.rebound = l.rebound || (!first && (had || l.have))
 }
 
-func (l *Lister) load(ctx context.Context) (Listing, bool, error) {
-	scope, err := l.scope(ctx)
-	if err != nil {
-		return Listing{}, false, err
+// regate re-applies the version gate to a stored listing: the build that
+// stored it may have had another compatibility version. Refusals for any other
+// reason stand.
+func regate(l Listing, have version.Version) Listing {
+	l.Models = slices.Clone(l.Models)
+	for i := range l.Models {
+		e := &l.Models[i]
+		if e.Code == vocab.CodeClientUpgradeRequired {
+			e.Unavailable, e.Code = "", ""
+		}
+		if e.Unavailable != "" || e.MinVersion == "" {
+			continue
+		}
+		gate(e, have)
 	}
-	return l.o.Store.Load(ctx, scope)
+	return l
 }
 
-// scope is HMAC-SHA256 keyed by the credential over the listing URL: the same
-// endpoint and key find their listing; the key cannot be recovered from it.
-func (l *Lister) scope(ctx context.Context) (string, error) {
-	key, _, err := l.cfg.Secrets.Resolve(ctx, l.cfg.Key)
-	if err != nil {
-		return "", errors.New(l.cfg.Secrets.MaskString(err.Error()))
-	}
+// scopeOf is HMAC-SHA256 keyed by the credential over the listing URL: the
+// same endpoint and key find their listing; the key cannot be recovered.
+func (l *Lister) scopeOf(key secret.Value) string {
 	mac := hmac.New(sha256.New, []byte(key.Reveal()))
 	mac.Write([]byte("deepseek listing\x00" + ListingURL(l.cfg.BaseURL)))
-	return hex.EncodeToString(mac.Sum(nil)), nil
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Refresh reads the listing unless the last read is within the TTL. On a failed
-// read the last good listing is returned marked stale, with the error.
+// read the last good listing is returned marked stale, with the error. A
+// listing is stored under the scope of the key it was read with, and served
+// only while that is still the route's key.
 func (l *Lister) Refresh(ctx context.Context) (Listing, error) {
+	l.sync(ctx)
 	l.mu.Lock()
 	if l.have && !l.cur.Stale && l.o.Now().Sub(l.at) < l.o.TTL {
 		cur := l.cur
@@ -469,7 +515,7 @@ func (l *Lister) Refresh(ctx context.Context) (Listing, error) {
 	}
 	l.tried = l.o.Now()
 	l.mu.Unlock()
-	got, err := l.read(ctx)
+	got, used, err := l.read(ctx)
 	if err != nil {
 		cur, ok := l.Current(ctx)
 		if ok {
@@ -477,43 +523,56 @@ func (l *Lister) Refresh(ctx context.Context) (Listing, error) {
 		}
 		return cur, err
 	}
-	l.mu.Lock()
-	changed := !l.have || !sameModels(l.cur, got)
-	l.cur, l.have, l.at = got, true, l.o.Now()
-	l.mu.Unlock()
 	if l.o.Store != nil {
-		scope, err := l.scope(ctx)
-		if err == nil {
-			err = l.o.Store.Save(ctx, scope, got)
-		}
-		if err != nil {
+		if err := l.o.Store.Save(ctx, used, got); err != nil {
 			l.o.Warn(fmt.Errorf("deepseek: the listing was not stored: %w", err))
 		}
 	}
+	l.mu.Lock()
+	if l.scopeID != used {
+		l.mu.Unlock()
+		return got, nil
+	}
+	changed := !l.have || !sameModels(l.cur, got)
+	l.cur, l.have, l.at = got, true, l.o.Now()
+	l.mu.Unlock()
 	if changed && l.o.OnChange != nil {
 		l.o.OnChange(got)
 	}
 	return got, nil
 }
 
-// Touch refreshes in the background when the listing is due, at most one at a
-// time; it is the route's access hook. Nothing starts after Close.
-func (l *Lister) Touch() {
+// Touch is the route's access hook: it re-binds to the present key, telling
+// OnChange when that changed the listing, and refreshes in the background when
+// the listing is due, at most one at a time. Nothing starts after Close.
+func (l *Lister) Touch(ctx context.Context) {
+	l.sync(ctx)
 	l.mu.Lock()
+	changed := l.rebound && l.o.OnChange != nil
+	l.rebound = false
 	due := l.tried.IsZero() || l.o.Now().Sub(l.tried) >= l.o.TTL
-	if l.closed || l.running || !due {
+	refresh := due && !l.running
+	if l.closed || (!refresh && !changed) {
 		l.mu.Unlock()
 		return
 	}
-	l.running = true
+	if refresh {
+		l.running = true
+	}
 	l.bg.Add(1)
 	l.mu.Unlock()
 	go func() {
 		defer l.bg.Done()
-		_, _ = l.Refresh(l.o.Owner)
-		l.mu.Lock()
-		l.running = false
-		l.mu.Unlock()
+		if changed {
+			cur, _ := l.Current(l.o.Owner)
+			l.o.OnChange(cur)
+		}
+		if refresh {
+			_, _ = l.Refresh(l.o.Owner)
+			l.mu.Lock()
+			l.running = false
+			l.mu.Unlock()
+		}
 	}()
 }
 
@@ -525,30 +584,31 @@ func (l *Lister) Close() {
 	l.bg.Wait()
 }
 
-func (l *Lister) read(ctx context.Context) (Listing, error) {
+// read returns the listing and the scope of the key it was read with.
+func (l *Lister) read(ctx context.Context) (Listing, string, error) {
 	mask := l.cfg.Secrets.MaskString
 	key, _, err := l.cfg.Secrets.Resolve(ctx, l.cfg.Key)
 	if err != nil {
-		return Listing{}, transport.Fail(vocab.CodeMissingCredential, "deepseek: listing: %s", mask(err.Error()))
+		return Listing{}, "", transport.Fail(vocab.CodeMissingCredential, "deepseek: listing: %s", mask(err.Error()))
 	}
 	h := Headers(key)
 	h.Del("content-type")
 	h.Set("accept", "application/json")
 	resp, err := l.cfg.Transport.Post(ctx, transport.Request{Method: http.MethodGet, URL: ListingURL(l.cfg.BaseURL), Header: h, Classify: Classify(mask)})
 	if err != nil {
-		return Listing{}, masked(err, mask)
+		return Listing{}, "", masked(err, mask)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxListingBytes+1))
 	if err != nil {
-		return Listing{}, masked(err, mask)
+		return Listing{}, "", masked(err, mask)
 	}
 	if len(body) > maxListingBytes {
-		return Listing{}, transport.Fail(vocab.CodeMalformedResponse, "deepseek: the model listing is over %d bytes", maxListingBytes)
+		return Listing{}, "", transport.Fail(vocab.CodeMalformedResponse, "deepseek: the model listing is over %d bytes", maxListingBytes)
 	}
-	return ParseListing(body, l.o.Compat)
+	got, err := ParseListing(body, l.o.Compat)
+	return got, l.scopeOf(key), err
 }
-
 func sameModels(a, b Listing) bool {
 	return reflect.DeepEqual(a.Models, b.Models)
 }

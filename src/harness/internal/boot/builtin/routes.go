@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
@@ -218,6 +222,9 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
 	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent}
+	if store, ok := attachments.Key.Lookup(ctx); ok && store != nil {
+		base.Images = storedImages(store)
+	}
 	lister, reg, err := deepSeekLister(ctx, cfg, &base)
 	if err != nil {
 		permit.Release()
@@ -286,6 +293,28 @@ func deepSeekLister(ctx *cordis.Context, cfg DeepSeekConfig, base *deepseek.Conf
 	}
 	base.Lister = lister
 	return lister, reg, nil
+}
+
+// storedImages reads an image block's bytes from the attachment store, which
+// verifies them against their digest; one image is read up to the request's
+// default image bound.
+func storedImages(store *attachments.Store) func(context.Context, vocab.Image) ([]byte, error) {
+	return func(ctx context.Context, img vocab.Image) ([]byte, error) {
+		ref, ok := attachments.ParseRef(img.Ref)
+		if !ok {
+			return nil, fmt.Errorf("%q is not an attachment reference", img.Ref)
+		}
+		r, err := store.Open(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		defer r.Close()
+		b, err := io.ReadAll(io.LimitReader(r, anthropic.DefaultMaxImageBytes+1))
+		if err == nil && len(b) > anthropic.DefaultMaxImageBytes {
+			err = fmt.Errorf("the image is over %d bytes", anthropic.DefaultMaxImageBytes)
+		}
+		return b, err
+	}
 }
 
 // deepSeekItem is the llm.deepseek catalogue item.

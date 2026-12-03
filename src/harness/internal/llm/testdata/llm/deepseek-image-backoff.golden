@@ -1,0 +1,89 @@
+{
+  "refused": "llm/unsupported-content",
+  "frames": [
+    {
+      "method": "GET",
+      "path": "/models",
+      "keyed": true,
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/anthropic/v1/messages",
+      "keyed": true,
+      "status": 429,
+      "retryAfter": "2",
+      "body": {
+        "model": "deepseek-v4",
+        "max_tokens": 8192,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "what is this?"
+              },
+              {
+                "type": "image",
+                "source": {
+                  "type": "base64",
+                  "media_type": "image/png",
+                  "data": "iVBORw0KGgpmYWtl"
+                }
+              },
+              {
+                "type": "text",
+                "text": "summarise"
+              }
+            ]
+          }
+        ],
+        "stream": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/anthropic/v1/messages",
+      "keyed": true,
+      "status": 200,
+      "body": {
+        "model": "deepseek-v4",
+        "max_tokens": 8192,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "what is this?"
+              },
+              {
+                "type": "image",
+                "source": {
+                  "type": "base64",
+                  "media_type": "image/png",
+                  "data": "iVBORw0KGgpmYWtl"
+                }
+              },
+              {
+                "type": "text",
+                "text": "summarise"
+              }
+            ]
+          }
+        ],
+        "stream": true
+      }
+    }
+  ],
+  "waits": [
+    2000000000
+  ],
+  "settled": [
+    "assistant/attempt",
+    "assistant/attempt",
+    "assistant/message"
+  ],
+  "finished": "assistant"
+}

@@ -94,6 +94,35 @@ func TestEncodeRefuses(t *testing.T) {
 	}
 }
 
+// With an image source, images and tool-result images go inline; the encoded
+// image bytes are bounded across the whole request.
+func TestEncodeImagesInline(t *testing.T) {
+	src := surface{msgs: []vocab.Message{
+		msg(t, "u", vocab.RoleUser, vocab.ImageBlock("image/png", "blob:1")),
+		msg(t, "a", vocab.RoleAssistant, vocab.ToolUseBlock("c1", "look", json.RawMessage(`{}`))),
+		msg(t, "t", vocab.RoleTool, vocab.ToolResultBlock("c1", false, vocab.Part{Image: &vocab.Image{MediaType: "image/jpeg", Ref: "blob:2"}})),
+	}}
+	cfg := vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 1}}
+	images := func(img vocab.Image) ([]byte, error) { return []byte(img.Ref), nil }
+	got, err := EncodeWith(src, "m", cfg, Options{Images: images})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YmxvYjox"}}`,
+		`"content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"YmxvYjoy"}}]`,
+	} {
+		if !strings.Contains(string(got.Body), want) {
+			t.Fatalf("%s not in %s", want, got.Body)
+		}
+	}
+	_, err = EncodeWith(src, "m", cfg, Options{Images: images, MaxImageBytes: 12})
+	var f *vocab.Failure
+	if !errors.As(err, &f) || f.Code != vocab.CodeInvalidRequest {
+		t.Fatalf("over the image bound: %v", err)
+	}
+}
+
 // A tool call assembles from its argument deltas and finishes tool_calls; a call
 // whose arguments are not an object is malformed.
 func TestDecodeToolCall(t *testing.T) {
