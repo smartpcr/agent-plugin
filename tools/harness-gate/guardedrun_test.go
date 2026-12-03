@@ -580,6 +580,79 @@ func TestGuardedBatch279PreflightAndACL(t *testing.T) {
 	}
 }
 
+// Batch 28.3 starts no scenario when the ssh alias is unset or the account does
+// not answer (fail (preflight: ssh-scratch-account)), and its scenarios gate fails
+// when the scratch account's home after the run differs from before.
+func TestGuardedBatch283PreflightAndRemoteListing(t *testing.T) {
+	b := guarded.Batches["28.3"]
+	refuse := func(context.Context, string, string) (string, error) {
+		return "", errors.New("Host key verification failed.")
+	}
+	answer := func(_ context.Context, alias, remote string) (string, error) {
+		if alias != "e3" || remote != "true" {
+			t.Errorf("preflight ran %q on %q", remote, alias)
+		}
+		return "", nil
+	}
+	for _, tc := range []struct {
+		name, alias string
+		ssh         func(context.Context, string, string) (string, error)
+		want        string
+	}{
+		{"unset", "", answer, "DSH_SSH_HOST_ALIAS is unset"},
+		{"option", "-oProxyCommand=x", answer, "starts with"},
+		{"unreachable", "e3", refuse, "Host key verification failed"},
+		{"ready", "e3", answer, ""},
+	} {
+		g := &guardedRun{batch: &b, ssh: tc.ssh}
+		lookup := func(n string) (string, bool) { return tc.alias, n == b.SSHHostInput }
+		err := errors.Join(g.batchPreflight(context.Background(), lookup, io.Discard)...)
+		if tc.want == "" {
+			if err != nil || g.sshHost != "e3" {
+				t.Errorf("%s: %v, host %q", tc.name, err, g.sshHost)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "fail (preflight: ssh-scratch-account)") || g.sshHost != "" {
+			t.Errorf("%s: %v; want an ssh-scratch-account preflight failure naming %q", tc.name, err, tc.want)
+		}
+	}
+
+	root := t.TempDir()
+	c := &Config{Root: root, Modules: []string{filepath.Join(root, "src", "harness")}, Go: "go"}
+	fs5 := acceptance.Scenario{ID: "DH-E-FS-5", Test: "TestRemoteFileTools", File: "src/harness/internal/testkit/scenarios/ssh_scenario_test.go"}
+	for _, leak := range []bool{true, false} {
+		calls := 0
+		g := &guardedRun{stage: "DH-S-28", lane: guarded.WSL, batch: &b, commit: "abcdef0", scratch: t.TempDir(), sshHost: "e3",
+			plan: acceptance.Plan{Scenarios: []acceptance.Scenario{fs5}},
+			ssh: func(_ context.Context, _, remote string) (string, error) {
+				if remote != guarded.ScratchListing {
+					t.Errorf("listing ran %q", remote)
+				}
+				calls++
+				l := "./.dsh\n./.dsh/bin\n"
+				if leak && calls == 2 {
+					l += "./.dsh/run/lost-1\n"
+				}
+				return l, nil
+			},
+			goTest: func(context.Context, *Config, string, []string, []string, io.Writer) (string, error) {
+				return "--- PASS: TestRemoteFileTools (1.00s)\nPASS\n", nil
+			}}
+		var w bytes.Buffer
+		err := g.scenarios(context.Background(), c, &w)
+		if calls != 2 {
+			t.Errorf("leak %v: listed %d times; want before and after", leak, calls)
+		}
+		if leak && (err == nil || !strings.Contains(err.Error(), "./.dsh/run/lost-1") || !strings.Contains(w.String(), "remote after: ssh e3:~: ./.dsh/run/lost-1")) {
+			t.Errorf("a file left behind: %v\n%s", err, w.String())
+		}
+		if !leak && (err != nil || !strings.Contains(w.String(), "equals the listing before")) {
+			t.Errorf("unchanged listings: %v\n%s", err, w.String())
+		}
+	}
+}
+
 // The entry gate of a harness:DSH-M4 batch is the stage's impl.md entry line with
 // the step: 27.8 refuses naming DH-S-21 and DH-S-24 besides DH-S-26 and DH-S-13
 // over a tree where none is built, 27.9 names only the stage's own, and both are

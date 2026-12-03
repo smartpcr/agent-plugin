@@ -118,6 +118,11 @@ func resolve(p string, noFollowFinal bool) (string, error) {
 // fs.FenceCanon.
 func canon(p string) (string, error) { return resolve(filepath.Clean(p), false) }
 
+// Canon is the canonical path of the absolute p as every mutation resolves it
+// (each link followed); a caller pinning a write root once (Options.FixedRoots)
+// resolves it with Canon, so the root and the targets below it compare alike.
+func Canon(p string) (string, error) { return canon(p) }
+
 // key is the TargetKey of a canonical path: case-folded where the filesystem
 // folds case.
 func key(p string) fs.TargetKey {

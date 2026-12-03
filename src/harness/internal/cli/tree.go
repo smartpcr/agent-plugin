@@ -136,6 +136,7 @@ func newTree() *tree {
 				access: adminWrite,
 			}},
 		},
+		sshCommand(),
 		toolCommand(),
 		{
 			spec: cmdline.Spec{Name: "dsh config", Summary: "Preview and check the composed configuration"},

@@ -68,6 +68,12 @@ require (
 	// (DH-D-UTIL-1): chosen by docs/harness/libs/zod.md DH-ADR-SCHEMA-1; MIT, no
 	// non-test dependencies (RM-10).
 	github.com/google/jsonschema-go v0.4.3
+	// Stream multiplexer of the SSH world over the operator's OpenSSH client's standard
+	// streams, internal/world/ssh only (DH-ADR-SANDBOX-7, archtest): the owner's answer to
+	// the impl.md sec. 9.1 default (M4-C-10), smux the alternative; the transport is the
+	// operator's ssh, not x/crypto/ssh. MPL-2.0, linked unmodified; no requirements
+	// (RM-10), no cgo.
+	github.com/hashicorp/yamux v0.1.2
 	// Opt-in response gzip of host.listen, internal/host/listen (DH-D-HOST-1): chosen by
 	// docs/harness/libs/compression.md DH-ADR-COMPRESSION-1 (package gzhttp, zstd
 	// disabled); BSD-3-Clause and Apache-2.0, no requirements (RM-10), no cgo.

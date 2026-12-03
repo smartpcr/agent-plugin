@@ -258,6 +258,16 @@ var codes = map[herr.Reason]int{
 	"sandbox/preparation-failed":       Failed,
 	"sandbox/unavailable":              Unavailable,
 
+	"ssh/bad-config":         Config,
+	"ssh/closed":             Cancelled,
+	"ssh/connect-failed":     Unavailable,
+	"ssh/connection-lost":    Unavailable,
+	"ssh/helper-mismatch":    Denied,
+	"ssh/outcome-unknown":    Cancelled,
+	"ssh/protocol":           Failed,
+	"ssh/unavailable":        Unavailable,
+	"ssh/unsupported-remote": Unavailable,
+
 	"shellexec/bad-config":    Config,
 	"shellexec/bad-limits":    Config,
 	"shellexec/bad-request":   Invalid,
