@@ -1007,12 +1007,11 @@ func (s *phmState) afterListingNoCopy() error {
 
 // TestPHMBoot3Lane is the DH-E-BOOT-3 runner on the Linux lane when a Windows
 // host drives it inside WSL (phmBoot3InWSL sets its environment). Run any other
-// way it has no binaries and nothing to do.
+// way it has no binaries and is skipped, so it never counts as a pass.
 func TestPHMBoot3Lane(t *testing.T) {
 	dsh, stub := os.Getenv(phmBoot3DshEnv), os.Getenv(phmBoot3StubEnv)
 	if dsh == "" || stub == "" {
-		t.Logf("%s and %s are unset: the DH-E-BOOT-3 lane runner runs only when the plugin guarded batch scenario drives it", phmBoot3DshEnv, phmBoot3StubEnv)
-		return
+		t.Skipf("%s and %s are unset: the DH-E-BOOT-3 lane runner runs only when the plugin guarded batch scenario drives it", phmBoot3DshEnv, phmBoot3StubEnv)
 	}
 	res, err := phmBoot3(t, dsh, stub)
 	raw, _ := json.Marshal(res)
