@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +26,7 @@ type node struct {
 	src  string // the file read for its bytes (a link's target)
 	dir  bool
 	size int64
-	exec bool
+	exec bool // the source's exec bit; never copied (see execPath)
 }
 
 type tree struct {
@@ -182,6 +184,12 @@ func CodeDir(codeRoot, digest string) string {
 // operator approved; otherwise, or when any step fails, the staging directory is
 // removed and nothing remains. An approved copy already in place is verified and
 // reused. src itself is never modified.
+//
+// The digest covers names, sizes and bytes but not file modes, so the copy never
+// takes its modes from src: every file is written 0o644 and only the file named by
+// the approved manifest's run.command (when it is a ./ path) is made 0o755. The
+// command is read from the staged copy after its digest matched, so the mode
+// follows from approved bytes alone.
 func Copy(src, codeRoot, want string) (string, error) {
 	if !strings.HasPrefix(want, DigestPrefix) || len(want) != len(DigestPrefix)+64 {
 		return "", plugin.Errorf(plugin.ReasonDigestMismatch, fmt.Sprintf("%q is not a digest", want))
@@ -206,6 +214,15 @@ func Copy(src, codeRoot, want string) (string, error) {
 		return "", err
 	}
 	if err := fill(staging, t); err != nil {
+		_ = os.RemoveAll(staging)
+		return "", err
+	}
+	staged, err := verifyDigest(staging, want)
+	if err != nil {
+		_ = os.RemoveAll(staging)
+		return "", err
+	}
+	if err := applyModes(staging, staged); err != nil {
 		_ = os.RemoveAll(staging)
 		return "", err
 	}
@@ -237,16 +254,12 @@ func fill(dst string, t *tree) error {
 }
 
 func copyFile(n node, target string) error {
-	mode := fs.FileMode(0o644)
-	if n.exec {
-		mode = 0o755
-	}
 	in, err := os.Open(n.src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
@@ -260,16 +273,97 @@ func copyFile(n node, target string) error {
 	return err
 }
 
-// Verify returns nil when the approved copy at dir still has digest want, and a
+// execPath returns the slash path, relative to dir, of the one file the copy
+// makes executable: the manifest's run.command when it names a file inside dir
+// ("./bin/hello" gives "bin/hello"), and "" otherwise (a bare program name runs
+// from PATH and nothing in the copy is executable). A missing or invalid
+// manifest names no command, so nothing is executable.
+func execPath(dir string) string {
+	raw, bad := readManifest(dir)
+	if bad != nil {
+		return ""
+	}
+	m, ps := Decode(raw)
+	if len(ps) > 0 {
+		return ""
+	}
+	c := m.Run.Command
+	if !strings.HasPrefix(c, "./") || !localCommand.MatchString(c) {
+		return ""
+	}
+	clean := path.Clean(c)
+	if clean == "." || strings.HasPrefix(clean, "../") || slices.Contains(strings.Split(c, "/"), "..") {
+		return ""
+	}
+	return clean
+}
+
+// applyModes sets the fixed mode policy on the copy at dir: 0o755 for execPath,
+// 0o644 for every other file of t.
+func applyModes(dir string, t *tree) error {
+	run := execPath(dir)
+	for _, n := range t.nodes {
+		if n.dir {
+			continue
+		}
+		mode := fs.FileMode(0o644)
+		if n.rel == run {
+			mode = 0o755
+		}
+		if err := os.Chmod(filepath.Join(dir, filepath.FromSlash(n.rel)), mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkModes reports a file of the copy whose exec bit departs from the fixed
+// mode policy. Windows has no exec bit, so there is nothing to check there.
+func checkModes(dir string, t *tree) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	run := execPath(dir)
+	for _, n := range t.nodes {
+		if n.dir {
+			continue
+		}
+		if want := n.rel == run; n.exec != want {
+			if want {
+				return fmt.Errorf("%s is the run command but is not executable", n.rel)
+			}
+			return fmt.Errorf("%s is executable but is not the run command", n.rel)
+		}
+	}
+	return nil
+}
+
+func verifyDigest(dir, want string) (*tree, error) {
+	t, ps := walk(dir, Host{}.withDefaults())
+	if len(ps) > 0 {
+		return nil, plugin.Errorf(plugin.ReasonDigestMismatch, dir+": "+Report{Dir: dir, Problems: ps}.Err().Error())
+	}
+	got, err := t.hash()
+	if err != nil {
+		return nil, plugin.Errorf(plugin.ReasonDigestMismatch, dir+": "+err.Error())
+	}
+	if got != want {
+		return nil, plugin.Errorf(plugin.ReasonDigestMismatch, fmt.Sprintf("%s has digest %s, not the approved %s", dir, got, want))
+	}
+	return t, nil
+}
+
+// Verify returns nil when the approved copy at dir still has digest want and its
+// file modes follow the fixed policy of Copy (only run.command executable), and a
 // plugin/digest-mismatch error otherwise (failed{stage: verify}). The copy is
 // left in place for the operator to examine.
 func Verify(dir, want string) error {
-	got, err := Digest(dir)
+	t, err := verifyDigest(dir, want)
 	if err != nil {
-		return plugin.Errorf(plugin.ReasonDigestMismatch, dir+": "+err.Error())
+		return err
 	}
-	if got != want {
-		return plugin.Errorf(plugin.ReasonDigestMismatch, fmt.Sprintf("%s has digest %s, not the approved %s", dir, got, want))
+	if err := checkModes(dir, t); err != nil {
+		return plugin.Errorf(plugin.ReasonDigestMismatch, dir+": "+err.Error())
 	}
 	return nil
 }
