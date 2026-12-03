@@ -61,6 +61,10 @@ func (e *Engine) toPDF(ctx context.Context, op, in, out string) error {
 	return e.run(ctx, op, in, out, "pdf:"+pdfFilters[fam])
 }
 
+// minSheetSelect is the first LibreOffice whose CSV filter reads the 12th
+// token, the sheet to export.
+var minSheetSelect = version.MustParse("7.2.0")
+
 // Convert converts in to format f at out; sheet, for CSV only, is the 1-based
 // position of the worksheet to export.
 func (e *Engine) Convert(ctx context.Context, in, out string, f office.Format, sheet string) error {
@@ -85,6 +89,14 @@ func (e *Engine) Convert(ctx context.Context, in, out string, f office.Format, s
 				return herr.Newf(office.ReasonInvalidRequest, "sheet %q is not a worksheet position", sheet)
 			}
 			n = v
+		}
+		// Before 7.2 the 12th token is ignored and the first sheet is always
+		// exported, so another sheet would silently come back as the wrong data.
+		if n != 1 {
+			if v, err := version.Parse(e.Current(ctx).Engine.Version); err == nil && !version.AtLeast(v, minSheetSelect) {
+				return office.Unavailable("convert", filepath.Base(in), office.Status{State: office.StateTooOld,
+					Reason: fmt.Sprintf("%s is older than %s, the first release that exports a chosen sheet as CSV", v, minSheetSelect)})
+			}
 		}
 		// Comma, double quote, UTF-8, first line 1, no column types, then the
 		// sheet selector.
