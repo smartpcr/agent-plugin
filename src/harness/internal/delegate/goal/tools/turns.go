@@ -16,20 +16,21 @@ type Turn struct {
 	Round *goal.Round
 }
 
-// Turns follows the inboxes of the agents it watches: a claim of a next-turn
-// message opens a turn, a goal message makes it a round and a user message
-// claimed into it makes it human. An agent it does not watch, or a turn
-// opened before it watched, is neither; a turn a schedule opened is neither.
+// Turns follows the inboxes of the agents it watches by their claims: a
+// claim from next-turn opens a turn (a goal message makes it a round), and a
+// user message claimed into it, at the turn or at a step, makes it human. The
+// list is the claim's own, so a parked steer Rouse moved to next-turn opens a
+// new, non-human turn. An agent it does not watch, or a turn opened before it
+// watched, is neither; a turn a schedule opened is neither.
 type Turns struct {
 	mu    sync.Mutex
-	lists map[string]agent.List
 	open  map[agent.Ref]Turn
 	stops map[agent.Ref]func()
 }
 
 // NewTurns is an empty tracker.
 func NewTurns() *Turns {
-	return &Turns{lists: map[string]agent.List{}, open: map[agent.Ref]Turn{}, stops: map[agent.Ref]func(){}}
+	return &Turns{open: map[agent.Ref]Turn{}, stops: map[agent.Ref]func(){}}
 }
 
 // Of is ref's open turn as far as t has seen.
@@ -41,19 +42,9 @@ func (t *Turns) Of(ref agent.Ref) Turn {
 
 // Watch follows in, ref's inbox, until Unwatch.
 func (t *Turns) Watch(ref agent.Ref, in *agent.Inbox) {
-	stopSend := in.OnSend(func(l agent.List, m agent.InboxMessage) {
-		t.mu.Lock()
-		t.lists[m.ID] = l
-		t.mu.Unlock()
-	})
-	stopClaim := in.OnClaim(func(ms []agent.InboxMessage) { t.claimed(ref, ms) })
+	stop := in.OnClaimFrom(func(l agent.List, ms []agent.InboxMessage) { t.claimed(ref, l, ms) })
 	t.mu.Lock()
-	for _, l := range []agent.List{agent.ListNextTurn, agent.ListNextStep} {
-		for _, m := range in.Pending(l) {
-			t.lists[m.ID] = l
-		}
-	}
-	t.stops[ref] = func() { stopSend(); stopClaim() }
+	t.stops[ref] = stop
 	t.mu.Unlock()
 }
 
@@ -69,14 +60,12 @@ func (t *Turns) Unwatch(ref agent.Ref) {
 	}
 }
 
-func (t *Turns) claimed(ref agent.Ref, ms []agent.InboxMessage) {
+func (t *Turns) claimed(ref agent.Ref, l agent.List, ms []agent.InboxMessage) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, m := range ms {
-		l, known := t.lists[m.ID]
-		delete(t.lists, m.ID)
-		cur := t.open[ref]
-		if !known || l == agent.ListNextTurn {
+	cur := t.open[ref]
+	for i, m := range ms {
+		if l == agent.ListNextTurn && i == 0 {
 			cur = Turn{}
 			if m.Source == goal.SourceGoal {
 				if r, ok := goal.ParseRound(m.By); ok {
@@ -87,6 +76,6 @@ func (t *Turns) claimed(ref agent.Ref, ms []agent.InboxMessage) {
 		if authority.HumanTurn(m.Source) {
 			cur.Human = true
 		}
-		t.open[ref] = cur
 	}
+	t.open[ref] = cur
 }

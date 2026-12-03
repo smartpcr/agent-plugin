@@ -143,6 +143,17 @@ type State struct {
 	Rounds  int     `json:"rounds,omitempty"`
 	Streak  int     `json:"streak,omitempty"`
 	Corrupt string  `json:"corrupt,omitempty"`
+	// InRound is set while the open turn is a round of the current goal.
+	InRound bool `json:"inRound,omitempty"`
+	// End is how the latest round's turn ended, EndedRound that round's
+	// number; nil before a round has ended.
+	End        *event.Reason `json:"end,omitempty"`
+	EndedRound int           `json:"endedRound,omitempty"`
+	// BudgetRun is the consecutive rounds that ended on the turn budget
+	// since the last human message.
+	BudgetRun int `json:"budgetRun,omitempty"`
+	// Tokens is what the current goal's rounds have spent (input + output).
+	Tokens int64 `json:"tokens,omitempty"`
 }
 
 func corrupt(format string, args ...any) State {
@@ -190,7 +201,7 @@ func (s State) apply(c Change) State {
 		if c.Phase != PhaseActive {
 			return corrupt("new goal %s starts %s", c.ID, c.Phase)
 		}
-		s.Rounds, s.Streak = 0, 0
+		s.Rounds, s.Streak, s.InRound, s.End, s.EndedRound, s.BudgetRun, s.Tokens = 0, 0, false, nil, 0, 0, 0
 	}
 	last := c
 	s.Last = &last
@@ -255,7 +266,7 @@ func (s State) admit(m vocab.Message) State {
 	}
 	switch src.Kind {
 	case agent.SourceUser:
-		s.Streak = 0
+		s.Streak, s.BudgetRun = 0, 0
 		return s
 	case SourceGoal:
 	default:
@@ -274,27 +285,66 @@ func (s State) admit(m vocab.Message) State {
 	}
 	s.Rounds++
 	s.Streak++
+	s.InRound = true
+	return s
+}
+
+// ended records how the open round's turn ended.
+func (s State) ended(r event.Reason) State {
+	if !s.InRound {
+		return s
+	}
+	s.InRound = false
+	end := r
+	s.End, s.EndedRound = &end, s.Rounds
+	if r.Kind == event.ReasonBudget {
+		s.BudgetRun++
+	} else {
+		s.BudgetRun = 0
+	}
 	return s
 }
 
 // Fold is the goal fold: strict, stored, rebuilt from the log. Once corrupt
-// it stays corrupt.
+// it stays corrupt. Besides the goal it derives the round facts the round
+// driver budgets on: how each round's turn ended and what it spent.
 func Fold() views.Definition[State] {
 	return views.Definition[State]{
-		Key: FoldKey, Version: 1, Stored: true,
-		Types: []string{changeType.Name(), event.UserMessage.Name()},
-		Init:  func(session.Header) State { return State{} },
+		Key: FoldKey, Version: 2, Stored: true,
+		Types: []string{changeType.Name(), event.UserMessage.Name(), event.TurnEndType.Name(),
+			event.AssistantMessage.Name()},
+		Init: func(session.Header) State { return State{} },
 		Apply: func(s State, ev event.Event) (State, bool) {
 			if s.Corrupt != "" {
 				return s, false
 			}
-			if ev.Type() == event.UserMessage.Name() {
+			switch ev.Type() {
+			case event.UserMessage.Name():
 				p, err := event.UserMessage.As(ev)
 				if err != nil {
 					return s, false
 				}
 				n := s.admit(p.Message)
-				return n, n.Rounds != s.Rounds || n.Streak != s.Streak || n.Corrupt != ""
+				return n, n.Rounds != s.Rounds || n.Streak != s.Streak || n.Corrupt != "" || n.BudgetRun != s.BudgetRun
+			case event.TurnEndType.Name():
+				if !s.InRound {
+					return s, false
+				}
+				p, err := event.TurnEndType.As(ev)
+				if err != nil {
+					return s, false
+				}
+				return s.ended(p.Reason), true
+			case event.AssistantMessage.Name():
+				if !s.InRound {
+					return s, false
+				}
+				p, err := event.AssistantMessage.As(ev)
+				if err != nil || p.Usage == nil {
+					return s, false
+				}
+				s.Tokens += int64(p.Usage.Input + p.Usage.Output)
+				return s, true
 			}
 			c, err := changeType.As(ev)
 			if err == nil {

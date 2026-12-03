@@ -222,3 +222,80 @@ func TestGoalToolDeclarations(t *testing.T) {
 		}
 	}
 }
+
+func inbox(t *testing.T, s session.Session) *agent.Inbox {
+	t.Helper()
+	in, err := agent.OpenInbox(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func send(t *testing.T, in *agent.Inbox, l agent.List, m agent.InboxMessage) {
+	t.Helper()
+	if _, err := in.Send(context.Background(), l, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func claimTurn(t *testing.T, in *agent.Inbox, turn int) {
+	t.Helper()
+	if _, ok, err := in.ClaimTurn(context.Background(), turn); err != nil || !ok {
+		t.Fatalf("claim turn %d = %v, %v", turn, ok, err)
+	}
+}
+
+// TestGoalTurnsFollowRealInboxes: over real inboxes, a parked non-human steer
+// that Rouse moves to next-turn opens a new turn that is not human, so
+// create_goal is refused there; and two watched inboxes holding the same
+// message id keep their own turns.
+//
+//dsh:test DH-T-JOBS-22
+func TestGoalTurnsFollowRealInboxes(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	sa, a := r.session(t)
+	sb, b := r.session(t)
+	ina, inb := inbox(t, sa), inbox(t, sb)
+	r.turns.Watch(a, ina)
+	r.turns.Watch(b, inb)
+	t.Cleanup(func() { r.turns.Unwatch(a); r.turns.Unwatch(b) })
+
+	send(t, ina, agent.ListNextTurn, agent.InboxMessage{ID: "dup", Source: agent.SourceUser, By: "user", Text: "hi"})
+	send(t, inb, agent.ListNextTurn, agent.InboxMessage{ID: "dup", Source: "schedule", By: "schedule:sch_1", Text: "tick"})
+	claimTurn(t, inb, 1)
+	claimTurn(t, ina, 1)
+	if !r.turns.Of(a).Human || r.turns.Of(b).Human {
+		t.Fatalf("same id in two inboxes: a=%+v b=%+v", r.turns.Of(a), r.turns.Of(b))
+	}
+
+	// A non-human steer parked on next-step, roused into next-turn after the
+	// human turn ended, opens a turn of its own.
+	end, err := event.TurnEndType.Draft(event.TurnEnd{Turn: 1, Reason: event.Reason{Kind: "completed"}})
+	if err == nil {
+		_, err = sa.Append(ctx, end)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(t, ina, agent.ListNextStep, agent.InboxMessage{ID: "steer", Source: "schedule", By: "schedule:sch_1", Text: "later"})
+	if n, err := ina.Rouse(ctx); err != nil || n != 1 {
+		t.Fatalf("rouse = %d, %v", n, err)
+	}
+	claimTurn(t, ina, 2)
+	if r.turns.Of(a).Human {
+		t.Fatalf("a roused steer kept the human turn: %+v", r.turns.Of(a))
+	}
+	_, err = r.set.Create(ctx, goaltools.CreateIn{Objective: "x"}, tools.Run{Agent: a})
+	wantCode(t, "create in a roused steer's turn", err, goal.CodeForbidden)
+
+	// A human steer claimed at a step makes the open turn human.
+	send(t, ina, agent.ListNextStep, agent.InboxMessage{ID: "h2", Source: agent.SourceUser, By: "user", Text: "go"})
+	if _, err := ina.ClaimStep(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if !r.turns.Of(a).Human {
+		t.Fatalf("a human steer did not make the turn human: %+v", r.turns.Of(a))
+	}
+}

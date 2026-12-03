@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -137,6 +138,16 @@ type View struct {
 	// Streak is the consecutive rounds since the last human message.
 	Streak int  `json:"consecutiveRounds"`
 	Armed  bool `json:"armed"`
+	// Tokens is what the goal's rounds have spent.
+	Tokens int64 `json:"tokensUsed,omitempty"`
+	// BudgetRun is the consecutive rounds that ended on the turn budget.
+	BudgetRun int `json:"budgetRounds,omitempty"`
+	// End is how round EndedRound, the latest to end, ended; nil before one
+	// has.
+	End        *event.Reason `json:"lastRoundEnd,omitempty"`
+	EndedRound int           `json:"lastRound,omitempty"`
+	// InRound is set while a round's turn is open.
+	InRound bool `json:"inRound,omitempty"`
 }
 
 // Ref is v's {id, revision}.
@@ -291,7 +302,8 @@ func (s *Service) view(ref agent.Ref, st State) View {
 	g := st.Goal
 	return View{ID: g.ID, Revision: g.Revision, Objective: g.Objective, Phase: g.Phase, Blocked: g.Blocked,
 		MaxRounds: g.MaxRounds, MaxTokens: g.MaxTokens, MaxDurationMs: g.MaxDurationMs,
-		Rounds: st.Rounds, Streak: st.Streak, Armed: s.armed[ref]}
+		Rounds: st.Rounds, Streak: st.Streak, Armed: s.armed[ref], Tokens: st.Tokens, BudgetRun: st.BudgetRun,
+		End: st.End, EndedRound: st.EndedRound, InRound: st.InRound}
 }
 
 // Get is ref's current goal; ok is false when there is none.
