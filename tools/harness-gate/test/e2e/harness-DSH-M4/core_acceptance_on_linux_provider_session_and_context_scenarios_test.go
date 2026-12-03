@@ -76,9 +76,45 @@ func main() {
 
 // psForward are the tester's shell variables a lane run reads; on the wsl lane
 // they are forwarded into the distribution through WSLENV, never on a command line.
+// Every set DSH_SCENARIO_* variable is forwarded as well (see psForwardNames).
 var psForward = []string{
 	acceptance.OwnerKeyEnv, acceptance.OwnerAccountEnv, "DSH_TLS_PROXY_URL", "DSH_EXTRA_CA_CERTS/p", "DSH_BROWSER",
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
+}
+
+// psScenarioPrefix names the scenario inputs every authored row reads
+// (DSH_SCENARIO_LLM2_ROUTES, DSH_SCENARIO_CONTEXT1_LAYER, ...).
+const psScenarioPrefix = "DSH_SCENARIO_"
+
+var psWinAbsPath = regexp.MustCompile(`^[A-Za-z]:[\\/]|^\\\\`)
+
+// psForwardNames is the WSLENV list for env: each set psForward variable and
+// every set DSH_SCENARIO_* variable, so scenario inputs exported in the
+// tester's Windows shell reach the lane run and its preflight. A scenario value
+// that is an absolute Windows path is forwarded with /p so the distribution
+// sees its /mnt form; relative values pass through unchanged.
+func psForwardNames(env []string) []string {
+	var fwd []string
+	for _, n := range psForward {
+		name, _, _ := strings.Cut(n, "/")
+		if v, ok := psLookup(env, name); ok && v != "" {
+			fwd = append(fwd, n)
+		}
+	}
+	seen := map[string]bool{}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || v == "" || !strings.HasPrefix(strings.ToUpper(k), psScenarioPrefix) || seen[strings.ToUpper(k)] {
+			continue
+		}
+		seen[strings.ToUpper(k)] = true
+		if v, _ := psLookup(env, k); psWinAbsPath.MatchString(v) {
+			fwd = append(fwd, k+"/p")
+		} else {
+			fwd = append(fwd, k)
+		}
+	}
+	return fwd
 }
 
 type psBinaries struct {
@@ -293,13 +329,7 @@ func psLaneExec(lane, bin string, args []string, limit time.Duration) (string, i
 			"GIT_DIR="+psWSLPath(gitDir), "GIT_WORK_TREE="+psWSLPath(repo), "GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=core.filemode", "GIT_CONFIG_VALUE_0=false",
 			"GIT_CONFIG_KEY_1=safe.directory", "GIT_CONFIG_VALUE_1=*")
-		var fwd []string
-		for _, n := range psForward {
-			name, _, _ := strings.Cut(n, "/")
-			if v, ok := psLookup(env, name); ok && v != "" {
-				fwd = append(fwd, n)
-			}
-		}
+		fwd := psForwardNames(env)
 		if w := os.Getenv("WSLENV"); w != "" {
 			fwd = append([]string{w}, fwd...)
 		}
