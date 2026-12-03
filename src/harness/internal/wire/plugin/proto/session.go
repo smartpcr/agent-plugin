@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,8 +55,10 @@ type Session struct {
 	serving     atomic.Int64 // tools/call requests in flight: the call context
 	denials     atomic.Int64
 	version     int
-	tools       []Tool
-	skills      []Skill
+
+	lmu    sync.Mutex // guards the listings, which Relist replaces
+	tools  []Tool
+	skills []Skill
 }
 
 // Start speaks to a plugin on r and w and returns once it is ready: initialize
@@ -126,19 +129,48 @@ func (s *Session) handshake(ctx context.Context) error {
 	if err := s.conn.Notify(plugin.MethodInitialized, Empty{}); err != nil {
 		return err
 	}
-	if s.gate.Granted(plugin.CapToolsOffer) {
+	if err := s.Relist(ctx, plugin.MethodToolsChanged); err != nil {
+		return err
+	}
+	return s.Relist(ctx, plugin.MethodSkillsChanged)
+}
+
+// Relist pulls the listing a change notification names again (tools/changed:
+// tools/list; skills/changed: skills/list) and replaces the held one whole. A
+// listing whose capability is not granted stays empty; a failed pull keeps the
+// last one.
+func (s *Session) Relist(ctx context.Context, changed string) error {
+	switch changed {
+	case plugin.MethodToolsChanged:
+		if !s.gate.Granted(plugin.CapToolsOffer) {
+			return nil
+		}
+		var got []Tool
 		if err := pages(ctx, s, plugin.MethodToolsList, func(r ToolsListResult) string {
-			s.tools = append(s.tools, r.Tools...)
+			got = append(got, r.Tools...)
 			return r.NextCursor
 		}); err != nil {
 			return err
 		}
-	}
-	if s.gate.Granted(plugin.CapSkillsProvide) {
-		return pages(ctx, s, plugin.MethodSkillsList, func(r SkillsListResult) string {
-			s.skills = append(s.skills, r.Skills...)
+		s.lmu.Lock()
+		s.tools = got
+		s.lmu.Unlock()
+	case plugin.MethodSkillsChanged:
+		if !s.gate.Granted(plugin.CapSkillsProvide) {
+			return nil
+		}
+		var got []Skill
+		if err := pages(ctx, s, plugin.MethodSkillsList, func(r SkillsListResult) string {
+			got = append(got, r.Skills...)
 			return r.NextCursor
-		})
+		}); err != nil {
+			return err
+		}
+		s.lmu.Lock()
+		s.skills = got
+		s.lmu.Unlock()
+	default:
+		return plugin.Errorf(plugin.ReasonUnknownMethod, changed+" names no listing")
 	}
 	return nil
 }
@@ -278,9 +310,19 @@ func (s *Session) outbound(method string, notification bool) error {
 // Version is the negotiated protocol version.
 func (s *Session) Version() int { return s.version }
 
-// Tools and Skills are the first listings, pulled during Start.
-func (s *Session) Tools() []Tool   { return s.tools }
-func (s *Session) Skills() []Skill { return s.skills }
+// Tools and Skills are the current listings, each a copy: pulled during Start
+// and again by Relist.
+func (s *Session) Tools() []Tool {
+	s.lmu.Lock()
+	defer s.lmu.Unlock()
+	return slices.Clone(s.tools)
+}
+
+func (s *Session) Skills() []Skill {
+	s.lmu.Lock()
+	defer s.lmu.Unlock()
+	return slices.Clone(s.skills)
+}
 
 // Denials counts plugin messages the handshake order or the gate refused.
 func (s *Session) Denials() int64 { return s.denials.Load() }

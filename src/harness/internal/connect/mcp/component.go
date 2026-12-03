@@ -303,6 +303,10 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		b.Close()
 		return err
 	}
+	if _, err := fleet.Key.Provide(ctx, fleet.Service(service{f})); err != nil {
+		b.Close()
+		return err
+	}
 	ds := resources.Tools(f)
 	if len(names) > 0 {
 		ds = append(ds, discover.Tool())
@@ -355,6 +359,21 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	}
 	return admitHTTP(ctx, f, health, adm, remote)
 }, cordis.WithInject(tools.Key.Name()))
+
+// service is fleet.Service over the component's fleet: a tool-only plugin's
+// entry joins the configured servers, bridged and named like them.
+type service struct{ *fleet.Fleet }
+
+func (s service) ToolNames(name string) []string {
+	var out []string
+	for _, t := range s.Tools(name) {
+		if t.TaskRequired {
+			continue
+		}
+		out = append(out, ToolName(name, t.Name))
+	}
+	return out
+}
 
 // follow hands set the service under key whenever it is provided, and nil when
 // it is withdrawn.
@@ -462,5 +481,5 @@ func plan(ctx context.Context, scope *cordis.Context, s ServerConfig) (sandbox.L
 // Item is the mcp.fleet catalogue item.
 func Item() catalog.Item {
 	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config](),
-		Provides: []string{HealthKey.Name()}}
+		Provides: []string{HealthKey.Name(), fleet.Key.Name()}}
 }

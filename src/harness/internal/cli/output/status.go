@@ -102,6 +102,13 @@ var codes = map[herr.Reason]int{
 	"config/shadowed":     Busy,
 	"config/stale":        Busy,
 	"config/stopping":     Busy,
+	"config/protected":    Denied,
+
+	"plugins/invalid":   Invalid,
+	"plugins/not-found": Invalid,
+	"plugins/exists":    Busy,
+	"plugins/closed":    Unavailable,
+	"plugins/in-use":    Busy,
 
 	"egress/ca-unreadable":       Config,
 	"egress/not-permitted":       Denied,

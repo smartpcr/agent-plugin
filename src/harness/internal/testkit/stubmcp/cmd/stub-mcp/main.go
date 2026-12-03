@@ -4,6 +4,7 @@
 //	-tools N        add N extra tools (tool_000 ..)
 //	-crash-from N   exit (code 3) on the N-th tool call and every later one
 //	-count-file F   count tool calls in F, across restarts
+//	-tools-file F   add the tools named in F (one per line, F relative to the cwd)
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 )
@@ -20,7 +22,16 @@ func main() {
 	flag.IntVar(&o.Tools, "tools", 0, "extra tools to list")
 	flag.IntVar(&o.CrashFrom, "crash-from", 0, "tool call from which the process exits")
 	flag.StringVar(&o.CountFile, "count-file", "", "file counting tool calls across restarts")
+	flag.StringVar(&o.ToolsFile, "tools-file", "", "file naming more tools, one per line")
 	flag.Parse()
+	if o.ToolsFile != "" {
+		b, err := os.ReadFile(o.ToolsFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub-mcp:", err)
+			os.Exit(1)
+		}
+		o.Named = strings.Fields(string(b))
+	}
 	o.Crash = func() { os.Exit(3) }
 	if err := stubmcp.New(o).Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "stub-mcp:", err)

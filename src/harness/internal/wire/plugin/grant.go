@@ -30,6 +30,11 @@ type Entry struct {
 	// reference; only entries granted through credential.use may appear.
 	Credentials      map[string]string `json:"credentials,omitempty"`
 	AcceptUnenforced bool              `json:"acceptUnenforced,omitempty"`
+	// Generation counts the operator's restarts from a second process (dsh
+	// plugin restart): bumping it changes the entry's configuration, so the
+	// running host's reconciliation reloads the entry and the plugin starts
+	// afresh with a fresh restart budget. It grants nothing.
+	Generation int `json:"generation,omitempty"`
 }
 
 // Validate checks the record against the manifest and digest of the copy about to
@@ -53,7 +58,7 @@ func (e Entry) Validate(m *Manifest, digest string) error {
 	seen := map[string]bool{}
 	credentials := map[string]bool{}
 	for _, g := range e.Grants {
-		key := grantKey(g)
+		key := GrantKey(g)
 		if seen[key] {
 			fail(ReasonCapabilityDenied, "%s is granted twice", describe(g))
 			continue
@@ -64,7 +69,7 @@ func (e Entry) Validate(m *Manifest, digest string) error {
 			fail(ReasonCapabilityDenied, "%s is not a capability", g.Name)
 			continue
 		}
-		i := slices.IndexFunc(m.Capabilities, func(c Capability) bool { return grantKey(c) == key })
+		i := slices.IndexFunc(m.Capabilities, func(c Capability) bool { return GrantKey(c) == key })
 		if i < 0 {
 			fail(ReasonCapabilityDenied, "%s is granted but the manifest does not request it", describe(g))
 			continue
@@ -90,9 +95,9 @@ func (e Entry) Validate(m *Manifest, digest string) error {
 	return errors.Join(errs...)
 }
 
-// grantKey identifies one grant or request: credential.use may appear once per
+// GrantKey identifies one grant or request: credential.use may appear once per
 // credential, told apart by its name; every other capability appears once.
-func grantKey(c Capability) string {
+func GrantKey(c Capability) string {
 	if c.Name == CapCredentialUse && c.Parameters != nil {
 		return c.Name + "\x00" + c.Parameters.Name
 	}

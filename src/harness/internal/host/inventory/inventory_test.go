@@ -164,8 +164,8 @@ func TestInventoryLoadedLastReportsOnlyTheUnload(t *testing.T) {
 	}
 }
 
-// H-9: the plugin section reads "not available yet" in every language and lists
-// no row until EXT-4 (impl.md step 34.8).
+// H-9: in a tree without plugin.host the plugin section reads "not available
+// yet" in every language and lists no row.
 func TestPluginRowsAreHeldOpen(t *testing.T) {
 	inv := inventory.New(testkit.Tree(t))
 	if p := inv.Plugins(); p.Available || len(p.Rows) != 0 {

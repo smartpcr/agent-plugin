@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
@@ -62,6 +63,9 @@ func (s *State) startReload(ctx context.Context) {
 	if s.root != nil {
 		if _, err := settings.Key.Provide(s.root, settings.New(svc, cat)); err != nil {
 			s.note("dsh: settings form off: %v\n", err)
+		}
+		if _, err := plugins.LiveKey.Provide(s.root, plugins.Live{Config: svc, Required: def.Required}); err != nil {
+			s.note("dsh: plugin listing off: %v\n", err)
 		}
 	}
 	wctx, cancel := context.WithCancel(ctx)
