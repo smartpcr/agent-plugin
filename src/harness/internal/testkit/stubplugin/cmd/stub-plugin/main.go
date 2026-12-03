@@ -5,6 +5,7 @@
 //	-text-file F         offer the tool greet, answering with F's text
 //	-request M -params P after initialized, send request M with params P, then
 //	                     log "stub-plugin: M -> ok|<reason>"
+//	-exit-after D        after initialized, wait D and exit with code 3 (a crash)
 package main
 
 import (
@@ -14,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit"
@@ -28,6 +30,7 @@ func main() {
 	flag.StringVar(&textFile, "text-file", "", "file greet answers with")
 	flag.StringVar(&request, "request", "", "plugin-to-host request to send once initialized")
 	flag.StringVar(&params, "params", "{}", "that request's params (JSON)")
+	exitAfter := flag.Duration("exit-after", 0, "crash this long after initialized (0: never)")
 	flag.Parse()
 
 	p := kit.Plugin{Name: plugin.ID(name), Version: ver}
@@ -51,6 +54,19 @@ func main() {
 				}
 			}
 			_ = kit.Logf(c, "info", fmt.Sprintf("stub-plugin: %s -> %s", request, outcome))
+		}
+	}
+	if *exitAfter > 0 {
+		after := p.AfterInit
+		p.AfterInit = func(ctx context.Context, c *jsonrpc.Conn) {
+			if after != nil {
+				after(ctx, c)
+			}
+			go func() {
+				time.Sleep(*exitAfter)
+				fmt.Fprintln(os.Stderr, "stub-plugin: crashing as asked")
+				os.Exit(3)
+			}()
 		}
 	}
 	if err := p.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {

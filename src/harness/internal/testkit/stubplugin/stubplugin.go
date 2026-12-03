@@ -31,6 +31,9 @@ type Options struct {
 	// initialized arrives, with Params (JSON). It then logs one line,
 	// "stub-plugin: <method> -> <outcome>", the outcome being ok or the reason.
 	Request, Params string
+	// ExitAfter, when set, makes the stub crash (exit code 3) this long after
+	// initialized arrives.
+	ExitAfter time.Duration
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -41,6 +44,9 @@ func (o Options) Flags() []string {
 	}
 	if o.Request != "" {
 		f = append(f, "-request", o.Request, "-params", o.Params)
+	}
+	if o.ExitAfter > 0 {
+		f = append(f, "-exit-after", o.ExitAfter.String())
 	}
 	return f
 }
