@@ -29,9 +29,12 @@ const (
 
 // Stages a failed status names.
 const (
-	StageVerify  = "verify"  // the approved copy no longer matches its digest
-	StageStart   = "start"   // the process or its handshake failed to start
-	StageRestart = "restart" // the restart budget is spent
+	StageVerify = "verify" // the approved copy no longer matches its digest
+	StageStart  = "start"  // the process failed to start
+	// StageHandshake: the plugin answered initialize with a version or an
+	// identity the host refuses; only a handshake timeout is retried.
+	StageHandshake = "handshake"
+	StageRestart   = "restart" // the restart budget is spent
 )
 
 // Status is one state with its details: Attempt and Next for restarting, Stage

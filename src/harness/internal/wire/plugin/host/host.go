@@ -44,8 +44,20 @@ type Budget struct {
 // DefaultBudget is the specified restart budget (extensions.md §6.3).
 var DefaultBudget = Budget{MaxRestarts: 10, InitialDelay: 500 * time.Millisecond, MaxDelay: 30 * time.Second}
 
-// DefaultCloseTimeout bounds the shutdown request and each rung of the stop.
-const DefaultCloseTimeout = 5 * time.Second
+// Defaults of the supervision bounds (extensions.md §6.3).
+const (
+	// DefaultCloseTimeout bounds the shutdown request and each rung of the stop.
+	DefaultCloseTimeout = 5 * time.Second
+	// DefaultPingInterval and DefaultPingTimeout pace the liveness check:
+	// PingMisses unanswered pings in a row mean the process is hung.
+	DefaultPingInterval = 15 * time.Second
+	DefaultPingTimeout  = 5 * time.Second
+	PingMisses          = 2
+)
+
+// StopTree stops a process tree and confirms it gone; (*subprocess.Process).StopTree
+// is the one production value.
+type StopTree func(ctx context.Context, p *subprocess.Process, grace time.Duration) error
 
 // Spec is one plugin to supervise.
 type Spec struct {
@@ -61,6 +73,9 @@ type Spec struct {
 	// Env are extra "NAME=value" entries (mapped credentials) beside the
 	// manifest's run.env.
 	Env []string
+	// Secrets names the host variables BuildEnv scrubs from the child's
+	// environment (the secret store); nil scrubs only DSH_* and credential names.
+	Secrets subprocess.SecretNames
 	// Launch is the plan every start runs under, unless Prepare is set: then
 	// Prepare makes the plan of each start for its argv.
 	Launch  sandbox.Launch
@@ -69,10 +84,14 @@ type Spec struct {
 	Budget         Budget // zero takes DefaultBudget
 	CloseTimeout   time.Duration
 	StartupTimeout time.Duration
-	HostVersion    string
-	Handlers       map[string]jsonrpc.Handler
-	OnNotify       func(method string, params json.RawMessage)
-	Log            *slog.Logger
+	// PingInterval and PingTimeout pace the liveness check; zero takes the
+	// defaults.
+	PingInterval time.Duration
+	PingTimeout  time.Duration
+	HostVersion  string
+	Handlers     map[string]jsonrpc.Handler
+	OnNotify     func(method string, params json.RawMessage)
+	Log          *slog.Logger
 	// OnChange receives every new descriptor, in order, one call at a time.
 	OnChange func(plugin.Descriptor)
 }
@@ -86,10 +105,14 @@ type Plugin struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 
-	mu      sync.Mutex
-	d       plugin.Descriptor
-	sess    *proto.Session
-	stopErr error
+	stopTree StopTree
+
+	mu   sync.Mutex
+	d    plugin.Descriptor
+	sess *proto.Session
+	// orphan is a stopped instance whose tree was not confirmed gone: while it
+	// is held no replacement starts; Restart and Close retry its stop.
+	orphan *instance
 }
 
 // Notifier is an OnChange that notifies plugin.StateChanged on ctx.
@@ -100,6 +123,12 @@ func Notifier(ctx *cordis.Context) func(plugin.Descriptor) {
 // Start begins supervising s and returns at once; the first status is starting.
 // The plugin runs until life ends or Close.
 func Start(life context.Context, s Spec) (*Plugin, error) {
+	return start(life, s, func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
+		return p.StopTree(ctx, grace)
+	})
+}
+
+func start(life context.Context, s Spec, stop StopTree) (*Plugin, error) {
 	if s.Manifest == nil {
 		return nil, errors.New("host: no manifest")
 	}
@@ -115,6 +144,12 @@ func Start(life context.Context, s Spec) (*Plugin, error) {
 	if s.CloseTimeout <= 0 {
 		s.CloseTimeout = DefaultCloseTimeout
 	}
+	if s.PingInterval <= 0 {
+		s.PingInterval = DefaultPingInterval
+	}
+	if s.PingTimeout <= 0 {
+		s.PingTimeout = DefaultPingTimeout
+	}
 	if s.Log == nil {
 		s.Log = slog.New(slog.DiscardHandler)
 	}
@@ -123,13 +158,13 @@ func Start(life context.Context, s Spec) (*Plugin, error) {
 		entries = append(entries, k+"="+v)
 	}
 	slices.Sort(entries)
-	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: entries})
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: entries, Secrets: s.Secrets})
 	argv, err := Argv(s.Manifest, s.Code, env)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(life)
-	p := &Plugin{s: s, argv: argv, env: env, restart: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
+	p := &Plugin{s: s, argv: argv, env: env, restart: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{}), stopTree: stop}
 	p.d = plugin.Descriptor{
 		ID: s.Manifest.Name, Title: s.Manifest.Title, Version: s.Manifest.Version, Protocol: s.Manifest.Protocol,
 		Dir: s.Entry.Dir, Code: s.Code, Digest: s.Entry.Digest, Trust: s.Trust,
@@ -180,7 +215,9 @@ func (p *Plugin) Session() *proto.Session {
 }
 
 // Restart is the operator's restart: the running process, if any, is stopped and
-// a new one starts with a fresh budget, also after the plugin failed.
+// a new one starts with a fresh budget, also after the plugin failed. While a
+// stop is unconfirmed it retries that stop first and starts only once the tree
+// is confirmed gone.
 func (p *Plugin) Restart() {
 	select {
 	case p.restart <- struct{}{}:
@@ -189,7 +226,8 @@ func (p *Plugin) Restart() {
 }
 
 // Close stops the plugin and waits for its tree; the status ends closed, or
-// stopping-unconfirmed with the error naming what survived.
+// stopping-unconfirmed with the error naming what survived. Each Close retries
+// an unconfirmed stop, so a later Close can still end it closed.
 func (p *Plugin) Close(ctx context.Context) error {
 	p.cancel()
 	select {
@@ -197,9 +235,14 @@ func (p *Plugin) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.stopErr
+	held, err := p.release(ctx)
+	if err != nil {
+		return err
+	}
+	if held {
+		p.set(func(d *plugin.Descriptor) { d.Status = plugin.Status{State: plugin.StateClosed} })
+	}
+	return nil
 }
 
 // Done is closed once supervision has ended.

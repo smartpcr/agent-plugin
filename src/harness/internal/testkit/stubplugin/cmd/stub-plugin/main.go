@@ -6,6 +6,7 @@
 //	-request M -params P after initialized, send request M with params P, then
 //	                     log "stub-plugin: M -> ok|<reason>"
 //	-exit-after D        after initialized, wait D and exit with code 3 (a crash)
+//	-hang-pings          never answer ping (a hung plugin)
 package main
 
 import (
@@ -31,6 +32,7 @@ func main() {
 	flag.StringVar(&request, "request", "", "plugin-to-host request to send once initialized")
 	flag.StringVar(&params, "params", "{}", "that request's params (JSON)")
 	exitAfter := flag.Duration("exit-after", 0, "crash this long after initialized (0: never)")
+	hangPings := flag.Bool("hang-pings", false, "never answer ping")
 	flag.Parse()
 
 	p := kit.Plugin{Name: plugin.ID(name), Version: ver}
@@ -54,6 +56,12 @@ func main() {
 				}
 			}
 			_ = kit.Logf(c, "info", fmt.Sprintf("stub-plugin: %s -> %s", request, outcome))
+		}
+	}
+	if *hangPings {
+		p.Ping = func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
 		}
 	}
 	if *exitAfter > 0 {

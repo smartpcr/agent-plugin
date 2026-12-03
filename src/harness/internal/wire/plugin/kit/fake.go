@@ -32,6 +32,8 @@ type Plugin struct {
 	AfterInit func(ctx context.Context, c *jsonrpc.Conn)
 	// Init receives the initialize parameters.
 	Init func(proto.InitializeParams)
+	// Ping runs before ping is answered; an error answers it with that error.
+	Ping func(ctx context.Context) error
 }
 
 // Serve speaks the protocol on r and w until the connection ends.
@@ -67,7 +69,14 @@ func (p Plugin) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				}
 				return proto.InitializeResult{ProtocolVersion: v, Name: p.Name, Version: p.Version}, nil
 			}),
-			plugin.MethodPing:     h(func(context.Context, json.RawMessage) (any, error) { return proto.Empty{}, nil }),
+			plugin.MethodPing: h(func(ctx context.Context, _ json.RawMessage) (any, error) {
+				if p.Ping != nil {
+					if err := p.Ping(ctx); err != nil {
+						return nil, err
+					}
+				}
+				return proto.Empty{}, nil
+			}),
 			plugin.MethodShutdown: h(func(context.Context, json.RawMessage) (any, error) { return proto.Empty{}, nil }),
 			plugin.MethodToolsList: h(func(context.Context, json.RawMessage) (any, error) {
 				return proto.ToolsListResult{Tools: tools}, nil

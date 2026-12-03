@@ -33,8 +33,34 @@ type verifyError struct{ err error }
 func (e verifyError) Error() string { return e.err.Error() }
 func (e verifyError) Unwrap() error { return e.err }
 
+// unconfirmedError is a failed start whose cleanup could not confirm the tree
+// gone: the supervisor holds inst as the orphan.
+type unconfirmedError struct {
+	err, stop error
+	inst      *instance
+}
+
+func (e *unconfirmedError) Error() string { return e.err.Error() }
+func (e *unconfirmedError) Unwrap() error { return e.err }
+
+// permanent is the failed status of a start no automatic restart can fix: an
+// approved copy that moved, or a handshake the plugin answered with a version
+// or identity the host refuses (extensions.md §6.4: only a timeout is retried).
+func permanent(err error) (plugin.Status, bool) {
+	if ve := (verifyError{}); errors.As(err, &ve) {
+		return plugin.Status{State: plugin.StateFailed, Stage: plugin.StageVerify, Reason: plugin.ReasonDigestMismatch, Message: err.Error()}, true
+	}
+	var pe *plugin.Error
+	if errors.As(err, &pe) && (pe.Code == plugin.ReasonVersionUnsupported || pe.Code == plugin.ReasonIdentityMismatch) {
+		return plugin.Status{State: plugin.StateFailed, Stage: plugin.StageHandshake, Reason: pe.Code, Message: err.Error()}, true
+	}
+	return plugin.Status{}, false
+}
+
 // run is the supervision loop: start, watch, stop, then restart within the
-// budget, fail when it is spent, and wait for an operator restart.
+// budget, fail when it is spent, and wait for an operator restart. A stop that
+// cannot be confirmed holds the instance and starts nothing until a Restart
+// confirms it.
 func (p *Plugin) run(ctx context.Context) {
 	defer close(p.done)
 	attempt := 0
@@ -44,18 +70,24 @@ func (p *Plugin) run(ctx context.Context) {
 		operator := false
 		var why string
 		if err != nil {
+			if ue := (*unconfirmedError)(nil); errors.As(err, &ue) {
+				p.hold(ue.inst, ue.stop)
+				if !p.awaitRelease(ctx) {
+					return
+				}
+				attempt = 0
+				continue
+			}
 			if ctx.Err() != nil {
-				p.closed(nil)
+				p.closed()
 				return
 			}
 			why = err.Error()
 			p.s.Log.Warn("plugin start failed", "plugin", string(p.s.Manifest.Name), "err", err)
-			if ve := (verifyError{}); errors.As(err, &ve) {
-				p.set(func(d *plugin.Descriptor) {
-					d.Status = plugin.Status{State: plugin.StateFailed, Stage: plugin.StageVerify, Reason: plugin.ReasonDigestMismatch, Message: why}
-				})
+			if st, ok := permanent(err); ok {
+				p.set(func(d *plugin.Descriptor) { d.Status = st })
 				if !p.waitRestart(ctx) {
-					p.closed(nil)
+					p.closed()
 					return
 				}
 				attempt = 0
@@ -63,6 +95,8 @@ func (p *Plugin) run(ctx context.Context) {
 			}
 		} else {
 			p.running(inst)
+			wctx, wcancel := context.WithCancel(ctx)
+			hung := p.watchPings(wctx, inst.sess)
 			select {
 			case <-inst.proc.Exited():
 				why = exitText(inst)
@@ -74,17 +108,30 @@ func (p *Plugin) run(ctx context.Context) {
 				case <-time.After(sessionExitWait):
 					why = "the protocol session ended"
 				}
+			case <-hung:
+				why = fmt.Sprintf("hung: %d pings in a row unanswered within %s", PingMisses, p.s.PingTimeout)
 			case <-p.restart:
 				operator, why = true, "restarted by the operator"
 			case <-ctx.Done():
-				p.closed(p.stop(inst, true))
-				return
 			}
-			if err := p.stop(inst, operator); err != nil {
-				p.unconfirmed(err)
+			wcancel()
+			if ctx.Err() != nil {
+				if err := p.stop(inst, true); err != nil {
+					p.hold(inst, err)
+					return
+				}
+				p.closed()
 				return
 			}
 			p.quiet(func(d *plugin.Descriptor) { d.LastExit = why })
+			if err := p.stop(inst, operator); err != nil {
+				p.hold(inst, err)
+				if !p.awaitRelease(ctx) {
+					return
+				}
+				attempt = 0
+				continue
+			}
 		}
 		if operator {
 			attempt = 0
@@ -100,7 +147,7 @@ func (p *Plugin) run(ctx context.Context) {
 				d.Status = plugin.Status{State: plugin.StateFailed, Stage: stage, Reason: plugin.ReasonUnavailable, Message: why}
 			})
 			if !p.waitRestart(ctx) {
-				p.closed(nil)
+				p.closed()
 				return
 			}
 			attempt = 0
@@ -121,10 +168,90 @@ func (p *Plugin) run(ctx context.Context) {
 			p.quiet(func(d *plugin.Descriptor) { d.Restarts = 0 })
 		case <-ctx.Done():
 			t.Stop()
-			p.closed(nil)
+			p.closed()
 			return
 		}
 	}
+}
+
+// watchPings pings sess every PingInterval until ctx or the session ends; the
+// returned channel closes after PingMisses unanswered pings in a row.
+func (p *Plugin) watchPings(ctx context.Context, sess *proto.Session) <-chan struct{} {
+	hung := make(chan struct{})
+	go func() {
+		t := time.NewTicker(p.s.PingInterval)
+		defer t.Stop()
+		misses := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sess.Done():
+				return
+			case <-t.C:
+			}
+			pctx, cancel := context.WithTimeout(ctx, p.s.PingTimeout)
+			err := sess.Call(pctx, plugin.MethodPing, proto.Empty{}, nil)
+			cancel()
+			if err == nil {
+				misses = 0
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if misses++; misses >= PingMisses {
+				close(hung)
+				return
+			}
+		}
+	}()
+	return hung
+}
+
+// hold keeps inst as the orphan whose stop is unconfirmed.
+func (p *Plugin) hold(inst *instance, err error) {
+	p.mu.Lock()
+	p.orphan = inst
+	p.mu.Unlock()
+	p.unconfirmed(err)
+}
+
+// awaitRelease retries the orphan's stop on each operator Restart; true once
+// the tree is confirmed gone, false when ctx ended first (Close retries then).
+func (p *Plugin) awaitRelease(ctx context.Context) bool {
+	for {
+		select {
+		case <-p.restart:
+			if _, err := p.release(ctx); err == nil {
+				p.quiet(func(d *plugin.Descriptor) { d.Restarts = 0 })
+				return true
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// release retries the stop of the orphan, if one is held; held reports whether
+// there was one. A stop that still fails republishes stopping-unconfirmed.
+func (p *Plugin) release(ctx context.Context) (held bool, err error) {
+	p.mu.Lock()
+	inst := p.orphan
+	p.mu.Unlock()
+	if inst == nil {
+		return false, nil
+	}
+	err = p.confirm(context.WithoutCancel(ctx), inst, 0)
+	p.mu.Lock()
+	if err == nil {
+		p.orphan = nil
+	}
+	p.mu.Unlock()
+	if err != nil {
+		p.unconfirmed(err)
+	}
+	return true, err
 }
 
 // delay is the wait before restart attempt n (1-based).
@@ -197,7 +324,7 @@ func (p *Plugin) start(ctx context.Context) (*instance, error) {
 	if err != nil {
 		err = withStderr(inst, fmt.Errorf("handshake: %w", err))
 		if serr := p.stop(inst, false); serr != nil {
-			return nil, errors.Join(err, serr)
+			return nil, &unconfirmedError{err: errors.Join(err, serr), stop: serr, inst: inst}
 		}
 		return nil, err
 	}
@@ -227,15 +354,21 @@ func (p *Plugin) stop(inst *instance, graceful bool) error {
 	if graceful {
 		grace = p.s.CloseTimeout
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 4*p.s.CloseTimeout)
+	return p.confirm(context.Background(), inst, grace)
+}
+
+// confirm stops inst's tree and, once it is confirmed gone, frees what the
+// instance holds; on an error the instance stays as it is, for a retry.
+func (p *Plugin) confirm(ctx context.Context, inst *instance, grace time.Duration) error {
+	sctx, cancel := context.WithTimeout(ctx, 4*p.s.CloseTimeout)
 	defer cancel()
-	err := inst.proc.StopTree(sctx, grace)
-	if err == nil {
-		_ = inst.proc.Wait()
+	if err := p.stopTree(sctx, inst.proc, grace); err != nil {
+		return err
 	}
+	_ = inst.proc.Wait()
 	inst.cancel()
 	closeAll(inst.out)
-	return err
+	return nil
 }
 
 func (p *Plugin) running(inst *instance) {
@@ -258,27 +391,20 @@ func (p *Plugin) running(inst *instance) {
 	})
 }
 
-func (p *Plugin) closed(err error) {
-	if err != nil {
-		p.unconfirmed(err)
-		return
-	}
+func (p *Plugin) closed() {
 	p.set(func(d *plugin.Descriptor) {
 		d.Status = plugin.Status{State: plugin.StateClosed}
 	})
 }
 
 func (p *Plugin) unconfirmed(err error) {
-	p.mu.Lock()
-	p.stopErr = err
-	p.mu.Unlock()
 	p.set(func(d *plugin.Descriptor) {
 		d.Status = plugin.Status{State: plugin.StateStoppingUnconfirmed, Message: err.Error()}
 	})
 }
 
-// set changes the descriptor and reports it. Only the loop calls set, so the
-// reports reach OnChange in order.
+// set changes the descriptor and reports it. Only the loop calls set (and Close,
+// once the loop has ended), so the reports reach OnChange in order.
 func (p *Plugin) set(change func(*plugin.Descriptor)) {
 	p.mu.Lock()
 	change(&p.d)

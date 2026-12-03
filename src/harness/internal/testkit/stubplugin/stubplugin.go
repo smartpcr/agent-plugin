@@ -34,6 +34,8 @@ type Options struct {
 	// ExitAfter, when set, makes the stub crash (exit code 3) this long after
 	// initialized arrives.
 	ExitAfter time.Duration
+	// HangPings makes the stub never answer ping: alive, but hung.
+	HangPings bool
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -47,6 +49,9 @@ func (o Options) Flags() []string {
 	}
 	if o.ExitAfter > 0 {
 		f = append(f, "-exit-after", o.ExitAfter.String())
+	}
+	if o.HangPings {
+		f = append(f, "-hang-pings")
 	}
 	return f
 }

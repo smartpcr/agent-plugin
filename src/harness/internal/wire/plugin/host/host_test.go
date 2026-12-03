@@ -3,11 +3,13 @@ package host_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 var grants = []plugin.Capability{{Name: plugin.CapToolsOffer}}
@@ -104,18 +107,38 @@ func states(ds []plugin.Descriptor) []string {
 	return out
 }
 
-func start(t *testing.T, root *cordis.Context, m *plugin.Manifest, e plugin.Entry, code string, b host.Budget) *host.Plugin {
-	t.Helper()
-	p, err := host.Start(context.Background(), host.Spec{
+func spec(t *testing.T, root *cordis.Context, m *plugin.Manifest, e plugin.Entry, code string, b host.Budget) host.Spec {
+	return host.Spec{
 		Manifest: m, Entry: e, Code: code, StateDir: t.TempDir(), Trust: "installed",
 		Launch: sandbox.Trusted("host_test: the stub plugin, built by the test"),
 		Budget: b, CloseTimeout: 2 * time.Second, StartupTimeout: 20 * time.Second,
 		OnChange: host.Notifier(root),
-	})
+	}
+}
+
+func start(t *testing.T, root *cordis.Context, m *plugin.Manifest, e plugin.Entry, code string, b host.Budget) *host.Plugin {
+	t.Helper()
+	return launch(t, spec(t, root, m, e, code, b), nil)
+}
+
+// launch starts s, with stop replacing the tree stop when set; the cleanup
+// closes it with the real stop.
+func launch(t *testing.T, s host.Spec, stop *flakyStop) *host.Plugin {
+	t.Helper()
+	var p *host.Plugin
+	var err error
+	if stop != nil {
+		p, err = host.StartWithStop(context.Background(), s, stop.stop)
+	} else {
+		p, err = host.Start(context.Background(), s)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if stop != nil {
+			stop.failing.Store(0)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := p.Close(ctx); err != nil {
@@ -123,6 +146,29 @@ func start(t *testing.T, root *cordis.Context, m *plugin.Manifest, e plugin.Entr
 		}
 	})
 	return p
+}
+
+// flakyStop fails its next `failing` tree stops (all of them while negative),
+// then stops trees for real.
+type flakyStop struct{ failing atomic.Int32 }
+
+func (f *flakyStop) stop(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
+	if n := f.failing.Load(); n < 0 || (n > 0 && f.failing.CompareAndSwap(n, n-1)) {
+		return errors.New("flaky stop: the tree survived")
+	}
+	return p.StopTree(ctx, grace)
+}
+
+func (r *recorder) reset() {
+	r.mu.Lock()
+	r.got = nil
+	r.mu.Unlock()
+}
+
+func (r *recorder) snapshot() []plugin.Descriptor {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.got)
 }
 
 // TC-20: the stub in crash mode with a restart budget of 2 crashes three times:
@@ -198,5 +244,86 @@ func TestTamperedCopyFailsVerify(t *testing.T) {
 	last := got[len(got)-1]
 	if !slices.Equal(states(got), []string{"starting", "failed"}) || last.Status.Stage != plugin.StageVerify || last.Status.Reason != plugin.ReasonDigestMismatch {
 		t.Fatalf("recorded %v, last %+v", states(got), last.Status)
+	}
+}
+
+// A plugin that answers initialize as another version fails at the handshake
+// at once: the identity mismatch spends no restart (extensions.md §6.4).
+func TestIdentityMismatchFailsWithoutRestart(t *testing.T) {
+	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0"})
+	m.Version = "9.9.9"
+	root := testkit.Tree(t)
+	rec := listen(t, root)
+	start(t, root, m, e, code, host.Budget{MaxRestarts: 2, InitialDelay: 10 * time.Millisecond})
+	got := rec.await(t, plugin.StateFailed, 30*time.Second)
+	last := got[len(got)-1]
+	if !slices.Equal(states(got), []string{"starting", "failed"}) || last.Status.Stage != plugin.StageHandshake || last.Status.Reason != plugin.ReasonIdentityMismatch {
+		t.Fatalf("recorded %v, last %+v", states(got), last.Status)
+	}
+}
+
+// A failed start whose cleanup cannot confirm the tree gone holds it: the
+// plugin is stopping-unconfirmed and nothing replaces it until an operator
+// restart confirms the stop.
+func TestUnconfirmedStartCleanupBlocksReplacement(t *testing.T) {
+	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0"})
+	m.Version = "9.9.9"
+	root := testkit.Tree(t)
+	rec := listen(t, root)
+	stop := &flakyStop{}
+	stop.failing.Store(1)
+	p := launch(t, spec(t, root, m, e, code, host.Budget{MaxRestarts: 2, InitialDelay: 10 * time.Millisecond}), stop)
+	rec.await(t, plugin.StateStoppingUnconfirmed, 30*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	if got := states(rec.snapshot()); !slices.Equal(got, []string{"starting", "stopping-unconfirmed"}) {
+		t.Fatalf("while the stop is unconfirmed: %v", got)
+	}
+	p.Restart()
+	got := rec.await(t, plugin.StateFailed, 30*time.Second)
+	if want := []string{"starting", "stopping-unconfirmed", "starting", "failed"}; !slices.Equal(states(got), want) {
+		t.Fatalf("after the operator restart: %v, want %v", states(got), want)
+	}
+}
+
+// Close on a tree that will not stop reports it and leaves the plugin
+// stopping-unconfirmed; a later Close retries the stop and ends it closed.
+func TestCloseRetriesUnconfirmedStop(t *testing.T) {
+	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0"})
+	root := testkit.Tree(t)
+	rec := listen(t, root)
+	stop := &flakyStop{}
+	p := launch(t, spec(t, root, m, e, code, host.Budget{}), stop)
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	stop.failing.Store(-1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.Close(ctx); err == nil {
+		t.Fatal("close confirmed a tree the stop could not end")
+	}
+	if d := p.Descriptor(); d.Status.State != plugin.StateStoppingUnconfirmed {
+		t.Fatalf("after a failed close: %+v", d.Status)
+	}
+	stop.failing.Store(0)
+	if err := p.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := p.Descriptor(); d.Status.State != plugin.StateClosed {
+		t.Errorf("after the second close: %+v", d.Status)
+	}
+}
+
+// A process that stays alive but stops answering ping is hung: two missed pings
+// end it as a crash would.
+func TestHungPluginIsStopped(t *testing.T) {
+	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0", HangPings: true})
+	root := testkit.Tree(t)
+	rec := listen(t, root)
+	s := spec(t, root, m, e, code, host.Budget{MaxRestarts: 0, InitialDelay: 10 * time.Millisecond})
+	s.PingInterval, s.PingTimeout = 100*time.Millisecond, 100*time.Millisecond
+	launch(t, s, nil)
+	got := rec.await(t, plugin.StateFailed, 30*time.Second)
+	last := got[len(got)-1]
+	if !slices.Equal(states(got), []string{"starting", "running", "failed"}) || !strings.Contains(last.LastExit, "hung") {
+		t.Fatalf("recorded %v, last %+v (exit %q)", states(got), last.Status, last.LastExit)
 	}
 }
