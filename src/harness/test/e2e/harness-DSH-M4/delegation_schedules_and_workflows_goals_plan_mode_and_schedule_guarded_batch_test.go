@@ -538,6 +538,8 @@ func (s *gpmState) writeFails(backend string) error {
 type gpmGoalWorld struct {
 	tb    *sllTB
 	sess  session.Service
+	reg   agent.Registry
+	goals *goal.Service
 	tr    *fakemodel.Transport
 	peer  *jsonrpctest.Peer
 	next  int64
@@ -567,6 +569,7 @@ func gpmNewGoalWorld(tb *sllTB, turns ...fakemodel.Turn) *gpmGoalWorld {
 	w.sess = session.NewService(root, memstore.New(), session.Config{})
 	gsvc := sllMust(goal.New(goal.DefaultConfig(), views.New(), w.sess))
 	gsvc.Bind(root)
+	w.goals = gsvc
 	sllMust(tsvc.Register(root, tools.Define(tools.Spec[gpmIn, gpmOut]{Name: "arm_goal", Description: "Arms a goal.",
 		Run: func(ctx context.Context, _ gpmIn, run tools.Run) (gpmOut, error) {
 			v, err := gsvc.Create(ctx, run.Agent, goal.Authority{Person: true, Principal: "op"},
@@ -574,6 +577,7 @@ func gpmNewGoalWorld(tb *sllTB, turns ...fakemodel.Turn) *gpmGoalWorld {
 			return gpmOut{Text: "armed " + v.ID}, err
 		}})))
 	reg := agent.NewRegistry(root)
+	w.reg = reg
 	models := llm.New()
 	w.tr = fakemodel.NewTransport(tb, turns...)
 	fakemodel.Register(tb, models, gpmRoute, w.tr)
@@ -660,11 +664,37 @@ func (s *gpmState) promptRunsRounds() error {
 				w.notes = append(w.notes, n)
 			}
 		}
-		// Anything more the driver would start shows up as a request the
-		// script does not hold, which fails the transport.
 		var wr protocol.LastSeqResult
 		w.call("session/wait", protocol.SessionRef{SessionID: w.id}, &wr)
-		time.Sleep(200 * time.Millisecond)
+		// No 4th round can start once the agent is parked, the goal is
+		// blocked and disarmed with no round open, and the inbox holds no
+		// queued prompt: the counts read after this are final, not sampled.
+		a, ok := w.reg.Get(session.ID(w.id))
+		if !ok {
+			return fmt.Errorf("session %s has no live agent", w.id)
+		}
+		ctx, cancel := gpmWithin(10 * time.Second)
+		defer cancel()
+		if err := agent.WaitIdle(ctx, a); err != nil {
+			return fmt.Errorf("agent never parked after the goal stopped: %w", err)
+		}
+		v, ok, err := w.goals.Get(ctx, a.Ref())
+		if err != nil || !ok {
+			return fmt.Errorf("goal view: ok %v, err %v", ok, err)
+		}
+		if v.Phase != goal.PhaseBlocked || v.Blocked == nil || v.Blocked.Code != goal.BlockRoundLimit || v.Armed || v.InRound || w.goals.Armed(a.Ref()) {
+			return fmt.Errorf("goal view %+v; want blocked on %s, disarmed, no round open", v, goal.BlockRoundLimit)
+		}
+		in, ok := agent.InboxOf(a)
+		if !ok {
+			return fmt.Errorf("agent %s keeps no inbox", a.Ref())
+		}
+		if p := append(in.Pending(agent.ListNextTurn), in.Pending(agent.ListNextStep)...); len(p) != 0 {
+			return fmt.Errorf("inbox still holds %+v after the goal stopped", p)
+		}
+		if err := agent.WaitIdle(ctx, a); err != nil {
+			return err
+		}
 		w.runs = w.completed()
 		return nil
 	})
