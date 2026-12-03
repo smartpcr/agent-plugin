@@ -13,6 +13,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 )
 
@@ -100,7 +101,7 @@ func TestThreeConcurrentStreams(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		var out bytes.Buffer
-		r, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte("ok\nexit\n")}, &out)
+		r, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
 		if err != nil {
 			errs <- err
 		} else if r.ExitCode != 0 || out.String() != "echo: ok\r\nbye\r\n" {
@@ -134,7 +135,7 @@ func TestThreeConcurrentStreams(t *testing.T) {
 
 // terminal types a line into the remote echo program and waits for its answer.
 func terminal(ctx context.Context, c *ssh.Connection, fake string) error {
-	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{fake, "fake-echo"}, Cols: 80, Rows: 24})
+	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{fake, "fake-echo"}, Unbounded: true, Cols: 80, Rows: 24})
 	if err != nil {
 		return err
 	}
@@ -207,9 +208,34 @@ func TestRunAcrossLossIsOutcomeUnknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	in := strings.Repeat(strings.Repeat("x", 100)+"\n", 2000) + "exit\n"
-	_, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte(in)}, &bytes.Buffer{})
+	_, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte(in)}, &bytes.Buffer{})
 	if !herr.Has(err, ssh.ReasonOutcomeUnknown) || !herr.Has(err, ssh.ReasonConnectionLost) {
 		t.Fatalf("run across the cut: %v, want %s over %s", err, ssh.ReasonOutcomeUnknown, ssh.ReasonConnectionLost)
+	}
+}
+
+// The helper cannot confine a remote program yet, so a start the host did not
+// mark unbounded (danger-full-access) is refused before anything runs, and the
+// connection serves on.
+func TestABoundedProgramStartIsRefused(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var out bytes.Buffer
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte("ok\nexit\n")}, &out); !herr.Has(err, sandbox.CodeUnavailable) || out.Len() != 0 {
+		t.Fatalf("a bounded run: %v, output %q; want %s and no output", err, out.String(), sandbox.CodeUnavailable)
+	}
+	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{w.fake, "fake-echo"}, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := term.Wait(ctx); !herr.Has(err, sandbox.CodeUnavailable) {
+		t.Fatalf("a bounded terminal: %v, want %s", err, sandbox.CodeUnavailable)
+	}
+	r, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
+	if err != nil || r.ExitCode != 0 || r.Confinement.State != sandbox.StateUnconfined {
+		t.Fatalf("an unbounded run: %+v, %v; want exit 0 reported unconfined", r, err)
 	}
 }
 
@@ -255,8 +281,11 @@ func TestArgvRefusesSharingAndQuotesTheHelper(t *testing.T) {
 			t.Errorf("argv %q lacks %q", line, want)
 		}
 	}
-	if got := argv[len(argv)-1]; got != `'/opt/it'\''s/dsh' ssh-helper --protocol 1 --workspace '/w' --receipts '/opt/it'\''s/receipts' --locks '/opt/it'\''s/locks'` {
+	if got := argv[len(argv)-1]; got != `'/opt/it'\''s/dsh' ssh-helper --protocol 1 --workspace '/w' --receipts '/opt/it'\''s/receipts'` {
 		t.Errorf("remote command %q", got)
+	}
+	if got := ssh.RemoteHelperCommand(ssh.Config{HelperPath: "/h", Locks: "/s's/locks"}); !strings.HasSuffix(got, ` --locks '/s'\''s/locks'`) {
+		t.Errorf("remote command with a lock directory %q", got)
 	}
 	if _, err := ssh.Open(ssh.Config{Host: "-oProxyCommand=x", HelperPath: "/h"}, nil); !herr.Has(err, ssh.ReasonBadConfig) {
 		t.Errorf("an option as host: %v, want %s", err, ssh.ReasonBadConfig)
@@ -317,7 +346,7 @@ func TestFailingDestinationEndsTheCall(t *testing.T) {
 		t.Fatalf("read into a failing writer: %v, want %s", err, ssh.ReasonProtocol)
 	}
 	in := strings.Repeat(strings.Repeat("y", 1000)+"\n", 600) + "exit\n"
-	if _, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte(in)}, &failAfter{n: 1}); !herr.Has(err, ssh.ReasonOutcomeUnknown) {
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte(in)}, &failAfter{n: 1}); !herr.Has(err, ssh.ReasonOutcomeUnknown) {
 		t.Fatalf("run into a failing writer: %v, want %s", err, ssh.ReasonOutcomeUnknown)
 	}
 	var got bytes.Buffer
@@ -352,7 +381,7 @@ func TestCancelledRunStopsTheRemoteProgram(t *testing.T) {
 	out := &readySignal{ready: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Run(rctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}}, out)
+		_, err := c.Run(rctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}, Unbounded: true}, out)
 		done <- err
 	}()
 	select {
@@ -390,7 +419,9 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 	}
 	count := filepath.Join(w.ws, "count")
 	out := &readySignal{ready: make(chan struct{})}
-	go func() { _, _ = first.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}}, out) }()
+	go func() {
+		_, _ = first.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}, Unbounded: true}, out)
+	}()
 	<-out.ready
 	h1, _ := first.Hello()
 	if len(h1.Lost) != 0 {
@@ -504,7 +535,7 @@ func TestDestinationFailingAfterTheReplyFailsRun(t *testing.T) {
 	c := w.open(t, fakessh.Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	_, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte("hi\nexit\n")}, lateFail{hold: 500 * time.Millisecond})
+	_, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte("hi\nexit\n")}, lateFail{hold: 500 * time.Millisecond})
 	if !herr.Has(err, ssh.ReasonOutcomeUnknown) {
 		t.Fatalf("Run = %v, want %s", err, ssh.ReasonOutcomeUnknown)
 	}

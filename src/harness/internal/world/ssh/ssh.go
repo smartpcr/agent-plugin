@@ -86,6 +86,11 @@ type Config struct {
 	HelperDigest string
 	// Workspace is the remote directory relative paths resolve against.
 	Workspace string
+	// Locks, when set, is the remote directory of the per-file mutation locks;
+	// empty is the account's per-user default (world/fs/local's DefaultLockDir),
+	// shared by every helper of every install and by a dsh running there, so all
+	// of them coordinate on the same files. A guarded run names its own scratch.
+	Locks string
 	// RequestTimeout bounds hello and heartbeat.
 	RequestTimeout time.Duration
 	// MaxMessageBytes bounds one control frame.
@@ -332,6 +337,10 @@ type RunParams struct {
 	Env    []string `json:"env,omitempty"`
 	Stdin  []byte   `json:"stdin,omitempty"`
 	Stream uint32   `json:"stream"`
+	// Unbounded says the call's policy is danger-full-access. The helper cannot
+	// yet confine a remote program, so it refuses any other start with
+	// sandbox/unavailable rather than run it wider than the call allows.
+	Unbounded bool `json:"unbounded,omitempty"`
 }
 
 // RunResult is the program's end.
@@ -348,6 +357,8 @@ type TermParams struct {
 	Cols   int      `json:"cols"`
 	Rows   int      `json:"rows"`
 	Stream uint32   `json:"stream"`
+	// Unbounded is RunParams.Unbounded.
+	Unbounded bool `json:"unbounded,omitempty"`
 }
 
 // TermResult is the terminal program's end.
@@ -390,9 +401,12 @@ type WriteParams struct {
 	Data  []byte `json:"data"`
 	Guard Guard  `json:"guard"`
 	// Roots are the call's write roots as the host resolved them on this host
-	// (canonical); the helper narrows its workspace to them. Empty for a call
-	// whose policy names none (danger-full-access): the workspace bounds it.
+	// (canonical, or the canonical path it would have when missing); the helper
+	// narrows its workspace to them and refuses the change when none is left.
 	Roots []string `json:"roots,omitempty"`
+	// Unbounded says the call's policy names no roots (danger-full-access): the
+	// workspace alone bounds it. Without it, empty Roots refuse the change.
+	Unbounded bool `json:"unbounded,omitempty"`
 }
 
 // WriteResult is the written file: its canonical path and new version.
@@ -409,9 +423,10 @@ type WriteResult struct {
 // DeleteParams removes the file Path (never a directory; a final link is
 // removed, not followed).
 type DeleteParams struct {
-	Path  string   `json:"path"`
-	Guard Guard    `json:"guard"`
-	Roots []string `json:"roots,omitempty"`
+	Path      string   `json:"path"`
+	Guard     Guard    `json:"guard"`
+	Roots     []string `json:"roots,omitempty"`
+	Unbounded bool     `json:"unbounded,omitempty"`
 }
 
 // DeleteResult reports whether the file existed.
@@ -428,6 +443,7 @@ type MoveParams struct {
 	FromGuard Guard    `json:"fromGuard"`
 	ToGuard   Guard    `json:"toGuard"`
 	Roots     []string `json:"roots,omitempty"`
+	Unbounded bool     `json:"unbounded,omitempty"`
 }
 
 // MoveResult reports whether an existing destination was replaced.

@@ -36,7 +36,10 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	remote := t.TempDir()
 	body := []byte("#!/bin/sh\necho a helper build\n")
 	sum := sha256.Sum256(body)
-	for k, v := range map[string]string{"FAKE_SSH_ROOT": remote, "FAKE_SSH_DIGEST": hex.EncodeToString(sum[:])} {
+	// FAKE_SSH_LOCKS stands for the account's default lock directory, which a
+	// config naming its own (a guarded run's scratch) must leave untouched.
+	account := t.TempDir()
+	for k, v := range map[string]string{"FAKE_SSH_ROOT": remote, "FAKE_SSH_DIGEST": hex.EncodeToString(sum[:]), "FAKE_SSH_LOCKS": account} {
 		t.Setenv(k, v)
 	}
 	build := filepath.Join(t.TempDir(), "dsh-linux-amd64")
@@ -74,7 +77,7 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	if f, err := root.Use(remotefs.Component, remotefs.Config{Host: "never", Program: fake, Workspace: ws}); err == nil && f.Wait() == nil {
 		t.Fatal("fs.ssh mounted for a host never installed")
 	}
-	f, err := root.Use(remotefs.Component, remotefs.Config{Host: "scratch", Program: fake, Workspace: ws})
+	f, err := root.Use(remotefs.Component, remotefs.Config{Host: "scratch", Program: fake, Workspace: ws, Locks: "/scratch/locks"})
 	if err == nil {
 		err = f.Wait()
 	}
@@ -105,9 +108,9 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(ws, "notes.txt")); string(b) != "changed on the host\n" {
 		t.Fatalf("the host's file is %q after the write", b)
 	}
-	// The write's lock lives beside the installed helper (ssh.LocksDir), so the
-	// host's / holds the install directory alone: removing it removes
-	// everything the helper made.
+	// The write's lock lives in the lock directory the config names, so the
+	// host's / holds the install and that scratch alone, and the account's
+	// default is untouched: removing the scratch removes everything the run made.
 	var made []string
 	if err := filepath.WalkDir(remote, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -124,13 +127,16 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	for _, m := range made {
 		switch {
 		case m == "opt/dsh/bin/dsh":
-		case strings.HasPrefix(m, "opt/dsh/bin/locks/"):
+		case strings.HasPrefix(m, "scratch/locks/"):
 			locks++
 		default:
-			t.Errorf("the host holds %s after the write; want only the helper and its locks", m)
+			t.Errorf("the host holds %s after the write; want only the helper and the named locks", m)
 		}
 	}
 	if locks == 0 {
-		t.Errorf("the host holds %v: no lock beside the helper", made)
+		t.Errorf("the host holds %v: no lock in the named directory", made)
+	}
+	if ents, err := os.ReadDir(account); err != nil || len(ents) != 0 {
+		t.Errorf("the account's default lock directory holds %v (%v), want nothing", ents, err)
 	}
 }

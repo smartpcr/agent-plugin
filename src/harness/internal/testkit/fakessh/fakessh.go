@@ -82,8 +82,9 @@ type Options struct {
 	Stall []string
 	// Receipts is the helper's cleanup receipt directory; empty writes none.
 	Receipts string
-	// Locks, when set, is the helper's mutation lock directory; otherwise the
-	// --locks the command names, under Root, or the per-user default.
+	// Locks, when set, stands for the account's default mutation lock directory
+	// (the helper's when the command names no --locks); otherwise the per-user
+	// default. A --locks the command names wins, under Root when that is set.
 	Locks string
 }
 

@@ -344,17 +344,89 @@ func TestAGrantedDirectorySwappedForALinkIsRefused(t *testing.T) {
 	}
 }
 
-// Two helpers on one workspace (two connections, two remote processes) apply
+// A granted directory that does not exist yet stays the call's root: the host
+// sends the path it would have, and a link created there between the host's
+// check and the helper's change is refused, not followed to a sibling. A call
+// whose roots are all filtered out is refused, not widened to the workspace.
+func TestAMissingGrantedDirectoryCreatedAsALinkIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ws := t.TempDir()
+	granted, private := filepath.Join(ws, "new"), filepath.Join(ws, "private")
+	if err := os.MkdirAll(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(private, "f.txt"), []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{}.Env(), Lease: 5 * time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	f := remotefs.New(c)
+	pol := sandboxtest.Policy(sandbox.WorkspaceWrite, granted)
+	if _, err := f.Write(ctx, wfs.Ref{Path: filepath.Join(private, "f.txt")}, []byte("x"), wfs.NoGuard, pol); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a write beside the missing granted directory: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+	// What the host's fence resolved while the root was missing.
+	root, err := c.Stat(ctx, ssh.StatParams{Path: granted})
+	if err != nil || root.Exists || root.Path == "" {
+		t.Fatalf("stat of the missing root: %+v, %v", root, err)
+	}
+	roots := []string{root.Path}
+	if err := linkDir(private, granted); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root.Path, "f.txt")
+	for name, call := range map[string]func() error{
+		"write": func() error {
+			_, err := c.Write(ctx, ssh.WriteParams{Path: target, Data: []byte("x"), Roots: roots})
+			return err
+		},
+		"create": func() error {
+			_, err := c.Write(ctx, ssh.WriteParams{Path: filepath.Join(root.Path, "n.txt"), Data: []byte("x"), Guard: ssh.Guard{Kind: ssh.GuardAbsent}, Roots: roots})
+			return err
+		},
+		"delete": func() error {
+			_, err := c.Delete(ctx, ssh.DeleteParams{Path: target, Roots: roots})
+			return err
+		},
+		"move": func() error {
+			_, err := c.Move(ctx, ssh.MoveParams{From: target, To: filepath.Join(root.Path, "g.txt"), Roots: roots})
+			return err
+		},
+		"no roots": func() error {
+			_, err := c.Write(ctx, ssh.WriteParams{Path: filepath.Join(private, "f.txt"), Data: []byte("x")})
+			return err
+		},
+	} {
+		if err := call(); !herr.Has(err, wfs.CodeSandboxDenied) {
+			t.Errorf("%s through the linked missing root: %v, want %s", name, err, wfs.CodeSandboxDenied)
+		}
+	}
+	if ents, err := os.ReadDir(private); err != nil || len(ents) != 1 || ents[0].Name() != "f.txt" {
+		t.Fatalf("the ungranted directory holds %v (%v), want f.txt alone", ents, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(private, "f.txt")); string(b) != "private" {
+		t.Fatalf("the ungranted file reads %q", b)
+	}
+}
+
+// Two helpers of two installs on one account and workspace (two connections,
+// two remote processes, production lock arguments: no Config.Locks) apply
 // guards atomically with the change: of two racing creates exactly one wins,
 // and of two writes judged against the same version exactly one lands; the
-// file holds the winner's bytes.
+// file holds the winner's bytes. Their locks are the account's one default
+// (the fake's Locks), never one per install.
 func TestGuardsHoldAcrossHelpers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	ws := t.TempDir()
+	host := fakessh.Options{Root: t.TempDir(), Locks: t.TempDir()}
 	var fss [2]*remotefs.FS
-	for i := range fss {
-		c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{}.Env(), Lease: 5 * time.Second}, nil)
+	for i, hp := range []string{"/opt/a/bin/dsh", "/opt/b/bin/dsh"} {
+		c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: hp, Workspace: ws, Program: fake, Env: host.Env(), Lease: 5 * time.Second}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

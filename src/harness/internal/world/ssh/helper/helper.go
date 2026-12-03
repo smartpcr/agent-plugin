@@ -36,6 +36,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
@@ -63,8 +64,8 @@ type Options struct {
 	// (DH-ADR-SANDBOX-10); a connection passes ssh.ReceiptsDir, beside the
 	// helper; empty is ~/.dsh/ssh/receipts, "-" writes none.
 	Receipts string
-	// Locks is the directory of the per-file mutation locks; a connection passes
-	// ssh.LocksDir, beside the helper; empty is world/fs/local's per-user default.
+	// Locks is the directory of the per-file mutation locks (ssh.Config.Locks);
+	// empty is world/fs/local's per-user default, shared across installs.
 	Locks string
 }
 
@@ -708,10 +709,23 @@ func fsError(path string, err error) error {
 }
 
 // spec builds the start of argv in the workspace with the helper's environment
-// plus env.
-func (s *server) spec(argv []string, dir string, env []string) (subprocess.Spec, error) {
+// plus env. Only an unbounded (danger-full-access) call starts a program: the
+// helper has no confining plan yet, so a narrower call is refused with
+// sandbox/unavailable instead of running wider than it was granted.
+func (s *server) spec(argv []string, dir string, env []string, unbounded bool) (subprocess.Spec, error) {
 	if len(argv) == 0 {
 		return subprocess.Spec{}, herr.New(subprocess.ReasonEmptyArgv, "no program")
+	}
+	if !unbounded {
+		return subprocess.Spec{}, herr.New(sandbox.CodeUnavailable, "the remote world cannot confine a program yet: only a danger-full-access call starts one")
+	}
+	pol, err := remote.Unbounded()
+	if err != nil {
+		return subprocess.Spec{}, err
+	}
+	plan, err := sandbox.Helper(pol, "ssh remote command")
+	if err != nil {
+		return subprocess.Spec{}, err
 	}
 	e := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: env})
 	prog := argv[0]
@@ -729,10 +743,8 @@ func (s *server) spec(argv []string, dir string, env []string) (subprocess.Spec,
 	}
 	return subprocess.Spec{
 		Argv: append([]string{prog}, argv[1:]...), Dir: dir, Env: e, Grace: 2 * time.Second,
-		// The remote sandbox seam (DH-D-SANDBOX-9) replaces this plan with the
-		// remote machine's confining one; until a policy is sent the start is
-		// reported unconfined, as data in the reply.
-		Launch: sandbox.Untrusted("ssh helper: a remote command the host asked for"),
+		// Reported unconfined, as data in the reply.
+		Launch: plan,
 	}, nil
 }
 
@@ -746,7 +758,7 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 	defer st.Close()
-	spec, err := s.spec(p.Argv, p.Dir, p.Env)
+	spec, err := s.spec(p.Argv, p.Dir, p.Env, p.Unbounded)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +799,7 @@ func (s *server) termOpen(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	defer st.Close()
-	spec, err := s.spec(p.Argv, p.Dir, p.Env)
+	spec, err := s.spec(p.Argv, p.Dir, p.Env, p.Unbounded)
 	if err != nil {
 		return nil, err
 	}

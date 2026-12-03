@@ -19,6 +19,14 @@ import (
 // workspace-write, dir the one write root, no network.
 func Workspace(dir string) (sandbox.Policy, error) { return Roots(dir) }
 
+// Unbounded issues the policy of a program the host started under a
+// danger-full-access call: the only remote program start the helper accepts
+// until it prepares a confining plan (DH-S-28.2), as an unconfined plan that is
+// reported as such (sandbox.Helper). Network is allowed, as the call's mode is.
+func Unbounded() (sandbox.Policy, error) {
+	return sandbox.Issue(mint.Spec{Mode: string(sandbox.DangerFullAccess), Network: true})
+}
+
 // Roots issues the policy of one mutation, workspace-write with dirs (each
 // absolute, clean and canonical, inside the helper's workspace) as its write
 // roots, no network: the call's own roots, so a granted directory swapped for a

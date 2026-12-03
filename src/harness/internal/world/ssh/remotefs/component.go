@@ -24,6 +24,9 @@ type Config struct {
 	Program string `json:"program,omitempty"`
 	// Workspace is the remote directory the helper serves.
 	Workspace string `json:"workspace"`
+	// Locks, when set, is the remote mutation lock directory; empty is the
+	// account's default, shared with every other helper and dsh there.
+	Locks string `json:"locks,omitempty"`
 }
 
 // closeTimeout bounds the connection's close when the component leaves.
@@ -48,7 +51,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	log := ctx.Logger()
-	c, _, err := rs.Open(ctx.Lifetime(), ssh.Config{Host: cfg.Host, Program: cfg.Program, Workspace: cfg.Workspace, OnLost: func(world string, lost []ssh.CleanupReceipt, problems []string) {
+	c, _, err := rs.Open(ctx.Lifetime(), ssh.Config{Host: cfg.Host, Program: cfg.Program, Workspace: cfg.Workspace, Locks: cfg.Locks, OnLost: func(world string, lost []ssh.CleanupReceipt, problems []string) {
 		for _, r := range lost {
 			log.Warnf("ssh %s: lost helper instance %s (pid %d) ended %s at %s: %d running stopped, clean %t, %d older receipts evicted",
 				world, r.Instance, r.Pid, r.Why, r.Ended.Format(time.RFC3339), r.Stopped, r.Clean, r.Evicted)

@@ -119,6 +119,7 @@ func serve(words []string) int {
 			o.Workspace = words[i+1]
 		case "--locks":
 			// Under the stand-in for the remote's /, as the install lines run.
+			o.Locks = words[i+1]
 			if root := os.Getenv("FAKE_SSH_ROOT"); root != "" {
 				o.Locks = filepath.Join(root, filepath.FromSlash(words[i+1]))
 			}
@@ -128,7 +129,8 @@ func serve(words []string) int {
 		o.Protocol, _ = strconv.Atoi(v)
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
-	if v := os.Getenv("FAKE_SSH_LOCKS"); v != "" {
+	// FAKE_SSH_LOCKS stands for the account's default when no --locks is named.
+	if v := os.Getenv("FAKE_SSH_LOCKS"); v != "" && o.Locks == "" {
 		o.Locks = v
 	}
 	// Cleanup receipts go where the test says, never into the real home.

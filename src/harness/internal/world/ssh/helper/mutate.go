@@ -26,7 +26,7 @@ import (
 // so a workspace, or a directory above it, swapped for a link later leaves the
 // fence where it was; the guard is checked under the target's lock, shared by
 // every helper of the install through the lock directory beside it
-// (ssh.LocksDir), a create never replaces and a replace re-checks the version just
+// (the account's default, or ssh.Config.Locks), a create never replaces and a replace re-checks the version just
 // before it publishes. A helper started without a workspace refuses every
 // mutation.
 
@@ -49,7 +49,7 @@ func pinWorkspace(ws string) (sandbox.Policy, error) {
 }
 
 // newFiles is the provider the helper stats and changes files with, its locks
-// in locks (ssh.LocksDir from the connection; empty is the per-user default).
+// in locks (ssh.Config.Locks; empty is the per-user default).
 func newFiles(locks string) *local.FS {
 	return local.NewWithOptions(local.Options{FixedRoots: true, LockDir: locks})
 }
@@ -68,12 +68,12 @@ func (s *server) policy() (sandbox.Policy, error) {
 // roots (canonical, as resolved on this machine): the workspace narrowed to
 // them, each root inside the workspace kept, one containing it cut down to it,
 // others dropped. So the helper never writes more widely than the call was
-// granted: with fixed roots, a granted directory swapped for a link afterwards
-// is refused rather than followed. No roots (a danger-full-access call) is the
-// workspace.
-func (s *server) policyFor(roots []string) (sandbox.Policy, error) {
+// granted: with fixed roots, a granted directory (existing or not) swapped for
+// a link afterwards is refused rather than followed. Only an unbounded call
+// (danger-full-access) gets the whole workspace; no roots otherwise refuse.
+func (s *server) policyFor(roots []string, unbounded bool) (sandbox.Policy, error) {
 	pol, err := s.policy()
-	if err != nil || len(roots) == 0 {
+	if err != nil || unbounded {
 		return pol, err
 	}
 	ws := pol.WriteRoots()[0].Path
@@ -136,7 +136,7 @@ func (s *server) write(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policyFor(p.Roots)
+	pol, err := s.policyFor(p.Roots, p.Unbounded)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (s *server) delete(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policyFor(p.Roots)
+	pol, err := s.policyFor(p.Roots, p.Unbounded)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,7 @@ func (s *server) move(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policyFor(p.Roots)
+	pol, err := s.policyFor(p.Roots, p.Unbounded)
 	if err != nil {
 		return nil, err
 	}

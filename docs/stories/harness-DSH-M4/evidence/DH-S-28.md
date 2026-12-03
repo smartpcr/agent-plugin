@@ -6,7 +6,7 @@ Evidence record of impl.md DH-S-28 for story `harness:DSH-M4`. Implementation-pl
 remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `service:fake-ssh`,
 `dsh ssh install` and `dsh ssh receipts`) and the guarded batch 28.3 to `harness-gate guarded`
 (`--batch 28.3`). DH-S-28 is **not** `built`:
-- of the 28.2 providers only the read-only filesystem one (`fs.ssh`) is built; remote policy and the process, terminal and sandbox providers are not;
+- of the 28.2 providers only the filesystem one (`fs.ssh`) is built; remote program starts fail closed (only a danger-full-access call starts one, reported unconfined) and the process, terminal and sandbox providers are not built;
 - `DH-E-SANDBOX-6` is authored up to the steps the build reaches; `DH-E-FS-5` and `DH-E-STORAGE-4` are not authored;
 - batch 28.3 has not run on the evidence commit.
 
@@ -70,20 +70,28 @@ removes only that directory, so nothing it made remains in the listing.
   with the call's policy, write roots resolved on the host (`fs.FenceCanon`), and the helper makes
   the change through the local filesystem provider (`world/fs/local`) under a policy it issues itself
   (`world/sandbox/remote`): workspace-write on the call's own write roots, as the host resolved them
-  (`WriteParams.Roots`), narrowed to its workspace. So a call granted `ws/allowed` never writes
-  `ws/private`, even when `allowed` is swapped for a link to it after the host's check. The helper pins that
+  (`WriteParams.Roots`; a root that does not exist yet is sent as the canonical path it would have),
+  narrowed to its workspace. Only an unbounded (danger-full-access) call (`Unbounded`) gets the whole
+  workspace; empty roots otherwise are `fs/sandbox-denied`. So a call granted `ws/allowed` never writes
+  `ws/private`, even when `allowed` is swapped for a link to it after the host's check, or created
+  as one when it was missing. The helper pins that
   root once, at start, canonical and with `local.Options.FixedRoots`, so swapping the workspace or an
   ancestor for a link afterwards moves nothing: every path is walked from the pinned root without
   following links, and a target reached through the swapped link is `fs/sandbox-denied`. Hello
   carries the first helper's pin (`HelloParams.Workspace`), and a helper started by a reconnect whose
   workspace now resolves elsewhere refuses every change. Guards hold across helpers: `fs/local`'s
-  per-target kernel locks live beside the installed helper (`<helper dir>/locks`, passed as
-  `--locks`), shared by every helper of the install and removed with it, so a guarded run leaves no
-  lock outside its directory; a local dsh on the remote account does not share them, create is no-replace, and the
+  per-target kernel locks live in the account's per-user default (`local.DefaultLockDir`),
+  shared by every helper of every install and by a dsh running on that account; a layer may name
+  another (`fs.ssh` `config.locks`, `ssh.Config.Locks`, passed as `--locks`), as a guarded run
+  names one under its scratch directory so it leaves nothing outside it; create is no-replace, and the
   version is re-checked under the lock before the change is published. A link lost mid-change is
-  `ssh/outcome-unknown`. Still open: remote launch policy (the
-  helper's programs start as `sandbox.Untrusted` today), the process, terminal and sandbox
-  providers. `Open` returns the SHA-256 of the bytes it yielded
+  `ssh/outcome-unknown`. The provider passes the `fstest` conformance suite (DH-T-FS-8) over the
+  fake ssh on Windows and Linux (`TestRemotePassesConformance`): a relative path needs an absolute
+  directory and a call whose context already ended is `fs/aborted` or `fs/timeout`, as locally.
+  Remote programs fail closed: the helper starts one only for a call marked unbounded
+  (`RunParams.Unbounded`, danger-full-access; `sandbox.Helper` plan, reported unconfined) and
+  refuses any other with `sandbox/unavailable`. Still open: the confining remote launch plan, the
+  process, terminal and sandbox providers. `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
   `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
   connects pinned to the install receipt and logs lost instances on the component's logger
@@ -104,7 +112,7 @@ removes only that directory, so nothing it made remains in the listing.
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- Finish `DH-E-SANDBOX-6` (killed remote write, lease, receipt) and author `DH-E-FS-5` and `DH-E-STORAGE-4`; they need the 28.2 process provider (remote file mutations are built).
+- Finish `DH-E-SANDBOX-6` (killed remote write, lease, receipt) and author `DH-E-FS-5` and `DH-E-STORAGE-4`: they drive `dsh` with `fs.ssh` mounted (`config.locks` under the run's scratch) and, for `STORAGE-4`, the 28.2 process provider.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

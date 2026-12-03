@@ -6,8 +6,11 @@
 // Mutations are confined twice. The host fences the resolved remote path with
 // the call's policy, its write roots resolved on the host (fs.FenceCanon), so
 // a zero policy is sandbox/unavailable and read-only refuses every change. The
-// helper then makes the change through an os.Root on its workspace, so nothing
-// outside the workspace changes whatever the host decided. A link lost while a
+// helper then makes the change through world/fs/local under its own policy:
+// the call's roots (sent canonical, missing ones as the path they would have),
+// narrowed to its workspace pinned when it started, never followed through a
+// link swapped in later. Empty roots are refused unless the call is unbounded
+// (danger-full-access), which the workspace alone bounds. A link lost while a
 // change is in flight is ssh/outcome-unknown and is never retried.
 package remotefs
 
@@ -16,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -39,16 +43,33 @@ var _ wfs.FS = (*FS)(nil)
 func New(c *ssh.Connection) *FS { return &FS{c: c} }
 
 // remotePath is r's path on the host: joined to r.Dir when relative and
-// lexically cleaned, so ".." is resolved before the helper sees it.
+// lexically cleaned, so ".." is resolved before the helper sees it. A relative
+// path needs an absolute Dir, as for every provider (fs/invalid-path).
 func remotePath(r wfs.Ref) (string, error) {
 	p := r.Path
 	if p == "" {
 		return "", herr.New(wfs.CodeInvalidPath, "empty path")
 	}
-	if !isAbs(p) && r.Dir != "" {
+	if !isAbs(p) {
+		if !isAbs(r.Dir) {
+			return "", herr.Newf(wfs.CodeInvalidPath, "relative path %q needs an absolute directory", p)
+		}
 		p = r.Dir + "/" + p
 	}
 	return path.Clean(p), nil
+}
+
+// ended is fs/aborted or fs/timeout when ctx ended before the call was sent,
+// so nothing was asked of the host.
+func ended(ctx context.Context) error {
+	switch err := ctx.Err(); {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return herr.Wrap(wfs.CodeTimeout, err, "filesystem call timed out")
+	default:
+		return herr.Wrap(wfs.CodeAborted, err, "filesystem call aborted")
+	}
 }
 
 // isAbs accepts the remote's POSIX form and, for a helper on the local
@@ -61,6 +82,9 @@ func (f *FS) target(canonical string) wfs.Target {
 
 // Stat describes r on the host.
 func (f *FS) Stat(ctx context.Context, r wfs.Ref) (wfs.Info, error) {
+	if err := ended(ctx); err != nil {
+		return wfs.Info{}, err
+	}
 	p, err := remotePath(r)
 	if err != nil {
 		return wfs.Info{}, err
@@ -113,6 +137,9 @@ func (f *FS) Open(ctx context.Context, r wfs.Ref) (io.ReadCloser, wfs.Info, erro
 
 // ReadDir lists r on the host, at most limit entries (0 is no limit).
 func (f *FS) ReadDir(ctx context.Context, r wfs.Ref, limit int) ([]wfs.DirEntry, bool, error) {
+	if err := ended(ctx); err != nil {
+		return nil, false, err
+	}
 	p, err := remotePath(r)
 	if err != nil {
 		return nil, false, err
@@ -129,7 +156,8 @@ func (f *FS) ReadDir(ctx context.Context, r wfs.Ref, limit int) ([]wfs.DirEntry,
 }
 
 // roots resolves pol's write roots on the host, as the paths fenced with them
-// are: each existing root to its canonical path. They are fenced with and sent
+// are: each root to its canonical path, or the canonical path it would have when
+// it does not exist yet (a change may create it). They are fenced with and sent
 // along, so the helper confines the change to them and not just its workspace.
 func (f *FS) roots(ctx context.Context, pol sandbox.Policy) (map[string]string, error) {
 	out := map[string]string{}
@@ -138,7 +166,7 @@ func (f *FS) roots(ctx context.Context, pol sandbox.Policy) (map[string]string, 
 		if err != nil {
 			return nil, err
 		}
-		if s.Exists {
+		if s.Path != "" {
 			out[r.Path] = s.Path
 		}
 	}
@@ -152,9 +180,12 @@ func fence(pol sandbox.Policy, roots map[string]string, op wfs.Op, p string) err
 		if c, ok := roots[root]; ok {
 			return c, nil
 		}
-		return "", fmt.Errorf("%s does not exist on the host", root)
+		return "", fmt.Errorf("%s cannot be resolved on the host", root)
 	})
 }
+
+// unbounded reports whether pol names no write roots because it needs none.
+func unbounded(pol sandbox.Policy) bool { return pol.Mode() == sandbox.DangerFullAccess }
 
 // wireRoots is the resolved roots as WriteParams.Roots carries them.
 func wireRoots(roots map[string]string) []string {
@@ -198,6 +229,9 @@ func (f *FS) resolve(ctx context.Context, r wfs.Ref, op wfs.Op, pol sandbox.Poli
 
 // policyRoots validates pol and resolves its write roots.
 func (f *FS) policyRoots(ctx context.Context, pol sandbox.Policy) (map[string]string, error) {
+	if err := ended(ctx); err != nil {
+		return nil, err
+	}
 	if err := pol.Validate(); err != nil {
 		return nil, err
 	}
@@ -223,7 +257,7 @@ func (f *FS) Write(ctx context.Context, r wfs.Ref, data []byte, g wfs.Guard, pol
 	if err != nil {
 		return wfs.WriteOutcome{}, err
 	}
-	res, err := f.c.Write(ctx, ssh.WriteParams{Path: in.Target.Display, Data: data, Guard: wg, Roots: wireRoots(roots)})
+	res, err := f.c.Write(ctx, ssh.WriteParams{Path: in.Target.Display, Data: data, Guard: wg, Roots: wireRoots(roots), Unbounded: unbounded(pol)})
 	if err != nil {
 		return wfs.WriteOutcome{}, err
 	}
@@ -253,7 +287,7 @@ func (f *FS) Delete(ctx context.Context, r wfs.Ref, g wfs.Guard, pol sandbox.Pol
 	if err != nil {
 		return wfs.DeleteOutcome{}, err
 	}
-	res, err := f.c.Delete(ctx, ssh.DeleteParams{Path: in.Target.Display, Guard: wg, Roots: wireRoots(roots)})
+	res, err := f.c.Delete(ctx, ssh.DeleteParams{Path: in.Target.Display, Guard: wg, Roots: wireRoots(roots), Unbounded: unbounded(pol)})
 	if err != nil {
 		return wfs.DeleteOutcome{}, err
 	}
@@ -283,7 +317,7 @@ func (f *FS) Move(ctx context.Context, src, dst wfs.Ref, o wfs.MoveOptions, pol 
 	if err != nil {
 		return wfs.MoveOutcome{}, err
 	}
-	res, err := f.c.Move(ctx, ssh.MoveParams{From: from.Target.Display, To: to.Target.Display, Overwrite: o.Overwrite, FromGuard: fg, ToGuard: tg, Roots: wireRoots(roots)})
+	res, err := f.c.Move(ctx, ssh.MoveParams{From: from.Target.Display, To: to.Target.Display, Overwrite: o.Overwrite, FromGuard: fg, ToGuard: tg, Roots: wireRoots(roots), Unbounded: unbounded(pol)})
 	if err != nil {
 		return wfs.MoveOutcome{}, err
 	}
