@@ -942,7 +942,9 @@ stages:
       credential: claude-session
 
 # Stage status of harness:DSH-M4 (implementation-plan Stage 1.1): every stage stays
-# open until its ClosureRecord closes.
+# open until its ClosureRecord closes. Stage 5.4: DH-S-23..DH-S-31 records read open
+# (not admitted as built), and DH-S-32's ClosureRecord has 0 of 17 rows pass (every
+# scored run refused at entry), so DH-S-23..DH-S-32 stay open (M4-DOD-3, M4-C-20).
 stage-status:
   DH-S-23: open
   DH-S-24: open

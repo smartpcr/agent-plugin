@@ -130,6 +130,44 @@ Runners in `src/harness/internal/testkit/scenarios/`. Each new runner runs one l
 
 The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderField`, `numbered`, `recoveryFaults`, `roundOpen`) are checked by `dhs32_stage53_check_test.go`.
 
+## ClosureRecord
+
+Stage 5.4 (M4-DOD-3, M4-C-20). One row per `acceptance.S32Rows` row on its required OS, plus the macOS
+half of DH-E-UTIL-4. `closure.S32Ready` reads this table: DH-S-32 is `closed` only when all 17 required
+rows read `pass` from a real run with its run id and commit; a failed, preflight-failed or unrun row
+keeps it open, and a row whose run id names an `llm/replay` run, or a real-model row recorded
+credential `none`, is rejected as a replay pass (M4-C-20). `closure.ReadStageStates` counts DH-S-32
+closed for the entries of DH-S-39 and DH-S-47 only when this table holds, whatever the status line says.
+
+No row has passed: every scored run is refused at gate `entry` (see "Entry confirmation"), so each
+required row records `not run (entry refused)` and DH-S-32 stays **open**. No row is filled from a
+replay run (M4-C-20). Run ids are those of "Stage 5.2 runs"; the Stage 5.3 rows had no run.
+
+| Scenario | Step | OS | Credential | Run id | Commit | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-LLM-2 | 32.1 | Linux (WSL) | owner-runtime-key | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-LLM-4 | 32.1 | Linux (WSL) | owner-runtime-key | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-VIEW-3 | 32.2 | Linux (WSL) | claude-session | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-CONTEXT-1 | 32.3 | Linux (WSL) | claude-session | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-CONTEXT-3 | 32.3 | Linux (WSL) | claude-session | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-CONTEXT-4 | 32.3 | Linux (WSL) | owner-runtime-key | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-UTIL-4 | 32.3 | Windows | owner-runtime-key | `s52-win-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-UTIL-4 | 32.3 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-CONTEXT-5 | 32.4 | Linux (WSL) | claude-session | `s52-wsl-cdb0da49` | cdb0da49 | not run (entry refused) |
+| DH-E-PTC-5 | 32.5 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-UICONV-5 | 32.6 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-JOBS-3 | 32.7 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-JOBS-4 | 32.8 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-SUBAGENT-1 | 32.9 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-SUBAGENT-2 | 32.9 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-SUBAGENT-6 | 32.9 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-SUBAGENT-3 | 32.10 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-PTC-1 | 32.11 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+
+Closure: **open** (0 of 17 required rows `pass`). Slice M4-SL-1 (DH-S-23..DH-S-32) is not complete
+until this table holds and the status line reads `closed at <sha>` (tech-spec "Implementation slices",
+D-6).
+
 ## Quality lanes (impl.md sec. 7.3)
 
 The lanes ran twice, each time on a clean Stage 5.2 commit (WSL from a native ext4 clone,
