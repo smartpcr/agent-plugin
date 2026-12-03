@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
@@ -18,6 +19,12 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 		if info, ok := plugin.LookupCapability(c.Name); !ok || !info.MCP {
 			return nil, plugin.Errorf(plugin.ReasonCapabilityDenied, fmt.Sprintf("plugin %s speaks mcp and cannot hold %s", id, c.Name))
 		}
+	}
+	// A tool-only plugin exposes nothing but tools, and the host lists and
+	// calls them only under tools.offer: without it nothing starts.
+	if !slices.ContainsFunc(s.Entry.Grants, func(c plugin.Capability) bool { return c.Name == plugin.CapToolsOffer }) {
+		return m.idle(owner, s.Manifest, s.Entry, s.Code, plugin.Status{State: plugin.StateUnavailable,
+			Reason: plugin.ReasonCapabilityDenied, Message: plugin.CapToolsOffer + " is not granted; an mcp plugin offers only tools"})
 	}
 	svc, err := fleet.Key.Get(owner)
 	if err != nil {
@@ -60,7 +67,9 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 			end()
 			<-published
 		}
-		if err := x.up(context.Background()); err != nil {
+		// A failed first start stays listed (failed, stage start) like a
+		// native plugin's; only a refused registration fails the load.
+		if err := x.up(context.Background()); err != nil && !x.registered() {
 			quit()
 			m.release(r)
 			m.drop(id)

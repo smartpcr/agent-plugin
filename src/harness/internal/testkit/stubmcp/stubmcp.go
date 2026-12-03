@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,11 @@ type Options struct {
 	// Tools adds that many extra tools, tool_000 .. tool_NNN, each answering with
 	// its own name: the large-tool-set configuration.
 	Tools int
+	// ToolsFile names a file, resolved against the working directory, of more
+	// tools, one name per line, each answering with its name: a bundled asset.
+	// The program reads it into Named; a file it cannot read ends it.
+	ToolsFile string
+	Named     []string
 	// CrashFrom, when positive, makes the CrashFrom-th tool call and every later
 	// one call Crash instead of answering. Calls are counted in CountFile when it
 	// is set, so the count survives restarts of the stub's process.
@@ -54,6 +60,9 @@ func (o Options) Flags() []string {
 	var f []string
 	if o.Tools > 0 {
 		f = append(f, "-tools", strconv.Itoa(o.Tools))
+	}
+	if o.ToolsFile != "" {
+		f = append(f, "-tools-file", o.ToolsFile)
 	}
 	if o.CrashFrom > 0 {
 		f = append(f, "-crash-from", strconv.Itoa(o.CrashFrom))
@@ -97,8 +106,11 @@ func New(o Options) *conn.Server {
 			}
 			return conn.Result{Blocks: []conn.Block{{Type: "text", Text: in.Text}}}, nil
 		})
+	names := slices.Clone(o.Named)
 	for i := range o.Tools {
-		tn := fmt.Sprintf("tool_%03d", i)
+		names = append(names, fmt.Sprintf("tool_%03d", i))
+	}
+	for _, tn := range names {
 		srv.AddTool(conn.Tool{Name: tn, Description: "Stub tool " + tn + ".", InputSchema: json.RawMessage(`{"type":"object"}`)},
 			func(ctx context.Context, _ json.RawMessage) (conn.Result, error) {
 				if crashed(ctx) {

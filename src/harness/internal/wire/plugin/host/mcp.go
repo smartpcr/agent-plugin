@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -50,19 +52,39 @@ func mcpEntryFor(owner *cordis.Context, s Spec) (fleet.Entry, error) {
 		return fleet.Entry{}, err
 	}
 	prep := Confined(owner, s.StateDir, s.Entry.Grants)
-	return fleet.Entry{Name: string(s.Manifest.Name), Argv: argv, Dir: s.StateDir, Env: entries, Secrets: s.Secrets,
-		Prepare: func(ctx context.Context) (sandbox.Launch, error) { return prep(ctx, argv) },
+	// Every launch the fleet makes (the first, its own restarts, an operator's)
+	// runs from the approved copy, checked against the recorded digest first;
+	// the state directory stays the only writable root.
+	return fleet.Entry{Name: string(s.Manifest.Name), Argv: argv, Dir: s.Code, Env: entries, Secrets: s.Secrets,
+		Prepare: func(ctx context.Context) (sandbox.Launch, error) {
+			if s.Entry.Digest != "" {
+				if err := manifest.Verify(s.Code, s.Entry.Digest); err != nil {
+					return sandbox.Launch{}, err
+				}
+			}
+			return prep(ctx, argv)
+		},
 		Restart: fleet.Budget{MaxRestarts: DefaultBudget.MaxRestarts, InitialDelay: DefaultBudget.InitialDelay, MaxDelay: DefaultBudget.MaxDelay}}, nil
 }
 
 // up acquires the credentials and registers the entry. Unavailable credentials
 // leave it waiting-credentials until an operator restart; a failed first start
-// stays listed by the fleet (failed, stage start). Only a refused registration
-// (the name taken in the fleet) is an error.
+// stays listed by the fleet (failed, stage start) and returns its error with
+// the entry registered (removable); a refused one (the name taken in the
+// fleet) registers nothing.
 func (x *mcpEntry) up(ctx context.Context) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	return x.upLocked(ctx)
+}
+
+// upLocked is up with x.mu held. Nothing registers once the plugin's lifetime
+// ended (its entry unloading): a restart racing the unload cannot outlive it.
+func (x *mcpEntry) upLocked(ctx context.Context) error {
 	defer x.poke()
+	if x.life.Err() != nil {
+		return fmt.Errorf("plugin %s: unloaded", x.base.Name)
+	}
 	x.gen++
 	e := x.base
 	var creds Credentials
@@ -87,7 +109,7 @@ func (x *mcpEntry) up(ctx context.Context) error {
 	if creds.Revoked != nil {
 		go x.revoked(x.gen, creds.Revoked)
 	}
-	return nil
+	return err
 }
 
 // revoked replaces the entry on a fresh lease when a lease of generation g is
@@ -112,6 +134,10 @@ func (x *mcpEntry) revoked(g int, ch <-chan struct{}) {
 func (x *mcpEntry) down(ctx context.Context) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	return x.downLocked(ctx)
+}
+
+func (x *mcpEntry) downLocked(ctx context.Context) error {
 	defer x.poke()
 	if x.remove == nil {
 		return nil
@@ -129,11 +155,21 @@ func (x *mcpEntry) down(ctx context.Context) error {
 }
 
 // cycle is the operator's restart: a fresh entry on fresh leases.
+// The whole transition holds x.mu, so an unload's down waits for it and then
+// removes whatever it registered.
 func (x *mcpEntry) cycle(ctx context.Context) error {
-	if err := x.down(ctx); err != nil {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if err := x.downLocked(ctx); err != nil {
 		return err
 	}
-	return x.up(ctx)
+	return x.upLocked(ctx)
+}
+
+func (x *mcpEntry) registered() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.remove != nil
 }
 
 func (x *mcpEntry) poke() {
