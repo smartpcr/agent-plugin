@@ -917,6 +917,15 @@ func (s *rwsState) realBatch() error {
 		names = append(names, n)
 	}
 	slices.Sort(names)
+	// TestRemoteSpillIsReadThroughTheTool needs the storage-4 layer; without
+	// it every row fails up front with the reason instead of an empty verdict.
+	if os.Getenv("DSH_SCENARIO_STORAGE4_LAYER") == "" {
+		s.verdicts, s.evidence = map[string]string{}, map[string][]string{}
+		for _, id := range rwsBatchTests {
+			s.verdicts[id] = "fail: DSH_SCENARIO_STORAGE4_LAYER is not set; the real-account batch needs it"
+		}
+		return nil
+	}
 	// The batch is bounded by its own 90m go test timeout (plus build slack),
 	// not by the 10m per-scenario context; afterwards the scenario context is
 	// renewed so the remaining steps and cleanup keep their own budget.
@@ -925,6 +934,8 @@ func (s *rwsState) realBatch() error {
 	cmd := exec.CommandContext(bctx, "go", "test", "-tags", "scenario", "-count=1", "-json", "-timeout", "90m",
 		"-run", "^("+strings.Join(names, "|")+")$", "./internal/testkit/scenarios/")
 	cmd.Dir = mod
+	// The batch tests the same dsh this suite built.
+	cmd.Env = append(os.Environ(), "DSH_BIN="+rwsDsh)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, runErr := cmd.Output()
