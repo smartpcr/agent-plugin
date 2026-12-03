@@ -475,21 +475,79 @@ func (s *cmcState) onlyCompactionGroupAdded() error {
 			s.t.Fatal("compaction added no rows")
 		}
 		last := s.before[len(s.before)-1].Seq
-		counts := map[string]int{}
-		for _, rec := range added {
+		listing := cmcListing(added)
+		for i, rec := range added {
 			if rec.Seq <= last {
 				s.t.Fatalf("row %d (%s) was written inside the pre-compaction log", rec.Seq, rec.Type)
 			}
-			counts[rec.Type]++
-			if rec.Type == compact.SummaryType.Name() {
-				cmcMust(0, json.Unmarshal([]byte(rec.Payload), &s.sum))
+			if i > 0 && rec.Seq != added[i-1].Seq+1 {
+				s.t.Fatalf("added rows are not contiguous at %d:\n%s", rec.Seq, listing)
 			}
 		}
-		for _, typ := range cmcCompactionTypes {
-			if counts[typ] != 1 {
-				s.t.Errorf("%d %s rows added, want exactly one compaction group", counts[typ], typ)
+
+		// Isolate the compaction delta: the bracket from its one start to its
+		// one end. The rest of the delta is the next turn's own rows.
+		first, end := -1, -1
+		for i, rec := range added {
+			switch rec.Type {
+			case compact.StartType.Name():
+				if first >= 0 {
+					s.t.Fatalf("two compaction/start rows:\n%s", listing)
+				}
+				first = i
+			case compact.EndType.Name():
+				if end >= 0 {
+					s.t.Fatalf("two compaction/end rows:\n%s", listing)
+				}
+				end = i
 			}
 		}
+		if first < 0 || end < first {
+			s.t.Fatalf("no closed compaction bracket in the added rows:\n%s", listing)
+		}
+		group := added[first : end+1]
+
+		// The complete allowed row set of the compaction group, in order:
+		// start, request, attempt, then the one committed group of summary,
+		// checkpoint and end on consecutive seqs. Any other row inside the
+		// bracket fails.
+		want := []string{
+			compact.StartType.Name(), compact.RequestType.Name(), compact.AttemptType.Name(),
+			compact.SummaryType.Name(), event.UserMessage.Name(), compact.EndType.Name(),
+		}
+		got := make([]string, len(group))
+		for i, rec := range group {
+			got[i] = rec.Type
+		}
+		if !slices.Equal(got, want) {
+			s.t.Fatalf("the compaction group holds %v, want exactly %v:\n%s", got, want, listing)
+		}
+		start := cmcMust(compact.StartType.Decode(group[0]))
+		req := cmcMust(compact.RequestType.Decode(group[1]))
+		att := cmcMust(compact.AttemptType.Decode(group[2]))
+		s.sum = cmcMust(compact.SummaryType.Decode(group[3]))
+		cp := group[4]
+		fin := cmcMust(compact.EndType.Decode(group[5]))
+		id := start.ID
+		for name, other := range map[string]string{"request": req.ID, "attempt": att.ID, "summary": s.sum.ID, "end": fin.ID} {
+			if other != id {
+				s.t.Errorf("compaction/%s belongs to %q, want the group's %q", name, other, id)
+			}
+		}
+		if att.RequestSeq != group[1].Seq {
+			s.t.Errorf("the attempt answers request %d, want %d", att.RequestSeq, group[1].Seq)
+		}
+		if fin.Outcome != compact.OutcomeSummarized {
+			s.t.Errorf("the group ends %q, want %q", fin.Outcome, compact.OutcomeSummarized)
+		}
+		for _, rec := range []event.Record{group[0], group[1], group[2], group[3], group[5]} {
+			if !rec.Ignorable || len(rec.Sources) != 0 || rec.Op == event.OpReplace {
+				s.t.Errorf("%s row %d is not a log-only compaction row: %+v", rec.Type, rec.Seq, rec)
+			}
+		}
+
+		// The checkpoint is the only surface row of the group: it replaces the
+		// shadowed span by reference and rewrites none of it.
 		if len(s.sum.Shadowed) == 0 {
 			s.t.Fatal("the compaction summary shadows no node")
 		}
@@ -498,7 +556,41 @@ func (s *cmcState) onlyCompactionGroupAdded() error {
 				s.t.Errorf("shadowed node %d is not a pre-compaction row", sh)
 			}
 		}
+		if !slices.Equal(req.Span, s.sum.Shadowed) {
+			s.t.Errorf("the summary shadows %v, the request summarised %v", s.sum.Shadowed, req.Span)
+		}
+		sh := s.sum.Shadowed
+		if cp.Op != event.OpReplace || cp.Start != sh[0] || cp.End != sh[len(sh)-1] || !slices.Equal(cp.Sources, sh) {
+			s.t.Errorf("checkpoint row %d is op %d over [%d,%d] from %v, want a replace of the shadowed %v", cp.Seq, cp.Op, cp.Start, cp.End, cp.Sources, sh)
+		}
+		if p := cmcMust(event.UserMessage.Decode(cp)); !compact.IsCheckpoint(p.Message) || p.Message.ID() != id+"-checkpoint" {
+			s.t.Errorf("row %d is not the checkpoint of %s", cp.Seq, id)
+		}
+
+		// Outside the bracket only the next turn's own appends remain: no
+		// compaction row, no replace and no reference to a pre-compaction row.
+		for _, rec := range append(slices.Clone(added[:first]), added[end+1:]...) {
+			if strings.HasPrefix(rec.Type, "compaction/") {
+				s.t.Errorf("compaction row %d (%s) outside the compaction group:\n%s", rec.Seq, rec.Type, listing)
+			}
+			if rec.Op == event.OpReplace {
+				s.t.Errorf("turn row %d (%s) replaces [%d,%d]:\n%s", rec.Seq, rec.Type, rec.Start, rec.End, listing)
+			}
+			for _, src := range rec.Sources {
+				if src <= last {
+					s.t.Errorf("turn row %d (%s) derives from pre-compaction row %d:\n%s", rec.Seq, rec.Type, src, listing)
+				}
+			}
+		}
 	})
+}
+
+func cmcListing(rs []event.Record) string {
+	var b strings.Builder
+	for _, r := range rs {
+		fmt.Fprintf(&b, "  %d %s op=%d [%d,%d] sources=%v\n", r.Seq, r.Type, r.Op, r.Start, r.End, r.Sources)
+	}
+	return b.String()
 }
 
 func (s *cmcState) reopenedView() (visible []event.Seq, logged map[event.Seq]bool) {
