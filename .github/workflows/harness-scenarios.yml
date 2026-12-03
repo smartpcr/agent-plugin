@@ -280,10 +280,11 @@ jobs:
     # DSH_REQUIRE_SCENARIOS set to its ID: the scored entry (DH-S-22 closed, each
     # closure commit cited), the row's preflights, its scenario, then the secret
     # scan of its record. owner-runtime-key rows are never run by a runner job
-    # (D-3): the key is typed into the owner's shell only, so their job records the
-    # row as the owner's interactive run and starts nothing. No secret is read.
+    # (D-3): the key is typed into the owner's shell only, so their job starts
+    # nothing, reads no secret and FAILS: a row that did not run stays open and is
+    # never shown as a pass. Its name says "not run: owner interactive".
     if: github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-32'
-    name: s32 (${{ matrix.scenario }}, ${{ matrix.credential }})
+    name: "s32 (${{ matrix.scenario }}, ${{ matrix.credential == 'owner-runtime-key' && 'not run: owner interactive' || matrix.credential }})"
     strategy:
       fail-fast: false
       matrix:
@@ -312,12 +313,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Owner-runtime-key row (the owner runs it interactively)
+      - name: Owner-runtime-key row (not run; the owner runs it interactively)
         if: matrix.credential == 'owner-runtime-key'
         env:
           ROW: ${{ matrix.scenario }}
         run: |
-          echo "row $ROW (step ${{ matrix.step }}, lane ${{ matrix.lane }}, credential owner-runtime-key): not run by a runner job; the owner runs harness-gate acceptance --scenario $ROW with the key in the tester's shell (D-3)"
+          echo "::error::row $ROW (step ${{ matrix.step }}, lane ${{ matrix.lane }}, credential owner-runtime-key): NOT RUN by a runner job, so it stays open and is not a pass; the owner runs harness-gate acceptance --scenario $ROW with the key in the tester's shell (D-3)"
+          exit 1
       - uses: actions/checkout@v4
         if: matrix.credential != 'owner-runtime-key'
       - uses: actions/setup-go@v5
