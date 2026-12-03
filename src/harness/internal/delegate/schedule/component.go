@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 )
 
 // Name is the component's catalogue name.
@@ -49,7 +51,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	if !ok || act == nil {
 		act = &AgentActivator{Agents: agents, Owner: ctx}
 	}
-	svc := NewService(sch, &SessionDeliverer{Sessions: sessions, Store: st, Agents: agents, Activator: act})
+	to := &SessionDeliverer{Sessions: sessions, Store: st, Agents: agents, Activator: act}
+	// The archive marks live in the home database: the store's own, else
+	// kv.DBKey's. A store with neither has no archive to honour.
+	db, ok := st.(kv.DB)
+	if !ok {
+		db, ok = kv.DBKey.Lookup(ctx)
+	}
+	if ok && db != nil {
+		reg, err := workspace.Open(ctx.Lifetime(), db)
+		if err != nil {
+			return err
+		}
+		to.Archived = ArchivedBy(reg)
+	}
+	svc := NewService(sch, to)
 	var mu sync.Mutex
 	watches := map[agent.Ref]func(){}
 	if _, err := agent.Created.On(ctx, func(_ *cordis.Context, n agent.CreatedNotice) error {
@@ -89,6 +105,15 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	_, err = Key.Provide(ctx, svc)
 	return err
 }, cordis.WithInject(session.StoreKey.Name(), session.Key.Name(), agent.Agents.Name()))
+
+// ArchivedBy is SessionDeliverer.Archived over m, the workspace archive
+// marks: a session archived, or being archived, is target-archived.
+func ArchivedBy(m workspace.Marks) func(ctx context.Context, id string) (bool, error) {
+	return func(ctx context.Context, id string) (bool, error) {
+		f, err := m.Flags(ctx, session.ID(id))
+		return f.Archive.Hidden(), err
+	}
+}
 
 // Item is the jobs.schedule catalogue item.
 func Item() catalog.Item {

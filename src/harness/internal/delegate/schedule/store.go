@@ -49,6 +49,9 @@ func Open(ctx context.Context, h Home, cfg Config) (*Store, error) {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM schedules`).Scan(&n); err != nil {
 			return err
 		}
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM schedule_sessions`).Scan(&n); err != nil {
+			return err
+		}
 		return tx.QueryRowContext(ctx, `SELECT count(*) FROM schedule_deliveries`).Scan(&n)
 	})
 	if err != nil {

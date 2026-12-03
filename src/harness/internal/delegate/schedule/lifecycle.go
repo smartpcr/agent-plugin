@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -12,7 +13,9 @@ import (
 )
 
 // MarkRan moves the enqueued delivery of messageID to ran: a turn claimed
-// its message. False when no enqueued delivery has that id.
+// its message. The message is durable before its receipt, so a turn may claim
+// it first: the row is then written as ran and Record completes it. False
+// when the delivery was already settled.
 func (s *Store) MarkRan(ctx context.Context, messageID string) (bool, error) {
 	var ok bool
 	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
@@ -22,8 +25,13 @@ func (s *Store) MarkRan(ctx context.Context, messageID string) (bool, error) {
 			return err
 		}
 		n, err := res.RowsAffected()
-		if ok = n == 1; err != nil || !ok {
+		if err != nil {
 			return err
+		}
+		if ok = n == 1; !ok {
+			if _, _, ok, err = early(ctx, tx, messageID, DeliveryRan, "", s.Now()); err != nil || !ok {
+				return err
+			}
 		}
 		_, err = bump(ctx, tx)
 		return err
@@ -32,33 +40,47 @@ func (s *Store) MarkRan(ctx context.Context, messageID string) (bool, error) {
 }
 
 // MarkDiscarded moves the enqueued or ran delivery of messageID to discarded
-// with cause. A discard by disposal (agent.CauseUnadmitted: a turn claimed the
-// message and ended before it ran) makes the occurrence due again under
-// generation+1, so its next send has a new message id the inbox admits; one
-// that ended the schedule (a one-shot) reopens it. Any other cause (a
-// withdrawal, a retraction) settles the occurrence. False when the delivery
-// was already settled: a second report changes nothing.
+// with cause (written ahead of its receipt, as MarkRan). A discard by disposal
+// (agent.CauseUnadmitted: a turn claimed the message and ended before it ran)
+// makes that occurrence due once more under generation+1, so its next send
+// has a new message id the inbox admits: the row keeps the occurrence as its
+// claim occurrence with retry_at now, so a recovery after later boundaries
+// retries the discarded occurrence itself, not the latest one, and the
+// reserved session is reused. One that ended the schedule (a one-shot)
+// reopens it. While the occurrence's own claim is in flight, Record does
+// this. Any other cause (a withdrawal, a retraction) settles the occurrence.
+// False when the delivery was already settled: a second report changes
+// nothing.
 func (s *Store) MarkDiscarded(ctx context.Context, messageID, cause string, now time.Time) (bool, error) {
 	var ok bool
 	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
 		var id ID
-		var occ string
+		var occ, target string
 		err := tx.QueryRowContext(ctx, `UPDATE schedule_deliveries SET state = 'discarded', cause = ?
-			WHERE message_id = ? AND state IN ('enqueued', 'ran') RETURNING schedule_id, occurrence`,
-			cause, messageID).Scan(&id, &occ)
+			WHERE message_id = ? AND state IN ('enqueued', 'ran') RETURNING schedule_id, occurrence, target_session`,
+			cause, messageID).Scan(&id, &occ, &target)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+			id, occ, ok, err = early(ctx, tx, messageID, DeliveryDiscarded, cause, now)
+			if err != nil || !ok {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
 		ok = true
 		if cause == agent.CauseUnadmitted {
-			if _, err := tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1,
-				next_at = CASE WHEN next_at IS NULL OR next_at > ? THEN ? ELSE next_at END,
+			if _, err := tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1, attempts = 0,
+				claim_occurrence = ?1, retry_at = ?2,
+				pending_session = CASE WHEN ?3 <> '' AND json_extract(target, '$.kind') IN ('new', 'new_once')
+					THEN ?3 ELSE pending_session END,
 				status = CASE WHEN status = 'ended' AND status_reason = 'completed' THEN 'active' ELSE status END,
 				status_reason = CASE WHEN status = 'ended' AND status_reason = 'completed' THEN '' ELSE status_reason END,
-				updated_at = ? WHERE id = ? AND status IN ('active', 'ended')`, occ, occ, stored(now), id); err != nil {
+				updated_at = ?2 WHERE id = ?4 AND claim_instance = '' AND status IN ('active', 'ended')`,
+				occ, stored(now), target, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1
+				WHERE id = ? AND claim_instance <> '' AND claim_occurrence = ?`, id, occ); err != nil {
 				return err
 			}
 		}
@@ -66,6 +88,26 @@ func (s *Store) MarkDiscarded(ctx context.Context, messageID, cause string, now 
 		return err
 	})
 	return ok, err
+}
+
+// early writes the delivery row of a schedule message whose outcome arrived
+// before its receipt; false when messageID is not a schedule message id, its
+// schedule is gone, or the row exists.
+func early(ctx context.Context, tx *sql.Tx, messageID string, state DeliveryState, cause string, now time.Time) (ID, string, bool, error) {
+	rest, ok := strings.CutPrefix(messageID, "sch:")
+	i, j := strings.IndexByte(rest, ':'), strings.LastIndexByte(rest, ':')
+	if !ok || i <= 0 || j <= i {
+		return "", "", false, nil
+	}
+	id, occ := ID(rest[:i]), rest[i+1:j]
+	res, err := tx.ExecContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id, state,
+		cause, delivered_at) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM schedules WHERE id = ?)
+		ON CONFLICT DO NOTHING`, id, occ, messageID, string(state), cause, stored(now), id)
+	if err != nil {
+		return "", "", false, err
+	}
+	n, err := res.RowsAffected()
+	return id, occ, n == 1, err
 }
 
 // enqueued is the deliveries of id whose message waits in its target's inbox.

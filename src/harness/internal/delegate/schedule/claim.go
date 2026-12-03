@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime"
 )
 
@@ -127,7 +128,14 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		}
 		var d Due
 		if takeover {
-			next, _ := rule.Next(maxTime(now, sch.Claim.Occurrence))
+			// A crash or a failed send left next_at at or before the occurrence;
+			// a redelivery (a discard by disposal) finds it already moved past by
+			// the recorded delivery, and keeps it, so a boundary passed since is
+			// still resolved, not dropped.
+			next := sch.NextAt
+			if !next.After(sch.Claim.Occurrence) {
+				next, _ = rule.Next(maxTime(now, sch.Claim.Occurrence))
+			}
 			d = due(rule, sch.NextAt, sch.Claim.Occurrence, next, now, sch.ExpireAfter)
 		} else if d, err = Resolve(rule, sch.NextAt, now, sch.ExpireAfter); err != nil {
 			return err
@@ -136,7 +144,9 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		if err != nil {
 			return err
 		}
-		if create && !takeover {
+		if create && !d.Expired {
+			// A retry and a takeover are admitted again too: a failed create
+			// never held a slot, and the reservation stays while it waits.
 			if err := s.admit(ctx, tx, sch, now); err != nil {
 				return err
 			}
@@ -163,27 +173,24 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 }
 
 // reserve is step 4's target, fixed inside the claim transaction: the named
-// session, or for new and new_once the session id already reserved (a retry
-// or a takeover reuses it, so a session created before a crash is found, not
-// created twice) or a fresh one. A new_once target is created only until its
-// first delivery is recorded; after that it must exist.
+// session, or for new and new_once the session id already reserved (a retry,
+// a takeover or a redelivery reuses it, so a session created before a crash is
+// found, not created twice) or a fresh one. Create is whether the reserved
+// session may still need creating: schedule_sessions records each session a
+// delivery created, so a skipped (expired) first occurrence, which created
+// nothing, leaves a new_once target still to create. A new_once session that
+// was created must exist from then on.
 func reserve(ctx context.Context, tx *sql.Tx, sch Schedule) (string, bool, error) {
-	switch sch.Target.Kind {
-	case TargetSession:
+	if sch.Target.Kind == TargetSession {
 		return sch.Target.Session, false, nil
-	case TargetNew:
-		if sch.PendingSession != "" {
-			return sch.PendingSession, true, nil
-		}
-		return newSessionID(), true, nil
 	}
 	if sch.PendingSession == "" {
 		return newSessionID(), true, nil
 	}
-	var delivered bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM schedule_deliveries WHERE schedule_id = ?)`,
-		sch.ID).Scan(&delivered)
-	return sch.PendingSession, !delivered, err
+	var created bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM schedule_sessions WHERE session_id = ?)`,
+		sch.PendingSession).Scan(&created)
+	return sch.PendingSession, !created, err
 }
 
 // admit is the resource limit of a claim that creates its target session
@@ -196,7 +203,7 @@ func reserve(ctx context.Context, tx *sql.Tx, sch Schedule) (string, bool, error
 func (s *Store) admit(ctx context.Context, tx *sql.Tx, sch Schedule, now time.Time) error {
 	if sch.Target.Kind == TargetNew {
 		var last sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT MAX(delivered_at) FROM schedule_deliveries
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM schedule_sessions
 			WHERE schedule_id = ?`, sch.ID).Scan(&last); err != nil {
 			return err
 		}
@@ -233,19 +240,17 @@ func (s *Store) admit(ctx context.Context, tx *sql.Tx, sch Schedule, now time.Ti
 
 // creatingHolders is one holder per session created by schedules that runs or
 // is being created: the claim instance of every other row whose claim creates
-// its target, and the lease holder of every session a new or new_once
-// delivery created.
+// a session not created yet, and the lease holder of every session in
+// schedule_sessions (kept apart from the delivery history, which is pruned
+// and goes with a deleted schedule).
 func (s *Store) creatingHolders(ctx context.Context, tx *sql.Tx, self ID) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT c.claim_instance FROM schedules c
 		WHERE c.id <> ? AND c.claim_instance <> '' AND c.pending_session <> ''
-			AND (json_extract(c.target, '$.kind') = 'new'
-				OR NOT EXISTS (SELECT 1 FROM schedule_deliveries d WHERE d.schedule_id = c.id))
+			AND NOT EXISTS (SELECT 1 FROM schedule_sessions o WHERE o.session_id = c.pending_session)
 		UNION ALL
-		SELECT s.lease_holder FROM sessions s
-		WHERE s.lease_holder IS NOT NULL AND s.lease_holder <> '' AND s.id IN (
-			SELECT d.target_session FROM schedule_deliveries d JOIN schedules c ON c.id = d.schedule_id
-			WHERE json_extract(c.target, '$.kind') IN ('new', 'new_once'))`, self)
+		SELECT s.lease_holder FROM sessions s JOIN schedule_sessions o ON o.session_id = s.id
+		WHERE s.lease_holder IS NOT NULL AND s.lease_holder <> ''`, self)
 	if err != nil {
 		return nil, err
 	}
@@ -335,11 +340,33 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id,
-			target_session, state, missed, late_by, delivered_at, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		// The message is durable before this receipt, so its target may have
+		// claimed or discarded it already (MarkRan, MarkDiscarded): that
+		// outcome's row is completed here and its state kept.
+		var state, cause string
+		if err := tx.QueryRowContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id,
+			target_session, state, missed, late_by, delivered_at, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (message_id) DO UPDATE SET target_session = excluded.target_session, missed = excluded.missed,
+			late_by = excluded.late_by, delivered_at = excluded.delivered_at, prompt = excluded.prompt
+			RETURNING state, cause`,
 			l.Schedule, stored(d.Occurrence), d.MessageID, d.TargetSession, string(d.State), d.Missed,
-			d.LateBy.Milliseconds(), stored(d.DeliveredAt), d.Prompt); err != nil {
+			d.LateBy.Milliseconds(), stored(d.DeliveredAt), d.Prompt).Scan(&state, &cause); err != nil {
 			return err
+		}
+		d.State, d.Cause = DeliveryState(state), cause
+		if l.Create && d.State != DeliverySkipped {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schedule_sessions (session_id, schedule_id, created_at)
+				VALUES (?, ?, ?) ON CONFLICT (session_id) DO NOTHING`, d.TargetSession, l.Schedule, stored(now)); err != nil {
+				return err
+			}
+		}
+		// redeliver: a disposal discarded the message before this receipt;
+		// the occurrence stays claimable under the generation MarkDiscarded
+		// raised.
+		redeliver := d.State == DeliveryDiscarded && cause == agent.CauseUnadmitted && sch.Status == StatusActive
+		claimOcc, retry := "", any(nil)
+		if redeliver {
+			claimOcc, retry = stored(l.Occurrence), stored(now)
 		}
 		next, status, reason := l.Due.Next, sch.Status, sch.StatusReason
 		if sch.Revision != l.Revision && status == StatusActive {
@@ -354,17 +381,17 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		switch {
 		case status != StatusActive:
 			next = time.Time{}
-		case next.IsZero():
+		case next.IsZero() && !redeliver:
 			status, reason = StatusEnded, "completed"
 		}
 		pending := sch.PendingSession
-		if sch.Target.Kind == TargetNew {
+		if sch.Target.Kind == TargetNew && !redeliver {
 			pending = "" // the next occurrence reserves a session of its own
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE schedules SET next_at = ?, status = ?, status_reason = ?,
-			claim_instance = '', claim_occurrence = '', attempts = 0, retry_at = NULL, pending_session = ?,
+			claim_instance = '', claim_occurrence = ?, attempts = 0, retry_at = ?, pending_session = ?,
 			updated_at = ? WHERE id = ? AND claim_epoch = ?`,
-			nullable(next), string(status), reason, pending, stored(now), l.Schedule, l.Epoch); err != nil {
+			nullable(next), string(status), reason, claimOcc, retry, pending, stored(now), l.Schedule, l.Epoch); err != nil {
 			return err
 		}
 		if _, err := bump(ctx, tx); err != nil {
@@ -460,26 +487,30 @@ func (s *Store) Release(ctx context.Context, l Lease) error {
 func (s *Store) NextDue(ctx context.Context, skip func(ID) bool) (time.Time, error) {
 	var out time.Time
 	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id, coalesce(retry_at, next_at) AS at FROM schedules
-			WHERE status = 'active' AND coalesce(retry_at, next_at) IS NOT NULL ORDER BY at`)
+		// Each row is decoded as DueAt decodes it: a row stored active whose
+		// timing, source or version is unreadable is invalid, never due, so it
+		// must not pull the instant into the past either.
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM schedules
+			WHERE status = 'active' AND coalesce(retry_at, next_at) IS NOT NULL`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, at string
-			if err := rows.Scan(&id, &at); err != nil {
+			sch, err := scanSchedule(rows)
+			if err != nil {
 				return err
 			}
-			if skip != nil && skip(ID(id)) {
+			if sch.Status != StatusActive || (skip != nil && skip(sch.ID)) {
 				continue
 			}
-			t, why := caltime.ParseStored(at)
-			if why != caltime.OK {
-				continue // an unreadable instant is the row's invalidity, not the loop's
+			t := sch.NextAt
+			if !sch.RetryAt.IsZero() {
+				t = sch.RetryAt
 			}
-			out = t
-			return nil
+			if !t.IsZero() && (out.IsZero() || t.Before(out)) {
+				out = t
+			}
 		}
 		return rows.Err()
 	})

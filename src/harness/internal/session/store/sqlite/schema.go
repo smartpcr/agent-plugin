@@ -363,6 +363,12 @@ CREATE TABLE IF NOT EXISTS schedule_deliveries (
 	PRIMARY KEY (schedule_id, occurrence, message_id)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS schedule_deliveries_message ON schedule_deliveries (message_id);
+CREATE TABLE IF NOT EXISTS schedule_sessions (
+	session_id  TEXT NOT NULL PRIMARY KEY CHECK (session_id <> ''),
+	schedule_id TEXT NOT NULL,
+	created_at  TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS schedule_sessions_schedule ON schedule_sessions (schedule_id, created_at);
 CREATE TABLE IF NOT EXISTS schedule_rev (
 	id       INTEGER PRIMARY KEY CHECK (id = 1),
 	revision INTEGER NOT NULL CHECK (revision >= 0)

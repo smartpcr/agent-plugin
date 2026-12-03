@@ -7,6 +7,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -29,8 +31,9 @@ func AgentDepth(ctx *cordis.Context) Depth {
 }
 
 // Component is tool.schedule: it registers the four schedule tools and their
-// authority policy over the schedule service (jobs.schedule), and follows each new agent's inbox
-// for what opened its turn.
+// authority policy over the schedule service (jobs.schedule), follows each new agent's inbox
+// for what opened its turn, and gives each step one notice of the session's
+// schedules changed since its model last saw them (schedule.seen).
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ struct{}) error {
 	svc, err := schedule.Key.Get(ctx)
 	if err != nil {
@@ -56,6 +59,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ struct{}) error 
 		return err
 	}
 	set := New(svc, AgentDepth(ctx), turns)
+	reg, err := views.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	ss, err := session.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	notices, err := NewNotices(svc.Store(), reg, ss)
+	if err != nil {
+		return err
+	}
+	if err := notices.Mount(ctx); err != nil {
+		return err
+	}
 	if _, err := tr.Decide(ctx, PolicyName, set.Policy); err != nil {
 		return err
 	}
@@ -65,7 +83,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ struct{}) error 
 		}
 	}
 	return nil
-}, cordis.WithInject(schedule.Key.Name(), tools.Key.Name()))
+}, cordis.WithInject(schedule.Key.Name(), tools.Key.Name(), views.Key.Name(), session.Key.Name()))
 
 // Item is the tool.schedule catalogue item.
 func Item() catalog.Item {
