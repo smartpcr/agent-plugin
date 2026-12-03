@@ -452,7 +452,7 @@ func (w *psWorld) runOnLane(lane string) error {
 		ev = psWSLPath(ev)
 	}
 	args := []string{"acceptance", "--root", root, "--story", "harness:DSH-M4", "--stage", "DH-S-32",
-		"--lane", lane, "--route", string(w.route), "--scenario", strings.Join(w.ids, ","), "--evidence", ev}
+		"--lane", lane, "--route", string(w.route), "--scenario", strings.Join(w.ids, ","), "--run", w.runID, "--evidence", ev}
 	psLogf("DH-S-32 evidence record for run %s: %s", w.runID, w.evidence)
 	if w.out, w.code, err = psLaneExec(lane, b.gate, args, psRunLimit); err != nil {
 		return err
@@ -547,7 +547,7 @@ func (w *psWorld) authored(list string) error {
 	return nil
 }
 
-// recordsPass checks the run's record: named by the run id, the build identity of
+// recordsPass checks the run's record: its command line names the run id, the build identity of
 // this checkout, a valid sha256, exit 0, a clean secret scan, and per row a ready
 // preflight line with its credential kind and account class and its authored
 // scenario test's "--- PASS" line.
@@ -557,8 +557,12 @@ func (w *psWorld) recordsPass(ids []string) error {
 	}
 	var errs []error
 	fail := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
-	if base := filepath.Base(w.evidence); base != "DH-S-32-"+w.runID+".txt" {
-		fail("record %s is not named by run id %s", base, w.runID)
+	// The runner writes its own argv into the header's command line, so this proves
+	// the record it wrote is the one of this run id, not just our chosen filename.
+	if !slices.ContainsFunc(strings.Split(w.record, "\n"), func(l string) bool {
+		return strings.HasPrefix(l, "command: harness-gate acceptance ") && strings.Contains(l+" ", " --run "+w.runID+" ")
+	}) {
+		fail("record's command line does not name run id %s", w.runID)
 	}
 	repo, err := psRepoRoot()
 	if err != nil {
