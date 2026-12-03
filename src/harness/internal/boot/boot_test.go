@@ -196,7 +196,7 @@ func TestBrokenRequiredEntryFailsBootOnce(t *testing.T) {
 // TC-06c: a child that ignores termination holds shutdown past its bound; the
 // tree is force-stopped, the status is 124 and no child remains.
 //
-//dsh:test DH-T-BOOT-12
+//dsh:test DH-T-BOOT-12, DH-T-BOOT-19
 func TestShutdownOverrunExits124(t *testing.T) {
 	type started struct {
 		p                 *subprocess.Process
@@ -302,7 +302,11 @@ func TestShutdownOverrunExits124(t *testing.T) {
 		}
 	}
 	out := stderr.String()
-	if !strings.Contains(out, "shutdown not done 15s into its 20s bound") || !strings.Contains(out, "worker (x.tree): child tree") ||
+	// The watchdog names the stuck cleanup by entry, component and label
+	// (DH-D-BOOT-8), and a goroutine dump follows.
+	if !strings.Contains(out, "shutdown not done 15s into its 20s bound") ||
+		!strings.Contains(out, "stuck cleanups:\n  cleanup \"child tree\" of entry worker (x.tree) has not returned for ") ||
+		!strings.Contains(out, "dsh: goroutines at the forced stop:\ngoroutine ") ||
 		strings.Contains(out, "bound 20s passed") {
 		t.Errorf("stderr does not list the stuck cleanup:\n%s", out)
 	}
