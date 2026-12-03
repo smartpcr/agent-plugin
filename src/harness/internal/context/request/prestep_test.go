@@ -61,7 +61,7 @@ func ask(t *testing.T, root *cordis.Context, ctx context.Context) (agent.PreStep
 
 // Order is the table of context-compaction-skill.md §6.2, and a fresh copy.
 func TestOrderIsTheTableAndACopy(t *testing.T) {
-	want := []string{request.KindInstructions, request.KindSkillCatalog, request.KindClock, request.KindTmux, request.KindSkillInvocation}
+	want := []string{request.KindInstructions, request.KindSkillCatalog, request.KindClock, request.KindTmux, request.KindSessionReference, request.KindSkillInvocation}
 	got := request.Order()
 	if !slices.Equal(got, want) {
 		t.Fatalf("Order() = %q, want %q", got, want)

@@ -48,6 +48,19 @@
 # profile's minimal preset), so they are not listed here.
 # tool.jobs (DH-D-JOBS-3) is job_output, job_list and job_kill over jobs.registry,
 # a child of the shipped standard preset; it waits on the shipped presets layer.
+# jobs.schedule (DH-D-JOBS-4/-5) is the durable schedules over the home
+# database and their wake loop (fire); tool.schedule (DH-D-JOBS-6) is the four
+# schedule tools over it. A layer that turns firing on mounts both.
+- name: jobs.schedule
+  owner: A03
+  reason: >-
+    Host-plane service over session.store; mounted with fire by the layer that
+    makes a host a firing host (Store.Instances role schedule-fire).
+- name: tool.schedule
+  owner: A03
+  reason: >-
+    Preset child over jobs.schedule; mounted with it once the shipped presets
+    layer lands.
 - name: tool.jobs
   owner: A03
   reason: >-
@@ -242,3 +255,34 @@
   reason: >-
     Preset child offering web_search and web_fetch with web_fetch's policy
     listener; mounted by a layer that offers web access.
+# The basic compaction engine (DH-D-CONTEXT-5, C103) reads each route's window
+# from llm.catalogue, which only a layer inserts (M4-C-10); without it no route
+# is ever compacted, so it joins the standard preset with the catalogue.
+- name: compact.basic
+  owner: A14
+  reason: >-
+    Pressure compaction over the preset's request pipeline (Stage 2.7, plan 25.3);
+    a layer adds it to a preset beside llm.catalogue, whose windows it measures.
+# The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
+# it changes every request's bytes over time, so the shipped presets wait on the
+# owner's call on recorded scenarios before carrying it.
+- name: context.clock
+  owner: A14
+  reason: >-
+    Time and zone of each step (Stage 2.7, plan 25.1); a layer adds it to a
+    preset; the terminal location stays off (M4-C-10).
+# The session mention contributor (DH-D-CONTEXT-4, C102) reads a cited session
+# through session/query as the citing principal may see it; it waits on a
+# reviewed principal policy before the shipped presets carry it.
+- name: context.sessionref
+  owner: A14
+  reason: >-
+    Snapshots of dsh-session:<id> mentions (Stage 2.7, plan 25.2); a layer adds
+    it to a preset; only the local owner may cite a session until reviewed.
+- name: context.fileref
+  owner: A14
+  reason: >-
+    The @-mention file candidates host.routes.files answers (Stage 2.7, plan
+    25.2). Off until the completion stage adds its consumer (operator answer);
+    a layer that opts in inserts it as a top-level entry beside
+    host.routes.files, since a preset child would isolate fileref.Key.

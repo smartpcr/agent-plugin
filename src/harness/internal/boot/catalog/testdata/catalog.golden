@@ -6,7 +6,11 @@ agent.presets               A02   agentpreset.Config        agent.presets       
 agent.registry              A02   -                         agent.agents                                     -     all
 boot.logging                A21   logging.Config            -                                                -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command  -     all
-context.instructions        A14   instructions.Config       -                                                -     all
+compact.basic               A14   builtin.CompactConfig     -                                                -     all
+context.clock               A14   builtin.ClockConfig       -                                                -     all
+context.fileref             A14   fileref.Config            context.fileref                                  -     all
+context.instructions        A14   instructions.Config       context.request                                  -     all
+context.sessionref          A14   sessionref.Config         -                                                -     all
 dirbrowse.local             A18   dirbrowse.Config          dirbrowse                                        -     all
 fs.changes                  A08   changes.Config            fs.changes                                       -     all
 fs.local                    A08   local.Options             fs                                               -     all
@@ -35,6 +39,7 @@ human.approval              A17   -                         human.approval      
 human.interactions          A17   -                         human.interactions                               -     all
 human.secrets               A17   file.Config               secret.store                                     -     all
 jobs.registry               A13   local.Config              jobs.registry                                    -     all
+jobs.schedule               A13   schedule.Config           schedule.service                                 -     all
 llm.catalogue               A04   builtin.CatalogueConfig   llm.catalogue                                    -     all
 llm.claude-code             A04   builtin.ClaudeCodeConfig  -                                                -     all
 llm.deepseek                A04   builtin.DeepSeekConfig    -                                                -     all
@@ -71,6 +76,7 @@ terminal.service            A09   terminal.Config           world.terminal      
 tool.ask-user               A03   struct {}                 -                                                -     all
 tool.jobs                   A03   jobtools.Config           -                                                -     all
 tool.present                A03   present.Config            -                                                -     all
+tool.schedule               A03   -                         -                                                -     all
 tool.subagent               A03   subagenttools.Config      -                                                -     all
 tool.todo                   A03   todo.Config               -                                                -     all
 tool.web                    A03   webtools.Config           -                                                -     all

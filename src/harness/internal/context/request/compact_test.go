@@ -131,6 +131,31 @@ func TestCompactionIsCheckedBeforeTheContributors(t *testing.T) {
 	})
 }
 
+// DH-T-CONTEXT-11 (25.3): a compactor installed by a sibling component
+// (compact.basic through request.Key) is the pipeline's check while its effect
+// lives; a second is refused, and a disposed one checks nothing.
+//
+//dsh:test DH-T-CONTEXT-11
+func TestUseCompactorInstallsTheCheck(t *testing.T) {
+	root, tab := bare(t)
+	p, _ := must2(request.New(root, request.Options{Table: tab, Sessions: func(agent.Ref) (request.Log, error) { return &memLog{}, nil }}))
+	comp := &compactor{t: t}
+	h := must(p.UseCompactor(root, comp))
+	if _, err := p.UseCompactor(root, &compactor{t: t}); err == nil {
+		t.Fatal("a second compactor was installed")
+	}
+	askStep(t, root, agent.PreStepRequest{Turn: 1, Step: 1, Selection: agent.ModelSelection{Route: route}})
+	h.Dispose()
+	askStep(t, root, agent.PreStepRequest{Turn: 1, Step: 2, Selection: agent.ModelSelection{Route: route}})
+	if got := comp.seen(); len(got) != 1 || got[0].Step != 1 {
+		t.Fatalf("triggers %+v, want only step 1's", got)
+	}
+	withOpt, _ := must2(request.New(root, request.Options{Table: tab, Compact: comp, Sessions: func(agent.Ref) (request.Log, error) { return &memLog{}, nil }}))
+	if _, err := withOpt.UseCompactor(root, &compactor{t: t}); err == nil {
+		t.Fatal("a compactor was installed over Options.Compact")
+	}
+}
+
 // DH-T-CONTEXT-2 (17.3.1), the failure table of §6.2: a failed or panicking
 // model-switch compaction rejects the step by compaction and runs no
 // contributor; a failed pressure compaction lets the step proceed with full

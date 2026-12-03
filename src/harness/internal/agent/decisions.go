@@ -45,6 +45,12 @@ type PreStepDecision interface{ preStep() }
 type Enter struct {
 	Messages     []vocab.Message
 	StartsSeries bool
+	// Admitted, when set, is called once on the step's first attempt with the
+	// batch messages that attempt logs, each at the seq it will hold; the
+	// drafts it returns join the same group after them, before the request is
+	// built. It lets a listener record a typed rewrite of the admitted batch
+	// (an image/offload) instead of changing the messages themselves.
+	Admitted func(logged []event.NodeView) ([]event.Draft, error)
 }
 
 // Reject ends the turn blocked, by By for Reason, and opens no step.
@@ -86,6 +92,10 @@ type AttemptFailure struct {
 	// applies the route's Mode, RetryAfterCap, Jitter and MaxElapsed; zero when
 	// the raiser does not know it.
 	RoutePolicy llm.RetryPolicy
+	// Selection is the model the failed attempt was sent to, so a listener that
+	// repairs the request (an overflow compaction) measures it against that
+	// model's window; zero when the raiser does not know it.
+	Selection ModelSelection
 }
 
 // AttemptDecision is Retry or GiveUp.
