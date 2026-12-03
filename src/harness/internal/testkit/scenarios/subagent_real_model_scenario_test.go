@@ -103,6 +103,22 @@ func markerProcs(t *testing.T, marker string) []string {
 	return procs
 }
 
+// sleepProcs is the listing of the processes whose executable is sleep and
+// whose command line is exactly marker ("sleep 60.N"): one per child running
+// it, since wrappers such as sh -c or a sandbox launcher that also carry the
+// marker in their arguments are not sleep and are left out.
+func sleepProcs(t *testing.T, marker string) []string {
+	t.Helper()
+	out, _ := shell(t, "pgrep -x sleep -a || true")
+	var procs []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && strings.Join(f[1:], " ") == marker {
+			procs = append(procs, l)
+		}
+	}
+	return procs
+}
+
 // alive is the subset of pids that still run.
 func alive(t *testing.T, pids []int) []int {
 	t.Helper()
@@ -256,12 +272,12 @@ func TestStopAndKillLeaveNoChild(t *testing.T) {
 				h.keepExport(t, root)
 				h.prompt(t, root, fmt.Sprintf("Use the subagent tool three times with wait false to start three children named c1, c2 and c3. "+
 					"Each child must run exactly this shell command and nothing else: %s; echo done. Then wait for all three with wait_agent.", marker))
-				if !pollUntil(10*time.Minute, time.Second, func() bool { return len(markerProcs(t, marker)) >= 3 }) {
-					t.Fatalf("run %s: three children never ran %q at once: %q", run, marker, markerProcs(t, marker))
+				if !pollUntil(10*time.Minute, time.Second, func() bool { return len(sleepProcs(t, marker)) >= 3 }) {
+					t.Fatalf("run %s: three children never ran %q at once: sleep processes %q, listing %q", run, marker, sleepProcs(t, marker), markerProcs(t, marker))
 				}
 				tree := descendants(t, h.Process.Pid())
 				reapLater(t, tree)
-				t.Logf("evidence: DH-E-SUBAGENT-2 run %s root %s: host pid %d, descendants %v, listing %q", run, root, h.Process.Pid(), tree, markerProcs(t, marker))
+				t.Logf("evidence: DH-E-SUBAGENT-2 run %s root %s: host pid %d, descendants %v, sleep processes %q, listing %q", run, root, h.Process.Pid(), tree, sleepProcs(t, marker), markerProcs(t, marker))
 				return h, root, marker, tree
 			}
 			// stored reads root's log on a host of its own started with the
