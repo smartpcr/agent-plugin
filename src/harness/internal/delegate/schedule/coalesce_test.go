@@ -2,6 +2,7 @@ package schedule_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -184,5 +185,60 @@ func TestSmallHistoryKeepsTheRunningDelivery(t *testing.T) {
 	if again.Err != nil || !again.Lease.Occurrence.Equal(first.Lease.Occurrence) ||
 		again.Lease.Generation != first.Lease.Generation+1 {
 		t.Fatalf("redelivery: %+v (first %+v)", again.Lease, first.Lease)
+	}
+}
+
+// TestNewTargetHistoryStaysBounded: a new target is a distinct session every
+// occurrence, and its settled receipts are still pruned to
+// deliveryHistoryRecords rows and deliveryHistoryDays days; only the latest
+// row outlives them.
+//
+//dsh:test DH-T-JOBS-17
+func TestNewTargetHistoryStaysBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		records, days int
+		last          time.Duration // the final occurrence, after four hourly ones
+	}{
+		{"count", 1, 30, 5 * time.Hour},
+		{"age", 100, 1, 72 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c := &clock{now: t0}
+			in := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+			cfg := schedule.DefaultConfig()
+			cfg.DeliveryHistoryRecords, cfg.DeliveryHistoryDays = tc.records, tc.days
+			st, err := schedule.Open(ctx, in.home, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Now = c.Now
+			svc := schedule.NewService(st, in.to)
+			sch := mustCreate(t, st, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+				Target: schedule.Target{Kind: schedule.TargetNew}})
+
+			var last schedule.Outcome
+			for _, at := range []time.Duration{time.Hour, 2 * time.Hour, 3 * time.Hour, 4 * time.Hour, tc.last} {
+				c.Set(t0.Add(at + time.Second))
+				if last = fireOne(t, svc); last.Err != nil || last.Delivery.State != schedule.DeliveryEnqueued {
+					t.Fatalf("occurrence at %s: %+v", at, last)
+				}
+				if ok, err := st.MarkRan(ctx, last.Lease.MessageID); !ok || err != nil {
+					t.Fatalf("MarkRan = %v, %v", ok, err)
+				}
+			}
+			var rows int
+			var kept string
+			if err := in.home.ReadTx(ctx, func(tx *sql.Tx) error {
+				return tx.QueryRowContext(ctx, `SELECT COUNT(*), MAX(message_id) FROM schedule_deliveries
+					WHERE schedule_id = ?`, sch.ID).Scan(&rows, &kept)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || kept != last.Lease.MessageID {
+				t.Fatalf("%d delivery rows kept (%s); want only the latest %s", rows, kept, last.Lease.MessageID)
+			}
+		})
 	}
 }
