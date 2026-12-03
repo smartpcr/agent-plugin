@@ -306,7 +306,10 @@ jobs:
           - { scenario: DH-E-SUBAGENT-6, step: "32.9", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
           - { scenario: DH-E-SUBAGENT-3, step: "32.10", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
           - { scenario: DH-E-PTC-1, step: "32.11", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    # The runner is selected by route: on route copilot a session row runs as
+    # copilot-session, so it needs a runner labelled dsh-signed-in-copilot (a signed-in
+    # Copilot CLI) in place of dsh-signed-in-claude; other rows keep matrix.runner.
+    runs-on: ${{ fromJSON(inputs.route == 'copilot' && matrix.credential == 'claude-session' && '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-copilot", "dsh-chrome-cft"]' || matrix.runner) }}
     environment: dsh-m4-acceptance
     timeout-minutes: 120
     defaults:
