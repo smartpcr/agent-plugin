@@ -20,9 +20,8 @@ import (
 func Workspace(dir string) (sandbox.Policy, error) { return Roots(dir) }
 
 // Unbounded issues the policy of a program the host started under a
-// danger-full-access call: the only remote program start the helper accepts
-// until it prepares a confining plan (DH-S-28.2), as an unconfined plan that is
-// reported as such (sandbox.Helper). Network is allowed, as the call's mode is.
+// danger-full-access call, run as an unconfined plan that is reported as such
+// (sandbox.Helper). Network is allowed, as the call's mode is.
 func Unbounded() (sandbox.Policy, error) {
 	return sandbox.Issue(mint.Spec{Mode: string(sandbox.DangerFullAccess), Network: true})
 }
@@ -32,7 +31,21 @@ func Unbounded() (sandbox.Policy, error) {
 // roots, no network: the call's own roots, so a granted directory swapped for a
 // link to a sibling after the host's check does not widen it to the workspace.
 func Roots(dirs ...string) (sandbox.Policy, error) {
-	if len(dirs) == 0 {
+	return Program(sandbox.WorkspaceWrite, false, dirs...)
+}
+
+// Program issues the policy a confined remote program runs under (DH-S-28.2):
+// read-only with no write root, or workspace-write with dirs (as Roots), and
+// network as the host's call allows. danger-full-access is Unbounded's.
+func Program(mode sandbox.Mode, network bool, dirs ...string) (sandbox.Policy, error) {
+	switch {
+	case mode == sandbox.ReadOnly && len(dirs) == 0:
+		return sandbox.Issue(mint.Spec{Mode: string(mode), Network: network})
+	case mode == sandbox.ReadOnly:
+		return sandbox.Policy{}, herr.New(sandbox.CodeInvalidRoot, "a read-only remote policy has no write root")
+	case mode != sandbox.WorkspaceWrite:
+		return sandbox.Policy{}, herr.Newf(sandbox.CodeUnavailable, "a confined remote program cannot run under mode %q", mode)
+	case len(dirs) == 0:
 		return sandbox.Policy{}, herr.New(sandbox.CodeInvalidRoot, "a remote policy needs a write root")
 	}
 	roots := make([]mint.Root, 0, len(dirs))
@@ -42,5 +55,5 @@ func Roots(dirs ...string) (sandbox.Policy, error) {
 		}
 		roots = append(roots, mint.Root{Path: dir, Source: string(sandbox.SourceWorkspace)})
 	}
-	return sandbox.Issue(mint.Spec{Mode: string(sandbox.WorkspaceWrite), Roots: roots})
+	return sandbox.Issue(mint.Spec{Mode: string(mode), Roots: roots, Network: network})
 }

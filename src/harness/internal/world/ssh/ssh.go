@@ -54,6 +54,7 @@ const (
 	MethodClose      = "close"
 	MethodRead       = "fs.read"
 	MethodRun        = "proc.run"
+	MethodRunStop    = "proc.stop"
 	MethodTermOpen   = "term.open"
 	MethodTermResize = "term.resize"
 	MethodTermSignal = "term.signal"
@@ -339,10 +340,31 @@ type RunParams struct {
 	Env    []string `json:"env,omitempty"`
 	Stdin  []byte   `json:"stdin,omitempty"`
 	Stream uint32   `json:"stream"`
-	// Unbounded says the call's policy is danger-full-access. The helper cannot
-	// yet confine a remote program, so it refuses any other start with
-	// sandbox/unavailable rather than run it wider than the call allows.
+	// Unbounded says the call's policy is danger-full-access: the program runs
+	// unconfined, reported as such.
 	Unbounded bool `json:"unbounded,omitempty"`
+	// Bounds is the call's confined policy when not Unbounded.
+	Bounds
+}
+
+// Bounds is the confined policy of a remote program: the helper confines it
+// with its own host's backend (sandbox.local's Linux chain) under that policy,
+// its write roots narrowed to the workspace and resolved on the remote host,
+// or refuses the start with sandbox/unavailable; it never runs one wider.
+type Bounds struct {
+	// Mode is read-only or workspace-write.
+	Mode string `json:"mode,omitempty"`
+	// Roots are the workspace-write roots, remote absolute paths.
+	Roots []string `json:"roots,omitempty"`
+	// Network is whether the call allows outbound network.
+	Network bool `json:"network,omitempty"`
+}
+
+// RunStopParams asks the helper to stop the proc.run on Stream. The helper
+// answers only once that run has ended: success means its tree stopped (or it
+// had already ended), an error means the stop failed.
+type RunStopParams struct {
+	Stream uint32 `json:"stream"`
 }
 
 // RunResult is the program's end.
@@ -359,8 +381,9 @@ type TermParams struct {
 	Cols   int      `json:"cols"`
 	Rows   int      `json:"rows"`
 	Stream uint32   `json:"stream"`
-	// Unbounded is RunParams.Unbounded.
+	// Unbounded and Bounds are RunParams'.
 	Unbounded bool `json:"unbounded,omitempty"`
+	Bounds
 }
 
 // TermResult is the terminal program's end.

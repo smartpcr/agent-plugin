@@ -397,43 +397,30 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 	}
 	defer st.Close()
 	p.Stream = st.ID()
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	dst := &sink{w: out, cancel: cancel}
+	// The run request does not end with ctx: a cancelled run is stopped with
+	// proc.stop, whose answer is the only confirmation that the tree stopped.
+	rctx, rcancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer rcancel()
+	dst := &sink{w: out, cancel: rcancel}
 	copied := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(dst, st)
 		copied <- err
 	}()
 	var r RunResult
-	err = c.call(cctx, l, MethodRun, p, &r, true)
-	if err != nil {
-		if cctx.Err() == nil || l.dead() {
+	answered := make(chan error, 1)
+	go func() { answered <- c.call(rctx, l, MethodRun, p, &r, true) }()
+	select {
+	case err = <-answered:
+	case <-ctx.Done():
+		stopErr := c.stopRun(ctx, l, p.Stream)
+		// The run's own answer (or, after a failed stop, its $/cancel).
+		rcancel()
+		<-answered
+		if stopErr != nil {
 			_ = st.Reset()
-			<-copied
-			return RunResult{}, err
 		}
-		// A cancelled run: the helper closes the stream cleanly only once it
-		// has stopped the program's tree, and resets it when the stop failed.
-		// Anything short of that clean close within stopWait is no
-		// confirmation, so the outcome is unknown.
-		var stopErr error
-		select {
-		case cerr := <-copied:
-			switch {
-			case l.dead():
-				if cerr == nil {
-					cerr = errors.New("the link ended during the stop")
-				}
-				stopErr = c.classify(l, cerr, true)
-			case cerr != nil:
-				stopErr = herr.Wrap(ReasonOutcomeUnknown, cerr, "the remote program was not confirmed stopped")
-			}
-		case <-time.After(stopWait):
-			_ = st.Reset()
-			<-copied
-			stopErr = herr.New(ReasonOutcomeUnknown, "the remote program was not confirmed stopped within "+stopWait.String())
-		}
+		<-copied
 		if ferr := dst.failed(); ferr != nil {
 			if stopErr != nil {
 				ferr = errors.Join(ferr, stopErr)
@@ -443,7 +430,23 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 		if stopErr != nil {
 			return RunResult{}, stopErr
 		}
-		return RunResult{}, err
+		return RunResult{}, context.Cause(ctx)
+	}
+	if err != nil {
+		if rctx.Err() == nil || l.dead() {
+			_ = st.Reset()
+			<-copied
+			return RunResult{}, err
+		}
+		// The output failed: the sink cancelled the run, so the helper
+		// stopped it; it is not confirmed, so the outcome is unknown.
+		_ = st.Reset()
+		<-copied
+		ferr := dst.failed()
+		if ferr == nil {
+			ferr = err
+		}
+		return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, ferr, "the program's output could not be written; it was stopped")
 	}
 	if cerr := <-copied; cerr != nil {
 		return RunResult{}, c.classify(l, cerr, true)
@@ -453,6 +456,25 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 		return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, ferr, "the program ran, but its output could not be written")
 	}
 	return r, nil
+}
+
+// stopRun asks the helper to stop the run on stream and waits up to stopWait
+// for the answer. Nil only when the helper confirmed the tree stopped; a lost
+// link, a failed stop or no answer in time is ssh/outcome-unknown.
+func (c *Connection) stopRun(ctx context.Context, l *link, stream uint32) error {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopWait)
+	defer cancel()
+	err := l.rpc.Call(sctx, MethodRunStop, RunStopParams{Stream: stream}, nil)
+	switch {
+	case err == nil:
+		return nil
+	case l.dead() || jsonrpc.HasReason(err, jsonrpc.ReasonClosed) || herr.Has(err, ReasonConnectionLost):
+		return c.classify(l, err, true)
+	case sctx.Err() != nil:
+		return herr.New(ReasonOutcomeUnknown, "the remote program was not confirmed stopped within "+stopWait.String())
+	default:
+		return herr.Wrap(ReasonOutcomeUnknown, err, "the remote program's stop failed")
+	}
 }
 
 // Terminal is a program in a remote pseudo-terminal: Read is its output, Write

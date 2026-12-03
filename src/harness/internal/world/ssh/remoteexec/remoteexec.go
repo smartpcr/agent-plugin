@@ -2,18 +2,18 @@
 // DH-D-SANDBOX-8; sandbox-ssh.md sec. 6.4): thin providers that forward to the
 // helper on the remote host, behind the local seams.
 //
-//   - Sandbox is the world's sandbox.Service: the helper cannot confine a
-//     program yet, so it reports no available backend, prepares only
-//     danger-full-access (an unconfined plan that carries its policy) and
-//     refuses every confined policy with sandbox/unavailable, as the local seam
-//     does with no backend.
+//   - Sandbox is the world's sandbox.Service: confinement happens on the
+//     remote host, by the helper's own seam (its Linux chain, probed there), so
+//     Prepare makes a plan that only carries the policy: unconfined for
+//     danger-full-access, otherwise a staged plan whose stage refuses to run
+//     here. The helper confines the start under that policy or refuses it.
 //   - Start is a shellexec.Starter that runs a command's argv on the remote
 //     host (ssh.Connection.Run) under the policy its plan was prepared for, so
 //     a shellexec.Executor built with Sandbox and Start runs its commands there.
 //   - Backend is a terminal.Backend that opens remote pseudo-terminals
 //     (ssh.Connection.OpenTerminal) under the opener's policy.
 //
-// The helper checks the policy again: a narrower start is refused there too.
+// The confinement the helper reports comes back with the result, as data.
 package remoteexec
 
 import (
@@ -32,24 +32,25 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
-// noBackend is why the remote world has no confining backend.
-const noBackend = "the remote helper has no confining backend yet: only danger-full-access starts a program there"
+// remoteBackend is why the host shows no backend of its own for the world.
+const remoteBackend = "the remote helper probes and confines with its host's chain at each confined start"
 
 // Sandbox is the ssh world's sandbox seam.
 type Sandbox struct{}
 
 var _ sandbox.Service = Sandbox{}
 
-// Describe is the one remote backend status: unavailable.
+// Describe is the one status the host knows: no backend here; the helper's
+// own probe decides each confined start on the remote host.
 func (Sandbox) Describe(context.Context) []sandbox.Status {
-	return []sandbox.Status{{Backend: sandbox.BackendNone, Reason: noBackend}}
+	return []sandbox.Status{{Backend: sandbox.BackendNone, Reason: remoteBackend}}
 }
 
-// Reprobe is Describe: there is nothing on the remote host to probe yet.
+// Reprobe is Describe: the remote chain is probed by the helper.
 func (s Sandbox) Reprobe(ctx context.Context) []sandbox.Status { return s.Describe(ctx) }
 
-// Prepare is the unconfined plan of a danger-full-access policy; any other
-// policy is refused with sandbox/unavailable and nothing starts.
+// Prepare is the unconfined plan of a danger-full-access policy, and for any
+// other the staged plan that carries it to the helper (Start, Backend).
 func (Sandbox) Prepare(_ context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
 	if len(argv) == 0 {
 		return sandbox.Launch{}, herr.New(subprocess.ReasonEmptyArgv, "no program")
@@ -58,15 +59,43 @@ func (Sandbox) Prepare(_ context.Context, p sandbox.Policy, argv []string) (sand
 		return sandbox.Launch{}, err
 	}
 	if p.Mode() != sandbox.DangerFullAccess {
-		return sandbox.Launch{}, herr.Newf(sandbox.CodeUnavailable, "a %s command on the ssh world: %s", p.Mode(), noBackend)
+		return sandbox.Staged(p, remoteStage{}, "ssh remote command, confined by the remote helper"), nil
 	}
 	return sandbox.Helper(p, "ssh remote command")
 }
 
-// unbounded reports whether l is a plan Prepare made for danger-full-access.
-func unbounded(l sandbox.Launch) bool {
+// remoteStage marks a plan the helper confines; it never runs on this host, so
+// a local starter handed it fails closed.
+type remoteStage struct{}
+
+var errLocal = herr.New(sandbox.CodeUnavailable, "an ssh world plan is confined by the remote helper and cannot start on this host")
+
+func (remoteStage) Wrap([]string, []uintptr, sandbox.Pass) (sandbox.Wrapped, error) {
+	return sandbox.Wrapped{}, errLocal
+}
+func (remoteStage) Confirm(context.Context) (sandbox.Confinement, error) {
+	return sandbox.Confinement{}, errLocal
+}
+func (remoteStage) Release(context.Context) error { return nil }
+
+// bounds is what the helper confines a start of l under: unbounded for a
+// danger-full-access plan, else the staged policy's mode, roots and network.
+func bounds(l sandbox.Launch) (bool, ssh.Bounds, error) {
 	p := l.Policy()
-	return l.Valid() && !p.IsZero() && p.Mode() == sandbox.DangerFullAccess
+	if !l.Valid() || p.IsZero() {
+		return false, ssh.Bounds{}, herr.New(sandbox.CodeUnavailable, "a remote command needs a plan from the ssh world's sandbox seam")
+	}
+	if p.Mode() == sandbox.DangerFullAccess {
+		return true, ssh.Bounds{}, nil
+	}
+	if _, ok := l.Stage().(remoteStage); !ok {
+		return false, ssh.Bounds{}, herr.New(sandbox.CodeUnavailable, "a confined remote command needs the ssh world's plan")
+	}
+	b := ssh.Bounds{Mode: string(p.Mode()), Network: p.Network()}
+	for _, r := range p.WriteRoots() {
+		b.Roots = append(b.Roots, r.Path)
+	}
+	return false, b, nil
 }
 
 // Start returns the shellexec.Starter that runs each command on c. The spec's
@@ -78,10 +107,12 @@ func Start(c *ssh.Connection) shellexec.Starter {
 		switch {
 		case len(s.Argv) == 0:
 			return nil, herr.New(subprocess.ReasonEmptyArgv, "no program")
-		case !s.Launch.Valid():
-			return nil, herr.New(sandbox.CodeUnavailable, "a remote command needs a plan from the ssh world's sandbox seam")
 		case s.Stdin != nil || s.Terminal != nil || s.Detach || s.Limits != (subprocess.Limits{}):
 			return nil, herr.New(sandbox.CodeUnavailable, "the ssh world runs a command with no stdin, terminal, detach or resource limits")
+		}
+		free, b, err := bounds(s.Launch)
+		if err != nil {
+			return nil, err
 		}
 		run, stop := context.WithCancelCause(ctx)
 		p := &process{stop: stop, done: make(chan struct{})}
@@ -92,7 +123,7 @@ func Start(c *ssh.Connection) shellexec.Starter {
 		if out == nil {
 			out = discard{}
 		}
-		params := ssh.RunParams{Argv: slices.Clone(s.Argv), Dir: s.Dir, Env: slices.Clone(s.Env), Unbounded: unbounded(s.Launch)}
+		params := ssh.RunParams{Argv: slices.Clone(s.Argv), Dir: s.Dir, Env: slices.Clone(s.Env), Unbounded: free, Bounds: b}
 		go func() {
 			defer close(p.done)
 			p.res, p.err = c.Run(run, params, out)
@@ -140,10 +171,10 @@ func (p *process) Confinement() sandbox.Confinement {
 	}
 }
 
-// StopTree cancels the run. The helper confirms the stop by closing the run's
-// stream once the remote tree is gone; a run that ended without that
-// confirmation (the link lost, the stop failed or timed out) is an error
-// carrying ssh/outcome-unknown, never success.
+// StopTree cancels the run, which the connection stops with proc.stop: the
+// helper answers it only once the remote tree is gone. A run that ended
+// without that confirmation (the link lost, the stop failed or timed out) is
+// an error carrying ssh/outcome-unknown, never success.
 func (p *process) StopTree(ctx context.Context, _ time.Duration) error {
 	p.stop(shellexec.ErrStopped)
 	select {
@@ -175,8 +206,8 @@ type TermConfig struct {
 	Env []string
 	// Prompt is terminal.Backend.Prompt.
 	Prompt string
-	// Policy is the opener's sandbox policy; required. A program starts only
-	// under a policy Sandbox.Prepare accepts.
+	// Policy is the opener's sandbox policy; required. The helper confines the
+	// program under it, or refuses it.
 	Policy func(ctx context.Context, req terminal.StartRequest) (sandbox.Policy, error)
 }
 
@@ -201,7 +232,7 @@ func NewBackend(c *ssh.Connection, cfg TermConfig) (*Backend, error) {
 func (b *Backend) Prompt() string { return b.cfg.Prompt }
 
 // Start opens the program in a remote pseudo-terminal of req's size under the
-// opener's policy, prepared by Sandbox: a confined policy is refused here.
+// opener's policy, prepared by Sandbox and confined by the helper.
 func (b *Backend) Start(ctx context.Context, req terminal.StartRequest) (terminal.Conn, error) {
 	pol, err := b.cfg.Policy(ctx, req)
 	if err != nil {
@@ -211,7 +242,11 @@ func (b *Backend) Start(ctx context.Context, req terminal.StartRequest) (termina
 	if err != nil {
 		return nil, err
 	}
-	t, err := b.c.OpenTerminal(ctx, ssh.TermParams{Argv: b.cfg.Argv, Dir: req.Dir, Env: b.cfg.Env, Cols: req.Size.Cols, Rows: req.Size.Rows, Unbounded: unbounded(plan)})
+	free, bd, err := bounds(plan)
+	if err != nil {
+		return nil, err
+	}
+	t, err := b.c.OpenTerminal(ctx, ssh.TermParams{Argv: b.cfg.Argv, Dir: req.Dir, Env: b.cfg.Env, Cols: req.Size.Cols, Rows: req.Size.Rows, Unbounded: free, Bounds: bd})
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 )
@@ -215,26 +217,62 @@ func TestRunAcrossLossIsOutcomeUnknown(t *testing.T) {
 	}
 }
 
-// The helper cannot confine a remote program yet, so a start the host did not
-// mark unbounded (danger-full-access) is refused before anything runs, and the
-// connection serves on.
-func TestABoundedProgramStartIsRefused(t *testing.T) {
+// A start the host did not mark unbounded is confined by the helper on its
+// own host under the call's bounds, or refused; it never runs wider. Bounds
+// with no mode or no write root inside the workspace are refused before
+// anything runs. Off Linux the helper has no confining chain and refuses with
+// sandbox/unavailable; on Linux the start is confined (a write outside its
+// root fails, one inside lands) or, with no backend passing its probe here,
+// refused the same way. An unbounded start runs reported unconfined.
+func TestABoundedProgramStartIsConfinedOrRefused(t *testing.T) {
 	w := newWorld(t)
 	c := w.open(t, fakessh.Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	var out bytes.Buffer
-	if _, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte("ok\nexit\n")}, &out); !herr.Has(err, sandbox.CodeUnavailable) || out.Len() != 0 {
-		t.Fatalf("a bounded run: %v, output %q; want %s and no output", err, out.String(), sandbox.CodeUnavailable)
+	echo := []string{w.fake, "fake-echo"}
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: echo, Stdin: []byte("ok\nexit\n")}, &out); !herr.Has(err, sandbox.CodeInvalidMode) || out.Len() != 0 {
+		t.Fatalf("a run with no bounds: %v, output %q; want %s and no output", err, out.String(), sandbox.CodeInvalidMode)
 	}
-	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{w.fake, "fake-echo"}, Cols: 80, Rows: 24})
+	other := t.TempDir()
+	outside := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{other}}
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: echo, Bounds: outside, Stdin: []byte("ok\nexit\n")}, &out); !herr.Has(err, wfs.CodeSandboxDenied) || out.Len() != 0 {
+		t.Fatalf("a run rooted outside the workspace: %v, output %q; want %s and no output", err, out.String(), wfs.CodeSandboxDenied)
+	}
+	in := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{w.ws}}
+	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: echo, Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := term.Wait(ctx); !herr.Has(err, sandbox.CodeUnavailable) {
-		t.Fatalf("a bounded terminal: %v, want %s", err, sandbox.CodeUnavailable)
+	if _, err := term.Wait(ctx); !herr.Has(err, sandbox.CodeInvalidMode) {
+		t.Fatalf("a terminal with no bounds: %v, want %s", err, sandbox.CodeInvalidMode)
 	}
-	r, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
+	if runtime.GOOS != "linux" {
+		if _, err := c.Run(ctx, ssh.RunParams{Argv: echo, Bounds: in, Stdin: []byte("ok\nexit\n")}, &out); !herr.Has(err, sandbox.CodeUnavailable) || out.Len() != 0 {
+			t.Fatalf("a bounded run off Linux: %v, output %q; want %s and no output", err, out.String(), sandbox.CodeUnavailable)
+		}
+	} else {
+		script := "echo in > " + filepath.Join(w.ws, "in") + "; echo out > " + filepath.Join(other, "out")
+		r, err := c.Run(ctx, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Bounds: in}, &out)
+		switch {
+		case herr.Has(err, sandbox.CodeUnavailable):
+			t.Logf("no confining backend passed its probe on this host: %v", err)
+		case err != nil:
+			t.Fatalf("a bounded run: %v", err)
+		case r.Confinement.State != sandbox.StateFull && r.Confinement.State != sandbox.StatePartial:
+			t.Fatalf("a bounded run reported %+v, want confined", r.Confinement)
+		default:
+			t.Logf("confined by the helper: %+v", r.Confinement)
+			if _, err := os.Stat(filepath.Join(w.ws, "in")); err != nil {
+				t.Fatalf("the write inside the root: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(other, "out")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the confined program wrote outside its root (%v); output %q", err, out.String())
+			}
+		}
+	}
+	out.Reset()
+	r, err := c.Run(ctx, ssh.RunParams{Argv: echo, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
 	if err != nil || r.ExitCode != 0 || r.Confinement.State != sandbox.StateUnconfined {
 		t.Fatalf("an unbounded run: %+v, %v; want exit 0 reported unconfined", r, err)
 	}
@@ -599,5 +637,32 @@ func TestAnUnconfirmedStopIsOutcomeUnknown(t *testing.T) {
 	}
 	if !stopsCounting(ctx, count) {
 		t.Fatal("the remote program kept running")
+	}
+}
+
+// A stop the helper reports as failed is outcome-unknown, not a stopped
+// program, though the stream still closes (proc.stop's answer is the
+// confirmation, not the stream's end).
+func TestAFailedRemoteStopIsOutcomeUnknown(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{StopFault: "fake: the tree would not stop"})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	count := filepath.Join(w.ws, "count")
+	rctx, stop := context.WithCancel(ctx)
+	out := &readySignal{ready: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Run(rctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}, Unbounded: true}, out)
+		done <- err
+	}()
+	<-out.ready
+	stop()
+	err := <-done
+	if !herr.Has(err, ssh.ReasonOutcomeUnknown) || !strings.Contains(err.Error(), "would not stop") {
+		t.Fatalf("a failed remote stop: %v, want %s carrying the helper's failure", err, ssh.ReasonOutcomeUnknown)
+	}
+	if c.State() != ssh.StateReady || c.Dials() != 1 {
+		t.Fatalf("state %s, dials %d: want the first connection still ready", c.State(), c.Dials())
 	}
 }

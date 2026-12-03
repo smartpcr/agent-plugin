@@ -86,6 +86,10 @@ type Options struct {
 	// (the helper's when the command names no --locks); otherwise the per-user
 	// default. A --locks the command names wins, under Root when that is set.
 	Locks string
+	// StopFault, when set, makes the helper report every stop of a cancelled
+	// run as failed with this message (after stopping it): a tree that would
+	// not stop.
+	StopFault string
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -96,6 +100,9 @@ func (o Options) Env() []string {
 	}
 	if o.Protocol != 0 {
 		env = append(env, "FAKE_SSH_PROTOCOL="+strconv.Itoa(o.Protocol))
+	}
+	if o.StopFault != "" {
+		env = append(env, "FAKE_SSH_STOP_FAULT="+o.StopFault)
 	}
 	if o.Digest != "" {
 		env = append(env, "FAKE_SSH_DIGEST="+o.Digest)

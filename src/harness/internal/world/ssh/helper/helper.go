@@ -36,6 +36,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	sblocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -67,7 +68,14 @@ type Options struct {
 	// Locks is the directory of the per-file mutation locks (ssh.Config.Locks);
 	// empty is world/fs/local's per-user default, shared across installs.
 	Locks string
+	// StopFault, when set, is what every stop of a cancelled run reports after
+	// stopping the tree: a stop that failed. Only a test fake sets it.
+	StopFault error
 }
+
+// runKeep is how long the record of an ended or never-started run stays for a
+// late proc.stop.
+const runKeep = time.Minute
 
 // cleanupBound bounds the wait for an ending instance's handlers.
 const cleanupBound = 30 * time.Second
@@ -124,7 +132,9 @@ type server struct {
 	terms map[uint32]*subprocess.Terminal
 	// sizes holds a resize that arrived before its terminal started.
 	sizes map[uint32]proc.Size
-	wg    sync.WaitGroup
+	// runs are the proc.run requests proc.stop can reach, by stream.
+	runs map[uint32]*runCtl
+	wg   sync.WaitGroup
 	// live counts programs and terminals running now.
 	live    int
 	started time.Time
@@ -138,6 +148,11 @@ type server struct {
 
 	closeReq chan struct{}
 	once     sync.Once
+
+	// conf confines programs, made on first use (confiner).
+	confOnce sync.Once
+	conf     *sblocal.Service
+	confErr  error
 }
 
 // Serve runs one helper instance over rwc until the host closes, the channel
@@ -167,7 +182,7 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	run, stop := context.WithCancel(ctx)
 	defer stop()
 	s := &server{o: o, mux: mux, run: run, stop: stop, lease: ssh.DefaultLease, seen: time.Now(), started: time.Now(),
-		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, closeReq: make(chan struct{}), files: newFiles(o.Locks)}
+		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, runs: map[uint32]*runCtl{}, closeReq: make(chan struct{}), files: newFiles(o.Locks)}
 	s.wsPol, s.wsErr = pinWorkspace(o.Workspace)
 	ctl, err := mux.Control(ctx)
 	if err != nil {
@@ -222,6 +237,11 @@ func (s *server) end(why string) error {
 	case <-done:
 	case <-time.After(cleanupBound):
 		clean = false
+	}
+	// No confined start after this; the seam's canaries go with it.
+	s.confOnce.Do(func() { s.confErr = herr.New(sandbox.CodeUnavailable, "the remote helper is ending") })
+	if s.conf != nil && clean {
+		_ = s.conf.Close()
 	}
 	return s.writeReceipt(ssh.CleanupReceipt{Instance: s.o.Instance, Pid: os.Getpid(), Started: s.started,
 		Ended: time.Now(), Why: why, Stopped: live, Clean: clean})
@@ -542,6 +562,7 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodDelete:     s.delete,
 		ssh.MethodMove:       s.move,
 		ssh.MethodRun:        s.runProgram,
+		ssh.MethodRunStop:    s.runStop,
 		ssh.MethodTermOpen:   s.termOpen,
 		ssh.MethodTermResize: s.termResize,
 		ssh.MethodTermSignal: s.termSignal,
@@ -710,23 +731,14 @@ func fsError(path string, err error) error {
 }
 
 // spec builds the start of argv in the workspace with the helper's environment
-// plus env. Only an unbounded (danger-full-access) call starts a program: the
-// helper has no confining plan yet, so a narrower call is refused with
-// sandbox/unavailable instead of running wider than it was granted.
-func (s *server) spec(argv []string, dir string, env []string, unbounded bool) (subprocess.Spec, error) {
+// plus env. An unbounded (danger-full-access) call runs it unconfined, reported
+// as such; any other is confined on this host by the helper's own sandbox seam
+// under the call's bounds, its write roots narrowed to the workspace, or
+// refused (sandbox/unavailable when no backend here passed its probe), never
+// run wider than it was granted.
+func (s *server) spec(ctx context.Context, argv []string, dir string, env []string, unbounded bool, b ssh.Bounds) (subprocess.Spec, error) {
 	if len(argv) == 0 {
 		return subprocess.Spec{}, herr.New(subprocess.ReasonEmptyArgv, "no program")
-	}
-	if !unbounded {
-		return subprocess.Spec{}, herr.New(sandbox.CodeUnavailable, "the remote world cannot confine a program yet: only a danger-full-access call starts one")
-	}
-	pol, err := remote.Unbounded()
-	if err != nil {
-		return subprocess.Spec{}, err
-	}
-	plan, err := sandbox.Helper(pol, "ssh remote command")
-	if err != nil {
-		return subprocess.Spec{}, err
 	}
 	e := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: env})
 	prog := argv[0]
@@ -737,16 +749,143 @@ func (s *server) spec(argv []string, dir string, env []string, unbounded bool) (
 		}
 		prog = p
 	}
+	argv = append([]string{prog}, argv[1:]...)
+	var plan sandbox.Launch
+	if unbounded {
+		pol, err := remote.Unbounded()
+		if err == nil {
+			plan, err = sandbox.Helper(pol, "ssh remote command")
+		}
+		if err != nil {
+			return subprocess.Spec{}, err
+		}
+	} else {
+		pol, err := s.bounded(b)
+		if err != nil {
+			return subprocess.Spec{}, err
+		}
+		svc, err := s.confiner()
+		if err != nil {
+			return subprocess.Spec{}, err
+		}
+		if plan, err = svc.Prepare(ctx, pol, argv); err != nil {
+			return subprocess.Spec{}, err
+		}
+	}
 	if dir == "" {
 		dir = s.o.Workspace
 	} else {
 		dir = s.path(dir)
 	}
-	return subprocess.Spec{
-		Argv: append([]string{prog}, argv[1:]...), Dir: dir, Env: e, Grace: 2 * time.Second,
-		// Reported unconfined, as data in the reply.
-		Launch: plan,
-	}, nil
+	// The confinement is reported as data in the reply.
+	return subprocess.Spec{Argv: argv, Dir: dir, Env: e, Grace: 2 * time.Second, Launch: plan}, nil
+}
+
+// bounded is the policy of a confined start: read-only, or workspace-write
+// with the call's roots narrowed to the helper's workspace.
+func (s *server) bounded(b ssh.Bounds) (sandbox.Policy, error) {
+	mode, err := sandbox.ParseMode(b.Mode)
+	if err != nil {
+		return sandbox.Policy{}, err
+	}
+	if mode != sandbox.WorkspaceWrite {
+		return remote.Program(mode, b.Network)
+	}
+	ws, err := s.policy()
+	if err != nil {
+		return sandbox.Policy{}, err
+	}
+	keep, err := narrow(ws.WriteRoots()[0].Path, b.Roots)
+	if err != nil {
+		return sandbox.Policy{}, err
+	}
+	return remote.Program(mode, b.Network, keep...)
+}
+
+// confiner is the helper's own sandbox seam, made on the first confined start:
+// this host's chain (bubblewrap, then Landlock), probed here, its launch stage
+// this binary (dsh serves it before anything else). Only a Linux helper
+// confines; a chain with no passing backend refuses every confined start.
+func (s *server) confiner() (*sblocal.Service, error) {
+	s.confOnce.Do(func() {
+		if runtime.GOOS != "linux" {
+			s.confErr = herr.Newf(sandbox.CodeUnavailable, "the remote helper confines programs only on Linux, not %s", runtime.GOOS)
+			return
+		}
+		s.conf, s.confErr = sblocal.New(s.run, sblocal.Config{}, sblocal.Platform())
+	})
+	return s.conf, s.confErr
+}
+
+// runCtl is one proc.run as proc.stop sees it.
+type runCtl struct {
+	created time.Time
+	stop    context.CancelCauseFunc // set once the run is registered
+	asked   bool                    // a proc.stop arrived
+	done    chan struct{}           // closed when the run has ended
+	err     error                   // why the stop failed; set before done closes
+	once    sync.Once
+}
+
+func (r *runCtl) end(err error) {
+	r.once.Do(func() {
+		r.err = err
+		close(r.done)
+	})
+}
+
+// runFor is the record of the run on stream, made when missing; s.mu is held.
+// Records of ended runs and of stops whose run never came are dropped after
+// runKeep.
+func (s *server) runFor(stream uint32) *runCtl {
+	if r := s.runs[stream]; r != nil {
+		return r
+	}
+	for k, r := range s.runs {
+		if time.Since(r.created) < runKeep {
+			continue
+		}
+		select {
+		case <-r.done:
+			delete(s.runs, k)
+		default:
+			if r.stop == nil {
+				r.end(nil)
+				delete(s.runs, k)
+			}
+		}
+	}
+	r := &runCtl{created: time.Now(), done: make(chan struct{})}
+	s.runs[stream] = r
+	return r
+}
+
+// errStopAsked is the cause of a run proc.stop ended.
+var errStopAsked = errors.New("the host asked to stop the program")
+
+// runStop stops the run on the stream and answers once it has ended: success
+// only when its tree stopped or it had already ended.
+func (s *server) runStop(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, err := decode[ssh.RunStopParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	r := s.runFor(p.Stream)
+	r.asked = true
+	if r.stop != nil {
+		r.stop(errStopAsked)
+	}
+	s.mu.Unlock()
+	select {
+	case <-r.done:
+		if r.err != nil {
+			return nil, r.err
+		}
+		return struct{}{}, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
 }
 
 func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -754,12 +893,27 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	// The program lives while the request (ended by $/cancel), a proc.stop and
+	// the helper all leave it; any of them ending stops its whole tree, awaited
+	// before replying. A proc.stop waits for that and reports a failed stop.
+	life, cancel := context.WithCancelCause(s.run)
+	defer cancel(nil)
+	s.mu.Lock()
+	r := s.runFor(p.Stream)
+	r.stop = cancel
+	asked := r.asked
+	s.mu.Unlock()
+	var stopErr error
+	defer func() { r.end(stopErr) }()
+	if asked {
+		return nil, errStopAsked
+	}
 	st, err := s.claim(ctx, p.Stream)
 	if err != nil {
 		return nil, err
 	}
 	defer st.Close()
-	spec, err := s.spec(p.Argv, p.Dir, p.Env, p.Unbounded)
+	spec, err := s.spec(ctx, p.Argv, p.Dir, p.Env, p.Unbounded, p.Bounds)
 	if err != nil {
 		return nil, err
 	}
@@ -767,10 +921,6 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	if p.Stdin != nil {
 		spec.Stdin = subprocess.StdinData(p.Stdin)
 	}
-	// The program lives while both the request (ended by $/cancel) and the
-	// helper live; either ending stops its whole tree, awaited before replying.
-	life, cancel := context.WithCancelCause(s.run)
-	defer cancel(nil)
 	unhook := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	defer unhook()
 	pr, err := subprocess.Start(life, spec)
@@ -782,11 +932,14 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	if life.Err() != nil {
 		sctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer done()
-		if err := pr.Stop(sctx, context.Cause(life)); err != nil {
-			// A reset, not a close: the caller must not take this for a
-			// confirmed stop.
+		stopErr = pr.Stop(sctx, context.Cause(life))
+		if stopErr == nil {
+			stopErr = s.o.StopFault
+		}
+		if stopErr != nil {
+			stopErr = herr.Wrap(ssh.ReasonOutcomeUnknown, stopErr, "the helper could not stop the program's tree")
 			_ = st.Reset()
-			return nil, err
+			return nil, stopErr
 		}
 		return nil, context.Cause(life)
 	}
@@ -803,7 +956,7 @@ func (s *server) termOpen(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	defer st.Close()
-	spec, err := s.spec(p.Argv, p.Dir, p.Env, p.Unbounded)
+	spec, err := s.spec(ctx, p.Argv, p.Dir, p.Env, p.Unbounded, p.Bounds)
 	if err != nil {
 		return nil, err
 	}

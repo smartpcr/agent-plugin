@@ -9,12 +9,15 @@
 // counting in FILE every 20ms so a test can see that it was stopped; ssh
 // fake-lock LOCK MARK holds LOCK's kernel lock until killed. With
 // FAKE_SSH_ROOT set, other remote lines run in a small shell over that directory.
+// Like dsh, it serves the sandbox launch stage first, so the in-process helper
+// confines a bounded start with this binary as its stage.
 package main
 
 import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,11 +29,17 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper"
 )
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() {
+	if code, ok := launch.ServeIfAsked(os.Args[1:], os.Stderr); ok {
+		os.Exit(code)
+	}
+	os.Exit(run(os.Args[1:]))
+}
 
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "fake-echo" {
@@ -129,6 +138,9 @@ func serve(words []string) int {
 		o.Protocol, _ = strconv.Atoi(v)
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
+	if v := os.Getenv("FAKE_SSH_STOP_FAULT"); v != "" {
+		o.StopFault = errors.New(v)
+	}
 	// FAKE_SSH_LOCKS stands for the account's default when no --locks is named.
 	if v := os.Getenv("FAKE_SSH_LOCKS"); v != "" && o.Locks == "" {
 		o.Locks = v

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -54,8 +55,9 @@ func policy(p sandbox.Policy, err error) func(context.Context, terminal.StartReq
 
 // A remote terminal opened under a danger-full-access policy echoes what is
 // typed, and an interrupt sent through the seam ends its program (Exited). A
-// workspace-write opener is refused with sandbox/unavailable before the helper
-// is asked, and the seam reports no available remote backend.
+// workspace-write opener's policy reaches the helper, which confines it on its
+// host (off Linux, it refuses it with sandbox/unavailable), and the seam
+// reports no backend of its own.
 func TestARemoteTerminalIsSignalledThroughTheSeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -66,10 +68,23 @@ func TestARemoteTerminalIsSignalledThroughTheSeam(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bounded.Start(ctx, terminal.StartRequest{Size: proc.Size{Cols: 80, Rows: 24}}); !herr.Has(err, sandbox.CodeUnavailable) {
-		t.Fatalf("a workspace-write terminal: %v, want %s", err, sandbox.CodeUnavailable)
+	bc, err := bounded.Start(ctx, terminal.StartRequest{Size: proc.Size{Cols: 80, Rows: 24}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if st := (remoteexec.Sandbox{}).Describe(ctx); len(st) != 1 || st[0].Available || st[0].Reason == "" {
+	if runtime.GOOS != "linux" {
+		// Refused by the helper: the terminal ends with nothing to read.
+		select {
+		case <-bc.Exited():
+		case <-ctx.Done():
+			t.Fatal("a refused remote terminal did not end")
+		}
+		if n, _ := bc.Read(make([]byte, 64)); n != 0 {
+			t.Fatalf("a refused remote terminal printed %d bytes", n)
+		}
+	}
+	_ = bc.Close(ctx)
+	if st := (remoteexec.Sandbox{}).Describe(ctx); len(st) != 1 || st[0].Available || st[0].Backend != sandbox.BackendNone || st[0].Reason == "" {
 		t.Fatalf("remote sandbox status %+v, want one unavailable backend with a reason", st)
 	}
 
@@ -121,18 +136,39 @@ func TestARemoteTerminalIsSignalledThroughTheSeam(t *testing.T) {
 
 // A command the shellexec starter runs on the host gets its plan from the
 // world's sandbox seam: danger-full-access runs there and reports unconfined,
-// StopTree stops the remote tree, and a confined policy gets no plan.
+// StopTree stops the remote tree, and a confined policy gets a plan that only\n// the helper confines (refused off Linux), never one that starts on this host.
 func TestTheStarterRunsAndStopsARemoteCommand(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	ws := t.TempDir()
 	c := open(t, ws)
-	if _, err := (remoteexec.Sandbox{}).Prepare(ctx, must(remote.Workspace(ws)), []string{fake}); !herr.Has(err, sandbox.CodeUnavailable) {
-		t.Fatalf("a workspace-write plan: %v, want %s", err, sandbox.CodeUnavailable)
-	}
 	start := remoteexec.Start(c)
 	if _, err := start(ctx, subprocess.Spec{Argv: []string{fake, "fake-echo"}}); !herr.Has(err, sandbox.CodeUnavailable) {
 		t.Fatalf("a start with no plan: %v, want %s", err, sandbox.CodeUnavailable)
+	}
+	// A confined plan carries its policy to the helper and never starts here.
+	echo := []string{fake, "fake-echo"}
+	bounded, err := (remoteexec.Sandbox{}).Prepare(ctx, must(remote.Workspace(ws)), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := subprocess.Start(ctx, subprocess.Spec{Argv: echo, Launch: bounded}); !herr.Has(err, sandbox.CodeUnavailable) {
+		if pr != nil {
+			_ = pr.Stop(ctx, nil)
+		}
+		t.Fatalf("the ssh world's confined plan started on this host: %v", err)
+	}
+	if _, err := start(ctx, subprocess.Spec{Argv: echo, Launch: sandbox.Untrusted("not the ssh world's")}); err == nil {
+		t.Fatal("a plan not made by the ssh world's seam started")
+	}
+	if runtime.GOOS != "linux" {
+		bp, err := start(ctx, subprocess.Spec{Argv: echo, Launch: bounded})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bp.Wait(); !herr.Has(err, sandbox.CodeUnavailable) {
+			t.Fatalf("a workspace-write command off Linux: %v, want the helper's %s", err, sandbox.CodeUnavailable)
+		}
 	}
 
 	count := filepath.Join(ws, "count")
@@ -254,5 +290,38 @@ func TestStopTreeAcrossATransportLossIsNotSuccess(t *testing.T) {
 	}
 	if err := p.StopTree(ctx, time.Second); !herr.Has(err, ssh.ReasonOutcomeUnknown) || !herr.Has(err, ssh.ReasonConnectionLost) {
 		t.Fatalf("StopTree across a lost transport: %v, want %s over %s", err, ssh.ReasonOutcomeUnknown, ssh.ReasonConnectionLost)
+	}
+}
+
+// A stop the helper reports as failed is not success either: StopTree carries
+// the helper's failure as ssh/outcome-unknown.
+func TestStopTreeOfAFailedRemoteStopIsNotSuccess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ws := t.TempDir()
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{StopFault: "fake: the tree would not stop"}.Env()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(context.Background())
+	argv := []string{fake, "fake-hold", filepath.Join(ws, "count")}
+	plan, err := (remoteexec.Sandbox{}).Prepare(ctx, must(remote.Unbounded()), argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out syncBuffer
+	p, err := remoteexec.Start(c)(ctx, subprocess.Spec{Argv: argv, Stdout: &out, Launch: plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for !strings.Contains(out.String(), "ready") {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the remote command never said ready: %q", out.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := p.StopTree(ctx, time.Second); !herr.Has(err, ssh.ReasonOutcomeUnknown) || !strings.Contains(err.Error(), "would not stop") {
+		t.Fatalf("StopTree of a failed remote stop: %v, want %s carrying the helper's failure", err, ssh.ReasonOutcomeUnknown)
 	}
 }

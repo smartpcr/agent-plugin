@@ -6,8 +6,8 @@ Evidence record of impl.md DH-S-28 for story `harness:DSH-M4`. Implementation-pl
 remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `service:fake-ssh`,
 `dsh ssh install` and `dsh ssh receipts`) and the guarded batch 28.3 to `harness-gate guarded`
 (`--batch 28.3`). DH-S-28 is **not** `built`:
-- the 28.2 providers are built as thin forwarders (`fs.ssh`; `world/ssh/remoteexec`: the remote sandbox seam, a `shellexec` starter and a terminal backend), but the remote host has no confining launch plan, so only danger-full-access starts a program there, and the process, terminal and sandbox providers are not yet mounted by a component;
-- `DH-E-SANDBOX-6` and `DH-E-FS-5` are authored but have never run (their killed-write and cut-edit legs are checked only for the cutter's mechanics, not against a host); `DH-E-STORAGE-4` is not authored (it needs the process providers mounted);
+- the 28.2 providers are built as thin forwarders (`fs.ssh`; `world/ssh/remoteexec`: the remote sandbox seam, a `shellexec` starter and a terminal backend) and the helper confines a bounded program on its own host, but the process, terminal and sandbox providers are not yet mounted by a component;
+- `DH-E-SANDBOX-6` and `DH-E-FS-5` (with the `fstest` suite against the real host) are authored but have never run (their killed-write and cut-edit legs are checked only for the cutter's mechanics, not against a host); `DH-E-STORAGE-4` is not authored (it needs the process providers mounted);
 - batch 28.3 has not run on the evidence commit.
 
 **Kind.** Build, P1. Entry: impl.md DH-S-28 entry line (DH-S-27 built).
@@ -25,7 +25,7 @@ remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `serv
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored through host key, helper mismatch and the killed write: a 700,000-byte write (within the 1 MiB tool argument and the 782,336-byte remote write limits), the first ssh child killed after exactly 256 KiB of what dsh sent it (`sandbox6Cutter`: a fifo and `head -c`, so the cut always lands inside the write message), outcome unknown and not retried, the next write answered by a fresh instance, no torn file, and the killed instance (read from its own hello) has a clean `channel-ended` receipt, either reported to a later hello or still on the host; needs `DSH_SCENARIO_SANDBOX6_LAYER`, `_ROUTE` and `_MODEL`) | |
-| DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteFileToolsMatchTheLocalWorld`: the same write, line-range read, edit, multi-file patch, glob and grep calls in a local-tools host and an `fs.ssh` host; the six tool schemas of the first model request equal, results alike in error and shape, both workspaces end byte-equal; a remote edit of a 580,000-byte file cut by `sandbox6Cutter` is outcome unknown, run once, and the next read shows the host's whole file; needs `DSH_SCENARIO_FS5_LOCAL_LAYER`, `_REMOTE_LAYER`, `_ROUTE` and `_MODEL`) | |
+| DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteFileToolsMatchTheLocalWorld`: the same write, line-range read, edit, multi-file patch, glob and grep calls in a local-tools host and an `fs.ssh` host; the six tool schemas of the first model request equal, results alike in error and shape, both workspaces end byte-equal; a remote edit of a 580,000-byte file cut by `sandbox6Cutter` is outcome unknown, run once, and the next read shows the host's whole file; then the `fstest` suite (DH-T-FS-8) runs on the real host, one `remotefs` connection per case under `<workspace>/fstest/NNN`; needs `DSH_SCENARIO_FS5_LOCAL_LAYER`, `_REMOTE_LAYER`, `_ROUTE` and `_MODEL`) | |
 | DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
 
 ## Owner defaults (M4-C-10)
@@ -88,22 +88,28 @@ removes only that directory, so nothing it made remains in the listing.
   `ssh/outcome-unknown`. The provider passes the `fstest` conformance suite (DH-T-FS-8) over the
   fake ssh on Windows and Linux (`TestRemotePassesConformance`): a relative path needs an absolute
   directory and a call whose context already ended is `fs/aborted` or `fs/timeout`, as locally.
-  Remote programs fail closed: the helper starts one only for a call marked unbounded
-  (`RunParams.Unbounded`, danger-full-access; `sandbox.Helper` plan, reported unconfined) and
-  refuses any other with `sandbox/unavailable`. `world/ssh/remoteexec` forwards the process seams to
-  the helper: `Sandbox` is the remote `sandbox.Service` (one unavailable backend; `Prepare`
-  gives danger-full-access the `sandbox.Helper` plan carrying its policy and refuses any other
-  with `sandbox/unavailable`); `Start` is a `shellexec.Starter` running the argv through
-  `Connection.Run` (stdout and stderr merged). A cancelled `Run` waits up to 15s for the stop
-  confirmation: the helper closes the run's stream cleanly only after the tree stopped, and resets
-  it when the stop failed; a reset, a lost link or no answer in time is `ssh/outcome-unknown`, and
-  `StopTree` returns that error instead of success (`TestAnUnconfirmedStopIsOutcomeUnknown`,
-  `TestStopTreeAcrossATransportLossIsNotSuccess`; the output error the copy goroutine records is
-  guarded, `TestCancelledRunWithAFailingDestination` under `-race`);
+  Remote programs never run wider than the call: an unbounded call (`RunParams.Unbounded`,
+  danger-full-access) runs under the `sandbox.Helper` plan, reported unconfined; any other carries
+  `Bounds` (mode, write roots, network) and the helper confines it with its own `sandbox/local` seam
+  (bubblewrap, then Landlock, probed on the remote host, dsh itself as the launch stage), its roots
+  narrowed to the workspace, or refuses it (`sandbox/unavailable` off Linux or with no passing
+  backend; `fs/sandbox-denied` with no root inside the workspace). On Linux (WSL) a bounded run
+  reports `partial`/`bwrap` and its write outside the root fails
+  (`TestABoundedProgramStartIsConfinedOrRefused`). `world/ssh/remoteexec` forwards the process seams to
+  the helper: `Sandbox` is the remote `sandbox.Service` (no backend of its own; `Prepare`
+  gives danger-full-access the `sandbox.Helper` plan and any other policy a staged plan whose
+  stage refuses to run on the host, so only the helper confines it); `Start` is a `shellexec.Starter` running the argv through
+  `Connection.Run` (stdout and stderr merged). A cancelled `Run` sends `proc.stop` and waits up to
+  15s for its answer, which the helper gives only after the tree stopped; a stop the helper could
+  not complete, a lost link or no answer in time is `ssh/outcome-unknown`, and
+  `StopTree` returns that error instead of success (`TestAFailedRemoteStopIsOutcomeUnknown` and
+  `TestStopTreeOfAFailedRemoteStopIsNotSuccess` force the helper-side failure;
+  `TestAnUnconfirmedStopIsOutcomeUnknown`, `TestStopTreeAcrossATransportLossIsNotSuccess`; the
+  output error the copy goroutine records is guarded, `TestCancelledRunWithAFailingDestination` under `-race`);
   `Backend` is a `terminal.Backend` over `OpenTerminal` with `Signal` (new wire method
   `term.signal`) and `Exited`. Tests: `TestARemoteTerminalIsSignalledThroughTheSeam`,
-  `TestTheStarterRunsAndStopsARemoteCommand`. Still open: the confining remote launch plan and a
-  component mounting these providers beside `fs.ssh`. `Open` returns the SHA-256 of the bytes it yielded
+  `TestTheStarterRunsAndStopsARemoteCommand`. Still open: a component mounting these providers
+  beside `fs.ssh`. `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
   `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
   connects pinned to the install receipt and logs lost instances on the component's logger
@@ -124,7 +130,7 @@ removes only that directory, so nothing it made remains in the listing.
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- Mount `remoteexec` beside `fs.ssh` in a component and give the helper a confining launch plan (landlock on the remote host); then author `DH-E-STORAGE-4` (a remote command printing 2 MB, `spill_read`, `spill/not-owner`), which needs those process providers.
+- Mount `remoteexec` beside `fs.ssh` in a component (it must replace `sandbox.local` under `sandbox.ServiceKey` and give `shellexec` a remote program path); then author `DH-E-STORAGE-4` (a remote command printing 2 MB, `spill_read`, `spill/not-owner`), which needs those process providers.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

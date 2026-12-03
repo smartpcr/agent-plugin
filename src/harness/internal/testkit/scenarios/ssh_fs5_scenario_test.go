@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,9 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest"
+	sshworld "github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
@@ -36,6 +40,9 @@ const fs5BigSize = 580_000
 // Then the six file tools' schemas in the first model request are equal, every
 // call fails or succeeds alike with results of the same shape, and both
 // workspaces end with the same bytes;
+// When the fs.FS conformance suite (DH-T-FS-8, world/fs/fstest) runs on fs.ssh
+// connected to the host itself, every subtest in its own remote directory,
+// Then it passes, its links made on the host with ln -s;
 // When a remote edit of a large file is cut by killing its ssh child mid-write,
 // Then its result is ssh/outcome-unknown, run once, and the next read (over a
 // new connection) shows the file as the host holds it: wholly before or after.
@@ -118,6 +125,37 @@ func TestRemoteFileToolsMatchTheLocalWorld(t *testing.T) {
 				t.Errorf("%s: local %q (%v), remote %q (%v)", rel, want, err, got, rerr)
 			}
 		}
+
+		// The fs.FS conformance suite (DH-T-FS-8) against the host itself, each
+		// subtest over its own connection and directory of the remote workspace.
+		var suiteN int
+		fstest.Run(t, func(st *testing.T) fstest.Subject {
+			suiteN++
+			base := fmt.Sprintf("%s/fstest/%03d", rws, suiteN)
+			if out, err := shell(st, "ssh -o BatchMode=yes "+alias+" 'mkdir -p \""+base+"\"'"); err != nil {
+				st.Fatalf("make %s: %s %v", base, out, err)
+			}
+			c, err := sshworld.Open(sshworld.Config{Host: alias, HelperPath: scratch + "/bin/dsh", Workspace: base, Locks: locks}, nil)
+			if err != nil {
+				st.Fatal(err)
+			}
+			st.Cleanup(func() { _ = c.Close(context.Background()) })
+			return fstest.Subject{
+				FS:   remotefs.New(c),
+				Base: func(*testing.T) string { return base },
+				Symlink: func(target, link string) error {
+					out, err := shell(st, "ssh -o BatchMode=yes "+alias+" 'ln -s \""+target+"\" \""+link+"\"'")
+					if err != nil {
+						return fmt.Errorf("ln -s %s %s: %s: %w", target, link, out, err)
+					}
+					return nil
+				},
+			}
+		})
+		if t.Failed() {
+			t.Fatal("fs.ssh failed the conformance suite against the host")
+		}
+		t.Logf("evidence: the fstest suite passed against %s in %d subtests", alias, suiteN)
 
 		// The interrupted edit: the first ssh child is killed mid-write.
 		big := rws + "/big.txt"

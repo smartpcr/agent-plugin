@@ -76,7 +76,16 @@ func (s *server) policyFor(roots []string, unbounded bool) (sandbox.Policy, erro
 	if err != nil || unbounded {
 		return pol, err
 	}
-	ws := pol.WriteRoots()[0].Path
+	keep, err := narrow(pol.WriteRoots()[0].Path, roots)
+	if err != nil {
+		return sandbox.Policy{}, err
+	}
+	return remote.Roots(keep...)
+}
+
+// narrow is roots inside the workspace ws: each root inside it kept, one
+// containing it cut down to it, others dropped; none left is refused.
+func narrow(ws string, roots []string) ([]string, error) {
 	var keep []string
 	for _, r := range roots {
 		if !filepath.IsAbs(r) {
@@ -95,9 +104,9 @@ func (s *server) policyFor(roots []string, unbounded bool) (sandbox.Policy, erro
 		}
 	}
 	if len(keep) == 0 {
-		return sandbox.Policy{}, herr.Newf(wfs.CodeSandboxDenied, "none of the call's write roots is inside the remote workspace %s", ws)
+		return nil, herr.Newf(wfs.CodeSandboxDenied, "none of the call's write roots is inside the remote workspace %s", ws)
 	}
-	return remote.Roots(keep...)
+	return keep, nil
 }
 
 // ref is the remote path p (absolute, or relative to the workspace) as a Ref.
