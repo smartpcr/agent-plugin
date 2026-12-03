@@ -133,14 +133,15 @@ The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderF
 ## Quality lanes (impl.md sec. 7.3)
 
 The lanes ran twice, each time on a clean Stage 5.2 commit (WSL from a native ext4 clone,
-`~/src/dhs32-<sha7>`). Records are in `docs/stories/harness-DSH-M1/evidence/runs/`. No lane is
+`~/src/dhs32-<sha7>`). Both are pre-merge: the PR head is `e1fcda91` plus merge `6837a2e0`, which brings in
+#473's code from `origin/main`; no lane has run on that merged head, so these records do not prove it. Records are in `docs/stories/harness-DSH-M1/evidence/runs/`. No lane is
 green: the gate stops at a gate whose failures are all in files this stage does not change.
 
 | run id | commit | lane | exit | first failing gate | sha256 |
 |--------|--------|------|------|--------------------|--------|
-| `win-a49ef61-20261203T1011Z` | `a49ef612` (final) | `lanes/win.ps1` | 1 | 2/14 vet (`src/harness` only) | `8a99cd5241b538750476d8c8b24e6f21bbceff2534ff9add378a75a85e2b719f` |
-| `wsl-a49ef61-20261203T1012Z` | `a49ef612` (final) | `lanes/wsl.sh` | 1 | 2/14 vet (`src/harness` only) | `b96bdf3fe871a079459c14eb5a86fd192faa473d4ac1e5b8ead40945a5209b3f` |
-| `wsl-a49ef61-20261203T1012Z-rehearse` | `a49ef612` (final) | `lanes/wsl.sh` (rehearse) | 0 | none | `7ebce8562a978e721333bf46ff588962e1d6b05fe9a535a00120ccff08328f8e` |
+| `win-a49ef61-20261203T1011Z` | `a49ef612` (pre-merge) | `lanes/win.ps1` | 1 | 2/14 vet (`src/harness` only) | `8a99cd5241b538750476d8c8b24e6f21bbceff2534ff9add378a75a85e2b719f` |
+| `wsl-a49ef61-20261203T1012Z` | `a49ef612` (pre-merge) | `lanes/wsl.sh` | 1 | 2/14 vet (`src/harness` only) | `b96bdf3fe871a079459c14eb5a86fd192faa473d4ac1e5b8ead40945a5209b3f` |
+| `wsl-a49ef61-20261203T1012Z-rehearse` | `a49ef612` (pre-merge) | `lanes/wsl.sh` (rehearse) | 0 | none | `7ebce8562a978e721333bf46ff588962e1d6b05fe9a535a00120ccff08328f8e` |
 | `win-75b5fa2-20261203T0956Z` | `75b5fa24` | `lanes/win.ps1` | 1 | 1/14 gofmt | `0a4aa90b472c65fe5d28006adffd897368a0ce2663cbbf124000928b97079fe4` |
 | `wsl-75b5fa2-20261203T0956Z` | `75b5fa24` | `lanes/wsl.sh` | 1 | 1/14 gofmt | `2008018a7b7074a040274a1a70f06beb6095e61da5404eda26daa3d76cdbbe13` |
 | `wsl-75b5fa2-20261203T0956Z-rehearse` | `75b5fa24` | `lanes/wsl.sh` (rehearse) | 0 | none | `1ce7e086201b1425c8a442de66ccf021b57467b567aa53f2cd10e1a0a2d160ce` |
@@ -183,9 +184,10 @@ evidence of record once those owners land their fixes and the lanes are rerun on
 
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
-- No lane is green. On the final commit `a49ef612` both lanes fail at gate 2/14 vet on 96 inherited
+- No lane is green. On the last pre-merge commit `a49ef612` both lanes fail at gate 2/14 vet on 96 inherited
   `src/harness` findings (stale `src/sdk` pin plus analyzer findings; see "Quality lanes"); this
-  waits on the owning stages, and the lanes are rerun after their fixes merge.
+  waits on the owning stages, and the lanes are rerun after their fixes merge. No lane has run on
+  the merged PR head (`e1fcda91` + merge `6837a2e0`).
 - Steps 32.1..32.4 have no `pass`: they need the entry admitted, the owner's key and account class in
   the tester's shell (LLM-2, LLM-4, CONTEXT-4, UTIL-4), the signed-in route on the WSL lane, and a
   Windows host whose WinINET proxy is the logging proxy (this host reads `ProxyEnable` 0x0).
