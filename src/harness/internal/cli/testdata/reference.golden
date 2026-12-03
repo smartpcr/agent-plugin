@@ -20,6 +20,7 @@ Commands:
   secret      Manage the stored secrets
   sandbox     Show how commands are confined on this machine
   tool        Call a tool from a script through the tool endpoint
+  plugin      Manage a profile's entries and local plugins
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
   crash       Print the path of the newest crash report
@@ -354,6 +355,158 @@ Examples:
   dsh tool pick /phase --file "$DSH_WORKFLOW_ARGS"
 ```
 
+## dsh plugin
+
+```text
+Usage: dsh plugin [options] <command>...
+
+Manage a profile's entries and local plugins
+
+Commands:
+  list     List a profile's entries and plugins
+  inspect  Show what a plugin directory is and asks for
+  add      Install a local plugin into a profile
+  enable   Enable an entry or group
+  disable  Disable an entry or group
+  remove   Remove an entry from a profile
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh plugin list
+
+```text
+Usage: dsh plugin list [options]
+
+List a profile's entries and plugins
+
+Prints every entry of the profile's composed tree with its state, the layer
+that holds it and whether it is protected. Writes nothing.
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin list --profile headless
+```
+
+## dsh plugin inspect
+
+```text
+Usage: dsh plugin inspect [options] <dir>
+
+Show what a plugin directory is and asks for
+
+Reads the directory's manifest and files and prints its name, version, digest
+and requested capabilities, or every problem. Runs no code, writes nothing.
+
+Arguments:
+  dir  The plugin directory
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh plugin inspect ./hello
+```
+
+## dsh plugin add
+
+```text
+Usage: dsh plugin add [options] <dir>
+
+Install a local plugin into a profile
+
+Inspects <dir>, refuses it if its digest is not --digest (the one inspect
+printed) or a --grant names a capability the manifest does not request, makes
+the approved copy under the home, then writes one plugins:<name> entry.
+
+Arguments:
+  dir  The plugin directory
+
+Options:
+      --profile <name>       The profile whose layer is changed or read
+      --digest <sha256:...>  The digest dsh plugin inspect printed
+      --grant <capability>   A requested capability to grant, as requested (repeatable)
+      --accept-unenforced    Accept grants this machine's sandbox cannot enforce
+      --json                 Print the result as one JSON value
+  -h, --help                 Show this help
+
+Examples:
+  dsh plugin add --profile headless --digest sha256:... --grant tools.offer ./hello
+```
+
+## dsh plugin enable
+
+```text
+Usage: dsh plugin enable [options] <id>
+
+Enable an entry or group
+
+Writes disabled: false for <id> in the profile layer.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin enable --profile headless plugins:hello
+```
+
+## dsh plugin disable
+
+```text
+Usage: dsh plugin disable [options] <id>
+
+Disable an entry or group
+
+Writes disabled: true for <id>; a required or management entry, or a group
+holding one, is refused.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin disable --profile headless plugins:hello
+```
+
+## dsh plugin remove
+
+```text
+Usage: dsh plugin remove [options] <id>
+
+Remove an entry from a profile
+
+Removes <id> from the profile layer; with --purge the plugin's approved copy
+and state go too, refused while a running host owns them. The plugin's own
+directory is never changed.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --purge           Also delete the approved copy and state
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin remove --profile headless plugins:hello
+```
+
 ## dsh config
 
 ```text
@@ -489,4 +642,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `sandbox`, `sandbox-launch`, `secret`, `ssh-helper`, `status`, `tool`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `ssh-helper`, `status`, `tool`, `version`.

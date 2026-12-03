@@ -1,0 +1,215 @@
+package cli
+
+// The dsh plugin commands (DH-D-BOOT-9): the owner's management of a profile's
+// entries and local plugins through boot.PluginManager, one checked write of the
+// profile layer per change. They run in a second process: a host running the
+// profile picks a change up on its next reload, and purge refuses a plugin any
+// running host still owns.
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+)
+
+func pluginCommand() *command {
+	profileOpt := cmdline.Option{Name: "profile", Kind: cmdline.String, Value: "name", Help: "The profile whose layer is changed or read"}
+	id := cmdline.Args{Name: "id", Help: "The entry's tree id, such as plugins:hello", Min: 1, Max: 1}
+	change := func(word, summary, desc string, run func(st *state, v *cmdline.Values) error, extra ...cmdline.Option) *command {
+		return &command{
+			spec: cmdline.Spec{Name: "dsh plugin " + word, Summary: summary, Description: desc,
+				Options: append([]cmdline.Option{profileOpt}, append(extra, jsonOption())...), Args: id,
+				Examples: []cmdline.Example{{Command: "dsh plugin " + word + " --profile headless plugins:hello"}}},
+			run: run,
+		}
+	}
+	return &command{
+		spec: cmdline.Spec{Name: "dsh plugin", Summary: "Manage a profile's entries and local plugins"},
+		children: []*command{
+			{
+				spec: cmdline.Spec{Name: "dsh plugin list", Summary: "List a profile's entries and plugins",
+					Description: "Prints every entry of the profile's composed tree with its state, the layer\n" +
+						"that holds it and whether it is protected. Writes nothing.",
+					Options:  []cmdline.Option{profileOpt, jsonOption()},
+					Examples: []cmdline.Example{{Command: "dsh plugin list --profile headless"}}},
+				run: runPluginList,
+			},
+			{
+				spec: cmdline.Spec{Name: "dsh plugin inspect", Summary: "Show what a plugin directory is and asks for",
+					Description: "Reads the directory's manifest and files and prints its name, version, digest\n" +
+						"and requested capabilities, or every problem. Runs no code, writes nothing.",
+					Options:  []cmdline.Option{jsonOption()},
+					Args:     cmdline.Args{Name: "dir", Help: "The plugin directory", Min: 1, Max: 1},
+					Examples: []cmdline.Example{{Command: "dsh plugin inspect ./hello"}}},
+				run: runPluginInspect,
+			},
+			{
+				spec: cmdline.Spec{Name: "dsh plugin add", Summary: "Install a local plugin into a profile",
+					Description: "Inspects <dir>, refuses it if its digest is not --digest (the one inspect\n" +
+						"printed) or a --grant names a capability the manifest does not request, makes\n" +
+						"the approved copy under the home, then writes one plugins:<name> entry.",
+					Options: []cmdline.Option{profileOpt,
+						{Name: "digest", Kind: cmdline.String, Value: "sha256:...", Help: "The digest dsh plugin inspect printed"},
+						{Name: "grant", Kind: cmdline.Strings, Value: "capability", Help: "A requested capability to grant, as requested"},
+						{Name: "accept-unenforced", Kind: cmdline.Bool, Help: "Accept grants this machine's sandbox cannot enforce"},
+						jsonOption()},
+					Args:     cmdline.Args{Name: "dir", Help: "The plugin directory", Min: 1, Max: 1},
+					Examples: []cmdline.Example{{Command: "dsh plugin add --profile headless --digest sha256:... --grant tools.offer ./hello"}}},
+				run: runPluginAdd,
+			},
+			change("enable", "Enable an entry or group", "Writes disabled: false for <id> in the profile layer.", runPluginSwitch(true)),
+			change("disable", "Disable an entry or group",
+				"Writes disabled: true for <id>; a required or management entry, or a group\nholding one, is refused.", runPluginSwitch(false)),
+			change("remove", "Remove an entry from a profile",
+				"Removes <id> from the profile layer; with --purge the plugin's approved copy\n"+
+					"and state go too, refused while a running host owns them. The plugin's own\n"+
+					"directory is never changed.", runPluginRemove,
+				cmdline.Option{Name: "purge", Kind: cmdline.Bool, Help: "Also delete the approved copy and state"}),
+		},
+	}
+}
+
+// pluginManager is the manager over --profile's layers under --home.
+func (st *state) pluginManager(command string, v *cmdline.Values) (*plugins.Manager, error) {
+	name := v.String("profile")
+	if name == "" {
+		return nil, cmdline.Usagef(command, "missing --profile (one of %s)", strings.Join(profile.Names(), ", "))
+	}
+	def, err := profile.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	if st.env.probeErr != nil {
+		return nil, st.env.probeErr
+	}
+	req := st.env.Request
+	req.Args, req.Home, req.Profile, req.Overlays, req.Words, req.Safe = nil, st.home, def.Name, nil, nil, false
+	return boot.PluginManager(st.ctx, boot.Options{Request: req, Profile: def, Stderr: st.env.Stderr}, nil)
+}
+
+func (st *state) closeManager(m *plugins.Manager, err *error) {
+	*err = errors.Join(*err, m.Close(st.ctx))
+}
+
+func runPluginList(st *state, v *cmdline.Values) (err error) {
+	m, err := st.pluginManager("dsh plugin list", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	list, err := m.List(st.ctx)
+	if err != nil {
+		return err
+	}
+	if st.res.JSON() {
+		if list == nil {
+			list = []plugins.Info{}
+		}
+		return st.res.Value(list)
+	}
+	var b strings.Builder
+	for _, i := range list {
+		state := "enabled"
+		if i.Disabled {
+			state = "disabled"
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s", i.ID, i.Name, state, i.Layer)
+		if i.Protected {
+			b.WriteString("\tprotected")
+		}
+		b.WriteByte('\n')
+	}
+	return st.res.Line(strings.TrimSuffix(b.String(), "\n"))
+}
+
+func runPluginInspect(st *state, v *cmdline.Values) error {
+	rep := plugins.Local{}.Inspect(v.Args()[0])
+	if st.res.JSON() {
+		if err := st.res.Value(rep); err != nil {
+			return err
+		}
+		return rep.Err()
+	}
+	if !rep.OK() {
+		return rep.Err()
+	}
+	m := rep.Manifest
+	lines := []string{fmt.Sprintf("%s %s (%s)", m.Name, m.Version, m.Protocol), "digest " + rep.Digest}
+	for _, c := range m.Capabilities {
+		lines = append(lines, "requests "+c.Name+": "+c.Reason)
+	}
+	return st.res.Line(strings.Join(lines, "\n"))
+}
+
+func runPluginAdd(st *state, v *cmdline.Values) (err error) {
+	digest := v.String("digest")
+	if digest == "" {
+		return cmdline.Usagef("dsh plugin add", "missing --digest: run dsh plugin inspect first")
+	}
+	dir := v.Args()[0]
+	m, err := st.pluginManager("dsh plugin add", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	rep, _ := m.Inspect(st.ctx, dir)
+	var grants []plugin.Capability
+	for _, name := range v.Strings("grant") {
+		g := plugin.Capability{Name: name}
+		if rep.Manifest != nil {
+			for _, c := range rep.Manifest.Capabilities {
+				if c.Name == name {
+					g = plugin.Capability{Name: c.Name, Parameters: c.Parameters}
+				}
+			}
+		}
+		grants = append(grants, g)
+	}
+	res, err := m.Add(st.ctx, dir, digest, grants, plugins.AddOptions{AcceptUnenforced: v.Bool("accept-unenforced")})
+	if err != nil {
+		return err
+	}
+	return st.pluginDone(res, "added "+plugins.Group+":"+string(rep.Manifest.Name))
+}
+
+func runPluginSwitch(on bool) func(st *state, v *cmdline.Values) error {
+	word := map[bool]string{true: "enable", false: "disable"}[on]
+	return func(st *state, v *cmdline.Values) (err error) {
+		m, err := st.pluginManager("dsh plugin "+word, v)
+		if err != nil {
+			return err
+		}
+		defer st.closeManager(m, &err)
+		res, err := m.SetEnabled(st.ctx, v.Args()[0], on)
+		if err != nil {
+			return err
+		}
+		return st.pluginDone(res, word+"d "+v.Args()[0])
+	}
+}
+
+func runPluginRemove(st *state, v *cmdline.Values) (err error) {
+	m, err := st.pluginManager("dsh plugin remove", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	res, err := m.Remove(st.ctx, v.Args()[0], v.Bool("purge"))
+	if err != nil {
+		return err
+	}
+	return st.pluginDone(res, "removed "+v.Args()[0])
+}
+
+func (st *state) pluginDone(res plugins.Result, line string) error {
+	if st.res.JSON() {
+		return st.res.Value(res)
+	}
+	return st.res.Line(line + " (revision " + res.Revision + ")")
+}

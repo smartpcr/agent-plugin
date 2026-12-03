@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
@@ -212,7 +213,9 @@ func TestManagerChangesOneEntryPerCall(t *testing.T) {
 		t.Fatal("removed entry still listed")
 	}
 
-	m.Close()
+	if err := m.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if len(ops) != 2*13 {
 		t.Fatalf("%d notices: %+v", len(ops), ops)
 	}
@@ -224,5 +227,99 @@ func TestManagerChangesOneEntryPerCall(t *testing.T) {
 	}
 	if last := ops[len(ops)-1]; last.Action != "remove" || last.Outcome != "done" {
 		t.Fatalf("last notice %+v", last)
+	}
+}
+
+func service(t *testing.T, text string) (*config.Service, string) {
+	t.Helper()
+	root := temphome.Dir(t)
+	def := profile.Definition{Name: "probe"}
+	layer := profile.LayerPath(root, def.Name)
+	temphome.Write(t, layer, text)
+	cs, err := config.NewService(config.ServiceOptions{Stack: func(r config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		return profile.Stack(def, profile.Sources{Home: root, Read: profile.ReadFile(r)})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs, layer
+}
+
+// TestManagerGuardsProtectedDescendants: disabling or removing a group refuses
+// when a management entry or a required id sits anywhere below it, and the
+// layer is not written.
+func TestManagerGuardsProtectedDescendants(t *testing.T) {
+	ctx := context.Background()
+	text := "- insert:\n" +
+		"    - id: ops\n      group: true\n      children:\n" +
+		"        - id: inner\n          group: true\n          children:\n" +
+		"            - id: host\n              name: plugin.host\n" +
+		"    - id: kit\n      group: true\n      children:\n" +
+		"        - id: keep\n          name: x.probe\n" +
+		"    - id: free\n      group: true\n      children:\n" +
+		"        - id: leaf\n          name: x.probe\n"
+	cs, layer := service(t, text)
+	m := plugins.New(cs, &host{Local: plugins.Local{Home: t.TempDir()}}, plugins.Options{Required: []string{"kit:keep"}})
+	defer m.Close(ctx)
+	for _, id := range []string{"ops", "ops:inner", "ops:inner:host", "kit"} {
+		_, err := m.SetEnabled(ctx, id, false)
+		reason(t, err, plugins.ReasonProtected)
+		_, err = m.Remove(ctx, id, true)
+		reason(t, err, plugins.ReasonProtected)
+	}
+	if got := read(t, layer); got != text {
+		t.Fatalf("a refused change wrote the layer:\n%s", got)
+	}
+	if _, err := m.SetEnabled(ctx, "ops", true); err != nil {
+		t.Fatalf("enabling a group holding a management entry: %v", err)
+	}
+	if _, err := m.SetEnabled(ctx, "free", false); err != nil {
+		t.Fatalf("disabling an unprotected group: %v", err)
+	}
+}
+
+// TestManagerNoticesNeverBlockOperations: a listener stalled past any queue
+// bound delays no operation, Close reports the undelivered notices when its
+// context ends, and once the listener resumes every notice arrives in order.
+func TestManagerNoticesNeverBlockOperations(t *testing.T) {
+	ctx := context.Background()
+	cs, _ := service(t, "- insert:\n    - id: keep\n      name: x.probe\n")
+	release := make(chan struct{})
+	var ops []plugins.Operation
+	m := plugins.New(cs, &host{Local: plugins.Local{Home: t.TempDir()}}, plugins.Options{OnOperation: func(o plugins.Operation) {
+		<-release
+		ops = append(ops, o)
+	}})
+	const n = 200
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range n {
+			_, _ = m.Remove(ctx, "nope", false)
+		}
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("operations blocked behind a stalled listener")
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := m.Close(short); err == nil {
+		t.Fatal("Close reported delivery while the listener is stalled")
+	}
+	_, err := m.Remove(ctx, "nope", false)
+	reason(t, err, plugins.ReasonClosed)
+	close(release)
+	if err := m.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 2*n {
+		t.Fatalf("%d notices, want %d", len(ops), 2*n)
+	}
+	for i, o := range ops {
+		if o.ID != i/2+1 || o.Phase != []string{"start", "end"}[i%2] {
+			t.Fatalf("notice %d = %+v", i, o)
+		}
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 )
 
@@ -32,12 +32,14 @@ const (
 
 // ReasonProtected refuses a change to a required or management entry;
 // ReasonInvalid an inspection problem or a grant wider than the request;
-// ReasonNotFound an id the composed tree lacks; ReasonExists an id taken.
+// ReasonNotFound an id the composed tree lacks; ReasonExists an id taken;
+// ReasonClosed a call after Close.
 const (
 	ReasonProtected herr.Reason = "config/protected"
 	ReasonInvalid   herr.Reason = "plugins/invalid"
 	ReasonNotFound  herr.Reason = "plugins/not-found"
 	ReasonExists    herr.Reason = "plugins/exists"
+	ReasonClosed    herr.Reason = "plugins/closed"
 )
 
 // management are the component names the manager never disables or removes.
@@ -81,12 +83,8 @@ func (l Local) Approve(dir, digest string) error {
 	return err
 }
 
-func (l Local) Purge(id plugin.ID) error {
-	if id == "" || strings.ContainsAny(string(id), `/\.`) {
-		return herr.Newf(ReasonInvalid, "plugin id %q", id)
-	}
-	return os.RemoveAll(l.root(id))
-}
+// Purge is host.Purge: refused while any process owns the plugin.
+func (l Local) Purge(id plugin.ID) error { return host.Purge(l.Home, id) }
 
 func (l Local) Restart(ctx context.Context, id plugin.ID) error {
 	if l.Service == nil {
@@ -148,43 +146,82 @@ type Manager struct {
 	host Host
 	opts Options
 
-	mu     sync.Mutex
-	seq    int
-	queue  chan Operation
-	closed bool
-	done   chan struct{}
+	// mu guards seq, active (operations whose notices are not yet queued),
+	// pending and closed; wake has one slot and tells the notice goroutine
+	// pending grew or the manager closed.
+	mu      sync.Mutex
+	seq     int
+	active  int
+	pending []Operation
+	closed  bool
+	wake    chan struct{}
+	done    chan struct{}
 }
 
 // New returns the manager over cfg and host; Close stops its notice goroutine.
 func New(cfg Config, host Host, opts Options) *Manager {
-	m := &Manager{cfg: cfg, host: host, opts: opts, queue: make(chan Operation, 64), done: make(chan struct{})}
-	go func() {
-		defer close(m.done)
-		for op := range m.queue {
+	m := &Manager{cfg: cfg, host: host, opts: opts, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go m.notify()
+	return m
+}
+
+// notify delivers queued notices in order, one at a time, without holding mu,
+// so a slow listener holds back only later notices, never an operation.
+func (m *Manager) notify() {
+	defer close(m.done)
+	for {
+		m.mu.Lock()
+		batch, closed := m.pending, m.closed && m.active == 0
+		m.pending = nil
+		m.mu.Unlock()
+		for _, op := range batch {
 			if m.opts.OnOperation != nil {
 				m.opts.OnOperation(op)
 			}
 		}
-	}()
-	return m
+		if len(batch) > 0 {
+			continue
+		}
+		if closed {
+			return
+		}
+		<-m.wake
+	}
 }
 
-// Close delivers the notices raised so far and stops.
-func (m *Manager) Close() {
+// Close refuses further operations and waits until every notice raised so far
+// is delivered or ctx ends; then the notices still queued are delivered in the
+// background and ctx's error is returned.
+func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
-	if !m.closed {
-		m.closed = true
-		close(m.queue)
-	}
+	m.closed = true
 	m.mu.Unlock()
-	<-m.done
+	m.poke()
+	select {
+	case <-m.done:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+func (m *Manager) poke() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
 }
 
 // operate runs fn as one numbered operation and queues its start and end once
-// fn has returned, so a listener never delays it.
+// fn has returned: the queue is unbounded, so a listener never delays it.
 func (m *Manager) operate(action, target string, fn func() (Result, error)) (Result, error) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Result{}, herr.Newf(ReasonClosed, "the plugin manager is closed")
+	}
 	m.seq++
+	m.active++
 	id := m.seq
 	m.mu.Unlock()
 	res, err := fn()
@@ -195,12 +232,15 @@ func (m *Manager) operate(action, target string, fn func() (Result, error)) (Res
 			outcome = string(r)
 		}
 	}
+	// An operation that began before Close still announces itself: notify
+	// drains pending before it returns.
 	m.mu.Lock()
-	if !m.closed {
-		m.queue <- Operation{ID: id, Action: action, Target: target, Phase: "start"}
-		m.queue <- Operation{ID: id, Action: action, Target: target, Phase: "end", Outcome: outcome}
-	}
+	m.pending = append(m.pending,
+		Operation{ID: id, Action: action, Target: target, Phase: "start"},
+		Operation{ID: id, Action: action, Target: target, Phase: "end", Outcome: outcome})
+	m.active--
 	m.mu.Unlock()
+	m.poke()
 	return res, err
 }
 
@@ -338,16 +378,35 @@ func (m *Manager) apply(ctx context.Context, snap *config.Snapshot, op loader.Op
 	return Result{Revision: rev}, err
 }
 
-// target finds id in snap's tree; guard refuses a protected entry.
+// target finds id in snap's tree; guard refuses a protected entry, and a group
+// holding one at any depth, since disabling or removing it takes them along.
 func (m *Manager) target(snap *config.Snapshot, id string, guard bool) (loader.EntryOptions, error) {
 	e, ok := find(snap.Report.Tree, id)
 	if !ok {
 		return e, herr.Newf(ReasonNotFound, "no entry %s", id)
 	}
-	if guard && m.protected(id, e.Name) {
-		return e, herr.Newf(ReasonProtected, "%s is a required or management entry", id)
+	if guard {
+		if hit, ok := m.protectedTree(id, e); ok {
+			if hit == id {
+				return e, herr.Newf(ReasonProtected, "%s is a required or management entry", id)
+			}
+			return e, herr.Newf(ReasonProtected, "%s holds the required or management entry %s", id, hit)
+		}
 	}
 	return e, nil
+}
+
+// protectedTree returns the first protected entry of e's subtree, e included.
+func (m *Manager) protectedTree(id string, e loader.EntryOptions) (string, bool) {
+	if m.protected(id, e.Name) {
+		return id, true
+	}
+	for _, c := range e.Children {
+		if hit, ok := m.protectedTree(id+loader.Separator+c.ID, c); ok {
+			return hit, true
+		}
+	}
+	return "", false
 }
 
 func (m *Manager) protected(id, name string) bool {
