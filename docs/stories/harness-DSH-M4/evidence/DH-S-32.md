@@ -78,6 +78,24 @@ interactively (e2e-scenarios.md, D-3).
 | --- | --- | --- | --- | --- |
 | Every DH-S-32 row of `test/harness/acceptance-index.yaml` (`acceptance.S32Rows`) | 32.1..32.11 | wsl / win | none, claude-session, copilot-session, owner-runtime-key | not run (entry refused) |
 
+### Stage 5.3 rows (steps 32.5 to 32.11)
+
+Runners in `src/harness/internal/testkit/scenarios/`. Each new runner runs one leg per route `DSH_SCENARIO_ROUTES` selects (`forEachRoute`), so `--route` picks the leg. No run id is attached: the entry is refused, so no row has run.
+
+| Scenario | Step | Runner | Operator input | Result | Run id |
+| --- | --- | --- | --- | --- | --- |
+| DH-E-PTC-5 | 32.5 | `workflow_scenario_test.go` (existing) | as authored | not run (entry refused) | none |
+| DH-E-UICONV-5 | 32.6 | `uiconv_toolcards_scenario_test.go` (existing) | `DSH_BROWSER` | not run (entry refused) | none |
+| DH-E-JOBS-3 | 32.7 | `TestScheduleFiresAfterDowntimeOnce` | `DSH_SCENARIO_JOBS3_LAYER` | not run (entry refused) | none |
+| DH-E-JOBS-4 | 32.8 | `TestGoalRunsRoundsAndStops` | `DSH_SCENARIO_JOBS4_LAYER` | not run (entry refused) | none |
+| DH-E-SUBAGENT-1 | 32.9 | `TestRealModelDelegatesAndForks` | `DSH_SCENARIO_SUB1_LAYER` | not run (entry refused) | none |
+| DH-E-SUBAGENT-2 | 32.9 | `TestStopAndKillLeaveNoChild` (in-process spawn only, M4-I-4) | `DSH_SCENARIO_SUB2_LAYER` | not run (entry refused) | none |
+| DH-E-SUBAGENT-6 | 32.9 | `TestTwoAgentsShareATaskBoard` | `DSH_SCENARIO_SUB6_LAYER` | not run (entry refused) | none |
+| DH-E-SUBAGENT-3 | 32.10 | `TestChildApprovalReachesABrowser` (`subagent_browser_scenario_test.go`; grant rig) | `DSH_BROWSER`, the DH-E-HUMAN-1 rig inputs, `DSH_SCENARIO_SUB3_LAYER`, `DSH_SCENARIO_SUB3_PROMPT`, `DSH_SCENARIO_SUB3_DIRECT_PROMPT` | not run (entry refused) | none |
+| DH-E-PTC-1 | 32.11 | `workflow_scenario_test.go` (existing) | as authored | not run (entry refused) | none |
+
+The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderField`, `numbered`, `recoveryFaults`, `roundOpen`) are checked by `dhs32_stage53_check_test.go`.
+
 ## Evidence record (impl.md sec. 7.3)
 
 ### Exact tests and commands
@@ -92,3 +110,6 @@ interactively (e2e-scenarios.md, D-3).
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
 - No lane has run on an evidence commit.
+- Stage 5.3: DH-E-SUBAGENT-3's no-browser half runs on a headless `dsh sdk` host whose root has no answerer bound. This follows DH-ADR-SUBAGENT-6: "when nobody answers for the root, the request settles `unavailable` and the call is denied". A web host with its tabs closed keeps its UI answerer bound (`ui/interaction/component.go`), so a request there would wait, not settle. The runner asserts `approval/unavailable`, that the file is absent, a non-empty child report and the root's settlement notice for that run.
+- Stage 5.3: the brief's "host kill with children ... `host-exit`" scenario is DH-E-SUBAGENT-2 in `docs/harness/areas/subagent-team.md`, whose ledger stop is `interrupted`; the runners follow the area doc (operator answer `subagent6-label`).
+- Stage 5.3: per operator answer `s32-entry-refused`, the runners are authored and the lanes run once DH-S-17/18/22 close and a signed-in route, WSL lane and E5 Chromium are available.
