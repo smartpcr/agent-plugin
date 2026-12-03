@@ -555,22 +555,52 @@ func (s *ssgState) reset() {
 	s.preflight, s.records = map[string]string{}, map[string]string{}
 }
 
-// ssgBinary builds the testhook dsh once per suite run.
+// ssgGoBuild compiles pkg (relative to src/harness) with tags into a scratch
+// directory and returns the binary or the build's error. It never touches a
+// *testing.T, so a godog step that calls it fails its own scenario, not the
+// parent test from a subtest goroutine.
+func ssgGoBuild(pkg string, tags ...string) (string, error) {
+	dir, err := ssgHarnessDir()
+	if err != nil {
+		return "", fmt.Errorf("go build %s: %w", pkg, err)
+	}
+	outDir, err := os.MkdirTemp("", "dshsgbin")
+	if err != nil {
+		return "", fmt.Errorf("go build %s: %w", pkg, err)
+	}
+	ssgOuterT.Cleanup(func() { _ = os.RemoveAll(outDir) })
+	out := filepath.Join(outDir, filepath.Base(pkg))
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	argv := []string{"build", "-o", out}
+	if len(tags) > 0 {
+		argv = append(argv, "-tags", strings.Join(tags, ","))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", append(argv, pkg)...)
+	cmd.Dir, cmd.Env = dir, ssgChildEnv()
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build %s: %w\n%s", pkg, err, ssgTail(string(b), 4000))
+	}
+	return out, nil
+}
+
+// ssgBin is the testhook dsh, built once per suite run; ssgBinErr keeps the
+// build's failure so every step that needs the binary reports its cause.
 var (
 	ssgBinOnce sync.Once
 	ssgBin     string
+	ssgBinErr  error
 )
 
 func (s *ssgState) binary() (string, error) {
 	ssgBinOnce.Do(func() {
-		dir, err := ssgHarnessDir()
-		if err != nil {
-			return
-		}
-		ssgBin = launcher.Build(ssgOuterT, dir, "./cmd/dsh", "testhook")
+		ssgBin, ssgBinErr = ssgGoBuild("./cmd/dsh", "testhook")
 	})
-	if ssgBin == "" {
-		return "", errors.New("the testhook dsh was not built")
+	if ssgBinErr != nil {
+		return "", fmt.Errorf("the testhook dsh was not built: %w", ssgBinErr)
 	}
 	return ssgBin, nil
 }
@@ -1945,6 +1975,7 @@ var (
 	ssgControl    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 	ssgTermOnce   sync.Once
 	ssgTerm       string
+	ssgTermErr    error
 )
 
 // ssgWeb is a testhook dsh web on a scratch home under a terminal host (it
@@ -1965,12 +1996,10 @@ func (s *ssgState) startWeb(layer string, env []string) (*ssgWeb, error) {
 		return nil, err
 	}
 	ssgTermOnce.Do(func() {
-		if dir, err := ssgHarnessDir(); err == nil {
-			ssgTerm = launcher.Build(ssgOuterT, dir, "./internal/testkit/web/testdata/termhost")
-		}
+		ssgTerm, ssgTermErr = ssgGoBuild("./internal/testkit/web/testdata/termhost")
 	})
-	if ssgTerm == "" {
-		return nil, errors.New("the terminal host was not built")
+	if ssgTermErr != nil {
+		return nil, fmt.Errorf("the terminal host was not built: %w", ssgTermErr)
 	}
 	// A short root: the control socket's path must fit a Unix socket address.
 	root, err := os.MkdirTemp("", "dshsg")
