@@ -23,6 +23,14 @@ const CredentialOwnerKey Credential = "owner-runtime-key"
 // OwnerKeyEnv is the tester's shell variable holding the owner's run-time key.
 const OwnerKeyEnv = "DSH_OWNER_RUNTIME_KEY"
 
+// OwnerAccountEnv is the tester's shell variable naming the account class of the
+// owner's key (for example "owner's DeepSeek API account"). An owner-runtime-key
+// row records it with the credential kind, never the key (M4-C-4, evidence README).
+const OwnerAccountEnv = "DSH_OWNER_ACCOUNT_CLASS"
+
+// maxAccountClass bounds the account class: a short label, not a pasted blob.
+const maxAccountClass = 120
+
 // RowCredentials are the values of an acceptance row's credential column.
 var RowCredentials = []Credential{CredentialNone, CredentialClaude, CredentialCopilot, CredentialOwnerKey}
 
@@ -37,6 +45,9 @@ const (
 	ServiceChromium     Service = "chromium"
 	ServiceOwnerKey     Service = "owner-runtime-key"
 	ServiceLoggingProxy Service = "logging-proxy"
+	// ServiceSystemProxy is the DH-E-UTIL-4 precondition that the proxy is set only
+	// in the OS network settings (WinINET on Windows) and names the logging proxy.
+	ServiceSystemProxy Service = "system-proxy"
 )
 
 const laneWSL, laneWindows = "wsl", "win"
@@ -152,8 +163,8 @@ func (r AcceptanceRow) CredentialOn(route Route) Credential {
 
 // Services are the services r's preflight checks on route, in the order a failure
 // is named: the lane's host, the credential (the owner key or the signed-in
-// route's tiny completion), Chromium for a browser row, and the logging proxy of
-// the Windows proxy row.
+// route's tiny completion), Chromium for a browser row, and the logging proxy and
+// the system-settings proxy (WinINET) of the Windows proxy row.
 func (r AcceptanceRow) Services(route Route) []Service {
 	var out []Service
 	if r.Lane == laneWindows {
@@ -171,9 +182,47 @@ func (r AcceptanceRow) Services(route Route) []Service {
 		out = append(out, ServiceChromium)
 	}
 	if r.ID == "DH-E-UTIL-4" {
-		out = append(out, ServiceLoggingProxy)
+		out = append(out, ServiceLoggingProxy, ServiceSystemProxy)
 	}
 	return out
+}
+
+// AccountClass is the account class a row of credential c records: the owner's
+// label from OwnerAccountEnv for owner-runtime-key, the operator's signed-in
+// account for a session, and none for a keyless row. It never holds a value.
+func AccountClass(c Credential, lookup EnvLookup) string {
+	switch c {
+	case CredentialOwnerKey:
+		if lookup != nil {
+			if v, ok := lookup(OwnerAccountEnv); ok {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	case CredentialClaude:
+		return "operator's signed-in Claude Code account"
+	case CredentialCopilot:
+		return "operator's signed-in GitHub Copilot account"
+	}
+	return "none (keyless)"
+}
+
+// OwnerAccountPreflight checks the account class an owner-runtime-key row records:
+// set, one short line, and not holding the key. Its error never holds either value.
+func OwnerAccountPreflight(lookup EnvLookup) error {
+	class := AccountClass(CredentialOwnerKey, lookup)
+	switch {
+	case class == "":
+		return fmt.Errorf("%s is not set in the tester's shell: an owner-runtime-key row records the account class of the key (for example \"owner's DeepSeek API account\"), never the key", OwnerAccountEnv)
+	case len(class) > maxAccountClass || strings.ContainsAny(class, "\r\n|"):
+		return fmt.Errorf("%s is not a one-line label of at most %d characters without '|'", OwnerAccountEnv, maxAccountClass)
+	}
+	if key, ok := lookup(OwnerKeyEnv); ok {
+		if key = strings.TrimSpace(key); key != "" && strings.Contains(class, key) {
+			return fmt.Errorf("%s holds the value of %s: the record names the account class, never the key (M4-C-4)", OwnerAccountEnv, OwnerKeyEnv)
+		}
+	}
+	return nil
 }
 
 // ServiceProbe checks that service is there on this host; nil means it is. The
@@ -199,10 +248,11 @@ func OwnerKeyPreflight(lookup EnvLookup) error {
 
 // RowPreflight is what the preflight found for one row: the services it checked,
 // the first that failed and why (empty when every one is there), and the
-// credential kind the row records.
+// credential kind and account class the row records.
 type RowPreflight struct {
 	Row        AcceptanceRow
 	Credential Credential
+	Account    string
 	Services   []Service
 	Failed     Service
 	Reason     string
@@ -220,7 +270,8 @@ func (p RowPreflight) Result() string {
 	return "fail (preflight: " + string(p.Failed) + ")"
 }
 
-// String is the record line of p; it names the credential kind, never a value.
+// String is the record line of p; it names the credential kind and, once ready,
+// the account class, never a value.
 func (p RowPreflight) String() string {
 	names := make([]string, len(p.Services))
 	for i, s := range p.Services {
@@ -228,7 +279,7 @@ func (p RowPreflight) String() string {
 	}
 	head := fmt.Sprintf("%s (step %s, lane %s, credential %s): preflight %s", p.Row.ID, p.Row.Step, p.Row.Lane, p.Credential, strings.Join(names, ", "))
 	if p.Ready() {
-		return head + ": ready"
+		return head + ": ready; account class: " + p.Account
 	}
 	return head + ": " + p.Result() + ": " + p.Reason
 }
@@ -259,7 +310,9 @@ func PreflightRows(ctx context.Context, lane string, route Route, rows []Accepta
 		var err error
 		switch {
 		case s == ServiceOwnerKey:
-			err = OwnerKeyPreflight(lookup)
+			if err = OwnerKeyPreflight(lookup); err == nil {
+				err = OwnerAccountPreflight(lookup)
+			}
 		case probe == nil:
 			err = fmt.Errorf("no %s preflight is configured, so it cannot be checked", s)
 		default:
@@ -276,6 +329,9 @@ func PreflightRows(ctx context.Context, lane string, route Route, rows []Accepta
 				p.Failed, p.Reason = s, err.Error()
 				break
 			}
+		}
+		if p.Ready() {
+			p.Account = AccountClass(p.Credential, lookup)
 		}
 		out = append(out, p)
 	}
