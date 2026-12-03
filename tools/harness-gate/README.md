@@ -201,7 +201,8 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   entry; a prerequisite only built, or closed with no closure commit cited, refuses
   before any row), gate `preflight` (each service once: `linux-wsl`, the route's
   one tiny completion, `chromium` for 32.6 and 32.10 (major >= 150 and one
-  headless start), `logging-proxy` for UTIL-4 (`CONNECT` to `DSH_TLS_PROXY_URL`),
+  headless start), `logging-proxy` for UTIL-4 (`CONNECT` to `DSH_TLS_PROXY_URL`, over a
+  verified TLS handshake for https trusting `DSH_EXTRA_CA_CERTS`),
   and the D-3 owner key read only from the shell; a failed row records `fail (preflight: <service>)` and does
   not run), then gate `scenarios`. The secret scan (`acceptance.CheckSecrets`)
   then reads the record and each `--log` on every run and fails it on a key,

@@ -4,18 +4,27 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
@@ -335,6 +344,40 @@ func proxyListener(t *testing.T, answer string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveProxy(t, l, answer)
+}
+
+// tlsProxyListener is proxyListener behind TLS with a fresh self-signed
+// certificate for 127.0.0.1; it returns the address and the certificate's PEM.
+func tlsProxyListener(t *testing.T, answer string) (string, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "dsh test logging proxy"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serveProxy(t, l, answer), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func serveProxy(t *testing.T, l net.Listener, answer string) string {
 	t.Cleanup(func() { l.Close() })
 	go func() {
 		for {
@@ -355,7 +398,8 @@ func proxyListener(t *testing.T, answer string) string {
 }
 
 // The UTIL-4 logging-proxy preflight: the proxy DSH_TLS_PROXY_URL names must answer
-// a CONNECT; unset, malformed, closed, silent or with a CA file holding no
+// a CONNECT, over a verified TLS handshake for https (trusting DSH_EXTRA_CA_CERTS);
+// unset, malformed, closed, silent, untrusted or with a CA file holding no
 // certificate it fails, and its error never holds the URL's credentials.
 func TestS32LoggingProxyPreflight(t *testing.T) {
 	up := proxyListener(t, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -366,18 +410,28 @@ func TestS32LoggingProxyPreflight(t *testing.T) {
 	}
 	closed := l.Addr().String()
 	l.Close()
+	secure, cert := tlsProxyListener(t, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+	other, _ := tlsProxyListener(t, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 	dir := t.TempDir()
-	pem := filepath.Join(dir, "ca.pem")
-	writeFile(t, pem, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+	caPEM := filepath.Join(dir, "ca.pem")
+	writeFile(t, caPEM, string(cert))
 	notPEM := filepath.Join(dir, "ca.txt")
 	writeFile(t, notPEM, "not a certificate\n")
+	badPEM := filepath.Join(dir, "bad.pem")
+	writeFile(t, badPEM, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
 	var d net.Dialer
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
 		ok   bool
 	}{
-		{"proxy answers", map[string]string{"DSH_TLS_PROXY_URL": "http://" + up, "DSH_EXTRA_CA_CERTS": pem}, true},
+		{"proxy answers", map[string]string{"DSH_TLS_PROXY_URL": "http://" + up, "DSH_EXTRA_CA_CERTS": caPEM}, true},
+		{"https proxy trusted by its CA", map[string]string{"DSH_TLS_PROXY_URL": "https://" + secure, "DSH_EXTRA_CA_CERTS": caPEM}, true},
+		{"https proxy without its CA", map[string]string{"DSH_TLS_PROXY_URL": "https://user:s3cret@" + secure}, false},
+		{"https proxy with another CA", map[string]string{"DSH_TLS_PROXY_URL": "https://" + other, "DSH_EXTRA_CA_CERTS": caPEM}, false},
+		{"https URL on a plain proxy", map[string]string{"DSH_TLS_PROXY_URL": "https://" + up, "DSH_EXTRA_CA_CERTS": caPEM}, false},
+		{"http URL on a TLS proxy", map[string]string{"DSH_TLS_PROXY_URL": "http://" + secure}, false},
+		{"CA file holds an unparsable certificate", map[string]string{"DSH_TLS_PROXY_URL": "http://" + up, "DSH_EXTRA_CA_CERTS": badPEM}, false},
 		{"unset", nil, false},
 		{"not a proxy URL", map[string]string{"DSH_TLS_PROXY_URL": "ftp://" + up}, false},
 		{"closed port", map[string]string{"DSH_TLS_PROXY_URL": "http://user:s3cret@" + closed}, false},

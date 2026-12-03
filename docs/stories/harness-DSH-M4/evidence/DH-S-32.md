@@ -45,8 +45,9 @@ completion that must exit 0 with output; chromium is the `DSH_BROWSER` or `PATH`
 `--version` (or, on Windows, the version directory beside it) has major >= 150 (`browser.MinMajor`,
 bound by `TestS32ChromeFloorIsTheBrowserFloor`) and that prints a page from `--headless=new
 --dump-dom about:blank` within 10 s; logging-proxy is `DSH_TLS_PROXY_URL` (http/https with a host),
-`DSH_EXTRA_CA_CERTS` holding a PEM certificate when set, and an HTTP status line answering one
-`CONNECT` within 5 s (errors name host:port only). A failed row does not run, and the run exits
+`DSH_EXTRA_CA_CERTS` holding a parsable PEM certificate when set, for `https` a verified TLS
+handshake (system roots plus `DSH_EXTRA_CA_CERTS`, never unverified), and an HTTP status line
+answering one `CONNECT` within 5 s (errors name host:port only). A failed row does not run, and the run exits
 non-zero with the stage open.
 
 `harness-gate acceptance` runs the secret scan (`acceptance.CheckSecrets`) on every run, passed or
@@ -85,6 +86,7 @@ interactively (e2e-scenarios.md, D-3).
 - `go test -run 'TestS32|TestS17|Workflow|ModelKey|Keyless' .` in `tools/harness-gate`: ok.
 - `go test -run 'TestS32' .` (route, proxy, chrome, secret-in-record tests): ok.
 - `go test -run 'TestS18|Workflow|Lint' .`: ok.
+- `go test -race -run 'TestS32|TestS17|TestS18|Workflow|Lint|TestEvidence|TestScenarioGates|TestM4|Entry' .`: ok (incl. https logging-proxy cases).
 - `go vet` (default tags and `-tags=replay,scenario,bench`) on `. ./acceptance/ ./closure/`: exit 0.
 
 ### Open items

@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -442,11 +444,9 @@ func (h s32Probe) loggingProxy(ctx context.Context) error {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
 	addr := net.JoinHostPort(u.Hostname(), port)
-	if ca := strings.TrimSpace(h.getenv("DSH_EXTRA_CA_CERTS")); ca != "" {
-		data, err := h.readFile(ca)
-		if err != nil || !strings.Contains(string(data), "-----BEGIN CERTIFICATE-----") {
-			return fmt.Errorf("DSH_EXTRA_CA_CERTS %s holds no PEM certificate", ca)
-		}
+	roots, err := proxyRoots(h.getenv("DSH_EXTRA_CA_CERTS"), h.readFile)
+	if err != nil {
+		return err
 	}
 	dctx, cancel := context.WithTimeout(ctx, proxyTimeout)
 	defer cancel()
@@ -456,6 +456,13 @@ func (h s32Probe) loggingProxy(ctx context.Context) error {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(proxyTimeout))
+	if u.Scheme == "https" {
+		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err := tc.HandshakeContext(dctx); err != nil {
+			return fmt.Errorf("the logging proxy %s failed its verified TLS handshake: %v", addr, err)
+		}
+		conn = tc
+	}
 	if _, err := io.WriteString(conn, "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"); err != nil {
 		return fmt.Errorf("the logging proxy %s: %v", addr, err)
 	}
@@ -464,4 +471,23 @@ func (h s32Probe) loggingProxy(ctx context.Context) error {
 		return fmt.Errorf("the logging proxy %s answered no HTTP status line to CONNECT (%v)", addr, err)
 	}
 	return nil
+}
+
+// proxyRoots is the trust of an https logging proxy: the system roots plus the
+// certificates of DSH_EXTRA_CA_CERTS, the CA the proxy's certificate chains to.
+// A CA file holding no parsable certificate fails; verification is never disabled.
+func proxyRoots(ca string, readFile func(string) ([]byte, error)) (*x509.CertPool, error) {
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	if ca = strings.TrimSpace(ca); ca != "" {
+		data, err := readFile(ca)
+		extra := x509.NewCertPool()
+		if err != nil || !extra.AppendCertsFromPEM(data) {
+			return nil, fmt.Errorf("DSH_EXTRA_CA_CERTS %s holds no PEM certificate", ca)
+		}
+		roots.AppendCertsFromPEM(data)
+	}
+	return roots, nil
 }
