@@ -92,12 +92,16 @@ type Options struct {
 	Dir string
 	// Log receives the reasons a missing-font report is incomplete; nil discards.
 	Log *slog.Logger
+	// Rasterizer makes page images (office/raster); nil answers office/unavailable
+	// for Images.
+	Rasterizer office.Rasterizer
 }
 
 // Service is the office.Service.
 type Service struct {
 	cfg  Config
 	eng  office.Engine
+	rast office.Rasterizer
 	dir  string
 	ctx  context.Context // the service's fiber; every job derives from it
 	stop context.CancelCauseFunc
@@ -144,7 +148,7 @@ func New(o Options) (*Service, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	ctx, stop := context.WithCancelCause(context.Background())
-	return &Service{cfg: cfg, eng: o.Engine, dir: o.Dir, ctx: ctx, stop: stop,
+	return &Service{cfg: cfg, eng: o.Engine, rast: o.Rasterizer, dir: o.Dir, ctx: ctx, stop: stop,
 		runs: make(chan struct{}, cfg.MaxConcurrent), jobs: map[string]*job{},
 		lru: list.New(), cached: map[string]*list.Element{}, index: map[indexKey]string{},
 		fonts: &fonts{dirs: cfg.FontDirs}, log: log}, nil
@@ -185,6 +189,49 @@ func (s *Service) Convert(ctx context.Context, src office.Source, t office.Targe
 // Recalculate refreshes every formula of the workbook src and saves it as f.
 func (s *Service) Recalculate(ctx context.Context, src office.Source, f office.Format) (office.Result, error) {
 	return s.do(ctx, "recalculate", src, office.Target{Format: f})
+}
+
+// Images renders src to PDF (a PDF source as is, with no engine) and
+// rasterises pages of it into a fresh directory under dir. The rasterising
+// holds a run token, like a job, and Close cancels and waits for it.
+func (s *Service) Images(ctx context.Context, src office.Source, pages []int, dpi int, dir string) ([]office.Image, office.Result, error) {
+	name := filepath.Base(src.Key)
+	if s.rast == nil {
+		return nil, nil, office.Unavailable("render", name, office.Status{Reason: "is not configured to make page images: no office.Rasterizer is loaded"})
+	}
+	r, err := s.PDF(ctx, src)
+	if err != nil {
+		return nil, nil, err
+	}
+	//lint:ignore typeassert do answers only *result values
+	pdf := r.(*result).e.path
+	imgs, err := s.rasterize(ctx, name, pdf, pages, dpi, dir)
+	if err != nil {
+		r.Release()
+		return nil, nil, err
+	}
+	return imgs, r, nil
+}
+
+func (s *Service) rasterize(ctx context.Context, name, pdf string, pages []int, dpi int, dir string) ([]office.Image, error) {
+	if err := s.admit("render", name, 0); err != nil {
+		return nil, err
+	}
+	defer s.leave(0)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(s.ctx, func() { cancel(context.Cause(s.ctx)) })()
+	timer := time.NewTimer(s.cfg.QueueWait)
+	defer timer.Stop()
+	select {
+	case s.runs <- struct{}{}:
+	case <-timer.C:
+		return nil, herr.Newf(office.ReasonBusy, "cannot render %q: no office slot came free within %v; try again later", name, s.cfg.QueueWait)
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+	defer func() { <-s.runs }()
+	return s.rast.Images(ctx, pdf, dir, pages, dpi)
 }
 
 // do is one call: authorise was the caller's; admit, read and identify, share,

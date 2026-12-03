@@ -3,7 +3,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,7 +53,16 @@ func main() {
 	}
 	ext, _, _ := strings.Cut(to, ":")
 	body := []byte(fakesoffice.PDF)
-	if ext != "pdf" {
+	switch {
+	case ext == "png":
+		b, page, err := pageImage(to)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake soffice:", err)
+			os.Exit(1)
+		}
+		record(fmt.Sprintf("page %d %s", os.Getpid(), page))
+		body = b
+	case ext != "pdf":
 		b, err := os.ReadFile(in)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fake soffice:", err)
@@ -71,6 +84,31 @@ func main() {
 		}
 		fmt.Printf("convert %s -> %s using filter : %s\n", in, out, to)
 	}
+}
+
+// pageImage reads Draw's PNG filter options (PageRange, PixelWidth and
+// PixelHeight, as JSON) and returns a PNG of that size, and "<page> <w>x<h>".
+func pageImage(to string) ([]byte, string, error) {
+	_, opts, _ := strings.Cut(to, ":draw_png_Export:")
+	var o map[string]struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(opts), &o); err != nil {
+		return nil, "", fmt.Errorf("png filter options: %w", err)
+	}
+	w, _ := strconv.Atoi(o["PixelWidth"].Value)
+	h, _ := strconv.Atoi(o["PixelHeight"].Value)
+	if w < 1 || h < 1 || w*h > 1<<22 {
+		return nil, "", fmt.Errorf("png size %dx%d", w, h)
+	}
+	if v := os.Getenv("FAKE_SOFFICE_PNG_SIZE"); v != "" {
+		w++ // a LibreOffice that ignores the size asked for
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), fmt.Sprintf("%s %dx%d", o["PageRange"].Value, w, h), nil
 }
 
 // checkProfile decodes -env:UserInstallation as LibreOffice does and fails

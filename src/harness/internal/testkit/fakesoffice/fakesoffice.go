@@ -2,8 +2,9 @@
 // compiles the fake LibreOffice (./cmd/soffice) as `soffice` into a test's temp
 // directory, and Options render the FAKE_SOFFICE_* switches that steer it. The
 // fake answers `--version`, and for `--convert-to <fmt> --outdir <dir> <in>`
-// writes PDF (the fixed bytes below) or, for any other format, a copy of the
-// input to <dir>/<stem>.<fmt>, as soffice names its output.
+// writes PDF (the fixed bytes below), for a png:draw_png_Export page export a
+// blank PNG of the PixelWidth x PixelHeight asked for, or, for any other format,
+// a copy of the input to <dir>/<stem>.<fmt>, as soffice names its output.
 package fakesoffice
 
 import (
@@ -45,8 +46,11 @@ type Options struct {
 	Sleep time.Duration
 	// Exit, when not zero, is the exit code of a conversion that writes nothing.
 	Exit int
+	// WrongPNGSize makes a page export one pixel wider than asked.
+	WrongPNGSize bool
 	// Record, when set, is a file the fake appends "start <pid>" and
-	// "convert <pid> <argv...>" lines to.
+	// "convert <pid> <argv...>" lines to, and "page <pid> <page> <w>x<h>" for a
+	// page export.
 	Record string
 }
 
@@ -64,6 +68,9 @@ func (o Options) Env() []string {
 	}
 	if o.Exit != 0 {
 		env = append(env, "FAKE_SOFFICE_EXIT="+strconv.Itoa(o.Exit))
+	}
+	if o.WrongPNGSize {
+		env = append(env, "FAKE_SOFFICE_PNG_SIZE=1")
 	}
 	if o.Record != "" {
 		env = append(env, "FAKE_SOFFICE_RECORD="+o.Record)

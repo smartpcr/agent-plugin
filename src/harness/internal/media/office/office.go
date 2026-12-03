@@ -188,6 +188,34 @@ type Service interface {
 	PDF(ctx context.Context, src Source) (Result, error)
 	Convert(ctx context.Context, src Source, t Target) (Result, error)
 	Recalculate(ctx context.Context, src Source, f Format) (Result, error)
+	// Images renders src to PDF (a PDF source as is) and rasterises pages of it
+	// into a fresh directory under dir (DH-D-MEDIA-3). The Result is the PDF's:
+	// its missing fonts and engine; the caller releases it.
+	Images(ctx context.Context, src Source, pages []int, dpi int, dir string) ([]Image, Result, error)
+}
+
+// Image is one page image: a PNG file the caller owns.
+type Image struct {
+	Page   int    `json:"page"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+}
+
+// Rasterizer turns chosen pages of a PDF into PNG images. pages are 1-based and
+// rendered in the order given; none means every page. Image count, pixels per
+// image, side length and total bytes are checked from the page sizes and dpi
+// before any page is rendered; a selection over a limit fails with
+// office/output-too-large and nothing is truncated.
+type Rasterizer interface {
+	Images(ctx context.Context, pdf, dir string, pages []int, dpi int) ([]Image, error)
+}
+
+// PageExporter writes page (1-based) of the PDF in as a width x height PNG at
+// out, in the same directory: the engine side of the only Rasterizer.
+type PageExporter interface {
+	ExportPage(ctx context.Context, in, out string, page, width, height int) error
 }
 
 // Key is the key office.service provides its Service under.

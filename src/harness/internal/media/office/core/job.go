@@ -12,12 +12,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -240,15 +240,15 @@ func signed(path string, f office.Format) bool {
 	return bytes.Equal(head, sig)
 }
 
-var pageObject = regexp.MustCompile(`/Type\s*/Page(?:[^s]|$)`)
-
-// pages counts a PDF's page objects; the file is within MaxOutputBytes.
+// pages counts the pages of a PDF's page tree, 0 when it cannot be read; the
+// file is within MaxOutputBytes.
 func pages(path string) int {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
-	return len(pageObject.FindAllIndex(b, -1))
+	sizes, _ := raster.PageSizes(b)
+	return len(sizes)
 }
 
 func copyFile(from, to string) error {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/version"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -109,6 +110,29 @@ func (e *Engine) Recalculate(ctx context.Context, in, out string, f office.Forma
 		return herr.Newf(office.ReasonUnsupportedFormat, "cannot recalculate %q: not a workbook", filepath.Base(in))
 	}
 	return e.run(ctx, "recalculate", in, out, string(f)+":"+filters[f])
+}
+
+// minPageExport is the first LibreOffice whose --convert-to takes JSON filter
+// options, which a single-page PNG export needs.
+var minPageExport = version.MustParse("7.4.0")
+
+var _ office.PageExporter = (*Engine)(nil)
+
+// ExportPage writes page of the PDF in as a width x height PNG at out, with
+// Draw's PNG filter (the page-image fallback of deepseek-ai-libreoffice-kit.md §5).
+func (e *Engine) ExportPage(ctx context.Context, in, out string, page, width, height int) error {
+	if formatOf(in) != office.FormatPDF || formatOf(out) != office.FormatPNG {
+		return herr.New(office.ReasonInvalidRequest, "a page is exported from a PDF to a PNG")
+	}
+	if page < 1 || width < 1 || height < 1 {
+		return herr.Newf(office.ReasonInvalidRequest, "page %d at %dx%d is not a page image", page, width, height)
+	}
+	if v, err := version.Parse(e.Current(ctx).Engine.Version); err == nil && !version.AtLeast(v, minPageExport) {
+		return office.Unavailable("render", filepath.Base(in), office.Status{State: office.StateTooOld,
+			Reason: fmt.Sprintf("%s is older than %s, the first release that exports one page as an image", v, minPageExport)})
+	}
+	opts := fmt.Sprintf(`{"PageRange":{"type":"string","value":"%d"},"PixelWidth":{"type":"long","value":"%d"},"PixelHeight":{"type":"long","value":"%d"}}`, page, width, height)
+	return e.run(ctx, "render", in, out, "png:draw_png_Export:"+opts)
 }
 
 // run runs one soffice --convert-to job in a free slot. in and out are in the

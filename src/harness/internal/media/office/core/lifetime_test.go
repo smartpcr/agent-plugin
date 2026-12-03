@@ -216,3 +216,53 @@ type gated struct {
 }
 
 func (g *gated) Read(p []byte) (int, error) { <-g.gate; return g.r.Read(p) }
+
+// rasterizer blocks until its context ends.
+type rasterizer struct{ started chan struct{} }
+
+func (r *rasterizer) Images(ctx context.Context, _, _ string, _ []int, _ int) ([]office.Image, error) {
+	r.started <- struct{}{}
+	<-ctx.Done()
+	return nil, context.Cause(ctx)
+}
+
+// Rasterising holds a run token and is an admitted call: Close cancels it and
+// waits for it, and the PDF it held is released.
+func TestCloseCancelsAndWaitsForRasterising(t *testing.T) {
+	r := &rasterizer{started: make(chan struct{}, 1)}
+	s, err := New(Options{Engine: newEngine(), Rasterizer: r, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var opens atomic.Int32
+	src := source("d.pdf", office.FormatPDF, []byte(fakesoffice.PDF), fs.Version{}, &opens)
+	answered := make(chan error, 1)
+	dir := t.TempDir()
+	spawn(t, func() {
+		_, res, err := s.Images(context.Background(), src, nil, 0, dir)
+		if res != nil {
+			res.Release()
+		}
+		answered <- err
+	})
+	<-r.started
+	if !s.locked(func() bool { return s.readers == 1 && len(s.runs) == 1 })() {
+		t.Fatal("rasterising is not an admitted call holding a run token")
+	}
+	s.Close()
+	select {
+	case err := <-answered:
+		if err == nil {
+			t.Fatal("rasterising during shutdown succeeded")
+		}
+	default:
+		t.Fatal("Close returned while rasterising")
+	}
+	if len(s.runs) != 0 {
+		t.Fatal("the run token was not given back")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(s.dir, "cache")); len(entries) != 0 {
+		t.Fatalf("the held PDF was not released: %d cache files", len(entries))
+	}
+}

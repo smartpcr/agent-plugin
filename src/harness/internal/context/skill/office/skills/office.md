@@ -26,6 +26,8 @@ How to work:
    again and compare.
 
 These tools need LibreOffice, installed by the user. When a tool answers
-`office/unavailable`, say so and say what the user can install; a PDF can
-still be rendered. The tools refuse encrypted and macro-enabled documents
+`office/unavailable`, say so and say what the user can install. Every
+page image needs LibreOffice, a PDF's included: there is no other renderer.
+You can still read a PDF's text or a document's XML with your other tools.
+The tools refuse encrypted and macro-enabled documents
 (.docm, .xlsm, .pptm); do not try to work around that.
