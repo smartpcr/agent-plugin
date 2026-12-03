@@ -230,7 +230,20 @@ func (c *commands) Prompt(ctx context.Context, r PromptRequest) (Receipt, error)
 	if r.Steer {
 		list = agent.ListNextStep
 	}
-	return send(ctx, a, list, agent.InboxMessage{ID: r.RequestID, Source: agent.SourceUser, By: r.By, Text: r.Text})
+	m := agent.InboxMessage{ID: r.RequestID, Source: agent.SourceUser, By: r.By, Text: r.Text}
+	rec, err := send(ctx, a, list, m)
+	if !errors.Is(err, agent.ErrClosing) {
+		return rec, err
+	}
+	// The agent was let go (Release) as the prompt arrived: once the release
+	// ends, resume the session and send again, so the prompt is never lost.
+	c.resume.Lock()
+	a, err = c.resumeLocked(ctx, r.Session)
+	c.resume.Unlock()
+	if err != nil {
+		return Receipt{}, err
+	}
+	return send(ctx, a, list, m)
 }
 
 // Continue admits an empty message with source retry: only when the last turn

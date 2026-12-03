@@ -276,6 +276,18 @@ func (in *instance) Send(ctx context.Context, list agent.List, m agent.InboxMess
 	return in.inbox.Send(ctx, list, m)
 }
 
+// SealIdle implements agent.Sealer: under the admission lock, so no send is
+// half admitted, it sets closing when neither list holds input.
+func (in *instance) SealIdle() bool {
+	in.admit.Lock()
+	defer in.admit.Unlock()
+	if in.closing || len(in.inbox.Pending(agent.ListNextTurn))+len(in.inbox.Pending(agent.ListNextStep)) > 0 {
+		return false
+	}
+	in.closing = true
+	return true
+}
+
 // Revise implements agent.Queuer; from T1 on it is refused with agent/closing.
 func (in *instance) Revise(ctx context.Context, id, text string, to agent.List) (agent.Receipt, error) {
 	in.admit.RLock()
