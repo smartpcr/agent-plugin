@@ -13,7 +13,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -129,7 +131,7 @@ type cowWorld struct {
 	sink     *cowSink
 	release  chan struct{}
 	released bool
-	disposed map[string]chan struct{}
+	rootDone chan struct{} // closed when the tree's root.Dispose returns
 
 	// toolchain scenario
 	repo      string
@@ -183,22 +185,19 @@ func (w *cowWorld) aCordisTreeOfThreeNodesWithAnObserver() error {
 	return w.applyNodes("")
 }
 
-// theTreeIsDisposed disposes the whole tree. With a watchdog it disposes each node on
-// its own goroutine, as independent entries unload, so a blocked cleanup holds only
-// its own node; the root is disposed once the blocked cleanup is released.
+// theTreeIsDisposed disposes the whole tree with one root.Dispose, the call the
+// harness's tree Unload makes. With a watchdog the call runs on its own goroutine,
+// since it cannot return while the blocked cleanup holds; the step returns once that
+// cleanup is in flight.
 func (w *cowWorld) theTreeIsDisposed() error {
 	if w.dog == nil {
 		return cowWithin("the tree's disposal", w.root.Dispose)
 	}
-	w.disposed = map[string]chan struct{}{}
-	for _, name := range cowNodes {
-		done := make(chan struct{})
-		w.disposed[name] = done
-		go func(f *cordis.Fiber) {
-			defer close(done)
-			f.Dispose()
-		}(w.nodes[name])
-	}
+	w.rootDone = make(chan struct{})
+	go func() {
+		defer close(w.rootDone)
+		w.root.Dispose()
+	}()
 	return cowEventually("the blocked cleanup to be in flight", func() bool {
 		return slices.ContainsFunc(w.dog.Stuck(), func(r watchdog.Report) bool { return r.Label == cowLabel(cowStuckNode) })
 	})
@@ -308,22 +307,36 @@ func (w *cowWorld) awaitReport(what string) error {
 	}
 }
 
+// theWatchdogReportsThatNodesNameAfter5SAndDisposalOfOtherNodesContinues follows the
+// one root.Dispose of the tree. The root disposes its nodes in reverse order (gamma,
+// beta, alpha). Cordis never runs a cleanup that comes after one still running, because
+// that could release a provider before its dependant (DH-ADR-BOOT-9, DH-D-CORDIS-1). So
+// "disposal continues" means: the node before the stuck one is fully disposed, the
+// watchdog names the stuck node at 5 s without cancelling or aborting anything, and the
+// same root.Dispose then disposes the node after it once the stuck cleanup returns.
 func (w *cowWorld) theWatchdogReportsThatNodesNameAfter5SAndDisposalOfOtherNodesContinues() error {
+	stuckAt := slices.Index(cowNodes, cowStuckNode)
+	var before, after []string // dispose order is the reverse of cowNodes
+	for i := len(cowNodes) - 1; i >= 0; i-- {
+		switch {
+		case i > stuckAt:
+			before = append(before, cowNodes[i])
+		case i < stuckAt:
+			after = append(after, cowNodes[i])
+		}
+	}
+	if len(before) == 0 || len(after) == 0 {
+		return fmt.Errorf("the stuck node %s must have a node disposed before and after it", cowStuckNode)
+	}
 	stuckFiber := w.nodes[cowStuckNode]
 
-	// The other nodes dispose while the blocked cleanup holds its node.
-	for _, name := range cowNodes {
-		if name == cowStuckNode {
-			continue
-		}
-		if err := cowWithin("dispose "+name, func() { <-w.disposed[name] }); err != nil {
-			return err
-		}
+	// The tree's disposal got past the nodes before the stuck one.
+	for _, name := range before {
 		if state := w.nodes[name].State(); state != cordis.Disposed {
-			return fmt.Errorf("node %s state = %s, want disposed while %s blocks", name, state, cowStuckNode)
+			return fmt.Errorf("node %s state = %s, want disposed before %s blocked", name, state, cowStuckNode)
 		}
 		if !w.recorder.has(w.nodes[name], cowLabel(name), true) {
-			return fmt.Errorf("node %s's cleanup did not end while %s blocks", name, cowStuckNode)
+			return fmt.Errorf("node %s's cleanup did not end before %s blocked", name, cowStuckNode)
 		}
 	}
 	if w.recorder.has(stuckFiber, cowLabel(cowStuckNode), true) {
@@ -347,28 +360,38 @@ func (w *cowWorld) theWatchdogReportsThatNodesNameAfter5SAndDisposalOfOtherNodes
 	stuck, _ := w.sink.reports()
 	want := fmt.Sprintf("cleanup %q of %s has not returned for 5s", cowLabel(cowStuckNode), cowStuckNode)
 	if len(stuck) != 1 || stuck[0].String() != want || stuck[0].Component != cowStuckNode || stuck[0].Running != 5*time.Second {
-		return fmt.Errorf("stuck reports %+v, want only %q", stuck, want)
+		return fmt.Errorf("stuck reports %+v, want only %q (the root's anchor waiting on it is not named)", stuck, want)
 	}
 	if listed := w.dog.Stuck(); len(listed) != 1 || listed[0].Component != cowStuckNode {
 		return fmt.Errorf("Stuck() = %+v, want only %s", listed, cowStuckNode)
 	}
-	// The watchdog only reads: the stuck node is still unloading, and its dispose has
-	// not returned.
+
+	// The watchdog only reads: the stuck node and the root are still unloading, the
+	// tree's disposal is still running, and no later node's cleanup was started.
 	if state := stuckFiber.State(); state != cordis.Unloading {
 		return fmt.Errorf("stuck node state = %s, want unloading", state)
 	}
+	if state := w.root.Fiber().State(); state != cordis.Unloading {
+		return fmt.Errorf("root state = %s, want unloading while %s blocks", state, cowStuckNode)
+	}
 	select {
-	case <-w.disposed[cowStuckNode]:
-		return errors.New("the stuck node's dispose returned while its cleanup blocks")
+	case <-w.rootDone:
+		return errors.New("the tree's root.Dispose returned while a cleanup blocks")
 	default:
 	}
+	for _, name := range after {
+		if w.recorder.has(w.nodes[name], cowLabel(name), false) {
+			return fmt.Errorf("node %s's cleanup ran past the stuck %s", name, cowStuckNode)
+		}
+	}
 
-	// Releasing the cleanup ends the node's disposal and is reported once.
+	// The cleanup returns: the return is reported once, and the same root.Dispose goes
+	// on to dispose the remaining nodes and the root.
 	w.unblock()
 	if err := w.awaitReport("the stuck cleanup's return"); err != nil {
 		return err
 	}
-	if err := cowWithin("dispose "+cowStuckNode+" after release", func() { <-w.disposed[cowStuckNode] }); err != nil {
+	if err := cowWithin("the tree's root.Dispose after the release", func() { <-w.rootDone }); err != nil {
 		return err
 	}
 	_, returned := w.sink.reports()
@@ -379,9 +402,28 @@ func (w *cowWorld) theWatchdogReportsThatNodesNameAfter5SAndDisposalOfOtherNodes
 	if listed := w.dog.Stuck(); len(listed) != 0 {
 		return fmt.Errorf("Stuck() after release = %+v", listed)
 	}
-	return cowWithin("root dispose", w.root.Dispose)
+	for _, name := range cowNodes {
+		if state := w.nodes[name].State(); state != cordis.Disposed {
+			return fmt.Errorf("node %s state = %s after the tree's disposal, want disposed", name, state)
+		}
+	}
+	if state := w.root.Fiber().State(); state != cordis.Disposed {
+		return fmt.Errorf("root state = %s after the tree's disposal, want disposed", state)
+	}
+	var order []string
+	for _, e := range w.recorder.snapshot() {
+		for _, name := range cowNodes {
+			if e.Fiber == w.nodes[name] && e.Done {
+				order = append(order, name)
+			}
+		}
+	}
+	wantOrder := append(append(slices.Clone(before), cowStuckNode), after...)
+	if !slices.Equal(order, wantOrder) {
+		return fmt.Errorf("node cleanups ended in order %v, want %v", order, wantOrder)
+	}
+	return nil
 }
-
 func (w *cowWorld) unblock() {
 	if w.release != nil && !w.released {
 		w.released = true
@@ -578,6 +620,79 @@ func (w *cowWorld) srcHarnessGoModRequiresTheNewSrcGoTagAndHasNoReplace() error 
 	}
 	if !ok {
 		return fmt.Errorf("%s@%s (%s) predates 38.1: cordis declares no WithCleanupObserver", cowGoModule, version, w.pinnedDir)
+	}
+	return w.pinIsTheNewSrcGoTag(version)
+}
+
+var cowReleaseVersion = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
+
+// cowSemver is the major, minor and patch of a release version, ok false for any
+// other form (a pseudo-version or a pre-release).
+func cowSemver(v string) (n [3]int, ok bool) {
+	m := cowReleaseVersion.FindStringSubmatch(v)
+	if m == nil {
+		return n, false
+	}
+	for i := range n {
+		n[i], _ = strconv.Atoi(m[i+1])
+	}
+	return n, true
+}
+
+func (w *cowWorld) git(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = w.repo
+	out, err := cmd.Output()
+	return string(out), err
+}
+
+// srcGoTags are the src/go module tags (src/go/vX.Y.Z) of the checkout and of
+// origin, without the src/go/ prefix.
+func (w *cowWorld) srcGoTags() map[string]bool {
+	tags := map[string]bool{}
+	if out, err := w.git("tag", "--list", "src/go/v*"); err == nil {
+		for _, line := range strings.Fields(out) {
+			tags[strings.TrimPrefix(line, "src/go/")] = true
+		}
+	}
+	if out, err := w.git("ls-remote", "--tags", "origin", "refs/tags/src/go/v*"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 2 {
+				continue
+			}
+			ref := strings.TrimSuffix(strings.TrimPrefix(fields[1], "refs/tags/src/go/"), "^{}")
+			tags[ref] = true
+		}
+	}
+	return tags
+}
+
+// pinIsTheNewSrcGoTag requires the src/go pin to be a release tag, src/go/<version>,
+// that exists and is the newest src/go tag (DH-ADR-TOOLCHAIN-11: src/harness requires
+// a tagged version of the cordis module; RM-1: 38.1 is one tagged change). The pinned
+// content was already checked to carry 38.1's observer.
+func (w *cowWorld) pinIsTheNewSrcGoTag(version string) error {
+	tags := w.srcGoTags()
+	newest, newestN := "", [3]int{-1, -1, -1}
+	for tag := range tags {
+		if n, ok := cowSemver(tag); ok && slices.Compare(n[:], newestN[:]) > 0 {
+			newest, newestN = tag, n
+		}
+	}
+	n, ok := cowSemver(version)
+	if !ok {
+		return fmt.Errorf("src/harness/go.mod pins %s at %q, a pseudo-version, not a src/go release tag: "+
+			"38.1 needs the new tag src/go/vX.Y.Z on its commit, above the newest existing tag src/go/%s, and the pin bumped to it",
+			cowGoModule, version, newest)
+	}
+	if !tags[version] {
+		return fmt.Errorf("src/harness/go.mod pins %s %s, but there is no tag src/go/%s in the checkout or on origin", cowGoModule, version, version)
+	}
+	if slices.Compare(n[:], newestN[:]) < 0 {
+		return fmt.Errorf("src/harness/go.mod pins src/go/%s, older than the newest tag src/go/%s", version, newest)
 	}
 	return nil
 }
