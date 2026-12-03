@@ -138,23 +138,41 @@ type Info struct {
 	Layer     string             `json:"layer,omitempty"`
 	Protected bool               `json:"protected,omitempty"`
 	Plugin    *plugin.Descriptor `json:"plugin,omitempty"`
-	// Off names why a running launch has the entry off whatever its
-	// configuration says: OffSafeLaunch.
+	// Off is the entry's state in the profile's running hosts when safe mode
+	// differs from its configuration: OffSafeLaunch when every running host is a
+	// --safe launch, OffSomeLaunches when only the hosts SafeHosts names are.
 	Off string `json:"off,omitempty"`
+	// SafeHosts are the process ids of the running --safe launches that have the
+	// entry off.
+	SafeHosts []int `json:"safeHosts,omitempty"`
 }
 
-// OffSafeLaunch is Info.Off for an entry a running --safe launch of the profile
-// has off: safe mode disables the plugins group for that launch only
-// (DH-ADR-BOOT-12), and the configuration keeps it enabled.
-const OffSafeLaunch = "safe launch"
+// The Info.Off states: safe mode disables the plugins group for a --safe launch
+// only (DH-ADR-BOOT-12), and the configuration keeps it enabled.
+const (
+	// OffSafeLaunch: every running host of the profile is a --safe launch.
+	OffSafeLaunch = "safe launch"
+	// OffSomeLaunches: some running hosts are --safe launches and have the entry
+	// off; the others run it.
+	OffSomeLaunches = "some safe launches"
+)
 
 // SafeLaunch returns list with every entry of the plugins group (the group and
-// each entry under it) marked OffSafeLaunch, as a running --safe launch has them.
-func SafeLaunch(list []Info) []Info {
+// each entry under it) marked as the profile's running hosts have it: safe are
+// the process ids of its running --safe launches and others the number of its
+// other running hosts. With no safe launch the list is unchanged.
+func SafeLaunch(list []Info, safe []int, others int) []Info {
 	out := slices.Clone(list)
+	if len(safe) == 0 {
+		return out
+	}
+	off := OffSafeLaunch
+	if others > 0 {
+		off = OffSomeLaunches
+	}
 	for i, info := range out {
 		if info.ID == Group || strings.HasPrefix(info.ID, Group+loader.Separator) {
-			out[i].Off = OffSafeLaunch
+			out[i].Off, out[i].SafeHosts = off, slices.Clone(safe)
 		}
 	}
 	return out

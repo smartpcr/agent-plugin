@@ -386,8 +386,9 @@ Usage: dsh plugin list [options]
 List a profile's entries and plugins
 
 Prints every entry of the profile's composed tree with its state, the layer
-that holds it and whether it is protected. While a host of the profile runs
-with --safe, its plugins show as off (safe launch). Writes nothing.
+that holds it and whether it is protected. While every running host of the
+profile is a --safe launch its plugins show as off (safe launch); while only
+some are, as mixed, naming the safe launches. Writes nothing.
 
 Options:
       --profile <name>  The profile whose layer is changed or read

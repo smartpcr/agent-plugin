@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,10 +153,11 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 	}
 }
 
-// While a host of the profile runs with --safe (its runtime record says so),
-// dsh plugin list shows the installed entry off for that launch, and the
-// configuration still enables it; a plain launch, or one of another profile,
-// leaves it enabled.
+// dsh plugin list reports each running host's plugin state from its runtime
+// record: a plain launch, or a safe one of another profile, leaves the entry
+// enabled; a safe launch beside an ordinary host of the profile is mixed, naming
+// the safe launch; with only safe launches running it is off. The configuration
+// keeps the entry enabled throughout.
 //
 //dsh:test DH-T-BOOT-20
 func TestPluginListShowsASafeLaunchOff(t *testing.T) {
@@ -201,7 +204,7 @@ func TestPluginListShowsASafeLaunchOff(t *testing.T) {
 		t.Fatalf("list lacks plugins:hello: %s", r.stdout)
 		return plugins.Info{}
 	}
-	host := func(origin, profileName string, safe bool) {
+	host := func(origin, profileName string, safe bool) *hostlaunch.Host {
 		t.Helper()
 		h, err := hostlaunch.Start(context.Background(), hostlaunch.Options{
 			Config: hostlaunch.Config{RunDir: home.New(root).Run(), Profile: profileName}, Safe: safe, Origin: origin,
@@ -213,14 +216,28 @@ func TestPluginListShowsASafeLaunchOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = h.Close() })
+		return h
 	}
 
-	host("http://127.0.0.1:1", "web", false)
+	plain := host("http://127.0.0.1:1", "web", false)
 	host("http://127.0.0.1:2", "headless", true)
 	if i := hello(); i.Off != "" || i.Disabled {
 		t.Fatalf("a plain web launch and a safe headless one: %+v, want enabled", i)
 	}
+	// The ordinary web host still runs the entry: the state is mixed and names
+	// the safe launch, never an unqualified off.
 	host("http://127.0.0.1:3", "web", true)
+	if i := hello(); i.Off != plugins.OffSomeLaunches || !slices.Equal(i.SafeHosts, []int{os.Getpid()}) || i.Disabled {
+		t.Fatalf("a safe web launch beside an ordinary one: %+v, want %s naming pid %d", i, plugins.OffSomeLaunches, os.Getpid())
+	}
+	want := fmt.Sprintf("plugins:hello\t%s\tmixed (off in safe launch pid %d, enabled in the other hosts)\t", plugins.EntryName, os.Getpid())
+	if r = dsh("list", "--profile", "web"); r.status != output.OK || !strings.Contains(r.stdout, want) {
+		t.Fatalf("list text with mixed launches: %+v", r)
+	}
+	// Once the ordinary host stops, every running web host is safe: off.
+	if err := plain.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if i := hello(); i.Off != plugins.OffSafeLaunch || i.Disabled {
 		t.Fatalf("a safe web launch: %+v, want off (%s) and still enabled in the configuration", i, plugins.OffSafeLaunch)
 	}

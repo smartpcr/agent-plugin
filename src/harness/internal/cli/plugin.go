@@ -9,7 +9,7 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot"
@@ -37,8 +37,9 @@ func pluginCommand() *command {
 			{
 				spec: cmdline.Spec{Name: "dsh plugin list", Summary: "List a profile's entries and plugins",
 					Description: "Prints every entry of the profile's composed tree with its state, the layer\n" +
-						"that holds it and whether it is protected. While a host of the profile runs\n" +
-						"with --safe, its plugins show as off (safe launch). Writes nothing.",
+						"that holds it and whether it is protected. While every running host of the\n" +
+						"profile is a --safe launch its plugins show as off (safe launch); while only\n" +
+						"some are, as mixed, naming the safe launches. Writes nothing.",
 					Options:  []cmdline.Option{profileOpt, jsonOption()},
 					Examples: []cmdline.Example{{Command: "dsh plugin list --profile headless"}}},
 				run: runPluginList,
@@ -136,8 +137,8 @@ func runPluginList(st *state, v *cmdline.Values) (err error) {
 	if err != nil {
 		return err
 	}
-	if st.safeLaunch(v.String("profile")) {
-		list = plugins.SafeLaunch(list)
+	if safe, others := st.launches(v.String("profile")); len(safe) > 0 {
+		list = plugins.SafeLaunch(list, safe, others)
 	}
 	if st.res.JSON() {
 		if list == nil {
@@ -151,8 +152,10 @@ func runPluginList(st *state, v *cmdline.Values) (err error) {
 		switch {
 		case i.Disabled:
 			state = "disabled"
+		case i.Off == plugins.OffSafeLaunch:
+			state = "off (safe launch)"
 		case i.Off != "":
-			state = "off (" + i.Off + ")"
+			state = fmt.Sprintf("mixed (off in safe launch pid %s, enabled in the other hosts)", joinInts(i.SafeHosts))
 		}
 		fmt.Fprintf(&b, "%s\t%s\t%s\t%s", i.ID, i.Name, state, i.Layer)
 		if i.Protected {
@@ -163,21 +166,36 @@ func runPluginList(st *state, v *cmdline.Values) (err error) {
 	return st.res.Line(strings.TrimSuffix(b.String(), "\n"))
 }
 
-// safeLaunch reports whether a live host of profile under the home runs --safe
-// (its runtime record says so): its plugins are off for that launch whatever the
-// configuration says. A record that cannot be read is warned about and skipped.
-func (st *state) safeLaunch(name string) bool {
+// launches returns the process ids of the live hosts of profile under the home
+// that run --safe (their runtime records say so) and the number of its other live
+// hosts: each launch has its own plugin state. A record that cannot be read is
+// warned about and skipped.
+func (st *state) launches(name string) (safe []int, others int) {
 	l, err := st.commandLayout()
 	if err != nil {
-		return false
+		return nil, 0
 	}
 	found, err := hostclient.List(st.ctx, l.Run())
 	warnRecords(st.env.Stderr, err)
-	return slices.ContainsFunc(found, func(f hostclient.Found) bool {
-		return f.State == hostclient.Live && f.Record.Profile == name && f.Record.Safe
-	})
+	for _, f := range found {
+		switch {
+		case f.State != hostclient.Live || f.Record.Profile != name:
+		case f.Record.Safe:
+			safe = append(safe, f.Record.PID)
+		default:
+			others++
+		}
+	}
+	return safe, others
 }
 
+func joinInts(v []int) string {
+	s := make([]string, len(v))
+	for i, n := range v {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ", ")
+}
 func runPluginInspect(st *state, v *cmdline.Values) error {
 	rep := plugins.Local{}.Inspect(v.Args()[0])
 	if st.res.JSON() {
