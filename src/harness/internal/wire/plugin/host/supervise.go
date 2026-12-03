@@ -242,7 +242,7 @@ func (p *Plugin) release(ctx context.Context) (held bool, err error) {
 	if inst == nil {
 		return false, nil
 	}
-	err = p.confirm(context.WithoutCancel(ctx), inst, 0)
+	err = p.confirm(ctx, inst, 0)
 	p.mu.Lock()
 	if err == nil {
 		p.orphan = nil

@@ -86,6 +86,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
+	pluginentry "github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry"
+	pluginhost "github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
@@ -322,6 +324,12 @@ func Tool() []catalog.Item {
 // instructions and resources to the model.
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
 
+// Plugin is the plugin family's items (C134, DH-D-EXT-4/-5): the plugin host
+// (plugin.host), which runs and supervises installed plugins, and the per-plugin
+// entry (plugin.entry@<name>) whose configuration is the grant record.
+// optional.yml covers them until the plugin manager mounts them.
+func Plugin() []catalog.Item { return []catalog.Item{pluginhost.Item(), pluginentry.Item()} }
+
 // Web is the web family's items (C132, DH-D-CONNECT-6/-7): the web service, the
 // "http" fetch provider over egress and the sharing gate's web-fetch permits,
 // whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
@@ -388,7 +396,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

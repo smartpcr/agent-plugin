@@ -137,6 +137,7 @@ func launch(t *testing.T, s host.Spec, stop *flakyStop) *host.Plugin {
 	}
 	t.Cleanup(func() {
 		if stop != nil {
+			stop.block.Store(false)
 			stop.failing.Store(0)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -149,10 +150,17 @@ func launch(t *testing.T, s host.Spec, stop *flakyStop) *host.Plugin {
 }
 
 // flakyStop fails its next `failing` tree stops (all of them while negative),
-// then stops trees for real.
-type flakyStop struct{ failing atomic.Int32 }
+// then stops trees for real; while block is set a stop waits for its ctx to end.
+type flakyStop struct {
+	failing atomic.Int32
+	block   atomic.Bool
+}
 
 func (f *flakyStop) stop(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
+	if f.block.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if n := f.failing.Load(); n < 0 || (n > 0 && f.failing.CompareAndSwap(n, n-1)) {
 		return errors.New("flaky stop: the tree survived")
 	}
@@ -325,5 +333,34 @@ func TestHungPluginIsStopped(t *testing.T) {
 	last := got[len(got)-1]
 	if !slices.Equal(states(got), []string{"starting", "running", "failed"}) || !strings.Contains(last.LastExit, "hung") {
 		t.Fatalf("recorded %v, last %+v (exit %q)", states(got), last.Status, last.LastExit)
+	}
+}
+
+// A Close retrying an unconfirmed stop keeps to the caller's deadline.
+func TestCloseRetryHonoursDeadline(t *testing.T) {
+	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0"})
+	root := testkit.Tree(t)
+	rec := listen(t, root)
+	stop := &flakyStop{}
+	p := launch(t, spec(t, root, m, e, code, host.Budget{}), stop)
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	stop.failing.Store(-1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.Close(ctx); err == nil {
+		t.Fatal("close confirmed a tree the stop could not end")
+	}
+	stop.block.Store(true)
+	short, cancelShort := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancelShort()
+	began := time.Now()
+	if err := p.Close(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("close past its deadline: %v", err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("close took %s; its deadline was 300ms", took)
+	}
+	if d := p.Descriptor(); d.Status.State != plugin.StateStoppingUnconfirmed {
+		t.Errorf("after the timed-out close: %+v", d.Status)
 	}
 }

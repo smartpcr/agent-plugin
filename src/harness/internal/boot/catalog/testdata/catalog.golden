@@ -50,6 +50,8 @@ llm.replay                  A04   replay.Config             -                   
 llm.runtime                 A04   -                         llm.runtime                                      -     all
 mcp.fleet                   A15   mcp.Config                mcp.fleet.health                                 -     all
 permission.presets          A17   permission.Config         permission.presets                               -     all
+plugin.entry                A21   plugin.Entry              -                                                -     all
+plugin.host                 A21   -                         plugin                                           -     all
 program.mode                A11   program.Config            -                                                -     all
 sandbox.local               A10   local.Config              sandbox                                          -     all
 sandbox.policy              A10   policy.Config             sandbox.policy                                   -     all

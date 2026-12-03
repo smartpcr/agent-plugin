@@ -168,6 +168,15 @@ func (r Run) Target() (Target, bool) {
 	return r.disclose.view.Target(), true
 }
 
+// Step is the call's step view and log, the batch a nested call made while
+// serving this call joins (a plugin's host/callTool); false without a seat.
+func (r Run) Step() (StepView, Log, bool) {
+	if r.disclose == nil {
+		return nil, nil, false
+	}
+	return r.disclose.view, r.disclose.log, true
+}
+
 // Undisclosed is Undisclosed of the call's step view; nil without a seat.
 func (r Run) Undisclosed() []*Declaration {
 	if r.disclose == nil {

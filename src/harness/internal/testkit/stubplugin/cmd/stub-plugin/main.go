@@ -7,6 +7,8 @@
 //	                     log "stub-plugin: M -> ok|<reason>"
 //	-exit-after D        after initialized, wait D and exit with code 3 (a crash)
 //	-hang-pings          never answer ping (a hung plugin)
+//	-nested T            greet also calls host tool T (host/callTool) and
+//	                     appends its answer
 package main
 
 import (
@@ -33,17 +35,26 @@ func main() {
 	flag.StringVar(&params, "params", "{}", "that request's params (JSON)")
 	exitAfter := flag.Duration("exit-after", 0, "crash this long after initialized (0: never)")
 	hangPings := flag.Bool("hang-pings", false, "never answer ping")
+	nested := flag.String("nested", "", "host tool greet calls through host/callTool")
 	flag.Parse()
 
 	p := kit.Plugin{Name: plugin.ID(name), Version: ver}
 	if textFile != "" {
 		p.Tools = []proto.Tool{{Name: "greet", Description: "Answers with the greeting file.", InputSchema: json.RawMessage(`{"type":"object"}`)}}
-		p.Call = func(context.Context, *jsonrpc.Conn, proto.ToolsCallParams) (proto.CallResult, error) {
+		p.Call = func(ctx context.Context, c *jsonrpc.Conn, _ proto.ToolsCallParams) (proto.CallResult, error) {
 			b, err := os.ReadFile(textFile)
 			if err != nil {
 				return proto.CallResult{}, plugin.Errorf(plugin.ReasonToolError, err.Error())
 			}
-			return proto.CallResult{Content: []proto.Content{{Type: "text", Text: string(b)}}}, nil
+			out := []proto.Content{{Type: "text", Text: string(b)}}
+			if *nested != "" {
+				var res proto.CallResult
+				if err := c.Call(ctx, plugin.MethodCallTool, proto.CallToolParams{Name: *nested}, &res); err != nil {
+					return proto.CallResult{}, err
+				}
+				out = append(out, res.Content...)
+			}
+			return proto.CallResult{Content: out}, nil
 		}
 	}
 	if request != "" {

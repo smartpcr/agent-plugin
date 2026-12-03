@@ -36,6 +36,9 @@ type Options struct {
 	ExitAfter time.Duration
 	// HangPings makes the stub never answer ping: alive, but hung.
 	HangPings bool
+	// Nested, when set with TextFile, makes greet call this host tool through
+	// host/callTool (no arguments) and append its answer.
+	Nested string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -52,6 +55,9 @@ func (o Options) Flags() []string {
 	}
 	if o.HangPings {
 		f = append(f, "-hang-pings")
+	}
+	if o.Nested != "" {
+		f = append(f, "-nested", o.Nested)
 	}
 	return f
 }
