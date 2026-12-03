@@ -76,12 +76,16 @@ type SignInOptions struct {
 // sign-in is unavailable (M4-DIS-1).
 //
 // Remote cancellations run in the background under the flow's lifetime; Close
-// ends that lifetime and joins them.
+// stops admitting them, then joins those admitted.
 type SignIn struct {
 	o    SignInOptions
 	life context.Context
 	stop context.CancelFunc
-	bg   sync.WaitGroup
+	// mu orders admission (bg.Add) against closing, so no cancellation starts
+	// once Close has begun waiting.
+	mu     sync.Mutex
+	closed bool
+	bg     sync.WaitGroup
 }
 
 var (
@@ -104,6 +108,9 @@ func NewSignIn(o SignInOptions) *SignIn {
 // Close waits for pending remote cancellations until ctx ends, then abandons
 // the rest; no new one starts afterwards.
 func (s *SignIn) Close(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() { s.bg.Wait(); close(done) }()
 	select {
@@ -207,11 +214,14 @@ func expired(ctx context.Context) error {
 // exchanged; it never delays or reverses the local cancellation. A failure is
 // reported as a notice.
 func (s *SignIn) cancelRemote(id, verifier string) {
-	if s.life.Err() != nil {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
 		s.notice(herr.New(ReasonCancelUncertain, "the vendor was not told of the cancelled sign-in: the host is shutting down"))
 		return
 	}
 	s.bg.Add(1)
+	s.mu.Unlock()
 	go func() {
 		defer s.bg.Done()
 		ctx, cancel := context.WithTimeout(s.life, s.o.CancelTimeout)

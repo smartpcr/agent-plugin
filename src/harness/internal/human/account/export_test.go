@@ -8,3 +8,6 @@ func EnableSignIn(t *testing.T) {
 	signInEnabled = true
 	t.Cleanup(func() { signInEnabled = SignInAvailable })
 }
+
+// CancelRemote is cancelRemote, for a test racing it against Close.
+func (s *SignIn) CancelRemote(id, verifier string) { s.cancelRemote(id, verifier) }

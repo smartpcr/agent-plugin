@@ -18,6 +18,7 @@ import (
 	"errors"
 	"iter"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -64,6 +65,10 @@ type Config struct {
 	Retry llm.RetryPolicy
 	// Diagnose receives the encoder's diagnostics; nil drops them.
 	Diagnose func(string)
+	// Lister is the vendor listing: the route serves Models plus its available
+	// models, and each Prepare is an access that refreshes a due listing. Nil
+	// serves Models alone.
+	Lister *Lister
 }
 
 // Route is the deepseek-official route over cfg.
@@ -85,8 +90,12 @@ func Route(cfg Config) (llm.Route, error) {
 	if cfg.Retry == (llm.RetryPolicy{}) {
 		cfg.Retry = llm.DefaultRetry()
 	}
-	models := make([]llm.Model, len(Models))
-	copy(models, Models)
+	models := slices.Clone(Models)
+	if cfg.Lister != nil {
+		if cur, ok := cfg.Lister.Current(context.Background()); ok {
+			models = ListedModels(cur)
+		}
+	}
 	return llm.Route{
 		ID:            RouteID,
 		Wire:          llm.WireAnthropic,
@@ -109,6 +118,9 @@ func (a *adapter) Prepare(_ context.Context, route vocab.RouteID, model string, 
 	}
 	if cfg.Controls.Effort != "" {
 		return nil, transport.Fail(vocab.CodeUnsupportedReasoningEffort, "deepseek: %s takes no effort", model)
+	}
+	if a.cfg.Lister != nil {
+		a.cfg.Lister.Touch()
 	}
 	return &call{cfg: a.cfg, model: model, call: cfg}, nil
 }

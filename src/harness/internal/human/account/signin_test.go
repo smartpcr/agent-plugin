@@ -396,3 +396,69 @@ func TestSignOutRevokesAtTheVendor(t *testing.T) {
 		t.Errorf("business refusal = %v", err)
 	}
 }
+
+func (p *platform) count(method string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return countOf(p.calls, method)
+}
+
+func countOf(xs []string, x string) (n int) {
+	for _, v := range xs {
+		if v == x {
+			n++
+		}
+	}
+	return n
+}
+
+// Close racing cancellations being registered: each is either refused with a
+// notice or sent and finished before Close returns; none starts afterwards.
+func TestSignInCloseRacesCancelRegistration(t *testing.T) {
+	for range 20 {
+		p := newPlatform(t)
+		const n = 8
+		var refused atomic.Int32
+		flow := account.NewSignIn(account.SignInOptions{
+			PlatformOrigin: p.srv.URL, Grant: grant,
+			Notice: func(err error) {
+				if !herr.Has(err, account.ReasonCancelUncertain) {
+					t.Errorf("notice %v", err)
+				}
+				refused.Add(1)
+			},
+			Clients: func(context.Context, string, func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+				return p.srv.Client(), func() {}, nil
+			},
+		})
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				flow.CancelRemote(fmt.Sprint("az-", i), "v")
+			}()
+		}
+		atClose := make(chan int, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := flow.Close(bg); err != nil {
+				t.Error(err)
+			}
+			atClose <- p.count("auth_cancel")
+		}()
+		close(start)
+		wg.Wait()
+		sent := <-atClose
+		if got := int(refused.Load()) + sent; got != n {
+			t.Fatalf("%d refused + %d sent before Close returned = %d, want %d", refused.Load(), sent, got, n)
+		}
+		if later := p.count("auth_cancel"); later != sent {
+			t.Fatalf("%d cancellations reached the vendor after Close returned", later-sent)
+		}
+	}
+}

@@ -1,0 +1,7 @@
+{"id":"deepseek-v4","name":"DeepSeek V4","inputModalities":["text","image"],"contextWindow":131072,"maxOutputTokens":8192,"badge":{"text":{"en":"New","zh-hans":"新"},"tone":"success"}}
+{"id":"deepseek-v5","minVersion":"1.2","inputModalities":["text"],"unavailable":"needs a newer build (minimum version 1.2)"}
+{"id":"deepseek-embed","unavailable":"declares no api_capabilities.anthropic_messages"}
+{"id":"deepseek-wide","inputModalities":["text"],"unavailable":"declares an invalid context_window or max_output_tokens"}
+{"id":"deepseek-loud","inputModalities":["text"],"badgeInvalid":"its badge text is not a string or an object of language ids including \"en\", each 1 to 12 visible characters on one line"}
+{"id":"deepseek-chat","inputModalities":["text"]}
+{"skipped":3,"route":["deepseek-chat","deepseek-reasoner","deepseek-v4","deepseek-loud"]}

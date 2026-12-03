@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
@@ -152,6 +153,10 @@ type DeepSeekConfig struct {
 	Key string `json:"key,omitempty"`
 	// MaxConcurrent caps the route's concurrent attempts; zero is uncapped.
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
+	// Compat is the build's version for the vendor listing's gate; unset (the
+	// shipped default) leaves every listed model with a minimum version
+	// unavailable (DH-ADR-LLM-6).
+	Compat string `json:"compat,omitempty"`
 }
 
 var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSeekConfig) error {
@@ -189,17 +194,41 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		permit.Release()
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
-	route, err := deepseek.Route(deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent})
+	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent}
+	// A changed listing replaces the route's models atomically (llm.ModelsChanged);
+	// a call already prepared keeps the route it captured.
+	var reg atomic.Pointer[llm.Registration]
+	log := ctx.Logger()
+	lister, err := deepseek.NewLister(base, deepseek.ListOptions{Compat: cfg.Compat, Owner: ctx.Lifetime(), OnChange: func(deepseek.Listing) {
+		g := reg.Load()
+		if g == nil {
+			return
+		}
+		r, err := deepseek.Route(base)
+		if err == nil {
+			err = g.Replace(r)
+		}
+		if err != nil {
+			log.Warnf("%s: the refreshed listing was not applied: %v", DeepSeekName, err)
+		}
+	}})
+	if err != nil {
+		permit.Release()
+		return fmt.Errorf("%s: %w", DeepSeekName, err)
+	}
+	base.Lister = lister
+	route, err := deepseek.Route(base)
 	if err != nil {
 		permit.Release()
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
 	_, err = ctx.Effect("llm.deepseek.register", func() (cordis.Disposer, error) {
-		reg, err := rt.Register(DeepSeekName, route)
+		g, err := rt.Register(DeepSeekName, route)
 		if err != nil {
 			return nil, err
 		}
-		return func() error { reg.Close(); permit.Release(); return nil }, nil
+		reg.Store(g)
+		return func() error { lister.Close(); g.Close(); permit.Release(); return nil }, nil
 	})
 	return err
 }, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.Key.Name()))

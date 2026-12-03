@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,7 +29,7 @@ const deepSeekReply = "event: message_start\ndata: {\"type\":\"message_start\",\
 // over the test's own loopback Anthropic Messages server, with the key a secret
 // reference human.secrets resolves from the home's file store, answers one headless
 // turn: the server, not deepseek.BaseURL, gets exactly one POST /v1/messages
-// carrying the resolved key.
+// and the one listing read, each carrying the resolved key.
 //
 // The plan names human.secrets' env backend, but the release component builds
 // only the file store (interaction-credentials.md sec. 6 orders the launch
@@ -102,8 +103,11 @@ func TestReleaseDeepSeekAnswersThroughALayer(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := "POST /v1/messages key=" + key; len(calls) != 1 || calls[0] != want {
-		t.Errorf("server calls = %q, want one %q", calls, want)
+	// The call is an access, so the route also reads its vendor listing once,
+	// with the same key at the same origin (DH-D-LLM-5); nothing else is sent.
+	got := slices.Sorted(slices.Values(calls))
+	if want := []string{"GET /models key=" + key, "POST /v1/messages key=" + key}; !slices.Equal(got, want) {
+		t.Errorf("server calls = %q, want %q", calls, want)
 	}
 	if strings.Contains(out, key) {
 		t.Errorf("the run's output shows the key:\n%s", out)
