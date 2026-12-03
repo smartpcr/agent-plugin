@@ -358,6 +358,10 @@ type Bounds struct {
 	Roots []string `json:"roots,omitempty"`
 	// Network is whether the call allows outbound network.
 	Network bool `json:"network,omitempty"`
+	// Require is the policy's enforcement requirement, "full" or "any" (empty
+	// is "any"); a start that cannot give "full" is refused with
+	// sandbox/enforcement-insufficient. It is sent for unbounded calls too.
+	Require string `json:"require,omitempty"`
 }
 
 // RunStopParams asks the helper to stop the proc.run on Stream. The helper

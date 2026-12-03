@@ -260,3 +260,9 @@
     The remote world's filesystem provider over ssh (DH-S-28.2), mounted in place of
     fs.local by an operator layer naming an installed host; no shipped profile
     reaches a remote host.
+- name: shellexec.ssh
+  owner: A09
+  reason: >-
+    The remote world's process, terminal and sandbox providers over fs.ssh's
+    connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
+    the same operator layer; no shipped profile reaches a remote host.

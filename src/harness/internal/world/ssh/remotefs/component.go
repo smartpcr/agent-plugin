@@ -29,6 +29,11 @@ type Config struct {
 	Locks string `json:"locks,omitempty"`
 }
 
+// ConnectionKey is the ssh world's connection, provided by fs.ssh so the
+// remote process, terminal and sandbox providers (shellexec.ssh) run over the same
+// helper the filesystem does.
+var ConnectionKey = cordis.NewServiceKey[*ssh.Connection]("world.ssh.connection")
+
 // closeTimeout bounds the connection's close when the component leaves.
 const closeTimeout = 30 * time.Second
 
@@ -37,7 +42,7 @@ const closeTimeout = 30 * time.Second
 // pinned to the home's install receipt (install.Receipts.Open), so a session
 // on the ssh world reads the remote tree only. The instances of this home the
 // host lost are logged, then acknowledged. The connection is closed when the
-// component leaves.
+// component leaves. The connection is provided under ConnectionKey too.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	if cfg.Host == "" {
 		return fmt.Errorf("%s: no host: set config.host to an alias installed with `dsh ssh install`", Name)
@@ -71,6 +76,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}, nil
 	}); err != nil {
 		_ = c.Close(context.Background())
+		return err
+	}
+	if _, err := ConnectionKey.Provide(ctx, c); err != nil {
 		return err
 	}
 	_, err = wfs.Key.Provide(ctx, New(c))

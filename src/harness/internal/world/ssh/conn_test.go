@@ -217,6 +217,31 @@ func TestRunAcrossLossIsOutcomeUnknown(t *testing.T) {
 	}
 }
 
+// A run whose program exits while a descendant it started (its stdio
+// redirected, SIGTERM ignored) keeps going is reported only once the helper has
+// stopped that descendant too: the reply means the whole tree is gone.
+func TestARunIsReportedOnlyOnceItsWholeTreeIsGone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /bin/sh on the remote host")
+	}
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	count := filepath.Join(w.ws, "count")
+	script := "(trap '' TERM; i=0; while :; do i=$((i+1)); echo $i > " + count + "; sleep 0.02; done) </dev/null >/dev/null 2>&1 & sleep 0.2; echo started"
+	var out bytes.Buffer
+	r, err := c.Run(ctx, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Unbounded: true}, &out)
+	if err != nil || r.ExitCode != 0 || !strings.Contains(out.String(), "started") {
+		t.Fatalf("the run: %+v, %v, output %q", r, err, out.String())
+	}
+	before, _ := os.ReadFile(count)
+	time.Sleep(300 * time.Millisecond)
+	if after, _ := os.ReadFile(count); len(before) == 0 || !bytes.Equal(before, after) {
+		t.Fatalf("the descendant still runs after the run was reported: %q then %q", before, after)
+	}
+}
+
 // A start the host did not mark unbounded is confined by the helper on its
 // own host under the call's bounds, or refused; it never runs wider. Bounds
 // with no mode or no write root inside the workspace are refused before
@@ -275,6 +300,90 @@ func TestABoundedProgramStartIsConfinedOrRefused(t *testing.T) {
 	r, err := c.Run(ctx, ssh.RunParams{Argv: echo, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
 	if err != nil || r.ExitCode != 0 || r.Confinement.State != sandbox.StateUnconfined {
 		t.Fatalf("an unbounded run: %+v, %v; want exit 0 reported unconfined", r, err)
+	}
+}
+
+func TestABoundedStartKeepsItsEnforcementRequirement(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var out bytes.Buffer
+	mark := filepath.Join(w.ws, "ran")
+	argv := []string{"/bin/sh", "-c", "echo x > " + mark}
+	if runtime.GOOS != "linux" {
+		argv = []string{w.fake, "fake-echo"}
+	}
+	full := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{w.ws}, Require: string(sandbox.RequireFull)}
+	unbounded := ssh.Bounds{Require: string(sandbox.RequireFull)}
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: argv, Unbounded: true, Bounds: unbounded}, &out); !herr.Has(err, sandbox.CodeEnforcementInsufficient) {
+		t.Fatalf("an unbounded run requiring full enforcement: %v, want %s", err, sandbox.CodeEnforcementInsufficient)
+	}
+	if _, err := c.Run(ctx, ssh.RunParams{Argv: argv, Bounds: ssh.Bounds{Mode: string(sandbox.ReadOnly), Require: "most"}}, &out); !herr.Has(err, ssh.ReasonProtocol) {
+		t.Fatalf("an unknown requirement: %v, want %s", err, ssh.ReasonProtocol)
+	}
+	r, err := c.Run(ctx, ssh.RunParams{Argv: argv, Bounds: full}, &out)
+	switch {
+	case runtime.GOOS != "linux" || herr.Has(err, sandbox.CodeUnavailable):
+		if !herr.Has(err, sandbox.CodeUnavailable) {
+			t.Fatalf("a run requiring full enforcement with no backend: %v, want %s", err, sandbox.CodeUnavailable)
+		}
+	case herr.Has(err, sandbox.CodeEnforcementInsufficient):
+		t.Logf("partial backend refused a full requirement: %v", err)
+	case err != nil:
+		t.Fatalf("a run requiring full enforcement: %v", err)
+	case r.Confinement.State != sandbox.StateFull:
+		t.Fatalf("a run requiring full enforcement ran %+v", r.Confinement)
+	}
+	if err != nil {
+		if _, serr := os.Stat(mark); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("a refused run ran (%v)", serr)
+		}
+	}
+	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: argv, Cols: 80, Rows: 24, Bounds: full})
+	if err == nil {
+		_, err = term.Wait(ctx)
+	}
+	if want := r.Confinement.State == sandbox.StateFull; want != (err == nil) {
+		t.Fatalf("a terminal requiring full enforcement: %v, run reported %+v", err, r.Confinement)
+	}
+}
+
+func TestABoundedStartRefusesALinkedRoot(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if runtime.GOOS != "linux" {
+		t.Skip("bounded programs are confined only by a Linux helper")
+	}
+	private, outside := filepath.Join(w.ws, "private"), t.TempDir()
+	if err := os.Mkdir(private, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"sibling": private, "outside": outside} {
+		allowed := filepath.Join(w.ws, "allowed-"+name)
+		if err := os.Symlink(target, allowed); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+		for _, root := range []string{allowed, filepath.Join(allowed, "sub")} {
+			b := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{root}}
+			argv := []string{"/bin/sh", "-c", "echo x > " + filepath.Join(target, "leak")}
+			var out bytes.Buffer
+			if _, err := c.Run(ctx, ssh.RunParams{Argv: argv, Bounds: b}, &out); !herr.Has(err, wfs.CodeSandboxDenied) {
+				t.Fatalf("%s: a run granted %s: %v, want %s", name, root, err, wfs.CodeSandboxDenied)
+			}
+			term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: argv, Cols: 80, Rows: 24, Bounds: b})
+			if err == nil {
+				_, err = term.Wait(ctx)
+			}
+			if !herr.Has(err, wfs.CodeSandboxDenied) {
+				t.Fatalf("%s: a terminal granted %s: %v, want %s", name, root, err, wfs.CodeSandboxDenied)
+			}
+			if _, err := os.Stat(filepath.Join(target, "leak")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s: the program wrote through the link (%v)", name, err)
+			}
+		}
 	}
 }
 

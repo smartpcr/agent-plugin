@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
@@ -107,6 +111,36 @@ func narrow(ws string, roots []string) ([]string, error) {
 		return nil, herr.Newf(wfs.CodeSandboxDenied, "none of the call's write roots is inside the remote workspace %s", ws)
 	}
 	return keep, nil
+}
+
+// pinned refuses a write root of a confined program that is, or sits below, a
+// link inside the workspace ws: the backend grants a root by path, so a granted
+// ws/allowed swapped for a link to ws/private or to a directory outside ws
+// would otherwise move the grant there. Each component from ws down to the
+// root must be a real directory; a missing tail is fine (nothing to follow,
+// and the backend grants only what exists).
+func pinned(ws string, roots []string) error {
+	for _, r := range roots {
+		rel, err := filepath.Rel(ws, r)
+		if err != nil || rel == "." {
+			continue
+		}
+		p := ws
+		for _, c := range strings.Split(rel, string(filepath.Separator)) {
+			p = filepath.Join(p, c)
+			fi, err := os.Lstat(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return herr.Wrap(wfs.CodeIO, err, "check write root "+r)
+			}
+			if !fi.IsDir() {
+				return herr.Newf(wfs.CodeSandboxDenied, "write root %s: %s is not a directory (a link or file in its place is refused)", r, p)
+			}
+		}
+	}
+	return nil
 }
 
 // ref is the remote path p (absolute, or relative to the workspace) as a Ref.

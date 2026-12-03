@@ -31,16 +31,18 @@ func Unbounded() (sandbox.Policy, error) {
 // roots, no network: the call's own roots, so a granted directory swapped for a
 // link to a sibling after the host's check does not widen it to the workspace.
 func Roots(dirs ...string) (sandbox.Policy, error) {
-	return Program(sandbox.WorkspaceWrite, false, dirs...)
+	return Program(sandbox.WorkspaceWrite, false, sandbox.RequireAny, dirs...)
 }
 
 // Program issues the policy a confined remote program runs under (DH-S-28.2):
 // read-only with no write root, or workspace-write with dirs (as Roots), and
-// network as the host's call allows. danger-full-access is Unbounded's.
-func Program(mode sandbox.Mode, network bool, dirs ...string) (sandbox.Policy, error) {
+// network and the enforcement requirement as the host's call has them, so a
+// call that requires full enforcement is refused rather than run partially
+// confined. danger-full-access is Unbounded's.
+func Program(mode sandbox.Mode, network bool, require sandbox.Require, dirs ...string) (sandbox.Policy, error) {
 	switch {
 	case mode == sandbox.ReadOnly && len(dirs) == 0:
-		return sandbox.Issue(mint.Spec{Mode: string(mode), Network: network})
+		return sandbox.Issue(mint.Spec{Mode: string(mode), Network: network, Require: string(require)})
 	case mode == sandbox.ReadOnly:
 		return sandbox.Policy{}, herr.New(sandbox.CodeInvalidRoot, "a read-only remote policy has no write root")
 	case mode != sandbox.WorkspaceWrite:
@@ -55,5 +57,5 @@ func Program(mode sandbox.Mode, network bool, dirs ...string) (sandbox.Policy, e
 		}
 		roots = append(roots, mint.Root{Path: dir, Source: string(sandbox.SourceWorkspace)})
 	}
-	return sandbox.Issue(mint.Spec{Mode: string(mode), Roots: roots, Network: network})
+	return sandbox.Issue(mint.Spec{Mode: string(mode), Roots: roots, Network: network, Require: string(require)})
 }

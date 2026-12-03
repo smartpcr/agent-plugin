@@ -108,8 +108,22 @@ removes only that directory, so nothing it made remains in the listing.
   output error the copy goroutine records is guarded, `TestCancelledRunWithAFailingDestination` under `-race`);
   `Backend` is a `terminal.Backend` over `OpenTerminal` with `Signal` (new wire method
   `term.signal`) and `Exited`. Tests: `TestARemoteTerminalIsSignalledThroughTheSeam`,
-  `TestTheStarterRunsAndStopsARemoteCommand`. Still open: a component mounting these providers
-  beside `fs.ssh`. `Open` returns the SHA-256 of the bytes it yielded
+  `TestTheStarterRunsAndStopsARemoteCommand`. A run's reply means its whole tree is gone: the
+  helper stops the tree after the direct child exits too (a descendant holding redirected stdio is
+  killed), and a tree it could not stop is `ssh/outcome-unknown` with a stream reset
+  (`TestARunIsReportedOnlyOnceItsWholeTreeIsGone`). The call's enforcement requirement travels
+  in `Bounds.Require` for commands and terminals; a `full` requirement met only partially, or by
+  an unbounded start, is `sandbox/enforcement-insufficient`
+  (`TestABoundedStartKeepsItsEnforcementRequirement`). Bounded roots are pinned: each component
+  from the workspace down to a root must be a real directory, so a root or ancestor replaced by a
+  link (to a sibling or outside the workspace) is `fs/sandbox-denied`
+  (`TestABoundedStartRefusesALinkedRoot`); residual: a swap between the check and the backend's
+  bind needs write access on the root's parent. The component `shellexec.ssh` (catalogue, optional
+  list) composes them: it takes the connection `fs.ssh` provides (`world.ssh.connection`),
+  provides `sandbox.ServiceKey` in place of `sandbox.local` and `shellexec.Key` (bash at
+  `/bin/bash` by default, paths checked by the remote OS's rules through `shellexec.Options.Host`),
+  and registers terminal backend `ssh.shell`, its policy from the sandbox resolver (no resolver:
+  refused) (`TestTheComponentComposesTheRemoteWorld`). `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
   `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
   connects pinned to the install receipt and logs lost instances on the component's logger
@@ -130,7 +144,7 @@ removes only that directory, so nothing it made remains in the listing.
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- Mount `remoteexec` beside `fs.ssh` in a component (it must replace `sandbox.local` under `sandbox.ServiceKey` and give `shellexec` a remote program path); then author `DH-E-STORAGE-4` (a remote command printing 2 MB, `spill_read`, `spill/not-owner`), which needs those process providers.
+- `DH-E-STORAGE-4` is authored (`ssh_storage4_scenario_test.go`: a remote command prints about 2 MB, the notice cites a spill id and `spill_read`, `spill_read` returns a middle line, another session gets `spill/not-owner`); it runs in batch 28.3. Its layer (`DSH_SCENARIO_STORAGE4_LAYER`) mounts `fs.ssh`, `shellexec.ssh` and a session working directory at the remote workspace.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

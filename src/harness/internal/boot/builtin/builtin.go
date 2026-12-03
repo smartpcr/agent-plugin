@@ -93,7 +93,9 @@ import (
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
@@ -156,7 +158,12 @@ func Terminal() []catalog.Item { return []catalog.Item{terminal.Item()} }
 // over the terminal service (shellexec.tools-persistent, C115), the minimal
 // preset's shell. shellexec.tools, which needs a shell registry, stays testhook
 // only (DSH-M2-GAPS R-10).
-func Shellexec() []catalog.Item { return []catalog.Item{shelltools.PersistentItem()} }
+func Shellexec() []catalog.Item {
+	return []catalog.Item{
+		shelltools.PersistentItem(),
+		{Name: remoteexec.Name, Component: remoteexec.Component, Config: reflect.TypeFor[remoteexec.Config](), Provides: []string{sandbox.ServiceKey.Name(), shellexec.Key.Name()}},
+	}
+}
 
 // Storage is the storage family's items: the home database handle, shared with
 // session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
@@ -287,7 +294,7 @@ func Tools() []catalog.Item { return items.Items() }
 func FS() []catalog.Item {
 	return []catalog.Item{
 		{Name: local.Name, Component: local.Component, Config: reflect.TypeFor[local.Options](), Provides: []string{fs.Key.Name()}},
-		{Name: remotefs.Name, Component: remotefs.Component, Config: reflect.TypeFor[remotefs.Config](), Provides: []string{fs.Key.Name()}},
+		{Name: remotefs.Name, Component: remotefs.Component, Config: reflect.TypeFor[remotefs.Config](), Provides: []string{fs.Key.Name(), remotefs.ConnectionKey.Name()}},
 		ops.Item(),
 		observe.Item(),
 		changes.Item(),

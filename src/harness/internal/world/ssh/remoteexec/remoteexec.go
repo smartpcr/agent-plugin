@@ -79,19 +79,20 @@ func (remoteStage) Confirm(context.Context) (sandbox.Confinement, error) {
 func (remoteStage) Release(context.Context) error { return nil }
 
 // bounds is what the helper confines a start of l under: unbounded for a
-// danger-full-access plan, else the staged policy's mode, roots and network.
+// danger-full-access plan, else the staged policy's mode, roots and network;
+// the enforcement requirement in both cases.
 func bounds(l sandbox.Launch) (bool, ssh.Bounds, error) {
 	p := l.Policy()
 	if !l.Valid() || p.IsZero() {
 		return false, ssh.Bounds{}, herr.New(sandbox.CodeUnavailable, "a remote command needs a plan from the ssh world's sandbox seam")
 	}
 	if p.Mode() == sandbox.DangerFullAccess {
-		return true, ssh.Bounds{}, nil
+		return true, ssh.Bounds{Require: string(p.Require())}, nil
 	}
 	if _, ok := l.Stage().(remoteStage); !ok {
 		return false, ssh.Bounds{}, herr.New(sandbox.CodeUnavailable, "a confined remote command needs the ssh world's plan")
 	}
-	b := ssh.Bounds{Mode: string(p.Mode()), Network: p.Network()}
+	b := ssh.Bounds{Mode: string(p.Mode()), Network: p.Network(), Require: string(p.Require())}
 	for _, r := range p.WriteRoots() {
 		b.Roots = append(b.Roots, r.Path)
 	}

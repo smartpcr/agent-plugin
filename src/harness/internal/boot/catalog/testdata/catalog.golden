@@ -16,7 +16,7 @@ fs.changes                  A08   changes.Config            fs.changes          
 fs.local                    A08   local.Options             fs                                               -     all
 fs.observe                  A08   observe.Config            fs.observe,fs.ops.precondition                   -     all
 fs.ops                      A08   -                         fs.ops                                           -     all
-fs.ssh                      A08   remotefs.Config           fs                                               -     all
+fs.ssh                      A08   remotefs.Config           fs,world.ssh.connection                          -     all
 fs.tools                    A08   tools.Config              -                                                -     all
 host.access                 A18   -                         host.access                                      -     all
 host.assets                 A18   -                         -                                                -     all
@@ -61,6 +61,7 @@ session.title.llm           A01   -                         -                   
 session.tools               A01   tools.Config              -                                                -     all
 session.views               A01   -                         session.views                                    -     all
 session.workdir             A01   -                         session.workdir,session.workdir.service          -     all
+shellexec.ssh               A09   remoteexec.Config         sandbox,shellexec                                -     all
 shellexec.tools-persistent  A09   tools.PersistentConfig    -                                                -     all
 storage.attachments         A07   builtin.AttachConfig      storage.attachments                              -     all
 storage.db                  A07   -                         storage.db                                       -     all

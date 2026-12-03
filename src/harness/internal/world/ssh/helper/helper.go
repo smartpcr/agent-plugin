@@ -752,7 +752,14 @@ func (s *server) spec(ctx context.Context, argv []string, dir string, env []stri
 	argv = append([]string{prog}, argv[1:]...)
 	var plan sandbox.Launch
 	if unbounded {
+		req, err := parseRequire(b.Require)
+		if err != nil {
+			return subprocess.Spec{}, err
+		}
 		pol, err := remote.Unbounded()
+		if err == nil && req == sandbox.RequireFull {
+			err = herr.New(sandbox.CodeEnforcementInsufficient, "an unbounded remote command is not confined and the call requires full enforcement")
+		}
 		if err == nil {
 			plan, err = sandbox.Helper(pol, "ssh remote command")
 		}
@@ -788,18 +795,36 @@ func (s *server) bounded(b ssh.Bounds) (sandbox.Policy, error) {
 	if err != nil {
 		return sandbox.Policy{}, err
 	}
+	req, err := parseRequire(b.Require)
+	if err != nil {
+		return sandbox.Policy{}, err
+	}
 	if mode != sandbox.WorkspaceWrite {
-		return remote.Program(mode, b.Network)
+		return remote.Program(mode, b.Network, req)
 	}
 	ws, err := s.policy()
 	if err != nil {
 		return sandbox.Policy{}, err
 	}
 	keep, err := narrow(ws.WriteRoots()[0].Path, b.Roots)
+	if err == nil {
+		err = pinned(ws.WriteRoots()[0].Path, keep)
+	}
 	if err != nil {
 		return sandbox.Policy{}, err
 	}
-	return remote.Program(mode, b.Network, keep...)
+	return remote.Program(mode, b.Network, req, keep...)
+}
+
+// parseRequire is the wire requirement r; empty is "any".
+func parseRequire(r string) (sandbox.Require, error) {
+	switch sandbox.Require(r) {
+	case "", sandbox.RequireAny:
+		return sandbox.RequireAny, nil
+	case sandbox.RequireFull:
+		return sandbox.RequireFull, nil
+	}
+	return "", herr.Newf(ssh.ReasonProtocol, "unknown enforcement requirement %q", r)
 }
 
 // confiner is the helper's own sandbox seam, made on the first confined start:
@@ -862,6 +887,9 @@ func (s *server) runFor(stream uint32) *runCtl {
 
 // errStopAsked is the cause of a run proc.stop ended.
 var errStopAsked = errors.New("the host asked to stop the program")
+
+// errLeftovers is the stop cause of what a program left running when it exited.
+var errLeftovers = errors.New("the program exited; what it left running is stopped with it")
 
 // runStop stops the run on the stream and answers once it has ended: success
 // only when its tree stopped or it had already ended.
@@ -929,18 +957,27 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	defer s.track()()
 	_ = pr.Wait()
-	if life.Err() != nil {
-		sctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer done()
-		stopErr = pr.Stop(sctx, context.Cause(life))
-		if stopErr == nil {
-			stopErr = s.o.StopFault
-		}
-		if stopErr != nil {
-			stopErr = herr.Wrap(ssh.ReasonOutcomeUnknown, stopErr, "the helper could not stop the program's tree")
-			_ = st.Reset()
-			return nil, stopErr
-		}
+	// Wait covers the direct child only. Whether it exited or was stopped, what
+	// is left of its tree (a descendant with its own stdio) is stopped and
+	// awaited before the run is reported or a proc.stop answered, as a local
+	// one-shot command's is; a tree that will not go is outcome unknown.
+	stopped := life.Err() != nil
+	cause := context.Cause(life)
+	if !stopped {
+		cause = errLeftovers
+	}
+	sctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer done()
+	stopErr = pr.Stop(sctx, cause)
+	if stopErr == nil {
+		stopErr = s.o.StopFault
+	}
+	if stopErr != nil {
+		stopErr = herr.Wrap(ssh.ReasonOutcomeUnknown, stopErr, "the helper could not stop the program's tree")
+		_ = st.Reset()
+		return nil, stopErr
+	}
+	if stopped {
 		return nil, context.Cause(life)
 	}
 	return ssh.RunResult{ExitCode: pr.ExitCode(), Confinement: pr.Confinement()}, nil

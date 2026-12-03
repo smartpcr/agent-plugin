@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -31,6 +32,27 @@ type Options struct {
 	// starter (C38). A test sets it to see the Spec or to stand in for the
 	// started tree.
 	Start Starter
+	// Host is the system the commands run on, whose paths the program and a
+	// request's directory are judged by; zero is this machine. A remote world
+	// (world/ssh/remoteexec) sets the helper's, so a Linux /bin/bash and
+	// working directory are absolute even to a Windows dsh.
+	Host Host
+}
+
+// isAbs reports an absolute path on the system the commands run on.
+func (o Options) isAbs(p string) bool {
+	if o.Host.GOOS == "" {
+		return filepath.IsAbs(p)
+	}
+	return o.Host.IsAbs(p)
+}
+
+// clean is the directory d spelled as the system the commands run on does.
+func (o Options) clean(d string) string {
+	if o.Host.GOOS == "" || o.Host.Windows() {
+		return filepath.Clean(d)
+	}
+	return path.Clean(d)
 }
 
 // Process is what the executor uses of a started tree; *subprocess.Process is
@@ -78,7 +100,7 @@ func New(shell Shell, o Options) (*Executor, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	if p := shell.Program(); !filepath.IsAbs(p.Path) {
+	if p := shell.Program(); !o.isAbs(p.Path) {
 		return nil, herr.Newf(ReasonBadConfig, "the %s program %q is not an absolute path", shell.Dialect(), p.Path)
 	}
 	return &Executor{shell: shell, limits: limits, opts: o}, nil
@@ -113,10 +135,10 @@ func (e *Executor) Resolve(req Request) (Request, error) {
 		return Request{}, herr.New(ReasonBadRequest, "the command holds a NUL character")
 	}
 	if req.Dir != "" {
-		if !filepath.IsAbs(req.Dir) {
+		if !e.opts.isAbs(req.Dir) {
 			return Request{}, herr.Newf(ReasonBadRequest, "the working directory %q is not absolute", req.Dir)
 		}
-		req.Dir = filepath.Clean(req.Dir)
+		req.Dir = e.opts.clean(req.Dir)
 	}
 	switch {
 	case req.Timeout < 0:
