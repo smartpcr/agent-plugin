@@ -485,10 +485,12 @@ func runSessionDelete(st *state, v *cmdline.Values) error {
 
 // releaseFromHosts asks each live host on the home to let go of session id
 // (session.release) and reports whether one did. A host running a turn in it is
-// session/owned; a host that does not answer is warned about and skipped.
+// session/owned; a host that does not answer is warned about and skipped, and
+// a run directory that cannot be located or listed is warned about too.
 func (st *state) releaseFromHosts(id string) (bool, error) {
 	l, err := st.commandLayout()
 	if err != nil {
+		warnRecords(st.env.Stderr, fmt.Errorf("could not locate the run directory to ask hosts to release session %s: %w", id, err))
 		return false, nil
 	}
 	found, err := hostclient.List(st.ctx, l.Run())
