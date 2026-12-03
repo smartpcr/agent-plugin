@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 )
 
 // Name is the catalogue name of Component.
@@ -50,9 +51,35 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return fmt.Errorf("human.secrets: %w", err)
 	}
-	_, err = secret.Key.Provide(ctx, secret.NewStore(New(layout.Secrets(), Options{Keys: keys})))
+	store := secret.NewStore(New(layout.Secrets(), Options{Keys: keys}))
+	if _, err := secret.Key.Provide(ctx, store); err != nil {
+		return err
+	}
+	_, err = RefreshOnChange(ctx, layout.Secrets(), store)
 	return err
 })
+
+// RefreshOnChange refreshes store (secret.Store.Refresh) after each settled
+// change to dir, for as long as ctx's fiber lives: another process's sign-out
+// or rotation then reaches this process's leases and watched references. The
+// watch follows util.watch (watch.Key): set when one is provided, even after
+// ctx loaded; a tree without it has no cross-process notice. A failed refresh
+// is logged and the next change tries again.
+func RefreshOnChange(ctx *cordis.Context, dir string, store *secret.Store) (*cordis.Fiber, error) {
+	return ctx.Inject([]string{watch.Key.Name()}, func(wc *cordis.Context) error {
+		w, err := watch.Key.Get(wc)
+		if err != nil {
+			return err
+		}
+		_, err = w.Watch(wc, watch.Target{Path: dir}, func(error) {
+			// A nil or degraded notice both mean "re-read".
+			if _, err := store.Refresh(context.Background()); err != nil {
+				wc.Logger().Error(fmt.Errorf("%s: refreshing after a change to %s: %w", Name, dir, err))
+			}
+		})
+		return err
+	})
+}
 
 // SelectKeys is the key backend of a store in dir for backend, over ring. An
 // explicit "keychain" fails closed when ring does not work; "auto" falls back to

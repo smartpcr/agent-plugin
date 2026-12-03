@@ -426,10 +426,24 @@ type noCancelLog struct {
 		Flush(ctx context.Context) (event.Offset, error)
 	}
 	bound time.Duration
+	// hdr is the request header in force when the log was taken: the step's
+	// attribution (route and credential) its tool calls are billed under, fixed
+	// for the batch whatever registers or rotates meanwhile.
+	hdr    surface.RequestHeader
+	hasHdr bool
 }
 
-// log is the session as the step's pipeline writes it.
-func (d *Driver) log() noCancelLog { return noCancelLog{s: d.o.Session, bound: d.o.CleanupTimeout} }
+// log is the session as the step's pipeline writes it, with the step's
+// request header fixed.
+func (d *Driver) log() noCancelLog {
+	l := noCancelLog{s: d.o.Session, bound: d.o.CleanupTimeout}
+	l.hdr, l.hasHdr = d.o.Session.RequestHeader()
+	return l
+}
+
+// RequestHeader is the request header the step ran under, so a tool that bills
+// the step's credential (web/tools) reads the step's attribution.
+func (l noCancelLog) RequestHeader() (surface.RequestHeader, bool) { return l.hdr, l.hasHdr }
 
 func (l noCancelLog) ctx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), l.bound)

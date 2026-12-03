@@ -2,6 +2,7 @@ package driver_test
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -11,10 +12,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	secretfile "github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 )
 
 // memWriter is a writable secret source holding nothing; Unset only succeeds.
@@ -70,17 +74,34 @@ func (*mapSource) Stored(context.Context) ([]secret.Ref, error) { return nil, ni
 // whose header names the same reference as an API key runs on. The watch is
 // set before human.secrets is provided, as a tree that loads it later does.
 func TestSignOutCancelsAgentsByTheirLoggedCredential(t *testing.T) {
-	testSignOut(t, false)
+	testSignOut(t, signOutLocal)
 }
 
 // DH-T-LLM-14, another process: the account grant is deleted through a second
 // store over the same source between model attempts, while no lease is held
 // on it; the driver's store sees it on Refresh and the same cancel follows.
 func TestSignOutByAnotherProcessCancelsOnRefresh(t *testing.T) {
-	testSignOut(t, true)
+	testSignOut(t, signOutRefresh)
 }
 
-func testSignOut(t *testing.T, external bool) {
+// DH-T-LLM-14, another process, as mounted: the driver's store and the other
+// process's are file stores over one secrets directory, and human.secrets'
+// RefreshOnChange follows it through a real util.watch service. The other
+// process deleting the grant cancels the account agent with no Refresh called
+// by the test.
+func TestSignOutByAnotherProcessReachesTheDriverThroughTheStoreWatch(t *testing.T) {
+	testSignOut(t, signOutWatched)
+}
+
+type signOutMode int
+
+const (
+	signOutLocal   signOutMode = iota // the driver's own store unsets
+	signOutRefresh                    // another store unsets; the test calls Refresh
+	signOutWatched                    // another file store unsets; the directory watch refreshes
+)
+
+func testSignOut(t *testing.T, mode signOutMode) {
 	started, ended := make(chan string, 4), make(chan string, 4)
 	block := tools.Define(tools.Spec[textIn, string]{
 		Name: "block", Description: "Tool block.",
@@ -104,15 +125,31 @@ func testSignOut(t *testing.T, external bool) {
 	ref := secret.MustParse("secret://deepseek/account")
 	shared := &mapSource{m: map[secret.Ref]string{ref: "acct-grant-FAKE"}}
 	store, other := secret.NewStore(memWriter{}), secret.NewStore(shared)
-	if external {
+	dir := ""
+	switch mode {
+	case signOutRefresh:
 		store = secret.NewStore(shared)
+	case signOutWatched:
+		h := home.New(filepath.Join(t.TempDir(), "home"))
+		must(0, home.Ensure(h))
+		dir = h.Secrets()
+		store, other = secret.NewStore(secretfile.New(dir, secretfile.Options{})), secret.NewStore(secretfile.New(dir, secretfile.Options{}))
+		must(other.Set(bg, ref, secret.NewValue("acct-grant-FAKE"), secret.AnyRevision))
 	}
-	watch := must(driver.WatchSignOut(l.drvCtx, l.reg))
+	signOut := must(driver.WatchSignOut(l.drvCtx, l.reg))
 	must(0, must(l.root.Apply("secrets", func(c *cordis.Context) error {
-		_, err := secret.Key.Provide(c, store)
+		if _, err := secret.Key.Provide(c, store); err != nil || dir == "" {
+			return err
+		}
+		svc := watch.New(watch.Options{})
+		t.Cleanup(func() { svc.Close() })
+		if _, err := watch.Key.Provide(c, watch.Owned(svc)); err != nil {
+			return err
+		}
+		_, err := secretfile.RefreshOnChange(c, dir, store)
 		return err
 	})).Wait())
-	must(0, watch.Wait())
+	must(0, signOut.Wait())
 
 	_, owner := l.fiber("owner")
 	run := func(id, text string, cred vocab.Credential) agent.Agent {
@@ -135,15 +172,18 @@ func testSignOut(t *testing.T, external bool) {
 	must(agent.Send(bg, acct, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: "queued"}))
 
 	l.route.Close()
-	if external {
+	switch mode {
+	case signOutRefresh:
 		must(store.Refresh(bg))
 		if st := acct.Status(); st == agent.StatusIdle {
 			t.Fatalf("a Refresh with nothing changed stopped the account agent: %s", st)
 		}
 		must(0, other.Unset(bg, ref))
 		must(store.Refresh(bg))
-	} else if err := store.Unset(bg, ref); err != nil {
-		t.Fatal(err)
+	case signOutWatched:
+		must(0, other.Unset(bg, ref))
+	default:
+		must(0, store.Unset(bg, ref))
 	}
 	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
 	defer cancel()

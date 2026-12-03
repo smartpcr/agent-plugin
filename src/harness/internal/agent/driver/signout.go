@@ -61,7 +61,8 @@ func accountRefs(reg agent.Registry) []secret.Ref {
 // watchSignOut cancels, for as long as ctx's fiber lives, the agents of reg
 // running under an account credential the process's secret store unsets: the
 // local half of a sign-out (authz.Service.SignOut), or another process's seen
-// by Refresh. The watch follows secret.store: set when one is provided, even
+// by Refresh (which human.secrets runs on each change to its directory,
+// secretfile.RefreshOnChange). The watch follows secret.store: set when one is provided, even
 // after the driver loaded, and set again on the provider that replaces it; a
 // tree without human.secrets has no sign-out to watch.
 func watchSignOut(ctx *cordis.Context, reg agent.Registry) (*cordis.Fiber, error) {
