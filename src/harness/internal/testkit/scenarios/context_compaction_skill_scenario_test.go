@@ -339,7 +339,7 @@ func TestProjectSkillLoadsInsideTheSandbox(t *testing.T) {
 	layerT := need(t, "DSH_SCENARIO_CONTEXT5_LAYER", "a layer over {route} with the shell and skill tools and the bwrap sandbox backend")
 	bin := dshBinary(t)
 	forEachRoute(t, func(t *testing.T, r clientRoute) {
-		ws, outside := t.TempDir(), filepath.Join(t.TempDir(), "outside.txt")
+		ws, outside := t.TempDir(), filepath.Join(ctx5OutsideDir(t), "outside.txt")
 		skill := filepath.Join(ws, ".agents", "skills", "build")
 		ctxWrite(t, filepath.Join(skill, "SKILL.md"), ctxSkill("build", "Builds the project; use it when asked to build.",
 			"Run build.sh in this skill's directory with the shell tool, then report its output."), 0o644)
@@ -383,6 +383,35 @@ func TestProjectSkillLoadsInsideTheSandbox(t *testing.T) {
 			t.Error("the added lint skill is not a skill-catalog delta after the first catalogue")
 		}
 	})
+}
+
+// ctx5OutsideDir creates a host directory under $HOME, outside /tmp and the
+// workspace, and removes it in cleanup. bwrap's workspace-write profile mounts
+// a fresh tmpfs over /tmp, so a target under /tmp would be "denied" only
+// because its parent is missing in the sandbox; a pre-existing directory under
+// $HOME makes the denial come from the read-only bind of the host root.
+func ctx5OutsideDir(t *testing.T) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("no home directory for the outside-write target: %v", err)
+	}
+	home = filepath.Clean(home)
+	tmp := filepath.Clean(os.TempDir())
+	if home == "/tmp" || strings.HasPrefix(home, "/tmp/") || home == tmp || strings.HasPrefix(home, tmp+string(filepath.Separator)) {
+		scenario.Cause(t, "$HOME is under /tmp, so the outside-write target would not exercise the read-only bind")
+		t.Fatalf("$HOME %s is under /tmp (%s); the outside-write target needs a host directory outside it", home, tmp)
+	}
+	dir, err := os.MkdirTemp(home, "dsh-ctx5-outside-")
+	if err != nil {
+		t.Fatalf("create the outside-write directory under %s: %v", home, err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove the outside-write directory %s: %v", dir, err)
+		}
+	})
+	return dir
 }
 
 // ctx5BuildResults keeps the tool/result events answering a shell call whose
