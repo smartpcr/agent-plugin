@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -82,7 +85,12 @@ func (m *Member) Run(ctx context.Context, in AgentIn, run htools.Run) (AgentOut,
 		return AgentOut{}, asFail(err)
 	}
 	outcome := workflow.MemberCancelled
-	defer func() { slot.Ended(outcome) }()
+	ended := false
+	defer func() {
+		if !ended {
+			_ = slot.Ended(outcome)
+		}
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -92,15 +100,17 @@ func (m *Member) Run(ctx context.Context, in AgentIn, run htools.Run) (AgentOut,
 		case <-ctx.Done():
 		}
 	}()
-	act, err := m.rt.Start(m.owner, subagent.Spec{Creator: slot.Owner(), Prompt: in.Prompt, ToolCall: slot.Hosting(),
-		OutputSchema: in.Schema})
-	if err != nil {
-		return AgentOut{}, fail(workflow.CodeChildStartFailed, err.Error())
-	}
-	out := AgentOut{Child: string(act.Child()), Seq: slot.Seq()}
+	// Membership is durable before the child exists: its id is minted here and
+	// member-start flushed before Start sends the prompt.
+	out := AgentOut{Child: mintChild(), Seq: slot.Seq()}
 	if err := slot.Started(ctx, out.Child); err != nil {
-		_ = act.Dispose(context.WithoutCancel(ctx))
 		return AgentOut{}, asFail(err)
+	}
+	act, err := m.rt.Start(m.owner, subagent.Spec{Session: session.ID(out.Child), Creator: slot.Owner(), Prompt: in.Prompt,
+		ToolCall: slot.Hosting(), OutputSchema: in.Schema})
+	if err != nil {
+		outcome = workflow.MemberFailed
+		return AgentOut{}, fail(workflow.CodeChildStartFailed, err.Error())
 	}
 	res, err := act.Result(ctx)
 	if err != nil {
@@ -123,7 +133,19 @@ func (m *Member) Run(ctx context.Context, in AgentIn, run htools.Run) (AgentOut,
 	} else {
 		out.Text = res.Output
 	}
+	ended = true
+	if err := slot.Ended(outcome); err != nil {
+		// The answer is not reported as settled when its end is not on record.
+		return AgentOut{}, asFail(err)
+	}
 	return out, nil
+}
+
+// mintChild is a fresh child session id in the subagent manager's form.
+func mintChild() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "sub_" + hex.EncodeToString(b)
 }
 
 // asFail is a workflow error as the body error of its code.

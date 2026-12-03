@@ -24,13 +24,33 @@ type fakeRT struct {
 	starts   []subagent.Spec
 	result   chan subagent.Result
 	disposed int
+	// log is the hosting session: a Start whose member-start it has not
+	// flushed is a child that could take its first turn unrecorded.
+	log   *recLog
+	early []string
 }
 
 func (f *fakeRT) Start(_ *cordis.Context, s subagent.Spec) (subagent.Activation, error) {
+	durable := f.log != nil && f.log.durableStart(string(s.Session))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.starts = append(f.starts, s)
-	return &fakeAct{rt: f, child: session.ID("s-child-" + string(rune('0'+len(f.starts))))}, nil
+	if !durable {
+		f.early = append(f.early, string(s.Session))
+	}
+	return &fakeAct{rt: f, child: s.Session}, nil
+}
+
+// durableStart reports whether a flushed member-start names child.
+func (l *recLog) durableStart(child string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, d := range l.drafts[:l.flushed] {
+		if d.Type() == "workflow/member-start" && child != "" && strings.Contains(d.Raw(), `"child":"`+child+`"`) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeRT) started() []subagent.Spec {
@@ -86,16 +106,21 @@ func TestMemberRunsAsTheRunOwners(t *testing.T) {
 	rt := &fakeRT{result: make(chan subagent.Result, 1)}
 	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: "the answer"}
 	r := newRig(t, wtools.Config{}, true, rt)
+	rt.log = r.log
 	res := r.call(t, context.Background(), `call workflow_agent {"prompt":"look","label":"scout"}`)
 	if res.IsError {
 		t.Fatalf("workflow: %s %s", res.Code, res.Text)
 	}
-	if !strings.Contains(res.Text, `"text":"the answer"`) || !strings.Contains(res.Text, `"child":"s-child-1"`) {
+	starts := rt.started()
+	if len(starts) != 1 || starts[0].Creator != owner || starts[0].ToolCall != "wf-call-1" || starts[0].Prompt != "look" ||
+		!strings.HasPrefix(string(starts[0].Session), "sub_") {
+		t.Fatalf("starts %+v", starts)
+	}
+	if !strings.Contains(res.Text, `"text":"the answer"`) || !strings.Contains(res.Text, `"child":"`+string(starts[0].Session)+`"`) {
 		t.Fatalf("content %q", res.Text)
 	}
-	starts := rt.started()
-	if len(starts) != 1 || starts[0].Creator != owner || starts[0].ToolCall != "wf-call-1" || starts[0].Prompt != "look" {
-		t.Fatalf("starts %+v", starts)
+	if len(rt.early) != 0 {
+		t.Fatalf("children started before their member-start was flushed: %v", rt.early)
 	}
 	types := r.log.types()
 	at := func(s string) int { return slices.Index(types, s) }
@@ -161,5 +186,44 @@ func TestMemberNeedsAWorkflowScript(t *testing.T) {
 	_, err := m.Run(context.Background(), wtools.AgentIn{Prompt: "look"}, tools.Run{CallID: "c", Agent: owner})
 	if err == nil || !strings.Contains(err.Error(), "only inside a workflow script") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// A member whose member-start cannot be recorded starts no child: the prompt
+// is never sent, and the script's call fails, failing the run.
+func TestUnrecordedMemberStartStartsNoChild(t *testing.T) {
+	rt := &fakeRT{result: make(chan subagent.Result, 1)}
+	r := newRig(t, wtools.Config{}, true, rt)
+	rt.log = r.log
+	r.log.mu.Lock()
+	r.log.failType = "workflow/member-start"
+	r.log.mu.Unlock()
+	res := r.call(t, context.Background(), `call workflow_agent {"prompt":"look"}`)
+	if !res.IsError || res.Code != tools.Code(workflow.CodeFailed) || !strings.Contains(res.Text, "exit 4") {
+		t.Fatalf("workflow: %s %s", res.Code, res.Text)
+	}
+	if slices.Contains(r.log.types(), "workflow/member-start") {
+		t.Fatalf("events %v", r.log.types())
+	}
+	if starts := rt.started(); len(starts) != 0 {
+		t.Fatalf("a child started without a recorded member-start: %+v", starts)
+	}
+}
+
+// A member whose member-end cannot be recorded is not reported settled: the
+// script's call fails record-failed and so does the workflow call.
+func TestUnrecordedMemberEndIsReported(t *testing.T) {
+	rt := &fakeRT{result: make(chan subagent.Result, 1)}
+	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: "the answer"}
+	r := newRig(t, wtools.Config{}, true, rt)
+	r.log.mu.Lock()
+	r.log.failType = "workflow/member-end"
+	r.log.mu.Unlock()
+	res := r.call(t, context.Background(), `call workflow_agent {"prompt":"look"}`)
+	if !res.IsError || !strings.Contains(res.Text, "member-end of member 1") {
+		t.Fatalf("workflow: %s %s", res.Code, res.Text)
+	}
+	if strings.Contains(res.Text, "the answer") {
+		t.Fatalf("an unrecorded member was reported settled: %s", res.Text)
 	}
 }

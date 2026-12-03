@@ -87,7 +87,15 @@ func (r *run) settleMembers(c workflow.Cleanup) workflow.Cleanup {
 	slices.SortFunc(left, func(a, b *slot) int { return cmp.Compare(a.seq, b.seq) })
 	var named []string
 	for _, s := range left {
-		if child, ok := s.end(workflow.MemberCancelled); ok {
+		r.mu.Lock()
+		ending, child := s.ending, s.child
+		r.mu.Unlock()
+		if ending {
+			// Its holder is still appending member-end: run-end goes first.
+			named = append(named, fmt.Sprintf("member %d (child %s) was still recording its end", s.seq, child))
+			continue
+		}
+		if child, ok, _ := s.end(workflow.MemberCancelled); ok {
 			named = append(named, fmt.Sprintf("member %d (child %s) did not settle", s.seq, child))
 		}
 	}
@@ -104,7 +112,10 @@ type slot struct {
 	spec    workflow.MemberSpec
 	child   string
 	started bool
-	ended   bool
+	// ending is set when an end begins; the slot stays open, so the run
+	// waits for it, until its member-end is recorded.
+	ending bool
+	ended  bool
 }
 
 var _ workflow.Slot = (*slot)(nil)
@@ -114,7 +125,10 @@ func (s *slot) Owner() agent.Ref          { return s.r.req.Owner }
 func (s *slot) Hosting() string           { return s.r.req.Hosting }
 func (s *slot) Seq() int                  { return s.seq }
 func (s *slot) Stopping() <-chan struct{} { return s.r.stopping }
-func (s *slot) Ended(outcome string)      { s.end(outcome) }
+func (s *slot) Ended(outcome string) error {
+	_, _, err := s.end(outcome)
+	return err
+}
 func (s *slot) row(outcome string) workflow.Member {
 	return workflow.Member{Seq: s.seq, Call: s.spec.Call, Label: s.spec.Label, Phase: s.spec.Phase, Child: s.child, Outcome: outcome}
 }
@@ -122,7 +136,7 @@ func (s *slot) row(outcome string) workflow.Member {
 func (s *slot) Started(ctx context.Context, child string) error {
 	r := s.r
 	r.mu.Lock()
-	if s.started || s.ended {
+	if s.started || s.ending || s.ended {
 		r.mu.Unlock()
 		return workflow.Errorf(workflow.CodeNoRun, "member %d already started or ended", s.seq)
 	}
@@ -142,17 +156,18 @@ func (s *slot) Started(ctx context.Context, child string) error {
 	return nil
 }
 
-// end records the member's outcome when it started, frees its concurrency
-// slot and reports whether this call ended it, with its child.
-func (s *slot) end(outcome string) (string, bool) {
+// end records the member's outcome when it started, then frees its slot, so
+// run-end cannot overtake member-end. It reports whether this call ended it,
+// with its child, and a member-end that was not recorded, which the run's
+// result also carries.
+func (s *slot) end(outcome string) (string, bool, error) {
 	r := s.r
 	r.mu.Lock()
-	if s.ended {
+	if s.ending || s.ended {
 		r.mu.Unlock()
-		return "", false
+		return "", false, nil
 	}
-	s.ended = true
-	delete(r.open, s.seq)
+	s.ending = true
 	m, started := s.row(outcome), s.started
 	if started {
 		if i := slices.IndexFunc(r.info.Members, func(x workflow.Member) bool { return x.Seq == s.seq }); i >= 0 {
@@ -160,15 +175,34 @@ func (s *slot) end(outcome string) (string, bool) {
 		}
 	}
 	r.mu.Unlock()
+	var err error
 	if started {
-		// Detached from the nested call, which may be cancelled; bounded.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.e.cfg.SettleTimeout)
-		if d, err := workflow.MemberEndType.Draft(workflow.MemberEnd{RunID: r.info.ID, Member: m}); err == nil {
-			_, _ = r.req.Log.Append(ctx, d)
-		}
-		cancel()
+		err = s.recordEnd(m)
 	}
+	r.mu.Lock()
+	s.ended = true
+	delete(r.open, s.seq)
+	if err != nil {
+		r.memberErrs = append(r.memberErrs, err.Error())
+	}
+	r.mu.Unlock()
 	<-r.slots
 	r.members.Done()
-	return s.child, true
+	return s.child, true, err
+}
+
+// recordEnd appends member-end, detached from the nested call, which may be
+// cancelled, and bounded by the settle timeout.
+func (s *slot) recordEnd(m workflow.Member) error {
+	r := s.r
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.e.cfg.SettleTimeout)
+	defer cancel()
+	d, err := workflow.MemberEndType.Draft(workflow.MemberEnd{RunID: r.info.ID, Member: m})
+	if err == nil {
+		_, err = r.req.Log.Append(ctx, d)
+	}
+	if err != nil {
+		return workflow.Errorf(workflow.CodeRecordFailed, "workflow/member-end of member %d: %v", s.seq, err)
+	}
+	return nil
 }

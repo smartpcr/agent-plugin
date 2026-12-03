@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,6 +203,81 @@ func TestMemberThatDoesNotSettleIsNamed(t *testing.T) {
 		t.Fatalf("member ends %+v", ends)
 	}
 	if got := r.log.types(); got[len(got)-1] != "workflow/run-end" {
+		t.Fatalf("events %v", got)
+	}
+}
+
+// The last member's end is recorded before run-end: while its member-end
+// append is held, the run waits, and the record keeps that order.
+func TestRunEndWaitsForTheLastMemberEnd(t *testing.T) {
+	r := newRig(t)
+	run, err := r.e.Start(context.Background(), r.req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.e.Admit(context.Background(), owner, "call-1", workflow.MemberSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Started(context.Background(), "s-c1"); err != nil {
+		t.Fatal(err)
+	}
+	r.log.mu.Lock()
+	r.log.holdType, r.log.held, r.log.release = workflow.MemberEndType.Name(), make(chan struct{}), make(chan struct{})
+	held, release := r.log.held, r.log.release
+	r.log.mu.Unlock()
+	ended := make(chan error, 1)
+	go func() { ended <- s.Ended(workflow.MemberCompleted) }()
+	<-held
+	r.tree.exit(0)
+	select {
+	case <-run.Done():
+		t.Fatalf("the run settled while member-end was being recorded: %v", r.log.types())
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if res := settled(t, run); res.RecordError != "" {
+		t.Fatalf("record error %q", res.RecordError)
+	}
+	want := []string{"workflow/run-start", "workflow/member-start", "workflow/member-end", "workflow/run-end"}
+	if got := r.log.types(); !slices.Equal(got, want) {
+		t.Fatalf("events %v", got)
+	}
+}
+
+// A member-end that is not recorded is the holder's error and the run's
+// record error, though run-end itself is recorded.
+func TestMemberEndFailureIsReported(t *testing.T) {
+	r := newRig(t)
+	run, err := r.e.Start(context.Background(), r.req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.e.Admit(context.Background(), owner, "call-1", workflow.MemberSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Started(context.Background(), "s-c1"); err != nil {
+		t.Fatal(err)
+	}
+	r.log.mu.Lock()
+	r.log.failType = workflow.MemberEndType.Name()
+	r.log.mu.Unlock()
+	if err := s.Ended(workflow.MemberCompleted); code(err) != workflow.CodeRecordFailed || !strings.Contains(err.Error(), "member-end of member 1") {
+		t.Fatalf("ended: %v", err)
+	}
+	if err := s.Ended(workflow.MemberCompleted); err != nil {
+		t.Fatalf("second end: %v", err)
+	}
+	r.tree.exit(0)
+	res := settled(t, run)
+	if !strings.Contains(res.RecordError, "workflow/member-end of member 1: log closed") {
+		t.Fatalf("record error %q", res.RecordError)
+	}
+	if got := r.log.types(); !slices.Equal(got, []string{"workflow/run-start", "workflow/member-start", "workflow/run-end"}) {
 		t.Fatalf("events %v", got)
 	}
 }

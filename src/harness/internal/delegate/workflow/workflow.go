@@ -297,11 +297,16 @@ type Slot interface {
 	// Stopping is closed once the run stops admitting: the holder disposes its
 	// child and ends the slot.
 	Stopping() <-chan struct{}
-	// Started appends and flushes workflow/member-start for child.
+	// Started appends and flushes workflow/member-start for child. It is
+	// called before the child exists, so membership is durable before the
+	// child's first turn; an error means no child may be started.
 	Started(ctx context.Context, child string) error
 	// Ended appends workflow/member-end with outcome when the member started,
-	// and frees the slot. It runs on every path; a second call does nothing.
-	Ended(outcome string)
+	// then frees the slot, so run-end never precedes it. It runs on every
+	// path; a second call does nothing. An error is a member-end that was not
+	// recorded (workflow/record-failed); the run's Result.RecordError has it
+	// too.
+	Ended(outcome string) error
 }
 
 // Service owns every run.

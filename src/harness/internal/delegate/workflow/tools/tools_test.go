@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -48,9 +49,27 @@ func interpret(path string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
+	var dshBin, dshHome string
 	for _, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
 		verb, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
 		switch verb {
+		case "dshbin":
+			dshBin = arg
+		case "dshhome":
+			dshHome = arg
+		case "dsh":
+			// The built dsh binary on a temp home, called as a script calls
+			// it: the endpoint and token come from the inherited environment.
+			name, args, _ := strings.Cut(arg, " ")
+			cmd := exec.Command(dshBin, "tool", "call", name, "--args", args)
+			cmd.Env = append(os.Environ(), "DSH_HOME="+dshHome)
+			var out, errOut strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &errOut
+			if err := cmd.Run(); err != nil {
+				fmt.Fprintln(os.Stderr, "dsh failed:", err, errOut.String())
+				return 5
+			}
+			fmt.Fprint(os.Stdout, out.String())
 		case "out":
 			fmt.Fprint(os.Stdout, arg)
 		case "err":
@@ -93,12 +112,16 @@ type recLog struct {
 	drafts []event.Draft
 	// failEnd, "append" or "flush", fails that step for workflow/run-end.
 	failEnd string
+	// failType fails every append of that event type.
+	failType string
+	// flushed is how many drafts the last successful flush made durable.
+	flushed int
 }
 
 func (l *recLog) Append(_ context.Context, d event.Draft) (event.Receipt, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.failEnd == "append" && d.Type() == "workflow/run-end" {
+	if (l.failEnd == "append" && d.Type() == "workflow/run-end") || (l.failType != "" && d.Type() == l.failType) {
 		return event.Receipt{}, errors.New("disk full")
 	}
 	l.drafts = append(l.drafts, d)
@@ -111,6 +134,7 @@ func (l *recLog) Flush(context.Context) (event.Offset, error) {
 	if n := len(l.drafts); l.failEnd == "flush" && n > 0 && l.drafts[n-1].Type() == "workflow/run-end" {
 		return 0, errors.New("disk full")
 	}
+	l.flushed = len(l.drafts)
 	return 0, nil
 }
 

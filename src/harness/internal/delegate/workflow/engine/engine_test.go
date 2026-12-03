@@ -157,12 +157,26 @@ type fakeLog struct {
 	evs        []event.Event
 	failFlush  bool
 	failAppend bool
+	// failType fails appends of that event type.
+	failType string
+	// holdType holds an append of that type: held is closed when one waits,
+	// release lets it through.
+	holdType      string
+	held, release chan struct{}
 }
 
 func (l *fakeLog) Append(_ context.Context, d event.Draft) (event.Receipt, error) {
 	l.mu.Lock()
+	if l.holdType != "" && d.Type() == l.holdType {
+		held, release := l.held, l.release
+		l.holdType = ""
+		l.mu.Unlock()
+		close(held)
+		<-release
+		l.mu.Lock()
+	}
 	defer l.mu.Unlock()
-	if l.failAppend {
+	if l.failAppend || (l.failType != "" && d.Type() == l.failType) {
 		return event.Receipt{}, errors.New("log closed")
 	}
 	seq := event.Seq(len(l.evs) + 1)
