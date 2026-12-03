@@ -600,6 +600,10 @@ func gpmNewGoalWorld(tb *sllTB, turns ...fakemodel.Turn) *gpmGoalWorld {
 		return in
 	}, gpmStillClock{time.Unix(1_700_000_000, 0)})
 	tb.Cleanup(func() { _ = d.Close() })
+	d.Busy = func(ref agent.Ref) bool {
+		a, err := reg.Resolve(ref)
+		return err == nil && a.Status() != agent.StatusIdle
+	}
 	idle := func(ref agent.Ref) {
 		if _, err := d.Idle(life, ref); err != nil && life.Err() == nil {
 			w.mu.Lock()
@@ -728,10 +732,12 @@ func (s *gpmState) exactlyRounds(n int) error {
 			return err
 		}
 		ends, stops := 0, 0
+		var turnEnds []string
 		for _, e := range evs {
 			switch e.Type() {
 			case event.TurnEndType.Name():
 				ends++
+				turnEnds = append(turnEnds, e.Raw())
 			case goal.ChangeType():
 				if c, err := goal.ChangeOf(e); err == nil {
 					if _, ok := c.StopReason(); ok {
@@ -741,7 +747,7 @@ func (s *gpmState) exactlyRounds(n int) error {
 			}
 		}
 		if ends != 1+n || stops != 1 {
-			return fmt.Errorf("the log holds %d turns and %d goal stops; want the prompt's turn, %d rounds and one stop", ends, stops, n)
+			return fmt.Errorf("the log holds %d turns and %d goal stops; want the prompt's turn, %d rounds and one stop; turn ends: %s", ends, stops, n, strings.Join(turnEnds, ", "))
 		}
 		return nil
 	})
