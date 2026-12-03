@@ -4,7 +4,7 @@ Closure status: open
 
 Evidence record of impl.md DH-S-35 for story `harness:DSH-M4`. Implementation-plan Stage 6.6 builds the
 telemetry exporter (step 35.5), local feedback (step 35.6) and the `service:otlp-sink` test receiver.
-DH-S-35 is **not** `built`: the guarded batch of step 35.7 has no runner entry yet and has not run on any
+DH-S-35 is **not** `built`: the guarded batch of step 35.7 has a runner entry (`--batch 35.7`) but has not run on any
 commit, so every Windows and Linux row below is pending (operator answer `guarded-35-7-venue`: "Record
 DH-S-35 evidence as open with rows pending"). Steps 35.1 to 35.4 belong to Stage 6.5.
 
@@ -20,7 +20,7 @@ DH-S-35 evidence as open with rows pending"). Steps 35.1 to 35.4 belong to Stage
 | 35.4 | DH-D-CONNECT-8 vendor search and fetch providers | | Stage 6.5 |
 | 35.5 | DH-D-HOST-5 OTLP/HTTP JSON exporter, bounded by bytes, no default destination | | Stage 6.6: `internal/host/telemetry/otlplog`; TC-22 `TestExporterBoundedBySizeAndStoppedByOffSwitch` against `internal/testkit/otlpsink` |
 | 35.6 | DH-D-HUMAN-10 feedback saved locally with per-item versions | | Stage 6.6: `internal/human/feedback`; `TestRecordEditWithdrawKeepsThreeVersionsLocally` (SQLite temp home, zero egress); held open: H-15 (no session upload) |
-| 35.7 | Guarded batch: `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6`, `DH-E-STORE-1` (feedback form, M4-I-7) | | open: no `--batch 35.7` entry; `DH-E-HUMAN-3` and `DH-E-LLM-6` have no scenario test yet; not run |
+| 35.7 | Guarded batch: `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6`, `DH-E-STORE-1` (feedback form, M4-I-7) | | open: `harness-gate guarded --batch 35.7` (WSL and Windows lanes; `os-keychain` preflight; secret scan of the record; `DH-E-STORE-1` borrowed from DH-S-16); `DH-E-HUMAN-3` and `DH-E-LLM-6` have no scenario test yet, so the runner fails closed; not run |
 
 ## Scenarios
 
@@ -67,7 +67,7 @@ Not recorded yet. The guarded run record gives the source commit and the `dsh` b
 ### Exact tests and commands
 - `go -C src/harness test -race -cover ./internal/host/telemetry/otlplog/` (35.5, TC-22).
 - `go -C src/harness test -race -cover ./internal/human/feedback/` (35.6).
-- Batch 35.7: none until the runner entry lands.
+- Batch 35.7, per lane (not run yet): `harness-gate guarded --lane wsl --batch 35.7 --evidence <record>` and`n  `harness-gate guarded --lane windows --batch 35.7 --evidence <record>` (tools module, `GOWORK=off`).
 
 ### Run identifiers
 None yet.
@@ -81,9 +81,10 @@ None yet. Batch 35.7 must record the session logs from both processes, the keych
 after, the vendor's list of active sign-ins after sign-out, and a secret scan of every run record.
 
 ### Open items
-- Batch 35.7 runner entry (`tools/harness-gate/guarded/batch.go`), keychain and vendor-account preflights,
-  scratch-home listings and the secret scan.
-- `DH-E-STORE-1` is indexed once, under DH-S-16; how batch 35.7 runs it under DH-S-35 (M4-I-7) is open.
+- The `vendor-account` sign-in probe of `DH-E-LLM-6` waits on its binding (`m4-llm6-guarded-binding`); the
+  scratch-home listings come from the scenario tests once authored.
+- `DH-E-STORE-1` is indexed once, under DH-S-16; batch 35.7 borrows it (`Batch.Borrowed`, checked by
+  `Batch.Lend`) pending review of that choice (open question `store1-in-35-7`).
 - Scenario tests of `DH-E-HUMAN-3` and `DH-E-LLM-6`.
 - H-15: feedback has no session upload until DH-S-50 (step 50.8).
 - DH-S-35 stays `open` in `test/harness/acceptance-index.yaml` until these close.

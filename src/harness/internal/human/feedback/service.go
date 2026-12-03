@@ -2,10 +2,12 @@ package feedback
 
 import (
 	"context"
+	"reflect"
 	"strconv"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -33,6 +35,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = Key.Provide(ctx, s)
 	return err
 }, cordis.WithInject(views.Key.Name()))
+
+// CatalogItem is human.feedback's catalogue item.
+func CatalogItem() catalog.Item {
+	return catalog.Item{Name: Name, Component: Component, Config: reflect.TypeFor[Config](), Provides: []string{Key.Name()}}
+}
 
 // Service records, withdraws, rates and lists a session's feedback.
 type Service struct {

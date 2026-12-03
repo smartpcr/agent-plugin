@@ -580,6 +580,60 @@ func TestGuardedBatch279PreflightAndACL(t *testing.T) {
 	}
 }
 
+// Batch 35.7 starts no scenario when the OS keychain does not store, return and
+// delete a probe item (fail (preflight: os-keychain)), and its record fails the
+// secret scan when a known key value is written into it (M4-C-4, SP-11).
+func TestGuardedBatch357KeychainPreflightAndSecretScan(t *testing.T) {
+	b := guarded.Batches["35.7"]
+	for _, tc := range []struct {
+		name  string
+		probe func(context.Context) error
+		want  string
+	}{
+		{"no keychain", func(context.Context) error { return errors.New("secret-tool store: exit status 1: no Secret Service") }, "no Secret Service"},
+		{"ready", func(context.Context) error { return nil }, ""},
+	} {
+		g := &guardedRun{batch: &b, keychain: tc.probe}
+		var w bytes.Buffer
+		err := errors.Join(g.batchPreflight(context.Background(), func(string) (string, bool) { return "", false }, &w)...)
+		if tc.want == "" {
+			if err != nil || !strings.Contains(w.String(), "stored, returned and deleted a probe item") {
+				t.Errorf("%s: %v\n%s", tc.name, err, w.String())
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "fail (preflight: os-keychain)") {
+			t.Errorf("%s: %v; want an os-keychain preflight failure naming %q", tc.name, err, tc.want)
+		}
+	}
+	if b9 := guarded.Batches["27.9"]; errors.Join((&guardedRun{batch: &b9, whoami: func(context.Context) (string, error) { return "S-1-16-8192", nil },
+		keychain: func(context.Context) error { t.Error("batch 27.9 probed the keychain"); return nil }}).batchPreflight(context.Background(),
+		func(string) (string, bool) { return t.TempDir() + string(os.PathListSeparator) + t.TempDir(), true }, io.Discard)...) != nil {
+		t.Error("batch 27.9's preflight failed")
+	}
+
+	const key = "vendor-test-account-key-0123456789"
+	lookup := func(n string) (string, bool) { return key, n == "OPENAI_API_KEY" }
+	for _, leak := range []bool{true, false} {
+		rec := filepath.Join(t.TempDir(), "DH-S-35.txt")
+		body := "row: | DH-E-LLM-6 | Windows | guarded | required | scratch homes | 0123456 | passed | |\n"
+		if leak {
+			body += "scenario log: Authorization: Bearer " + key + "\n"
+		}
+		if err := os.WriteFile(rec, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var w bytes.Buffer
+		err := guardedSecretScan(rec, lookup)(&w)
+		if leak && (err == nil || !strings.Contains(w.String(), "secrets: FAILED") || strings.Contains(w.String(), key)) {
+			t.Errorf("a leaked key: %v\n%s", err, w.String())
+		}
+		if !leak && (err != nil || !strings.Contains(w.String(), "secrets: passed")) {
+			t.Errorf("a clean record: %v\n%s", err, w.String())
+		}
+	}
+}
+
 // Batch 28.3 starts no scenario when the ssh alias is unset or the account does
 // not answer (fail (preflight: ssh-scratch-account)), and its scenarios gate fails
 // when the scratch account's home after the run differs from before.

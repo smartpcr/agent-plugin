@@ -137,7 +137,11 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	record := append([]string{"guarded"}, args...)
 	run := &guardedRun{story: story, lane: lane, stage: stage, batch: batch, commit: commit, scratch: scratch, probe: signInProbe}
-	code := cfg.RunEvidence(ctx, evidence, commit, record, run.gates, stdout, stderr)
+	var scan func(io.Writer) error
+	if batch != nil && batch.SecretScan {
+		scan = guardedSecretScan(evidence, os.LookupEnv)
+	}
+	code := cfg.runEvidence(ctx, evidence, commit, record, run.gates, scan, stdout, stderr)
 	// A failed run keeps the scratch tree (TMPDIR, the homes a failing scenario
 	// left and the built dsh) for inspection; only a passing run removes it.
 	if code == 0 {
@@ -148,6 +152,21 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	fmt.Fprintf(stderr, "harness-gate guarded: scratch kept: %s\n", scratch)
 	return code
+}
+
+// guardedSecretScan is a batch's final step when it handles real credentials:
+// whatever the gates found, the record written so far is scanned for the known
+// key and token values of lookup and for token-shaped strings (M4-C-4, SP-11),
+// as the DH-S-32 runner scans its record.
+func guardedSecretScan(evidence string, lookup acceptance.EnvLookup) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if err := acceptance.CheckSecrets([]string{evidence}, s32Secrets(lookup)); err != nil {
+			fmt.Fprintf(w, "secrets: FAILED (M4-C-4, SP-11): %v\n", err)
+			return err
+		}
+		fmt.Fprintf(w, "secrets: passed: no key, session token or call token in %s\n", evidence)
+		return nil
+	}
 }
 
 // guardedScope checks that stage is a build stage of story, so the evidence is
@@ -203,6 +222,9 @@ type guardedRun struct {
 	// the inputs gate.
 	ssh     func(ctx context.Context, alias, remote string) (string, error)
 	sshHost string
+	// keychain writes, reads and deletes one probe item in the OS keychain; nil
+	// runs the OS tool (execKeychain).
+	keychain func(ctx context.Context) error
 	// goTest runs go with args in dir and env, its output teed to w, and
 	// returns that output; nil is the Config's go (execGoTest).
 	goTest func(ctx context.Context, c *Config, dir string, env, args []string, w io.Writer) (string, error)
@@ -303,6 +325,9 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	var run []string
 	if g.batch != nil {
 		if run, err = g.batch.Select(ids); err != nil {
+			return fmt.Errorf("no scenario is started: %w", err)
+		}
+		if err := g.batch.Lend(x.Required); err != nil {
 			return fmt.Errorf("no scenario is started: %w", err)
 		}
 		fmt.Fprintf(w, "require: batch %s runs %s on the %s lane\n", g.batch.Step, strings.Join(run, ","), g.lane)
@@ -499,6 +524,17 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 		} else {
 			g.sshHost = alias
 			fmt.Fprintf(w, "inputs: batch %s: ssh %s answered with BatchMode and strict host keys; its home is listed before and after the scenarios\n", b.Step, alias)
+		}
+	}
+	if b.Keychain {
+		probe := g.keychain
+		if probe == nil {
+			probe = execKeychain
+		}
+		if err := probe(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Step, closure.PreflightFailure("os-keychain"), err))
+		} else {
+			fmt.Fprintf(w, "inputs: batch %s: the OS keychain stored, returned and deleted a probe item\n", b.Step)
 		}
 	}
 	return errs

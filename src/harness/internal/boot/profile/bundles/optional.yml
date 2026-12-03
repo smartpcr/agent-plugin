@@ -363,4 +363,18 @@
   reason: >-
     Preset child offering office_render, office_convert and office_recalculate
     over office.service, declared once a session loads an Office skill; a base
-    preset carries no model-facing row, so a layer adds it to a preset.
+    preset carries no model-facing row, so a layer adds it to a preset.# The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
+# endpoint the user names; it has no default destination (NG-M4-8), so no
+# shipped profile mounts it and a layer that configures an endpoint inserts it.
+- name: host.otlplog
+  owner: A18
+  reason: >-
+    OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
+    default, so only a layer the user adds inserts it.
+# Local feedback (DH-D-HUMAN-10, C141) records, withdraws and rates feedback in
+# the session log only (INV-14); its carrier controls join with their surface.
+- name: human.feedback
+  owner: A17
+  reason: >-
+    Local feedback service over the session fold registry; mounted by a carrier
+    layer that offers feedback controls, none of which uploads.

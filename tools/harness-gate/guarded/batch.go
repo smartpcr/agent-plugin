@@ -18,9 +18,14 @@ type Batch struct {
 	Story string
 	Stage string
 	// IDs are the scenarios the batch runs, in order; each must be indexed under
-	// Stage.
-	IDs   []string
-	Lanes []Lane
+	// Stage, or be Borrowed.
+	IDs []string
+	// Borrowed maps an ID the batch runs again to the stage that indexes it: the
+	// index lists each scenario once, and impl.md reruns a few in a later
+	// stage's batch (35.7 reruns DH-E-STORE-1 in its feedback form, M4-I-7).
+	// Lend checks each against the index.
+	Borrowed map[string]string
+	Lanes    []Lane
 	// Environment is the Environment cell of the batch's rows.
 	Environment string
 	// MacOS is set when impl.md names a macOS run of the batch: its macOS rows are
@@ -42,6 +47,14 @@ type Batch struct {
 	// the batch fails when the listings differ (cleanup left files). Empty: no
 	// remote account.
 	SSHHostInput string
+	// Keychain is set when the scenarios store credentials in the OS keychain:
+	// the preflight writes, reads and deletes a probe item first
+	// (service:os-keychain); a failure is "fail (preflight: os-keychain)".
+	Keychain bool
+	// SecretScan is set when the run handles real credentials: after the gates,
+	// whatever they found, the record is scanned for a known key or token value
+	// (M4-C-4, SP-11), and a hit fails it.
+	SecretScan bool
 }
 
 // ScratchListing is the remote command that lists the scratch account's home,
@@ -102,6 +115,19 @@ var Batches = map[string]Batch{
 		Environment: "shared scratch home",
 		MacOS:       true,
 	},
+	// Stage 6.6: the credential scenarios on scratch homes over the real OS
+	// keychain and a vendor test account, and DH-E-STORE-1 again in its feedback
+	// form (M4-I-7); the record is secret-scanned (e2e-scenarios.md batch 35.7).
+	"35.7": {
+		Step: "35.7", Story: M4Story, Stage: "DH-S-35",
+		IDs:         []string{"DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6", "DH-E-STORE-1"},
+		Borrowed:    map[string]string{"DH-E-STORE-1": "DH-S-16"},
+		Lanes:       []Lane{WSL, Windows},
+		Environment: "scratch homes, OS keychain and vendor test account",
+		MacOS:       true,
+		Keychain:    true,
+		SecretScan:  true,
+	},
 }
 
 // Known lists the batch steps, sorted, for usage text.
@@ -142,11 +168,11 @@ func (b Batch) RunsOn(lane Lane) bool { return slices.Contains(b.Lanes, lane) }
 
 // Select returns the batch's IDs, failing naming each one that stage's indexed
 // IDs (acceptance.Index.Required) do not list: a batch never runs a scenario
-// its stage does not own.
+// its stage does not own, except a Borrowed one, which Lend checks.
 func (b Batch) Select(indexed []string) ([]string, error) {
 	var missing []string
 	for _, id := range b.IDs {
-		if !slices.Contains(indexed, id) {
+		if _, borrowed := b.Borrowed[id]; !borrowed && !slices.Contains(indexed, id) {
 			missing = append(missing, id)
 		}
 	}
@@ -154,6 +180,34 @@ func (b Batch) Select(indexed []string) ([]string, error) {
 		return nil, fmt.Errorf("batch %s runs %s, which %s does not index", b.Step, strings.Join(missing, ", "), b.Stage)
 	}
 	return slices.Clone(b.IDs), nil
+}
+
+// Lend checks each Borrowed ID: the batch runs it, and stageIDs (a stage's
+// indexed IDs, acceptance.Index.Required) lists it under the stage it names.
+func (b Batch) Lend(stageIDs func(stage string) ([]string, error)) error {
+	ids := make([]string, 0, len(b.Borrowed))
+	for id := range b.Borrowed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var errs []string
+	for _, id := range ids {
+		owner := b.Borrowed[id]
+		if !slices.Contains(b.IDs, id) {
+			errs = append(errs, fmt.Sprintf("borrows %s, which it does not run", id))
+			continue
+		}
+		indexed, err := stageIDs(owner)
+		if err != nil {
+			errs = append(errs, err.Error())
+		} else if !slices.Contains(indexed, id) {
+			errs = append(errs, fmt.Sprintf("borrows %s from %s, which does not index it", id, owner))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("batch %s %s", b.Step, strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // ACLRoots splits the ACLInput value into its directories exactly as the

@@ -185,6 +185,44 @@ func TestBatchSSHAlias(t *testing.T) {
 	}
 }
 
+// Batch 35.7 runs DH-E-STORE-5, DH-E-HUMAN-3 and DH-E-LLM-6, indexed under
+// DH-S-35, and DH-E-STORE-1 again in its feedback form (M4-I-7), indexed once
+// under DH-S-16 and borrowed from it, on WSL and Windows with macOS rows, the
+// keychain probe and the secret scan. A borrowed ID its owner does not index,
+// or one the batch does not run, is refused.
+func TestBatchOfDHS35(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("35.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := b.Select(ids)
+	want := []string{"DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6", "DH-E-STORE-1"}
+	if err != nil || !slices.Equal(run, want) || !slices.Equal(b.Lanes, []Lane{WSL, Windows}) || !b.MacOS ||
+		!b.Keychain || !b.SecretScan || b.Stage != "DH-S-35" || b.Story != M4Story {
+		t.Errorf("batch 35.7 = %+v: run %v, %v; want %v of DH-S-35 on WSL and Windows", b, run, err, want)
+	}
+	if err := b.Lend(x.Required); err != nil {
+		t.Errorf("Lend: %v", err)
+	}
+	if _, err := b.Select(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "DH-E-HUMAN-3" })); err == nil || !strings.Contains(err.Error(), "DH-E-HUMAN-3") {
+		t.Errorf("Select without DH-E-HUMAN-3 indexed: %v", err)
+	}
+	wrong := b
+	wrong.Borrowed = map[string]string{"DH-E-STORE-1": "DH-S-35", "DH-E-FS-4": "DH-S-27"}
+	if err := wrong.Lend(x.Required); err == nil || !strings.Contains(err.Error(), "borrows DH-E-STORE-1 from DH-S-35, which does not index it") ||
+		!strings.Contains(err.Error(), "borrows DH-E-FS-4, which it does not run") {
+		t.Errorf("Lend of a wrong borrow: %v", err)
+	}
+}
+
 // Batch 30.8 runs DH-E-JOBS-2, indexed under DH-S-30, on the WSL lane alone.
 func TestBatchOfDHS30(t *testing.T) {
 	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
