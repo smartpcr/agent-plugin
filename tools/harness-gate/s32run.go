@@ -1,17 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
@@ -32,10 +38,10 @@ import (
 //     (PreflightWith, runPlan). A row that failed its preflight never runs and fails
 //     the run, so the stage stays open.
 //
-// After the record is written, whatever its exit, the secret scan
-// (acceptance.CheckSecrets) reads it and every --log: a known key, session token or
-// call token value, or a token-shaped string, fails the run naming file and line
-// (M4-C-4, SP-11).
+// After the gates, whatever they found, the secret scan (acceptance.CheckSecrets)
+// reads the record so far and every --log: a known key, session token or call token
+// value, or a token-shaped string, fails the run naming file and line (M4-C-4,
+// SP-11). Its verdict is in the record, before the exit line and the checksum.
 
 // s32Stage is the stage the acceptance runner runs.
 const s32Stage = "DH-S-32"
@@ -44,12 +50,12 @@ const s32Stage = "DH-S-32"
 type s32Deps struct {
 	lookup acceptance.EnvLookup
 	probe  acceptance.ServiceProbe
-	run    func(ctx context.Context, c *Config, w io.Writer, ids []string) error
+	run    func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error
 }
 
 // s32Host is the runner on this host: the tester's shell, the real service probes,
 // and the scenario tests of the ready rows.
-var s32Host = s32Deps{lookup: os.LookupEnv, probe: hostServiceProbe, run: runS32Scenarios}
+var s32Host = s32Deps{lookup: os.LookupEnv, probe: hostServiceProbe, run: s32Scenarios(signInProbe)}
 
 // s32SecretEnv are the variables whose values are the run's known secrets, by kind:
 // the owner key (D-3), the model keys and session tokens the signed-in routes
@@ -142,18 +148,22 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, s32Host, stdout, stderr)
 }
 
-// runS32 writes the evidence record of the run and then scans it and logs for
-// secrets, whatever the record's exit.
+// runS32 writes the evidence record of the run. After the gates, whatever they
+// found, the secret scan reads the record written so far and every log; its
+// verdict is written into the record before its exit line and checksum, and a hit
+// makes the record's exit 1.
 func (c *Config) runS32(ctx context.Context, evidence, commit string, record []string, lane string, route acceptance.Route, rows []acceptance.AcceptanceRow, logs []string, d s32Deps, stdout, stderr io.Writer) int {
 	gates := func(c *Config) []Gate { return c.S32Gates(lane, route, rows, d) }
-	code := c.RunEvidence(ctx, evidence, commit, record, gates, stdout, stderr)
 	paths := slices.Concat([]string{evidence}, logs)
-	if err := acceptance.CheckSecrets(paths, s32Secrets(d.lookup)); err != nil {
-		fmt.Fprintf(stdout, "harness-gate acceptance: secret scan FAILED: %v\n", err)
-		return max(code, 1)
+	scan := func(w io.Writer) error {
+		if err := acceptance.CheckSecrets(paths, s32Secrets(d.lookup)); err != nil {
+			fmt.Fprintf(w, "secrets: FAILED (M4-C-4, SP-11): %v\n", err)
+			return err
+		}
+		fmt.Fprintf(w, "secrets: passed: no key, session token or call token in %s\n", strings.Join(paths, ", "))
+		return nil
 	}
-	fmt.Fprintf(stdout, "harness-gate acceptance: secret scan passed: %s\n", strings.Join(paths, ", "))
-	return code
+	return c.runEvidence(ctx, evidence, commit, record, gates, scan, stdout, stderr)
 }
 
 // S32Gates are the entry, preflight and scenarios gates of a DH-S-32 run of rows.
@@ -199,7 +209,7 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 		{Name: "scenarios", Title: "the scenario tests of the rows that passed their preflight, under " + acceptance.RequireEnv, Run: func(ctx context.Context, w io.Writer) error {
 			fmt.Fprintf(w, "scenarios: %s=%s\n", acceptance.RequireEnv, strings.Join(ready, ","))
 			var errs []error
-			if err := d.run(ctx, c, w, ready); err != nil {
+			if err := d.run(ctx, c, w, route, ready); err != nil {
 				errs = append(errs, err)
 			}
 			for _, p := range failed {
@@ -214,22 +224,54 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 	}
 }
 
-// runS32Scenarios runs the scenario tests of ids: PreflightWith checks the index,
-// the authored tests, the built stages and the sign-ins, then runPlan runs them.
-func runS32Scenarios(ctx context.Context, c *Config, w io.Writer, ids []string) error {
-	x, scenarios, err := c.acceptance()
-	if err != nil {
-		return err
+// routeLeg is the forEachRoute leg (DSH_SCENARIO_ROUTES) of each --route: the run
+// selects that leg alone, and it decides the row.
+var routeLeg = map[acceptance.Route]string{
+	acceptance.RouteClaudeCode: requiredLeg,
+	acceptance.RouteCopilot:    recordedLeg,
+}
+
+// s32Scenarios runs the scenario tests of ids on route: PreflightWith checks the
+// index, the authored tests, the built stages and the sign-in of the route's
+// credential (each session row's index credential read on route,
+// Index.OnRoute), then runPlan runs them with the route's leg alone
+// (Config.RequiredLeg), so a copilot run never needs or runs a claude-code leg.
+func s32Scenarios(base acceptance.SignInProbe) func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
+	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
+		x, scenarios, err := c.acceptance()
+		if err != nil {
+			return err
+		}
+		env := map[string]string{acceptance.RequireEnv: strings.Join(ids, ",")}
+		plan, err := acceptance.PreflightWith(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base))
+		for _, s := range plan.SignIns {
+			fmt.Fprintf(w, "scenarios: %s\n", s)
+		}
+		if err != nil {
+			return fmt.Errorf("no scenario is started:\n%w", err)
+		}
+		rc := *c
+		rc.RequiredLeg = routeLeg[route]
+		fmt.Fprintf(w, "scenarios: route %s: %s=%s alone\n", route, routesEnv, rc.RequiredLeg)
+		return rc.runPlan(ctx, w, s32Stage, plan)
 	}
-	env := map[string]string{acceptance.RequireEnv: strings.Join(ids, ",")}
-	plan, err := acceptance.PreflightWith(ctx, env, x, scenarios, signInProbe)
-	for _, s := range plan.SignIns {
-		fmt.Fprintf(w, "scenarios: %s\n", s)
+}
+
+// s32SignIn is base, except for copilot-session on the copilot route: the Copilot
+// CLI has no status command (StatusProbe fails it closed), and only rows whose
+// service:model-route-copilot preflight passed (one tiny completion, the sign-in
+// in use) reach the scenarios, so that completion is its sign-in check.
+func s32SignIn(route acceptance.Route, base acceptance.SignInProbe) acceptance.SignInProbe {
+	return func(ctx context.Context, c acceptance.Credential) (acceptance.SignInStatus, error) {
+		if c == acceptance.CredentialCopilot && route == acceptance.RouteCopilot {
+			cmd := routeCompletion[acceptance.ServiceRouteCopilot]
+			return acceptance.SignInStatus{SignedIn: true, Command: cmd[0] + " " + cmd[1] + " <tiny prompt>", Detail: "the service:model-route-copilot preflight's one tiny completion passed"}, nil
+		}
+		if base == nil {
+			return acceptance.SignInStatus{}, fmt.Errorf("credential %s has no sign-in probe", c)
+		}
+		return base(ctx, c)
 	}
-	if err != nil {
-		return fmt.Errorf("no scenario is started:\n%w", err)
-	}
-	return c.runPlan(ctx, w, s32Stage, plan)
 }
 
 // tinyPrompt is the one tiny completion of a model-route preflight.
@@ -246,55 +288,180 @@ var routeCompletion = map[acceptance.Service][]string{
 // (src/harness/internal/testkit/browser runnerNames); DSH_BROWSER names it first.
 var chromeNames = []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"}
 
-// hostServiceProbe is serviceProbe on this host: the route completions run with the
-// credential variables removed, so they use the signed-in session (probeEnv).
-func hostServiceProbe(ctx context.Context, s acceptance.Service) error {
-	return serviceProbe(runtime.GOOS, os.ReadFile, os.Getenv, exec.LookPath, execRunner(probeEnv(os.Environ())))(ctx, s)
+// chromeMinMajor is the browser preflight's version floor, browser.MinMajor of
+// src/harness/internal/testkit/browser (TestS32ChromeFloorIsTheBrowserFloor binds
+// them): the internal package cannot be imported from this module, so the S32
+// chromium check repeats its version and headless-start checks.
+const chromeMinMajor = 150
+
+// chromeStartTimeout bounds the headless start, as browser.StartTimeout does.
+const chromeStartTimeout = 10 * time.Second
+
+// proxyTimeout bounds the logging proxy's answer to one CONNECT.
+const proxyTimeout = 5 * time.Second
+
+// chromeVersion finds a dotted version in --version output or a file name.
+var chromeVersion = regexp.MustCompile(`\b(\d+)(?:\.\d+){1,3}\b`)
+
+// s32Probe checks the services of DH-S-32 rows on a host: its system, files,
+// environment, PATH, commands and network. Nothing it prints holds a completion's
+// text, a page or a credential.
+type s32Probe struct {
+	goos     string
+	readFile func(string) ([]byte, error)
+	readDir  func(string) ([]os.DirEntry, error)
+	getenv   func(string) string
+	lookPath func(string) (string, error)
+	run      acceptance.CommandRunner
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// serviceProbe checks one service of a DH-S-32 row on a host: goos, its files, its
-// environment, PATH and a command runner. Nothing it prints holds a completion's text.
-func serviceProbe(goos string, readFile func(string) ([]byte, error), getenv func(string) string, lookPath func(string) (string, error), run acceptance.CommandRunner) acceptance.ServiceProbe {
-	return func(ctx context.Context, s acceptance.Service) error {
-		switch s {
-		case acceptance.ServiceLinuxWSL:
-			if goos != "linux" {
-				return fmt.Errorf("this host is %s, not Linux under WSL", goos)
-			}
-			v, _ := readFile("/proc/version")
-			if getenv("WSL_DISTRO_NAME") == "" && !strings.Contains(strings.ToLower(string(v)), "microsoft") {
-				return errors.New("this Linux host is not WSL (no WSL_DISTRO_NAME, /proc/version names no Microsoft kernel)")
-			}
-			return nil
-		case acceptance.ServiceWindowsHost:
-			if goos != "windows" {
-				return fmt.Errorf("this host is %s, not Windows", goos)
-			}
-			return nil
-		case acceptance.ServiceRouteClaude, acceptance.ServiceRouteCopilot:
-			cmd := routeCompletion[s]
-			out, code, err := run(ctx, cmd[0], cmd[1:]...)
-			switch {
-			case err != nil:
-				return fmt.Errorf("%s -p (one tiny completion): %v", cmd[0], err)
-			case code != 0:
-				return fmt.Errorf("%s -p (one tiny completion) exited %d", cmd[0], code)
-			case strings.TrimSpace(string(out)) == "":
-				return fmt.Errorf("%s -p (one tiny completion) returned no text", cmd[0])
-			}
-			return nil
-		case acceptance.ServiceChromium:
-			names := chromeNames
-			if v := strings.TrimSpace(getenv("DSH_BROWSER")); v != "" {
-				names = []string{v}
-			}
-			for _, n := range names {
-				if _, err := lookPath(n); err == nil {
-					return nil
-				}
-			}
-			return fmt.Errorf("no Chrome (E5): DSH_BROWSER is unset or not found, and none of %s is on PATH", strings.Join(names, ", "))
+// hostServiceProbe is s32Probe on this host: the route completions and the browser
+// run with the credential variables removed, so they use the signed-in session
+// (probeEnv).
+func hostServiceProbe(ctx context.Context, s acceptance.Service) error {
+	var d net.Dialer
+	return s32Probe{
+		goos: runtime.GOOS, readFile: os.ReadFile, readDir: os.ReadDir, getenv: os.Getenv,
+		lookPath: exec.LookPath, run: execRunner(probeEnv(os.Environ())), dial: d.DialContext,
+	}.check(ctx, s)
+}
+
+// check is the preflight of service s.
+func (h s32Probe) check(ctx context.Context, s acceptance.Service) error {
+	switch s {
+	case acceptance.ServiceLinuxWSL:
+		if h.goos != "linux" {
+			return fmt.Errorf("this host is %s, not Linux under WSL", h.goos)
 		}
-		return fmt.Errorf("no %s preflight runs on this host: the row is the owner's interactive check (e2e-scenarios.md Phase 8)", s)
+		v, _ := h.readFile("/proc/version")
+		if h.getenv("WSL_DISTRO_NAME") == "" && !strings.Contains(strings.ToLower(string(v)), "microsoft") {
+			return errors.New("this Linux host is not WSL (no WSL_DISTRO_NAME, /proc/version names no Microsoft kernel)")
+		}
+		return nil
+	case acceptance.ServiceWindowsHost:
+		if h.goos != "windows" {
+			return fmt.Errorf("this host is %s, not Windows", h.goos)
+		}
+		return nil
+	case acceptance.ServiceRouteClaude, acceptance.ServiceRouteCopilot:
+		cmd := routeCompletion[s]
+		out, code, err := h.run(ctx, cmd[0], cmd[1:]...)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%s -p (one tiny completion): %v", cmd[0], err)
+		case code != 0:
+			return fmt.Errorf("%s -p (one tiny completion) exited %d", cmd[0], code)
+		case strings.TrimSpace(string(out)) == "":
+			return fmt.Errorf("%s -p (one tiny completion) returned no text", cmd[0])
+		}
+		return nil
+	case acceptance.ServiceChromium:
+		return h.chromium(ctx)
+	case acceptance.ServiceLoggingProxy:
+		return h.loggingProxy(ctx)
 	}
+	return fmt.Errorf("no %s preflight is defined", s)
+}
+
+// chromium is the E5 browser preflight, as browser.Preflight does it: the binary
+// (DSH_BROWSER, else a Chrome on PATH), its major version at least chromeMinMajor,
+// and a headless start on a throwaway profile that loads about:blank within
+// chromeStartTimeout. Any executable that is not such a browser fails.
+func (h s32Probe) chromium(ctx context.Context) error {
+	names := chromeNames
+	if v := strings.TrimSpace(h.getenv("DSH_BROWSER")); v != "" {
+		names = []string{v}
+	}
+	path := ""
+	for _, n := range names {
+		if p, err := h.lookPath(n); err == nil {
+			path = p
+			break
+		}
+	}
+	if path == "" {
+		return fmt.Errorf("no Chrome (E5): DSH_BROWSER is unset or not found, and none of %s is on PATH", strings.Join(names, ", "))
+	}
+	version := ""
+	if out, code, err := h.run(ctx, path, "--version"); err == nil && code == 0 {
+		version = chromeVersion.FindString(string(out))
+	}
+	if version == "" && h.goos == "windows" {
+		// chrome.exe prints no --version; its version names a directory or manifest beside it.
+		entries, _ := h.readDir(filepath.Dir(path))
+		for _, e := range entries {
+			if v := chromeVersion.FindString(e.Name()); v != "" && strings.Count(v, ".") == 3 {
+				version = v
+			}
+		}
+	}
+	if version == "" {
+		return fmt.Errorf("%s: no browser version (--version printed none); it is not Chrome", path)
+	}
+	major, _ := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
+	if major < chromeMinMajor {
+		return fmt.Errorf("%s is version %s; the floor is major %d", path, version, chromeMinMajor)
+	}
+	profile, err := os.MkdirTemp("", "dsh-s32-chrome-")
+	if err != nil {
+		return fmt.Errorf("the headless start's profile: %w", err)
+	}
+	defer os.RemoveAll(profile)
+	sctx, cancel := context.WithTimeout(ctx, chromeStartTimeout)
+	defer cancel()
+	out, code, err := h.run(sctx, path, "--headless=new", "--no-first-run", "--disable-gpu", "--user-data-dir="+profile, "--dump-dom", "about:blank")
+	switch {
+	case sctx.Err() != nil:
+		return fmt.Errorf("%s (version %s) did not start headless within %s", path, version, chromeStartTimeout)
+	case err != nil:
+		return fmt.Errorf("%s (version %s) did not start headless: %v", path, version, err)
+	case code != 0:
+		return fmt.Errorf("%s (version %s) did not start headless: exit %d", path, version, code)
+	case !strings.Contains(strings.ToLower(string(out)), "<html"):
+		return fmt.Errorf("%s (version %s) started but loaded no page (--dump-dom about:blank printed no <html>)", path, version)
+	}
+	return nil
+}
+
+// loggingProxy is the UTIL-4 preflight of the logging proxy named by
+// DSH_TLS_PROXY_URL (e2e-scenarios.md Phase 8, pre-test bootstrap step 4): the URL
+// is an http or https proxy URL, the proxy answers one CONNECT with an HTTP status
+// line within proxyTimeout, and DSH_EXTRA_CA_CERTS, when set, holds a certificate.
+func (h s32Probe) loggingProxy(ctx context.Context) error {
+	raw := strings.TrimSpace(h.getenv("DSH_TLS_PROXY_URL"))
+	if raw == "" {
+		return errors.New("DSH_TLS_PROXY_URL is unset: no logging proxy is named")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return errors.New("DSH_TLS_PROXY_URL is not an http(s)://host[:port] proxy URL")
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	addr := net.JoinHostPort(u.Hostname(), port)
+	if ca := strings.TrimSpace(h.getenv("DSH_EXTRA_CA_CERTS")); ca != "" {
+		data, err := h.readFile(ca)
+		if err != nil || !strings.Contains(string(data), "-----BEGIN CERTIFICATE-----") {
+			return fmt.Errorf("DSH_EXTRA_CA_CERTS %s holds no PEM certificate", ca)
+		}
+	}
+	dctx, cancel := context.WithTimeout(ctx, proxyTimeout)
+	defer cancel()
+	conn, err := h.dial(dctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("the logging proxy %s does not accept a connection: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(proxyTimeout))
+	if _, err := io.WriteString(conn, "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"); err != nil {
+		return fmt.Errorf("the logging proxy %s: %v", addr, err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if !strings.HasPrefix(line, "HTTP/1.") {
+		return fmt.Errorf("the logging proxy %s answered no HTTP status line to CONNECT (%v)", addr, err)
+	}
+	return nil
 }

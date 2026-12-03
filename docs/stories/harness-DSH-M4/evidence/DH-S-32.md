@@ -35,18 +35,31 @@ row `fail (preflight: <service>)`, never a skip.
 | --- | --- | --- |
 | `service:linux-wsl` | every `wsl` row | the WSL lane host |
 | `service:model-route-claude-code` or `service:model-route-copilot` | `claude-session` / `copilot-session` rows | one tiny completion on the selected route |
-| `service:chromium` | 32.6 (`DH-E-UICONV-5`), 32.10 (`DH-E-SUBAGENT-3`) | E5 Chrome for Testing |
+| `service:chromium` | 32.6 (`DH-E-UICONV-5`), 32.10 (`DH-E-SUBAGENT-3`) | E5 Chrome for Testing: major >= 150 and one headless start |
+| `service:logging-proxy` | `DH-E-UTIL-4` | the logging proxy named by `DSH_TLS_PROXY_URL` answers `CONNECT` |
 | `service:owner-runtime-key` | `DH-E-LLM-2`, `DH-E-LLM-4`, `DH-E-CONTEXT-4`, `DH-E-UTIL-4` | D-3: `DSH_OWNER_RUNTIME_KEY` read only from the tester's shell; absent fails |
 
 The probes are `hostServiceProbe` in `tools/harness-gate/s32run.go`: linux-wsl is Linux with
 `WSL_DISTRO_NAME` set or `/proc/version` naming microsoft; the route is one `claude -p` / `copilot -p`
-completion that must exit 0 with output; chromium is a Chrome for Testing binary on `PATH` (or
-`DSH_BROWSER`). A failed row does not run, and the run exits non-zero with the stage open.
+completion that must exit 0 with output; chromium is the `DSH_BROWSER` or `PATH` binary whose
+`--version` (or, on Windows, the version directory beside it) has major >= 150 (`browser.MinMajor`,
+bound by `TestS32ChromeFloorIsTheBrowserFloor`) and that prints a page from `--headless=new
+--dump-dom about:blank` within 10 s; logging-proxy is `DSH_TLS_PROXY_URL` (http/https with a host),
+`DSH_EXTRA_CA_CERTS` holding a PEM certificate when set, and an HTTP status line answering one
+`CONNECT` within 5 s (errors name host:port only). A failed row does not run, and the run exits
+non-zero with the stage open.
 
 `harness-gate acceptance` runs the secret scan (`acceptance.CheckSecrets`) on every run, passed or
 failed, over the evidence record and each `--log`. The known values are the set ones of
 `DSH_OWNER_RUNTIME_KEY`, the API-key, session-token and call-token variables (`s32SecretEnv`), plus
 key-shaped strings; a hit fails the run naming the file, line and kind, never the value (M4-C-4, SP-11).
+The verdict (`secrets: passed` or `secrets: FAILED`) is written into the record before its exit line
+and sha256, so a leak leaves a checksummed record with a non-zero exit.
+
+`--route` selects the credential and the leg: on `copilot` the index's session rows need
+`copilot-session` (backed by the route's tiny completion) and only the `copilot-cli` leg runs
+(`DSH_SCENARIO_ROUTES=copilot-cli`); on `claude-code` they need `claude-session` and only the
+`claude-code` leg runs (`Config.RequiredLeg`; S17 is unchanged).
 
 ## Runner and workflow
 
@@ -70,6 +83,8 @@ interactively (e2e-scenarios.md, D-3).
 - `go test ./acceptance/ ./closure/` in `tools/harness-gate` (`GOWORK=off`): ok.
 - `go test -run 'TestM4|Entry' .` in `tools/harness-gate`: ok.
 - `go test -run 'TestS32|TestS17|Workflow|ModelKey|Keyless' .` in `tools/harness-gate`: ok.
+- `go test -run 'TestS32' .` (route, proxy, chrome, secret-in-record tests): ok.
+- `go test -run 'TestS18|Workflow|Lint' .`: ok.
 - `go vet` (default tags and `-tags=replay,scenario,bench`) on `. ./acceptance/ ./closure/`: exit 0.
 
 ### Open items

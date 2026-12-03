@@ -345,7 +345,8 @@ jobs:
           path: artifacts/harness/
           if-no-files-found: warn
 
-  s18-rehearsal:    # Stage 8.2 (impl.md 18.1): DH-E-TOOLCHAIN-2 runs first in S18, once per OS, and
+  s18-rehearsal:
+    # Stage 8.2 (impl.md 18.1): DH-E-TOOLCHAIN-2 runs first in S18, once per OS, and
     # its verified binaries (the directory with rehearsal.sha256) go to every s18
     # variant without the rehearsal, which runs on them (variant-run --rehearsal).
     # Matrix entries of one job cannot wait on each other, so this is its own job.

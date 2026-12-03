@@ -70,6 +70,23 @@ func (r Route) Credential() Credential {
 	return CredentialClaude
 }
 
+// OnRoute is a copy of x whose signed-in entries (claude-session or
+// copilot-session) read route's credential: the index records one session
+// credential per row, and a DH-S-32 run on --route copilot checks and records
+// copilot-session for it. x is not changed.
+func (x *Index) OnRoute(route Route) *Index {
+	out := &Index{BuiltThrough: x.BuiltThrough, Stages: slices.Clone(x.Stages)}
+	for i, s := range out.Stages {
+		out.Stages[i].Scenarios = slices.Clone(s.Scenarios)
+		for j, e := range out.Stages[i].Scenarios {
+			if e.Credential == CredentialClaude || e.Credential == CredentialCopilot {
+				out.Stages[i].Scenarios[j].Credential = route.Credential()
+			}
+		}
+	}
+	return out
+}
+
 // ParseRoute returns the route value names.
 func ParseRoute(value string) (Route, error) {
 	switch r := Route(value); r {

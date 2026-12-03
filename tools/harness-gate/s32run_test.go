@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +32,7 @@ type s32Fake struct {
 	out    string
 	probed []acceptance.Service
 	ran    [][]string
+	routes []acceptance.Route
 }
 
 func (f *s32Fake) deps() s32Deps {
@@ -36,8 +42,9 @@ func (f *s32Fake) deps() s32Deps {
 			f.probed = append(f.probed, s)
 			return nil
 		},
-		run: func(_ context.Context, _ *Config, w io.Writer, ids []string) error {
+		run: func(_ context.Context, _ *Config, w io.Writer, route acceptance.Route, ids []string) error {
 			f.ran = append(f.ran, ids)
+			f.routes = append(f.routes, route)
 			_, err := io.WriteString(w, f.out)
 			return err
 		},
@@ -121,41 +128,128 @@ func TestS32RunnerEntryRefusesBeforeAnyScenario(t *testing.T) {
 	}
 }
 
-// The secret scan runs on the written record whatever its exit: a run whose output
-// holds the owner key fails naming the record and line, never the value; a clean
-// run passes.
+// recordSum checks a record's sha256 line covers everything before it.
+func recordSum(t *testing.T, rec string) {
+	t.Helper()
+	i := strings.LastIndex(rec, "sha256: ")
+	if i < 0 {
+		t.Fatalf("record has no sha256 line:\n%s", rec)
+	}
+	sum := sha256.Sum256([]byte(rec[:i]))
+	if got := strings.TrimSpace(rec[i+len("sha256: "):]); got != hex.EncodeToString(sum[:]) {
+		t.Errorf("record sha256 %s does not cover its content", got)
+	}
+}
+
+// The secret scan runs after the gates whatever they found, and its verdict is in
+// the saved record before its exit line and checksum: a leaked value in the output,
+// in a failed run or in a --log alone makes the record's exit 1, naming the file,
+// line and kind, never the value; a clean run's record passes.
 func TestS32RunnerSecretScanFailsALeakedKey(t *testing.T) {
 	const key = "owner-key-0123456789"
+	const token = "session-tok-9876543210"
 	for _, tc := range []struct {
-		name, out string
-		want      int
+		name, out, log string
+		ids            []string
+		env            map[string]string
+		want           int
+		names          string
 	}{
-		{"leaked", "model said " + key + "\n", 1},
-		{"clean", "scenarios: DH-E-UICONV-5 passed\n", 0},
+		{name: "leaked output", out: "model said " + key + "\n", ids: []string{"DH-E-UICONV-5"}, env: map[string]string{acceptance.OwnerKeyEnv: key}, want: 1, names: "s32.txt:"},
+		{name: "failed run", out: "reply " + token + "\n", ids: []string{"DH-E-VIEW-3", "DH-E-LLM-4"}, env: map[string]string{"GH_TOKEN": token}, want: 1, names: "s32.txt:"},
+		{name: "leaked log", out: "scenarios: passed\n", log: "proxy saw " + key + "\n", ids: []string{"DH-E-UICONV-5"}, env: map[string]string{acceptance.OwnerKeyEnv: key}, want: 1, names: "proxy.log:1"},
+		{name: "clean", out: "scenarios: DH-E-UICONV-5 passed\n", log: "proxy: 3 requests\n", ids: []string{"DH-E-UICONV-5"}, env: map[string]string{acceptance.OwnerKeyEnv: key}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &s32Fake{env: map[string]string{acceptance.OwnerKeyEnv: key}, out: tc.out}
+			f := &s32Fake{env: tc.env, out: tc.out}
 			c := &Config{Root: s32Fixture("closed"), Go: "go", Environ: os.Environ()}
-			rec := filepath.Join(t.TempDir(), "s32.txt")
+			dir := t.TempDir()
+			rec := filepath.Join(dir, "s32.txt")
+			var logs []string
+			if tc.log != "" {
+				logs = []string{filepath.Join(dir, "proxy.log")}
+				writeFile(t, logs[0], tc.log)
+			}
 			var stdout bytes.Buffer
 			code := c.runS32(context.Background(), rec, "abc1234", []string{"acceptance"}, "wsl", acceptance.RouteClaudeCode,
-				s32Select(t, "wsl", "DH-E-UICONV-5"), nil, f.deps(), &stdout, io.Discard)
+				s32Select(t, "wsl", tc.ids...), logs, f.deps(), &stdout, io.Discard)
 			if code != tc.want {
 				t.Fatalf("exit %d, want %d:\n%s", code, tc.want, stdout.String())
 			}
-			s := stdout.String()
-			line := s[max(strings.Index(s, "harness-gate acceptance: secret scan"), 0):]
-			if tc.want == 1 && (!strings.Contains(line, "s32.txt:") || !strings.Contains(line, "owner-runtime-key") || strings.Contains(line, key)) {
-				t.Errorf("scan line %q, want the record, line and kind, never the value", line)
+			data, err := os.ReadFile(rec)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if tc.want == 0 && !strings.Contains(line, "secret scan passed") {
-				t.Errorf("scan line %q, want passed", line)
+			saved := string(data)
+			recordSum(t, saved)
+			if !strings.Contains(saved, fmt.Sprintf("\nexit: %d\n", tc.want)) {
+				t.Errorf("saved record lacks exit: %d:\n%s", tc.want, saved)
+			}
+			_, line, _ := strings.Cut(saved, "\nsecrets: ")
+			line, _, _ = strings.Cut(line, "--- end of output ---")
+			if tc.want == 0 {
+				if !strings.HasPrefix(line, "passed") {
+					t.Errorf("saved record's scan %q, want passed", line)
+				}
+				return
+			}
+			if !strings.HasPrefix(line, "FAILED") || !strings.Contains(line, tc.names) || strings.Contains(line, key) || strings.Contains(line, token) {
+				t.Errorf("saved record's scan %q, want FAILED naming %s and the kind, never the value", line, tc.names)
 			}
 		})
 	}
 }
 
-// The host probes: WSL from the kernel, the route's one tiny completion, and Chrome.
+// A copilot run checks and records copilot-session (backed by the route's tiny
+// completion, the Copilot CLI having no status command) and runs the copilot-cli
+// leg alone; a claude-code run checks claude-session and runs only its leg.
+func TestS32ScenariosRunTheSelectedRoute(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test on a scratch module")
+	}
+	index := "built-through: DH-S-32\nstages:\n  DH-S-32:\n    - id: DH-E-VIEW-3\n      authored: DH-S-24\n      credential: claude-session\n"
+	claudeFails := "\n\tforEachRoute(t, func(t *testing.T, id string) {\n\t\tif id == \"claude-code\" {\n\t\t\tt.Error(\"claude signed out\")\n\t\t}\n\t})\n"
+	c := scenarioRoot(t, index, map[string]string{
+		"view_scenario_test.go": scenarioSrc("DH-E-VIEW-3", "TestView", claudeFails),
+		"routes_test.go":        routesSrc,
+	})
+	p := &countingProbe{signedIn: true}
+	var out bytes.Buffer
+	if err := s32Scenarios(p.probe)(context.Background(), c, &out, acceptance.RouteCopilot, []string{"DH-E-VIEW-3"}); err != nil {
+		t.Fatalf("copilot run failed: %v\n%s", err, out.String())
+	}
+	o := out.String()
+	for _, want := range []string{"sign-in copilot-session via", "DSH_SCENARIO_ROUTES=copilot-cli go test", "--- PASS: TestView/copilot-cli "} {
+		if !strings.Contains(o, want) {
+			t.Errorf("copilot run lacks %q:\n%s", want, o)
+		}
+	}
+	if strings.Contains(o, "TestView/claude-code") || strings.Contains(o, "DSH_SCENARIO_ROUTES=claude-code") || len(p.asked) != 0 {
+		t.Errorf("copilot run asked %q or ran a claude-code leg:\n%s", p.asked, o)
+	}
+	out.Reset()
+	if err := s32Scenarios(p.probe)(context.Background(), c, &out, acceptance.RouteClaudeCode, []string{"DH-E-VIEW-3"}); err == nil {
+		t.Fatalf("claude-code run passed; its failing claude-code leg must decide:\n%s", out.String())
+	}
+	o = out.String()
+	if !slices.Equal(p.asked, []acceptance.Credential{acceptance.CredentialClaude}) || !strings.Contains(o, "DSH_SCENARIO_ROUTES=claude-code go test") || strings.Contains(o, "copilot-cli") {
+		t.Errorf("claude-code run asked %q; want claude-session and its leg alone:\n%s", p.asked, o)
+	}
+}
+
+// chromeMinMajor is the browser preflight's own floor.
+func TestS32ChromeFloorIsTheBrowserFloor(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "src", "harness", "internal", "testkit", "browser", "preflight.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("const MinMajor = %d\n", chromeMinMajor); !strings.Contains(strings.ReplaceAll(string(src), "\r\n", "\n"), want) {
+		t.Errorf("browser/preflight.go lacks %q: the S32 chromium floor drifted", want)
+	}
+}
+
+// The host probes: WSL from the kernel, the route's one tiny completion, Chrome
+// (version floor and headless start) and the logging proxy.
 func TestS32ServiceProbe(t *testing.T) {
 	ctx := context.Background()
 	var asked []string
@@ -171,37 +265,133 @@ func TestS32ServiceProbe(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(n string) string { return m[n] } }
 	path := func(have ...string) func(string) (string, error) {
 		return func(n string) (string, error) {
-			if slices.Contains(have, n) {
-				return "/bin/" + n, nil
+			if slices.Contains(have, n) || strings.Contains(n, "/") {
+				if strings.Contains(n, "missing") {
+					return "", errors.New("not found")
+				}
+				return "/bin/" + filepath.Base(n), nil
 			}
 			return "", errors.New("not found")
 		}
 	}
 	none := env(nil)
+	// chrome answers --version with version and the headless load with page/exit.
+	chrome := func(version, page string, exit int) acceptance.CommandRunner {
+		return func(_ context.Context, name string, args ...string) ([]byte, int, error) {
+			if slices.Contains(args, "--version") {
+				return []byte(version), 0, nil
+			}
+			if !slices.Contains(args, "--dump-dom") || !slices.Contains(args, "--headless=new") {
+				return nil, 0, fmt.Errorf("unexpected %q", args)
+			}
+			return []byte(page), exit, nil
+		}
+	}
+	winDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(winDir, "151.0.7000.12"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const page = "<html><head></head><body></body></html>\n"
+	browserEnv := env(map[string]string{"DSH_BROWSER": "/opt/cft/chrome"})
+	p := func(goos string, readFile func(string) ([]byte, error), getenv func(string) string, lookPath func(string) (string, error), r acceptance.CommandRunner) s32Probe {
+		return s32Probe{goos: goos, readFile: readFile, readDir: os.ReadDir, getenv: getenv, lookPath: lookPath, run: r}
+	}
 	for _, tc := range []struct {
 		name string
-		p    acceptance.ServiceProbe
+		p    s32Probe
 		s    acceptance.Service
 		ok   bool
 	}{
-		{"wsl kernel", serviceProbe("linux", read("Linux 5.15-microsoft-standard-WSL2"), none, path(), nil), acceptance.ServiceLinuxWSL, true},
-		{"plain linux", serviceProbe("linux", read("Linux 6.1"), none, path(), nil), acceptance.ServiceLinuxWSL, false},
-		{"windows is not wsl", serviceProbe("windows", read(""), none, path(), nil), acceptance.ServiceLinuxWSL, false},
-		{"claude completes", serviceProbe("linux", nil, none, path(), run(0, "ok\n")), acceptance.ServiceRouteClaude, true},
-		{"copilot exits 1", serviceProbe("linux", nil, none, path(), run(1, "")), acceptance.ServiceRouteCopilot, false},
-		{"empty completion", serviceProbe("linux", nil, none, path(), run(0, " \n")), acceptance.ServiceRouteClaude, false},
-		{"chrome on path", serviceProbe("linux", nil, none, path("chromium"), nil), acceptance.ServiceChromium, true},
-		{"DSH_BROWSER missing", serviceProbe("linux", nil, env(map[string]string{"DSH_BROWSER": "/x/chrome"}), path("chromium"), nil), acceptance.ServiceChromium, false},
-		{"no chrome", serviceProbe("linux", nil, none, path(), nil), acceptance.ServiceChromium, false},
-		{"logging proxy fails closed", serviceProbe("windows", nil, none, path(), nil), acceptance.ServiceLoggingProxy, false},
+		{"wsl kernel", p("linux", read("Linux 5.15-microsoft-standard-WSL2"), none, path(), nil), acceptance.ServiceLinuxWSL, true},
+		{"plain linux", p("linux", read("Linux 6.1"), none, path(), nil), acceptance.ServiceLinuxWSL, false},
+		{"windows is not wsl", p("windows", read(""), none, path(), nil), acceptance.ServiceLinuxWSL, false},
+		{"claude completes", p("linux", nil, none, path(), run(0, "ok\n")), acceptance.ServiceRouteClaude, true},
+		{"copilot exits 1", p("linux", nil, none, path(), run(1, "")), acceptance.ServiceRouteCopilot, false},
+		{"empty completion", p("linux", nil, none, path(), run(0, " \n")), acceptance.ServiceRouteClaude, false},
+		{"chrome starts headless", p("linux", nil, none, path("chromium"), chrome("Chromium 150.0.7000.1", page, 0)), acceptance.ServiceChromium, true},
+		{"DSH_BROWSER chrome for testing", p("linux", nil, browserEnv, path(), chrome("Google Chrome for Testing 158.0.8127.37", page, 0)), acceptance.ServiceChromium, true},
+		{"DSH_BROWSER not found", p("linux", nil, env(map[string]string{"DSH_BROWSER": "/x/missing"}), path("chromium"), chrome("Chromium 150.0.1.1", page, 0)), acceptance.ServiceChromium, false},
+		{"DSH_BROWSER not a browser", p("linux", nil, browserEnv, path(), chrome("", "", 0)), acceptance.ServiceChromium, false},
+		{"chrome too old", p("linux", nil, browserEnv, path(), chrome("Chromium 120.0.6099.1", page, 0)), acceptance.ServiceChromium, false},
+		{"chrome fails to start", p("linux", nil, browserEnv, path(), chrome("Chromium 150.0.7000.1", "", 1)), acceptance.ServiceChromium, false},
+		{"chrome loads no page", p("linux", nil, browserEnv, path(), chrome("Chromium 150.0.7000.1", "", 0)), acceptance.ServiceChromium, false},
+		{"windows chrome version beside", p("windows", nil, env(map[string]string{"DSH_BROWSER": filepath.ToSlash(winDir) + "/chrome.exe"}), func(n string) (string, error) { return filepath.Join(winDir, "chrome.exe"), nil }, chrome("", page, 0)), acceptance.ServiceChromium, true},
+		{"no chrome", p("linux", nil, none, path(), nil), acceptance.ServiceChromium, false},
 	} {
-		if err := tc.p(ctx, tc.s); (err == nil) != tc.ok {
+		if err := tc.p.check(ctx, tc.s); (err == nil) != tc.ok {
 			t.Errorf("%s: err %v, want ok=%v", tc.name, err, tc.ok)
 		}
 	}
-	serviceProbe("linux", nil, none, path(), run(0, "ok"))(ctx, acceptance.ServiceRouteCopilot)
+	p("linux", nil, none, path(), run(0, "ok")).check(ctx, acceptance.ServiceRouteCopilot)
 	if !slices.Equal(asked, []string{"copilot", "-p", tinyPrompt}) {
 		t.Errorf("copilot completion ran %q", asked)
+	}
+}
+
+// proxyListener serves one answer to every connection until the test ends.
+func proxyListener(t *testing.T, answer string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				line, _ := bufio.NewReader(conn).ReadString('\n')
+				if strings.HasPrefix(line, "CONNECT ") {
+					io.WriteString(conn, answer)
+				}
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+// The UTIL-4 logging-proxy preflight: the proxy DSH_TLS_PROXY_URL names must answer
+// a CONNECT; unset, malformed, closed, silent or with a CA file holding no
+// certificate it fails, and its error never holds the URL's credentials.
+func TestS32LoggingProxyPreflight(t *testing.T) {
+	up := proxyListener(t, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+	silent := proxyListener(t, "")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := l.Addr().String()
+	l.Close()
+	dir := t.TempDir()
+	pem := filepath.Join(dir, "ca.pem")
+	writeFile(t, pem, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+	notPEM := filepath.Join(dir, "ca.txt")
+	writeFile(t, notPEM, "not a certificate\n")
+	var d net.Dialer
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		ok   bool
+	}{
+		{"proxy answers", map[string]string{"DSH_TLS_PROXY_URL": "http://" + up, "DSH_EXTRA_CA_CERTS": pem}, true},
+		{"unset", nil, false},
+		{"not a proxy URL", map[string]string{"DSH_TLS_PROXY_URL": "ftp://" + up}, false},
+		{"closed port", map[string]string{"DSH_TLS_PROXY_URL": "http://user:s3cret@" + closed}, false},
+		{"silent listener", map[string]string{"DSH_TLS_PROXY_URL": "http://" + silent}, false},
+		{"CA file holds no certificate", map[string]string{"DSH_TLS_PROXY_URL": "http://" + up, "DSH_EXTRA_CA_CERTS": notPEM}, false},
+	} {
+		h := s32Probe{goos: "windows", readFile: os.ReadFile, getenv: func(n string) string { return tc.env[n] }, dial: d.DialContext}
+		err := h.check(context.Background(), acceptance.ServiceLoggingProxy)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err %v, want ok=%v", tc.name, err, tc.ok)
+		}
+		if err != nil && strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: error %q holds the proxy URL's password", tc.name, err)
+		}
 	}
 }
 
