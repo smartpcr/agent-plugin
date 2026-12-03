@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	officetools "github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -52,8 +53,8 @@ const ViewsName = "session.views"
 // Ensure then finds it. The delegation ledger fold is registered here for the
 // same reason; subagent.manager's Ensure finds it. So is the teamBoard fold, so
 // team.board's Ensure finds it when the board is mounted again, so is
-// compaction.state for compact.basic, and so is workflow.runs for
-// workflow.engine. session.core is not given the registry as its Folder
+// compaction.state for compact.basic, workflow.runs for workflow.engine,
+// and office.active for the office.tools preset child. session.core is not given the registry as its Folder
 // yet, so a read rebuilds the fold from the log and no checkpoint is stored.
 var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.None) error {
 	reg := views.New()
@@ -73,6 +74,9 @@ var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.N
 		return err
 	}
 	if _, err := views.Ensure(reg, workflow.RunsView()); err != nil {
+		return err
+	}
+	if _, err := views.Ensure(reg, officetools.ActiveFold()); err != nil {
 		return err
 	}
 	_, err := views.Key.Provide(ctx, reg)

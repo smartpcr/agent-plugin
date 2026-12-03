@@ -54,6 +54,9 @@ llm.openai-responses        A04   builtin.KeyedConfig       -                   
 llm.replay                  A04   replay.Config             -                                                     -     all
 llm.runtime                 A04   -                         llm.runtime                                           -     all
 mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                    -     all
+office.libreoffice          A16   soffice.Config            office.engine                                         -     all
+office.service              A16   core.Config               office.service                                        -     all
+office.tools                A16   tools.Config              -                                                     -     all
 permission.presets          A17   permission.Config         permission.presets                                    -     all
 plugin.entry                A21   plugin.Entry              -                                                     -     all
 plugin.host                 A21   -                         plugin                                                -     all
