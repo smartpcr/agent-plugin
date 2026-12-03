@@ -11,10 +11,20 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
+
+// cleanups is the live tree watchdog's overdue cleanups (DH-D-BOOT-8), which
+// config.Status lists; nil without a tree.
+func (s *State) cleanups() func() []watchdog.Report {
+	if h, ok := s.Host.(interface{ Overdue() []watchdog.Report }); ok {
+		return h.Overdue
+	}
+	return nil
+}
 
 // startReload starts the validated reload of the layers (DH-D-BOOT-7) once the app
 // is ready, when the profile reloads: a config.Service over the same stack, built
@@ -43,6 +53,7 @@ func (s *State) startReload(ctx context.Context) {
 		Required:  def.Required,
 		Read:      layerReader(s.Options.Request.ReadFile),
 		Baseline:  s.layerFiles,
+		Cleanups:  s.cleanups(),
 	}
 	if s.catalog != nil {
 		opts.Catalog = s.catalog

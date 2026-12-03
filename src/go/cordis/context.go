@@ -41,7 +41,7 @@ func New(options ...TreeOption) *Context {
 	for _, option := range options {
 		option(&settings)
 	}
-	t := &tree{strict: settings.strict}
+	t := &tree{strict: settings.strict, observeCleanup: settings.observeCleanup}
 	root := &Context{
 		t:         t,
 		isolate:   newChainMap[*IsolateKey](nil),
