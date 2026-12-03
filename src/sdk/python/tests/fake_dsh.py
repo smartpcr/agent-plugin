@@ -7,7 +7,7 @@ completion, "ask" sends approval/request first, "askcancel" withdraws it with
 $/cancel and reports whether an answer still came, "flood" sends 12 approval
 requests at once, "bogus" sends an unknown host request, "env" answers with
 DSH_TEST_KEY, "events:<n>" emits n events, "exit" completes and exits at once,
-"/<name>" is a command run. Runs of one session run one at a time, like the
+"/<name>" is a command run, "question" sends question/ask first. Runs of one session run one at a time, like the
 host's inbox; seqs are per session and kept for session/history. FAKE_EMPTY_INFO
 leaves serverInfo.version empty; "--version" prints FAKE_BUILD and exits.
 """
@@ -78,6 +78,10 @@ def finish(sid, run, text, first, last):
     answer = "echo:" + text
     if text == "ask":
         answer = json.dumps(ask("approval/request", approval(sid)))
+    elif text == "question":
+        answer = json.dumps(ask("question/ask", {"interactionId": "i2", "sessionId": sid, "rootSessionId": sid,
+                                                 "questions": [{"id": "q1", "text": "which?", "options": [
+                                                     {"id": "a", "label": "A"}, {"id": "b", "label": "B"}]}]}))
     elif text == "askcancel":
         answer = ask("approval/request", approval(sid), withdraw_after=0.3)
     elif text == "flood":

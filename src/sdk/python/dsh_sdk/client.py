@@ -33,6 +33,7 @@ QuestionHandler = Callable[[wire.QuestionRequest, threading.Event], wire.Questio
 
 
 ORPHAN_LIMIT = 64
+FINISH_DISCARDED = "discarded"
 VERSION_PROBE_TIMEOUT = 10.0
 
 
@@ -64,15 +65,47 @@ class _Run:
 
 
 class _SessionBuf:
-    """Events of one session not yet claimed by a completed run. A run takes the
-    events in its seq range; when the buffer passes its bound, collection stops
-    and only the run whose range holds the overflow seq fails."""
+    """The events of one session kept while a run of it waits, bounded.
+
+    Run ranges are not disjoint: a turn completes every message it claimed with
+    the same range, and a queued message discarded mid-turn completes with a
+    range inside the open turn. So a completion copies its range and never drops
+    events; only a turn's end (any reason but discarded) marks the events up to
+    its last seq as finished, and they are dropped when the next, later event
+    arrives -- after every completion of that turn. Seqs that did not fit are
+    kept as lost intervals [start, end]; a run fails with SlowConsumerError only
+    when its own range meets one."""
 
     def __init__(self) -> None:
         self.events: list[wire.Event] = []
-        self.overflow_seq: Optional[int] = None
+        self.lost: list[list[Optional[int]]] = []
+        self.finished_through: Optional[int] = None
         self.waiters = 0
-        self.collectors = 0
+
+    def add(self, ev: wire.Event, limit: int) -> None:
+        if self.finished_through is not None and ev.seq > self.finished_through:
+            done, self.finished_through = self.finished_through, None
+            self.events = [e for e in self.events if e.seq > done]
+            for iv in self.lost:
+                if iv[1] is None and iv[0] <= done:
+                    iv[1] = done
+            self.lost = [iv for iv in self.lost if iv[1] is None or iv[1] > done]
+        open_lost = bool(self.lost) and self.lost[-1][1] is None
+        if len(self.events) >= limit:
+            if not open_lost:
+                self.lost.append([ev.seq, None])
+            return
+        if open_lost:
+            self.lost[-1][1] = ev.seq - 1
+        self.events.append(ev)
+
+    def take(self, note: wire.RunCompletedNotification) -> tuple[tuple[wire.Event, ...], bool]:
+        first, last = note.first_seq, note.last_seq
+        events = tuple(e for e in self.events if first <= e.seq <= last)
+        lost = any(iv[0] <= last and (iv[1] is None or iv[1] >= first) for iv in self.lost)
+        if note.finish_reason != FINISH_DISCARDED:
+            self.finished_through = max(self.finished_through or 0, last)
+        return events, lost
 
 
 def check_build(reported: Optional[str], rt: Optional[Runtime]) -> None:
@@ -216,18 +249,14 @@ class Harness:
 
     def _frame(self, method: str, params: Any) -> None:
         """Run bookkeeping on the reader thread: cheap, bounded, never user code.
-        Events are kept per session only while a run of that session waits; a
-        completion takes the events in its seq range and drops the older ones."""
+        Events are kept per session only while a run of that session waits (see
+        _SessionBuf for what a completion takes and when events are dropped)."""
         if method == "session.event":
             note = wire.SessionEventNotification.from_wire(params)
             with self._runs_lock:
                 buf = self._bufs.get(note.session_id)
-                if buf is None or buf.collectors == 0 or buf.overflow_seq is not None:
-                    return
-                if len(buf.events) >= self._run_event_limit:
-                    buf.overflow_seq, buf.events = note.event.seq, []
-                else:
-                    buf.events.append(note.event)
+                if buf is not None:
+                    buf.add(note.event, self._run_event_limit)
         elif method == "session.run.completed":
             note = wire.RunCompletedNotification.from_wire(params)
             rid = note.run.message_id if note.run.kind == "prompt" else note.run.command_id
@@ -238,12 +267,8 @@ class Harness:
                 buf = self._bufs.get(note.session_id)
                 if buf is None:
                     return
-                events = tuple(e for e in buf.events if note.first_seq <= e.seq <= note.last_seq)
-                over = buf.overflow_seq
-                outcome: _Outcome = (note, events, over is not None and note.first_seq <= over <= note.last_seq)
-                buf.events = [e for e in buf.events if e.seq > note.last_seq]
-                if over is not None and over <= note.last_seq:
-                    buf.overflow_seq = None
+                events, lost = buf.take(note)
+                outcome: _Outcome = (note, events, lost)
                 run = self._runs.pop(key, None)
                 if run is None:
                     # The completion beat the session/query answer that names it.
@@ -315,7 +340,6 @@ class Session:
         with h._runs_lock:
             buf = h._bufs.setdefault(self.id, _SessionBuf())
             buf.waiters += 1
-            buf.collectors += collect_events
         key = None
         try:
             content = [wire.ContentBlock(type="text", text=text)]
@@ -343,7 +367,6 @@ class Session:
                 if key is not None:
                     h._runs.pop(key, None)
                 buf.waiters -= 1
-                buf.collectors -= collect_events
                 if buf.waiters == 0 and h._bufs.get(self.id) is buf:
                     del h._bufs[self.id]
         note, events, overflowed = outcome

@@ -36,8 +36,9 @@ DH-S-1 release rehearsal path.
 | A tampered wheel (RECORD, binary, manifest) is refused | `pywheel.TestVerifyRefusesTamperedWheels` | pass |
 | Python wire decoding and required-null round trip | `pysuite.TestPythonWireSuite` | pass |
 | Client lifecycle, routing, handlers, robustness (malformed frames, stalled stdin, no implicit `$/cancel`, handler bound, per-run event bound, completion then exit, exact versions) | `pysuite.TestPythonClientSuite` | pass |
-| DH-T-PYSDK-4: a handler calls the client; `close()` and peer loss set the cancellation event; capability flags equal the registered handlers | `pysuite.TestPythonClientSuite` (`HandlerTest`) | pass |
+| DH-T-PYSDK-4: approval and question handlers run off the reader thread and call the client (`history()`); a question without a handler is answered method-not-found; `close()` and peer loss set the cancellation event; capability flags equal the registered handlers (none, approvals only, questions only, both) | `pysuite.TestPythonClientSuite` (`HandlerTest`) | pass |
 | DH-T-PYSDK-5: runs go through `session/query`; a command run completes with its `commandId`; in one session a long run's overflow fails it alone while the queued short run succeeds; `history(after_seq)` returns what the failed run missed | `pysuite.TestPythonClientSuite` (`SameSessionRunTest`) | pass |
+| DH-T-PYSDK-5, host completion orders (`sdkserver/runs.go`): a queued message discarded mid-turn (`[4,4]` inside `[1,5]`) and the active run both get their full events; messages claimed by one turn share its range; an overflow fails only the runs whose range meets the lost seqs | `pysuite.TestPythonClientSuite` (`RunBufferOrderTest`) | pass |
 | A bundled host whose handshake names no build is checked through `dsh --version` in `start()`; a mismatch stops it | `pysuite.TestPythonClientSuite` (`BuildVersionTest`) | pass |
 | The installed-wheel test's cache follows its inputs: `testdata/pysdk-sources.sha256` (kept current by `pysuite.TestPackageFingerprintIsCurrent`) and every Go and embedded file of `./cmd/dsh` | `pywheel.TestWheelInstallsAndRunsOnLanePython`; demonstrated by a Python-only edit: the `src/sdk` run failed on the stale fingerprint, and after the rewrite the `src/harness` install test reran (37 s, not `(cached)`) | pass |
 | Console shim and `verify_runtime` intact vs. corrupted | `pysuite.TestPythonLauncherSuite` | pass |
@@ -79,6 +80,12 @@ release lists, recorded here when the workflow runs (Open items).
 - Run `dsh-acceptance-wheel` once the branch is merged (a dispatch-only workflow can run only from
   the default branch) and record the draft release's wheel names and SHA-256 above.
 - Green Windows and WSL gate lanes (`tools/harness-gate/lanes/win.ps1`, `wsl.sh`) on the final
-  product commit of this stage, with the tested commit recorded here (M4-DOD-2).
+  product commit of this stage, with the tested commit recorded here (M4-DOD-2). **Blocked by the
+  base branch:** on the branch tip after merging `origin/main` at `e89c9634`, `harness-gate` (the lanes'
+  gate) stops at gate 1/14: `gofmt` lists `src/harness/internal/world/fs/changes/component.go` (#442)
+  and `src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go`
+  (#453), and `harness-gate trace-tests` fails on `src/harness/internal/world/terminal/fence_test.go:27`
+  (#416). All three files are byte-equal to `origin/main` and outside this stage. The lanes run once
+  main is green again.
 - Step 37.1 (DH-T-SDK-18..20), owned by Stage 6.8.
 - Set DH-S-37 `built` only when the rows above are recorded.

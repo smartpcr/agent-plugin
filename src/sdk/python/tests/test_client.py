@@ -13,7 +13,7 @@ from dsh_sdk import (Harness, HarnessError, ProtocolError, RpcError, RuntimeNotF
                      TransportClosedError, VersionMismatchError, wire)
 from dsh_sdk import runtime as rt
 from dsh_sdk import transport as tp
-from dsh_sdk.client import RunResult, Session, check_build
+from dsh_sdk.client import RunResult, Session, _Run, _SessionBuf, check_build
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_dsh.py"))]
 
@@ -374,10 +374,77 @@ class SameSessionRunTest(unittest.TestCase):
         self.assertTrue(prompt.message_id)
 
 
+class RunBufferOrderTest(unittest.TestCase):
+    """Completion orders of the real host (sdkserver/runs.go), fed straight to
+    the reader's bookkeeping: no child process."""
+
+    def setUp(self):
+        self.h = harness(run_event_limit=6)
+        self.buf = self.h._bufs.setdefault("s", _SessionBuf())
+
+    def wait_for(self, kind, rid):
+        run = _Run(True)
+        self.buf.waiters += 1
+        self.h._runs[("s", kind, rid)] = run
+        return run.future
+
+    def event(self, seq):
+        self.h._frame("session.event", {"sessionId": "s", "rootSessionId": "s", "event": {
+            "seq": seq, "time": "t", "type": "message", "version": 1, "ignorable": False, "data": None}})
+
+    def done(self, mid, first, last, reason="stop"):
+        self.h._frame("session.run.completed", {"sessionId": "s", "rootSessionId": "s", "run": {"kind": "prompt", "messageId": mid},
+                                                "finishReason": reason, "finalResponse": "", "firstSeq": first, "lastSeq": last})
+
+    def seqs(self, fut):
+        note, events, lost = fut.result(0)
+        return [e.seq for e in events], lost
+
+    def test_discarded_queued_run_inside_the_active_turn(self):
+        active, queued = self.wait_for("prompt", "m1"), self.wait_for("prompt", "m2")
+        for seq in range(1, 5):
+            self.event(seq)
+        self.done("m2", 4, 4, "discarded")
+        self.event(5)
+        self.done("m1", 1, 5)
+        self.assertEqual(self.seqs(queued), ([4], False))
+        self.assertEqual(self.seqs(active), ([1, 2, 3, 4, 5], False))
+
+    def test_messages_claimed_by_one_turn_share_its_events(self):
+        a, b, nxt = self.wait_for("prompt", "m1"), self.wait_for("prompt", "m2"), self.wait_for("prompt", "m3")
+        for seq in range(1, 4):
+            self.event(seq)
+        self.done("m1", 1, 3)
+        self.done("m2", 1, 3)
+        for seq in range(4, 6):
+            self.event(seq)
+        self.done("m3", 4, 5)
+        self.assertEqual(self.seqs(a), ([1, 2, 3], False))
+        self.assertEqual(self.seqs(b), ([1, 2, 3], False))
+        self.assertEqual(self.seqs(nxt), ([4, 5], False))
+        self.assertEqual([e.seq for e in self.buf.events], [4, 5])  # the first turn's events were dropped
+
+    def test_overflow_fails_only_runs_whose_range_meets_it(self):
+        long, discarded, short = self.wait_for("prompt", "m1"), self.wait_for("prompt", "m2"), self.wait_for("prompt", "m3")
+        self.event(1)
+        self.done("m2", 1, 1, "discarded")
+        for seq in range(2, 11):
+            self.event(seq)
+        self.done("m1", 1, 10)
+        for seq in range(11, 13):
+            self.event(seq)
+        self.done("m3", 11, 12)
+        self.assertEqual(self.seqs(discarded), ([1], False))
+        self.assertTrue(self.seqs(long)[1])
+        self.assertEqual(self.seqs(short), ([11, 12], False))
+
+
 class HandlerTest(unittest.TestCase):
     def test_capabilities_follow_registered_handlers(self):
         approve = lambda req, cancelled: wire.ApprovalResult(outcome="allowed-once")  # noqa: E731
-        for kw, want in (({}, (False, False)), ({"on_approval": approve}, (True, False))):
+        answer = lambda req, cancelled: wire.QuestionResult(dismissed=True)  # noqa: E731
+        for kw, want in (({}, (False, False)), ({"on_approval": approve}, (True, False)),
+                         ({"on_question": answer}, (False, True)), ({"on_approval": approve, "on_question": answer}, (True, True))):
             with harness(**kw) as h:
                 caps = h._transport.request("test/caps", {}, timeout=5)
             self.assertEqual((caps["approvals"], caps["questions"]), want)
@@ -396,6 +463,30 @@ class HandlerTest(unittest.TestCase):
             s.run("events:2", timeout=10)
             self.assertEqual(json.loads(s.run("ask", timeout=10).final_response), {"outcome": "allowed-once"})
         self.assertEqual(seen["last_seq"], 3)  # two events, then the asking run's own
+
+    def test_question_handler_runs_off_reader_thread_and_calls_the_client(self):
+        seen, holder = {}, {}
+
+        def answer(req, cancelled):
+            seen["thread"] = threading.current_thread().name
+            seen["options"] = [o.id for o in req.questions[0].options]
+            seen["last_seq"] = Session(holder["h"], req.session_id, ".").history().last_seq
+            return wire.QuestionResult(answers=[wire.Answer(id=req.questions[0].id, selected=["b"])])
+
+        with harness(on_question=answer) as h:
+            holder["h"] = h
+            s = h.session()
+            s.run("events:2", timeout=10)
+            reply = json.loads(s.run("question", timeout=10).final_response)
+        self.assertEqual(reply, {"answers": [{"id": "q1", "selected": ["b"]}]})
+        self.assertEqual(seen["options"], ["a", "b"])
+        self.assertEqual(seen["last_seq"], 3)
+        self.assertTrue(seen["thread"].startswith("dsh-handler"))
+
+    def test_question_without_handler_is_method_not_found(self):
+        with harness() as h:
+            reply = json.loads(h.run("question", timeout=10).final_response)
+        self.assertEqual(reply["data"]["code"], "jsonrpc/method-not-found")
 
     def check_cancelled_on(self, stop):
         entered, result = threading.Event(), {}
