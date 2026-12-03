@@ -411,3 +411,31 @@ func TestInboxImagesAreNotShared(t *testing.T) {
 		t.Fatalf("claim = %+v %v %v, want images %v", got, ok, err, want)
 	}
 }
+
+// DH-D-CLI-7: Seal refuses while input waits, and once sealed every admission,
+// a direct SendWith or Hand included, is agent/closing and appends nothing.
+func TestSealRefusesEveryAdmissionAfterIt(t *testing.T) {
+	_, h := inboxSession(t, memstore.New(), "s-seal")
+	t.Cleanup(func() { h.Close(bg) })
+	in := must(agent.OpenInbox(bg, h))
+	must(in.Send(bg, agent.ListNextTurn, userText("w", "waiting")))
+	if in.Seal() {
+		t.Fatal("sealed with input waiting")
+	}
+	if err := in.Withdraw(bg, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if !in.Seal() {
+		t.Fatal("an empty inbox did not seal")
+	}
+	n := h.Len()
+	if _, err := in.SendWith(bg, agent.ListNextTurn, userText("late", "late")); !errors.Is(err, agent.ErrClosing) {
+		t.Errorf("SendWith after the seal = %v", err)
+	}
+	if _, err := in.Hand(bg, userText("hand", "answer"), ""); !errors.Is(err, agent.ErrClosing) {
+		t.Errorf("Hand after the seal = %v", err)
+	}
+	if h.Len() != n {
+		t.Error("a refused admission appended")
+	}
+}

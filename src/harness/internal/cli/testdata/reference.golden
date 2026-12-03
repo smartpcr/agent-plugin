@@ -22,6 +22,8 @@ Commands:
   ssh         Install and inspect the remote helper of the ssh world
   tool        Call a tool from a script through the tool endpoint
   plugin      Manage a profile's entries and local plugins
+  session     List, show, export, import and delete the sessions of the home
+  store       Check and rebuild the session store of the home
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
   crash       Print the path of the newest crash report
@@ -56,14 +58,20 @@ Usage: dsh help [options] [command...]
 
 Show the help of a command or a profile
 
+With --all, prints the published command surface instead: every command with
+its usage, options, arguments and admin class (--json for the machine form).
+
 Arguments:
   command  A command path or a profile name
 
 Options:
+      --all   Print every command of the published surface
+      --json  Print the result as one JSON value
   -h, --help  Show this help
 
 Examples:
   dsh help catalog commands
+  dsh help --all --json
 ```
 
 ## dsh version
@@ -688,6 +696,196 @@ Examples:
   dsh plugin purge --profile headless hello
 ```
 
+## dsh session
+
+```text
+Usage: dsh session [options] <command>...
+
+List, show, export, import and delete the sessions of the home
+
+Commands:
+  list    List the sessions stored in the home
+  show    Print the summary of one session
+  export  Write a session to a portable export file
+  import  Store a session from an export file
+  delete  Delete a session, its events and its spill files
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh session list
+
+```text
+Usage: dsh session list [options]
+
+List the sessions stored in the home
+
+Prints one row per session, most recent first: its id, its number of events,
+when it was created and the process that last held its lease. Reads the store
+without changing it, with or without a host on the home.
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh session list
+  dsh --home ./h session list --json
+```
+
+## dsh session show
+
+```text
+Usage: dsh session show [options] <id>
+
+Print the summary of one session
+
+Prints the session's header, its number of events and the process that last
+held its lease. Reads the store without changing it.
+
+Arguments:
+  id  The session's id, as dsh session list prints it
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh session show 01J9Z3K7Q8
+```
+
+## dsh session export
+
+```text
+Usage: dsh session export [options] <id>
+
+Write a session to a portable export file
+
+Writes the session's events, from one read snapshot, in the export format that
+dsh session import reads; a file name ending in .gz is compressed. The file is
+written whole or not at all. Reads the store without changing it, so a session
+a host is turning exports up to its last durable event.
+
+Arguments:
+  id  The session's id, as dsh session list prints it
+
+Options:
+      --out <value>  The file to write, or - for standard output (default -)
+      --json         Print the result as one JSON value
+  -h, --help         Show this help
+
+Examples:
+  dsh session export 01J9Z3K7Q8 --out s.dshx.gz
+  dsh session export 01J9Z3K7Q8 > s.dshx
+```
+
+## dsh session import
+
+```text
+Usage: dsh session import [options] <file>
+
+Store a session from an export file
+
+Reads and validates the whole file first, then stores the session, unheld, in
+one transaction: a refused file writes nothing. An id the home already holds is
+refused with session/exists unless --id names another.
+
+Arguments:
+  file  An export file, or - for standard input
+
+Options:
+      --id <value>  Import the session under this id
+      --json        Print the result as one JSON value
+  -h, --help        Show this help
+
+Examples:
+  dsh session import s.dshx.gz
+  dsh session import --id copy-1 s.dshx
+```
+
+## dsh session delete
+
+```text
+Usage: dsh session delete [options] <id>
+
+Delete a session, its events and its spill files
+
+Removes the session and every subagent session it created. A running host on
+the home that holds the session idle is asked to let it go first; a session a
+host is running a turn in, or another process holds, is refused with
+session/owned (status 6) and left as it was.
+
+Arguments:
+  id  The session's id, as dsh session list prints it
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh session delete 01J9Z3K7Q8
+```
+
+## dsh store
+
+```text
+Usage: dsh store [options] <command>...
+
+Check and rebuild the session store of the home
+
+Commands:
+  check    Check the integrity of the session store
+  rebuild  Discard and refold the derived data of the store
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh store check
+
+```text
+Usage: dsh store check [options]
+
+Check the integrity of the session store
+
+Runs SQLite's integrity check and the store's own checks in one snapshot and
+writes nothing: a deletion a dead process left half done is reported, not
+finished. Damage is printed on standard error and exits 1.
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh store check
+  dsh --home ./h store check --json
+```
+
+## dsh store rebuild
+
+```text
+Usage: dsh store rebuild [options]
+
+Discard and refold the derived data of the store
+
+Replays each session's events from the start and replaces its derived data (the
+core checkpoint and the search documents) with what the replay gives, for the
+whole home or one session. Events are never changed. A session a host appended
+to during its replay is left as it was and named. With --verify it compares and
+changes nothing; a difference is printed on standard error and exits 1.
+
+Options:
+      --session <value>  Rebuild only this session
+      --verify           Compare with the stored rows and change nothing
+      --json             Print the result as one JSON value
+  -h, --help             Show this help
+
+Examples:
+  dsh store rebuild
+  dsh store rebuild --session 01J9Z3K7Q8 --verify
+```
+
 ## dsh config
 
 ```text
@@ -823,4 +1021,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `ssh`, `ssh-helper`, `status`, `tool`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `version`.

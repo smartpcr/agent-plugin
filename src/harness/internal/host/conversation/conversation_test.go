@@ -669,3 +669,120 @@ func TestCreatedAgentAsksTheBrowser(t *testing.T) {
 		t.Fatalf("ask = %+v by %+v, %v; want allowed once through ui", ans, by, err)
 	}
 }
+
+// DH-D-CLI-7: Release lets go of an idle session the host holds.
+func TestReleaseLetsGoOfAnIdleSession(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), replies(t, 1)...)
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	r.settle(ctx, id, 1)
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("Release = %v, %v; want released", ok, err)
+	}
+	if _, live := r.reg.Get(id); live {
+		t.Error("the released session's agent is still live")
+	}
+}
+
+// DH-D-CLI-7: input queued after Release's idle check, before admission stops,
+// is kept: Release refuses with ErrRunning, the host keeps the session and the
+// input's turn runs exactly once.
+func TestReleaseKeepsInputQueuedBeforeTheSeal(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), replies(t, 2)...)
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	r.settle(ctx, id, 1)
+	conversation.SetReleaseHook(t, func(stage string, a agent.Agent) {
+		if stage != "checked" {
+			return
+		}
+		if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: "r2", Source: agent.SourceUser, By: "owner", Text: "again"}); err != nil {
+			t.Errorf("the racing send: %v", err)
+		}
+	})
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if ok || !errors.Is(err, conversation.ErrRunning) {
+		t.Fatalf("Release = %v, %v; want ErrRunning", ok, err)
+	}
+	r.settle(ctx, id, 2)
+	if n := userMessages(r.events(ctx, id)); n != 2 {
+		t.Errorf("the session holds %d user messages, want 2", n)
+	}
+	if n := len(r.tr.Requests()); n != 2 {
+		t.Errorf("the model saw %d requests, want 2", n)
+	}
+}
+
+// DH-D-CLI-7: once Release has stopped admission, a send is refused with
+// agent/closing, so nothing is accepted and then discarded by the disposal;
+// a prompt racing the release resumes the session after it and runs once.
+func TestReleaseRefusesInputAfterTheSealAndPromptResumes(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), replies(t, 2)...)
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	r.settle(ctx, id, 1)
+	var prompted sync.WaitGroup
+	var rec conversation.Receipt
+	var perr error
+	conversation.SetReleaseHook(t, func(stage string, a agent.Agent) {
+		if stage != "sealed" {
+			return
+		}
+		if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: "late", Source: agent.SourceUser, Text: "late"}); !errors.Is(err, agent.ErrClosing) {
+			t.Errorf("a send after the seal = %v, want agent/closing", err)
+		}
+		// A producer writing the inbox directly (a late question answer, a job
+		// notice) is refused at the same boundary.
+		in, _ := agent.InboxOf(a)
+		if _, err := in.SendWith(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "notice", Source: "job", Text: "done"}); !errors.Is(err, agent.ErrClosing) {
+			t.Errorf("a direct inbox send after the seal = %v, want agent/closing", err)
+		}
+		prompted.Go(func() {
+			rec, perr = r.cmds.Prompt(ctx, conversation.PromptRequest{Session: id, RequestID: "r2", Text: "again", By: "owner"})
+		})
+	})
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if !ok || err != nil {
+		t.Fatalf("Release = %v, %v; want released", ok, err)
+	}
+	prompted.Wait()
+	if perr != nil || rec.Duplicate {
+		t.Fatalf("the racing prompt = %+v, %v; want admitted", rec, perr)
+	}
+	r.settle(ctx, id, 2)
+	evs := r.events(ctx, id)
+	if n := userMessages(evs); n != 2 {
+		t.Errorf("the session holds %d user messages, want 2", n)
+	}
+	for _, ev := range evs {
+		if ev.Type() != agent.SplicedType.Name() {
+			continue
+		}
+		if s := must(agent.SplicedType.As(ev)); s.Outcome != nil && s.Outcome.Kind == agent.OutcomeDiscarded {
+			t.Errorf("input was discarded at seq %d", ev.Seq())
+		}
+	}
+}
+
+// DH-D-CLI-7: a session running a turn is not released; the turn runs on.
+func TestReleaseRefusesARunningTurn(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), model.Turn{Events: []model.Event{model.Text("thinking")}, Hang: true})
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	if err := r.tr.WaitRequests(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if ok || !errors.Is(err, conversation.ErrRunning) {
+		t.Fatalf("Release = %v, %v; want ErrRunning", ok, err)
+	}
+	a, live := r.reg.Get(id)
+	if !live || a.Status() != agent.StatusRunning {
+		t.Errorf("the running session was let go (live %v)", live)
+	}
+}

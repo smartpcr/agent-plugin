@@ -91,6 +91,15 @@ var codes = map[herr.Reason]int{
 
 	"llm/unknown-route": Config,
 
+	"session/owned":          Busy,
+	"session/not-found":      Invalid,
+	"session/exists":         Busy,
+	"session/seq-conflict":   Busy,
+	"store/damaged":          Failed,
+	"store/busy":             Busy,
+	"store/invalid-export":   Invalid,
+	"store/export-too-large": Limit,
+
 	"boot/required":         Config,
 	"boot/host-preparation": Fatal,
 	"boot/panic":            Fatal,
@@ -127,6 +136,7 @@ var codes = map[herr.Reason]int{
 	"launch/read":           Failed,
 	"launch/config":         Config,
 	"launch/taken":          Busy,
+	"launch/session-busy":   Busy,
 	"launch/io":             Failed,
 	"launch/no-channel":     Unavailable,
 	"launch/no-stop":        Unavailable,

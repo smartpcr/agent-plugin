@@ -50,8 +50,11 @@ func newTree() *tree {
 	return &tree{commands: []*command{
 		{
 			spec: cmdline.Spec{Name: "dsh help", Summary: "Show the help of a command or a profile",
+				Description: "With --all, prints the published command surface instead: every command with\n" +
+					"its usage, options, arguments and admin class (--json for the machine form).",
+				Options:  []cmdline.Option{{Name: "all", Kind: cmdline.Bool, Help: "Print every command of the published surface"}, jsonOption()},
 				Args:     cmdline.Args{Name: "command", Help: "A command path or a profile name", Max: -1},
-				Examples: []cmdline.Example{{Command: "dsh help catalog commands"}}},
+				Examples: []cmdline.Example{{Command: "dsh help catalog commands"}, {Command: "dsh help --all --json"}}},
 			run: runHelp,
 		},
 		{
@@ -139,6 +142,8 @@ func newTree() *tree {
 		sshCommand(),
 		toolCommand(),
 		pluginCommand(),
+		sessionCommand(),
+		storeCommand(),
 		{
 			spec: cmdline.Spec{Name: "dsh config", Summary: "Preview and check the composed configuration"},
 			children: []*command{
@@ -251,11 +256,19 @@ func childSection(title string, cs []*command) cmdline.Section {
 	return s
 }
 
+// helpSpec is the spec the command's help and its published usage show: a
+// group's takes the required command path of its children.
+func (c *command) helpSpec() cmdline.Spec {
+	spec := c.spec
+	if len(c.children) > 0 {
+		spec.Args = cmdline.Args{Name: "command", Min: 1, Max: -1}
+	}
+	return spec
+}
+
 func (c *command) help(w io.Writer) error {
 	if len(c.children) > 0 {
-		spec := c.spec
-		spec.Args = cmdline.Args{Name: "command", Min: 1, Max: -1}
-		return cmdline.Help(w, spec, childSection("Commands", c.children))
+		return cmdline.Help(w, c.helpSpec(), childSection("Commands", c.children))
 	}
 	return cmdline.Help(w, c.spec)
 }
@@ -375,6 +388,12 @@ func (st *state) runCommand(words []string) error {
 }
 
 func runHelp(st *state, v *cmdline.Values) error {
+	if v.Bool("all") {
+		return runHelpAll(st, v)
+	}
+	if v.Bool("json") {
+		return cmdline.Usagef("dsh help", "--json needs --all")
+	}
 	path := v.Args()
 	if len(path) == 0 {
 		return st.printHelp(st.launcherHelp)

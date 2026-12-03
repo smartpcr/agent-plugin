@@ -50,6 +50,9 @@ const (
 type ExportOptions struct {
 	// Gzip compresses the file.
 	Gzip bool
+	// Written, when set, receives the number of events the export holds: the
+	// count of its own read snapshot, which its trailer records too.
+	Written *int64
 }
 
 // ImportOptions are Import's options.
@@ -110,6 +113,7 @@ func (s *Store) Export(ctx context.Context, w io.Writer, id string, o ExportOpti
 	}
 	bw := bufio.NewWriter(out)
 	sum := sha256.New()
+	var written int64
 	err := s.read(ctx, func(tx *sql.Tx) error {
 		r, err := liveByID(ctx, tx, id)
 		if err != nil {
@@ -146,6 +150,7 @@ func (s *Store) Export(ctx context.Context, w io.Writer, id string, o ExportOpti
 		if n != int64(r.sum.NextSeq) {
 			return store.Errorf(CodeCorrupt, "session %q: %d events below next seq %d", id, n, r.sum.NextSeq)
 		}
+		written = n
 		return writeLine(bw, nil, exportTrailer{End: exportEnd{Events: n, SHA256: hex.EncodeToString(sum.Sum(nil))}})
 	})
 	if err != nil {
@@ -158,6 +163,9 @@ func (s *Store) Export(ctx context.Context, w io.Writer, id string, o ExportOpti
 		if err := gz.Close(); err != nil {
 			return ioErr("export", err)
 		}
+	}
+	if o.Written != nil {
+		*o.Written = written
 	}
 	return nil
 }

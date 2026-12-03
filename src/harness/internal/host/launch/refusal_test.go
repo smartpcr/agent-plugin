@@ -139,6 +139,39 @@ func TestMethodsRefuse(t *testing.T) {
 	}
 }
 
+// session.release lets go of an idle session through Options.Release, carries
+// the host's refusal of a mid-turn one back as launch/session-busy, refuses a
+// call naming no session, and on a host holding none releases nothing.
+func TestSessionRelease(t *testing.T) {
+	var asked []string
+	h := start(t, temphome.New(t).Run(), launch.Options{Release: func(_ context.Context, id string) (bool, error) {
+		asked = append(asked, id)
+		if id == "busy" {
+			return false, herr.New(launch.ReasonSessionBusy, "running a turn")
+		}
+		return id == "idle", nil
+	}})
+	sock := h.Paths().Socket
+	for _, c := range []struct{ params, result, err string }{
+		{`{"session":"idle"}`, `{"released":true}`, ""},
+		{`{"session":"other"}`, `{"released":false}`, ""},
+		{`{"session":"busy"}`, "", string(launch.ReasonSessionBusy)},
+		{`{}`, "", "invalid"},
+	} {
+		reply := call(t, sock, launch.MethodRelease, c.params)
+		if c.err == "" && string(reply["result"]) != c.result || c.err != "" && !strings.Contains(string(reply["error"]), c.err) {
+			t.Errorf("session.release %s = %v, want result %s error %q", c.params, reply, c.result, c.err)
+		}
+	}
+	if !slices.Equal(asked, []string{"idle", "other", "busy"}) {
+		t.Errorf("Release asked for %q", asked)
+	}
+	none := start(t, temphome.New(t).Run(), launch.Options{})
+	if reply := call(t, none.Paths().Socket, launch.MethodRelease, `{"session":"idle"}`); string(reply["result"]) != `{"released":false}` {
+		t.Errorf("session.release on a host holding none = %v", reply)
+	}
+}
+
 // The launcher argv is the platform's own launcher with the URL as its one
 // argument; elsewhere it is xdg-open from PATH, and without one there is no argv.
 func TestBrowserArgv(t *testing.T) {
