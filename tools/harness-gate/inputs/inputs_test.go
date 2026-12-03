@@ -383,8 +383,8 @@ func TestGuardedDHS35CarriesEveryFeedbackFormInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(want, "DSH_SCENARIO_STORE1_FEEDBACK") || len(want) != 7 {
-		t.Fatalf("guarded.Inputs derived %q; want the six STORE1 templates and FEEDBACK", want)
+	if !slices.Contains(want, "DSH_SCENARIO_STORE1_FEEDBACK") || !slices.Contains(want, "DSH_SCENARIO_STORE1_LOG") || len(want) != 8 {
+		t.Fatalf("guarded.Inputs derived %q; want the six STORE1 templates, FEEDBACK and LOG", want)
 	}
 	for _, n := range want {
 		if count[n] != 1 {

@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	// The feedback event types, so storeLog decodes the log the filer wrote.
-	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -18,7 +16,15 @@ var (
 	feedbackOutcomeLine = regexp.MustCompile(`(?m)^outcome=(applied|pending)\s*$`)
 	feedbackRequestLine = regexp.MustCompile(`(?m)^request=(req_\S+)\s*$`)
 	feedbackItemLine    = regexp.MustCompile(`(?m)^item=(remark-\S+)\s*$`)
+	feedbackLogHead     = regexp.MustCompile(`(?m)^records=(\d+)\s*\r?\nepoch=(\d+)\s*\r?\nholder_pid=(\d+)\s*$`)
+	feedbackLogLine     = regexp.MustCompile(`(?m)^feedback=(\S+) (.*?)\s*$`)
 )
+
+// feedbackLog is the log as DSH_SCENARIO_STORE1_LOG prints it.
+type feedbackLog struct {
+	records, epoch, holder int
+	events                 [][2]string // type and payload of each feedback event
+}
 
 // TestTwoProcessesFileFeedbackAcrossATakeover is DH-E-STORE-1 in its feedback
 // form (M4-I-7, impl.md U-K1-5): a third real process files feedback through
@@ -42,7 +48,10 @@ var (
 // BEGIN, KILL) and DSH_SCENARIO_STORE1_FEEDBACK, a command line over {home},
 // {session} and {text} that records remark {text} on {session} through
 // human.feedback from a process of its own and prints outcome=, request= and
-// item=.
+// item=, and DSH_SCENARIO_STORE1_LOG, a command line over {home} and {session}
+// that reads the log from the home's database, refuses a seq gap or duplicate,
+// and prints records=, epoch=, holder_pid= and feedback=<type> <payload> for
+// each feedback event.
 //
 // It is a form of DH-E-STORE-1, not its scenario test: only a batch that names
 // it (guarded.Batch.Forms) runs it.
@@ -57,6 +66,7 @@ func TestTwoProcessesFileFeedbackAcrossATakeover(t *testing.T) {
 	beginT := need(t, "DSH_SCENARIO_STORE1_BEGIN", "command making {proc} start a long turn on {session}")
 	killT := need(t, "DSH_SCENARIO_STORE1_KILL", "command killing {proc} without a clean stop")
 	feedbackT := need(t, "DSH_SCENARIO_STORE1_FEEDBACK", "command recording remark {text} on {session} through human.feedback")
+	logT := need(t, "DSH_SCENARIO_STORE1_LOG", "command printing the feedback events, lease epoch and holder of {session}")
 	var id string
 	with := func(proc string) map[string]string {
 		return map[string]string{"home": root, "proc": proc, "session": id}
@@ -80,12 +90,26 @@ func TestTwoProcessesFileFeedbackAcrossATakeover(t *testing.T) {
 		t.Logf("evidence: %q filed %s under %s as %s", text, o[1], rq[1], it[1])
 		return it[1]
 	}
+	readLog := func() feedbackLog {
+		out, err := storeStep(t, "read the log", expand(logT, with("")))
+		h := feedbackLogHead.FindStringSubmatch(out)
+		if err != nil || h == nil {
+			t.Fatalf("reading the log of %s: %v\n%s", id, err, out)
+		}
+		var l feedbackLog
+		l.records, _ = strconv.Atoi(h[1])
+		l.epoch, _ = strconv.Atoi(h[2])
+		l.holder, _ = strconv.Atoi(h[3])
+		for _, m := range feedbackLogLine.FindAllStringSubmatch(out, -1) {
+			l.events = append(l.events, [2]string{m[1], m[2]})
+		}
+		return l
+	}
 	// count is how often the log holds text as feedback/record of item.
 	count := func(text, item string) int {
-		recs, _ := storeLog(t, root, id)
 		n := 0
-		for _, r := range recs {
-			if r.Type == "feedback/record" && strings.Contains(string(r.Payload), text) && strings.Contains(string(r.Payload), item) {
+		for _, e := range readLog().events {
+			if e[0] == "feedback/record" && strings.Contains(e[1], text) && strings.Contains(e[1], item) {
 				n++
 			}
 		}
@@ -103,13 +127,13 @@ func TestTwoProcessesFileFeedbackAcrossATakeover(t *testing.T) {
 		t.Fatalf("A could not create a session: %v\n%s", err, out)
 	}
 	id = m[1]
-	_, sum1 := storeLog(t, root, id)
+	sum1 := readLog()
 
 	// (2) A holds the session: the change is filed for it and A applies it.
 	r1 := file("R1 filed while A holds the session")
 	scenario.Until(t, storeStepTimeout, func() bool { return count("R1 filed", r1) == 1 })
-	if _, sum := storeLog(t, root, id); sum.Holder == nil || sum.Holder.PID != pidA {
-		t.Fatalf("holder = %+v after the filing, want A (pid %d): the filer wrote past the holder", sum.Holder, pidA)
+	if sum := readLog(); sum.holder != pidA {
+		t.Fatalf("holder pid = %d after the filing, want A (pid %d): the filer wrote past the holder", sum.holder, pidA)
 	}
 
 	// (3)
@@ -131,16 +155,16 @@ func TestTwoProcessesFileFeedbackAcrossATakeover(t *testing.T) {
 		t.Fatalf("B's resume after A died failed: %v\n%s", err, out)
 	}
 	scenario.Until(t, storeStepTimeout, func() bool { return count("R2 filed", r2) >= 1 })
-	recs, sum5 := storeLog(t, root, id)
-	if sum5.Holder == nil || sum5.Holder.PID != pidB || sum5.LeaseEpoch < sum1.LeaseEpoch+1 {
-		t.Fatalf("after the takeover: holder %+v epoch %d, want B (pid %d) and epoch past %d", sum5.Holder, sum5.LeaseEpoch, pidB, sum1.LeaseEpoch)
+	sum5 := readLog()
+	if sum5.holder != pidB || sum5.epoch < sum1.epoch+1 {
+		t.Fatalf("after the takeover: holder pid %d epoch %d, want B (pid %d) and epoch past %d", sum5.holder, sum5.epoch, pidB, sum1.epoch)
 	}
 	for text, item := range map[string]string{"R1 filed": r1, "R2 filed": r2} {
 		if n := count(text, item); n != 1 {
 			t.Fatalf("%s (%s) is in the log %d times, want exactly once", text, item, n)
 		}
 	}
-	t.Logf("evidence: log of %s read from the database: seq 0 to %d (%d records), no gap; R1 and R2 once each; lease epoch %d -> %d", id, len(recs)-1, len(recs), sum1.LeaseEpoch, sum5.LeaseEpoch)
+	t.Logf("evidence: log of %s read from the database: seq 0 to %d (%d records), no gap; R1 and R2 once each; lease epoch %d -> %d", id, sum5.records-1, sum5.records, sum1.epoch, sum5.epoch)
 
 	_, _ = storeStep(t, "stop b", expand(killT, with("b")))
 	_ = b

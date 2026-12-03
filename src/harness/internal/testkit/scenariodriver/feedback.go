@@ -4,10 +4,13 @@ package scenariodriver
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 )
 
@@ -37,4 +40,43 @@ func Feedback(ctx context.Context, root, id, text string) ([]string, error) {
 		return nil, err
 	}
 	return []string{"outcome=" + string(res.Outcome), "request=" + res.Request, "item=" + res.Item.ID}, err
+}
+
+// FeedbackLog prints session id's log as the feedback form reads it, from the
+// home's database: records=<n>, epoch=<lease epoch>, holder_pid=<pid, 0 when
+// none>, then feedback=<payload> for each feedback event in log order. It
+// refuses a log whose seqs are not 0 to n-1, a gap or a duplicate.
+func FeedbackLog(ctx context.Context, root, id string) ([]string, error) {
+	s, err := openStore(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close(context.WithoutCancel(ctx))
+	sum, err := s.Stat(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	r, err := s.OpenRead(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close(ctx)
+	recs, err := r.Read(ctx, 0, 0, store.ReadOptions{})
+	if err != nil {
+		return nil, err
+	}
+	pid := 0
+	if sum.Holder != nil {
+		pid = sum.Holder.PID
+	}
+	lines := []string{fmt.Sprintf("records=%d", len(recs)), fmt.Sprintf("epoch=%d", sum.LeaseEpoch), fmt.Sprintf("holder_pid=%d", pid)}
+	for i, rec := range recs {
+		if rec.Seq != store.Seq(i) {
+			return lines, fmt.Errorf("record %d of %s has seq %d: the log has a gap or a duplicate", i, id, rec.Seq)
+		}
+		if strings.HasPrefix(rec.Type, "feedback/") {
+			lines = append(lines, "feedback="+rec.Type+" "+string(rec.Payload))
+		}
+	}
+	return lines, nil
 }

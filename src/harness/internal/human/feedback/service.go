@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -271,6 +272,9 @@ func (s *Service) submit(ctx context.Context, id session.ID, res Result) (Result
 		res.Outcome = Refused
 		if out.Route == session.LogOnlyExpired {
 			res.Outcome = Expired
+		}
+		if errors.Is(err, session.ErrOverBudget) {
+			return res, herr.Wrap(ReasonFull, err, "feedback: the session held MaxEventsPerSession feedback events where "+res.Item.ID+" was applied")
 		}
 		return res, herr.Wrap(ReasonRefused, err, "feedback: the session's holder did not apply "+res.Item.ID)
 	}

@@ -123,11 +123,15 @@ func checkCommon(name, id string, version int, by By) error {
 	return nil
 }
 
+// BudgetGroup is the Spec.Budget group of every feedback event: the session
+// core refuses one, appended or queued, once the log holds the Max it carries.
+const BudgetGroup = "feedback"
+
 // The feedback events: log-only, Detached and Queueable, so a session another
 // process drives can take them through its request table (DH-ADR-SESSION-12).
 var (
 	RecordType = event.MustDefine(event.Default(), event.Spec[Recorded]{Name: "feedback/record", Version: 1,
-		Detached: true, Queueable: true,
+		Detached: true, Queueable: true, Budget: func(r Recorded) (string, int) { return BudgetGroup, r.Max },
 		Validate: func(r Recorded) error {
 			if err := checkCommon("feedback/record", r.ID, r.Version, r.By); err != nil {
 				return err
@@ -138,10 +142,10 @@ var (
 			return nil
 		}})
 	WithdrawnType = event.MustDefine(event.Default(), event.Spec[Withdrawn]{Name: "feedback/withdrawn", Version: 1,
-		Detached: true, Queueable: true,
+		Detached: true, Queueable: true, Budget: func(w Withdrawn) (string, int) { return BudgetGroup, w.Max },
 		Validate: func(w Withdrawn) error { return checkCommon("feedback/withdrawn", w.ID, w.Version, w.By) }})
 	MessagePutType = event.MustDefine(event.Default(), event.Spec[MessagePut]{Name: "feedback/message-put", Version: 1,
-		Detached: true, Queueable: true,
+		Detached: true, Queueable: true, Budget: func(m MessagePut) (string, int) { return BudgetGroup, m.Max },
 		Validate: func(m MessagePut) error {
 			if err := checkCommon("feedback/message-put", m.ID, m.Version, m.By); err != nil {
 				return err
@@ -152,7 +156,7 @@ var (
 			return nil
 		}})
 	MessageDeleteType = event.MustDefine(event.Default(), event.Spec[MessageDelete]{Name: "feedback/message-delete", Version: 1,
-		Detached: true, Queueable: true,
+		Detached: true, Queueable: true, Budget: func(m MessageDelete) (string, int) { return BudgetGroup, m.Max },
 		Validate: func(m MessageDelete) error { return checkCommon("feedback/message-delete", m.ID, m.Version, m.By) }})
 )
 

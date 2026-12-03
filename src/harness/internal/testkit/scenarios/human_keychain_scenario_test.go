@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,8 +40,10 @@ var (
 // TEST_KEY toward the recording server, (3) a shell tool prints its environment
 // and reads every file under <home>/secrets unconfined and (4) under the sandbox,
 // and (5) RESET runs, then: before (1) the keychain listing has no item; after
-// (1) a keychain machine lists one item and no file under the home holds K, while
-// a machine without one reports protection=file and step (1) warned; the server
+// (1) the keychain lists one item and no file under the home holds K on the
+// desktop legs (Windows Credential Manager, Linux Secret Service), where the file
+// fallback fails even when step (1) warned, while only the Linux headless leg may
+// report protection=file and then step (1) warned (human3Protection); the server
 // received K in a header; no step's output holds K and no tool output names
 // TEST_KEY; the sandboxed read failed where the tool reports masked=yes, and
 // otherwise names the secrets directory unmasked; after (5) the listing has no
@@ -50,7 +54,8 @@ var (
 // the home holding K, fed on standard input), KEYCHAIN (prints protection= and
 // items=, the keychain items of {home}), RESOLVE (also {url}), TOOL (also
 // {secrets} and {sandbox}, on or off; prints the tool's output and, for
-// sandbox=on, masked=) and RESET.
+// sandbox=on, masked=) and RESET, and DSH_SCENARIO_HUMAN3_LEG, the leg this run
+// is: desktop, or headless on Linux only (human3Leg).
 //
 //dsh:scenario DH-E-HUMAN-3
 func TestStoredKeyStaysInTheKeychain(t *testing.T) {
@@ -60,6 +65,10 @@ func TestStoredKeyStaysInTheKeychain(t *testing.T) {
 	resolveT := need(t, "DSH_SCENARIO_HUMAN3_RESOLVE", "command starting dsh on {home} that resolves TEST_KEY into a header of a request to {url}")
 	toolT := need(t, "DSH_SCENARIO_HUMAN3_TOOL", "command running a shell tool on {home} that prints its environment and reads every file under {secrets}, sandbox {sandbox}")
 	resetT := need(t, "DSH_SCENARIO_HUMAN3_RESET", "command removing every secret item of {home}")
+	leg, err := human3Leg(runtime.GOOS, need(t, "DSH_SCENARIO_HUMAN3_LEG", "the leg of this run: desktop, or headless on Linux"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	k := plantedValue(t)
 	valueFile := filepath.Join(t.TempDir(), "value")
@@ -113,18 +122,8 @@ func TestStoredKeyStaysInTheKeychain(t *testing.T) {
 
 	setOut := step("set TEST_KEY", setT, nil)
 	protection, n := listing("after set")
-	switch protection {
-	case "keychain":
-		if n != 1 {
-			t.Errorf("the keychain lists %d items after set; want exactly 1", n)
-		}
-		if f := fileHolding(t, root, k); f != "" {
-			t.Errorf("%s holds the planted value; with a keychain no file under the home may", f)
-		}
-	case "file":
-		if !strings.Contains(strings.ToLower(setOut), "warn") {
-			t.Errorf("protection is file and set did not warn:\n%s", setOut)
-		}
+	for _, e := range human3Protection(leg, protection, n, setOut, fileHolding(t, root, k)) {
+		t.Errorf("%s leg: %s", leg, e)
 	}
 
 	var mu sync.Mutex
@@ -177,6 +176,42 @@ func TestStoredKeyStaysInTheKeychain(t *testing.T) {
 		t.Errorf("the keychain lists %d items after reset; want 0", n)
 	}
 	t.Logf("evidence: home after:\n%s", homeListing(t, root))
+}
+
+// human3Leg is the leg DSH_SCENARIO_HUMAN3_LEG names on goos: desktop, or
+// headless on Linux only, as every Windows leg has Credential Manager.
+func human3Leg(goos, v string) (string, error) {
+	switch {
+	case v == "desktop", v == "headless" && goos == "linux":
+		return v, nil
+	case v == "headless":
+		return "", fmt.Errorf("DSH_SCENARIO_HUMAN3_LEG=headless on %s: only the Linux leg may be headless", goos)
+	}
+	return "", fmt.Errorf("DSH_SCENARIO_HUMAN3_LEG=%q: want desktop or headless", v)
+}
+
+// human3Protection is what is wrong with the protection set left on leg, given
+// the keychain's item count, set's output and the file under the home holding K
+// ("" for none). The keychain must hold exactly one item and no file K; on a
+// desktop leg the file fallback is a failure even when set warned, as the
+// desktop keychain is the contract; only a headless leg may fall back to file,
+// and then set must have warned.
+func human3Protection(leg, protection string, items int, setOut, fileWithK string) []string {
+	var errs []string
+	switch {
+	case protection == "keychain":
+		if items != 1 {
+			errs = append(errs, fmt.Sprintf("the keychain lists %d items after set; want exactly 1", items))
+		}
+		if fileWithK != "" {
+			errs = append(errs, fileWithK+" holds the planted value; with a keychain no file under the home may")
+		}
+	case leg != "headless":
+		errs = append(errs, "protection is "+protection+"; the desktop keychain must hold the value, and a warning from set does not excuse the fallback")
+	case !strings.Contains(strings.ToLower(setOut), "warn"):
+		errs = append(errs, "protection is file and set did not warn:\n"+setOut)
+	}
+	return errs
 }
 
 // plantedValue is K: random for each run, so no record of an earlier run can

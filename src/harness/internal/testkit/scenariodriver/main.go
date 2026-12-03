@@ -25,7 +25,7 @@ const (
 // Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
-	"upload-begin", "maintain", "feedback",
+	"upload-begin", "maintain", "feedback", "feedback-log",
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log"}
 
 type multi []string
@@ -250,6 +250,8 @@ func run(ctx context.Context, verb, root, proc, session, text, image, bin, works
 			return nil, err
 		}
 		return Feedback(ctx, root, session, text)
+	case "feedback-log":
+		return FeedbackLog(ctx, root, session)
 	}
 	return nil, Usagef("no verb %q (verbs: %s)", verb, strings.Join(Verbs, ", "))
 }

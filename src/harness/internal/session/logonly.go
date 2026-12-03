@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -350,7 +352,12 @@ func (v *service) settled(ctx context.Context, id ID, rq store.Requests, rid str
 		if r.State == store.RequestExpired {
 			route = LogOnlyExpired
 		}
-		return LogOnlyOutcome{Route: route, Request: rid}, errorf(CodeRequestRefused, "request %q is %s: %s", rid, r.State, r.Error)
+		err := error(errorf(CodeRequestRefused, "request %q is %s: %s", rid, r.State, r.Error))
+		if strings.HasPrefix(r.Error, string(CodeOverBudget)+":") {
+			// The holder refused it at its bound: errors.Is matches ErrOverBudget too.
+			err = fmt.Errorf("%w (%w)", err, ErrOverBudget)
+		}
+		return LogOnlyOutcome{Route: route, Request: rid}, err
 	}
 }
 
@@ -455,7 +462,7 @@ func (s *live) applyRequests(ctx context.Context) error {
 		// rules, size) will never be admitted: refuse it and go on, so it
 		// does not block every request filed after it. Store failures past
 		// this check leave the request pending for the next drain.
-		if aerr := s.admits(ds); aerr != nil {
+		if aerr := s.admits(ctx, ds); aerr != nil {
 			s.mu.Unlock()
 			if serr := rq.SettleRequest(ctx, r.ID, store.RequestRefused, aerr.Error()); serr != nil && !errors.Is(serr, store.ErrRequestSettled) {
 				return serr
@@ -476,9 +483,11 @@ func (s *live) applyRequests(ctx context.Context) error {
 }
 
 // admits checks that ds would be admitted as the next group, stamping and
-// planning each on a copy of the state as appendWith does; s.mu is held.
-func (s *live) admits(ds []event.Draft) error {
+// planning each on a copy of the state as appendWith does, budgets included;
+// s.mu is held.
+func (s *live) admits(ctx context.Context, ds []event.Draft) error {
 	st := s.st.Clone()
+	recs := make([]event.Record, 0, len(ds))
 	for _, d := range ds {
 		if n := len(d.Raw()) + len(d.ColdRaw()); n > s.svc.cfg.MaxEventBytes {
 			return errorf(CodeTooLarge, "type %q is %d bytes, above the %d byte limit", d.Type(), n, s.svc.cfg.MaxEventBytes)
@@ -492,6 +501,62 @@ func (s *live) admits(ds []event.Draft) error {
 			return err
 		}
 		st.Apply(p)
+		recs = append(recs, rec)
+	}
+	return s.checkBudgets(ctx, recs)
+}
+
+// budgetPage is how many records one read of the budget scan takes.
+const budgetPage = 512
+
+// checkBudgets refuses recs, the next group, with CodeOverBudget when one of
+// them would put its Spec.Budget group past the bound it carries: the log's
+// records of the group, counted once and then kept up to the head, plus the
+// group's earlier records in recs. s.mu is held.
+func (s *live) checkBudgets(ctx context.Context, recs []event.Record) error {
+	reg := s.svc.cfg.Registry
+	type bound struct {
+		group string
+		max   int
+	}
+	var bs []bound
+	for _, rec := range recs {
+		g, n, err := reg.Budget(rec)
+		if err != nil {
+			return err
+		}
+		bs = append(bs, bound{g, n})
+	}
+	if !slices.ContainsFunc(bs, func(b bound) bool { return b.group != "" }) {
+		return nil
+	}
+	if s.budget == nil {
+		s.budget = map[string]int{}
+	}
+	for head := s.st.Len(); s.budgetAt < head; {
+		page, err := s.w.Read(ctx, s.budgetAt, budgetPage, store.ReadOptions{})
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return brokenStore(s.id, "the log ends at seq %d, before its head %d", s.budgetAt, head)
+		}
+		for _, rec := range page {
+			if g, _, err := reg.Budget(rec); err == nil && g != "" {
+				s.budget[g]++
+			}
+			s.budgetAt = rec.Seq + 1
+		}
+	}
+	added := map[string]int{}
+	for i, b := range bs {
+		if b.group == "" {
+			continue
+		}
+		if n := s.budget[b.group] + added[b.group]; b.max > 0 && n >= b.max {
+			return errorf(CodeOverBudget, "type %q: the session holds %d events of group %q, the most allowed", recs[i].Type, n, b.group)
+		}
+		added[b.group]++
 	}
 	return nil
 }

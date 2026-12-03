@@ -3,6 +3,7 @@
 package scenariodriver
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,6 +32,11 @@ func TestFeedbackVerbRecordsThroughTheComponent(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("%d feedback/record events of the remark, want 1: %+v", n, recs)
+	}
+	log, err := run(t.Context(), "feedback-log", root, "", id, "", "", "", "", "", "", nil, 0, nil, false, false, nil)
+	if err != nil || len(log) != 4 || log[0] != "records="+strconv.Itoa(len(recs)) || log[2] != "holder_pid=0" ||
+		!strings.HasPrefix(log[3], "feedback="+feedback.RecordType.Name()+" ") || !strings.Contains(log[3], "the list wraps") || !strings.Contains(log[3], strings.TrimPrefix(lines[2], "item=")) {
+		t.Fatalf("feedback-log = %q, %v", log, err)
 	}
 	if _, err := run(t.Context(), "feedback", root, "", id, "", "", "", "", "", "", nil, 0, nil, false, false, nil); err == nil {
 		t.Error("feedback with no --text was accepted")

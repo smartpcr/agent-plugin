@@ -27,7 +27,52 @@ var (
 	noteType     = event.MustDefine(event.Default(), event.Spec[logNote]{Name: "ext/log-note", Version: 1, Detached: true, NoSources: true})
 	// citedType is queueable and cites earlier events.
 	citedType = event.MustDefine(event.Default(), event.Spec[logNote]{Name: "ext/log-cited", Version: 1, Detached: true, Queueable: true})
+	// cappedType counts in a budget group of at most two events per session.
+	cappedType = event.MustDefine(event.Default(), event.Spec[logNote]{Name: "ext/log-capped", Version: 1, Detached: true, Queueable: true, NoSources: true,
+		Budget: func(logNote) (string, int) { return "ext-capped", 2 }})
 )
+
+// A Spec.Budget bound holds in the log on every route: a live append past it
+// is refused, a queued change past it is refused in the request table where the
+// holder applies it and never appended, and a reopened session counts the
+// group's events already in its log.
+func TestBudgetBoundHoldsWhereAppended(t *testing.T) {
+	e := newEnv(t, session.Config{})
+	capped := func(n int) event.Draft { return must(cappedType.Draft(logNote{N: n})) }
+	h := e.create(t, scope.Key{})
+	must(h.AppendGroup(bg, []event.Draft{capped(1)}))
+	if _, err := h.AppendGroup(bg, []event.Draft{capped(2), capped(3)}); !errors.Is(err, session.ErrOverBudget) {
+		t.Fatalf("a group crossing the bound = %v, want session/over-budget", err)
+	}
+	must(h.AppendGroup(bg, []event.Draft{capped(2)}))
+	out, err := e.svc.RecordLogOnly(bg, h.ID(), []event.Draft{capped(3)}, session.LogOnlyOptions{})
+	if !errors.Is(err, session.ErrOverBudget) || out.Route != session.LogOnlyRefused {
+		t.Fatalf("a queued change past the bound = %+v, %v; want refused over budget", out, err)
+	}
+	if r := must(e.st.(store.Requests).Request(bg, out.Request)); r.State != store.RequestRefused {
+		t.Fatalf("its request = %+v, want refused", r)
+	}
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	re, _, err := session.NewService(newRoot(t), e.st, session.Config{}).Open(bg, nil, h.ID(), session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = re.Close(bg) }()
+	if _, err := re.AppendGroup(bg, []event.Draft{capped(4)}); !errors.Is(err, session.ErrOverBudget) {
+		t.Fatalf("an append past the bound after reopening = %v, want session/over-budget", err)
+	}
+	n := 0
+	for _, r := range rows(t, e.st, string(h.ID())) {
+		if r.Type == cappedType.Name() {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("the log holds %d capped events, want 2", n)
+	}
+}
 
 func feedback(t *testing.T, n int) event.Draft { return must(feedbackType.Draft(logNote{N: n})) }
 

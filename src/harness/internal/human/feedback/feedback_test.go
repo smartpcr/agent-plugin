@@ -395,4 +395,27 @@ func TestQueuedChangesAreJudgedWhereApplied(t *testing.T) {
 	if err != nil || len(items) != 2 || items[0].ID != queued[0].Item.ID || items[1].ID != queued[1].Item.ID {
 		t.Fatalf("list = %+v, %v; want both remarks and no rating", items, err)
 	}
+	// The bound holds in the log, not only in the fold: the holder refused the
+	// rating in the request table and never appended it.
+	if r, err := stB.Request(bg, over.Request); err != nil || r.State != store.RequestRefused || !strings.Contains(r.Error, string(session.CodeOverBudget)) {
+		t.Errorf("the rating's request = %+v, %v; want refused over budget", r, err)
+	}
+	rd, err := stB.OpenRead(bg, "S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rd.Close(bg) }()
+	recs, err := rd.Read(bg, 0, 0, store.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, rec := range recs {
+		if strings.HasPrefix(rec.Type, "feedback/") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("the log holds %d feedback events; want the bound, 2", n)
+	}
 }
