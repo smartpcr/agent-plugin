@@ -1,0 +1,214 @@
+package plan
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+)
+
+// GuardID is the plan guard's id in the tool pipeline.
+const GuardID = "plan.mode"
+
+// CodeReadOnly is a call plan mode refused.
+const CodeReadOnly tools.Code = "plan/read-only"
+
+// ExitTool is the tool the model leaves plan mode through.
+const ExitTool = "exit_plan_mode"
+
+// The enforcements.
+const (
+	EnforceReadOnly = "read-only"
+	EnforceGuidance = "guidance"
+)
+
+// Config is plan.Config (UP-CFG-dsh-plan-mode).
+type Config struct {
+	// Section is the prompt section shown while plan mode is active.
+	Section string `json:"section"`
+	// Enforcement is read-only (the guard and the ceiling) or guidance (the
+	// section only).
+	Enforcement string `json:"enforcement"`
+	// AllowTools are tools plan mode admits besides the reads.
+	AllowTools []string `json:"allowTools,omitempty"`
+	// MaxPlanBytes bounds the plan exit_plan_mode submits.
+	MaxPlanBytes int `json:"maxPlanBytes"`
+}
+
+// DefaultConfig is the shipped configuration.
+func DefaultConfig() Config {
+	return Config{
+		Section: "Plan mode is active: explore and read, change nothing. When the plan is ready, " +
+			"submit it with " + ExitTool + " for review.",
+		Enforcement: EnforceReadOnly, MaxPlanBytes: 262144,
+	}
+}
+
+// Validate checks c.
+func (c Config) Validate() error {
+	switch {
+	case c.Section == "":
+		return fmt.Errorf("plan: section must not be empty")
+	case c.Enforcement != EnforceReadOnly && c.Enforcement != EnforceGuidance:
+		return fmt.Errorf("plan: enforcement %q is not read-only or guidance", c.Enforcement)
+	case c.MaxPlanBytes <= 0:
+		return fmt.Errorf("plan: maxPlanBytes must be positive")
+	}
+	return nil
+}
+
+// conversational are the tools that change only the conversation.
+var conversational = []string{ExitTool, todo.ToolName, tool.Name}
+
+// Guard is the plan guard: deny-only, global, over every origin (the model,
+// a person's call, a script's through the tool command line). It reads the
+// state captured when the agent's step was proposed; a call outside a step
+// (or a person's call, which no step captures) reads the logged state.
+type Guard struct {
+	cfg    Config
+	state  func(context.Context, session.ID) (State, error)
+	capper sandbox.Capper
+
+	mu    sync.Mutex
+	steps map[agent.Ref]stepState
+	caps  map[session.ID]func()
+}
+
+type stepState struct {
+	st  State
+	err error
+}
+
+// NewGuard is the guard over state; capper, if not nil, caps a session's
+// commands at read-only while plan mode is active, and without it commands
+// are denied.
+func NewGuard(cfg Config, state func(context.Context, session.ID) (State, error), capper sandbox.Capper) (*Guard, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &Guard{cfg: cfg, state: state, capper: capper, steps: map[agent.Ref]stepState{}, caps: map[session.ID]func(){}}, nil
+}
+
+// Capture is the PreStep listener: the plan state of the step being
+// proposed, which the step's calls read.
+func (g *Guard) Capture(_ *cordis.Context, req agent.PreStepRequest,
+	next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
+	st, err := g.state(req.Ctx, req.Agent.Session)
+	g.mu.Lock()
+	g.steps[req.Agent] = stepState{st: st, err: err}
+	g.mu.Unlock()
+	return next(req)
+}
+
+// Forget drops ref's captured state.
+func (g *Guard) Forget(ref agent.Ref) {
+	g.mu.Lock()
+	delete(g.steps, ref)
+	g.mu.Unlock()
+}
+
+// Check is the tools.Guard.
+func (g *Guard) Check(ctx context.Context, c tools.Call) *tools.Denial {
+	ref := c.Agent()
+	if ref.Session == "" {
+		return nil
+	}
+	g.mu.Lock()
+	cap, ok := g.steps[ref]
+	g.mu.Unlock()
+	if !ok || c.Origin() == tools.OriginUser {
+		cap.st, cap.err = g.state(ctx, ref.Session)
+	}
+	if herr.Has(cap.err, CodeNoSession) {
+		return nil
+	}
+	if cap.err != nil {
+		// A state that cannot be read is plan mode: fail closed.
+		cap.st = State{Active: true}
+	}
+	if !cap.st.Active {
+		g.uncap(ref.Session)
+		return nil
+	}
+	if g.cfg.Enforcement == EnforceGuidance || g.admits(c) {
+		return nil
+	}
+	d := c.Tool()
+	if d != nil && slices.Contains(d.Effects(), tools.EffectProcess) && onlyProcess(d.Effects()) {
+		if err := g.capRead(ref.Session); err != nil {
+			return &tools.Denial{Code: CodeReadOnly, Reason: fmt.Sprintf(
+				"plan mode runs commands only under a read-only sandbox, which cannot be applied (%v); leave plan mode with %s", err, ExitTool)}
+		}
+		return nil
+	}
+	return &tools.Denial{Code: CodeReadOnly, Reason: fmt.Sprintf(
+		"plan mode is active: %s may change state; submit the plan with %s to leave plan mode", c.Name(), ExitTool)}
+}
+
+func (g *Guard) admits(c tools.Call) bool {
+	if slices.Contains(conversational, c.Name()) || slices.Contains(g.cfg.AllowTools, c.Name()) {
+		return true
+	}
+	d := c.Tool()
+	return d != nil && slices.Equal(d.Effects(), []tools.Effect{tools.EffectNone})
+}
+
+// onlyProcess reports whether a command tool declares no other effect than
+// starting a process (and reading): the ceiling bounds what it writes.
+func onlyProcess(es []tools.Effect) bool {
+	for _, e := range es {
+		if e != tools.EffectProcess && e != tools.EffectNone {
+			return false
+		}
+	}
+	return true
+}
+
+// capRead caps session s at read-only until plan mode is left.
+func (g *Guard) capRead(s session.ID) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, ok := g.caps[s]; ok {
+		return nil
+	}
+	if g.capper == nil {
+		return fmt.Errorf("the sandbox resolver cannot cap a session")
+	}
+	release, err := g.capper.Cap(s, sandbox.ReadOnly)
+	if err != nil {
+		return err
+	}
+	g.caps[s] = release
+	return nil
+}
+
+func (g *Guard) uncap(s session.ID) {
+	g.mu.Lock()
+	release := g.caps[s]
+	delete(g.caps, s)
+	g.mu.Unlock()
+	if release != nil {
+		release()
+	}
+}
+
+// Close releases every cap.
+func (g *Guard) Close() error {
+	g.mu.Lock()
+	caps := g.caps
+	g.caps = map[session.ID]func(){}
+	g.mu.Unlock()
+	for _, release := range caps {
+		release()
+	}
+	return nil
+}

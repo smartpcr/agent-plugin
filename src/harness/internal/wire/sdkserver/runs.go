@@ -213,29 +213,31 @@ func (t *runTracker) ownRuns(ids []string, claimed bool, turn int, at event.Seq)
 }
 
 // end closes turn p.Turn and completes every message it claimed; a turn that
-// created a goal holds its messages until the goal stops.
+// created a goal holds its messages until the goal stops. The round a goal
+// stopped in completes the held runs as well as its own claimed messages
+// (a steer sent into the round).
 func (t *runTracker) end(p event.TurnEnd, at event.Seq) []protocol.RunCompletedNotification {
 	b, ok := t.turns[p.Turn]
 	if !ok {
 		return nil
 	}
 	delete(t.turns, p.Turn)
+	var out []protocol.RunCompletedNotification
 	if g := t.goals[b.round]; g != nil {
 		g.turn, g.last = p.Turn, b.last
 		if g.stop != "" {
 			delete(t.goals, b.round)
-			return g.complete(g.stop, at)
+			out = g.complete(g.stop, at)
 		}
 	}
 	if b.goal != "" && len(b.claimed) > 0 {
 		g := &goalRun{ids: b.claimed, first: b.first, turn: p.Turn, last: b.last}
 		if reason, stopped := t.stopped[b.goal]; stopped {
-			return g.complete(reason, at)
+			return append(out, g.complete(reason, at)...)
 		}
 		t.goals[b.goal] = g
-		return nil
+		return out
 	}
-	out := make([]protocol.RunCompletedNotification, 0, len(b.claimed))
 	for _, id := range b.claimed {
 		out = append(out, protocol.RunCompletedNotification{
 			Run: protocol.RunRef{Kind: "prompt", MessageID: id}, Turn: int64(p.Turn),

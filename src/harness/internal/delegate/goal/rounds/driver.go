@@ -105,6 +105,8 @@ type Driver struct {
 	tracks   map[agent.Ref]*track
 	unsub    func()
 	isClosed bool
+	// strays are the prompts Close could not withdraw, by agent.
+	strays map[agent.Ref]string
 }
 
 // track is the driver's memory of one agent; arming is in memory, so this
@@ -161,10 +163,20 @@ func (d *Driver) Watch(ref agent.Ref, in *agent.Inbox) {
 // Unwatch forgets ref (a disposed agent): its prompt and timer go; the goal
 // is left as it is.
 func (d *Driver) Unwatch(ref agent.Ref) error {
-	err := d.withdraw(ref)
+	_, err := d.unwatch(ref)
+	return err
+}
+
+// unwatch is Unwatch; it also returns the id of the prompt whose withdrawal
+// failed, which may still be queued.
+func (d *Driver) unwatch(ref agent.Ref) (stray string, err error) {
+	err = d.withdraw(ref)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if t := d.tracks[ref]; t != nil {
+		if err != nil {
+			stray = t.queued
+		}
 		if t.stopSend != nil {
 			t.stopSend()
 		}
@@ -173,14 +185,14 @@ func (d *Driver) Unwatch(ref agent.Ref) error {
 		}
 		delete(d.tracks, ref)
 	}
-	return err
+	return stray, err
 }
 
 // Close is unload: a running round is cancelled with cause extension, every
 // queued prompt is removed and every followed goal disarmed, and no further
 // round opens. The goals stay active. An Idle in flight is waited for, so no
 // prompt is queued after Close returns; a prompt whose withdrawal failed is
-// reported, its goal disarmed.
+// reported, its goal disarmed and the prompt listed in Strays.
 func (d *Driver) Close() error {
 	d.mu.Lock()
 	d.isClosed = true
@@ -204,10 +216,31 @@ func (d *Driver) Close() error {
 				errs = append(errs, fmt.Errorf("goal rounds: cancel the round of %s: %w", v.ID, err))
 			}
 		}
-		errs = append(errs, d.Unwatch(ref))
+		stray, err := d.unwatch(ref)
+		errs = append(errs, err)
+		if stray != "" {
+			d.mu.Lock()
+			if d.strays == nil {
+				d.strays = map[agent.Ref]string{}
+			}
+			d.strays[ref] = stray
+			d.mu.Unlock()
+		}
 		d.svc.Disarm(ref)
 	}
 	return errors.Join(errs...)
+}
+
+// Strays are the prompts Close could not withdraw, by agent: each may still
+// be queued, and outlives the driver's fence unless fenced by StrayFence.
+func (d *Driver) Strays() map[agent.Ref]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make(map[agent.Ref]string, len(d.strays))
+	for ref, id := range d.strays {
+		out[ref] = id
+	}
+	return out
 }
 
 // Fail follows agent.Failed: a failure with no place in the log (an append

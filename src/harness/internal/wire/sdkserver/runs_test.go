@@ -174,7 +174,8 @@ func TestRunResultCarriesGoalStop(t *testing.T) {
 }
 
 // A goal completed inside its round completes the held prompt when that
-// round ends, with the round's turn and answer -- not at the goal change.
+// round ends, with the round's turn and answer -- not at the goal change; a
+// steer claimed into that round completes with it, once.
 func TestRunResultWaitsForTheStoppingRound(t *testing.T) {
 	ctx := context.Background()
 	g := newGoalRunRig(t)
@@ -192,6 +193,12 @@ func TestRunResultWaitsForTheStoppingRound(t *testing.T) {
 	}
 	var before []protocol.RunCompletedNotification
 	g.run("done", func() {
+		if _, err := g.in.Send(ctx, agent.ListNextStep, agent.InboxMessage{ID: "h1", Source: agent.SourceUser, Text: "steer"}); err != nil {
+			t.Fatal(err)
+		}
+		if ms, err := g.in.ClaimStep(ctx, 2); err != nil || len(ms) != 1 {
+			t.Fatalf("claim step = %+v, %v", ms, err)
+		}
 		v, ok, err := g.svc.Get(ctx, g.ref)
 		if err != nil || !ok {
 			t.Fatalf("get = %v, %v", ok, err)
@@ -206,12 +213,16 @@ func TestRunResultWaitsForTheStoppingRound(t *testing.T) {
 	}
 	got, evs := g.results(t)
 	last := evs[len(evs)-1]
-	if len(got) != 1 || last.Type() != event.TurnEndType.Name() {
-		t.Fatalf("run results %+v (last event %s), want p1 alone at the round's end", got, last.Type())
+	if len(got) != 2 || last.Type() != event.TurnEndType.Name() {
+		t.Fatalf("run results %+v (last event %s), want p1 and h1 once each at the round's end", got, last.Type())
 	}
 	r := got[0]
 	if r.Run.MessageID != "p1" || r.FinishReason != "completed" || r.Turn != 2 ||
 		r.FinalResponse != "done" || r.LastSeq != int64(last.Seq()) {
 		t.Fatalf("run result %+v, want p1 completed at turn 2 with the round's answer, seq %d", r, last.Seq())
+	}
+	if h := got[1]; h.Run.MessageID != "h1" || h.Turn != 2 || h.FinishReason != event.ReasonCompleted ||
+		h.FinalResponse != "done" || h.LastSeq != int64(last.Seq()) {
+		t.Fatalf("steer result %+v, want h1 completed with the round", h)
 	}
 }

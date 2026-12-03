@@ -2,13 +2,16 @@ package rounds
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 )
 
@@ -18,7 +21,9 @@ const Name = "jobs.goal-rounds"
 // Component is jobs.goal-rounds (DH-D-JOBS-8): the round driver over
 // jobs.goal. The PreStep fence is registered first and the driver's close
 // (remove every queued prompt, disarm every goal) last, so an unload, which
-// unwinds newest first, never leaves a prompt without its fence.
+// unwinds newest first, never leaves a prompt without its fence. A prompt
+// the close could not withdraw keeps a fence of its own on the root, until
+// it is claimed.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	svc, err := goal.Key.Get(ctx)
 	if err != nil {
@@ -64,6 +69,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return agent.Cancel(a, agent.CauseExtension, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
 	}
 	d.Hold = func(ref agent.Ref) bool {
+		if c, ok := plan.Key.Lookup(ctx); ok && c != nil && c.Active(life, ref) {
+			return true
+		}
 		rt, ok := subagent.Key.Lookup(ctx)
 		if !ok || rt == nil {
 			return false
@@ -101,8 +109,29 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}); err != nil {
 		return err
 	}
+	root := ctx.Root()
 	_, err = ctx.Effect(Name, func() (cordis.Disposer, error) {
-		return d.Close, nil
+		return func() error {
+			err := d.Close()
+			if strays := d.Strays(); len(strays) > 0 {
+				var once sync.Once
+				gone := make(chan struct{})
+				h, herr := agent.PreStep.On(root, StrayFence(strays, func() {
+					once.Do(func() { close(gone) })
+				}))
+				if herr != nil {
+					return errors.Join(err, herr)
+				}
+				go func() {
+					select {
+					case <-gone:
+						h.Dispose()
+					case <-root.Lifetime().Done():
+					}
+				}()
+			}
+			return err
+		}, nil
 	})
 	return err
 }, cordis.WithDefaults(DefaultConfig), cordis.WithInject(goal.Key.Name()))
