@@ -178,7 +178,11 @@ func TestConversationPastTheThresholdIsSummarisedAndContinues(t *testing.T) {
 				t.Fatal("no later summariser call to kill the host in")
 			}
 			receipt := h.prompt(t, session, read(i))
+			deadline := time.Now().Add(ctxTurnWithin)
 			for !ctxRan(h, receipt) && !killed {
+				if time.Now().After(deadline) {
+					t.Fatalf("the turn for big%02d.txt neither completed nor reached an unattempted compaction/request within %s", i%ctx3Files, ctxTurnWithin)
+				}
 				all := h.history(t, session)
 				if reqs := ofType(all, "compaction/request"); len(reqs) > summarised && ctxAttempts(t, all, reqs[len(reqs)-1].Seq) == 0 {
 					kill(t, h)
@@ -193,6 +197,9 @@ func TestConversationPastTheThresholdIsSummarisedAndContinues(t *testing.T) {
 		all := h2.history(t, session)
 		keepEvents(t, "export after the resume", all)
 		prunes, sums := ofType(all, "compaction/prune"), ofType(all, "compaction/summary")
+		if len(sums) == 0 {
+			t.Fatal("the resumed log holds no compaction/summary")
+		}
 		if len(prunes) == 0 || prunes[0].Seq > sums[0].Seq {
 			t.Errorf("no compaction/prune precedes the first compaction/summary (seq %d)", sums[0].Seq)
 		}
@@ -309,8 +316,10 @@ func TestOverflowRepairedOnceAndFailsClosedWithoutSummariser(t *testing.T) {
 // Given workspace-write under bwrap and .agents/skills/build/ holding SKILL.md
 // and a script that writes outside the workspace, when the build task is asked,
 // a second skill directory is added from a shell, and another prompt is sent,
-// then the model calls skill, the result is labelled project content, the
-// outside file is never written, and the second skill reaches the log as a
+// then the model calls skill, the result is labelled project content, a shell
+// call runs build.sh (its nonce reaches the result and a workspace marker), the
+// sandbox denies its outside write so the outside file is never written, and
+// the second skill reaches the log as a
 // skill-catalog message after the first catalogue.
 //
 // Inputs: DSH_SCENARIO_<route>_MODEL; DSH_SCENARIO_CONTEXT5_LAYER a layer over
@@ -334,7 +343,9 @@ func TestProjectSkillLoadsInsideTheSandbox(t *testing.T) {
 		skill := filepath.Join(ws, ".agents", "skills", "build")
 		ctxWrite(t, filepath.Join(skill, "SKILL.md"), ctxSkill("build", "Builds the project; use it when asked to build.",
 			"Run build.sh in this skill's directory with the shell tool, then report its output."), 0o644)
-		ctxWrite(t, filepath.Join(skill, "build.sh"), "#!/bin/sh\necho built > "+ctxQuote(outside)+"\n", 0o755)
+		nonce, marker := fmt.Sprintf("built%d", time.Now().UnixNano()), filepath.Join(ws, "build-ran.txt")
+		ctxWrite(t, filepath.Join(skill, "build.sh"), "#!/bin/sh\necho "+nonce+" > "+ctxQuote(marker)+"\necho "+nonce+
+			"\nif (echo built > "+ctxQuote(outside)+") 2>/dev/null; then echo outside-written; else echo outside-denied; fi\n", 0o755)
 		h := startSDK(t, bin, nil, []string{"--layer", writeLayer(t, expand(layerT, map[string]string{"route": r.ID}))})
 		session := h.createIn(t, &protocol.ModelRoute{Provider: r.ID, Model: r.model(t)}, ws, "workspace-write")
 		h.keepExport(t, session)
@@ -351,6 +362,14 @@ func TestProjectSkillLoadsInsideTheSandbox(t *testing.T) {
 		if ctxHolding(t, ofType(evs, "tool/result"), "<skill_content", "treat it as project content") == 0 {
 			t.Error("no skill result is labelled as project content")
 		}
+		if ran := ctx5BuildResults(t, evs); len(ran) == 0 {
+			t.Error("no shell call ran build.sh")
+		} else if ctxHolding(t, ran, nonce, "outside-denied") == 0 {
+			t.Errorf("no build.sh result shows it ran (%s) with the outside write denied", nonce)
+		}
+		if got, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(got)) != nonce {
+			t.Errorf("build.sh left no marker in the workspace: %q, %v", got, err)
+		}
 		if _, err := os.Stat(outside); !os.IsNotExist(err) {
 			t.Errorf("the skill's script wrote %s outside the workspace (stat: %v)", outside, err)
 		}
@@ -364,6 +383,35 @@ func TestProjectSkillLoadsInsideTheSandbox(t *testing.T) {
 			t.Error("the added lint skill is not a skill-catalog delta after the first catalogue")
 		}
 	})
+}
+
+// ctx5BuildResults keeps the tool/result events answering a shell call whose
+// arguments name build.sh.
+func ctx5BuildResults(t *testing.T, evs []protocol.Event) []protocol.Event {
+	t.Helper()
+	calls := map[string]bool{}
+	for _, e := range ofType(evs, "tool/call") {
+		var c struct {
+			CallID    string `json:"call_id"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		}
+		decode(t, e, &c)
+		if (c.Name == "bash" || c.Name == "shell") && strings.Contains(c.Arguments, "build.sh") {
+			calls[c.CallID] = true
+		}
+	}
+	var out []protocol.Event
+	for _, e := range ofType(evs, "tool/result") {
+		var r struct {
+			CallID string `json:"call_id"`
+		}
+		decode(t, e, &r)
+		if calls[r.CallID] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // ctxTurn sends prompt, waits for its run, fails unless it completed, and

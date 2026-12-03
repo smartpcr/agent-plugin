@@ -79,10 +79,14 @@ func TestSecondProcessListsAndSearchesALiveSession(t *testing.T) {
 			defer a.mu.Unlock()
 			return slices.ContainsFunc(a.runs, func(n protocol.RunCompletedNotification) bool { return n.Run.MessageID == receipt.MessageID })
 		}
+		deadline := time.Now().Add(time.Minute)
 		for pages := 0; ; pages++ {
 			view3Page(t, c, session)
 			if done() && pages > 0 {
 				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("A's turn for %q did not complete within a minute of B's polling (%d pages read)", word, pages+1)
 			}
 			<-time.After(250 * time.Millisecond)
 		}
