@@ -50,7 +50,10 @@ const ViewsName = "session.views"
 // at its first fold, which a session's attach can reach before a preset child
 // mounts, so instructions.visible is registered here; context.instructions'
 // Ensure then finds it. The delegation ledger fold is registered here for the
-// same reason, and so are the teamBoard and workflow.runs folds; subagent.manager's, team.board's and workflow.engine's Ensure find them. session.core is not given the registry as its Folder
+// same reason; subagent.manager's Ensure finds it. So is the teamBoard fold, so
+// team.board's Ensure finds it when the board is mounted again, so is
+// compaction.state for compact.basic, and so is workflow.runs for
+// workflow.engine. session.core is not given the registry as its Folder
 // yet, so a read rebuilds the fold from the log and no checkpoint is stored.
 var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.None) error {
 	reg := views.New()
@@ -64,6 +67,9 @@ var sessionViews = cordis.Define(ViewsName, func(ctx *cordis.Context, _ cordis.N
 		return err
 	}
 	if _, err := views.Ensure(reg, team.BoardView()); err != nil {
+		return err
+	}
+	if _, err := views.Ensure(reg, compact.StateView()); err != nil {
 		return err
 	}
 	if _, err := views.Ensure(reg, workflow.RunsView()); err != nil {
