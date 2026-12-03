@@ -113,13 +113,17 @@ func (e *Engine) Recalculate(ctx context.Context, in, out string, f office.Forma
 }
 
 // minPageExport is the first LibreOffice whose --convert-to takes JSON filter
-// options, which a single-page PNG export needs.
+// options, which the one-page PDF cut of ExportPage needs.
 var minPageExport = version.MustParse("7.4.0")
 
 var _ office.PageExporter = (*Engine)(nil)
 
-// ExportPage writes page of the PDF in as a width x height PNG at out, with
-// Draw's PNG filter (the page-image fallback of deepseek-ai-libreoffice-kit.md §5).
+// ExportPage writes page of the PDF in as a width x height PNG at out (the
+// page-image fallback of deepseek-ai-libreoffice-kit.md §5) in two runs.
+// Draw's graphic filters always draw the first page of their input and read
+// no page selection (PageNumber only fills page-number fields), so the page
+// is first cut out with the PDF filter's PageRange option, and that one-page
+// PDF is then drawn as a PNG of the asked size.
 func (e *Engine) ExportPage(ctx context.Context, in, out string, page, width, height int) error {
 	if formatOf(in) != office.FormatPDF || formatOf(out) != office.FormatPNG {
 		return herr.New(office.ReasonInvalidRequest, "a page is exported from a PDF to a PNG")
@@ -131,8 +135,17 @@ func (e *Engine) ExportPage(ctx context.Context, in, out string, page, width, he
 		return office.Unavailable("render", filepath.Base(in), office.Status{State: office.StateTooOld,
 			Reason: fmt.Sprintf("%s is older than %s, the first release that exports one page as an image", v, minPageExport)})
 	}
-	opts := fmt.Sprintf(`{"PageRange":{"type":"string","value":"%d"},"PixelWidth":{"type":"long","value":"%d"},"PixelHeight":{"type":"long","value":"%d"}}`, page, width, height)
-	return e.run(ctx, "render", in, out, "png:draw_png_Export:"+opts)
+	one := strings.TrimSuffix(out, filepath.Ext(out)) + "-page.pdf"
+	if one == in {
+		return herr.New(office.ReasonInvalidRequest, "the page image would overwrite its PDF")
+	}
+	defer os.Remove(one)
+	cut := fmt.Sprintf(`pdf:draw_pdf_Export:{"PageRange":{"type":"string","value":"%d"}}`, page)
+	if err := e.run(ctx, "render", in, one, cut); err != nil {
+		return err
+	}
+	draw := fmt.Sprintf(`png:draw_png_Export:{"PixelWidth":{"type":"long","value":"%d"},"PixelHeight":{"type":"long","value":"%d"}}`, width, height)
+	return e.run(ctx, "render", one, out, draw)
 }
 
 // run runs one soffice --convert-to job in a free slot. in and out are in the

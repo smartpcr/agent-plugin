@@ -218,6 +218,17 @@ func (s *Service) rasterize(ctx context.Context, name, pdf string, pages []int, 
 		return nil, err
 	}
 	defer s.leave(0)
+	// Waiting for a run token is a queued job: MaxQueued bounds it as well.
+	s.mu.Lock()
+	if s.queued >= s.cfg.MaxQueued {
+		n := s.queued
+		s.mu.Unlock()
+		return nil, herr.Newf(office.ReasonBusy, "cannot render %q: %d office jobs are already queued; try again later", name, n)
+	}
+	s.queued++
+	s.mu.Unlock()
+	dequeue := sync.OnceFunc(func() { s.mu.Lock(); s.queued--; s.mu.Unlock() })
+	defer dequeue()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(s.ctx, func() { cancel(context.Cause(s.ctx)) })()
@@ -230,6 +241,7 @@ func (s *Service) rasterize(ctx context.Context, name, pdf string, pages []int, 
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
+	dequeue()
 	defer func() { <-s.runs }()
 	return s.rast.Images(ctx, pdf, dir, pages, dpi)
 }

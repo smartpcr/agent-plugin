@@ -61,7 +61,9 @@ func TestPageImages(t *testing.T) {
 		return e, r, fo.Record
 	}
 
-	t.Run("one engine run per chosen page, in order", func(t *testing.T) {
+	// The PNG run draws the first page of what it is given, so a page other
+	// than the first comes out only when the PDF run cut it out first.
+	t.Run("two engine runs per chosen page, cut then drawn, in order", func(t *testing.T) {
 		_, r, record := setup(t, fakesoffice.Options{}, raster.Limits{})
 		imgs, err := r.Images(t.Context(), pdf, t.TempDir(), []int{3, 1}, 24)
 		if err != nil {
@@ -73,8 +75,8 @@ func TestPageImages(t *testing.T) {
 		if len(imgs) != 2 || imgs[0].Page != 3 || imgs[1].Width != 204 {
 			t.Fatalf("images = %+v", imgs)
 		}
-		if n := conversions(t, record); n != 2 {
-			t.Fatalf("%d engine runs, want 2", n)
+		if n := conversions(t, record); n != 4 {
+			t.Fatalf("%d engine runs, want 4", n)
 		}
 	})
 	t.Run("limits refuse before any engine run", func(t *testing.T) {

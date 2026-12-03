@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -167,7 +168,16 @@ func (s *Service) keep(out, key, op, name string, f office.Format) (*entry, erro
 	}
 	e := &entry{key: key, size: fi.Size()}
 	if f == office.FormatPDF {
-		e.pages = pages(out)
+		n, err := pages(out)
+		if err != nil {
+			// A PDF source passes through as is: then the document is at fault.
+			reason := office.ReasonInvalidOutput
+			if strings.EqualFold(filepath.Ext(name), ".pdf") {
+				reason = office.ReasonInvalidDocument
+			}
+			return nil, herr.Newf(reason, "cannot %s %q: the page tree of the PDF cannot be read: %v", op, name, err)
+		}
+		e.pages = n
 	}
 	if s.eng != nil {
 		e.engine = s.eng.Info()
@@ -240,15 +250,15 @@ func signed(path string, f office.Format) bool {
 	return bytes.Equal(head, sig)
 }
 
-// pages counts the pages of a PDF's page tree, 0 when it cannot be read; the
-// file is within MaxOutputBytes.
-func pages(path string) int {
+// pages counts the pages of a PDF's page tree; the file is within
+// MaxOutputBytes.
+func pages(path string) (int, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	sizes, _ := raster.PageSizes(b)
-	return len(sizes)
+	sizes, err := raster.PageSizes(b)
+	return len(sizes), err
 }
 
 func copyFile(from, to string) error {

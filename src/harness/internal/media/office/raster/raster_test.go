@@ -35,12 +35,27 @@ func TestPageSizes(t *testing.T) {
 	}
 }
 
+// A PDF 1.5 file whose catalog, page tree and pages are all packed in a
+// FlateDecode object stream, with a cross-reference stream for a trailer.
+func TestPageSizesInObjectStreams(t *testing.T) {
+	b, err := os.ReadFile("testdata/object-streams.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []raster.Size{{Width: 595, Height: 842}, {Width: 842, Height: 595}}
+	if got, err := raster.PageSizes(b); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("PageSizes = %v, %v; want %v", got, err, want)
+	}
+}
+
 func TestPageSizesRefuses(t *testing.T) {
 	for name, doc := range map[string]string{
 		"not a PDF":   "PK\x03\x04",
 		"no catalog":  "%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n",
 		"no tree":     "%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>",
-		"object stm":  "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\ntrailer << /Root 1 0 R >>",
+		"missing obj": "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\ntrailer << /Root 1 0 R >>",
+		"lzw objstm":  "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 1 /First 4 /Filter /LZWDecode /Length 1 >>\nstream\nx\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
+		"bad objstm":  "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 2 /First 4 /Length 9 >>\nstream\n1 0 <<>>\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
 		"cycle":       "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [2 0 R] >> endobj\ntrailer << /Root 1 0 R >>",
 		"no MediaBox": "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page >> endobj\ntrailer << /Root 1 0 R >>",
 		"empty box":   "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page /MediaBox [0 0 0 9] >> endobj\ntrailer << /Root 1 0 R >>",

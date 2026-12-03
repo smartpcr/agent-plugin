@@ -64,6 +64,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
+	officecore "github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/program"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	qtools "github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools"
@@ -363,6 +365,11 @@ func Web() []catalog.Item { return []catalog.Item{webconn.Item(), httpfetch.Item
 // shipped preset does.
 func Program() []catalog.Item { return []catalog.Item{program.Item()} }
 
+// Office is the office family's items (DH-D-MEDIA-1/-2, C142): the operator's
+// LibreOffice as the engine and the bounded office service over it.
+// optional.yml covers them until a shipped layer mounts them with office.tools.
+func Office() []catalog.Item { return []catalog.Item{soffice.Item(), officecore.Item()} }
+
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
 // `dsh sandbox status` reads.
@@ -418,7 +425,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

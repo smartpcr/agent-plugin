@@ -351,3 +351,16 @@
   reason: >-
     The read-only plugin_manager tool (list, inspect) over plugin.host's
     service; mounted beside plugin.host by the plugin manager.
+# The office components (DH-D-MEDIA-1/-2, C142): the operator's LibreOffice as
+# the engine and the bounded office service over it. They join a shipped layer
+# with office.tools, the model-facing consumer, which lands next (DH-S-36).
+- name: office.libreoffice
+  owner: A16
+  reason: >-
+    The operator-installed LibreOffice engine (office.engine); starts nothing at
+    boot; mounted with office.service and office.tools once the tools land.
+- name: office.service
+  owner: A16
+  reason: >-
+    The bounded, shared, cached office service (office.service) over
+    office.engine; mounted with office.tools once the tools land.

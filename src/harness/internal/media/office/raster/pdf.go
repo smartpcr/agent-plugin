@@ -2,8 +2,10 @@ package raster
 
 import (
 	"bytes"
+	"compress/zlib"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"strconv"
@@ -15,10 +17,12 @@ type Size struct {
 	Width, Height float64
 }
 
-// maxPages and maxDepth bound the page-tree walk of a hostile PDF.
+// maxPages and maxDepth bound the page-tree walk of a hostile PDF;
+// maxUnpacked bounds the inflated bytes of all its object streams together.
 const (
-	maxPages = 100_000
-	maxDepth = 64
+	maxPages    = 100_000
+	maxDepth    = 64
+	maxUnpacked = 64 << 20
 )
 
 var (
@@ -30,13 +34,17 @@ var (
 
 // PageSizes reads the page sizes of the PDF b from its page tree: /Root, then
 // /Pages and its /Kids, with /MediaBox and /Rotate inherited. Objects packed in
-// compressed object streams are not read; such a PDF fails rather than being
+// object streams (PDF 1.5) are read when the stream is unfiltered or
+// FlateDecode without a predictor; anything else fails rather than being
 // guessed at.
 func PageSizes(b []byte) ([]Size, error) {
 	if !bytes.HasPrefix(b, []byte("%PDF-")) {
 		return nil, errors.New("not a PDF")
 	}
-	objs := objects(b)
+	objs, err := objects(b)
+	if err != nil {
+		return nil, err
+	}
 	m := rootRef.FindAllSubmatch(b, -1)
 	if len(m) == 0 {
 		return nil, errors.New("no document catalog")
@@ -60,9 +68,11 @@ func PageSizes(b []byte) ([]Size, error) {
 }
 
 // objects maps each object number to its dictionary text; stream data is
-// skipped, and a later definition (an incremental update) wins.
-func objects(b []byte) map[ref][]byte {
+// skipped except an object stream's, whose objects are unpacked where it
+// stands, and a later definition (an incremental update) wins.
+func objects(b []byte) (map[ref][]byte, error) {
 	objs := map[ref][]byte{}
+	budget := maxUnpacked
 	pos := 0
 	for pos < len(b) {
 		loc := objHeader.FindSubmatchIndex(b[pos:])
@@ -90,11 +100,83 @@ func objects(b []byte) map[ref][]byte {
 				break
 			}
 			next = start + after + e2[1]
+			if d, _ := parse(body).(map[string]any); d["Type"] == name("ObjStm") {
+				if err := unpack(objs, d, streamData(rest[s[1]:s[1]+es], d), &budget); err != nil {
+					return nil, fmt.Errorf("object stream %d: %w", num, err)
+				}
+			}
 		}
 		objs[num] = body
 		pos = next
 	}
-	return objs
+	return objs, nil
+}
+
+// streamData is a stream's bytes between the EOL after "stream" and
+// "endstream": /Length of them when that is a direct number that fits.
+func streamData(raw []byte, d map[string]any) []byte {
+	if bytes.HasPrefix(raw, []byte("\r\n")) {
+		raw = raw[2:]
+	} else if len(raw) > 0 && (raw[0] == '\n' || raw[0] == '\r') {
+		raw = raw[1:]
+	}
+	if n, ok := d["Length"].(float64); ok && n >= 0 && int(n) <= len(raw) {
+		return raw[:int(n)]
+	}
+	return bytes.TrimRight(raw, "\r\n")
+}
+
+// unpack adds the objects of the object stream d, whose data is raw, to objs.
+func unpack(objs map[ref][]byte, d map[string]any, raw []byte, budget *int) error {
+	data := raw
+	switch f := d["Filter"]; {
+	case f == nil:
+	case f == name("FlateDecode") || isFlate(f):
+		if d["DecodeParms"] != nil {
+			return errors.New("decode parameters are not supported")
+		}
+		zr, err := zlib.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		if data, err = io.ReadAll(io.LimitReader(zr, int64(*budget)+1)); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("filter %v is not supported", f)
+	}
+	if *budget -= len(data); *budget < 0 {
+		return fmt.Errorf("object streams unpack to more than %d bytes", maxUnpacked)
+	}
+	nf, okN := d["N"].(float64)
+	ff, okF := d["First"].(float64)
+	n, first := int(nf), int(ff)
+	if !okN || !okF || n < 0 || n > maxPages || first < 0 || first > len(data) {
+		return errors.New("bad /N or /First")
+	}
+	head := tokens(data[:first])
+	if len(head) < 2*n {
+		return errors.New("the header names fewer objects than /N")
+	}
+	nums, offs := make([]int, n), make([]int, n+1)
+	for i := range n {
+		num, err1 := strconv.Atoi(head[2*i])
+		off, err2 := strconv.Atoi(head[2*i+1])
+		if err1 != nil || err2 != nil || off < 0 || first+off > len(data) || (i > 0 && off < offs[i-1]) {
+			return errors.New("bad header")
+		}
+		nums[i], offs[i] = num, off
+	}
+	offs[n] = len(data) - first
+	for i, num := range nums {
+		objs[ref(num)] = data[first+offs[i] : first+offs[i+1]]
+	}
+	return nil
+}
+
+func isFlate(f any) bool {
+	a, ok := f.([]any)
+	return ok && len(a) == 1 && a[0] == name("FlateDecode")
 }
 
 type inherited struct {
@@ -180,7 +262,7 @@ type (
 func dictOf(objs map[ref][]byte, r ref) (map[string]any, error) {
 	body, ok := objs[r]
 	if !ok {
-		return nil, errors.New("not found (compressed object streams are not read)")
+		return nil, errors.New("not found")
 	}
 	d, ok := parse(body).(map[string]any)
 	if !ok {

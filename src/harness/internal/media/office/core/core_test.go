@@ -427,6 +427,7 @@ func TestOutputChecks(t *testing.T) {
 		"mis-signed":    {func(out string) error { return os.WriteFile(out, []byte("<html>"), 0o600) }, office.ReasonInvalidOutput},
 		"missing":       {func(string) error { return nil }, office.ReasonInvalidOutput},
 		"a directory":   {func(out string) error { return os.Mkdir(out, 0o700) }, office.ReasonInvalidOutput},
+		"no page tree":  {func(out string) error { return os.WriteFile(out, []byte("%PDF-1.7\n%%EOF\n"), 0o600) }, office.ReasonInvalidOutput},
 		"engine failed": {func(string) error { return herr.New(office.ReasonFailed, "LibreOffice exited 1") }, office.ReasonFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -441,6 +442,17 @@ func TestOutputChecks(t *testing.T) {
 				t.Fatal("the scratch directory survived a failed job")
 			}
 		})
+	}
+}
+
+// A PDF source whose page tree cannot be read is refused rather than reported
+// as having no pages.
+func TestUnreadablePDFSource(t *testing.T) {
+	s := newService(t, Config{}, nil)
+	var opens atomic.Int32
+	_, err := s.PDF(t.Context(), source("d.pdf", office.FormatPDF, []byte("%PDF-1.7\n%%EOF\n"), fs.Version{}, &opens))
+	if herr.Kind(err) != office.ReasonInvalidDocument || !scratchless(s) {
+		t.Fatalf("PDF = %v, want %s", err, office.ReasonInvalidDocument)
 	}
 }
 

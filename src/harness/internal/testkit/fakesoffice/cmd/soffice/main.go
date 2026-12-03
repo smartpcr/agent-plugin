@@ -55,14 +55,20 @@ func main() {
 	body := []byte(fakesoffice.PDF)
 	switch {
 	case ext == "png":
-		b, page, err := pageImage(to)
+		b, page, err := pageImage(to, in)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fake soffice:", err)
 			os.Exit(1)
 		}
 		record(fmt.Sprintf("page %d %s", os.Getpid(), page))
 		body = b
-	case ext != "pdf":
+	case ext == "pdf":
+		if r := option(to, "PageRange"); r != "" {
+			// Like the PDF filter: only that page is written. The marker lets
+			// a later PNG export say which page it drew.
+			body = append(body, pageMark+r+"\n"...)
+		}
+	default:
 		b, err := os.ReadFile(in)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fake soffice:", err)
@@ -86,15 +92,38 @@ func main() {
 	}
 }
 
-// pageImage reads Draw's PNG filter options (PageRange, PixelWidth and
-// PixelHeight, as JSON) and returns a PNG of that size, and "<page> <w>x<h>".
-func pageImage(to string) ([]byte, string, error) {
+const pageMark = "% fake soffice page "
+
+// option is a JSON filter option's value ("" when absent or not JSON).
+func option(to, name string) string {
+	_, opts, _ := strings.Cut(to, "_Export:")
+	var o map[string]struct {
+		Value string `json:"value"`
+	}
+	if json.Unmarshal([]byte(opts), &o) != nil {
+		return ""
+	}
+	return o[name].Value
+}
+
+// pageImage reads Draw's PNG filter options (PixelWidth and PixelHeight, as
+// JSON) and returns a PNG of that size, and "<page> <w>x<h>". Like Draw it
+// draws the first page of its input: the page a PDF filter cut out, or 1.
+func pageImage(to, in string) ([]byte, string, error) {
 	_, opts, _ := strings.Cut(to, ":draw_png_Export:")
 	var o map[string]struct {
 		Value string `json:"value"`
 	}
 	if err := json.Unmarshal([]byte(opts), &o); err != nil {
 		return nil, "", fmt.Errorf("png filter options: %w", err)
+	}
+	src, err := os.ReadFile(in)
+	if err != nil {
+		return nil, "", err
+	}
+	page := "1"
+	if _, rest, ok := bytes.Cut(src, []byte(pageMark)); ok {
+		page, _, _ = strings.Cut(string(rest), "\n")
 	}
 	w, _ := strconv.Atoi(o["PixelWidth"].Value)
 	h, _ := strconv.Atoi(o["PixelHeight"].Value)
@@ -108,7 +137,7 @@ func pageImage(to string) ([]byte, string, error) {
 	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
 		return nil, "", err
 	}
-	return buf.Bytes(), fmt.Sprintf("%s %dx%d", o["PageRange"].Value, w, h), nil
+	return buf.Bytes(), fmt.Sprintf("%s %dx%d", page, w, h), nil
 }
 
 // checkProfile decodes -env:UserInstallation as LibreOffice does and fails

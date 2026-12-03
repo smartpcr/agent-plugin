@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice"
@@ -264,5 +265,48 @@ func TestCloseCancelsAndWaitsForRasterising(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(s.dir, "cache")); len(entries) != 0 {
 		t.Fatalf("the held PDF was not released: %d cache files", len(entries))
+	}
+}
+
+// Image calls waiting for a run token count against MaxQueued like jobs do:
+// with a cached PDF and the only slot taken, one call may wait and the next
+// is refused at once.
+func TestRasterisingIsBoundedByTheQueue(t *testing.T) {
+	r := &rasterizer{started: make(chan struct{}, 1)}
+	s, err := New(Options{Config: Config{MaxConcurrent: 1, MaxQueued: 1, QueueWait: time.Minute}, Engine: newEngine(), Rasterizer: r, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opens atomic.Int32
+	src := source("d.pdf", office.FormatPDF, []byte(fakesoffice.PDF), fs.Version{Meta: "v1"}, &opens)
+	held, err := s.PDF(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan error, 2)
+	images := func() {
+		_, res, err := s.Images(context.Background(), src, nil, 0, t.TempDir())
+		if res != nil {
+			res.Release()
+		}
+		answered <- err
+	}
+	spawn(t, images)
+	<-r.started
+	spawn(t, images)
+	until(t, s.locked(func() bool { return s.queued == 1 && s.readers == 2 }))
+	_, _, err = s.Images(t.Context(), src, nil, 0, t.TempDir())
+	if herr.Kind(err) != office.ReasonBusy || !strings.Contains(err.Error(), "already queued") {
+		t.Fatalf("third call = %v, want office/busy for a full queue", err)
+	}
+	held.Release()
+	s.Close()
+	for range 2 {
+		if err := <-answered; err == nil {
+			t.Fatal("rasterising during shutdown succeeded")
+		}
+	}
+	if !s.locked(func() bool { return s.queued == 0 && s.readers == 0 })() {
+		t.Fatal("the queue was not given back")
 	}
 }
