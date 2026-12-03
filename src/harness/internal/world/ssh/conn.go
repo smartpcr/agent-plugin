@@ -313,14 +313,23 @@ func (c *Connection) List(ctx context.Context, p ListParams) (ListResult, error)
 }
 
 // mutate makes one mutating call: a link lost while it is in flight is
-// ssh/outcome-unknown, never retried.
+// ssh/outcome-unknown, never retried. So is a call whose ctx ends while it is
+// in flight: the helper may already have made the change, and $/cancel does not
+// undo it. (A ctx that ended before the call is refused by the caller's
+// pre-send check; one that ends while the request waits for queue room is
+// reported the same conservative way.)
 func mutate[R any](ctx context.Context, c *Connection, method string, p any) (R, error) {
 	var r R
 	l, err := c.link(ctx)
 	if err != nil {
 		return r, err
 	}
-	return r, c.call(ctx, l, method, p, &r, true)
+	err = c.call(ctx, l, method, p, &r, true)
+	if err != nil && ctx.Err() != nil && !herr.Has(err, ReasonOutcomeUnknown) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return r, herr.Wrap(ReasonOutcomeUnknown, err, "outcome unknown: "+method+" was cancelled after it was sent; the change may or may not have happened, and it is not retried")
+	}
+	return r, err
 }
 
 // Write replaces or creates a file inside the helper's workspace.
