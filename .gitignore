@@ -3,6 +3,8 @@
 [Oo]bj/
 [Dd]ebug/
 [Rr]elease/
+# Go source, not build output: the Python wheel writer (DH-D-PYSDK-3).
+!src/harness/internal/release/
 artifacts/
 
 # Rider / Visual Studio
@@ -19,3 +21,9 @@ dist/
 
 .worktree/
 .forge/
+
+# Python (src/sdk/python, C145)
+__pycache__/
+*.pyc
+.venv/
+*.whl
