@@ -62,6 +62,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			}
 		}()
 	}
+	d.Busy = func(ref agent.Ref) bool {
+		a := resolve(ref)
+		return a != nil && a.Status() != agent.StatusIdle
+	}
 	d.Cancel = func(ref agent.Ref) error {
 		a := resolve(ref)
 		if a == nil {
