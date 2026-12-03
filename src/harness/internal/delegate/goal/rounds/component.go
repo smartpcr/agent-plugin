@@ -1,6 +1,7 @@
 package rounds
 
 import (
+	"context"
 	"log/slog"
 	"reflect"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 )
 
 // Name is the component's catalogue name (goal.rounds in the design).
@@ -54,6 +56,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			}
 		}()
 	}
+	d.Hold = func(ref agent.Ref) bool {
+		rt, ok := subagent.Key.Lookup(ctx)
+		if !ok || rt == nil {
+			return false
+		}
+		return settling(life, rt, ref, d.Kick)
+	}
 	if _, err := agent.PreStep.On(ctx, d.Fence); err != nil {
 		return err
 	}
@@ -71,6 +80,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}); err != nil {
 		return err
 	}
+	if _, err := agent.Failed.On(ctx, func(_ *cordis.Context, n agent.FailedNotice) error {
+		d.Fail(n.Agent)
+		return nil
+	}); err != nil {
+		return err
+	}
 	if _, err := agent.StatusChanged.On(ctx, func(_ *cordis.Context, n agent.StatusNotice) error {
 		if n.Status == agent.StatusIdle {
 			go idle(n.Agent)
@@ -84,6 +99,26 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	})
 	return err
 }, cordis.WithDefaults(DefaultConfig), cordis.WithInject(goal.Key.Name()))
+
+// settling reports whether a run ref created with parent delivery has not
+// settled; if so, kick is called for ref at the next settlement (or never, once
+// life ends).
+func settling(life context.Context, rt subagent.Runtime, ref agent.Ref, kick func(agent.Ref)) bool {
+	n, next := rt.Unsettled(ref.Session)
+	if n == 0 {
+		return false
+	}
+	go func() {
+		select {
+		case <-next:
+			if kick != nil {
+				kick(ref)
+			}
+		case <-life.Done():
+		}
+	}()
+	return true
+}
 
 // Item is the jobs.goal-rounds catalogue item.
 func Item() catalog.Item {

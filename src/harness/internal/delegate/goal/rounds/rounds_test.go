@@ -2,6 +2,7 @@ package rounds_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -76,7 +77,8 @@ type rig struct {
 	kicks int
 }
 
-func newRig(t *testing.T, cfg rounds.Config) *rig {
+// newRig is a rig; wrap, if given, stands between the inbox and its log.
+func newRig(t *testing.T, cfg rounds.Config, wrap ...func(agent.InboxLog) agent.InboxLog) *rig {
 	t.Helper()
 	ctx := context.Background()
 	h, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dsh.db"))
@@ -99,7 +101,11 @@ func newRig(t *testing.T, cfg rounds.Config) *rig {
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	live, _ := ss.Get(s.ID())
-	in, err := agent.OpenInbox(ctx, live)
+	var log agent.InboxLog = live
+	for _, w := range wrap {
+		log = w(log)
+	}
+	in, err := agent.OpenInbox(ctx, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,5 +379,150 @@ func TestGoalRoundsEndings(t *testing.T) {
 		if v := r.view(); v.Phase != goal.PhasePaused || v.Armed {
 			t.Fatalf("a cancelled round left %+v", v)
 		}
+	})
+}
+
+// faultLog is an inbox log whose next append runs before (inside the inbox's
+// send) and whose next flush can fail.
+type faultLog struct {
+	agent.InboxLog
+	mu        sync.Mutex
+	before    func()
+	failFlush bool
+}
+
+func (l *faultLog) take() func() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fn := l.before
+	l.before = nil
+	return fn
+}
+
+func (l *faultLog) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
+	if fn := l.take(); fn != nil {
+		fn()
+	}
+	return l.InboxLog.Append(ctx, d)
+}
+
+func (l *faultLog) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
+	if fn := l.take(); fn != nil {
+		fn()
+	}
+	return l.InboxLog.AppendGroup(ctx, ds)
+}
+
+func (l *faultLog) Flush(ctx context.Context) (event.Offset, error) {
+	l.mu.Lock()
+	fail := l.failFlush
+	l.failFlush = false
+	l.mu.Unlock()
+	if fail {
+		return 0, errors.New("disk full")
+	}
+	return l.InboxLog.Flush(ctx)
+}
+
+func faultRig(t *testing.T) (*rig, *faultLog) {
+	var fl *faultLog
+	r := newRig(t, rounds.DefaultConfig(), func(l agent.InboxLog) agent.InboxLog {
+		fl = &faultLog{InboxLog: l}
+		return fl
+	})
+	return r, fl
+}
+
+// DH-T-JOBS-24: the round prompt is reserved before its send, so a human
+// message sent while the send is in flight still removes it, and an unload
+// that overlaps a send leaves no prompt behind.
+//
+//dsh:test DH-T-JOBS-24
+func TestGoalRoundsSendRaces(t *testing.T) {
+	t.Run("human message during the send", func(t *testing.T) {
+		r := newRig(t, rounds.DefaultConfig())
+		r.create(goal.CreateRequest{Objective: "o"})
+		// The human message is sent from the prompt's own send notice, which
+		// runs before the driver's Send returns.
+		var once sync.Once
+		var herr error
+		stop := r.in.OnSend(func(_ agent.List, m agent.InboxMessage) {
+			if _, ok := goal.ParseRound(m.By); ok {
+				once.Do(func() {
+					_, herr = r.in.Send(context.Background(), agent.ListNextTurn,
+						agent.InboxMessage{ID: "h1", Source: agent.SourceUser, Text: "stop, do this instead"})
+				})
+			}
+		})
+		defer stop()
+		if _, err := r.d.Idle(context.Background(), r.ref); err != nil || herr != nil {
+			t.Fatal(err, herr)
+		}
+		if p := r.pending(); len(p) != 1 || p[0].ID != "h1" {
+			t.Fatalf("pending %+v, want the human message alone", p)
+		}
+	})
+	t.Run("unload during the send", func(t *testing.T) {
+		r, fl := faultRig(t)
+		r.create(goal.CreateRequest{Objective: "o"})
+		entered, release := make(chan struct{}), make(chan struct{})
+		fl.before = func() { close(entered); <-release }
+		idled := make(chan error, 1)
+		go func() { _, err := r.d.Idle(context.Background(), r.ref); idled <- err }()
+		<-entered
+		closed := make(chan struct{})
+		go func() { r.d.Close(); close(closed) }()
+		select {
+		case <-closed:
+			t.Fatal("Close returned while a round's send was in flight")
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(release)
+		<-closed
+		if err := <-idled; err != nil {
+			t.Fatal(err)
+		}
+		if p := r.pending(); len(p) != 0 {
+			t.Fatalf("a prompt outlived the unload: %+v", p)
+		}
+		if v := r.view(); v.Armed || v.Phase != goal.PhaseActive {
+			t.Fatalf("after the unload %+v, want active and disarmed", v)
+		}
+	})
+}
+
+// DH-T-JOBS-25: a round whose send fails to flush disarms the goal and is
+// never retried, and so does a failure the agent reports through
+// agent.Failed; the goal stays active.
+//
+//dsh:test DH-T-JOBS-25
+func TestGoalRoundsDisarmOnFailure(t *testing.T) {
+	t.Run("failed flush", func(t *testing.T) {
+		r, fl := faultRig(t)
+		r.create(goal.CreateRequest{Objective: "o"})
+		fl.failFlush = true
+		if got, err := r.d.Idle(context.Background(), r.ref); err == nil || got != rounds.Stopped {
+			t.Fatalf("idle over a failed flush = %q, %v", got, err)
+		}
+		if v := r.view(); v.Armed || v.Phase != goal.PhaseActive {
+			t.Fatalf("after a failed flush %+v, want active and disarmed", v)
+		}
+		if p := r.pending(); len(p) != 0 {
+			t.Fatalf("the failed prompt is still queued: %+v", p)
+		}
+		r.idle(rounds.Nothing)
+	})
+	t.Run("agent failed", func(t *testing.T) {
+		r := newRig(t, rounds.DefaultConfig())
+		r.create(goal.CreateRequest{Objective: "o"})
+		r.idle(rounds.Sent)
+		r.d.Fail(r.ref)
+		if p := r.pending(); len(p) != 0 {
+			t.Fatalf("the prompt outlived the failure: %+v", p)
+		}
+		if v := r.view(); v.Armed {
+			t.Fatalf("after agent.Failed %+v, want disarmed", v)
+		}
+		r.idle(rounds.Nothing)
 	})
 }

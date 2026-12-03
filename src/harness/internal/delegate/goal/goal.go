@@ -133,6 +133,31 @@ var changeType = event.MustDefine(event.Default(), event.Spec[Change]{Name: "goa
 // ChangeType is the name of the goal/change event.
 func ChangeType() string { return changeType.Name() }
 
+// ChangeOf reads a goal/change event, for readers of the log outside this
+// package (the SDK's run results).
+func ChangeOf(e event.Event) (Change, error) { return changeType.As(e) }
+
+// StopReason is why c stopped its goal, as a run result reports it: budget
+// for any budget blocker, completed, paused, cleared, or blocked for any
+// other blocker; ok is false while the goal is active.
+func (c Change) StopReason() (reason string, ok bool) {
+	switch {
+	case c.Cleared:
+		return "cleared", true
+	case c.Phase == PhaseComplete:
+		return "completed", true
+	case c.Phase == PhasePaused:
+		return "paused", true
+	case c.Phase == PhaseBlocked && c.Blocked != nil:
+		switch c.Blocked.Code {
+		case BlockRoundLimit, BlockTokenBudget, BlockTimeBudget, BlockTurnBudget:
+			return event.ReasonBudget, true
+		}
+		return "blocked", true
+	}
+	return "", false
+}
+
 // State is the goal fold: the current goal (nil when none or cleared), the
 // rounds its goal messages have consumed, and the run of consecutive rounds
 // since a human message.

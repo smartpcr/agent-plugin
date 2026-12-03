@@ -172,10 +172,15 @@ func (d *Driver) Unwatch(ref agent.Ref) {
 }
 
 // Close is unload: every queued prompt is removed and every followed goal
-// disarmed, and no further round opens. The goals stay active.
+// disarmed, and no further round opens. The goals stay active. An Idle in
+// flight is waited for, so no prompt is queued after Close returns.
 func (d *Driver) Close() {
 	d.mu.Lock()
 	d.isClosed = true
+	d.mu.Unlock()
+	d.run.Lock()
+	defer d.run.Unlock()
+	d.mu.Lock()
 	refs := make([]agent.Ref, 0, len(d.tracks))
 	for ref := range d.tracks {
 		refs = append(refs, ref)
@@ -189,6 +194,14 @@ func (d *Driver) Close() {
 		d.Unwatch(ref)
 		d.svc.Disarm(ref)
 	}
+}
+
+// Fail follows agent.Failed: a failure with no place in the log (an append
+// or a flush) disarms ref's goal and removes its queued prompt; nothing is
+// retried, and a person resumes the goal.
+func (d *Driver) Fail(ref agent.Ref) {
+	d.svc.Disarm(ref)
+	d.withdraw(ref)
 }
 
 func (d *Driver) closed() bool {
@@ -353,33 +366,70 @@ func (d *Driver) budgetLocked(t *track, v goal.View) *goal.Operation {
 	return nil
 }
 
-// send queues round v.Rounds+1 on next-turn. A withdrawn prompt keeps its
-// id taken, so a resend takes the next free one.
+// send queues round v.Rounds+1 on next-turn. The prompt's id is reserved
+// before the send, so a human message or a goal change that lands while the
+// send is in flight withdraws it once it is queued. A withdrawn prompt keeps
+// its id taken, so a resend takes the next free one. A send that fails (its
+// append or its flush) disarms the goal and is not retried.
 func (d *Driver) send(ctx context.Context, ref agent.Ref, in *agent.Inbox, v goal.View) (Outcome, error) {
 	m := goal.Round{ID: v.ID, Revision: v.Revision, Round: v.Rounds + 1}.Message(Prompt(v))
 	base := m.ID
-	d.mu.Lock()
-	t := d.trackLocked(ref)
-	d.mu.Unlock()
 	for range 64 {
+		d.mu.Lock()
+		if d.isClosed {
+			d.mu.Unlock()
+			return Nothing, nil
+		}
+		t := d.trackLocked(ref)
 		if t.attempt > 0 {
 			m.ID = fmt.Sprintf("%s-%d", base, t.attempt)
+		}
+		t.queued = m.ID
+		d.mu.Unlock()
+		if len(in.Pending(agent.ListNextTurn))+len(in.Pending(agent.ListNextStep)) > 0 {
+			d.release(t, m.ID, false)
+			return Waiting, nil
 		}
 		_, err := in.Send(ctx, agent.ListNextTurn, m)
 		var dup *agent.DuplicateError
 		if errors.As(err, &dup) {
+			d.mu.Lock()
 			t.attempt++
+			d.mu.Unlock()
+			d.release(t, m.ID, false)
 			continue
 		}
+		kept := d.release(t, m.ID, err == nil)
 		if err != nil {
-			return Nothing, err
+			d.svc.Disarm(ref)
+			if _, seen := in.Seen(m.ID); seen {
+				_ = in.Withdraw(context.WithoutCancel(ctx), m.ID)
+			}
+			return Stopped, fmt.Errorf("goal rounds: send round %d of %s (goal disarmed): %w", v.Rounds+1, v.ID, err)
 		}
-		d.mu.Lock()
-		t.queued = m.ID
-		d.mu.Unlock()
+		if !kept {
+			_ = in.Withdraw(context.WithoutCancel(ctx), m.ID)
+			return Waiting, nil
+		}
 		return Sent, nil
 	}
 	return Nothing, fmt.Errorf("goal rounds: no free message id for %s", base)
+}
+
+// release reports whether the reservation of id still stands: nothing
+// withdrew it meanwhile and the driver is not closed. It stays only when
+// keep is set and it stood; otherwise it ends.
+func (d *Driver) release(t *track, id string, keep bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t.queued != id {
+		return false
+	}
+	stood := !d.isClosed
+	if !keep || !stood {
+		t.queued = ""
+	}
+	return stood
 }
 
 func queued(in *agent.Inbox, id string) bool {
