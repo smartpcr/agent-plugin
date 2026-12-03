@@ -9,14 +9,17 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
@@ -55,19 +58,30 @@ func Item() catalog.Item {
 type Manager struct {
 	home, version string
 	safe          bool
+	stopTree      StopTree
 
 	mu  sync.Mutex
 	run map[plugin.ID]*running
 }
 
+// running is one claimed plugin id: a supervised process, or a descriptor with
+// none (disabled, waiting for credentials). orphan marks a process whose stop
+// was not confirmed when its entry unloaded: the record, its lock and its
+// leases stay until Restart confirms the tree gone, so no copy starts over it.
 type running struct {
-	p *Plugin
-	d plugin.Descriptor // a plugin with no process (disabled)
+	p      *Plugin
+	d      plugin.Descriptor
+	lock   *fsx.FileLock
+	leases []*secret.Lease
+	orphan bool
 }
 
 // NewManager runs plugins from home; with safe (--safe) every one is disabled.
 func NewManager(home string, safe bool, version string) *Manager {
-	return &Manager{home: home, safe: safe, version: version, run: map[plugin.ID]*running{}}
+	return &Manager{home: home, safe: safe, version: version, run: map[plugin.ID]*running{},
+		stopTree: func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
+			return p.StopTree(ctx, grace)
+		}}
 }
 
 // Plugins implements plugin.Service.
@@ -85,16 +99,45 @@ func (m *Manager) Plugins() []plugin.Descriptor {
 	return out
 }
 
-// Restart implements plugin.Service.
-func (m *Manager) Restart(_ context.Context, id plugin.ID) error {
+// Restart implements plugin.Service: the operator's restart of a running
+// plugin, or the cleanup retry of one whose entry unloaded with its stop
+// unconfirmed.
+func (m *Manager) Restart(ctx context.Context, id plugin.ID) error {
 	m.mu.Lock()
 	r := m.run[id]
+	orphan := r != nil && r.orphan
 	m.mu.Unlock()
 	if r == nil || r.p == nil {
 		return plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is not running", id))
 	}
+	if orphan {
+		return m.finish(ctx, id, r)
+	}
 	r.p.Restart()
 	return nil
+}
+
+// finish closes r's process and, once its tree is confirmed gone, releases its
+// lock and leases and drops it; otherwise r stays, marked orphan.
+func (m *Manager) finish(ctx context.Context, id plugin.ID, r *running) error {
+	if err := r.p.Close(ctx); err != nil {
+		m.mu.Lock()
+		r.orphan = true
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %s: stop unconfirmed, its lock is kept until a restart confirms it: %w", id, err)
+	}
+	m.release(r)
+	m.drop(id)
+	return nil
+}
+
+func (m *Manager) release(r *running) {
+	if r.lock != nil {
+		_ = r.lock.Unlock()
+	}
+	for _, l := range r.leases {
+		l.Release()
+	}
 }
 
 // Run implements plugin.Service (DH-D-EXT-4): it inspects the approved copy
@@ -127,71 +170,110 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		return nil, err
 	}
 	if m.safe {
-		return m.disabled(owner, rep.Manifest, e, code)
+		return m.idle(owner, rep.Manifest, e, code, plugin.Status{State: plugin.StateDisabled, Message: "safe mode starts no plugin"})
 	}
 	svc, err := tools.Key.Get(owner)
 	if err != nil {
 		return nil, err
 	}
+	store, _ := secret.Key.Lookup(owner)
+	env, leases, err := credentials(context.Background(), store, rep.Manifest, e)
+	if err != nil {
+		return m.idle(owner, rep.Manifest, e, code, plugin.Status{State: plugin.StateWaitingCredentials, Reason: plugin.ReasonUnavailable, Message: err.Error()})
+	}
+	var secrets subprocess.SecretNames
+	if store != nil {
+		secrets = store
+	}
 	state := filepath.Join(root, "state")
 	return owner.Effect("plugin."+string(id), func() (cordis.Disposer, error) {
-		if err := m.claim(id, &running{}); err != nil {
+		r := &running{leases: leases}
+		if err := m.claim(id, r); err != nil {
+			m.release(r)
+			return nil, err
+		}
+		fail := func(err error) (cordis.Disposer, error) {
+			m.release(r)
+			m.drop(id)
 			return nil, err
 		}
 		if err := os.MkdirAll(state, 0o700); err != nil {
-			m.drop(id)
-			return nil, err
+			return fail(err)
 		}
 		lock, err := fsx.TryLock(filepath.Join(state, LockFile))
 		if err != nil {
-			m.drop(id)
 			if errors.Is(err, fsx.ErrLocked) {
-				return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is in use by another process", id))
+				err = plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is in use by another process", id))
 			}
-			return nil, err
+			return fail(err)
 		}
+		r.lock = lock
 		b := newBridge(owner, svc, id)
 		notify := Notifier(owner)
-		p, err := Start(context.Background(), Spec{
+		p, err := start(context.Background(), Spec{
 			Manifest: rep.Manifest, Entry: e, Code: code, StateDir: state, Trust: TrustInstalled,
+			Env: env, Secrets: secrets,
 			Prepare: Confined(owner, state, e.Grants), HostVersion: m.version,
 			Handlers: map[string]jsonrpc.Handler{plugin.MethodCallTool: b.callTool},
-			OnChange: func(d plugin.Descriptor) {
-				b.change(d)
-				notify(d)
-			},
-		})
+			OnChange: func(d plugin.Descriptor) { notify(b.change(d)) },
+		}, m.stopTree)
 		if err != nil {
-			_ = lock.Unlock()
-			m.drop(id)
-			return nil, err
+			return fail(err)
 		}
 		b.attach(p)
 		m.mu.Lock()
-		m.run[id].p = p
+		r.p = p
 		m.mu.Unlock()
 		return func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*DefaultCloseTimeout)
 			defer cancel()
-			err := p.Close(ctx)
-			b.withdraw()
-			if err == nil {
-				// An unconfirmed stop keeps the lock, so no second copy starts
-				// over a surviving tree.
-				err = lock.Unlock()
-			}
-			m.drop(id)
-			return err
+			defer b.withdraw()
+			return m.finish(ctx, id, r)
 		}, nil
 	})
 }
 
-// disabled shows the plugin disabled (safe mode, DH-ADR-BOOT-12): nothing
-// starts and nothing is registered.
-func (m *Manager) disabled(owner *cordis.Context, man *plugin.Manifest, e plugin.Entry, code string) (*cordis.EffectHandle, error) {
+// credentials resolves e's mapped credentials (credential.use, DH-D-EXT-4) for
+// the child alone: "ENV=value" entries, each value held by a lease the entry
+// releases when it unloads. An unavailable one names the credential and its
+// reference, never a value.
+func credentials(ctx context.Context, store *secret.Store, m *plugin.Manifest, e plugin.Entry) ([]string, []*secret.Lease, error) {
+	var env []string
+	var leases []*secret.Lease
+	fail := func(format string, a ...any) ([]string, []*secret.Lease, error) {
+		for _, l := range leases {
+			l.Release()
+		}
+		return nil, nil, fmt.Errorf(format, a...)
+	}
+	for _, c := range m.Credentials {
+		ref, ok := e.Credentials[c.Name]
+		if !ok {
+			continue // not granted: the child runs without it
+		}
+		if store == nil {
+			return fail("credential %s: no secret store in this scope", c.Name)
+		}
+		r, err := secret.Parse(ref)
+		if err != nil {
+			return fail("credential %s: %v", c.Name, err)
+		}
+		l, err := store.Acquire(ctx, r)
+		if err != nil {
+			return fail("credential %s (%s) is unavailable: %v", c.Name, r, err)
+		}
+		leases = append(leases, l)
+		env = append(env, c.Env+"="+l.Reveal())
+	}
+	return env, leases, nil
+}
+
+// idle shows the plugin with no process in status s: disabled in safe mode
+// (DH-ADR-BOOT-12) or waiting for its credentials. Nothing starts and nothing
+// is registered.
+func (m *Manager) idle(owner *cordis.Context, man *plugin.Manifest, e plugin.Entry, code string, s plugin.Status) (*cordis.EffectHandle, error) {
 	d := plugin.Descriptor{ID: man.Name, Title: man.Title, Version: man.Version, Protocol: man.Protocol,
-		Dir: e.Dir, Code: code, Digest: e.Digest, Trust: TrustInstalled, Granted: plugin.CloneGrants(e.Grants),
-		Status: plugin.Status{State: plugin.StateDisabled, Message: "safe mode starts no plugin"}}
+		Dir: e.Dir, Code: code, Digest: e.Digest, Trust: TrustInstalled, Granted: plugin.CloneGrants(e.Grants), Status: s}
 	return owner.Effect("plugin."+string(man.Name), func() (cordis.Disposer, error) {
 		if err := m.claim(man.Name, &running{d: d}); err != nil {
 			return nil, err

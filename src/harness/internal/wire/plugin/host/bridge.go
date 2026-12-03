@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -51,16 +52,17 @@ func (b *bridge) attach(p *Plugin) {
 }
 
 // change follows the plugin's status: a running generation's tools replace the
-// last set; any other state withdraws them.
-func (b *bridge) change(d plugin.Descriptor) {
+// last set; any other state withdraws them. It returns d as the bridge left it,
+// the registered tool names or the refusal in it, for plugin.StateChanged.
+func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 	if d.Status.State != plugin.StateRunning {
 		b.withdraw()
-		return
+		return d
 	}
 	<-b.ready
 	sess := b.p.Session()
 	if sess == nil {
-		return
+		return d
 	}
 	var ds []*tools.Declaration
 	var names []string
@@ -73,13 +75,17 @@ func (b *bridge) change(d plugin.Descriptor) {
 	if err != nil {
 		// A collision refuses the generation whole (DH-T-EXT-9): it runs with
 		// no tools, and the descriptor says why.
-		b.p.quiet(func(d *plugin.Descriptor) { d.Tools, d.Status.Message = nil, "tools refused: "+err.Error() })
-		return
+		refuse := func(d *plugin.Descriptor) { d.Tools, d.Status.Message = nil, "tools refused: "+err.Error() }
+		b.p.quiet(refuse)
+		refuse(&d)
+		return d
 	}
 	b.mu.Lock()
 	b.set = h
 	b.mu.Unlock()
 	b.p.quiet(func(d *plugin.Descriptor) { d.Tools = names })
+	d.Tools = slices.Clone(names)
+	return d
 }
 
 func (b *bridge) withdraw() {

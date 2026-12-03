@@ -153,11 +153,13 @@ func start(life context.Context, s Spec, stop StopTree) (*Plugin, error) {
 	if s.Log == nil {
 		s.Log = slog.New(slog.DiscardHandler)
 	}
-	entries := slices.Clone(s.Env)
+	var entries []string
 	for k, v := range s.Manifest.Run.Env {
 		entries = append(entries, k+"="+v)
 	}
 	slices.Sort(entries)
+	// The mapped credentials come last: a manifest's run.env cannot shadow one.
+	entries = append(entries, s.Env...)
 	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: entries, Secrets: s.Secrets})
 	argv, err := Argv(s.Manifest, s.Code, env)
 	if err != nil {

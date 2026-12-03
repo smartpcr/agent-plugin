@@ -54,5 +54,5 @@ var views = template.Must(ui.Template("inventory").Parse(
 var Page = ui.Register[Fragment]("inventory.page", views)
 
 // PluginsView is the plugin section on its own; it reads "not available yet"
-// until EXT-4 (H-9).
+// in a tree without plugin.host (H-9).
 var PluginsView = ui.Register[Plugins]("inventory.plugins", views)

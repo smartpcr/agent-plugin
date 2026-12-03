@@ -39,11 +39,17 @@ type Options struct {
 	// Nested, when set with TextFile, makes greet call this host tool through
 	// host/callTool (no arguments) and append its answer.
 	Nested string
+	// EnvFile, when set, makes the stub write its environment there at start,
+	// one NAME=value per line, so a test sees what the host passed it.
+	EnvFile string
 }
 
 // Flags renders o as the program's command-line arguments.
 func (o Options) Flags() []string {
 	f := []string{"-name", o.Name, "-version", o.Version}
+	if o.EnvFile != "" {
+		f = append(f, "-env-file", o.EnvFile)
+	}
 	if o.TextFile != "" {
 		f = append(f, "-text-file", o.TextFile)
 	}

@@ -9,6 +9,7 @@
 //	-hang-pings          never answer ping (a hung plugin)
 //	-nested T            greet also calls host tool T (host/callTool) and
 //	                     appends its answer
+//	-env-file F          at start, write the environment to F, NAME=value lines
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
@@ -36,7 +38,15 @@ func main() {
 	exitAfter := flag.Duration("exit-after", 0, "crash this long after initialized (0: never)")
 	hangPings := flag.Bool("hang-pings", false, "never answer ping")
 	nested := flag.String("nested", "", "host tool greet calls through host/callTool")
+	envFile := flag.String("env-file", "", "file the environment is written to at start")
 	flag.Parse()
+
+	if *envFile != "" {
+		if err := os.WriteFile(*envFile, []byte(strings.Join(os.Environ(), "\n")), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "stub-plugin:", err)
+			os.Exit(1)
+		}
+	}
 
 	p := kit.Plugin{Name: plugin.ID(name), Version: ver}
 	if textFile != "" {
