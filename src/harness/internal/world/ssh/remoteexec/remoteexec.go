@@ -19,6 +19,7 @@ package remoteexec
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -128,6 +129,13 @@ func Start(c *ssh.Connection) shellexec.Starter {
 		go func() {
 			defer close(p.done)
 			p.res, p.err = c.Run(run, params, out)
+			// As subprocess.Start does, a Collector is closed once its stream is
+			// drained, which makes its spill reference valid.
+			for _, w := range []io.Writer{s.Stdout, s.Stderr} {
+				if col, ok := w.(*subprocess.Collector); ok {
+					_ = col.Close() //lint:ignore errdiscard the spill error is reported in Collected.SpillErr
+				}
+			}
 		}()
 		return p, nil
 	}

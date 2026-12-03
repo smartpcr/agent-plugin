@@ -6,8 +6,8 @@ Evidence record of impl.md DH-S-28 for story `harness:DSH-M4`. Implementation-pl
 remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `service:fake-ssh`,
 `dsh ssh install` and `dsh ssh receipts`) and the guarded batch 28.3 to `harness-gate guarded`
 (`--batch 28.3`). DH-S-28 is **not** `built`:
-- the 28.2 providers are built as thin forwarders (`fs.ssh`; `world/ssh/remoteexec`: the remote sandbox seam, a `shellexec` starter and a terminal backend) and the helper confines a bounded program on its own host, but the process, terminal and sandbox providers are not yet mounted by a component;
-- `DH-E-SANDBOX-6` and `DH-E-FS-5` (with the `fstest` suite against the real host) are authored but have never run (their killed-write and cut-edit legs are checked only for the cutter's mechanics, not against a host); `DH-E-STORAGE-4` is not authored (it needs the process providers mounted);
+- the 28.2 providers are built and composed (`fs.ssh` for files; `shellexec.ssh` for the remote sandbox seam, the `shellexec` starter with full-output spill, and terminal backend `ssh.shell`, registered with whichever terminal service is live) and the helper confines a bounded program on its own host, but they are exercised only against `service:fake-ssh`, never a real host;
+- `DH-E-SANDBOX-6`, `DH-E-FS-5` (with the `fstest` suite against the real host) and `DH-E-STORAGE-4` are authored but have never run (their killed-write and cut-edit legs are checked only for the cutter's mechanics, not against a host);
 - batch 28.3 has not run on the evidence commit.
 
 **Kind.** Build, P1. Entry: impl.md DH-S-28 entry line (DH-S-27 built).
@@ -26,7 +26,7 @@ remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `serv
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored through host key, helper mismatch and the killed write: a 700,000-byte write (within the 1 MiB tool argument and the 782,336-byte remote write limits), the first ssh child killed after exactly 256 KiB of what dsh sent it (`sandbox6Cutter`: a fifo and `head -c`, so the cut always lands inside the write message), outcome unknown and not retried, the next write answered by a fresh instance, no torn file, and the killed instance (read from its own hello) has a clean `channel-ended` receipt, either reported to a later hello or still on the host; needs `DSH_SCENARIO_SANDBOX6_LAYER`, `_ROUTE` and `_MODEL`) | |
 | DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteFileToolsMatchTheLocalWorld`: the same write, line-range read, edit, multi-file patch, glob and grep calls in a local-tools host and an `fs.ssh` host; the six tool schemas of the first model request equal, results alike in error and shape, both workspaces end byte-equal; a remote edit of a 580,000-byte file cut by `sandbox6Cutter` is outcome unknown, run once, and the next read shows the host's whole file; then the `fstest` suite (DH-T-FS-8) runs on the real host, one `remotefs` connection per case under `<workspace>/fstest/NNN`; needs `DSH_SCENARIO_FS5_LOCAL_LAYER`, `_REMOTE_LAYER`, `_ROUTE` and `_MODEL`) | |
-| DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
+| DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteSpillIsReadThroughTheTool`: a remote command prints 160,000 lines (about 2 MB), the shell result's notice cites a spill id (not a local path) and `spill_read`, the model reads line 10,000 back from the saved remote stdout, and a second session's `spill_read` of that id is `spill/not-owner`; needs `DSH_SCENARIO_STORAGE4_LAYER`) | |
 
 ## Owner defaults (M4-C-10)
 
@@ -114,16 +114,27 @@ removes only that directory, so nothing it made remains in the listing.
   (`TestARunIsReportedOnlyOnceItsWholeTreeIsGone`). The call's enforcement requirement travels
   in `Bounds.Require` for commands and terminals; a `full` requirement met only partially, or by
   an unbounded start, is `sandbox/enforcement-insufficient`
-  (`TestABoundedStartKeepsItsEnforcementRequirement`). Bounded roots are pinned: each component
-  from the workspace down to a root must be a real directory, so a root or ancestor replaced by a
-  link (to a sibling or outside the workspace) is `fs/sandbox-denied`
-  (`TestABoundedStartRefusesALinkedRoot`); residual: a swap between the check and the backend's
-  bind needs write access on the root's parent. The component `shellexec.ssh` (catalogue, optional
+  (`TestABoundedStartKeepsItsEnforcementRequirement`). Bounded roots are pinned
+  (`helper/pin.go`): each component from `/` down to a root (a root equal to the workspace too)
+  must be a real directory and the workspace the very directory the helper pinned when it started
+  (same identity), so a root, the workspace or a directory above it replaced by a link, or the
+  workspace by another directory, is `fs/sandbox-denied` (`TestABoundedStartRefusesALinkedRoot`,
+  `TestABoundedStartRefusesASwappedWorkspace`). The check holds until the backend binds: through
+  kernel locks in the account's lock directory, a live confined program holds its roots shared
+  for its life and a start holds the directories above its roots shared until it has launched,
+  and a start whose root another confined program could rename (below a live root, or above a
+  starting one) is refused (`TestABoundedStartRefusesARootALiveProgramCanMove`; equal roots
+  coexist). Residual: programs started danger-full-access and the account's own user are not
+  confined and are outside this guarantee. The component `shellexec.ssh` (catalogue, optional
   list) composes them: it takes the connection `fs.ssh` provides (`world.ssh.connection`),
   provides `sandbox.ServiceKey` in place of `sandbox.local` and `shellexec.Key` (bash at
   `/bin/bash` by default, paths checked by the remote OS's rules through `shellexec.Options.Host`),
-  and registers terminal backend `ssh.shell`, its policy from the sandbox resolver (no resolver:
-  refused) (`TestTheComponentComposesTheRemoteWorld`). `Open` returns the SHA-256 of the bytes it yielded
+  and registers terminal backend `ssh.shell` with each terminal service that becomes live, a later
+  or replacing one included, its policy from the sandbox resolver (no resolver: refused)
+  (`TestTheComponentComposesTheRemoteWorld`, `TestTheRemoteTerminalFollowsTheTerminalService`).
+  A remote command's whole stdout and stderr are saved in the session's spill store
+  (`storage.spill`) as they stream, beyond the 64,000-byte tail the result keeps; with no store
+  mounted the result says so (`TestACutRemoteStreamIsSavedWhole`). `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
   `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
   connects pinned to the install receipt and logs lost instances on the component's logger
@@ -144,7 +155,7 @@ removes only that directory, so nothing it made remains in the listing.
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- `DH-E-STORAGE-4` is authored (`ssh_storage4_scenario_test.go`: a remote command prints about 2 MB, the notice cites a spill id and `spill_read`, `spill_read` returns a middle line, another session gets `spill/not-owner`); it runs in batch 28.3. Its layer (`DSH_SCENARIO_STORAGE4_LAYER`) mounts `fs.ssh`, `shellexec.ssh` and a session working directory at the remote workspace.
+- `DH-E-STORAGE-4` is authored (`ssh_storage4_scenario_test.go`: a remote command prints about 2 MB, the notice cites a spill id and `spill_read`, `spill_read` of the saved stdout returns line 10,000, another session gets `spill/not-owner`); it runs in batch 28.3. Its layer (`DSH_SCENARIO_STORAGE4_LAYER`) mounts `fs.ssh`, `shellexec.ssh` and a session working directory at the remote workspace.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

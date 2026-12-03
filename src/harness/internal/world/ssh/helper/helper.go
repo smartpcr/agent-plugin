@@ -145,6 +145,8 @@ type server struct {
 	files *local.FS
 	wsPol sandbox.Policy
 	wsErr error
+	// wsDir is the workspace directory as pinned (its identity).
+	wsDir os.FileInfo
 
 	closeReq chan struct{}
 	once     sync.Once
@@ -184,6 +186,11 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	s := &server{o: o, mux: mux, run: run, stop: stop, lease: ssh.DefaultLease, seen: time.Now(), started: time.Now(),
 		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, runs: map[uint32]*runCtl{}, closeReq: make(chan struct{}), files: newFiles(o.Locks)}
 	s.wsPol, s.wsErr = pinWorkspace(o.Workspace)
+	if s.wsErr == nil {
+		if s.wsDir, err = os.Lstat(s.wsPol.WriteRoots()[0].Path); err != nil {
+			s.wsPol, s.wsErr = sandbox.Policy{}, herr.Wrap(wfs.CodeSandboxDenied, err, "the remote workspace "+o.Workspace)
+		}
+	}
 	ctl, err := mux.Control(ctx)
 	if err != nil {
 		return err
@@ -736,25 +743,26 @@ func fsError(path string, err error) error {
 // under the call's bounds, its write roots narrowed to the workspace, or
 // refused (sandbox/unavailable when no backend here passed its probe), never
 // run wider than it was granted.
-func (s *server) spec(ctx context.Context, argv []string, dir string, env []string, unbounded bool, b ssh.Bounds) (subprocess.Spec, error) {
+func (s *server) spec(ctx context.Context, argv []string, dir string, env []string, unbounded bool, b ssh.Bounds) (subprocess.Spec, *pins, error) {
 	if len(argv) == 0 {
-		return subprocess.Spec{}, herr.New(subprocess.ReasonEmptyArgv, "no program")
+		return subprocess.Spec{}, nil, herr.New(subprocess.ReasonEmptyArgv, "no program")
 	}
 	e := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: env})
 	prog := argv[0]
 	if !filepath.IsAbs(prog) {
 		p, err := subprocess.Lookup(prog, e)
 		if err != nil {
-			return subprocess.Spec{}, err
+			return subprocess.Spec{}, nil, err
 		}
 		prog = p
 	}
 	argv = append([]string{prog}, argv[1:]...)
 	var plan sandbox.Launch
+	var pn *pins
 	if unbounded {
 		req, err := parseRequire(b.Require)
 		if err != nil {
-			return subprocess.Spec{}, err
+			return subprocess.Spec{}, nil, err
 		}
 		pol, err := remote.Unbounded()
 		if err == nil && req == sandbox.RequireFull {
@@ -764,20 +772,22 @@ func (s *server) spec(ctx context.Context, argv []string, dir string, env []stri
 			plan, err = sandbox.Helper(pol, "ssh remote command")
 		}
 		if err != nil {
-			return subprocess.Spec{}, err
+			return subprocess.Spec{}, nil, err
 		}
 	} else {
-		pol, err := s.bounded(b)
+		pol, p, err := s.bounded(b)
 		if err != nil {
-			return subprocess.Spec{}, err
+			return subprocess.Spec{}, nil, err
 		}
 		svc, err := s.confiner()
+		if err == nil {
+			plan, err = svc.Prepare(ctx, pol, argv)
+		}
 		if err != nil {
-			return subprocess.Spec{}, err
+			p.end()
+			return subprocess.Spec{}, nil, err
 		}
-		if plan, err = svc.Prepare(ctx, pol, argv); err != nil {
-			return subprocess.Spec{}, err
-		}
+		pn = p
 	}
 	if dir == "" {
 		dir = s.o.Workspace
@@ -785,35 +795,48 @@ func (s *server) spec(ctx context.Context, argv []string, dir string, env []stri
 		dir = s.path(dir)
 	}
 	// The confinement is reported as data in the reply.
-	return subprocess.Spec{Argv: argv, Dir: dir, Env: e, Grace: 2 * time.Second, Launch: plan}, nil
+	return subprocess.Spec{Argv: argv, Dir: dir, Env: e, Grace: 2 * time.Second, Launch: plan}, pn, nil
 }
 
 // bounded is the policy of a confined start: read-only, or workspace-write
-// with the call's roots narrowed to the helper's workspace.
-func (s *server) bounded(b ssh.Bounds) (sandbox.Policy, error) {
+// with the call's roots narrowed to the helper's workspace and pinned (pin.go),
+// with the locks the start holds.
+func (s *server) bounded(b ssh.Bounds) (sandbox.Policy, *pins, error) {
 	mode, err := sandbox.ParseMode(b.Mode)
 	if err != nil {
-		return sandbox.Policy{}, err
+		return sandbox.Policy{}, nil, err
 	}
 	req, err := parseRequire(b.Require)
 	if err != nil {
-		return sandbox.Policy{}, err
+		return sandbox.Policy{}, nil, err
 	}
 	if mode != sandbox.WorkspaceWrite {
-		return remote.Program(mode, b.Network, req)
+		pol, err := remote.Program(mode, b.Network, req)
+		return pol, nil, err
 	}
 	ws, err := s.policy()
 	if err != nil {
-		return sandbox.Policy{}, err
+		return sandbox.Policy{}, nil, err
 	}
-	keep, err := narrow(ws.WriteRoots()[0].Path, b.Roots)
+	root := ws.WriteRoots()[0].Path
+	keep, err := narrow(root, b.Roots)
+	if err != nil {
+		return sandbox.Policy{}, nil, err
+	}
+	// Locks first, so the walk's answer holds until the backend binds.
+	pn, err := pin(s.o.Locks, root, keep)
+	if err != nil {
+		return sandbox.Policy{}, nil, err
+	}
+	pol, err := remote.Program(mode, b.Network, req, keep...)
 	if err == nil {
-		err = pinned(ws.WriteRoots()[0].Path, keep)
+		err = pinned(root, s.wsDir, keep)
 	}
 	if err != nil {
-		return sandbox.Policy{}, err
+		pn.end()
+		return sandbox.Policy{}, nil, err
 	}
-	return remote.Program(mode, b.Network, req, keep...)
+	return pol, pn, nil
 }
 
 // parseRequire is the wire requirement r; empty is "any".
@@ -941,10 +964,11 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 	defer st.Close()
-	spec, err := s.spec(ctx, p.Argv, p.Dir, p.Env, p.Unbounded, p.Bounds)
+	spec, pn, err := s.spec(ctx, p.Argv, p.Dir, p.Env, p.Unbounded, p.Bounds)
 	if err != nil {
 		return nil, err
 	}
+	defer pn.end()
 	spec.Stdout, spec.Stderr = st, st
 	if p.Stdin != nil {
 		spec.Stdin = subprocess.StdinData(p.Stdin)
@@ -952,6 +976,7 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	unhook := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	defer unhook()
 	pr, err := subprocess.Start(life, spec)
+	pn.launched()
 	if err != nil {
 		return nil, err
 	}
@@ -993,11 +1018,13 @@ func (s *server) termOpen(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	defer st.Close()
-	spec, err := s.spec(ctx, p.Argv, p.Dir, p.Env, p.Unbounded, p.Bounds)
+	spec, pn, err := s.spec(ctx, p.Argv, p.Dir, p.Env, p.Unbounded, p.Bounds)
 	if err != nil {
 		return nil, err
 	}
+	defer pn.end()
 	t, err := subprocess.StartTerminal(s.run, spec, proc.Size{Cols: p.Cols, Rows: p.Rows})
+	pn.launched()
 	if err != nil {
 		return nil, err
 	}

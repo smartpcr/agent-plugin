@@ -36,7 +36,8 @@ var storage4Ref = regexp.MustCompile(`Full result saved to (\S+), kept until`)
 // quote its last line, then its 10,000th line,
 // Then the shell result's notice names spill_read and a saved-file id, not a
 // path of this machine; the model reads the 10,000th line back through
-// spill_read; and a second session calling spill_read with that id gets
+// spill_read (the shell result keeps only the tail; the whole remote stdout is
+// saved under the stdout spill id it names); and a second session calling spill_read with that id gets
 // spill/not-owner.
 // Cleanup: both sessions live in the run's home, which the scenario removes;
 // on the host only the run's directory is removed (remoteScratch).
@@ -75,7 +76,8 @@ func TestRemoteSpillIsReadThroughTheTool(t *testing.T) {
 		}
 
 		first, outs := run("Run this shell command once: " + storage4Command +
-			"\nThen quote its last line. Then quote its 10,000th line exactly; read the saved output back to find it.")
+			"\nThen quote its last line. Then quote its 10,000th line exactly. The shell result keeps only the tail of the output; " +
+			"the whole stdout is saved under the stdout spill id the result names, so read that id back with spill_read to find it.")
 		var ref string
 		var read bool
 		for _, o := range outs {
@@ -89,7 +91,9 @@ func TestRemoteSpillIsReadThroughTheTool(t *testing.T) {
 					t.Fatalf("the spilled shell result does not cite an id and spill_read: %.600s", o.Raw)
 				}
 				ref = strings.TrimRight(string(m[1]), ".,")
-				if strings.Contains(ref, "/") || strings.Contains(ref, s.Home) {
+				// An id is <owner>/<name>, so it holds a slash; a local path is
+				// absolute or names the home.
+				if strings.HasPrefix(ref, "/") || strings.Contains(ref, s.Home) {
 					t.Errorf("the notice cites a local path %q, want the saved file's id", ref)
 				}
 			}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -384,6 +385,135 @@ func TestABoundedStartRefusesALinkedRoot(t *testing.T) {
 				t.Fatalf("%s: the program wrote through the link (%v)", name, err)
 			}
 		}
+	}
+}
+
+// The workspace, or a directory above it, swapped after the helper pinned it
+// moves no grant: the start is refused, also for a root equal to the
+// workspace, and allowed again once the original is back.
+func TestABoundedStartRefusesASwappedWorkspace(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bounded programs are confined only by a Linux helper")
+	}
+	parent := filepath.Join(t.TempDir(), "parent")
+	w := world{fake: fake, ws: filepath.Join(parent, "ws"), rec: filepath.Join(t.TempDir(), "record")}
+	if err := os.MkdirAll(filepath.Join(w.ws, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	start := func(root string) error {
+		b := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{root}}
+		_, err := c.Run(ctx, ssh.RunParams{Argv: []string{"/bin/true"}, Bounds: b}, io.Discard)
+		return err
+	}
+	if err := start(w.ws); herr.Has(err, sandbox.CodeUnavailable) {
+		t.Skipf("no confining backend here: %v", err)
+	} else if err != nil {
+		t.Fatalf("a bounded start before any swap: %v", err)
+	}
+	swap := func(dir string, link bool) func() {
+		old := dir + ".old"
+		if err := os.Rename(dir, old); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if link {
+			err = os.Symlink(old, dir)
+		} else {
+			err = os.Mkdir(dir, 0o755)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(old, dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		dir  string
+		link bool
+	}{{"workspace linked to itself", w.ws, true}, {"workspace replaced", w.ws, false}, {"parent linked to itself", parent, true}} {
+		restore := swap(tc.dir, tc.link)
+		for _, root := range []string{w.ws, filepath.Join(w.ws, "sub")} {
+			if err := start(root); !herr.Has(err, wfs.CodeSandboxDenied) {
+				t.Errorf("%s: a start granted %s: %v, want %s", tc.name, root, err, wfs.CodeSandboxDenied)
+			}
+		}
+		restore()
+		if err := start(filepath.Join(w.ws, "sub")); err != nil {
+			t.Fatalf("%s restored: %v", tc.name, err)
+		}
+	}
+}
+
+// A live confined program could rename a directory below its root; a start
+// granted such a directory is refused while it lives (the check could not
+// hold until the bind), and allowed once it has ended. Equal roots coexist.
+func TestABoundedStartRefusesARootALiveProgramCanMove(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bounded programs are confined only by a Linux helper")
+	}
+	w := newWorld(t)
+	a, b := filepath.Join(w.ws, "a"), filepath.Join(w.ws, "a", "b")
+	if err := os.MkdirAll(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	in := func(root string) ssh.Bounds {
+		return ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{root}}
+	}
+	live, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		script := "touch " + filepath.Join(a, "started") + "; exec sleep 30"
+		_, err := c.Run(live, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Bounds: in(a)}, io.Discard)
+		ended <- err
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(a, "started")); err == nil {
+			break
+		}
+		select {
+		case err := <-ended:
+			if herr.Has(err, sandbox.CodeUnavailable) {
+				t.Skipf("no confining backend here: %v", err)
+			}
+			t.Fatalf("the live program ended early: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	start := func(root string) error {
+		_, err := c.Run(ctx, ssh.RunParams{Argv: []string{"/bin/true"}, Bounds: in(root)}, io.Discard)
+		return err
+	}
+	if err := start(b); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a start below a live program's root: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{"/bin/true"}, Cols: 80, Rows: 24, Bounds: in(b)})
+	if err == nil {
+		_, err = term.Wait(ctx)
+	}
+	if !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a terminal below a live program's root: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+	if err := start(a); err != nil {
+		t.Fatalf("a start with the live program's own root: %v", err)
+	}
+	stop()
+	<-ended
+	if err := start(b); err != nil {
+		t.Fatalf("a start below the root once the program ended: %v", err)
 	}
 }
 
