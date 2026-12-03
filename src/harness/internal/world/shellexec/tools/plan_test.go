@@ -102,7 +102,7 @@ func TestPlanModeRunsTheShellReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, _ = r.run(shelltools.BashName, map[string]any{"command": "cat README.md"})
-	if res.Stage != htools.StageGuards || res.By != plan.GuardID+".unclamped" {
+	if res.Stage != htools.StageGuards || res.By != plan.GuardID+".unclamped" || res.Code != plan.CodeReadOnly {
 		t.Fatalf("a command without a clamp = %+v, want denied at the guards", res)
 	}
 	if n := len(seam.seen()); n != 1 {

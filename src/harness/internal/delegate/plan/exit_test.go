@@ -2,16 +2,20 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -114,6 +118,31 @@ func TestPlanExitReview(t *testing.T) {
 	if _, err := exit(tctx, plan); !herr.Has(err, CodeReviewInterrupted) {
 		t.Fatalf("an interrupted review: %v, want %s", err, CodeReviewInterrupted)
 	}
+	// The review was the call's: it is closed withdrawn with the call, no
+	// interaction stays live and a late approval is refused, not delivered.
+	if open := qs.Open(); len(open) != 0 {
+		t.Fatalf("the interrupted review is still open: %v", open)
+	}
+	var last question.Asked
+	var withdrawn int
+	evs, _ = s.Read(ctx, 0, 0)
+	for _, ev := range evs {
+		if a, err := question.AskedType.As(ev); err == nil {
+			last = a
+		}
+		if a, err := question.AnsweredType.As(ev); err == nil && a.Outcome == question.OutcomeWithdrawn {
+			withdrawn++
+		}
+	}
+	if !last.Owned || withdrawn != 1 {
+		t.Fatalf("the interrupted review: owned %v, %d withdrawn, want owned and 1", last.Owned, withdrawn)
+	}
+	if _, err := qs.Reply(ctx, last.ID, human.Actor{Channel: "ui"}, ChoiceApprove); !errors.Is(err, question.ErrReplyQueued) {
+		t.Fatalf("a late approval: %v, want refused", err)
+	}
+	if st, _ := c.State(ctx, s.ID()); !st.Active {
+		t.Fatal("a late approval ended plan mode")
+	}
 	none := question.New(question.Config{})
 	t.Cleanup(none.Close)
 	if _, err := NewExit(cfg, c, func() *question.Service { return none }, resolve).Run(ctx, ExitIn{Plan: plan}, run); !herr.Has(err, CodeNoReviewer) {
@@ -154,4 +183,73 @@ func TestPlanExitReview(t *testing.T) {
 func rejectedByPlan(d agent.PreStepDecision) bool {
 	r, ok := d.(agent.Reject)
 	return ok && r.By == ByPlan
+}
+
+// DH-T-JOBS-28, the tool list: a step view offers exit_plan_mode only once the
+// session's plan mode has been active, and never to a subagent whose plan mode
+// is inherited.
+//
+//dsh:test DH-T-JOBS-28
+func TestPlanExitOffered(t *testing.T) {
+	ctx := context.Background()
+	c, ls, s := newControllerOn(t)
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	f, err := root.Use(scope.Component, cordis.None{})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tab scope.Table
+	g, err := root.Inject([]string{scope.TableKey.Name()}, func(cc *cordis.Context) error {
+		var err error
+		tab, err = scope.TableKey.Get(cc)
+		return err
+	})
+	if err == nil {
+		err = g.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := core.NewWith(root, tab, core.Config{})
+	x := NewExit(DefaultConfig(), c, nil, nil)
+	if _, err := svc.RegisterSet(root, []*tools.Declaration{x.Declaration()}); err != nil {
+		t.Fatal(err)
+	}
+	offered := func(id session.ID) bool {
+		t.Helper()
+		v, err := svc.Resolve(ctx, tools.Target{Agent: agent.Ref{Session: id, Incarnation: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Release()
+		_, ok := v.Lookup(ExitTool)
+		return ok
+	}
+	if offered(s.ID()) {
+		t.Fatal("offered before plan mode was ever active")
+	}
+	if _, err := c.Set(ctx, s.ID(), Mode{Active: true, By: ByCommand}); err != nil {
+		t.Fatal(err)
+	}
+	if !offered(s.ID()) {
+		t.Fatal("not offered in plan mode")
+	}
+	child := ls.open(t)
+	if err := c.Inherit(ctx, agent.CreatedNotice{Agent: refAgent{ref: agent.Ref{Session: child.ID(), Incarnation: 1}},
+		Parent: agent.Ref{Session: s.ID(), Incarnation: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if offered(child.ID()) {
+		t.Fatal("offered to a subagent with inherited plan mode")
+	}
+	if _, err := c.Set(ctx, s.ID(), Mode{Active: false, By: ByReview, Call: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !offered(s.ID()) {
+		t.Fatal("not offered after plan mode was active")
+	}
 }

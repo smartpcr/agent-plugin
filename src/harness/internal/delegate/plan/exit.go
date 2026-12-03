@@ -78,8 +78,24 @@ func (x *Exit) Declaration() *tools.Declaration {
 		Description: "Submit the plan for review to leave plan mode. The plan is Markdown starting with a heading. " +
 			"Approved: plan mode ends. Keep planning: the call fails with the reviewer's feedback. Dismissed: stop.",
 		Run:     x.Run,
+		When:    x.Offered,
 		Effects: []tools.Effect{tools.EffectSession},
 	})
+}
+
+// Offered is the tool's When: offered once the session's plan mode has been
+// active, and never to a subagent whose plan mode is inherited (its plan
+// reaches the person through its parent). A state that cannot be read offers
+// nothing; the guard still holds the session in plan mode.
+func (x *Exit) Offered(t tools.Target) (bool, error) {
+	if t.Agent.Session == "" {
+		return false, nil
+	}
+	st, err := x.c.State(context.Background(), t.Agent.Session)
+	if err != nil {
+		return false, nil
+	}
+	return st.EverActive && st.By != ByInherited, nil
 }
 
 // Run is the tool's body.
@@ -108,14 +124,14 @@ func (x *Exit) Run(ctx context.Context, in ExitIn, run tools.Run) (ExitOut, erro
 		return ExitOut{}, herr.Wrap(CodeNoReviewer, err, "the plan review cannot be asked")
 	}
 	r, err := qs.Ask(ctx, log, inbox, question.Question{Agent: run.Agent, Call: run.CallID, Text: in.Plan,
-		Choices: []string{ChoiceApprove, ChoiceKeep, ChoiceDismiss}, Wait: true, Timeout: math.MaxInt64, Intent: IntentReview})
+		Choices: []string{ChoiceApprove, ChoiceKeep, ChoiceDismiss}, Wait: true, Timeout: math.MaxInt64, Intent: IntentReview, Owned: true})
 	if err != nil {
 		return ExitOut{}, err
 	}
 	switch r.Outcome {
 	case question.OutcomeNoAnswerer:
 		return ExitOut{}, herr.New(CodeNoReviewer, "nobody can review the plan; plan mode stays on")
-	case question.OutcomePending:
+	case question.OutcomePending, question.OutcomeWithdrawn:
 		return ExitOut{}, herr.New(CodeReviewInterrupted, "the plan review was interrupted; plan mode stays on")
 	case question.OutcomeDeclined:
 		return x.dismiss(run.Agent), nil

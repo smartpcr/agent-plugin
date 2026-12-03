@@ -175,7 +175,7 @@ func (r *registry) create(owner *cordis.Context, o CreateOptions) (Handle, error
 			return nil, errors.Join(err, e.dispose(bg, noEffect))
 		}
 	}
-	err = emitCreated(r.root, inst, CreatedNotice{Agent: view{inst, e}, Parent: o.Parent, Resume: o.Resume})
+	err = emitCreated(r.root, inst, CreatedNotice{Agent: view{inst, e}, Parent: o.Parent, Resume: o.Resume, Plan: o.Plan})
 	close(e.creating)
 	if err == nil {
 		if cause := owner.Lifetime().Err(); cause != nil {

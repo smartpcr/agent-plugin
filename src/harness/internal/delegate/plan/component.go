@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	hcmd "github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -78,6 +79,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := agent.PreStep.On(ctx, g.Capture); err != nil {
 		return err
 	}
+	if _, err := agent.PreStep.On(ctx, c.Notice); err != nil {
+		return err
+	}
 	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {
 		g.Forget(n.Ref)
 		x.Forget(n.Ref)
@@ -102,23 +106,40 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}}); err != nil {
 		return err
 	}
+	if cmds, ok := hcmd.Key.Lookup(ctx); ok && cmds != nil {
+		cmd, err := NewCommand(c)
+		if err != nil {
+			return err
+		}
+		if _, err := cmds.Register(ctx, cmd); err != nil {
+			return err
+		}
+	}
 	_, err = Key.Provide(ctx, c)
 	return err
 }, cordis.WithDefaults(DefaultConfig), cordis.WithInject(views.Key.Name(), session.Key.Name(), tools.Key.Name(), prompt.Key.Name()))
 
-// Inherit is the agent.Created listener's body: a new subagent starts in plan
-// mode (by: inherited) when its creator is in plan mode; a creator whose state
-// cannot be read passes it on.
+// Inherit is the agent.Created listener's body, before the session's first
+// request: a new subagent starts in plan mode (by: inherited) when its creator
+// is in plan mode, and a creator whose state cannot be read passes it on;
+// otherwise the creation option (CreateOptions.Plan) starts it in plan mode
+// by: creation. A resume keeps its logged state.
 func (c *Controller) Inherit(ctx context.Context, n agent.CreatedNotice) error {
-	if n.Resume || n.Parent.IsZero() {
+	if n.Resume {
 		return nil
 	}
-	st, err := c.State(ctx, n.Parent.Session)
-	if herr.Has(err, CodeNoSession) || (err == nil && !st.Active) {
-		return nil
+	if !n.Parent.IsZero() {
+		st, err := c.State(ctx, n.Parent.Session)
+		if !herr.Has(err, CodeNoSession) && (err != nil || st.Active) {
+			_, err = c.Set(ctx, n.Agent.Ref().Session, Mode{Active: true, By: ByInherited})
+			return err
+		}
 	}
-	_, err = c.Set(ctx, n.Agent.Ref().Session, Mode{Active: true, By: ByInherited})
-	return err
+	if n.Plan {
+		_, err := c.Set(ctx, n.Agent.Ref().Session, Mode{Active: true, By: ByCreation})
+		return err
+	}
+	return nil
 }
 
 // Item is the jobs.plan-mode catalogue item.

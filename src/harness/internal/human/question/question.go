@@ -45,6 +45,9 @@ const (
 	OutcomeDeclined Outcome = "declined"
 	// OutcomeNoAnswerer: nobody can be asked; the question is closed.
 	OutcomeNoAnswerer Outcome = "no-answerer"
+	// OutcomeWithdrawn: the call that owned the question ended before an
+	// answer; the question is closed and a late answer is refused.
+	OutcomeWithdrawn Outcome = "withdrawn"
 )
 
 // DefaultTimeout is the deadline of a question when neither the question nor
@@ -69,6 +72,9 @@ type Question struct {
 	// Intent types the question for its answerer ("plan-review"); "" is a
 	// plain question.
 	Intent string
+	// Owned ties a waiting question to its call: when ctx ends first the
+	// question is closed withdrawn, not left open for a late answer.
+	Owned bool
 }
 
 // By attributes an answer.
@@ -87,6 +93,7 @@ type Asked struct {
 	Wait     bool     `json:"wait,omitempty"`
 	Timeout  int64    `json:"timeout_ms"`
 	Intent   string   `json:"intent,omitempty"`
+	Owned    bool     `json:"owned,omitempty"`
 }
 
 // Answered is question/answered: the question's one answer, or why it closed
@@ -117,7 +124,7 @@ var (
 			switch {
 			case a.ID == "" || a.By.Principal == "":
 				return errors.New("question/answered: id and principal are required")
-			case a.Outcome != OutcomeAnswered && a.Outcome != OutcomeDeclined && a.Outcome != OutcomeNoAnswerer:
+			case a.Outcome != OutcomeAnswered && a.Outcome != OutcomeDeclined && a.Outcome != OutcomeNoAnswerer && a.Outcome != OutcomeWithdrawn:
 				return fmt.Errorf("question/answered: outcome %q closes no question", a.Outcome)
 			case a.Outcome == OutcomeAnswered && a.Text == "":
 				return errors.New("question/answered: an answer has text")
@@ -287,7 +294,7 @@ func (s *Service) Ask(ctx context.Context, log Log, inbox Inbox, q Question) (Re
 		timeout = q.Timeout
 	}
 	id := mintID()
-	d, err := AskedType.Draft(Asked{ID: id, Agent: q.Agent.String(), Call: q.Call, Question: q.Text, Choices: q.Choices, Wait: q.Wait, Timeout: timeout.Milliseconds(), Intent: q.Intent})
+	d, err := AskedType.Draft(Asked{ID: id, Agent: q.Agent.String(), Call: q.Call, Question: q.Text, Choices: q.Choices, Wait: q.Wait, Timeout: timeout.Milliseconds(), Intent: q.Intent, Owned: q.Owned && q.Wait})
 	if err == nil {
 		_, err = log.Append(ctx, d)
 	}
@@ -314,7 +321,14 @@ func (s *Service) Ask(ctx context.Context, log Log, inbox Inbox, q Question) (Re
 		return st.r, st.err
 	case <-ctx.Done():
 	}
-	s.expire(id, o)
+	if q.Owned {
+		// The owning call ended: close the question withdrawn, which ends the
+		// interaction. If another settlement took it first, that one is sent
+		// to this call; a failed close is sent with its error.
+		_ = s.closeWith(context.WithoutCancel(ctx), id, OutcomeWithdrawn, "the asking call ended", By{Principal: PrincipalHarness})
+	} else {
+		s.expire(id, o)
+	}
 	st := <-o.result
 	return st.r, st.err
 }

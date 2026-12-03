@@ -19,6 +19,8 @@ type CreatedNotice struct {
 	Parent Ref
 	// Resume reports a resumed session rather than a new one.
 	Resume bool
+	// Plan is CreateOptions.Plan: start the session in plan mode.
+	Plan bool
 }
 
 // DisposedNotice is sent after the registry entry is removed.
