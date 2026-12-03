@@ -230,6 +230,10 @@ func (g *Gate) Check(method string, params json.RawMessage) *jsonrpc.Error {
 			return denied(row.Needs, DenyParameterNotGranted, p.Name, fmt.Sprintf("tool %q is not granted to %s", p.Name, row.Needs))
 		}
 	case MethodSubscribe, MethodUnsubscribe:
+		// An empty list is refused so no later handler can read it as "every type".
+		if len(p.Types) == 0 {
+			return denied(row.Needs, DenyParameterNotGranted, "", fmt.Sprintf("%s names no event types; each type must be granted to %s", method, row.Needs))
+		}
 		for _, t := range p.Types {
 			if !slices.Contains(allowed.Types, t) {
 				return denied(row.Needs, DenyParameterNotGranted, t, fmt.Sprintf("event type %q is not granted to %s", t, row.Needs))
