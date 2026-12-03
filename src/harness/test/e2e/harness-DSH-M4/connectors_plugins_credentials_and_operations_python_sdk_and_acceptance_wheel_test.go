@@ -81,9 +81,14 @@ func pywRun(name string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func pywPreflight(python string) error {
-	if out, err := exec.Command(python, "-m", "pip", "--version").CombinedOutput(); err != nil {
-		return fmt.Errorf("preflight %s -m pip --version: %v\n%s (install CPython 3.10+ with pip or set DSH_PYTHON)", python, err, out)
+var pywDefaultPreflightArgs = []string{"-m", "pip", "--version"}
+
+func pywPreflight(python string, args ...string) error {
+	if len(args) == 0 {
+		args = pywDefaultPreflightArgs
+	}
+	if out, err := exec.Command(python, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("preflight %s %s: %v\n%s (install CPython 3.10+ with pip or set DSH_PYTHON)", python, strings.Join(args, " "), err, out)
 	}
 	return nil
 }
@@ -174,7 +179,11 @@ func (w *pywWorld) everySchemaItemAppears() error {
 
 // --- Scenario: Wheel installs and runs on lane Python ---
 
-func (w *pywWorld) theLanePythonPassesPreflight(string) error {
+func (w *pywWorld) theLanePythonPassesPreflight(command string) error {
+	fields := strings.Fields(command)
+	if len(fields) < 2 || fields[0] != "python" {
+		return fmt.Errorf("preflight command %q must be \"python <args...>\"", command)
+	}
 	python := os.Getenv("DSH_PYTHON")
 	if python == "" {
 		python = "python"
@@ -182,7 +191,7 @@ func (w *pywWorld) theLanePythonPassesPreflight(string) error {
 			python = "python3"
 		}
 	}
-	if err := pywPreflight(python); err != nil {
+	if err := pywPreflight(python, fields[1:]...); err != nil {
 		return err
 	}
 	w.python = python
