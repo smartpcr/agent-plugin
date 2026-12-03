@@ -20,6 +20,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -110,6 +111,9 @@ type ServiceOptions struct {
 	// rather than read again, so a change saved between boot's read and NewService
 	// is seen by the first Watch poll.
 	Baseline map[string][]byte
+	// Cleanups lists the effect cleanups the running tree's watchdog names as stuck
+	// (watchdog.Watchdog.Overdue, DH-D-BOOT-8) for Status; nil lists none.
+	Cleanups func() []watchdog.Report
 }
 
 // Service is the validated reload and the one edit path of a launch's layers
@@ -382,6 +386,29 @@ func (s *Service) Pending() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.desired != s.current
+}
+
+// Status is the running composition as the service sees it: the accepted and the
+// applied revision and, while the harness runs, the cleanups the tree's watchdog
+// names as stuck (DH-D-BOOT-8): their entry, component, effect label and running
+// time. A stuck cleanup leaves its fiber unloading, so it is listed here until it
+// returns.
+type Status struct {
+	Revision string
+	Applied  string
+	Pending  bool
+	Cleanups []watchdog.Report
+}
+
+// Status is the service's status now.
+func (s *Service) Status() Status {
+	s.mu.Lock()
+	st := Status{Revision: s.desired.Revision, Applied: s.current.Revision, Pending: s.desired != s.current}
+	s.mu.Unlock()
+	if s.opts.Cleanups != nil {
+		st.Cleanups = s.opts.Cleanups()
+	}
+	return st
 }
 
 // Revision is the accepted snapshot's revision: what the layers on disk were when

@@ -210,6 +210,9 @@ func (t *tree) entryID(f *cordis.Fiber) string {
 
 func (t *tree) Processes() *subprocess.Registry { return t.procs }
 
+// Overdue lists the cleanups running past the watchdog's limit, for config.Status.
+func (t *tree) Overdue() []watchdog.Report { return t.dog.Overdue() }
+
 // Stuck lists the watchdog's in-flight cleanups, innermost only, as
 // `cleanup "<label>" of entry <id> (<component>) has not returned for <d>`. With
 // none in flight it lists the entries unloading (any not yet disposed before the

@@ -196,7 +196,7 @@ func (w *Watchdog) Observe(e Event) {
 // ObserveCleanup is Observe for the tree's cleanup observer:
 // cordis.WithCleanupObserver(w.ObserveCleanup).
 func (w *Watchdog) ObserveCleanup(e cordis.CleanupEvent) {
-	w.Observe(Event{Fiber: e.Fiber, Label: e.Label, Done: e.Done, Err: e.Err})
+	w.Observe(Event{ID: e.ID, Fiber: e.Fiber, Label: e.Label, Done: e.Done, Err: e.Err})
 }
 
 // call runs a callback unless Close has begun; Close waits for one running.
@@ -209,8 +209,8 @@ func (w *Watchdog) call(callback func()) {
 }
 
 // Stuck lists every cleanup still running, whatever its running time, oldest
-// first. A cleanup that is only waiting for one of a descendant fiber's cleanups
-// (the anchor of a child being disposed) is left out: the descendant's is named.
+// first. The anchor of a child being disposed, only waiting for a cleanup of a
+// descendant fiber, is left out: the descendant's is named.
 func (w *Watchdog) Stuck() []Report {
 	now := w.o.Clock.Now()
 	w.mu.Lock()
@@ -221,6 +221,18 @@ func (w *Watchdog) Stuck() []Report {
 		reports = append(reports, w.report(c, now))
 	}
 	return reports
+}
+
+// Overdue is Stuck without the cleanups running for less than the limit: what the
+// configuration status lists while the harness runs.
+func (w *Watchdog) Overdue() []Report {
+	var overdue []Report
+	for _, r := range w.Stuck() {
+		if r.Running >= w.o.Limit {
+			overdue = append(overdue, r)
+		}
+	}
+	return overdue
 }
 
 // Close stops the timer and waits for it and for any callback running. Observe
@@ -306,12 +318,18 @@ func (w *Watchdog) fire() {
 	}
 }
 
-// leavesLocked is the in-flight cleanups, oldest first, without those whose fiber
-// is a strict ancestor of the fiber of a later in-flight cleanup.
+// AnchorLabel is the label of the effect a parent fiber holds for each child
+// (cordis's ctx.Use anchor); its cleanup disposes the child and waits for the
+// child's own cleanups.
+const AnchorLabel = "ctx.Use()"
+
+// leavesLocked is the in-flight cleanups, oldest first, without the child anchors
+// that enclose a later in-flight cleanup of a descendant fiber. Any other cleanup
+// of an ancestor fiber runs independently and stays listed.
 func (w *Watchdog) leavesLocked() []*cleanup {
 	var leaves []*cleanup
 	for i, c := range w.inflight {
-		enclosing := slices.ContainsFunc(w.inflight[i+1:], func(later *cleanup) bool {
+		enclosing := c.label == AnchorLabel && slices.ContainsFunc(w.inflight[i+1:], func(later *cleanup) bool {
 			return strictAncestor(c.fiber, later.fiber)
 		})
 		if !enclosing {

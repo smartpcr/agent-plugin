@@ -300,6 +300,97 @@ func TestWatchdogNamesTheInnermostCleanup(t *testing.T) {
 	within(t, "root dispose", root.Dispose)
 }
 
+// An ancestor fiber's own cleanup, released while a descendant's cleanup also blocks,
+// is not an enclosing wait: through the real observer both stay named, and only the
+// child anchor that waits for the descendant is left out.
+//
+//dsh:test DH-T-BOOT-19
+func TestWatchdogKeepsAnIndependentAncestorCleanup(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	s := newSink()
+	w := New(Options{Clock: clk, Limit: time.Second, Stuck: s.onStuck})
+	defer w.Close()
+
+	release := make(chan struct{})
+	block := func() error { <-release; return nil }
+	root := observedRoot(w)
+	var listener *cordis.EffectHandle
+	var child *cordis.Fiber
+	apply(t, root, "group", func(ctx *cordis.Context) error {
+		h, err := ctx.Effect("listener", func() (cordis.Disposer, error) { return block, nil })
+		if err != nil {
+			return err
+		}
+		listener = h
+		child, err = ctx.Apply("leaf", func(ctx *cordis.Context) error {
+			_, err := ctx.Effect("socket", func() (cordis.Disposer, error) { return block, nil })
+			return err
+		})
+		return err
+	})
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The parent's cleanup starts first, so it is the earlier of the two in-flight
+	// cleanups of an ancestor/descendant pair.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); listener.Dispose() }()
+	awaitInFlight(t, w, "listener")
+	go func() { defer wg.Done(); child.Dispose() }()
+	awaitInFlight(t, w, "socket")
+
+	var names []string
+	for _, r := range w.Stuck() {
+		names = append(names, r.Name())
+	}
+	want := `cleanup "listener" of group|cleanup "socket" of leaf`
+	if got := strings.Join(names, "|"); got != want {
+		t.Fatalf("Stuck() = %s, want %s", got, want)
+	}
+
+	if !clk.BlockUntil(1, wallBound) {
+		t.Fatal("no timer armed")
+	}
+	clk.Advance(time.Second)
+	s.await(t, "first")
+	s.await(t, "second")
+	s.none(t, "for the enclosing anchor")
+	got := s.stuckLines()
+	slices.Sort(got)
+	if want := []string{
+		`cleanup "listener" of group has not returned for 1s`,
+		`cleanup "socket" of leaf has not returned for 1s`,
+	}; !slices.Equal(got, want) {
+		t.Fatalf("reports = %q, want %q", got, want)
+	}
+
+	close(release)
+	within(t, "cleanups", wg.Wait)
+	within(t, "root dispose", root.Dispose)
+}
+
+// Overdue lists only the cleanups running for the limit or longer.
+//
+//dsh:test DH-T-BOOT-19
+func TestWatchdogOverdueListsCleanupsPastTheLimit(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	w := New(Options{Clock: clk, Limit: time.Second})
+	defer w.Close()
+	f := apply(t, quietRoot(), "node", func(*cordis.Context) error { return nil })
+	w.Observe(Event{ID: 1, Fiber: f, Label: "old"})
+	clk.Advance(time.Second)
+	w.Observe(Event{ID: 2, Fiber: f, Label: "new"})
+	got := w.Overdue()
+	if len(got) != 1 || got[0].Label != "old" || got[0].Running != time.Second {
+		t.Fatalf("Overdue() = %+v, want only old at 1s", got)
+	}
+	if n := len(w.Stuck()); n != 2 {
+		t.Fatalf("Stuck() has %d entries, want 2", n)
+	}
+}
+
 func TestWatchdogAfterCloseOnlyRecords(t *testing.T) {
 	clk := clock.NewManual(time.Unix(0, 0))
 	s := newSink()

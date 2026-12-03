@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 )
 
 // The live tree's cleanup observer is the watchdog: a cleanup of the real tree
@@ -61,6 +63,69 @@ func TestTreeWatchdogLogsAStuckCleanup(t *testing.T) {
 	}
 	if lines := tr.Stuck(); len(lines) != 0 {
 		t.Fatalf("Stuck() after the unload = %q", lines)
+	}
+}
+
+// While the harness runs, a cleanup blocked past CleanupWarnAfter (a node disposed
+// alone, the tree still live) is listed by config.Status with its component, effect
+// label and running time; once it returns the status lists nothing.
+//
+//dsh:test DH-T-BOOT-19
+func TestConfigStatusListsAStuckRuntimeCleanup(t *testing.T) {
+	const limit = 10 * time.Millisecond
+	tr := newTree(nil, limit, cordis.WithExporters())
+	defer tr.Unload()
+	s := &State{Host: tr}
+	svc, err := config.NewService(config.ServiceOptions{
+		Stack:    func(config.ReadFile) ([]loader.Layer, []loader.Issue, error) { return nil, nil, nil },
+		Cleanups: s.cleanups(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if st := svc.Status(); len(st.Cleanups) != 0 {
+		t.Fatalf("Status().Cleanups before any cleanup = %v", st.Cleanups)
+	}
+
+	release := make(chan struct{})
+	node, err := tr.root.Apply("x.hold", func(ctx *cordis.Context) error {
+		_, err := ctx.Effect("held", func() (cordis.Disposer, error) {
+			return func() error { <-release; return nil }, nil
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	disposed := make(chan struct{})
+	go func() {
+		defer close(disposed)
+		node.Dispose()
+	}()
+	waitUntil(t, "the status to list the held cleanup", func() bool { return len(svc.Status().Cleanups) > 0 })
+	st := svc.Status()
+	if len(st.Cleanups) != 1 {
+		t.Fatalf("Status().Cleanups = %v, want only the held cleanup", st.Cleanups)
+	}
+	if r := st.Cleanups[0]; r.Label != "held" || r.Component != "x.hold" || r.Running < limit || r.Returned {
+		t.Fatalf("Status().Cleanups[0] = %+v, want the held cleanup of x.hold running for at least %s", r, limit)
+	}
+	if node.State() != cordis.Unloading {
+		t.Fatalf("node state = %s, want unloading while its cleanup runs", node.State())
+	}
+
+	close(release)
+	select {
+	case <-disposed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the dispose did not end after the cleanup returned")
+	}
+	if st := svc.Status(); len(st.Cleanups) != 0 {
+		t.Fatalf("Status().Cleanups after the return = %v", st.Cleanups)
 	}
 }
 
