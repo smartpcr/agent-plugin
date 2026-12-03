@@ -1641,6 +1641,10 @@ func (s *ssgState) browserRowsRun() error {
 		if err := ssgLinuxLane(); err != nil {
 			s.preflight["linux-wsl"] = err.Error()
 		}
+		route := ssgRouteID()
+		if err := ssgRoutePreflight(s.ctx, route); err != nil {
+			s.preflight["model-route-"+strings.TrimSuffix(route, "-cli")] = err.Error()
+		}
 		return s.runLive(rows, envBrowser)
 	}
 	return s.browserStandIn(rows)
