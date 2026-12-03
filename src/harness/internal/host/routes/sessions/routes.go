@@ -112,7 +112,7 @@ type Deps struct {
 	Files       func() (FileSource, bool)
 	// Skills answers completions/skill; a lookup that finds nothing answers 503.
 	Skills func() (SkillSource, bool)
-	Queue       func() (Queue, bool)
+	Queue  func() (Queue, bool)
 	// Transcript draws the session page and its history; without it (nil, or a
 	// lookup that finds nothing) the routes fold the session over Query on
 	// each request, keeping nothing between requests.

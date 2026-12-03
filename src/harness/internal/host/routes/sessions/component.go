@@ -65,7 +65,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 			if _, ok := skill.Key.Lookup(ctx); !ok {
 				return nil, false
 			}
-			return CatalogueSkills(func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) },
+			return CatalogueSkills(func() (session.Service, bool) { return session.Key.Lookup(ctx) },
 				func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) }), true
 		},
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },

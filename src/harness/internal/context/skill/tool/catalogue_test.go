@@ -2,7 +2,9 @@ package skilltool_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -26,13 +28,23 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
 
-// mutable is a provider whose listing a test edits between turns; err fails
-// every listing.
+// mutable is a provider whose listing and bodies a test edits between turns;
+// err fails every listing.
 type mutable struct {
-	mu   sync.Mutex
-	defs []skill.Candidate
-	skip []skill.Skipped
-	err  error
+	mu     sync.Mutex
+	defs   []skill.Candidate
+	skip   []skill.Skipped
+	err    error
+	bodies map[string]string
+}
+
+func (m *mutable) setBody(name, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.bodies == nil {
+		m.bodies = map[string]string{}
+	}
+	m.bodies[name] = text
 }
 
 func (m *mutable) set(err error, defs ...skill.Candidate) {
@@ -47,8 +59,14 @@ func (m *mutable) List(context.Context, skill.Lookup) (skill.Observation, error)
 	return skill.Observation{Candidates: append([]skill.Candidate(nil), m.defs...), Skipped: m.skip}, m.err
 }
 
-func (m *mutable) Load(context.Context, skill.Lookup, skill.Candidate) (skill.Body, error) {
-	return skill.Body{}, errors.New("not loaded in these tests")
+func (m *mutable) Load(_ context.Context, _ skill.Lookup, c skill.Candidate) (skill.Body, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	text, ok := m.bodies[c.Name]
+	if !ok {
+		return skill.Body{}, errors.New("no body")
+	}
+	return skill.Body{Text: text, Digest: fmt.Sprintf("d%x", sha256.Sum256([]byte(text)))[:13], Bytes: len(text)}, nil
 }
 
 func cand(name, desc, path string) skill.Candidate {
@@ -66,6 +84,17 @@ type catRig struct {
 }
 
 func newCatRig(t *testing.T, turns int) *catRig {
+	t.Helper()
+	var replies []fakemodel.Turn
+	for range turns {
+		replies = append(replies, fakemodel.Reply("ok"))
+	}
+	return newSkillRig(t, nil, replies...)
+}
+
+// newSkillRig is the rig with the skill tool and the invocation contributor
+// too, commands named by isCommand, and the model's scripted turns.
+func newSkillRig(t *testing.T, isCommand func(string) bool, replies ...fakemodel.Turn) *catRig {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -99,11 +128,9 @@ func newCatRig(t *testing.T, turns int) *catRig {
 		Scopes:   func(agent.Ref) (scope.Key, error) { return scope.Key{}, nil },
 	}))
 	must(pipe.Register(root, sk))
+	must(pipe.Register(root, sk.Invocations(isCommand)))
+	must(svc.Register(root, sk.Declaration()))
 	rt := llm.New()
-	var replies []fakemodel.Turn
-	for range turns {
-		replies = append(replies, fakemodel.Reply("ok"))
-	}
 	fakemodel.Register(t, rt, route, fakemodel.NewTransport(t, replies...))
 	r.sent = &recorder{Models: rt}
 	r.inbox = must(agent.OpenInbox(context.Background(), sess))
@@ -123,6 +150,13 @@ func newCatRig(t *testing.T, turns int) *catRig {
 // turn runs one turn and returns the catalogue texts of its request, in order.
 func (r *catRig) turn(t *testing.T, text string) []string {
 	t.Helper()
+	all, kinds := r.run(t, text)
+	return ofKind(all, kinds, request.KindSkillCatalog)
+}
+
+// run runs one turn and returns the texts and source kinds of its last request.
+func (r *catRig) run(t *testing.T, text string) (all, kinds []string) {
+	t.Helper()
 	must(r.inbox.Send(context.Background(), agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: text}))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -132,10 +166,14 @@ func (r *catRig) turn(t *testing.T, text string) []string {
 	r.sent.mu.Lock()
 	req := r.sent.sent[len(r.sent.sent)-1]
 	r.sent.mu.Unlock()
-	all, kinds := texts(t, req)
+	return texts(t, req)
+}
+
+// ofKind is the texts of all whose source kind is k.
+func ofKind(all, kinds []string, k string) []string {
 	var out []string
-	for i, k := range kinds {
-		if k == request.KindSkillCatalog {
+	for i, kk := range kinds {
+		if kk == k {
 			out = append(out, all[i])
 		}
 	}

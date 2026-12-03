@@ -13,6 +13,11 @@
 // surface, so the whole list is published again. The tool's result is the body
 // in a <skill_content> block naming the skill's source; as a tool result it
 // enters the next request once and stays in history.
+//
+// The invocation contributor (invoke.go) is the user's load path: a structured
+// reference on the message, or a first-token /name that no command claims,
+// puts the same rendered body directly after that message. Both paths record
+// the loaded digest; a later change of a loaded body is announced once.
 package skilltool
 
 import (
@@ -89,7 +94,8 @@ type Skills struct {
 	cfg Config
 }
 
-// New is the catalogue and tool over reg, looked up from dir; a zero bound of\n// cfg is its default.
+// New is the catalogue and tool over reg, looked up from dir; a zero bound of
+// cfg is its default.
 func New(reg skill.Registry, dir Dir, cfg Config) (*Skills, error) {
 	if reg == nil || dir == nil {
 		return nil, errors.New("skill.tool: a registry and a directory lookup are required")

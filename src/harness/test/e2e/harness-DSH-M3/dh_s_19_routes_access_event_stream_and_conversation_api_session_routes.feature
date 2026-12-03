@@ -39,10 +39,11 @@ Feature: Session routes
 
   # proof: in-process; deps: none
   @H-6
-  Scenario: Skill completions held open
-    Given a session "s1" with fake conversation commands and a fake file source
+  Scenario: Skill completions answer from the catalogue
+    Given a session "s1" with a fake skill source and a fake file source
     When "GET /sessions/s1/completions/skill?q=a" is recorded
-    Then it answers 200 with an empty list fragment carrying the "not available yet" key
+    Then it answers 200 with the skill "audit" from source "project" and no notice
+    And the skill source was asked for prefix "a"
     When "GET /sessions/s1/completions/file?q=a" is recorded
     Then it answers 200 with the candidates "a/main.go" and "a/main_test.go"
     And the file source was asked for prefix "a"

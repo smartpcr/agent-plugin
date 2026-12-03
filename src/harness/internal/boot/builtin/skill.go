@@ -12,6 +12,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office"
 	skilltool "github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -98,8 +100,8 @@ var skillOffice = cordis.Define(SkillOfficeName, func(ctx *cordis.Context, _ cor
 }, cordis.WithInject(skill.Key.Name()))
 
 // skillTool is skill.tool, a child of an agent preset (standard.yml): the
-// skill-catalog contributor of its agents' request pipeline and their skill
-// tool, both over the top-level skill.registry, looked up from each agent's
+// skill-catalog and skill-invocation contributors of its agents' request
+// pipeline and their skill tool, both over the top-level skill.registry, looked up from each agent's
 // session working directory.
 var skillTool = cordis.Define(SkillToolName, func(ctx *cordis.Context, cfg skilltool.Config) error {
 	reg, err := skill.Key.Get(ctx)
@@ -131,7 +133,19 @@ var skillTool = cordis.Define(SkillToolName, func(ctx *cordis.Context, cfg skill
 	if _, err := svc.Register(ctx, sk.Declaration()); err != nil {
 		return err
 	}
-	_, err = pipe.Register(ctx, sk)
+	if _, err := pipe.Register(ctx, sk); err != nil {
+		return err
+	}
+	// A registered command wins over a skill of the same name.
+	isCommand := func(name string) bool {
+		cmds, ok := command.Key.Lookup(ctx)
+		if !ok || cmds == nil {
+			return false
+		}
+		_, ok = cmds.Lookup(scope.Of(ctx), name)
+		return ok
+	}
+	_, err = pipe.Register(ctx, sk.Invocations(isCommand))
 	return err
 }, cordis.WithDefaults(skilltool.Default), cordis.WithInject(skill.Key.Name(), request.Key.Name(), tools.Key.Name(), workdir.Key.Name()))
 
