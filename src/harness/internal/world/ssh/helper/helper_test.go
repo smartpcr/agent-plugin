@@ -2,7 +2,10 @@ package helper_test
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,12 +16,16 @@ import (
 )
 
 // start serves a helper over an in-memory pipe and returns the host's client.
-func start(t *testing.T) (*jsonrpc.Conn, *ssh.Mux, chan error) {
+func start(t *testing.T, o ...helper.Options) (*jsonrpc.Conn, *ssh.Mux, chan error) {
 	t.Helper()
 	host, remote := net.Pipe()
 	done := make(chan error, 1)
+	opt := helper.Options{Digest: "d1", Workspace: t.TempDir(), Receipts: "-"}
+	if len(o) > 0 {
+		opt = o[0]
+	}
 	go func() {
-		done <- helper.Serve(t.Context(), remote, helper.Options{Digest: "d1", Workspace: t.TempDir()})
+		done <- helper.Serve(t.Context(), remote, opt)
 	}()
 	mux, ctl, err := ssh.ClientMux(host, ssh.MuxOptions{})
 	if err != nil {
@@ -85,5 +92,61 @@ func TestReadOfAMissingFileKeepsItsReason(t *testing.T) {
 	err = rpc.Call(ctx, ssh.MethodRead, ssh.ReadParams{Path: "absent.txt", Stream: st.ID()}, nil)
 	if !jsonrpc.HasReason(err, "fs/not-found") {
 		t.Fatalf("read: %v, want fs/not-found", err)
+	}
+}
+
+// An instance whose channel ends writes a cleanup receipt; the next instance's
+// hello reports it once, at most ssh.MaxLostReceipts at a time, drops what it
+// cannot read and never reports its own.
+func TestLostInstanceReceiptsAreReportedOnce(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	rpc, mux, done := start(t, helper.Options{Digest: "d1", Workspace: t.TempDir(), Receipts: dir, Instance: "a"})
+	if err := rpc.Call(ctx, ssh.MethodHello, ssh.HelloParams{Protocol: ssh.Protocol}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = mux.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the helper outlived its channel")
+	}
+	for i := range 40 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("z%02d.json", i)), fmt.Appendf(nil, `{"instance":"z%02d","why":"lease-lapsed","clean":true}`, i), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.json"), []byte(`{"instance":"b"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rpc, _, _ = start(t, helper.Options{Digest: "d1", Workspace: t.TempDir(), Receipts: dir, Instance: "b"})
+	var h ssh.HelloResult
+	if err := rpc.Call(ctx, ssh.MethodHello, ssh.HelloParams{Protocol: ssh.Protocol}, &h); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Lost) != ssh.MaxLostReceipts {
+		t.Fatalf("first hello reported %d receipts, want %d", len(h.Lost), ssh.MaxLostReceipts)
+	}
+	if r := h.Lost[0]; r.Instance != "a" || r.Why != "channel-ended" || !r.Clean || r.Ended.IsZero() {
+		t.Fatalf("the lost instance's receipt is %+v", r)
+	}
+	for _, r := range h.Lost {
+		if r.Instance == "b" {
+			t.Fatal("hello reported its own instance")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bad.json")); !os.IsNotExist(err) {
+		t.Fatalf("the unreadable receipt was kept: %v", err)
+	}
+	var again ssh.HelloResult
+	if err := rpc.Call(ctx, ssh.MethodHello, ssh.HelloParams{Protocol: ssh.Protocol}, &again); err != nil {
+		t.Fatal(err)
+	}
+	if want := 41 - ssh.MaxLostReceipts; len(again.Lost) != want {
+		t.Fatalf("second hello reported %d receipts, want %d", len(again.Lost), want)
 	}
 }

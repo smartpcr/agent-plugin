@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +174,26 @@ func TestTruncatedUploadKeepsTheInstalledHelper(t *testing.T) {
 	}
 	if len(rs.Hosts()) != 0 {
 		t.Fatalf("receipts %v after a failed install", rs.Hosts())
+	}
+}
+
+// A cancelled upload whose cleanup ssh also stalls still returns, within the
+// cleanup bound, with the original cause and the cleanup's failure.
+func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
+	o, _, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}})
+	o.CleanupTimeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	began := time.Now()
+	_, err := install.Install(ctx, o)
+	if err == nil {
+		t.Fatal("a stalled upload installed")
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Fatalf("Install took %s after cancellation", took)
+	}
+	if !strings.Contains(err.Error(), "remove the staged upload") {
+		t.Fatalf("Install = %v: want the cleanup failure reported", err)
 	}
 }
 

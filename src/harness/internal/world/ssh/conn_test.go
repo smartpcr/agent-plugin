@@ -372,6 +372,65 @@ func TestCancelledRunStopsTheRemoteProgram(t *testing.T) {
 	}
 }
 
+// A helper that ended with a program running stops it and leaves a cleanup
+// receipt; the next connection's hello reports that receipt to OnLost once,
+// and nothing of the lost instance is replayed (DH-ADR-SANDBOX-10).
+func TestNextConnectionReportsTheLostInstance(t *testing.T) {
+	w := newWorld(t)
+	receipts := t.TempDir()
+	env := fakessh.Options{Record: w.rec, Receipts: receipts}.Env()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	lostc := make(chan []ssh.CleanupReceipt, 2)
+	cfg := ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: env, Lease: 5 * time.Second,
+		OnLost: func(_ string, lost []ssh.CleanupReceipt) { lostc <- lost }}
+	first, err := ssh.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := filepath.Join(w.ws, "count")
+	out := &readySignal{ready: make(chan struct{})}
+	go func() { _, _ = first.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}}, out) }()
+	<-out.ready
+	h1, _ := first.Hello()
+	if len(h1.Lost) != 0 {
+		t.Fatalf("the first hello reported %+v", h1.Lost)
+	}
+	if err := first.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !stopsCounting(ctx, count) {
+		t.Fatal("the program outlived its helper")
+	}
+
+	second, err := ssh.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close(context.Background()) })
+	if err := second.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var lost []ssh.CleanupReceipt
+	select {
+	case lost = <-lostc:
+	case <-ctx.Done():
+		t.Fatal("OnLost was never told")
+	}
+	if len(lost) != 1 || lost[0].Instance != h1.Instance || lost[0].Stopped != 1 || !lost[0].Clean || lost[0].Why != "close" {
+		t.Fatalf("lost %+v, want instance %s with one program stopped cleanly on close", lost, h1.Instance)
+	}
+	if b, _ := os.ReadFile(count); len(b) == 0 {
+		t.Fatal("the hold program never counted")
+	}
+	if stopsCounting(ctx, count) == false {
+		t.Fatal("the lost program was replayed")
+	}
+	if ents, _ := os.ReadDir(receipts); len(ents) != 0 {
+		t.Fatalf("receipts left after reconciliation: %d", len(ents))
+	}
+}
+
 // stopsCounting reports whether the count in path stays still for half a second.
 func stopsCounting(ctx context.Context, path string) bool {
 	last, still := "", time.Now()

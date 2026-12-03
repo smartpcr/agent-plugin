@@ -77,6 +77,11 @@ type Options struct {
 	// Truncate, when positive, keeps only that many bytes of what `cat > FILE`
 	// receives, as a cut upload that still exited 0.
 	Truncate int
+	// Stall names the shell commands (cat, rm, ...) that hang instead of running,
+	// as a remote that stopped answering.
+	Stall []string
+	// Receipts is the helper's cleanup receipt directory; empty writes none.
+	Receipts string
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -99,6 +104,12 @@ func (o Options) Env() []string {
 	}
 	if o.Truncate > 0 {
 		env = append(env, "FAKE_SSH_TRUNCATE="+strconv.Itoa(o.Truncate))
+	}
+	if len(o.Stall) > 0 {
+		env = append(env, "FAKE_SSH_STALL="+strings.Join(o.Stall, ","))
+	}
+	if o.Receipts != "" {
+		env = append(env, "FAKE_SSH_RECEIPTS="+o.Receipts)
 	}
 	if o.Uname != "" {
 		env = append(env, "FAKE_SSH_UNAME="+o.Uname)

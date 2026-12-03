@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"path"
 	"strings"
@@ -81,7 +83,13 @@ type Options struct {
 	Receipts *Receipts
 	// Now stamps the receipt; nil is time.Now.
 	Now func() time.Time
+	// CleanupTimeout bounds the removal of a failed upload; zero is
+	// DefaultCleanupTimeout.
+	CleanupTimeout time.Duration
 }
+
+// DefaultCleanupTimeout bounds the removal of a failed upload.
+const DefaultCleanupTimeout = 30 * time.Second
 
 // Install checks the host, uploads the helper, reads it back and records the
 // receipt.
@@ -115,13 +123,13 @@ func Install(ctx context.Context, o Options) (Receipt, error) {
 	// or damaged upload never reaches cfg.HelperPath.
 	stage := "mkdir -p " + q(path.Dir(cfg.HelperPath)) + " && cat > " + q(tmp) + " && chmod 700 " + q(tmp)
 	if _, err := ssh.Exec(ctx, cfg, stage, bytes.NewReader(body)); err != nil {
-		return Receipt{}, discard(ctx, cfg, tmp, err)
+		return Receipt{}, o.discard(ctx, tmp, err)
 	}
 	if err := verify(ctx, cfg, tmp, digest); err != nil {
-		return Receipt{}, discard(ctx, cfg, tmp, err)
+		return Receipt{}, o.discard(ctx, tmp, err)
 	}
 	if _, err := ssh.Exec(ctx, cfg, "mv -f "+q(tmp)+" "+q(cfg.HelperPath), nil); err != nil {
-		return Receipt{}, discard(ctx, cfg, tmp, err)
+		return Receipt{}, o.discard(ctx, tmp, err)
 	}
 	if err := verify(ctx, cfg, cfg.HelperPath, digest); err != nil {
 		return Receipt{}, err
@@ -152,9 +160,20 @@ func verify(ctx context.Context, cfg ssh.Config, p, digest string) error {
 	return nil
 }
 
-// discard removes the staged upload, best effort, and returns cause.
-func discard(ctx context.Context, cfg ssh.Config, tmp string, cause error) error {
-	_, _ = ssh.Exec(context.WithoutCancel(ctx), cfg, "rm -f "+ssh.ShellQuote(tmp), nil)
+// discard removes the staged upload and returns cause, joined with the removal's
+// own failure. The removal outlives ctx's cancellation, so a cancelled install
+// still cleans up, but never CleanupTimeout: a remote that stopped answering
+// cannot hold the install open.
+func (o Options) discard(ctx context.Context, tmp string, cause error) error {
+	limit := o.CleanupTimeout
+	if limit <= 0 {
+		limit = DefaultCleanupTimeout
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+	defer cancel()
+	if _, err := ssh.Exec(cctx, o.Config, "rm -f "+ssh.ShellQuote(tmp), nil); err != nil {
+		return errors.Join(cause, fmt.Errorf("remove the staged upload %s:%s: %w", o.Config.Host, tmp, err))
+	}
 	return cause
 }
 

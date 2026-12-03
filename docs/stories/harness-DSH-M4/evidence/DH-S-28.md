@@ -63,7 +63,10 @@ scenarios. A difference fails the batch: `the scratch account's home after the r
 ### Open items
 - 28.2: the remote providers, and the helper's launches confined by the remote sandbox (they start as
   `sandbox.Untrusted` today).
-- Lost-instance cleanup receipts (DH-ADR-SANDBOX-10).
+- Lost-instance cleanup receipts (DH-ADR-SANDBOX-10) are built: each helper instance writes
+  `<instance>.json` to `~/.dsh/ssh/receipts` when its cleanup ends; the next hello reports at most 32
+  of them once (`HelloResult.Lost`, `Config.OnLost`) and removes them, replaying nothing. The host
+  side still needs a session logger to pass as `OnLost` once 28.2 composes the world.
 - Author the scenario tests of `DH-E-SANDBOX-6`, `DH-E-FS-5` and `DH-E-STORAGE-4`.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.

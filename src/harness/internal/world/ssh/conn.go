@@ -162,6 +162,11 @@ func (c *Connection) link(ctx context.Context) (*link, error) {
 			c.cur = l
 			c.setState(StateReady, nil)
 			go c.watch(l)
+			// Reconciliation reports, never replays: the lost instances already
+			// stopped their programs; the receipts only say how that went.
+			if lost := l.hello.Lost; len(lost) > 0 && c.cfg.OnLost != nil {
+				go c.cfg.OnLost(c.cfg.Name, lost)
+			}
 			return l, nil
 		}
 		if herr.Has(err, ReasonHelperMismatch) || herr.Has(err, ReasonUnavailable) || herr.Has(err, ReasonUnsupportedRemote) || ctx.Err() != nil {

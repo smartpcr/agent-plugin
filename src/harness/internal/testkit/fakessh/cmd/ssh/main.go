@@ -117,6 +117,11 @@ func serve(words []string) int {
 		o.Protocol, _ = strconv.Atoi(v)
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
+	// Cleanup receipts go where the test says, never into the real home.
+	o.Receipts = os.Getenv("FAKE_SSH_RECEIPTS")
+	if o.Receipts == "" {
+		o.Receipts = "-"
+	}
 	if o.Digest == "" {
 		// The digest of the "installed" helper when the path names a file.
 		if d, err := ssh.FileDigest(words[0]); err == nil {
@@ -202,7 +207,8 @@ func hold(path string) int {
 // shell runs the remote lines `dsh ssh install` sends against root, which stands
 // for the remote's /: `A && B` lists of `A || B` choices of uname, mkdir -p,
 // cat > FILE (cut to FAKE_SSH_TRUNCATE bytes when set), chmod, rm -f, mv -f and
-// sha256sum, with 2>/dev/null ignored.
+// sha256sum, with 2>/dev/null ignored. A command word named in FAKE_SSH_STALL
+// (comma separated) hangs instead, as a remote that stopped answering.
 func shell(root string, words []string) int {
 	at := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
 	var step func(w []string) int
@@ -216,6 +222,9 @@ func shell(root string, words []string) int {
 			}
 		}
 		w = slices.DeleteFunc(slices.Clone(w), func(x string) bool { return x == "2>/dev/null" })
+		if len(w) > 0 && slices.Contains(strings.Split(os.Getenv("FAKE_SSH_STALL"), ","), w[0]) {
+			time.Sleep(time.Hour)
+		}
 		var err error
 		switch {
 		case slices.Equal(w, []string{"uname", "-s", "-m"}):

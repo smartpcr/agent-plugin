@@ -55,7 +55,16 @@ type Options struct {
 	Workspace string
 	// Instance names this instance; empty is "<pid>-<start nanoseconds>".
 	Instance string
+	// Receipts is the directory cleanup receipts are written to and read from
+	// (DH-ADR-SANDBOX-10); empty is ~/.dsh/ssh/receipts, "-" writes none.
+	Receipts string
 }
+
+// cleanupBound bounds the wait for an ending instance's handlers.
+const cleanupBound = 30 * time.Second
+
+// maxReceiptBytes bounds one receipt file a hello reads.
+const maxReceiptBytes = 4 << 10
 
 // ServeIfAsked serves the helper when args name its mode, over stdin and stdout,
 // and returns its exit status; ok is false for any other args.
@@ -67,12 +76,13 @@ func ServeIfAsked(args []string, stdin io.ReadCloser, stdout io.WriteCloser, std
 	fl.SetOutput(stderr)
 	want := fl.Int("protocol", ssh.Protocol, "the protocol the host speaks")
 	ws := fl.String("workspace", "", "the remote workspace")
+	receipts := fl.String("receipts", "", "the cleanup receipt directory")
 	if err := fl.Parse(args[1:]); err != nil {
 		return 2, true
 	}
 	// A host of another protocol still gets hello, which names both numbers.
 	_ = *want
-	if err := Serve(context.Background(), Pipe(stdin, stdout), Options{Workspace: *ws}); err != nil {
+	if err := Serve(context.Background(), Pipe(stdin, stdout), Options{Workspace: *ws, Receipts: *receipts}); err != nil {
 		fmt.Fprintln(stderr, "dsh ssh-helper:", err)
 		return 1, true
 	}
@@ -105,6 +115,9 @@ type server struct {
 	// sizes holds a resize that arrived before its terminal started.
 	sizes map[uint32]proc.Size
 	wg    sync.WaitGroup
+	// live counts programs and terminals running now.
+	live    int
+	started time.Time
 
 	closeReq chan struct{}
 	once     sync.Once
@@ -124,6 +137,11 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	if o.Instance == "" {
 		o.Instance = strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
+	if o.Receipts == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			o.Receipts = filepath.Join(home, ".dsh", "ssh", "receipts")
+		}
+	}
 	mux, err := ssh.ServerMux(rwc, ssh.MuxOptions{})
 	if err != nil {
 		return err
@@ -131,7 +149,7 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	defer mux.Close()
 	run, stop := context.WithCancel(ctx)
 	defer stop()
-	s := &server{o: o, mux: mux, run: run, stop: stop, lease: ssh.DefaultLease, seen: time.Now(),
+	s := &server{o: o, mux: mux, run: run, stop: stop, lease: ssh.DefaultLease, seen: time.Now(), started: time.Now(),
 		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, closeReq: make(chan struct{})}
 	ctl, err := mux.Control(ctx)
 	if err != nil {
@@ -156,30 +174,119 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 			bctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			_ = conn.Barrier(bctx)
 			cancel()
-			s.end()
+			s.end("close")
 			return nil
 		case <-conn.Done():
-			s.end()
+			s.end("channel-ended")
 			return nil
 		case <-mux.Done():
-			s.end()
+			s.end("channel-ended")
 			return nil
 		case <-ctx.Done():
-			s.end()
+			s.end("cancelled")
 			return context.Cause(ctx)
 		case <-tick.C:
 			if s.lapsed() {
-				s.end()
+				s.end("lease-lapsed")
 				return herr.New(ssh.ReasonConnectionLost, "the host's lease lapsed")
 			}
 		}
 	}
 }
 
-// end stops every program of the instance and waits for their handlers.
-func (s *server) end() {
+// end stops every program of the instance, waits (bounded) for their handlers
+// and writes the instance's cleanup receipt for the next connection to read.
+func (s *server) end(why string) {
+	s.mu.Lock()
+	live := s.live
+	s.mu.Unlock()
 	s.stop()
-	s.wg.Wait()
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	clean := true
+	select {
+	case <-done:
+	case <-time.After(cleanupBound):
+		clean = false
+	}
+	s.writeReceipt(ssh.CleanupReceipt{Instance: s.o.Instance, Pid: os.Getpid(), Started: s.started,
+		Ended: time.Now(), Why: why, Stopped: live, Clean: clean})
+}
+
+// writeReceipt writes r under the receipt directory through a temporary name,
+// so a reader never sees half a receipt. It is best effort: the instance is
+// ending and has no one left to tell.
+func (s *server) writeReceipt(r ssh.CleanupReceipt) {
+	if s.o.Receipts == "" || s.o.Receipts == "-" || filepath.Base(r.Instance) != r.Instance {
+		return
+	}
+	b, err := json.Marshal(r)
+	if err != nil || os.MkdirAll(s.o.Receipts, 0o700) != nil {
+		return
+	}
+	final := filepath.Join(s.o.Receipts, r.Instance+".json")
+	tmp := final + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) != nil || os.Rename(tmp, final) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// lost reads, and removes, at most ssh.MaxLostReceipts receipts of other
+// instances, in name order; an unreadable receipt is removed unreported.
+func (s *server) lost() []ssh.CleanupReceipt {
+	if s.o.Receipts == "" || s.o.Receipts == "-" {
+		return nil
+	}
+	ents, err := os.ReadDir(s.o.Receipts)
+	if err != nil {
+		return nil
+	}
+	var out []ssh.CleanupReceipt
+	for _, e := range ents {
+		if len(out) == ssh.MaxLostReceipts {
+			break
+		}
+		name := e.Name()
+		if e.IsDir() || filepath.Ext(name) != ".json" || name == s.o.Instance+".json" {
+			continue
+		}
+		p := filepath.Join(s.o.Receipts, name)
+		var r ssh.CleanupReceipt
+		b, err := readBounded(p, maxReceiptBytes)
+		if err == nil && json.Unmarshal(b, &r) == nil && r.Instance != "" {
+			out = append(out, r)
+		}
+		_ = os.Remove(p)
+	}
+	return out
+}
+
+func readBounded(p string, n int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, n+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > n {
+		return nil, errors.New("receipt too large")
+	}
+	return b, nil
+}
+
+// track counts one live program or terminal until the returned func runs.
+func (s *server) track() func() {
+	s.mu.Lock()
+	s.live++
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.live--
+		s.mu.Unlock()
+	}
 }
 
 func (s *server) touch() {
@@ -238,7 +345,7 @@ func (s *server) hello(_ context.Context, raw json.RawMessage) (any, error) {
 		s.lease = time.Duration(p.LeaseMillis) * time.Millisecond
 		s.mu.Unlock()
 	}
-	return ssh.HelloResult{Protocol: s.o.Protocol, Digest: s.o.Digest, Instance: s.o.Instance, Pid: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH}, nil
+	return ssh.HelloResult{Protocol: s.o.Protocol, Digest: s.o.Digest, Instance: s.o.Instance, Pid: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Lost: s.lost()}, nil
 }
 
 func (s *server) close(context.Context, json.RawMessage) (any, error) {
@@ -353,6 +460,7 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	defer s.track()()
 	_ = pr.Wait()
 	if life.Err() != nil {
 		sctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -383,6 +491,7 @@ func (s *server) termOpen(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	defer s.track()()
 	s.mu.Lock()
 	s.terms[p.Stream] = t
 	size, early := s.sizes[p.Stream]

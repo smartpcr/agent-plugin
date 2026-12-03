@@ -95,6 +95,9 @@ type Config struct {
 	Program string
 	// Env are KEY=VALUE entries added to the ssh child's environment.
 	Env []string
+	// OnLost, when set, is told the cleanup receipts of earlier helper
+	// instances a new link's hello reports (DH-ADR-SANDBOX-10), to log them.
+	OnLost func(world string, lost []CleanupReceipt)
 }
 
 func (c Config) withDefaults() (Config, error) {
@@ -148,6 +151,26 @@ type HelloResult struct {
 	Pid      int    `json:"pid"`
 	OS       string `json:"os"`
 	Arch     string `json:"arch"`
+	// Lost are the cleanup receipts of earlier instances no host saw end
+	// (DH-ADR-SANDBOX-10); each is reported once and then removed.
+	Lost []CleanupReceipt `json:"lost,omitempty"`
+}
+
+// MaxLostReceipts bounds the receipts one hello reports.
+const MaxLostReceipts = 32
+
+// CleanupReceipt is what a helper instance writes when its cleanup ends.
+type CleanupReceipt struct {
+	Instance string    `json:"instance"`
+	Pid      int       `json:"pid"`
+	Started  time.Time `json:"started"`
+	Ended    time.Time `json:"ended"`
+	// Why is close, channel-ended, lease-lapsed or cancelled.
+	Why string `json:"why"`
+	// Stopped is how many programs and terminals were live when cleanup began.
+	Stopped int `json:"stopped"`
+	// Clean is whether every handler finished within the cleanup bound.
+	Clean bool `json:"clean"`
 }
 
 // ReadParams asks for a file's bytes on Stream.
