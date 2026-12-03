@@ -8,12 +8,13 @@
 # only for a command that uses it and disables the others, so `dsh secret set`
 # loads no sandbox.local and `dsh sandbox status` no human.secrets.
 - insert:
-    # The secret store over the home's file backend: `dsh secret set` writes
+    # The secret store, with its key in the OS keychain where one works and in
+    # an owner-only file otherwise (DH-ADR-HUMAN-9): `dsh secret set` writes
     # through it. Loading it creates nothing.
     - id: secrets
       name: human.secrets
       config:
-        backend: file
+        backend: auto
     # The local sandbox seam (C37): `dsh sandbox status` reads its probes. Its
     # canaries are in the system temp directory, never in the home.
     - id: sandbox

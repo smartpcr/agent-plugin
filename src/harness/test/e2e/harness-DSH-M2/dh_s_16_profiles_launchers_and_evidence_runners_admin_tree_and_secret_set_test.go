@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -41,6 +42,7 @@ type atsState struct {
 	bin     string
 	tmp     string
 	homeDir string
+	homes   []string // every home a Given made, whose keychain items cleanup deletes
 	status  int
 	stdout  string
 	stderr  string
@@ -67,6 +69,7 @@ func (s *atsState) builtWithTempHome() error {
 	}
 	// Each Given gets its own home, so a later Given starts from an empty store.
 	s.homeDir = filepath.Join(s.tmp, fmt.Sprintf("home-%d", time.Now().UnixNano()))
+	s.homes = append(s.homes, s.homeDir)
 	if _, err := os.Stat(s.homeDir); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("temp home %s already exists (%v)", s.homeDir, err)
 	}
@@ -200,8 +203,13 @@ func (s *atsState) exitsOKReporting(line string) error {
 	return nil
 }
 
-func (s *atsState) store() *file.Store {
-	return file.New(home.New(s.homeDir).Secrets(), file.Options{})
+func (s *atsState) store() (*file.Store, error) {
+	dir := home.New(s.homeDir).Secrets()
+	keys, err := file.SelectKeys(file.BackendAuto, dir, keychain.Default())
+	if err != nil {
+		return nil, err
+	}
+	return file.New(dir, file.Options{Keys: keys}), nil
 }
 
 func (s *atsState) storeHolds(ref, value string) error {
@@ -209,7 +217,11 @@ func (s *atsState) storeHolds(ref, value string) error {
 	if err != nil {
 		return err
 	}
-	v, ok, err := s.store().Lookup(context.Background(), r)
+	st, err := s.store()
+	if err != nil {
+		return err
+	}
+	v, ok, err := st.Lookup(context.Background(), r)
 	if err != nil {
 		return fmt.Errorf("lookup %s: %w", ref, err)
 	}
@@ -227,7 +239,11 @@ func (s *atsState) storeLacks(ref string) error {
 	if err != nil {
 		return err
 	}
-	st, err := s.store().Stat(context.Background(), r)
+	store, err := s.store()
+	if err != nil {
+		return err
+	}
+	st, err := store.Stat(context.Background(), r)
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", ref, err)
 	}
@@ -288,7 +304,13 @@ func (s *atsState) cleanup() error {
 	if s.tmp == "" {
 		return nil
 	}
-	return os.RemoveAll(s.tmp)
+	// A write to a home under the default backend "auto" may keep the store's
+	// key in the user's keychain; the run leaves no item behind.
+	var errs []error
+	for _, h := range s.homes {
+		errs = append(errs, keychain.Key(keychain.Default(), home.New(h).Secrets()).Delete(context.Background()))
+	}
+	return errors.Join(append(errs, os.RemoveAll(s.tmp))...)
 }
 
 func InitializeScenario_dh_s_16_profiles_launchers_and_evidence_runners_admin_tree_and_secret_set(ctx *godog.ScenarioContext) {

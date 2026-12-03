@@ -129,7 +129,8 @@ func TestSelectKeys(t *testing.T) {
 		ring    keychain.Ring
 		want    string
 	}{
-		{"", up, file.ProtectionFile},
+		{"", up, keychain.Protection},
+		{"", down, file.ProtectionFile},
 		{file.BackendFile, up, file.ProtectionFile},
 		{file.BackendKeychain, up, keychain.Protection},
 		{file.BackendAuto, up, keychain.Protection},

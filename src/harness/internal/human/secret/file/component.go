@@ -16,17 +16,18 @@ const Name = "human.secrets"
 
 // Backends of Config.Backend.
 const (
-	// BackendFile keeps the data key in store.key beside the store (the default).
+	// BackendFile keeps the data key in store.key beside the store.
 	BackendFile = "file"
 	// BackendKeychain keeps it in the OS keychain and fails closed where none works.
 	BackendKeychain = "keychain"
-	// BackendAuto uses the keychain where it works and the file otherwise; a
-	// store that already has a key file keeps it.
+	// BackendAuto (the default) uses the keychain where it works and the file
+	// otherwise; a store that already has a key file keeps it. The store's
+	// Stat reports which protection it got.
 	BackendAuto = "auto"
 )
 
 // Config is human.secrets' config: where the encrypted store under the home's
-// secrets directory keeps its data key. Empty is "file".
+// secrets directory keeps its data key. Empty is "auto" (DH-ADR-HUMAN-9).
 type Config struct {
 	Backend string `json:"backend,omitempty"`
 }
@@ -55,14 +56,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 // envelope is sealed for protection "file").
 func SelectKeys(backend, dir string, ring keychain.Ring) (Keys, error) {
 	switch backend {
-	case "", BackendFile:
+	case BackendFile:
 		return KeyFile(dir), nil
 	case BackendKeychain:
 		if err := keychain.Probe(ring); err != nil {
 			return nil, err
 		}
 		return keychain.Key(ring, dir), nil
-	case BackendAuto:
+	case "", BackendAuto:
 		if _, err := os.Lstat(filepath.Join(dir, KeyFileName)); err == nil {
 			return KeyFile(dir), nil
 		}

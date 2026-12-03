@@ -133,12 +133,13 @@
     # (DH-D-API-7); the settings form exists only while reload is on.
     - id: host.routes.settings
       name: host.routes.settings
-    # The secret store over the home's file backend, which the credential
-    # routes read and write; loading it creates nothing.
+    # The secret store, which the credential routes read and write, with its
+    # key in the OS keychain where one works and in an owner-only file
+    # otherwise (DH-ADR-HUMAN-9); loading it creates nothing.
     - id: secrets
       name: human.secrets
       config:
-        backend: file
+        backend: auto
     # The session file reader (DH-D-API-9): bounded list, preview, search and
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles

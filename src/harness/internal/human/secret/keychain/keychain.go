@@ -70,30 +70,37 @@ func Account(secretsDir string) string {
 	return "secret-store-" + hex.EncodeToString(sum[:8])
 }
 
-// probeAccount is the item Probe writes, reads and deletes.
-const probeAccount = "probe"
+// ProbePrefix starts the account of every item Probe writes. Each probe uses its
+// own random account, so concurrent launches never read or delete each other's.
+const ProbePrefix = "probe-"
 
 // Probe reports whether ring works: it writes, reads back and deletes a probe
-// item. The error names no value.
+// item under an account of its own. A probe item that cannot be deleted is a
+// failure too, since the keychain then keeps what dsh asked it to drop. The
+// error names no value.
 func Probe(ring Ring) error {
 	if ring == nil {
 		return herr.New(ReasonUnavailable, "no keychain is configured")
 	}
-	var b [16]byte
+	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return herr.Wrap(ReasonUnavailable, err, "no probe value can be made")
 	}
-	want := hex.EncodeToString(b[:])
-	if err := ring.Set(Service, probeAccount, want); err != nil {
+	account := ProbePrefix + hex.EncodeToString(b[:8])
+	want := hex.EncodeToString(b[8:])
+	if err := ring.Set(Service, account, want); err != nil {
 		return herr.Wrap(ReasonUnavailable, err, "the keychain refuses a probe item")
 	}
-	got, err := ring.Get(Service, probeAccount)
-	_ = ring.Delete(Service, probeAccount)
+	got, err := ring.Get(Service, account)
+	derr := ring.Delete(Service, account)
 	if err != nil {
 		return herr.Wrap(ReasonUnavailable, err, "the keychain does not return its probe item")
 	}
 	if got != want {
 		return herr.New(ReasonUnavailable, "the keychain returns a different probe item")
+	}
+	if derr != nil {
+		return herr.Wrap(ReasonUnavailable, derr, "the keychain keeps its probe item after a delete")
 	}
 	return nil
 }

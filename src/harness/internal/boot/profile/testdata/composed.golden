@@ -23,7 +23,7 @@
     "id": "secrets",
     "name": "human.secrets",
     "config": {
-      "backend": "file"
+      "backend": "auto"
     }
   },
   {
@@ -423,7 +423,7 @@
     "id": "secrets",
     "name": "human.secrets",
     "config": {
-      "backend": "file"
+      "backend": "auto"
     }
   },
   {

@@ -166,6 +166,16 @@ func (s *Store) Describe(ctx context.Context, r Ref) (Info, error) {
 	return info, nil
 }
 
+// Stored lists the references the managed store holds; with no writable store
+// it is empty.
+func (s *Store) Stored(ctx context.Context) ([]Ref, error) {
+	w := s.writer()
+	if w == nil {
+		return nil, nil
+	}
+	return w.Stored(ctx)
+}
+
 // NameStored names every reference the managed store holds, so References and
 // IsSecretName (and through them BuildEnv) know a stored name that configuration
 // does not mention.
