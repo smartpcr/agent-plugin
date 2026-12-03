@@ -1323,8 +1323,12 @@ func (s *ssgState) rowJobs3() error {
 	if err != nil || n2 != 1 {
 		return fmt.Errorf("%d deliveries 5s after the catch-up (%v); want still one", n2, err)
 	}
-	if missed < 3 {
-		return fmt.Errorf("the catch-up delivery carries missed %d; want the occurrences that fell due while down (at least 3)", missed)
+	// The contract: occurrences fall at acceptance+1m..+5m while no host runs;
+	// the catch-up delivers the latest (+5m) and counts the four before it as
+	// missed, so missed is 4. It is 5 only if the restart crossed the +6m
+	// boundary (the host took over 55s to claim), which is the sole clock edge.
+	if missed < 4 || missed > 5 {
+		return fmt.Errorf("the catch-up delivery carries missed %d; want 4 (the occurrences before the delivered one), or 5 if the restart crossed the next minute", missed)
 	}
 	return nil
 }
