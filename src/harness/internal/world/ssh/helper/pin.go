@@ -28,8 +28,10 @@ import (
 //   - pins excludes, through kernel locks in the lock directory (shared by every
 //     helper on the account), the only writers a confined start cannot see:
 //     other confined programs. A running confined program holds its roots
-//     shared for its life; a start holds the directories above its roots
-//     shared from the check until its backend has bound them. A start whose
+//     shared for its life; a start holds every directory above its roots (up
+//     to "/", across workspaces and helpers) shared from the check until its
+//     backend has bound them; a root inside another of the same start is
+//     covered by it and not locked again. A start whose
 //     root is below a live program's root, or above a starting program's
 //     root, could have that directory renamed under it and is refused. So no
 //     confined program can move a granted root between the check and the bind.
@@ -71,11 +73,10 @@ type pins struct {
 	life, window []*fsx.FileLock
 }
 
-// pin takes the locks of a confined start with write roots roots inside the
-// workspace ws, or refuses it (fs/sandbox-denied) when a live or starting
+// pin takes the locks of a confined start with write roots roots, or refuses it (fs/sandbox-denied) when a live or starting
 // confined program could move one of them; dir is the lock directory (empty is
 // the account's default).
-func pin(dir, ws string, roots []string) (*pins, error) {
+func pin(dir string, roots []string) (*pins, error) {
 	if dir == "" {
 		dir = local.DefaultLockDir()
 	}
@@ -86,6 +87,7 @@ func pin(dir, ws string, roots []string) (*pins, error) {
 		h := sha256.Sum256([]byte(p))
 		return filepath.Join(dir, "pin-"+kind+"-"+hex.EncodeToString(h[:16])+".lock")
 	}
+	roots = outermost(roots)
 	pn := &pins{}
 	fail := func(err error) (*pins, error) {
 		pn.launched()
@@ -105,7 +107,7 @@ func pin(dir, ws string, roots []string) (*pins, error) {
 		if err := take(lock("root", r), &pn.life); err != nil {
 			return fail(busy(r, err))
 		}
-		for _, a := range above(ws, r) {
+		for _, a := range above(r) {
 			if err := take(lock("above", a), &pn.window); err != nil {
 				return fail(busy(r, err))
 			}
@@ -122,7 +124,7 @@ func pin(dir, ws string, roots []string) (*pins, error) {
 		if err := probe(lock("above", r), r); err != nil {
 			return fail(err)
 		}
-		for _, a := range above(ws, r) {
+		for _, a := range above(r) {
 			if err := probe(lock("root", a), r); err != nil {
 				return fail(err)
 			}
@@ -131,12 +133,34 @@ func pin(dir, ws string, roots []string) (*pins, error) {
 	return pn, nil
 }
 
-// above is the directories strictly above r, up to and including the
-// workspace ws (a confined program's roots are all inside it).
-func above(ws, r string) []string {
+// above is every directory strictly above r, up to the filesystem root: not
+// just up to this helper's workspace, since another helper on the account may
+// serve a workspace above or below it, and its confined programs must see
+// this one's roots.
+func above(r string) []string {
 	var out []string
-	for p := filepath.Dir(r); p != r && wfs.Within(ws, p); r, p = p, filepath.Dir(p) {
+	for p := filepath.Dir(r); p != r; r, p = p, filepath.Dir(p) {
 		out = append(out, p)
+	}
+	return out
+}
+
+// outermost is roots without those inside another of them: the grant of the
+// outer one already covers them, and locking both would make a start conflict
+// with itself.
+func outermost(roots []string) []string {
+	var out []string
+	for i, r := range roots {
+		inner := false
+		for j, o := range roots {
+			if i != j && wfs.Within(o, r) && (o != r || j < i) {
+				inner = true
+				break
+			}
+		}
+		if !inner {
+			out = append(out, r)
+		}
 	}
 	return out
 }

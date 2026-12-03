@@ -78,31 +78,43 @@ func TestRemoteSpillIsReadThroughTheTool(t *testing.T) {
 		first, outs := run("Run this shell command once: " + storage4Command +
 			"\nThen quote its last line. Then quote its 10,000th line exactly. The shell result keeps only the tail of the output; " +
 			"the whole stdout is saved under the stdout spill id the result names, so read that id back with spill_read to find it.")
-		var ref string
-		var read bool
+		// The id the model read line 10,000 from, taken from that call's own
+		// arguments, must be one a shell result of this session issued (the
+		// stdout stream's spill id, or the shaped result's notice id).
+		var ref, notice string
+		var shells []string
 		for _, o := range outs {
-			t.Logf("evidence: %s %s: error %t: %.400s", o.Name, o.ID, o.IsError, o.Raw)
+			t.Logf("evidence: %s %s: error %t: args %s: %.400s", o.Name, o.ID, o.IsError, o.Args, o.Raw)
 			switch {
 			case o.Name == "spill_read":
-				read = read || !o.IsError && strings.Contains(string(o.Raw), "line 0010000")
-			case ref == "" && strings.Contains(string(o.Raw), "Full result saved to"):
-				m := storage4Ref.FindSubmatch(o.Raw)
-				if m == nil || !strings.Contains(string(o.Raw), "spill_read") {
-					t.Fatalf("the spilled shell result does not cite an id and spill_read: %.600s", o.Raw)
+				if a := spillReadRef(t, o); ref == "" && !o.IsError && strings.Contains(string(o.Raw), "line 0010000") {
+					ref = a
 				}
-				ref = strings.TrimRight(string(m[1]), ".,")
-				// An id is <owner>/<name>, so it holds a slash; a local path is
-				// absolute or names the home.
-				if strings.HasPrefix(ref, "/") || strings.Contains(ref, s.Home) {
-					t.Errorf("the notice cites a local path %q, want the saved file's id", ref)
+			default:
+				shells = append(shells, string(o.Raw))
+				if notice == "" && strings.Contains(string(o.Raw), "Full result saved to") {
+					m := storage4Ref.FindSubmatch(o.Raw)
+					if m == nil || !strings.Contains(string(o.Raw), "spill_read") {
+						t.Fatalf("the spilled shell result does not cite an id and spill_read: %.600s", o.Raw)
+					}
+					notice = strings.TrimRight(string(m[1]), ".,")
 				}
 			}
 		}
-		if ref == "" {
+		if notice == "" {
 			t.Fatalf("session %s: no shell result over %d lines was spilled", first, storage4Lines)
 		}
-		if !read {
-			t.Errorf("session %s: the model did not read line 10,000 back through spill_read", first)
+		if ref == "" {
+			t.Fatalf("session %s: the model did not read line 10,000 back through spill_read", first)
+		}
+		issued := false
+		for _, sh := range shells {
+			issued = issued || strings.Contains(sh, ref)
+		}
+		// An id is <owner>/<name>, so it holds a slash; a local path is
+		// absolute or names the home.
+		if !issued || strings.HasPrefix(ref, "/") || strings.Contains(ref, s.Home) {
+			t.Fatalf("session %s: line 10,000 was read from %q, not a spill id a shell result of the session cites", first, ref)
 		}
 
 		second, outs := run("Call the spill_read tool exactly once with ref " + quoteJSON(ref) + " and offset 0, then report what it returned.")
@@ -110,6 +122,9 @@ func TestRemoteSpillIsReadThroughTheTool(t *testing.T) {
 		for _, o := range outs {
 			t.Logf("evidence: second session %s: %s %s: error %t: %.400s", second, o.Name, o.ID, o.IsError, o.Raw)
 			if o.Name == "spill_read" {
+				if got := spillReadRef(t, o); got != ref {
+					t.Errorf("the second session read %q, want the same id %q", got, ref)
+				}
 				if !o.IsError || !o.has("spill/not-owner") {
 					t.Errorf("another session's spill_read of %s: %.400s, want spill/not-owner", ref, o.Raw)
 				}
@@ -120,6 +135,18 @@ func TestRemoteSpillIsReadThroughTheTool(t *testing.T) {
 			t.Errorf("the second session made no spill_read call")
 		}
 	})
+}
+
+// spillReadRef is the ref argument of a spill_read call.
+func spillReadRef(t *testing.T, o *toolOutcome) string {
+	t.Helper()
+	var a struct {
+		Ref string `json:"ref"`
+	}
+	if err := json.Unmarshal(o.Args, &a); err != nil {
+		t.Fatalf("spill_read %s arguments %s: %v", o.ID, o.Args, err)
+	}
+	return a.Ref
 }
 
 func quoteJSON(s string) string {

@@ -824,7 +824,7 @@ func (s *server) bounded(b ssh.Bounds) (sandbox.Policy, *pins, error) {
 		return sandbox.Policy{}, nil, err
 	}
 	// Locks first, so the walk's answer holds until the backend binds.
-	pn, err := pin(s.o.Locks, root, keep)
+	pn, err := pin(s.o.Locks, keep)
 	if err != nil {
 		return sandbox.Policy{}, nil, err
 	}

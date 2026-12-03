@@ -26,7 +26,7 @@ remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `serv
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored through host key, helper mismatch and the killed write: a 700,000-byte write (within the 1 MiB tool argument and the 782,336-byte remote write limits), the first ssh child killed after exactly 256 KiB of what dsh sent it (`sandbox6Cutter`: a fifo and `head -c`, so the cut always lands inside the write message), outcome unknown and not retried, the next write answered by a fresh instance, no torn file, and the killed instance (read from its own hello) has a clean `channel-ended` receipt, either reported to a later hello or still on the host; needs `DSH_SCENARIO_SANDBOX6_LAYER`, `_ROUTE` and `_MODEL`) | |
 | DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteFileToolsMatchTheLocalWorld`: the same write, line-range read, edit, multi-file patch, glob and grep calls in a local-tools host and an `fs.ssh` host; the six tool schemas of the first model request equal, results alike in error and shape, both workspaces end byte-equal; a remote edit of a 580,000-byte file cut by `sandbox6Cutter` is outcome unknown, run once, and the next read shows the host's whole file; then the `fstest` suite (DH-T-FS-8) runs on the real host, one `remotefs` connection per case under `<workspace>/fstest/NNN`; needs `DSH_SCENARIO_FS5_LOCAL_LAYER`, `_REMOTE_LAYER`, `_ROUTE` and `_MODEL`) | |
-| DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteSpillIsReadThroughTheTool`: a remote command prints 160,000 lines (about 2 MB), the shell result's notice cites a spill id (not a local path) and `spill_read`, the model reads line 10,000 back from the saved remote stdout, and a second session's `spill_read` of that id is `spill/not-owner`; needs `DSH_SCENARIO_STORAGE4_LAYER`) | |
+| DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored as `TestRemoteSpillIsReadThroughTheTool`: a remote command prints 160,000 lines (about 2 MB), the shell result's notice cites a spill id (not a local path) and `spill_read`, the id the model read line 10,000 from (taken from that `spill_read` call's arguments) must be one a shell result of the session cites, and a second session's `spill_read` with that same id (checked from its arguments) is `spill/not-owner`; needs `DSH_SCENARIO_STORAGE4_LAYER`) | |
 
 ## Owner defaults (M4-C-10)
 
@@ -121,10 +121,12 @@ removes only that directory, so nothing it made remains in the listing.
   workspace by another directory, is `fs/sandbox-denied` (`TestABoundedStartRefusesALinkedRoot`,
   `TestABoundedStartRefusesASwappedWorkspace`). The check holds until the backend binds: through
   kernel locks in the account's lock directory, a live confined program holds its roots shared
-  for its life and a start holds the directories above its roots shared until it has launched,
-  and a start whose root another confined program could rename (below a live root, or above a
-  starting one) is refused (`TestABoundedStartRefusesARootALiveProgramCanMove`; equal roots
-  coexist). Residual: programs started danger-full-access and the account's own user are not
+  for its life and a start holds every directory above its roots, up to `/`, shared until it
+  has launched, so helpers serving nested workspaces see each other; a start whose root another
+  confined program could rename (below a live root, or above a starting one) is refused
+  (`TestABoundedStartRefusesARootALiveProgramCanMove`, `TestABoundedStartSeesAnotherHelpersLiveRoot`;
+  equal roots coexist). A start's own nested roots (the workspace and a directory in it) are locked
+  as the outer one only, so it never conflicts with itself (`TestABoundedStartMayNameNestedRoots`). Residual: programs started danger-full-access and the account's own user are not
   confined and are outside this guarantee. The component `shellexec.ssh` (catalogue, optional
   list) composes them: it takes the connection `fs.ssh` provides (`world.ssh.connection`),
   provides `sandbox.ServiceKey` in place of `sandbox.local` and `shellexec.Key` (bash at

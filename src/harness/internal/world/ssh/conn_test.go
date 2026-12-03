@@ -517,6 +517,99 @@ func TestABoundedStartRefusesARootALiveProgramCanMove(t *testing.T) {
 	}
 }
 
+// A live confined program of one helper, rooted at its workspace /outer, could
+// rename the workspace of another helper serving /outer/inner: that helper's
+// confined start is refused while it lives, and allowed once it has ended.
+func TestABoundedStartSeesAnotherHelpersLiveRoot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bounded programs are confined only by a Linux helper")
+	}
+	outer := newWorld(t)
+	inner := world{fake: fake, ws: filepath.Join(outer.ws, "inner"), rec: filepath.Join(t.TempDir(), "record")}
+	if err := os.Mkdir(inner.ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	co, ci := outer.open(t, fakessh.Options{}), inner.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	in := func(root string) ssh.Bounds {
+		return ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{root}}
+	}
+	live, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		script := "touch " + filepath.Join(outer.ws, "started") + "; exec sleep 30"
+		_, err := co.Run(live, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Bounds: in(outer.ws)}, io.Discard)
+		ended <- err
+	}()
+	awaitStarted(t, filepath.Join(outer.ws, "started"), ended)
+	start := func() error {
+		_, err := ci.Run(ctx, ssh.RunParams{Argv: []string{"/bin/true"}, Bounds: in(inner.ws)}, io.Discard)
+		return err
+	}
+	if err := start(); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a start in a workspace below another helper's live root: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+	stop()
+	<-ended
+	if err := start(); err != nil {
+		t.Fatalf("the start once the outer program ended: %v", err)
+	}
+}
+
+// A start granted both the workspace and a directory inside it does not
+// conflict with itself, for a command or a terminal.
+func TestABoundedStartMayNameNestedRoots(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bounded programs are confined only by a Linux helper")
+	}
+	w := newWorld(t)
+	sub := filepath.Join(w.ws, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for _, roots := range [][]string{{w.ws, sub}, {sub, w.ws}} {
+		b := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: roots}
+		argv := []string{"/bin/sh", "-c", "echo x > " + filepath.Join(sub, "f")}
+		_, err := c.Run(ctx, ssh.RunParams{Argv: argv, Bounds: b}, io.Discard)
+		if herr.Has(err, sandbox.CodeUnavailable) {
+			t.Skipf("no confining backend here: %v", err)
+		}
+		if err != nil {
+			t.Fatalf("a run granted %v: %v", roots, err)
+		}
+		term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: argv, Cols: 80, Rows: 24, Bounds: b})
+		if err == nil {
+			_, err = term.Wait(ctx)
+		}
+		if err != nil {
+			t.Fatalf("a terminal granted %v: %v", roots, err)
+		}
+	}
+}
+
+// awaitStarted waits for the file mark a live program writes once started.
+func awaitStarted(t *testing.T, mark string, ended <-chan error) {
+	t.Helper()
+	for {
+		if _, err := os.Stat(mark); err == nil {
+			return
+		}
+		select {
+		case err := <-ended:
+			if herr.Has(err, sandbox.CodeUnavailable) {
+				t.Skipf("no confining backend here: %v", err)
+			}
+			t.Fatalf("the live program ended early: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func TestHelperMismatchIsFinal(t *testing.T) {
 	w := newWorld(t)
 	c := w.open(t, fakessh.Options{Protocol: ssh.Protocol + 1})
