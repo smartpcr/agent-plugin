@@ -264,6 +264,14 @@ func TestStopAndKillLeaveNoChild(t *testing.T) {
 				t.Logf("evidence: DH-E-SUBAGENT-2 run %s root %s: host pid %d, descendants %v, listing %q", run, root, h.Process.Pid(), tree, markerProcs(t, marker))
 				return h, root, marker, tree
 			}
+			// stored reads root's log on a host of its own started with the
+			// scenario's layer: storedHistory's bare host has no --layer and would
+			// open the default store, not the SQLite store the layer selects.
+			stored := func(root string) []protocol.Event {
+				h := startSDK(t, s.Bin, nil, args)
+				defer termSDK(t, h)
+				return h.history(t, root)
+			}
 
 			a, rootA, markA, treeA := fanOut("A")
 			termSDK(t, a)
@@ -271,7 +279,7 @@ func TestStopAndKillLeaveNoChild(t *testing.T) {
 			if left := alive(t, treeA); len(left) > 0 || len(markerProcs(t, markA)) > 0 {
 				t.Errorf("run A: processes the host started remain after its stop: pids %v, listing %q", left, markerProcs(t, markA))
 			}
-			startedA, settledA := subLedger(t, storedHistory(t, s, home, rootA))
+			startedA, settledA := subLedger(t, stored(rootA))
 			t.Logf("evidence: DH-E-SUBAGENT-2 run A before resume: started %+v; settled %+v", startedA, settledA)
 			if open := unsettled(startedA, settledA); len(startedA) != 3 || len(open) > 0 {
 				t.Errorf("run A: %d starts, runs %v unsettled before any resume; want three starts all settled", len(startedA), open)
@@ -296,7 +304,7 @@ func TestStopAndKillLeaveNoChild(t *testing.T) {
 			if len(leftB) > 0 || len(listingB) > 0 {
 				t.Errorf("run B: child processes remain after the host's kill: pids %v, listing %q", leftB, listingB)
 			}
-			pre := storedHistory(t, s, home, rootB)
+			pre := stored(rootB)
 			startedB, settledPre := subLedger(t, pre)
 			h2 := startSDK(t, s.Bin, nil, args)
 			var res protocol.SessionResumeResult
